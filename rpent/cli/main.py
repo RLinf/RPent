@@ -47,7 +47,7 @@ from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
 
-from rpent.code_policy.toolkit import CodePolicyTools
+from rpent.cli.policy import configure_policy, planner_policy, validate_policy_options
 from rpent.dashboard.events import (
     NullDashboardEventSink,
     RunStartedEvent,
@@ -65,7 +65,6 @@ from rpent.planner.check import (
     CHECK_PLANNERS,
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
-from rpent.prompt.code_policy import code_policy_api_reference
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
 from rpent.utils.logging import get_logger, init_output_dir
 from rpent.utils.mcp_servers import (
@@ -138,14 +137,6 @@ def _serialize_messages(messages: list[dict]) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def _disable_memory(config: RunConfig) -> RunConfig:
-    """Return a code-policy config without memory or file-tool prompt state."""
-    prompt_vars = {**config.prompt_vars, "policy_mode": "code"}
-    for name in ("memory_dir", "memory_inbox"):
-        prompt_vars.pop(name, None)
-    return replace(config, prompt_vars=prompt_vars, use_memory=False)
-
-
 def _build_argparser() -> argparse.ArgumentParser:
     known_robots = enumerate_robots()
     known_robots_text = ", ".join(known_robots) if known_robots else "none"
@@ -187,6 +178,11 @@ def _build_argparser() -> argparse.ArgumentParser:
         choices=["tools", "code"],
         default="tools",
         help="Policy execution: direct tool calls or persistent Python cells.",
+    )
+    ap.add_argument(
+        "--no-am",
+        action="store_true",
+        help="Disable action-model services and tools with --policy-mode code.",
     )
     ap.add_argument(
         "--code-timeout-s",
@@ -519,6 +515,11 @@ def main() -> int:
     )
     args = parser.parse_args()
     args.robot_name = early.robot_name
+    if args.no_am:
+        try:
+            validate_policy_options(args, robot_spec)
+        except ValueError as exc:
+            parser.error(str(exc))
     if "--interactive" in sys.argv or "-i" in sys.argv:
         logger.warning("--interactive is deprecated; use --tui instead")
     if not math.isfinite(args.code_timeout_s) or args.code_timeout_s <= 0:
@@ -633,8 +634,7 @@ def main() -> int:
         run_config = _with_shared_mcp_servers(
             robot_spec.parse_config(args), args.shared_mcp_servers
         )
-        if args.policy_mode == "code":
-            run_config = _disable_memory(run_config)
+        run_config = configure_policy(run_config, args)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     recipe_tag = run_config.recipe_tag
@@ -858,28 +858,12 @@ def main() -> int:
                         instruction=session_msg,
                         config=task_config_snapshot(vars(args), run_config),
                     )
-                planner_tools = toolkit
-                if args.policy_mode == "code":
-                    planner_tools = CodePolicyTools(
-                        toolkit,
-                        output_dir=Path(state_output_dir),
-                        timeout_s=args.code_timeout_s,
-                        max_calls=args.code_max_calls,
-                        include_images=not args.no_images,
-                    )
-
-                try:
-                    if args.policy_mode == "code":
-                        session_prompt_vars = {
-                            **session_prompt_vars,
-                            "code_policy_api": code_policy_api_reference(
-                                planner_tools.robot_tools()
-                            ),
-                        }
-
+                with planner_policy(
+                    toolkit, args, Path(state_output_dir), session_prompt_vars
+                ) as (planner_tools, policy_prompt_vars):
                     system_prompt = robot_spec.prompts.render(
                         "system",
-                        variables=session_prompt_vars,
+                        variables=policy_prompt_vars,
                     )
 
                     result = planner.solve(
@@ -889,9 +873,6 @@ def main() -> int:
                         max_turns=args.max_turns,
                         input_queue=input_queue,
                     )
-                finally:
-                    if planner_tools is not toolkit:
-                        planner_tools.close()
                 finish_result = result.finish_result
                 messages += result.messages
                 stats = result.stats
