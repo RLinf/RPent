@@ -630,10 +630,12 @@ def main() -> int:
         return run_dashboard_session(args, robot_spec, parser=parser)
 
     try:
-        run_config = _with_shared_mcp_servers(
-            robot_spec.parse_config(args), args.shared_mcp_servers
+        run_config = configure_policy(
+            _with_shared_mcp_servers(
+                robot_spec.parse_config(args), args.shared_mcp_servers
+            ),
+            args,
         )
-        run_config = configure_policy(run_config, args)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     recipe_tag = run_config.recipe_tag

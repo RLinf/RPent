@@ -34,6 +34,18 @@
    * - ``--max-turns``
      - ``100``
      - 整个任务的 RPent 工具调用上限，追加消息和中断均不重置额度。见 :ref:`planner-limits`。
+   * - ``--policy-mode``
+     - ``tools``
+     - 设为 ``code`` 后，规划器可提交 Python 代码片段来调用机器人工具。安装要求和支持的规划器见 :doc:`pyrua`。
+   * - ``--no-am``
+     - ``false``
+     - 标准 LIBERO 和 RoboDojo 在 ``--policy-mode code`` 下可用此选项关闭动作模型服务及工具。
+   * - ``--code-timeout-s``
+     - ``120``
+     - 每段 Python 代码的时间上限，单位为秒，包含工具调用。
+   * - ``--code-max-calls``
+     - ``100``
+     - 每段 Python 代码可调用机器人工具的次数上限。
    * - ``--max-tokens``
      - ``8192``
      - 仅 ``api``：每次模型回复的 Token 上限。
@@ -54,7 +66,7 @@
      - 外部 MCP 配置文件（YAML）路径，其中的 ``mcp_servers`` 会自动注册到当前机器人的 ``toolkit`` 中；支持在线规划器，``flash`` 会拒绝此参数。参见 :ref:`external-mcp-servers`。
    * - ``--no-images``
      - ``false``
-     - 仅 ``api``：不向模型发送图像。
+     - 省略发给 API 规划器的图像。在 ``--policy-mode code`` 下，所有受支持的规划器收到的 Python 执行结果都省略工具图像。
    * - ``--claude-code-max-budget-usd``
      - ``—``
      - Claude Code 美元预算；默认取 ``MAX_BUDGET_USD`` 或 10。
@@ -217,6 +229,8 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - 用途
    * - ``transcript_*.json``
      - 规划器对话、工具调用及结束信息。
+   * - ``code_policy/``
+     - PyRUA 保存的代码、执行结果、机器人工具调用、worker 诊断与临时文件。详见 :doc:`pyrua`。
    * - ``trajectories/<task_id>/``
      - ``--record-trajectory`` 保存的任务记录及附件。探索模式的记录位于各 ``sessions/session_*/`` 目录下。详见 :doc:`flywheel`。
    * - ``episode.mp4``

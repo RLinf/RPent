@@ -31,7 +31,7 @@ from components.sim.robotwin.contracts import (
     env_runtime_contract,
 )
 from robots.robotwin.memory import prepare_memory, validate_options
-from robots.robotwin.prompt_bundle import system_prompt, user_prompt
+from robots.robotwin.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import (
     WAM_BACKENDS,
     add_am_args,
@@ -160,7 +160,7 @@ def get_robot_spec() -> RobotSpec:
     return RobotSpec(
         name="robotwin",
         prompts=PromptBundle(
-            system=system_prompt, user=user_prompt, code_system=system_prompt
+            system=system_prompt, user=user_prompt, code_system=code_system_prompt
         ),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
