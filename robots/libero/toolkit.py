@@ -88,6 +88,7 @@ class LiberoToolkit(Toolkit):
         self._geometry = None
         if generic_tools:
             from components.tools.rgbd.back_project import back_project
+            from components.tools.rgbd.read_text_ocr import read_text_ocr
             from components.tools.rgbd.segment import SegmentTool
             from robots.libero.observations import LiberoGeometryObservations
 
@@ -95,6 +96,11 @@ class LiberoToolkit(Toolkit):
             self.add_tool(
                 back_project.with_handler(
                     partial(back_project, observations=observations)
+                )
+            )
+            self.add_tool(
+                read_text_ocr.with_handler(
+                    partial(read_text_ocr, observations=observations)
                 )
             )
             self.add_tool(
