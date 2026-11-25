@@ -101,6 +101,7 @@ include-package-data = true
 "robots.robocasa" = ["eval/*.json"]
 "robots.robodojo" = ["guides/*.md"]
 "robots.robotwin" = ["guides/*.md"]
+"robots.vlabench" = ["guides/*.md"]
 "rpent.dashboard" = ["*.html", "static/*.css", "static/*.js"]
 "robots.yam" = ["config/*.yaml", "config/*.json", "guides/*.md"]
 
