@@ -61,6 +61,8 @@ jobs:
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
       - name: Install unit test environment (Python ${{ matrix.python-version }})
         run: ./rpent-install.sh install infra-unit_cpu --python ${{ matrix.python-version }} --venv .venv
+      - name: Install Python worker sandbox
+        run: sudo apt-get install -y bubblewrap
       - name: Run unit tests with coverage
         run: |
           .venv/bin/python -m coverage run --source=rpent,robots,components \

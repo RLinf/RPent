@@ -9,6 +9,8 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 本地运行离线测试
 ~~~~~~~~~~~~~~~~
 
+PyRUA 的 Python worker 测试需要启用用户命名空间的 Linux 环境，并安装 Bubblewrap。在 Ubuntu 上可运行 ``sudo apt install bubblewrap`` 安装。
+
 安装 ``infra-unit_cpu``\ （包含模型服务单元测试所需的 CPU 版 PyTorch），再运行 pytest：
 
 .. code-block:: bash
