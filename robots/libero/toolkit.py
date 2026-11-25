@@ -88,6 +88,7 @@ class LiberoToolkit(Toolkit):
         self._geometry = None
         if generic_tools:
             from components.tools.rgbd.back_project import back_project
+            from components.tools.rgbd.image_diff import image_diff
             from components.tools.rgbd.segment import SegmentTool
             from robots.libero.observations import LiberoGeometryObservations
 
@@ -103,6 +104,9 @@ class LiberoToolkit(Toolkit):
                     state=state,
                     segmenter=sam3,
                 ).segment
+            )
+            self.add_tool(
+                image_diff.with_handler(partial(image_diff, observations=observations))
             )
             if geometry_grounder is not None:
                 from components.tools.rgbd.geometry.geometry_tool import GeometryTool
