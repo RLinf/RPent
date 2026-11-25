@@ -348,3 +348,29 @@ Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提
 ---------------
 
 接入其他规划器的开发接口见 :doc:`../development/add_planner`。
+
+.. _scene-narration:
+
+解说机器人画面
+--------------
+
+使用 ``api``、``claude_code`` 或 ``codex`` 时，可以让子智能体在后台解说机器人画面。它与主规划器共用模型、凭据和服务地址。以下示例假设已配置 LIBERO 环境和 Claude 认证，且所用模型支持图像输入。请在 RPent 仓库根目录运行命令。
+
+1. 启动语音合成服务并保持运行。默认后端需要安装 ``edge-tts`` Python 包，并能访问网络。
+
+   .. code-block:: bash
+
+      python -m toolkits.narration.server
+
+2. 另开一个终端，注册语音合成工具和解说子智能体：
+
+   .. code-block:: bash
+
+      rpent --robot libero --suite libero_goal_task --task 1 --seed 0 \
+        --planner claude_code --tui --subagent narrator \
+        --mcp-config toolkits/narration/mcp.example.yaml
+
+   在输入框的任务指令末尾添加“执行任务时请用中文解说机器人画面”并提交。主智能体收到请求后启动解说。子智能体每轮读取最新画面，将一句简短的中文描述交给 ``tts__synthesize``。服务把 MP3 文件写入服务所在机器的 ``logs/narration/`` 目录，不会自动播放。
+
+示例使用默认设置 ``sync_with_robot: false``，因此语音合成不会触发额外的机器人观测。如果合成尚未完成，同一工具包上的机器人动作仍需等待。调度和超时设置见 :ref:`external-mcp-servers`。
+
