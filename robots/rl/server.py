@@ -638,10 +638,10 @@ _OOM_ERROR_TOKENS = (
 # Default per-environment pre-open GPU VRAM guardrails:
 # (min_free_vram_gb required before admitting an open, estimated_vram_gb reserved while open runs)
 _DEFAULT_VRAM_POLICY_GB: dict[str, tuple[float, float]] = {
-    "robotwin": (6.5, 4.5),
-    "libero": (2.0, 1.2),
-    "robolab": (8.0, 6.0),
-    "robodojo": (8.0, 6.0),
+    "robotwin": (5.0, 2.0),
+    "libero": (2.0, 0.8),
+    "robolab": (6.0, 3.0),
+    "robodojo": (6.0, 3.0),
     "metaworld": (0.0, 0.0),
     "robocasa": (0.0, 0.0),
 }
@@ -828,7 +828,7 @@ class SimPoolManager:
         log_dir: Path | None = None,
         min_free_vram_gb: float | None = None,
         open_est_vram_gb: float | None = None,
-        open_vram_wait_timeout_s: float = 60.0,
+        open_vram_wait_timeout_s: float = 15.0,
         open_oom_retries: int = 3,
         open_oom_backoff_s: float = 3.0,
         vram_cache_ttl_s: float = 1.0,
@@ -867,7 +867,8 @@ class SimPoolManager:
         self._vram_monitor = _GpuVramMonitor(
             cache_ttl_s=vram_cache_ttl_s, provider=vram_provider
         )
-        self._pending_open_vram_mb: dict[int, float] = {}
+        self._pending_opens: dict[int, list[list[float]]] = {}
+        self._pending_ref_free_mb: dict[int, float] = {}
         self._oom_retries = 0
         self._oom_failures = 0
         self._vram_waits = 0
@@ -1077,7 +1078,7 @@ class SimPoolManager:
         is_disconnected=None,
         *,
         avoid_gpus: set[int] | None = None,
-    ) -> tuple[_WorkerHandle, float]:
+    ) -> tuple[_WorkerHandle, list[float] | None]:
         """Acquire a live idle worker preferring the GPU with the most free VRAM.
 
         Applies pre-open VRAM admission gating (with in-flight open reservation)
@@ -1139,10 +1140,12 @@ class SimPoolManager:
             )
 
             if has_gpu_telemetry:
+                self._reconcile_pending_vram(free_mib)
+
                 def _eff_free(w: _WorkerHandle) -> float:
                     if w.gpu is None or w.gpu not in free_mib:
                         return float("inf")
-                    return free_mib[w.gpu] - self._pending_open_vram_mb.get(w.gpu, 0.0)
+                    return free_mib[w.gpu] - self._pending_vram_for_gpu(w.gpu)
 
                 if self.min_free_vram_mb > 0.0:
                     eligible = [
@@ -1156,6 +1159,7 @@ class SimPoolManager:
                     eligible = live_candidates
 
                 if not eligible:
+                    idle_gpus = sorted({w.gpu for w in live_candidates if w.gpu is not None})
                     for cand in live_candidates:
                         self._idle.put_nowait(cand)
                     now = time.monotonic()
@@ -1164,25 +1168,25 @@ class SimPoolManager:
                         self._vram_waits += 1
                     waited = now - vram_wait_start
                     if waited >= self.open_vram_wait_timeout_s:
-                        snapshot = {
-                            g: round(
-                                free_mib[g] - self._pending_open_vram_mb.get(g, 0.0), 0
-                            )
+                        eff_snap = {
+                            g: round(free_mib[g] - self._pending_vram_for_gpu(g), 0)
                             for g in sorted(free_mib)
                         }
+                        raw_snap = {g: round(free_mib[g], 0) for g in sorted(free_mib)}
                         raise SimPoolCapacityError(
                             f"SimPoolManager({self.environment}) timed out after {waited:.1f}s "
                             f"waiting for >= {self.min_free_vram_mb / 1024.0:.1f} GiB free VRAM "
-                            f"(effective_free_mib={snapshot})"
+                            f"(idle_gpus={idle_gpus}, effective_free_mib={eff_snap}, raw_free_mib={raw_snap})"
                         )
                     if now - last_wait_log >= 5.0:
                         last_wait_log = now
                         logger.warning(
                             "SimPoolManager(%s) delaying open (waited %.1fs/%.1fs): "
-                            "all idle GPUs below %.1f GiB effective free VRAM",
+                            "all idle GPUs %s below %.1f GiB effective free VRAM",
                             self.environment,
                             waited,
                             self.open_vram_wait_timeout_s,
+                            idle_gpus,
                             self.min_free_vram_mb / 1024.0,
                         )
                     self._vram_monitor.invalidate()
@@ -1207,24 +1211,66 @@ class SimPoolManager:
                 if cand is not chosen:
                     self._idle.put_nowait(cand)
 
-            reserved_mb = 0.0
+            reserve_token: list[float] | None = None
             if chosen.gpu is not None and self.open_est_vram_mb > 0.0:
-                reserved_mb = self.open_est_vram_mb
-                self._pending_open_vram_mb[chosen.gpu] = (
-                    self._pending_open_vram_mb.get(chosen.gpu, 0.0) + reserved_mb
-                )
-            return chosen, reserved_mb
+                reserve_token = [self.open_est_vram_mb]
+                self._pending_opens.setdefault(chosen.gpu, []).append(reserve_token)
+                if chosen.gpu in free_mib:
+                    self._pending_ref_free_mb[chosen.gpu] = free_mib[chosen.gpu]
+            return chosen, reserve_token
+
+    @property
+    def _pending_open_vram_mb(self) -> dict[int, float]:
+        return {
+            gpu: total
+            for gpu, tokens in self._pending_opens.items()
+            if (total := sum(t[0] for t in tokens)) > 1e-6
+        }
+
+    def _pending_vram_for_gpu(self, gpu: int) -> float:
+        tokens = self._pending_opens.get(gpu)
+        if not tokens:
+            return 0.0
+        return sum(t[0] for t in tokens)
+
+    def _reconcile_pending_vram(self, free_mib: dict[int, float]) -> None:
+        """Drain in-flight VRAM reservations as actual NVML free VRAM drops.
+
+        Prevents double-counting once an opening worker has already allocated
+        its GPU memory (which NVML ``free_mib`` already reflects).
+        """
+        for gpu, tokens in list(self._pending_opens.items()):
+            if not tokens or gpu not in free_mib:
+                continue
+            cur_free = free_mib[gpu]
+            ref_free = self._pending_ref_free_mb.get(gpu)
+            if ref_free is not None:
+                materialized_drop = max(0.0, ref_free - cur_free)
+                if materialized_drop > 0.0:
+                    remaining_drop = materialized_drop
+                    for token in tokens:
+                        if remaining_drop <= 0.0:
+                            break
+                        absorbed = min(token[0], remaining_drop)
+                        token[0] -= absorbed
+                        remaining_drop -= absorbed
+            self._pending_ref_free_mb[gpu] = cur_free
 
     def _release_open_vram_reservation(
-        self, gpu: int | None, reserved_mb: float
+        self, gpu: int | None, reserve_token: list[float] | None
     ) -> None:
-        if gpu is None or reserved_mb <= 0.0:
+        if gpu is None or reserve_token is None:
             return
-        cur = self._pending_open_vram_mb.get(gpu, 0.0) - reserved_mb
-        if cur <= 1e-6:
-            self._pending_open_vram_mb.pop(gpu, None)
-        else:
-            self._pending_open_vram_mb[gpu] = cur
+        tokens = self._pending_opens.get(gpu)
+        if not tokens:
+            return
+        try:
+            tokens.remove(reserve_token)
+        except ValueError:
+            pass
+        if not tokens:
+            self._pending_opens.pop(gpu, None)
+            self._pending_ref_free_mb.pop(gpu, None)
 
     async def open_session(
         self, req: dict[str, Any], *, is_disconnected=None
@@ -1233,7 +1279,7 @@ class SimPoolManager:
             raise RuntimeError("SimPoolManager is sleeping; call /pool/wake first")
         avoid_gpus: set[int] = set()
         for attempt in range(self.open_oom_retries + 1):
-            worker, reserved_mb = await self._acquire_idle_worker(
+            worker, reserve_token = await self._acquire_idle_worker(
                 is_disconnected, avoid_gpus=avoid_gpus
             )
             sid = uuid4().hex
@@ -1244,7 +1290,7 @@ class SimPoolManager:
                 try:
                     result = await worker.rpc({"op": "open", **req})
                 finally:
-                    self._release_open_vram_reservation(worker.gpu, reserved_mb)
+                    self._release_open_vram_reservation(worker.gpu, reserve_token)
                 if sid not in self._sessions or worker.replaced:
                     raise asyncio.CancelledError("Session closed during open")
                 if is_disconnected is not None and await is_disconnected():
@@ -1935,7 +1981,7 @@ def main() -> None:
     p_serve.add_argument("--max-concurrent-spawns", type=int, default=16)
     p_serve.add_argument("--min-free-vram-gb", type=float, default=None)
     p_serve.add_argument("--open-est-vram-gb", type=float, default=None)
-    p_serve.add_argument("--open-vram-wait-timeout-s", type=float, default=60.0)
+    p_serve.add_argument("--open-vram-wait-timeout-s", type=float, default=15.0)
     p_serve.add_argument("--open-oom-retries", type=int, default=3)
     p_serve.add_argument("--open-oom-backoff-s", type=float, default=3.0)
     p_serve.add_argument("--log-dir", type=Path, default=None)

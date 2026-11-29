@@ -434,8 +434,8 @@ def test_sim_pool_vram_aware_selection_reservation_and_wait_timeout() -> None:
             num_workers=3,
             sim_python="python",
             sam3_endpoint=None,
-            min_free_vram_gb=6.5,
-            open_est_vram_gb=4.5,
+            min_free_vram_gb=5.0,
+            open_est_vram_gb=2.0,
             open_vram_wait_timeout_s=0.3,
             vram_cache_ttl_s=0.0,
             vram_provider=lambda: free_vram,
@@ -450,7 +450,7 @@ def test_sim_pool_vram_aware_selection_reservation_and_wait_timeout() -> None:
                 if payload["op"] == "open":
                     opened_gpus.append(gpu)
                     # Verify in-flight reservation is active while open runs
-                    assert mgr._pending_open_vram_mb.get(gpu, 0.0) >= 4.5 * 1024.0
+                    assert mgr._pending_open_vram_mb.get(gpu, 0.0) >= 2.0 * 1024.0
                     return {"done": False, "success": False, "truncated": False}
                 return {"closed": True}
 
@@ -472,7 +472,7 @@ def test_sim_pool_vram_aware_selection_reservation_and_wait_timeout() -> None:
 
         # Now drop GPU 0 below min_free_vram_gb (6.5 GiB) and verify open waits and raises 503 capacity error.
         free_vram[0] = 3.0 * 1024.0
-        with pytest.raises(SimPoolCapacityError, match="waiting for >= 6.5 GiB"):
+        with pytest.raises(SimPoolCapacityError, match="waiting for >= 5.0 GiB"):
             await mgr.open_session({"task": {}})
         assert mgr.health()["vram_waits"] >= 1
         # Worker must remain safely back in idle queue after timeout
@@ -497,8 +497,8 @@ def test_sim_pool_post_open_oom_recycles_worker_and_switches_gpu() -> None:
             num_workers=2,
             sim_python="python",
             sam3_endpoint=None,
-            min_free_vram_gb=6.5,
-            open_est_vram_gb=4.5,
+            min_free_vram_gb=5.0,
+            open_est_vram_gb=2.0,
             open_oom_retries=2,
             open_oom_backoff_s=0.01,
             vram_cache_ttl_s=0.0,
@@ -597,5 +597,80 @@ def test_sim_pool_router_cross_host_failover_and_cooldown() -> None:
             assert calls == ["backend-a", "backend-b", "backend-b"]
         finally:
             await router.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_sim_pool_pending_vram_reconciles_nvml_drop_without_double_counting() -> None:
+    """Verify NVML free-VRAM drops drain in-flight reservations instead of double-counting into negatives."""
+    free_vram = {0: 20.0 * 1024.0}
+    release_first_wave = asyncio.Event()
+    wave_started = asyncio.Event()
+    started_count = 0
+
+    async def _run() -> None:
+        nonlocal started_count
+        mgr = SimPoolManager(
+            environment="robotwin",
+            gpus=[0],
+            num_workers=5,
+            sim_python="python",
+            sam3_endpoint=None,
+            open_vram_wait_timeout_s=0.5,
+            vram_cache_ttl_s=0.0,
+            vram_provider=lambda: free_vram,
+        )
+        # Verify updated defaults for robotwin: min_free=5.0 GiB, est=2.0 GiB
+        assert mgr.min_free_vram_mb == 5.0 * 1024.0
+        assert mgr.open_est_vram_mb == 2.0 * 1024.0
+
+        def _make_worker(wid: int, *, hold: bool) -> _WorkerHandle:
+            w = _WorkerHandle(
+                wid,
+                0,
+                SimpleNamespace(poll=lambda: None, kill=lambda: None),
+                None,
+                SimpleNamespace(close=lambda: None),
+            )
+
+            async def _rpc(payload):
+                nonlocal started_count
+                if payload["op"] == "open":
+                    started_count += 1
+                    if started_count == 4:
+                        wave_started.set()
+                    if hold:
+                        await release_first_wave.wait()
+                    return {"done": False, "success": False, "truncated": False}
+                return {"closed": True}
+
+            w.rpc = _rpc  # type: ignore[method-assign]
+            mgr._workers.add(w)
+            return w
+
+        for i in range(4):
+            await mgr._idle.put(_make_worker(i, hold=True))
+        await mgr._idle.put(_make_worker(4, hold=False))
+
+        # Admit 4 concurrent opens at free=20 GiB -> pending starts at 4 * 2.0 = 8.0 GiB
+        wave_tasks = [asyncio.create_task(mgr.open_session({"task": {}})) for _ in range(4)]
+        await asyncio.wait_for(wave_started.wait(), timeout=2.0)
+        assert mgr._pending_open_vram_mb.get(0, 0.0) == pytest.approx(8.0 * 1024.0)
+
+        # Simulate real GPU allocation: NVML free drops from 20 GiB -> 10 GiB while those 4 opens are still running.
+        # Old naive subtraction gave effective = 10 - 8 = 2 GiB (< 5 GiB -> false 60s wait!).
+        # With FIFO-drain reconciliation, the 10 GiB NVML drop drains the 8 GiB reservation to 0,
+        # so effective_free == 10 GiB >= 5 GiB and the 5th open succeeds IMMEDIATELY with 0 vram_waits!
+        free_vram[0] = 10.0 * 1024.0
+        res5 = await asyncio.wait_for(mgr.open_session({"task": {}}), timeout=1.0)
+        assert res5["session_id"]
+        assert mgr.health()["vram_waits"] == 0
+        assert mgr._pending_open_vram_mb == {}
+
+        release_first_wave.set()
+        results = await asyncio.gather(*wave_tasks)
+        assert len(results) == 4
+        assert mgr._pending_open_vram_mb == {}
+        await mgr.shutdown()
 
     asyncio.run(_run())
