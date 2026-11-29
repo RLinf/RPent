@@ -418,3 +418,184 @@ def test_robolab_finalizes_episode_before_recycling_worker() -> None:
             await manager.shutdown()
 
     asyncio.run(scenario())
+
+
+def test_sim_pool_vram_aware_selection_reservation_and_wait_timeout() -> None:
+    """Layer 1 pre-open: pick highest effective free-VRAM GPU, reserve in-flight VRAM, and gate low VRAM."""
+    from robots.rl.server import SimPoolCapacityError
+
+    free_vram = {0: 10 * 1024.0, 1: 40 * 1024.0}
+    opened_gpus: list[int] = []
+
+    async def _run() -> None:
+        mgr = SimPoolManager(
+            environment="robotwin",
+            gpus=[0, 1],
+            num_workers=3,
+            sim_python="python",
+            sam3_endpoint=None,
+            min_free_vram_gb=6.5,
+            open_est_vram_gb=4.5,
+            open_vram_wait_timeout_s=0.3,
+            vram_cache_ttl_s=0.0,
+            vram_provider=lambda: free_vram,
+        )
+
+        def _make_worker(wid: int, gpu: int) -> _WorkerHandle:
+            w = _WorkerHandle(
+                wid, gpu, SimpleNamespace(poll=lambda: None, kill=lambda: None), None, SimpleNamespace(close=lambda: None)
+            )
+
+            async def _rpc(payload):
+                if payload["op"] == "open":
+                    opened_gpus.append(gpu)
+                    # Verify in-flight reservation is active while open runs
+                    assert mgr._pending_open_vram_mb.get(gpu, 0.0) >= 4.5 * 1024.0
+                    return {"done": False, "success": False, "truncated": False}
+                return {"closed": True}
+
+            w.rpc = _rpc  # type: ignore[method-assign]
+            mgr._workers.add(w)
+            return w
+
+        w0 = _make_worker(0, 0)
+        w1 = _make_worker(1, 1)
+        await mgr._idle.put(w0)
+        await mgr._idle.put(w1)
+
+        # Even though GPU 0 worker was queued first, GPU 1 has 40 GiB > 10 GiB free and must be chosen.
+        res = await mgr.open_session({"task": {}})
+        assert res["session_id"]
+        assert opened_gpus == [1]
+        # Reservation must be released once open returns
+        assert mgr._pending_open_vram_mb == {}
+
+        # Now drop GPU 0 below min_free_vram_gb (6.5 GiB) and verify open waits and raises 503 capacity error.
+        free_vram[0] = 3.0 * 1024.0
+        with pytest.raises(SimPoolCapacityError, match="waiting for >= 6.5 GiB"):
+            await mgr.open_session({"task": {}})
+        assert mgr.health()["vram_waits"] >= 1
+        # Worker must remain safely back in idle queue after timeout
+        assert mgr.health()["workers_idle"] == 1
+        await mgr.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_sim_pool_post_open_oom_recycles_worker_and_switches_gpu() -> None:
+    """Layer 1 post-open: CUDA OOM kills/respawns worker, avoids OOM GPU, and succeeds on another GPU."""
+    from robots.rl.server import SimPoolCapacityError
+
+    free_vram = {0: 30 * 1024.0, 1: 20 * 1024.0}
+    replaced: list[int] = []
+    attempts: list[int] = []
+
+    async def _run() -> None:
+        mgr = SimPoolManager(
+            environment="robotwin",
+            gpus=[0, 1],
+            num_workers=2,
+            sim_python="python",
+            sam3_endpoint=None,
+            min_free_vram_gb=6.5,
+            open_est_vram_gb=4.5,
+            open_oom_retries=2,
+            open_oom_backoff_s=0.01,
+            vram_cache_ttl_s=0.0,
+            vram_provider=lambda: free_vram,
+        )
+
+        async def _fake_replace(handle: _WorkerHandle) -> None:
+            handle.replaced = True
+            replaced.append(handle.worker_id)
+
+        mgr._replace_worker = _fake_replace  # type: ignore[method-assign]
+
+        w0 = _WorkerHandle(0, 0, SimpleNamespace(poll=lambda: None, kill=lambda: None), None, SimpleNamespace(close=lambda: None))
+        w1 = _WorkerHandle(1, 1, SimpleNamespace(poll=lambda: None, kill=lambda: None), None, SimpleNamespace(close=lambda: None))
+
+        async def _rpc_oom(payload):
+            attempts.append(0)
+            raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+
+        async def _rpc_ok(payload):
+            attempts.append(1)
+            if payload["op"] == "execute":
+                raise RuntimeError("VK_ERROR_OUT_OF_DEVICE_MEMORY during render")
+            return {"done": False, "success": False, "truncated": False}
+
+        w0.rpc = _rpc_oom  # type: ignore[method-assign]
+        w1.rpc = _rpc_ok  # type: ignore[method-assign]
+        mgr._workers.update({w0, w1})
+        await mgr._idle.put(w0)
+        await mgr._idle.put(w1)
+
+        # GPU 0 has higher free VRAM (30 > 20) so it tries GPU 0 first, hits OOM,
+        # recycles w0, avoids GPU 0, and succeeds on GPU 1!
+        opened = await mgr.open_session({"task": {}})
+        await asyncio.sleep(0)
+        assert attempts == [0, 1]
+        assert replaced == [0]
+        assert mgr.health()["oom_retries"] == 1
+        assert mgr.health()["oom_failures"] == 0
+
+        # Mid-episode execute OOM must recycle w1 immediately and raise SimPoolCapacityError (HTTP 503).
+        with pytest.raises(SimPoolCapacityError, match="OOM/crash during execute"):
+            await mgr.execute(opened["session_id"], "execute_actions", {})
+        await asyncio.sleep(0)
+        assert replaced == [0, 1]
+        assert mgr.health()["oom_failures"] == 1
+        await mgr.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_sim_pool_router_cross_host_failover_and_cooldown() -> None:
+    """Layer 2: Router fails over to healthy backend on HTTP 503/OOM and cools down the failing backend."""
+
+    calls: list[str] = []
+
+    class _FailoverTransport(httpx.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self.fail_a = True
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            host = request.url.host
+            if request.url.path == "/health":
+                return httpx.Response(200, json={"ok": True, "workers_target": 10})
+            if request.url.path == "/sessions/open":
+                calls.append(host)
+                if host == "backend-a" and self.fail_a:
+                    return httpx.Response(
+                        503, text="SimPoolCapacityError: GPU OOM on backend-a"
+                    )
+                return httpx.Response(200, json={"session_id": f"{host}-s1"})
+            return httpx.Response(200, json={"closed": True})
+
+    transport = _FailoverTransport()
+    router = SimPoolRouter(
+        environment="robotwin",
+        backends=["http://backend-a:28552", "http://backend-b:28552"],
+        failover_cooldown_s=30.0,
+    )
+
+    async def _run() -> None:
+        router._client = httpx.AsyncClient(transport=transport)
+        try:
+            await router.health()
+            # First open picks backend-a (tie-break), gets 503, fails over seamlessly to backend-b!
+            opened1 = await router.open_session({"task": {}, "cohort_id": "c1"})
+            assert opened1["session_id"] == "backend-b-s1"
+            assert calls == ["backend-a", "backend-b"]
+            assert router._reserved["http://backend-a:28552"] == 0
+            assert router._reserved["http://backend-b:28552"] == 1
+            assert router._failovers == 1
+
+            # Second open should skip backend-a while it is in cooldown and go straight to backend-b!
+            opened2 = await router.open_session({"task": {}, "cohort_id": "c1"})
+            assert opened2["session_id"] == "backend-b-s1"
+            assert calls == ["backend-a", "backend-b", "backend-b"]
+        finally:
+            await router.shutdown()
+
+    asyncio.run(_run())

@@ -28,10 +28,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import ctypes
 import gc
 import json
 import os
 import pickle
+import random
 import resource
 import shutil
 import signal
@@ -40,8 +42,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -615,6 +618,196 @@ class _WorkerHandle:
             shutil.rmtree(self.scratch_dir, ignore_errors=True)
 
 
+class SimPoolCapacityError(RuntimeError):
+    """Retryable GPU VRAM capacity or worker OOM/crash error (maps to HTTP 503)."""
+
+
+_OOM_ERROR_TOKENS = (
+    "out of memory",
+    "outofmemoryerror",
+    "cublas_status_alloc_failed",
+    "vk_error_out_of_device_memory",
+    "out_of_device_memory",
+    "cannot allocate memory",
+    "cuda error: out of memory",
+    "alloc_failed",
+    "worker crashed",
+    "exited early",
+)
+
+# Default per-environment pre-open GPU VRAM guardrails:
+# (min_free_vram_gb required before admitting an open, estimated_vram_gb reserved while open runs)
+_DEFAULT_VRAM_POLICY_GB: dict[str, tuple[float, float]] = {
+    "robotwin": (6.5, 4.5),
+    "libero": (2.0, 1.2),
+    "robolab": (8.0, 6.0),
+    "robodojo": (8.0, 6.0),
+    "metaworld": (0.0, 0.0),
+    "robocasa": (0.0, 0.0),
+}
+
+
+def is_oom_or_crash_error(
+    exc: BaseException, worker: _WorkerHandle | None = None
+) -> bool:
+    """Return True when an exception reflects GPU OOM or a dead worker process."""
+    if worker is not None and (not worker.alive or worker.proc.poll() is not None):
+        return True
+    if isinstance(exc, (EOFError, BrokenPipeError, ConnectionResetError)):
+        return True
+    msg = str(exc).lower()
+    return any(tok in msg for tok in _OOM_ERROR_TOKENS)
+
+
+def _is_retryable_open_http_error(status_code: int, detail: str) -> bool:
+    """Return True if a backend /sessions/open HTTP error warrants cross-host failover."""
+    if status_code in (502, 503, 504):
+        return True
+    if status_code == 500:
+        low = detail.lower()
+        return any(tok in low for tok in _OOM_ERROR_TOKENS)
+    return False
+
+
+class _NvmlMemory(ctypes.Structure):
+    _fields_ = [
+        ("total", ctypes.c_ulonglong),
+        ("free", ctypes.c_ulonglong),
+        ("used", ctypes.c_ulonglong),
+    ]
+
+
+class _GpuVramMonitor:
+    """Lightweight cached per-GPU free-VRAM reader (ctypes NVML with nvidia-smi fallback).
+
+    Never imports torch or initializes a CUDA context in the pool manager process.
+    """
+
+    def __init__(
+        self,
+        *,
+        cache_ttl_s: float = 1.0,
+        provider: Callable[[], dict[int, float]] | None = None,
+    ) -> None:
+        self.cache_ttl_s = max(0.0, float(cache_ttl_s))
+        self._provider = provider
+        self._cache: dict[int, float] = {}
+        self._cache_ts: float = 0.0
+        self._lock = asyncio.Lock()
+        self._nvml: Any = None
+        self._nvml_ready = False
+        self._nvml_failed = False
+
+    def invalidate(self) -> None:
+        self._cache_ts = 0.0
+
+    def _init_nvml(self) -> bool:
+        if self._nvml_ready:
+            return True
+        if self._nvml_failed:
+            return False
+        try:
+            lib = ctypes.CDLL("libnvidia-ml.so.1")
+            if lib.nvmlInit_v2() != 0:
+                self._nvml_failed = True
+                return False
+            self._nvml = lib
+            self._nvml_ready = True
+            return True
+        except Exception:
+            self._nvml_failed = True
+            return False
+
+    def _query_nvml_sync(self) -> dict[int, float]:
+        if not self._init_nvml():
+            return {}
+        lib = self._nvml
+        cnt = ctypes.c_uint()
+        if lib.nvmlDeviceGetCount_v2(ctypes.byref(cnt)) != 0:
+            return {}
+        raw: dict[int, float] = {}
+        for idx in range(cnt.value):
+            handle = ctypes.c_void_p()
+            if lib.nvmlDeviceGetHandleByIndex_v2(idx, ctypes.byref(handle)) != 0:
+                continue
+            mem = _NvmlMemory()
+            if lib.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(mem)) != 0:
+                continue
+            raw[idx] = float(mem.free) / (1024.0 * 1024.0)
+        return self._remap_visible(raw)
+
+    def _query_nvidia_smi_sync(self) -> dict[int, float]:
+        try:
+            proc = subprocess.run(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=index,memory.free",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+            if proc.returncode != 0:
+                return {}
+            raw: dict[int, float] = {}
+            for line in proc.stdout.splitlines():
+                parts = [p.strip() for p in line.split(",")]
+                if len(parts) == 2:
+                    raw[int(parts[0])] = float(parts[1])
+            return self._remap_visible(raw)
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _remap_visible(raw: dict[int, float]) -> dict[int, float]:
+        vis = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+        if not vis:
+            return raw
+        parts = [p.strip() for p in vis.split(",") if p.strip()]
+        if all(p.isdigit() for p in parts):
+            return {
+                logical: raw[int(phys)]
+                for logical, phys in enumerate(parts)
+                if int(phys) in raw
+            }
+        return raw
+
+    def _query_sync(self) -> dict[int, float]:
+        if self._provider is not None:
+            return dict(self._provider())
+        res = self._query_nvml_sync()
+        if res:
+            return res
+        return self._query_nvidia_smi_sync()
+
+    async def get_free_mib(self, *, force: bool = False) -> dict[int, float]:
+        now = time.monotonic()
+        if not force and self._cache_ts > 0.0 and (now - self._cache_ts) < self.cache_ttl_s:
+            return dict(self._cache)
+        async with self._lock:
+            now = time.monotonic()
+            if not force and self._cache_ts > 0.0 and (now - self._cache_ts) < self.cache_ttl_s:
+                return dict(self._cache)
+            if self._provider is not None:
+                data = dict(self._provider())
+            else:
+                data = await asyncio.to_thread(self._query_sync)
+            self._cache = data
+            self._cache_ts = time.monotonic()
+            return dict(data)
+
+    def shutdown(self) -> None:
+        if self._nvml_ready and self._nvml is not None:
+            try:
+                self._nvml.nvmlShutdown()
+            except Exception:
+                pass
+            self._nvml_ready = False
+            self._nvml = None
+
+
 class SimPoolManager:
     """Manages N persistent warm GPU workers and active RL episode sessions."""
 
@@ -633,6 +826,13 @@ class SimPoolManager:
         sleepable: bool = False,
         max_concurrent_spawns: int = 16,
         log_dir: Path | None = None,
+        min_free_vram_gb: float | None = None,
+        open_est_vram_gb: float | None = None,
+        open_vram_wait_timeout_s: float = 60.0,
+        open_oom_retries: int = 3,
+        open_oom_backoff_s: float = 3.0,
+        vram_cache_ttl_s: float = 1.0,
+        vram_provider: Callable[[], dict[int, float]] | None = None,
     ) -> None:
         self.environment = environment
         self.gpus = gpus
@@ -646,6 +846,31 @@ class SimPoolManager:
         self.sleepable = sleepable
         self.max_concurrent_spawns = max_concurrent_spawns
         self.log_dir = log_dir
+        default_min_gb, default_est_gb = _DEFAULT_VRAM_POLICY_GB.get(
+            environment, (0.0, 0.0)
+        )
+        if min_free_vram_gb is None:
+            env_min = os.environ.get("RPENT_MIN_FREE_VRAM_GB")
+            min_free_vram_gb = (
+                float(env_min) if env_min not in (None, "") else default_min_gb
+            )
+        if open_est_vram_gb is None:
+            env_est = os.environ.get("RPENT_OPEN_EST_VRAM_GB")
+            open_est_vram_gb = (
+                float(env_est) if env_est not in (None, "") else default_est_gb
+            )
+        self.min_free_vram_mb = max(0.0, float(min_free_vram_gb)) * 1024.0
+        self.open_est_vram_mb = max(0.0, float(open_est_vram_gb)) * 1024.0
+        self.open_vram_wait_timeout_s = max(0.0, float(open_vram_wait_timeout_s))
+        self.open_oom_retries = max(0, int(open_oom_retries))
+        self.open_oom_backoff_s = max(0.0, float(open_oom_backoff_s))
+        self._vram_monitor = _GpuVramMonitor(
+            cache_ttl_s=vram_cache_ttl_s, provider=vram_provider
+        )
+        self._pending_open_vram_mb: dict[int, float] = {}
+        self._oom_retries = 0
+        self._oom_failures = 0
+        self._vram_waits = 0
         self._sock_dir = Path(tempfile.mkdtemp(prefix=f"rpent-{environment}-pool-"))
         self._sock_path = self._sock_dir / "pool.sock"
         self._server: asyncio.AbstractServer | None = None
@@ -833,62 +1058,250 @@ class SimPoolManager:
                     handle.gpu,
                 )
 
-    async def _acquire_idle_worker(self, is_disconnected=None) -> _WorkerHandle:
+    async def _sleep_cancellable(self, delay_s: float, is_disconnected=None) -> None:
+        if delay_s <= 0:
+            return
+        deadline = time.monotonic() + delay_s
         while True:
+            if self._sleeping or self._shutting_down:
+                raise asyncio.CancelledError("SimPoolManager entered sleep/shutdown")
+            if is_disconnected is not None and await is_disconnected():
+                raise asyncio.CancelledError("Client disconnected during retry backoff")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(0.25, remaining))
+
+    async def _acquire_idle_worker(
+        self,
+        is_disconnected=None,
+        *,
+        avoid_gpus: set[int] | None = None,
+    ) -> tuple[_WorkerHandle, float]:
+        """Acquire a live idle worker preferring the GPU with the most free VRAM.
+
+        Applies pre-open VRAM admission gating (with in-flight open reservation)
+        when ``min_free_vram_mb > 0`` and GPU telemetry is available.
+        """
+        vram_wait_start: float | None = None
+        last_wait_log = 0.0
+        avoid = avoid_gpus or set()
+        want_vram = bool(self.gpus) and (
+            self.min_free_vram_mb > 0.0 or len(set(self.gpus)) > 1
+        )
+
+        while True:
+            if self._sleeping:
+                raise RuntimeError("SimPoolManager is sleeping; call /pool/wake first")
+            if self._shutting_down:
+                raise asyncio.CancelledError("SimPoolManager is shutting down")
             if is_disconnected is not None and await is_disconnected():
                 raise asyncio.CancelledError(
                     "Client disconnected before acquiring worker"
                 )
-            try:
-                worker = await asyncio.wait_for(self._idle.get(), timeout=0.5)
-            except asyncio.TimeoutError:
-                continue
-            if not worker.alive or worker.proc.poll() is not None:
-                asyncio.create_task(self._replace_worker(worker))
-                continue
+
+            if self._idle.empty():
+                try:
+                    first = await asyncio.wait_for(self._idle.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    continue
+                if not first.alive or first.proc.poll() is not None:
+                    asyncio.create_task(self._replace_worker(first))
+                    continue
+                self._idle.put_nowait(first)
+
+            free_mib = (
+                await self._vram_monitor.get_free_mib()
+                if want_vram
+                else {}
+            )
+
             if is_disconnected is not None and await is_disconnected():
-                await self._idle.put(worker)
                 raise asyncio.CancelledError(
                     "Client disconnected upon acquiring worker"
                 )
-            return worker
+
+            # Atomically inspect all currently idle workers without yielding.
+            live_candidates: list[_WorkerHandle] = []
+            while not self._idle.empty():
+                cand = self._idle.get_nowait()
+                if not cand.alive or cand.proc.poll() is not None:
+                    asyncio.create_task(self._replace_worker(cand))
+                else:
+                    live_candidates.append(cand)
+
+            if not live_candidates:
+                continue
+
+            chosen: _WorkerHandle | None = None
+            has_gpu_telemetry = bool(free_mib) and any(
+                w.gpu is not None and w.gpu in free_mib for w in live_candidates
+            )
+
+            if has_gpu_telemetry:
+                def _eff_free(w: _WorkerHandle) -> float:
+                    if w.gpu is None or w.gpu not in free_mib:
+                        return float("inf")
+                    return free_mib[w.gpu] - self._pending_open_vram_mb.get(w.gpu, 0.0)
+
+                if self.min_free_vram_mb > 0.0:
+                    eligible = [
+                        w
+                        for w in live_candidates
+                        if w.gpu is None
+                        or w.gpu not in free_mib
+                        or _eff_free(w) >= self.min_free_vram_mb
+                    ]
+                else:
+                    eligible = live_candidates
+
+                if not eligible:
+                    for cand in live_candidates:
+                        self._idle.put_nowait(cand)
+                    now = time.monotonic()
+                    if vram_wait_start is None:
+                        vram_wait_start = now
+                        self._vram_waits += 1
+                    waited = now - vram_wait_start
+                    if waited >= self.open_vram_wait_timeout_s:
+                        snapshot = {
+                            g: round(
+                                free_mib[g] - self._pending_open_vram_mb.get(g, 0.0), 0
+                            )
+                            for g in sorted(free_mib)
+                        }
+                        raise SimPoolCapacityError(
+                            f"SimPoolManager({self.environment}) timed out after {waited:.1f}s "
+                            f"waiting for >= {self.min_free_vram_mb / 1024.0:.1f} GiB free VRAM "
+                            f"(effective_free_mib={snapshot})"
+                        )
+                    if now - last_wait_log >= 5.0:
+                        last_wait_log = now
+                        logger.warning(
+                            "SimPoolManager(%s) delaying open (waited %.1fs/%.1fs): "
+                            "all idle GPUs below %.1f GiB effective free VRAM",
+                            self.environment,
+                            waited,
+                            self.open_vram_wait_timeout_s,
+                            self.min_free_vram_mb / 1024.0,
+                        )
+                    self._vram_monitor.invalidate()
+                    await self._sleep_cancellable(0.5, is_disconnected)
+                    continue
+
+                # Prefer GPUs not in avoid_gpus and with highest effective free VRAM.
+                chosen = max(
+                    eligible,
+                    key=lambda w: (
+                        0 if (w.gpu is not None and w.gpu in avoid) else 1,
+                        _eff_free(w),
+                    ),
+                )
+            else:
+                non_avoid = [
+                    w for w in live_candidates if w.gpu is None or w.gpu not in avoid
+                ]
+                chosen = non_avoid[0] if non_avoid else live_candidates[0]
+
+            for cand in live_candidates:
+                if cand is not chosen:
+                    self._idle.put_nowait(cand)
+
+            reserved_mb = 0.0
+            if chosen.gpu is not None and self.open_est_vram_mb > 0.0:
+                reserved_mb = self.open_est_vram_mb
+                self._pending_open_vram_mb[chosen.gpu] = (
+                    self._pending_open_vram_mb.get(chosen.gpu, 0.0) + reserved_mb
+                )
+            return chosen, reserved_mb
+
+    def _release_open_vram_reservation(
+        self, gpu: int | None, reserved_mb: float
+    ) -> None:
+        if gpu is None or reserved_mb <= 0.0:
+            return
+        cur = self._pending_open_vram_mb.get(gpu, 0.0) - reserved_mb
+        if cur <= 1e-6:
+            self._pending_open_vram_mb.pop(gpu, None)
+        else:
+            self._pending_open_vram_mb[gpu] = cur
 
     async def open_session(
         self, req: dict[str, Any], *, is_disconnected=None
     ) -> dict[str, Any]:
         if self._sleeping:
             raise RuntimeError("SimPoolManager is sleeping; call /pool/wake first")
-        worker = await self._acquire_idle_worker(is_disconnected)
-        sid = uuid4().hex
-        cohort_id = req.get("cohort_id")
-        self._sessions[sid] = worker
-        self._session_cohorts[sid] = cohort_id
-        try:
-            result = await worker.rpc({"op": "open", **req})
-            if sid not in self._sessions or worker.replaced:
-                raise asyncio.CancelledError("Session closed during open")
-            if is_disconnected is not None and await is_disconnected():
-                await self.close_session(sid)
-                raise asyncio.CancelledError("Client disconnected during open")
-            return {"session_id": sid, **result}
-        except asyncio.CancelledError:
-            self._sessions.pop(sid, None)
-            self._session_cohorts.pop(sid, None)
-            asyncio.create_task(self._replace_worker(worker))
-            raise
-        except Exception:
-            self._sessions.pop(sid, None)
-            self._session_cohorts.pop(sid, None)
-            if not worker.replaced and worker.alive and worker.proc.poll() is None:
+        avoid_gpus: set[int] = set()
+        for attempt in range(self.open_oom_retries + 1):
+            worker, reserved_mb = await self._acquire_idle_worker(
+                is_disconnected, avoid_gpus=avoid_gpus
+            )
+            sid = uuid4().hex
+            cohort_id = req.get("cohort_id")
+            self._sessions[sid] = worker
+            self._session_cohorts[sid] = cohort_id
+            try:
                 try:
-                    await worker.rpc({"op": "close"})
-                    if not worker.replaced and worker.alive:
-                        await self._idle.put(worker)
-                except Exception:
-                    asyncio.create_task(self._replace_worker(worker))
-            else:
+                    result = await worker.rpc({"op": "open", **req})
+                finally:
+                    self._release_open_vram_reservation(worker.gpu, reserved_mb)
+                if sid not in self._sessions or worker.replaced:
+                    raise asyncio.CancelledError("Session closed during open")
+                if is_disconnected is not None and await is_disconnected():
+                    await self.close_session(sid)
+                    raise asyncio.CancelledError("Client disconnected during open")
+                return {"session_id": sid, **result}
+            except asyncio.CancelledError:
+                self._sessions.pop(sid, None)
+                self._session_cohorts.pop(sid, None)
                 asyncio.create_task(self._replace_worker(worker))
-            raise
+                raise
+            except Exception as exc:
+                self._sessions.pop(sid, None)
+                self._session_cohorts.pop(sid, None)
+                if is_oom_or_crash_error(exc, worker):
+                    # Immediately kill + respawn OOM/crashed worker to free GPU memory.
+                    asyncio.create_task(self._replace_worker(worker))
+                    self._vram_monitor.invalidate()
+                    if worker.gpu is not None:
+                        avoid_gpus.add(worker.gpu)
+                    if attempt < self.open_oom_retries:
+                        self._oom_retries += 1
+                        delay = (
+                            min(self.open_oom_backoff_s * (2**attempt), 30.0)
+                            * random.uniform(0.8, 1.2)
+                            if self.open_oom_backoff_s > 0.0
+                            else 0.0
+                        )
+                        logger.warning(
+                            "SimPoolManager(%s) open hit OOM/crash on GPU %s "
+                            "(attempt %d/%d); recycling worker and retrying in %.1fs: %s",
+                            self.environment,
+                            worker.gpu,
+                            attempt + 1,
+                            self.open_oom_retries + 1,
+                            delay,
+                            exc,
+                        )
+                        await self._sleep_cancellable(delay, is_disconnected)
+                        continue
+                    self._oom_failures += 1
+                    raise SimPoolCapacityError(
+                        f"SimPoolManager({self.environment}) open failed after "
+                        f"{self.open_oom_retries + 1} attempts due to GPU OOM/crash: {exc}"
+                    ) from exc
+
+                if not worker.replaced and worker.alive and worker.proc.poll() is None:
+                    try:
+                        await worker.rpc({"op": "close"})
+                        if not worker.replaced and worker.alive:
+                            await self._idle.put(worker)
+                    except Exception:
+                        asyncio.create_task(self._replace_worker(worker))
+                else:
+                    asyncio.create_task(self._replace_worker(worker))
+                raise
+        raise AssertionError("unreachable")
 
     async def execute(
         self, sid: str, name: str, arguments: dict[str, Any]
@@ -896,7 +1309,22 @@ class SimPoolManager:
         worker = self._sessions.get(sid)
         if worker is None:
             raise KeyError(f"Unknown session {sid}")
-        return await worker.rpc({"op": "execute", "name": name, "arguments": arguments})
+        try:
+            return await worker.rpc(
+                {"op": "execute", "name": name, "arguments": arguments}
+            )
+        except Exception as exc:
+            if is_oom_or_crash_error(exc, worker):
+                self._sessions.pop(sid, None)
+                self._session_cohorts.pop(sid, None)
+                self._oom_failures += 1
+                self._vram_monitor.invalidate()
+                asyncio.create_task(self._replace_worker(worker))
+                raise SimPoolCapacityError(
+                    f"SimPoolManager({self.environment}) worker OOM/crash during "
+                    f"execute on GPU {worker.gpu}: {exc}"
+                ) from exc
+            raise
 
     async def close_cohort(self, cohort_id: str) -> dict[str, Any]:
         sids = [
@@ -1000,10 +1428,14 @@ class SimPoolManager:
             "active_sessions": len(self._sessions),
             "sleepable": self.sleepable,
             "sleeping": self._sleeping,
+            "vram_waits": self._vram_waits,
+            "oom_retries": self._oom_retries,
+            "oom_failures": self._oom_failures,
         }
 
     async def shutdown(self) -> None:
         self._shutting_down = True
+        self._vram_monitor.shutdown()
         for worker in list(self._workers):
             worker.kill()
         self._workers.clear()
@@ -1058,6 +1490,8 @@ def create_app(manager: SimPoolManager) -> FastAPI:
             )
         except asyncio.CancelledError:
             raise HTTPException(status_code=499, detail="Client disconnected")
+        except SimPoolCapacityError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -1071,6 +1505,8 @@ def create_app(manager: SimPoolManager) -> FastAPI:
             result = await manager.execute(session_id, req.name, req.arguments)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except SimPoolCapacityError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -1113,15 +1549,19 @@ class SimPoolRouter:
         environment: str,
         backends: Sequence[str],
         request_timeout_s: float = 1800.0,
+        failover_cooldown_s: float = 10.0,
     ) -> None:
         if not backends:
             raise ValueError("SimPoolRouter requires at least one backend URL")
         self.environment = environment
         self.backends = [url.rstrip("/") for url in backends]
         self.request_timeout_s = request_timeout_s
+        self.failover_cooldown_s = max(0.0, float(failover_cooldown_s))
         self._client: Any = None
         self._capacity: dict[str, int] = dict.fromkeys(self.backends, 1)
         self._reserved: dict[str, int] = dict.fromkeys(self.backends, 0)
+        self._cooldown_until: dict[str, float] = dict.fromkeys(self.backends, 0.0)
+        self._failovers = 0
         self._sessions: dict[str, tuple[str, str | None]] = {}
 
     async def start(self) -> None:
@@ -1183,65 +1623,114 @@ class SimPoolRouter:
             "active_sessions": sum(int(r.get("active_sessions", 0)) for r in rows),
             "sleepable": any(bool(r.get("sleepable")) for r in rows),
             "sleeping": any(bool(r.get("sleeping")) for r in rows),
+            "failovers": self._failovers,
             "backends": rows,
         }
 
-    def _pick_backend(self) -> str:
-        def _key(url: str) -> tuple[int, float, int]:
+    def _pick_backend(self, exclude: set[str] | None = None) -> str:
+        now = time.monotonic()
+        candidates = (
+            [u for u in self.backends if u not in exclude]
+            if exclude
+            else self.backends
+        )
+
+        def _key(url: str) -> tuple[int, int, float, int]:
+            in_cooldown = 1 if now < self._cooldown_until.get(url, 0.0) else 0
             cap = max(self._capacity.get(url, 1), 1)
             res = self._reserved.get(url, 0)
             full = 1 if res >= cap else 0
-            return (full, res / cap, res)
+            return (in_cooldown, full, res / cap, res)
 
-        return min(self.backends, key=_key)
+        return min(candidates, key=_key)
 
     async def open_session(
         self, payload: dict[str, Any], *, is_disconnected=None
     ) -> dict[str, Any]:
         assert self._client is not None
-        backend = self._pick_backend()
-        self._reserved[backend] += 1
-        pending = asyncio.create_task(
-            self._client.post(f"{backend}/sessions/open", json=payload)
-        )
-        try:
+        tried: set[str] = set()
+        last_exc: HTTPException | None = None
+
+        while len(tried) < len(self.backends):
+            backend = self._pick_backend(exclude=tried)
+            tried.add(backend)
+            self._reserved[backend] += 1
+            pending = asyncio.create_task(
+                self._client.post(f"{backend}/sessions/open", json=payload)
+            )
+            failover_reason: str | None = None
             try:
-                while is_disconnected is not None and not pending.done():
-                    await asyncio.wait({pending}, timeout=0.25)
-                    if (
-                        not pending.done()
-                        and await is_disconnected()
-                        and not pending.done()
-                    ):
-                        raise HTTPException(499, "Client disconnected during open")
-                resp = await pending
-            except httpx.TransportError as exc:
+                try:
+                    while is_disconnected is not None and not pending.done():
+                        await asyncio.wait({pending}, timeout=0.25)
+                        if (
+                            not pending.done()
+                            and await is_disconnected()
+                            and not pending.done()
+                        ):
+                            raise HTTPException(499, "Client disconnected during open")
+                    resp = await pending
+                except httpx.TransportError as exc:
+                    logger.warning(
+                        "SimPoolRouter(%s) transport error opening session on %s: %s",
+                        self.environment,
+                        backend,
+                        exc,
+                    )
+                    last_exc = HTTPException(
+                        status_code=503,
+                        detail=f"Backend {backend} transport error on open: {exc}",
+                    )
+                    failover_reason = f"transport error: {exc}"
+                else:
+                    if resp.status_code >= 400:
+                        if _is_retryable_open_http_error(resp.status_code, resp.text):
+                            last_exc = HTTPException(
+                                status_code=resp.status_code, detail=resp.text
+                            )
+                            failover_reason = f"HTTP {resp.status_code}"
+                        else:
+                            raise HTTPException(
+                                status_code=resp.status_code, detail=resp.text
+                            )
+                    else:
+                        data = resp.json()
+                        sid = str(data["session_id"])
+                        if is_disconnected is not None and await is_disconnected():
+                            await self._client.post(
+                                f"{backend}/sessions/{sid}/close", json={}
+                            )
+                            raise HTTPException(499, "Client disconnected during open")
+                        self._sessions[sid] = (backend, payload.get("cohort_id"))
+                        return data
+            except BaseException:
+                self._reserved[backend] = max(0, self._reserved[backend] - 1)
+                raise
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+
+            # Retryable backend failure: release reservation, cool down backend, failover.
+            self._reserved[backend] = max(0, self._reserved[backend] - 1)
+            if self.failover_cooldown_s > 0.0:
+                self._cooldown_until[backend] = (
+                    time.monotonic() + self.failover_cooldown_s
+                )
+            if len(tried) < len(self.backends):
+                self._failovers += 1
                 logger.warning(
-                    "SimPoolRouter(%s) transport error opening session on %s: %s",
+                    "SimPoolRouter(%s) failing over open from %s (%s) to another backend",
                     self.environment,
                     backend,
-                    exc,
+                    failover_reason,
                 )
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Backend {backend} transport error on open: {exc}",
-                ) from exc
-            if resp.status_code >= 400:
-                raise HTTPException(status_code=resp.status_code, detail=resp.text)
-            data = resp.json()
-            sid = str(data["session_id"])
-            if is_disconnected is not None and await is_disconnected():
-                await self._client.post(f"{backend}/sessions/{sid}/close", json={})
-                raise HTTPException(499, "Client disconnected during open")
-            self._sessions[sid] = (backend, payload.get("cohort_id"))
-            return data
-        except BaseException:
-            self._reserved[backend] = max(0, self._reserved[backend] - 1)
-            raise
-        finally:
-            if not pending.done():
-                pending.cancel()
-                await asyncio.gather(pending, return_exceptions=True)
+                continue
+            assert last_exc is not None
+            raise last_exc
+
+        assert last_exc is not None
+        raise last_exc
 
     async def execute(
         self, session_id: str, raw_body: bytes, accept: str
@@ -1444,6 +1933,11 @@ def main() -> None:
     p_serve.add_argument("--max-episodes-per-worker", type=int, default=30)
     p_serve.add_argument("--sleepable", action="store_true")
     p_serve.add_argument("--max-concurrent-spawns", type=int, default=16)
+    p_serve.add_argument("--min-free-vram-gb", type=float, default=None)
+    p_serve.add_argument("--open-est-vram-gb", type=float, default=None)
+    p_serve.add_argument("--open-vram-wait-timeout-s", type=float, default=60.0)
+    p_serve.add_argument("--open-oom-retries", type=int, default=3)
+    p_serve.add_argument("--open-oom-backoff-s", type=float, default=3.0)
     p_serve.add_argument("--log-dir", type=Path, default=None)
 
     p_router = sub.add_parser(
@@ -1458,6 +1952,7 @@ def main() -> None:
     p_router.add_argument("--port", type=int, required=True)
     p_router.add_argument("--backends", nargs="+", required=True)
     p_router.add_argument("--request-timeout-s", type=float, default=1800.0)
+    p_router.add_argument("--failover-cooldown-s", type=float, default=10.0)
 
     p_worker = sub.add_parser("worker", help="Internal persistent GPU worker process")
     p_worker.add_argument(
@@ -1483,6 +1978,7 @@ def main() -> None:
             environment=args.env,
             backends=args.backends,
             request_timeout_s=args.request_timeout_s,
+            failover_cooldown_s=args.failover_cooldown_s,
         )
         app = create_router_app(router)
         uvicorn.run(
@@ -1512,6 +2008,11 @@ def main() -> None:
         max_episodes_per_worker=args.max_episodes_per_worker,
         sleepable=args.sleepable,
         max_concurrent_spawns=args.max_concurrent_spawns,
+        min_free_vram_gb=args.min_free_vram_gb,
+        open_est_vram_gb=args.open_est_vram_gb,
+        open_vram_wait_timeout_s=args.open_vram_wait_timeout_s,
+        open_oom_retries=args.open_oom_retries,
+        open_oom_backoff_s=args.open_oom_backoff_s,
         log_dir=args.log_dir,
     )
     app = create_app(manager)

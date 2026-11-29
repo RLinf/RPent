@@ -235,6 +235,16 @@ def main() -> None:
                 cmd.extend(["--assets-path", str(sim_cfg["assets_path"])])
             if sim_cfg.get("libero_type"):
                 cmd.extend(["--libero-type", str(sim_cfg["libero_type"])])
+            if sim_cfg.get("min_free_vram_gb") is not None:
+                cmd.extend(["--min-free-vram-gb", str(float(sim_cfg["min_free_vram_gb"]))])
+            if sim_cfg.get("open_est_vram_gb") is not None:
+                cmd.extend(["--open-est-vram-gb", str(float(sim_cfg["open_est_vram_gb"]))])
+            if sim_cfg.get("open_vram_wait_timeout_s") is not None:
+                cmd.extend(["--open-vram-wait-timeout-s", str(float(sim_cfg["open_vram_wait_timeout_s"]))])
+            if sim_cfg.get("open_oom_retries") is not None:
+                cmd.extend(["--open-oom-retries", str(int(sim_cfg["open_oom_retries"]))])
+            if sim_cfg.get("open_oom_backoff_s") is not None:
+                cmd.extend(["--open-oom-backoff-s", str(float(sim_cfg["open_oom_backoff_s"]))])
             proc = _spawn(f"pool_{sim_name}", cmd, log_dir, sim_env)
             procs.append((f"pool_{sim_name}", proc))
             sim_procs.append((sim_name, f"http://{sim_host}:{port}", proc))
@@ -266,6 +276,8 @@ def main() -> None:
                 str(port),
                 "--request-timeout-s",
                 str(float(router_cfg.get("request_timeout_s", 1800.0))),
+                "--failover-cooldown-s",
+                str(float(router_cfg.get("failover_cooldown_s", 10.0))),
                 "--backends",
                 *(str(b) for b in router_cfg["backends"]),
             ]
