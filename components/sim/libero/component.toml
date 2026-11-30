@@ -1,0 +1,14 @@
+schema = 2
+name = "sim-libero"
+probe = "components.sim.libero"
+python = ">=3.10,<3.13"
+# MuJoCo 3.4+ breaks LIBERO settling (https://github.com/RLinf/RLinf/issues/1460).
+requires = ["infra-rlinf"]
+# Incompatible MuJoCo/Torch/Isaac Sim stacks; LIBERO-plus replaces these packages.
+env_conflicts = ["sim-robotwin", "sim-robodojo", "sim-libero_plus"]
+
+dependencies = [
+  "rpent-libero @ git+https://github.com/RLinf/LIBERO.git@rpent",
+  "rpent-liberopro @ git+https://github.com/RLinf/LIBERO-PRO.git@rpent",
+  "mujoco==3.3.0",
+]
