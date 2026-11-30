@@ -83,7 +83,7 @@ API 规划器（直接调用模型 API）
 
 使用自定义服务时，设置表中的地址变量，或在检查和运行命令中都添加 ``--base-url``。两者同时设置时，以 ``--base-url`` 为准。
 
-如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。解说子智能体仍会接收图像，必须使用支持图像的模型。
+如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。启用解说子智能体后，它仍会接收图像，因此所用模型必须支持图像输入。
 
 .. _planner-claude-code:
 
@@ -354,25 +354,28 @@ Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提
 解说机器人画面
 --------------
 
-使用 ``api``、``claude_code`` 或 ``codex`` 时，可以让子智能体在后台解说机器人画面。它与主规划器共用模型、凭据和服务地址。以下示例假设已配置 LIBERO 环境和 Claude 认证，且所用模型支持图像输入。请在两个终端中激活项目环境，并在 RPent 仓库根目录运行命令。
+使用 ``api``、``claude_code`` 或 ``codex`` 时，可以让子智能体在后台解说机器人画面。它与主规划器共用模型、凭据和服务地址。以下示例假设已配置 LIBERO 环境和 Claude 认证，且所用模型支持图像输入。请在 RPent 仓库根目录运行以下命令。
 
-1. 安装可选的 Edge TTS 依赖，再启动语音合成服务并保持运行。默认语音需要联网合成。
-
-   .. code-block:: bash
-
-      uv pip install edge-tts
-      python -m toolkits.narration.server
-
-2. 另开一个终端，注册语音合成工具和解说子智能体：
+1. 在独立环境中安装语音组件，再启动服务并保持运行。默认的 Edge TTS 语音需要联网合成。
 
    .. code-block:: bash
 
+      ./rpent-install.sh install tool-narration --venv .venv-narration
+      .venv-narration/bin/python -m components.tools.narration.server
+
+2. 另开一个终端，激活 LIBERO 环境，再注册语音合成工具和解说子智能体：
+
+   .. code-block:: bash
+
+      source .venv-libero/bin/activate
       rpent --robot libero --suite libero_goal_task --task 1 --seed 0 \
         --planner claude_code --tui --subagent narrator \
-        --mcp-config toolkits/narration/mcp.example.yaml
+        --mcp-config components/tools/narration/mcp.example.yaml
 
    在输入框的任务指令末尾添加“执行任务时请用中文解说机器人画面”并提交。主智能体收到请求后启动解说。子智能体每轮读取最新画面，将一句简短的中文描述交给 ``tts__synthesize``。服务把 MP3 文件写入服务所在机器的 ``logs/narration/`` 目录，不会自动播放。
 
-使用 ``api`` 时，RPent 会在主智能体本轮运行结束或被取消后停止解说；后续交互中若仍需解说，可再次要求主智能体启动。使用 ``claude_code`` 和 ``codex`` 时，RPent 依赖各自的 SDK 管理后台子智能体，并在 SDK 会话关闭时进行清理。
+使用 ``api`` 时，RPent 会在主智能体本轮运行结束或被取消后停止解说；后续交互中若仍需解说，可再次要求主智能体启动。使用 ``claude_code`` 和 ``codex`` 时，RPent 依赖各自的 SDK 管理后台子智能体，并在 SDK 会话关闭后清理。
+
+解说子智能体与主智能体共用任务的 ``--max-turns`` 额度，观测和语音合成等 RPent 工具调用都会计数。
 
 示例使用默认设置 ``sync_with_robot: false``，因此语音合成不会触发额外的机器人观测。如果合成尚未完成，同一工具包上的机器人动作仍需等待。调度和超时设置见 :ref:`external-mcp-servers`。

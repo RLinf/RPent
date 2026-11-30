@@ -9,7 +9,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Run with python -m toolkits.narration.server from the RPent checkout."""
+"""Run with python -m components.tools.narration.server from the RPent checkout."""
 
 import argparse
 import asyncio

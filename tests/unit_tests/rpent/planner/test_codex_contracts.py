@@ -1285,7 +1285,7 @@ def test_response_count_ignores_items_and_duplicate_usage():
 
 
 def test_recorder_renders_subagent_tool_calls_and_activity() -> None:
-    recorder = codex_module._Recorder(max_turns=3, dashboard_events=RecordingSink())
+    recorder = codex_module._Recorder(dashboard_events=RecordingSink())
 
     rendered = recorder.observe(
         {
@@ -1323,7 +1323,7 @@ def test_recorder_renders_subagent_tool_calls_and_activity() -> None:
 
 
 def test_recorder_ignores_subagent_token_usage() -> None:
-    recorder = codex_module._Recorder(max_turns=3, dashboard_events=RecordingSink())
+    recorder = codex_module._Recorder(dashboard_events=RecordingSink())
     recorder.main_thread_id = "main"
     child_usage = {
         "method": "thread/tokenUsage/updated",
@@ -1344,7 +1344,7 @@ def test_recorder_ignores_subagent_token_usage() -> None:
         },
     }
 
-    assert "turn 1/3" in recorder.observe(main_usage)
+    assert "model response 1" in recorder.observe(main_usage)
     assert recorder.turns == 1
 
 

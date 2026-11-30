@@ -1930,7 +1930,8 @@ def test_background_narrator_isolated_idempotent_and_cancelled(tmp_path):
     assert starts == ["scene_narrator started.", "scene_narrator is already running."]
     assert child_prompts == ["Start narrating the scene."]
     assert child_stopped.is_set()
-    assert result.stats["turns_used"] == 3
+    # Launching the SDK child does not execute an RPent tool; only finish counts.
+    assert result.stats["turns_used"] == 1
     calls = [
         call for record in toolkit.state.planner_records() for call in record.tool_calls
     ]
@@ -1940,6 +1941,58 @@ def test_background_narrator_isolated_idempotent_and_cancelled(tmp_path):
         ("finish", "completed"),
     ]
     assert calls[0].feedback.data["return_value"] == starts[0]
+
+
+def test_narrator_stops_at_shared_tool_budget(tmp_path):
+    stopped = asyncio.Event()
+
+    class NarrationEvents(Events):
+        def emit(self, event):
+            super().emit(event)
+            if isinstance(event, TranscriptEvent) and event.payload.get("text") == (
+                "[scene_narrator] stopped"
+            ):
+                stopped.set()
+
+    events = NarrationEvents()
+    toolkit = RobotToolkit(events)
+    executed = []
+    toolkit.register(
+        "view_env_state", lambda: executed.append("view_env_state") or ToolResult()
+    )
+    toolkit.register(
+        "tts__synthesize", lambda: executed.append("tts__synthesize") or ToolResult()
+    )
+    child_requests = 0
+    main_requests = 0
+
+    async def narrator_stream(messages, info):
+        nonlocal child_requests
+        child_requests += 1
+        yield tool("view_env_state" if child_requests == 1 else "tts__synthesize")
+
+    async def main_stream(messages, info):
+        nonlocal main_requests
+        main_requests += 1
+        if main_requests == 1:
+            yield tool("start_scene_narrator")
+        else:
+            await asyncio.wait_for(stopped.wait(), timeout=2)
+            yield finish()
+
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=main_stream),
+        toolkit,
+        events,
+        subagent_name="narrator",
+        subagent_model=FunctionModel(stream_function=narrator_stream),
+        max_turns=2,
+    )
+    assert result.error is None and result.stop_reason == "tool_limit"
+    assert result.stats["turns_used"] == 2 and result.finish_result is None
+    assert stopped.is_set() and child_requests == 2
+    assert executed == ["view_env_state", "tts__synthesize"]
 
 
 def test_narrator_stop_finishes_child_cleanup_before_reraising_outer_cancel():

@@ -237,11 +237,9 @@ def test_narrator_uses_the_rpent_bridge_and_selected_model(tmp_path, override):
         subagent_model=override,
     )
     toolkit = FakeToolkit()
-    toolkit._tools += tuple(
-        replace(toolkit.inspect_scene, name=name)
-        for name in ("read_image", "tts__synthesize", "tts__preview_synthesize")
-    )
-    options = planner._build_options(claude_agent_sdk, toolkit=toolkit, max_turns=4)
+    for name in ("read_image", "tts__synthesize", "tts__preview_synthesize"):
+        toolkit.add_tool(replace(toolkit.inspect_scene, name=name))
+    options = planner._build_options(claude_agent_sdk, toolkit=toolkit)
 
     assert set(options.mcp_servers) == {"rpent"}
     assert "Agent" in options.tools and "Agent" in options.allowed_tools
@@ -266,9 +264,9 @@ def test_narrator_requires_registered_observation_and_speech_tools(
         subagent_name="narrator",
     )
     toolkit = FakeToolkit()
-    toolkit._tools += (replace(toolkit.inspect_scene, name=available),)
+    toolkit.add_tool(replace(toolkit.inspect_scene, name=available))
     with pytest.raises(ValueError, match=missing):
-        planner._build_options(claude_agent_sdk, toolkit=toolkit, max_turns=4)
+        planner._build_options(claude_agent_sdk, toolkit=toolkit)
 
 
 def test_in_process_mcp_bridge_maps_schema_dispatch_and_errors() -> None:

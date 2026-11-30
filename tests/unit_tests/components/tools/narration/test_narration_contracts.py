@@ -22,8 +22,8 @@ import pytest
 from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from toolkits.narration.server import build_server, main
-from toolkits.narration.tts_client import EdgeTtsClient, decode_audio
+from components.tools.narration.server import build_server, main
+from components.tools.narration.tts_client import EdgeTtsClient, decode_audio
 
 
 def wav_bytes() -> bytes:
@@ -214,10 +214,10 @@ def test_missing_edge_package_fails_before_mcp_server_starts(monkeypatch, capsys
     monkeypatch.setitem(sys.modules, "edge_tts", None)
     monkeypatch.setattr(sys, "argv", ["server"])
     monkeypatch.setattr(
-        "toolkits.narration.server.build_server",
+        "components.tools.narration.server.build_server",
         lambda **kwargs: pytest.fail("must check edge dependency before serving"),
     )
     with pytest.raises(SystemExit) as error:
         main()
     assert error.value.code == 2
-    assert "pip install edge-tts" in capsys.readouterr().err
+    assert "install tool-narration" in capsys.readouterr().err

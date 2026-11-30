@@ -78,6 +78,22 @@ def test_documented_multi_component_and_variant_installs_resolve(catalog):
     assert sim_robodojo.overrides
 
 
+def test_narration_install_supplies_speech_backends_without_planner(catalog):
+    from packaging.requirements import Requirement
+
+    resolution = resolve(
+        ["tool-narration"],
+        catalog,
+        core_dependencies=read_core_dependencies(catalog.root),
+        planner_dependencies=read_planner_dependencies(catalog.root),
+    )
+    assert resolution.ok, resolution.errors
+    assert not resolution.uses_planner
+    names = {Requirement(dep).name for dep in resolution.dependencies()}
+    assert {"edge-tts", "mcp", "httpx"} <= names
+    assert all(component.kind == "tool" for component in resolution.components.values())
+
+
 @pytest.mark.parametrize(
     "targets",
     [

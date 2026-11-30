@@ -30,14 +30,14 @@ from mcp.server.fastmcp import FastMCP
 from pydantic_ai import BinaryContent, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
+from components.tools.narration.server import build_server
+from components.tools.narration.tts_client import OvosTtsClient
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.planner.api_loop import ApiAgentLoop
 from rpent.session import EnvState
 from rpent.tools.common import CommonTools
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.mcp_servers import load_mcp_config
-from toolkits.narration.server import build_server
-from toolkits.narration.tts_client import OvosTtsClient
 
 
 @contextmanager

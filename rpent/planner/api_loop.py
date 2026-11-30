@@ -627,7 +627,10 @@ class ApiSubAgent(AbstractCapability):
             raise asyncio.CancelledError
 
     async def before_node_run(self, ctx: RunContext, *, node: AgentNode) -> AgentNode:
-        if self._recorder.stopping.is_set():
+        if (
+            self._recorder.stopping.is_set()
+            or self._recorder.toolkit.tool_limit_reached
+        ):
             # Dashboard drains physical tools before sending the SDK interrupt.
             # A cancelled tool result must not trigger another model request.
             ctx.cancel()
@@ -646,6 +649,8 @@ class ApiSubAgent(AbstractCapability):
             raise
         except RunCancelled:
             pass
+        except ToolLimitExceeded:
+            self._emit("tool budget reached")
         except UsageLimitExceeded:
             logger.info(
                 "%s reached its %d-request budget",

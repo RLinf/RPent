@@ -27,6 +27,8 @@ import httpx
 from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
 
+from rpent.install.require import require
+
 MAX_AUDIO_BYTES = 32 * 1024 * 1024
 
 
@@ -117,14 +119,7 @@ class EdgeTtsClient:
         volume: str | None = None,
         timeout: float = 60,
     ) -> None:
-        try:
-            from edge_tts import Communicate
-        except ImportError as exc:
-            raise ImportError(
-                "the edge backend requires edge-tts; install it with `pip install edge-tts`"
-            ) from exc
-
-        self._communicate = Communicate
+        self._communicate = require("tool-narration", "edge_tts").Communicate
         self.voice = voice
         self.rate = rate
         self.volume = volume
