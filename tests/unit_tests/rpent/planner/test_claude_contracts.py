@@ -856,7 +856,7 @@ def test_finish_uses_actual_tool_verdict(tmp_path, monkeypatch, verdict, name):
             """Execute a Python cell."""
             return ToolResult(data=verdict)
 
-        toolkit._tools = (python,)
+        toolkit._tools = {"python": python}
         arguments = {"code": "robo.finish(status='success', summary='model claim')"}
     continued = []
 

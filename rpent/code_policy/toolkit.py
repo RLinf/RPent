@@ -158,6 +158,8 @@ class CodePolicyTools(Toolkit):
         input_dict: dict[str, Any],
         native: ToolResult,
         elapsed_s: float,
+        *,
+        preserve_result: bool,
     ) -> ToolResult:
         # Each primitive already captures and publishes its own observation.
         return native

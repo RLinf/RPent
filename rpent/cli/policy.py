@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any
 
 from rpent.code_policy.sandbox import bubblewrap
-from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.prompt.code_policy import code_policy_api_reference
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.tools import Toolkit
@@ -65,6 +64,8 @@ def planner_policy(
     if getattr(args, "policy_mode", "tools") != "code":
         yield toolkit, prompt_vars
         return
+
+    from rpent.code_policy.toolkit import CodePolicyTools
 
     policy = CodePolicyTools(
         toolkit,

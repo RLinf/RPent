@@ -892,7 +892,7 @@ def test_finish_uses_accepted_tool_result_over_requested_success(
 
 
 def test_python_without_a_result_does_not_finish_codex_session():
-    recorder = codex_module._Recorder(max_turns=2, dashboard_events=RecordingSink())
+    recorder = codex_module._Recorder(dashboard_events=RecordingSink())
     recorder.observe(
         {
             "method": "item/completed",

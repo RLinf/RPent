@@ -664,13 +664,14 @@ def test_no_am_skips_routing_and_history(
     args = _args("--am-backend", backend, "--am-endpoint", "http://model")
     args.no_am = True
     monkeypatch.setattr(
-        am_runtime, "select_am", lambda *a: pytest.fail("action model resolved")
+        runtime, "select_am", lambda *a: pytest.fail("action model resolved")
     )
-    _, runtime = robot_spec._init_runtime(
+    _, runtime_kwargs = robot_spec._init_runtime(
         args, tmp_path, NullDashboardEventSink(), components
     )
-    assert {"env", "sam3_client"} <= runtime.keys()
-    assert runtime["vla_backend"] is None and "vla_client" not in runtime
+    assert {"env", "sam3_client"} <= runtime_kwargs.keys()
+    assert runtime_kwargs["vla_backend"] is None
+    assert "vla_client" not in runtime_kwargs
     assert [name for phase, name in events if phase == "spawn"] == ["env", "sam3"]
     assert ("vpp2_history", False) in events
 

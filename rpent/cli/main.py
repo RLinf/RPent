@@ -673,7 +673,8 @@ def main() -> int:
         interactive=args.tui,
     )
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
-    user_msg = robot_spec.prompts.render("user", variables=prompt_vars)
+    prompt_bundle = robot_spec.prompts
+    user_msg = prompt_bundle.render("user", variables=prompt_vars)
 
     operator_input = None
     if human_interactive_exploration:
