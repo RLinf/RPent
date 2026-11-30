@@ -17,13 +17,11 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 安装
 ----
 
-使用 ``--vlm`` 导出 VLM 样本只需 RPent 基础安装；使用 ``--vla`` 导出 VLA 数据集需要额外安装可选依赖 ``flywheel``\ （包含 LeRobot）。
+使用 ``--vlm`` 导出 VLM 样本只需包含规划器层的 RPent 环境（例如任意 ``robot-*`` 环境），不依赖 LeRobot；使用 ``--vla`` 导出 VLA 数据集需要包含 LeRobot 的 ``tool-flywheel`` 组件。
 
-以下示例使用 LIBERO-PRO。环境准备和仿真资源下载见 :doc:`../get_started/quickstart`，API 认证配置见 :doc:`configure_planner`。在 RPent 仓库根目录安装 LIBERO-PRO 与 VLA 导出依赖：
+以下示例使用 LIBERO-PRO。环境准备见 :doc:`../get_started/installation`，仿真资源下载见 :doc:`../get_started/quickstart`，API 认证配置见 :doc:`configure_planner`。``robot-libero`` 已包含 ``tool-flywheel``，按安装页安装的 LIBERO 环境同时支持 ``--vla`` 和 ``--vlm``。
 
-.. code-block:: bash
-
-   uv pip install -e ".[libero-pro,flywheel]"
+若只需在无仿真环境的机器上导出已有轨迹，可用 ``./rpent-install.sh install tool-flywheel --venv .venv-flywheel`` 创建仅含导出器的独立环境。
 
 采集轨迹
 --------

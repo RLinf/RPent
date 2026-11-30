@@ -27,18 +27,20 @@ Results below).
 Installation
 ------------
 
-Exporting VLM samples (``--vlm``) works with the base RPent installation.
-Exporting VLA datasets (``--vla``) requires the optional ``flywheel`` extra,
-which installs LeRobot.
+Exporting VLM samples (``--vlm``) works in any RPent environment that includes
+the planner layer (such as any ``robot-*`` environment) and does not require
+LeRobot. Exporting VLA datasets (``--vla``) requires the ``tool-flywheel``
+component, which installs LeRobot.
 
-The example below uses LIBERO-PRO. Follow :doc:`../get_started/quickstart` for
-environment setup and simulator assets, and :doc:`configure_planner` for API
-credentials. From the RPent repository root, install LIBERO-PRO with the
-optional VLA export dependencies:
+The example below uses LIBERO-PRO. Follow :doc:`../get_started/installation`
+for environment setup and :doc:`../get_started/quickstart` for simulator
+assets; configure API credentials in :doc:`configure_planner`. ``robot-libero``
+requires ``tool-flywheel``, so the LIBERO environment installed from the
+installation page already supports both ``--vla`` and ``--vlm``.
 
-.. code-block:: bash
-
-   uv pip install -e ".[libero-pro,flywheel]"
+To export existing trajectories without installing a simulator, create a
+standalone exporter environment with
+``./rpent-install.sh install tool-flywheel --venv .venv-flywheel``.
 
 Record a Trajectory
 -------------------
