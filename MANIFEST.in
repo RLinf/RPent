@@ -4,7 +4,7 @@ include pyproject.toml setup.py
 # the supported source install as well as the input of the core wheel.
 recursive-include rpent *.py *.toml *.html *.css *.js
 recursive-include robots *.py *.toml *.md *.yaml *.yml *.json *.txt *.cpp *.html
-recursive-include components *.py *.toml *.md *.yaml *.yml *.json *.txt
+recursive-include components *.py *.toml *.md *.yaml *.yml *.json *.txt *.ini
 # The test suite stays out: it reads repository files outside the packages
 # (workflows, skills), so it runs from a checkout rather than the sdist.
 # The bootstrap launcher the installation guide tells a fresh checkout to run.
