@@ -25,7 +25,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from robots.robolab.prompt_bundle import system_prompt, user_prompt
+from robots.robolab.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import add_am_args, select_am
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
@@ -73,7 +73,11 @@ def get_robot_spec() -> RobotSpec:
     return RobotSpec(
         name="robolab",
         supports_no_am=True,
-        prompts=PromptBundle(system=system_prompt, user=user_prompt),
+        prompts=PromptBundle(
+            system=system_prompt,
+            user=user_prompt,
+            code_system=code_system_prompt,
+        ),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,

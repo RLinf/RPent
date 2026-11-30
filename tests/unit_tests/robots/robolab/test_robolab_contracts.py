@@ -365,6 +365,17 @@ def test_code_policy_builds_robolab_toolkit_without_memory(tmp_path):
         "view_env_state",
     }
     assert toolkit.state.get(0).state["success"] is None
+    prompts = robolab_spec.get_robot_spec().prompts
+    variables = {**config.prompt_vars, "code_policy_api": ""}
+    prompt = prompts.render("system", variables=variables)
+    assert "external and wrist camera images" in prompt
+    assert "state.success" in prompt
+    assert "robo.pi05_act" in prompt
+    no_model_prompt = prompts.render(
+        "system", variables={**variables, "policy_backend": "none"}
+    )
+    assert "robo.execute_action" in no_model_prompt
+    assert "robo.pi05_act" not in no_model_prompt
 
 
 def test_policy_tool_executes_until_native_success_and_records_state(tmp_path):
