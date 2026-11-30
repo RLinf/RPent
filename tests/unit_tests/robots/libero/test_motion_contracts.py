@@ -29,6 +29,7 @@ class MotionEnv:
         self.terminated = False
         self.truncated = False
         self.terminal = terminal
+        self.last_obs = self.observation()
 
     def observation(self):
         return {"states": np.concatenate((self.xyz, np.zeros(5)))}
@@ -43,7 +44,8 @@ class MotionEnv:
         self.yaw += float(action[5]) * 0.1
         self.terminated = self.terminal == "terminated"
         self.truncated = self.terminal == "truncated"
-        return self.observation(), 0, self.terminated, self.truncated, {}
+        self.last_obs = self.observation()
+        return self.last_obs, 0, self.terminated, self.truncated, {}
 
 
 def primitives(env):
@@ -163,3 +165,23 @@ def test_yaw_projection_above_threshold_is_accepted():
     assert "error" not in result
     assert result["final_yaw_error_rad"] == 0.0
     assert not env.actions
+
+
+def test_standalone_libero_tool_spec_runs_without_primitives():
+    from components.tools.move_to import MoveRequest, run_move_to
+    from rpent.robots import get_tool_specs
+
+    env = MotionEnv()
+    spec = get_tool_specs("libero")["move_to"]
+    adapter = spec.bind_adapter(env=env)
+    outcome = run_move_to(
+        spec,
+        adapter,
+        MoveRequest(xyz=[0.05, 0.0, 0.0], target_yaw=0.3, gripper=1.0),
+    )
+
+    assert outcome.reached is True
+    assert outcome.status == "reached"
+    assert outcome.position_error_m is not None and outcome.position_error_m < 0.012
+    assert outcome.yaw_error_rad is not None and abs(outcome.yaw_error_rad) < 0.02
+    assert all(action[6] == 1.0 for action in env.actions)

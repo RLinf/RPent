@@ -18,12 +18,17 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from robots.robotwin.robot_spec import get_robot_spec, get_toolkit
+    from robots.robotwin.tool_spec import get_tool_specs
 
-__all__ = ["get_robot_spec", "get_toolkit"]
+__all__ = ["get_robot_spec", "get_tool_specs", "get_toolkit"]
 
 
 def __getattr__(name: str) -> Any:
     """Load runtime factories only when requested, keeping control imports light."""
+    if name == "get_tool_specs":
+        from robots.robotwin.tool_spec import get_tool_specs
+
+        return get_tool_specs
     if name in __all__:
         from robots.robotwin import robot_spec
 

@@ -365,17 +365,26 @@ class RoboTwinPrimitives:
         substeps: Annotated[int, Field(ge=0, json_schema_extra={"default": 25})] = 25,
     ) -> ToolResult:
         """Plan and move one arm to a world-frame xyz and wxyz orientation. The native planner returns qpos waypoints executed with fresh state."""
-        if int(substeps) < 0:
-            raise ValueError("substeps must be non-negative")
-        self._check_cancelled()
-        state = self.env.last_info["robot_state"]
-        if quat is None:
-            key = "left_eef_pose" if arm == "left" else "right_eef_pose"
-            quat = np.asarray(state[key], dtype=np.float64)[3:].tolist()
-        target = np.asarray([*xyz, *quat], dtype=np.float64)
-        planned = self.env.plan_arm_path(arm, target)
-        self._check_cancelled()
-        if planned["status"] != "Success" or planned.get("position") is None:
+        from components.tools.move_to import MoveRequest, run_move_to
+        from robots.robotwin.tool_spec import ROBOTWIN_MOVE_TO_SPEC
+
+        adapter = ROBOTWIN_MOVE_TO_SPEC.bind_adapter(
+            env=self.env,
+            check_cancelled=self._check_cancelled,
+            apply_updates=self.apply_qpos_updates,
+        )
+        outcome = run_move_to(
+            ROBOTWIN_MOVE_TO_SPEC,
+            adapter,
+            MoveRequest(
+                xyz=xyz,
+                arm=arm,
+                quat_wxyz=quat,
+                gripper=gripper,
+                substeps=substeps,
+            ),
+        )
+        if outcome.status == "plan_failed":
             return ToolResult(
                 data={
                     "completed": False,
@@ -383,40 +392,27 @@ class RoboTwinPrimitives:
                     "executed_steps": 0,
                     "stop_reason": "plan_failed",
                     "success": False,
-                    "plan_status": planned["status"],
+                    "plan_status": outcome.diagnostics["plan_status"],
                     "hint": "target may be unreachable or in collision",
                 }
             )
-        path = np.asarray(planned["position"], dtype=np.float64)
-        if substeps == 1:
-            path = path[-1:]
-        elif substeps >= 2 and len(path) > substeps:
-            indices = np.linspace(0, len(path) - 1, substeps).astype(int)
-            path = path[indices]
-        updates = [
-            {"arm": arm, "arm_qpos": waypoint, "gripper": gripper} for waypoint in path
-        ]
-        execution = self.apply_qpos_updates(updates)
-        executed = int(execution.get("executed_actions", 0))
+        execution = outcome.diagnostics["execution"]
+        executed = outcome.steps_used
         self.native_actions += executed
-        self._check_cancelled()
         status = execution["episode_status"]
-        final = self.env.last_info["robot_state"]
-        key = "left_eef_pose" if arm == "left" else "right_eef_pose"
-        final_pose = np.asarray(final[key], dtype=np.float64)
         return ToolResult(
             data={
                 **execution,
                 **self._completion(
-                    requested=len(updates), executed=executed, status=status
+                    requested=int(execution["requested_actions"]),
+                    executed=executed,
+                    status=status,
                 ),
                 "success": True,
-                "plan_status": planned["status"],
-                "waypoints": len(path),
-                "final_eef_xyz": final_pose[:3].tolist(),
-                "final_dist_m": float(
-                    np.linalg.norm(final_pose[:3] - np.asarray(xyz, dtype=np.float64))
-                ),
+                "plan_status": outcome.diagnostics["plan_status"],
+                "waypoints": outcome.waypoints,
+                "final_eef_xyz": outcome.final_xyz,
+                "final_dist_m": outcome.position_error_m,
             }
         )
 

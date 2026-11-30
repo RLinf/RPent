@@ -28,7 +28,7 @@ from components.sim.robotwin.contracts import (
     ROBOTWIN_CAMERA_NAMES,
     env_runtime_contract,
 )
-from rpent.robots import enumerate_robots, get_robot_spec
+from rpent.robots import enumerate_robots, get_robot_spec, get_tool_specs
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 
 EXPECTED_ROBOTS = (
@@ -360,3 +360,13 @@ def test_robotwin_runtime_contracts_contain_execution_critical_metadata() -> Non
         )["action_layouts"]
     )
     assert "mutated" not in vla_runtime_contract()["camera_order"]
+
+
+def test_get_tool_specs_discovers_migrated_and_unmigrated_robots() -> None:
+    from components.tools.move_to import MoveToSpec
+
+    assert isinstance(get_tool_specs("libero")["move_to"], MoveToSpec)
+    assert isinstance(get_tool_specs("robotwin")["move_to"], MoveToSpec)
+    assert get_tool_specs("robolab") == {}
+    with pytest.raises(ValueError, match="unknown robot"):
+        get_tool_specs("no_such_robot")

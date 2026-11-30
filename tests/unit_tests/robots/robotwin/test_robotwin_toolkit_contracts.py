@@ -694,3 +694,80 @@ def test_wam_executes_selected_control_and_refreshes_observation(action_type, di
     np.testing.assert_array_equal(
         calls[1].args[0]["robot_state"]["qpos_target14"], np.full(14, 3)
     )
+
+
+def _make_motion_env(*, plan_status: str = "Success"):
+    status = {"take_action_cnt": 0, "step_lim": 100, "eval_success": False}
+    state = {
+        "left_eef_pose": [0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0],
+        "right_eef_pose": [0.1, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0],
+        "qpos_target14": np.zeros(14, dtype=np.float64),
+    }
+    env = Mock(
+        terminated=False,
+        truncated=False,
+        last_info={"episode_status": status, "robot_state": state},
+    )
+    planned_targets: list[tuple[str, np.ndarray]] = []
+    executed_actions: list[np.ndarray] = []
+
+    def plan_arm_path(arm, target):
+        planned_targets.append((arm, np.asarray(target, dtype=np.float64)))
+        if plan_status != "Success":
+            return {"status": plan_status, "position": None}
+        return {
+            "status": "Success",
+            "position": np.linspace(0.0, 1.0, 10)[:, None] * np.ones((1, 6)),
+        }
+
+    def step(action, *, action_type):
+        assert action_type == "qpos"
+        executed_actions.append(np.asarray(action, dtype=np.float64).copy())
+        status["take_action_cnt"] += 1
+        state["qpos_target14"] = executed_actions[-1].copy()
+        arm, target = planned_targets[-1]
+        state[f"{arm}_eef_pose"] = target.tolist()
+        return {}, 0.0, False, False, {**env.last_info, "executed_actions": 1}
+
+    env.plan_arm_path.side_effect = plan_arm_path
+    env.step.side_effect = step
+    return env, executed_actions
+
+
+def test_robotwin_move_to_via_primitives_and_standalone_tool_spec():
+    from components.tools.move_to import MoveRequest, run_move_to
+    from rpent.robots import get_tool_specs
+
+    env, actions = _make_motion_env()
+    primitive = RoboTwinPrimitives(
+        env=env, model=Mock(), seed=0, check_cancelled=lambda: None
+    )
+    result = primitive.move_to(
+        arm="left", xyz=[0.2, -0.1, 0.6], gripper=0.4, substeps=4
+    ).data
+    assert result["success"] is True and result["waypoints"] == 4
+    assert result["final_dist_m"] == pytest.approx(0.0, abs=1e-9)
+    assert primitive.native_actions == 4 and all(
+        a[6] == pytest.approx(0.4) for a in actions
+    )
+
+    failed_env, failed_actions = _make_motion_env(plan_status="Failed")
+    failed = (
+        RoboTwinPrimitives(
+            env=failed_env, model=Mock(), seed=0, check_cancelled=lambda: None
+        )
+        .move_to(arm="right", xyz=[5.0, 0.0, 0.0])
+        .data
+    )
+    assert failed["success"] is False and failed["stop_reason"] == "plan_failed"
+    assert failed_actions == []
+
+    spec = get_tool_specs("robotwin")["move_to"]
+    standalone_env, standalone_actions = _make_motion_env()
+    outcome = run_move_to(
+        spec,
+        spec.bind_adapter(env=standalone_env),
+        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="right", gripper=0.8, substeps=3),
+    )
+    assert outcome.reached is True and outcome.waypoints == 3
+    assert all(a[13] == pytest.approx(0.8) for a in standalone_actions)
