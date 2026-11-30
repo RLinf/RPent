@@ -1495,16 +1495,25 @@ def test_reasoning_effort_reaches_openai_chat_request_body(tmp_path, effort):
     ]
 
 
-def test_api_executes_readonly_calls_concurrently(tmp_path):
+def test_api_executes_readonly_calls_concurrently(tmp_path, monkeypatch):
     from weakref import ref
 
     from rpent.session.env_capture import current_tool_call
+    from rpent.session.planner_capture import CapturingModel
 
     events = Events()
     toolkit = capturing_toolkit(tmp_path, events)
     rendezvous = threading.Barrier(2)
     completed = []
     captures = []
+    capture_model = None
+
+    def track_capture(*args, **kwargs):
+        nonlocal capture_model
+        capture_model = CapturingModel(*args, **kwargs)
+        return capture_model
+
+    monkeypatch.setattr("rpent.planner.api_loop.CapturingModel", track_capture)
 
     @declare_tool(readonly=True)
     def sense(label: str) -> ToolResult:
@@ -1524,7 +1533,9 @@ def test_api_executes_readonly_calls_concurrently(tmp_path):
                 "sense", {"label": "right"}, 1
             )
         else:
-            assert all(capture() is None for capture in captures)
+            # Workers can still hold their thread-local context after returning
+            # a result. The planner itself must drop both calls by this request.
+            assert not capture_model.calls
             yield finish()
 
     result, _, _ = solve(
@@ -1532,6 +1543,7 @@ def test_api_executes_readonly_calls_concurrently(tmp_path):
     )
     assert result.error is None
     assert sorted(completed) == ["left", "right"]
+    assert all(capture() is None for capture in captures)
     calls = toolkit.state.planner_records()[0].tool_calls
     assert [c.raw_result.data["data"]["label"] for c in calls] == ["left", "right"]
     assert all(c.status == "completed" for c in calls)
@@ -1840,15 +1852,22 @@ def test_image_reader_drains_before_capture_finishes_on_timeout(
     assert call.missing["feedback"].reason == "not_recorded"
 
 
-def test_interrupted_tool_arguments_are_retained_without_execution(tmp_path):
+def test_interrupted_tool_arguments_are_retained_without_execution(
+    tmp_path, monkeypatch
+):
     toolkit = capturing_toolkit(tmp_path)
+    timeout_s = 60
 
     async def stream(messages, info):
         yield {0: DeltaToolCall(name="observe", json_args='{ "position":')}
+        # Expire the real event-loop deadline after the partial call was read.
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+        monkeypatch.setattr(loop, "time", lambda: clock() + timeout_s + 1)
         await asyncio.sleep(5)
 
     result, _, _ = solve(
-        tmp_path, FunctionModel(stream_function=stream), toolkit, timeout_s=0.1
+        tmp_path, FunctionModel(stream_function=stream), toolkit, timeout_s=timeout_s
     )
     assert result.stop_reason == "timeout"
     assert exploration_handoff(result) == "recover"
