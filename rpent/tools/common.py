@@ -33,6 +33,12 @@ class CommonTools:
         self._memory = memory
         self._file_lock = threading.Lock()
 
+    @property
+    def _file_memory(self) -> MemoryManager:
+        if self._memory is None:
+            raise ValueError("File tools require task memory")
+        return self._memory
+
     @tool(readonly=True)
     def read_text_file(self, path: str, max_chars: int = 40000) -> ToolResult:
         """Read a UTF-8 text file. Use for past recipe JSONLs, audit JSONs, and memory files. Large files are truncated. Published memory is read-only. During exploration, you may write only to your current memory inbox. Memory for other robots is unavailable.
@@ -41,7 +47,8 @@ class CommonTools:
             path: Absolute or repo-relative path
             max_chars: Max chars (default 40000)
         """
-        resolved = self._memory.authorize_read(path)
+        memory = self._file_memory
+        resolved = memory.authorize_read(path)
         if not resolved.exists():
             return ToolResult(data={"error": f"file not found: {resolved}"})
         if resolved.is_dir():
@@ -53,7 +60,7 @@ class CommonTools:
             content = text[:max_chars] + (
                 f"\n\n[TRUNCATED — file is {len(text)} chars, showed first {max_chars}]"
             )
-        self._memory.record_read(resolved, content)
+        memory.record_read(resolved, content)
         return ToolResult(
             data={"path": str(resolved), "size": len(text), "content": content}
         )
@@ -61,7 +68,7 @@ class CommonTools:
     @tool(readonly=True)
     def write_text_file(self, path: str, content: str) -> ToolResult:
         """Write a UTF-8 text file (creates parent dirs). Use this to save the working recipe JSONL and the final audit JSON at the end of a successful run. Published memory is read-only. During exploration, you may write only to your current memory inbox. Memory for other robots is unavailable."""
-        resolved = self._memory.authorize_write(path)
+        resolved = self._file_memory.authorize_write(path)
         resolved.parent.mkdir(parents=True, exist_ok=True)
         with self._file_lock:
             resolved.write_text(content, encoding="utf-8")
@@ -76,7 +83,7 @@ class CommonTools:
         Args:
             path: Default: {{output_dir}}
         """
-        resolved, files = self._memory.list_directory(path or get_output_dir())
+        resolved, files = self._file_memory.list_directory(path or get_output_dir())
         if files is None:
             return ToolResult(data={"error": f"directory not found: {resolved}"})
         return ToolResult(
