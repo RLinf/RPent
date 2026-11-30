@@ -1,0 +1,22 @@
+schema = 2
+name = "sim-libero_plus"
+probe = "liberoplus"
+python = ">=3.10,<3.13"
+# LIBERO-plus fork (robosuite<1.5); reuses sim-libero/robot-libero code so ships no Python package.
+requires = ["infra-rlinf"]
+env_conflicts = [
+    "sim-libero",
+    "sim-robotwin",
+    "sim-robodojo",
+    "robot-franka",
+    "robot-dual_franka",
+    "robot-robotwin",
+]
+
+dependencies = [
+  "rlinf-liberoplus",
+  # MuJoCo 3.4+ changes LIBERO settling, misplacing objects and reducing
+  # task success; see https://github.com/RLinf/RLinf/issues/1460.
+  "mujoco==3.3.0",
+  "h5py",
+]
