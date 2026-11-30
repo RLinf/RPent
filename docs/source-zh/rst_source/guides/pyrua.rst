@@ -117,7 +117,7 @@ Python worker 启动失败时，先查看 ``worker.stderr.log`` 里的沙箱报�
 
 外部 MCP 工具名含连字符或以数字开头时，用 ``getattr(robo, name)`` 获取工具。例如，无需参数的 ``3d-dock__read-status`` 可用 ``getattr(robo, "3d-dock__read-status")()`` 调用。各工具支持的关键字参数见工具列表。
 
-后续代码片段可以复用 Python 变量。超时或取消会清空变量，并等待正在运行的机器人工具退出后再返回。已执行的动作仍然生效，继续前先检查机器人状态。
+后续代码片段可以复用 Python 变量。RPent 接受 ``robo.finish()`` 后会结束当前片段并清空变量。超时或取消也会清空变量，并等待正在运行的机器人工具退出。已执行的动作仍然生效，继续前先检查机器人状态。
 
 LIBERO-PRO 评测结果
 -------------------
@@ -134,7 +134,7 @@ PyRUA 模式在 LIBERO-PRO 的 800 个回合中成功了 663 个，成功率为 
 
    评测使用 API 规划器和 DeepSeek V4.1 Flash（``deepseek-v4.1-flash-1017``），推理强度为 high，不加载任务记忆。动作由 Pi0.5 执行，权重固定为 ``RLinf-Pi05-LIBERO-130-fullshot-SFT``。每回合最多规划 100 轮，每段 Python 代码限时 120 秒，最多调用 100 次机器人工具。
 
-   精确复跑还需原实验的 RPent 提交、Pi0.5 权重版本和回合超时设置。本页提供汇总结果。
+   本页报告评测汇总。精确复跑还需 RPent 提交、Pi0.5 权重版本和单回合超时设置，现有评测摘要未提供这些信息。
 
    .. list-table:: PyRUA 在 LIBERO-PRO 上的 800 回合评测
       :header-rows: 1

@@ -160,9 +160,10 @@ a leading digit. For a no-argument tool named ``3d-dock__read-status``,
 call ``getattr(robo, "3d-dock__read-status")()``. The tool reference lists
 the keyword arguments for each tool.
 
-Python variables carry over between cells. A timeout or cancellation discards
-them and waits for any active robot call to exit before returning. Check the
-robot state before continuing because completed actions remain in effect.
+Python variables carry over between cells. An accepted ``robo.finish()`` ends
+the cell and clears its variables. A timeout or cancellation also clears them
+and waits for any active robot call to exit. Check the robot state before
+continuing because completed actions remain in effect.
 
 LIBERO-PRO Evaluation
 ---------------------
@@ -191,8 +192,8 @@ PyRUA Mode succeeded in 663 of 800 LIBERO-PRO episodes (82.88%). See
    Runs allowed up to 100 planner turns.
    Each Python cell allowed 120 seconds and 100 robot tool calls.
 
-   An exact rerun requires the original RPent and checkpoint revisions and the
-   episode timeout. This summary provides aggregate results.
+   The evaluation summary reports aggregate results. It omits the RPent
+   commit, checkpoint revision, and episode timeout needed for an exact rerun.
 
    .. list-table:: PyRUA evaluation on LIBERO-PRO (800 cases)
       :header-rows: 1
