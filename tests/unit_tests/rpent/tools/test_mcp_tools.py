@@ -577,7 +577,7 @@ def test_cancel_active_and_wait_interrupts_inflight_mcp_call_promptly(
     ) -> types.CallToolResult:
         del name, arguments, headers
         started.set()
-        await asyncio.sleep(10.0)
+        await asyncio.sleep(1.5)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text="done")]
         )
@@ -638,7 +638,7 @@ def test_timeout_pagination_reserved_fields_and_payload_bounds(
     ) -> types.CallToolResult:
         del headers
         if name == "hang":
-            await asyncio.sleep(5.0)
+            await asyncio.sleep(1.0)
             return types.CallToolResult(content=[])
         if name == "page_one":
             return types.CallToolResult(

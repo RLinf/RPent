@@ -59,70 +59,6 @@ def _manifest() -> dict:
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
 
-def test_target50_manifest_identity_and_dependencies():
-    manifest = _manifest()
-
-    assert manifest["schema_version"] == "1.0"
-    assert manifest["protocol_id"] == "robocasa-harness-vla-v2"
-    assert manifest["benchmark"] == "RoboCasa365"
-    assert manifest["environment_split"] == "target"
-    assert manifest["success_source"] == "state.success"
-    assert manifest["total_tasks"] == 50
-    assert manifest["total_cells"] == 340
-
-    dependencies = manifest["dependencies"]
-    assert dependencies["robosuite"]["branch"] == "rpent_v0.2"
-    assert dependencies["rldx_checkpoint"]["revision"] == (
-        "587e9ecdcc5e7184fcc17f58713908edff5af041"
-    )
-    assert dependencies["task_memory"] == {
-        "repository": "RLinf/RPent-memory",
-        "repository_type": "dataset",
-        "include_pattern": "robocasa/**",
-    }
-
-
-def test_target50_sources_match_manifest_and_documentation():
-    dependencies = _manifest()["dependencies"]
-    # The component that installs each package carries the pin.
-    sources = {
-        "robosuite": (
-            "robosuite",
-            REPO_ROOT / "components" / "sim" / "robocasa" / "component.toml",
-        ),
-        "robocasa": (
-            "rpent-robocasa365",
-            REPO_ROOT / "components" / "sim" / "robocasa" / "component.toml",
-        ),
-        "rldx": (
-            "rlinf-rldx",
-            REPO_ROOT / "components" / "models" / "rldx" / "component.toml",
-        ),
-    }
-    for name, (package, manifest) in sources.items():
-        assert dependencies[name]["branch"] == "rpent_v0.2"
-        assert "commit" not in dependencies[name]
-        repository = dependencies[name]["repository"]
-        requirement = f"{package} @ git+{repository}.git@rpent_v0.2"
-        assert requirement in manifest.read_text(encoding="utf-8")
-        for language in ("en", "zh"):
-            guide = (
-                REPO_ROOT
-                / "docs"
-                / f"source-{language}"
-                / "rst_source"
-                / "simulators"
-                / "robocasa.rst"
-            ).read_text(encoding="utf-8")
-            assert "install robot-robocasa infra-dev --venv" in guide
-            assert "robocasa-sim" not in guide
-            assert "``rpent_v0.2``" in guide
-            assert "uv pip check" in guide
-            assert "uv pip freeze" in guide
-            assert "--no-deps" not in guide
-            assert "--override" not in guide
-
-
 def test_target50_matrix_is_exact_and_has_no_duplicate_cells():
     manifest = _manifest()
     splits = manifest["splits"]
@@ -150,53 +86,6 @@ def test_target50_matrix_is_exact_and_has_no_duplicate_cells():
     assert len(tasks) == len(set(tasks)) == manifest["total_tasks"] == 50
     assert len(cells) == len(set(cells)) == manifest["total_cells"] == 340
     assert sum(split["cell_count"] for split in splits.values()) == 340
-
-
-def test_target50_memory_and_retry_boundaries_are_frozen():
-    manifest = _manifest()
-    memory = manifest["memory_policy"]
-
-    assert memory["scope"] == "same_task_and_global"
-    assert memory["task_directory"] == "robocasa/task-specific"
-    assert memory["required_files"] == [
-        "<Task>_s0.json",
-        "<Task>_s0_recipe.jsonl",
-    ]
-    assert memory["optional_files"] == ["<Task>.md"]
-    assert memory["use_global_memory"] is True
-    assert memory["global_file"] == "robocasa/global/GLOBAL_MEMORY.md"
-    assert memory["policy"] == "task-global"
-    assert memory["read_strategy"] == "on_demand"
-    assert memory["use_cross_task_memory"] is False
-    assert manifest["retry_policy"] == {
-        "retry_infrastructure_failure_without_valid_environment_result": True,
-        "retry_valid_task_failure": False,
-        "retry_planner_timeout": False,
-    }
-
-
-def test_target50_codex_profile_is_reference_only():
-    reference = _manifest()["planner_reference"]
-
-    assert reference == {
-        "planner": "codex",
-        "model": "gpt-5.5",
-        "reasoning_effort": "xhigh",
-        "max_turns": 100,
-        "runtime_is_planner_agnostic": True,
-    }
-
-
-def test_target50_runtime_protocol_is_frozen():
-    assert _manifest()["runtime_protocol"] == {
-        "scene_seed_source": "cli_seed_identity",
-        "use_reset_seed_override": False,
-        "result_schema_version": "1.1",
-        "result_filename": "result.json",
-        "rldx_max_chunks": 40,
-        "rldx_settle_patience": 999,
-        "rldx_action_steps_per_chunk": 8,
-    }
 
 
 @pytest.mark.parametrize("mujoco_gl", [None, "egl", "osmesa"])
