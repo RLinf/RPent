@@ -587,6 +587,12 @@ def main() -> int:
 
         return run_dashboard_session(args, robot_spec, parser=parser)
 
+    from rpent.session.planner_capture import (
+        end_planner_task,
+        start_planner_task,
+        task_config_snapshot,
+    )
+
     try:
         run_config = _with_shared_mcp_servers(
             robot_spec.parse_config(args), args.shared_mcp_servers
@@ -830,12 +836,6 @@ def main() -> int:
                     return True
 
                 operator_input.bind_verdict(accept_verdict)
-            from rpent.session.planner_capture import (
-                end_planner_task,
-                start_planner_task,
-                task_config_snapshot,
-            )
-
             task_state = None
             result = None
             finish_result = None
