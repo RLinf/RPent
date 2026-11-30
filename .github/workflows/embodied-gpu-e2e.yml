@@ -100,11 +100,6 @@ jobs:
           out_dir="$RUNNER_TEMP/rpent-install-$E2E_RUN_ID-${{ matrix.job.component }}"
           run_venvs="$RPENT_SHARED_ROOT/ci-venvs/$E2E_RUN_ID"
           venv_dir="$run_venvs/${{ matrix.job.component }}"
-          # Opportunistically reap abandoned run venvs older than 6 hours.
-          if [[ -d "$RPENT_SHARED_ROOT/ci-venvs" ]]; then
-            find "$RPENT_SHARED_ROOT/ci-venvs" -mindepth 1 -maxdepth 1 -type d \
-              ! -name "cached" ! -name "$E2E_RUN_ID" -mmin +360 -exec rm -rf {} + 2>/dev/null || true
-          fi
           python3 tests/tooling/gpu_slots.py --kind install --slots 1 -- \
             bash tests/e2e_tests/run_gpu_suite.sh install \
               "${{ matrix.job.component }}" "$out_dir" "$venv_dir" --portable
@@ -189,7 +184,7 @@ jobs:
   cleanup:
     name: Clean up shared run venvs
     # Keep per-run venvs on failure so "Re-run failed jobs" can reuse already-built
-    # venvs under the same run_id; abandoned directories are reaped after 6 hours.
+    # venvs under the same run_id; stale directories are reaped externally by the CI host/bot.
     if: >-
       needs.select.outputs.has_install == 'true' &&
       (needs.install.result == 'success' || needs.install.result == 'skipped') &&
