@@ -29,6 +29,12 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from tests.e2e_tests.suite import discover_suites  # noqa: E402
+
 _INSTALL_GLOBAL_PREFIXES = ("rpent/install/",)
 _INSTALL_GLOBAL_FILES = frozenset(
     {
@@ -60,18 +66,7 @@ def _is_component_install_file(rel_path: str) -> bool:
 
 
 def _load_suites(root: Path) -> list[dict[str, Any]]:
-    suites_dir = root / "tests/e2e_tests/suites"
-    if not suites_dir.is_dir():
-        return []
-    result: list[dict[str, Any]] = []
-    for path in sorted(suites_dir.glob("*.toml"), key=lambda p: p.stem):
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-        data.setdefault("suite", path.stem)
-        data.setdefault("robot", path.stem)
-        data.setdefault("optional_models", [])
-        data.setdefault("cases", [])
-        result.append(data)
-    return result
+    return list(discover_suites(root / "tests/e2e_tests/suites").values())
 
 
 def _load_manifests(
@@ -270,7 +265,11 @@ def plan_ci(
 
     # Order install_jobs deterministically: robot installs first, then standalone components.
     install_jobs = [
-        {"component": comp, "kind": kinds.get(comp, "component")}
+        {
+            "component": comp,
+            "kind": kinds.get(comp, "component"),
+            "has_eval": comp in e2e_robot_components,
+        }
         for comp in sorted(
             selected_installs,
             key=lambda c: (0 if kinds.get(c) == "robot" else 1, c),
@@ -309,12 +308,18 @@ def plan_ci(
 
 
 if __name__ == "__main__":
-    base, head = sys.argv[1:]
-    if base and set(base) != {"0"}:
-        raw = subprocess.check_output(
-            ["git", "diff", "--no-renames", "--name-only", "-z", base, head]
-        )
-        paths = [os.fsdecode(path) for path in raw.split(b"\0") if path]
+    suite_override = os.environ.get("RPENT_CI_SUITE", "").strip()
+    if suite_override and suite_override != "all":
+        paths = [f"tests/e2e_tests/suites/{suite_override}.toml"]
+    elif len(sys.argv) >= 3:
+        base, head = sys.argv[1:3]
+        if base and set(base) != {"0"}:
+            raw = subprocess.check_output(
+                ["git", "diff", "--no-renames", "--name-only", "-z", base, head]
+            )
+            paths = [os.fsdecode(path) for path in raw.split(b"\0") if path]
+        else:
+            paths = ["rpent-install.sh"]
     else:
         paths = ["rpent-install.sh"]
 

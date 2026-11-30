@@ -69,7 +69,7 @@ When adding a robot under ``robots/<name>/`` (and an optional simulator under ``
 
    - Verify robot registration, CLI flags, configuration parsing, prompts, and tool schemas.
    - Verify CLI execution, local RPC communication, and child-process cleanup using lightweight local test servers instead of real simulators or models.
-   - Run ``./tests/tooling/run.sh layout`` and ``tests/unit_tests/installs/`` to verify ``component.toml`` and import boundaries.
+   - Run ``./tests/tooling/run.sh layout`` and ``tests/unit_tests/rpent/install/`` to verify ``component.toml`` and import boundaries.
 
 2. **GPU end-to-end suite** (add ``tests/e2e_tests/suites/<name>.toml``; see ``robocasa.toml`` or ``libero.toml`` in the same directory):
 
@@ -157,23 +157,25 @@ Reference Details
       * - ``tests/tooling/``
         - ``tests/unit_tests/tooling/``
       * - ``component.toml`` install manifests
-        - Validated by ``tests/unit_tests/installs/`` and ``./tests/tooling/run.sh layout``
+        - Validated by ``tests/unit_tests/rpent/install/`` and ``./tests/tooling/run.sh layout``
 
    Conventions:
 
    - Keep test helper classes and setup code inside the test file that uses them; move shared setup helpers to ``conftest.py`` only when multiple test files reuse them.
    - Name test files after their focus: ``*_contracts.py`` for public APIs and configuration, ``*_loopback.py`` for local socket or HTTP communication, ``*_lifecycle.py`` for startup and cleanup, and ``*_smoke.py`` for basic startup checks.
-   - Keep ``tests/unit_tests/rpent/install/`` focused on installer logic using temporary directories, and keep checks on the checked-in ``component.toml`` files in ``tests/unit_tests/installs/``.
+   - Keep installer logic tests (using temporary directories) and checked-in ``component.toml`` catalog checks together under ``tests/unit_tests/rpent/install/``.
 
 .. dropdown:: Simulator CI Selection and Scheduling Internals
 
-   GitHub runs CPU unit tests on every push and pull request, reporting line
-   coverage in the test logs. **Simulator CI** validates installation and GPU
-   suites under the following rules:
+   GitHub runs CPU unit tests, ``./tests/tooling/run.sh layout``, and
+   ``./rpent-install.sh check --all --resolve`` on every push and pull request,
+   reporting line coverage in the test logs. **Simulator CI** validates
+   installation and GPU suites under the following rules:
 
-   - **Trigger and gate**: Runs on pushes to ``main`` and on non-draft PRs labeled
-     ``run-ci``. Draft or unlabeled PRs fail the selection gate until marked ready
-     and labeled (fork PRs require re-applying ``run-ci`` after new pushes).
+   - **Trigger and gate**: Runs on pushes to ``main``, on non-draft PRs labeled
+     ``run-ci``, and on manual ``workflow_dispatch`` runs (which accept a single
+     ``suite`` input or ``all``). Draft or unlabeled PRs fail the selection gate until marked ready
+     and labeled.
    - **Split install and eval**: Splits work into per-component ``install`` jobs
      (0 GPU slots; concurrency-limited via ``gpu_slots.py --kind install``) and
      per-case ``eval`` jobs (``<suite>:<case>``), allocating one or more GPU slots

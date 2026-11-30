@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import os
 import re
@@ -386,13 +387,31 @@ def _is_venv_level_post_cmd(cmd: list[Any]) -> bool:
     return bool(cmd) and not any("{output_dir}" in str(tok) for tok in cmd)
 
 
-def _print_install_meta(component: str, python: str = "") -> None:
+def _print_install_meta(
+    component: str,
+    python: str = "",
+    suite_filter: str | None = None,
+    suites_dir: Path = SUITES_DIR,
+) -> None:
     shared = shared_root()
     materialize: list[str] = []
     reinstall_pkgs: list[str] = []
     venv_post_cmds: list[list[str]] = []
     has_eval_suites = False
-    for suite in discover_suites().values():
+
+    if suite_filter:
+        selected_suite = load_suite(suite_filter, suites_dir=suites_dir)
+        actual_component = selected_suite.get("component")
+        if actual_component != component:
+            raise ValueError(
+                f"Suite {suite_filter!r} targets component {actual_component!r}, "
+                f"expected {component!r}"
+            )
+        suites_to_inspect = [selected_suite]
+    else:
+        suites_to_inspect = list(discover_suites(suites_dir).values())
+
+    for suite in suites_to_inspect:
         if suite.get("component") != component:
             continue
         has_eval_suites = True
@@ -454,7 +473,7 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if not args:
         print(
-            "Usage: suite.py <list|install-meta <component> [python]"
+            "Usage: suite.py <list|install-meta <component> [python] [--suite <suite>]"
             "|eval-meta <suite> <output_dir> [python]>",
             file=sys.stderr,
         )
@@ -464,8 +483,15 @@ def main(argv: list[str] | None = None) -> int:
         for name in discover_suites():
             print(name)
         return 0
-    if cmd == "install-meta" and len(args) in (2, 3):
-        _print_install_meta(args[1], args[2] if len(args) == 3 else "")
+    if cmd == "install-meta":
+        parser = argparse.ArgumentParser(prog="suite.py install-meta")
+        parser.add_argument("component")
+        parser.add_argument("python", nargs="?", default="")
+        parser.add_argument("--suite", dest="suite_filter", default=None)
+        parsed = parser.parse_args(args[1:])
+        _print_install_meta(
+            parsed.component, parsed.python, suite_filter=parsed.suite_filter
+        )
         return 0
     if cmd == "eval-meta" and len(args) in (3, 4):
         _print_eval_meta(args[1], args[2], args[3] if len(args) == 4 else "")

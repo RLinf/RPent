@@ -1,0 +1,5 @@
+schema = 2
+name = "sim-robolab"
+probe = "components.sim.robolab"
+python = ">=3.11,<3.12"
+dependencies = []

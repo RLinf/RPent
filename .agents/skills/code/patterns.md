@@ -115,7 +115,7 @@ Prompts and tool descriptions are model inputs, not developer prose:
 
 ## Tests
 
-- Mirror production layout: `tests/unit_tests/rpent/`, `tests/unit_tests/robots/<robot>/`, `tests/unit_tests/components/`, `tests/unit_tests/installs/`, `tests/unit_tests/tooling/`, `tests/unit_tests/skills/`.
+- Mirror production layout: `tests/unit_tests/rpent/`, `tests/unit_tests/robots/<robot>/`, `tests/unit_tests/components/`, `tests/unit_tests/tooling/`, `tests/unit_tests/skills/`.
 - Unit tests run offline on CPU. Use real objects, real local loopback transports (HTTP/socket/MCP), or fakes at external edges (LLM APIs, simulators, hardware SDKs).
 - Flag tests that are mostly mock setup, tests that only assert a mock was called, tests that mirror internal implementation details rather than observable contracts, and tests that still pass without the change.
 - Never weaken or delete a failing test to make CI pass.

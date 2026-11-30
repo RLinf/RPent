@@ -58,7 +58,7 @@ Check every listed area in step 6; review unrouted files yourself in step 5.
 
 When a PR adds or changes a user-facing workflow (a new robot, action model, planner, tool, or feature with docs) or claims metrics, run a reproduction whenever this host has the hardware and assets:
 
-1. **Check prerequisites** from the PR's docs against the host (`nvidia-smi` first; never stop another user's job; verify install extras, checkpoints, simulator assets, or external endpoints).
+1. **Check prerequisites** from the PR's docs against the host (`nvidia-smi` first; never stop another user's job; verify `component.toml` / `rpent-install` components, checkpoints, simulator assets, or external endpoints).
 2. **Launch a fresh agent (never a fork)** in the background while you review, working in its own worktree at `$PR_HEAD`. Give it only the PR URL, head SHA, doc pages to follow, allowed hardware, and local install rules. It must follow only user docs, never open `rpent/`, `robots/`, or `tests/` to fill gaps, fix nothing, and report the minimal setup, first failure, every intervention, and bounded functional completion (`finish` + daemon cleanup) separately from native environment/benchmark success (`terminated`).
 3. **If blocked**, state what hardware, assets, checkpoints, or credentials are missing (or report the user's run if provided).
 
@@ -73,7 +73,7 @@ Work through [reference.md](reference.md) against [code/patterns.md](../code/pat
 | `correctness` | bugs, edge cases, concurrency, cancellation, daemon/RPC lifecycle, refactor regressions |
 | `design` | extension points, containment, lazy imports, abstractions, test-driven guards, prompt/tool contracts, scope creep |
 | `reuse` | duplicated logic and the existing RPent or RLinf helper to reuse |
-| `tests` | unit/e2e coverage and layout, mocks, install extras, `pyproject.toml` conflicts, CI checks |
+| `tests` | unit/e2e coverage and layout, mocks, `component.toml` manifests and conflicts, CI checks |
 | `docs` | docs-to-code accuracy, EN/ZH parity, README highlights, media/asset URLs, workflow usability |
 | `docs-style` | readability, conciseness, build/markup, prose/structure rules for page type and language |
 | `style` | Ruff lint/format, docstrings, type hints, logging, headers, commits, PR title/description |

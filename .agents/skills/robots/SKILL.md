@@ -50,7 +50,7 @@ Findings use the shared format of [README.md](../README.md#findings):
 |---|---|---|
 | `robots/exports` | major | a package under `robots/<name>/` whose `__init__.py` does not expose both `get_robot_spec` and `get_toolkit` |
 | `robots/lazy-import` | major | a top-level import of an optional simulator, VLA, perception, or hardware SDK package in `robots/<name>/__init__.py` or `robot_spec.py` |
-| `robots/packaging` | major | `pyproject.toml` issues: `[tool.uv] conflicts` referencing an unknown extra, unpinned git dependencies in extras, or missing `robots`/`robots.*` package discovery |
+| `robots/packaging` | major | `component.toml` manifest issues (invalid TOML/schema, unpinned git refs, unknown `requires`/`env_conflicts`/`imports` references) or `pyproject.toml` packaging issues |
 | `robots/e2e-syntax` | critical | a changed shell script under `tests/e2e_tests/` that fails `bash -n` |
 | `robots/e2e-targets` | major | invalid or incomplete declarative suite TOML under `tests/e2e_tests/suites/` |
 
@@ -60,7 +60,7 @@ Then judge what the script cannot:
 - [ ] Startup failure tears down every earlier owned daemon and leaves borrowed endpoints running.
 - [ ] Tool schemas, handlers, and rendered prompts agree on every tool name and placeholder across supported planners.
 - [ ] Offline unit tests cover config, CLI args, dispatch, prompts, and lifecycle without requiring the robot extra; real-component and policy-chain checks exist for simulator integrations.
-- [ ] Paired EN/ZH simulator or real-world robot guides and the [Testing and CI](https://rpent.readthedocs.io/en/latest/rst_source/development/testing.html) guide match actual install extras, env vars, and commands.
+- [ ] Paired EN/ZH simulator or real-world robot guides and the [Testing and CI](https://rpent.readthedocs.io/en/latest/rst_source/development/testing.html) guide match actual `component.toml` components, `rpent-install` commands, and env vars.
 
 ## Verify
 

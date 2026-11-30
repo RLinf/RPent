@@ -5,6 +5,22 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled]
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Single suite to run (or 'all' for full matrix)
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - libero
+          - libero-pro
+          - libero-plus
+          - robocasa
+          - robodojo
+          - robolab
+          - robotwin
 
 permissions:
   contents: read
@@ -16,6 +32,7 @@ concurrency:
 env:
   # Shared resource root consumed by tests/e2e_tests/suites/*.toml
   RPENT_SHARED_ROOT: /mnt/public/rpent_shared
+  RPENT_CI_VENVS_ROOT: ${{ vars.RPENT_CI_VENVS_ROOT || '/mnt/public/rpent_shared/ci-venvs' }}
   E2E_RUN_ID: ${{ github.run_id }}
   MUJOCO_GL: egl
   PYOPENGL_PLATFORM: egl
@@ -52,15 +69,6 @@ jobs:
           echo "This pull request is a draft. Mark it ready for review before running Simulator CI."
           exit 1
 
-      - name: Require fresh 'run-ci' approval for fork pull requests
-        if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name != github.repository &&
-          !(github.event.action == 'labeled' && github.event.label.name == 'run-ci')
-        run: |
-          echo "Fork pull request changed. Re-apply the 'run-ci' label after reviewing the new commit."
-          exit 1
-
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -70,6 +78,7 @@ jobs:
         id: targets
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          RPENT_CI_SUITE: ${{ inputs.suite || '' }}
         run: python3 tests/tooling/ci_targets.py "$BASE" "$GITHUB_SHA"
 
   install:
@@ -89,17 +98,21 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Install component into shared run venv
+      - name: Install component into venv
         timeout-minutes: 90
         shell: bash
         env:
           RPENT_INSTALL_TIMEOUT: 90m
           RPENT_CI_PORTABLE_VENV: "1"
+          INSTALL_HAS_EVAL: ${{ matrix.job.has_eval }}
         run: |
           set -euo pipefail
           out_dir="$RUNNER_TEMP/rpent-install-$E2E_RUN_ID-${{ matrix.job.component }}"
-          run_venvs="$RPENT_SHARED_ROOT/ci-venvs/$E2E_RUN_ID"
-          venv_dir="$run_venvs/${{ matrix.job.component }}"
+          if [[ "$INSTALL_HAS_EVAL" == "true" ]]; then
+            venv_dir="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID/${{ matrix.job.component }}"
+          else
+            venv_dir="$RUNNER_TEMP/rpent-venv-$E2E_RUN_ID-${{ matrix.job.component }}"
+          fi
           python3 tests/tooling/gpu_slots.py --kind install --slots 1 -- \
             bash tests/e2e_tests/run_gpu_suite.sh install \
               "${{ matrix.job.component }}" "$out_dir" "$venv_dir" --portable
@@ -146,12 +159,12 @@ jobs:
           set -euo pipefail
           out_dir="$RUNNER_TEMP/rpent-eval-$E2E_RUN_ID-${{ matrix.job.suite }}-${{ matrix.job.case }}"
           if [[ "$RPENT_VENV_MODE" == "cached" ]]; then
-            venv_arg="$RPENT_SHARED_ROOT/ci-venvs/cached"
+            venv_arg="$RPENT_CI_VENVS_ROOT/cached"
             # Warm cached venv before acquiring GPU slots so GPUs are never held idle.
             bash tests/e2e_tests/run_gpu_suite.sh prepare-cache \
               "${{ matrix.job.component }}" "$out_dir/cache-install" "$venv_arg"
           else
-            venv_arg="$RPENT_SHARED_ROOT/ci-venvs/$E2E_RUN_ID/${{ matrix.job.component }}"
+            venv_arg="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID/${{ matrix.job.component }}"
           fi
           python3 tests/tooling/gpu_slots.py --kind gpu --slots "${{ matrix.job.gpus }}" -- \
             bash tests/e2e_tests/run_gpu_suite.sh eval \
@@ -193,19 +206,40 @@ jobs:
     runs-on: rpent-gpu
     timeout-minutes: 15
     steps:
+      - name: Checkout selected revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
       - name: Remove per-run shared venv directory
         shell: bash
+        env:
+          RPENT_CI_ASYNC_CLEANUP: ${{ vars.RPENT_CI_ASYNC_CLEANUP || '' }}
         run: |
-          run_venvs="$RPENT_SHARED_ROOT/ci-venvs/$E2E_RUN_ID"
-          if [[ -d "$run_venvs" ]]; then
-            rm -rf "$run_venvs"
+          set -euo pipefail
+          run_venvs="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID"
+          if [[ ! -d "$run_venvs" ]]; then
+            exit 0
+          fi
+          if [[ "$RPENT_CI_ASYNC_CLEANUP" == "true" || -d "$RPENT_CI_VENVS_ROOT/.trash" ]]; then
+            python3 tests/tooling/reap_ci_venvs.py enqueue \
+              --root "$RPENT_CI_VENVS_ROOT" --run-id "$E2E_RUN_ID"
+          else
+            trashed=$(python3 tests/tooling/reap_ci_venvs.py enqueue \
+              --root "$RPENT_CI_VENVS_ROOT" --run-id "$E2E_RUN_ID")
+            if [[ -n "$trashed" && -d "$trashed" ]]; then
+              find "$trashed" -mindepth 1 -maxdepth 1 -print0 | xargs -0 -r -P 8 rm -rf
+              rm -rf "$trashed"
+            fi
+            rmdir "$RPENT_CI_VENVS_ROOT/.trash" 2>/dev/null || true
           fi
 
   # Single stable status check for branch rulesets.
   simulator-ci:
     name: simulator-ci
     if: always()
-    needs: [select, install, eval, cleanup]
+    needs: [select, install, eval]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

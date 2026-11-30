@@ -157,6 +157,47 @@ sys.exit(0 if tests > 0 and skipped == tests and failures == 0 and errors == 0 e
 PY
 }
 
+emit_junit_step_summary() {
+  local run_tag=$1
+  local junit_path=$2
+  [[ -n "${GITHUB_STEP_SUMMARY:-}" && -f "$junit_path" ]] || return 0
+  python3 - "$run_tag" "$junit_path" >>"$GITHUB_STEP_SUMMARY" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+run_tag, junit_path = sys.argv[1], sys.argv[2]
+root = ET.parse(junit_path).getroot()
+suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+tests = sum(int(s.attrib.get("tests", 0)) for s in suites)
+skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+passed = max(0, tests - skipped - failures - errors)
+
+reasons: list[str] = []
+for skip_el in root.findall(".//skipped"):
+    msg = (skip_el.attrib.get("message") or skip_el.text or "").strip()
+    if msg:
+        single_line = " ".join(msg.split())
+        if single_line not in reasons:
+            reasons.append(single_line)
+
+if failures > 0 or errors > 0:
+    parts = [f"{failures} failed", f"{errors} errors", f"{passed}/{tests} passed"]
+    if skipped > 0:
+        parts.append(f"{skipped} skipped")
+    print(f"- **FAILED** `{run_tag}`: {', '.join(parts)}")
+elif tests > 0 and skipped == tests:
+    reason_text = "; ".join(reasons) if reasons else "no skip reason recorded"
+    print(f"- **SKIPPED** `{run_tag}` (0/{tests} executed): {reason_text}")
+elif tests > 0:
+    suffix = f", {skipped} skipped" if skipped > 0 else ""
+    print(f"- **PASSED** `{run_tag}`: {passed}/{tests} passed{suffix}")
+else:
+    print(f"- **FAILED** `{run_tag}`: 0 tests collected")
+PY
+}
+
 run_gpu_pytest() {
   local suite_name=$1
   local case_name=$2
@@ -201,6 +242,7 @@ run_gpu_pytest() {
   set -e
 
   verify_test_session_cleanup "$run_tag" "$output_dir" "$session_file" || cleanup_status=$?
+  emit_junit_step_summary "$run_tag" "$junit_path" || true
   if ((test_status != 0)); then
     return "$test_status"
   fi
@@ -220,7 +262,11 @@ run_rpent_install() {
   if [[ -z "${UV_FIND_LINKS:-}" && -n "${UV_CACHE_DIR:-}" && -d "$UV_CACHE_DIR/wheelhouse" ]]; then
     export UV_FIND_LINKS="$UV_CACHE_DIR/wheelhouse"
   fi
-  timeout --kill-after=2m "$install_timeout" "$repo_root/rpent-install.sh" "$@"
+  local -a extra_args=()
+  if [[ "${1:-}" == "install" && -n "${RPENT_GITHUB_MIRROR:-}" ]]; then
+    extra_args=(--github-mirror "$RPENT_GITHUB_MIRROR")
+  fi
+  timeout --kill-after=2m "$install_timeout" "$repo_root/rpent-install.sh" "$@" "${extra_args[@]}"
 }
 
 install_test_runner() {
@@ -297,6 +343,7 @@ build_component_venv() {
   local output_dir=$2
   local venv_dir=$3
   local portable=${4:-0}
+  local suite_filter=${5:-}
 
   local INSTALL_COMPONENT=""
   local INSTALL_HAS_EVAL="0"
@@ -304,7 +351,11 @@ build_component_venv() {
   local -a INSTALL_MATERIALIZE_PKGS=()
   local -a INSTALL_REINSTALL_PKGS=()
   local -a INSTALL_POST_CMDS=()
-  eval "$(python3 "$repo_root/tests/e2e_tests/suite.py" install-meta "$component" "$venv_dir/bin/python")"
+  local -a install_meta_args=(install-meta "$component" "$venv_dir/bin/python")
+  if [[ -n "$suite_filter" ]]; then
+    install_meta_args+=(--suite "$suite_filter")
+  fi
+  eval "$(python3 "$repo_root/tests/e2e_tests/suite.py" "${install_meta_args[@]}")"
 
   mkdir -p "$output_dir" "$(dirname "$venv_dir")"
   rm -rf "$venv_dir"
@@ -493,7 +544,7 @@ run_declarative_suite_legacy() {
   eval "$(python3 "$repo_root/tests/e2e_tests/suite.py" eval-meta "$name" "$output_dir")"
 
   local venv_dir="$venv_root/$name"
-  build_component_venv "$SUITE_COMPONENT" "$output_dir" "$venv_dir" 0
+  build_component_venv "$SUITE_COMPONENT" "$output_dir" "$venv_dir" 0 "$name"
 
   eval "$(python3 "$repo_root/tests/e2e_tests/suite.py" eval-meta "$name" "$output_dir" "$venv_dir/bin/python")"
   if ((${#SUITE_POST_INSTALL_CMD[@]} > 0)); then

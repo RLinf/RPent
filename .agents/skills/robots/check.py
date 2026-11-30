@@ -228,17 +228,122 @@ def check_lazy_imports(rel: str, root: Path | None = None) -> list[route.Finding
     return findings
 
 
+def _check_component_manifests(base: Path) -> list[route.Finding]:
+    """Validate every ``component.toml`` manifest under ``base``."""
+    repo_str = str(route.REPO_ROOT)
+    if repo_str not in sys.path:
+        sys.path.insert(0, repo_str)
+    from rpent.install.errors import InstallConfigError
+    from rpent.install.manifest import COMPONENT_ROOTS, Component, load_component
+
+    findings: list[route.Finding] = []
+    components: dict[str, Component] = {}
+    seen: set[Path] = set()
+    for pattern, kind in COMPONENT_ROOTS:
+        for manifest in sorted(base.glob(pattern)):
+            if manifest.parent.name.startswith((".", "_")):
+                continue
+            resolved = manifest.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            rel = manifest.relative_to(base).as_posix()
+            try:
+                component = load_component(manifest, kind)
+            except InstallConfigError as exc:
+                findings.append(
+                    route.Finding("major", rel, None, "robots/packaging", str(exc))
+                )
+                continue
+            if component.name in components:
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/packaging",
+                        f"component {component.name!r} is declared twice",
+                    )
+                )
+                continue
+            components[component.name] = component
+
+    for component in components.values():
+        rel = component.manifest_path.relative_to(base).as_posix()
+        for field in ("requires", "env_conflicts", "imports"):
+            for other in getattr(component, field):
+                if other not in components:
+                    findings.append(
+                        route.Finding(
+                            "major",
+                            rel,
+                            None,
+                            "robots/packaging",
+                            f"{field} references unknown component {other!r}",
+                        )
+                    )
+                elif other == component.name:
+                    findings.append(
+                        route.Finding(
+                            "major",
+                            rel,
+                            None,
+                            "robots/packaging",
+                            f"{field} names the component itself",
+                        )
+                    )
+        for other in component.imports:
+            if other not in components or other == component.name:
+                continue
+            if component.kind != "robot":
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/packaging",
+                        f"imports is only allowed for robot components, not {component.kind!r}",
+                    )
+                )
+            elif components[other].kind != "robot":
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/packaging",
+                        f"imports {other!r} must name a robot component, not {components[other].kind!r}",
+                    )
+                )
+            elif (
+                other not in component.requires
+                and component.name not in components[other].requires
+            ):
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/packaging",
+                        f"imports {other!r}, but neither component requires the other",
+                    )
+                )
+    return findings
+
+
 def check_packaging(root: Path | None = None) -> list[route.Finding]:
-    """Validate pyproject.toml extras, conflicts, git pins, and package discovery."""
+    """Validate ``component.toml`` manifests and ``pyproject.toml`` packaging."""
     if tomllib is None:
-        print("skipped: pyproject.toml check needs tomllib (Python 3.11+) or tomli")
+        print("skipped: packaging check needs tomllib (Python 3.11+) or tomli")
         return []
     base = root or route.REPO_ROOT
+    findings: list[route.Finding] = []
+    findings += _check_component_manifests(base)
+
     pyproject_path = base / PYPROJECT
     if not pyproject_path.is_file():
-        return []
+        return findings
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    findings: list[route.Finding] = []
 
     extras = data.get("project", {}).get("optional-dependencies", {})
     for extra_name, deps in extras.items():
@@ -391,7 +496,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
     changed_paths = {c.path for c in selection.changes}
-    if selection.all_lines or PYPROJECT in changed_paths:
+    if (
+        selection.all_lines
+        or PYPROJECT in changed_paths
+        or any(path.endswith("component.toml") for path in changed_paths)
+    ):
         findings += check_packaging()
     if (
         selection.all_lines

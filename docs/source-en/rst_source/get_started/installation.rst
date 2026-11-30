@@ -156,7 +156,9 @@ passes dependency checks, and can import every installed component:
 
    If you added extra packages to the environment (such as ``modelscope`` or a
    custom CUDA PyTorch wheel) and both ``uv pip check`` and all component
-   probes succeed, ``doctor`` reports a ``warn`` line instead of failing.
+   probes succeed, ``doctor`` reports a ``warn`` line instead of failing. Pass
+   ``--strict`` when freeze drift or override-induced ``uv pip check`` warnings
+   should fail the check.
 
 .. dropdown:: Migrating from Legacy ``pyproject.toml`` Extras
 
@@ -203,15 +205,22 @@ passes dependency checks, and can import every installed component:
    - **Default path:** omitting ``--venv`` installs into
      ``.rpent/venvs/<components joined by +>`` inside the checkout.
    - **Reuse and extra packages:** re-running ``install`` for the same set of
-     components updates packages in place and preserves extra installed
-     packages (such as ``modelscope``, ``pre-commit``, or editable RLinf
-     checkouts). Pass ``--force`` to recreate the virtual environment cleanly;
-     if recreation fails, the previous environment is restored.
+     components with unchanged inputs updates packages in place and preserves
+     extra installed packages (such as ``modelscope``, ``pre-commit``, or
+     editable RLinf checkouts).
+   - **Auto-rebuild and conflict protection:** when manifests, override files,
+     ``pyproject.toml`` dependencies, or index settings change, ``install``
+     automatically rebuilds the virtual environment cleanly in place. If the
+     existing environment holds a different component set, ``install`` refuses
+     to overwrite it and asks for a different ``--venv`` or ``--force``. Pass
+     ``--force`` to rebuild at any time; if a rebuild fails, the previous
+     environment is restored.
    - **Foreign virtual environments:** ``rpent-install`` refuses to overwrite a
-     non-empty non-venv directory, and it will not write into a virtualenv
-     created by another tool unless ``--force`` is passed. For externally
-     managed environments, run ``uv pip install -e .`` on service-only hosts
-     (such as the YAM inference machine in :doc:`../real_world_robots/yam`), or
+     non-empty non-venv directory. It also refuses to write into a virtualenv
+     created by another tool unless ``--force`` is passed. In externally
+     managed environments, install RPent directly with ``uv pip install``: use
+     ``uv pip install -e .`` on service-only hosts (such as the YAM inference
+     machine in :doc:`../real_world_robots/yam`), and
      ``uv pip install -e ".[planner]"`` when running the ``rpent`` CLI (such as
      Harbor in :doc:`../simulators/efe`).
    - **PyPI wheel vs. checkout:** ``pip install rpent`` installs the core
@@ -262,16 +271,12 @@ Slow Installs, GitHub Clone Stalls, or Cache Lock Timeouts
   against a shared cache at the same time can hit cache lock timeouts. Run them
   sequentially and raise ``UV_LOCK_TIMEOUT`` (for example,
   ``UV_LOCK_TIMEOUT=1200``).
-- **Slow GitHub clones:** Pass Git's temporary ``insteadOf`` environment
-  variables before running the installer to route Git fetches through a mirror
-  without changing global Git config. Include ``https://`` in
-  ``<mirror-prefix>`` and omit any trailing slash (for example,
-  ``https://gh-proxy.com``; a trailing slash produces an invalid
-  ``//https://github.com/`` URL):
+- **Slow GitHub clones:** Pass ``--use-mirror`` (uses ``RPENT_GITHUB_MIRROR`` or
+  ``https://gh-proxy.com`` by default) or ``--github-mirror <mirror-prefix>``
+  to route Git fetches through a mirror without changing global Git config:
 
   .. code-block:: bash
 
-     GIT_CONFIG_COUNT=1 \
-     GIT_CONFIG_KEY_0="url.<mirror-prefix>/https://github.com/.insteadOf" \
-     GIT_CONFIG_VALUE_0="https://github.com/" \
-     ./rpent-install.sh install robot-libero --venv .venv-libero
+     ./rpent-install.sh install robot-libero --venv .venv-libero --use-mirror
+     # Or specify a custom mirror prefix (include https://, no trailing slash):
+     ./rpent-install.sh install robot-libero --venv .venv-libero --github-mirror https://gh-proxy.com

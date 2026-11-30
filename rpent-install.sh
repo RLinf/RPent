@@ -19,16 +19,35 @@ set -euo pipefail
 # working directory so relative --venv and --root arguments resolve naturally.
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
+export PYTHONPATH="$repo_root${PYTHONPATH:+:$PYTHONPATH}"
+export RPENT_DEFAULT_ROOT="$repo_root"
+export RPENT_INSTALL_BOOTSTRAP=1
+export RPENT_CALLER_VENV="${VIRTUAL_ENV:-}"
+
+# Reuse a compatible local Python interpreter before falling back to `uv run`
+# so environments with Python 3.10–3.12 + packaging avoid network downloads.
+for py in python3 python3.12 python3.11 python3.10; do
+  if command -v "$py" >/dev/null 2>&1 && "$py" -c '
+import sys
+assert (3, 10) <= sys.version_info[:2] < (3, 13)
+import packaging
+if sys.version_info[:2] == (3, 10):
+    import tomli
+' >/dev/null 2>&1; then
+    if "$py" -P -c '' >/dev/null 2>&1; then
+      exec "$py" -P -m rpent.cli.install "$@"
+    else
+      exec "$py" -m rpent.cli.install "$@"
+    fi
+  fi
+done
+
 if ! command -v uv >/dev/null 2>&1; then
   echo "uv is required to bootstrap rpent-install:" >&2
   echo "https://docs.astral.sh/uv/getting-started/installation/" >&2
   exit 1
 fi
 
-export PYTHONPATH="$repo_root${PYTHONPATH:+:$PYTHONPATH}"
-export RPENT_DEFAULT_ROOT="$repo_root"
-export RPENT_INSTALL_BOOTSTRAP=1
-export RPENT_CALLER_VENV="${VIRTUAL_ENV:-}"
 uv_index_args=()
 if (($# > 0)); then
   args=("$@")
@@ -47,9 +66,11 @@ if (($# > 0)); then
 fi
 
 if ((${#uv_index_args[@]} > 0)); then
-  exec uv run --no-project --python 3.11 "${uv_index_args[@]}" --with packaging -- \
+  exec uv run --no-project --python '>=3.10,<3.13' "${uv_index_args[@]}" \
+    --with packaging --with "tomli; python_version < '3.11'" -- \
     python -P -m rpent.cli.install "$@"
 else
-  exec uv run --no-project --python 3.11 --with packaging -- \
+  exec uv run --no-project --python '>=3.10,<3.13' \
+    --with packaging --with "tomli; python_version < '3.11'" -- \
     python -P -m rpent.cli.install "$@"
 fi

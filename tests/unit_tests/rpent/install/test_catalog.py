@@ -77,6 +77,26 @@ def test_documented_multi_component_and_variant_installs_resolve(catalog):
     assert any(dep.startswith("rlinf @") for dep in sim_robodojo.dependencies)
     assert sim_robodojo.overrides
 
+    # robot-robolab pulls in sim-robolab, and real robots probe their env_server.
+    robolab = resolve(
+        ["robot-robolab"],
+        catalog,
+        core_dependencies=core,
+        planner_dependencies=planner,
+    )
+    assert robolab.ok, robolab.errors
+    assert "sim-robolab" in robolab.components
+    assert "components.sim.robolab.env_server" in probe_modules(
+        catalog.components["sim-robolab"].probe,
+        "sim",
+        source=catalog.components["sim-robolab"].path,
+    )
+    for robot_name in ("robot-franka", "robot-dual_franka", "robot-yam"):
+        comp = catalog.components[robot_name]
+        assert f"{comp.probe}.env_server" in probe_modules(
+            comp.probe, comp.kind, source=comp.path
+        )
+
 
 @pytest.mark.parametrize(
     "targets",

@@ -257,7 +257,7 @@ def _spawn_env(args: argparse.Namespace, output_dir: Path):
         name="env_server",
         cmd=[
             str(sim_python),
-            str(get_repo_root() / "robots" / "robolab" / "env_server.py"),
+            str(get_repo_root() / "components" / "sim" / "robolab" / "env_server.py"),
             "--task",
             args.task,
             "--seed",

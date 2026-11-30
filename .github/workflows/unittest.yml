@@ -67,6 +67,17 @@ jobs:
             -m pytest tests/unit_tests -v -rs
           .venv/bin/python -m coverage report -m
 
+  resolve:
+    name: Resolve component manifests
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+      - name: Resolve all component manifests
+        run: ./rpent-install.sh check --all --resolve
+
   package:
     name: Package
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && inputs.skip_package != true
@@ -76,7 +87,7 @@ jobs:
   unittest:
     name: unittest
     if: always()
-    needs: [static, test, package]
+    needs: [static, resolve, test, package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -84,6 +95,7 @@ jobs:
         run: |
           failed=0
           for result in 'static:${{ needs.static.result }}' \
+                        'resolve:${{ needs.resolve.result }}' \
                         'test:${{ needs.test.result }}' \
                         'package:${{ needs.package.result }}'; do
             echo "check result: $result"

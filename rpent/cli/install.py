@@ -23,6 +23,7 @@ from pathlib import Path
 
 from rpent.install.errors import InstallConfigError, InstallError
 from rpent.install.installer import (
+    DEFAULT_GITHUB_MIRROR,
     FAIL,
     check_installation,
     current_venv,
@@ -122,12 +123,16 @@ def command_check(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    names = (
-        sorted(catalog.components) if args.all else list(dict.fromkeys(args.targets))
-    )
-    if not names:
-        print("pass a component name or --all", file=sys.stderr)
-        return 2
+    if args.all:
+        names = sorted(catalog.components)
+        if not names:
+            print(f"no components found under {args.root}", file=sys.stderr)
+            return 1
+    else:
+        names = list(dict.fromkeys(args.targets))
+        if not names:
+            print("pass a component name or --all", file=sys.stderr)
+            return 2
     unknown = [name for name in names if name not in catalog.components]
     for name in unknown:
         known = ", ".join(sorted(catalog.components))
@@ -172,6 +177,8 @@ def command_install(args: argparse.Namespace) -> int:
         force=args.force,
         index_url=args.index_url,
         torch_backend=args.torch_backend,
+        github_mirror=args.github_mirror,
+        use_mirror=args.use_mirror,
         verbose=True,
     )
     return 0
@@ -199,7 +206,7 @@ def command_doctor(args: argparse.Namespace) -> int:
             else:
                 print(f"{key}: {value}")
         return 0
-    checks = check_installation(venv, root=args.root)
+    checks = check_installation(venv, root=args.root, strict=args.strict)
     for check in checks:
         print(f"{check.status:<4} {check.message}")
     return 1 if any(check.status == FAIL for check in checks) else 0
@@ -262,6 +269,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="set UV_TORCH_BACKEND (e.g. auto, cpu, cu124, cu126, cu128)",
     )
+    installer.add_argument(
+        "--github-mirror",
+        default=None,
+        help="prefix URL for GitHub git dependencies (or set RPENT_GITHUB_MIRROR)",
+    )
+    installer.add_argument(
+        "--use-mirror",
+        action="store_true",
+        help=(
+            "route GitHub git dependencies through a mirror "
+            f"(RPENT_GITHUB_MIRROR or {DEFAULT_GITHUB_MIRROR})"
+        ),
+    )
     installer.set_defaults(handler=command_install)
 
     doctor = subcommands.add_parser("doctor", help="diagnose an installed virtualenv")
@@ -270,6 +290,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--fingerprint",
         action="store_true",
         help="print the stored installation fingerprint",
+    )
+    doctor.add_argument(
+        "--strict",
+        action="store_true",
+        help="treat freeze drift and override-induced pip check warnings as failures",
     )
     doctor.set_defaults(handler=command_doctor)
     return parser
