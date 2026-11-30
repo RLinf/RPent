@@ -26,7 +26,6 @@ from pydantic_ai.models.function import FunctionModel
 
 from rpent.planner import check as check_mod
 from rpent.planner.check import (
-    CHECK_STATUSES,
     CLI_LOGIN_TIMEOUT_S,
     DEFAULT_TIMEOUT_S,
     PROBE_PROMPT,
@@ -105,29 +104,9 @@ def _patch_model(monkeypatch: pytest.MonkeyPatch, model: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_every_status_is_declared_in_the_public_tuple() -> None:
-    assert set(CHECK_STATUSES) == {
-        STATUS_OK,
-        STATUS_MISSING_CONFIG,
-        STATUS_UNSUPPORTED_PROVIDER,
-        STATUS_MISSING_API_KEY,
-        STATUS_AUTH_FAILED,
-        STATUS_INVALID_MODEL,
-        STATUS_NETWORK_ERROR,
-        STATUS_PROVIDER_ERROR,
-        STATUS_SDK_ERROR,
-    }
-
-
-def test_diagnostic_timeouts_never_inherit_the_run_default() -> None:
-    assert DEFAULT_TIMEOUT_S == {
-        "api": 30,
-        "claude_code": 90,
-        "codex": 90,
-        "gemini_cli": 90,
-        "opencode": 90,
-    }
+def test_diagnostic_timeouts_apply_defaults_and_allow_override() -> None:
     for planner, expected in DEFAULT_TIMEOUT_S.items():
+        assert expected > 0
         assert LlmCheckRequest(planner=planner).resolved_timeout_s() == expected
     assert LlmCheckRequest(planner="api", timeout_s=5).resolved_timeout_s() == 5
 

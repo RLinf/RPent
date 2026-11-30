@@ -109,7 +109,7 @@ Follow these conventions while developing:
   units use synthetic manifests under `tests/unit_tests/rpent/install/`;
   contracts over the checked-in components and their dependencies belong in
   `tests/unit_tests/installs/`. Repository layout and import-boundary checks
-  live in `tests/tooling/`, with their tests under `tests/unit_tests/tooling/`.
+  live in `tests/tooling/` and run directly in the `static` CI job.
 - **Follow the project style.** Pre-commit handles Ruff formatting and linting.
   Public Python APIs should have type hints and Google-style docstrings, and
   runtime messages should use the project logger rather than `print`.

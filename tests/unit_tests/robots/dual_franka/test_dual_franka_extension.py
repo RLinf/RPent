@@ -104,3 +104,23 @@ def test_dual_franka_uses_rpent_owned_robot_config(
         raw["rotation_hold"] = rotation_hold
         runtime = load_runtime_config(None, task_description="test task")
         assert runtime.controller["rotate_max_drift_m"] == expected
+
+
+def test_runtime_config_sets_realtime_mode_and_calibration_mapping(
+    fake_rlinf_realworld_modules,
+):
+    from robots.franka.runtime_config import (
+        get_perception_calibration_mapping,
+        set_robot_config_path,
+    )
+
+    runtime = load_runtime_config(None, task_description="test task")
+    hardware = runtime.rlinf.cluster.node_groups[0].hardware.configs[0]
+    assert hardware["realtime_config"] == "ignore"
+
+    set_robot_config_path(runtime.controller["robot_config_path"])
+    try:
+        mapping = get_perception_calibration_mapping()
+    finally:
+        set_robot_config_path(None)
+    assert mapping

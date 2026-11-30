@@ -57,6 +57,71 @@ outside ``/mnt/public/rpent_shared``) and filter with ``pytest -k`` (such as
    CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
      RPENT_E2E_SUITE=<target> pytest tests/e2e_tests/test_suites.py -v -k <expression>
 
+Unit Test Standards
+-------------------
+
+RPent's offline CPU unit tests follow two core principles:
+
+- **Layer by dependency**: pure CPU unit tests cover core logic and shared contracts without heavy external stacks (such as ``rlinf``, ``harbor``, real simulators, or model weights) and without silent skips in CI.
+- **Mock only external edges**: replace only the outermost I/O, model, or hardware boundary (using ``FunctionModel`` / ``TestModel``, local loopback servers, or explicit protocol-conforming fakes) and run real production code everywhere in between.
+
+Test Layers and Ownership
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Place each kind of check in its owning layer rather than mixing everything into ``tests/unit_tests/``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 28 48
+
+   * - Layer
+     - Location / entry point
+     - Scope
+   * - **Static gates**
+     - ``static`` CI job / ``pre-commit``
+     - Repository layout (``./tests/tooling/run.sh layout``), manifest checks (``./rpent-install.sh check --all``), import boundaries, formatting, and docs lint. Do not duplicate whole-repo static scans inside pytest.
+   * - **Product unit tests**
+     - ``tests/unit_tests/{rpent,robots,components,installs}/``
+     - Offline CPU coverage of public APIs, CLI/config parsing, protocol serialization, state machines, coordinate/data transforms, local loopback RPC/MCP, and daemon lifecycle.
+   * - **End-to-end and heavy-dependency suites**
+     - ``tests/e2e_tests/``
+     - Integration and contract checks that require real ``rlinf``, ``harbor``, simulators, model weights, or GPUs.
+
+Non-product repository helpers (``.agents/skills/`` scripts, linter scripts, and CI matrix glue) do not get unit tests under ``tests/unit_tests/``. Keep ``tests/unit_tests/tooling/`` strictly for non-trivial OS or concurrency invariants (such as host-local GPU slot locking).
+
+Rules for Writing Unit Tests
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+1. **Zero silent skips in CI**:
+
+   - Do not use ``pytest.importorskip`` in ``tests/unit_tests/`` for packages absent from ``infra-unit_cpu`` (such as ``rlinf``, ``harbor``, or ``i2rt``). Move tests that require those packages to ``tests/e2e_tests/`` or an explicit optional-dependency job.
+   - Do not call ``pytest.skip(...)`` conditionally inside a parametrized test; narrow the parametrization or split the test instead.
+
+2. **No synthetic upstream contracts via ``sys.modules``**:
+
+   - Do not copy upstream field lists (for example ``rlinf`` dataclasses) into test fixtures to build fake modules and assert that RPent config keys match them. Such tests stay green when upstream changes and only duplicate maintenance.
+   - If a production module cannot be imported on CPU because it subclasses a heavy external base class, extract the pure logic or inject the dependency instead of stubbing ``sys.modules`` in tests.
+
+3. **Test public boundaries, not private internals**:
+
+   - Prefer real objects, ``tmp_path``, local loopback transports, ``TestModel`` / ``FunctionModel``, and explicit fakes that implement the public protocol.
+   - Do not bypass ``__init__`` with ``cls.__new__(cls)`` to attach private ``._*`` attributes or methods.
+   - Do not intercept internal call steps with ``monkeypatch`` plus sentinel exceptions just to assert internal call order.
+
+4. **Assert observable behavior and invariants**:
+
+   - Do not mirror source constant sets or default timeout dicts with exact ``==`` checks; test their observable effect (default behavior and explicit overrides).
+   - For structured outputs with dynamic fields (timestamps, IDs, paths), assert the contract fields rather than brittle full-dict equality with manual ``pop(...)`` cleanup.
+
+5. **Test prompt structure, not prose**:
+
+   - Prompt unit tests should verify template rendering (no unresolved placeholders) and capability toggles (expected tool names or sections included/excluded), not bulk substring assertions over natural-language sentences.
+
+6. **Share cross-robot contracts and bound complexity**:
+
+   - Put contracts shared across all robots (discovery, CLI ``--help``, tool schemas, base config validation) once in parametrized tests under ``tests/unit_tests/robots/``. Keep ``tests/unit_tests/robots/<name>/`` focused on robot-specific logic.
+   - Aim for **<= 300–400 lines** per test file. More than **3** ``monkeypatch.setattr`` calls in a single test is a signal to introduce a cleaner dependency boundary in production code.
+
 Tests Required for a New Robot or Model
 ---------------------------------------
 
@@ -155,15 +220,15 @@ Reference Details
       * - ``components/tools/<name>/``
         - ``tests/unit_tests/components/tools/``
       * - ``tests/tooling/``
-        - ``tests/unit_tests/tooling/``
+        - ``tests/unit_tests/tooling/`` (only for non-trivial OS/concurrency logic such as ``gpu_slots.py``; linter and CI-glue scripts are not unit-tested)
       * - ``component.toml`` install manifests
-        - Validated by ``tests/unit_tests/installs/`` and ``./tests/tooling/run.sh layout``
+        - Validated by ``./tests/tooling/run.sh layout``, ``./rpent-install.sh check --all``, and pairwise conflict checks in ``tests/unit_tests/installs/``
 
    Conventions:
 
    - Keep test helper classes and setup code inside the test file that uses them; move shared setup helpers to ``conftest.py`` only when multiple test files reuse them.
-   - Name test files after their focus: ``*_contracts.py`` for public APIs and configuration, ``*_loopback.py`` for local socket or HTTP communication, ``*_lifecycle.py`` for startup and cleanup, and ``*_smoke.py`` for basic startup checks.
-   - Keep ``tests/unit_tests/rpent/install/`` focused on installer logic using temporary directories, and keep checks on the checked-in ``component.toml`` files in ``tests/unit_tests/installs/``.
+   - Name test files after the module or behavior they verify: ``test_<module>.py`` by default, ``*_loopback.py`` for local socket or HTTP communication, and ``*_lifecycle.py`` for startup and cleanup. Avoid history-based names such as ``test_review_regressions.py``.
+   - Keep ``tests/unit_tests/rpent/install/`` focused on installer logic using temporary directories, and keep checked-in manifest conflict checks in ``tests/unit_tests/installs/``.
 
 .. dropdown:: Simulator CI Selection and Scheduling Internals
 

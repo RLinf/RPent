@@ -49,6 +49,71 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
    CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
      RPENT_E2E_SUITE=<target> pytest tests/e2e_tests/test_suites.py -v -k <expression>
 
+单元测试编写规范
+----------------
+
+RPent 的离线 CPU 单元测试遵循两项核心原则：
+
+- **按依赖分层**：纯 CPU 单元测试只覆盖核心逻辑与共享契约，不依赖外部重栈（如 ``rlinf``、``harbor``、真实仿真器或模型权重），也不在默认 CI 中静默跳过测试。
+- **只在外部边界使用替身**：只在最外层 IO、模型或硬件边界替换为轻量替身（如 ``FunctionModel`` / ``TestModel``、本地 loopback 服务或实现公开协议的 Fake），中间状态机、参数校验与调度逻辑全部执行真实代码。
+
+测试分层与归属
+~~~~~~~~~~~~~~
+
+不同验证职责应归入对应层级，不混入 ``tests/unit_tests/``：
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 28 48
+
+   * - 层级
+     - 位置 / 入口
+     - 职责范围
+   * - **静态门禁**
+     - ``static`` CI 任务 / ``pre-commit``
+     - 目录布局（``./tests/tooling/run.sh layout``）、组件清单校验（``./rpent-install.sh check --all``）、导入边界、代码格式与文档检查。不在 pytest 中重复扫描真实仓库。
+   * - **产品单元测试**
+     - ``tests/unit_tests/{rpent,robots,components,installs}/``
+     - 离线 CPU 可运行的产品逻辑：公开 API、CLI/配置解析、协议序列化、状态机、坐标与数据变换、本地 loopback RPC/MCP 通信与子进程生命周期。
+   * - **端到端与重依赖套件**
+     - ``tests/e2e_tests/``
+     - 依赖真实 ``rlinf``、``harbor``、仿真器、模型权重或 GPU 的集成与契约测试。
+
+非产品辅助脚本（``.agents/skills/`` 脚本、linter 脚本与 CI 胶水逻辑）不编写 ``tests/unit_tests/`` 单元测试。``tests/unit_tests/tooling/`` 仅保留涉及 OS 并发等非平凡不变量的测试（如宿主机 GPU 槽位锁）。
+
+六条编写规则
+~~~~~~~~~~~~
+
+1. **禁止 CI 静默跳过**：
+
+   - ``tests/unit_tests/`` 中禁止对 ``infra-unit_cpu`` 未安装的外部包（如 ``rlinf``、``harbor``、``i2rt``）使用 ``pytest.importorskip``。需要这些外部包的测试应归入 ``tests/e2e_tests/`` 或显式独立环境任务。
+   - 禁止在参数化测试函数内写条件 ``pytest.skip(...)``；应精确限定参数范围或拆分测试函数。
+
+2. **禁止通过 ``sys.modules`` 伪造上游契约**：
+
+   - 禁止在测试中手抄上游库（如 ``rlinf``）的字段表拼成假 dataclass 再校验 RPent 配置；上游变更时此类测试不会失败，只增加重复维护负担。
+   - 若生产模块因继承外部重基类而无法在 CPU 下导入，应抽离纯逻辑或改用组合/依赖注入，而不是在测试中劫持 ``sys.modules``。
+
+3. **测公开边界，不测私有实现**：
+
+   - 优先使用真实对象、``tmp_path``、本地 loopback 传输、``TestModel`` / ``FunctionModel`` 以及实现公开协议的显式 Fake。
+   - 禁止用 ``cls.__new__(cls)`` 绕过构造函数并手动挂载私有属性或方法（``._*``）。
+   - 禁止通过 ``monkeypatch`` 截断内部步骤并抛自定义控制流异常来验证内部调用顺序。
+
+4. **断言可观测行为与不变量**：
+
+   - 禁止把源码常量集合或默认超时字典原样抄进测试做全量 ``==``；应验证其可观测行为（缺省生效、显式传参可覆盖）。
+   - 对包含时间戳、随机 ID、临时路径等动态字段的输出，只断言契约字段，避免冗长的全量字典对比与 ``pop(...)`` 拼接。
+
+5. **Prompt 只测结构，不锁措辞**：
+
+   - Prompt 单元测试只验证模板渲染无未解析占位符，以及能力开关正确控制对应工具名或能力段的出现/消失；禁止对自然语言句子做批量子串断言。
+
+6. **跨机器人契约只写一份，控制单文件复杂度**：
+
+   - 所有机器人共享的契约（注册发现、``--help``、tool schema、基础配置校验）统一放在 ``tests/unit_tests/robots/`` 下参数化覆盖；``tests/unit_tests/robots/<name>/`` 只测该机器人专有逻辑。
+   - 单个测试文件建议控制在 **300–400 行以内**；单个测试函数中出现超过 **3 处** ``monkeypatch.setattr`` 时，应优先改善生产代码的依赖注入边界。
+
 新增机器人或模型所需测试
 ------------------------
 
@@ -140,15 +205,15 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
       * - ``components/tools/<name>/``
         - ``tests/unit_tests/components/tools/``
       * - ``tests/tooling/``
-        - ``tests/unit_tests/tooling/``
+        - ``tests/unit_tests/tooling/``\ （仅保留 OS/并发类核心逻辑测试如 ``gpu_slots.py``；不为 linter 或 CI 胶水脚本写单测）
       * - ``component.toml`` 依赖清单
-        - 由 ``tests/unit_tests/installs/`` 与 ``./tests/tooling/run.sh layout`` 自动校验
+        - 由 ``./tests/tooling/run.sh layout``、``./rpent-install.sh check --all`` 以及 ``tests/unit_tests/installs/`` 冲突检查共同校验
 
    编写测试时遵循以下约定：
 
    - 仅单个测试文件用到的辅助类与准备逻辑保留在当前测试文件内；多个测试文件共用的初始化逻辑再移至 ``conftest.py``。
-   - 测试文件按验证重点命名：``*_contracts.py`` 验证接口与配置，``*_loopback.py`` 验证本地端口或 HTTP 通信，``*_lifecycle.py`` 验证服务启停与清理，``*_smoke.py`` 验证基础启动流程。
-   - ``tests/unit_tests/rpent/install/`` 使用临时目录验证安装器自身逻辑；针对仓库内真实 ``component.toml`` 清单的校验放在 ``tests/unit_tests/installs/``。
+   - 测试文件按被测模块或行为命名：默认使用 ``test_<module>.py``，本地端口或 HTTP 通信用 ``*_loopback.py``，服务启停与清理用 ``*_lifecycle.py``；避免按 PR 历史命名（如 ``test_review_regressions.py``）。
+   - ``tests/unit_tests/rpent/install/`` 使用临时目录验证安装器自身逻辑；针对仓库内 ``component.toml`` 的组件冲突校验放在 ``tests/unit_tests/installs/``。
 
 .. dropdown:: Simulator CI 选择与调度机制
 
