@@ -45,4 +45,14 @@ def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     return {"CELL": user_parts.CELL, "BEGIN": user_parts.BEGIN}
 
 
-__all__ = ["system_prompt", "user_prompt"]
+def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
+    """Return YAM's robot-specific operating rules for Python cells."""
+    return {
+        "ROLE": system_parts.ROLE,
+        "RUNTIME SAFETY": system_parts.RUNTIME_SAFETY,
+        "PERCEPTION": system_parts.PERCEPTION,
+        "CONTROL": system_parts.CONTROL,
+    }
+
+
+__all__ = ["code_system_prompt", "system_prompt", "user_prompt"]

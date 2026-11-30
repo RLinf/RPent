@@ -420,6 +420,28 @@ def test_am_backend_selects_one_model_category(robot_name, default_backend):
     assert "--wam-backend" not in parser.format_help()
 
 
+@pytest.mark.parametrize(
+    ("robot_name", "variables", "guidance"),
+    [
+        ("franka", {}, ("fixed robot base frame", "stop instead of guessing")),
+        ("yam", {}, ("whole arm", "latched stops require stop")),
+        (
+            "efe",
+            {"end_episode": True},
+            ("Never resend a command that may have executed", "call `efe_end_episode`"),
+        ),
+    ],
+)
+def test_code_policy_retains_robot_operating_rules(robot_name, variables, guidance):
+    robot = get_robot_spec(robot_name)
+    prompt = robot.prompts.render(
+        "system",
+        variables={"policy_mode": "code", "code_policy_api": "", **variables},
+    )
+    for instruction in guidance:
+        assert instruction in prompt
+
+
 def test_am_backends_degrade_gracefully_without_components(monkeypatch):
     import argparse
 

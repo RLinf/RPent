@@ -23,7 +23,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from robots.franka.prompt_bundle import system_prompt, user_prompt
+from robots.franka.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from robots.franka.runtime_config import (
     set_robot_config_path,
     validate_calibration_sources,
@@ -85,7 +85,9 @@ def get_robot_spec() -> RobotSpec:
     return RobotSpec(
         name="franka",
         run_flash=replay_card,
-        prompts=PromptBundle(system=system_prompt, user=user_prompt),
+        prompts=PromptBundle(
+            system=system_prompt, user=user_prompt, code_system=code_system_prompt
+        ),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,

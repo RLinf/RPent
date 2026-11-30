@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from robots.efe import session_vars
-from robots.efe.prompt_bundle import system_prompt, user_prompt
+from robots.efe.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.dashboard.events import DashboardEventSink
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.memory import MemoryManager
@@ -47,7 +47,9 @@ def get_robot_spec() -> RobotSpec:
     return RobotSpec(
         name="efe",
         supports_no_am=True,
-        prompts=PromptBundle(system=system_prompt, user=user_prompt),
+        prompts=PromptBundle(
+            system=system_prompt, user=user_prompt, code_system=code_system_prompt
+        ),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,

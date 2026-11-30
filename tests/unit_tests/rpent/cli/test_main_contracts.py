@@ -1261,6 +1261,67 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
     assert daemon.stopped is True
 
 
+def test_full_cli_renders_code_prompt_with_the_robot_tool_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli = _cli_module()
+    from rpent.cli import policy
+    from rpent.planner.base import PlannerResult
+    from rpent.robots import PromptBundle, RobotSpec
+    from rpent.session import EnvState
+    from rpent.tools import Toolkit, ToolResult, tool
+
+    @tool(readonly=True)
+    def inspect_scene() -> ToolResult:
+        """Inspect the scene."""
+        return ToolResult(data={})
+
+    def make_toolkit(name, *, dashboard_events, config, runtime_kwargs):
+        assert not config.use_memory
+        assert runtime_kwargs == {"scene": "drawer"}
+        toolkit = Toolkit(
+            dashboard_events=dashboard_events,
+            state=EnvState(config.output_dir),
+            memory=None,
+        )
+        toolkit.add_tool(inspect_scene)
+        return toolkit
+
+    def solve(*, system_prompt, toolkit, **kwargs):
+        assert "Inspect the drawer." in system_prompt
+        assert "robo.inspect_scene(" in system_prompt
+        assert {item.name for item in toolkit.list_tools()} == {"python"}
+        return PlannerResult(finish_result=None, messages=[], stats={}, error=None)
+
+    spec = RobotSpec(
+        name="testrobot",
+        prompts=PromptBundle(
+            system=lambda variables: "tools mode",
+            user=lambda variables: "task",
+            code_system=lambda variables: "Inspect the {{scene}}.",
+        ),
+        add_cli_args=lambda parser, use_dashboard: None,
+        parse_config=lambda args: RunConfig("trial", tmp_path, {}, {}),
+        init_runtime=lambda *args: ([], {"scene": "drawer"}),
+        prepare_prompt_vars=lambda args, config, runtime: runtime,
+    )
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: (spec.name,))
+    monkeypatch.setattr(cli, "get_robot_spec", lambda name: spec)
+    monkeypatch.setattr(cli, "get_toolkit", make_toolkit)
+    monkeypatch.setattr(
+        cli, "build_planner", lambda *a, **kw: SimpleNamespace(solve=solve)
+    )
+    monkeypatch.setattr(policy, "bubblewrap", lambda: "bwrap")
+    monkeypatch.setattr(
+        sys, "argv", ["rpent", "--robot", spec.name, "--policy-mode", "code"]
+    )
+
+    assert cli.main() == 0
+    transcript = json.loads((tmp_path / "transcript_trial.json").read_text())
+    assert transcript["policy_mode"] == "code"
+    assert transcript["error"] is None
+
+
 def test_prompt_hook_failure_stops_the_started_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

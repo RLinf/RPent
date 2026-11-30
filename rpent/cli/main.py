@@ -733,8 +733,6 @@ def main() -> int:
         None,
     )
     try:
-        # Render the system prompt after the runtime so a robot can report the
-        # capabilities of the connected task, not only the requested options.
         if robot_spec.prepare_prompt_vars is not None:
             prompt_vars = {
                 **prompt_vars,
@@ -745,7 +743,6 @@ def main() -> int:
             # The interactive reader keeps the earlier render, which is only the
             # editable default.
             user_msg = prompt_bundle.render("user", variables=prompt_vars)
-        system_prompt = prompt_bundle.render("system", variables=prompt_vars)
     except BaseException:
         # The agent-loop ``finally`` below stops the daemons. A prompt or hook
         # failure happens before it and must not leak the runtime.
@@ -863,7 +860,7 @@ def main() -> int:
                 with planner_policy(
                     toolkit, args, Path(state_output_dir), session_prompt_vars
                 ) as (planner_tools, policy_prompt_vars):
-                    system_prompt = robot_spec.prompts.render(
+                    system_prompt = prompt_bundle.render(
                         "system",
                         variables=policy_prompt_vars,
                     )

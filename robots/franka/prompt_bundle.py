@@ -42,3 +42,12 @@ def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
         "TASK CONSTRAINTS": user_parts.CONSTRAINTS,
         "BEGIN": user_parts.BEGIN,
     }
+
+
+def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
+    """Return Franka's runtime and safety rules for Python cells."""
+    return {
+        "ROLE": system_parts.ROLE,
+        "RUNTIME": system_parts.RUNTIME,
+        "SAFETY RULES": Numbered(system_parts.RULES),
+    }
