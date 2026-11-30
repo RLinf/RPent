@@ -126,7 +126,7 @@ LIBERO 默认仍使用自身的 ``back_project`` 和 ``segment``。加入 ``--rg
 
 .. dropdown:: 观测适配器接口与工具注册示例
 
-   接入仿真器或真机时，由该平台的观测适配器实现 ``get_observation(camera=..., step=...)``，通过一个 ``toolkits.observation.GeometryObservation`` 对象返回指定相机在该步的 RGB 图像和对应的三维数据。适配器可以直接提供与图像对齐的世界坐标图，给出每个像素对应的三维坐标（单位为米），也可以提供与图像对齐的光轴深度图（单位为米），并附上相机内参和相机到世界坐标系的变换。
+   接入仿真器或真机时，由该平台的观测适配器实现 ``get_observation(camera=..., step=...)``，通过一个 ``components.tools.rgbd.observation.GeometryObservation`` 对象返回指定相机在该步的 RGB 图像和对应的三维数据。适配器可以直接提供与图像对齐的世界坐标图，给出每个像素对应的三维坐标（单位为米），也可以提供与图像对齐的光轴深度图（单位为米），并附上相机内参和相机到世界坐标系的变换。
 
    用 ``back_project`` 按高度筛选采样点时，适配器还需提供世界坐标系的向上方向 ``up_direction``。用 ``geometry`` 测量目标物体时，适配器需要同时提供 ``up_direction`` 和相机位姿 ``camera_to_world``。要限定几何测量使用的主视角，可在构造 ``GeometryTool`` 时通过 ``primary_camera`` 指定相机名称。
 
@@ -138,8 +138,8 @@ LIBERO 默认仍使用自身的 ``back_project`` 和 ``segment``。加入 ``--rg
 
       from functools import partial
 
-      from toolkits.back_project import back_project
-      from toolkits.segment import SegmentTool
+      from components.tools.rgbd.back_project import back_project
+      from components.tools.rgbd.segment import SegmentTool
 
       sample = back_project.with_handler(partial(back_project, observations=observations))
       toolkit.add_tool(sample)
@@ -147,7 +147,7 @@ LIBERO 默认仍使用自身的 ``back_project`` 和 ``segment``。加入 ``--rg
       toolkit.add_tool(masks.segment)
 
       if grounder is not None:
-          from toolkits.geometry.geometry_tool import GeometryTool
+          from components.tools.rgbd.geometry.geometry_tool import GeometryTool
 
           geometry = GeometryTool(
               observations=observations, state=state, segmenter=segmenter,

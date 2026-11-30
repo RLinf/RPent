@@ -1,0 +1,9 @@
+schema = 2
+name = "infra-rlinf"
+probe = "rlinf"
+python = ">=3.10,<3.13"
+# Shared RLinf release runtime (YAM uses its own pinned checkout with rlinf.envs.real.yam).
+
+dependencies = [
+  "rlinf @ git+https://github.com/RLinf/RLinf.git@release/v0.4",
+]
