@@ -214,7 +214,7 @@ Fast-WAM 配置
 
 .. note::
 
-   ``--seed`` 是 RoboTwin 的精确场景随机种子。使用标准 ``demo_randomized`` 配置进行评测时，请从 `RoboTwin evaluation suite <https://github.com/RLinf/RPent/blob/main/components/sim/robotwin/eval/demo_randomized.json>`_ 中选择当前任务对应的 5 个已验证 seed。
+   ``--seed`` 是 RoboTwin 的精确场景随机种子。使用标准 ``demo_randomized`` 配置评测时，请从 `RoboTwin evaluation suite <https://github.com/RLinf/RPent/blob/main/components/sim/robotwin/eval/demo_randomized.json>`_ 中选择当前任务对应的 5 个已验证 seed。
 
    这些 seed 已通过 RoboTwin expert 执行筛选；无法稳定初始化或 expert 执行未成功的候选 seed 已被跳过。自定义运行仍可显式指定表中没有的其他 seed。
 

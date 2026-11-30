@@ -90,7 +90,7 @@ Target50 包含以下任务类别，完整任务、seed 和运行限制见本页
    ./rpent-install.sh install robot-robocasa --venv .venv-robocasa
    source .venv-robocasa/bin/activate
 
-该命令会安装一组成对的 CUDA Torch 与 torchvision；RLDX 要求 Torch >= 2.7、torchvision >= 0.22。若驱动需要其他构建，可在安装时传入 ``--torch-backend``\ （见 :doc:`../get_started/installation`），或按 `PyTorch 安装说明 <https://pytorch.org/get-started/locally/>`_ 用 ``uv pip install`` 重新安装匹配的版本；国内可使用 `上海交大 PyTorch 镜像 <https://mirror.sjtu.edu.cn/docs/pytorch-wheels>`_。
+该命令会安装配套的 CUDA 版 PyTorch 与 torchvision（RLDX 要求 Torch >= 2.7、torchvision >= 0.22）。若驱动需要其他构建，可在安装时传入 ``--torch-backend``\ （见 :doc:`../get_started/installation`），或按 `PyTorch 安装说明 <https://pytorch.org/get-started/locally/>`_ 用 ``uv pip install`` 重新安装匹配的版本；国内可使用 `上海交大 PyTorch 镜像 <https://mirror.sjtu.edu.cn/docs/pytorch-wheels>`_。
 
 该命令会安装 RoboCasa、RLDX 和 Robosuite 的 ``rpent_v0.2`` 分支源码。不要另装提供同一导入包的 ``rlinf-robocasa365``。
 
@@ -408,7 +408,7 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
 环境自检
 ------------
 
-通过端到端 GPU 检查同时验证仿真器与 VLA 推理。该检查需要 ``infra-dev`` 提供的测试工具与可用的 GPU/EGL；先运行 ``./rpent-install.sh install robot-robocasa infra-dev --venv .venv-robocasa-dev`` 创建环境并激活（``source .venv-robocasa-dev/bin/activate``），再执行下方命令。跳过的测试不算通过，自检也不产生榜单成绩。
+通过端到端 GPU 检查同时验证仿真环境与 VLA 推理。该检查需要 ``infra-dev`` 提供的测试工具与可用的 GPU/EGL；先运行 ``./rpent-install.sh install robot-robocasa infra-dev --venv .venv-robocasa-dev`` 创建环境并激活（``source .venv-robocasa-dev/bin/activate``），再执行下方命令。跳过的测试不算通过，自检也不产生榜单成绩。
 
 端到端 GPU 检查
 ~~~~~~~~~~~~~~~

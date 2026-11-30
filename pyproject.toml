@@ -26,43 +26,29 @@ classifiers = [
     "Programming Language :: Python :: 3",
 ]
 
-# The runtime layer: environment and model contracts, RPC, model clients, and
-# the installer. It holds only what those modules import at import time, so a
-# simulator or model environment can install it without the planner stack.
+# Core runtime only (contracts, RPC, model clients, installer); keeps sim/model
+# environments free of planner dependencies.
 dependencies = [
     "numpy",
-    # `NotRequired` in the model contracts.
     "typing-extensions>=4",
-    # `rpent-install` parses requirement strings, which the core layer
-    # needs without the planner extra.
     "packaging",
     "tomli>=2; python_version < '3.11'",
-    # Frame encoding in the model clients, which the runtime layer ships.
     "imageio>=2.0",
-    # The tool contracts declare their input schemas with pydantic. The
-    # planner-side ``pydantic_ai`` schema builder is imported lazily.
     "pydantic>=2",
-    # The memory manager parses layered prompt files, and robot specs import it
-    # when the runtime layer loads a robot without the planner stack.
     "PyYAML>=6.0",
 ]
 
 [project.optional-dependencies]
-# `rpent[planner]` is the core's own dependency split, not a component: planner
-# adapters, execution sessions, tools, prompts, and the dashboard. Components
-# that import it say so with `planner = true` in their manifest.
+# Planner layer (agents, sessions, tools, prompts, dashboard); enabled via `planner = true`.
 planner = [
     # Upgrade together after validating request budgets and failed-request accounting.
-    # The MCP client comes from `mcp` below: pydantic-ai's `mcp` extra pulls
-    # fastmcp, which requires beartype>=0.20 and cannot coexist with the
-    # beartype==0.19.0 that `rpent-openpi` pins.
+    # Avoid pydantic-ai[mcp]: fastmcp requires beartype>=0.20, conflicting with rpent-openpi's beartype==0.19.0.
     "pydantic-ai-slim[anthropic,google,openai,cli]==2.53.0",
     "pydantic-ai-harness==0.53.0",
     # Google GenAI 3.x changes the default API path from v1beta to v1.
     "google-genai<3",
-    # Anthropic 2.x turns BetaMessageParam into a non-callable Union.
-    # Remove after upgrading Pydantic AI to a release fixing:
-    # https://github.com/pydantic/pydantic-ai/issues/10923
+    # Anthropic 2.x turns BetaMessageParam into a non-callable Union
+    # (https://github.com/pydantic/pydantic-ai/issues/10923).
     "anthropic<2",
     "fastapi>=0.110",
     "uvicorn>=0.27",
@@ -75,8 +61,7 @@ planner = [
     "huggingface_hub>=0.24",
     "prompt-toolkit>=3.0.48",
     "scipy",
-    # `--mcp-config` is a core CLI flag and resolves `${oc.env:...}` with
-    # OmegaConf, so the planner layer carries it rather than a robot component.
+    # Required by core `--mcp-config` `${oc.env:...}` interpolation.
     "omegaconf>=2.3,<3",
 ]
 
@@ -103,19 +88,10 @@ nvidia-curobo = ["torch==2.8.0"]
 
 [tool.setuptools]
 include-package-data = true
-# Package discovery lives in setup.py because the published wheel and a
-# source install intentionally differ: the wheel contains only rpent/, while
-# editable and sdist builds also include robots/ and components/.
+# Package discovery lives in setup.py (wheel ships only rpent/; editable/sdist include robots/ and components/).
 
 [tool.setuptools.package-data]
-# Component manifests are runtime data: discovery reads them from installed
-# packages, so a component that ships code must ship its component.toml with it,
-# and an override the manifest names ships with it too. Components that only
-# declare dependencies (`components/infra/*`, `sim-libero_plus`,
-# `robot-libero_plus`) hold no package and exist only in a checkout. The other
-# entries are files the installed
-# package opens by path: the dashboard frontend, the robot defaults, the
-# evaluation manifests, and RoboDojo's uv override.
+# Ship component manifests, dashboard assets, robot configs/guides, eval manifests, and overrides.
 "*" = ["component.toml"]
 "components.sim.robodojo" = ["requirements/*.txt"]
 "components.sim.robotwin" = ["eval/*.json"]

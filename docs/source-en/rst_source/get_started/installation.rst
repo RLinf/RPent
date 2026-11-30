@@ -14,6 +14,43 @@ Requirements
   minor accepted by all requested components and asks ``uv`` to provision it.
 - An NVIDIA GPU and driver compatible with the selected component's PyTorch build.
 
+Install an Environment
+----------------------
+
+From a fresh checkout, run ``./rpent-install.sh`` to create and activate a
+virtual environment (using LIBERO as an example):
+
+.. code-block:: bash
+
+   ./rpent-install.sh install robot-libero --venv .venv-libero
+   source .venv-libero/bin/activate
+
+Once activated, ``rpent-install`` is available directly inside the environment:
+
+- **Compose components:** Pass multiple names to share one environment (for
+  example, ``model-openpi infra-rlinf`` for a standalone Pi0.5 VLA host, or
+  ``robot-libero infra-dev`` for development with test tools).
+- **Select Python:** Pass ``--python <version>`` (such as ``3.11``) to choose a
+  specific supported Python version.
+- **Preview requirements:** Pass ``--dry-run`` to inspect the generated
+  requirements without installing.
+
+PyPI Mirrors and CUDA PyTorch Backends
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Pass ``--index-url`` to install through a PyPI mirror, or ``--torch-backend``
+to select a PyTorch wheel index (``auto``, ``cpu``, ``cu124``, ``cu126``,
+``cu128``):
+
+.. code-block:: bash
+
+   ./rpent-install.sh install <component> --venv <venv-dir> \
+     --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+     --torch-backend cu126
+
+You can also set ``UV_INDEX_URL``, ``UV_DEFAULT_INDEX``, or
+``UV_TORCH_BACKEND`` in the shell environment before invoking the installer.
+
 Common Environments
 -------------------
 
@@ -84,42 +121,42 @@ platform's guide for extra system prerequisites or asset downloads.
         - ``./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu``
         - 3.12 · Adds CPU Torch for CI tests
 
-Install an Environment
-----------------------
+Verify an Environment
+---------------------
 
-From a fresh checkout, use ``./rpent-install.sh`` to bootstrap the installer
-and create a virtual environment:
-
-.. code-block:: bash
-
-   ./rpent-install.sh install robot-libero --venv .venv-libero
-   source .venv-libero/bin/activate
-
-Once activated, ``rpent-install`` is available directly inside the environment:
-
-- **Compose components:** Pass multiple names to share one environment (for
-  example, ``model-openpi infra-rlinf`` for a standalone Pi0.5 VLA host, or
-  ``robot-libero infra-dev`` for development with test tools).
-- **Select Python:** Pass ``--python <version>`` (such as ``3.11``) to choose a
-  specific supported Python version.
-- **Preview requirements:** Pass ``--dry-run`` to inspect the generated
-  requirements without installing.
-
-PyPI Mirrors and CUDA PyTorch Backends
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Pass ``--index-url`` to install through a PyPI mirror, or ``--torch-backend``
-to select a PyTorch wheel index (``auto``, ``cpu``, ``cu124``, ``cu126``,
-``cu128``):
+Run ``doctor`` to check that the installed environment matches its manifests,
+passes dependency checks, and can import every installed component:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-libero --venv .venv-libero \
-     --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-     --torch-backend cu126
+   ./rpent-install.sh doctor --venv .venv-libero
 
-You can also set ``UV_INDEX_URL``, ``UV_DEFAULT_INDEX``, or
-``UV_TORCH_BACKEND`` in the shell environment before invoking the installer.
+.. dropdown:: Diagnostic Details and ``--fingerprint``
+
+   Pass ``--fingerprint`` to print the stored ``rpent-install.json`` metadata
+   and its hash without running checks:
+
+   .. code-block:: bash
+
+      ./rpent-install.sh doctor --venv .venv-libero --fingerprint
+
+   A healthy environment prints ``ok`` lines for targets, installation inputs,
+   package set, ``uv pip check``, and each component import probe:
+
+   .. code-block:: text
+
+      ok   targets: robot-libero
+      ok   installed at: 2026-11-28T00:00:00Z
+      ok   installation inputs unchanged
+      ok   python: 3.12.11
+      ok   platform: linux-x86_64
+      ok   installed package set matches the fingerprint
+      ok   uv pip check
+      ok   probe robot-libero: import robots.libero
+
+   If you added extra packages to the environment (such as ``modelscope`` or a
+   custom CUDA PyTorch wheel) and both ``uv pip check`` and all component
+   probes succeed, ``doctor`` reports a ``warn`` line instead of failing.
 
 .. dropdown:: Migrating from Legacy ``pyproject.toml`` Extras
 
@@ -161,15 +198,15 @@ You can also set ``UV_INDEX_URL``, ``UV_DEFAULT_INDEX``, or
       * - ``.[test]``
         - ``./rpent-install.sh install infra-dev --venv .venv-dev``
 
-.. dropdown:: Environment Reuse, Overlays, and Wheel Scope
+.. dropdown:: Environment Reuse, Extra Packages, and Wheel Scope
 
    - **Default path:** omitting ``--venv`` installs into
      ``.rpent/venvs/<components joined by +>`` inside the checkout.
-   - **Reuse and overlays:** re-running ``install`` for the same component
-     closure updates packages in place and preserves overlaid packages (such as
-     ``modelscope``, ``pre-commit``, or editable RLinf checkouts). Pass
-     ``--force`` to recreate the virtual environment cleanly; if recreation
-     fails, the previous environment is restored.
+   - **Reuse and extra packages:** re-running ``install`` for the same set of
+     components updates packages in place and preserves extra installed
+     packages (such as ``modelscope``, ``pre-commit``, or editable RLinf
+     checkouts). Pass ``--force`` to recreate the virtual environment cleanly;
+     if recreation fails, the previous environment is restored.
    - **Foreign virtual environments:** ``rpent-install`` refuses to overwrite a
      non-empty non-venv directory, and it will not write into a virtualenv
      created by another tool unless ``--force`` is passed. For externally
@@ -182,56 +219,8 @@ You can also set ``UV_INDEX_URL``, ``UV_DEFAULT_INDEX``, or
      without robot integrations or simulator/model components. Run robots from a
      source checkout built with ``./rpent-install.sh``.
 
-.. dropdown:: Contributor Tools: List and Validate Components
-
-   Inspect all available components and validate manifests before installing:
-
-   .. code-block:: bash
-
-      ./rpent-install.sh list
-      ./rpent-install.sh check --all
-
-   ``check`` computes each component's dependency set without downloading
-   packages, verifying Python ranges, exact-pin conflicts, and mutual-exclusion
-   rules. Passing several component names checks whether they can share one
-   environment.
-
-   Add ``--resolve`` to run ``uv pip compile`` against Linux ``x86_64``
-   (default ``manylinux_2_31``, or ``manylinux_2_35`` when required by a
-   component such as ``sim-robodojo``) and discard the temporary output.
-   Checking environments that build ``nvidia-curobo`` requires a Linux host
-   with ``CUDA_HOME`` set.
-
-Diagnose an Environment
------------------------
-
-Verify that an installed virtual environment matches its manifests, passes
-``uv pip check``, and can import every component in its closure:
-
-.. code-block:: bash
-
-   ./rpent-install.sh doctor --venv .venv-libero
-   ./rpent-install.sh doctor --venv .venv-libero --fingerprint
-
-``--fingerprint`` prints the stored ``rpent-install.json`` metadata and its
-hash without running checks. A healthy environment prints ``ok`` lines for
-targets, installation inputs, package set, ``uv pip check``, and each component
-import probe:
-
-.. code-block:: text
-
-   ok   targets: robot-libero
-   ok   installed at: 2026-11-28T00:00:00Z
-   ok   installation inputs unchanged
-   ok   python: 3.12.11
-   ok   platform: linux-x86_64
-   ok   installed package set matches the fingerprint
-   ok   uv pip check
-   ok   probe robot-libero: import robots.libero
-
-If you overlaid extra packages into the environment (such as ``modelscope`` or
-a custom CUDA PyTorch wheel) and both ``uv pip check`` and all component probes
-succeed, ``doctor`` reports a ``warn`` line instead of failing.
+For contributor manifest checks (``list``, ``check --all``, ``--resolve``), see
+:doc:`../development/testing`.
 
 FAQ
 ---

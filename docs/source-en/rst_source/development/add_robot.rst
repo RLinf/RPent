@@ -101,8 +101,8 @@ field. The supported manifest fields are listed below:
        its directory location.
    * - ``probe``
      - Importable package checked by ``rpent-install install`` and ``doctor``
-       along with the robot's role modules (``robot_spec``, ``env_client``) to
-       verify that runtime dependencies are present.
+       along with ``robot_spec`` and ``env_client`` to verify that runtime
+       dependencies are present.
    * - ``planner``
      - Set ``planner = true`` when the robot imports the planner layer so the
        environment installs ``rpent[planner]`` on top of ``rpent``; omit it for

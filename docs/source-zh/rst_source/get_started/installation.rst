@@ -10,6 +10,35 @@
 - Python 3.10–3.12。``rpent-install`` 会自动选择所选组件共同支持的最新 Python 版本，并由 ``uv`` 准备对应解释器。
 - 与所选组件 PyTorch 构建兼容的 NVIDIA GPU 与驱动。
 
+安装环境
+--------
+
+在刚克隆的源码目录中，通过 ``./rpent-install.sh`` 创建并激活虚拟环境（以 LIBERO 为例）：
+
+.. code-block:: bash
+
+   ./rpent-install.sh install robot-libero --venv .venv-libero
+   source .venv-libero/bin/activate
+
+激活环境后即可直接运行 ``rpent-install``：
+
+- **组合安装**：一次传入多个组件名即可共用同一环境（例如 ``model-openpi infra-rlinf`` 用于独立 VLA 主机，``robot-libero infra-dev`` 用于开发测试）。
+- **指定 Python 版本**：传入 ``--python <版本>``\ （如 ``3.11``）选择目标组件支持的 Python 版本。
+- **预览依赖**：加上 ``--dry-run`` 只输出解析后的依赖清单，不执行安装。
+
+PyPI 镜像与 CUDA PyTorch 后端
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+可通过 ``--index-url`` 指定 PyPI 镜像，或通过 ``--torch-backend`` 选择 PyTorch 构建后端（如 ``auto``、``cpu``、``cu124``、``cu126``、``cu128``）：
+
+.. code-block:: bash
+
+   ./rpent-install.sh install <组件名> --venv <虚拟环境路径> \
+     --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+     --torch-backend cu126
+
+也可以在运行安装命令前通过环境变量 ``UV_INDEX_URL``、``UV_DEFAULT_INDEX`` 或 ``UV_TORCH_BACKEND`` 配置。
+
 常用环境
 --------
 
@@ -78,34 +107,37 @@
         - ``./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu``
         - 3.12 · 额外包含 CPU Torch
 
-安装环境
+环境检查
 --------
 
-在刚克隆的源码目录中，通过 ``./rpent-install.sh`` 引导安装器并创建虚拟环境：
+运行 ``doctor`` 检查已安装的虚拟环境是否与清单一致、依赖是否完整以及各组件能否正常导入：
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-libero --venv .venv-libero
-   source .venv-libero/bin/activate
+   ./rpent-install.sh doctor --venv .venv-libero
 
-激活环境后即可直接运行 ``rpent-install``：
+.. dropdown:: 诊断输出说明与 ``--fingerprint``
 
-- **组合安装**：一次传入多个组件名即可共用同一环境（例如 ``model-openpi infra-rlinf`` 用于独立 VLA 主机，``robot-libero infra-dev`` 用于开发测试）。
-- **指定 Python 版本**：传入 ``--python <版本>``\ （如 ``3.11``）选择目标组件支持的 Python 版本。
-- **预览依赖**：加上 ``--dry-run`` 只输出解析后的依赖清单，不执行安装。
+   传入 ``--fingerprint`` 只打印环境中记录的 ``rpent-install.json`` 元数据与哈希，不执行检查：
 
-PyPI 镜像与 CUDA PyTorch 后端
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   .. code-block:: bash
 
-可通过 ``--index-url`` 指定 PyPI 镜像，或通过 ``--torch-backend`` 选择 PyTorch 构建后端（如 ``auto``、``cpu``、``cu124``、``cu126``、``cu128``）：
+      ./rpent-install.sh doctor --venv .venv-libero --fingerprint
 
-.. code-block:: bash
+   健康环境会在目标组件、清单配置、已安装包集合、``uv pip check`` 与各组件导入检查上均输出 ``ok``：
 
-   ./rpent-install.sh install robot-libero --venv .venv-libero \
-     --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-     --torch-backend cu126
+   .. code-block:: text
 
-也可以在运行安装命令前通过环境变量 ``UV_INDEX_URL``、``UV_DEFAULT_INDEX`` 或 ``UV_TORCH_BACKEND`` 配置。
+      ok   targets: robot-libero
+      ok   installed at: 2026-11-28T00:00:00Z
+      ok   installation inputs unchanged
+      ok   python: 3.12.11
+      ok   platform: linux-x86_64
+      ok   installed package set matches the fingerprint
+      ok   uv pip check
+      ok   probe robot-libero: import robots.libero
+
+   如果在环境中额外安装了其他包（例如 ``modelscope`` 或自定义 CUDA 版本的 PyTorch），只要 ``uv pip check`` 与全部组件导入检查均通过，``doctor`` 只输出 ``warn`` 提示，不会判定失败。
 
 .. dropdown:: 从旧版 ``pyproject.toml`` Extras 迁移
 
@@ -146,50 +178,14 @@ PyPI 镜像与 CUDA PyTorch 后端
       * - ``.[test]``
         - ``./rpent-install.sh install infra-dev --venv .venv-dev``
 
-.. dropdown:: 环境复用、叠加包与 Wheel 范围
+.. dropdown:: 环境复用、额外安装包与 Wheel 范围
 
    - **默认路径**：省略 ``--venv`` 时，环境创建在源码目录的 ``.rpent/venvs/<组件名以 + 连接>`` 下。
-   - **复用与叠加包**：对相同组件集合重复执行 ``install`` 会在原环境中原地更新依赖。用户额外安装的包（如 ``modelscope``、``pre-commit`` 或可编辑安装的 RLinf）会被保留。需要彻底重建时传入 ``--force``；若重建失败，原有环境会被恢复。
+   - **复用与额外安装包**：对相同组件集合重复执行 ``install`` 会在原环境中原地更新依赖，并保留用户额外安装的包（如 ``modelscope``、``pre-commit`` 或可编辑安装的 RLinf）。需要彻底重建时传入 ``--force``；若重建失败，原有环境会被恢复。
    - **外部管理的虚拟环境**：``rpent-install`` 不会覆盖非空普通目录；对非本工具创建的已有虚拟环境，未传 ``--force`` 时也会拒绝写入。若环境由外部工具维护，只运行服务的主机（如 :doc:`../real_world_robots/yam` 中的推理机）请执行 ``uv pip install -e .``；还需运行 ``rpent`` CLI 的环境（如 :doc:`../simulators/efe` 中的 Harbor）请执行 ``uv pip install -e ".[planner]"``。
    - **PyPI wheel 与源码目录**：``pip install rpent`` 只包含核心运行时（``rpent[planner]`` 额外包含规划器适配器与 Dashboard），不含机器人集成与仿真/模型组件。运行机器人请在源码目录中通过 ``./rpent-install.sh`` 创建环境。
 
-.. dropdown:: 开发者工具：查看与校验组件
-
-   在安装前列出源码目录中的全部组件，并校验组件清单配置：
-
-   .. code-block:: bash
-
-      ./rpent-install.sh list
-      ./rpent-install.sh check --all
-
-   ``check`` 不下载依赖，仅根据清单计算组件依赖集合，检查 Python 版本范围、精确版本冲突及互斥规则。同时指定多个组件名可检查它们能否共用同一环境。
-
-   添加 ``--resolve`` 会调用 ``uv pip compile`` 验证 Linux ``x86_64`` 依赖可解性，并在检查后清理临时文件。目标平台默认为 ``manylinux_2_31``；若包含 ``sim-robodojo`` 等更高基线组件，则自动升至 ``manylinux_2_35``。检查包含 ``nvidia-curobo`` 的环境时，需在已设置 ``CUDA_HOME`` 的 Linux 主机上运行。
-
-环境诊断
---------
-
-检查已安装的虚拟环境是否与当前清单一致、是否通过 ``uv pip check``，以及各组件能否正常导入：
-
-.. code-block:: bash
-
-   ./rpent-install.sh doctor --venv .venv-libero
-   ./rpent-install.sh doctor --venv .venv-libero --fingerprint
-
-``--fingerprint`` 只打印环境中记录的 ``rpent-install.json`` 指纹及其哈希，不执行检查。健康环境会在目标组件、清单输入、已安装包集合、``uv pip check`` 与各组件导入探针上均输出 ``ok``：
-
-.. code-block:: text
-
-   ok   targets: robot-libero
-   ok   installed at: 2026-11-28T00:00:00Z
-   ok   installation inputs unchanged
-   ok   python: 3.12.11
-   ok   platform: linux-x86_64
-   ok   installed package set matches the fingerprint
-   ok   uv pip check
-   ok   probe robot-libero: import robots.libero
-
-如果在环境中额外叠加安装了其他包（例如 ``modelscope`` 或自定义 CUDA 版本的 PyTorch），只要 ``uv pip check`` 与全部组件导入探针均通过，``doctor`` 只输出 ``warn`` 提示，不会判定失败。
+开发者用于校验组件清单的命令（``list``、``check --all``、``--resolve``）见 :doc:`../development/testing`。
 
 常见问题（FAQ）
 ---------------

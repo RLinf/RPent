@@ -6,77 +6,56 @@ and declarative GPU end-to-end suites. Offline unit tests and layout checks run
 on any CPU development machine; GPU end-to-end suites require a dedicated NVIDIA
 GPU host with EGL and target assets.
 
-Test Structure
---------------
+Run Tests Locally
+-----------------
 
-``tests/`` contains three top-level directories:
+Run Offline Tests Locally
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. list-table::
-   :header-rows: 1
-   :widths: 26 74
+Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
 
-   * - Directory
-     - Scope
-   * - ``tests/unit_tests/``
-     - Offline CPU unit tests that run without a GPU, simulator, or model weights. They verify interfaces, configuration parsing, data transforms, and process cleanup using lightweight in-memory test doubles.
-   * - ``tests/tooling/``
-     - Standalone scripts that validate repository layout, ``component.toml`` manifests, and import boundaries before any Python environment is installed.
-   * - ``tests/e2e_tests/``
-     - Declarative GPU end-to-end suites under ``suites/*.toml`` driven by a shared runner (``run_gpu_suite.sh``) that exercises every advertised tool through the public CLI.
+.. code-block:: bash
 
-Unit test directories mirror the source tree:
+   ./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu
+   .venv-unit-cpu/bin/python -m pytest tests/unit_tests -v
+   # Replace <name> with a robot directory under robots/ (for example: libero, robocasa).
+   .venv-unit-cpu/bin/python -m pytest tests/unit_tests/robots/<name> -v
 
-.. list-table::
-   :header-rows: 1
-   :widths: 36 64
+Run the repository layout check without activating a virtualenv:
 
-   * - Source directory
-     - Unit test directory
-   * - ``rpent/<module>``
-     - ``tests/unit_tests/rpent/<module>/``
-   * - ``robots/<name>/``
-     - ``tests/unit_tests/robots/<name>/``
-   * - ``components/models/<name>/``
-     - ``tests/unit_tests/components/models/``
-   * - ``components/tools/<name>/``
-     - ``tests/unit_tests/components/tools/``
-   * - ``tests/tooling/``
-     - ``tests/unit_tests/tooling/``
-   * - ``component.toml`` install manifests
-     - Validated by ``tests/unit_tests/installs/`` and ``./tests/tooling/run.sh layout``
+.. code-block:: bash
 
-Follow these conventions when adding tests:
+   ./tests/tooling/run.sh layout
 
-- Keep test helper classes and setup code inside the test file that uses them; move shared setup helpers to ``conftest.py`` only when multiple test files reuse them.
-- Name test files after their focus: ``*_contracts.py`` for public APIs and configuration, ``*_loopback.py`` for local socket or HTTP communication, ``*_lifecycle.py`` for startup and cleanup, and ``*_smoke.py`` for basic startup checks.
-- Keep ``tests/unit_tests/rpent/install/`` focused on installer logic using temporary directories, and keep checks on the checked-in ``component.toml`` files in ``tests/unit_tests/installs/``.
+Run GPU Suites Locally
+~~~~~~~~~~~~~~~~~~~~~~
 
-Simulator CI Selection and Execution
-------------------------------------
+On a host with a dedicated NVIDIA GPU, EGL, and the target's assets and checkpoints, pass two new directories for test outputs and virtualenvs. Replace ``<target>`` with a suite basename under ``tests/e2e_tests/suites/*.toml`` (for example ``libero``, ``libero-pro``, ``robocasa``, ``robotwin``) or ``all``. Single-GPU suites need one ordinal in ``CUDA_VISIBLE_DEVICES`` (for example ``0``); ``robodojo`` and ``all`` require two physical GPUs (for example ``0,1``):
 
-GitHub runs CPU unit tests on every push and pull request, reporting line
-coverage in the test logs. **Simulator CI** validates installation and GPU
-suites under the following rules:
+.. code-block:: bash
 
-- **Trigger and gate**: Runs on pushes to ``main`` and on non-draft PRs labeled
-  ``run-ci``. Draft or unlabeled PRs fail the selection gate until marked ready
-  and labeled (fork PRs require re-applying ``run-ci`` after new pushes).
-- **Split install and eval**: Splits work into per-component ``install`` jobs
-  (0 GPU slots; concurrency-limited via ``gpu_slots.py --kind install``) and
-  per-case ``eval`` jobs (``<suite>:<case>``), allocating one or more GPU slots
-  through the host-local ``flock`` pool in ``tests/tooling/gpu_slots.py``.
-- **Cached environment reuse**: Changes to installer code, packaging, or
-  ``component.toml`` manifests run clean ``install`` jobs before ``eval``.
-  Runtime-only code changes skip ``install`` and run ``eval`` against
-  content-hashed cached virtual environments.
-- **Path-based selection**: Once labeled, RLDX runtime changes trigger only
-  ``robocasa:rldx``, shared runtime changes trigger all eval cases, and
-  documentation-only changes skip GPU runs and pass.
+   export CUDA_VISIBLE_DEVICES=0  # Use two ordinals (for example 0,1) for robodojo or all
+   export MUJOCO_GL=egl
+   export PYOPENGL_PLATFORM=egl
 
-Each selected GPU suite runs a bounded tool-coverage check (not native task
-success or environment ``terminated`` / evaluator pass), exercising every
-advertised tool one at a time through the public CLI and ending by calling
-``finish``.
+   bash tests/e2e_tests/run_gpu_suite.sh \
+     <target> \
+     /path/to/new-output-dir \
+     /path/to/new-venv-root
+
+When a suite fails, inspect ``/path/to/new-output-dir`` for the per-suite JUnit XML report, ``env_server.log`` / model-server logs inside each case subdirectory, and ``*-daemon-cleanup.txt`` for leftover-process diagnostics.
+
+To debug a single suite or case inside an existing virtual environment, install
+the target robot together with ``infra-dev`` (for example,
+``./rpent-install.sh install robot-libero infra-dev --venv .venv-libero-dev``).
+Then set the GPU and EGL variables (plus ``RPENT_SHARED_ROOT`` if assets live
+outside ``/mnt/public/rpent_shared``) and filter with ``pytest -k`` (such as
+``pi05`` or ``rldx``):
+
+.. code-block:: bash
+
+   CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
+     RPENT_E2E_SUITE=<target> pytest tests/e2e_tests/test_suites.py -v -k <expression>
 
 Tests Required for a New Robot or Model
 ---------------------------------------
@@ -119,53 +98,95 @@ When adding an action model or perception model under ``components/models/<name>
 
 See :doc:`add_action_model` for the full action-model integration guide.
 
-Run Tests Locally
+Reference Details
 -----------------
 
-Run Offline Tests Locally
-~~~~~~~~~~~~~~~~~~~~~~~~~
+.. dropdown:: Validate Component Manifests (``list``, ``check``, ``--resolve``)
 
-Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
+   Inspect all available components and validate manifests before installing:
 
-.. code-block:: bash
+   .. code-block:: bash
 
-   ./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu
-   .venv-unit-cpu/bin/python -m pytest tests/unit_tests -v
-   # Replace <name> with a robot directory under robots/ (for example: libero, robocasa).
-   .venv-unit-cpu/bin/python -m pytest tests/unit_tests/robots/<name> -v
+      ./rpent-install.sh list
+      ./rpent-install.sh check --all
 
-Run the repository layout check without activating a virtualenv:
+   ``check`` computes each component's dependency set without downloading
+   packages, verifying Python ranges, exact-pin conflicts, and mutual-exclusion
+   rules. Passing several component names checks whether they can share one
+   environment.
 
-.. code-block:: bash
+   Add ``--resolve`` to run ``uv pip compile`` against Linux ``x86_64``
+   (default ``manylinux_2_31``, or ``manylinux_2_35`` when required by a
+   component such as ``sim-robodojo``) and discard the temporary output.
+   Checking environments that build ``nvidia-curobo`` requires a Linux host
+   with ``CUDA_HOME`` set.
 
-   ./tests/tooling/run.sh layout
+.. dropdown:: Test Directory Layout and Naming Conventions
 
-Run GPU Suites Locally
-~~~~~~~~~~~~~~~~~~~~~~
+   ``tests/`` contains three top-level directories:
 
-On a host with a dedicated NVIDIA GPU, EGL, and the target's assets and checkpoints, pass two new directories for test outputs and virtualenvs. Replace ``<target>`` with a suite basename under ``tests/e2e_tests/suites/*.toml`` (for example ``libero``, ``libero-pro``, ``robocasa``, ``robotwin``) or ``all``. Single-GPU suites need one ordinal in ``CUDA_VISIBLE_DEVICES`` (for example ``0``); ``robodojo`` and ``all`` require two physical GPUs (for example ``0,1``):
+   .. list-table::
+      :header-rows: 1
+      :widths: 26 74
 
-.. code-block:: bash
+      * - Directory
+        - Scope
+      * - ``tests/unit_tests/``
+        - Offline CPU unit tests that run without a GPU, simulator, or model weights. They verify interfaces, configuration parsing, data transforms, and process cleanup using lightweight in-memory test doubles.
+      * - ``tests/tooling/``
+        - Standalone scripts that validate repository layout, ``component.toml`` manifests, and import boundaries before any Python environment is installed.
+      * - ``tests/e2e_tests/``
+        - Declarative GPU end-to-end suites under ``suites/*.toml`` driven by a shared runner (``run_gpu_suite.sh``) that exercises every advertised tool through the public CLI.
 
-   export CUDA_VISIBLE_DEVICES=0  # Use two ordinals (for example 0,1) for robodojo or all
-   export MUJOCO_GL=egl
-   export PYOPENGL_PLATFORM=egl
+   Unit test directories mirror the source tree:
 
-   bash tests/e2e_tests/run_gpu_suite.sh \
-     <target> \
-     /path/to/new-output-dir \
-     /path/to/new-venv-root
+   .. list-table::
+      :header-rows: 1
+      :widths: 36 64
 
-When a suite fails, inspect ``/path/to/new-output-dir`` for the per-suite JUnit XML report, ``env_server.log`` / model-server logs inside each case subdirectory, and ``*-daemon-cleanup.txt`` for leftover-process diagnostics.
+      * - Source directory
+        - Unit test directory
+      * - ``rpent/<module>``
+        - ``tests/unit_tests/rpent/<module>/``
+      * - ``robots/<name>/``
+        - ``tests/unit_tests/robots/<name>/``
+      * - ``components/models/<name>/``
+        - ``tests/unit_tests/components/models/``
+      * - ``components/tools/<name>/``
+        - ``tests/unit_tests/components/tools/``
+      * - ``tests/tooling/``
+        - ``tests/unit_tests/tooling/``
+      * - ``component.toml`` install manifests
+        - Validated by ``tests/unit_tests/installs/`` and ``./tests/tooling/run.sh layout``
 
-In an already-installed virtual environment that includes both the target robot
-and ``infra-dev`` (for ``pytest`` and test helpers, for example
-``./rpent-install.sh install robot-libero infra-dev --venv .venv-libero-dev``),
-set the GPU and EGL environment variables (plus ``RPENT_SHARED_ROOT`` if assets
-live outside ``/mnt/public/rpent_shared``) and run a single suite or case
-directly with a pytest ``-k`` filter (for example ``pi05`` or ``rldx``):
+   Conventions:
 
-.. code-block:: bash
+   - Keep test helper classes and setup code inside the test file that uses them; move shared setup helpers to ``conftest.py`` only when multiple test files reuse them.
+   - Name test files after their focus: ``*_contracts.py`` for public APIs and configuration, ``*_loopback.py`` for local socket or HTTP communication, ``*_lifecycle.py`` for startup and cleanup, and ``*_smoke.py`` for basic startup checks.
+   - Keep ``tests/unit_tests/rpent/install/`` focused on installer logic using temporary directories, and keep checks on the checked-in ``component.toml`` files in ``tests/unit_tests/installs/``.
 
-   CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
-     RPENT_E2E_SUITE=<target> pytest tests/e2e_tests/test_suites.py -v -k <expression>
+.. dropdown:: Simulator CI Selection and Scheduling Internals
+
+   GitHub runs CPU unit tests on every push and pull request, reporting line
+   coverage in the test logs. **Simulator CI** validates installation and GPU
+   suites under the following rules:
+
+   - **Trigger and gate**: Runs on pushes to ``main`` and on non-draft PRs labeled
+     ``run-ci``. Draft or unlabeled PRs fail the selection gate until marked ready
+     and labeled (fork PRs require re-applying ``run-ci`` after new pushes).
+   - **Split install and eval**: Splits work into per-component ``install`` jobs
+     (0 GPU slots; concurrency-limited via ``gpu_slots.py --kind install``) and
+     per-case ``eval`` jobs (``<suite>:<case>``), allocating one or more GPU slots
+     through the host-local ``flock`` pool in ``tests/tooling/gpu_slots.py``.
+   - **Cached environment reuse**: Changes to installer code, packaging, or
+     ``component.toml`` manifests run clean ``install`` jobs before ``eval``.
+     Runtime-only code changes skip ``install`` and run ``eval`` against
+     content-hashed cached virtual environments.
+   - **Path-based selection**: Once labeled, RLDX runtime changes trigger only
+     ``robocasa:rldx``, shared runtime changes trigger all eval cases, and
+     documentation-only changes skip GPU runs and pass.
+
+   Each selected GPU suite runs a bounded tool-coverage check (not native task
+   success or environment ``terminated`` / evaluator pass), exercising every
+   advertised tool one at a time through the public CLI and ending by calling
+   ``finish``.

@@ -89,7 +89,10 @@ ALLOWED: set[str] = {
 }
 
 #: External project identifiers referenced in integration pages.
-EXTERNAL: set[str] = set()
+EXTERNAL: set[str] = {
+    "CUDA_HOME",
+    "manylinux_2_31",
+}
 
 #: Known drift waiting to be fixed in docs; delete entries once fixed.
 KNOWN_DRIFT: set[str] = set()
