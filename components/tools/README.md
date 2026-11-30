@@ -4,7 +4,7 @@ Installable tool components live in `components/tools/<name>/`. Each one has its
 own `component.toml` and owns the implementation, the input contract, the
 internal primitives, and the tools it exposes to the planner. Two shapes exist:
 
-- a process tool (for example `flywheel/`) with a `cli.py` that runs outside a
+- a process tool (for example `flywheel/` or `mapping/`) that runs outside a
   robot or model environment;
 - a tool capability (for example `rgbd/`) that a robot slice registers, so it
   runs in the RPent process family beside the planner.

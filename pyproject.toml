@@ -95,6 +95,7 @@ include-package-data = true
 "*" = ["component.toml"]
 "components.sim.robodojo" = ["requirements/*.txt"]
 "components.sim.robotwin" = ["eval/*.json"]
+"components.tools.mapping" = ["stereo.yaml", "rtabmap_rgbd.ini"]
 "robots.dual_franka" = ["config/*.yaml"]
 "robots.franka" = ["config/*.yaml"]
 "robots.robocasa" = ["eval/*.json"]
