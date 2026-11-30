@@ -14,7 +14,7 @@
 
 """RoboTwin action-model instructions for the shared planner prompt."""
 
-from rpent.robots.components.uniwam import ACTION_CHUNK_SIZE
+from components.models.uniwam import ACTION_CHUNK_SIZE
 
 DEFAULT_WAM_GUIDANCE = """Use wam_act for one chunk and inspect the new state and images.
 Omit prompt for the native task or supply a grounded subtask when needed."""
