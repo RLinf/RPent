@@ -507,6 +507,16 @@ def test_no_am_rejects_tasks_that_require_a_model(robot_name):
         get_robot_spec(robot_name).parse_config(args)
 
 
+def test_dual_franka_task_two_allows_direct_control_without_a_model(monkeypatch):
+    from robots.dual_franka import robot_spec as dual_franka
+
+    monkeypatch.setattr(dual_franka, "validate_calibration_sources", lambda: None)
+    args = _parser("dual_franka").parse_args(["--task-id", "2"])
+    args.no_am = True
+    config = get_robot_spec("dual_franka").parse_config(args)
+    assert config.task_desc["task_id"] == 2
+
+
 @pytest.mark.parametrize(
     ("robot_name", "required_args", "identity_fields"),
     [

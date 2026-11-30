@@ -101,10 +101,10 @@ Follow the linked guides for environment, perception, and operator setup.
    the linked robot guide. Use the hardware emergency stop when motion must
    stop immediately.
 
-On Franka, Dual Franka, and YAM, use task 0 to verify native motion and
-gripper control with ``--no-am``. Task 1 on Franka and Dual Franka rejects
-``--no-am`` at startup. The CLI accepts the flag for Dual Franka task 2 and
-YAM tasks 1–2. Their robot guides specify VLA for those sorting tasks.
+Use task 0 to verify native control on Franka, Dual Franka, or YAM.
+Franka and Dual Franka task 1 require an action model. Dual Franka task 2
+allows direct control. For YAM sorting tasks 1–2, follow the VLA setup in
+the :doc:`YAM guide <../real_world_robots/yam>`.
 
 .. _pyrua-run-records:
 
@@ -143,7 +143,7 @@ next run if the cell needs more time or calls.
 Run Limits and Sandbox
 ----------------------
 
-Each cell has 120 seconds, including tool execution, and up to 100 robot calls.
+By default, each cell has 120 seconds, including tool execution, and up to 100 robot calls.
 Change these limits with ``--code-timeout-s`` and ``--code-max-calls``.
 ``--max-turns`` counts the planner's Python and operator tool calls.
 Operator requests run outside the cell timeout.
@@ -155,9 +155,9 @@ Codex shell permissions are configured separately with ``--codex-sandbox``.
 The cell reply can include images from a robot tool. Use ``--no-images``
 to omit them.
 
-Python variables carry over between cells. A timeout or cancellation clears
-them. Completed robot actions remain in effect, so check the current robot
-state before continuing.
+Python variables carry over between cells. A timeout or cancellation discards
+them and waits for any active robot call to exit before returning. Check the
+robot state before continuing because completed actions remain in effect.
 
 LIBERO-PRO Evaluation
 ---------------------
