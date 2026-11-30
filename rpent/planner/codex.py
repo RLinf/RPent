@@ -27,6 +27,7 @@ import json
 import os
 import queue
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -197,40 +198,44 @@ class CodexPlanner(Planner):
                 self._subagent_name, toolkit=toolkit, model=self._subagent_model
             )
 
-        def create_session(url, control, emit):
-            overrides = (
-                subagent.register(
-                    artifacts.output_path,
-                    url,
-                    model_provider=PROVIDER_ID if self._base_url else None,
-                )
-                if subagent is not None
-                else ()
-            )
-            return _CodexSession(
-                config=self._build_config(
-                    url, trace_root=trace_root, agent_overrides=overrides
-                ),
-                thread_options=self._thread_options,
-                turn_options=self._turn_options,
-                recorder=recorder,
-                emit_event=lambda event: emit(_message_to_json(event)),
-                control=control,
-            )
+        with contextlib.ExitStack() as session_resources:
 
-        error, stop_reason, cleanup_complete = await run_agent(
-            prompt=prompt,
-            toolkit=toolkit,
-            max_turns=max_turns,
-            artifacts=artifacts,
-            recorder=recorder,
-            events=self._dashboard_events,
-            create_session=create_session,
-            timeout_s=self._timeout_s,
-            label="Codex SDK",
-            input_queue=input_queue,
-            interaction=interaction,
-        )
+            def create_session(url, control, emit):
+                overrides = (
+                    session_resources.enter_context(
+                        subagent.register(
+                            artifacts.output_path,
+                            url,
+                            model_provider=PROVIDER_ID if self._base_url else None,
+                        )
+                    )
+                    if subagent is not None
+                    else ()
+                )
+                return _CodexSession(
+                    config=self._build_config(
+                        url, trace_root=trace_root, agent_overrides=overrides
+                    ),
+                    thread_options=self._thread_options,
+                    turn_options=self._turn_options,
+                    recorder=recorder,
+                    emit_event=lambda event: emit(_message_to_json(event)),
+                    control=control,
+                )
+
+            error, stop_reason, cleanup_complete = await run_agent(
+                prompt=prompt,
+                toolkit=toolkit,
+                max_turns=max_turns,
+                artifacts=artifacts,
+                recorder=recorder,
+                events=self._dashboard_events,
+                create_session=create_session,
+                timeout_s=self._timeout_s,
+                label="Codex SDK",
+                input_queue=input_queue,
+                interaction=interaction,
+            )
         last_message_path = artifacts.sidecar(".last")
         if recorder.final_response is not None:
             last_message_path.write_text(recorder.final_response)
@@ -728,22 +733,27 @@ class CodexSubAgent(ABC):
     def render_config(self, mcp_url: str, *, model_provider: str | None = None) -> str:
         """Return the role's TOML configuration for this session."""
 
+    @contextlib.contextmanager
     def register(
         self, output_path: Path, mcp_url: str, *, model_provider: str | None = None
-    ) -> tuple[str, ...]:
-        """Write a private role file and return its Codex config overrides."""
+    ) -> Iterator[tuple[str, ...]]:
+        """Keep a private role file until the enclosing SDK session has closed."""
         role_path = output_path.with_name(
             f"{output_path.stem}.{self.name}.toml"
         ).resolve()
-        role_path.write_text(
-            self.render_config(mcp_url, model_provider=model_provider), encoding="utf-8"
-        )
-        role_path.chmod(0o600)
-        return (
-            f"agents.{self.name}.description={json.dumps(self.description)}",
-            f"agents.{self.name}.config_file={json.dumps(str(role_path))}",
-            "features.multi_agent=true",
-        )
+        try:
+            role_path.write_text(
+                self.render_config(mcp_url, model_provider=model_provider),
+                encoding="utf-8",
+            )
+            role_path.chmod(0o600)
+            yield (
+                f"agents.{self.name}.description={json.dumps(self.description)}",
+                f"agents.{self.name}.config_file={json.dumps(str(role_path))}",
+                "features.multi_agent=true",
+            )
+        finally:
+            role_path.unlink(missing_ok=True)
 
 
 def build_codex_config(

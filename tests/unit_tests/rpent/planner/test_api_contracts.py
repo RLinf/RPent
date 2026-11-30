@@ -1942,6 +1942,45 @@ def test_background_narrator_isolated_idempotent_and_cancelled(tmp_path):
     assert calls[0].feedback.data["return_value"] == starts[0]
 
 
+def test_narrator_stop_finishes_child_cleanup_before_reraising_outer_cancel():
+    from rpent.planner.api_loop import ApiSubAgent
+
+    async def scenario():
+        child_cancelled = asyncio.Event()
+        release_cleanup = asyncio.Event()
+
+        async def child():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                child_cancelled.set()
+                await release_cleanup.wait()
+                raise
+
+        subagent = ApiSubAgent(
+            SimpleNamespace(name="scene_narrator"),
+            SimpleNamespace(),
+            SimpleNamespace(emit=lambda _event: None),
+            prompt="Start narrating the scene.",
+            request_limit=1,
+        )
+        child_task = asyncio.create_task(child())
+        subagent._task = child_task
+        stop_task = asyncio.create_task(subagent.stop())
+
+        await asyncio.wait_for(child_cancelled.wait(), timeout=1)
+        stop_task.cancel()
+        await asyncio.sleep(0)
+        assert not child_task.done()
+
+        release_cleanup.set()
+        with pytest.raises(asyncio.CancelledError):
+            await stop_task
+        assert child_task.done() and child_task.cancelled()
+
+    asyncio.run(scenario())
+
+
 def test_narrator_requires_registered_synthesis_tool(tmp_path):
     with pytest.raises(ValueError, match="synthesize"):
         solve(tmp_path, TestModel(), subagent_name="narrator")

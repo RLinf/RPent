@@ -613,12 +613,18 @@ class ApiSubAgent(AbstractCapability):
         if task is None or task.done():
             return
         task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            logger.exception("%s cleanup failed", self._agent.name)
+        cancelled = False
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                if not task.done():
+                    cancelled = True
+            except Exception:
+                logger.exception("%s cleanup failed", self._agent.name)
+                break
+        if cancelled:
+            raise asyncio.CancelledError
 
     async def before_node_run(self, ctx: RunContext, *, node: AgentNode) -> AgentNode:
         if self._recorder.stopping.is_set():

@@ -653,6 +653,17 @@ def test_session_registers_narrator_on_the_filtered_rpent_bridge(
     FakeCodex.events = [
         {"method": "turn/completed", "payload": {"turn": {"status": "completed"}}}
     ]
+    role_configs = []
+    close = FakeCodex.close
+
+    async def capture_role_before_close(client):
+        overrides = tomllib.loads("\n".join(client.config["config_overrides"]))
+        role_path = Path(overrides["agents"]["scene_narrator"]["config_file"])
+        assert role_path.stat().st_mode & 0o777 == 0o600
+        role_configs.append(tomllib.loads(role_path.read_text()))
+        await close(client)
+
+    monkeypatch.setattr(FakeCodex, "close", capture_role_before_close)
     planner = CodexPlanner(
         output_dir=str(tmp_path),
         output_path=tmp_path / "codex.out",
@@ -672,7 +683,9 @@ def test_session_registers_narrator_on_the_filtered_rpent_bridge(
     assert overrides["features"]["multi_agent"]
     role = overrides["agents"]["scene_narrator"]
     assert 'fork_turns="none"' in role["description"]
-    config = tomllib.loads(Path(role["config_file"]).read_text())
+    assert FakeCodex.instances[0].closed
+    assert not Path(role["config_file"]).exists()
+    (config,) = role_configs
     assert "read_image" not in config["developer_instructions"]
     assert "agentview_high.png" not in config["developer_instructions"]
     assert config.get("model") == expected
@@ -685,6 +698,76 @@ def test_session_registers_narrator_on_the_filtered_rpent_bridge(
             "default_tools_approval_mode": "approve",
         }
     }
+
+
+@pytest.mark.parametrize("outcome", ["startup_error", "error", "timeout", "cancelled"])
+def test_subagent_role_file_is_removed_after_failed_session(
+    tmp_path, monkeypatch, outcome
+):
+    from rpent.planner import subagents
+
+    class TestRole(codex_module.CodexSubAgent):
+        name = "test_role"
+        description = "Test role."
+
+        def render_config(self, mcp_url, *, model_provider=None):
+            return 'model = "test-model"\n'
+
+    install_fake_backend(monkeypatch)
+    monkeypatch.setattr(subagents, "build_codex_subagent", lambda *a, **kw: TestRole())
+    role_path = tmp_path / "codex.test_role.toml"
+    failure = {
+        "error": RuntimeError("backend failed"),
+        "timeout": asyncio.TimeoutError(),
+        "cancelled": asyncio.CancelledError(),
+    }.get(outcome)
+    role_present_at_close = []
+
+    async def close():
+        role_present_at_close.append(role_path.is_file())
+
+    session = SimpleNamespace(
+        run=AsyncMock(side_effect=failure),
+        close=AsyncMock(side_effect=close),
+        error=None,
+    )
+
+    def create_session(**kwargs):
+        assert role_path.is_file()
+        if outcome == "startup_error":
+            raise RuntimeError("session startup failed")
+        return session
+
+    monkeypatch.setattr(codex_module, "_CodexSession", create_session)
+    planner = CodexPlanner(
+        output_dir=str(tmp_path),
+        repo_root=tmp_path,
+        output_path=tmp_path / "codex.out",
+        dashboard_events=RecordingSink(),
+        subagent_name="test_role",
+    )
+    kwargs = {
+        "system_prompt": "",
+        "user_message": "Run.",
+        "toolkit": FakeToolkit(),
+        "max_turns": 1,
+    }
+    if outcome == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            planner.solve(**kwargs)
+    else:
+        result = planner.solve(**kwargs)
+        assert (
+            result.error
+            == {
+                "startup_error": "RuntimeError: session startup failed",
+                "error": "RuntimeError: backend failed",
+                "timeout": "Codex SDK timed out after 600s",
+            }[outcome]
+        )
+    assert session.close.await_count == (0 if outcome == "startup_error" else 1)
+    assert role_present_at_close == ([] if outcome == "startup_error" else [True])
+    assert not role_path.exists()
 
 
 def test_successful_fake_codex_lifecycle_uses_fake_mcp_and_accounts_events(

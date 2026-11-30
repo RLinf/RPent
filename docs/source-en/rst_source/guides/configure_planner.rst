@@ -448,8 +448,10 @@ from the RPent checkout with the project environment active in both terminals.
    description to ``tts__synthesize``. The service writes MP3 files under
    ``logs/narration/`` on the service host without playing them.
 
-With ``api``, narration stops when the main agent's current run ends or is
+With ``api``, RPent stops narration when the main agent's current run ends or is
 cancelled; ask for narration again in a later interactive turn to restart it.
+With ``claude_code`` and ``codex``, RPent relies on the respective SDK to manage
+background subagents and their cleanup when the SDK session closes.
 
 The example uses the default ``sync_with_robot: false``, so speech synthesis
 does not trigger another robot observation. Robot actions still wait for any
