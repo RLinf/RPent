@@ -11,8 +11,8 @@ Integration Guidelines
 - **Reuse RPent abstractions.** Prefer existing Env, VLA, runtime, and memory
   components such as ``BaseEnvClient``, ``BaseEnvFacade``,
   ``BaseVLAClient``, ``BaseVLAFacade``, and ``MemoryManager``.
-- **Prefer RLinf Env or VLA implementations.** If RLinf already supports the
-  required Env or VLA, keep RPent as a thin adapter where possible.
+- **Prefer RLinf Env, VLA, or WAM implementations.** If RLinf already supports
+  the required component, keep RPent as a thin adapter where possible.
 - **Stay consistent with existing robot integrations where possible.**
   Follow the existing ``RobotSpec``, Prompt, Toolkit, and runtime patterns
   instead of introducing a new shared mechanism for one robot.
@@ -603,30 +603,26 @@ hook runs at the end of a normal CLI run. The Dashboard skips it. Store
 benchmark manifests, robot-specific runtime fields, and aggregation logic in
 the robot package.
 
-Optional PyRUA and ``--no-am`` Support
---------------------------------------
+Add PyRUA Support
+-----------------
 
-The optional ``code_system`` factory in ``PromptBundle`` gives the planner
-robot-specific instructions in PyRUA Mode with or without an action model.
+To give the planner robot-specific instructions in PyRUA Mode, set
+``PromptBundle.code_system``.
 
-To support ``--policy-mode code --no-am``:
+Support ``--no-am`` if the robot can execute control commands and return
+observations without an action model.
 
-1. Set ``RobotSpec.supports_no_am=True`` if the robot can execute control
-   commands and return observations without an action model.
-2. Resolve the model with
-   ``rpent.components.models.backends.select_optional_am``. Mark its service with
-   ``role="action_model"`` in the runtime component declarations and use
-   ``rpent.robots.runtime.select_runtime_components`` in the runtime hook.
-   This keeps environment and perception services available in the CLI and
-   Dashboard.
-3. Pass ``action_model_available`` to ``Toolkit`` based on the run's model
-   connection. Mark dependent tools with ``@tool(requires_action_model=True)``.
-   Without a model connection, ``Toolkit`` omits those tools from dispatch,
-   planner schemas, and Python.
+1. Set ``RobotSpec.supports_no_am=True``.
+2. Use ``rpent.components.models.backends.select_optional_am`` to resolve
+   the model configuration. Mark the model service with ``role="action_model"``
+   and call ``rpent.robots.runtime.select_runtime_components`` in the runtime hook.
+3. Pass whether the run connected to an action model to ``Toolkit`` as
+   ``action_model_available``. Mark tools that require the model with
+   ``@tool(requires_action_model=True)``.
 
-With ``--no-am``, verify that native controls and observations work and that
-RPent skips action model resolution and startup. See ``robots/libero/`` and
-``robots/robodojo/`` for examples and :doc:`../guides/pyrua` for run commands.
+Follow :doc:`../guides/pyrua` to run with ``--policy-mode code --no-am``.
+Verify that RPent skips model startup and that native controls and
+observations work. See ``robots/libero/`` and ``robots/robodojo/`` for examples.
 
 .. _add-robot-testing:
 

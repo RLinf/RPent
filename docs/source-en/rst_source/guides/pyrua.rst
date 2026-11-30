@@ -60,6 +60,8 @@ pass ``--sam3-endpoint`` to connect to an existing service.
 
 .. code-block:: bash
 
+   libero-download-assets --skip-existing
+
    rpent --robot libero --libero-type standard \
      --suite libero_object --task 0 --seed 0 \
      --planner codex \

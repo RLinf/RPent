@@ -7,7 +7,7 @@
 --------
 
 - **复用 RPent 公共抽象。** Env、VLA、运行时和 Memory 优先复用已有组件，例如 ``BaseEnvClient``、``BaseEnvFacade``、``BaseVLAClient``、 ``BaseVLAFacade`` 和 ``MemoryManager``。
-- **优先复用 RLinf 的 Env 或 VLA。** 如果 RLinf 已有对应实现，RPent 尽量只增加必要的适配层。
+- **优先复用 RLinf 的 Env 或 VLA、WAM。** 如果 RLinf 已有对应实现，RPent 尽量只增加必要的适配层。
 - **尽量和现有机器人接入方式保持一致。** ``RobotSpec``、Prompt、Toolkit 和运行时尽量参考已有实现，不为单个机器人引入新的公共机制。
 - **无法复用时说明原因。** 如果 RPent 或 RLinf 已有相关 Env / VLA 但无法复用，请在 PR 描述中说明或提交 issue，帮助改进现有抽象。
 
@@ -415,18 +415,18 @@ JSON 产物应使用 ``write_json_atomic``，避免中断写入留下不完整�
 
 通过 ``RobotSpec(..., finalize_run=_finalize_run)`` 注册回调。该钩子仅用于普通终端运行，Dashboard 不会调用它。将评测清单、机器人专用的运行字段和结果汇总逻辑放在机器人包中。
 
-可选的 PyRUA 和 ``--no-am`` 支持
---------------------------------
+接入 PyRUA
+----------
 
-可在 ``PromptBundle`` 中设置 ``code_system`` 工厂回调，为 PyRUA 中的规划器提供机器人专用说明。启用或关闭动作模型均可使用此回调。
+如需为 PyRUA 模式下的规划器提供机器人专用提示词，可设置 ``PromptBundle.code_system``。
 
-接入 ``--policy-mode code --no-am``：
+机器人无需动作模型也能执行控制指令并返回观测时，可以支持 ``--no-am``。
 
-1. 如果机器人无需动作模型就能执行控制指令并返回观测，设置 ``RobotSpec.supports_no_am=True``。
-2. 用 ``rpent.components.models.backends.select_optional_am`` 解析动作模型。给模型组件标记 ``role="action_model"``，并在运行时钩子中调用 ``rpent.robots.runtime.select_runtime_components``。这样命令行和 Dashboard 在跳过动作模型时仍会保留环境和感知服务。
-3. 根据本次运行是否连接动作模型，向 ``Toolkit`` 传入 ``action_model_available``。将依赖模型的工具标记为 ``@tool(requires_action_model=True)``。未连接模型时，``Toolkit`` 会从工具分派、规划器工具列表和 Python 接口中移除这些工具。
+1. 设置 ``RobotSpec.supports_no_am=True``。
+2. 用 ``rpent.components.models.backends.select_optional_am`` 解析动作模型配置。将模型服务标为 ``role="action_model"``，在运行时钩子中用 ``rpent.robots.runtime.select_runtime_components`` 筛选服务。
+3. 根据本次运行是否连接动作模型，向 ``Toolkit`` 传入 ``action_model_available``。用 ``@tool(requires_action_model=True)`` 标记依赖动作模型的工具。
 
-使用 ``--no-am`` 运行测试，确认原生控制和观测可用，并检查运行时是否跳过动作模型的解析和启动。参考实现见 ``robots/libero/`` 和 ``robots/robodojo/``，运行命令见 :doc:`../guides/pyrua`。
+参照 :doc:`../guides/pyrua`，用 ``--policy-mode code --no-am`` 运行任务。确认模型跳过启动，原生控制和观测仍可用。参考实现见 ``robots/libero/`` 和 ``robots/robodojo/``。
 
 .. _add-robot-testing:
 

@@ -184,7 +184,7 @@ PyRUA 的 Python worker 在运行 RPent 的主机上启动沙箱，因此在这�
      --sam3-endpoint http://SAM3_HOST:SAM3_PORT \
      --planner claude_code --model claude-opus-4-8 --policy-mode code
 
-要试跑无动作模型的 LIBERO 任务，请在标准 LIBERO 的 Python 环境中运行 :ref:`remote-libero-environment` 一节的启动命令。设置 ``LIBERO_TYPE=standard`` 和 ``--suite libero_object --task 0 --seed 0``。
+要试跑无动作模型的 LIBERO 任务，先在环境服务所在主机的 LIBERO 环境中运行 ``libero-download-assets --skip-existing``。再按 :ref:`remote-libero-environment` 的命令启动服务，将设置改为 ``LIBERO_TYPE=standard`` 和 ``--suite libero_object --task 0 --seed 0``。
 
 在运行 RPent 的主机上，给客户端命令加上 ``--policy-mode code --no-am``，把版本改为 ``--libero-type standard``，省略 ``--am-endpoint``。套件、任务、种子和最大步数与服务端一致。保留 ``--sam3-endpoint`` 以连接远程 SAM3。
 

@@ -239,9 +239,10 @@ endpoint addresses and ports as in *Connect RPent*.
      --sam3-endpoint http://SAM3_HOST:SAM3_PORT \
      --planner claude_code --model claude-opus-4-8 --policy-mode code
 
-To try PyRUA without an action model, run the command in
-:ref:`remote-libero-environment` in the standard LIBERO Python environment. Set
-``LIBERO_TYPE=standard`` and use ``--suite libero_object --task 0 --seed 0``.
+To try PyRUA without an action model, run ``libero-download-assets --skip-existing``
+in the LIBERO environment on the environment service host. Start the service as
+shown in :ref:`remote-libero-environment` with ``LIBERO_TYPE=standard`` and
+``--suite libero_object --task 0 --seed 0``.
 On the RPent host, add ``--policy-mode code --no-am``, set
 ``--libero-type standard``, and omit ``--am-endpoint``. Use the same suite,
 task, seed, and step limit as the environment service. Keep
