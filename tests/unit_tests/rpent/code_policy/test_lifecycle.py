@@ -283,11 +283,15 @@ def test_cancellation_drains_robot_and_external_stop_requires_resume(policy, ext
             stop.result(timeout=3)
     assert result["namespace_reset"]
     assert result["timed_out"] is not external
-    assert robot.cancel_count == 1
     if external:
+        provider.cancel_active_and_wait()
         assert _run(provider, "42")["code"] == "tool_cancelled"
         provider.resume_calls()
+    assert robot.cancel_count == 1
     assert _run(provider, "print('x' in globals())")["stdout"] == "False\n"
+    if external:
+        provider.cancel_active_and_wait()
+        assert robot.cancel_count == 2
 
 
 def test_worker_starts_with_symlinked_library_paths(tmp_path, monkeypatch):
@@ -342,28 +346,6 @@ def test_startup_failure_reports_current_worker_stderr(tmp_path, monkeypatch):
     assert "Current worker diagnostic" in message
     assert "Previous worker diagnostic" not in message
     assert result["namespace_reset"] is True
-
-
-def test_repeated_stop_notifies_once_until_resumed(tmp_path):
-    notifications = []
-    session = CodeSession(
-        tools=[],
-        dispatch=lambda name, args: {},
-        workspace=tmp_path,
-        on_interrupt=lambda: notifications.append("stop"),
-    )
-    try:
-        session.execute("x = 41", timeout_s=3)
-        session.cancel()
-        session.cancel()
-        assert notifications == ["stop"]
-        session.resume()
-        result = session.execute("print('x' in globals())", timeout_s=3)
-        assert result["stdout"] == "False\n"
-        session.cancel()
-        assert notifications == ["stop", "stop"]
-    finally:
-        session.close()
 
 
 def test_cancel_at_cell_completion_keeps_session_stopped(tmp_path, monkeypatch):
