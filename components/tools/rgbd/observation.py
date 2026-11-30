@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import io
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Annotated, Protocol
 
@@ -130,15 +129,6 @@ class GeometryObservation:
         object.__setattr__(self, "up_direction", up)
         object.__setattr__(self, "source_refs", dict(self.source_refs))
 
-    def optical_depth(self) -> np.ndarray | None:
-        """Return optical-axis depths when supplied or derivable from the pose."""
-        if self.depth_m is not None:
-            return self.depth_m
-        if self.camera_to_world is not None:
-            transform = self.camera_to_world
-            return (self.world_xyz - transform[:3, 3]) @ transform[:3, 2]
-        return None
-
     def png_bytes(self) -> bytes:
         """Encode the original RGB raster for the injected perception models."""
         buffer = io.BytesIO()
@@ -165,16 +155,6 @@ class ObservationProvider(Protocol):
 
     def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
         """Return one aligned snapshot; resolve step=-1 to its recorded source step."""
-        ...
-
-
-class MultiViewObservationProvider(ObservationProvider, Protocol):
-    """Optionally enumerate additional calibrated snapshots; acquisition belongs to the caller."""
-
-    def additional_observations(
-        self, primary: GeometryObservation
-    ) -> Iterable[GeometryObservation]:
-        """Yield other actual cameras in the same metric frame and identify their recorded step."""
         ...
 
 

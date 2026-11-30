@@ -25,10 +25,13 @@ BEGIN = (
     "memory, localize, and solve."
 )
 
+_GEOMETRY_MODE = """Identify the target in the recorded agentview image. Use each accepted
+center from `geometry`. Leave missing centers unresolved until a later agentview
+frame shows new evidence. Use `back_project` or `segment` for visible surface positions."""
+
 GEOMETRY_BEGIN = (
     "Inspect `view_env_state(step=0)` for `task_language`, consult matching "
-    "memory, use accepted `geometry` measurements, and fill missing quantities "
-    "via `back_project`/`segment`."
+    f"memory. {_GEOMETRY_MODE}"
 )
 
 WAM_TASK = """- suite: {{suite}}
@@ -42,7 +45,6 @@ WAM_BEGIN = (
 )
 
 WAM_GEOMETRY_BEGIN = (
-    "Call view_env_state at step 0, inspect the task and camera "
-    "images, use accepted `geometry` measurements when localizing, "
-    "and use wam_act to begin."
+    "Call `view_env_state` at step 0 and inspect the task and camera images. "
+    f"{_GEOMETRY_MODE} Use `wam_act` to begin."
 )
