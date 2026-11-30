@@ -28,6 +28,10 @@ if TYPE_CHECKING:
 logger = get_logger("dashboard_session")
 
 
+class DashboardTaskCancelled(Exception):
+    """The planner cancelled the claimed task."""
+
+
 class DashboardSessionController:
     """Own shared services and run one claimed TaskRun at a time."""
 
@@ -65,6 +69,9 @@ class DashboardSessionController:
                     break
                 try:
                     error = self._run_task(claimed, shared_runtime_kwargs)
+                except DashboardTaskCancelled:
+                    self._state.complete_task(state="cancelled")
+                    continue
                 except Exception as exc:
                     error = exc
 

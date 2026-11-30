@@ -25,7 +25,7 @@ from robots.libero.result import finalize_libero_result
 from rpent.cli import dashboard
 from rpent.cli import main as cli
 from rpent.dashboard.session import DashboardSessionController
-from rpent.dashboard.state import ClaimedTask, DashboardState
+from rpent.dashboard.state import DashboardState
 from rpent.planner.base import PlannerResult
 from rpent.robots import PromptBundle, RobotSpec, RunConfig
 from rpent.utils.mcp_servers import McpServerSpec
@@ -42,13 +42,19 @@ _SAFE_STOP = {
 
 @pytest.mark.parametrize("entrypoint", ["cli", "dashboard"])
 @pytest.mark.parametrize(
-    "outcome,expected_sessions,fail_second",
+    "outcome,expected_sessions,fail_second,expected_state",
     [
-        (PlannerResult(), 2, False),
-        (PlannerResult(stop_reason="completed"), 2, False),
-        (PlannerResult(stop_reason="budget"), 2, False),
-        (PlannerResult(stop_reason="timeout", error="Planner timed out"), 2, False),
-        (PlannerResult(error="Planner timed out"), 2, False),
+        (PlannerResult(), 2, False, "succeeded"),
+        (PlannerResult(stop_reason="completed"), 2, False, "succeeded"),
+        (PlannerResult(stop_reason="timeout"), 2, False, "succeeded"),
+        (PlannerResult(stop_reason="budget"), 2, False, "succeeded"),
+        (
+            PlannerResult(stop_reason="timeout", error="Planner timed out"),
+            2,
+            False,
+            "failed",
+        ),
+        (PlannerResult(error="Planner timed out"), 2, False, "failed"),
         (
             PlannerResult(
                 stop_reason="response_truncated",
@@ -56,26 +62,34 @@ _SAFE_STOP = {
             ),
             2,
             False,
+            "failed",
         ),
-        (PlannerResult(stop_reason="response_truncated"), 2, False),
+        (PlannerResult(stop_reason="response_truncated"), 2, False, "succeeded"),
         (
             PlannerResult(
                 stop_reason="response_truncated", stop_info={"cleanup_complete": False}
             ),
             1,
             False,
+            "succeeded",
         ),
-        (PlannerResult(stop_reason="cancelled"), 1, False),
+        (PlannerResult(stop_reason="cancelled"), 1, False, "cancelled"),
         (
             PlannerResult(stop_reason="cancelled", stats={"stop_reason": "budget"}),
             1,
             False,
+            "cancelled",
         ),
-        (PlannerResult(stop_reason="interrupted"), 1, False),
-        (PlannerResult(stop_reason="error"), 1, False),
-        (PlannerResult(stop_reason="planner_error"), 1, False),
-        (PlannerResult(stop_reason="error", error="provider timed out"), 1, False),
-        (PlannerResult(stats={"stop_reason": "cancelled"}), 1, False),
+        (PlannerResult(stop_reason="interrupted"), 1, False, "cancelled"),
+        (PlannerResult(stop_reason="error"), 1, False, "failed"),
+        (PlannerResult(stop_reason="planner_error"), 1, False, "failed"),
+        (
+            PlannerResult(stop_reason="error", error="provider timed out"),
+            1,
+            False,
+            "failed",
+        ),
+        (PlannerResult(stats={"stop_reason": "cancelled"}), 1, False, "cancelled"),
         (
             PlannerResult(
                 stop_reason="request_limit",
@@ -84,9 +98,19 @@ _SAFE_STOP = {
             ),
             2,
             False,
+            "cancelled",
         ),
-        (PlannerResult(stop_info={}), 1, False),
-        (PlannerResult(stop_info={}, error="Planner timed out"), 1, False),
+        (
+            PlannerResult(
+                stop_reason="completed",
+                stats={"stop_info": {"category": "error", "reason": "provider_outage"}},
+            ),
+            1,
+            False,
+            "failed",
+        ),
+        (PlannerResult(stop_info={}), 1, False, "succeeded"),
+        (PlannerResult(stop_info={}, error="Planner timed out"), 1, False, "failed"),
         (
             PlannerResult(
                 stop_reason="cancelled",
@@ -95,11 +119,27 @@ _SAFE_STOP = {
             ),
             1,
             False,
+            "failed",
         ),
-        (PlannerResult(stop_info={**_SAFE_STOP, "allow_new_session": False}), 1, False),
-        (PlannerResult(stop_reason="cancelled", stop_info=_SAFE_STOP), 2, False),
-        (PlannerResult(stop_info=_SAFE_STOP, error="Planner timed out"), 2, False),
-        (PlannerResult(stop_info=_SAFE_STOP), 2, True),
+        (
+            PlannerResult(stop_info={**_SAFE_STOP, "allow_new_session": False}),
+            1,
+            False,
+            "cancelled",
+        ),
+        (
+            PlannerResult(stop_reason="cancelled", stop_info=_SAFE_STOP),
+            2,
+            False,
+            "cancelled",
+        ),
+        (
+            PlannerResult(stop_info=_SAFE_STOP, error="Planner timed out"),
+            2,
+            False,
+            "failed",
+        ),
+        (PlannerResult(stop_info=_SAFE_STOP), 2, True, "failed"),
     ],
 )
 def test_runners_require_stop_evidence_and_preserve_finalization_fields(
@@ -109,16 +149,18 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
     outcome,
     expected_sessions,
     fail_second,
+    expected_state,
 ):
     stop_info = outcome.stop_info
     planner_error = outcome.error
     captured = []
+    merges = []
     solve_calls = []
     returned_stats = []
     usage = {"tool_calls": 0, "total_input_tokens": 17}
 
     class Toolkit:
-        memory = None
+        memory = SimpleNamespace(merge_memory=lambda **kwargs: merges.append(kwargs))
         closed = False
 
         def cancel_active_and_wait(self):
@@ -155,6 +197,7 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
 
     def add_cli_args(parser, use_dashboard):
         parser.add_argument("--explore-sessions", type=int, default=2)
+        parser.add_argument("--auto-merge-memory", action="store_true", default=True)
 
     spec = RobotSpec(
         name="libero",
@@ -189,14 +232,24 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
         runner, "build_planner", lambda *a, **kw: SimpleNamespace(solve=solve)
     )
     monkeypatch.setattr(runner, "get_toolkit", lambda *a, **kw: toolkit)
+    native = outcome.stop_reason or outcome.stats.get("stop_reason")
+    reason = (outcome.stats.get("stop_info") or {}).get("reason") or native
+    expected_error = None
+    if expected_state == "failed":
+        expected_error = (
+            "RuntimeError: second session failed"
+            if fail_second
+            else planner_error or f"Planner stopped: {reason}"
+        )
     if entrypoint == "cli":
         monkeypatch.setattr(cli, "get_robot_spec", lambda name: spec)
         monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
         monkeypatch.setattr(sys, "argv", ["rpent", *argv])
-        assert cli.main() == (1 if planner_error or fail_second else 0)
+        assert cli.main() == (0 if expected_state == "succeeded" else 1)
     else:
         args = cli._build_argparser().parse_args(argv)
         args.explore_sessions = 2
+        args.auto_merge_memory = True
         state = DashboardState(
             output_dir=tmp_path,
             dashboard_spec={
@@ -211,18 +264,31 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
                 "primitives": (),
             },
         )
-        error = dashboard._run_dashboard_task(
-            args=args,
-            robot_spec=spec,
-            state=state,
-            claimed=ClaimedTask(number=1, request={}, output_dir=tmp_path / "run"),
-            shared_runtime_kwargs={},
-            unique_components=set(),
-            session_root=tmp_path,
+        state.shared_services_ready()
+        state.request_task({})
+        claim = state.wait_for_task
+        monkeypatch.setattr(
+            state, "wait_for_task", lambda: None if captured else claim(timeout=0)
         )
-        assert error == (
-            "RuntimeError: second session failed" if fail_second else planner_error
-        )
+
+        def run_task(claimed, shared):
+            return dashboard._run_dashboard_task(
+                args=args,
+                robot_spec=spec,
+                state=state,
+                claimed=claimed,
+                shared_runtime_kwargs=shared,
+                unique_components=set(),
+                session_root=tmp_path,
+            )
+
+        DashboardSessionController(
+            state=state, start_shared=lambda: ([], {}), run_task=run_task
+        ).run()
+        snapshot = state.snapshot()
+        assert snapshot["error"] == expected_error
+        assert snapshot["state"] == expected_state
+    assert len(merges) == (1 if expected_state == "succeeded" else 0)
     assert len(solve_calls) == expected_sessions
     assert len(captured) == 1
     assert captured[0].stop_info == (
@@ -239,7 +305,6 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
         assert result["stop_info"]["execution_certain"] is None
     else:
         assert captured[0].stats == returned_stats[-1]
-        native = outcome.stop_reason or outcome.stats.get("stop_reason")
         if native == "response_truncated" and stop_info is None:
             assert result["termination_category"] == "budget"
             assert result["planner_error"] is False
@@ -256,8 +321,7 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
             assert result["valid"] is False
         assert result["termination_reason"] == (
             (stop_info or {}).get("reason")
-            or outcome.stop_reason
-            or outcome.stats.get("stop_reason")
+            or reason
             or ("planner_error" if planner_error else "stopped")
         )
 
@@ -281,6 +345,7 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
             "abort",
             "interrupt",
             "result_write",
+            "result_write_after_cancel",
         )
     ]
     + [
@@ -388,6 +453,8 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
             raise ValueError("model failed")
         if event == "interrupt":
             raise KeyboardInterrupt
+        if event == "result_write_after_cancel":
+            return PlannerResult(stop_reason="cancelled")
         if event == "model_switch":
             return PlannerResult(stop_reason="model_output")
         if event == "replace":
@@ -413,7 +480,7 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
     def finalize(context):
         assert toolkit.closed and daemon.stopped
         captured.append(context)
-        if event == "result_write":
+        if event in ("result_write", "result_write_after_cancel"):
             raise OSError("result write failed")
         return finalize_libero_result(context)
 
@@ -533,9 +600,10 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
         transcript = json.loads((tmp_path / "run" / "transcript_task.json").read_text())
         assert transcript["model"] == captured[0].model
 
-    if event == "result_write":
+    if event in ("result_write", "result_write_after_cancel"):
         assert not (tmp_path / "run" / "result.json").exists()
         if entrypoint == "dashboard":
+            assert snapshot["state"] == "failed"
             assert "result finalization failed: OSError: result write failed" in error
         return
     context = captured[0]

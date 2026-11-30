@@ -34,6 +34,7 @@ from rpent.cli.main import (
     _with_shared_mcp_servers,
 )
 from rpent.dashboard.events import RunStartedEvent
+from rpent.dashboard.session import DashboardSessionController, DashboardTaskCancelled
 from rpent.evaluation import RunFinalizationContext
 from rpent.memory import MemoryManager
 from rpent.planner.base import (
@@ -81,7 +82,6 @@ def run_dashboard_session(
             "Physical Dashboard control requires a robot runtime with human confirmation."
         )
     from rpent.dashboard.server import DashboardServer
-    from rpent.dashboard.session import DashboardSessionController
     from rpent.dashboard.state import DashboardState
     from rpent.utils.config import get_repo_root
 
@@ -533,10 +533,20 @@ def _run_dashboard_task(
         cancelled_reason=cancelled_reason,
     )
 
+    outcome = resolve_stop_info(
+        stop_info,
+        reason=stop_reason,
+        stats=stats,
+        error=agent_error,
+        finish_result=finish_result,
+        cancelled_reason=cancelled_reason,
+    )
+    category = outcome["category"]
     if (
         getattr(task_args, "explore", False)
         and getattr(task_args, "auto_merge_memory", False)
         and not agent_error
+        and category not in ("error", "cancelled")
         and not state.task_finalization_cancelled
         and memory_manager is not None
     ):
@@ -554,19 +564,12 @@ def _run_dashboard_task(
             state.report_task_warning(warning)
 
     task_error = agent_error
-    if agent_error and (
-        cancelled_reason or (finish_result or {}).get("operator_finished")
+    if category == "error" and not task_error:
+        task_error = f"Planner stopped: {outcome['reason']}"
+    elif category == "cancelled" or (
+        category == "finish" and (finish_result or {}).get("operator_finished")
     ):
-        boundary = stop_info if stop_info is not None else stats.get("stop_info")
-        outcome = resolve_stop_info(
-            boundary if isinstance(boundary, Mapping) else None,
-            reason=stop_reason or stats.get("stop_reason"),
-            error=agent_error,
-            finish_result=finish_result,
-            cancelled_reason=cancelled_reason,
-        )
-        if outcome["category"] in ("cancelled", "finish"):
-            task_error = None
+        task_error = None
 
     if robot_spec.finalize_run is not None:
         try:
@@ -598,9 +601,12 @@ def _run_dashboard_task(
                 f"result finalization failed: {type(exc).__name__}: {exc}"
             )
             logger.warning("%s", finalization_error)
+            previous_error = task_error or agent_error
             task_error = (
-                f"{agent_error}; {finalization_error}"
-                if agent_error
+                f"{previous_error}; {finalization_error}"
+                if previous_error
                 else finalization_error
             )
+    if category == "cancelled" and not cancelled_reason and not task_error:
+        raise DashboardTaskCancelled(outcome["reason"])
     return task_error

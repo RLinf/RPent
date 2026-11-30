@@ -63,6 +63,7 @@ from rpent.planner.check import (
     CHECK_PLANNERS,
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
+from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
 from rpent.utils.logging import get_logger, init_output_dir
 from rpent.utils.mcp_servers import (
@@ -1021,13 +1022,24 @@ def main() -> int:
             )
             logger.error("%s", agent_error)
 
+    outcome = resolve_stop_info(
+        stop_info,
+        reason=stop_reason,
+        stats=stats,
+        error=agent_error,
+        finish_result=finish_result,
+        cancelled_reason=cancelled_reason,
+    )
+    category = outcome["category"]
+    if category in ("error", "cancelled") and not agent_error:
+        logger.info("Planner stopped: %s", outcome["reason"])
+
     # Publish exploration artifacts into the corpus after the session loop.
     if (
         getattr(args, "explore", False)
         and getattr(args, "auto_merge_memory", False)
         and not agent_error
-        and not cancelled_reason
-        and not (finish_result or {}).get("operator_aborted")
+        and category not in ("error", "cancelled")
         and memory_manager is not None
     ):
         try:
@@ -1042,6 +1054,10 @@ def main() -> int:
             agent_error = f"memory finalization failed: {type(exc).__name__}: {exc}"
             logger.error("%s", agent_error)
 
+    if category == "error":
+        return 1
+    if category == "cancelled" and not (finish_result or {}).get("operator_aborted"):
+        return 1
     return 1 if agent_error or cancelled_reason else 0
 
 

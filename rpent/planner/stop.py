@@ -81,6 +81,7 @@ def resolve_stop_info(
     stop_info: Mapping[str, Any] | None,
     *,
     reason: str | None = None,
+    stats: Mapping[str, Any] | None = None,
     error: str | None = None,
     finish_result: Mapping[str, Any] | None = None,
     cancelled_reason: str | None = None,
@@ -90,6 +91,7 @@ def resolve_stop_info(
     Args:
         stop_info: Optional backend reason, category, and boundary evidence.
         reason: Legacy reason used when the structured reason is absent.
+        stats: Legacy stop fields used when the planner omits the corresponding fields.
         error: Diagnostic from the planner or runner. A planner deadline or
             a reply truncated at its output limit can carry a diagnostic.
         finish_result: Accepted finish or operator verdict, independently of
@@ -102,8 +104,12 @@ def resolve_stop_info(
         classification never grants permission to resume execution.
     """
     finish = finish_result or {}
+    if stats is not None:
+        if stop_info is None:
+            stop_info = stats.get("stop_info")
+        reason = reason or stats.get("stop_reason")
     normalized = normalize_stop_info(
-        stop_info,
+        stop_info if isinstance(stop_info, Mapping) else None,
         reason=reason,
         error=error,
         finish_accepted=finish.get("_finish") is True,

@@ -57,12 +57,14 @@ Any planner must:
 5. Return the finish state, messages, usage statistics, and any error in
    ``PlannerResult``.
 
-Record why your planner stopped in ``stop_reason``. The environment provides
-the task's success verdict. In a multi-session ``--explore`` run, RPent also
-uses the planner's result to decide whether to start the next session.
+A planner calls ``finish`` to request the end of a run. Record why
+it stopped in ``stop_reason`` and let the environment judge success.
 
-After a cancellation or error, RPent can continue only if your planner sets
-all four keys in ``stop_info`` to ``True``.
+Exploration (``--explore``) reuses the same environment. If an action might
+still be running, the next session could repeat it or act on an outdated
+observation. After a cancellation or error, exploration can start another
+session only if your planner confirms all four conditions in ``stop_info``
+by setting each to ``True``.
 
 - You know the outcome of every action (``execution_certain``).
 - All tool results have been delivered (``result_delivery_complete``).

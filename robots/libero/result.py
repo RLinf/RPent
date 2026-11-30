@@ -50,8 +50,9 @@ def finalize_libero_result(context: RunFinalizationContext) -> Path:
         else context.stats.get("stop_info")
     )
     normalized = resolve_stop_info(
-        boundary if isinstance(boundary, Mapping) else None,
-        reason=context.stop_reason or context.stats.get("stop_reason"),
+        context.stop_info,
+        reason=context.stop_reason,
+        stats=context.stats,
         error=context.agent_error,
         finish_result=finish,
         cancelled_reason=context.cancelled_reason,
