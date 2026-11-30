@@ -143,3 +143,58 @@ def test_sam3_result_to_dict_drops_none_fields() -> None:
         "found": True,
         "score": 0.5,
     }
+
+
+def test_sam3_client_accepts_a_strided_image_buffer() -> None:
+    from unittest.mock import Mock
+
+    from rpent.robots.components.sam3_client import Sam3Client
+
+    rpc = Mock()
+    rpc.call.return_value = {"found": False}
+    image = memoryview(b"pxnxg")[::2]
+
+    Sam3Client(rpc).segment(image, text_prompt="cup")
+
+    assert rpc.call.call_args.kwargs["kwargs"]["image_base64"] == _image_b64(b"png")
+
+
+def test_sam3_text_candidates_keep_each_qualified_nonempty_instance():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from rpent.robots.components.sam3_client import Sam3Client
+
+    facade = _StubSam3(height=4, width=5)
+    masks = np.zeros((5, 1, 4, 5), dtype=bool)
+    masks[:4, 0, 1, :4] = np.eye(4, dtype=bool)
+    output = {
+        "masks": masks,
+        "scores": np.array([0.2, 0.3, 0.9, 0.1, 0.8]),
+        "boxes": None,
+    }
+    facade._processor = SimpleNamespace(set_text_prompt=lambda **_: output)
+    facade._torch = None
+    client = Sam3Client(
+        SimpleNamespace(
+            call=lambda method, kwargs, **_: facade._dispatch(method, (), kwargs)
+        )
+    )
+    result = client.segment_candidates(b"image-bytes", text_prompt="cup", min_score=0.2)
+    assert [item.score for item in result] == [0.9, 0.3]
+    assert result[0].mask[1, 2] and result[1].mask[1, 1]
+    assert not client.segment_candidates(
+        b"image-bytes", text_prompt="cup", min_score=0.95
+    )
+
+
+def test_sam3_top_result_handles_one_score_and_no_mask():
+    import numpy as np
+
+    score = np.array(0.9)
+    for masks, found in [(np.ones((4, 5)), True), (np.empty((0, 4, 5)), False)]:
+        result = Sam3Facade._select_top(
+            masks=masks, scores=score, boxes=None, min_score=0.2
+        )
+        assert result.found is found
