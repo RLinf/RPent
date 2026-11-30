@@ -29,6 +29,7 @@ from rpent.code_policy.sandbox import worker_command
 from rpent.code_policy.worker import encode_message, read_message
 
 MAX_SOURCE_BYTES = 64 * 1024
+MAX_STARTUP_DIAGNOSTIC_BYTES = 4096
 
 
 class _State(enum.Enum):
@@ -75,11 +76,12 @@ class CodeSession:
         with self._condition:
             return self._cell
 
-    def _start(self) -> subprocess.Popen[bytes]:
+    def _start(self, diagnostics_path: Path) -> tuple[subprocess.Popen[bytes], int]:
         # Called under the state lock so cancel cannot miss a newly started worker.
         scratch = self._workspace / "scratch"
         scratch.mkdir(parents=True, exist_ok=True)
-        with (self._workspace / "worker.stderr.log").open("ab") as diagnostics:
+        with diagnostics_path.open("ab") as diagnostics:
+            offset = diagnostics.tell()
             process = subprocess.Popen(
                 worker_command(scratch),
                 stdin=subprocess.PIPE,
@@ -88,7 +90,7 @@ class CodeSession:
                 cwd=self._workspace,
             )
         self._process = process
-        return process
+        return process, offset
 
     def _interrupt(
         self, reason: str, *, timeout: bool = False, cell: int | None = None
@@ -129,6 +131,7 @@ class CodeSession:
         if not math.isfinite(timeout_s) or timeout_s <= 0:
             raise ValueError("timeout_s must be positive and finite")
         started = time.monotonic()
+        diagnostics_path = self._workspace / "worker.stderr.log"
         with self._condition:
             if self._state is not _State.IDLE:
                 raise RuntimeError(
@@ -137,8 +140,10 @@ class CodeSession:
                         _State.STOPPED: "Code session was interrupted; resume it first",
                     }.get(self._state, "A Python cell is already running")
                 )
-            starting = self._process is None
-            process = self._process or self._start()
+            process = self._process
+            startup_offset = None
+            if process is None:
+                process, startup_offset = self._start(diagnostics_path)
             self._state = _State.RUNNING
             self._cell += 1
             cell = self._cell
@@ -155,13 +160,21 @@ class CodeSession:
         try:
             (self._workspace / filename).write_text(code, encoding="utf-8")
             assert process.stdin is not None and process.stdout is not None
-            if starting:
+            if startup_offset is not None:
                 try:
                     ready = read_message(process.stdout)
                 except EOFError as exc:
-                    raise RuntimeError(
-                        "Python worker sandbox failed to start; see worker.stderr.log"
-                    ) from exc
+                    message = (
+                        "Python worker sandbox failed to start. See worker.stderr.log."
+                    )
+                    with diagnostics_path.open("rb") as diagnostics:
+                        diagnostics.seek(startup_offset)
+                        detail = diagnostics.read(MAX_STARTUP_DIAGNOSTIC_BYTES)
+                    if detail.strip():
+                        message += (
+                            "\n" + detail.decode("utf-8", errors="replace").strip()
+                        )
+                    raise RuntimeError(message) from exc
                 if ready.get("kind") != "ready":
                     raise ValueError("Expected Python worker startup confirmation")
             process.stdin.write(

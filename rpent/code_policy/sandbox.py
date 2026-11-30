@@ -21,15 +21,16 @@ def bubblewrap() -> str:
 def worker_command(scratch: Path) -> list[str]:
     """Mount the selected interpreter and its dependencies read-only."""
     python = Path(sys.executable).resolve()
-    # A virtualenv can report its own lib directory as platstdlib.
+    # Virtualenvs can report a venv-local platstdlib and a symlinked base prefix.
+    # The worker discovers its libraries relative to the resolved executable.
     library_roots = dict.fromkeys(
         (
-            Path(sysconfig.get_path("stdlib")),
+            Path(sysconfig.get_path("stdlib")).resolve(),
             Path(
                 sysconfig.get_path(
                     "platstdlib", vars={"platbase": sys.base_exec_prefix}
                 )
-            ),
+            ).resolve(),
         )
     )
     command = [
@@ -71,7 +72,7 @@ def worker_command(scratch: Path) -> list[str]:
     # Shared CPython installations outside the system library directories.
     soname = sysconfig.get_config_var("INSTSONAME")
     if soname:
-        library = Path(sys.base_prefix) / "lib" / soname
+        library = Path(sys.base_prefix).resolve() / "lib" / soname
         if library.is_file():
             command.extend(("--ro-bind", str(library), str(library)))
             command.extend(("--setenv", "LD_LIBRARY_PATH", str(library.parent)))

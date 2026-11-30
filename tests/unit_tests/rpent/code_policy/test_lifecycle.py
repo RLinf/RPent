@@ -4,6 +4,8 @@
 """Persistent Python execution and cancellation across a real child process."""
 
 import socket
+import sys
+import sysconfig
 import threading
 import time
 from argparse import Namespace
@@ -14,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from rpent.cli.policy import planner_policy
-from rpent.code_policy import runtime
+from rpent.code_policy import runtime, sandbox
 from rpent.code_policy.runtime import CodeSession
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
@@ -257,6 +259,61 @@ def test_cancellation_drains_robot_and_external_stop_requires_resume(policy, ext
         assert _run(provider, "42")["code"] == "tool_cancelled"
         provider.resume_calls()
     assert _run(provider, "print('x' in globals())")["stdout"] == "False\n"
+
+
+def test_worker_starts_with_symlinked_library_paths(tmp_path, monkeypatch):
+    paths = {
+        "stdlib": Path(sysconfig.get_path("stdlib")),
+        "platstdlib": Path(
+            sysconfig.get_path("platstdlib", vars={"platbase": sys.base_exec_prefix})
+        ),
+    }
+    aliases = {}
+    for name, root in paths.items():
+        alias = tmp_path / name
+        alias.symlink_to(root.parent, target_is_directory=True)
+        aliases[name] = str(alias / root.name)
+    monkeypatch.setattr(
+        sandbox,
+        "sysconfig",
+        SimpleNamespace(
+            get_path=lambda name, **kwargs: aliases[name],
+            get_config_var=sysconfig.get_config_var,
+        ),
+    )
+    session = CodeSession(tools=[], dispatch=lambda *_: {}, workspace=tmp_path)
+    try:
+        result = session.execute("print(42)", timeout_s=5)
+    finally:
+        session.close()
+
+    assert result["exception"] is None
+    assert result["stdout"] == "42\n"
+
+
+def test_startup_failure_reports_current_worker_stderr(tmp_path, monkeypatch):
+    log_path = tmp_path / "worker.stderr.log"
+    log_path.write_text("Previous worker diagnostic\n", encoding="utf-8")
+    monkeypatch.setattr(
+        runtime,
+        "worker_command",
+        lambda scratch: [
+            sys.executable,
+            "-c",
+            "import sys; sys.exit('Current worker diagnostic')",
+        ],
+    )
+    session = CodeSession(tools=[], dispatch=lambda *_: {}, workspace=tmp_path)
+    try:
+        result = session.execute("print(42)", timeout_s=3)
+    finally:
+        session.close()
+
+    message = result["exception"]["message"]
+    assert "worker.stderr.log" in message
+    assert "Current worker diagnostic" in message
+    assert "Previous worker diagnostic" not in message
+    assert result["namespace_reset"] is True
 
 
 def test_repeated_stop_notifies_once_until_resumed(tmp_path):
