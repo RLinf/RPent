@@ -33,7 +33,7 @@ Unit tests run offline on CPU:
 
 ```bash
 pytest tests/unit_tests -v
-pytest tests/unit_tests/rpent/cli/test_main_contracts.py -k xxx -x
+pytest tests/unit_tests/rpent/cli/test_cli_args.py -k xxx -x
 ```
 
 Supported GPU end-to-end suites run through `tests/e2e_tests/run_gpu_suite.sh` on a host with a dedicated NVIDIA GPU, EGL, and the target's assets/checkpoints (see [Testing and CI](https://rpent.readthedocs.io/en/latest/rst_source/development/testing.html)):

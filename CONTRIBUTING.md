@@ -131,7 +131,7 @@ pre-commit run --all-files
 .venv-unit-cpu/bin/python -m pytest tests/unit_tests -v
 
 # Run a focused test while developing.
-pytest tests/unit_tests/rpent/cli/test_main_contracts.py -k xxx -x
+pytest tests/unit_tests/rpent/cli/test_cli_args.py -k xxx -x
 ```
 
 If a check fails or modifies files, review the changes and run it again.
