@@ -430,11 +430,10 @@ Read samples_xyz in point order. A null marks invalid or filtered depth. For a r
 box_rc [top,left,bottom,right] in place of points_rc (bottom and right are exclusive).
 A box returns surface_xyz and visible_bounds_xyz when enough samples exist. Optional height_m
 filters world heights in metres. Check visually which object the selected surface belongs to.
-For segment, supply text, a point, or both with the camera and step. For the
-same pixel, include the shape of the image you inspected:
+For segment, provide exactly one of prompt or point with the camera and step.
+For a point, include image_shape from the image you used to select it.
     segment({"camera":"agentview","step":0,"point":[200,240],"image_shape":[1024,1024]})
-With both inputs the text mask must cover the point. Check the overlay before
-using the mask's world_xyz."""
+Check the overlay before using the mask's world_xyz."""
 
 NAMED_GEOMETRY = """For geometry, give query (appearance and distinguishing relation), camera and step.
 The tool selects its own pixels and checks identity using the available calibrated views of that step.
