@@ -111,6 +111,9 @@ platform's guide for extra system prerequisites or asset downloads.
       * - Standalone Molmo
         - ``./rpent-install.sh install model-molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
+      * - Offline mapping
+        - ``./rpent-install.sh install tool-mapping --venv .venv-mapping``
+        - 3.12 · :doc:`../guides/mapping`
       * - Minimal core
         - ``./rpent-install.sh install infra-minimal --venv .venv-minimal``
         - 3.12 · CLI & discovery check
