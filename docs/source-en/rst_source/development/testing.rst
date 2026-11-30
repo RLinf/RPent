@@ -81,7 +81,7 @@ Place each kind of check in its owning layer rather than mixing everything into 
      - ``static`` CI job / ``pre-commit``
      - Repository layout (``./tests/tooling/run.sh layout``), manifest checks (``./rpent-install.sh check --all``), import boundaries, formatting, and docs lint. Do not duplicate whole-repo static scans inside pytest.
    * - **Product unit tests**
-     - ``tests/unit_tests/{rpent,robots,components,installs}/``
+     - ``tests/unit_tests/{rpent,robots,components}/``
      - Offline CPU coverage of public APIs, CLI/config parsing, protocol serialization, state machines, coordinate/data transforms, local loopback RPC/MCP, and daemon lifecycle.
    * - **End-to-end and heavy-dependency suites**
      - ``tests/e2e_tests/``
@@ -134,7 +134,7 @@ When adding a robot under ``robots/<name>/`` (and an optional simulator under ``
 
    - Verify robot registration, CLI flags, configuration parsing, prompts, and tool schemas.
    - Verify CLI execution, local RPC communication, and child-process cleanup using lightweight local test servers instead of real simulators or models.
-   - Run ``./tests/tooling/run.sh layout`` and ``tests/unit_tests/installs/`` to verify ``component.toml`` and import boundaries.
+   - Run ``./tests/tooling/run.sh layout`` and ``tests/unit_tests/rpent/install/test_catalog.py`` to verify ``component.toml`` and import boundaries.
 
 2. **GPU end-to-end suite** (add ``tests/e2e_tests/suites/<name>.toml``; see ``robocasa.toml`` or ``libero.toml`` in the same directory):
 
@@ -222,13 +222,13 @@ Reference Details
       * - ``tests/tooling/``
         - ``tests/unit_tests/tooling/`` (only for non-trivial OS/concurrency logic such as ``gpu_slots.py``; linter and CI-glue scripts are not unit-tested)
       * - ``component.toml`` install manifests
-        - Validated by ``./tests/tooling/run.sh layout``, ``./rpent-install.sh check --all``, and pairwise conflict checks in ``tests/unit_tests/installs/``
+        - Validated by ``./tests/tooling/run.sh layout``, ``./rpent-install.sh check --all``, and pairwise conflict checks in ``tests/unit_tests/rpent/install/test_catalog.py``
 
    Conventions:
 
    - Keep test helper classes and setup code inside the test file that uses them; move shared setup helpers to ``conftest.py`` only when multiple test files reuse them.
    - Name test files after the module or behavior they verify: ``test_<module>.py`` by default, ``*_loopback.py`` for local socket or HTTP communication, and ``*_lifecycle.py`` for startup and cleanup. Avoid history-based names such as ``test_review_regressions.py``.
-   - Keep ``tests/unit_tests/rpent/install/`` focused on installer logic using temporary directories, and keep checked-in manifest conflict checks in ``tests/unit_tests/installs/``.
+   - Keep installer and checked-in manifest checks together under ``tests/unit_tests/rpent/install/``.
 
 .. dropdown:: Simulator CI Selection and Scheduling Internals
 

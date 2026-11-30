@@ -73,7 +73,7 @@ RPent 的离线 CPU 单元测试遵循两项核心原则：
      - ``static`` CI 任务 / ``pre-commit``
      - 目录布局（``./tests/tooling/run.sh layout``）、组件清单校验（``./rpent-install.sh check --all``）、导入边界、代码格式与文档检查。不在 pytest 中重复扫描真实仓库。
    * - **产品单元测试**
-     - ``tests/unit_tests/{rpent,robots,components,installs}/``
+     - ``tests/unit_tests/{rpent,robots,components}/``
      - 离线 CPU 可运行的产品逻辑：公开 API、CLI/配置解析、协议序列化、状态机、坐标与数据变换、本地 loopback RPC/MCP 通信与子进程生命周期。
    * - **端到端与重依赖套件**
      - ``tests/e2e_tests/``
@@ -126,7 +126,7 @@ RPent 的离线 CPU 单元测试遵循两项核心原则：
 
    - 验证机器人注册、CLI 参数、配置解析、Prompt 组装与工具定义。
    - 使用轻量级本地测试服务替代真实仿真环境与模型，验证 CLI 执行、本地 RPC 通信与子进程正常退出。
-   - 运行 ``./tests/tooling/run.sh layout`` 与 ``tests/unit_tests/installs/``，确认 ``component.toml`` 与导入边界通过校验。
+   - 运行 ``./tests/tooling/run.sh layout`` 与 ``tests/unit_tests/rpent/install/test_catalog.py``，确认 ``component.toml`` 与导入边界通过校验。
 
 2. **GPU 端到端套件**\ （新增 ``tests/e2e_tests/suites/<name>.toml``，参考同目录的 ``robocasa.toml`` 或 ``libero.toml``）：
 
@@ -207,13 +207,13 @@ RPent 的离线 CPU 单元测试遵循两项核心原则：
       * - ``tests/tooling/``
         - ``tests/unit_tests/tooling/``\ （仅保留 OS/并发类核心逻辑测试如 ``gpu_slots.py``；不为 linter 或 CI 胶水脚本写单测）
       * - ``component.toml`` 依赖清单
-        - 由 ``./tests/tooling/run.sh layout``、``./rpent-install.sh check --all`` 以及 ``tests/unit_tests/installs/`` 冲突检查共同校验
+        - 由 ``./tests/tooling/run.sh layout``、``./rpent-install.sh check --all`` 以及 ``tests/unit_tests/rpent/install/test_catalog.py`` 冲突检查共同校验
 
    编写测试时遵循以下约定：
 
    - 仅单个测试文件用到的辅助类与准备逻辑保留在当前测试文件内；多个测试文件共用的初始化逻辑再移至 ``conftest.py``。
    - 测试文件按被测模块或行为命名：默认使用 ``test_<module>.py``，本地端口或 HTTP 通信用 ``*_loopback.py``，服务启停与清理用 ``*_lifecycle.py``；避免按 PR 历史命名（如 ``test_review_regressions.py``）。
-   - ``tests/unit_tests/rpent/install/`` 使用临时目录验证安装器自身逻辑；针对仓库内 ``component.toml`` 的组件冲突校验放在 ``tests/unit_tests/installs/``。
+   - 安装器逻辑与仓库内 ``component.toml`` 的组件冲突校验统一放在 ``tests/unit_tests/rpent/install/``。
 
 .. dropdown:: Simulator CI 选择与调度机制
 
