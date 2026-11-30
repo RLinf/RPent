@@ -1,0 +1,238 @@
+.. _offline-mapping:
+
+离线建图
+========
+
+使用 RTAB-Map 从录制的 RGB-D 或双目数据离线生成地图数据库、二维占据栅格和彩色三维点云。
+
+.. note::
+
+   本流程已在 LeKiwi 采集的 ZED 2i 数据上验证。
+
+前置条件
+--------
+
+* **RTAB-Map 独立工具**：按 `上游独立版安装说明 <https://github.com/introlab/rtabmap/wiki/Installation#standalone-version>`_ 安装，并确认命令行工具已在 ``PATH`` 中：
+
+  .. code-block:: bash
+
+     command -v rtabmap-dataRecorder rtabmap-reprocess rtabmap-export
+
+* **RPent 建图工具（仅双目输入需要）**：在 RPent 源码根目录创建并激活独立环境（见 :doc:`../get_started/installation`）：
+
+  .. code-block:: bash
+
+     ./rpent-install.sh install tool-mapping --venv .venv-mapping
+     source .venv-mapping/bin/activate
+
+* **RAFT-Stereo（仅双目输入需要）**：在配备 NVIDIA GPU 的机器上克隆 `RAFT-Stereo <https://github.com/princeton-vl/RAFT-Stereo#requirements>`_，创建 ``raftstereo`` Conda 环境（Python 3.7.6）。
+
+.. _mapping-custom-depth:
+
+1. 准备 RGB-D 数据
+------------------
+
+准备一个包含对齐彩色图、深度图和相机标定的 ``rgbd/`` 目录：
+
+.. code-block:: text
+
+   rgbd/
+     rgb/1.0.png
+     rgb/1.2.png
+     depth/1.0.png
+     depth/1.2.png
+     camera.yaml
+
+* ``rgb/``：去畸变彩色 PNG。
+* ``depth/``：与 ``rgb/`` 同分辨率且逐像素对齐的单通道 ``uint16`` PNG，单位为毫米；无效像素和超过 ``65.535`` m 的深度填 ``0``。
+* ``camera.yaml``：对应 ``rgb/`` 的 OpenCV/RTAB-Map 标定文件。
+* **文件名**：RGB 与深度图同名，使用严格递增的正数秒时间戳且小数位数一致，如 ``1.0.png``、``1.2.png``。
+
+按现有数据类型选择准备方式：
+
+* **已有 RGB-D 数据**：核对上述目录结构后，直接跳至 :ref:`mapping-config`。
+* **相机 SDK 可导出深度**：见 :ref:`mapping-sdk-depth`。
+* **只有双目图片或左右并排视频**：见 :ref:`mapping-raft-depth`。
+
+.. _mapping-sdk-depth:
+
+使用相机 SDK 导出深度
+~~~~~~~~~~~~~~~~~~~~~
+
+使用相机厂商 SDK 将录制数据导出为上述 ``rgbd/`` 目录结构，然后跳至 :ref:`mapping-config`。ZED 相机可参考 `ZED SDK 深度示例 <https://github.com/stereolabs/zed-sdk/blob/master/tutorials/tutorial%203%20-%20depth%20sensing/python/depth_sensing.py>`_ 逐帧读取 ``VIEW.LEFT`` 和 ``MEASURE.DEPTH``。
+
+.. _mapping-raft-depth:
+
+使用 RAFT-Stereo 从双目估计深度
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+若输入为同步的 ``left/``、``right/`` 图像目录（PNG、JPEG、TIFF）或本地左右并排双目视频（MP4、AVI、MKV、MOV，左目在左），按以下四步生成 ``rgbd/``。
+
+**第一步：填写双目标定**
+
+复制标定模板并填入相机实际参数：
+
+.. code-block:: bash
+
+   cd /path/to/RPent
+   cp components/tools/mapping/stereo.yaml /path/to/stereo.yaml
+
+* ``image_size``：单目像素尺寸 ``[width, height]``，如 ``2560 × 720`` 并排视频填 ``[1280, 720]``。
+* ``left`` 与 ``right``：OpenCV 针孔相机内参 ``K`` 和畸变 ``D``。鱼眼相机请先用厂商工具导出已校正的针孔双目图像。
+* ``R`` 与 ``T_m``：水平双目下左目到右目光学坐标系的变换 ``X_right = R * X_left + T_m``，``T_m`` 单位为米。
+* **已校正双目图**：填校正后 ``K``、全零 ``D``、单位矩阵 ``R`` 和 ``T_m: [-baseline_m, 0, 0]``。仅在第二步 ``--camera-pose`` 按物理相机而非校正后左目视图测量时，补充 ``R_rect``。
+
+**第二步：校正双目图像对**
+
+在已激活的 ``.venv-mapping`` 环境中校正双目序列，``--output`` 需设为 ``--input`` 之外的新目录。将 ``--camera-pose 0 0 0.5 0 0 0`` 替换为相机在机器人坐标系（``x`` 向前、``y`` 向左、``z`` 向上）下的安装位姿 ``x y z roll pitch yaw``，单位为\ **米和度**。
+
+从图像目录读取时指定 ``--fps``；若文件名已是秒时间戳，改为 ``--timestamps-from-names``：
+
+.. code-block:: bash
+
+   cd /path/to/RPent
+   python -m components.tools.mapping.prepare_stereo \
+     --input /path/to/sequence \
+     --calibration /path/to/stereo.yaml \
+     --camera-pose 0 0 0.5 0 0 0 \
+     --fps 5 \
+     --output /path/to/prepared
+
+从恒定帧率并排视频读取时，``--step 3`` 表示每 3 帧取 1 对。可变帧率视频请先导出为带时间戳的图像对：
+
+.. code-block:: bash
+
+   cd /path/to/RPent
+   python -m components.tools.mapping.prepare_stereo \
+     --input /path/to/stereo.mp4 \
+     --calibration /path/to/stereo.yaml \
+     --camera-pose 0 0 0.5 0 0 0 \
+     --step 3 \
+     --output /path/to/prepared
+
+命令在 ``prepared/`` 下生成 ``pairs/<timestamp>/im0.png``、``im1.png``、``camera.yaml`` 和 ``stereo.json``，并在终端打印 ``RTAB-Map localTransform=...``，供 :ref:`mapping-config` 使用。
+
+**第三步：运行 RAFT-Stereo**
+
+运行 ``download_models.sh`` 下载权重（也可直接下载 `raftstereo-middlebury.pth <https://drive.google.com/file/d/1m3KoukUmKDoMv-ySOO6vBzYfWLyj9yqd/view>`_ 放入 ``models/``），然后在 ``raftstereo`` 环境中运行推理：
+
+.. code-block:: bash
+
+   cd /path/to/RAFT-Stereo
+   bash download_models.sh
+   conda activate raftstereo
+   python demo.py \
+     --restore_ckpt models/raftstereo-middlebury.pth \
+     --left_imgs "/path/to/prepared/pairs/*/im0.png" \
+     --right_imgs "/path/to/prepared/pairs/*/im1.png" \
+     --save_numpy \
+     --output_directory /path/to/flow
+
+保留 ``--left_imgs`` 和 ``--right_imgs`` 两侧的引号，以便 ``demo.py`` 展开通配符并输出 ``flow/<timestamp>.npy``。
+
+**第四步：转换为 RGB-D**
+
+重新激活 ``.venv-mapping`` 环境，将 ``prepared/`` 与 ``flow/`` 转换为 ``rgbd/``：
+
+.. code-block:: bash
+
+   cd /path/to/RPent
+   source .venv-mapping/bin/activate
+   python -m components.tools.mapping.raft_to_rgbd \
+     --input /path/to/prepared \
+     --flow-dir /path/to/flow \
+     --output /path/to/rgbd
+
+.. _mapping-config:
+
+2. 配置 RTAB-Map
+----------------
+
+将配置模板复制到新建的建图目录：
+
+.. code-block:: bash
+
+   cd /path/to/RPent
+   mkdir -p /path/to/new-map
+   cp components/tools/mapping/rtabmap_rgbd.ini /path/to/new-map/rtabmap.ini
+
+修改 ``/path/to/new-map/rtabmap.ini`` 中的路径和相机位姿，其余参数保持不变：
+
+.. code-block:: ini
+
+   [Core]
+   Rtabmap\WorkingDirectory=/path/to/new-map
+
+   [Camera]
+   calibrationName=/path/to/rgbd/camera.yaml
+   localTransform=0 0 0.5 0 0 0
+   RGBDImages\path_rgb=/path/to/rgbd/rgb
+   RGBDImages\path_depth=/path/to/rgbd/depth
+
+``localTransform`` 为相机在机器人坐标系（``x`` 向前、``y`` 向左、``z`` 向上）下的安装位姿 ``x y z roll pitch yaw``，单位为\ **米和弧度**：
+
+* **RAFT-Stereo 输出**：粘贴第二步终端打印的 ``localTransform=...``。
+* **SDK 导出或已有 RGB-D**：填写所导出 RGB 相机的实测安装位姿。
+
+.. _mapping-build:
+
+3. 建图与导出
+-------------
+
+导入 RGB-D 帧，运行视觉里程计与图优化，并导出二维栅格和三维点云：
+
+.. code-block:: bash
+
+   cd /path/to/new-map
+   set -o pipefail
+   export QT_QPA_PLATFORM=offscreen
+   rtabmap-dataRecorder -hide rtabmap.ini raw.db 2>&1 | tee import.log &&
+   rtabmap-reprocess -default -odom -c rtabmap.ini raw.db rtabmap.db 2>&1 | tee mapping.log &&
+   rtabmap-export --map --cloud --opt 2 --output map rtabmap.db 2>&1 | tee export.log
+
+可选导出
+~~~~~~~~
+
+* **优化轨迹**：导出 ``trajectory_poses.txt``，每行格式为 ``stamp x y z qx qy qz qw``\ （单位为米，``x`` 向前、``y`` 向左、``z`` 向上）：
+
+  .. code-block:: bash
+
+     cd /path/to/new-map
+     rtabmap-export --poses --poses_format 10 --opt 2 --output trajectory rtabmap.db
+
+* **平面运动约束**：在平坦地面行驶的轮式机器人可额外运行一次三自由度优化，生成 ``planar.db`` 并导出 ``planar.*``：
+
+  .. code-block:: bash
+
+     cd /path/to/new-map
+     rtabmap-reprocess -c rtabmap.ini -noimu \
+       --Reg/Force3DoF true --RGBD/ForceOdom3DoF true rtabmap.db planar.db &&
+     rtabmap-export --map --cloud --opt 2 --output planar planar.db
+
+.. _mapping-results:
+
+4. 查看结果
+-----------
+
+导出完成后，``/path/to/new-map/`` 包含以下文件：
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - 文件
+     - 用途
+   * - ``rtabmap.db``
+     - 包含视觉特征与位姿图的地图数据库，可用于查看、重处理或后续 RTAB-Map 定位。
+   * - ``map.pgm`` + ``map.yaml``
+     - 二维占据栅格及元数据，可直接供 ROS / Nav2 地图服务器加载。
+   * - ``map_cloud.ply``
+     - 彩色三维点云，用于检查场景几何结构与覆盖范围。
+   * - ``trajectory_poses.txt``
+     - 优化后的相机位姿（运行可选轨迹导出后生成）。
+   * - ``raw.db``
+     - 导入的原始 RGB-D 帧，便于调整参数后重新建图。
+   * - ``import.log``、``mapping.log``、``export.log``
+     - 各阶段运行日志。
+
+用于定位或导航前，先对照实测尺寸核对地图尺度、障碍物边界和覆盖区域。若地图为空或断裂，查看 ``mapping.log`` 是否出现视觉里程计跟丢，并检查画面模糊、场景纹理及 ``camera.yaml`` 内参。
