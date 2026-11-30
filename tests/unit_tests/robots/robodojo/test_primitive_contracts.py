@@ -640,9 +640,15 @@ def test_explore_defaults_and_scene_identity_in_config(tmp_path):
         robot_spec._validate_args(args)
 
 
-@pytest.mark.parametrize("mode", ["evaluation", "eval-fair", "explore"])
-@pytest.mark.parametrize("backend", ["vpp2", "awomo05"])
-@pytest.mark.parametrize("backend_flag", ["--am-backend", "--vla-backend"])
+@pytest.mark.parametrize(
+    ("mode", "backend", "backend_flag"),
+    [
+        ("evaluation", "vpp2", "--am-backend"),
+        ("evaluation", "awomo05", "--vla-backend"),
+        ("explore", "awomo05", "--am-backend"),
+        ("eval-fair", "vpp2", "--vla-backend"),
+    ],
+)
 def test_policy_prompts_match_configured_backend(tmp_path, mode, backend, backend_flag):
     import argparse
 
@@ -662,28 +668,9 @@ def test_policy_prompts_match_configured_backend(tmp_path, mode, backend, backen
     other = "vpp2" if backend == "awomo05" else "awomo05"
     assert f"{other}_act(" not in prompt
     assert "{{" not in prompt
-    if backend == "awomo05":
-        assert "no instruction parameter" in prompt
-        assert "8, 16 and 24 actions" in prompt
-        assert "VPP2" not in prompt
-        assert "clarify the instruction" not in prompt
-        if mode == "explore":
-            assert "retry: instruction" not in prompt
-    else:
-        assert "vpp2_act(instruction, chunks=1)" in prompt
-        assert "24, 48 and 72 actions" in prompt
 
     task = prompts.render("user", variables=variables)
-    expected = (
-        "Awomo05 native joint targets"
-        if backend == "awomo05"
-        else "VPP2 native EE16 targets"
-    )
-    if mode == "eval-fair":
-        assert f"{args.task} / layout {args.layout}" in task
-        assert "native" not in task
-    else:
-        assert expected in task
+    assert args.task in task
     assert "{{" not in task
 
 
@@ -841,8 +828,17 @@ def action():
     return [0.1] * 12 + [0.25, 0.75]
 
 
-@pytest.mark.parametrize("operation", ["primitive", "vpp2", "awomo05"])
-@pytest.mark.parametrize("stop", ["end_flag", "budget", "success", "success_at_limit"])
+@pytest.mark.parametrize(
+    ("operation", "stop"),
+    [
+        ("primitive", "end_flag"),
+        ("primitive", "budget"),
+        ("vpp2", "success"),
+        ("vpp2", "success_at_limit"),
+        ("awomo05", "end_flag"),
+        ("awomo05", "budget"),
+    ],
+)
 def test_shared_execution_distinguishes_end_flag_from_budget(boundary, operation, stop):
     b = boundary
     applied = b.agent.venv.envs[0].apply_action

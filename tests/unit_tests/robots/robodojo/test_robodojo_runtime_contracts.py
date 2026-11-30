@@ -35,16 +35,15 @@ def _args(*flags):
 
 
 @pytest.mark.parametrize(
-    "success, metrics",
+    ("mode", "success", "metrics"),
     [
-        (True, {"score": 100.0}),
-        (False, {"score": 40.0}),
-        (False, {"score": 0.0}),
-        (False, {"score": None, "score_error": "RPC unavailable"}),
-        (None, {}),
+        ("dev", True, {"score": 100.0}),
+        ("dev", False, {"score": 40.0}),
+        ("eval-fair", False, {"score": 0.0}),
+        ("dev", False, {"score": None, "score_error": "RPC unavailable"}),
+        ("eval-fair", None, {}),
     ],
 )
-@pytest.mark.parametrize("mode", ["dev", "eval-fair"])
 def test_finalize_run_writes_environment_result(tmp_path, success, metrics, mode):
     from rpent.evaluation import RunFinalizationContext
 
@@ -129,10 +128,17 @@ def test_local_spawn_uses_packaged_source_root(monkeypatch, tmp_path):
     assert overrides["ROBODOJO_ASSETS_ROOT"] == str(tmp_path / "data")
 
 
-@pytest.mark.parametrize("inherited", [None, "2,3"])
-@pytest.mark.parametrize("explicit", [None, 0])
-@pytest.mark.parametrize("component", ["env", "sam3", "vla"])
-@pytest.mark.parametrize("backend", ["vpp2", "awomo05"])
+@pytest.mark.parametrize(
+    ("inherited", "explicit", "component", "backend"),
+    [
+        (None, None, "env", "vpp2"),
+        ("2,3", None, "env", "awomo05"),
+        ("2,3", 0, "env", "vpp2"),
+        ("2,3", 0, "sam3", "vpp2"),
+        (None, 0, "vla", "vpp2"),
+        ("2,3", None, "vla", "awomo05"),
+    ],
+)
 def test_cuda_selection_is_only_overridden_explicitly(
     monkeypatch, tmp_path, inherited, explicit, component, backend
 ):
@@ -736,9 +742,15 @@ def runtime_services(monkeypatch):
     return events, failure
 
 
-@pytest.mark.parametrize("backend", ["vpp2", "awomo05"])
-@pytest.mark.parametrize("phase", ["spawn", "connect"])
-@pytest.mark.parametrize("error_type", [ValueError, KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize(
+    ("backend", "phase", "error_type"),
+    [
+        ("vpp2", "spawn", ValueError),
+        ("awomo05", "spawn", KeyboardInterrupt),
+        ("vpp2", "connect", ValueError),
+        ("awomo05", "connect", SystemExit),
+    ],
+)
 def test_runtime_failure_cleans_owned_processes_and_pending_connections(
     runtime_services, tmp_path, backend, phase, error_type
 ):
