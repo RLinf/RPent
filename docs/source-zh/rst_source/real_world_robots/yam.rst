@@ -44,7 +44,6 @@ RPent 通过 RLinf 的机器人接口控制 YAM 双臂系统。任务视频见 :
      --build-constraints /path/to/RLinf/requirements/embodied/envs/yam-build-constraints.txt \
      -e /path/to/RLinf \
      -r /path/to/RLinf/requirements/embodied/envs/yam.txt
-   uv pip check
 
 **推理机安装**
 
@@ -58,7 +57,6 @@ RPent 通过 RLinf 的机器人接口控制 YAM 双臂系统。任务视频见 :
    cd /path/to/RPent
    source .venv-yam-real/bin/activate
    uv pip install --python .venv-yam-real/bin/python -e /path/to/RPent
-   uv pip check
 
 已安装系统依赖时，可在安装命令末尾加上 ``--no-root``。
 
@@ -143,7 +141,7 @@ VLA 配置
 
 部署到不同真机时，建议单独采集数据并重新训练模型。
 
-VLA 服务使用 ``pi05_yam_joint`` 配置，相机顺序为 ``top/left/right``，每次调用执行前 5 步动作。
+VLA 服务使用 ``pi05_yam_joint`` 配置并每次执行前 5 步动作，输入相机顺序固定为 ``top/left/right``；配置相机或替换自定义模型时需保持一致。
 
 .. _yam-training:
 
@@ -318,7 +316,7 @@ Codex 配置
 运行日志保存在 ``logs/`` 下本次新建的目录，也可通过 ``--output-dir`` 指定新目录。重点查看：
 
 * ``result.json``：环境成功判定、规划器结束请求和运行错误。
-* ``transcript_*.json``、``run.log``：消息、工具调用和运行日志。
+* ``transcript.json``、``run.log``：消息、工具调用和运行日志。
 * ``states.json`` 及其引用的 RGB、深度、三维坐标和状态文件：每一步的观测和动作记录。
 * ``episode_*.mp4``：保存的回合视频；探索时的逐会话状态位于 ``sessions/session_<NNN>/``。
 

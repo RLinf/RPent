@@ -50,7 +50,6 @@ i2rt SDK and the required build dependencies:
      --build-constraints /path/to/RLinf/requirements/embodied/envs/yam-build-constraints.txt \
      -e /path/to/RLinf \
      -r /path/to/RLinf/requirements/embodied/envs/yam.txt
-   uv pip check
 
 **Inference machine installation**
 
@@ -65,7 +64,6 @@ dependencies into ``.venv-yam-real``, then install RPent into that environment:
    cd /path/to/RPent
    source .venv-yam-real/bin/activate
    uv pip install --python .venv-yam-real/bin/python -e /path/to/RPent
-   uv pip check
 
 If system dependencies are already installed, append ``--no-root`` to the installer
 command.
@@ -174,8 +172,9 @@ own model, you can also provide an RLinf checkpoint directory containing
 When deploying to a different physical robot, we recommend collecting new data and
 retraining the model.
 
-The VLA service uses ``pi05_yam_joint`` with camera order ``top/left/right``. Each call
-executes the first five action steps.
+The VLA service runs ``pi05_yam_joint`` with cameras ordered ``top/left/right``
+and executes the first five action steps per call; match this camera ordering
+when configuring your cameras or deploying a custom checkpoint.
 
 .. _yam-training:
 
@@ -389,7 +388,7 @@ Run logs are saved in a new directory under ``logs/``. Use ``--output-dir`` to s
 another new directory. Check:
 
 * ``result.json``: environment success, planner finish requests and runtime errors.
-* ``transcript_*.json`` and ``run.log``: messages, tool calls and runtime logs.
+* ``transcript.json`` and ``run.log``: messages, tool calls and runtime logs.
 * ``states.json`` and its referenced RGB, depth, 3D coordinate and state files:
   observations and actions for each step.
 * ``episode_*.mp4``: saved episode videos. Per-session exploration states are under

@@ -94,11 +94,10 @@ Target50 包含以下任务类别，完整任务、seed 和运行限制见本页
 
 该命令会安装 RoboCasa、RLDX 和 Robosuite 的 ``rpent_v0.2`` 分支源码。不要另装提供同一导入包的 ``rlinf-robocasa365``。
 
-检查依赖后，将约 10 GB 的厨房资源放到 Python 包目录之外，并在启动 RPent 的终端设置资源路径：
+将约 10 GB 的厨房资源下载到 Python 包目录之外，并在启动 RPent 的终端设置资源路径：
 
 .. code-block:: bash
 
-   uv pip check
    robocasa-download-assets --assets-path ~/.robocasa/assets --no-macros -y
    export ROBOCASA_ASSETS_PATH=~/.robocasa/assets
 
@@ -169,7 +168,7 @@ RLDX-1 需要微调权重和基础模型的支持文件，两项都要下载。�
 查看结果
 ------------
 
-任务是否成功由环境的 ``_check_success()`` 判定，其布尔结果记录在 ``state.success`` 中。规划器调用 ``finish`` 会结束对话，但其中声明的状态不作为评测结果。查看输出目录中的 ``result.json``、``transcript_*.json`` 和 ``run.log``；服务启动问题分别记录在 ``env_server.log``、``vla_server.log``。
+任务是否成功由环境的 ``_check_success()`` 判定，其布尔结果记录在 ``state.success`` 中。规划器调用 ``finish`` 会结束对话，但其中声明的状态不作为评测结果。查看输出目录中的 ``result.json``、``transcript.json`` 和 ``run.log``；服务启动问题分别记录在 ``env_server.log``、``vla_server.log``。
 
 可使用 ``--dashboard`` 观察相机和规划器输出，通用操作见 :doc:`../guides/dashboard`。
 
@@ -463,12 +462,12 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
 启动与推理
 ~~~~~~~~~~~~
 
-- **旧环境缺少 RLDX 接口：** 执行 ``./rpent-install.sh install robot-robocasa --venv .venv-robocasa --force`` 重建环境以重新安装当前分支的 ``rlinf-rldx``。旧 PyPI wheel 即使版本号相同，也可能缺少所需接口。
-- **缺少导航相机：** 若报错包含 ``mobilebase0_navview``，执行 ``./rpent-install.sh install robot-robocasa --venv .venv-robocasa --force`` 重建环境以更新 Robosuite，不要手改 XML。
-- **目录权限错误：** 使用 ``robot-robocasa`` 安装的源码依赖，XML 转换应写入临时目录。将 ``NUMBA_CACHE_DIR`` 指向可写目录，无需修改包权限。
-- **CUDA/EGL 不可用：** 按本机配置选择 Torch/torchvision，再运行 :ref:`环境自检 <environment-smoke-tests>` 验证 GPU 运算和渲染；仅查看驱动版本不足以确认可用。
-- **离线找不到模型文件：** 核对 :ref:`支持文件和缓存路径 <robocasa-vla-configuration>`。``NO_ALBUMENTATIONS_UPDATE=1`` 只关闭更新检查，无需因此修改图像处理或 geometry fallback 参数。
-- **RPC 连接受代理影响：** ``127.0.0.1`` 和 ``localhost`` 自动直连。其他服务若也需直连，将其准确主机名加入 ``NO_PROXY`` 和 ``no_proxy``，保留远程规划器的代理设置。
+- **旧环境缺少 RLDX 接口**：执行 ``./rpent-install.sh install robot-robocasa --venv .venv-robocasa --force`` 重建环境以重新安装当前分支的 ``rlinf-rldx``。旧 PyPI wheel 即使版本号相同，也可能缺少所需接口。
+- **缺少导航相机**：若报错包含 ``mobilebase0_navview``，执行 ``./rpent-install.sh install robot-robocasa --venv .venv-robocasa --force`` 重建环境以更新 Robosuite，不要手改 XML。
+- **目录权限错误**：使用 ``robot-robocasa`` 安装的源码依赖，XML 转换应写入临时目录。将 ``NUMBA_CACHE_DIR`` 指向可写目录，无需修改包权限。
+- **CUDA/EGL 不可用**：按本机配置选择 Torch/torchvision，再运行 :ref:`环境自检 <environment-smoke-tests>` 验证 GPU 运算和渲染；仅查看驱动版本不足以确认可用。
+- **离线找不到模型文件**：核对 :ref:`支持文件和缓存路径 <robocasa-vla-configuration>`。``NO_ALBUMENTATIONS_UPDATE=1`` 只关闭更新检查，无需因此修改图像处理或 geometry fallback 参数。
+- **RPC 连接受代理影响**：``127.0.0.1`` 和 ``localhost`` 自动直连。其他服务若也需直连，将其准确主机名加入 ``NO_PROXY`` 和 ``no_proxy``，保留远程规划器的代理设置。
 
 记忆读取
 ~~~~~~~~~~~~
@@ -482,8 +481,8 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
 
 .. dropdown:: 观测、会话与探索细节
 
-   - **环境工具：** toolkit 提供动作、状态读取和 ``finish``。抓取检测与动作组装在环境服务中执行；动作组件通过环境客户端渲染和执行动作，通过模型客户端调用 RLDX-1。
-   - **模型输入：** 三路相机的视频张量为 ``(1, T, H, W, 3)``，``T`` 是历史帧数；另有 ``state.*`` 和 ``annotation.*`` 字段。
-   - **会话隔离：** ``RpcClient`` 在 ``wait_for_ready`` 时注册私有的 ``rpc_`` + UUID 十六进制 ID。服务器将其传给 ``predict`` / ``reset_session``，隔离各客户端的 RLDX 记忆和 RTC 状态。ID 不放入观测，``rldx_skill`` / ``vla_client`` 无需处理。
-   - **会话清理：** 服务器定期清理空闲会话，默认超时 3600 秒；客户端退出时通过 ``atexit`` 发送 ``session.close``。
-   - **探索提示词：** ``robots/robocasa/prompts/explore.py`` 规定移动底盘、``task_progress``、RLDX 连续执行及失败记录规则。``reset`` 使用环境原有复位流程，只导出最后一次复位后成功尝试的动作序列。
+   - **环境工具**：toolkit 提供动作、状态读取和 ``finish``。抓取检测与动作组装在环境服务中执行；动作组件通过环境客户端渲染和执行动作，通过模型客户端调用 RLDX-1。
+   - **模型输入**：三路相机的视频张量为 ``(1, T, H, W, 3)``，``T`` 是历史帧数；另有 ``state.*`` 和 ``annotation.*`` 字段。
+   - **会话隔离**：``RpcClient`` 在 ``wait_for_ready`` 时注册私有的 ``rpc_`` + UUID 十六进制 ID。服务器将其传给 ``predict`` / ``reset_session``，隔离各客户端的 RLDX 记忆和 RTC 状态。ID 不放入观测，``rldx_skill`` / ``vla_client`` 无需处理。
+   - **会话清理**：服务器定期清理空闲会话，默认超时 3600 秒；客户端退出时通过 ``atexit`` 发送 ``session.close``。
+   - **探索提示词**：``robots/robocasa/prompts/explore.py`` 规定移动底盘、``task_progress``、RLDX 连续执行及失败记录规则。``reset`` 使用环境原有复位流程，只导出最后一次复位后成功尝试的动作序列。

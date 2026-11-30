@@ -103,12 +103,11 @@ The command installs the ``rpent_v0.2`` source branches of RoboCasa, RLDX, and
 Robosuite. Do not also install ``rlinf-robocasa365``, which provides the same
 import package.
 
-Check dependencies, download the kitchen assets (~10 GB) outside the Python
-package directory, and set their path in the shell used to launch RPent:
+Download the kitchen assets (~10 GB) outside the Python package directory, and
+set their path in the shell used to launch RPent:
 
 .. code-block:: bash
 
-   uv pip check
    robocasa-download-assets --assets-path ~/.robocasa/assets --no-macros -y
    export ROBOCASA_ASSETS_PATH=~/.robocasa/assets
 
@@ -196,7 +195,7 @@ You can also use ``--planner api``, ``--planner codex``, ``--planner gemini_cli`
 View Results
 ------------
 
-Task success comes from the environment’s ``_check_success()`` result, exposed as ``state.success``. The planner’s ``finish`` status ends its conversation and is not an evaluation label. Inspect ``result.json``, ``transcript_*.json``, and ``run.log`` in the output directory; service startup errors are in ``env_server.log`` and ``vla_server.log``.
+Task success comes from the environment’s ``_check_success()`` result, exposed as ``state.success``. The planner’s ``finish`` status ends its conversation and is not an evaluation label. Inspect ``result.json``, ``transcript.json``, and ``run.log`` in the output directory; service startup errors are in ``env_server.log`` and ``vla_server.log``.
 
 Use ``--dashboard`` to watch cameras and planner output; see :doc:`../guides/dashboard` for the shared workflow.
 

@@ -193,7 +193,7 @@ Fast-WAM 配置
      --am-backend fast-wam --am-endpoint http://127.0.0.1:8117 \
      --memory-profile local --planner api --model <planner-model>
 
-``wam_act(prompt=None, max_chunks=1)`` 替换 ``lingbot_act``；每个 chunk 通过 ``action_type="qpos"`` 执行 worker 配置的 ``execute_steps`` 个动作。Fast-WAM 必须启用本地记忆管理器和文件工具，默认目录按后端区分，语料允许为空；可通过 ``--memory-dir`` 指定兼容的本地语料，目前不支持 HF 记忆和探索。任务成功由原生 ``eval_success`` 判断。下文的 LingBot 和 HF 记忆流程适用于 VLA 路径。
+``wam_act(prompt=None, max_chunks=1)`` 替换 ``lingbot_act``；每个 chunk 通过 ``action_type="qpos"`` 执行 worker 配置的 ``execute_steps`` 个动作。Fast-WAM 必须启用本地记忆管理器和文件工具，默认目录按后端区分，语料允许为空；可通过 ``--memory-dir`` 指定兼容的本地语料，不支持 HF 记忆和探索。任务成功由原生 ``eval_success`` 判断。下文的 LingBot 和 HF 记忆流程适用于 VLA 路径。
 
 运行一个任务
 ------------
@@ -225,7 +225,7 @@ Fast-WAM 配置
 
 - ``run.log``：RPent 主进程日志。
 - ``robotwin_env_server.log`` 和 ``lingbot_vla_server.log``：仿真环境与模型服务的启动和报错信息。
-- ``transcript_*.json``：规划器对话和最终回复。
+- ``transcript.json``：规划器对话和最终回复。
 
 任务是否成功以最新工具结果中的 RoboTwin 原生 ``TASK_ENV.eval_success`` 为准。``finish`` 只负责结束规划器循环，不会另外定义一套成功条件。
 
@@ -308,7 +308,7 @@ HF 语料选择
 CLI 与 Dashboard 默认继续使用 HF ``main`` 的未分版本 ``robotwin/`` 语料。
 如需显式选择已发布的子目录，添加
 ``--memory-profile hf --memory-version <语料目录名>``，读取
-``robotwin/<语料目录名>/``。目前不预设模型与语料的映射。
+``robotwin/<语料目录名>/``。不预设模型与语料的映射。
 可用 ``--memory-repo owner/dataset@revision`` 选择其他数据集或版本。
 离线评测前先下载对应子目录，再使用
 ``--memory-profile local --memory-dir <下载的语料目录>``，不传

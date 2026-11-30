@@ -370,7 +370,7 @@ run, inspect these files in the directory selected by ``--output-dir``:
 - ``videos/``: head, left-wrist, and right-wrist camera videos.
 - ``robodojo_env_server.log``, ``sam3_server.log``, and ``robodojo_vpp2_server.log``
   or ``robodojo_awomo05_server.log``: locally owned service startup and error logs.
-- ``run.log`` and ``transcript_*.json``: main-process logs, planner conversations,
+- ``run.log`` and ``transcript.json``: main-process logs, planner conversations,
   and errors.
 
 Check ``environment_result_available=true`` and
@@ -392,7 +392,8 @@ concurrent runs. For live monitoring, see :doc:`../guides/dashboard`.
 Task Memory and Exploration Mode
 --------------------------------
 
-For instructions on using memory and exploration mode, see :doc:`../guides/memory`.
+This section covers RoboDojo-specific memory layout and exploration flags; see
+:doc:`../guides/memory` for the general memory workflow.
 
 During evaluation, the planner reads the memory corpus without modifying it.
 The planner references
@@ -439,6 +440,7 @@ then run:
 
 Use ``--task stack_blocks_random`` to explore the saved randomized variant.
 The ``--random`` flag generates a new scene and is unavailable in exploration.
+
 In both examples, ``--max-episode-steps 10000`` does not increase the task's
 native action limit. ``--planner-timeout-s`` limits the total duration of each
 planner session, including reasoning and tool calls.
@@ -497,7 +499,7 @@ Tools
 
 The planner selects tools and checks fresh observations after each action.
 Choose the action model with ``--am-backend`` and inspect actual tool calls
-in ``transcript_*.json``.
+in ``transcript.json``.
 
 .. list-table::
    :header-rows: 1
