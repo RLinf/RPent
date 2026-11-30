@@ -3,6 +3,7 @@
 
 """Persistent Python execution and cancellation across a real child process."""
 
+import json
 import socket
 import sys
 import sysconfig
@@ -416,15 +417,29 @@ def test_timeout_discards_already_queued_cells(policy):
 
 
 @pytest.mark.parametrize("include_images", [False, True])
-def test_python_returns_finish_without_closing_borrowed_robot(policy, include_images):
+def test_python_returns_finish_without_closing_borrowed_robot(
+    policy, include_images, tmp_path
+):
     provider, robot = policy
     provider._include_images = include_images
     assert _run(provider, "x = 1")["exception"] is None
-    code = "try:\n    robo.finish()\nexcept Exception:\n    pass\nrobo.move(distance=1)"
+    provider._timeout_s = 1
+    code = (
+        "print('before finish')\n"
+        "try:\n"
+        "    robo.finish()\n"
+        "finally:\n"
+        "    while True:\n"
+        "        pass\n"
+    )
     result = provider.execute_tool("python", {"code": code})
     assert result.data == {"_finish": True}
     assert result.images == ([b"observation"] if include_images else [])
     assert robot.observations == [{"action": "finish"}]
+    cell_path = tmp_path / "code_policy" / "cell_000002.json"
+    cell = json.loads(cell_path.read_text(encoding="utf-8"))
+    assert cell["finished"] and not cell["timed_out"]
+    assert cell["stdout"] == "before finish\n"
     assert _run(provider, "x = 2")["code"] == "tool_cancelled"
     provider.close()
     assert not robot.execute_tool("move", {"distance": 1}).is_error

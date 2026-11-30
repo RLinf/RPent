@@ -49,13 +49,14 @@ class CodeSession:
     Python and calls ``on_interrupt`` once outside the session lock; the callback
     may wait for host operations to drain. ``execute`` returns only after the
     in-flight dispatch finishes. Killing Python does not stop a physical robot.
+    Dispatch returns None to end the cell and reap the worker after task finish.
     """
 
     def __init__(
         self,
         *,
         tools: list[str],
-        dispatch: Callable[[str, dict[str, Any]], dict[str, Any]],
+        dispatch: Callable[[str, dict[str, Any]], dict[str, Any] | None],
         workspace: Path,
         on_interrupt: Callable[[], None] | None = None,
     ) -> None:
@@ -159,6 +160,7 @@ class CodeSession:
         timer.daemon = True
         timer.start()
         result: dict[str, Any] = {"stdout": "", "stderr": "", "exception": None}
+        finished = False
         try:
             (self._workspace / filename).write_text(code, encoding="utf-8")
             assert process.stdin is not None and process.stdout is not None
@@ -198,7 +200,12 @@ class CodeSession:
                     break
                 if message.get("kind") != "call":
                     raise ValueError("Unexpected Python worker message")
-                process.stdin.write(self._call(message))
+                response = self._call(message)
+                if response is None:
+                    finished = True
+                    result.update(stdout=message["stdout"], stderr=message["stderr"])
+                    break
+                process.stdin.write(response)
                 process.stdin.flush()
         except Exception as exc:
             self._interrupt("Python worker failed; namespace was discarded")
@@ -213,6 +220,9 @@ class CodeSession:
         finally:
             timer.cancel()
             timer.join()
+            if finished:
+                process.kill()
+                self._reap(process)
             with self._condition:
                 interrupted = self._state is _State.STOPPING
                 interruption, timed_out = self._interruption, self._timed_out
@@ -226,7 +236,8 @@ class CodeSession:
                         "message": interruption,
                         "traceback": "",
                     }
-                self._reap(process)
+                if not finished:
+                    self._reap(process)
                 with self._condition:
                     self._state = _State.STOPPED
                     self._condition.notify_all()
@@ -240,16 +251,18 @@ class CodeSession:
             )
         return result
 
-    def _call(self, message: dict[str, Any]) -> bytes:
+    def _call(self, message: dict[str, Any]) -> bytes | None:
         name, arguments = message.get("name"), message.get("arguments")
         if name not in self._tools:
             raise ValueError(f"Unregistered Python tool: {name}")
         if not isinstance(arguments, dict):
             raise ValueError("Python tool arguments must be an object")
         try:
-            response = encode_message(
-                {"kind": "return", "data": self._dispatch(name, arguments)},
-                default=str,
+            result = self._dispatch(name, arguments)
+            response = (
+                encode_message({"kind": "return", "data": result}, default=str)
+                if result is not None
+                else None
             )
         except Exception as exc:
             response = encode_message(

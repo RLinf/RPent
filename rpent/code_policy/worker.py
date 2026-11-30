@@ -183,6 +183,8 @@ class _Output(io.TextIOBase):
 class _Channel:
     def __init__(self) -> None:
         self.input = sys.stdin.buffer
+        self.stdout = _Output()
+        self.stderr = _Output()
         # Native libraries may write to fd 1. Keep those writes off the protocol.
         self.output = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
         with open(os.devnull, "wb") as sink:
@@ -193,7 +195,10 @@ class _Channel:
         self.output.flush()
 
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        self.send({"kind": "call", "name": name, "arguments": arguments})
+        message = {"kind": "call", "name": name, "arguments": arguments}
+        if name == "finish":
+            message.update(stdout=self.stdout.getvalue(), stderr=self.stderr.getvalue())
+        self.send(message)
         response = read_message(self.input)
         if response.get("kind") != "return":
             raise RuntimeError("Unexpected host response")
@@ -213,10 +218,6 @@ def _json_value(value: Any) -> Any:
     raise TypeError(f"Tool arguments cannot serialize {type(value).__name__}")
 
 
-class _Finished(BaseException):
-    """Stop the cell after finish; user ``except Exception`` cannot swallow it."""
-
-
 class _Robot:
     """Resolve registered tool names without robot-specific wrappers."""
 
@@ -229,14 +230,7 @@ class _Robot:
             raise AttributeError(f"No Python robot tool {name!r}")
 
         def call(**arguments: Any) -> dict[str, Any]:
-            result = self._channel.call(name, arguments)
-            if (
-                name == "finish"
-                and result.get("_finish") is True
-                and result.get("error") is None
-            ):
-                raise _Finished
-            return result
+            return self._channel.call(name, arguments)
 
         return call
 
@@ -263,22 +257,25 @@ def main() -> None:
             return
         if message.get("kind") != "execute":
             raise ValueError("Expected a Python execution request")
-        stdout, stderr = _Output(), _Output()
+        channel.stdout, channel.stderr = _Output(), _Output()
         namespace["robo"] = _Robot(channel, message["tools"])
         result: dict[str, Any] = {"exception": None}
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        with (
+            contextlib.redirect_stdout(channel.stdout),
+            contextlib.redirect_stderr(channel.stderr),
+        ):
             try:
                 filename = message["filename"]
                 exec(compile(message["code"], filename, "exec"), namespace)
-            except _Finished:
-                pass
             except BaseException as exc:
                 result["exception"] = {
                     "type": type(exc).__name__,
                     "message": str(exc)[:8000],
                     "traceback": traceback.format_exc(limit=12)[-16000:],
                 }
-        result.update(stdout=stdout.getvalue(), stderr=stderr.getvalue())
+        result.update(
+            stdout=channel.stdout.getvalue(), stderr=channel.stderr.getvalue()
+        )
         channel.send({"kind": "result", "result": result})
 
 

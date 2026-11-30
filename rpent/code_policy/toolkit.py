@@ -154,12 +154,10 @@ class CodePolicyTools(Toolkit):
         result = self._toolkit.execute_tool(name, arguments)
         return result if self._include_images else ToolResult(data=result.data)
 
-    def _dispatch(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def _dispatch(self, name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
         with self._scheduler.condition:
             if self._scheduler.paused or self._scheduler.closed:
                 raise RuntimeError("Code-policy execution was cancelled")
-        if self._finish_result is not None:
-            raise RuntimeError("The task has finished; no further robot calls")
         if not self._declarations[name].readonly:
             self._images = []
         if self._calls >= self._max_calls:
@@ -193,7 +191,7 @@ class CodePolicyTools(Toolkit):
                     if not self._scheduler.paused:
                         self._stop = "external"
                 self._session.cancel()
-            return self._last_result
+            return None if self._finish_result is not None else self._last_result
         except Exception as exc:
             entry["error"] = f"{type(exc).__name__}: {exc}"
             raise
