@@ -47,6 +47,7 @@ from rpent.planner.base import (
     REASONING_EFFORTS,
     Planner,
     PlannerResult,
+    _wait_for_cleanup,
     strip_mcp_prefix,
 )
 from rpent.planner.utils.agent_runtime import (
@@ -55,6 +56,7 @@ from rpent.planner.utils.agent_runtime import (
     short_json,
 )
 from rpent.planner.utils.agent_session import run_agent
+from rpent.planner.utils.http_mcp_server import HttpMcpServer
 from rpent.planner.utils.sdk import get_field, int_field, json_object, jsonable, unwrap
 from rpent.session.codex_capture import finalize_codex_capture
 from rpent.tools.toolkit import Toolkit
@@ -199,13 +201,24 @@ class CodexPlanner(Planner):
             )
 
         with contextlib.ExitStack() as session_resources:
+            subagent_url = None
+            if subagent is not None:
+                server = HttpMcpServer(
+                    toolkit,
+                    allowed_tools=subagent.tools,
+                    charge_tool_budget=False,
+                )
+                session_resources.callback(server.stop)
+                startup = asyncio.create_task(asyncio.to_thread(server.start))
+                await _wait_for_cleanup(startup)
+                subagent_url = startup.result()
 
             def create_session(url, control, emit):
                 overrides = (
                     session_resources.enter_context(
                         subagent.register(
                             artifacts.output_path,
-                            url,
+                            subagent_url,
                             model_provider=PROVIDER_ID if self._base_url else None,
                         )
                     )
@@ -483,8 +496,8 @@ class _Recorder:
     final_response: str | None = None
     finish_result: dict[str, Any] | None = None
     error: str | None = None
-    interruption_diagnostics: list[str] = field(default_factory=list)
     main_thread_id: str | None = None
+    interruption_diagnostics: list[str] = field(default_factory=list)
 
     def stats(self) -> dict[str, object]:
         """Return counters with the zeroed ``usage`` distinguishable from None.
@@ -728,6 +741,7 @@ class CodexSubAgent(ABC):
 
     name: str
     description: str
+    tools: tuple[str, ...]
 
     @abstractmethod
     def render_config(self, mcp_url: str, *, model_provider: str | None = None) -> str:

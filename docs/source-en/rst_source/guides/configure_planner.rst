@@ -455,8 +455,8 @@ cancelled; ask for narration again in a later interactive turn to restart it.
 With ``claude_code`` and ``codex``, RPent relies on the respective SDK to manage
 background subagents and their cleanup when the SDK session closes.
 
-Narrator calls to RPent tools share the task's ``--max-turns`` budget with the main
-agent, including observations and speech synthesis.
+Narrator observations and speech synthesis do not count toward the main agent's
+``--max-turns`` limit.
 
 The example uses the default ``sync_with_robot: false``, so speech synthesis
 does not trigger another robot observation. Robot actions still wait for any

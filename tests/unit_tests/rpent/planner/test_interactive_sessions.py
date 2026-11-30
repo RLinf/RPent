@@ -14,24 +14,30 @@
 
 import asyncio
 import queue
+import threading
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import acp
 import claude_agent_sdk
+import httpx
 import pytest
 from acp.schema import PromptResponse
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
 from rpent.dashboard.events import NullDashboardEventSink, RunStartedEvent
 from rpent.dashboard.state import DashboardState
 from rpent.memory import MemoryManager
 from rpent.planner import claude_code, codex, gemini_cli, opencode
+from rpent.planner.base import execute_tool
 from rpent.planner.utils import agent_session as interactive
 from rpent.planner.utils.acp import AcpRecorder
 from rpent.planner.utils.agent_runtime import AgentArtifacts
 from rpent.tools import Toolkit as BaseToolkit
 from rpent.tools import ToolResult, tool
 from rpent.tools.common import CommonTools
+from rpent.tools.toolkit import current_tool_operation
 from rpent.utils.logging import init_output_dir
 
 
@@ -86,6 +92,87 @@ def test_repeated_terminal_shutdown_does_not_stop_the_next_session():
             assert input_queue.empty()
 
     asyncio.run(scenario())
+
+
+def test_tool_budget_end_cancels_and_drains_exempt_background_call(tmp_path):
+    toolkit = BaseToolkit(
+        dashboard_events=NullDashboardEventSink(),
+        memory=MemoryManager(tmp_path / "memory"),
+    )
+    child_started = threading.Event()
+    child_drained = threading.Event()
+    child_results = []
+    closed = []
+
+    @tool(readonly=True)
+    def narrate() -> ToolResult:
+        operation = current_tool_operation()
+        child_started.set()
+        try:
+            assert operation.cancel_event.wait(5), "background call was not cancelled"
+            toolkit.raise_if_cancelled()
+            return ToolResult()
+        finally:
+            child_drained.set()
+
+    toolkit.add_tool(narrate)
+
+    class Session:
+        stop_reason = None
+        cleanup_complete = None
+
+        def __init__(self, url, control, emit):
+            self.url = url
+            self.diagnostics = []
+
+        async def run(self, prompt):
+            with toolkit.tool_budget_scope(charge=False):
+                self.child = asyncio.create_task(execute_tool(toolkit, "narrate", {}))
+            assert await asyncio.to_thread(child_started.wait, 2)
+            async with httpx.AsyncClient(trust_env=False) as client:
+                async with streamable_http_client(self.url, http_client=client) as (
+                    read,
+                    write,
+                    _,
+                ):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        result = await session.call_tool(
+                            "list_dir", {"path": str(tmp_path)}
+                        )
+                        assert not result.isError
+                        await asyncio.Event().wait()
+
+        async def close(self):
+            assert child_drained.is_set(), "session closed before background drain"
+            child_results.append(await self.child)
+            closed.append(True)
+
+    artifacts = AgentArtifacts("test", tmp_path / "agent.out")
+    try:
+        error, stop_reason, cleanup_complete = asyncio.run(
+            interactive.run_agent(
+                prompt="inspect",
+                toolkit=toolkit,
+                max_turns=1,
+                artifacts=artifacts,
+                recorder=AcpRecorder(NullDashboardEventSink()),
+                events=NullDashboardEventSink(),
+                create_session=Session,
+                timeout_s=3,
+                label="test agent",
+                input_queue=None,
+                interaction=None,
+            )
+        )
+    finally:
+        toolkit.close()
+    assert error is None
+    assert stop_reason == "tool_limit"
+    assert cleanup_complete is None
+    assert toolkit.tool_calls_used == 1
+    assert child_results[0].data["code"] == "tool_cancelled"
+    assert closed == [True]
 
 
 @pytest.mark.parametrize("backend", ["codex", "gemini_cli", "claude_code", "opencode"])

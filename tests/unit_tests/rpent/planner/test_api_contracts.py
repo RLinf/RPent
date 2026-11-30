@@ -1943,7 +1943,7 @@ def test_background_narrator_isolated_idempotent_and_cancelled(tmp_path):
     assert calls[0].feedback.data["return_value"] == starts[0]
 
 
-def test_narrator_stops_at_shared_tool_budget(tmp_path):
+def test_narrator_does_not_consume_main_tool_budget(tmp_path):
     stopped = asyncio.Event()
 
     class NarrationEvents(Events):
@@ -1969,7 +1969,10 @@ def test_narrator_stops_at_shared_tool_budget(tmp_path):
     async def narrator_stream(messages, info):
         nonlocal child_requests
         child_requests += 1
-        yield tool("view_env_state" if child_requests == 1 else "tts__synthesize")
+        if child_requests <= 4:
+            yield tool("view_env_state" if child_requests % 2 else "tts__synthesize")
+        else:
+            yield "Done narrating."
 
     async def main_stream(messages, info):
         nonlocal main_requests
@@ -1989,10 +1992,10 @@ def test_narrator_stops_at_shared_tool_budget(tmp_path):
         subagent_model=FunctionModel(stream_function=narrator_stream),
         max_turns=2,
     )
-    assert result.error is None and result.stop_reason == "tool_limit"
-    assert result.stats["turns_used"] == 2 and result.finish_result is None
-    assert stopped.is_set() and child_requests == 2
-    assert executed == ["view_env_state", "tts__synthesize"]
+    assert result.error is None and result.finish_result is not None
+    assert result.stats["turns_used"] == 1
+    assert stopped.is_set() and child_requests == 5
+    assert executed == ["view_env_state", "tts__synthesize"] * 2
 
 
 def test_narrator_stop_finishes_child_cleanup_before_reraising_outer_cancel():
@@ -2032,6 +2035,191 @@ def test_narrator_stop_finishes_child_cleanup_before_reraising_outer_cancel():
         assert child_task.done() and child_task.cancelled()
 
     asyncio.run(scenario())
+
+
+def test_run_cleanup_keeps_usage_and_capture_when_narrator_stop_is_cancelled(
+    tmp_path,
+):
+    from pydantic_ai import Agent, ModelResponse, RunContext, RunUsage, ToolCallPart
+    from pydantic_ai.models import ModelRequestParameters
+
+    from rpent.planner.api_loop import ApiSubAgent, _HarnessToolkit, _Session
+    from rpent.planner.base import cancel_and_wait
+    from rpent.session.planner_capture import CapturingModel
+
+    events = Events()
+    toolkit = capturing_toolkit(tmp_path, events)
+    model = FunctionModel(
+        lambda messages, info: ModelResponse(parts=[ToolCallPart("observe", {})])
+    )
+    capture = CapturingModel(model, toolkit.state, "conversation")
+    adapter = _HarnessToolkit(
+        toolkit, dashboard_events=events, no_images=False, capture=capture
+    )
+    session = _Session(adapter, "conversation")
+    session.subagent = ApiSubAgent(
+        Agent(TestModel(), name="scene_narrator"),
+        adapter,
+        events,
+        prompt="Narrate.",
+        request_limit=1,
+    )
+    ctx = RunContext(
+        deps=None,
+        model=model,
+        usage=RunUsage(input_tokens=17, output_tokens=5),
+        run_id="run",
+    )
+
+    async def scenario():
+        cleanup_started = asyncio.Event()
+        release_cleanup = asyncio.Event()
+
+        async def child():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await cancel_and_wait(adapter.cancel_active_and_wait)
+                cleanup_started.set()
+                await release_cleanup.wait()
+
+        async def handler():
+            capture.before_request(ctx)
+            await capture.request(
+                [ModelRequest(parts=[UserPromptPart("Inspect.")])],
+                None,
+                ModelRequestParameters(),
+            )
+            raise RuntimeError("SDK exited before dispatch.")
+
+        child_task = asyncio.create_task(child())
+        session.subagent._task = child_task
+        run_task = asyncio.create_task(session.wrap_run(ctx, handler=handler))
+        await asyncio.wait_for(cleanup_started.wait(), timeout=1)
+        run_task.cancel()
+        await asyncio.sleep(0)
+        assert not run_task.done() and not child_task.done()
+        release_cleanup.set()
+        with pytest.raises(asyncio.CancelledError):
+            await run_task
+        assert child_task.done()
+        assert toolkit._scheduler.paused
+
+    asyncio.run(scenario())
+    assert session.usage == ctx.usage
+    usage = [event for event in events.events if isinstance(event, UsageEvent)][-1]
+    assert (usage.inp, usage.out) == (17, 5)
+    call = toolkit.state.planner_records()[0].tool_calls[0]
+    assert call.name == "observe" and call.status == "not_executed"
+    assert call.started_at is None
+    assert call.missing["feedback"].reason == "not_applicable"
+    assert capture.calls == {}
+    assert toolkit.calls == []
+
+
+@pytest.mark.parametrize("cancel_during_tool_drain", [False, True])
+def test_session_cleanup_drains_tools_and_tasks_when_narrator_stop_is_cancelled(
+    tmp_path, cancel_during_tool_drain
+):
+    from pydantic_ai import Agent, ModelResponse, ToolCallPart
+
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+    from rpent.planner.api_loop import (
+        ApiSubAgent,
+        _ConversationAgent,
+        _HarnessToolkit,
+        _Session,
+    )
+    from rpent.tools.toolkit import current_tool_operation
+
+    state = dashboard(tmp_path)
+    toolkit = RobotToolkit(state)
+    release_tool = threading.Event()
+    tool_finished = threading.Event()
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        tool_started = asyncio.Event()
+        tool_cleanup_started = asyncio.Event()
+        child_cleanup_started = asyncio.Event()
+        release_child = asyncio.Event()
+
+        def move():
+            cancelled = threading.Event()
+            operation = current_tool_operation()
+            unregister = operation.on_cancel(cancelled.set)
+            loop.call_soon_threadsafe(tool_started.set)
+            try:
+                assert cancelled.wait(timeout=2)
+                loop.call_soon_threadsafe(tool_cleanup_started.set)
+                assert release_tool.wait(timeout=2)
+                toolkit.raise_if_cancelled()
+            finally:
+                unregister()
+                tool_finished.set()
+
+        toolkit.register("move", move)
+        adapter = _HarnessToolkit(toolkit, dashboard_events=state, no_images=False)
+        session = _Session(adapter, "conversation")
+        session.control = PlannerInteractionControl(
+            interaction=state,
+            cancel_active_and_wait=adapter.cancel_active_and_wait,
+            resume_calls=toolkit.resume_calls,
+            emit_user=session.emit_user,
+            emit_initial_user=lambda: session.emit_user("Move."),
+        )
+        session.subagent = ApiSubAgent(
+            Agent(TestModel(), name="scene_narrator"),
+            adapter,
+            state,
+            prompt="Narrate.",
+            request_limit=1,
+        )
+
+        async def child():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                child_cleanup_started.set()
+                await release_child.wait()
+
+        child_task = asyncio.create_task(child())
+        session.subagent._task = child_task
+        agent = Agent(
+            FunctionModel(
+                lambda messages, info: ModelResponse(parts=[ToolCallPart("move", {})])
+            ),
+            toolsets=[adapter],
+        )
+        run_task = asyncio.create_task(session.run(_ConversationAgent(agent), "Move."))
+        try:
+            await asyncio.wait_for(tool_started.wait(), timeout=1)
+            state.seal_interaction()
+            await asyncio.wait_for(child_cleanup_started.wait(), timeout=1)
+            run_task.cancel()
+            await asyncio.sleep(0)
+            assert not run_task.done() and not child_task.done()
+            release_child.set()
+            await asyncio.wait_for(tool_cleanup_started.wait(), timeout=1)
+            if cancel_during_tool_drain:
+                run_task.cancel()
+                await asyncio.sleep(0)
+                assert not run_task.done() and not tool_finished.is_set()
+            release_tool.set()
+            with pytest.raises(asyncio.CancelledError):
+                await run_task
+            assert child_task.done() and tool_finished.is_set()
+            assert session.run_done.is_set() and session.cancellation is None
+            assert asyncio.all_tasks() == {asyncio.current_task()}
+            toolkit.resume_calls()
+        finally:
+            release_child.set()
+            release_tool.set()
+            run_task.cancel()
+            await asyncio.gather(run_task, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert state.planner_activity == "ended"
 
 
 def test_narrator_requires_registered_synthesis_tool(tmp_path):

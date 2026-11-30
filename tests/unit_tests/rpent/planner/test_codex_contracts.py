@@ -75,9 +75,18 @@ class FakeToolkit(Toolkit):
 class FakeMcpServer:
     instances: list[FakeMcpServer] = []
 
-    def __init__(self, toolkit: FakeToolkit, *, on_tool_result=None) -> None:
+    def __init__(
+        self,
+        toolkit: FakeToolkit,
+        *,
+        on_tool_result=None,
+        allowed_tools=None,
+        charge_tool_budget=True,
+    ) -> None:
         self.toolkit = toolkit
         self.on_tool_result = on_tool_result
+        self.allowed_tools = allowed_tools
+        self.charge_tool_budget = charge_tool_budget
         self.started = False
         self.stopped = False
         self.instances.append(self)
@@ -173,6 +182,7 @@ def install_fake_backend(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]
     FakeCodex.instances.clear()
     monkeypatch.setattr(FakeCodex, "events", [])
     monkeypatch.setattr(interactive_module, "HttpMcpServer", FakeMcpServer)
+    monkeypatch.setattr(codex_module, "HttpMcpServer", FakeMcpServer)
     monkeypatch.setattr(codex_module.openai_codex, "CodexConfig", codex_config)
     monkeypatch.setattr(codex_module.openai_codex, "AsyncCodex", FakeCodex)
     return configs
@@ -684,6 +694,11 @@ def test_session_registers_narrator_on_the_filtered_rpent_bridge(
     role = overrides["agents"]["scene_narrator"]
     assert 'fork_turns="none"' in role["description"]
     assert FakeCodex.instances[0].closed
+    child_bridge, main_bridge = FakeMcpServer.instances
+    assert child_bridge.toolkit is main_bridge.toolkit
+    assert child_bridge.allowed_tools == ("view_env_state", "voice__synthesize")
+    assert not child_bridge.charge_tool_budget and main_bridge.charge_tool_budget
+    assert child_bridge.stopped and main_bridge.stopped
     assert not Path(role["config_file"]).exists()
     (config,) = role_configs
     assert "read_image" not in config["developer_instructions"]
@@ -709,6 +724,7 @@ def test_subagent_role_file_is_removed_after_failed_session(
     class TestRole(codex_module.CodexSubAgent):
         name = "test_role"
         description = "Test role."
+        tools = ()
 
         def render_config(self, mcp_url, *, model_provider=None):
             return 'model = "test-model"\n'
@@ -716,20 +732,24 @@ def test_subagent_role_file_is_removed_after_failed_session(
     install_fake_backend(monkeypatch)
     monkeypatch.setattr(subagents, "build_codex_subagent", lambda *a, **kw: TestRole())
     role_path = tmp_path / "codex.test_role.toml"
-    failure = {
-        "error": RuntimeError("backend failed"),
-        "timeout": asyncio.TimeoutError(),
-        "cancelled": asyncio.CancelledError(),
-    }.get(outcome)
     role_present_at_close = []
+
+    async def run(prompt):
+        if outcome == "timeout":
+            await asyncio.Event().wait()
+        if outcome == "cancelled":
+            raise asyncio.CancelledError
+        raise RuntimeError("backend failed")
 
     async def close():
         role_present_at_close.append(role_path.is_file())
 
     session = SimpleNamespace(
-        run=AsyncMock(side_effect=failure),
+        run=run,
         close=AsyncMock(side_effect=close),
-        error=None,
+        stop_reason=None,
+        diagnostics=[],
+        cleanup_complete=None,
     )
 
     def create_session(**kwargs):
@@ -745,6 +765,7 @@ def test_subagent_role_file_is_removed_after_failed_session(
         output_path=tmp_path / "codex.out",
         dashboard_events=RecordingSink(),
         subagent_name="test_role",
+        timeout_s=0.1,
     )
     kwargs = {
         "system_prompt": "",
@@ -762,12 +783,16 @@ def test_subagent_role_file_is_removed_after_failed_session(
             == {
                 "startup_error": "RuntimeError: session startup failed",
                 "error": "RuntimeError: backend failed",
-                "timeout": "Codex SDK timed out after 600s",
+                "timeout": "Codex SDK timed out after 0.1s",
             }[outcome]
+        )
+        assert result.stop_reason == (
+            "timeout" if outcome == "timeout" else "planner_error"
         )
     assert session.close.await_count == (0 if outcome == "startup_error" else 1)
     assert role_present_at_close == ([] if outcome == "startup_error" else [True])
     assert not role_path.exists()
+    assert all(server.started and server.stopped for server in FakeMcpServer.instances)
 
 
 def test_successful_fake_codex_lifecycle_uses_fake_mcp_and_accounts_events(
@@ -2008,3 +2033,104 @@ def test_retry_error_is_visible_without_poisoning_successful_turn():
     )
     assert "Retries exhausted" in recorder.error
     assert "Model connection failed" in str(sink.events[-1])
+
+
+def test_narrator_bridge_keeps_main_budget_with_real_mcp(tmp_path, monkeypatch):
+    import httpx
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    from rpent.tools import tool
+    from rpent.utils.logging import init_output_dir
+
+    try:
+        import tomllib
+    except ImportError:
+        import tomli as tomllib
+
+    init_output_dir(tmp_path)
+    install_fake_backend(monkeypatch)
+    monkeypatch.setattr(interactive_module, "HttpMcpServer", HttpMcpServer)
+    monkeypatch.setattr(codex_module, "HttpMcpServer", HttpMcpServer)
+    toolkit = FakeToolkit()
+
+    @tool(readonly=True)
+    def view_env_state() -> ToolResult:
+        return ToolResult(data={"scene": "robot at table"})
+
+    @tool(name="voice__synthesize", readonly=True)
+    def synthesize(text: str) -> ToolResult:
+        return ToolResult(data={"text": text})
+
+    toolkit.add_tools((view_env_state, synthesize))
+    counts = []
+
+    class Session:
+        def __init__(self, *, config, **kwargs):
+            self.config = tomllib.loads("\n".join(config["config_overrides"]))
+            self.stop_reason = "completed"
+            self.diagnostics = []
+            self.cleanup_complete = None
+
+        async def run(self, prompt):
+            role_path = Path(self.config["agents"]["scene_narrator"]["config_file"])
+            role = tomllib.loads(role_path.read_text())
+            child_url = role["mcp_servers"]["rpent"]["url"]
+            main_url = self.config["mcp_servers"]["rpent"]["url"]
+            assert child_url != main_url
+            async with httpx.AsyncClient(trust_env=False) as client:
+                async with streamable_http_client(child_url, http_client=client) as (
+                    read,
+                    write,
+                    _,
+                ):
+                    async with ClientSession(read, write) as child:
+                        await child.initialize()
+                        declarations = await child.list_tools()
+                        assert {t.name for t in declarations.tools} == {
+                            "view_env_state",
+                            "voice__synthesize",
+                        }
+                        for _ in range(2):
+                            assert not (
+                                await child.call_tool("view_env_state", {})
+                            ).isError
+                            assert not (
+                                await child.call_tool(
+                                    "voice__synthesize",
+                                    {"text": "机械臂正在移动"},
+                                )
+                            ).isError
+                        counts.append(toolkit.tool_calls_used)
+                async with streamable_http_client(main_url, http_client=client) as (
+                    read,
+                    write,
+                    _,
+                ):
+                    async with ClientSession(read, write) as main:
+                        await main.initialize()
+                        assert not (await main.call_tool("view_env_state", {})).isError
+                        counts.append(toolkit.tool_calls_used)
+                        await main.call_tool(
+                            "finish", {"status": "success", "summary": "done"}
+                        )
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(codex_module, "_CodexSession", Session)
+    planner = CodexPlanner(
+        output_dir=str(tmp_path),
+        output_path=tmp_path / "codex.out",
+        dashboard_events=RecordingSink(),
+        subagent_name="narrator",
+    )
+    result = planner.solve(
+        system_prompt="",
+        user_message="Narrate.",
+        toolkit=toolkit,
+        max_turns=3,
+    )
+    assert result.error is None and result.finish_result is not None
+    assert counts == [0, 1]
+    assert result.stats["turns_used"] == 2

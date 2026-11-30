@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from claude_agent_sdk import ClaudeAgentOptions
 
 logger = get_logger("claude_capture")
+_RPENT_TOOL_PREFIXES = ("mcp__rpent__", "mcp__rpent_subagent__")
 
 
 class ClaudeTraceCapture:
@@ -302,7 +303,10 @@ def _import_tools(
                 "not_recorded",
                 f"No Claude model response contains tool_use ID {key!r}.",
             )
-        elif candidates[0][1] != f"mcp__rpent__{calls[0].name}":
+        elif not any(
+            candidates[0][1] == f"{prefix}{calls[0].name}"
+            for prefix in _RPENT_TOOL_PREFIXES
+        ):
             reason = MissingInfo(
                 "not_recorded",
                 f"The tool name in the response for {key!r} differs from the executed tool.",
@@ -321,7 +325,7 @@ def _import_tools(
 
     positions: Counter[str] = Counter()
     for planner_id, index, key, use in uses:
-        if use["name"].startswith("mcp__rpent__"):
+        if use["name"].startswith(_RPENT_TOOL_PREFIXES):
             call = matched.get(key)
             if call is None:
                 continue

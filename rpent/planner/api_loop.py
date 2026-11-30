@@ -627,10 +627,7 @@ class ApiSubAgent(AbstractCapability):
             raise asyncio.CancelledError
 
     async def before_node_run(self, ctx: RunContext, *, node: AgentNode) -> AgentNode:
-        if (
-            self._recorder.stopping.is_set()
-            or self._recorder.toolkit.tool_limit_reached
-        ):
+        if self._recorder.stopping.is_set():
             # Dashboard drains physical tools before sending the SDK interrupt.
             # A cancelled tool result must not trigger another model request.
             ctx.cancel()
@@ -639,18 +636,17 @@ class ApiSubAgent(AbstractCapability):
     async def _run(self) -> None:
         self._emit("started")
         try:
-            await self._agent.run(
-                self._prompt,
-                usage_limits=UsageLimits(request_limit=self._request_limit),
-                event_stream_handler=self._stream,
-                capabilities=[self],
-            )
+            with self._recorder.toolkit.tool_budget_scope(charge=False):
+                await self._agent.run(
+                    self._prompt,
+                    usage_limits=UsageLimits(request_limit=self._request_limit),
+                    event_stream_handler=self._stream,
+                    capabilities=[self],
+                )
         except asyncio.CancelledError:
             raise
         except RunCancelled:
             pass
-        except ToolLimitExceeded:
-            self._emit("tool budget reached")
         except UsageLimitExceeded:
             logger.info(
                 "%s reached its %d-request budget",
@@ -769,20 +765,22 @@ class _Session(AbstractCapability):
             self.record_failure(exc, cleanup=self._closing)
             raise
         finally:
-            if self.subagent is not None:
-                await self.subagent.stop()
-                if not self.toolkit.stopping.is_set():
-                    # Cancelling a child tool drains the shared Toolkit. Reopen
-                    # it for manual actions while this conversation is idle.
-                    self.toolkit.toolkit.resume_calls()
-            # clai also keeps its own per-run usage for /usage. Observe it without
-            # replacing the SDK's counters, including failed/interrupted runs.
-            self.usage.incr(ctx.usage)
-            self.emit_usage()
-            if self.toolkit.capture is not None:
-                self.toolkit.capture.settle(
-                    ctx.run_id, "SDK run ended before dispatch."
-                )
+            try:
+                if self.subagent is not None:
+                    await self.subagent.stop()
+                    if not self.toolkit.stopping.is_set():
+                        # Cancelling a child tool drains the shared Toolkit. Reopen
+                        # it for manual actions while this conversation is idle.
+                        self.toolkit.toolkit.resume_calls()
+            finally:
+                # clai keeps its own per-run usage for /usage. Account for failed
+                # and interrupted runs even when subagent cleanup is cancelled.
+                self.usage.incr(ctx.usage)
+                self.emit_usage()
+                if self.toolkit.capture is not None:
+                    self.toolkit.capture.settle(
+                        ctx.run_id, "SDK run ended before dispatch."
+                    )
 
     async def before_model_request(
         self, ctx: RunContext, request_context: ModelRequestContext
@@ -954,26 +952,32 @@ class _Session(AbstractCapability):
         finally:
             self._closing = True
             self.toolkit.stopping.set()
+            await _wait_for_cleanup(asyncio.create_task(self._close(tasks)))
+
+    async def _close(self, tasks: list[asyncio.Task]) -> None:
+        """Drain shared tools before joining the narrator and conversation tasks."""
+        try:
+            if self.control is not None:
+                self.control.end()
+        except Exception as exc:
+            self.record_failure(exc, cleanup=True)
+        try:
             if self.subagent is not None:
                 await self.subagent.stop()
-            if self.cancellation is not None:
-                self.cancellation.cancel()
-            try:
-                if self.control is not None:
-                    self.control.end()
-            except Exception as exc:
-                self.record_failure(exc, cleanup=True)
-            try:
-                await cancel_and_wait(self.toolkit.cancel_active_and_wait)
-            except Exception as exc:
-                self.record_failure(exc, cleanup=True)
-            finally:
-                for task in tasks:
-                    task.cancel()
-                outcomes = await asyncio.gather(*tasks, return_exceptions=True)
-                for outcome in outcomes:
-                    if isinstance(outcome, Exception):
-                        self.record_failure(outcome, cleanup=True)
+        except Exception as exc:
+            self.record_failure(exc, cleanup=True)
+        try:
+            await cancel_and_wait(self.toolkit.cancel_active_and_wait)
+        except Exception as exc:
+            self.record_failure(exc, cleanup=True)
+        if self.cancellation is not None:
+            self.cancellation.cancel()
+        for task in tasks:
+            task.cancel()
+        outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+        for outcome in outcomes:
+            if isinstance(outcome, Exception):
+                self.record_failure(outcome, cleanup=True)
 
     async def _run_conversation(self, agent: _ConversationAgent, prompt: str) -> None:
         """Run the SDK, then wait for Dashboard follow-ups in the same conversation."""
