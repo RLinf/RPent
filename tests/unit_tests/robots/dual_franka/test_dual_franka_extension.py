@@ -124,3 +124,28 @@ def test_runtime_config_sets_realtime_mode_and_calibration_mapping(
     finally:
         set_robot_config_path(None)
     assert mapping
+
+
+@pytest.mark.parametrize("task_id", [None, 2])
+def test_runtime_starts_vla_for_dashboard_and_exploration(
+    monkeypatch, tmp_path, task_id
+):
+    from robots.dual_franka import robot_spec
+
+    started = []
+    monkeypatch.setattr(
+        robot_spec,
+        "try_spawn_server",
+        lambda owned, events, name, fn: started.append(name) or (None, object()),
+    )
+    monkeypatch.setattr(robot_spec, "try_wait_server", lambda *args, **kwargs: {})
+    args = SimpleNamespace(
+        task_id=task_id,
+        am_endpoint=None,
+        sam3_endpoint=None,
+        _flash_options=None,
+    )
+    robot_spec._init_runtime(
+        args, tmp_path, SimpleNamespace(emit=lambda event: None), {"vla"}
+    )
+    assert started == ["vla"]

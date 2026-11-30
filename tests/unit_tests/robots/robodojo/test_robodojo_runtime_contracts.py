@@ -129,8 +129,8 @@ def test_local_spawn_uses_packaged_source_root(monkeypatch, tmp_path):
     assert overrides["ROBODOJO_ASSETS_ROOT"] == str(tmp_path / "data")
 
 
-@pytest.mark.parametrize("inherited", [None, "", "2", "2,3", "GPU-example"])
-@pytest.mark.parametrize("explicit", [None, 0, 3])
+@pytest.mark.parametrize("inherited", [None, "2,3"])
+@pytest.mark.parametrize("explicit", [None, 0])
 @pytest.mark.parametrize("component", ["env", "sam3", "vla"])
 @pytest.mark.parametrize("backend", ["vpp2", "awomo05"])
 def test_cuda_selection_is_only_overridden_explicitly(

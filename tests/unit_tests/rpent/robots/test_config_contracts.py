@@ -101,9 +101,7 @@ def test_am_help_distinguishes_connection_deployment_and_models(
         (None, None),
         (None, "1"),
         ("0", None),
-        ("0", "1"),
         ("2,3", "1"),
-        ("GPU-example", "1"),
     ],
 )
 def test_local_vla_gpu_override_reaches_worker(

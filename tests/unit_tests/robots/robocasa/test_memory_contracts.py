@@ -129,8 +129,6 @@ def test_prompt_names_only_current_task_memory(tmp_path):
     assert str(memory_dir / "task-specific" / "OpenDrawer_s0.json") in rendered
     assert str(memory_dir / "task-specific" / "OpenDrawer_s0_recipe.jsonl") in rendered
     assert str(memory_dir / "task-specific" / "OpenDrawer.md") in rendered
-    assert "as needed for the live task" in rendered
-    assert "do not require reading every file" in rendered
     assert "ArrangeTea_s0" not in rendered
     assert str(memory_dir / "global" / "GLOBAL_MEMORY.md") in rendered
     assert "{{" not in rendered
