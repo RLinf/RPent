@@ -129,8 +129,8 @@ def test_text_segmentation_checks_the_positive_point_on_the_native_mask(tmp_path
         assert not rejected.images
     invalid = tool.segment(**args, point=[3, 2]).data
     assert invalid["status"] == "error" and "rows 0..2" in invalid["error"]
-    with pytest.raises(ValueError):
-        tool.segment_observation(frame, b"", tag="invalid", prompt="cup", point=[-1, 5])
+    negative = tool.segment(**args, prompt="cup", point=[-1, 0]).data
+    assert negative["status"] == "error"
     assert prompts == [
         ("cup", None),
         ("cup", None),

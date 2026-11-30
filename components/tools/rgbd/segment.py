@@ -147,7 +147,7 @@ class SegmentTool:
                 "Supply a text prompt, a positive point [row,col], or both."
             )
         if self._segmenter is None:
-            raise ValueError("region geometry requires an injected segmenter")
+            raise ValueError("segment requires an injected segmenter")
         if point is not None:
             selection = ImageSelection(
                 image_shape=list(observation.rgb.shape[:2])
@@ -157,7 +157,6 @@ class SegmentTool:
             )
             pixels, _ = selection.native(observation)
             point = list(pixels[0])
-        check_text_mask = prompt is not None and point is not None
         result = self._segmenter.segment(
             image,
             text_prompt=prompt,
@@ -165,6 +164,7 @@ class SegmentTool:
             min_score=min_score,
         )
         mask = np.asarray(result.mask) if result.found else None
+        check_text_mask = prompt is not None and point is not None
         reason = None
         if mask is not None:
             if mask.dtype != np.bool_ or mask.shape != observation.rgb.shape[:2]:
@@ -191,6 +191,7 @@ class SegmentTool:
         }
         if check_text_mask:
             data["mode"] = "text_with_point_check"
+        images = []
         if summarize:
             data.update(
                 step=step,
@@ -199,7 +200,6 @@ class SegmentTool:
                 units="m",
                 world_xyz=None,
             )
-        images = []
         if mask is not None:
             if summarize:
                 if not mask.any():
@@ -225,12 +225,10 @@ class SegmentTool:
             data["mask_artifact"] = state.save(mask_name, mask, step=step)
             if data["mask_artifact"] is None:
                 raise RuntimeError("failed to persist segmentation mask")
-            overlay = observation.rgb.copy()
-            red = np.zeros_like(overlay)
-            red[..., 0] = 255
-            overlay[mask] = (0.55 * overlay[mask] + 0.45 * red[mask]).astype(np.uint8)
             overlay_name = f"{prefix}_overlay_{tag}_{index:03d}.png"
-            data["overlay_artifact"] = state.save(overlay_name, overlay, step=step)
+            data["overlay_artifact"] = state.save(
+                overlay_name, observation.mask_overlay(mask), step=step
+            )
             if data["overlay_artifact"] is None:
                 raise RuntimeError("failed to persist segmentation overlay")
             images.append(state.load_bytes(overlay_name, step=step))
@@ -238,6 +236,7 @@ class SegmentTool:
             data["reason"] = reason or result.reason or "segmenter found no mask"
             if check_text_mask:
                 data["status"] = "need_observation"
+
         name = f"{prefix}_{tag}_{index:03d}.json"
         if state.save(name, data, step=step) is None:
             raise RuntimeError("failed to persist segmentation evidence")

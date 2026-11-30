@@ -145,6 +145,20 @@ class GeometryObservation:
         Image.fromarray(self.rgb).save(buffer, format="PNG")
         return buffer.getvalue()
 
+    def mask_overlay(self, mask: np.ndarray, *, outline: bool = False) -> np.ndarray:
+        """Tint the selected pixels on the full RGB frame, optionally outlining the mask."""
+        overlay = self.rgb.copy()
+        overlay[mask] = 0.55 * self.rgb[mask] + 0.45 * np.array([255, 0, 0])
+        if outline:
+            from scipy.ndimage import binary_erosion
+
+            edge = mask & ~binary_erosion(mask)
+            # A contrasting edge keeps the selection visible on red objects.
+            overlay[edge] = np.where(
+                self.rgb[edge].mean(axis=1, keepdims=True) < 128, 255, 0
+            )
+        return overlay
+
 
 class ObservationProvider(Protocol):
     """Resolve camera names and steps without exposing environment file conventions."""
