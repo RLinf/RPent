@@ -1,0 +1,4 @@
+agp_zmatch.py: unmodified from agent-as-policy-2026/agent-as-policy
+Commit ec6cba9de4de24060ad9bb10e89e666da6fd8b06
+Path robodojo/AGP/agp_runtime/agp_core/zmatch.py
+Apache-2.0; see AGP_LICENSE and AGP_NOTICE.

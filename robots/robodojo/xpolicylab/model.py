@@ -183,6 +183,7 @@ class Model:
                 output_dir=str(self.output),
                 mode="dev",
                 vla_backend="vpp2",
+                rgb_only=self.cfg.get("rgb_only", False),
             )
             bundle = get_robot_spec().prompts
             system = bundle.render("system", variables=variables)
@@ -205,6 +206,7 @@ class Model:
                 dashboard_events=events,
                 memory=MemoryManager(memory, memory_access="read_only"),
                 state_output_dir=self.output,
+                rgb_only=self.cfg.get("rgb_only", False),
             )
             planner = build_planner(
                 self.cfg.get("planner", "codex"),

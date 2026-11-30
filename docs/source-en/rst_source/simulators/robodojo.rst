@@ -548,7 +548,7 @@ install ``websockets==15.0.1`` and ``msgpack-numpy==0.4.8`` in the launch
 environment. The official install script pins WebSocket 12.0, which lacks
 the ``websockets.asyncio`` API used by this XPolicyLab server.
 
-Enable ``depth``, ``intrinsic_matrix`` and ``extrinsic_matrix`` under
+For the default depth-based mode, enable ``depth``, ``intrinsic_matrix`` and ``extrinsic_matrix`` under
 ``observation.vision`` in ``env_cfg/arx_x5.yml``. Also enable the existing
 ``distance_to_image_plane_capture`` entries with ``device: cpu`` for
 ``cam_head``, ``cam_left_wrist`` and ``cam_right_wrist`` under ``annotator``
@@ -588,6 +588,61 @@ The planner reads the environment's native task instruction through
 ``view_env_state`` and uses the shared RoboDojo evaluation prompt and memory
 rules. Website descriptions and scoring criteria are not added to its input.
 Each episode's ``task-instruction.json`` saves the native instruction and its source.
+
+RGB-Only Localization (Experimental)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``--rgb-only`` to estimate sparse world coordinates from calibrated RGB
+views instead of simulator depth. The motion tools, VPP2 and native result
+recording remain available. This mode needs no additional model checkpoint.
+Prepare a separate RoboDojo runtime checkout so existing depth-based runs keep
+their observation configuration.
+
+In that checkout's ``env_cfg/arx_x5.yml``, set the following fields under
+``observation.vision``, retaining its other settings:
+
+.. code-block:: yaml
+
+   depth: false
+   approximate_depth: false
+   intrinsic_matrix: true
+   extrinsic_matrix: true
+
+In ``env_cfg/camera/camera_config.yml``, keep the RGB capture enabled for
+``cam_head``, ``cam_left_wrist`` and ``cam_right_wrist``. Remove capture entries
+whose ``type`` is ``distance_to_image_plane`` from their annotator mappings
+and from ``annotator.common`` if present. Do not disable the cameras themselves.
+Use this runtime with the same service endpoints and memory as above:
+
+.. code-block:: bash
+
+   python -m robots.robodojo.xpolicylab \
+     --runtime-root /path/to/RoboDojo-rgb \
+     --task push_T --seed 1 --layouts 0 --rgb-only \
+     --am-endpoint socket://127.0.0.1:9100 \
+     --sam3-endpoint socket://127.0.0.1:9200 \
+     --memory-dir /path/to/memory/robodojo \
+     --planner codex --reasoning-effort high --timeout 4800 \
+     --env-cuda-device 0 --policy-cuda-device 1 \
+     --output-dir /path/to/results/push-T-rgb-seed1-layout0
+
+The flag is also supported by batch evaluation. Startup rejects enabled depth
+observations or missing calibration; the flag does not rewrite runtime files.
+The planner receives RGB-specific perception instructions and the same memory
+and controller-selection rules. No memory conversion is required, but the
+resulting actions and success rate can differ from depth-based runs.
+
+``estimate_rgb_xyz`` returns candidate coordinates, matching overlays and
+uncertain points without coordinates. It supports automatic matching and
+explicit corresponding pixels in two views. ``back_project`` and
+``sample_world_xyz`` retain their arguments but return estimates; a sample
+call searches at most 32 distinct pixels including neighborhoods.
+``query_world_map`` is unavailable. Automatic matching searches within 5 mm
+below to 200 mm above a table plane, default world Z 0.765 m. Occlusion,
+textureless surfaces and incorrect correspondences can prevent a result or
+produce an inaccurate candidate. Inspect overlays before using coordinates.
+The RGB matcher is vendored under Apache-2.0; its source revision and license
+are recorded in ``robots/robodojo/_vendor/``.
 
 Batch evaluation
 ~~~~~~~~~~~~~~~~

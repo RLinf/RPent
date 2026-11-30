@@ -344,7 +344,8 @@ def test_terminal_status_waits_for_cleanup(tmp_path, monkeypatch):
     assert (tmp_path / "episodes/stack_blocks_s1_l0/report.json").is_file()
 
 
-def test_official_task_counts_and_worker_arguments(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rgb_only", [False, True])
+def test_official_task_counts_and_worker_arguments(tmp_path, monkeypatch, rgb_only):
     from robots.robodojo.xpolicylab import batch
     from robots.robodojo.xpolicylab.__main__ import build_parser
 
@@ -400,11 +401,13 @@ def test_official_task_counts_and_worker_arguments(tmp_path, monkeypatch):
     args.episodes = None
     args.layouts = "2,7,9"
     assert [t["layouts"] for t in batch.task_plan(args)] == [[2, 7, 9]] * 2
+    args.rgb_only = rgb_only
     command = batch.task_command(args, "swap_T", tmp_path / "out", "1:3")
     single = build_parser().parse_args(command[3:])
     assert (single.task, single.seed, single.model) == ("swap_T", 1, "test-model")
     assert (single.env_cuda_device, single.policy_cuda_device) == ("1", "3")
     assert single.layouts == "2,7,9"
+    assert single.rgb_only is rgb_only
     assert single.am_endpoint == args.am_endpoint
     assert single.reasoning_effort == args.reasoning_effort
 

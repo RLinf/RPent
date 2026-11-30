@@ -273,5 +273,20 @@ def system_prompt(
             "Evaluation permits one episode without reset. Call finish with your "
             "observed outcome; do not claim a verified task verdict."
         )
+    if (variables or {}).get("rgb_only", False):
+        from robots.robodojo.prompts.rgb import PERCEPTION as RGB_PERCEPTION
+
+        sections["ROLE AND RULES"] = ROLE_AND_RULES.replace(
+            "depth and robot proprioception",
+            "camera calibration and robot proprioception",
+        )
+        sections["PERCEPTION"] = (
+            RGB_PERCEPTION + "\n\nFor SAM3," + PERCEPTION.split("\n\nFor SAM3,", 1)[1]
+        )
+        if "MEMORY" in sections:
+            sections["MEMORY"] = MEMORY.replace(
+                "current images and depth",
+                "current images and RGB coordinate estimates",
+            )
     backend = (variables or {}).get("vla_backend") or "vpp2"
     return substitute(sections, POLICY_PROMPTS[backend])

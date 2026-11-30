@@ -399,5 +399,70 @@
       "properties": {},
       "type": "object"
     }
+  },
+  "estimate_rgb_xyz": {
+    "name": "estimate_rgb_xyz",
+    "description": "Estimate visible surface xyz from same-frame RGB and calibration, without depth.\n\nPixels are [row,column] in the selected saved view. table_z_m is the known\ntable height in world metres; default 0.765 applies to the standard scene.\nAutomatic matching searches 5 mm below to 200 mm above that plane. Returns\ncandidate estimates, not measured depth or object centres. Inspect numbered\nsource/matched pixels in the returned overlays before using a candidate.\nMatching can be wrong despite passing consistency checks. Uncertain points\nhave no xyz: obtain a view where the same surface is visible, then requery.\nThis tool never refreshes images or moves the robot.\nIf automatic matching fails, optionally supply paired_view and paired_pixels\nidentifying the SAME physical surface points in another view at this step.\nPaired pixels are [row,column], may be fractional, and must match pixels in\nlength/order. Small ray residuals do not prove that the selected points agree.",
+    "input_schema": {
+      "properties": {
+        "view": {
+          "enum": [
+            "head",
+            "left_wrist",
+            "right_wrist"
+          ],
+          "type": "string"
+        },
+        "pixels": {
+          "items": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        "step": {
+          "type": "integer"
+        },
+        "table_z_m": {
+          "type": "number"
+        },
+        "paired_view": {
+          "anyOf": [
+            {
+              "enum": [
+                "head",
+                "left_wrist",
+                "right_wrist"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paired_pixels": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "view",
+        "pixels"
+      ],
+      "type": "object"
+    }
   }
 }

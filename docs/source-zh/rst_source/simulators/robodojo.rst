@@ -396,7 +396,7 @@ Isaac Sim 5.1.0 和 PyTorch 2.7.0+cu128。完成官方安装后，在启动环�
 ``websockets==15.0.1`` 和 ``msgpack-numpy==0.4.8``。官方安装脚本固定的
 WebSocket 12.0 缺少此 XPolicyLab 服务端使用的 ``websockets.asyncio`` 接口。
 
-在 ``env_cfg/arx_x5.yml`` 的 ``observation.vision`` 下开启 ``depth``、
+默认深度模式需要在 ``env_cfg/arx_x5.yml`` 的 ``observation.vision`` 下开启 ``depth``、
 ``intrinsic_matrix`` 和 ``extrinsic_matrix``；同时在
 ``env_cfg/camera/camera_config.yml`` 的 ``annotator`` 下，为 ``cam_head``、
 ``cam_left_wrist``、``cam_right_wrist`` 启用已有的
@@ -433,6 +433,53 @@ RPent 在 ``--output-dir`` 保存配置、代码版本与补丁、prompt／guide
 规划器通过 ``view_env_state`` 读取环境原生任务指令，沿用 RoboDojo 的评测
 prompt 和 memory 规则，不额外加入官网详细说明或评分规则。
 每个回合的 ``task-instruction.json`` 保存原生指令及来源。
+
+仅 RGB 定位（实验功能）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+增加 ``--rgb-only``，即可通过 RGB 多视角和相机标定估计稀疏世界坐标，替代仿真深度。
+运动工具、VPP2 和原生结果记录仍可使用，无需新增模型权重。
+请准备独立的 RoboDojo 运行时副本，保留原有深度模式的观测配置。
+
+在该副本的 ``env_cfg/arx_x5.yml`` 中，将 ``observation.vision`` 下的以下字段
+设置为这些值，其余配置保留：
+
+.. code-block:: yaml
+
+   depth: false
+   approximate_depth: false
+   intrinsic_matrix: true
+   extrinsic_matrix: true
+
+在 ``env_cfg/camera/camera_config.yml`` 中，保持 ``cam_head``、``cam_left_wrist``
+和 ``cam_right_wrist`` 的 RGB 采集开启。从它们的 annotator 配置中移除
+``type`` 为 ``distance_to_image_plane`` 的采集条目；若 ``annotator.common``
+也有该条目，一并移除。不要关闭相机本身。沿用前面的模型服务和 memory 启动：
+
+.. code-block:: bash
+
+   python -m robots.robodojo.xpolicylab \
+     --runtime-root /path/to/RoboDojo-rgb \
+     --task push_T --seed 1 --layouts 0 --rgb-only \
+     --am-endpoint socket://127.0.0.1:9100 \
+     --sam3-endpoint socket://127.0.0.1:9200 \
+     --memory-dir /path/to/memory/robodojo \
+     --planner codex --reasoning-effort high --timeout 4800 \
+     --env-cuda-device 0 --policy-cuda-device 1 \
+     --output-dir /path/to/results/push-T-rgb-seed1-layout0
+
+批量入口也支持该参数。启动时会拒绝开启深度观测或缺少标定的配置，参数本身不会
+改写运行时文件。规划器使用 RGB 感知说明，沿用原来的 memory 读取和控制器选择
+规则。无需转换 memory，但实际动作和成功率可能与深度模式不同。
+
+``estimate_rgb_xyz`` 返回候选坐标、匹配叠加图；无法确定的点不返回坐标。
+它支持自动匹配，也支持明确指定两个视角中的对应像素。
+``back_project`` 和 ``sample_world_xyz`` 保留参数，但返回估计值；一次 sample
+调用连同邻域最多搜索 32 个不同像素。``query_world_map`` 不可用。
+自动匹配搜索桌面平面下方 5 mm 至上方 200 mm 的表面，默认桌面世界 Z 为 0.765 m。
+遮挡、缺少纹理和错误对应关系可能导致无法返回坐标，或得到不准确的候选点；使用前
+需检查叠加图。引入的 RGB 匹配代码使用 Apache-2.0 许可证，来源版本和许可证保存在
+``robots/robodojo/_vendor/``。
 
 批量评测
 ~~~~~~~~

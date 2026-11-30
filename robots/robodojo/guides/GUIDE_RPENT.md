@@ -49,7 +49,7 @@ that the object remains supported as the hand separates. For a handover,
 establish receiver hold before opening the giver. Keep the gripper closed when
 the task requires continued holding or tool use.
 
-## Images, depth, and functional geometry
+## Images and functional geometry
 
 The head camera provides scene context, identities, destinations, and spatial
 relations. The left and right wrist cameras provide complementary local views.
@@ -57,9 +57,17 @@ Track the same selected object across views; a close-up must not silently
 replace it with a similar object. Image-left is not automatically robot-left
 or a world-axis direction.
 
-Use pixels and depth from the same recorded step and camera. World-map queries
-use `[row,col]` pixels; invalid depth is not a usable point. Compare several
-visible surface samples when a single point is ambiguous. `render` refreshes
+Use pixels and geometry from the same recorded step and camera. Queries use
+`[row,col]` pixels. With depth enabled, invalid depth is not a usable point.
+In RGB-only mode, `estimate_rgb_xyz`, `back_project`, and `sample_world_xyz`
+return estimates from calibrated RGB views; `query_world_map` is unavailable.
+Inspect the numbered matching overlays. Consistency checks do not prove a
+correct correspondence; uncertain points have no coordinates. If automatic
+matching fails, identify the same visible feature in two views and query
+`estimate_rgb_xyz` with `paired_view` and `paired_pixels`, or obtain a clearer
+view. Do not replace an unknown point with a historical memory coordinate.
+Compare several visible surface samples when a single point is ambiguous.
+`render` refreshes
 the observation without commanding robot motion; repeated captures alone do
 not establish that an object has settled over physical time.
 

@@ -50,10 +50,22 @@ def prepare(args: argparse.Namespace) -> tuple[dict, dict[str, str], Path]:
     observations = yaml.safe_load((root / "env_cfg/arx_x5.yml").read_text())[
         "observation"
     ]
-    for field in ("depth", "intrinsic_matrix", "extrinsic_matrix"):
+    rgb_only = getattr(args, "rgb_only", False)
+    if rgb_only and any(
+        observations["vision"].get(k) for k in ("depth", "approximate_depth")
+    ):
+        raise ValueError(
+            "RGB-only mode requires observation.vision.depth=false and approximate_depth=false"
+        )
+    fields = (
+        ("intrinsic_matrix", "extrinsic_matrix")
+        if rgb_only
+        else ("depth", "intrinsic_matrix", "extrinsic_matrix")
+    )
+    for field in fields:
         if not observations["vision"].get(field):
             raise ValueError(f"Enable observation.vision.{field} in env_cfg/arx_x5.yml")
-    if observations["vision"].get("approximate_depth", True):
+    if not rgb_only and observations["vision"].get("approximate_depth", True):
         raise ValueError(
             "Set observation.vision.approximate_depth=false for metric depth"
         )
@@ -62,11 +74,14 @@ def prepare(args: argparse.Namespace) -> tuple[dict, dict[str, str], Path]:
     ]
     for camera in ("cam_head", "cam_left_wrist", "cam_right_wrist"):
         capture = cameras[camera]
-        if not capture.get("enabled") or not any(
-            isinstance(value, dict)
-            and value.get("type") == "distance_to_image_plane"
-            and value.get("device") == "cpu"
-            for value in capture.values()
+        if not rgb_only and (
+            not capture.get("enabled")
+            or not any(
+                isinstance(value, dict)
+                and value.get("type") == "distance_to_image_plane"
+                and value.get("device") == "cpu"
+                for value in capture.values()
+            )
         ):
             raise ValueError(f"Enable CPU distance_to_image_plane capture for {camera}")
     if not args.memory_dir.is_dir():
@@ -93,6 +108,7 @@ def prepare(args: argparse.Namespace) -> tuple[dict, dict[str, str], Path]:
         model=args.model,
         reasoning_effort=args.reasoning_effort,
         timeout=args.timeout,
+        rgb_only=rgb_only,
     )
     (output / "policy.yml").write_text(yaml.safe_dump(config))
     sources = [
@@ -408,6 +424,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         required=True,
         help="New directory for frozen inputs and planner traces",
+    )
+    parser.add_argument(
+        "--rgb-only",
+        action="store_true",
+        help="Experimental calibrated RGB localization; runtime depth must be disabled",
     )
     parser.add_argument("--planner", default="codex")
     parser.add_argument("--model")

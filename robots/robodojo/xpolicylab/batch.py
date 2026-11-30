@@ -134,6 +134,8 @@ def task_command(
         value = getattr(args, key)
         if value is not None:
             command.extend(["--" + key.replace("_", "-"), str(value)])
+    if getattr(args, "rgb_only", False):
+        command.append("--rgb-only")
     return command
 
 

@@ -24,6 +24,7 @@ from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 
 from robots.robodojo.access import CAMERAS, public_episode_budget
+from robots.robodojo.rgb_geometry import estimate_rgb_xyz as estimate_rgb_xyz
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
@@ -455,7 +456,9 @@ def _jsonable(obj):
     return obj
 
 
-def dump_state(primitives, state, *, log: dict | None = None, perception=None):
+def dump_state(
+    primitives, state, *, log: dict | None = None, perception=None, rgb_only=False
+):
     """Record one RoboDojo observation and save its camera artifacts.
 
     Fetches a live observation, appends a :class:`StepRecord` through
@@ -464,6 +467,20 @@ def dump_state(primitives, state, *, log: dict | None = None, perception=None):
     """
     before = primitives.env.get_status()
     obs = _refresh_obs(primitives)
+    if rgb_only:
+        for camera in obs.get("vision", {}).values():
+            if any(
+                camera.get(key) is not None
+                for key in (
+                    "depth",
+                    "distance_to_image_plane",
+                    "approximate_depth",
+                    "world_xyz",
+                )
+            ):
+                raise ValueError(
+                    "RGB-only mode received depth/world coordinates; disable depth at the source"
+                )
     status = primitives.env.get_status()
     primitives.env.accept_observation_step(before["step"], status["step"])
     log = log or {}
@@ -485,6 +502,13 @@ def dump_state(primitives, state, *, log: dict | None = None, perception=None):
             "pixel_order": "row_col",
         }
         summary["artifacts"][view] = {"rgb": f"{camera}.png"}
+        views[view] = {
+            "camera_meta": {
+                "intrinsic_matrix": _jsonable(cam.get("intrinsic_matrix")),
+                "extrinsic_matrix": _jsonable(cam.get("extrinsic_matrix")),
+            }
+        }
+        summary["artifacts"][view]["camera_meta"] = artifact_name(view, "camera_meta")
         depth = cam.get("distance_to_image_plane")
         if depth is None:
             depth = cam.get("depth")

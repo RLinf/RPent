@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -31,7 +32,13 @@ from rpent.utils.logging import get_logger, get_output_dir
 logger = get_logger(__name__)
 
 OBSERVATION_TOOLS = frozenset(
-    {"view_env_state", "segment", "back_project", "sample_world_xyz", "query_world_map"}
+    {
+        "view_env_state",
+        "segment",
+        "back_project",
+        "sample_world_xyz",
+        "query_world_map",
+    }
 )
 MOTION_TOOLS = frozenset(
     {
@@ -63,12 +70,14 @@ class RoboDojoToolkit(Toolkit):
         dashboard_events: DashboardEventSink,
         memory: MemoryManager,
         eval_fair: bool = False,
+        rgb_only: bool = False,
         mode: str = "evaluation",
         attempts_per_session: int = 5,
         state_output_dir: Path | str | None = None,
     ) -> None:
         from robots.robodojo import tools as robodojo_tools
 
+        self.rgb_only = rgb_only
         self.eval_fair = eval_fair
         if eval_fair and primitives_kwargs.get("vla_backend") == "awomo05":
             raise ValueError("Stateful policy execution is not supported in eval-fair")
@@ -97,7 +106,9 @@ class RoboDojoToolkit(Toolkit):
         try:
             self._register_robodojo_tools(primitives_kwargs.get("vla_backend", "vpp2"))
             self._publish_step(
-                robodojo_tools.dump_state(self._primitives, self._state, log=None)
+                robodojo_tools.dump_state(
+                    self._primitives, self._state, log=None, rgb_only=self.rgb_only
+                )
             )
         except Exception:
             try:
@@ -161,8 +172,13 @@ class RoboDojoToolkit(Toolkit):
             if self._primitives.vla_client is not None
             else None
         )
+        observation_tools = OBSERVATION_TOOLS
+        if self.rgb_only:
+            observation_tools = (observation_tools | {"estimate_rgb_xyz"}) - {
+                "query_world_map"
+            }
         for definition in iter_tools(robodojo_tools):
-            if definition.name not in OBSERVATION_TOOLS:
+            if definition.name not in observation_tools:
                 continue
             resources = {"state": self._state}
             if definition.name in {"sample_world_xyz", "query_world_map"}:
@@ -170,6 +186,17 @@ class RoboDojoToolkit(Toolkit):
             elif definition.name == "segment":
                 resources["primitives"] = self._primitives
             bound = definition.with_handler(partial(definition, **resources))
+            if self.rgb_only and definition.name in {
+                "sample_world_xyz",
+                "back_project",
+            }:
+                from robots.robodojo import rgb_compat
+
+                handler = getattr(rgb_compat, definition.name)
+                bound = replace(
+                    definition.with_handler(partial(handler, **resources)),
+                    description=handler.__doc__,
+                )
             if not self.eval_fair and definition.name in {"segment", "back_project"}:
                 bound = bound.with_handler(partial(self._call_robodojo_tool, bound))
             self.add_tool(bound)
@@ -188,6 +215,7 @@ class RoboDojoToolkit(Toolkit):
         if self.eval_fair:
             allowed = (
                 OBSERVATION_TOOLS
+                | ({"estimate_rgb_xyz"} if self.rgb_only else set())
                 | MOTION_TOOLS
                 | {"finish", "render"}
                 | set(POLICY_TOOLS.values())
@@ -306,6 +334,7 @@ class RoboDojoToolkit(Toolkit):
             self._state,
             log={"command": command, "result": result, "elapsed_s": elapsed_s},
             perception=self._pending_perception,
+            rgb_only=self.rgb_only,
         )
         self._pending_perception = []
         return robodojo_tools.view_env_state(record.step_idx, state=self._state)
@@ -335,6 +364,11 @@ class RoboDojoToolkit(Toolkit):
     def _call_robodojo_tool(self, definition, **kwargs):
         name = definition.name
         result = definition(**kwargs)
+        if self.rgb_only and name == "segment" and "fallback" in result.data:
+            result.data["fallback"] = (
+                "Use a visible pixel with estimate_rgb_xyz on the same saved frame; "
+                "inspect its matching overlays."
+            )
         if name == "finish" and result.data.get("_finish"):
             try:
                 self._primitives.env.end_execution()

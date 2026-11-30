@@ -5,9 +5,11 @@ repos:
     rev: "v0.15.22"
     hooks:
       - id: ruff
+        exclude: ^robots/robodojo/_vendor/
         args: ["--preview", "--fix"]
         stages: [pre-commit]
       - id: ruff-format
+        exclude: ^robots/robodojo/_vendor/
         stages: [pre-commit]
 
   - repo: https://github.com/commit-check/commit-check
