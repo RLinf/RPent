@@ -226,9 +226,9 @@ Open ``http://127.0.0.1:8000`` in your local browser. Keep the SSH connection an
 Run PyRUA with Remote Services
 ------------------------------
 
-PyRUA runs its sandboxed Python worker on the RPent host, so install
-Bubblewrap there. To run the LIBERO-PRO task in PyRUA Mode, use the same
-endpoint addresses and ports as in *Connect RPent*.
+Set up the :doc:`PyRUA sandbox <pyrua>` on the RPent host. To run the
+LIBERO-PRO task in PyRUA Mode, use the service addresses and ports from
+*Connect RPent*.
 
 .. code-block:: bash
 

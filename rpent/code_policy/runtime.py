@@ -80,14 +80,16 @@ class CodeSession:
         # Called under the state lock so cancel cannot miss a newly started worker.
         scratch = self._workspace / "scratch"
         scratch.mkdir(parents=True, exist_ok=True)
+        command, environment = worker_command(scratch)
         with diagnostics_path.open("ab") as diagnostics:
             offset = diagnostics.tell()
             process = subprocess.Popen(
-                worker_command(scratch),
+                command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=diagnostics,
-                cwd=self._workspace,
+                cwd=scratch,
+                env=environment,
             )
         self._process = process
         return process, offset

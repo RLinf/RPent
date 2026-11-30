@@ -17,9 +17,12 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import errno
 import io
 import json
 import os
+import signal
 import sys
 import traceback
 from collections.abc import Callable
@@ -27,6 +30,110 @@ from typing import Any, BinaryIO
 
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_OUTPUT_BYTES = 24 * 1024
+
+
+class _SeccompComparison(ctypes.Structure):
+    _fields_ = [
+        ("argument", ctypes.c_uint),
+        ("operator", ctypes.c_int),
+        ("mask", ctypes.c_uint64),
+        ("value", ctypes.c_uint64),
+    ]
+
+
+def _restrict_worker(parent_pid: int) -> None:
+    """Restrict operations that the filesystem sandbox cannot scope."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent_pid:
+        raise RuntimeError("Cannot bind the Python worker lifetime to RPent")
+
+    seccomp = ctypes.CDLL("libseccomp.so.2")
+    seccomp.seccomp_init.argtypes = (ctypes.c_uint32,)
+    seccomp.seccomp_init.restype = ctypes.c_void_p
+    seccomp.seccomp_release.argtypes = (ctypes.c_void_p,)
+    seccomp.seccomp_load.argtypes = (ctypes.c_void_p,)
+    seccomp.seccomp_syscall_resolve_name.argtypes = (ctypes.c_char_p,)
+    seccomp.seccomp_rule_add_array.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_int,
+        ctypes.c_uint,
+        ctypes.POINTER(_SeccompComparison),
+    )
+    context = seccomp.seccomp_init(0x7FFF0000)  # SCMP_ACT_ALLOW
+    if not context:
+        raise RuntimeError("Cannot initialize the Python worker seccomp policy")
+
+    def deny(
+        name: str, error: int, comparison: _SeccompComparison | None = None
+    ) -> None:
+        syscall = seccomp.seccomp_syscall_resolve_name(name.encode("ascii"))
+        if (
+            syscall != -1
+            and seccomp.seccomp_rule_add_array(
+                context,
+                0x00050000 | error,
+                syscall,
+                int(comparison is not None),
+                ctypes.byref(comparison) if comparison is not None else None,
+            )
+            < 0
+        ):
+            raise RuntimeError(f"Cannot restrict Python worker syscall {name}")
+
+    try:
+        for syscall in (
+            "socket",
+            "socketpair",
+            "fork",
+            "vfork",
+            "execve",
+            "execveat",
+            "ptrace",
+            "process_vm_readv",
+            "process_vm_writev",
+            "pidfd_getfd",
+            "unshare",
+            "setns",
+            "io_uring_setup",
+            "kill",
+            "tkill",
+            "tgkill",
+            "pidfd_send_signal",
+            "rt_sigqueueinfo",
+            "rt_tgsigqueueinfo",
+        ):
+            deny(syscall, errno.EPERM)
+        # Landlock does not restrict file metadata changes.
+        for syscall in (
+            "chmod",
+            "fchmod",
+            "fchmodat",
+            "fchmodat2",
+            "chown",
+            "lchown",
+            "fchown",
+            "fchownat",
+            "setxattr",
+            "lsetxattr",
+            "fsetxattr",
+            "removexattr",
+            "lremovexattr",
+            "fremovexattr",
+            "utime",
+            "utimes",
+            "futimesat",
+            "utimensat",
+        ):
+            deny(syscall, errno.EPERM)
+        deny("prctl", errno.EPERM, _SeccompComparison(0, 4, 1, 0))  # PR_SET_PDEATHSIG
+        # GLIBC retries clone3 with clone on ENOSYS. Allow threads through clone.
+        deny("clone3", errno.ENOSYS)
+        deny("clone", errno.EPERM, _SeccompComparison(0, 7, 0x10000, 0))
+        if seccomp.seccomp_load(context) < 0:
+            raise RuntimeError("Cannot apply the Python worker seccomp policy")
+    finally:
+        seccomp.seccomp_release(context)
 
 
 def encode_message(
@@ -139,7 +246,13 @@ class _Robot:
 
 def main() -> None:
     """Serve sequential cells until the host closes its pipe or kills the worker."""
-    sys.path.append("/packages")
+    if len(sys.argv) != 3:
+        raise RuntimeError(
+            "Expected the RPent parent process ID and Python package directory"
+        )
+    _restrict_worker(int(sys.argv[1]))
+    sys.path.append(sys.argv[2])
+    os.environ["HOME"] = os.getcwd()
     channel = _Channel()
     channel.send({"kind": "ready"})
     namespace: dict[str, Any] = {"__name__": "__policy__"}

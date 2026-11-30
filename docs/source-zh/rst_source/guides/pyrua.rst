@@ -10,8 +10,8 @@
 运行一个任务
 ------------
 
-- 使用已启用用户命名空间的 Linux 环境。
-- 安装 Bubblewrap（``bwrap``）。Ubuntu 上可运行 ``sudo apt install bubblewrap``。
+- 使用启用了 Landlock 和 seccomp 的 Linux 环境。
+- 下载 `nono v0.82.0 <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_ 发布包，把其中的 ``nono`` 放进 ``PATH`` 中的一个目录。Ubuntu 上运行 ``sudo apt install libseccomp2`` 安装 worker 所需的 seccomp 库。
 - 按 :doc:`../get_started/quickstart` 的前两步安装 LIBERO-PRO，下载仿真资源和模型权重。
 - 配置 :ref:`Codex <planner-codex>`，用 ``rpent-check-llm --planner codex`` 检查连接。
 
@@ -98,7 +98,7 @@
 排查运行问题
 ------------
 
-Python worker 启动失败时，查看 ``worker.stderr.log``。在运行 RPent 的主机上执行 ``bwrap --ro-bind / / true``，检查 Bubblewrap 能否在当前用户命名空间配置下启动沙箱。
+Python worker 启动失败时，先查看 ``worker.stderr.log`` 里的沙箱报错。再到 RPent 主机上运行 ``nono --version`` 检查版本。
 
 如果代码片段超时或工具调用次数超限，打开对应的 ``cell_*.json`` 查看报错。下次运行时可用 ``--code-timeout-s`` 或 ``--code-max-calls`` 调整上限。
 
@@ -107,7 +107,7 @@ Python worker 启动失败时，查看 ``worker.stderr.log``。在运行 RPent �
 
 每段代码默认限时 120 秒，包含工具调用时间，最多可调用 100 次机器人工具。可用 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整，超出调用次数会报错。``--max-turns`` 统计整个任务中规划器对 Python 工具和操作员工具的调用次数。代码内部的机器人工具调用计入该代码片段的额度。等待操作员复位场景或确认结果的时间不计入代码片段的限时。
 
-代码可使用 Python 标准库和 NumPy，并在 ``scratch/`` 下写入文件。Bubblewrap 将 Python worker 与宿主机工作区和网络隔离。Codex 的终端权限由 ``--codex-sandbox`` 单独设置。
+代码可使用 Python 标准库和 NumPy，并在 ``scratch/`` 下写入文件。nono 限制 worker 对主机文件和网络的访问。Codex 的终端权限由 ``--codex-sandbox`` 单独设置。
 
 后续代码片段可复用 Python 变量。超时或取消会清空变量，但已经执行的机器人动作仍然生效，因此继续运行前应先检查机器人状态。
 

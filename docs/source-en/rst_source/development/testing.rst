@@ -12,8 +12,7 @@ Run Tests Locally
 Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-PyRUA's Python worker tests require Linux with user namespaces and Bubblewrap.
-On Ubuntu, install Bubblewrap with ``sudo apt install bubblewrap``.
+For PyRUA worker tests, set up the :doc:`PyRUA sandbox <../guides/pyrua>`.
 
 Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
 

@@ -504,7 +504,7 @@ def test_robot_and_env_aliases_are_mutually_exclusive(
         ),
         (
             ["--robot", "libero", "--policy-mode", "code"],
-            "requires Bubblewrap",
+            "requires nono",
         ),
         (
             ["--robot", "libero", "--explore", "--memory-profile", "hf"],
@@ -537,7 +537,7 @@ def test_shared_cli_validation_stops_before_robot_runtime(
 
     cli = _cli_module()
     parse_called = False
-    executable = None if message == "requires Bubblewrap" else "/usr/bin/bwrap"
+    executable = None if message == "requires nono" else "/usr/bin/nono"
     monkeypatch.setattr(sandbox.shutil, "which", lambda _: executable)
 
     def add_cli_args(parser, use_dashboard: bool) -> None:
@@ -1311,7 +1311,7 @@ def test_full_cli_renders_code_prompt_with_the_robot_tool_api(
     monkeypatch.setattr(
         cli, "build_planner", lambda *a, **kw: SimpleNamespace(solve=solve)
     )
-    monkeypatch.setattr(policy, "bubblewrap", lambda: "bwrap")
+    monkeypatch.setattr(policy, "nono", lambda: "nono")
     monkeypatch.setattr(
         sys, "argv", ["rpent", "--robot", spec.name, "--policy-mode", "code"]
     )

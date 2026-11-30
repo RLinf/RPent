@@ -143,6 +143,7 @@ def test_worker_isolates_files_environment_and_network(policy, tmp_path, monkeyp
     provider, _ = policy
     marker = tmp_path / "host-only"
     marker.write_text("test", encoding="utf-8")
+    marker.chmod(0o600)
     monkeypatch.setenv("RPENT_TEST_HOST_ONLY", "test")
     with socket.create_server(("127.0.0.1", 0)) as listener:
         result = _run(
@@ -151,16 +152,44 @@ def test_worker_isolates_files_environment_and_network(policy, tmp_path, monkeyp
             "from pathlib import Path\n"
             "import numpy as np\n"
             "Path('cell-data').write_text('scratch')\n"
-            f"print(Path({str(marker)!r}).exists())\n"
+            "try:\n"
+            f"    Path({str(marker)!r}).read_text()\n"
+            "except OSError:\n"
+            "    print('files isolated')\n"
+            "try:\n"
+            f"    Path({str(marker)!r}).chmod(0o644)\n"
+            "except OSError:\n"
+            "    print('host file permissions isolated')\n"
             "print('RPENT_TEST_HOST_ONLY' in os.environ)\n"
             "try:\n"
             f"    socket.create_connection({listener.getsockname()!r}, timeout=1).close()\n"
             "except OSError:\n"
             "    print('network isolated')\n"
+            "try:\n"
+            "    socket.socket(socket.AF_UNIX).close()\n"
+            "except OSError:\n"
+            "    print('unix sockets isolated')\n"
+            "try:\n"
+            "    child = os.fork()\n"
+            "except OSError:\n"
+            "    print('process creation blocked')\n"
+            "else:\n"
+            "    if child == 0:\n"
+            "        os._exit(0)\n"
+            "    os.waitpid(child, 0)\n"
+            "try:\n"
+            "    os.kill(os.getppid(), 0)\n"
+            "except OSError:\n"
+            "    print('host signals blocked')\n"
             "print(robo.move(distance=np.int64(2))['distance'])",
         )
     assert result["exception"] is None
-    assert result["stdout"] == "False\nFalse\nnetwork isolated\n2\n"
+    assert result["stdout"] == (
+        "files isolated\nhost file permissions isolated\nFalse\n"
+        "network isolated\nunix sockets isolated\n"
+        "process creation blocked\nhost signals blocked\n2\n"
+    )
+    assert marker.stat().st_mode & 0o777 == 0o600
     assert (
         _run(provider, "print(Path('cell-data').read_text())")["stdout"] == "scratch\n"
     )
@@ -297,11 +326,10 @@ def test_startup_failure_reports_current_worker_stderr(tmp_path, monkeypatch):
     monkeypatch.setattr(
         runtime,
         "worker_command",
-        lambda scratch: [
-            sys.executable,
-            "-c",
-            "import sys; sys.exit('Current worker diagnostic')",
-        ],
+        lambda scratch: (
+            [sys.executable, "-c", "import sys; sys.exit('Current worker diagnostic')"],
+            {},
+        ),
     )
     session = CodeSession(tools=[], dispatch=lambda *_: {}, workspace=tmp_path)
     try:

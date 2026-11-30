@@ -173,7 +173,7 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 用 PyRUA 连接远程服务
 ------------------------
 
-PyRUA 的 Python worker 在运行 RPent 的主机上启动沙箱，因此在这台主机上安装 Bubblewrap。用下面的命令在 PyRUA 模式下运行 LIBERO-PRO 任务，服务地址和端口沿用上文连接 RPent 的配置。
+在运行 RPent 的主机上配置 :doc:`PyRUA 沙箱 <pyrua>`。用下面的命令以 PyRUA 模式运行 LIBERO-PRO 任务，服务地址和端口沿用上文连接 RPent 的配置。
 
 .. code-block:: bash
 

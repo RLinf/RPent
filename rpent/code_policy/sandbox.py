@@ -1,98 +1,135 @@
 # Copyright 2026 The RPent Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Construct the filesystem and process boundary for the Python worker."""
+"""Prepare the nono capability manifest and Python worker environment."""
 
 import importlib.util
+import json
+import os
 import shutil
 import sys
 import sysconfig
 from pathlib import Path
 
 
-def bubblewrap() -> str:
-    """Return the executable required for Code-as-Policy on Linux."""
-    executable = shutil.which("bwrap") if sys.platform == "linux" else None
+def nono() -> str:
+    """Return the nono launcher for code policy on Linux."""
+    executable = shutil.which("nono") if sys.platform == "linux" else None
     if not executable:
-        raise ValueError("--policy-mode code requires Bubblewrap (bwrap) on Linux")
-    return executable
+        raise ValueError("--policy-mode code requires nono on Linux")
+    return str(Path(executable).resolve())
 
 
-def worker_command(scratch: Path) -> list[str]:
-    """Mount the selected interpreter and its dependencies read-only."""
+def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
+    """Prepare a worker with read-only Python libraries and writable scratch."""
+    launcher = nono()
+    workspace = scratch.parent
     python = Path(sys.executable).resolve()
-    # Virtualenvs can report a venv-local platstdlib and a symlinked base prefix.
-    # The worker discovers its libraries relative to the resolved executable.
-    library_roots = dict.fromkeys(
+    worker = Path(__file__).with_name("worker.py").resolve()
+    python_home = workspace / "python"
+    packages = workspace / "packages"
+    packages.mkdir(exist_ok=True)
+    read = {python, worker, python_home, packages}
+
+    def expose(source: Path, destination: Path) -> None:
+        source = source.resolve(strict=True)
+        try:
+            destination.symlink_to(source, target_is_directory=source.is_dir())
+        except FileExistsError:
+            if not destination.is_symlink() or destination.resolve() != source:
+                raise ValueError(
+                    f"Unexpected Python worker library path: {destination}"
+                )
+        read.add(source)
+
+    # Project the standard library without granting the installed site-packages.
+    roots = (
+        (Path(sysconfig.get_path("stdlib")), "lib"),
         (
-            Path(sysconfig.get_path("stdlib")).resolve(),
             Path(
                 sysconfig.get_path(
                     "platstdlib", vars={"platbase": sys.base_exec_prefix}
                 )
-            ).resolve(),
-        )
+            ),
+            sys.platlibdir,
+        ),
     )
-    command = [
-        bubblewrap(),
-        "--unshare-all",
-        "--die-with-parent",
-        "--new-session",
-        "--clearenv",
-        "--setenv",
-        "HOME",
-        "/scratch",
-        "--setenv",
-        "TMPDIR",
-        "/scratch",
-        "--dev",
-        "/dev",
-        "--bind",
-        str(scratch),
-        "/scratch",
-        "--chdir",
-        "/scratch",
-        "--ro-bind",
-        str(python),
-        str(python),
-        "--ro-bind",
-        str(Path(__file__).with_name("worker.py")),
-        "/worker.py",
-    ]
-    # Standard Linux loader and libraries. Do not mount system Python packages.
-    multiarch = sysconfig.get_config_var("MULTIARCH")
-    for lib in (Path("/lib"), Path("/lib64"), Path("/usr/lib"), Path("/usr/lib64")):
-        for library in sorted(lib.glob("*.so*")):
-            if library.is_file():
-                command.extend(("--ro-bind", str(library), str(library)))
-        if multiarch and (lib / multiarch).is_dir():
-            path = str(lib / multiarch)
-            command.extend(("--ro-bind", path, path))
+    for source, libdir in roots:
+        target = (
+            python_home
+            / libdir
+            / f"python{sys.version_info.major}.{sys.version_info.minor}"
+        )
+        target.mkdir(parents=True, exist_ok=True)
+        for entry in source.iterdir():
+            if entry.exists() and entry.name not in {"site-packages", "dist-packages"}:
+                expose(entry, target / entry.name)
 
-    # Shared CPython installations outside the system library directories.
-    soname = sysconfig.get_config_var("INSTSONAME")
-    if soname:
-        library = Path(sys.base_prefix).resolve() / "lib" / soname
-        if library.is_file():
-            command.extend(("--ro-bind", str(library), str(library)))
-            command.extend(("--setenv", "LD_LIBRARY_PATH", str(library.parent)))
-    for root in library_roots:
-        command.extend(("--ro-bind", str(root), str(root)))
-        for name in ("site-packages", "dist-packages"):
-            if (root / name).is_dir():
-                command.extend(("--tmpfs", str(root / name)))
-
-    # Expose NumPy without inheriting editable source paths or other packages.
     numpy = importlib.util.find_spec("numpy")
     if numpy is not None and numpy.origin is not None:
         package = Path(numpy.origin).parent
-        command.extend(("--ro-bind", str(package), "/packages/numpy"))
-        if (package.parent / "numpy.libs").is_dir():
-            command.extend(
-                (
-                    "--ro-bind",
-                    str(package.parent / "numpy.libs"),
-                    "/packages/numpy.libs",
-                )
-            )
-    return [*command, "--", str(python), "-I", "-S", "-u", "/worker.py"]
+        expose(package, packages / "numpy")
+        libraries = package.parent / "numpy.libs"
+        if libraries.is_dir():
+            expose(libraries, packages / "numpy.libs")
+
+    multiarch = sysconfig.get_config_var("MULTIARCH")
+    for root in map(Path, ("/lib", "/lib64", "/usr/lib", "/usr/lib64")):
+        read.update(path.resolve() for path in root.glob("*.so*") if path.is_file())
+        if multiarch and (root / multiarch).is_dir():
+            read.add((root / multiarch).resolve())
+    loader_cache = Path("/etc/ld.so.cache")
+    if loader_cache.is_file():
+        read.add(loader_cache)
+    soname = sysconfig.get_config_var("INSTSONAME")
+    python_lib = Path(sys.base_prefix).resolve() / "lib"
+    if soname and (python_lib / soname).is_file():
+        read.add((python_lib / soname).resolve())
+
+    manifest = workspace / "nono.json"
+    grants = [
+        {
+            "path": str(path),
+            "type": "directory" if path.is_dir() else "file",
+            "access": "read",
+        }
+        for path in sorted(read)
+    ]
+    grants.extend(
+        [
+            {"path": str(scratch), "access": "readwrite"},
+            {"path": "/dev/null", "type": "file", "access": "readwrite"},
+        ]
+    )
+    manifest.write_text(
+        json.dumps(
+            {
+                "version": "0.1.0",
+                "filesystem": {"grants": grants},
+                "network": {"mode": "blocked"},
+                "process": {"exec_strategy": "direct"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    command = [
+        launcher,
+        "wrap",
+        "--silent",
+        "--config",
+        str(manifest),
+        "--",
+        str(python),
+        "-s",
+        "-S",
+        "-u",
+        str(worker),
+        str(os.getpid()),
+        str(packages),
+    ]
+    return command, {
+        "HOME": str(workspace),
+        "TMPDIR": str(scratch),
+        "PYTHONHOME": str(python_home),
+        "LD_LIBRARY_PATH": str(python_lib),
+    }

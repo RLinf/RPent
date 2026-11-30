@@ -14,8 +14,11 @@ observations to return to the planner, see the
 Run a Task
 ----------
 
-- Use Linux with user namespaces enabled.
-- Install Bubblewrap (``bwrap``). On Ubuntu, run ``sudo apt install bubblewrap``.
+- Use Linux with Landlock and seccomp enabled.
+- Put the ``nono`` binary from the
+  `v0.82.0 release <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_
+  on your ``PATH``. On Ubuntu, install the worker's seccomp library with
+  ``sudo apt install libseccomp2``.
 - Complete steps 1 and 2 of :doc:`../get_started/quickstart` to install
   LIBERO-PRO and download its assets and checkpoints.
 - Set up :ref:`Codex <planner-codex>` and check the connection with
@@ -129,9 +132,9 @@ Open ``code_policy/`` under the directory set by ``--output-dir``.
 Troubleshoot a Run
 ------------------
 
-If the Python worker fails to start, check ``worker.stderr.log``. Run
-``bwrap --ro-bind / / true`` on the RPent host to check whether Bubblewrap
-can start a sandbox with the host's user namespace settings.
+If the Python worker fails to start, check ``worker.stderr.log`` for
+sandbox errors. Run ``nono --version`` on the RPent host to check the
+installed version.
 
 If a cell times out or exceeds the call limit, check its ``cell_*.json``
 for the error. Adjust ``--code-timeout-s`` or ``--code-max-calls`` for the
@@ -150,7 +153,7 @@ Time spent waiting for an operator's scene reset or verdict is outside
 the cell timeout.
 
 Python cells can use the standard library and NumPy and write to ``scratch/``.
-Bubblewrap isolates the Python worker from the host workspace and network.
+nono restricts the worker's access to host files and the network.
 Codex shell permissions are configured separately with ``--codex-sandbox``.
 
 Python variables carry over between cells. A timeout or cancellation clears
