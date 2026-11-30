@@ -17,10 +17,13 @@
 from __future__ import annotations
 
 from typing import Annotated, Any
+from uuid import uuid4
 
 import numpy as np
 from pydantic import Field
 
+from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
+from components.tools.rgbd.observation import GeometryObservation
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
@@ -43,6 +46,42 @@ def _artifact_name(view: str, field: str) -> str:
         "camera_meta": ".json",
     }[field]
     return f"{view}_{field}{suffix}"
+
+
+class RoboTwinObservations:
+    """Read a camera's RGB, depth and calibrated world map from one recorded step."""
+
+    def __init__(self, state: EnvState) -> None:
+        self._state = state
+        self._world_frame_id = f"robotwin_world/{uuid4().hex}"
+
+    def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
+        """Pin the camera and step before loading its metric surface samples."""
+        if camera not in ROBOTWIN_CAMERA_NAMES:
+            raise ValueError(
+                f"Unknown RoboTwin camera {camera!r}. Choose from {ROBOTWIN_CAMERA_NAMES}."
+            )
+        record = self._state.get(step)
+        step = record.step_idx
+        rgb = _artifact_name(camera, "rgb")
+        depth = _artifact_name(camera, "depth")
+        world = _artifact_name(camera, "world_xyz")
+        names = (rgb, depth, world)
+        for name in names:
+            if name not in record.artifacts:
+                raise ValueError(f"Missing RoboTwin artifact {name} at step {step}.")
+        return GeometryObservation(
+            camera=camera,
+            step=step,
+            world_frame_id=self._world_frame_id,
+            rgb=self._state.load(rgb, step=step),
+            depth_m=self._state.load(depth, step=step),
+            world_xyz=self._state.load(world, step=step),
+            up_direction=np.array([0.0, 0.0, 1.0]),
+            source_refs={
+                name: str(self._state.artifact_path(name, step=step)) for name in names
+            },
+        )
 
 
 def _load_world_xyz(

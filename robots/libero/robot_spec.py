@@ -24,6 +24,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from components.models.sam3.runtime import add_sam3_args, spawn_sam3_server
 from components.sim.libero.suites import LIBERO_SUITE_NAMES, resolve_libero_type
 from robots.libero.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import (
@@ -303,26 +304,13 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         "(protocol=http|socket, defaults to http). "
         "Required by --planner flash or --geometry.",
     )
-    parser.add_argument(
-        "--sam3-endpoint",
-        default=None,
-        help="[protocol://]host:port of an existing SAM3 server "
-        "(protocol=http|socket, defaults to http). "
-        "If unset, a local SAM3 server is spawned.",
-    )
+    add_sam3_args(parser)
     parser.add_argument(
         "--env-cuda-device",
         type=int,
         default=None,
         help="GPU ordinal for the local LIBERO environment; may share GPUs with "
         "other services. Defaults to --cuda-device, then the service default.",
-    )
-    parser.add_argument(
-        "--sam3-cuda-device",
-        type=int,
-        default=None,
-        help="GPU ordinal for the local SAM3 service; may share GPUs with other "
-        "services. Defaults to --cuda-device, then inherits CUDA_VISIBLE_DEVICES.",
     )
 
 
@@ -471,14 +459,6 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     )
 
 
-def _sam3_cuda_args(args: argparse.Namespace) -> list[str]:
-    return (
-        ["--cuda-device", str(resolve_cuda_device(args, "sam3"))]
-        if resolve_cuda_device(args, "sam3") is not None
-        else []
-    )
-
-
 def _spawn_vla_server(
     args: argparse.Namespace, output_dir: Path
 ) -> tuple[ProcessDaemon | None, RpcClient]:
@@ -568,34 +548,6 @@ def _spawn_env_server(
     return daemon, HttpRpcClient(f"http://{host}:{port}")
 
 
-def _spawn_sam3_server(
-    args: argparse.Namespace,
-    output_dir: Path,
-) -> tuple[ProcessDaemon | None, RpcClient]:
-    if args.sam3_endpoint is not None:
-        return None, make_rpc_client(args.sam3_endpoint)
-
-    host, port = "127.0.0.1", pick_free_port()
-    daemon = ProcessDaemon(
-        name="sam3_server",
-        cmd=[
-            sys.executable,
-            str(get_repo_root() / "components" / "models" / "sam3" / "server.py"),
-            "--transport",
-            "http",
-            "--host",
-            host,
-            "--port",
-            str(port),
-            "--parent-watch",
-            *_sam3_cuda_args(args),
-        ],
-        log_path=str(output_dir / "sam3_server.log"),
-    )
-    daemon.start()
-    return daemon, HttpRpcClient(f"http://{host}:{port}")
-
-
 def _connect_molmo_server(
     args: argparse.Namespace,
 ) -> tuple[ProcessDaemon | None, RpcClient]:
@@ -636,7 +588,7 @@ def _init_runtime(
 
     starters = {
         "env": lambda: _spawn_env_server(args, output_dir),
-        "sam3": lambda: _spawn_sam3_server(args, output_dir),
+        "sam3": lambda: spawn_sam3_server(args, output_dir),
         "molmo": lambda: _connect_molmo_server(args),
     }
     connectors = {

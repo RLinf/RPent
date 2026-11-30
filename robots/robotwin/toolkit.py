@@ -100,12 +100,17 @@ class RoboTwinToolkit(Toolkit):
         dashboard_events: DashboardEventSink,
         memory: MemoryManager | None,
         enable_direct_action: bool = False,
+        generic_tools: bool = False,
         mode: str = "evaluation",
         attempts_per_session: int = 0,
         state_output_dir: Path | str | None = None,
     ):
         if mode not in {"evaluation", "exploration"}:
             raise ValueError(f"unsupported RoboTwin toolkit mode: {mode!r}")
+        runtime_kwargs = runtime_kwargs.copy()
+        sam3 = runtime_kwargs.pop("sam3_client", None)
+        if generic_tools and sam3 is None:
+            raise ValueError("RoboTwin --rgbd-tools requires a SAM3 client.")
         state = EnvState(Path(state_output_dir or get_output_dir()))
         super().__init__(
             dashboard_events=dashboard_events,
@@ -120,14 +125,9 @@ class RoboTwinToolkit(Toolkit):
         self._latest_status: dict[str, Any] = {}
         if self._mode == "evaluation":
             env = runtime_kwargs["env"]
-            runtime_kwargs = {
-                **runtime_kwargs,
-                "env": CapturingEnvClient(
-                    env,
-                    state,
-                    capture_call=partial(_capture_robotwin_call, env),
-                ),
-            }
+            runtime_kwargs["env"] = CapturingEnvClient(
+                env, state, capture_call=partial(_capture_robotwin_call, env)
+            )
         self._primitives = RoboTwinPrimitives(
             check_cancelled=self.raise_if_cancelled,
             **runtime_kwargs,
@@ -145,6 +145,21 @@ class RoboTwinToolkit(Toolkit):
         self._primitives.start_recording()
         self._action_frame_cursor = self._primitives.recorded_frame_count()
         self._register_robotwin_tools()
+        if generic_tools:
+            from components.tools.rgbd.back_project import back_project
+            from components.tools.rgbd.segment import SegmentTool
+
+            observations = tools.RoboTwinObservations(state)
+            self.add_tool(
+                back_project.with_handler(
+                    partial(back_project, observations=observations)
+                )
+            )
+            self.add_tool(
+                SegmentTool(
+                    observations=observations, state=state, segmenter=sam3
+                ).segment
+            )
         if enable_direct_action:
             self.add_tool(
                 direct_action_tool(

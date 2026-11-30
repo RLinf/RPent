@@ -22,3 +22,8 @@ BEGIN = "Follow the RoboTwin startup and memory read order."
 
 WAM_TASK = "Follow the native task_language. Local memory directory: {{memory_dir}}."
 WAM_BEGIN = "Inspect view_env_state(step=0) for the native task and current scene."
+
+RGBD_TOOLS = """Use back_project to read pixels or a box on a recorded head,
+left_wrist, or right_wrist image. Pass the camera, step, and the image's
+[height, width]. For segment, give either a text prompt or one [row, col]
+point with image_shape. Check the returned mask overlay before using world_xyz."""
