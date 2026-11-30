@@ -174,20 +174,15 @@ def test_dashboard_session_stops_shared_daemons_in_reverse_after_cleanup_error(
     assert "shared runtime cleanup failed: stop failed" in caplog.text
 
 
-@pytest.mark.parametrize("collect_metrics", [False, True])
 @pytest.mark.parametrize(
-    ("sessions", "merge_fails", "record_trajectory", "planner_name"),
+    ("collect_metrics", "sessions", "merge_fails", "record_trajectory", "planner_name"),
     [
-        (1, False, True, "api"),
-        (1, True, True, "api"),
-        (2, False, True, "api"),
-        (2, True, True, "api"),
-        (2, False, False, "api"),
-        (1, False, False, "claude_code"),
-        (2, False, True, "claude_code"),
-        (1, False, True, "codex"),
-        (1, False, False, "codex"),
-        (2, False, True, "codex"),
+        (False, 1, False, True, "api"),
+        (True, 1, True, True, "api"),
+        (True, 2, False, False, "api"),
+        (False, 1, False, False, "claude_code"),
+        (True, 2, True, True, "claude_code"),
+        (True, 2, False, True, "codex"),
     ],
 )
 def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(

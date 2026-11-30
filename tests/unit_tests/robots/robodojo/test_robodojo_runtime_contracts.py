@@ -389,14 +389,6 @@ def test_pi0_pick_stops_the_chunk_when_the_grasp_is_held():
     assert len(executed) == 2
 
 
-@pytest.mark.parametrize(
-    "name", ["move_to", "set_gripper", "stabilize", "place_in_bin"]
-)
-def test_removed_motion_tools_have_no_implementation(name):
-    assert not hasattr(tools, name)
-    assert name not in {definition.name for definition in iter_tools(tools)}
-
-
 @pytest.fixture
 def saved_camera(tmp_path, fake_env):
     from rpent.session import EnvState

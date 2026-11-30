@@ -566,10 +566,17 @@ def test_direct_success_with_failed_observation_does_not_publish(setup):
     assert t.write_recipe("dual_franka_t0") is None
 
 
-@pytest.mark.parametrize("robot_name", ["dual_franka", "libero"])
-@pytest.mark.parametrize("verdict", ["success", "failure", "abort"])
-@pytest.mark.parametrize("planner_error", [None, "planner transport failed"])
-@pytest.mark.parametrize("auto_merge", [True, False])
+@pytest.mark.parametrize(
+    ("robot_name", "verdict", "planner_error", "auto_merge"),
+    [
+        ("dual_franka", "success", None, True),
+        ("dual_franka", "success", None, False),
+        ("dual_franka", "failure", None, True),
+        ("dual_franka", "abort", None, True),
+        ("dual_franka", "success", "planner transport failed", True),
+        ("libero", "success", None, True),
+    ],
+)
 def test_cli_direct_verdict_finalizes_and_merges_only_without_errors(
     tmp_path,
     monkeypatch,

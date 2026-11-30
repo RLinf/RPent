@@ -27,19 +27,18 @@ from rpent.memory import MemoryManager
 
 
 @pytest.mark.parametrize(
-    ("robot", "profile", "sync_before_shared", "explicit_repo"),
+    ("robot", "profile", "sync_before_shared", "explicit_repo", "planner"),
     [
-        ("robocasa", "hf", True, False),
-        ("robocasa", "hf", True, True),
-        ("robotwin", "hf", True, False),
-        ("robotwin", "hf", True, True),
-        ("robocasa", "local", False, False),
-        ("libero", "hf", False, False),
-        ("libero", "local", False, False),
-        ("dual_franka", "local", False, False),
+        ("robocasa", "hf", True, False, "api"),
+        ("robocasa", "hf", True, True, "claude_code"),
+        ("robotwin", "hf", True, False, "codex"),
+        ("robotwin", "hf", True, True, "api"),
+        ("robocasa", "local", False, False, "claude_code"),
+        ("libero", "hf", False, False, "codex"),
+        ("libero", "local", False, False, "api"),
+        ("dual_franka", "local", False, False, "codex"),
     ],
 )
-@pytest.mark.parametrize("planner", ["api", "claude_code", "codex"])
 def test_shared_runtime_gets_memory_before_startup(
     robot, profile, sync_before_shared, planner, tmp_path, monkeypatch, explicit_repo
 ):

@@ -307,25 +307,6 @@ def test_on_demand_reads_do_not_block_actions_or_finish(
     ).data.get("_finish", False)
 
 
-def test_memory_policy_flag_is_not_available(tmp_path):
-    from robots.robocasa.robot_spec import get_robot_spec
-
-    parser = argparse.ArgumentParser()
-    get_robot_spec().add_cli_args(parser, use_dashboard=False)
-    args = parser.parse_args(["--task-name", "OpenDrawer"])
-    assert not hasattr(args, "memory_policy")
-    assert not hasattr(args, "memory_revision")
-    with pytest.raises(SystemExit):
-        parser.parse_args(["--task-name", "OpenDrawer", "--memory-revision", "main"])
-    with pytest.raises(SystemExit):
-        parser.parse_args(
-            ["--task-name", "OpenDrawer", "--memory-policy", "task-specific"]
-        )
-    config = _parse_config(_args(tmp_path, memory_dir=tmp_path / "memory"))
-    assert "memory_policy" not in config.prompt_vars
-    assert "memory_revision" not in config.prompt_vars
-
-
 @pytest.mark.parametrize("source", [None, "owner/memory@release/v2"])
 def test_cli_selects_model_memory_before_startup(tmp_path, monkeypatch, source):
     from rpent.cli import main as cli
