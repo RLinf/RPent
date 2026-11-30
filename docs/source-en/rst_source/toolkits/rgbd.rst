@@ -18,19 +18,23 @@ frame identified by ``world_frame_id``.
 Choose a Tool
 -------------
 
+All three tools take a ``camera`` and a recorded ``step``. Use ``step=-1`` for
+the latest record. When selecting a pixel on a preview, use the preview's
+``image_shape`` (height, width) and specify the pixel as [row, column].
+
 .. list-table::
    :header-rows: 1
-   :widths: 17 40 43
+   :widths: 17 39 44
 
    * - Tool
      - What it does
      - Result
    * - ``back_project``
-     - Reads the 3D position of visible surfaces at selected pixels or inside a rectangular box. It can keep only points within a height range in the world frame.
-     - For selected points, the 3D coordinates in input order, with ``null`` for points with invalid depth or points excluded by the filter. For a box, the coordinates of one measured surface point and the 3D bounds of the visible surfaces inside the box.
+     - In ``selection``, provide ``image_shape`` and either a list of points (``points_rc``) or a rectangular box (``box_rc``). Set ``height_m`` to keep only points within a given height range in the world frame.
+     - For selected points, the tool returns 3D coordinates in input order, with ``null`` for points with invalid depth or points excluded by the filter. For a box, it returns the coordinates of one measured surface point and the 3D bounds of the visible surfaces inside the box.
    * - ``segment``
-     - Segments a candidate mask of the target from a text description or from one pixel on the target.
-     - When the target is found, the file names of the mask and overlay image, with the overlay attached for review. If enough points inside the mask have valid depth, also ``world_xyz``, the medians of their X, Y and Z coordinates.
+     - Use ``prompt`` to describe the target or ``point`` to specify a pixel on it. If you provide both, the tool generates a candidate mask from the description and returns it only after confirming that it contains the selected point.
+     - The result includes the paths to the saved candidate mask and overlay image. If enough points inside the mask have valid depth, the three components of ``world_xyz`` are the medians of their X, Y and Z coordinates, respectively.
    * - ``geometry``
      - Experimental. Locates the whole object, then fits a specified part and returns geometric quantities such as the center of a cup opening or plate face.
      - The quantities that pass the quality checks. Quantities that do not pass are listed in ``missing_geometry``.
@@ -102,37 +106,6 @@ LIBERO keeps its own ``back_project`` and ``segment`` by default. Add
 ``--geometry`` to enable ``geometry`` together with the generic
 ``back_project`` and ``segment``.
 
-All three tools take a recorded ``step``. Use ``step=-1`` for the latest
-record. When selecting a pixel on an image, set ``image_shape`` to that image's
-height and width and give the pixel as [row, column]. For a 1024×1024
-``agentview_high.png``, ``image_shape`` is [1024, 1024].
-
-To read the 3D surface position at a pixel, call ``back_project``:
-
-.. code-block:: json
-
-   {"camera": "agentview", "step": 0,
-    "selection": {"image_shape": [1024, 1024], "points_rc": [[200, 240]]}}
-
-``samples_xyz`` in the result lists the 3D coordinates in input order. To read
-a region, replace ``points_rc`` with a rectangular box ``box_rc`` as
-[top, left, bottom, right]; the bottom and right edges are exclusive. To keep
-only points within a height range, add ``height_m`` as [low, high].
-
-To segment an object, call ``segment`` with exactly one of ``prompt`` or
-``point``. To describe the target in text:
-
-.. code-block:: json
-
-   {"camera": "agentview", "step": 0, "prompt": "white cup"}
-
-Or give one pixel on the target, together with ``image_shape``:
-
-.. code-block:: json
-
-   {"camera": "agentview", "step": 0, "point": [200, 240],
-    "image_shape": [1024, 1024]}
-
 ``--geometry`` requires ``--molmo-endpoint`` with the Molmo service address.
 For Molmo startup instructions, see
 `Configure Molmo <../guides/flash.html#configure-molmo>`_. LIBERO starts SAM3
@@ -173,7 +146,7 @@ the tools on the robot's toolkit.
    the observation adapter must supply both ``up_direction`` and the camera pose
    (``camera_to_world``).
    To restrict geometry to the platform's primary camera, pass its name as
-   ``primary_camera`` when constructing ``GeometryTool``.
+   ``primary_camera``.
 
    Before registering tools with the platform's ``toolkit``, prepare the observation
    adapter ``observations``, the current session's state object ``state`` (an
