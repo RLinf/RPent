@@ -128,6 +128,8 @@ VLA 配置
 
    export PI05_CHECKPOINT_PATH=/path/to/rlinf-pi05-libero-130-fullshot-sft
 
+.. _libero-sam3:
+
 SAM3 配置
 ---------
 
@@ -136,10 +138,12 @@ SAM3 配置
 .. code-block:: bash
 
    # Hugging Face（需要先在模型页面申请访问权限）
+   uv pip install "huggingface_hub>=0.34,<1.0"
    hf auth login
    hf download facebook/sam3 sam3.pt --local-dir /path/to/sam3
 
    # ModelScope（与上面的 Hugging Face 命令二选一）
+   uv pip install modelscope
    modelscope download --model facebook/sam3 sam3.pt --local_dir /path/to/sam3
 
    export SAM3_CHECKPOINT_PATH=/path/to/sam3/sam3.pt

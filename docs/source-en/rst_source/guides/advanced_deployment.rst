@@ -226,30 +226,13 @@ Open ``http://127.0.0.1:8000`` in your local browser. Keep the SSH connection an
 Run PyRUA with Remote Services
 ------------------------------
 
-Set up the :doc:`PyRUA sandbox <pyrua>` on the RPent host. To run the
-LIBERO-PRO task in PyRUA Mode, use the service addresses and ports from
-*Connect RPent*.
+Set up the :ref:`PyRUA sandbox <pyrua-sandbox>` on the RPent host. Add
+``--policy-mode code`` to the client command in *Connect RPent* or to the
+Dashboard launch command above.
 
-.. code-block:: bash
-
-   rpent --robot libero --libero-type pro --max-episode-steps 10000 \
-     --suite libero_object_swap --task 2 --seed 0 \
-     --env-endpoint http://ENV_HOST:ENV_PORT \
-     --am-endpoint http://VLA_HOST:VLA_PORT \
-     --sam3-endpoint http://SAM3_HOST:SAM3_PORT \
-     --planner claude_code --model claude-opus-4-8 --policy-mode code
-
-To try PyRUA without an action model, run ``libero-download-assets --skip-existing``
-in the LIBERO environment on the environment service host. Start the service as
-shown in :ref:`remote-libero-environment` with ``LIBERO_TYPE=standard`` and
-``--suite libero_object --task 0 --seed 0``.
-On the RPent host, add ``--policy-mode code --no-am``, set
-``--libero-type standard``, and omit ``--am-endpoint``. Use the same suite,
-task, seed, and step limit as the environment service. Keep
-``--sam3-endpoint`` to connect to the remote SAM3 service.
-
-For the LIBERO Dashboard, add ``--policy-mode code`` to its launch command.
-Omit ``--env-endpoint`` because the Dashboard starts a fresh environment
-for each task. Pass ``--am-endpoint`` and ``--sam3-endpoint`` to reuse remote
-model services.
-See :doc:`pyrua` for prerequisites and supported configurations.
+To skip the action model, download the standard assets on the environment
+host with ``libero-download-assets --skip-existing``. Start the
+:ref:`remote-libero-environment` with ``LIBERO_TYPE=standard`` and
+``--suite libero_object --task 0 --seed 0``. On the client, match the suite,
+task, and seed, set ``--libero-type standard``, add ``--no-am``, and omit
+``--am-endpoint``.

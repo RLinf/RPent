@@ -9,7 +9,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 本地运行离线测试
 ~~~~~~~~~~~~~~~~
 
-运行 PyRUA worker 测试前，先配置 :doc:`PyRUA 沙箱 <../guides/pyrua>`。
+运行 PyRUA worker 测试前，先配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>`\ 。
 
 安装 ``infra-unit_cpu``\ （包含模型服务单元测试所需的 CPU 版 PyTorch），再运行 pytest：
 

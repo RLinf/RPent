@@ -12,7 +12,7 @@ Run Tests Locally
 Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-For PyRUA worker tests, set up the :doc:`PyRUA sandbox <../guides/pyrua>`.
+For PyRUA worker tests, set up the :ref:`PyRUA sandbox <pyrua-sandbox>`.
 
 Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
 

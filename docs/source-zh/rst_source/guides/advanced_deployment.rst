@@ -171,21 +171,8 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 在本机浏览器打开 ``http://127.0.0.1:8000``。保持 SSH 连接和服务器上的 RPent 进程运行；任务操作见 :doc:`dashboard`。
 
 用 PyRUA 连接远程服务
-------------------------
+----------------------
 
-在运行 RPent 的主机上配置 :doc:`PyRUA 沙箱 <pyrua>`。用下面的命令以 PyRUA 模式运行 LIBERO-PRO 任务，服务地址和端口沿用上文连接 RPent 的配置。
+在 RPent 主机上配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>`\ 。给“连接 RPent”中的客户端命令或上面的 Dashboard 启动命令加上 ``--policy-mode code``\ 。
 
-.. code-block:: bash
-
-   rpent --robot libero --libero-type pro --max-episode-steps 10000 \
-     --suite libero_object_swap --task 2 --seed 0 \
-     --env-endpoint http://ENV_HOST:ENV_PORT \
-     --am-endpoint http://VLA_HOST:VLA_PORT \
-     --sam3-endpoint http://SAM3_HOST:SAM3_PORT \
-     --planner claude_code --model claude-opus-4-8 --policy-mode code
-
-要试跑无动作模型的 LIBERO 任务，先在环境服务所在主机的 LIBERO 环境中运行 ``libero-download-assets --skip-existing``。再按 :ref:`remote-libero-environment` 的命令启动服务，将设置改为 ``LIBERO_TYPE=standard`` 和 ``--suite libero_object --task 0 --seed 0``。
-
-在运行 RPent 的主机上，给客户端命令加上 ``--policy-mode code --no-am``，把版本改为 ``--libero-type standard``，省略 ``--am-endpoint``。套件、任务、种子和最大步数与服务端一致。保留 ``--sam3-endpoint`` 以连接远程 SAM3。
-
-使用 LIBERO Dashboard 时，在启动命令中加上 ``--policy-mode code``。Dashboard 为每项任务启动独立的仿真环境，因此省略 ``--env-endpoint``。用 ``--am-endpoint`` 和 ``--sam3-endpoint`` 复用远程模型服务。运行要求和支持的配置见 :doc:`pyrua`。
+要跳过动作模型，先在环境主机上用 ``libero-download-assets --skip-existing`` 下载标准 LIBERO 资产。按 :ref:`remote-libero-environment` 启动服务，将设置改为 ``LIBERO_TYPE=standard`` 和 ``--suite libero_object --task 0 --seed 0``\ 。客户端沿用相同的套件、任务和种子，指定 ``--libero-type standard``\ ，加上 ``--no-am`` 并省略 ``--am-endpoint``\ 。

@@ -3,63 +3,64 @@
 PyRUA Mode
 ==========
 
-PyRUA Mode lets the planner use robot tool results to make further calls
-within the same Python cell. In the default ``tools`` mode, tool results
-return to the planner between model turns.
+In PyRUA Mode, a planner can call several robot tools in one Python cell
+and use their results to decide what to do next. This guide runs a LIBERO-PRO
+task and shows where to find its result, code, and tool calls. For standard
+LIBERO with SAM3 only, see :ref:`pyrua-no-am`.
 
 For the research on composing robot primitives in Python and selecting which
 observations to return to the planner, see the
 `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
-Run a Task
-----------
+.. _pyrua-sandbox:
 
-- Use Linux with Landlock and seccomp enabled.
-- Put the ``nono`` binary from the
-  `v0.82.0 release <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_
-  on your ``PATH``. On Ubuntu, install the worker's seccomp library with
-  ``sudo apt install libseccomp2``.
-- Complete steps 1 and 2 of :doc:`../get_started/quickstart` to install
-  LIBERO-PRO and download its assets and checkpoints.
+Set Up the Sandbox
+------------------
+
+On the RPent host, use Linux with Landlock and seccomp enabled. Add the
+``nono`` binary from the
+`v0.82.0 release <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_
+to your ``PATH`` and check it with ``nono --version``. On Ubuntu, install
+the seccomp library with ``sudo apt install libseccomp2``.
+
+Run a LIBERO-PRO Task
+---------------------
+
+- Use an NVIDIA GPU with a driver compatible with your PyTorch CUDA build.
+- Follow steps 1 and 2 of :doc:`../get_started/quickstart` to install
+  LIBERO-PRO and download its assets and checkpoints. Keep the environment active.
 - Set up :ref:`Codex <planner-codex>` and check the connection with
   ``rpent-check-llm --planner codex``.
 
-Run LIBERO-PRO Object Swap task 2 with seed 0. The
-``--policy-mode code`` option enables PyRUA Mode.
+Run Object Swap task 2 with seed 0:
 
 .. code-block:: bash
 
    rpent --robot libero --libero-type pro \
      --suite libero_object_swap --task 2 --seed 0 \
-     --planner codex \
-     --policy-mode code --reasoning-effort low --output-dir ./runs/pyrua
+     --planner codex --reasoning-effort low \
+     --policy-mode code --output-dir ./runs/pyrua
 
-After the run, open ``./runs/pyrua/``. The ``environment_success`` field
-in ``transcript_*.json`` reports whether LIBERO marked the task successful.
-Use a new ``--output-dir`` each time you rerun either example on this page.
-See :ref:`pyrua-run-records` for the code and tool logs, and
-:ref:`pyrua-troubleshooting` if the worker fails to start.
+After the run, check ``environment_success`` in
+``./runs/pyrua/transcript_*.json`` for LIBERO's task verdict.
+Choose a new ``--output-dir`` when rerunning either example.
 
-Use ``api``, ``claude_code``, ``codex``, ``gemini_cli``, or ``opencode`` in the CLI or
-:doc:`Dashboard <dashboard>`. Pass ``--policy-mode code`` when starting the
-Dashboard. Code mode rejects ``--planner flash`` and ``--explore`` and
-disables task memory and recipe export (``*_recipe.jsonl``). Use
-``--policy-mode tools`` for those features. See :doc:`cli` for options.
+Pass ``--policy-mode code`` in the CLI or :doc:`Dashboard <dashboard>` with
+``api``, ``claude_code``, ``codex``, ``gemini_cli``, or ``opencode``.
+Use the default ``tools`` mode for task memory, action sequence export,
+exploration, and the Flash planner. See :doc:`cli` for options.
+
+.. _pyrua-no-am:
 
 Run Without an Action Model
 ---------------------------
 
-Add ``--no-am`` to skip the action model for this run. The planner can use
-the robot's native controls. With LIBERO, ``--no-am`` requires
-``--libero-type standard``. Using ``pro`` or ``plus`` raises a startup error.
-
-The ``robot-libero`` component from the quickstart includes standard LIBERO
-and LIBERO-PRO. Keep that environment active and reuse the Codex
-configuration above. See :doc:`../simulators/libero` for setup details.
-
-SAM3 is the only checkpoint this example uses because ``--no-am`` skips
-the action model. Set ``SAM3_CHECKPOINT_PATH`` to start SAM3 locally, or
-pass ``--sam3-endpoint`` to connect to an existing service.
+Add ``--no-am`` to use the robot's native controls without an action model.
+With LIBERO, select ``--libero-type standard``. For a fresh setup, follow
+step 1 of :doc:`../get_started/quickstart` to install ``robot-libero``.
+Then set up the :ref:`sandbox <pyrua-sandbox>`,
+:ref:`SAM3 <libero-sam3>`, and :ref:`Codex <planner-codex>`.
+You can also connect to a running SAM3 service with ``--sam3-endpoint``.
 
 .. code-block:: bash
 
@@ -67,14 +68,13 @@ pass ``--sam3-endpoint`` to connect to an existing service.
 
    rpent --robot libero --libero-type standard \
      --suite libero_object --task 0 --seed 0 \
-     --planner codex \
+     --planner codex --reasoning-effort low \
      --policy-mode code --no-am --output-dir ./runs/pyrua-no-am
 
-Check ``environment_success`` in ``./runs/pyrua-no-am/transcript_*.json`` for
-LIBERO's task result. Open ``./runs/pyrua-no-am/code_policy/calls.jsonl`` to
-review motion and gripper calls. Standard LIBERO action replies omit images
-in this mode, so the planner calls ``view_env_state`` when it needs a fresh
-observation. Those calls appear in the same log.
+Check ``environment_success`` in ``./runs/pyrua-no-am/transcript_*.json``
+for the task verdict. With ``--no-am``, the planner can call
+``view_env_state`` for images. Review its calls in
+``./runs/pyrua-no-am/code_policy/calls.jsonl``.
 
 These robots and simulators also support ``--policy-mode code --no-am``.
 Follow the linked guides for environment, perception, and operator setup.
@@ -143,18 +143,17 @@ next run if the cell needs more time or calls.
 Run Limits and Sandbox
 ----------------------
 
-Each cell has 120 seconds, including tool calls, and up to 100 robot calls
-by default. Change the limits with ``--code-timeout-s`` and
-``--code-max-calls``. A call beyond the limit raises a Python error.
-The task budget set by ``--max-turns`` counts planner calls to the Python
-and operator tools. Robot calls made inside a cell count against that
-cell's call limit.
-Time spent waiting for an operator's scene reset or verdict is outside
-the cell timeout.
+Each cell has 120 seconds, including tool execution, and up to 100 robot calls.
+Change these limits with ``--code-timeout-s`` and ``--code-max-calls``.
+``--max-turns`` counts the planner's Python and operator tool calls.
+Operator requests run outside the cell timeout.
 
 Python cells can use the standard library and NumPy and write to ``scratch/``.
 nono restricts the worker's access to host files and the network.
 Codex shell permissions are configured separately with ``--codex-sandbox``.
+
+The cell reply can include images from a robot tool. Use ``--no-images``
+to omit them.
 
 Python variables carry over between cells. A timeout or cancellation clears
 them. Completed robot actions remain in effect, so check the current robot
@@ -163,99 +162,83 @@ state before continuing.
 LIBERO-PRO Evaluation
 ---------------------
 
-PyRUA Mode succeeded in 663 of 800 LIBERO-PRO episodes (82.88%).
-The evaluation covered Spatial, Object, Goal, and
-Long, with task and swap suites, tasks 0–9, and seeds 1–10 in each suite.
-Only the final attempt of each episode counts. The success rate uses all 800
-episodes and counts an episode as successful when LIBERO records
-``environment_success`` as ``true`` in the transcript. Failed and incomplete
-episodes, including timeouts, count as failures. See
-:doc:`Performance <../leaderboard/performance>`.
-
-Mean time and mean total tokens per episode use the 786 complete final
-records, including 663 successes and 123 failures. The 14 timeouts are
-excluded from both means. Elapsed time excludes service startup and includes
-run cleanup. Input tokens include cached input. See
+PyRUA Mode succeeded in 663 of 800 LIBERO-PRO episodes (82.88%). See
+:doc:`Performance <../leaderboard/performance>` and
 :doc:`Time & Token Costs <../leaderboard/time-token-costs>`.
 
-The evaluation used the API planner with DeepSeek V4.1 Flash
-(``deepseek-v4.1-flash-1017``), high reasoning effort, the frozen
-``RLinf-Pi05-LIBERO-130-fullshot-SFT`` Pi0.5 checkpoint, and no task memory.
-Runs allowed up to 100 planner turns.
-Each Python cell allowed 120 seconds and 100 robot tool calls.
+.. dropdown:: Evaluation protocol and suite results
 
-An exact rerun also requires the original RPent revision, Pi0.5 checkpoint
-revision, and episode timeout. Use the per-episode records to verify the
-aggregates.
+   The evaluation covered Spatial, Object, Goal, and
+   Long, with task and swap suites, tasks 0–9, and seeds 1–10 in each suite.
+   Only the final attempt of each episode counts. The success rate uses all 800
+   episodes and counts an episode as successful when LIBERO records
+   ``environment_success`` as ``true`` in the transcript. Failed and incomplete
+   episodes, including timeouts, count as failures.
 
-.. list-table:: PyRUA evaluation on LIBERO-PRO (800 cases)
-   :header-rows: 1
+   Mean time and mean total tokens per episode use the 786 complete final
+   records, including 663 successes and 123 failures. The 14 timeouts are
+   excluded from both means. Elapsed time excludes service startup and includes
+   run cleanup. Input tokens include cached input.
 
-   * - Suite
-     - Success Rate (successes/cases)
-     - Mean Total Tokens (input + output)
-     - Mean Time (s)
-     - Complete Records Excluding Timeouts
-   * - Spatial Task
-     - 95.00% (95/100)
-     - 1,104,045.70
-     - 567.25
-     - 99
-   * - Spatial Swap
-     - 87.00% (87/100)
-     - 1,550,259.47
-     - 663.28
-     - 94
-   * - Object Task
-     - 100.00% (100/100)
-     - 435,436.86
-     - 217.44
-     - 100
-   * - Object Swap
-     - 98.00% (98/100)
-     - 527,173.55
-     - 263.90
-     - 100
-   * - Goal Task
-     - 79.00% (79/100)
-     - 1,775,835.65
-     - 769.18
-     - 93
-   * - Goal Swap
-     - 90.00% (90/100)
-     - 1,951,382.73
-     - 861.88
-     - 100
-   * - Long Task
-     - 60.00% (60/100)
-     - 3,345,833.40
-     - 1,387.30
-     - 100
-   * - Long Swap
-     - 54.00% (54/100)
-     - 3,621,965.83
-     - 1,515.42
-     - 100
-   * - Overall
-     - 82.88% (663/800)
-     - 1,791,802.63
-     - 781.98
-     - 786
+   The evaluation used the API planner with DeepSeek V4.1 Flash
+   (``deepseek-v4.1-flash-1017``), high reasoning effort, the frozen
+   ``RLinf-Pi05-LIBERO-130-fullshot-SFT`` Pi0.5 checkpoint, and no task memory.
+   Runs allowed up to 100 planner turns.
+   Each Python cell allowed 120 seconds and 100 robot tool calls.
 
-Citation
---------
+   An exact rerun requires the original RPent and checkpoint revisions and the
+   episode timeout. This summary provides aggregate results.
 
-.. code-block:: bibtex
+   .. list-table:: PyRUA evaluation on LIBERO-PRO (800 cases)
+      :header-rows: 1
 
-   @misc{si2026fewertokensbetteraction,
-     title={{Fewer Tokens, Better Action: GPT-6 Astra Robot Agents with 14\% Higher Success Rate but 65\% Fewer Tokens}},
-     author={Ruiyang Si and Jianxin Bi and Shunyu Yang and Rui Ni and Wenbo Huang and
-             Qiang Wang and Shulong Jiang and Yintianrun Zhang and Feixiang Ruan and
-             Kewei Zhang and Duomin Wang and Xiuyu Li and Haiwen Feng and Zhen Dong and
-             Daquan Zhou},
-     year={2026},
-     eprint={2610.01939},
-     archivePrefix={arXiv},
-     primaryClass={cs.CV},
-     url={https://arxiv.org/abs/2610.01939}
-   }
+      * - Suite
+        - Success Rate (successes/cases)
+        - Mean Total Tokens (input + output)
+        - Mean Time (s)
+        - Complete Records Excluding Timeouts
+      * - Spatial Task
+        - 95.00% (95/100)
+        - 1,104,045.70
+        - 567.25
+        - 99
+      * - Spatial Swap
+        - 87.00% (87/100)
+        - 1,550,259.47
+        - 663.28
+        - 94
+      * - Object Task
+        - 100.00% (100/100)
+        - 435,436.86
+        - 217.44
+        - 100
+      * - Object Swap
+        - 98.00% (98/100)
+        - 527,173.55
+        - 263.90
+        - 100
+      * - Goal Task
+        - 79.00% (79/100)
+        - 1,775,835.65
+        - 769.18
+        - 93
+      * - Goal Swap
+        - 90.00% (90/100)
+        - 1,951,382.73
+        - 861.88
+        - 100
+      * - Long Task
+        - 60.00% (60/100)
+        - 3,345,833.40
+        - 1,387.30
+        - 100
+      * - Long Swap
+        - 54.00% (54/100)
+        - 3,621,965.83
+        - 1,515.42
+        - 100
+      * - Overall
+        - 82.88% (663/800)
+        - 1,791,802.63
+        - 781.98
+        - 786
