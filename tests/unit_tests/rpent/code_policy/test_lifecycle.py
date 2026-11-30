@@ -100,11 +100,15 @@ def test_default_code_prompt_and_dispatch_without_model(tmp_path, monkeypatch):
     def native_status() -> ToolResult:
         return ToolResult(data={"ready": True})
 
+    @tool(name="3d-dock__read-status", readonly=True)
+    def dock_status() -> ToolResult:
+        return ToolResult(data={"ready": True})
+
     @tool(readonly=True, requires_action_model=True)
     def use_model() -> ToolResult:
         pytest.fail("A disabled model tool was executed")
 
-    robot.add_tools((native_status, use_model))
+    robot.add_tools((native_status, dock_status, use_model))
     args = Namespace(
         policy_mode="code", code_timeout_s=10, code_max_calls=4, no_images=False
     )
@@ -119,8 +123,14 @@ def test_default_code_prompt_and_dispatch_without_model(tmp_path, monkeypatch):
         assert "persistent Python session" in prompt
         assert "robo.native_status" in prompt
         assert "Use direct tools." not in prompt and "robo.use_model" not in prompt
+        external_call = "getattr(robo, '3d-dock__read-status')"
+        assert f"{external_call}(**arguments)" in prompt
         assert (
-            _run(policy, 'print(robo.native_status()["ready"])')["stdout"] == "True\n"
+            _run(
+                policy,
+                f'print(robo.native_status()["ready"], {external_call}()["ready"])',
+            )["stdout"]
+            == "True True\n"
         )
         assert _run(policy, "robo.use_model()")["exception"]["type"] == "AttributeError"
         assert robot.execute_tool("use_model", {}).is_error

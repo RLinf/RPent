@@ -115,6 +115,8 @@ Python worker 启动失败时，先查看 ``worker.stderr.log`` 里的沙箱报�
 
 执行结果可以附带机器人工具返回的图像。用 ``--no-images`` 关闭图像回复。
 
+外部 MCP 工具名含连字符或以数字开头时，用 ``getattr(robo, name)`` 获取工具。例如，无需参数的 ``3d-dock__read-status`` 可用 ``getattr(robo, "3d-dock__read-status")()`` 调用。各工具支持的关键字参数见工具列表。
+
 后续代码片段可以复用 Python 变量。超时或取消会清空变量，并等待正在运行的机器人工具退出后再返回。已执行的动作仍然生效，继续前先检查机器人状态。
 
 LIBERO-PRO 评测结果

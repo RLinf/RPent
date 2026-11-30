@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import keyword
 from collections.abc import Iterable
 
 from rpent.prompt.utils import PromptNode
@@ -25,10 +26,10 @@ from rpent.utils.templates import substitute
 
 CONTROL = """
 Use `python(code)` to run code in a persistent Python session, like a notebook.
-The `robo` object exposes registered tools as methods with keyword arguments:
-`result = robo.<tool_name>(argument=value)`. Variables, functions and imports
-persist between cells. Import math or numpy when needed. Only the tools in the
-API reference are available; there are no additional robot properties or aliases.
+Call the registered tools on `robo` with keyword arguments. Use the syntax
+shown in the API reference, which uses `getattr` for names that need quoting.
+Variables, functions and imports persist between cells. Import math or numpy
+when needed.
 
 Calls return the original dictionaries, including error fields and observation
 envelopes. A state-changing result may contain both the observation and the action
@@ -84,8 +85,13 @@ def code_policy_api_reference(tools: Iterable[Tool]) -> str:
     """Describe the registered robot methods available to Python cells."""
     entries = []
     for declaration in tools:
+        name = declaration.name
+        if name.isascii() and name.isidentifier() and not keyword.iskeyword(name):
+            method = f"robo.{name}"
+        else:
+            method = f"getattr(robo, {name!r})"
         entries.append(
-            f"### robo.{declaration.name}(**arguments)\n"
+            f"### {method}(**arguments)\n"
             f"{declaration.description}\n"
             + json.dumps(substitute(declaration.input_schema), ensure_ascii=False)
         )

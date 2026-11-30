@@ -155,6 +155,11 @@ Codex shell permissions are configured separately with ``--codex-sandbox``.
 The cell reply can include images from a robot tool. Use ``--no-images``
 to omit them.
 
+Use ``getattr(robo, name)`` for external MCP tool names with hyphens or
+a leading digit. For a no-argument tool named ``3d-dock__read-status``,
+call ``getattr(robo, "3d-dock__read-status")()``. The tool reference lists
+the keyword arguments for each tool.
+
 Python variables carry over between cells. A timeout or cancellation discards
 them and waits for any active robot call to exit before returning. Check the
 robot state before continuing because completed actions remain in effect.
