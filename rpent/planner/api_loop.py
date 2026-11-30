@@ -359,17 +359,13 @@ class _HarnessToolkit(FunctionToolset):
                 ) -> dict[str, Any]:
                     with self.capture.tool(ctx) if self.capture else nullcontext():
                         result = await self.execute("finish", arguments, ctx)
-                        if (
-                            finish_payload(
-                                "finish", result.data, is_error=result.is_error
-                            )
-                            is None
-                        ):
+                        verdict = finish_payload("finish", result.data)
+                        if verdict is None:
                             raise ModelRetry(self._text(result))
-                        self.finish_result = result.to_dict()
+                        self.finish_result = verdict
                         if self.capture is not None:
-                            self.capture.feedback(ctx, "json", self.finish_result)
-                        return self.finish_result
+                            self.capture.feedback(ctx, "json", verdict)
+                        return verdict
 
                 self.output_types.append(
                     ToolOutput(
@@ -461,8 +457,6 @@ class _HarnessToolkit(FunctionToolset):
             self.stopping.set()
             raise
         self._record_result(name, ctx, self._text(result))
-        if verdict := finish_payload(name, result.data, is_error=result.is_error):
-            self.finish_result = self.finish_result or verdict
         if self.stopping.is_set():
             # End inside CallToolsNode so the SDK records an interrupted batch
             # before it can consume queued messages in the next request node.
@@ -500,6 +494,8 @@ class _HarnessToolkit(FunctionToolset):
         """Return native multimodal content for an ordinary tool."""
         with self.capture.tool(ctx) if self.capture else nullcontext():
             result = await self.execute(name, arguments, ctx)
+            if verdict := finish_payload(name, result.data):
+                self.finish_result = self.finish_result or verdict
             content: list[str | BinaryContent] = [result.to_text()]
             for image in result.images:
                 content.append(

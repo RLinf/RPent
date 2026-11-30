@@ -48,6 +48,9 @@ class CodePolicyTools(Toolkit):
     external stop waits for ``resume_calls``.
     """
 
+    # The borrowed toolkit captures observations for each robot call.
+    _capture_observations = False
+
     def __init__(
         self,
         toolkit: Toolkit,
@@ -98,9 +101,8 @@ class CodePolicyTools(Toolkit):
             if declaration.name in OPERATOR_TOOLS:
                 self.add_tool(
                     replace(
-                        declaration.with_handler(
-                            partial(self._request_operator, declaration.name)
-                        ),
+                        declaration,
+                        handler=partial(self._request_operator, declaration.name),
                         readonly=False,
                     )
                 )
@@ -151,18 +153,6 @@ class CodePolicyTools(Toolkit):
     def _request_operator(self, name: str, **arguments: Any) -> ToolResult:
         result = self._toolkit.execute_tool(name, arguments)
         return result if self._include_images else ToolResult(data=result.data)
-
-    def _capture_state(
-        self,
-        name: str,
-        input_dict: dict[str, Any],
-        native: ToolResult,
-        elapsed_s: float,
-        *,
-        preserve_result: bool,
-    ) -> ToolResult:
-        # Each primitive already captures and publishes its own observation.
-        return native
 
     def _dispatch(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         with self._scheduler.condition:
@@ -278,9 +268,7 @@ class CodePolicyTools(Toolkit):
         self._resume(external=True)
 
     def _resume(self, *, external: bool) -> None:
-        with self._scheduler.condition:
-            calls = [*self._scheduler.pending, *self._scheduler.active]
-        self._scheduler.wait(calls)
+        self.wait_for_calls()
         with self._scheduler.condition:
             if (
                 self._stop is None
