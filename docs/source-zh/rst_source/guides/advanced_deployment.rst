@@ -7,6 +7,8 @@
 
 Dashboard Session 不支持 ``--env-endpoint``，因为每个 TaskRun 都需要使用新的环境服务；Dashboard 模式仍可使用 ``--am-endpoint`` 和 ``--sam3-endpoint``。
 
+.. _remote-libero-environment:
+
 LIBERO 环境服务
 ---------------
 
@@ -171,6 +173,19 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 用 PyRUA 连接远程服务
 ------------------------
 
-在运行 RPent 的主机上安装 Bubblewrap。通过终端运行时，在上文连接 RPent 的命令中加上 ``--policy-mode code``。在 LIBERO 中使用 ``--no-am`` 时，连接与任务套件匹配的标准 LIBERO 环境，并省略 ``--am-endpoint``。
+PyRUA 的 Python worker 在运行 RPent 的主机上启动沙箱，因此在这台主机上安装 Bubblewrap。用下面的命令在 PyRUA 模式下运行 LIBERO-PRO 任务，服务地址和端口沿用上文连接 RPent 的配置。
 
-使用 LIBERO Dashboard 时，在启动命令中加上 ``--policy-mode code``。Dashboard 为每项任务启动独立的仿真环境，可用 ``--am-endpoint`` 和 ``--sam3-endpoint`` 复用远程模型服务。运行要求和支持的配置见 :doc:`pyrua`。
+.. code-block:: bash
+
+   rpent --robot libero --libero-type pro --max-episode-steps 10000 \
+     --suite libero_object_swap --task 2 --seed 0 \
+     --env-endpoint http://ENV_HOST:ENV_PORT \
+     --am-endpoint http://VLA_HOST:VLA_PORT \
+     --sam3-endpoint http://SAM3_HOST:SAM3_PORT \
+     --planner claude_code --model claude-opus-4-8 --policy-mode code
+
+要试跑无动作模型的 LIBERO 任务，请在标准 LIBERO 的 Python 环境中运行 :ref:`remote-libero-environment` 一节的启动命令。设置 ``LIBERO_TYPE=standard`` 和 ``--suite libero_object --task 0 --seed 0``。
+
+在运行 RPent 的主机上，给客户端命令加上 ``--policy-mode code --no-am``，把版本改为 ``--libero-type standard``，省略 ``--am-endpoint``。套件、任务、种子和最大步数与服务端一致。保留 ``--sam3-endpoint`` 以连接远程 SAM3。
+
+使用 LIBERO Dashboard 时，在启动命令中加上 ``--policy-mode code``。Dashboard 为每项任务启动独立的仿真环境，因此省略 ``--env-endpoint``。用 ``--am-endpoint`` 和 ``--sam3-endpoint`` 复用远程模型服务。运行要求和支持的配置见 :doc:`pyrua`。

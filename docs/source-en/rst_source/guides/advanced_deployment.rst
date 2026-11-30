@@ -15,6 +15,8 @@ Dashboard Sessions do not support ``--env-endpoint`` because every TaskRun
 uses a fresh environment service. ``--am-endpoint`` and ``--sam3-endpoint``
 remain available in Dashboard mode.
 
+.. _remote-libero-environment:
+
 LIBERO Environment Service
 --------------------------
 
@@ -224,12 +226,29 @@ Open ``http://127.0.0.1:8000`` in your local browser. Keep the SSH connection an
 Run PyRUA with Remote Services
 ------------------------------
 
-Install Bubblewrap on the host that runs RPent. For a terminal run, add
-``--policy-mode code`` to the command in *Connect RPent*. When using
-``--no-am`` with LIBERO, connect to a standard LIBERO environment that
-matches the selected suite and omit ``--am-endpoint``.
+PyRUA runs its sandboxed Python worker on the RPent host, so install
+Bubblewrap there. To run the LIBERO-PRO task in PyRUA Mode, use the same
+endpoint addresses and ports as in *Connect RPent*.
+
+.. code-block:: bash
+
+   rpent --robot libero --libero-type pro --max-episode-steps 10000 \
+     --suite libero_object_swap --task 2 --seed 0 \
+     --env-endpoint http://ENV_HOST:ENV_PORT \
+     --am-endpoint http://VLA_HOST:VLA_PORT \
+     --sam3-endpoint http://SAM3_HOST:SAM3_PORT \
+     --planner claude_code --model claude-opus-4-8 --policy-mode code
+
+To try PyRUA without an action model, run the command in
+:ref:`remote-libero-environment` in the standard LIBERO Python environment. Set
+``LIBERO_TYPE=standard`` and use ``--suite libero_object --task 0 --seed 0``.
+On the RPent host, add ``--policy-mode code --no-am``, set
+``--libero-type standard``, and omit ``--am-endpoint``. Use the same suite,
+task, seed, and step limit as the environment service. Keep
+``--sam3-endpoint`` to connect to the remote SAM3 service.
 
 For the LIBERO Dashboard, add ``--policy-mode code`` to its launch command.
-The Dashboard starts a fresh environment for each task. Use
-``--am-endpoint`` and ``--sam3-endpoint`` to reuse remote model services.
+Omit ``--env-endpoint`` because the Dashboard starts a fresh environment
+for each task. Pass ``--am-endpoint`` and ``--sam3-endpoint`` to reuse remote
+model services.
 See :doc:`pyrua` for prerequisites and supported configurations.

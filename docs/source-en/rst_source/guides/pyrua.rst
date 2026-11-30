@@ -3,18 +3,23 @@
 PyRUA Mode
 ==========
 
-Use PyRUA Mode to let the planner group robot actions in Python and choose
-the next action based on tool results. RPent saves the code and tool calls
-so you can inspect how the task ran.
+PyRUA Mode lets the planner use robot tool results to make further calls
+within the same Python cell. In the default ``tools`` mode, tool results
+return to the planner between model turns.
+
+For the research on composing robot primitives in Python and selecting which
+observations to return to the planner, see the
+`PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
 Run a Task
 ----------
 
-Use Linux with user namespaces enabled and Bubblewrap (``bwrap``) installed.
-On Ubuntu, run ``sudo apt install bubblewrap``. Complete steps 1 and 2 of
-:doc:`../get_started/quickstart` to install LIBERO-PRO and download its assets
-and checkpoints. Set up :ref:`Codex <planner-codex>` and check your connection
-with ``rpent-check-llm --planner codex``.
+- Use Linux with user namespaces enabled.
+- Install Bubblewrap (``bwrap``). On Ubuntu, run ``sudo apt install bubblewrap``.
+- Complete steps 1 and 2 of :doc:`../get_started/quickstart` to install
+  LIBERO-PRO and download its assets and checkpoints.
+- Set up :ref:`Codex <planner-codex>` and check the connection with
+  ``rpent-check-llm --planner codex``.
 
 Run LIBERO-PRO Object Swap task 2 with seed 0. The
 ``--policy-mode code`` option enables PyRUA Mode.
@@ -28,22 +33,30 @@ Run LIBERO-PRO Object Swap task 2 with seed 0. The
 
 After the run, open ``./runs/pyrua/``. The ``environment_success`` field
 in ``transcript_*.json`` reports whether LIBERO marked the task successful.
-See :ref:`pyrua-run-records` for the code and tool logs.
+Use a new ``--output-dir`` each time you rerun either example on this page.
+See :ref:`pyrua-run-records` for the code and tool logs, and
+:ref:`pyrua-troubleshooting` if the worker fails to start.
 
-Use ``api``, ``claude_code``, ``codex``, or ``gemini_cli`` in the CLI or
+Use ``api``, ``claude_code``, ``codex``, ``gemini_cli``, or ``opencode`` in the CLI or
 :doc:`Dashboard <dashboard>`. Pass ``--policy-mode code`` when starting the
-Dashboard. Set ``--policy-mode tools`` to use
-``--planner flash``, ``--explore``, or task memory. See :doc:`cli` for options.
+Dashboard. Code mode rejects ``--planner flash`` and ``--explore`` and
+disables task memory and recipe export (``*_recipe.jsonl``). Use
+``--policy-mode tools`` for those features. See :doc:`cli` for options.
 
 Run Without an Action Model
 ---------------------------
 
-Add ``--no-am`` to use the robot's native controls with action model services
-and tools disabled. For the example below, set up
-:doc:`standard LIBERO <../simulators/libero>` in a separate Python environment
-from LIBERO-PRO. Activate it, use the Codex configuration above, and set
-``SAM3_CHECKPOINT_PATH`` for a local SAM3 service or pass
-``--sam3-endpoint`` to reuse one. The example uses only the SAM3 checkpoint.
+Add ``--no-am`` to skip the action model for this run. The planner can use
+the robot's native controls. With LIBERO, ``--no-am`` requires
+``--libero-type standard``. Using ``pro`` or ``plus`` raises a startup error.
+
+The ``robot-libero`` component from the quickstart includes standard LIBERO
+and LIBERO-PRO. Keep that environment active and reuse the Codex
+configuration above. See :doc:`../simulators/libero` for setup details.
+
+SAM3 is the only checkpoint this example uses because ``--no-am`` skips
+the action model. Set ``SAM3_CHECKPOINT_PATH`` to start SAM3 locally, or
+pass ``--sam3-endpoint`` to connect to an existing service.
 
 .. code-block:: bash
 
@@ -52,12 +65,14 @@ from LIBERO-PRO. Activate it, use the Codex configuration above, and set
      --planner codex \
      --policy-mode code --no-am --output-dir ./runs/pyrua-no-am
 
-Check ``./runs/pyrua-no-am/code_policy/calls.jsonl`` for motion and gripper
-calls. Standard LIBERO action replies omit images in this mode. Look for
-``view_env_state`` in the call log to see when the planner requested images.
+Check ``environment_success`` in ``./runs/pyrua-no-am/transcript_*.json`` for
+LIBERO's task result. Open ``./runs/pyrua-no-am/code_policy/calls.jsonl`` to
+review motion and gripper calls. Standard LIBERO action replies omit images
+in this mode, so the planner calls ``view_env_state`` when it needs a fresh
+observation. Those calls appear in the same log.
 
-These robots and simulators also support both flags. Follow the linked guides
-for environment, perception, and operator setup.
+These robots and simulators also support ``--policy-mode code --no-am``.
+Follow the linked guides for environment, perception, and operator setup.
 
 .. list-table::
    :header-rows: 1
@@ -66,7 +81,7 @@ for environment, perception, and operator setup.
      - Control available with ``--no-am``
    * - :doc:`RoboDojo <../simulators/robodojo>`
      - Native ARX-X5 controls.
-   * - :doc:`RoboCasa <../simulators/robocasa>` and :doc:`RoboTwin <../simulators/robotwin>`
+   * - :doc:`RoboCasa365 <../simulators/robocasa>` and :doc:`RoboTwin <../simulators/robotwin>`
      - Scripted motion and gripper tools.
    * - :doc:`RoboLab <../simulators/robolab>`
      - Native DROID actions.
@@ -75,8 +90,16 @@ for environment, perception, and operator setup.
    * - :doc:`Franka <../real_world_robots/franka>`, :doc:`Dual Franka <../real_world_robots/dual_franka>` and :doc:`YAM <../real_world_robots/yam>`
      - Native motion and gripper tools with the backend's operator controls.
 
-Task 1 on both Franka and Dual Franka requires an action model. Use task 0
-to check native motion and gripper control with ``--no-am``.
+.. warning::
+
+   Before running hardware, read the safety and emergency-stop instructions in
+   the linked robot guide. Use the hardware emergency stop when motion must
+   stop immediately.
+
+On Franka, Dual Franka, and YAM, use task 0 to verify native motion and
+gripper control with ``--no-am``. Task 1 on Franka and Dual Franka rejects
+``--no-am`` at startup. The CLI accepts the flag for Dual Franka task 2 and
+YAM tasks 1–2. Their robot guides specify VLA for those sorting tasks.
 
 .. _pyrua-run-records:
 
@@ -84,8 +107,6 @@ Inspect a Run
 -------------
 
 Open ``code_policy/`` under the directory set by ``--output-dir``.
-If PyRUA fails to start, check ``bwrap``, user namespaces, and any
-diagnostics in ``worker.stderr.log``.
 
 .. list-table::
    :header-rows: 1
@@ -101,28 +122,38 @@ diagnostics in ``worker.stderr.log``.
    * - ``scratch/``
      - Files written by Python cells during the session.
 
-.. _how-code-execution-works:
+.. _pyrua-troubleshooting:
 
-Adjust Run Limits
------------------
+Troubleshoot a Run
+------------------
+
+If the Python worker fails to start, check ``worker.stderr.log``. Run
+``bwrap --ro-bind / / true`` on the RPent host to check whether Bubblewrap
+can start a sandbox with the host's user namespace settings.
+
+If a cell times out or exceeds the call limit, check its ``cell_*.json``
+for the error. Adjust ``--code-timeout-s`` or ``--code-max-calls`` for the
+next run if the cell needs more time or calls.
+
+Run Limits and Sandbox
+----------------------
 
 Each cell has 120 seconds, including tool calls, and up to 100 robot calls
 by default. Change the limits with ``--code-timeout-s`` and
 ``--code-max-calls``. A call beyond the limit raises a Python error.
+The task budget set by ``--max-turns`` counts planner calls to the Python
+and operator tools. Robot calls made inside a cell count against that
+cell's call limit.
 Time spent waiting for an operator's scene reset or verdict is outside
 the cell timeout.
 
 Python cells can use the standard library and NumPy and write to ``scratch/``.
-The sandbox isolates cells from the host workspace and network. Codex shell
-permissions use the separate ``--codex-sandbox`` setting.
+Bubblewrap isolates the Python worker from the host workspace and network.
+Codex shell permissions are configured separately with ``--codex-sandbox``.
 
 Python variables carry over between cells. A timeout or cancellation clears
-them, while completed robot actions remain in effect. Check the current robot
+them. Completed robot actions remain in effect, so check the current robot
 state before continuing.
-
-.. warning::
-
-   Use the robot's hardware emergency stop when motion must stop immediately.
 
 LIBERO-PRO Evaluation
 ---------------------
@@ -130,21 +161,27 @@ LIBERO-PRO Evaluation
 PyRUA Mode succeeded in 663 of 800 LIBERO-PRO episodes (82.88%).
 The evaluation covered Spatial, Object, Goal, and
 Long, with task and swap suites, tasks 0–9, and seeds 1–10 in each suite.
-An episode counts as a success when LIBERO reports ``environment_success`` as
-``true`` in the transcript. The success rate includes all
-800 cases in the denominator. Failed and incomplete cases, including timeouts,
-count as failures. See :doc:`Performance <../leaderboard/performance>`.
+Only the final attempt of each episode counts. The success rate uses all 800
+episodes and counts an episode as successful when LIBERO records
+``environment_success`` as ``true`` in the transcript. Failed and incomplete
+episodes, including timeouts, count as failures. See
+:doc:`Performance <../leaderboard/performance>`.
 
 Mean time and mean total tokens per episode use the 786 complete final
 records, including 663 successes and 123 failures. The 14 timeouts are
 excluded from both means. Elapsed time excludes service startup and includes
-run cleanup. For retried episodes, only the final attempt counts. Input tokens
-include cached input. See :doc:`Time & Token Costs <../leaderboard/time-token-costs>`.
+run cleanup. Input tokens include cached input. See
+:doc:`Time & Token Costs <../leaderboard/time-token-costs>`.
 
 The evaluation used the API planner with DeepSeek V4.1 Flash
-(``deepseek-v4.1-flash-1017``), high reasoning effort, Pi0.5 for action
-execution, and no task memory. Runs allowed up to 100 planner turns;
-each Python cell allowed 120 seconds and 100 robot tool calls.
+(``deepseek-v4.1-flash-1017``), high reasoning effort, the frozen
+``RLinf-Pi05-LIBERO-130-fullshot-SFT`` Pi0.5 checkpoint, and no task memory.
+Runs allowed up to 100 planner turns.
+Each Python cell allowed 120 seconds and 100 robot tool calls.
+
+An exact rerun also requires the original RPent revision, Pi0.5 checkpoint
+revision, and episode timeout. Use the per-episode records to verify the
+aggregates.
 
 .. list-table:: PyRUA evaluation on LIBERO-PRO (800 cases)
    :header-rows: 1
@@ -153,7 +190,7 @@ each Python cell allowed 120 seconds and 100 robot tool calls.
      - Success Rate (successes/cases)
      - Mean Total Tokens (input + output)
      - Mean Time (s)
-     - Time & Token Samples
+     - Complete Records Excluding Timeouts
    * - Spatial Task
      - 95.00% (95/100)
      - 1,104,045.70
@@ -199,3 +236,21 @@ each Python cell allowed 120 seconds and 100 robot tool calls.
      - 1,791,802.63
      - 781.98
      - 786
+
+Citation
+--------
+
+.. code-block:: bibtex
+
+   @misc{si2026fewertokensbetteraction,
+     title={{Fewer Tokens, Better Action: GPT-6 Astra Robot Agents with 14\% Higher Success Rate but 65\% Fewer Tokens}},
+     author={Ruiyang Si and Jianxin Bi and Shunyu Yang and Rui Ni and Wenbo Huang and
+             Qiang Wang and Shulong Jiang and Yintianrun Zhang and Feixiang Ruan and
+             Kewei Zhang and Duomin Wang and Xiuyu Li and Haiwen Feng and Zhen Dong and
+             Daquan Zhou},
+     year={2026},
+     eprint={2610.01939},
+     archivePrefix={arXiv},
+     primaryClass={cs.CV},
+     url={https://arxiv.org/abs/2610.01939}
+   }

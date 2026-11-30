@@ -47,13 +47,13 @@ RPent is built for four kinds of users:
 
 ## What's NEW!
 
+- [2026/11] 🔥 In PyRUA Mode, the planner groups robot actions in Python. Inspect the saved code and tool calls after the run. See the [PyRUA guide](https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html).
 - [2026/11] 🔥 Replaced per-robot `pyproject.toml` extras with per-component environment installation and diagnostics via `./rpent-install.sh` (`rpent-install`). See the [installation & migration guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html).
 - [2026/11] 🔥 Fixed an issue that caused the API planner to underperform. With DeepSeek V4.1 Flash, the API planner achieved a success rate of **65.6% (164/250)** on RoboTwin C2R. See the [Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html).
 - [2026/11] 🔥 RPent supports Embodied First Exam (EFE) tasks through Harbor, with Skills or the task's native actions. See the [EFE guide](https://rpent.readthedocs.io/en/latest/rst_source/simulators/efe.html).
 - [2026/11] 🔥 Added an [embodied RGB-D toolkit](https://rpent.readthedocs.io/en/latest/rst_source/toolkits/rgbd.html) for reading 3D coordinates, segmenting objects, and measuring object parts from recorded camera views.
 - [2026/11] 🔥 RPent supports external MCP tools through `--mcp-config`, exposing third-party Streamable HTTP servers across all online planners. See the [external MCP guide](https://rpent.readthedocs.io/en/latest/rst_source/toolkits/mcp.html).
 - [2026/11] 🔥 Added the data flywheel. Supervised fine-tuning of the VLA on successful trajectories collected with the flywheel raised RPent's task success rate on RoboTwin from 48% to 72%, a gain of **24 percentage points**. See the [user guide](https://rpent.readthedocs.io/en/latest/rst_source/guides/flywheel.html).
-- [2026/11] 🔥 In PyRUA Mode, the planner groups robot actions in Python. Inspect the saved code and tool calls after the run. See the [PyRUA guide](https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html).
 - [2026/10] 🔥 Added an optional APXInf VLA endpoint. See the [deployment guide](https://rpent.readthedocs.io/en/latest/rst_source/guides/advanced_deployment.html#apxinf-vla-service-optional).
 - [2026/09] 🔥 Added the interactive RPent Leaderboard for LIBERO, LIBERO-PRO, RoboCasa365, and RoboTwin, with model comparisons and suite-level results. Explore the [Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html).
 - [2026/09] 🔥 RPent supports Franka single-arm and dual-arm real-robot extensions. Doc: [Franka](https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/franka.html) · [Dual Franka](https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/dual_franka.html).
@@ -238,6 +238,23 @@ If you find **RPent** or **Harness VLA** helpful, please cite the paper:
   journal={arXiv preprint arXiv:2607.08448},
   year={2026},
   url={https://arxiv.org/abs/2607.08448}
+}
+```
+
+If you use PyRUA Mode in your research, cite the [PyRUA-Lean paper](https://arxiv.org/abs/2610.01939).
+
+```bibtex
+@misc{si2026fewertokensbetteraction,
+  title={{Fewer Tokens, Better Action: GPT-6 Astra Robot Agents with 14\% Higher Success Rate but 65\% Fewer Tokens}},
+  author={Ruiyang Si and Jianxin Bi and Shunyu Yang and Rui Ni and Wenbo Huang and
+          Qiang Wang and Shulong Jiang and Yintianrun Zhang and Feixiang Ruan and
+          Kewei Zhang and Duomin Wang and Xiuyu Li and Haiwen Feng and Zhen Dong and
+          Daquan Zhou},
+  year={2026},
+  eprint={2610.01939},
+  archivePrefix={arXiv},
+  primaryClass={cs.CV},
+  url={https://arxiv.org/abs/2610.01939}
 }
 ```
 

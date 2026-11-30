@@ -39,7 +39,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Set to ``code`` to let the planner call robot tools from Python. See :doc:`pyrua` for setup and supported planners.
    * - ``--no-am``
      - ``false``
-     - Disable action model services and tools with ``--policy-mode code``. See :doc:`pyrua` for supported robots and simulators.
+     - Skip the action model for this run and expose only tools that work without it. Requires ``--policy-mode code``. Passing ``--no-am`` alone raises an error. See :doc:`pyrua` for supported robots and simulators.
    * - ``--code-timeout-s``
      - ``120``
      - Time limit in seconds per Python cell, including robot tool calls.
