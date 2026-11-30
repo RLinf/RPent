@@ -53,10 +53,14 @@ def user_prompt(
 ) -> PromptNode:
     variables = variables or {}
     is_uniwam = variables.get("policy_backend") == "uniwam"
+    rgbd = (
+        {"RGB-D TOOLS": user_parts.RGBD_TOOLS} if variables.get("generic_tools") else {}
+    )
     if variables.get("policy_kind") == "wam" and not is_uniwam:
         return {
             "TASK": user_parts.WAM_TASK,
             "MEMORY": user_parts.WAM_MEMORY,
+            **rgbd,
         }
     checkpoint = (
         "UniWAM RoboTwin history-flow"
@@ -69,7 +73,7 @@ def user_prompt(
     }
     if variables.get("mode", "eval") == "explore":
         prompt["EXPLORE MODE"] = explore_parts.USER_MODE
-    return prompt
+    return {**prompt, **rgbd}
 
 
 __all__ = ["system_prompt", "user_prompt"]

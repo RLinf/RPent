@@ -29,3 +29,8 @@ WAM_TASK = (
 )
 
 WAM_MEMORY = "Local memory directory: {{memory_dir}}."
+
+RGBD_TOOLS = """Use back_project to read pixels or a box on a recorded head,
+left_wrist, or right_wrist image. Pass the camera, step, and the image's
+[height, width]. For segment, give either a text prompt or one [row, col]
+point with image_shape. Check the returned mask overlay before using world_xyz."""
