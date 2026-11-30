@@ -1495,25 +1495,16 @@ def test_reasoning_effort_reaches_openai_chat_request_body(tmp_path, effort):
     ]
 
 
-def test_api_executes_readonly_calls_concurrently(tmp_path, monkeypatch):
+def test_api_executes_readonly_calls_concurrently(tmp_path):
     from weakref import ref
 
     from rpent.session.env_capture import current_tool_call
-    from rpent.session.planner_capture import CapturingModel
 
     events = Events()
     toolkit = capturing_toolkit(tmp_path, events)
     rendezvous = threading.Barrier(2)
     completed = []
     captures = []
-    capture_model = None
-
-    def track_capture(*args, **kwargs):
-        nonlocal capture_model
-        capture_model = CapturingModel(*args, **kwargs)
-        return capture_model
-
-    monkeypatch.setattr("rpent.planner.api_loop.CapturingModel", track_capture)
 
     @declare_tool(readonly=True)
     def sense(label: str) -> ToolResult:
@@ -1533,17 +1524,19 @@ def test_api_executes_readonly_calls_concurrently(tmp_path, monkeypatch):
                 "sense", {"label": "right"}, 1
             )
         else:
-            # Workers can still hold their thread-local context after returning
-            # a result. The planner itself must drop both calls by this request.
-            assert not capture_model.calls
+            assert current_tool_call.get() is None
+            assert [
+                call.status for call in toolkit.state.planner_records()[0].tool_calls
+            ] == ["completed", "completed"]
             yield finish()
 
     result, _, _ = solve(
         tmp_path, FunctionModel(stream_function=stream), toolkit, events
     )
     assert result.error is None
-    assert sorted(completed) == ["left", "right"]
+    # Worker completion can precede context release; solve() joins the executor.
     assert all(capture() is None for capture in captures)
+    assert sorted(completed) == ["left", "right"]
     calls = toolkit.state.planner_records()[0].tool_calls
     assert [c.raw_result.data["data"]["label"] for c in calls] == ["left", "right"]
     assert all(c.status == "completed" for c in calls)
