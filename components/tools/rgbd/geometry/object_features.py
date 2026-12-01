@@ -56,40 +56,10 @@ class _ObjectRegion:
             ]
         offsets = (points - origin) @ normal
         fit = fit_circle(points - np.outer(offsets, normal), options)
-        if not fit.parameters:
-            return fit
-
-        fit.parameters["normal"] = normal.tolist()
-        radius = fit.parameters["radius"]
-        fit.quality["radius"] = radius
-        # Only actual image borders can touch the mask inside the padded crop.
-        border = np.zeros_like(on_plane)
-        border[[0, -1], :] = border[:, [0, -1]] = True
-        if np.any(self.mask & border):
-            center = np.asarray(fit.parameters["center"])
-            distances = np.linalg.norm(self.world[on_plane & border] - center, axis=1)
-            clipped = np.any(distances <= radius + options.distance_threshold_m)
-            if np.any(self.mask & border & ~self.valid):
-                # A depth gap at the image edge may belong to the rim or to a handle.
-                clipped |= not self._circle_inside_image(center, normal, radius)
-            if clipped:
-                fit.warn("circular_boundary_at_image_border")
+        if fit.parameters:
+            fit.parameters["normal"] = normal.tolist()
+            fit.quality["radius"] = fit.parameters["radius"]
         return fit
-
-    def _circle_inside_image(self, center, normal, radius) -> bool:
-        obs = self.observation
-        if obs.intrinsics is None:
-            return False
-        height, width = obs.valid_mask.shape
-        x, y, z = obs.intrinsics
-        inward = np.stack((x, (width - 1) * z - x, y, (height - 1) * z - y))
-        rotation = obs.camera_to_world[:3, :3]
-        center_camera = (center - obs.camera_to_world[:3, 3]) @ rotation
-        normal_camera = normal @ rotation
-        # The full circle must clear each image-edge plane. Its extent toward
-        # that plane is the radius times the length of the in-plane direction.
-        extent = radius * np.linalg.norm(np.cross(inward, normal_camera), axis=1)
-        return bool(np.all(inward @ center_camera > extent))
 
 
 def _ring_center(region: _ObjectRegion, options: FitOptions) -> ShapeFit:

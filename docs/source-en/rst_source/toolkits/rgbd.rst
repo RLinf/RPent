@@ -36,10 +36,10 @@ Measure a Rim Center
 ~~~~~~~~~~~~~~~~~~~~
 
 Pass ``["ring_center"]`` in ``required_geometry``. The center lies in the plane of
-the lip. Keep the rim inside the image. By default, valid depth samples on the
-fitted circle must span at least 225°. The interior can have missing depth.
-To measure the height of a recessed plate surface, use ``back_project`` on a
-pixel on that surface.
+the lip. The fit can use the measured arc when part of the rim is outside the
+image or lacks depth. By default, valid depth samples on the fitted circle must
+span at least 225°. The interior can have missing depth. To measure the height
+of a recessed plate surface, use ``back_project`` on a pixel on that surface.
 
 Rim Center Accuracy
 ~~~~~~~~~~~~~~~~~~~
@@ -81,9 +81,8 @@ identifies it, such as its color or location.
 
 Check the highlighted object in the returned overlay before using its center.
 An accepted fit returns ``usable``, or ``warning`` if object selection was
-ambiguous. If the rim is clipped by the image edge or the fit fails its quality
-checks, the tool returns ``insufficient_evidence`` with a reason and omits the
-coordinates.
+ambiguous. If the fit fails its quality checks, the tool returns
+``insufficient_evidence`` with a reason and omits the coordinates.
 
 Integrate on a Robot
 --------------------

@@ -76,7 +76,7 @@ localization sweep):**
   probes it locked onto a look-alike hundreds of pixels away. **NEVER let the
   wrist freely re-identify a non-basket target.**
 
-With `geometry` enabled, measure an upper circular rim that fits inside the
+With `geometry` enabled, fit the measured arc of an upper circular rim in the
 recorded agentview frame. Leave its center unresolved if the fit fails. For
 manual localization with the default toolset, follow the current run's
 perception algorithm.
