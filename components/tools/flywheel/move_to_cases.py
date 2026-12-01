@@ -477,9 +477,11 @@ def export_move_to_cases(
     return document
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser(
+    prog: str = "rpent-flywheel tool-cases move_to",
+) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python -m components.tools.flywheel.move_to_cases",
+        prog=prog,
         description=(
             "Recursively scan recorded trajectories and export move_to bad cases "
             "(plus optional regression samples) for replay evaluation."
@@ -523,9 +525,13 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    prog: str = "rpent-flywheel tool-cases move_to",
+) -> int:
     """Export ``move_to`` cases from trajectories and print the summary."""
-    args = _build_parser().parse_args(argv)
+    args = _build_parser(prog=prog).parse_args(argv)
     document = export_move_to_cases(
         args.input_root,
         args.output,

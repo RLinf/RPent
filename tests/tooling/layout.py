@@ -20,9 +20,10 @@ Rules enforced against the current tree:
   declares a valid ``component.toml``, and package groups carry ``__init__.py``.
 - Layer import direction is ``rpent`` ← ``components/sim`` ← ``components/models``
   ← ``robots``. Core ``rpent/`` never imports concrete robots, simulators, models,
-  or tools (except ``rpent/cli/flywheel.py``). Tools depend only on ``rpent`` and
-  model clients. Sibling imports across robots require an explicit ``imports``
-  declaration in ``component.toml``; sibling model/sim/tool imports are forbidden.
+  or tools (except CLI entry shims in ``CORE_TOOL_ENTRY_POINTS``). Tools depend
+  only on ``rpent`` and model clients. Sibling imports across robots require an
+  explicit ``imports`` declaration in ``component.toml``; sibling model/sim/tool
+  imports are forbidden.
 - ``robots/<name>/__init__.py`` stays lazy so robot discovery works without
   optional robot dependencies; ``components/models/<name>/__init__.py`` avoids
   eager runtime imports.
@@ -49,7 +50,7 @@ GROUP_PACKAGES = (
     "components/tools",
 )
 COMPONENT_MODULE_KINDS = {"sim": "sim", "models": "model", "tools": "tool"}
-CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
+CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py", "rpent/cli/tool_eval.py"})
 SHARED_TOOL_MODULES = frozenset({"evaluation"})
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
 

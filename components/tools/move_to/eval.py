@@ -277,68 +277,6 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
         )
 
 
-def default_move_to_cases(
-    spec: MoveToSpec,
-    *,
-    include_unreachable: bool = False,
-) -> list[MoveToEvalCase]:
-    """Build a robot-agnostic relative-offset benchmark suite for ``spec``."""
-    arms: Sequence[str | None] = spec.arms if spec.arms else (None,)
-    offsets: tuple[tuple[str, tuple[float, float, float], str], ...] = (
-        ("short_pos_x", (0.05, 0.0, 0.0), "short"),
-        ("short_neg_x", (-0.05, 0.0, 0.0), "short"),
-        ("short_pos_y", (0.0, 0.05, 0.0), "short"),
-        ("short_neg_y", (0.0, -0.05, 0.0), "short"),
-        ("short_pos_z", (0.0, 0.0, 0.05), "short"),
-        ("short_neg_z", (0.0, 0.0, -0.05), "short"),
-        ("medium_diag_a", (0.08, 0.08, 0.04), "medium"),
-        ("medium_diag_b", (-0.08, -0.08, 0.04), "medium"),
-        ("long_diag", (0.14, -0.12, 0.06), "long"),
-    )
-    cases: list[MoveToEvalCase] = []
-    for arm in arms:
-        prefix = f"{arm}_" if arm is not None else ""
-        base_tags = {"arm": arm} if arm is not None else {}
-        for name, delta, bucket in offsets:
-            cases.append(
-                MoveToEvalCase(
-                    case_id=f"{prefix}{name}",
-                    xyz=delta,
-                    relative=True,
-                    arm=arm,
-                    tags={**base_tags, "distance": bucket, "kind": "reachable"},
-                )
-            )
-        if spec.orientation_mode in {"yaw", "quat"}:
-            for label, delta, dyaw in (
-                ("yaw_pos", (0.05, 0.0, 0.0), 0.4),
-                ("yaw_neg", (0.0, 0.05, 0.0), -0.4),
-            ):
-                cases.append(
-                    MoveToEvalCase(
-                        case_id=f"{prefix}{label}",
-                        xyz=delta,
-                        relative=True,
-                        arm=arm,
-                        target_yaw=dyaw,
-                        relative_yaw=True,
-                        tags={**base_tags, "distance": "short", "kind": "pose"},
-                    )
-                )
-        if include_unreachable:
-            cases.append(
-                MoveToEvalCase(
-                    case_id=f"{prefix}unreachable_far",
-                    xyz=(5.0, 5.0, 5.0),
-                    relative=False,
-                    arm=arm,
-                    expect_reached=False,
-                    tags={**base_tags, "kind": "unreachable"},
-                )
-            )
-    return cases
-
-
 def load_cases_json(path: Path | str) -> list[MoveToEvalCase]:
     """Load custom ``MoveToEvalCase`` entries from a JSON array file."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -495,7 +433,11 @@ def _overlay_env_config(
     return ep_args
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    prog: str = "rpent-tool-eval move_to",
+) -> int:
     """Spawn or connect to a robot's ``env`` service and evaluate ``move_to``."""
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.robots import get_robot_spec, get_tool_specs
@@ -525,8 +467,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     robot_name = known.robot or (bundle.robot if bundle is not None else None)
 
     parser = argparse.ArgumentParser(
-        prog="python -m components.tools.move_to.eval",
-        description="Evaluate move_to directly against a robot environment.",
+        prog=prog,
+        description="Evaluate move_to against a replay bundle or custom cases file.",
+    )
+    parser.add_argument(
+        "--cases",
+        type=Path,
+        required=True,
+        help=(
+            "JSON file: a replay bundle exported by `rpent-flywheel tool-cases move_to` "
+            "or a custom MoveToEvalCase array."
+        ),
     )
     parser.add_argument(
         "--robot",
@@ -535,20 +486,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Robot name (e.g. libero, robotwin). Inferred automatically for replay bundles.",
     )
     parser.add_argument("--output", type=Path, default=None, help="Report JSON path.")
-    parser.add_argument(
-        "--cases",
-        type=Path,
-        default=None,
-        help=(
-            "Optional JSON file: either a MoveToEvalCase array or a replay bundle "
-            "exported by components.tools.flywheel.move_to_cases."
-        ),
-    )
-    parser.add_argument(
-        "--include-unreachable",
-        action="store_true",
-        help="Include out-of-workspace negative cases in the default suite.",
-    )
     parser.add_argument(
         "--no-progress",
         action="store_true",
@@ -575,12 +512,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"robot {robot_name!r} move_to spec does not declare replay_actions"
             )
         cases = bundle.cases
-    elif custom_cases is not None:
-        cases = custom_cases
     else:
-        cases = default_move_to_cases(
-            move_to_spec, include_unreachable=args.include_unreachable
-        )
+        assert custom_cases is not None, "--cases must supply a bundle or case array"
+        cases = custom_cases
 
     if args.output is not None:
         log_dir = args.output.parent
