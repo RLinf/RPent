@@ -20,17 +20,15 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import Field
 
 from components.tools.rgbd.geometry.geometry import FitOptions, ShapeFit
 from components.tools.rgbd.geometry.object_features import (
-    QUANTITIES,
-    GeometryQuantity,
-    center_result,
-    fit_centers,
-    summarize_fits,
+    fit_ring_center,
+    ring_center_result,
+    summarize_ring,
 )
 from components.tools.rgbd.geometry.semantic_masks import ObjectSegmenter, select_object
 from components.tools.rgbd.observation import GeometryObservation, ObservationProvider
@@ -50,8 +48,8 @@ class GeometryTool:
 
     The observation provider owns camera selection, source steps, calibration
     and coordinate-frame identity. EnvState persists evidence at those existing
-    steps. SAM3 and Molmo locate the object. Geometry fits the requested
-    centers to the object's calibrated RGB-D samples.
+    steps. SAM3 and Molmo locate the object. Geometry fits the center of its
+    upper circular rim to the calibrated RGB-D samples.
     """
 
     def __init__(
@@ -76,7 +74,7 @@ class GeometryTool:
         self._namespace = uuid.uuid4().hex[:12]
         self._index = 0
         self._cache_step: int | None = None
-        self._cache: dict[tuple, str] = {}
+        self._cache: dict[tuple[str, str, str], str] = {}
 
     def reset_cache(self) -> None:
         """Discard a previous episode's measurements when its step numbers restart."""
@@ -98,17 +96,16 @@ class GeometryTool:
             str, Field(min_length=1, max_length=128, pattern=r"\S")
         ],
         required_geometry: Annotated[
-            list[GeometryQuantity],
-            Field(min_length=1, max_length=len(QUANTITIES)),
+            list[Literal["ring_center"]], Field(min_length=1, max_length=1)
         ],
     ) -> ToolResult:
-        """Fit the requested centers in one calibrated RGB-D frame from the primary camera.
+        """Fit a fully visible upper circular rim in one calibrated primary-camera frame.
 
         A single SAM3 text mask is used directly. With several masks, a Molmo
         point on the original image selects a unique hit, or the tool uses the
         highest score with an object-selection warning. With no text masks,
-        SAM3 segments from the Molmo point. Each requested center that passes
-        the fit checks is returned as a world-frame [x, y, z] in metres.
+        SAM3 segments from the Molmo point. An accepted fit returns the rim
+        center at lip height as a world-frame [x, y, z] in metres.
         Before using a center, confirm that the highlighted object in the overlay
         matches the query's appearance and spatial relations. If the match is
         wrong or unclear, discard the coordinates and locate the target again.
@@ -121,9 +118,7 @@ class GeometryTool:
                 and shape when helpful. Put spatial relations in query.
             camera: Name of the primary camera used for this measurement.
             step: Recorded source step. Use -1 to pin the latest observation.
-            required_geometry: Request ring_center at the height of a fully visible
-                upper circular rim, or disk_center on the measured circular face.
-                Request both to measure the rim and face heights independently.
+            required_geometry: Pass ["ring_center"] to measure the upper rim center.
         """
         if self._primary_camera is not None and camera != self._primary_camera:
             return ToolResult(
@@ -149,17 +144,14 @@ class GeometryTool:
                     "error": "Name the whole object in object_prompt.",
                 }
             )
-        if not required_geometry or any(
-            name not in QUANTITIES for name in required_geometry
-        ):
+        if required_geometry != ["ring_center"]:
             return ToolResult(
                 data={
                     "status": "error",
                     "code": "unsupported_geometry_quantity",
-                    "error": f"Choose a geometry quantity from {', '.join(QUANTITIES)}.",
+                    "error": 'Set required_geometry to ["ring_center"].',
                 }
             )
-        requested = list(dict.fromkeys(required_geometry))
         with self._lock:
             self._check_cancelled()
             try:
@@ -179,7 +171,6 @@ class GeometryTool:
                 camera,
                 " ".join(query.casefold().split()),
                 object_prompt,
-                tuple(sorted(requested)),
             )
             if key in self._cache:
                 artifact = self._cache[key]
@@ -212,13 +203,7 @@ class GeometryTool:
                 )
             tag = f"{self._namespace}_{self._index:03d}"
             self._index += 1
-            data = self._measure(
-                observation,
-                query,
-                object_prompt,
-                requested,
-                tag,
-            )
+            data = self._measure(observation, query, object_prompt, tag)
             if data["status"] == "error":
                 return ToolResult(data=_planner_measurement(data))
             data["elapsed_ms"] = round((time.perf_counter() - start) * 1000, 2)
@@ -255,7 +240,6 @@ class GeometryTool:
         observation: GeometryObservation,
         query: str,
         object_prompt: str,
-        requested: list[GeometryQuantity],
         tag: str,
     ) -> dict:
         data = {
@@ -263,7 +247,7 @@ class GeometryTool:
             "query": query,
             "step": observation.step,
             "camera": observation.camera,
-            "required_geometry": requested,
+            "required_geometry": ["ring_center"],
             "identity_evidence": {},
             "world_frame_id": observation.world_frame_id,
             "units": "m",
@@ -304,16 +288,16 @@ class GeometryTool:
                 data["quality"].update(n_pixels=int(obj.sum()), n_valid=n_valid)
                 if not n_valid:
                     reason = "no_valid_depth_in_object_mask"
-            if reason is not None:
-                fields = {
-                    name: center_result(name, observation, ShapeFit(reason=reason))
-                    for name in requested
-                }
-                summarize_fits(data, fields)
-                return data
-
-            data["calls"]["back_project"] += 1
-            self._fit_geometry(data, observation, obj)
+            if reason is None:
+                self._check_cancelled()
+                data["calls"]["back_project"] += 1
+                fit = fit_ring_center(observation, obj, self._fit_options)
+            else:
+                fit = ShapeFit(reason=reason)
+            field = ring_center_result(observation, fit)
+            if obj is not None:
+                field["source_refs"]["object_mask"] = data["object_mask_artifact"]
+            summarize_ring(data, field)
         except ToolCancelled:
             raise
         except (ValueError, OSError, RuntimeError, LookupError) as exc:
@@ -322,21 +306,6 @@ class GeometryTool:
             logger.exception("geometry request failed at step %s", observation.step)
             data.update(status="error", error=str(exc))
         return data
-
-    def _fit_geometry(self, data, observation, mask):
-        requested = data["required_geometry"]
-        artifact = data["object_mask_artifact"]
-        fields = {}
-        for name, fit in fit_centers(
-            requested,
-            observation,
-            mask,
-            self._fit_options,
-            self._check_cancelled,
-        ):
-            fields[name] = center_result(name, observation, fit)
-            fields[name]["source_refs"]["object_mask"] = artifact
-        summarize_fits(data, fields)
 
     def _save(self, name: str, value: Any, step: int) -> str:
         saved = self._state.save(name, value, step=step)
@@ -376,38 +345,40 @@ def _planner_measurement(data: dict) -> dict:
                 out[key] = data[key]
     if data.get("status") in {"usable", "warning"} and data.get("mask_artifact"):
         out["mask_artifact"] = data["mask_artifact"]
-    legacy_candidate = False
-    for name, field in data.get("geometry", {}).items():
-        summary = {
-            k: field[k]
-            for k in (
-                "unit",
-                "definition",
-                "fit_accepted",
-                "evidence_status",
-                "source_step",
-                "source_camera",
-                "warnings",
-                "reason",
-            )
-            if field.get(k) is not None
-        }
-        if (
-            field.get("fit_accepted")
-            and field.get("value") is not None
-            and data.get("status") in {"usable", "partial", "warning"}
-        ):
+    field = data.get("geometry", {}).get("ring_center")
+    if field is None:
+        return out
+    summary = {
+        key: field[key]
+        for key in (
+            "unit",
+            "definition",
+            "fit_accepted",
+            "evidence_status",
+            "source_step",
+            "source_camera",
+            "warnings",
+            "reason",
+        )
+        if field.get(key) is not None
+    }
+    status = data.get("status")
+    if field.get("fit_accepted") and status in {"usable", "partial", "warning"}:
+        if field.get("value") is not None:
             summary["value"] = field["value"]
-        elif field.get("value") is not None and field.get("fit_accepted") is False:
-            # Older artifacts stored rejected candidates as field values.
-            legacy_candidate = True
-            summary["evidence_status"] = "unknown"
-            summary["reason"] = field.get("reason") or next(
-                iter(field.get("warnings", ())),
-                "no_requested_fit_passed_quality_checks",
-            )
-        out.setdefault("geometry", {})[name] = summary
-    if legacy_candidate and data.get("status") != "error":
+    out["geometry"] = {"ring_center": summary}
+    # Earlier records could store rejected candidates in value or summarize several fits.
+    rejected_value = (
+        field.get("fit_accepted") is False and field.get("value") is not None
+    )
+    if rejected_value:
+        summary["evidence_status"] = "unknown"
+        summary["reason"] = field.get("reason") or next(
+            iter(field.get("warnings", ())), "no_requested_fit_passed_quality_checks"
+        )
+    if status == "partial" or (rejected_value and status != "error"):
+        out.pop("reason", None)
+        out.pop("missing_geometry", None)
         out["warnings"] = [w for w in out.get("warnings", ()) if "quantity" not in w]
-        summarize_fits(out, out["geometry"])
+        summarize_ring(out, summary)
     return out

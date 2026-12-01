@@ -249,8 +249,9 @@ def test_generic_localization_is_registered_with_libero_observations(
         required = {"query", "camera", "object_prompt", "required_geometry"}
         assert set(schema["required"]) == required
         assert set(schema["properties"]) == required | {"step"}
-        quantities = schema["properties"]["required_geometry"]["items"]["enum"]
-        assert set(quantities) == {"ring_center", "disk_center"}
+        quantities = schema["properties"]["required_geometry"]
+        assert quantities["items"]["const"] == "ring_center"
+        assert quantities["minItems"] == quantities["maxItems"] == 1
 
     with tk.state.record_step(state={}) as step:
         tk.state.save("agentview_policy.png", np.ones((4, 4, 3), np.uint8), step=step)
@@ -276,14 +277,15 @@ def test_generic_localization_is_registered_with_libero_observations(
             "object_prompt": "plate",
             "step": step,
         }
-        request = {**target, "required_geometry": ["disk_center"]}
+        request = {**target, "required_geometry": ["ring_center"]}
         for args, invalid_fields in (
             (target, {"required_geometry"}),
             ({**request, "measurement": "surface_point"}, {"measurement"}),
             ({**request, "feature": "upper_face"}, {"feature"}),
             ({**request, "required_geometry": []}, {"required_geometry"}),
+            ({**request, "required_geometry": ["disk_center"]}, {"required_geometry"}),
             (
-                {**request, "required_geometry": ["disk_center", "base_center"]},
+                {**request, "required_geometry": ["ring_center", "ring_center"]},
                 {"required_geometry"},
             ),
         ):
@@ -292,7 +294,7 @@ def test_generic_localization_is_registered_with_libero_observations(
         measured = tk.execute_tool("geometry", request).data
         assert measured["status"] == "usable" and measured["camera"] == "agentview"
         np.testing.assert_allclose(
-            measured["geometry"]["disk_center"]["value"],
+            measured["geometry"]["ring_center"]["value"],
             points[20, 22],
             atol=0.002,
         )
@@ -471,7 +473,7 @@ def test_rgbd_menu_preserves_the_planners_task_and_memory_instructions(settings)
     user = prompts.user(variables)
     assert user["TASK"] == original_user["TASK"]
     assert "`geometry`" in user["BEGIN"]
-    assert "Leave missing centers unresolved" in user["BEGIN"]
+    assert "ring_center" in user["BEGIN"]
     perception = actual["PERCEPTION AND LOCALIZATION"]
     assert "`geometry`" in perception
     assert "agentview" in perception and "wrist" not in perception
