@@ -217,7 +217,7 @@ VLA 配置
 
 **预训练 checkpoint**
 
-从 Hugging Face 下载 `双臂 Franka clean-desk checkpoint <https://huggingface.co/RLinf/RLinf-Pi05-RealWorld-DualFranka-Clean_Desk>`_。它用于执行 VLA 技能，物体的脏污分类由 RPent 规划器判断。
+从 Hugging Face 下载 `双臂 Franka clean-desk checkpoint <https://huggingface.co/RLinf/RLinf-Pi05-RealWorld-DualFranka-Clean_Desk>`_\ （``hf download`` 要求 ``huggingface_hub>=0.34``，若缺少 ``hf`` 命令可先执行 ``uv pip install "huggingface_hub>=0.34,<1.0"``）。它用于执行 VLA 技能，物体的脏污分类由 RPent 规划器判断。
 
 .. code-block:: bash
 
@@ -359,7 +359,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 工具与状态产物
 --------------
 
-双臂 Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``。每次解析式运动只会作用于一条臂（``left`` 或 ``right``）。所有会改变环境状态的工具都会在 RPent 统一的 ``EnvState`` 中保存每条臂的状态以及同步的 left-wrist、base 和 right-wrist 图像。
+双臂 Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``。每次解析式运动只会作用于一条臂（``left`` 或 ``right``）。所有会改变环境状态的工具都会将每条臂的状态以及同步的 left-wrist、base 和 right-wrist 图像保存到本次运行的步骤记录（``states.json``）中。
 
 探索模式（人工复位与判定）
 --------------------------

@@ -171,7 +171,7 @@ RPC 路由为 ``wam.get_model_meta``、``wam.predict`` 和 ``wam.reset``。请�
 
 增加平台时，提供物理观测、原生控制定义、平台客户端及工具和运行时接线。每个模型仍需匹配的 checkpoint 和自己的转换；仅完成注册并不代表权重兼容。RoboTwin 已定义 EEF16 控制方式，但 Fast-WAM 的 RoboTwin facade 使用 qpos14。Cosmos Policy 不提供 RoboTwin 契约。
 
-``future_observation`` 和 ``value`` 为模型预测预留字段，独立的预测与规划 RPC 以及规划器使用预测结果尚未实现。可通过 ``--memory-dir`` 指定记忆目录。
+``future_observation`` 和 ``value`` 为模型预测预留字段，独立的预测与规划 RPC 以及规划器使用预测结果尚未实现。
 
 UniWAM 根据机器人最近实际执行的动作记录生成下一段动作。这些记录也包含 ``move_to`` 等工具执行的动作。部署方法见 :doc:`../simulators/robotwin`。
 

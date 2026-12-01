@@ -74,7 +74,7 @@ def test_am_help_distinguishes_connection_deployment_and_models(
         "Action-model local deployment (per run):",
     ):
         assert group in help_text
-    assert "add_action_model.html#action-model-deployment" in help_text
+    assert "guides/advanced_deployment.html#action-model-deployment" in help_text
     for option, model in (
         ("cosmos-text-embeddings", "cosmos-policy"),
         ("predict-future", "cosmos-policy"),

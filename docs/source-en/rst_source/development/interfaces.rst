@@ -101,7 +101,7 @@ allows concurrent readonly calls and skips post-action state capture. Handlers r
 ``data`` holds the JSON payload, including ``error`` or ``_finish`` when needed,
 and ``images`` holds PNG bytes.
 
-The base class registers common file tools when a memory manager is provided; call ``super().__init__()`` then
+The base class requires a ``MemoryManager`` and always registers the common file tools and ``finish``; call ``super().__init__()`` then
 ``add_tool`` for robot tools. Per-step state and ``view_env_state`` are in
 :doc:`add_primitive`.
 

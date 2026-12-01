@@ -41,7 +41,7 @@ Download the LIBERO-PRO scene assets. ``--skip-existing`` reuses files already d
 
    liberopro-download-assets --skip-existing
 
-Download Pi0.5 and SAM3, then set their paths:
+Download Pi0.5 and SAM3, then set their paths (``hf download`` requires ``huggingface_hub>=0.34``; install it with ``uv pip install "huggingface_hub>=0.34,<1.0"`` if ``hf`` is unavailable):
 
 .. code-block:: bash
 

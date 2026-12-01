@@ -104,7 +104,7 @@ VLA 服务需要单独部署。若未设置 ``--am-endpoint``，解析式运动�
 工具与状态产物
 --------------
 
-Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_grasp``。所有会改变环境状态的工具都会把机器人状态、腕部与外部 RGB 图像、可选的对齐深度数组和相机元数据保存到 RPent 统一的 ``EnvState`` 中。
+Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_grasp``。所有会改变环境状态的工具都会把机器人状态、腕部与外部 RGB 图像、可选的对齐深度数组和相机元数据保存到本次运行的步骤记录（``states.json``）中。
 
 .. _franka-flash:
 
@@ -183,7 +183,7 @@ Flash Mode 加入大模型智能体介入选点
 
 Codex 复用已有的模型/供应商配置和文件登录来运行介入智能体，不加载用户的 MCP 和插件。如果检测到启用的 MCP，发送图片前会停止请求。若登录凭据只保存在系统钥匙串中，请改用文件登录或设置 ``CODEX_API_KEY``。
 
-每次尝试保存到对应步骤的 ``flash_grounding.json``。智能体请求可能产生模型费用，当前设置的超时时间为 90 秒；智能体选点请求产生的 token 不计入 Flash 规划器的统计。
+每次尝试保存到对应步骤的 ``flash_grounding.json``。智能体请求可能产生模型费用，默认超时为 90 秒；智能体选点请求产生的 token 不计入 Flash 规划器的统计。
 
 停止运行
 ------------

@@ -31,8 +31,7 @@ order:
 1. Register the ``RobotSpec`` and toolkit factory in the
    :ref:`entry point <add-robot-entry>` and declare ``component.toml``.
 2. Implement :ref:`the environment adapter <add-robot-env-rpc>`. To
-   integrate a VLA service and model client, see :ref:`Add a VLA (or other
-   model-based primitive) <add-primitive-model-based>`.
+   integrate a VLA service and model client, see :doc:`add_action_model`.
 3. :ref:`Define the prompts <add-robot-prompts>`.
 4. :ref:`Implement the toolkit and primitives <add-robot-toolkit>`.
 5. :ref:`Register robot arguments and build RunConfig

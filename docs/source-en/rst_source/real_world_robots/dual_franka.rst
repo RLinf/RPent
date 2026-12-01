@@ -306,7 +306,9 @@ must contain:
 
 Download the `dual-Franka clean-desk checkpoint
 <https://huggingface.co/RLinf/RLinf-Pi05-RealWorld-DualFranka-Clean_Desk>`_
-from Hugging Face. It supplies the VLA skills; the RPent planner makes the
+from Hugging Face (``hf download`` requires ``huggingface_hub>=0.34``; install
+it with ``uv pip install "huggingface_hub>=0.34,<1.0"`` if ``hf`` is
+unavailable). It supplies the VLA skills; the RPent planner makes the
 dirty/clean sorting decisions.
 
 .. code-block:: bash
@@ -507,7 +509,7 @@ The extension exposes ``view_env_state``, ``view_camera_meta``, ``move_delta``,
 ``rotate_delta``, ``open_gripper``, ``close_gripper``, and ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``. Each
 analytic motion selects exactly one arm, ``left`` or ``right``. Mutating tools
 capture per-arm state and synchronized left-wrist, base, and right-wrist images
-in RPent's central ``EnvState``.
+in the run's step records (``states.json``).
 
 Attended Exploration
 --------------------

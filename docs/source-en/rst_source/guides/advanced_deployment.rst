@@ -161,9 +161,16 @@ stop it separately when finished. Alternatively, use the per-run deployment
 examples below to let RPent start and stop the worker automatically.
 
 Prepare the official model environment, checkpoint, and auxiliary files first.
-Install the RPent runtime dependencies there as well; ``PYTHONPATH`` only makes
-the checkout importable and does not install dependencies. Keep the simulator in
-the RPent environment. From the provisioned Cosmos source directory:
+Install RPent into that model environment (for example
+``uv pip install -e /path/to/RPent``; see :doc:`../get_started/installation`
+for externally managed environments) because ``PYTHONPATH`` only makes the
+checkout importable and does not install runtime dependencies. Keep the
+simulator in the RPent environment.
+
+Cosmos Policy
+^^^^^^^^^^^^^
+
+From the provisioned Cosmos source directory:
 
 .. code-block:: bash
 
@@ -176,17 +183,20 @@ The checkpoint directory contains ``Cosmos-Policy-LIBERO-Predict2-2B.pt``,
 ``--dataset-stats`` and ``--text-embeddings`` override the auxiliary paths.
 Defaults are five action denoising steps, seed 1, 16 actions per prediction,
 and no future-state/value generation. ``--cached-instructions-only`` rejects
-uncached instructions; otherwise the official runtime handles uncached text.
+uncached instructions; otherwise the official runtime encodes them on the fly.
 ``--predict-future`` enables optional outputs, which RPent does not use for planning.
 
-For Fast-WAM, use its provisioned environment. The LIBERO worker requires
-RLinf's ``release/v0.4`` Fast-WAM integration and the Fast-WAM revision selected
-by RLinf's ``requirements/install.sh`` (verified with
-``45d8e1458921d83f8ad6cf9ce993d371208dabd0``). Prepare these together using
-RLinf's ``bash requirements/install.sh embodied --model fastwam``; arbitrary
-Fast-WAM revisions can have incompatible VAE interfaces. RoboTwin retains its
-official Fast-WAM path because this RLinf policy does not implement its
-three-camera/qpos14 interface.
+Fast-WAM
+^^^^^^^^
+
+Use a provisioned Fast-WAM environment. The LIBERO worker requires RLinf's
+``release/v0.4`` Fast-WAM support and the Fast-WAM revision selected by RLinf's
+``requirements/install.sh`` (verified with
+``45d8e1458921d83f8ad6cf9ce993d371208dabd0``). Install both together with
+``bash requirements/install.sh embodied --model fastwam`` in the RLinf checkout;
+other Fast-WAM revisions can have incompatible VAE interfaces. RoboTwin uses
+the official Fast-WAM inference path instead because RLinf does not implement
+its three-camera / ``qpos14`` interface.
 
 .. code-block:: bash
 
@@ -199,10 +209,9 @@ three-camera/qpos14 interface.
 
 LIBERO uses RLinf's native model YAML. RPent supplies the checkpoint and dataset
 statistics paths from the deployment arguments; RLinf composes the official
-model/processor configuration and resolves inference options. Match the official
-configuration and overrides to the checkpoint; model and processor composition
-belongs to ``fastwam.config_dir/config_name/overrides``, and the worker
-advertises the loaded policy's executable chunk size.
+model/processor configuration and resolves inference options. Match
+``fastwam.config_dir``, ``config_name``, and ``overrides`` to the checkpoint;
+the worker advertises the loaded policy's executable chunk size.
 
 .. dropdown:: Fast-WAM LIBERO Worker YAML Example
 
@@ -218,21 +227,26 @@ advertises the loaded policy's executable chunk size.
         config_name: sim_libero
         overrides: []
 
-RoboTwin needs ``--platform robotwin`` with its own checkpoint and configuration.
-Its YAML supplies resolved Hydra ``model`` and ``processor`` mappings, with the
-processor taken from the official configuration's ``data.train.processor``, plus
-``action_horizon``, ``execute_steps``, ``video_size``, and ``concat``.
-``inference_options`` are forwarded to the official ``model.infer_action`` and
-cannot override encoded observations or ``action_horizon``. Enable the text
-encoder in the model configuration for uncached instructions. ``execute_steps``
-must be positive, no larger than ``action_horizon``, and is advertised as
-executable ``chunk_size``. The worker checks the fixed three-camera layout,
-merged state/action keys, and absence of LIBERO gripper binarization at startup.
+For RoboTwin, pass ``--platform robotwin`` with a RoboTwin checkpoint and a
+resolved YAML file containing:
 
-For Cosmos3, prepare a task-trained Cosmos3 checkpoint in Diffusers component
-format and deploy SGLang using RLinf's ``Cosmos3 SGLang Evaluation`` guide.
-Use an RLinf checkout containing ``Cosmos3SGLangAdapter`` and its matching
-SGLang dependencies. The RPC worker runs in that environment:
+- ``model`` and ``processor`` mappings (with ``processor`` taken from the official
+  ``data.train.processor`` config); enable the text encoder in ``model`` if you
+  need uncached instructions.
+- ``action_horizon``, ``execute_steps`` (positive and at most
+  ``action_horizon``), ``video_size``, and ``concat``.
+- Optional ``inference_options`` (excluding encoded observations and
+  ``action_horizon``).
+- RoboTwin's three-camera layout, merged state/action keys, and disabled LIBERO
+  gripper binarization.
+
+Cosmos3
+^^^^^^^
+
+Prepare a task-trained Cosmos3 checkpoint in Diffusers component format and
+deploy SGLang following RLinf's ``Cosmos3 SGLang Evaluation`` guide. Use an
+RLinf checkout that supports Cosmos3 SGLang evaluation along with its matching
+SGLang dependencies, then start the RPC worker in that environment:
 
 .. code-block:: bash
 

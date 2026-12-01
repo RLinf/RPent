@@ -120,7 +120,12 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 
 反复运行任务时，先用下面的命令启动一次 worker，再在每次 RPent 运行时通过 ``--am-endpoint`` 连接。RPent 退出后模型服务继续运行，使用结束后需单独停止。也可以使用后面的单次运行示例，让 RPent 自动启动和停止 worker。
 
-先准备官方模型环境、checkpoint 和辅助文件，并安装 RPent 运行时依赖；``PYTHONPATH`` 只让该环境能导入当前代码，不会安装依赖。仿真环境保留在 RPent 环境中。在已准备好的 Cosmos 源码目录启动：
+先准备官方模型环境、checkpoint 和辅助文件，并在该模型环境中安装 RPent 运行时依赖（例如 ``uv pip install -e /path/to/RPent``，外部管理环境说明见 :doc:`../get_started/installation`）。``PYTHONPATH`` 只让 Python 找到源码，不会安装依赖。仿真环境保留在 RPent 环境中。
+
+Cosmos Policy
+^^^^^^^^^^^^^
+
+在准备好的 Cosmos 源码目录启动 worker：
 
 .. code-block:: bash
 
@@ -128,9 +133,12 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
      -m components.models.cosmos_policy.server \
      --checkpoint /path/to/cosmos-libero --cuda-device 0 --port 8116
 
-checkpoint 目录包含 ``Cosmos-Policy-LIBERO-Predict2-2B.pt``、``libero_dataset_statistics.json`` 和 ``libero_t5_embeddings.pkl``。可用 ``--dataset-stats``、``--text-embeddings`` 覆盖辅助路径。默认使用 5 步动作去噪、seed 1，每次预测 16 个动作，不生成未来状态和价值。``--cached-instructions-only`` 拒绝未缓存指令，否则由官方运行时处理未缓存文字。``--predict-future`` 可开启可选输出，但 RPent 尚不利用这些输出规划。
+checkpoint 目录需包含 ``Cosmos-Policy-LIBERO-Predict2-2B.pt``、``libero_dataset_statistics.json`` 和 ``libero_t5_embeddings.pkl``；可用 ``--dataset-stats`` 和 ``--text-embeddings`` 覆盖辅助路径。默认执行 5 步动作去噪、seed 为 1，每次预测 16 个动作，不生成未来状态与价值。加上 ``--cached-instructions-only`` 会拒绝未缓存指令，否则由官方运行时实时编码。``--predict-future`` 可开启可选输出，RPent 规划阶段暂不使用。
 
-在已准备好的 Fast-WAM 环境中启动。LIBERO worker 的模型环境需要安装 RLinf ``release/v0.4`` 的 Fast-WAM 接入，以及其 ``requirements/install.sh`` 指定的 Fast-WAM 版本（已验证版本为 ``45d8e1458921d83f8ad6cf9ce993d371208dabd0``）。在 RLinf 仓库执行 ``bash requirements/install.sh embodied --model fastwam`` 配套安装；其他 Fast-WAM 版本的 VAE 接口可能不兼容。RLinf 的策略封装尚不支持 RoboTwin 的三相机与 qpos14 接口，因此 RoboTwin 保留官方 Fast-WAM 推理路径。
+Fast-WAM
+^^^^^^^^
+
+使用配置好的 Fast-WAM 环境启动。LIBERO worker 依赖 RLinf ``release/v0.4`` 的 Fast-WAM 支持及其 ``requirements/install.sh`` 锁定的 Fast-WAM 版本（已验证提交 ``45d8e1458921d83f8ad6cf9ce993d371208dabd0``），建议在 RLinf 仓库直接执行 ``bash requirements/install.sh embodied --model fastwam`` 配套安装，避免其他版本的 VAE 接口不兼容。RoboTwin 因三相机与 ``qpos14`` 接口尚未在 RLinf 策略中实现，继续走官方 Fast-WAM 推理路径。
 
 .. code-block:: bash
 
@@ -141,7 +149,7 @@ checkpoint 目录包含 ``Cosmos-Policy-LIBERO-Predict2-2B.pt``、``libero_datas
      --config /path/to/worker.yaml --dataset-stats /path/to/dataset_stats.json \
      --port 8117
 
-LIBERO 直接使用 RLinf 原生模型 YAML。RPent 从部署参数填入 checkpoint 和统计文件路径，由 RLinf 组合官方模型与 processor 配置并解析推理选项。官方配置及 overrides 需匹配 checkpoint；模型与 processor 的组合交给 ``fastwam.config_dir/config_name/overrides``，worker 从已加载的策略中读取可执行动作块长度。
+LIBERO 使用 RLinf 原生模型 YAML：RPent 自动注入 checkpoint 和统计文件路径，模型与 processor 配置通过 ``fastwam.config_dir``、``config_name`` 和 ``overrides`` 组合，须与 checkpoint 匹配；worker 会按加载结果上报可执行动作块长度。
 
 .. dropdown:: Fast-WAM LIBERO Worker YAML 示例
 
@@ -157,9 +165,17 @@ LIBERO 直接使用 RLinf 原生模型 YAML。RPent 从部署参数填入 checkp
         config_name: sim_libero
         overrides: []
 
-RoboTwin 使用 ``--platform robotwin``，并更换为对应 checkpoint 和配置。它的 YAML 提供解析好的 Hydra ``model`` 和 ``processor``\ （后者来自官方配置的 ``data.train.processor``），还需包含 ``action_horizon``、``execute_steps``、``video_size`` 和 ``concat``。``inference_options`` 传给官方 ``model.infer_action``，不能覆盖编码后的观测或 ``action_horizon``。处理未缓存指令时需在模型配置中启用文本编码器。``execute_steps`` 为正数且不超过 ``action_horizon``，是对外声明的可执行 ``chunk_size``。固定三相机布局、合并后的状态/动作字段和禁用 LIBERO 夹爪二值化均在启动时检查。
+RoboTwin 需传入 ``--platform robotwin`` 以及对应的 checkpoint 和解析好的 YAML，配置需包含：
 
-Cosmos3 需要转换为 Diffusers 组件格式的任务训练 checkpoint，并按 RLinf 的 ``Cosmos3 SGLang Evaluation`` 指南独立部署 SGLang。使用包含 ``Cosmos3SGLangAdapter`` 的 RLinf 版本及其配套 SGLang 依赖。RPC worker 在该环境中运行：
+- ``model`` 与 ``processor`` 映射（``processor`` 取自官方配置的 ``data.train.processor``）；需支持未缓存指令时，在 ``model`` 中启用文本编码器。
+- ``action_horizon``、``execute_steps``\ （须为正数且不超过 ``action_horizon``）、``video_size`` 与 ``concat``。
+- 可选的 ``inference_options``\ （不可覆盖编码后的观测或 ``action_horizon``）。
+- 固定三相机布局、合并后的状态/动作字段，且不启用 LIBERO 夹爪二值化。
+
+Cosmos3
+^^^^^^^
+
+准备 Diffusers 组件格式的任务训练 checkpoint，并按 RLinf 的 ``Cosmos3 SGLang Evaluation`` 指南独立部署 SGLang。在支持 Cosmos3 SGLang 评测的 RLinf 源码与配套 SGLang 环境中启动 RPC worker：
 
 .. code-block:: bash
 

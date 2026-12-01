@@ -38,7 +38,7 @@
 
    liberopro-download-assets --skip-existing
 
-再下载 Pi0.5 和 SAM3，设置模型路径：
+再下载 Pi0.5 和 SAM3，设置模型路径（``hf download`` 要求 ``huggingface_hub>=0.34``，若缺少 ``hf`` 命令可先执行 ``uv pip install "huggingface_hub>=0.34,<1.0"``）：
 
 .. code-block:: bash
 

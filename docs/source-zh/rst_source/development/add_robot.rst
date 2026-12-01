@@ -17,7 +17,7 @@
 RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 <architecture>`。接入机器人或仿真环境时，按以下顺序实现扩展点：
 
 1. 在 :ref:`入口 <add-robot-entry>` 中注册 ``RobotSpec`` 和工具包工厂，并声明 ``component.toml``。
-2. 实现 :ref:`环境适配 <add-robot-env-rpc>`。如需接入 VLA 服务和模型客户端，参见 :ref:`添加一个 VLA（或其他基于模型的原语）<add-primitive-model-based>`。
+2. 实现 :ref:`环境适配器 <add-robot-env-rpc>`。如需接入 VLA 服务和模型客户端，参见 :doc:`add_action_model`。
 3. :ref:`定义提示词 <add-robot-prompts>`。
 4. :ref:`实现工具包和原语 <add-robot-toolkit>`。
 5. :ref:`注册环境参数并生成 RunConfig <add-robot-config>`。
