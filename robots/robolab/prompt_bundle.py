@@ -18,29 +18,42 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from rpent.prompt import evaluate
 from rpent.prompt.utils import PromptNode
 
 
 def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Describe the registered control and observation tools."""
     has_policy = (variables or {}).get("policy_backend", "pi05") == "pi05"
-    return {
-        "ROLE": "Control one RoboLab DROID simulation episode using the registered RPent tools. Follow the current task language and preserve completed subgoals.",
-        "OBSERVE": "Start with view_env_state(step=0). Inspect the current external and wrist camera images before acting. Recheck them after each action; policy motion alone does not establish task success.",
-        "CONTROL": (
-            "Use pi05_act for a short policy chunk, or execute_action for one native 8-value DROID joint-position action. "
-            if has_policy
-            else "Use execute_action for one native 8-value DROID joint-position action. "
-        )
-        + "The environment reports success and step-limit termination. Stop acting once the episode ends.",
-        "RESULT": "Use the latest view_env_state status to decide whether the benchmark task succeeded. Report uncertainty if the environment has not returned a terminal result.",
-    }
+    guidance = (
+        "Use `pi05_act` for a short policy chunk, or `execute_action` for one "
+        "native 8-value DROID joint-position action."
+        if has_policy
+        else "Use `execute_action` for one native 8-value DROID joint-position action."
+    )
+    return evaluate.system_prompt(
+        role="Control one RoboLab DROID simulation episode to satisfy the current task language.",
+        runtime="",
+        initialization=None,
+        perception=None,
+        action=(
+            "Start with `view_env_state(step=0)` and inspect the external and "
+            "wrist camera images before acting; recheck them after each action."
+        ),
+        recovery=None,
+        success=(
+            "The environment reports success and step-limit termination in "
+            "`view_env_state`. Stop acting once the episode ends and report "
+            "uncertainty if no terminal result was returned."
+        ),
+        action_model_guidance=guidance,
+    )
 
 
 def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Supply the selected benchmark task and seed."""
     del variables
-    return {
-        "TASK": "RoboLab task: {{task}}; seed: {{seed}}.",
-        "BEGIN": "Call view_env_state(step=0), read the task language, then choose the first short action.",
-    }
+    return evaluate.user_prompt(
+        "RoboLab task: {{task}}; seed: {{seed}}.",
+        "Call view_env_state(step=0), read the task language, then choose the first short action.",
+    )

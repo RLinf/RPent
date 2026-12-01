@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -32,10 +31,8 @@ import pytest
 from components.models.sam3.client import Sam3Result
 from robots.libero import robot_spec, toolkit
 from robots.libero.observations import LiberoGeometryObservations
-from robots.libero.prompts import evaluate
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
-from rpent.prompt.utils import Numbered
 from rpent.robots import RunConfig
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult
@@ -324,35 +321,10 @@ def test_generic_tools_and_geometry_are_opt_in(
         prompt = spec.prompts.render(
             "system", variables={**config.prompt_vars, "output_dir": str(tmp_path)}
         )
-        assert ("points_rc" in prompt and "box_rc" in prompt) is generic
-        assert ('back_project({"row":' in prompt) is not generic
-        assert ("mutually exclusive" in prompt) is not generic
-        assert ("For geometry, give query" in prompt) is geometry
-        assert ("insufficient_evidence" in prompt) is geometry
-        assert ("nudge and re-observe" in prompt) is not geometry
-
-        tk = robot_spec.get_toolkit(
-            config=config,
-            runtime_kwargs={
-                "env": object(),
-                "sam3_client": object(),
-                "geometry_grounder": object() if geometry else None,
-            },
-            dashboard_events=NullDashboardEventSink(),
-            state_output_dir=tmp_path / "state",
-        )
-        schemas = {tool.name: tool.args_schema for tool in tk.list_tools()}
-        examples = re.findall(
-            r"\b(back_project|segment|geometry)\((\{.*?\})\)", prompt, re.S
-        )
-        expected = {"back_project", "segment"} | ({"geometry"} if geometry else set())
-        assert {name for name, _ in examples} == expected
-        for name, example in examples:
-            # The default prompt uses ROW, COL and NN for the selected pixel and step.
-            payload = json.loads(re.sub(r"\b(?:ROW|COL|NN)\b", "0", example))
-            schemas[name].model_validate(payload, strict=True)
-            if generic and name == "segment" and "point" in payload:
-                assert "image_shape" in payload
+        assert ("accepted `geometry` measurements" in prompt) is geometry
+        assert "pro_hybrid_guide.md" not in prompt
+        assert "strict_hybrid_guide.md" not in prompt
+        assert "{{" not in prompt
 
 
 @pytest.mark.parametrize("guide", ["strict_hybrid_guide.md", "pro_hybrid_guide.md"])
@@ -378,23 +350,8 @@ def test_rgbd_menu_preserves_the_planners_task_and_memory_instructions(settings)
     baseline = prompts.system(settings)
     original_user = prompts.user(settings)
 
-    def task_sections(prompt):
-        # Only localization and the workflow's segment aid name tool arguments.
-        return {
-            key: (
-                tuple(
-                    item.replace(evaluate.GENERIC_SEGMENT_AID, evaluate.SEGMENT_AID)
-                    for item in value.items
-                )
-                if isinstance(value, Numbered)
-                else value
-            )
-            for key, value in prompt.items()
-            if not key.startswith(("LOCALIZATION", "FIRST-STEP ALGORITHM"))
-        }
-
     rgbd = {**settings, "generic_tools": True}
-    assert task_sections(prompts.system(rgbd)) == task_sections(baseline)
+    assert prompts.system(rgbd) == baseline
     assert prompts.user(rgbd) == original_user
 
     variables = {**rgbd, "geometry": True}
@@ -403,22 +360,14 @@ def test_rgbd_menu_preserves_the_planners_task_and_memory_instructions(settings)
     for key in original_user.keys() - {"MODE"}:
         assert user[key] == original_user[key]
     if settings.get("policy_kind") == "wam":
-        assert "geometry" in actual["WORKFLOW"]
-        assert actual["OUTCOME"] == baseline["OUTCOME"]
+        assert len(actual) == 2
+        assert actual == baseline
         return
 
     assert "`geometry`" in user["MODE"]
-    rules = actual["RULES (NON-NEGOTIABLE)"]
-    assert "`geometry`, `back_project` or `segment`" in rules
-    assert "you get object positions ONLY by camera images, depth, and" not in rules
-    workflow = " ".join(" ".join(actual["WORKFLOW"].items).split())
-    assert "`back_project` for median xyz" not in workflow
-    assert "localization table" in workflow
-    assert "wrist-refined target before pi0_pick" not in next(
-        value for key, value in actual.items() if key.startswith("PROVEN LEVERS")
-    )
+    assert "`geometry`" in actual["PERCEPTION AND LOCALIZATION"]
     for key in baseline:
-        if key.startswith(("ROLE", "MEMORY", "YOUR GOAL", "OUTPUT DISCIPLINE")):
+        if key != "PERCEPTION AND LOCALIZATION":
             assert actual[key] == baseline[key]
 
 

@@ -12,44 +12,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Local RoboTwin instructions for the shared manipulation workflow."""
+"""Minimal RoboTwin additions to the shared manipulation workflow."""
 
-ROLE = """Control the dual-arm RoboTwin through a {{task_config}} episode. Satisfy
-the current task_language and prefer one accurate sequence supported by an
-applicable recipe when available."""
-EVAL_ACCESS = "Use only the curated references under {{memory_dir}}; do not inspect another attempt."
-READ_ORDER = """Before the first robot mutation:
-1. Read robots/robotwin/guides/GUIDE_RPENT.md completely.
-2. Inspect view_env_state(step=0) and its head image.
-3. Read {{memory_dir}}/task-specific/{{reference_tag}}.json and
-   {{memory_dir}}/task-specific/{{reference_tag}}_recipe.jsonl when present.
-4. Read {{memory_dir}}/MEMORY.md and at most one to three relevant leaves."""
+ROLE = "Control the dual-arm RoboTwin in a {{task_config}} episode to satisfy task_language."
+EVAL_ACCESS = (
+    "Use only curated references under {{memory_dir}}; do not inspect other attempts."
+)
+READ_ORDER = """Start with view_env_state(step=0) and its head image. If present,
+read {{memory_dir}}/task-specific/{{reference_tag}}.json,
+{{memory_dir}}/task-specific/{{reference_tag}}_recipe.jsonl, and
+{{memory_dir}}/MEMORY.md before acting."""
 
-PERCEPTION = """Identify candidates in the head view and refine the same candidate
-in its matching wrist view. Index the world map at [row,col] to
-obtain world [x,y,z] in metres."""
-CONTROL = """Use one chunk near contact, near success, instability, or for a
-small correction; two for ordinary stable progress; three only for a
-recipe-supported continuity-sensitive phase already moving correctly. When VLA
-has correct contact and visible progress, avoid interrupting it with speculative
-primitives. Repeated VLA calls are allowed; after an unproductive chunk, use
-fresh evidence to choose whether to continue, shorten the next chunk, or improve
-binding, visibility, or physical staging first.
-
-Prefer VLA for receiving-arm grasps and bimanual coordination. For planner residuals,
-guarded low approaches, physical state shaping, and wrist-sweep safety, follow
-robots/robotwin/guides/GUIDE_RPENT.md and re-observe after every primitive.
-
-Bimanual or multi-object: track each hand's content and ownership. Preserve
-  useful continuous VLA coordination; for a true handover, verify receiver hold
-  before giver release. A task name alone does not prove that handover is
-  required."""
-BUDGET = """Track step_lim - take_action_cnt. Use the same-task recipe as a guide
-to expected phase count. After two ineffective repetitions of an unchanged
-analytic target, re-observe and change it; this threshold does not cap model calls."""
+PERCEPTION = "Locate targets in the head view, refine in the matching wrist view, and index the world map at [row,col] for world [x,y,z] (m)."
+CONTROL = """Use 1 chunk near contact, near success, or for small corrections; 2 for
+steady progress. Prefer the VLA policy for contact-rich grasps and bimanual
+coordination; use primitives for measured moves/staging and re-observe after
+every primitive. Track each arm's held object during bimanual tasks."""
+BUDGET = "Track step_lim - take_action_cnt. After two ineffective identical analytic moves, re-observe and change the target."
 SUCCESS_SIGNAL = "Only a fresh TASK_ENV.eval_success=true confirms success."
 SUCCESS = (
     SUCCESS_SIGNAL
-    + " Stop actions on native success or step exhaustion; check status and call "
-    "finish exactly once."
+    + " Stop acting on native success or step exhaustion, check status, and call finish once."
 )

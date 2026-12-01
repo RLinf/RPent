@@ -364,9 +364,13 @@ Organize robot-specific prompts under ``robots/<robot>/prompts/`` as follows:
   instruction in ``BEGIN``.
 
 In ``robots/<robot>/prompt_bundle.py``, select the shared workflow for the
-run mode and append the robot's instructions to the corresponding sections.
-Pass the active model's guidance through ``action_model_guidance`` to append
-it to ``ACTION AND VERIFICATION``:
+run mode and append minimal robot-specific instructions (``PromptNode`` values
+such as strings, ``BulletList``, or ``Numbered``) to the corresponding sections.
+Pass ``None`` for any section that does not apply to the robot (for example,
+skipping ``initialization`` or ``perception`` for lightweight environments or
+compact WAM adapters). Avoid external guide files; keep robot-local prompts as
+concise as possible. Pass the active model's guidance through
+``action_model_guidance`` to append it to ``ACTION AND VERIFICATION``:
 
 .. code-block:: python
 

@@ -56,6 +56,10 @@ task_id: <task identifier>
 task_language: "<verbatim task instruction>"
 evidence:
   cells: ["<cell identifier>"]
+  # Include under evidence when recorded:
+  # attempts: <attempt count>
+  # solved_seeds: [<seed>]
+  # failed_seeds: [<seed>]
 confidence: single-shot
 ---
 
@@ -68,6 +72,10 @@ title: "<lesson title>"
 applies_when: "<conditions for applying the lesson>"
 evidence:
   cells: ["<cell identifier>"]
+  # Include under evidence when recorded:
+  # attempts: <attempt count>
+  # solved_seeds: [<seed>]
+  # failed_seeds: [<seed>]
 confidence: single-shot
 ---
 

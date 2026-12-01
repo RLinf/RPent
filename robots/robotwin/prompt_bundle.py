@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from robots.robotwin.prompts import action_models, system, user
 from robots.robotwin.prompts import explore as exploration
 from rpent.prompt import evaluate, explore
-from rpent.prompt.workflow import user_prompt as build_user_prompt
+from rpent.prompt.utils import PromptNode
 
 
 def _backend(variables: Mapping[str, object]) -> str:
@@ -35,16 +35,22 @@ def _guidance(backend: str, variables: Mapping[str, object]) -> str:
     return ""
 
 
-def system_prompt(variables: Mapping[str, object] | None = None) -> dict[str, str]:
+def system_prompt(
+    variables: Mapping[str, object] | None = None,
+) -> dict[str, PromptNode]:
     variables = variables or {}
     backend = _backend(variables)
     guidance = _guidance(backend, variables)
     if backend not in {"lingbot", "uniwam"}:
-        # Other WAM adapters use local memory and the compact evaluation protocol.
+        # Non-UniWAM WAM adapters use a compact 2-section evaluation prompt.
         return evaluate.system_prompt(
-            role=system.ROLE,
-            runtime=system.EVAL_ACCESS,
-            success=system.SUCCESS,
+            role=f"{system.ROLE}\n\n{system.EVAL_ACCESS}\n\n{system.SUCCESS}",
+            runtime=None,
+            initialization=None,
+            perception=None,
+            action="",
+            recovery=None,
+            success=None,
             action_model_guidance=guidance,
         )
 
@@ -63,8 +69,10 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> dict[str, st
     )
 
 
-def user_prompt(variables: Mapping[str, object] | None = None) -> dict[str, str]:
+def user_prompt(
+    variables: Mapping[str, object] | None = None,
+) -> dict[str, PromptNode]:
     backend = _backend(variables or {})
     if backend not in {"lingbot", "uniwam"}:
-        return build_user_prompt(user.WAM_TASK, user.WAM_BEGIN)
-    return build_user_prompt(user.TASK, user.BEGIN)
+        return evaluate.user_prompt(user.WAM_TASK, user.WAM_BEGIN)
+    return evaluate.user_prompt(user.TASK, user.BEGIN)

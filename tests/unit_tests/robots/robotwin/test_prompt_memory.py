@@ -34,7 +34,7 @@ def test_prompts_render_with_memory_relative_paths():
     system = format_prompt(system_prompt(), variables=variables)
     user = format_prompt(user_prompt(), variables=variables)
 
-    assert "robots/robotwin/guides/GUIDE_RPENT.md" in system
+    assert "GUIDE_RPENT.md" not in system
     assert (
         "memory/robotwin/task-specific/robotwin_beat_block_hammer_demo_randomized_s0.json"
         in system
@@ -70,17 +70,17 @@ def test_uniwam_prompt_selects_wam_tool_and_memory_for_mode(mode):
     }
     system = format_prompt(system_prompt(variables), variables=variables)
     user = format_prompt(user_prompt(variables), variables=variables)
-    assert "GUIDE_RPENT.md" in system
+    assert "GUIDE_RPENT.md" not in system
     assert "{{" not in system + user
     assert "wam_act" in system + user
     assert "lingbot_act" not in system + user
     if mode == "eval":
         assert "shared-memory/MEMORY.md" in system
-        assert "Stop actions on native success or step exhaustion" in system
+        assert "Stop acting on native success or step exhaustion" in system
     else:
         assert "shared-memory/inbox/wip/" in system
-        assert "Stop actions on native success or step exhaustion" not in system
-        assert "exhausts step_lim while attempts remain" in system
+        assert "Stop acting on native success or step exhaustion" not in system
+        assert "step_lim is exhausted while attempts remain" in system
 
 
 @pytest.mark.parametrize("backend", ["fast-wam", "wam", "custom-wam", None])
@@ -93,7 +93,9 @@ def test_compact_wam_prompt_retains_wam_act_guidance(backend):
     if backend is not None:
         variables["policy_backend"] = backend
 
-    system = format_prompt(system_prompt(variables), variables=variables)
+    sections = system_prompt(variables)
+    assert len(sections) == 2
+    system = format_prompt(sections, variables=variables)
     user = format_prompt(user_prompt(variables), variables=variables)
 
     assert "wam_act" in system
@@ -128,7 +130,7 @@ def test_lingbot_explore_prompt_uses_exploration_closeout_and_memory():
     assert "lingbot_act" in system
     assert "wam_act" not in system
     assert "memory/robotwin/_internal/inbox/test/wip/" in system
-    assert "exhausts step_lim while attempts remain" in system
-    assert "Stop actions on native success or step exhaustion" not in system
+    assert "step_lim is exhausted while attempts remain" in system
+    assert "Stop acting on native success or step exhaustion" not in system
     assert "task: beat_block_hammer" in user
     assert "{{" not in system + user

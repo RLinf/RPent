@@ -268,7 +268,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
 - ``action_models.py`` 按动作模型分别维护调用约定，包括输入指令、动作块长度和历史状态。
 - ``user.py`` 定义本轮任务字段 ``TASK`` 和启动指令 ``BEGIN``。
 
-``robots/<robot>/prompt_bundle.py`` 负责组装。它根据本轮模式选择公共工作流，将机器人专用说明追加到对应分节，并通过 ``action_model_guidance`` 将当前动作模型的调用约定追加到 ``ACTION AND VERIFICATION``：
+``robots/<robot>/prompt_bundle.py`` 负责组装。它根据本轮模式选择公共工作流，将尽可能精简的机器人专用说明（支持字符串、``BulletList``、``Numbered`` 等 ``PromptNode``）追加到对应分节，对不适用的分节可传 ``None`` 直接省略（例如轻量仿真或精简 WAM 适配器可跳过 ``initialization`` / ``perception`` 等分节），避免依赖外部 guide 文档，并通过 ``action_model_guidance`` 将当前动作模型的调用约定追加到 ``ACTION AND VERIFICATION``：
 
 .. code-block:: python
 

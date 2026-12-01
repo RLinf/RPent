@@ -32,9 +32,9 @@ GEOMETRY_MODE = """Identify the target in the recorded agentview image. Use acce
 `back_project` or `segment`."""
 
 
-BEGIN = """Read the guides, then call `view_env_state({"step": 0})` and inspect
-`task_language` and `agentview_high.png`. Read matching memory and available
-seed-0 references for the current task and scene, then localize, plan, and execute."""
+BEGIN = """Call `view_env_state({"step": 0})` and inspect `task_language` and
+`agentview_high.png`. Read matching memory for the current task and scene, then
+localize, plan, and execute."""
 
 WAM_MEMORY = "Local memory directory: {{memory_dir}}."
 

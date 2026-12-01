@@ -126,18 +126,14 @@ def test_prompt_names_only_current_task_memory(tmp_path):
         },
     )
 
-    assert str(memory_dir / "task-specific" / "OpenDrawer_s0.json") in rendered
-    assert str(memory_dir / "task-specific" / "OpenDrawer_s0_recipe.jsonl") in rendered
-    assert str(memory_dir / "task-specific" / "OpenDrawer.md") in rendered
-    assert "as needed for the live task" in rendered
-    assert "do not require reading every file" in rendered
+    assert str(memory_dir) in rendered
+    assert "OpenDrawer" in rendered
     assert "ArrangeTea_s0" not in rendered
-    assert str(memory_dir / "global" / "GLOBAL_MEMORY.md") in rendered
     assert "{{" not in rendered
 
 
 def test_all_50_tasks_share_prompt_and_tool_selection(tmp_path, make_corpus):
-    from robots.robocasa.memory import GLOBAL_FILE, RoboCasaMemoryManager, TaskMemory
+    from robots.robocasa.memory import RoboCasaMemoryManager, TaskMemory
     from robots.robocasa.robot_spec import get_robot_spec
 
     manifest = json.loads(
@@ -159,9 +155,8 @@ def test_all_50_tasks_share_prompt_and_tool_selection(tmp_path, make_corpus):
                 "memory_dir": str(root),
             },
         )
-        for name in selection.selected:
-            assert str(root / name) in prompt
-        assert str(root / GLOBAL_FILE) in prompt
+        assert str(root) in prompt
+        assert task in prompt
         assert "{{" not in prompt
         manager = RoboCasaMemoryManager(selection)
         read = CommonTools(memory=manager).read_text_file
@@ -548,8 +543,7 @@ def test_native_merge_output_shares_prompt_tool_and_audit_selection(
             "mode": "eval",
         },
     )
-    for name in expected:
-        assert str(root / name) in prompt
+    assert str(root) in prompt
     assert "StirVegetables" not in prompt
     assert "OpenDrawer_pretrain" not in prompt
     manager = RoboCasaMemoryManager(selection, output_dir=tmp_path / "run")
@@ -674,13 +668,14 @@ def test_exploration_can_start_empty_and_keeps_inbox_access(
     prompt = robot_spec.get_robot_spec().prompts.render(
         "system", variables={**config.prompt_vars, "output_dir": str(config.output_dir)}
     )
+    assert str(root) in prompt
+    assert str(inbox_file.parent) in prompt
     for directory in (
         root / "task-specific",
         root / "task-family",
         root / "global",
         inbox_file.parent,
     ):
-        assert f"`{directory}/`" in prompt
         assert file_tools.list_dir(path=str(directory)).data == {
             "error": f"directory not found: {directory}"
         }
@@ -697,4 +692,4 @@ def test_exploration_can_start_empty_and_keeps_inbox_access(
     assert "scope: task-family" in prompt
     assert "suite: robocasa" in prompt
     assert "scope: suite" not in prompt
-    assert "MULTI-ATTEMPT EXPLORE" in prompt
+    assert "Session 1/3" in prompt

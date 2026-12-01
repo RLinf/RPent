@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Global prompt definitions shared by robots."""
+"""Standalone legacy prompt snippets shared by robots not using ``Workflow``.
+
+For the structured multi-section planner workflow, use ``rpent.prompt.workflow``
+(via ``rpent.prompt.evaluate`` or ``rpent.prompt.explore``).
+"""
 
 from __future__ import annotations
 
