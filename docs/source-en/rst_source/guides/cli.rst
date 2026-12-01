@@ -266,7 +266,7 @@ environment, recording settings, and run outcome.
    * - ``memory/``
      - Working copy used for exploration with ``--memory-workspace copy``.
    * - ``memory-source.json``
-     - Memory source for a working copy or a verified published memory.
+     - Memory source for a working copy or a verified published corpus.
    * - ``memory-merge.json``
      - Memory merge result, including conflicts or the reason for failure.
    * - ``trajectories/<task_id>/``
