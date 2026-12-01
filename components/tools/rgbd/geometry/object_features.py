@@ -108,7 +108,7 @@ def _ring_center(region: _ObjectRegion, options: FitOptions) -> ShapeFit:
 def fit_ring_center(
     obs: GeometryObservation, mask: np.ndarray, options: FitOptions
 ) -> ShapeFit:
-    """Fit the center of the object's fully visible upper rim in its own plane."""
+    """Fit the upper rim center from the measured arc in its own plane."""
     box = find_objects(mask, max_label=1)[0]
     if box is None:
         return ShapeFit(reason="too_few_valid_object_points")

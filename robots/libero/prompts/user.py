@@ -25,8 +25,8 @@ BEGIN = (
     "memory, localize, and solve."
 )
 
-_GEOMETRY_MODE = """Identify the target in the recorded agentview image. For a fully visible
-upper circular rim, use the accepted ring_center from `geometry`. If the fit fails,
+_GEOMETRY_MODE = """Identify the target in the recorded agentview image. For an upper circular
+rim inside the image, use the accepted ring_center from `geometry`. If the fit fails,
 retry when a later frame shows new evidence. Use `back_project` or `segment` for
 visible surface positions."""
 

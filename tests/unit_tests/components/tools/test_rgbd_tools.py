@@ -323,16 +323,27 @@ def _fit_rim(mask, x, y, z):
     return fit_ring_center(obs, mask, FitOptions())
 
 
-@pytest.mark.parametrize("view", ["clipped_rim", "missing_arc", "clipped_handle"])
-def test_rim_center_requires_a_complete_visible_rim(tmp_path, view):
+@pytest.mark.parametrize(
+    ("view", "arc_deg", "expected_warning"),
+    [
+        ("clipped_rim", 360, "circular_boundary_at_image_border"),
+        ("depth_gap", 224, "insufficient_circle_angular_coverage"),
+        ("depth_gap", 226, None),
+        ("clipped_handle", 360, None),
+    ],
+)
+def test_rim_center_checks_arc_coverage_and_image_clipping(
+    tmp_path, view, arc_deg, expected_warning
+):
     rows, cols = np.indices((335, 380))
     cx, cy = 159 if view == "clipped_rim" else 187, 167
     x, y = cols - cx, rows - cy
     radius = np.hypot(x, y)
     mask = radius <= 160
     height = np.select([radius <= 98, mask], [0.07, 0.08], default=0.0)
-    if view == "missing_arc":
-        height[mask & (radius > 125) & (x > 0) & (abs(y) < 0.5 * x)] = np.nan
+    if view == "depth_gap":
+        angle = np.abs(np.rad2deg(np.arctan2(y, x)))
+        height[mask & (radius > 125) & (angle > arc_deg / 2)] = np.nan
     else:
         if view == "clipped_handle":
             handle = (abs(y) <= 4) & (x < 0) & ~mask
@@ -361,19 +372,14 @@ def test_rim_center_requires_a_complete_visible_rim(tmp_path, view):
 
     out = measure()
     rim = out["geometry"]["ring_center"]
-    if view == "clipped_handle":
+    if expected_warning is None:
         assert out["status"] == "usable"
         np.testing.assert_allclose(rim["value"], [0, 0, 0.08], atol=0.0005)
     else:
         assert out["status"] == "insufficient_evidence"
         assert out["missing_geometry"] == ["ring_center"]
         assert "value" not in rim
-        expected = (
-            "circular_boundary_at_image_border"
-            if view == "clipped_rim"
-            else "insufficient_circle_angular_coverage"
-        )
-        assert expected in rim["warnings"]
+        assert expected_warning in rim["warnings"]
 
     if view == "clipped_rim":
         # Older cached artifacts kept rejected coordinates in value. Replay must hide them.
