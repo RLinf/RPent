@@ -172,15 +172,15 @@ Use DeepSeek Harness in a Custom Planner
 ----------------------------------------
 
 DeepSeek Harness lets GPT call your robot's RPent tools. If you are building
-a custom planner, use the ``openai-codex`` provider to connect to GPT.
-Register your planner as described above to make it available in the CLI.
+a custom planner, use the `Custom Planners`_ interface and follow
+`Wire and Validate the Planner`_ to make it available in the CLI.
 
 .. _deepseek-harness-login:
 
 Sign In and Check Your Model
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Run these commands from your RPent checkout:
+From your RPent checkout, install the optional SDK and sign in:
 
 .. code-block:: bash
 
@@ -190,7 +190,8 @@ Run these commands from your RPent checkout:
 When you see ``Authorized.``, run this example with ``.venv-dsh/bin/python``
 to check which model DeepSeek Harness recognizes and whether you are signed in.
 The example reads local settings and prints the model name and supported input
-types. Your first successful live request confirms access to the model.
+types using the default provider, ``openai-codex``. Your first successful
+live request confirms access to the model.
 
 .. code-block:: python
 
@@ -204,8 +205,13 @@ types. Your first successful live request confirms access to the model.
 Connect Your Robot's Tools
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-To prepare the tool server, pass the robot's toolkit and a path for its
-tool log. This sketch uses ``tools.json`` in the session output directory:
+These sketches fit inside your implementation of ``Planner.solve()``.
+Use its ``toolkit``, ``system_prompt``, and ``max_turns`` arguments and the
+``config`` returned by preflight. Your adapter chooses the directories for session output
+and image attachments.
+
+To prepare the tool server, pass the robot's toolkit and the path for its
+tool log:
 
 .. code-block:: python
 
@@ -225,8 +231,11 @@ received its result, stop sending actions.
    RPent tools, RPent runs them in sequence. The built-in shell, file tools,
    subagents and telemetry are disabled.
 
-   In the sketch below, supply the task's system prompt and a directory for
-   image attachments. The bridge writes session status to ``status.json``.
+   In ``bridge_config``, prefix each tool name with ``mcp__rpent__`` to select
+   it from the robot's MCP server. Pass the task prompt and step budget, the
+   expected model settings, and separate paths for the tool log and session
+   status. The loopback entries in ``no_proxy`` let the SDK reach the local
+   tool server when a proxy is configured.
 
    .. code-block:: python
 
@@ -248,7 +257,7 @@ received its result, stop sending actions.
                   mcp_url=url, attachment_home=attachment_dir, tool_timeout_ms=60_000,
                   bridge_config={
                       "toolNames": [f"mcp__rpent__{t.name}" for t in boundary.list_tools()],
-                      "systemPrompt": system_prompt, "maxSteps": 100,
+                      "systemPrompt": system_prompt, "maxSteps": max_turns,
                       "expectedSelection": {
                           "provider": config["provider"], "model": config["model"],
                           "reasoningEffort": config["reasoning_effort"],
@@ -277,18 +286,19 @@ received its result, stop sending actions.
           finally:
               boundary.cancel_active_and_wait()
 
-   Submit the task inside the ``try`` block, immediately after
-   ``client.initialize()`` returns. On exit, the adapter cancels active tools
-   and waits for them to stop, then closes the SDK and the MCP server.
+   Inside the ``try`` block, after ``client.initialize()``, subscribe to the
+   session's notifications and call ``client.session_prompt()`` with the
+   session ID and ``[{"type": "text", "text": user_message}]``. Handle events
+   until the run stops. The ``finally`` block cancels and drains active tools
+   before the SDK and server close.
 
-   For a complete working setup, see
-   ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``.
-   After following the :ref:`offline test setup <deepseek-runtime-tests>`,
-   run this example to check that tool results and images reach the local mock model:
+To check tool results and images with a local mock model, follow the
+:ref:`offline test setup <deepseek-runtime-tests>` to install ``infra-dsh``
+and ``infra-dev``. Then run this test from your checkout:
 
-   .. code-block:: bash
+.. code-block:: bash
 
-      .venv-dsh/bin/python -m pytest -q tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py -k prompt_allowlist_and_image_geometry
+   .venv-dsh/bin/python -m pytest -q tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py -k prompt_allowlist_and_image_geometry
 
 .. note::
 

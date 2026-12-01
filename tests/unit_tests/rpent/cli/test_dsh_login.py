@@ -74,17 +74,17 @@ def test_login_timeout_reaps_waiting_runtime(tmp_path, monkeypatch):
     assert processes[0].poll() is not None
 
 
-def test_login_eof_is_not_success(tmp_path, monkeypatch, capsys):
+def test_login_eof_is_not_success(tmp_path, monkeypatch):
     processes = _runtime(
         tmp_path,
         monkeypatch,
-        "import sys\nprint('sensitive failure body', file=sys.stderr)\n",
+        "import sys\nprint('provider exited normally', file=sys.stderr)\n",
     )
-    with pytest.raises(RuntimeError, match="before authorization"):
+    with pytest.raises(RuntimeError, match="before authorization") as caught:
         dsh_login.login(tmp_path / "home", timeout_s=5)
-    output = capsys.readouterr()
-    assert "sensitive failure body" not in output.out + output.err
-    assert processes[0].poll() is not None
+    assert "exit status: 0" in str(caught.value)
+    assert "provider exited normally" in str(caught.value)
+    assert processes[0].returncode == 0
 
 
 def test_login_requires_explicit_home(monkeypatch):

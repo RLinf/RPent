@@ -76,7 +76,14 @@ def login(dsh_home: Path, *, timeout_s: float = 960) -> bool:
     with tempfile.TemporaryDirectory(prefix="rpent-dsh-login-") as temporary:
         patch = Path(temporary) / "login.patch.json"
         patch.write_text(
-            json.dumps([{"insert": [{"id": "rpent-login", "name": str(plugin)}]}])
+            json.dumps(
+                [
+                    {"id": "agent-loop", "config": {"agents": []}},
+                    {"id": "session-telemetry-otel", "disabled": True},
+                    {"id": "llm-pi-ai", "config": {"providers": {"openai-codex": {}}}},
+                    {"insert": [{"id": "rpent-login", "name": str(plugin)}]},
+                ]
+            )
         )
         process = subprocess.Popen(
             [*resolve_bundled_launch_args(), "--profile", "sdk", "--patch", str(patch)],

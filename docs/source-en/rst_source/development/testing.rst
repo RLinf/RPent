@@ -45,7 +45,7 @@ process cleanup on CPU. Run these commands from your RPent checkout:
 CI tests Python 3.10, 3.11, and 3.12. For each version it runs the suite
 from the source checkout, installs the core wheel in a second environment
 with ``infra-dsh`` and ``infra-dev``, and runs the suite outside the checkout
-with ``python -I``.
+with ``python -I`` to verify that the installed wheel includes a working bridge.
 
 Run GPU Suites Locally
 ~~~~~~~~~~~~~~~~~~~~~~
