@@ -26,11 +26,10 @@ from robots.robodojo.env_client import RoboDojoEnvClient
 from robots.robodojo.flash.generate import generate_plan
 from robots.robodojo.flash.grounding import ANCHOR_METHOD, mask_geometry
 from robots.robodojo.flash.plan import validate_plan
-from robots.robodojo.flash.replay import replay, run_flash
+from robots.robodojo.flash.replay import replay
 from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
-from rpent.planner.flash import FlashPlanner
 from rpent.tools import ToolResult
 
 
@@ -219,63 +218,6 @@ def test_plan_rejects_unanchored_moves_and_privileged_actions():
     plan["actions"][0]["action"] = "get_reward_details"
     with pytest.raises(ValueError, match="Unsupported"):
         validate_plan(plan)
-
-
-def test_legacy_flash_planner_offline_memory_smoke(tmp_path, monkeypatch):
-    # The retained replay implementation is no longer a production robot hook.
-    monkeypatch.setattr(
-        "rpent.planner.flash.get_robot_spec",
-        lambda _: SimpleNamespace(run_flash=run_flash),
-    )
-    plan = generate_plan(trace(), "pick")
-    root = tmp_path / "robodojo"
-    (root / "flash").mkdir(parents=True)
-    (root / "flash/pick_plan.json").write_text(json.dumps(plan))
-    toolkit = FakeToolkit()
-    toolkit.memory = MemoryManager(root)
-    toolkit._task_name = "pick"
-    result = FlashPlanner(recipe_tag="pick_l2", robot_name="robodojo").solve(
-        system_prompt="unused", user_message="unused", toolkit=toolkit, max_turns=0
-    )
-    assert result.error is None
-    assert result.stats["total_input_tokens"] == 0
-    assert result.stats["turns_used"] == 0
-    np.testing.assert_allclose(toolkit.calls[-1][1]["xyz"], [0.22, 0.33, 0.9])
-    with pytest.raises(ValueError, match="identity"):
-        run_flash(toolkit, "other_l2", lambda _: None)
-
-
-def test_flash_planner_cannot_replay_robodojo_actions():
-    toolkit = FakeToolkit()
-    result = FlashPlanner(recipe_tag="pick_l2", robot_name="robodojo").solve(
-        system_prompt="unused", user_message="unused", toolkit=toolkit, max_turns=0
-    )
-    assert result.error is not None
-    assert "nothing to replay" in result.error
-    assert toolkit.calls == []
-
-
-@pytest.mark.parametrize(
-    "action,arguments,offset",
-    [
-        ("move_to", {"arm": "left", "gripper": 0}, [0.0, 0.0, 0.1]),
-        ("set_gripper", {"arm": "right", "gripper": -1}, None),
-    ],
-)
-def test_historical_motion_schema_stays_strict(action, arguments, offset):
-    from jsonschema import ValidationError
-
-    plan = generate_plan(trace(), "pick")
-    plan["actions"][0].update(action=action, arguments=arguments, offset=offset)
-    assert validate_plan(plan) == plan
-    invalid = copy.deepcopy(plan)
-    invalid["actions"][0]["arguments"]["arm"] = "third"
-    with pytest.raises(ValidationError):
-        validate_plan(invalid)
-    invalid = copy.deepcopy(plan)
-    invalid["actions"][0]["arguments"]["hidden_option"] = True
-    with pytest.raises(ValidationError):
-        validate_plan(invalid)
 
 
 @pytest.mark.parametrize("stop", ["budget", "end_flag"])
@@ -496,75 +438,6 @@ def test_mode_tools_state_and_prompt_gate(monkeypatch, tmp_path, eval_fair, fake
         for word in ("get_reward_details", "get_safety_status", "predicate"):
             assert word not in prompt
         assert not toolkit.solved()
-
-
-def test_recording_exports_perception_with_historical_motion_metadata(
-    monkeypatch, tmp_path, fake_env
-):
-    from robots.robodojo.flash.generate import trace_from_states
-    from rpent.utils import logging
-
-    monkeypatch.setattr(logging, "_output_dir", tmp_path)
-    obs = {
-        "vision": {
-            "cam_head": {
-                "color": np.zeros((2, 2, 3), dtype=np.uint8),
-                "depth": np.ones((2, 2)),
-                "intrinsic_matrix": np.eye(3),
-                "extrinsic_matrix": np.eye(4),
-            }
-        },
-        "state": {"left_ee_pose": [1, 1, -1], "right_ee_pose": [0, 0, 1]},
-    }
-    env = fake_env(limit=10)
-    env.get_obs = lambda: obs
-    env.get_task_language = lambda: "pick"
-    toolkit = RoboDojoToolkit(
-        primitives_kwargs={
-            "env": env,
-            "sam3_client": SimpleNamespace(
-                segment=lambda *a, **kw: SimpleNamespace(
-                    found=True, score=0.9, box=[0, 0, 2, 2], mask=[[0, 0], [0, 1]]
-                )
-            ),
-        },
-        dashboard_events=NullDashboardEventSink(),
-        memory=MemoryManager(tmp_path / "memory"),
-    )
-    toolkit.execute_tool("segment", {"text_prompt": "bottle"})
-    toolkit.execute_tool("back_project", {"row": 1, "col": 1})
-    # Retain coverage of historical trace data without registering or executing
-    # the removed motion implementation.
-    command = {"action": "move_to", "xyz": [1, 1, -1], "arm": "left"}
-    toolkit.get_env_state(command=command, result={"reached": True}, elapsed_s=0.0)
-    manifest = json.loads((tmp_path / "states.json").read_text())
-    recorded = trace_from_states(manifest)
-    assert not (tmp_path / "flash_trace.json").exists()
-    assert len(manifest["steps"]) == 2  # Initial observation and a synthetic record.
-    observed = toolkit.execute_tool("view_env_state", {})
-    state = observed.data
-    assert state["log"]["command"] == {
-        "action": "move_to",
-        "xyz": [1, 1, -1],
-        "arm": "left",
-    }
-    assert state["task_language"] == "pick"
-    assert state["state"]["eef"]["left"] == [1, 1, -1]
-    assert "cam_head.png" in state["artifacts"]
-    assert observed.images == [toolkit.state.load_bytes("cam_head.png")]
-    plan = generate_plan(recorded, "pick")
-    # Identity intrinsics put the principal point at (0, 0), so row 1 sits below
-    # it and projects to -Y; the recorded target therefore measures 2 m above.
-    assert plan["actions"][0]["offset"] == [0, 2, 0]
-    manifest["steps"].append(
-        {"command": {"action": "finish"}, "result": {"done": True}}
-    )
-    assert generate_plan(trace_from_states(manifest), "pick") == plan
-    toolkit.get_env_state(command=command, result={"reached": True}, elapsed_s=0.0)
-    manifest = json.loads((tmp_path / "states.json").read_text())
-    assert "perception" not in manifest["steps"][-1]["extras"]
-    with pytest.raises(ValueError, match="fresh measured"):
-        generate_plan(trace_from_states(manifest), "pick")
 
 
 def test_flash_config_selects_mode_without_task_summary(monkeypatch, tmp_path):

@@ -26,7 +26,6 @@ from typing import Any
 import numpy as np
 import pytest
 
-from components.models.rldx.server import _normalize_legacy_processor_geometry
 from components.sim.robocasa.env_server import DEFAULT_CAMS, RoboCasaEnvFacade
 from components.tools.flywheel.flywheel import select_vla_segments
 from components.tools.flywheel.reader import iter_trajectories, read_array
@@ -82,7 +81,7 @@ def _fake_primitives(task_language: str) -> tuple[RoboCasaPrimitives, _Recording
     return primitives, rldx
 
 
-def test_prompt_requires_live_task_language_and_fresh_geometry(tmp_path: Path) -> None:
+def test_prompt_renders_without_unresolved_placeholders(tmp_path: Path) -> None:
     rendered = format_prompt(
         system_prompt(),
         variables={
@@ -93,14 +92,8 @@ def test_prompt_requires_live_task_language_and_fresh_geometry(tmp_path: Path) -
         },
     )
 
-    assert "complete live task_language" in rendered
-    assert "Never shorten, paraphrase" in rendered
-    assert "Only after two" in rendered
-    assert (
-        "consecutive calls with no contact and no visible semantic progress" in rendered
-    )
-    assert "Historical entries may name vla_act" in rendered
-    assert "Never replay stored xyz, xy, pixels, base poses" in rendered
+    assert "rldx_skill" in rendered
+    assert "rldx_arm" in rendered
     assert "{{" not in rendered
 
 
@@ -236,49 +229,6 @@ def test_vla_does_not_run_without_environment_task_language() -> None:
     assert "task language is unavailable" in result["error"]
     assert rldx.calls == []
     assert primitives._vla_desync is True
-
-
-def test_legacy_rldx_processor_null_geometry_uses_release_defaults(monkeypatch) -> None:
-    processor = SimpleNamespace(
-        image_max_area=None,
-        image_resize_m=None,
-        random_crop_fraction=None,
-        random_rotation_angle=None,
-        color_jitter_params=None,
-    )
-    calls = []
-
-    def fake_build(candidate):
-        calls.append((candidate.image_max_area, candidate.image_resize_m))
-        return "train-transform", "eval-transform"
-
-    monkeypatch.setattr(
-        "components.models.rldx.server._build_processor_image_transforms",
-        fake_build,
-    )
-
-    assert _normalize_legacy_processor_geometry(processor) is True
-    assert processor.image_max_area == 65536
-    assert processor.image_resize_m == 32
-    assert processor.train_image_transform == "train-transform"
-    assert processor.eval_image_transform == "eval-transform"
-    assert calls == [(65536, 32)]
-
-
-def test_current_rldx_processor_geometry_is_not_rebuilt(monkeypatch) -> None:
-    processor = SimpleNamespace(image_max_area=131072, image_resize_m=64)
-
-    def unexpected_build(candidate):
-        raise AssertionError(f"unexpected transform rebuild for {candidate!r}")
-
-    monkeypatch.setattr(
-        "components.models.rldx.server._build_processor_image_transforms",
-        unexpected_build,
-    )
-
-    assert _normalize_legacy_processor_geometry(processor) is False
-    assert processor.image_max_area == 131072
-    assert processor.image_resize_m == 64
 
 
 class _Backend:

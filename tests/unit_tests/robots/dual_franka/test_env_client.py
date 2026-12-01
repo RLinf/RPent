@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from robots.dual_franka.env_client import DualFrankaEnvClient
 
@@ -98,3 +99,32 @@ def test_dual_franka_client_refreshes_states_from_primitives():
     np.testing.assert_allclose(
         observation["states"], np.full(20, 0.5, dtype=np.float32)
     )
+
+
+def test_env_client_explore_attachment_does_not_reset():
+    class Rpc:
+        def __init__(self):
+            self.calls = []
+
+        def call(self, name, **kwargs):
+            self.calls.append(name)
+            return {"ok": True, "explicit_reset_only": True}
+
+    rpc = Rpc()
+    DualFrankaEnvClient(rpc, reset_on_connect=False)
+    assert rpc.calls == ["env.get_env_meta"]
+
+
+def test_explore_rejects_old_external_env_without_reset_contract():
+    class OldRpc:
+        def __init__(self):
+            self.calls = []
+
+        def call(self, name, **kwargs):
+            self.calls.append(name)
+            return {"ok": True}
+
+    rpc = OldRpc()
+    with pytest.raises(RuntimeError, match="explicit_reset_only"):
+        DualFrankaEnvClient(rpc, reset_on_connect=False)
+    assert rpc.calls == ["env.get_env_meta"]

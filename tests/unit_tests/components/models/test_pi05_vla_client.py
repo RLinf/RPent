@@ -170,3 +170,18 @@ def test_robodojo_rejects_invalid_state_shape(robodojo_observation, value):
     robodojo_observation["state"]["left_arm_joint_state"] = value
     with pytest.raises(ValueError, match="state/left_arm_joint_state: expected"):
         Pi05VLAClient(None, embodiment="robodojo").encode_obs(robodojo_observation)
+
+
+def test_robolab_pi05_encoder_preserves_droid_contract():
+    obs = {
+        "main_images": np.zeros((224, 224, 3), dtype=np.uint8),
+        "wrist_images": np.ones((224, 224, 3), dtype=np.uint8),
+        "states": np.arange(8, dtype=np.float32),
+        "task_descriptions": "Put the banana in the bowl.",
+    }
+    client = Pi05VLAClient(object(), embodiment="robolab")
+    encoded = client.encode_obs(obs)
+    assert encoded["main_images"].shape == (1, 224, 224, 3)
+    assert encoded["wrist_images"].shape == (1, 224, 224, 3)
+    assert encoded["states"].shape == (1, 8)
+    assert encoded["task_descriptions"] == [obs["task_descriptions"]]

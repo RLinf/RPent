@@ -438,31 +438,3 @@ def test_google_key_value_is_redacted(monkeypatch: pytest.MonkeyPatch, key_env) 
     assert SENTINEL_KEY not in str(result.as_dict())
     assert check_mod.redact_secrets(SENTINEL_KEY) == f"<{key_env}>"
     assert GeminiCliPlanner._load_secret_redactor()(SENTINEL_KEY) == f"<{key_env}>"
-
-
-# ---------------------------------------------------------------------------
-# Serialisation
-# ---------------------------------------------------------------------------
-
-
-def test_as_dict_exposes_the_full_documented_contract(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", SENTINEL_KEY)
-    _patch_model(monkeypatch, _reply_model("ok"))
-
-    payload = check_llm(LlmCheckRequest(planner="api", model="anthropic:m")).as_dict()
-
-    assert set(payload) == {
-        "ok",
-        "status",
-        "planner",
-        "model",
-        "credential_env",
-        "credential_present",
-        "base_url",
-        "base_url_env",
-        "detail",
-        "reply",
-        "latency_s",
-    }

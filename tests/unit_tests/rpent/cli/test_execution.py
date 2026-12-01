@@ -26,13 +26,6 @@ import pytest
 
 from rpent.robots import RunConfig
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
-ROBOT_HELP_CASES = [
-    ("libero", ("--suite", "--task", "--libero-type")),
-    ("robocasa", ("--task-name", "--split", "--hi-res")),
-    ("robotwin", ("--task-name", "--task-config", "--robotwin-assets-path")),
-]
-
 
 class ConfigCaptured(Exception):
     """Stop the CLI immediately after argument validation in routing tests."""
@@ -42,51 +35,6 @@ def _cli_module():
     from rpent.cli import main as cli
 
     return cli
-
-
-def _capture_validated_args(
-    monkeypatch: pytest.MonkeyPatch,
-    argv: list[str],
-) -> tuple[str, Any]:
-    from rpent.cli import dashboard
-
-    cli = _cli_module()
-    captured: dict[str, Any] = {}
-
-    def add_cli_args(parser, use_dashboard: bool) -> None:
-        del use_dashboard
-        parser.add_argument("--explore-sessions", type=int, default=1)
-
-    def parse_config(args) -> None:
-        captured["args"] = args
-        raise ConfigCaptured
-
-    def get_robot_spec(name: str):
-        captured["robot_name"] = name
-        return SimpleNamespace(
-            name=name,
-            add_cli_args=add_cli_args,
-            parse_config=parse_config,
-            supports_exploration=name == "libero",
-            supports_human_interactive_exploration=False,
-            is_real_robot=False,
-            validate_args=None,
-        )
-
-    monkeypatch.setattr(
-        cli, "enumerate_robots", lambda: ("libero", "robocasa", "robotwin")
-    )
-    monkeypatch.setattr(cli, "get_robot_spec", get_robot_spec)
-    monkeypatch.setattr(
-        dashboard,
-        "run_dashboard_session",
-        lambda args, robot_spec, *, parser: parse_config(args),
-    )
-    monkeypatch.setattr(sys, "argv", ["rpent", *argv])
-
-    with pytest.raises(ConfigCaptured):
-        cli.main()
-    return captured["robot_name"], captured["args"]
 
 
 @pytest.mark.parametrize("supported", [False, True])

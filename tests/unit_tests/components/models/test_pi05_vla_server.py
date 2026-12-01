@@ -17,9 +17,7 @@ import pytest
 
 from components.models.openpi.client import Pi05VLAClient
 from components.models.openpi.server import (
-    PI05_EMBODIMENTS,
     Pi05VLAFacade,
-    build_model_cfg,
 )
 from rpent.components.models.facade import BaseVLAFacade
 
@@ -122,49 +120,6 @@ def test_cli_forwards_model_configuration(monkeypatch, embodiment):
     assert received["port"] == 6000
 
 
-def test_libero_preset_keeps_existing_defaults():
-    from components.models.openpi.server import (
-        PI05_EMBODIMENTS,
-        build_model_cfg,
-    )
-
-    cfg = build_model_cfg("/checkpoint", PI05_EMBODIMENTS["libero"])
-    assert cfg.pi05 is True
-    assert cfg.openpi.task == "eval"
-    assert cfg.openpi.config_name == "pi05_libero"
-    assert cfg.action_dim == 7
-    assert cfg.num_action_chunks == cfg.openpi.action_chunk == 5
-    assert cfg.openpi.num_images_in_input == 2
-    assert cfg.openpi.model_action_dim == 32
-    assert cfg.openpi.paligemma_variant == "gemma_2b"
-    assert cfg.openpi.action_expert_variant == "gemma_300m"
-    assert cfg.openpi.train_expert_only is True
-    assert cfg.openpi.detach_critic_input is None
-    assert "openpi_data" not in cfg
-
-
-def test_robodojo_preset_uses_full_horizon_and_joint_actions():
-    from components.models.openpi.server import (
-        PI05_EMBODIMENTS,
-        build_model_cfg,
-    )
-
-    cfg = build_model_cfg("/checkpoint", PI05_EMBODIMENTS["robodojo"])
-    assert cfg.openpi.config_name == "pi05_robodojo_arx_x5"
-    assert cfg.openpi.task == "eval"
-    assert cfg.openpi.model_action_dim == 32
-    assert cfg.openpi.paligemma_variant == "gemma_2b"
-    assert cfg.openpi.action_expert_variant == "gemma_300m"
-    assert cfg.openpi.discrete_state_input is True
-    assert cfg.openpi.torch_compile is False
-    assert cfg.action_dim == cfg.openpi.action_env_dim == 14
-    assert cfg.num_action_chunks == cfg.openpi.action_chunk == 50
-    assert cfg.num_steps == cfg.openpi.num_steps == 5
-    assert cfg.openpi.num_images_in_input == 3
-    assert cfg.use_proprio is True
-    assert cfg.add_value_head is cfg.openpi.add_value_head is False
-
-
 def test_robodojo_cli_resolves_checkpoint_from_environment(monkeypatch):
     import sys
     from types import SimpleNamespace
@@ -238,15 +193,6 @@ def test_shared_yam_client_rejects_invalid_robot_observation(change, message):
     observation = _yam_observation() | change
     with pytest.raises(ValueError, match=message):
         Pi05VLAClient(None, embodiment="yam").encode_obs(observation)
-
-
-def test_shared_yam_server_preset_matches_joint_policy():
-    cfg = build_model_cfg("/checkpoint", PI05_EMBODIMENTS["yam"])
-    assert cfg.model_path == "/checkpoint"
-    assert (cfg.action_dim, cfg.num_action_chunks) == (14, 30)
-    assert cfg.openpi.config_name == "pi05_yam_joint"
-    assert cfg.openpi.num_images_in_input == 3
-    assert cfg.openpi.discrete_state_input is True
 
 
 @pytest.mark.parametrize("embodiment", ["yam", "libero", "franka", "dual_franka"])

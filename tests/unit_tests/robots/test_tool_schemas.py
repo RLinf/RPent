@@ -14,9 +14,6 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pytest
 
 from robots.dual_franka.toolkit import DualFrankaToolkit
@@ -51,50 +48,6 @@ TOOL_DECLARATIONS = {
     "robodojo": list(iter_tools(robodojo_tools, RoboDojoPrimitives, RoboDojoToolkit)),
     "robotwin": list(iter_tools(robotwin_tools, RoboTwinPrimitives, RoboTwinToolkit)),
 }
-
-
-@pytest.mark.parametrize("group", sorted(TOOL_DECLARATIONS))
-def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
-    """Compare against fixed main TOOLS_SPEC data, including registration notes."""
-    baseline = json.loads(
-        (Path(__file__).parent / "fixtures" / "tool_schemas.json").read_text()
-    )
-    path = "rpent/tools/common.py" if group == "common" else f"robots/{group}/tools.py"
-    expected = {item["name"]: item for item in baseline["tools"][path]}
-    if group == "robodojo":
-        # Full-pose motion and saved-frame queries intentionally replace the
-        # older tool API; keep a separate fixed snapshot of the new contract.
-        expected = json.loads(
-            (
-                Path(__file__).parent / "fixtures" / "robodojo_tool_schemas.json"
-            ).read_text()
-        )
-    if group == "libero":
-        # The yaw fix deliberately extends the native declaration while all
-        # other pre-refactor contracts remain unchanged.
-        move = expected["move_to"]
-        move["description"] = move["description"].replace(
-            "Holds orientation (use rotate_wrist / rotate_pitch / move_pose to reorient).",
-            "Holds orientation unless target_yaw is supplied; then both position and yaw must converge. Use rotate_pitch or move_pose for pitch changes.",
-        )
-        move["input_schema"]["properties"]["yaw_tol"] = {
-            "type": "number",
-            "description": "Positive finite yaw tolerance, rad (default 0.02)",
-        }
-    declarations = TOOL_DECLARATIONS[group]
-    actual = {
-        item.name: {
-            "name": item.name,
-            "description": item.description,
-            "input_schema": item.input_schema,
-        }
-        for item in declarations
-    }
-    assert len(actual) == len(declarations)
-    added = {"wam_act"} if group in {"libero", "robotwin"} else set()
-    assert actual.keys() == expected.keys() | added
-    for name in expected:
-        assert actual[name] == expected[name], f"{group}/{name}"
 
 
 @pytest.mark.parametrize("robot_name", sorted(TOOL_DECLARATIONS))

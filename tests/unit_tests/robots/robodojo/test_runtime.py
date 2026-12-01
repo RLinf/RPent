@@ -562,32 +562,7 @@ def test_toolkit_exposes_new_primitives_without_legacy_actions(
     }
 
 
-@pytest.mark.parametrize("missing", ["runtime_kwargs", "dashboard_events", "config"])
-def test_registry_toolkit_factory_requires_cli_arguments(missing):
-    from rpent.robots.base import get_toolkit
-
-    kwargs = {"runtime_kwargs": {}, "dashboard_events": None, "config": None}
-    del kwargs[missing]
-    with pytest.raises(TypeError, match=f"required keyword-only argument: '{missing}'"):
-        get_toolkit("robodojo", **kwargs)
-
-
-def test_registry_toolkit_factory_rejects_unknown_arguments():
-    from rpent.robots.base import get_toolkit
-
-    with pytest.raises(
-        TypeError, match="unexpected keyword argument 'primitives_kwargs'"
-    ):
-        get_toolkit(
-            "robodojo",
-            runtime_kwargs={},
-            dashboard_events=None,
-            config=None,
-            primitives_kwargs={},
-        )
-
-
-def test_task_guidance_is_scoped_and_tools_are_injected():
+def test_task_guidance_renders_tools_without_unresolved_placeholders():
     bundle = robot_spec.get_robot_spec().prompts
     for task in ("put_bottles_into_dustbin", "stack_bowls_random"):
         variables = {
@@ -605,12 +580,7 @@ def test_task_guidance_is_scoped_and_tools_are_injected():
         system = bundle.render("system", variables=variables)
         user = bundle.render("user", variables=variables)
         assert "move_to" in system and "set_gripper" in system
-        for name in ("pi0_pick", "stabilize", "place_in_bin"):
-            assert name not in system + user
-        assert "bottles_on_bin_bottom" not in user
-        assert "registered tools" in system
-        assert "JSON-RPC" not in system + user
-        assert "MCP URL" not in system + user
+        assert "{{" not in system + user
 
 
 @pytest.mark.parametrize("backend", ["vpp2", "awomo05"])

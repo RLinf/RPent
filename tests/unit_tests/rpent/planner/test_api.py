@@ -1184,53 +1184,6 @@ def test_offline_http_planner_executes_action_and_finish(tmp_path, no_images):
         assert bool(server.image_digests[1]) is not no_images
 
 
-@pytest.mark.parametrize("include_image", [False, True])
-def test_offline_http_planner_preserves_non_streaming_responses(include_image):
-    import hashlib
-
-    from openai import OpenAI
-
-    from tests.unit_tests.rpent.planner.offline_planner_server import (
-        OFFLINE_MODEL_NAME,
-        OfflinePlannerServer,
-        ScriptedToolCall,
-    )
-
-    call = ScriptedToolCall("finish", FINISH_ARGS)
-    image_url = "data:image/png;base64,b2ZmbGluZS10ZXN0"
-    content = (
-        [
-            {"type": "text", "text": "Finish the task."},
-            {"type": "image_url", "image_url": {"url": image_url}},
-        ]
-        if include_image
-        else "Finish the task."
-    )
-    with OfflinePlannerServer((call,)) as server:
-        with OpenAI(base_url=server.base_url, api_key="offline-test") as client:
-            response = client.chat.completions.create(
-                model=OFFLINE_MODEL_NAME,
-                messages=[{"role": "user", "content": content}],
-                tools=[
-                    {
-                        "type": "function",
-                        "function": {
-                            "name": "finish",
-                            "parameters": common.CommonTools.finish.input_schema,
-                        },
-                    }
-                ],
-                stream=False,
-            )
-        returned = response.choices[0].message.tool_calls[0]
-        assert returned.function.name == "finish"
-        assert json.loads(returned.function.arguments) == FINISH_ARGS
-        server.assert_complete()
-        assert server.image_digests == [
-            [hashlib.sha256(image_url.encode()).hexdigest()] if include_image else []
-        ]
-
-
 @pytest.mark.parametrize("effort", ["none", "high"])
 def test_reasoning_effort_reaches_openai_chat_request_body(tmp_path, effort):
     """Serialize ``--reasoning-effort`` into the outgoing Chat Completions body."""

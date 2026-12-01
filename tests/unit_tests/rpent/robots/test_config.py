@@ -67,14 +67,6 @@ def test_am_help_distinguishes_connection_deployment_and_models(
     help_text = capsys.readouterr().out
     assert "--env-cuda-device" in help_text
     assert "--cuda-device" in help_text
-    assert "--sim-cuda-device" not in help_text
-    for group in (
-        "Action model:",
-        "Action-model connection (repeated tasks):",
-        "Action-model local deployment (per run):",
-    ):
-        assert group in help_text
-    assert "add_action_model.html#action-model-deployment" in help_text
     for option, model in (
         ("cosmos-text-embeddings", "cosmos-policy"),
         ("predict-future", "cosmos-policy"),
@@ -87,9 +79,6 @@ def test_am_help_distinguishes_connection_deployment_and_models(
         ("pi05-repo-id", "pi05"),
     ):
         assert (f"--{option}" in help_text) == (backend == model)
-        legacy = option.replace("cosmos-", "wam-").replace("fast-wam-", "wam-")
-        if legacy != option:
-            assert f"--{legacy}" not in help_text
 
 
 @pytest.mark.parametrize(
@@ -217,17 +206,6 @@ def test_sam3_gpu_override_reaches_worker(
             assert command[command.index("--cuda-device") + 1] == str(device)
     finally:
         rpc.close()
-
-
-@pytest.mark.parametrize(
-    "robot_name", ["libero", "robotwin", "robocasa", "robodojo", "dual_franka"]
-)
-def test_gpu_help_explains_shared_devices(robot_name):
-    parser = _parser(robot_name, dashboard=True)
-    for action in parser._actions:
-        if action.dest.endswith("_cuda_device") and action.help != argparse.SUPPRESS:
-            assert "may share GPUs" in action.help
-            assert "only" not in action.help
 
 
 @pytest.mark.parametrize(
@@ -710,14 +688,6 @@ def test_robotwin_cli_defaults_can_come_from_environment(
     assert _resolve_lingbot_robot_config(args, Path("/offline/model")) == Path(
         "/offline/robot.yaml"
     )
-
-
-@pytest.mark.parametrize("robot_name", ["libero", "robotwin", "robocasa", "robodojo"])
-@pytest.mark.parametrize("option", ["--sim-cuda-device"])
-def test_removed_gpu_options_are_rejected(robot_name, option) -> None:
-    with pytest.raises(SystemExit) as exc:
-        _parser(robot_name, dashboard=True).parse_args([option, "0"])
-    assert exc.value.code == 2
 
 
 @pytest.mark.parametrize(

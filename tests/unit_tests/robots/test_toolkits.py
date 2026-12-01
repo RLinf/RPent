@@ -89,6 +89,7 @@ def test_evaluation_toolkit_factories_use_configured_read_only_memory(
     ("robot_name", "robot_spec", "toolkit_module", "toolkit_name"),
     [
         ("libero", libero_robot_spec, libero_toolkit, "LiberoToolkit"),
+        ("robocasa", robocasa_robot_spec, robocasa_toolkit, "RoboCasaToolkit"),
         ("robotwin", robotwin_robot_spec, robotwin_toolkit, "RoboTwinToolkit"),
     ],
 )
@@ -101,6 +102,10 @@ def test_toolkit_factories_fall_back_to_each_robot_memory_root(
     toolkit_name: str,
 ) -> None:
     default_memory = tmp_path / robot_name / "memory"
+    (default_memory / "global").mkdir(parents=True)
+    (default_memory / "MEMORY.md").write_text("# Memory\n")
+    (default_memory / "global" / "GLOBAL_MEMORY.md").write_text("# Global\n")
+    (tmp_path / "run").mkdir()
     monkeypatch.setattr(
         robot_spec,
         "get_memory_dir",
@@ -117,7 +122,7 @@ def test_toolkit_factories_fall_back_to_each_robot_memory_root(
         recipe_tag="cell-s0",
         output_dir=tmp_path / "run",
         prompt_vars={},
-        task_desc={},
+        task_desc={"task_name": "OpenDrawer"} if robot_name == "robocasa" else {},
     )
 
     toolkit = robot_spec.get_toolkit(

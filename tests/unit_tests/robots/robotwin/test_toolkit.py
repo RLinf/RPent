@@ -324,7 +324,6 @@ class _Task:
 
 @pytest.fixture
 def facade(monkeypatch):
-    pytest.importorskip("torch")
     for name, attributes in (
         ("rlinf.envs.sim.robotwin.robotwin_env", {"RoboTwinEnv": object}),
         ("robotwin.assets", {"validate_root": lambda *a: None}),

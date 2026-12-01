@@ -24,10 +24,9 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from robots.robocasa import robot_spec, toolkit
+from robots.robocasa import toolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
-from rpent.robots import RunConfig
 from rpent.session import Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.tools import Toolkit, ToolResult
@@ -68,36 +67,6 @@ def _readonly_names(robot_toolkit: Toolkit) -> set[str]:
         for definition in robot_toolkit.list_tools()
         if definition.readonly
     }
-
-
-def test_toolkit_falls_back_to_memory_root(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    make_corpus,
-) -> None:
-    memory_dir = tmp_path / "robocasa"
-    make_corpus(memory_dir)
-    (tmp_path / "run").mkdir()
-    monkeypatch.setattr(robot_spec, "get_memory_dir", lambda _: memory_dir)
-    monkeypatch.setattr(
-        toolkit,
-        "RoboCasaToolkit",
-        lambda **kwargs: SimpleNamespace(**kwargs),
-    )
-    config = RunConfig(
-        recipe_tag="cell-s0",
-        output_dir=tmp_path / "run",
-        prompt_vars={},
-        task_desc={"task_name": "OpenDrawer"},
-    )
-
-    robot_toolkit = robot_spec.get_toolkit(
-        runtime_kwargs={},
-        dashboard_events=NullDashboardEventSink(),
-        config=config,
-    )
-
-    assert robot_toolkit.memory.root == memory_dir.resolve()
 
 
 @pytest.mark.parametrize("mode", ["evaluation", "exploration"])

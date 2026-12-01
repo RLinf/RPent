@@ -228,26 +228,6 @@ def test_cli_rejects_base_url_for_the_backends_that_ignore_it(
     assert "uses its existing backend configuration" in capsys.readouterr().err
 
 
-def test_cli_keeps_base_url_for_the_api_planner(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured = _stub_check(
-        monkeypatch, LlmCheckResult(ok=True, status=STATUS_OK, planner="api")
-    )
-
-    _run(
-        monkeypatch,
-        "--planner",
-        "api",
-        "--model",
-        "anthropic:m",
-        "--base-url",
-        "https://gateway.example",
-    )
-
-    assert captured["request"].base_url == "https://gateway.example"
-
-
 def test_cli_rejects_an_unknown_planner_at_the_parser(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

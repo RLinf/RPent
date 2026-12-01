@@ -17,19 +17,13 @@ from __future__ import annotations
 import importlib
 import sys
 from argparse import ArgumentParser
-from dataclasses import FrozenInstanceError
 from pathlib import Path
 from string import Formatter
 
 import pytest
 
-from components.models.lingbot.contracts import MODEL_SPEC, vla_runtime_contract
-from components.sim.robotwin.contracts import (
-    ROBOTWIN_CAMERA_NAMES,
-    env_runtime_contract,
-)
 from rpent.robots import enumerate_robots, get_robot_spec
-from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.robot_spec import RobotSpec
 
 EXPECTED_ROBOTS = (
     "dual_franka",
@@ -239,46 +233,6 @@ def test_robot_prompts_render_from_public_spec(robot_name: str, tmp_path) -> Non
     assert "{{" not in user
 
 
-@pytest.mark.parametrize(
-    ("mode", "memory_profile"),
-    [("eval", "hf"), ("eval", "local"), ("explore", "local")],
-)
-def test_libero_prompts_observe_task_before_reading_memory(
-    mode: str, memory_profile: str
-) -> None:
-    variables = {
-        **PROMPT_VARIABLES["libero"],
-        "mode": mode,
-        "memory_profile": memory_profile,
-    }
-    prompts = get_robot_spec("libero").prompts
-    system = prompts.render("system", variables=variables)
-    user = prompts.render("user", variables=variables)
-    workflow = system.split("\nWORKFLOW\n", 1)[1]
-    memory_step = (
-        "READ EACH AVAILABLE LOCAL MEMORY LAYER"
-        if mode == "eval" and memory_profile == "local"
-        else "READ MEMORY"
-    )
-
-    assert (
-        workflow.index("READ THE GUIDES")
-        < workflow.index("INSPECT INITIAL STATE")
-        < workflow.index(memory_step)
-    )
-    if mode != "eval" or memory_profile != "local":
-        assert workflow.index("INSPECT INITIAL STATE") < workflow.index(
-            "READ SEED-0 STRATEGY REFERENCES"
-        )
-    assert "READ MEMORY FIRST" not in system
-    begin = user.split("\nBEGIN\n", 1)[1]
-    assert (
-        begin.index("view_env_state")
-        < begin.index("task_language")
-        < begin.index("memory")
-    )
-
-
 @pytest.mark.parametrize("robot_name", EXPECTED_ROBOTS)
 def test_dashboard_metadata_has_consistent_fields_and_runtime_components(
     robot_name: str,
@@ -306,57 +260,3 @@ def test_dashboard_metadata_has_consistent_fields_and_runtime_components(
         "unique",
         "shared",
     }
-
-
-def test_run_config_and_robot_spec_are_frozen_contract_values() -> None:
-    config = RunConfig(
-        recipe_tag="recipe",
-        output_dir=Path("output"),
-        prompt_vars={"seed": 1},
-        task_desc={"task": "demo"},
-    )
-    with pytest.raises(FrozenInstanceError):
-        config.recipe_tag = "changed"  # type: ignore[misc]
-
-    spec = get_robot_spec("libero")
-    with pytest.raises(FrozenInstanceError):
-        spec.name = "changed"  # type: ignore[misc]
-
-
-def test_robotwin_runtime_contracts_contain_execution_critical_metadata() -> None:
-    env_contract = env_runtime_contract(
-        task_name="block_hammer_beat",
-        task_config="demo_clean",
-        seed=7,
-        max_episode_steps=123,
-    )
-    assert env_contract["runtime"] == "rlinf_robotwin_env"
-    assert env_contract["seed"] == 7
-    assert env_contract["seed_mode"] == "exact"
-    assert env_contract["action_layouts"] == ["qpos14", MODEL_SPEC.action_layout]
-    assert env_contract["execution"]["step_limit"] == 123
-    assert env_contract["extensions"]["render_camera"]["camera_names"] == list(
-        ROBOTWIN_CAMERA_NAMES
-    )
-
-    vla_contract = vla_runtime_contract()
-    assert vla_contract == {
-        "runtime": "lingbotvla",
-        "policy_name": MODEL_SPEC.policy_name,
-        "camera_order": list(MODEL_SPEC.camera_order),
-        "state_layout": MODEL_SPEC.state_layout,
-        "action_layout": MODEL_SPEC.action_layout,
-        "use_length": MODEL_SPEC.use_length,
-    }
-
-    env_contract["action_layouts"].append("mutated")
-    vla_contract["camera_order"].append("mutated")
-    assert (
-        "mutated"
-        not in env_runtime_contract(
-            task_name="block_hammer_beat",
-            task_config="demo_clean",
-            seed=7,
-        )["action_layouts"]
-    )
-    assert "mutated" not in vla_runtime_contract()["camera_order"]

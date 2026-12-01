@@ -426,7 +426,8 @@ def test_toolkit_registers_policy_and_exports_subtask(connected, tmp_path, monke
 
 @pytest.fixture
 def facade(monkeypatch):
-    torch = pytest.importorskip("torch")
+    import torch
+
     from components.models.vpp2.server import VPP2Facade
 
     calls = []
@@ -478,7 +479,8 @@ def facade(monkeypatch):
 def test_facade_uses_request_history_seed_and_subtask_without_cross_episode_state(
     connected, facade
 ):
-    torch = pytest.importorskip("torch")
+    import torch
+
     _, env = connected
     server, calls = facade
     request_a = {**env.policy_observation(), "instruction": "pick the red block"}

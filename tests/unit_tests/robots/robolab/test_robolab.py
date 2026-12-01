@@ -26,7 +26,6 @@ import numpy as np
 import pytest
 
 import robots.robolab.robot_spec as robolab_spec
-from components.models.openpi.client import Pi05VLAClient
 from robots.robolab.env_server import RoboLabEnvFacade
 from robots.robolab.toolkit import RoboLabToolkit
 from rpent.components.env.action_spec import box_action_spec, validate_action
@@ -265,21 +264,6 @@ def test_result_uses_current_run_metrics_in_reused_directory(tmp_path, metrics):
     result = json.loads(path.read_text(encoding="utf-8"))
     assert result["success"] is native_success
     assert result["environment_result_available"] is (native_success is not None)
-
-
-def test_robolab_pi05_encoder_preserves_droid_contract():
-    obs = {
-        "main_images": np.zeros((224, 224, 3), dtype=np.uint8),
-        "wrist_images": np.ones((224, 224, 3), dtype=np.uint8),
-        "states": np.arange(8, dtype=np.float32),
-        "task_descriptions": "Put the banana in the bowl.",
-    }
-    client = Pi05VLAClient(object(), embodiment="robolab")
-    encoded = client.encode_obs(obs)
-    assert encoded["main_images"].shape == (1, 224, 224, 3)
-    assert encoded["wrist_images"].shape == (1, 224, 224, 3)
-    assert encoded["states"].shape == (1, 8)
-    assert encoded["task_descriptions"] == [obs["task_descriptions"]]
 
 
 class _FakeEnv:

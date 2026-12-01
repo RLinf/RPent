@@ -27,7 +27,6 @@ import pytest
 
 from robots.robocasa.prompt_bundle import system_prompt
 from robots.robocasa.robot_spec import _parse_config
-from rpent.memory import MemoryManager
 from rpent.prompt.utils import format_prompt
 from rpent.tools import ToolResult
 from rpent.tools.common import CommonTools
@@ -58,52 +57,6 @@ def test_parse_config_uses_default_memory_dir(monkeypatch, tmp_path):
     )
 
     assert config.prompt_vars["memory_dir"] == str(tmp_path / "memory" / "robocasa")
-
-
-def test_default_memory_sync_uses_robocasa_subtree(monkeypatch, tmp_path):
-    calls = {}
-
-    def fake_snapshot_download(**kwargs):
-        calls.update(kwargs)
-
-    monkeypatch.setenv("RPENT_REPO_ROOT", str(tmp_path))
-    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
-    monkeypatch.delenv("RPENT_MEMORY_HF_REPO", raising=False)
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        SimpleNamespace(snapshot_download=fake_snapshot_download),
-    )
-
-    root = MemoryManager(tmp_path / "memory" / "robocasa").sync(
-        remote_repo="RLinf/RPent-memory"
-    )
-
-    assert root == (tmp_path / "memory" / "robocasa")
-    assert calls == {
-        "repo_id": "RLinf/RPent-memory",
-        "repo_type": "dataset",
-        "local_dir": str(tmp_path / "memory"),
-        "allow_patterns": ["robocasa/**"],
-    }
-
-
-def test_results_corpus_is_readable_through_memory_tool(monkeypatch, tmp_path):
-    monkeypatch.setenv("RPENT_REPO_ROOT", str(tmp_path))
-    memory_root = tmp_path / "memory" / "robocasa"
-    results = memory_root / "results"
-    results.mkdir(parents=True)
-    audit = results / "OpenDrawer_s0.json"
-    audit.write_text('{"success": true}\n')
-
-    manager = MemoryManager(root=memory_root)
-    file_tools = CommonTools(memory=manager)
-    read_text_file = file_tools.read_text_file
-    write_text_file = file_tools.write_text_file
-
-    assert read_text_file(path=str(audit)).data["content"] == '{"success": true}\n'
-    with pytest.raises(PermissionError, match="writing to memory is denied"):
-        write_text_file(path=str(audit), content="{}\n")
 
 
 def test_parse_config_resolves_local_memory_dir(tmp_path):
@@ -677,3 +630,46 @@ def test_exploration_can_start_empty_and_keeps_inbox_access(
     assert "suite: robocasa" in prompt
     assert "scope: suite" not in prompt
     assert "MULTI-ATTEMPT EXPLORE" in prompt
+
+
+def test_hf_sync_isolates_versions_repos_and_rejects_missing_corpus(
+    tmp_path, monkeypatch, make_corpus
+):
+    from unittest.mock import Mock
+
+    import huggingface_hub
+
+    from robots.robocasa import memory
+
+    monkeypatch.delenv("RPENT_MEMORY_HF_REPO", raising=False)
+    state = SimpleNamespace(commit="a" * 40)
+
+    def download(**kwargs):
+        prefix = kwargs["allow_patterns"][0].removesuffix("/**")
+        snapshot = tmp_path / "hub" / state.commit
+        make_corpus(snapshot / prefix)
+        return str(snapshot)
+
+    sync = Mock(side_effect=download)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", sync)
+
+    first = memory.sync_version(version=memory.GPT5, cache_dir=tmp_path / "copies")
+    second = memory.sync_version(version=memory.ASTRA, cache_dir=tmp_path / "copies")
+    assert first != second
+    assert sync.call_args.kwargs["allow_patterns"] == ["robocasa/GPT_6_astra_high/**"]
+    state.commit = "b" * 40
+    assert (
+        memory.sync_version(version=memory.GPT5, cache_dir=tmp_path / "copies") != first
+    )
+    memory.sync_version(
+        version=memory.GPT5,
+        cache_dir=tmp_path / "copies",
+        repo_id="owner/explicit@release/v2",
+    )
+    assert sync.call_args.kwargs["repo_id"] == "owner/explicit"
+    assert sync.call_args.kwargs["revision"] == "release/v2"
+
+    make_corpus(tmp_path / "robocasa")
+    sync.side_effect = lambda **kw: str(tmp_path)
+    with pytest.raises(ValueError, match="no robocasa/GPT_6_astra_high"):
+        memory.sync_version(version=memory.ASTRA, cache_dir=tmp_path / "copies")

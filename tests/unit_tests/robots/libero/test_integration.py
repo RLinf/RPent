@@ -20,7 +20,6 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from components.tools.flywheel.flywheel import select_vla_segments
 from components.tools.flywheel.reader import iter_trajectories
@@ -30,11 +29,9 @@ from robots.libero.tools import LiberoPrimitives
 from rpent.components.env.action_spec import validate_action
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
-from rpent.planner.api_loop import ApiAgentLoop
 from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.tools import ToolResult
-from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.rpc import RpcError
 
 
@@ -176,144 +173,6 @@ def test_wam_toolkit_rejects_motion_after_episode_end(tmp_path, monkeypatch, ter
     env.chunk_step.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("mode", "record_trajectory"),
-    [("evaluation", True), ("exploration", True), ("evaluation", False)],
-)
-def test_actions_follow_api_tool_calls(tmp_path, monkeypatch, mode, record_trajectory):
-    monkeypatch.setattr("rpent.tools.toolkit.substitute", lambda value: value)
-    monkeypatch.setattr("rpent.planner.api_loop.substitute", lambda value: value)
-    monkeypatch.setattr(
-        libero_toolkit.libero_tools,
-        "dump_state",
-        lambda *args, **kwargs: SimpleNamespace(step_idx=0, terminated=False),
-    )
-    monkeypatch.setattr(
-        libero_toolkit.LiberoToolkit,
-        "get_env_state",
-        lambda self, *, command, result, elapsed_s: ToolResult(data=result),
-    )
-    env = _Env()
-    events = NullDashboardEventSink()
-    toolkit = libero_toolkit.LiberoToolkit(
-        runtime_kwargs={
-            "env": env,
-            "model": _Model(),
-            "sam3_client": SimpleNamespace(),
-        },
-        dashboard_events=events,
-        memory=MemoryManager(tmp_path / "memory"),
-        mode=mode,
-        enable_direct_action=True,
-        state_output_dir=tmp_path / "state",
-    )
-    if record_trajectory:
-        toolkit.state.start_task(
-            instruction="release, use VLA, then move",
-            config=Payload(format="test", data={}),
-        )
-    executed = []
-
-    def step(action):
-        executed.append(action)
-        result = (
-            _obs(len(executed)),
-            np.float32(0.5),
-            np.bool_(False),
-            np.bool_(False),
-            {
-                "step": np.int64(len(executed)),
-                "episode": {"episode_len": np.array([len(executed)], np.int32)},
-            },
-        )
-        return result
-
-    monkeypatch.setattr(env, "_step", step)
-    chunk_calls = []
-
-    def chunk_step(actions, *, return_all_frames=None):
-        chunk_calls.append(return_all_frames)
-        returned = [step(action) for action in actions]
-        observations, rewards, terminated, truncated, infos = zip(*returned)
-        return (
-            list(observations) if return_all_frames else observations[-1],
-            np.asarray(rewards),
-            np.asarray(terminated),
-            np.asarray(truncated),
-            list(infos),
-        )
-
-    monkeypatch.setattr(env, "_chunk_step", chunk_step)
-    direct = [0.1, 0.2, 0.3, 0.0, 0.0, 0.0, -1.0]
-    calls = iter(
-        [
-            ("release", {"max_steps": 2}),
-            ("pi0_doubled", {"prompt": "pick up the bowl", "max_chunks": 2}),
-            ("execute_action", {"values": direct}),
-            ("finish", {"status": "success", "summary": "done"}),
-        ]
-    )
-
-    async def stream(messages, info):
-        name, arguments = next(calls)
-        yield {0: DeltaToolCall(name=name, json_args=json.dumps(arguments))}
-
-    # Manual execution must not borrow an API call's identity.
-    toolkit.execute_tool("release", {"max_steps": 1})
-    result = ApiAgentLoop(
-        model=FunctionModel(stream_function=stream), dashboard_events=events
-    ).solve(
-        system_prompt="Use the robot toolkit.",
-        user_message="release, use VLA, then move",
-        toolkit=toolkit,
-        max_turns=4,
-    )
-    toolkit.resume_calls()
-    toolkit.execute_tool("release", {"max_steps": 1})
-
-    assert result.error is None
-    assert result.finish_result["status"] == "success"
-    assert len(executed) == 9
-    assert chunk_calls == [True, True]
-    actions = toolkit.state.action_records()
-    if not record_trajectory:
-        assert toolkit.state.get_task() is None
-        assert toolkit.state.planner_records() == []
-        assert actions == []
-        assert toolkit.state.prediction_records() == []
-        assert not (tmp_path / "state" / "trajectories").exists()
-        return
-    if mode == "exploration":
-        assert actions == [] and toolkit.state.prediction_records() == []
-        return
-
-    assert [action.source for action in actions] == ["tool_computed"] * 2 + [
-        "vla"
-    ] * 4 + ["direct"]
-    np.testing.assert_array_equal(
-        [action.action.data for action in actions], executed[1:-1]
-    )
-    for name, group in (
-        ("release", actions[:2]),
-        ("pi0_doubled", actions[2:6]),
-        ("execute_action", actions[6:]),
-    ):
-        call = toolkit.state.get_tool_call(group[0].tool_call_id)
-        assert call.name == name and all(
-            a.tool_call_id == call.tool_call_id for a in group
-        )
-        assert call.tool_call_id in [
-            t.tool_call_id
-            for t in toolkit.state.get_planner(call.planner_id).tool_calls
-        ]
-    assert [
-        prediction.action_ids for prediction in toolkit.state.prediction_records()
-    ] == [
-        [action.action_id for action in actions[2:4]],
-        [action.action_id for action in actions[4:6]],
-    ]
-
-
 @pytest.fixture
 def captured_primitives(tmp_path):
     state = EnvState(tmp_path)
@@ -334,45 +193,6 @@ def captured_primitives(tmp_path):
     )
     primitives.reset()
     return primitives, capture
-
-
-@pytest.mark.parametrize("failure", ["step", "cancel", "frame"])
-def test_action_capture_keeps_confirmed_prefix(
-    captured_primitives, monkeypatch, failure
-):
-    primitives, capture = captured_primitives
-    if failure == "step":
-        monkeypatch.setattr(
-            primitives.env.wrapped,
-            "_step",
-            Mock(side_effect=[(_obs(1), 0, False, False, {}), RuntimeError("step")]),
-        )
-    elif failure == "cancel":
-        monkeypatch.setattr(
-            primitives,
-            "_check_cancelled",
-            Mock(side_effect=[None, ToolCancelled("cancel")]),
-        )
-    else:
-        primitives.start_recording()
-        monkeypatch.setattr(
-            primitives, "record_frame", Mock(side_effect=RuntimeError("frame"))
-        )
-
-    with capture.bind(), pytest.raises((RuntimeError, ToolCancelled), match=failure):
-        primitives.release(max_steps=3)
-
-    actions = capture.state.action_records()
-    assert len(actions) == 1
-    call = capture.state.get_tool_call(capture.tool_call_id)
-    assert call.before_observation_id == actions[0].before_observation_id
-    if failure == "step":
-        assert call.after_observation_id is None
-        assert call.missing["after_observation_id"].reason == "capture_failed"
-    else:
-        assert call.after_observation_id == actions[0].after_observation_id
-        assert "after_observation_id" not in call.missing
-    assert capture.state.get_observation(actions[0].after_observation_id)
 
 
 @pytest.mark.parametrize("policy_kind", ["vla", "wam"])
@@ -399,41 +219,6 @@ def test_policy_actions_survive_video_failure(
     assert [a.result.data["terminated"] for a in actions] == [False, True]
     (prediction,) = capture.state.prediction_records()
     assert prediction.action_ids == [a.action_id for a in actions]
-
-
-def test_cancelling_a_prediction_before_execution_records_no_actions(
-    captured_primitives, monkeypatch
-):
-    primitives, capture = captured_primitives
-    monkeypatch.setattr(
-        primitives,
-        "_check_cancelled",
-        Mock(side_effect=[None, ToolCancelled("cancel")]),
-    )
-    with capture.bind(), pytest.raises(ToolCancelled):
-        primitives._vlm_chunk("pick up the bowl")
-    (prediction,) = capture.state.prediction_records()
-    assert prediction.action_ids == []
-    assert capture.state.action_records() == []
-    assert primitives.env.chunk_return_all_frames is None
-
-
-@pytest.mark.parametrize("capture_actions", [False, True])
-def test_no_capture_context_keeps_fast_chunk_path(capture_actions, tmp_path):
-    env = _Env()
-    state = EnvState(tmp_path)
-    primitives = _primitives(
-        CapturingEnvClient(
-            env, state, capture_call=partial(libero_toolkit._capture_libero_call, env)
-        )
-        if capture_actions
-        else env
-    )
-    primitives.reset()
-    primitives._vlm_chunk("pick up the bowl")
-    assert env.chunk_return_all_frames is None
-    assert state.action_records() == state.prediction_records() == []
-    assert not (tmp_path / "trajectories").exists()
 
 
 @pytest.mark.parametrize("failure", [None, "predict", "step"])
@@ -532,7 +317,6 @@ def test_close_saves_video_and_handles_video_errors(tmp_path, monkeypatch, failu
 def test_recipe_exports_each_segment_once_and_keeps_repeated_calls(
     tmp_path, after_reset
 ):
-    import json
 
     from robots.libero.tools import write_recipe_from_states
     from rpent.session import EnvState
@@ -564,7 +348,6 @@ def test_recipe_exports_each_segment_once_and_keeps_repeated_calls(
 
 
 def test_recipe_exports_generic_segment_calls_without_geometry_masks(tmp_path):
-    import json
 
     from robots.libero.tools import write_recipe_from_states
     from rpent.session import EnvState

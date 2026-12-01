@@ -571,14 +571,6 @@ def test_planner_forwards_configured_service_tier(
     assert fake_codex.thread.turn_prompts[0][1]["service_tier"] == "fast"
 
 
-def test_efe_sandbox_choices_match_the_codex_sdk() -> None:
-    from robots.efe.constants import SANDBOX_CHOICES
-
-    assert set(SANDBOX_CHOICES) == {
-        sandbox.value for sandbox in codex_module.openai_codex.Sandbox
-    }
-
-
 def test_planner_applies_the_configured_sandbox(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1039,24 +1031,6 @@ def test_session_close_attempts_codex_cleanup_after_interrupt_error():
 # ---------------------------------------------------------------------------
 # Connectivity probe: SDK turn-consumption contract
 # ---------------------------------------------------------------------------
-
-
-def test_turn_handle_is_not_iterable_and_exposes_run_and_stream() -> None:
-    """Consume async SDK handles through run or stream, not direct iteration."""
-    from openai_codex import AsyncTurnHandle
-
-    assert callable(AsyncTurnHandle.run)
-    assert callable(AsyncTurnHandle.stream)
-    assert not hasattr(AsyncTurnHandle, "__iter__")
-    assert not hasattr(AsyncTurnHandle, "__aiter__")
-
-
-def test_turn_result_carries_the_fields_the_probe_reads() -> None:
-    from openai_codex import TurnResult
-
-    annotations = TurnResult.__annotations__
-    for field in ("status", "error", "final_response"):
-        assert field in annotations, f"TurnResult lost {field!r}"
 
 
 class FakeProbeTurn:

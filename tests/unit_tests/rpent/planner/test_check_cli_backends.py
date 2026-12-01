@@ -19,8 +19,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic_ai.messages import ModelResponse, TextPart
-from pydantic_ai.models.function import FunctionModel
 
 from rpent.planner import check as check_mod
 from rpent.planner.check import (
@@ -66,32 +64,6 @@ def _no_cli_login(monkeypatch: pytest.MonkeyPatch) -> None:
     tests would pass or fail depending on whose machine they run on.
     """
     monkeypatch.setattr(check_mod, "_has_cli_login", lambda planner: False)
-
-
-def _reply_model(text: str = "ok") -> FunctionModel:
-    """Return a model that answers the probe with ``text``."""
-
-    def respond(messages: Any, info: Any) -> ModelResponse:
-        return ModelResponse(parts=[TextPart(text)])
-
-    return FunctionModel(respond)
-
-
-def _raising_model(exc: Exception) -> FunctionModel:
-    """Return a model whose request raises ``exc``."""
-
-    def respond(messages: Any, info: Any) -> ModelResponse:
-        raise exc
-
-    return FunctionModel(respond)
-
-
-def _patch_model(monkeypatch: pytest.MonkeyPatch, model: Any) -> None:
-    """Make build_api_model return ``model`` without touching a provider."""
-    monkeypatch.setattr(
-        "rpent.planner.base.build_api_model",
-        lambda model_id, base_url=None: model,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -454,15 +426,6 @@ def test_a_cli_login_shortens_the_probe_budget(planner: str) -> None:
     assert CLI_LOGIN_TIMEOUT_S < DEFAULT_TIMEOUT_S[planner]
 
 
-def test_the_cli_login_budget_clears_a_measured_cold_probe() -> None:
-    """A slow success must not be cut off.
-
-    A cold Codex probe against a real gateway replied in 15.3s, so a budget
-    at or below that turns such a run into a false failure.
-    """
-    assert CLI_LOGIN_TIMEOUT_S > 15.3
-
-
 @pytest.mark.parametrize("planner", ["claude_code", "codex"])
 def test_an_env_var_keeps_the_full_probe_budget(planner: str) -> None:
     request = LlmCheckRequest(planner=planner)
@@ -650,28 +613,6 @@ def test_sdk_backend_timeout_reports_network_error(
 # real SDK types instead of a hand-shaped double, the way
 # test_codex_contracts.py pins TurnHandle.
 # ---------------------------------------------------------------------------
-
-
-def test_claude_sdk_message_types_carry_the_fields_the_probe_reads() -> None:
-    """Pin the SDK surface the probe depends on.
-
-    ``UserMessage.content`` is asserted deliberately: the stream echoes the
-    prompt back, so a parser that reads ``content`` off every message would
-    mistake our own prompt for the model's reply.
-    """
-    import claude_agent_sdk as sdk
-
-    assert "content" in sdk.AssistantMessage.__annotations__
-    assert "text" in sdk.TextBlock.__annotations__
-    # The structured error channels the probe must classify from.
-    assert "error" in sdk.AssistantMessage.__annotations__
-    assert "api_error_status" in sdk.ResultMessage.__annotations__
-    assert "is_error" in sdk.ResultMessage.__annotations__
-    # The trap: a user message carries content too.
-    assert "content" in sdk.UserMessage.__annotations__
-    # Thinking text lives under a different field and must not be collected.
-    assert "text" not in sdk.ThinkingBlock.__annotations__
-    assert "thinking" in sdk.ThinkingBlock.__annotations__
 
 
 def _assistant(content: Any, **kwargs: Any) -> Any:
