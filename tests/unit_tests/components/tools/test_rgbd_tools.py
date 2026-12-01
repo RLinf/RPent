@@ -323,6 +323,18 @@ def _fit_rim(mask, x, y, z):
     return fit_ring_center(obs, mask, FitOptions())
 
 
+def test_circle_accepts_an_arc_exactly_at_the_default_threshold():
+    from components.tools.rgbd.geometry.geometry import fit_circle
+
+    angles = np.deg2rad(np.linspace(0, 225, 241))
+    points = np.column_stack(
+        (0.04 * np.cos(angles), 0.04 * np.sin(angles), np.full_like(angles, 0.1))
+    )
+    fit = fit_circle(points)
+    assert fit.accepted
+    np.testing.assert_allclose(fit.parameters["center"], [0, 0, 0.1], atol=1e-10)
+
+
 @pytest.mark.parametrize(
     ("view", "arc_deg", "expected_warning"),
     [
