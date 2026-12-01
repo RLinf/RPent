@@ -28,28 +28,36 @@ Installation
 ------------
 
 Exporting VLM samples (``--vlm``) works in any RPent environment that includes
-the planner layer (such as any ``robot-*`` environment) and does not require
-LeRobot. Exporting VLA datasets (``--vla``) requires the ``tool-flywheel``
-component, which installs LeRobot.
+the planner dependencies (such as any ``robot-*`` environment) and does not
+require LeRobot. Exporting VLA datasets (``--vla``) requires the
+``tool-flywheel`` component, which installs LeRobot.
 
-The example below uses LIBERO-PRO. Follow :doc:`../get_started/installation`
-for environment setup and :doc:`../get_started/quickstart` for simulator
-assets; configure API credentials in :doc:`configure_planner`. ``robot-libero``
-requires ``tool-flywheel``, so the LIBERO environment installed from the
-installation page already supports both ``--vla`` and ``--vlm``.
+The walkthrough below uses LIBERO-PRO for both recording and export.
+``robot-libero`` already requires ``tool-flywheel``, so the LIBERO environment
+from :doc:`../get_started/installation` supports both ``--vla`` and ``--vlm``;
+follow :doc:`../get_started/quickstart` for simulator assets and
+:doc:`configure_planner` for API credentials.
 
 To export existing trajectories without installing a simulator, create a
-standalone exporter environment with
-``./rpent-install.sh install tool-flywheel --venv .venv-flywheel``.
+standalone exporter environment that supports both ``--vla`` and ``--vlm``:
+
+.. code-block:: bash
+
+   ./rpent-install.sh install tool-flywheel --venv .venv-flywheel
+   source .venv-flywheel/bin/activate
 
 Record a Trajectory
 -------------------
 
-Recording is off by default. Recording with ``--planner claude_code`` requires
-``claude-agent-sdk 0.2.154+`` and ``Claude Code 2.1.274+``.
-LIBERO, RoboCasa365, RoboTwin, and RoboDojo record executed actions and observations
-only in evaluation mode. To export VLM training samples, record with
-``--planner api``; ``rpent-flywheel --vlm`` supports only this backend.
+Trajectory recording is off by default. Enabling ``--record-trajectory`` has
+these requirements:
+
+- **VLA training data**: LIBERO, RoboCasa365, RoboTwin, and RoboDojo record
+  executed actions and observations only in evaluation mode.
+- **VLM training samples**: Record with ``--planner api``;
+  ``rpent-flywheel --vlm`` supports only this backend.
+- **Claude Code planner**: Recording with ``--planner claude_code`` requires
+  ``claude-agent-sdk 0.2.154+`` and ``Claude Code 2.1.274+``.
 
 Enable recording and choose a run directory:
 
@@ -151,9 +159,8 @@ images:
 VLM export rules:
 
 - Trajectory selection: By default, ``environment_success`` in the task result
-  must explicitly be ``true``. Pass ``--include-unsuccessful`` (requires
-  ``--vlm``) to include failed runs or runs without an environment success
-  verdict.
+  must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
+  runs or runs without an environment success verdict.
 - Backend and turn validity: Export includes only completed ``api`` planner
   turns and skips ``claude_code`` and ``codex``. Each turn must have complete
   request and response payloads, a normal finish reason (not truncated,

@@ -17,16 +17,25 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 安装
 ----
 
-使用 ``--vlm`` 导出 VLM 样本只需包含规划器层的 RPent 环境（例如任意 ``robot-*`` 环境），不依赖 LeRobot；使用 ``--vla`` 导出 VLA 数据集需要包含 LeRobot 的 ``tool-flywheel`` 组件。
+使用 ``--vlm`` 导出 VLM 样本只需包含规划器依赖的 RPent 环境（例如任意 ``robot-*`` 环境），不依赖 LeRobot；使用 ``--vla`` 导出 VLA 数据集需要包含 LeRobot 的 ``tool-flywheel`` 组件。
 
-以下示例使用 LIBERO-PRO。环境准备见 :doc:`../get_started/installation`，仿真资源下载见 :doc:`../get_started/quickstart`，API 认证配置见 :doc:`configure_planner`。``robot-libero`` 已包含 ``tool-flywheel``，按安装页安装的 LIBERO 环境同时支持 ``--vla`` 和 ``--vlm``。
+下文以 LIBERO-PRO 为例演示采集与导出流程：``robot-libero`` 已包含 ``tool-flywheel``，按 :doc:`../get_started/installation` 安装好 LIBERO 环境后即可同时使用 ``--vla`` 和 ``--vlm``。仿真资源下载见 :doc:`../get_started/quickstart`，API 认证配置见 :doc:`configure_planner`。
 
-若只需在无仿真环境的机器上导出已有轨迹，可用 ``./rpent-install.sh install tool-flywheel --venv .venv-flywheel`` 创建仅含导出器的独立环境。
+若只需在无仿真环境的机器上导出已有轨迹，可创建同时支持 ``--vla`` 和 ``--vlm`` 的独立导出环境：
+
+.. code-block:: bash
+
+   ./rpent-install.sh install tool-flywheel --venv .venv-flywheel
+   source .venv-flywheel/bin/activate
 
 采集轨迹
 --------
 
-采集默认关闭。用 ``--planner claude_code`` 采集轨迹时，需要 ``claude-agent-sdk 0.2.154+`` 和 ``Claude Code 2.1.274+``。LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仅在评测模式下采集实际执行的动作及观测。若后续导出 VLM 训练样本，需使用 ``--planner api`` 采集轨迹；``rpent-flywheel --vlm`` 仅支持该后端。
+轨迹采集默认关闭，开启 ``--record-trajectory`` 前需满足以下要求：
+
+- **VLA 训练数据**：LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仅在评测模式下采集实际执行的动作及观测。
+- **VLM 训练样本**：需使用 ``--planner api`` 采集轨迹，``rpent-flywheel --vlm`` 仅支持该后端。
+- **Claude Code 规划器**：使用 ``--planner claude_code`` 采集轨迹需要 ``claude-agent-sdk 0.2.154+`` 和 ``Claude Code 2.1.274+``。
 
 开启采集并指定运行目录：
 
@@ -107,10 +116,10 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 导出 VLM 样本时按以下规则筛选和整理：
 
-- 轨迹筛选：默认要求任务结果中的 ``environment_success`` 明确为 ``true``；传入 ``--include-unsuccessful``\ （须与 ``--vlm`` 一起使用）后，失败或缺少环境成功判定的轨迹也会纳入导出。
-- 后端与有效性：仅导出 ``api`` 规划器已完成的模型调用，跳过 ``claude_code`` 和 ``codex``。每条调用须满足请求与回复完整、模型正常结束（排除长度截断、内容过滤或报错中止）、工具参数为合法 JSON 对象，且包含可见文本或工具调用。
-- 样本组织与推理内容过滤：每条样本对应一次模型调用，输入为发给模型的对话历史和可用工具定义，监督目标为单条助手回复。模型输出内部推理过程时，导出会去掉这部分内容，对话历史和监督目标中都只保留可见文本与工具调用。
-- 图像去重：引用到的不同图像按内容哈希各复制一份到 ``images/``，并将 ``samples.jsonl`` 中的图像路径改写为相对路径，使输出目录可独立迁移。引用的图像文件缺失时，该条调用会被排除。
+- 轨迹筛选：默认要求任务结果中的 ``environment_success`` 明确为 ``true``；传入 ``--include-unsuccessful`` 后，失败或缺少环境成功判定的轨迹也会纳入导出。
+- 后端与有效性：仅导出 ``api`` 规划器已完成的模型调用，跳过 ``claude_code`` 和 ``codex``。每条调用的请求与回复必须完整，且模型需正常结束（不含长度截断、内容过滤或报错中止）；同时工具参数须为合法 JSON 对象，输出中至少包含可见文本或工具调用。
+- 样本组织与推理内容过滤：每条样本对应一次模型调用，输入为发给模型的对话历史和可用工具定义，监督目标为单条助手回复。导出器会移除内部推理内容，使对话历史和监督目标都只保留可见文本与工具调用。
+- 图像去重：引用到的不同图像按内容哈希各复制一份到 ``images/``，并将 ``samples.jsonl`` 中的图像路径改写为相对路径，使输出目录可独立迁移。若引用的图像文件缺失，导出器会跳过这条调用。
 
 输出目录结构如下：
 
