@@ -254,7 +254,7 @@ def test_nested_call_cancelled_before_admission_has_no_execution_times(policy):
     with ToolCallCapture(state, cell_id).bind():
         _run(provider, "robo.move(distance=1)")
     _, child = state.tool_call_records()
-    assert child.status == "cancelled"
+    assert child.status == "not_executed"
     assert child.started_at is None and child.ended_at is None
     assert child.feedback.data["code"] == "tool_cancelled"
     assert robot.observations == []

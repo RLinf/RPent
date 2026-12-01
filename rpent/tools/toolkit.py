@@ -519,9 +519,7 @@ class Toolkit:
                 )
             if capture is not None:
                 capture.finish(
-                    "not_executed"
-                    if not handler_started
-                    else "cancelled"
+                    "cancelled"
                     if native.data.get("code") == "tool_cancelled"
                     else "failed"
                     if native.is_error
