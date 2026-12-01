@@ -93,7 +93,7 @@ cuRobo. Create the ``robot-robodojo`` environment:
    source .venv-robodojo/bin/activate
 
 This command installs the RoboDojo simulator runtime, SAM3, and the action-model
-client dependencies (including VPP2 and Awomo05 clients and Pi0.5 VLA support).
+client dependencies (including VPP2 and Awomo05 clients).
 
 .. dropdown:: Blackwell GPU installation
 
@@ -327,9 +327,6 @@ Replace ``<planner-model>`` with the selected model. After configuring VPP2
 and SAM3, run the bottle-disposal task at seed group 0, layout 0:
 
 .. code-block:: bash
-
-   # Use the RLinf integration installed in the active environment.
-   export RPENT_RLINF_ROOT="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 
    export ROBODOJO_PLACEMENT_SETTLE_STEPS=1000  # Recommended: let objects settle; the default is 20 steps
    export OMNI_KIT_ACCEPT_EULA=YES  # Recommended for the first non-interactive start; omit if the Kit license is already accepted

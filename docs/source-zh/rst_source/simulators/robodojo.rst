@@ -87,7 +87,7 @@ NVIDIA 驱动版本建议参考 `Isaac Sim 5.1 官方系统要求 <https://docs.
    ./rpent-install.sh install robot-robodojo --venv .venv-robodojo
    source .venv-robodojo/bin/activate
 
-该命令会安装 RoboDojo 仿真运行时、SAM3 与动作模型客户端依赖（含 VPP2、Awomo05 客户端与 Pi0.5 VLA 支持）。
+该命令会安装 RoboDojo 仿真运行时、SAM3 与动作模型客户端依赖（含 VPP2 与 Awomo05 客户端）。
 
 .. dropdown:: Blackwell GPU 安装
 
@@ -277,9 +277,6 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 将 ``<planner-model>`` 替换为所选模型名。配置好 VPP2 和 SAM3 后，在 seed 组 0、layout 0 上运行瓶子入桶任务。默认使用 Hugging Face 记忆；使用本地记忆的方法见下方“任务记忆与探索模式”。
 
 .. code-block:: bash
-
-   # 使用当前环境中安装的 RLinf 集成。
-   export RPENT_RLINF_ROOT="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 
    export ROBODOJO_PLACEMENT_SETTLE_STEPS=1000  # 推荐：让物体充分稳定；不设置时默认等待 20 步
    export OMNI_KIT_ACCEPT_EULA=YES  # 推荐用于首次非交互启动，提前接受 Kit 许可；已接受时可省略
