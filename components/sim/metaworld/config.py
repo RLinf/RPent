@@ -27,6 +27,9 @@ TASKS = {
     "window-close-v3": "Slide the window closed using its handle.",
 }
 CAMERAS = ("corner", "corner2", "corner3", "topview", "behindGripper", "gripperPOV")
+# MT1 environments truncate at this native horizon; a longer request would be
+# silently clamped by the simulator's own time limit.
+MAX_EPISODE_STEPS = 500
 
 
 def validate(task: str, seed: int, max_episode_steps: int, camera: str) -> None:
@@ -35,7 +38,7 @@ def validate(task: str, seed: int, max_episode_steps: int, camera: str) -> None:
         raise ValueError(f"unsupported MetaWorld task: {task!r}")
     if not 0 <= seed <= 2**32 - 1:
         raise ValueError("seed must be between 0 and 4294967295")
-    if max_episode_steps <= 0:
-        raise ValueError("max_episode_steps must be positive")
+    if not 0 < max_episode_steps <= MAX_EPISODE_STEPS:
+        raise ValueError(f"max_episode_steps must be between 1 and {MAX_EPISODE_STEPS}")
     if camera not in CAMERAS:
         raise ValueError(f"unsupported camera: {camera!r}")

@@ -66,7 +66,6 @@ class MetaWorldEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             "Meta-World/MT1",
             env_name=task,
             seed=seed,
-            num_tasks=1,
             max_episode_steps=max_episode_steps,
             render_mode="rgb_array",
             camera_name=camera,
@@ -78,7 +77,7 @@ class MetaWorldEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         self._video_path: Path | None = None
         self._episode_index = 0
         try:
-            self._env.reset(seed=seed)
+            self._reset_native()
             self._camera_id = mujoco.mj_name2id(
                 self._env.unwrapped.model, mujoco.mjtObj.mjOBJ_CAMERA, camera
             )
@@ -125,7 +124,6 @@ class MetaWorldEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         return {
             "task_config": self.get_env_meta(),
             "benchmark": "MT1",
-            "num_tasks": 1,
             "versions": {
                 name: version(name) for name in ("metaworld", "mujoco", "gymnasium")
             },
@@ -195,9 +193,15 @@ class MetaWorldEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             )
         return obs
 
+    def _reset_native(self) -> None:
+        # MetaWorld 3.0.0 ignores ``reset(seed=...)``; reseed so every reset
+        # samples the same task variant and initial state.
+        self._env.unwrapped.seed(self._meta["seed"])
+        self._env.reset()
+
     def reset(self) -> dict:
         self._close_video()
-        self._env.reset(seed=self._meta["seed"])
+        self._reset_native()
         self._steps = 0
         self._success = self._terminated = self._truncated = False
         obs = self.get_obs()

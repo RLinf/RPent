@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Common Env client with read-only RGB-D snapshots."""
+"""MetaWorld environment client over the common Env RPC contract."""
 
 from rpent.components.env.client import BaseEnvClient
 

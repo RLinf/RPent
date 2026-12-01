@@ -30,7 +30,7 @@ Check the supported action models, planners, tasks, and hardware before installi
 Tasks
 ~~~~~
 
-Each run is one episode of one task type with a fixed seed; results are not MT10 or MT50 benchmark scores.
+Each run is one episode of one MT10 task type with a fixed seed from 0 to 4294967295; results are not MT10 or MT50 benchmark scores.
 
 .. list-table::
    :header-rows: 1
@@ -69,7 +69,7 @@ The table separates what the planner sees, which tools step the simulator, and h
    * - Item
      - Description
    * - Observation
-     - ``view_env_state`` returns the latest 480 x 480 RGB image, end-effector position, gripper opening, task instruction, simulator step count (``steps``), and recorded snapshot index (``step``). ``back_project`` reads world coordinates from the recorded depth image. Object and goal coordinates are not exposed.
+     - ``view_env_state`` returns the latest 480 x 480 RGB image, end-effector position, gripper opening, task instruction, simulator step count (``steps``), recorded snapshot index (``step``), and whether the episode has ended. ``back_project`` reads world coordinates from the recorded depth image. Object and goal coordinates are not exposed.
    * - Action
      - ``move_to`` moves the end effector toward a world XYZ target, and ``set_gripper`` opens or closes the gripper in place. The wrist orientation is fixed. With ``--am-endpoint``, ``wam_act`` executes action chunks from an external WAM worker.
    * - Reward / success
@@ -79,7 +79,7 @@ The table separates what the planner sees, which tools step the simulator, and h
 
 .. dropdown:: Motion and Projection Details
 
-   ``move_to(target_xyz, gripper, max_steps=50)`` applies closed-loop XYZ corrections at MetaWorld's native action scale of 0.01 m per step. A call runs at most 100 steps and returns ``reached``, ``distance_m``, and ``steps``. It stops when the end effector is within 5 mm of the target, when the episode ends, or at ``max_steps``. Motions are not collision-aware.
+   ``move_to(target_xyz, gripper, max_steps=50)`` applies closed-loop XYZ corrections at MetaWorld's native action scale of 0.01 m per step. A call runs at most 100 steps; its ``motion_result`` reports ``reached``, ``distance_m``, and the number of steps this call executed. When a tool result includes an observation, its top-level ``steps`` field is the episode's cumulative simulator count; ``motion_result.steps`` counts only that call. It stops when the end effector is within 5 mm of the target, when the episode ends, or at ``max_steps``. Motions are not collision-aware.
 
    The gripper value applies only on executed steps: +1 closes and -1 opens. If the end effector already lies within 5 mm of the target, ``move_to`` takes zero steps and leaves the gripper unchanged. Use ``set_gripper(gripper, steps=10)`` to open or close in place; it runs at most 20 steps.
 
@@ -99,7 +99,7 @@ Install the ``robot-metaworld`` component into its own environment. MetaWorld sh
 
 .. note::
 
-   ``sim-metaworld`` pins MuJoCo 3.14.0 and requires gymnasium 1.1 or newer. It conflicts with the other simulators and with the Franka and RoboTwin robots, which pin MuJoCo, gymnasium, or NumPy versions it cannot share.
+   ``sim-metaworld`` pins MuJoCo 3.14.0 and requires gymnasium 1.1 or newer. It conflicts with the LIBERO (including LIBERO-plus), RoboCasa, RoboTwin, and RoboDojo simulators and with the single- and dual-arm Franka and RoboTwin robots, which pin MuJoCo, gymnasium, or NumPy versions it cannot share.
 
 Run a Task
 ----------
@@ -108,7 +108,7 @@ Configure your planner credentials (see :doc:`../guides/configure_planner`), set
 
 .. code-block:: bash
 
-   export PLANNER_MODEL=openai/your-model
+   export PLANNER_MODEL=openai:gpt-5.5
    rpent --robot metaworld --task reach-v3 --seed 0 \
      --planner api --model "$PLANNER_MODEL" \
      --output-dir ./runs/metaworld-reach
@@ -118,7 +118,7 @@ Configure your planner credentials (see :doc:`../guides/configure_planner`), set
 - ``--task``: one of the ten task IDs above; ``reach-v3`` by default.
 - ``--seed``: an integer from 0 to 4294967295; 0 by default.
 - ``--camera``: ``corner2`` by default, or ``corner``, ``corner3``, ``topview``, ``behindGripper``, and ``gripperPOV``.
-- ``--max-episode-steps``: the episode step limit; 500 by default.
+- ``--max-episode-steps``: the episode step limit, at most MetaWorld's native 500; 500 by default.
 - ``--env-cuda-device``: the physical CUDA GPU for the EGL renderer, for example ``--env-cuda-device 0``. It overrides ``--cuda-device``, the shared default.
 
 MetaWorld uses local task memory, which starts empty; pass ``--memory-dir`` to choose its directory. ``--memory-profile hf``, exploration mode, and Flash Mode are not supported.
@@ -134,9 +134,10 @@ For a Dashboard session, replace ``--task reach-v3 --seed 0`` with ``--dashboard
    .. code-block:: bash
 
       python components/sim/metaworld/env_server.py --task reach-v3 --seed 0 \
+        --camera corner2 --max-episode-steps 500 \
         --port 18765 --video-dir ./runs/standalone/videos
 
-   Then connect a run to it with the same task and seed:
+   Then connect a run to it with the same task, seed, camera, and step limit:
 
    .. code-block:: bash
 
@@ -152,10 +153,10 @@ View Results
 Each run writes its records to ``--output-dir``:
 
 - ``result.json``: ``success`` holds MetaWorld's native success, and ``planner_finish`` holds the planner's ``finish`` report. ``success`` is ``null`` when the environment result is unavailable. The file also records the task, seed, camera, step limit, and planner budget.
-- ``states.json`` with the RGB and depth images saved after each tool call.
+- ``states.json``: the manifest of the initial RGB and depth snapshot plus one more recorded after each non-readonly tool call.
 - ``videos/episode_0000.mp4``: recorded when ``rpent`` starts the environment, with the initial frame and one frame per executed simulation step.
 - ``environment.json``: the simulator's dependency versions, step limit, action scale, and rendering settings.
-- ``env_server.log``: the environment log.
+- ``env_server.log``: the environment log, written when ``rpent`` starts the environment.
 
 External Action Model
 ---------------------
@@ -175,7 +176,7 @@ Start and stop a MetaWorld-trained worker yourself; RPent ships none, and LIBERO
 
 .. dropdown:: WAM Worker Requirements
 
-   The worker implements the WAM interface described in :doc:`../development/add_action_model` and reports embodiment ``metaworld_sawyer_4d`` with action space ``metaworld.cartesian.delta.v1``. It may request only the ``primary`` camera, ``eef_position`` (3 values), and ``gripper_opening`` (1 value).
+   The worker implements the WAM interface described in :doc:`../development/add_action_model` and reports embodiment ``metaworld_sawyer_4d`` with action space ``metaworld.cartesian.delta.v1``. It may request only the ``primary`` camera, ``eef_position`` (3 values), and ``gripper_opening`` (1 value), and must not declare joint target history.
 
    Each request carries the top-left-origin RGB image under ``images.primary``, the end-effector position in world metres under ``state.eef_position``, the normalized opening under ``state.gripper_opening`` (shape ``[1]``), and the task instruction. The worker returns finite ``[N, 4]`` actions in ``[-1, 1]``: XYZ world deltas scaled by 0.01 m, then the gripper (+1 closes, -1 opens), at 80 Hz with fixed wrist orientation.
 
@@ -184,9 +185,9 @@ Start and stop a MetaWorld-trained worker yourself; RPent ships none, and LIBERO
 Troubleshooting
 ---------------
 
-Check ``env_server.log`` in the output directory first.
+Check ``env_server.log`` in the output directory first when ``rpent`` started the environment.
 
 - **The environment fails to start on a machine without an EGL-capable GPU.** Install the OSMesa libraries and run ``export MUJOCO_GL=osmesa`` before ``rpent``; RPent keeps the backend you set.
 - **The renderer uses the wrong GPU.** Pass ``--env-cuda-device 0`` with the physical GPU ordinal; it overrides ``--cuda-device``. If ``MUJOCO_EGL_DEVICE_ID`` is already set in the environment, it takes precedence and both options are ignored.
 - **A run with** ``--env-endpoint`` **fails to connect.** Start the server with the same ``--task``, ``--seed``, ``--camera``, and ``--max-episode-steps`` as the run.
-- **A run with** ``--am-endpoint`` **fails before the environment starts.** The worker did not answer within 30 seconds or reported a different embodiment or action space; see WAM Worker Requirements above.
+- **A run with** ``--am-endpoint`` **fails before the environment starts.** The worker did not answer within 30 seconds or reported an incompatible embodiment, action space, camera, state schema, or joint target history; see WAM Worker Requirements above.

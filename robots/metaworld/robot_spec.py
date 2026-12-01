@@ -93,7 +93,6 @@ def _parse_config(args) -> RunConfig:
             "camera": args.camera,
             "max_episode_steps": args.max_episode_steps,
             "benchmark": "MT1",
-            "num_tasks": 1,
         },
     )
 

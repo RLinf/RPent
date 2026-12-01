@@ -11,5 +11,6 @@ dependencies = [
   "metaworld==3.0.0",
   # MetaWorld 3.0.0 assumes 11-element weld data; MuJoCo 3.17 uses 12.
   "mujoco==3.14.0",
+  "gymnasium>=1.1",
   "imageio-ffmpeg",
 ]

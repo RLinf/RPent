@@ -14,8 +14,10 @@
 
 """Behavioral contracts without importing the optional simulator."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
+from unittest.mock import call as mock_call
 
 import numpy as np
 import pytest
@@ -36,6 +38,7 @@ from rpent.tools.toolkit import ToolCancelled
         {"task": "missing"},
         {"seed": -1},
         {"max_episode_steps": 0},
+        {"max_episode_steps": 501},
         {"camera": "missing"},
     ],
 )
@@ -113,7 +116,15 @@ def facade():
     env._env = Mock()
     env._env.step.return_value = ({}, 0.0, False, False, {"success": False})
     env.get_obs = lambda **kwargs: {}
+    env._video_dir = None
     return env
+
+
+def test_reset_reseeds_native_env_before_resampling():
+    env = facade()
+    env._meta["seed"] = 7
+    env.reset()
+    assert env._env.mock_calls == [mock_call.unwrapped.seed(7), mock_call.reset()]
 
 
 @pytest.mark.parametrize(
@@ -214,7 +225,7 @@ def test_bad_motion_input_cannot_act(target, gripper, budget):
 def test_native_dispatch_keeps_images_motion_and_readonly_state(tmp_path):
     env = toolkit().env
     obs = {
-        "eef_position": [0.0, 0.0, 0.0],
+        "eef_position": np.zeros(3),
         "gripper_opening": 1.0,
         "terminated": False,
         "truncated": False,
@@ -248,6 +259,8 @@ def test_native_dispatch_keeps_images_motion_and_readonly_state(tmp_path):
     assert isinstance(read, ToolResult)
     assert read.images[0].startswith(b"\x89PNG")
     assert "_image_bytes" not in read.data
+    assert "camera" not in read.data
+    assert json.loads(read.to_text())["eef_position"] == [0.0, 0.0, 0.0]
     projected = tk.execute_tool(
         "back_project",
         {

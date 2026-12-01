@@ -79,9 +79,11 @@ class MetaWorldToolkit(Toolkit):
 
     def _view(self) -> ToolResult:
         record = self._state.latest_record()
+        # Camera calibration stays in the step record for back_project.
+        state = {k: v for k, v in record.state.items() if k != "camera"}
         return ToolResult(
             data={
-                **record.state,
+                **state,
                 "step": record.step_idx,
                 "episode_ended": bool(record.terminated or record.truncated),
                 "terminated": record.terminated,
@@ -110,7 +112,7 @@ class MetaWorldToolkit(Toolkit):
         gripper: Annotated[float, Field(ge=-1, le=1)],
         max_steps: Annotated[int, Field(ge=1, le=100)] = 50,
     ) -> ToolResult:
-        """Move toward world XYZ with fixed wrist orientation; gripper +1 closes, -1 opens. Check reached."""
+        """Move toward world XYZ with fixed wrist orientation; gripper +1 closes, -1 opens. Check motion_result.reached."""
         target = np.asarray(target_xyz, dtype=float)
         if target.shape != (3,) or not np.isfinite(target).all():
             raise ValueError("target_xyz must be three finite world coordinates")
@@ -166,14 +168,11 @@ class MetaWorldToolkit(Toolkit):
         """Record the observation and attach the motion result to the tool response."""
         self.obs = self.env.get_obs()
         public = {
-            k: self.obs[k]
-            for k in [
-                "eef_position",
-                "gripper_opening",
-                "instruction",
-                "steps",
-                "camera",
-            ]
+            "eef_position": [float(v) for v in self.obs["eef_position"]],
+            "gripper_opening": float(self.obs["gripper_opening"]),
+            "instruction": self.obs["instruction"],
+            "steps": self.obs["steps"],
+            "camera": self.obs["camera"],
         }
         with self._state.record_step(
             state=public,
