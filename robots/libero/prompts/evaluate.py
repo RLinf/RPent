@@ -27,7 +27,7 @@ INITIALIZATION = """Start with `view_env_state(step=0)` and inspect `agentview_h
 Read `{{memory_dir}}/MEMORY.md` and matching memory under `{{memory_dir}}` when present."""
 PERCEPTION = "Locate targets in `agentview_high.png` and measure 3D coordinates with `back_project` or `segment`."
 GEOMETRY_PERCEPTION = "Use accepted `geometry` measurements for motion and localize missing quantities with `back_project` or `segment`."
-ACTION = """Use `pi05_act` for contact-rich skills (short chunks; re-observe after each call)
+ACTION = """Use `pi0_doubled` (or `pi0_pick` / `pi0_act` when available) for contact-rich skills (short chunks; re-observe after each call)
 and geometric primitives for measured moves, staging, or corrections."""
 WAM_GUIDANCE = "Use `wam_act` for one chunk and inspect the new state and images."
 RECOVERY = (

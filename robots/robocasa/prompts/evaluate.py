@@ -26,7 +26,7 @@ RUNTIME = "Use only curated references under `{{memory_dir}}`."
 INITIALIZATION = """Start with `view_env_state(step=0)` and inspect the camera images.
 Read matching memory under `{{memory_dir}}` when present."""
 PERCEPTION = "Inspect the agentview and wrist images to locate objects, fixtures, and articulated parts before acting."
-ACTION = "Use `rldx_act` for short policy chunks with a clear instruction, and primitives when needed for measured positioning; re-observe after each call."
+ACTION = "Use `rldx_skill` for short policy chunks with a clear instruction, and primitives when needed for measured positioning; re-observe after each call."
 RECOVERY = (
     "Track remaining step budget; adjust instruction or positioning if progress stalls."
 )
