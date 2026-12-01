@@ -222,6 +222,7 @@ def _run_dashboard_task(
         getattr(task_args, "shared_mcp_servers", ()),
     )
     from rpent.memory.loading import prepare_run_memory
+    from rpent.memory.workspace import merge_run_memory
 
     prepare_run_memory(task_args, robot_spec, run_config)
     output_dir = init_output_dir(run_config.output_dir, verbose=args.verbose)
@@ -551,7 +552,8 @@ def _run_dashboard_task(
         and memory_manager is not None
     ):
         try:
-            merge_result = memory_manager.merge_memory(
+            merge_result = merge_run_memory(
+                memory_manager,
                 cell_tag=run_config.recipe_tag,
                 run_state_dir=run_config.output_dir,
                 solved=solved,

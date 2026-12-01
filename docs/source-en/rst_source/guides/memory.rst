@@ -184,9 +184,21 @@ This command uses a separate local directory, with up to 3 planner sessions and 
      --memory-dir ./memory/libero-local \
      --output-dir logs/explore_10_task_t0_s0
 
-Each session creates a fresh toolkit; attempts within that session start with an environment reset. State and observations are saved under ``<output-dir>/sessions/session_NNN/``, and experience drafts under ``<memory-dir>/_internal/inbox/<cell>/``.
+Each session creates a fresh toolkit; attempts within that session start with an environment reset. State and observations are saved under ``<output-dir>/sessions/session_NNN/``, and experience drafts under ``_internal/inbox/<cell>/`` in the active corpus.
 
 On normal completion, the runner validates and merges drafts and updates the index. It publishes successful task audits and action sequences only when LIBERO reports success. Generated data stays local and is not uploaded automatically. Add ``--dashboard`` to watch exploration; see :doc:`dashboard` for controls.
+
+To keep the original corpus for another run, add ``--memory-workspace copy``
+to the exploration command. The planner reads and updates a copy in
+``<output-dir>/memory``. Each Dashboard task gets its own copy. If ``<output-dir>/memory``
+already exists, choose a different output directory. You can use this copy as
+``--memory-dir`` for a later run.
+
+With the current planners, the default (``auto``) updates the selected corpus
+in place. In the run directory, ``memory-source.json`` identifies the source of a
+copy. If you enable automatic merging, ``memory-merge.json`` records conflicts
+and whether the merge finished. After a failed merge, inspect the working
+directory for changes already written.
 
 Evaluate with Local Memory
 --------------------------

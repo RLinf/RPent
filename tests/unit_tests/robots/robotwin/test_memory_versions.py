@@ -49,7 +49,7 @@ def test_default_keeps_existing_corpus(tmp_path, monkeypatch):
     sync = Mock(return_value=root)
     monkeypatch.setattr(memory.MemoryManager, "sync", sync)
     args = args_for()
-    config = SimpleNamespace(prompt_vars={})
+    config = SimpleNamespace(output_dir=tmp_path / "run", prompt_vars={})
     prepare_run_memory(args, get_robot_spec(), config)
     sync.assert_called_once_with(remote_repo="RLinf/RPent-memory")
     assert config.prompt_vars["memory_dir"] == args.memory_dir == str(root)
@@ -67,7 +67,7 @@ def test_explicit_source_binds_selected_subtree(tmp_path, monkeypatch, version):
     fetch = Mock(return_value=str(snapshot))
     monkeypatch.setattr(huggingface_hub, "snapshot_download", fetch)
     args = args_for(memory_repo="owner/custom@release/v2", memory_version=version)
-    config = SimpleNamespace(prompt_vars={})
+    config = SimpleNamespace(output_dir=tmp_path / "run", prompt_vars={})
     prepare_run_memory(args, get_robot_spec(), config)
     from pathlib import Path
 
@@ -84,7 +84,9 @@ def test_local_memory_is_unchanged(tmp_path, monkeypatch, explore):
     fetch = Mock()
     monkeypatch.setattr(huggingface_hub, "snapshot_download", fetch)
     args = args_for(memory_profile="local", explore=explore, memory_dir=str(tmp_path))
-    config = SimpleNamespace(prompt_vars={"memory_dir": str(tmp_path)})
+    config = SimpleNamespace(
+        output_dir=tmp_path / "run", prompt_vars={"memory_dir": str(tmp_path)}
+    )
     prepare_run_memory(args, get_robot_spec(), config)
     fetch.assert_not_called()
     assert config.prompt_vars == {"memory_dir": str(tmp_path)}

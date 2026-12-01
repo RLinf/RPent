@@ -265,6 +265,12 @@ def _build_argparser() -> argparse.ArgumentParser:
         help="Local memory root (environment default when omitted).",
     )
     ap.add_argument(
+        "--memory-workspace",
+        choices=("auto", "in-place", "copy"),
+        default="auto",
+        help="Where exploration writes memory: the selected corpus or a per-run copy.",
+    )
+    ap.add_argument(
         "--memory-repo",
         default=None,
         help="HF dataset owner/repo or https://huggingface.co/datasets/owner/repo@revision.",
@@ -396,6 +402,7 @@ def _start_continuation_session(
         output_dir=output_dir,
         recipe_tag=recipe_tag,
         robot_name=args.robot_name,
+        memory_dir=prompt_vars.get("memory_dir"),
         base_url=args.base_url,
         model=args.model,
         max_tokens=args.max_tokens,
@@ -572,8 +579,10 @@ def main() -> int:
     if args.memory_repo is not None and args.memory_profile == "local":
         parser.error("--memory-repo requires HF evaluation")
     from rpent.memory.loading import prepare_run_memory
+    from rpent.memory.workspace import merge_run_memory, resolve_memory_workspace
 
     try:
+        resolve_memory_workspace(args.memory_workspace, explore=args.explore)
         if args.memory_repo is not None:
             from rpent.memory.source import parse_repo
 
@@ -1043,7 +1052,8 @@ def main() -> int:
         and memory_manager is not None
     ):
         try:
-            merge_result = memory_manager.merge_memory(
+            merge_result = merge_run_memory(
+                memory_manager,
                 cell_tag=run_config.recipe_tag,
                 run_state_dir=run_config.output_dir,
                 solved=solved,

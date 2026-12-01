@@ -720,3 +720,41 @@ def test_repo_url_revision_flows_into_libero_verifier(hub, tmp_path, monkeypatch
     assert config.prompt_vars["memory_dir"].parent.name == hub.sha
     assert hub.info_calls[-1]["repo_id"] == "custom/memory"
     assert hub.info_calls[-1]["revision"] == hub.sha
+
+
+def test_exported_corpus_retains_verified_origin_for_exploration(hub, tmp_path):
+    from rpent.robots.robot_spec import RunConfig
+
+    source = sync_version(
+        version=ASTRA,
+        cache_dir=tmp_path / "cache",
+        output_dir=tmp_path / "named-export",
+    )
+    args = Namespace(
+        planner="api",
+        model="gpt",
+        memory_profile="local",
+        memory_workspace="copy",
+        memory_dir=str(source),
+        explore=True,
+    )
+
+    def prepare(tag):
+        config = RunConfig(
+            recipe_tag=tag, output_dir=tmp_path / tag, prompt_vars={}, task_desc={}
+        )
+        loading.prepare_run_memory(args, get_robot_spec(), config)
+        return json.loads((config.output_dir / "memory-source.json").read_text())
+
+    record = prepare("first")
+    assert record["source_receipt"] == {
+        "repo": memory_cli.DEFAULT_REPO,
+        "commit": hub.sha,
+        "version": ASTRA,
+    }
+    assert record["source_kind"] == "published"
+    assert record["memory_root"] == str(tmp_path / "first" / "memory")
+    (source / "MEMORY.md").write_text("local edit")
+    edited = prepare("second")
+    assert edited["source_kind"] == "local"
+    assert edited["source_receipt"] is None

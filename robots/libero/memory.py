@@ -26,7 +26,7 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 from rpent.memory.model import select_model_version
-from rpent.memory.source import parse_repo
+from rpent.memory.source import VerifiedMemorySource, parse_repo
 from rpent.robots.robot_spec import RunConfig
 from rpent.utils.config import get_memory_dir
 from rpent.utils.logging import get_logger
@@ -54,14 +54,25 @@ def validate_options(args: argparse.Namespace) -> None:
         raise ValueError(f"{ASTRA} has no Flash/Task Card replay assets; choose {GPT5}")
 
 
-def prepare_memory(args: argparse.Namespace, config: RunConfig) -> None:
+def prepare_memory(
+    args: argparse.Namespace, config: RunConfig
+) -> VerifiedMemorySource | None:
     """Bind the selected corpus before each task starts."""
     validate_options(args)
     profile = getattr(args, "memory_profile", None) or (
         "local" if getattr(args, "explore", False) else "hf"
     )
     if profile == "local":
-        return
+        root = (
+            Path(
+                config.prompt_vars.get("memory_dir")
+                or getattr(args, "memory_dir", None)
+                or get_memory_dir("libero")
+            )
+            .expanduser()
+            .resolve()
+        )
+        return _published_source(root)
     version = select_version(
         getattr(args, "memory_version", "auto"), model=args.model, planner=args.planner
     )
@@ -78,6 +89,7 @@ def prepare_memory(args: argparse.Namespace, config: RunConfig) -> None:
         replay_directory(root)
     config.prompt_vars["memory_dir"] = root
     config.prompt_vars["memory_version"] = version
+    return _published_source(root)
 
 
 def select_version(
@@ -146,14 +158,38 @@ def _matches_files(root: Path, files: dict[str, str]) -> bool:
         return False
 
 
-def _verified(root: Path) -> bool:
+def _read_receipt(root: Path, *, expected_version: str | None = None) -> dict | None:
     try:
         receipt = json.loads((root.parent / f"{root.name}.receipt.json").read_text())
-        return receipt.get("prefix") == f"libero/{root.name}/" and _matches_files(
-            root, receipt["files"]
-        )
+        version = receipt.get("version", root.name)
+        if (
+            (expected_version is None or version == expected_version)
+            and version in (GPT5, ASTRA)
+            and receipt.get("prefix") == f"libero/{version}/"
+            and _matches_files(root, receipt["files"])
+        ):
+            return receipt
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
-        return False
+        pass
+    return None
+
+
+def _published_source(root: Path) -> VerifiedMemorySource | None:
+    receipt = _read_receipt(root)
+    if (
+        receipt
+        and isinstance(receipt.get("repo"), str)
+        and receipt.get("version") in (ASTRA, GPT5)
+        and _is_commit(receipt.get("commit"))
+    ):
+        return VerifiedMemorySource(
+            root.resolve(),
+            receipt["repo"],
+            receipt["commit"],
+            receipt["version"],
+            receipt["files"],
+        )
+    return None
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -232,7 +268,8 @@ def sync_version(
                     raise ValueError("invalid cached commit")
                 sha = sha.lower()
                 root = base / "snapshots" / sha / version
-                if not _verified(root):
+                receipt = _read_receipt(root, expected_version=version)
+                if receipt is None:
                     raise ValueError("incomplete or modified cache")
             except (
                 OSError,
@@ -259,7 +296,8 @@ def sync_version(
                 )
             sha = sha.lower()
             root = base / "snapshots" / sha / version
-            if not _verified(root):
+            receipt = _read_receipt(root, expected_version=version)
+            if receipt is None:
                 names = [entry.rfilename for entry in info.siblings]
                 prefix = f"libero/{version}/"
                 selected = [name for name in names if name.startswith(prefix)]
@@ -308,14 +346,14 @@ def sync_version(
                     if root.exists():
                         shutil.rmtree(root)
                     corpus.replace(root)
-                    _write_json(
-                        root.parent / f"{version}.receipt.json",
-                        {"prefix": prefix, "files": hashes},
-                    )
+                    receipt = {"prefix": prefix, "files": hashes}
             _write_json(ref, {"commit": sha, "version": version, "repo": repo_id})
-        if output_dir is not None:
-            receipt_path = root.parent / f"{version}.receipt.json"
-            receipt = json.loads(receipt_path.read_text())
+        origin = {"repo": repo_id, "commit": sha, "version": version}
+        # Upgrade verified caches written before receipts included their HF origin.
+        receipt_path = root.parent / f"{version}.receipt.json"
+        if any(receipt.get(k) != v for k, v in origin.items()):
+            receipt.update(origin)
+            _write_json(receipt_path, receipt)
     logger.info("memory: %s @ %s, root=%s", version, sha, root)
     if output_dir is not None:
         destination = Path(output_dir).resolve()
@@ -330,7 +368,19 @@ def sync_version(
                 shutil.copytree(root, copy)
                 if not _matches_files(copy, receipt["files"]):
                     raise ValueError("Memory contents changed during export")
-                copy.replace(destination)
+                exported_receipt = destination.with_name(
+                    f"{destination.name}.receipt.json"
+                )
+                if exported_receipt.exists():
+                    raise ValueError(
+                        f"Memory receipt already exists: {exported_receipt}"
+                    )
+                copy.rename(destination)
+                try:
+                    _write_json(exported_receipt, receipt)
+                except BaseException:
+                    shutil.rmtree(destination)
+                    raise
         root = destination
     return root
 

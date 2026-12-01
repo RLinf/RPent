@@ -1,0 +1,189 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""CLI and Dashboard bind prompts, tools and merges to the selected workspace."""
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from rpent.cli import dashboard
+from rpent.cli import main as cli
+from rpent.dashboard.state import ClaimedTask, DashboardState
+from rpent.memory import MemoryManager
+from rpent.planner.base import PlannerResult
+from rpent.robots import PromptBundle, RobotSpec, RunConfig
+
+
+@pytest.mark.parametrize("entrypoint", ["cli", "dashboard"])
+@pytest.mark.parametrize("mode", ["auto", "copy"])
+def test_workspace_routes_merge_to_active_root_and_keeps_source_argument(
+    tmp_path, monkeypatch, entrypoint, mode
+):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "MEMORY.md").write_text("original seed")
+    (source / "global").mkdir()
+    (source / "global" / "note.md").write_text("existing hand-written strategy")
+    run = tmp_path / "run"
+    active = run / "memory" if mode == "copy" else source
+    configs = []
+
+    def add_args(parser, use_dashboard):
+        parser.add_argument("--auto-merge-memory", action="store_true")
+        parser.add_argument("--explore-sessions", type=int, default=2)
+
+    def parse_config(args):
+        config = RunConfig(
+            recipe_tag="cell",
+            output_dir=run,
+            prompt_vars={"memory_dir": args.memory_dir},
+            task_desc={},
+        )
+        configs.append(config)
+        return config
+
+    def init_runtime(args, *unused):
+        assert args.memory_dir == str(source)
+        assert Path(configs[-1].prompt_vars["memory_dir"]) == active
+        return [], {}
+
+    spec = RobotSpec(
+        name="testrobot",
+        prompts=PromptBundle(
+            system=lambda variables: str(variables["memory_dir"]),
+            user=lambda variables: "task",
+        ),
+        add_cli_args=add_args,
+        parse_config=parse_config,
+        init_runtime=init_runtime,
+        supports_exploration=True,
+    )
+
+    class Toolkit:
+        def __init__(self, config):
+            self.memory = MemoryManager(config.prompt_vars["memory_dir"])
+
+        def solved(self):
+            return False
+
+        def close(self):
+            pass
+
+        def cancel_active_and_wait(self):
+            pass
+
+    def solve(**kwargs):
+        assert kwargs["system_prompt"].splitlines() == [str(active)]
+        inbox = kwargs["toolkit"].memory.root / "_internal" / "inbox" / "cell"
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / "new_note.md").write_text(
+            "---\nscope: global\nkind: strategy\ntitle: Note\napplies_when: testing\n"
+            "confidence: single-shot\nevidence:\n  cells: [cell]\n  attempts: 1\n"
+            "---\nA new candidate.\n"
+        )
+        return PlannerResult(stop_reason="completed")
+
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("testrobot",))
+    monkeypatch.setattr(cli, "get_robot_spec", lambda name: spec)
+    roots = []
+
+    def build(*args, memory_dir, **kwargs):
+        roots.append(Path(memory_dir))
+        return SimpleNamespace(solve=solve)
+
+    for module in (cli, dashboard):
+        monkeypatch.setattr(module, "build_planner", build)
+        monkeypatch.setattr(
+            module, "get_toolkit", lambda *a, config, **kw: Toolkit(config)
+        )
+    options = [
+        "--robot",
+        "testrobot",
+        "--planner",
+        "api",
+        "--model",
+        "test",
+        "--explore",
+        "--auto-merge-memory",
+        "--memory-profile",
+        "local",
+        "--memory-dir",
+        str(source),
+        "--memory-workspace",
+        mode,
+        "--output-dir",
+        str(run),
+    ]
+    if entrypoint == "cli":
+        monkeypatch.setattr(sys, "argv", ["rpent", *options])
+        assert cli.main() == 0
+    else:
+        parser = cli._build_argparser()
+        spec.add_cli_args(parser, use_dashboard=True)
+        args = parser.parse_args(options)
+        state = DashboardState(
+            output_dir=tmp_path,
+            dashboard_spec={
+                "task": {
+                    "command": "/task",
+                    "usage": "/task",
+                    "fields": (),
+                    "display": "task",
+                    "output_slug": "task",
+                },
+                "runtime_components": (),
+                "primitives": (),
+            },
+        )
+        assert (
+            dashboard._run_dashboard_task(
+                args=args,
+                robot_spec=spec,
+                state=state,
+                claimed=ClaimedTask(number=1, request={}, output_dir=run),
+                shared_runtime_kwargs={},
+                unique_components=set(),
+                session_root=tmp_path,
+            )
+            is None
+        )
+    receipt = json.loads((run / "memory-merge.json").read_text())
+    assert roots == [active, active]
+    assert receipt["result"]["conflicts"] == 1
+    assert (
+        "A new candidate"
+        in (active / "_internal" / "conflicts" / "note__from_cell.md").read_text()
+    )
+    assert (
+        source / "global" / "note.md"
+    ).read_text() == "existing hand-written strategy"
+    assert receipt["status"] == "completed"
+    assert (active / "global" / "note.md").is_file()
+    assert (run / "memory-source.json").exists() is (mode == "copy")
+    if mode == "copy":
+        assert (source / "MEMORY.md").read_text() == "original seed"
+        assert sorted(path.name for path in source.iterdir()) == ["MEMORY.md", "global"]
+
+
+def test_memory_workspace_requires_exploration(monkeypatch):
+    monkeypatch.setattr(
+        sys, "argv", ["rpent", "--robot", "libero", "--memory-workspace", "copy"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
