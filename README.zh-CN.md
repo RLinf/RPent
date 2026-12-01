@@ -189,7 +189,7 @@ rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --see
 其他规划器（`api`、`codex`、`gemini_cli`、`opencode`）与模型提供商的配置见[规划器文档](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html)。
 探索模式与本地 memory 评测详见 [LIBERO 文档](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/libero.html#libero-exploration)。
 
-DeepSeek Harness 目前仅支持通过 SDK 调用。开发者可以[登录 DeepSeek Harness](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#deepseek-harness-login)，让 Codex/GPT 调用 RPent 工具。
+DeepSeek Harness 仅供 SDK 集成使用。开发者可以[登录 DeepSeek Harness](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#deepseek-harness-login)，用 GPT 模型（`openai-codex`）调用 RPent 工具。
 
 ### 交互模式
 

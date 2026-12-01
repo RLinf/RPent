@@ -32,17 +32,18 @@ Run the repository layout check without activating a virtualenv:
 Test the DeepSeek Harness Runtime
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The DeepSeek Harness tests run a local model on the pinned runtime to check
-tool results, images, retries, and cleanup. On a CPU machine, install the test
-components and run the suite from your RPent checkout. No login is required.
+The DeepSeek Harness tests use a local mock model with the pinned runtime to
+check tool results, images, retries, and cleanup. They run on CPU without a
+login. Install the components and run the suite from your RPent checkout:
 
 .. code-block:: bash
 
    ./rpent-install.sh install infra-dsh infra-dev --venv .venv-dsh
    .venv-dsh/bin/python -m pytest -q tests/unit_tests/rpent/planner/runtime
 
-The Harness CI runs the same tests from the checkout and from the installed
-core wheel on Python 3.10, 3.11, and 3.12.
+CI tests Python 3.10, 3.11, and 3.12. For each version it runs the suite
+from the source checkout, installs the core wheel in a separate environment,
+and runs the suite again outside the checkout with ``python -I``.
 
 Run GPU Suites Locally
 ~~~~~~~~~~~~~~~~~~~~~~

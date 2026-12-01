@@ -171,17 +171,23 @@ those tests pass, validate real model connectivity separately.
 Use the DeepSeek Harness Runtime
 --------------------------------
 
-To let a Codex/GPT session call RPent tools, first :ref:`sign in to the runtime <deepseek-harness-login>`.
-Pass the same login directory to ``preflight_configuration`` in
-``rpent/planner/deepseek_config.py`` to check the model and its capabilities.
+Use the SDK bridge to connect a GPT model (``openai-codex``) to RPent tools.
+:ref:`Sign in to DeepSeek Harness <deepseek-harness-login>` and pass the login
+directory to ``preflight_configuration`` in ``rpent/planner/deepseek_config.py``
+to check the model.
 
-Start a fresh SDK runtime with ``rpent/planner/deepseek_bridge.mjs`` and enable
-only the current robot's tools. Expose them through ``HttpMcpServer`` in
-``rpent/planner/utils/http_mcp_server.py`` with ``include_structured=True``.
-The model receives text and images. RPent retains the complete native result
-to check ``finish`` and action outcomes. Run one tool at a time. If the adapter
-cannot confirm an action's outcome or delivery of its result, end the session
-and clean up before issuing another action.
+- Wrap the robot's Toolkit with ``_ToolBoundary`` from
+  ``rpent/planner/deepseek_tools.py``. Give it a ledger path for this session
+  and expose the wrapper with ``HttpMcpServer(..., include_structured=True)``
+  from ``rpent/planner/utils/http_mcp_server.py``. The model receives text
+  and images. RPent keeps the full result for checking actions and ``finish``.
+- Start a fresh SDK runtime and load ``rpent/planner/deepseek_bridge.mjs``.
+  Set ``toolLedgerPath`` to the same path as the wrapper, enable only the
+  robot's tools and set ``maxParallelToolCalls`` to 1. The ``BridgeRun``
+  test helper in ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``
+  shows the runtime patch, tool names, model selection and startup check.
+- If you cannot confirm an action's outcome or delivery of its result, end
+  the session and clean up before issuing another action.
 
 The ``infra-dsh`` component pins both the SDK and the bundled runtime to
 ``0.2.1rc2``. Both ship an MIT license; the runtime includes

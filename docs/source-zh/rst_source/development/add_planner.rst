@@ -131,8 +131,10 @@ ACP CLI 适配器
 使用 DeepSeek Harness 运行时
 ----------------------------
 
-要让 Codex/GPT 会话调用 RPent 工具，先按 :ref:`deepseek-harness-login` 完成登录，再把同一登录目录传给 ``rpent/planner/deepseek_config.py`` 中的 ``preflight_configuration``，检查模型和它支持的功能。
+通过 SDK 桥接，可以让 GPT 模型（``openai-codex``）调用 RPent 工具。先按\ :ref:`登录指南 <deepseek-harness-login>` 完成登录，再将登录目录传给 ``rpent/planner/deepseek_config.py`` 中的 ``preflight_configuration``，检查模型。
 
-为每个会话启动独立的 SDK 运行时，加载 ``rpent/planner/deepseek_bridge.mjs``，只启用当前机器人的工具。使用 ``rpent/planner/utils/http_mcp_server.py`` 中的 ``HttpMcpServer`` 提供这些工具，并设置 ``include_structured=True``。模型接收文本和图像，RPent 保留工具的完整结果，据此核对 ``finish`` 和动作执行情况。每次只执行一个工具。如果无法确认动作是否完成或结果是否送达，适配器须在发起下一个动作前结束会话并清理资源。
+- 用 ``rpent/planner/deepseek_tools.py`` 中的 ``_ToolBoundary`` 包装机器人的 Toolkit，传入本次会话的工具调用记录路径。再用 ``rpent/planner/utils/http_mcp_server.py`` 中的 ``HttpMcpServer(..., include_structured=True)`` 提供这些工具。模型接收文本和图像，RPent 保留完整结果，据此核对动作和 ``finish``。
+- 为每个会话启动独立的 SDK 运行时，加载 ``rpent/planner/deepseek_bridge.mjs``。将 ``toolLedgerPath`` 设为上一步的记录路径，只启用当前机器人的工具，并将 ``maxParallelToolCalls`` 设为 1。完整配置见 ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py`` 中的 ``BridgeRun``，其中包含运行时补丁、工具名、模型选择和启动检查。
+- 如果无法确认动作是否完成或结果是否送达，适配器应在发起下一个动作前结束会话并清理资源。
 
 ``infra-dsh`` 将 SDK 和配套运行时都固定为 ``0.2.1rc2``。两者均随包提供 MIT 许可证，运行时还附有第三方声明 ``THIRD_PARTY_NOTICES.md``。升级时先核对 SDK 配置启用的插件，再运行\ :ref:`离线运行时测试 <deepseek-runtime-tests>`。

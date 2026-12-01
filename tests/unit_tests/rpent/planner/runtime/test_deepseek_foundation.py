@@ -622,6 +622,12 @@ def test_business_refusal_requires_complete_delivery(bridge_run, monkeypatch, fa
     )
     run.prompt()
     assert run.idle()["stopReason"] == "tool_transport_error"
+    if fault in ("image", "truncated"):
+        assert run.boundary.result_delivery_failed
+        assert run.boundary.stopped.is_set()
+        with pytest.raises(RuntimeError):
+            run.boundary.resume_calls()
+        assert run.boundary.execute_tool("act", {}).is_error
     assert run.toolkit.calls == ["act"]
 
 

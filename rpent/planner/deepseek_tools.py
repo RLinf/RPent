@@ -28,6 +28,19 @@ from rpent.tools import ToolResult
 from rpent.tools.toolkit import Toolkit
 
 
+def _business_error_hash(result: ToolResult) -> str | None:
+    """Return a receipt only when the MCP text carries the whole refusal."""
+    if result.images:
+        return None
+    try:
+        text = mcp_result(result, include_structured=True)["content"][0]["text"]
+        # The runtime delivers MCP errors as text. A truncated block is not JSON.
+        json.loads(text)
+    except Exception:
+        return None
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 class _ToolBoundary:
     """Serialize MCP calls and latch native completion before returning over HTTP."""
 
@@ -65,6 +78,14 @@ class _ToolBoundary:
             self.result_delivery_failed |= (
                 result.data.get("code") == "tool_result_serialization_failed"
             )
+            business_error_hash = None
+            if (
+                result.is_error
+                and not self.execution_uncertain
+                and not self.result_delivery_failed
+            ):
+                business_error_hash = _business_error_hash(result)
+                self.result_delivery_failed = business_error_hash is None
             if self.execution_uncertain or self.result_delivery_failed:
                 self.stopped.set()
             self.completed_calls += 1
@@ -76,27 +97,6 @@ class _ToolBoundary:
             ):
                 self.finish_result = dict(result.data)
             if self.ledger_path is not None:
-                business_error_hash = None
-                if (
-                    result.is_error
-                    and not result.execution_uncertain
-                    and not self.result_delivery_failed
-                    and not result.images
-                ):
-                    try:
-                        text = mcp_result(result, include_structured=True)["content"][
-                            0
-                        ]["text"]
-                        # MCP errors become text-only runtime exceptions; the
-                        # structured copy cannot rescue a truncated text block.
-                        json.loads(text)
-                    except Exception:
-                        # A native refusal whose payload cannot be serialized
-                        # is not a correctly delivered business error. The MCP
-                        # failure must close admission just like lost output.
-                        pass
-                    else:
-                        business_error_hash = hashlib.sha256(text.encode()).hexdigest()
                 try:
                     write_json_atomic(
                         self.ledger_path,

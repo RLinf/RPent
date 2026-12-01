@@ -29,14 +29,14 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 测试 DeepSeek Harness 运行时
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-DeepSeek Harness 的测试用本地模拟模型检查固定版本运行时的工具结果、图像、重试和进程清理。测试可在 CPU 上运行，无需登录。在 RPent 源码目录执行以下命令，安装组件并运行测试。
+DeepSeek Harness 的测试用本地模拟模型检查固定版本运行时的工具结果、图像、重试和进程清理。测试可在 CPU 上运行，无需登录。在 RPent 源码目录执行以下命令，安装组件并运行测试：
 
 .. code-block:: bash
 
    ./rpent-install.sh install infra-dsh infra-dev --venv .venv-dsh
    .venv-dsh/bin/python -m pytest -q tests/unit_tests/rpent/planner/runtime
 
-CI 会在 Python 3.10、3.11 和 3.12 上分别运行这套测试。每个版本先测试源码，再安装 RPent 核心 wheel，在源码目录外测试安装包。
+CI 会在 Python 3.10、3.11 和 3.12 上分别运行这套测试。每个版本先测试源码，再将 RPent 核心 wheel 安装到独立环境，切换到源码目录外，用 ``python -I`` 运行同一组测试。
 
 本地运行 GPU 套件
 ~~~~~~~~~~~~~~~~~

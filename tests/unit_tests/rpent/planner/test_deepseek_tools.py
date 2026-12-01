@@ -131,7 +131,10 @@ def test_structured_coordinates_reject_nonfinite_values(value):
 @pytest.mark.parametrize(
     "failure", [None, "nonfinite", "image", "uncertain", "truncated", "serialization"]
 )
-def test_business_refusal_requires_a_complete_canonical_payload(tmp_path, failure):
+@pytest.mark.parametrize("with_ledger", [False, True])
+def test_business_refusal_requires_a_complete_canonical_payload(
+    tmp_path, failure, with_ledger
+):
     toolkit = Toolkit()
     toolkit.result = ToolResult(
         data={"error": "business refusal", "position": [-0.0]},
@@ -145,19 +148,33 @@ def test_business_refusal_requires_a_complete_canonical_payload(tmp_path, failur
     elif failure == "serialization":
         toolkit.result.data["code"] = "tool_result_serialization_failed"
     path = tmp_path / "ledger.json"
-    boundary = _ToolBoundary(toolkit, path)
+    boundary = _ToolBoundary(toolkit, path if with_ledger else None)
     result = boundary.execute_tool("act", {})
-    ledger = json.loads(path.read_text())
     assert result is toolkit.result
-    assert ledger["isError"]
+    assert boundary.execution_uncertain is (failure == "uncertain")
+    assert boundary.result_delivery_failed is (failure not in (None, "uncertain"))
+    if with_ledger:
+        ledger = json.loads(path.read_text())
+        assert ledger["isError"]
+        if failure is None:
+            text = mcp_result(result, include_structured=True)["content"][0]["text"]
+            assert (
+                ledger["canonicalBusinessErrorSha256"]
+                == hashlib.sha256(text.encode()).hexdigest()
+            )
+        else:
+            assert ledger["canonicalBusinessErrorSha256"] is None
     if failure is None:
-        text = mcp_result(result, include_structured=True)["content"][0]["text"]
-        assert (
-            ledger["canonicalBusinessErrorSha256"]
-            == hashlib.sha256(text.encode()).hexdigest()
-        )
+        assert not boundary.stopped.is_set()
+        toolkit.result = ToolResult(data={"moved": True})
+        assert not boundary.execute_tool("move", {}).is_error
+        assert toolkit.calls == ["act", "move"]
     else:
-        assert ledger["canonicalBusinessErrorSha256"] is None
+        assert boundary.stopped.is_set()
+        with pytest.raises(RuntimeError):
+            boundary.resume_calls()
+        assert boundary.execute_tool("move", {}).is_error
+        assert toolkit.calls == ["act"]
 
 
 def test_cancel_prevents_queued_calls():

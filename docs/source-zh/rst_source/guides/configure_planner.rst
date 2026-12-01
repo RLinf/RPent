@@ -354,11 +354,11 @@ Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提
 登录 DeepSeek Harness
 ---------------------
 
-DeepSeek Harness 目前仅支持通过 SDK 调用。用 ``rpent --planner`` 启动任务时，请选择上文列出的规划器。要在 SDK 中使用 Codex/GPT，请在 RPent 源码目录安装运行时并登录：
+DeepSeek Harness 仅供 SDK 集成使用，支持 GPT 模型（``openai-codex``）。用 ``rpent --planner`` 启动任务时，请选择上文列出的规划器。要通过 SDK 使用 GPT，请在 RPent 源码目录安装运行时并登录：
 
 .. code-block:: bash
 
    ./rpent-install.sh install infra-dsh --venv .venv-dsh
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
-按终端提示完成登录，然后按 :ref:`deepseek-runtime-bridge` 将机器人工具接入会话。
+按终端提示登录 ChatGPT 账号。SDK 会使用 ``--dsh-home`` 指定的登录目录。接入机器人工具的方法见\ :ref:`deepseek-runtime-bridge`。
