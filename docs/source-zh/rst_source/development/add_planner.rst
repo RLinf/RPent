@@ -131,7 +131,7 @@ ACP CLI 适配器
 在自定义规划器中使用 DeepSeek Harness
 -------------------------------------
 
-DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义规划器时，你可以通过 ``openai-codex`` 连接 GPT。按上文注册后，用户就能在 CLI 中选择你的规划器。
+DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义规划器时，选择 ``openai-codex`` 作为 GPT 的提供方。按上文注册后，用户就能在 CLI 中选择你的规划器。
 
 .. _deepseek-harness-login:
 
@@ -145,7 +145,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义
    ./rpent-install.sh install infra-dsh --venv .venv-dsh
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
-看到 ``Authorized.`` 后，在 ``.venv-dsh/bin/python`` 中运行下面的例子，检查所选模型和推理强度。它会打印模型名称和支持的输入类型。第一次发送模型请求时，才能确认账号可用。
+看到 ``Authorized.`` 后，在 ``.venv-dsh/bin/python`` 中运行下面的示例，检查所选模型和推理强度。它会打印模型名称和支持的输入类型。首次成功调用该模型，即可确认当前账号有权使用它。
 
 .. code-block:: python
 
@@ -169,7 +169,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义
    server = boundary.mcp_server()
    url = server.start()
 
-每个会话单独启动一个运行时，等工具就绪后再发送任务。如果无法确认动作结果或结果是否送达，应停止发送动作。退出时关闭运行时，再用 ``server.stop()`` 关闭工具服务。
+每个会话单独启动一个运行时，等工具就绪后再发送任务。如果无法确认动作是否完成，或模型是否收到了工具反馈，请停止发送动作。退出时关闭运行时，再用 ``server.stop()`` 关闭工具服务。
 
 .. dropdown:: 适配器开发者使用的 SDK 配置
 
@@ -179,7 +179,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义
    - 用 ``systemPrompt`` 提供任务指令，用 ``maxSteps`` 设置步数上限（正整数）。在 ``expectedSelection`` 中填写已选的 ``provider``、``model`` 和 ``reasoningEffort``，提供方填 ``openai-codex``，并在 ``llm-pi-ai`` 中启用该提供方。
    - 将 ``toolLedgerPath`` 指向上例的 ``tools.json``，另用一个 ``controlPath`` 文件记录会话状态。将 ``rpentBridgeReady`` 加入 ``sdk-jsonrpc-server`` 的依赖，让它等工具就绪后再启动。
 
-   完整示例见 ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``。按\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 安装后，下面的命令会用本地模拟模型检查工具和图片是否送达：
+   完整示例见 ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``。按\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 安装后，下面的命令会用本地模拟模型检查工具结果和图像是否送达：
 
    .. code-block:: bash
 

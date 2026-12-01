@@ -189,7 +189,8 @@ Run these commands from your RPent checkout:
 
 When you see ``Authorized.``, run this example in ``.venv-dsh/bin/python``
 to check the model and reasoning effort. It prints the model name and supported
-input types. Your first model request confirms that your account can use it.
+input types. Your first successful request confirms that your account can use
+that model.
 
 .. code-block:: python
 
@@ -237,7 +238,7 @@ stop sending actions. On exit, close the runtime and call ``server.stop()``.
    For a complete working setup, see
    ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``.
    After following the :ref:`offline test setup <deepseek-runtime-tests>`,
-   run its tool and image example with a local model:
+   run this example to check that tool results and images reach the local mock model:
 
    .. code-block:: bash
 

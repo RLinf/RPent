@@ -121,15 +121,18 @@ def preflight_configuration(
     home = resolve_dsh_home(dsh_home)
     try:
         installed = {
-            version(package)
+            package: version(package)
             for package in ("deepseek-harness-sdk", "deepseek-harness-runtime-bin")
         }
     except PackageNotFoundError as exc:
         raise RuntimeError(
             "Install infra-dsh before checking the Harness configuration"
         ) from exc
-    if installed != {SDK_VERSION}:
-        raise RuntimeError(f"Preflight requires SDK/runtime {SDK_VERSION}")
+    if set(installed.values()) != {SDK_VERSION}:
+        found = ", ".join(f"{package}=={value}" for package, value in installed.items())
+        raise RuntimeError(
+            f"Preflight requires SDK/runtime {SDK_VERSION}, found {found}"
+        )
 
     from deepseek_harness import HarnessClient, HarnessConfig
 

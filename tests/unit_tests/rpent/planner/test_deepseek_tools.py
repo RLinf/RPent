@@ -217,6 +217,24 @@ def test_cancel_prevents_queued_calls():
     assert toolkit.cancelled
 
 
+def test_cancel_and_resume_reopens_the_native_toolkit(tmp_path):
+    toolkit = NativeToolkit(
+        dashboard_events=NullDashboardEventSink(),
+        memory=MemoryManager(tmp_path / "memory"),
+    )
+    boundary = ToolBoundary(toolkit)
+    arguments = {"status": "success", "summary": "Task completed."}
+    boundary.cancel_active_and_wait()
+    assert boundary.execute_tool("finish", arguments).is_error
+    assert toolkit.execute_tool("finish", arguments).is_error
+    assert boundary.completed_calls == 0
+
+    boundary.resume_calls()
+    result = boundary.execute_tool("finish", arguments)
+    assert not result.is_error and result.data == {"_finish": True, **arguments}
+    assert boundary.finish_result == result.data and boundary.completed_calls == 1
+
+
 def test_uncertain_boundary_never_reopens():
     toolkit = Toolkit()
     toolkit.result = ToolResult(data={"acted": True}, execution_uncertain=True)

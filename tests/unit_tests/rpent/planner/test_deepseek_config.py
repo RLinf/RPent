@@ -182,9 +182,16 @@ def test_preflight_missing_home_and_wrong_version_fail_before_runtime(
     monkeypatch.delenv("DSH_HOME", raising=False)
     with pytest.raises(ValueError, match="dsh-home"):
         check(None)
-    monkeypatch.setattr(deepseek_config, "version", lambda name: "0.2.0")
-    with pytest.raises(RuntimeError, match="0.2.1rc2"):
+    installed = {
+        "deepseek-harness-sdk": "0.2.0",
+        "deepseek-harness-runtime-bin": "0.2.1rc2",
+    }
+    monkeypatch.setattr(deepseek_config, "version", installed.__getitem__)
+    with pytest.raises(RuntimeError) as caught:
         check("unused-home")
+    message = str(caught.value)
+    assert "requires SDK/runtime 0.2.1rc2" in message
+    assert all(f"{name}=={version}" in message for name, version in installed.items())
     assert runtime.clients == []
 
 
