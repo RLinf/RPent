@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline agent adapter fixtures, including environments without RLinf."""
+"""Offline RoboDojo agent adapter fixtures."""
 
 import importlib
 import sys

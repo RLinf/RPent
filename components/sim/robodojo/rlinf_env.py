@@ -69,20 +69,16 @@ def _policy_action(action: Any) -> dict:
 class RoboDojoAgentEnv:
     """Single-scene agent adapter with native RPC observations and diagnostics."""
 
-    def __init__(self, cfg, *, meta: dict, video_dir: str = "") -> None:
+    def __init__(self, cfg: dict[str, Any], *, meta: dict, video_dir: str = "") -> None:
         from robodojo_runtime.bridge import VectorEnv
 
-        self.cfg = cfg
         self.meta = meta
         self.eval_fair = meta.get("mode", "dev") == "eval-fair"
         self.recorder = _VideoRecorder(video_dir)
         self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
         self._fresh_reset = False
         self._closed = False
-        raw_task_config = (
-            cfg["task_config"] if isinstance(cfg, dict) else cfg.task_config
-        )
-        task_config = dict(raw_task_config)
+        task_config = dict(cfg["task_config"])
         self.venv = VectorEnv(
             task_config=task_config,
             n_envs=1,

@@ -68,8 +68,6 @@ def build_config(args: argparse.Namespace) -> dict:
     if args.num_envs != 1:
         raise ValueError("RoboDojo RPC serves exactly one environment")
     return {
-        "seed": args.layout,
-        "max_episode_steps": args.max_episode_steps,
         "task_config": {
             "task_name": args.task,
             "env_cfg_type": args.env_cfg_type,
