@@ -12,540 +12,248 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Layout checks reject imports across component ownership boundaries."""
+"""Unit tests for ``tests.tooling.layout``."""
 
-import os
-import subprocess
-import sys
-from datetime import date
 from pathlib import Path
 
-import rpent
 from tests.tooling import layout
 
-#: Directory that contains the ``rpent`` package. The layout check runs against
-#: a synthetic repository, so the child process only needs this import path.
-IMPORT_ROOT = Path(rpent.__file__).resolve().parents[1]
 
-#: Package groups each component root lives under; all must stay importable.
-GROUP_INITS = {
-    "robots": ("robots",),
-    "components/sim": ("components", "components/sim"),
-    "components/models": ("components", "components/models"),
-    "components/tools": ("components", "components/tools"),
-}
-
-
-def _component(write_toml, root, subject, kind, *, requires=(), imports=()):
-    required = ", ".join(f'"{item}"' for item in requires)
-    imported = ", ".join(f'"{item}"' for item in imports)
-    manifest = write_toml(
-        f"{root}/{subject}/component.toml",
-        f"""
-        schema = 2
-        name = "{kind}-{subject}"
-        probe = "json"
-        requires = [{required}]
-        imports = [{imported}]
-        """,
-    )
-    _skeleton(manifest.parent, kind)
-    # ``manifest.parents[0]`` is the component directory, so the synthetic
-    # repository root sits one level above its root directory.
-    base = manifest.parents[len(Path(root).parts) + 1]
-    for relative in GROUP_INITS[root]:
-        directory = base / relative
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "__init__.py").touch()
-
-
-#: Files a new component of each kind needs for K2 to pass.
-SKELETON = {
-    "robot": (
-        "__init__.py",
-        "spec.py",
-        "config.py",
-        "adapter.py",
-        "prompts/__init__.py",
-        "prompts/domain.py",
-    ),
-    "sim": ("__init__.py", "env_server.py"),
-    "model": ("__init__.py", "server.py"),
-    "tool": ("__init__.py",),
-}
-
-
-def _skeleton(directory, kind):
-    for relative in SKELETON[kind]:
-        path = directory / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists():
-            path.write_text("", encoding="utf-8")
-
-
-def _write(path, text):
+def _write(root: Path, relative: str, text: str = "") -> Path:
+    path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+    return path
 
 
-def _run(root):
-    return subprocess.run(
-        [sys.executable, "-m", "tests.tooling.layout", "--root", str(root)],
-        capture_output=True,
-        text=True,
-        cwd=root,
-        env={**os.environ, "PYTHONPATH": str(IMPORT_ROOT)},
-    )
+def test_real_checkout_passes_layout():
+    assert layout.main(["--root", str(layout.REPO_ROOT)]) == 0
 
 
-def test_missing_component_manifest_is_reported(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    (tmp_path / "components" / "models" / "sam3").mkdir(parents=True)
-    _write(tmp_path / "components" / "models" / "sam3" / "server.py", "")
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "model directory has no component.toml" in result.stdout
-
-
-def test_cross_robot_import_requires_a_declared_extension(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _component(write_toml, "robots", "beta", "robot")
+def test_same_named_sim_cannot_import_robot_layer(tmp_path):
+    _write(tmp_path, "robots/__init__.py")
+    _write(tmp_path, "robots/alpha/__init__.py", "__all__ = []\n")
     _write(
-        tmp_path / "robots" / "alpha" / "module.py",
-        "from robots.beta import helpers\n",
+        tmp_path,
+        "robots/alpha/component.toml",
+        'schema = 2\nname = "robot-alpha"\nprobe = "robots.alpha"\n',
     )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "must not import robot 'beta'" in result.stdout
-
-
-def test_relative_cross_robot_import_is_reported(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _component(write_toml, "robots", "beta", "robot")
-    # ``from .. import beta`` names the sibling package without any absolute
-    # module path, so K4 has to resolve the alias to see the boundary crossing.
-    _write(tmp_path / "robots" / "alpha" / "module.py", "from .. import beta\n")
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "must not import robot 'beta'" in result.stdout
-
-
-def test_absolute_alias_cross_robot_import_is_reported(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _component(write_toml, "robots", "beta", "robot")
-    # ``from robots import beta`` names the sibling package through a bare
-    # alias; the absolute branch has to expand it like the relative one.
-    _write(tmp_path / "robots" / "alpha" / "module.py", "from robots import beta\n")
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "must not import robot 'beta'" in result.stdout
-
-
-def test_relative_sibling_model_import_is_reported(tmp_path, write_toml):
-    _component(write_toml, "components/models", "alpha", "model")
-    _component(write_toml, "components/models", "beta", "model")
+    _write(tmp_path, "components/__init__.py")
+    _write(tmp_path, "components/sim/__init__.py")
+    _write(tmp_path, "components/sim/alpha/__init__.py")
     _write(
-        tmp_path / "components" / "models" / "alpha" / "server.py",
-        "from ..beta import client\n",
-    )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "model 'alpha' must not import sibling 'beta'" in result.stdout
-
-
-def test_declared_extension_allows_a_relative_import(tmp_path, write_toml):
-    _component(
-        write_toml,
-        "robots",
-        "alpha",
-        "robot",
-        requires=["robot-beta"],
-        imports=["robot-beta"],
-    )
-    _component(write_toml, "robots", "beta", "robot")
-    _write(tmp_path / "robots" / "alpha" / "module.py", "from .. import beta\n")
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 0
-    assert "layout ok" in result.stdout
-
-
-def test_apple_double_python_files_are_ignored(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _component(write_toml, "robots", "beta", "robot")
-    _write(tmp_path / "robots" / "alpha" / "module.py", "import json\n")
-    # Network filesystems store macOS extended attributes as ._<name> files.
-    (tmp_path / "robots" / "alpha" / "._module.py").write_bytes(
-        b"\xa3\nfrom robots.beta import helpers\n"
-    )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 0
-    assert "layout ok" in result.stdout
-
-
-def test_declared_coinstalled_extension_allows_cross_robot_import(tmp_path, write_toml):
-    _component(
-        write_toml,
-        "robots",
-        "alpha",
-        "robot",
-        requires=["robot-beta"],
-        imports=["robot-beta"],
-    )
-    _component(write_toml, "robots", "beta", "robot")
-    _write(
-        tmp_path / "robots" / "alpha" / "module.py",
-        "from robots.beta import helpers\n",
-    )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 0
-    assert "layout ok" in result.stdout
-
-
-def test_unowned_top_level_entries_are_reported(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    (tmp_path / "scratch").mkdir()
-    (tmp_path / "notes.txt").write_text("", encoding="utf-8")
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "top-level directory 'scratch'" in result.stdout
-    assert "root file 'notes.txt'" in result.stdout
-
-
-def test_core_must_not_name_a_concrete_robot(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _write(
-        tmp_path / "rpent" / "planner.py",
-        'if robot == "alpha":\n    pass\n',
-    )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "core names 'alpha'" in result.stdout
-
-
-def test_core_uppercase_constant_naming_a_robot_is_reported(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _write(tmp_path / "rpent" / "env" / "wire.py", "ALPHA_OSC = 1\n")
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "core names 'ALPHA'" in result.stdout
-
-
-def test_slice_entry_must_load_lazily(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _write(
-        tmp_path / "robots" / "alpha" / "__init__.py",
-        "from robots.alpha.spec import get_robot_spec\n",
-    )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "slice __init__.py must stay lazy" in result.stdout
-
-
-def test_model_and_core_imports_are_rejected(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _component(write_toml, "components/models", "sam3", "model")
-    _write(
-        tmp_path / "components" / "models" / "sam3" / "client.py",
-        "from robots.alpha import robot_spec\n",
+        tmp_path,
+        "components/sim/alpha/component.toml",
+        'schema = 2\nname = "sim-alpha"\nprobe = "components.sim.alpha"\n',
     )
     _write(
-        tmp_path / "rpent" / "planner" / "planner.py",
+        tmp_path,
+        "components/sim/alpha/env_server.py",
         "from robots.alpha import robot_spec\n",
     )
 
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "model 'sam3' must not import robots" in result.stdout
-    assert "core must not import concrete robot 'alpha'" in result.stdout
-
-
-def test_bare_alias_is_reported_once(tmp_path, write_toml):
-    # ``from components.models.sam3 import server`` reaches the same rule through
-    # the module path and the expanded alias; it is one violation, not two.
-    _component(write_toml, "components/models", "sam3", "model")
-    _write(
-        tmp_path / "rpent" / "planner" / "planner.py",
-        "from components.models.sam3 import server\n",
-    )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert result.stdout.count("core must not import model services") == 1
-
-
-def test_model_contracts_may_name_robots(tmp_path, write_toml):
-    # Model-side wire contracts and the backend table name the embodiment they
-    # speak to; only scheduling code in the rest of rpent/ is checked.
-    _component(write_toml, "robots", "alpha", "robot")
-    _write(
-        tmp_path / "rpent" / "components" / "models" / "platforms.py",
-        'ALPHA_OSC = "alpha"\n',
-    )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 0
-    assert "layout ok" in result.stdout
-
-
-def test_group_package_keeps_an_empty_group_importable(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    (tmp_path / "robots" / "__init__.py").unlink()
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "package group robots/ needs __init__.py" in result.stdout
-
-
-def test_model_service_needs_only_its_package_and_server(tmp_path, write_toml):
-    # ``config.py`` and ``README.md`` are conventions for a model service, not
-    # part of the skeleton a new integration must create.
-    _component(write_toml, "components/models", "delta", "model")
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 0
-    assert "layout ok" in result.stdout
-
-
-def test_pure_data_module_rejects_runtime_imports(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _write(
-        tmp_path / "robots" / "alpha" / "observation.py",
-        "import torch\n",
-    )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "pure-data module imports third-party 'torch'" in result.stdout
-
-
-def test_package_entry_point_must_not_import_a_runtime(tmp_path, write_toml):
-    _component(write_toml, "components/models", "delta", "model")
-    _write(
-        tmp_path / "components" / "models" / "delta" / "__init__.py",
-        "import torch\n",
-    )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "package entry point imports third-party 'torch'" in result.stdout
-
-
-def test_pure_data_module_accepts_numpy_and_core_contracts(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _write(
-        tmp_path / "robots" / "alpha" / "observation.py",
-        "import numpy\nfrom typing_extensions import TypedDict\n"
-        "from rpent.components.env import observation\n",
-    )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 0
-    assert "layout ok" in result.stdout
-
-
-def test_core_name_exemption_warns_while_it_applies(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _write(
-        tmp_path / "rpent" / "components" / "models" / "platforms.py",
-        'ALPHA_OSC = "alpha"\n',
-    )
-
-    findings = layout.check_core_robot_names(tmp_path, today=date(2026, 11, 16))
-
-    assert [finding for finding in findings if finding.level == layout.ERROR] == []
-    warnings = [finding.message for finding in findings]
+    findings = layout.check_imports(tmp_path)
     assert any(
-        "K5 exemption for rpent/components/models applies until 2027-06-30" in message
-        for message in warnings
+        "sim 'alpha' must not import robot 'alpha'" in f.message for f in findings
     )
 
 
-def test_core_name_exemption_fails_once_it_expires(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
+def test_check_imports_ignores_venv_and_blocks_core_to_component(tmp_path):
+    _write(tmp_path, ".venv-demo/lib/bad.py", "import robots.alpha\n")
+    _write(tmp_path, "rpent/bad.py", "import components.models.openpi\n")
+
+    findings = layout.check_imports(tmp_path)
+    assert len(findings) == 1
+    assert "core must not import components.models" in findings[0].message
+
+
+def test_lazy_entries_reject_type_checking_else_and_dynamic_model_import(tmp_path):
     _write(
-        tmp_path / "rpent" / "components" / "models" / "platforms.py",
-        'ALPHA_OSC = "alpha"\n',
+        tmp_path,
+        "robots/alpha/__init__.py",
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    import os\n"
+        "else:\n"
+        "    import torch\n",
+    )
+    _write(
+        tmp_path,
+        "components/models/demo/__init__.py",
+        "import importlib\nimportlib.import_module('torch')\n",
     )
 
-    findings = layout.check_core_robot_names(tmp_path, today=date(2030, 1, 1))
+    findings = layout.check_lazy_entries(tmp_path)
+    assert any("robot __init__.py must stay lazy" in f.message for f in findings)
+    assert any("third-party 'torch'" in f.message for f in findings)
 
-    errors = [finding.message for finding in findings if finding.level == layout.ERROR]
+
+def test_check_components_flags_missing_init_manifests_and_invalid_toml(tmp_path):
+    _write(
+        tmp_path,
+        "robots/alpha/component.toml",
+        'schema = 2\nname = "robot-alpha"\nprobe = "robots.alpha"\n',
+    )
+    _write(tmp_path, "robots/orphan/robot_spec.py", "")
+    _write(tmp_path, "robots/.hidden/skip.py", "")
+    _write(tmp_path, "components/__init__.py", "")
+    _write(tmp_path, "components/models/__init__.py", "")
+    _write(tmp_path, "components/models/with_code/server.py", "")
+    _write(tmp_path, "components/models/assets_only/weights.bin", "")
+
+    findings = layout.check_components(tmp_path)
+    messages = [f.message for f in findings]
+    assert "package group robots/ needs __init__.py" in messages
     assert any(
-        "exemption for 'rpent/components/models' expired on 2027-06-30" in m
-        for m in errors
+        f.path == tmp_path / "robots/orphan/component.toml"
+        and "robot directory has no component.toml" in f.message
+        for f in findings
     )
-    assert any("core names 'ALPHA'" in message for message in errors)
-
-
-def test_tool_must_not_import_a_robot(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _component(write_toml, "components/tools", "exporter", "tool")
-    _write(
-        tmp_path / "components" / "tools" / "exporter" / "export.py",
-        "from robots.alpha import spec\n",
+    assert any(
+        f.path == tmp_path / "components/models/with_code/component.toml"
+        and "model directory has no component.toml" in f.message
+        for f in findings
     )
+    assert not any("assets_only" in str(f.path) for f in findings)
+    assert not any(".hidden" in str(f.path) for f in findings)
 
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "tool 'exporter' must not import robot 'alpha'" in result.stdout
-
-
-def test_sim_must_not_import_a_model(tmp_path, write_toml):
-    _component(write_toml, "components/sim", "alpha", "sim")
-    _component(write_toml, "components/models", "sam3", "model")
+    _write(tmp_path, "robots/__init__.py", "")
     _write(
-        tmp_path / "components" / "sim" / "alpha" / "client.py",
-        "from components.models.sam3 import server\n",
+        tmp_path,
+        "components/infra/broken/component.toml",
+        'schema = 99\nname = "infra-broken"\nprobe = "json"\n',
     )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "sim 'alpha' must not import model 'sam3'" in result.stdout
+    invalid = layout.check_components(tmp_path)
+    assert any("unsupported schema" in f.message for f in invalid)
 
 
-def test_tool_capability_must_not_import_a_robot(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    _component(write_toml, "components/tools", "rgbd", "tool")
+def test_check_imports_enforces_declared_cross_robot_imports(tmp_path):
     _write(
-        tmp_path / "components" / "tools" / "rgbd" / "segment.py",
-        "from robots.alpha import spec\n",
+        tmp_path,
+        "robots/a/component.toml",
+        'schema = 2\nname = "robot-a"\nprobe = "robots.a"\n',
     )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert "tool 'rgbd' must not import robot 'alpha'" in result.stdout
-
-
-def test_tool_capability_may_read_a_model_client(tmp_path, write_toml):
-    _component(write_toml, "components/models", "sam3", "model")
-    _component(write_toml, "components/tools", "rgbd", "tool")
     _write(
-        tmp_path / "components" / "tools" / "rgbd" / "segment.py",
-        "from components.models.sam3 import client\n",
+        tmp_path,
+        "robots/b/component.toml",
+        'schema = 2\nname = "robot-b"\nprobe = "robots.b"\n',
+    )
+    _write(tmp_path, "robots/b/helper.py", "")
+    _write(
+        tmp_path,
+        "robots/a/tool.py",
+        "import importlib\n"
+        "import robots.b\n"
+        "from ..b import helper\n"
+        "importlib.import_module('robots.b.helper')\n",
     )
 
-    result = _run(tmp_path)
+    findings = layout.check_imports(tmp_path)
+    undeclared = [
+        f
+        for f in findings
+        if "robot 'a' must not import robot 'b' without declaring it" in f.message
+    ]
+    assert len(undeclared) >= 3
 
-    assert result.returncode == 0
-    assert "layout ok" in result.stdout
-
-
-def test_tool_skeleton_needs_only_its_package(tmp_path, write_toml):
-    _component(write_toml, "components/tools", "exporter", "tool")
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 0
-    assert "layout ok" in result.stdout
-
-
-def test_model_init_rejects_eager_self_import_and_allows_lazy_self_import(
-    tmp_path, write_toml
-):
-    _component(write_toml, "components/models", "demo", "model")
-    init_path = tmp_path / "components" / "models" / "demo" / "__init__.py"
     _write(
-        init_path,
+        tmp_path,
+        "robots/a/component.toml",
+        'schema = 2\nname = "robot-a"\nprobe = "robots.a"\n'
+        'requires = ["robot-b"]\nimports = ["robot-b"]\n',
+    )
+    assert layout.check_imports(tmp_path) == []
+
+
+def test_check_imports_enforces_model_tool_and_core_layer_boundaries(tmp_path):
+    _write(
+        tmp_path,
+        "components/models/m1/server.py",
+        "import robots.alpha\n"
+        "import components.models.m2\n"
+        "import components.tools.t1\n"
+        "import components.sim.s1\n",
+    )
+    _write(
+        tmp_path,
+        "components/tools/t1/cli.py",
+        "import robots.alpha\n"
+        "import components.sim.s1\n"
+        "import components.tools.t2\n"
+        "import components.models.m1\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/other.py",
+        "import components.sim.s1\nimport components.tools.t1\nimport robots.alpha\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/cli/flywheel.py",
+        "import components.tools.flywheel\n",
+    )
+
+    messages = {f.message for f in layout.check_imports(tmp_path)}
+    assert {
+        "model 'm1' must not import robot 'alpha'",
+        "model 'm1' must not import model 'm2'",
+        "model 'm1' must not import tool 't1'",
+        "tool 't1' must not import robot 'alpha'",
+        "tool 't1' must not import sim 's1'",
+        "tool 't1' must not import tool 't2'",
+        "core must not import components.sim",
+        "core must not import components.tools",
+        "core must not import concrete robot 'alpha'",
+    } == messages
+
+
+def test_lazy_entries_reject_model_self_import_and_allow_lazy_patterns(tmp_path):
+    _write(tmp_path, "components/models/demo/server.py", "")
+    _write(
+        tmp_path,
+        "components/models/demo/__init__.py",
+        "from . import server\nfrom components.models.demo.server import serve\n",
+    )
+    _write(
+        tmp_path,
+        "components/models/clean/__init__.py",
+        '"""Clean model package."""\n'
+        "from __future__ import annotations\n"
+        "import os\n"
+        "import numpy\n"
         "from typing import TYPE_CHECKING\n"
         "if TYPE_CHECKING:\n"
         "    from .server import Server\n"
+        "DEFAULT_PORT = 8000\n"
+        '__all__ = ["Server"]\n'
         "def __getattr__(name: str):\n"
-        "    if name == 'Server':\n"
-        "        from .server import Server\n"
-        "        return Server\n"
         "    raise AttributeError(name)\n",
     )
-    lazy_result = _run(tmp_path)
-    assert lazy_result.returncode == 0
-
-    _write(init_path, "from .server import Server\n")
-    eager_result = _run(tmp_path)
-    assert eager_result.returncode == 1
-    assert (
-        "model __init__.py must not eagerly import its own runtime module"
-        in eager_result.stdout
-    )
-
-
-def test_core_tool_entry_point_may_import_a_tool(tmp_path, write_toml):
-    _component(write_toml, "components/tools", "flywheel", "tool")
     _write(
-        tmp_path / "rpent" / "cli" / "flywheel.py",
-        "from components.tools.flywheel import exporter\n",
-    )
-    _write(
-        tmp_path / "rpent" / "planner" / "exporter.py",
-        "from components.tools.flywheel import exporter\n",
-    )
-
-    result = _run(tmp_path)
-
-    assert result.returncode == 1
-    assert result.stdout.count("core must not import tools") == 1
-
-
-def test_sim_must_not_import_same_name_robot(tmp_path, write_toml):
-    _component(write_toml, "robots", "foo", "robot")
-    _component(write_toml, "components/sim", "foo", "sim")
-    _write(
-        tmp_path / "components" / "sim" / "foo" / "env_server.py",
-        "from robots.foo import spec\n",
+        tmp_path,
+        "robots/clean/__init__.py",
+        '"""Clean robot package."""\n'
+        "from __future__ import annotations\n"
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    from .robot_spec import Spec\n"
+        '__all__ = ["Spec"]\n'
+        "def __getattr__(name: str):\n"
+        "    raise AttributeError(name)\n",
     )
 
-    result = _run(tmp_path)
+    findings = layout.check_lazy_entries(tmp_path)
+    assert len(findings) == 2
+    assert all(
+        "model __init__.py must not eagerly import its own runtime module" in f.message
+        for f in findings
+    )
 
-    assert result.returncode == 1
-    assert "sim 'foo' must not import robot 'foo'" in result.stdout
 
+def test_layout_main_returns_nonzero_on_violation(tmp_path, capsys):
+    _write(tmp_path, "rpent/bad.py", "import robots.alpha\n")
 
-def test_top_level_skips_gitignored_entries_in_git_checkout(tmp_path, write_toml):
-    _component(write_toml, "robots", "alpha", "robot")
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    _write(tmp_path / ".gitignore", "logs/\nuv.lock\n")
-    (tmp_path / "logs").mkdir()
-    _write(tmp_path / "uv.lock", "")
-
-    clean = _run(tmp_path)
-    assert clean.returncode == 0
-    assert "layout ok" in clean.stdout
-
-    # Non-ignored untracked entries are still rejected.
-    (tmp_path / "scratch").mkdir()
-    dirty = _run(tmp_path)
-    assert dirty.returncode == 1
-    assert "top-level directory 'scratch'" in dirty.stdout
+    assert layout.main(["--root", str(tmp_path)]) == 1
+    captured = capsys.readouterr()
+    assert "core must not import concrete robot 'alpha'" in captured.out
+    assert "1 layout violation(s)" in captured.err

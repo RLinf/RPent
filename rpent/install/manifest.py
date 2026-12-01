@@ -54,7 +54,6 @@ FIELDS = frozenset(
         "python",
         "manylinux",
         "planner",
-        "no_symlink",
         "requires",
         "imports",
         "env_conflicts",
@@ -94,7 +93,6 @@ class Component:
     extra_index_urls: tuple[str, ...]
     index_strategy: str | None
     manifest_sha256: str
-    no_symlink: bool = False
 
     @property
     def manifest_path(self) -> Path:
@@ -252,9 +250,6 @@ def load_component(path: Path, kind: str) -> Component:
     planner = data.get("planner", False)
     if not isinstance(planner, bool):
         raise InstallConfigError(f"{path}: 'planner' must be true or false")
-    no_symlink = data.get("no_symlink", False)
-    if not isinstance(no_symlink, bool):
-        raise InstallConfigError(f"{path}: 'no_symlink' must be true or false")
 
     dependencies = _string_list(data, "dependencies", path)
     for requirement in dependencies:
@@ -278,7 +273,6 @@ def load_component(path: Path, kind: str) -> Component:
         extra_index_urls=_string_list(data, "extra-index-urls", path),
         index_strategy=index_strategy,
         manifest_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-        no_symlink=no_symlink,
     )
 
 

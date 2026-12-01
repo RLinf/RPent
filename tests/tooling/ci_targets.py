@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -307,6 +308,50 @@ def plan_ci(
     }
 
 
+def _is_comment_or_whitespace_only_python_change(
+    rel_path: str, base: str, head: str, *, cwd: Path | None = None
+) -> bool:
+    """Return True if a ``.py`` diff only alters comments or formatting (same AST).
+
+    Docstrings are retained in the AST because tool schemas read them at runtime.
+    """
+    if not rel_path.endswith(".py"):
+        return False
+    try:
+        old_src = subprocess.check_output(
+            ["git", "show", f"{base}:{rel_path}"],
+            cwd=cwd,
+            stderr=subprocess.DEVNULL,
+        ).decode("utf-8")
+        new_src = subprocess.check_output(
+            ["git", "show", f"{head}:{rel_path}"],
+            cwd=cwd,
+            stderr=subprocess.DEVNULL,
+        ).decode("utf-8")
+    except (subprocess.CalledProcessError, UnicodeDecodeError):
+        return False
+    try:
+        return ast.dump(ast.parse(old_src)) == ast.dump(ast.parse(new_src))
+    except SyntaxError:
+        return False
+
+
+def changed_paths_for_diff(
+    base: str, head: str, *, cwd: Path | None = None
+) -> list[str]:
+    """Return changed paths between ``base`` and ``head``, skipping comment-only ``.py`` edits."""
+    raw = subprocess.check_output(
+        ["git", "diff", "--no-renames", "--name-only", "-z", base, head],
+        cwd=cwd,
+    )
+    paths = [os.fsdecode(path) for path in raw.split(b"\0") if path]
+    return [
+        path
+        for path in paths
+        if not _is_comment_or_whitespace_only_python_change(path, base, head, cwd=cwd)
+    ]
+
+
 if __name__ == "__main__":
     suite_override = os.environ.get("RPENT_CI_SUITE", "").strip()
     if suite_override and suite_override != "all":
@@ -314,10 +359,7 @@ if __name__ == "__main__":
     elif len(sys.argv) >= 3:
         base, head = sys.argv[1:3]
         if base and set(base) != {"0"}:
-            raw = subprocess.check_output(
-                ["git", "diff", "--no-renames", "--name-only", "-z", base, head]
-            )
-            paths = [os.fsdecode(path) for path in raw.split(b"\0") if path]
+            paths = changed_paths_for_diff(base, head)
         else:
             paths = ["rpent-install.sh"]
     else:

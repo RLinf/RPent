@@ -301,3 +301,46 @@ def test_emit_junit_step_summary_distinguishes_passed_skipped_failed(
     assert "**PASSED**" in lines[0] and "2/2 passed" in lines[0]
     assert "**SKIPPED**" in lines[1] and "missing resource /shared/ckpt" in lines[1]
     assert "**FAILED**" in lines[2] and "1 failed" in lines[2]
+
+
+def test_changed_paths_skips_comment_only_python_edits_but_keeps_code_and_docstrings(
+    tmp_path: Path,
+) -> None:
+    from tests.tooling.ci_targets import changed_paths_for_diff
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+
+    comment_only = tmp_path / "comment_only.py"
+    docstring_changed = tmp_path / "docstring_changed.py"
+    code_changed = tmp_path / "code_changed.py"
+    comment_only.write_text(
+        "def f():\n    # old comment\n    return 1\n", encoding="utf-8"
+    )
+    docstring_changed.write_text(
+        'def g():\n    """old"""\n    return 1\n', encoding="utf-8"
+    )
+    code_changed.write_text("def h():\n    return 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "init")
+    base = git("rev-parse", "HEAD")
+
+    comment_only.write_text(
+        "def f():\n    # new comment\n\n    return 1\n", encoding="utf-8"
+    )
+    docstring_changed.write_text(
+        'def g():\n    """new"""\n    return 1\n', encoding="utf-8"
+    )
+    code_changed.write_text("def h():\n    return 2\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "edit")
+    head = git("rev-parse", "HEAD")
+
+    assert changed_paths_for_diff(base, head, cwd=tmp_path) == [
+        "code_changed.py",
+        "docstring_changed.py",
+    ]

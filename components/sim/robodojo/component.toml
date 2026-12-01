@@ -2,7 +2,6 @@ schema = 2
 name = "sim-robodojo"
 probe = "components.sim.robodojo"
 python = ">=3.11,<3.12"
-no_symlink = true
 # Isaac Sim 5.1 wheels are published for glibc 2.35 and newer.
 manylinux = "2_35"
 # RoboDojo runs on its own RLinf fork, so it cannot share an environment with
