@@ -94,6 +94,25 @@ class FakeInteraction:
         self.version += 1
         return replace(message)
 
+    @property
+    def cancellation_requested(self) -> bool:
+        return (
+            self.replacement_requested
+            or self.interrupt_requested
+            or self.activity == "ended"
+        )
+
+    def configure_planner_control(
+        self, *, refresh_manual_observations: bool, withdraw_queued: bool
+    ) -> None:
+        pass
+
+    def claim_message_withdrawals(self) -> list[str]:
+        return []
+
+    def complete_message_withdrawal(self, message_id: str, *, withdrawn: bool) -> None:
+        pass
+
     def claim_next_pending_message(self) -> DashboardMessage | None:
         if self.interrupt_requested or self.replacement_requested:
             return None
@@ -237,6 +256,39 @@ def make_control(
         defer_message_ack=defer_message_ack,
         queue_until_complete=queue_until_complete,
     )
+
+
+def test_terminal_supports_optional_controller_features():
+    import queue
+
+    from rpent.planner.utils.agent_session import TerminalInteraction
+
+    terminal = TerminalInteraction(queue.Queue())
+    events = []
+    driver = FakeDriver(events)
+
+    async def withdraw(message_id):
+        pytest.fail(f"Unexpected terminal withdrawal for {message_id}")
+
+    async def scenario():
+        control = PlannerInteractionControl(
+            interaction=terminal,
+            cancel_active_and_wait=lambda: None,
+            resume_calls=lambda: None,
+            emit_user=lambda text: None,
+            emit_initial_user=lambda: None,
+            withdraw=withdraw,
+            refresh_manual_observations=True,
+        )
+        await control.start()
+        assert not terminal.cancellation_requested
+        await control.complete(driver)
+        await control._process(driver)
+        assert terminal.planner_activity == "idle"
+        control.end()
+        assert terminal.cancellation_requested
+
+    asyncio.run(scenario())
 
 
 def test_start_and_completion_move_between_busy_and_idle() -> None:

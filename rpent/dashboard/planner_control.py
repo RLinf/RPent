@@ -183,13 +183,18 @@ class PlannerInteractionControl:
                     self._interaction.complete_message_withdrawal(
                         message_id, withdrawn=withdrawn
                     )
+                    if self._interaction.planner_activity == "ended":
+                        return
                     if withdrawn:
                         self._outstanding_completions = max(
                             0,
                             self._outstanding_completions
                             - self._queued_completions.pop(message_id, 0),
                         )
-                        if not self._outstanding_completions:
+                        if (
+                            not self._outstanding_completions
+                            and not self._submission_paused
+                        ):
                             self._interaction.set_planner_activity("idle")
             if self._interaction.planner_activity == "idle" or self._submit_while_busy:
                 await self._flush(driver)

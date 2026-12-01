@@ -55,9 +55,9 @@ const COPY = {
     interruptRequested: "Interrupt requested; any active tool will stop at its next safe boundary.",
     interruptSucceeded: "The agent was interrupted; queued messages are being submitted.",
     submittingMessage: "Submitting message…",
-    pendingHeading: "Messages to be submitted after next tool call",
-    inactiveMessagesHeading: "Messages not submitted",
+    messageStatusHeading: "Message status",
     messageStates: {
+      sent: "sent",
       pending: "pending",
       sending: "sending",
       failed: "failed",
@@ -163,9 +163,9 @@ const COPY = {
     interruptRequested: "已请求中断；活动工具将在下一个安全边界停止。",
     interruptSucceeded: "智能体已中断；正在提交排队消息。",
     submittingMessage: "正在提交消息…",
-    pendingHeading: "等待下次工具调用后提交的消息",
-    inactiveMessagesHeading: "未提交的消息",
+    messageStatusHeading: "消息状态",
     messageStates: {
+      sent: "已发送",
       pending: "等待中",
       sending: "发送中",
       failed: "发送失败",

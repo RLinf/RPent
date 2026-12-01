@@ -58,6 +58,25 @@ def _client(server: DashboardServer) -> TestClient:
     return TestClient(server._app)
 
 
+@pytest.mark.parametrize(
+    ("route", "body"),
+    [("interrupt", {}), ("primitive", {"name": "move_to", "arguments": {}})],
+)
+def test_controls_from_the_previous_task_return_conflict(state, route, body):
+    client = _client(_server(state))
+    state.shared_services_ready()
+    state.request_task({"seed": 1})
+    first = state.wait_for_task(timeout=0)
+    state.complete_task(state="succeeded")
+    state.request_task({"seed": 2})
+    state.wait_for_task(timeout=0)
+    response = client.post(
+        f"/api/session/{route}", json={**body, "generation": first.number}
+    )
+    assert response.status_code == 409
+    assert "active task changed" in response.json()["error"]
+
+
 def test_model_change_applies_at_next_task_boundary(state):
     client = _client(_server(state, planner="codex", model="gpt-5.5"))
     state.shared_services_ready()

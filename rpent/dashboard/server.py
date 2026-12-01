@@ -290,6 +290,10 @@ class DashboardServer:
                     {"error": error or "primitive execution failed"},
                     status_code=422,
                 )
+            if tool_result.execution_uncertain:
+                return JSONResponse(
+                    {"error": "Manual action outcome is uncertain."}, status_code=422
+                )
             return JSONResponse({"ok": True})
 
         @app.get("/api/session/transcript")

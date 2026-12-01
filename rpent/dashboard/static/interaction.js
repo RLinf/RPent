@@ -124,12 +124,7 @@ export function createInteractionController({ copy, select }) {
       return;
     }
 
-    const hasActive = visible.some(message =>
-      message.status === "pending" || message.status === "sending"
-    );
-    select("#pendingHeading").textContent = hasActive
-      ? copy.pendingHeading
-      : copy.inactiveMessagesHeading;
+    select("#pendingHeading").textContent = copy.messageStatusHeading;
     select("#pendingCount").textContent = String(visible.length);
 
     const elements = visible.map(message => {

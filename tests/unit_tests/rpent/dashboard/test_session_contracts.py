@@ -31,7 +31,7 @@ class ScriptedState:
     def __init__(self, tasks: list[ClaimedTask] | None = None) -> None:
         self.tasks = list(tasks or [])
         self.ready_calls = 0
-        self.failed_session: Exception | None = None
+        self.failed_session: str | Exception | None = None
         self.completed: list[dict[str, Any]] = []
         self.task_replacement_requested = False
         self.task_finalization_cancelled = False
@@ -39,7 +39,7 @@ class ScriptedState:
     def shared_services_ready(self) -> None:
         self.ready_calls += 1
 
-    def fail_session(self, error: Exception) -> None:
+    def fail_session(self, error: str | Exception) -> None:
         self.failed_session = error
 
     def wait_for_task(self) -> ClaimedTask | None:
@@ -177,7 +177,8 @@ def test_dashboard_session_stops_shared_daemons_in_reverse_after_cleanup_error(
     controller.run()
 
     assert stopped == ["third", "second", "first"]
-    assert "shared runtime cleanup failed: stop failed" in caplog.text
+    assert state.failed_session == "shared runtime cleanup failed: stop failed"
+    assert state.failed_session in caplog.text
 
 
 @pytest.mark.parametrize("collect_metrics", [False, True])

@@ -725,7 +725,18 @@ def test_uncertain_manual_action_seals_task_and_session(tmp_path, refresh, fault
     state.bind_toolkit(toolkit)
     _confirm_manual_pause(state)
 
-    if fault in {"execution", "serialized"}:
+    if fault == "execution":
+        from fastapi.testclient import TestClient
+
+        from rpent.dashboard.server import DashboardServer
+
+        with TestClient(DashboardServer(state=state)._app) as client:
+            response = client.post(
+                "/api/session/primitive", json={"name": "move_to", "arguments": {}}
+            )
+        assert response.status_code == 422
+        assert "uncertain" in response.json()["error"]
+    elif fault == "serialized":
         assert state.execute_primitive("move_to", {}) is result
     else:
         with pytest.raises((RuntimeError, ValueError)):
@@ -736,6 +747,56 @@ def test_uncertain_manual_action_seals_task_and_session(tmp_path, refresh, fault
     assert not state.snapshot()["primitives_available"]
     with pytest.raises(InteractionUnavailableError):
         state.request_task({"mode": "place", "seed": 2})
+
+
+@pytest.mark.parametrize("next_task_claimed", [False, True])
+def test_uncertain_manual_result_during_teardown_stays_with_its_task(
+    tmp_path, next_task_claimed
+):
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.configure_planner_control(
+        refresh_manual_observations=True, withdraw_queued=False
+    )
+    previous_log = state.video_path.parent / "manual_actions.jsonl"
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move_to,)
+    entered, detached = Event(), Event()
+
+    def act(name, arguments):
+        entered.set()
+        assert detached.wait(5)
+        return ToolResult(execution_uncertain=True)
+
+    toolkit.execute_tool.side_effect = act
+    toolkit.cancel_active_and_wait.side_effect = detached.set
+    state.bind_toolkit(toolkit)
+    _confirm_manual_pause(state)
+    version, before = state.wait_for_snapshot(-1, timeout=0)
+    assert not before["interaction"]["interrupt_available"]
+    with ThreadPoolExecutor() as pool:
+        action = pool.submit(state.execute_primitive, "move_to", {})
+        assert entered.wait(5)
+        _, active = state.wait_for_snapshot(version, timeout=0)
+        assert active["interaction"]["interrupt_available"]
+        state.request_task({"mode": "place", "seed": 2})
+        if next_task_claimed:
+            assert state.wait_for_task(timeout=0) is not None
+        state.unbind_toolkit(toolkit)
+        assert action.result().execution_uncertain
+
+    assert json.loads(previous_log.read_text())["execution_certain"] is False
+    if next_task_claimed:
+        assert state.session_state == "task_starting"
+        assert not (state.video_path.parent / "manual_actions.jsonl").exists()
+    else:
+        state.complete_task(state="succeeded")
+        assert state.session_state == "fatal"
+        assert state.wait_for_task(timeout=0) is None
 
 
 def test_uncertain_refresh_cannot_be_retried_or_replaced(tmp_path):
@@ -824,10 +885,13 @@ def test_control_drains_blocked_refresh_without_submitting_input(
 
     async def scenario():
         driver = Driver()
-        completion = asyncio.create_task(control.complete(driver))
+        version, before = state.wait_for_snapshot(-1, timeout=0)
+        assert not before["interaction"]["interrupt_available"]
+        completion = asyncio.create_task(control._process(driver))
         try:
             assert await asyncio.to_thread(entered.wait, 1)
-            assert state.snapshot()["interaction"]["interrupt_available"]
+            _, active = state.wait_for_snapshot(version, timeout=0)
+            assert active["interaction"]["interrupt_available"]
             if command == "interrupt":
                 assert state.request_interrupt() == "accepted"
             elif command == "replace":
@@ -855,9 +919,11 @@ def test_control_drains_blocked_refresh_without_submitting_input(
     asyncio.run(scenario())
     assert "submit" not in calls and "user" not in calls
     assert ("cancel" in calls) is (command != "withdraw")
-    assert state.snapshot()["interaction"]["messages"][-1]["status"] == (
-        "withdrawn" if command == "withdraw" else "unsent"
-    )
+    interaction = state.snapshot()["interaction"]
+    message = interaction["messages"][-1]
+    assert message["status"] == ("withdrawn" if command == "withdraw" else "unsent")
+    assert message["error"] is None
+    assert interaction["last_error"] is None
     toolkit.execute_tool.assert_called_once_with("move_to", {})
 
 
@@ -885,6 +951,10 @@ def test_manual_controls_require_confirmed_pause_when_a_driver_needs_fresh_views
 
 def test_old_browser_controls_cannot_act_on_a_new_task(tmp_path):
     state = _ready_state(tmp_path)
+    state.dashboard_spec = {
+        **state.dashboard_spec,
+        "operator_commands": {"/continue": None},
+    }
     _claim_started_task(state)
     old_generation = state.snapshot()["task_generation"]
     state.complete_task(state="succeeded")
@@ -901,10 +971,36 @@ def test_old_browser_controls_cannot_act_on_a_new_task(tmp_path):
     assert not state.snapshot()["interaction"]["messages"]
     assert not state.snapshot()["interaction"]["interrupt_requested"]
 
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.exploration_continuation.return_value = "Inspect the new task."
+    state.bind_toolkit(toolkit)
+    state.set_planner_activity("idle", accepting_input=True)
 
-@pytest.mark.parametrize("new_turn", [False, True])
+    with pytest.raises(InteractionUnavailableError, match="active task changed"):
+        state.submit_input("/continue", operator_context={"generation": old_generation})
+    toolkit.exploration_continuation.assert_not_called()
+    assert not state.snapshot()["interaction"]["messages"]
+
+    current = state.snapshot()["task_generation"]
+    state.submit_input("/continue", operator_context={"generation": current})
+    toolkit.exploration_continuation.assert_called_once_with(explicit=True)
+    assert (
+        state.snapshot()["interaction"]["messages"][0]["text"]
+        == "Inspect the new task."
+    )
+
+
+@pytest.mark.parametrize(
+    ("new_turn", "control_event", "expected_activity"),
+    [
+        (False, None, "busy"),
+        (True, None, "idle"),
+        (True, "end", "ended"),
+        (True, "failed_interrupt", "busy"),
+    ],
+)
 def test_withdrawal_accounts_only_for_the_turn_created_by_that_message(
-    tmp_path, new_turn
+    tmp_path, new_turn, control_event, expected_activity
 ):
     from rpent.dashboard.planner_control import PlannerInteractionControl
 
@@ -912,15 +1008,20 @@ def test_withdrawal_accounts_only_for_the_turn_created_by_that_message(
     _claim_started_task(state)
     withdrawn = []
 
-    async def withdraw(message_id):
-        withdrawn.append(message_id)
-        return True
-
     class Driver:
         async def submit(self, message):
             return int(new_turn)
 
+        async def interrupt(self):
+            raise RuntimeError("backend is still running")
+
     async def scenario():
+        async def withdraw(message_id):
+            withdrawn.append(message_id)
+            if control_event == "end":
+                control.end()
+            return True
+
         control = PlannerInteractionControl(
             interaction=state,
             cancel_active_and_wait=lambda: None,
@@ -930,6 +1031,7 @@ def test_withdrawal_accounts_only_for_the_turn_created_by_that_message(
             defer_message_ack=True,
             submit_while_busy=True,
             withdraw=withdraw,
+            queue_until_complete=control_event == "failed_interrupt",
         )
         driver = Driver()
         await control.start()
@@ -937,11 +1039,17 @@ def test_withdrawal_accounts_only_for_the_turn_created_by_that_message(
             await control.complete(driver)
         message = state.submit_input("wait for the next decision")
         await control._process(driver)
+        if control_event == "failed_interrupt":
+            assert state.request_interrupt() == "accepted"
+            await control._process(driver)
+            await control.complete(driver)
         assert state.withdraw_message(message.message_id).withdrawal_requested
         await control._process(driver)
         assert withdrawn == [message.message_id]
-        assert state.planner_activity == ("idle" if new_turn else "busy")
-        assert state.snapshot()["interaction"]["messages"][0]["status"] == "withdrawn"
+        assert state.planner_activity == expected_activity
+        assert state.snapshot()["interaction"]["messages"][0]["status"] == (
+            "unsent" if control_event == "end" else "withdrawn"
+        )
         control.end()
 
     asyncio.run(scenario())

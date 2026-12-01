@@ -111,14 +111,16 @@ Esc does not reorder the queue; any earlier queued messages are sent first.
 If interruption fails, no new message is sent until a successful interrupt
 retry. A successful ``finish`` ends the task without sending pending messages.
 
-To take back a message, click **Withdraw** while the button is available.
-Some planners can also withdraw messages from their own queue. Once the
-planner starts using a message, it appears in the conversation.
+To take back a queued message, click **Withdraw** next to it. If the
+planner supports withdrawing from its own queue, the button stays available
+until the planner starts processing the message. You can see the message in
+the conversation once the planner starts using it.
 
-If manual controls require a pause, press Esc and wait for them to become
-available. After a manual action, the next message carries a fresh observation.
-If Dashboard cannot confirm an action or finish cleanup, it shows the error
-and stops accepting tasks.
+If the manual controls require a pause, press Esc and wait for the controls
+to become available. After a manual action, your next message includes a
+record of what you did. Planners that refresh observations automatically also
+receive a new observation. If the Dashboard cannot confirm an action's outcome
+or finish cleaning up a task, it shows the error and stops accepting new tasks.
 
 ``--dashboard`` cannot be combined with ``--tui`` or
 ``--env-endpoint``. External ``--am-endpoint`` and ``--sam3-endpoint``

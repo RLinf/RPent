@@ -56,6 +56,25 @@ class TerminalInteraction:
         self.task_replacement_requested = False
         self._interrupt_requested = False
 
+    @property
+    def cancellation_requested(self) -> bool:
+        return (
+            self.task_replacement_requested
+            or self._interrupt_requested
+            or self.planner_activity == "ended"
+        )
+
+    def configure_planner_control(
+        self, *, refresh_manual_observations: bool, withdraw_queued: bool
+    ) -> None:
+        """Terminal input has no manual observation or withdrawal controls."""
+
+    def claim_message_withdrawals(self) -> list[str]:
+        return []
+
+    def complete_message_withdrawal(self, message_id: str, *, withdrawn: bool) -> None:
+        """The terminal never requests queued message withdrawal."""
+
     def _changed(self) -> None:
         with self._condition:
             self.interaction_version += 1

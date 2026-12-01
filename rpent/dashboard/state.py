@@ -235,7 +235,6 @@ class DashboardState:
         self._toolkit: Toolkit | None = None
         self._active_primitive_calls: dict[int, int] = {}
         self._manual_results: list[str] = []
-        self._manual_execution_uncertain = False
         self._manual_pause_confirmed = False
         self._refresh_manual_observations = False
         self._withdraw_queued = False
@@ -253,12 +252,6 @@ class DashboardState:
         with self._condition:
             self._refresh_manual_observations = refresh_manual_observations
             self._withdraw_queued = withdraw_queued
-
-    @property
-    def manual_execution_uncertain(self) -> bool:
-        """Whether a manual action lacks a certain outcome in this task."""
-        with self._lock:
-            return self._manual_execution_uncertain
 
     def operator_changed(self) -> None:
         with self._condition:
@@ -297,18 +290,21 @@ class DashboardState:
     def unbind_toolkit(self, toolkit: Toolkit) -> None:
         """Stop new calls, cancel the active operation, and drain this Toolkit."""
         toolkit_key = id(toolkit)
+        operator = None
         with self._condition:
             if self._toolkit is toolkit:
                 self._toolkit = None
-                if self.operator is not None:
-                    self.operator.close()
-                    self.operator = None
+                operator, self.operator = self.operator, None
                 self._projection_changed_locked()
-        toolkit.cancel_active_and_wait()
-        with self._condition:
-            self._condition.wait_for(
-                lambda: self._active_primitive_calls.get(toolkit_key, 0) == 0,
-            )
+        try:
+            if operator is not None:
+                operator.close()
+        finally:
+            toolkit.cancel_active_and_wait()
+            with self._condition:
+                self._condition.wait_for(
+                    lambda: self._active_primitive_calls.get(toolkit_key, 0) == 0,
+                )
 
     def _primitives_available_locked(self, *, manual: bool = True) -> bool:
         """Return whether manual primitives are safe at this planner boundary."""
@@ -323,7 +319,6 @@ class DashboardState:
             )
             and not self._interrupt_requested
             and not self._interrupt_in_flight
-            and not self._manual_execution_uncertain
             and not self._active_primitive_calls
             and not any(m.status == "sending" for m in self._messages)
         )
@@ -399,10 +394,17 @@ class DashboardState:
                 spec.get("input_schema"),
             )
             self._pause_exploration_locked()
+            task_generation = self._task_generation
+            manual_log = (
+                self.video_path.parent / "manual_actions.jsonl"
+                if self._refresh_manual_observations
+                else None
+            )
             toolkit_key = id(toolkit)
             self._active_primitive_calls[toolkit_key] = (
                 self._active_primitive_calls.get(toolkit_key, 0) + 1
             )
+            self._projection_changed_locked()
         summary = {
             "source": "dashboard",
             "execution_certain": False,
@@ -444,25 +446,24 @@ class DashboardState:
             raise
         finally:
             with self._condition:
-                if self._toolkit is toolkit:
+                record = json.dumps(summary, default=str)
+                current_task = task_generation == self._task_generation
+                if current_task:
                     if not summary["execution_certain"] or not result_delivered:
-                        self._manual_execution_uncertain = True
                         self.fail_session(
                             "Manual action execution or result delivery is uncertain."
                         )
-                    record = json.dumps(summary, default=str)
                     self._manual_results.append(record[:6000])
-                    if self._refresh_manual_observations:
-                        try:
-                            self.video_path.parent.mkdir(parents=True, exist_ok=True)
-                            with (self.video_path.parent / "manual_actions.jsonl").open(
-                                "a"
-                            ) as log:
-                                log.write(record + "\n")
-                        except OSError as exc:
-                            logger.error(
-                                "Failed to record manual Dashboard action: %s", exc
-                            )
+                if manual_log is not None:
+                    try:
+                        manual_log.parent.mkdir(parents=True, exist_ok=True)
+                        with manual_log.open("a") as log:
+                            log.write(record + "\n")
+                    except OSError as exc:
+                        logger.error(
+                            "Failed to record manual Dashboard action: %s", exc
+                        )
+                        if current_task:
                             self._last_interaction_error = str(exc)
                 remaining = self._active_primitive_calls[toolkit_key] - 1
                 if remaining:
@@ -540,8 +541,11 @@ class DashboardState:
             self._seal_interaction_locked()
             self._interaction_changed_locked()
 
-    def continue_exploration(self, *, explicit: bool = False) -> None:
+    def continue_exploration(
+        self, *, explicit: bool = False, generation: int | None = None
+    ) -> None:
         with self._condition:
+            self._check_generation_locked(generation)
             if self._explore_paused and not explicit:
                 return
             if not self._primitives_available_locked(manual=False):
@@ -601,12 +605,17 @@ class DashboardState:
         """Route a local task command or a normal conversation message."""
         if not isinstance(text, str) or not text.strip():
             return self._submit_message(text)
+        generation = (
+            operator_context.get("generation")
+            if isinstance(operator_context, dict)
+            else None
+        )
         command = text.strip().lower()
         if command in self.dashboard_spec.get("operator_commands", {}):
             guidance = self.dashboard_spec["operator_commands"][command]
             if guidance is not None:
                 raise ValueError(guidance)
-            self.continue_exploration(explicit=True)
+            self.continue_exploration(explicit=True, generation=generation)
             return {"command": command}
         with self._condition:
             if self.operator is not None and command in {
@@ -619,7 +628,7 @@ class DashboardState:
                 if not isinstance(operator_context, dict):
                     raise ValueError("operator_context must be an object")
                 if (
-                    operator_context.get("generation") != self._task_generation
+                    generation != self._task_generation
                     or self._session_state == "switch_pending"
                     or self._toolkit is None
                 ):
@@ -659,8 +668,7 @@ class DashboardState:
             self.request_task(request)
             return request
         with self._condition:
-            if isinstance(operator_context, dict):
-                self._check_generation_locked(operator_context.get("generation"))
+            self._check_generation_locked(generation)
             return self._submit_message(text)
 
     def request_task(self, request: TaskRequest) -> None:
@@ -810,7 +818,6 @@ class DashboardState:
         self._messages_by_id = {}
         self._next_pending_message_index = 0
         self._manual_results = []
-        self._manual_execution_uncertain = False
         self._manual_pause_confirmed = False
         self._refresh_manual_observations = self._withdraw_queued = False
         self._message_withdrawals = []
@@ -969,7 +976,6 @@ class DashboardState:
                 or self._session_state == "switch_pending"
                 or self._interrupt_requested
                 or self._interrupt_in_flight
-                or self._manual_execution_uncertain
                 or self._active_primitive_calls
             ):
                 return None
@@ -990,6 +996,8 @@ class DashboardState:
             message.status = "sending"
             message.withdrawable = self._withdraw_queued
             message.error = None
+            if refresh:
+                self._projection_changed_locked()
         if refresh:
             try:
                 observation = toolkit.refresh_observation()
@@ -1014,14 +1022,15 @@ class DashboardState:
                     self._message_withdrawals = [
                         m for m in self._message_withdrawals if m != message.message_id
                     ]
-                    message.error = f"Observation refresh failed: {exc}"
-                    self._last_interaction_error = message.error
+                    if message.status == "failed":
+                        message.error = f"Observation refresh failed: {exc}"
+                        self._last_interaction_error = message.error
                     self._interaction_changed_locked()
                 return None
             finally:
                 with self._condition:
                     self._active_primitive_calls.pop(id(toolkit), None)
-                    self._condition.notify_all()
+                    self._projection_changed_locked()
             with self._condition:
                 if (
                     self._toolkit is not toolkit

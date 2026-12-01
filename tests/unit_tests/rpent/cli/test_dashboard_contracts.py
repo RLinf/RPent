@@ -126,3 +126,44 @@ def test_shared_runtime_gets_memory_before_startup(
     assert events == (["sync"] if sync_before_shared else []) + ["shared-runtime"]
     if explicit_repo:
         assert args.memory_dir == str(root)
+
+
+def test_fatal_dashboard_exits_immediately_after_shutdown(tmp_path, monkeypatch):
+    from rpent.robots import get_robot_spec
+
+    spec = get_robot_spec("libero")
+    args = _build_argparser().parse_args(
+        [
+            "--robot",
+            "libero",
+            "--dashboard",
+            "--planner",
+            "api",
+            "--model",
+            "test",
+            "--memory-profile",
+            "local",
+            "--output-dir",
+            str(tmp_path),
+        ]
+    )
+
+    def shutdown_after_failure(controller):
+        controller._state.fail_session("shared daemon failed")
+        controller._state.request_shutdown()
+
+    monkeypatch.setattr(DashboardServer, "start", lambda server: "http://localhost")
+    monkeypatch.setattr(
+        dashboard.DashboardSessionController, "run", shutdown_after_failure
+    )
+    monkeypatch.setattr(
+        dashboard,
+        "threading",
+        SimpleNamespace(
+            Event=lambda: pytest.fail("shutdown blocked on a fatal session")
+        ),
+    )
+    assert (
+        dashboard.run_dashboard_session(args, spec, parser=argparse.ArgumentParser())
+        == 1
+    )
