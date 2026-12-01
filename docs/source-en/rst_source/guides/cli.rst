@@ -264,11 +264,11 @@ environment, recording settings, and run outcome.
    * - ``transcript_*.json``
      - Planner conversation, tool calls, and completion information.
    * - ``memory/``
-     - The working copy for this exploration run when you choose ``--memory-workspace copy``.
+     - Working copy used for exploration with ``--memory-workspace copy``.
    * - ``memory-source.json``
-     - Shows where the memory came from when you use a working copy or a verified published memory.
+     - Memory source for a working copy or a verified published memory.
    * - ``memory-merge.json``
-     - After merging memory, check this file for the result, conflicts, or reason for failure.
+     - Memory merge result, including conflicts or the reason for failure.
    * - ``trajectories/<task_id>/``
      - Task records and attachments saved by ``--record-trajectory``. Exploration records are under each ``sessions/session_*/`` directory. See :doc:`flywheel`.
    * - ``episode.mp4``

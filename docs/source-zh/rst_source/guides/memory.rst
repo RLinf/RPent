@@ -135,7 +135,8 @@ Astra 发布版合并了 Long 与 Spatial/Object/Goal 两批探索 memory；三�
 
 正常结束时，运行器校验并合并草稿、更新索引。只有 LIBERO 判定成功后，才将成功任务的运行记录（audit）和动作序列加入可供后续任务读取的记忆。探索产生的数据保存在本地，不会自动上传。添加 ``--dashboard`` 可观看探索过程，操作方法见 :doc:`dashboard`。
 
-探索默认使用 ``auto``，直接更新所选记忆目录。要保留原记忆，请加上 ``--memory-workspace copy``，并在原目录之外选择尚无 ``memory`` 子目录的输出目录。RPent 会读取和更新 ``<output-dir>/memory`` 中的副本（Dashboard 使用每个任务自己的输出目录），下次运行可用 ``--memory-dir`` 指定这份副本。
+探索默认使用 ``--memory-workspace auto``，直接更新所选记忆目录。想保留原记忆，可以改用 ``--memory-workspace copy``。请在原记忆目录之外选一个输出目录，里面不能已有名为 ``memory`` 的子目录。
+RPent 会在 ``<output-dir>/memory`` 中读取和更新副本。使用 Dashboard 时，打开对应任务的输出目录就能找到它。下次运行时，用 ``--memory-dir`` 指定这份副本即可继续使用。
 
 使用副本或经过校验的公开记忆时，可以在输出目录的 ``memory-source.json`` 中查看记忆来源。合并结束后，同一目录下的 ``memory-merge.json`` 会列出合并结果和冲突。如果合并失败，请检查本次使用的记忆目录，部分改动可能已经写入。
 

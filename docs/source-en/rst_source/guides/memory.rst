@@ -188,11 +188,10 @@ Each session creates a fresh toolkit; attempts within that session start with an
 
 On normal completion, the runner validates and merges drafts and updates the index. It publishes successful task audits and action sequences only when LIBERO reports success. Generated data stays local and is not uploaded automatically. Add ``--dashboard`` to watch exploration; see :doc:`dashboard` for controls.
 
-By default (``auto``), exploration updates the selected memory directory.
-To keep the original, add ``--memory-workspace copy`` and choose an output directory
-outside it with no existing ``memory`` subdirectory. RPent reads and updates
-``<output-dir>/memory`` (each Dashboard task uses its own output directory),
-and you can pass that copy to ``--memory-dir`` in a later run.
+With the default ``--memory-workspace auto``, exploration updates the memory directory you selected.
+To keep the original, use ``--memory-workspace copy`` and choose an output directory outside the original with no existing ``memory`` subdirectory.
+RPent works in ``<output-dir>/memory``. In the Dashboard, look in the output directory for the individual task.
+To reuse the copy on your next run, pass its path to ``--memory-dir``.
 
 When you use a copy or a verified published corpus, ``memory-source.json`` in the
 output directory identifies the source. After a merge, ``memory-merge.json``
