@@ -61,6 +61,16 @@ def test_documented_multi_component_and_variant_installs_resolve(catalog):
     )
     assert openpi.ok, openpi.errors
 
+    # Local RoboTwin RGB-D runs install RoboTwin and SAM3 together.
+    robotwin_rgbd = resolve(
+        ["robot-robotwin", "model-sam3"],
+        catalog,
+        core_dependencies=core,
+        planner_dependencies=planner,
+    )
+    assert robotwin_rgbd.ok, robotwin_rgbd.errors
+    assert "tool-rgbd" in robotwin_rgbd.components
+
     # LIBERO-plus provides a single-environment robot component.
     libero_plus = resolve(
         ["robot-libero_plus"],
