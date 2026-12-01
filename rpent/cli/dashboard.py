@@ -143,58 +143,61 @@ def run_dashboard_session(
         model=args.model,
         base_url=args.base_url,
     )
-    dashboard_url = dashboard_server.start()
-    print(f"Dashboard: {dashboard_url}", flush=True)
-    logger.info("Dashboard: %s", dashboard_url)
-
-    # Shared robot services may validate memory before a task is claimed.
-    # Robots with a preparation hook select memory at each task boundary instead.
-    if (
-        robot_spec.prepare_memory is None
-        and not getattr(args, "explore", False)
-        and getattr(args, "memory_profile", "hf") == "hf"
-    ):
-        if args.memory_repo is not None:
-            from rpent.memory.source import prepare_explicit_source
-
-            args.memory_dir = str(
-                prepare_explicit_source(args.memory_repo, robot_spec.name)
-            )
-        else:
-            MemoryManager(get_memory_dir(robot_spec.name)).sync(
-                remote_repo=robot_spec.memory_repo_id,
-            )
-
-    controller = DashboardSessionController(
-        state=state,
-        start_shared=lambda: robot_spec.init_runtime(
-            args,
-            session_root,
-            state,
-            shared_components,
-        ),
-        run_task=lambda claimed, shared: _run_dashboard_task(
-            args=args,
-            robot_spec=robot_spec,
-            state=state,
-            claimed=claimed,
-            shared_runtime_kwargs=shared,
-            unique_components=unique_components,
-            session_root=session_root,
-        ),
-    )
     try:
-        controller.run()
-        if state.session_state == "fatal" and not state.shutdown_requested:
-            logger.error(
-                "Dashboard Session is fatal. Still serving at %s; "
-                "press Ctrl+C to stop.",
-                dashboard_url,
-            )
-            threading.Event().wait()
-    except KeyboardInterrupt:
-        state.request_shutdown()
-    return int(state.session_state == "fatal")
+        dashboard_url = dashboard_server.start()
+        print(f"Dashboard: {dashboard_url}", flush=True)
+        logger.info("Dashboard: %s", dashboard_url)
+
+        # Shared robot services may validate memory before a task is claimed.
+        # Robots with a preparation hook select memory at each task boundary instead.
+        if (
+            robot_spec.prepare_memory is None
+            and not getattr(args, "explore", False)
+            and getattr(args, "memory_profile", "hf") == "hf"
+        ):
+            if args.memory_repo is not None:
+                from rpent.memory.source import prepare_explicit_source
+
+                args.memory_dir = str(
+                    prepare_explicit_source(args.memory_repo, robot_spec.name)
+                )
+            else:
+                MemoryManager(get_memory_dir(robot_spec.name)).sync(
+                    remote_repo=robot_spec.memory_repo_id,
+                )
+
+        controller = DashboardSessionController(
+            state=state,
+            start_shared=lambda: robot_spec.init_runtime(
+                args,
+                session_root,
+                state,
+                shared_components,
+            ),
+            run_task=lambda claimed, shared: _run_dashboard_task(
+                args=args,
+                robot_spec=robot_spec,
+                state=state,
+                claimed=claimed,
+                shared_runtime_kwargs=shared,
+                unique_components=unique_components,
+                session_root=session_root,
+            ),
+        )
+        try:
+            controller.run()
+            if state.session_state == "fatal" and not state.shutdown_requested:
+                logger.error(
+                    "Dashboard Session is fatal. Still serving at %s; "
+                    "press Ctrl+C to stop.",
+                    dashboard_url,
+                )
+                threading.Event().wait()
+        except KeyboardInterrupt:
+            state.request_shutdown()
+        return int(state.session_state == "fatal")
+    finally:
+        dashboard_server.stop()
 
 
 def _run_dashboard_task(

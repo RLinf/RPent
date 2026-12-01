@@ -768,7 +768,16 @@ def test_new_planner_session_hands_off_only_undelivered_actions(tmp_path):
     assert state.begin_planner_session() == []
 
 
-def test_failed_refresh_preserves_manual_history_for_an_explicit_retry(tmp_path):
+@pytest.mark.parametrize(
+    "first_refresh",
+    [
+        pytest.param(RuntimeError("camera offline"), id="exception"),
+        pytest.param(ToolResult(data={"error": "camera offline"}), id="error-result"),
+    ],
+)
+def test_failed_refresh_preserves_manual_history_for_an_explicit_retry(
+    tmp_path, first_refresh
+):
     state = _ready_state(tmp_path)
     _claim_started_task(state)
     state.configure_planner_control(
@@ -778,7 +787,7 @@ def test_failed_refresh_preserves_manual_history_for_an_explicit_retry(tmp_path)
     toolkit.list_tools.return_value = (move_to,)
     toolkit.execute_tool.return_value = ToolResult(data={"executed_steps": 4})
     toolkit.refresh_observation.side_effect = [
-        RuntimeError("camera offline"),
+        first_refresh,
         ToolResult(data={"state": "fresh"}),
     ]
     state.bind_toolkit(toolkit)
@@ -793,6 +802,8 @@ def test_failed_refresh_preserves_manual_history_for_an_explicit_retry(tmp_path)
     retry = state.submit_input("resume with a fresh observation")
     message = state.claim_next_pending_message()
     assert message.message_id == retry.message_id
+    assert message.observation.data == {"state": "fresh"}
+    assert toolkit.refresh_observation.call_count == 2
     assert '"executed_steps": 4' in message.text
 
     state.reconcile_consumed_message(retry.message_id)

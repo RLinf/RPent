@@ -14,11 +14,14 @@
 
 from __future__ import annotations
 
+import socket
 import threading
 from pathlib import Path
 from typing import Any
+from urllib.request import ProxyHandler, build_opener
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 
 from rpent.dashboard.server import DashboardServer
@@ -56,6 +59,70 @@ def _server(state: DashboardState, **kwargs: Any) -> DashboardServer:
 
 def _client(server: DashboardServer) -> TestClient:
     return TestClient(server._app)
+
+
+@pytest.mark.parametrize("state_shutdown", [False, True])
+def test_stop_joins_the_server_with_a_live_event_stream(
+    state, monkeypatch, state_shutdown
+):
+    threads = []
+    serve = uvicorn.Server.run
+
+    def record_thread(server):
+        threads.append(threading.current_thread())
+        serve(server)
+
+    monkeypatch.setattr(uvicorn.Server, "run", record_thread)
+    server = _server(state)
+    server.stop()  # No server has been started yet.
+    try:
+        client = build_opener(ProxyHandler({}))
+        with client.open(server.start() + "/api/session/stream", timeout=5) as stream:
+            assert stream.readline().startswith(b"data: ")
+            if state_shutdown:
+                state.request_shutdown()
+                stream.read()  # EOF while the HTTP listener is still up.
+            server.stop()
+            stream.read()  # No client disconnect is needed to finish shutdown.
+            (thread,) = threads
+            assert not thread.is_alive()
+    finally:
+        server.stop()
+
+
+def test_start_after_a_port_binding_failure(state):
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        reserved.listen()
+        server = _server(state, port=reserved.getsockname()[1])
+        with pytest.raises(RuntimeError, match="did not start"):
+            server.start()
+        server.stop()
+        assert not state.shutdown_requested
+    try:
+        client = build_opener(ProxyHandler({}))
+        with client.open(server.start() + "/healthz", timeout=5) as response:
+            assert response.status == 200
+    finally:
+        server.stop()
+
+
+def test_stop_can_be_retried_if_the_thread_has_not_exited(state, monkeypatch):
+    release = threading.Event()
+
+    def wait_for_release(server):
+        server.started = True
+        release.wait(5)
+
+    monkeypatch.setattr(uvicorn.Server, "run", wait_for_release)
+    server = _server(state)
+    server.start()
+    try:
+        with pytest.raises(TimeoutError, match="did not stop"):
+            server.stop(timeout_s=0)
+    finally:
+        release.set()
+        server.stop()
 
 
 @pytest.mark.parametrize(

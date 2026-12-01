@@ -94,9 +94,7 @@ def active_task(tmp_path):
 def dashboard_server(active_task):
     server = DashboardServer(state=active_task)
     yield server
-    active_task.request_shutdown()
-    if server._server is not None:
-        server._server.should_exit = True
+    server.stop()
 
 
 @pytest.mark.parametrize(

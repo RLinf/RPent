@@ -115,10 +115,10 @@ With Claude Code, Codex, Gemini CLI, and OpenCode, click **Withdraw** beside
 a queued message to cancel it. With ``api``, the Dashboard sends messages
 directly to the planner, even while the planner is busy.
 
-With any Dashboard planner, you can open the **Primitive controls** panel
-to control the robot manually when the planner is idle. If the planner is busy,
-withdraw any queued messages first so the next one does not start a new turn.
-Then press Esc in the input box and wait for the controls to become available.
+With any Dashboard planner, open the **Primitive controls** panel to operate
+the robot when the planner is idle. If it is busy, withdraw any queued messages so
+interrupting does not send the next one. Then press Esc in the input box
+and wait for the controls to become available.
 
 For example, move the arm, then send "Check the cup's position again."
 The planner receives your instruction together with a record of the move.
@@ -129,10 +129,10 @@ the planner has yet to see. See :doc:`memory` for exploration settings.
 
 .. warning::
 
-   If the Dashboard cannot confirm that a message reached the planner or that
-   a robot action finished, it shows the error and stops accepting new tasks.
-   The same applies if task cleanup fails. Press Ctrl+C in
-   the launch terminal, then rerun the same command to restart the Dashboard.
+   The Dashboard shows an error and stops accepting new tasks if it cannot
+   confirm message delivery or the outcome of a robot action, or if task cleanup
+   fails. To restart, press Ctrl+C in the launch terminal and rerun the same
+   command.
 
 ``--dashboard`` cannot be combined with ``--tui`` or
 ``--env-endpoint``. External ``--am-endpoint`` and ``--sam3-endpoint``

@@ -167,3 +167,55 @@ def test_fatal_dashboard_exits_immediately_after_shutdown(tmp_path, monkeypatch)
         dashboard.run_dashboard_session(args, spec, parser=argparse.ArgumentParser())
         == 1
     )
+
+
+def test_dashboard_startup_interrupt_joins_the_http_thread(tmp_path, monkeypatch):
+    import threading
+
+    import uvicorn
+
+    from rpent.dashboard import server as http_server
+    from rpent.robots import get_robot_spec
+
+    started, release = threading.Event(), threading.Event()
+    workers = []
+    interrupt = KeyboardInterrupt("interrupted while waiting for HTTP startup")
+
+    def serve(server):
+        workers.append(threading.current_thread())
+        started.set()
+        while not server.should_exit and not release.wait(0.01):
+            pass
+
+    def interrupt_wait():
+        assert started.wait(3)
+        raise interrupt
+
+    monkeypatch.setattr(uvicorn.Server, "run", serve)
+    monkeypatch.setattr(http_server, "time", SimpleNamespace(monotonic=interrupt_wait))
+    parser = _build_argparser()
+    args = parser.parse_args(
+        [
+            "--robot",
+            "libero",
+            "--dashboard",
+            "--planner",
+            "api",
+            "--model",
+            "test",
+            "--memory-profile",
+            "local",
+            "--output-dir",
+            str(tmp_path),
+        ]
+    )
+    try:
+        with pytest.raises(KeyboardInterrupt) as raised:
+            dashboard.run_dashboard_session(
+                args, get_robot_spec("libero"), parser=parser
+            )
+        assert raised.value is interrupt
+        (worker,) = workers
+        assert not worker.is_alive()
+    finally:
+        release.set()
