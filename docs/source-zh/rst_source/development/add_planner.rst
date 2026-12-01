@@ -125,3 +125,14 @@ ACP CLI 适配器
 - ``AcpPlanner`` 适配器：在 ``rpent/planner/check.py`` 中加入 ``ACP_PLANNERS``，设置诊断超时，并在 ``build_planner`` 和 ``_check_acp`` 中选择对应的类。``ACP_PLANNERS`` 统一用于在线规划器注册和外部配置处理。
 
 注册后，参考 ``tests/unit_tests/rpent/planner/`` 编写离线测试，覆盖工具调用、文本和图像返回、真实的 ``finish`` 调用、工具调用额度、错误结果、消息排队、中断及进程清理。离线测试通过后，再单独验证真实模型连接。
+
+.. _deepseek-runtime-bridge:
+
+使用 DeepSeek Harness 运行时
+----------------------------
+
+通过运行时桥接，Codex/GPT 会话可以调用 RPent 工具。为每个会话启动独立的 SDK 运行时，只开放当前机器人的工具，每次只执行一个工具。会话的取消和清理由适配器负责。
+
+用 ``HttpMcpServer(..., include_structured=True)`` 开放工具包。RPent 保留工具的完整结果，据此核对 ``finish`` 和动作是否执行成功。模型接收 MCP 文本和图像。如果无法确认动作结果或结果是否送达，应先结束会话。
+
+``infra-dsh`` 将 SDK 和配套运行时都固定为 ``0.2.1rc2``。两者均随包提供 MIT 许可证，运行时还附有第三方声明 ``THIRD_PARTY_NOTICES.md``。升级时先核对 SDK 配置启用的插件，再运行\ :ref:`离线运行时测试 <deepseek-runtime-tests>`。

@@ -1,0 +1,69 @@
+name: DeepSeek Harness contracts
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runtime:
+    name: Runtime and wheel (Python ${{ matrix.python-version }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    env:
+      DSH_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+      - name: Install runtime and test the source checkout
+        run: |
+          ./rpent-install.sh install infra-dsh infra-dev --python '${{ matrix.python-version }}' --venv .venv
+          .venv/bin/python -I -c "import deepseek_harness, deepseek_harness_runtime"
+          .venv/bin/python -m pytest -q tests/unit_tests/rpent/planner/runtime
+      - name: Build the core wheel from the source distribution
+        env:
+          RPENT_WHEEL_SCOPE: core
+        run: uv build
+      - name: Install the wheel into an independent environment
+        run: |
+          venv="$RUNNER_TEMP/dsh-wheel"
+          ./rpent-install.sh install infra-dsh infra-dev --python '${{ matrix.python-version }}' --venv "$venv"
+          uv pip install --python "$venv/bin/python" --link-mode copy --reinstall --no-deps dist/*.whl
+          cp -R tests/unit_tests/rpent/planner/runtime "$RUNNER_TEMP/dsh-tests"
+      - name: Exercise the installed bridge outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          venv="$RUNNER_TEMP/dsh-wheel"
+          "$venv/bin/rpent-dsh-login" --help
+          "$venv/bin/python" -I - <<'PYTHON'
+          import sys
+          from pathlib import Path
+          import deepseek_harness
+          import deepseek_harness_runtime
+          from rpent.planner import deepseek_config
+          assert Path(deepseek_config.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+          PYTHON
+          "$venv/bin/python" -I -m pytest -q -c /dev/null --import-mode=importlib --timeout=90 "$RUNNER_TEMP/dsh-tests"
+
+  deepseek-harness:
+    name: deepseek-harness
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    needs: [runtime]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every supported Python version
+        run: |
+          test '${{ needs.runtime.result }}' = success

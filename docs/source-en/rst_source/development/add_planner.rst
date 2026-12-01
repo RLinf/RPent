@@ -165,3 +165,23 @@ After registration, use the test patterns in ``tests/unit_tests/rpent/planner/``
 to verify tool dispatch, text and image results, actual ``finish`` calls, tool-call
 budgets, errors, queued input, cancellation, and process cleanup offline. Once
 those tests pass, validate real model connectivity separately.
+
+.. _deepseek-runtime-bridge:
+
+Use the DeepSeek Harness Runtime
+--------------------------------
+
+Use the optional runtime bridge to let a Codex/GPT session call RPent tools.
+Start a fresh SDK runtime with only the robot's tools enabled and run one
+tool at a time. The adapter owns session cancellation and cleanup.
+
+Expose the Toolkit with ``HttpMcpServer(..., include_structured=True)``.
+RPent keeps the complete native result for checking ``finish`` and action
+outcomes. The model receives MCP text and images. If an action's outcome
+or its result delivery is uncertain, end the session before issuing another action.
+
+The ``infra-dsh`` component pins both the SDK and the bundled runtime to
+``0.2.1rc2``. Both ship an MIT license; the runtime includes
+``THIRD_PARTY_NOTICES.md``. Check the SDK profile's plugin list when
+upgrading. Run the :ref:`offline runtime tests <deepseek-runtime-tests>`
+before enabling a different version.

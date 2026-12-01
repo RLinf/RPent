@@ -348,3 +348,17 @@ Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提
 ---------------
 
 接入其他规划器的开发接口见 :doc:`../development/add_planner`。
+
+.. _deepseek-harness-login:
+
+登录 DeepSeek Harness
+---------------------
+
+DeepSeek Harness 支持 Codex/GPT。在 RPent 源码目录安装运行时，然后登录：
+
+.. code-block:: bash
+
+   ./rpent-install.sh install infra-dsh --venv .venv-dsh
+   .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
+
+按终端提示完成登录。开发者可以通过 SDK 调用 RPent 工具，``rpent --planner`` 暂无 dsh 选项。桥接用法见 :ref:`deepseek-runtime-bridge`。

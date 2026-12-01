@@ -415,3 +415,20 @@ Add a Planner
 -------------
 
 See :doc:`../development/add_planner` for the developer interface to add a backend.
+
+.. _deepseek-harness-login:
+
+DeepSeek Harness Login
+----------------------
+
+Use DeepSeek Harness with a Codex/GPT account. From your RPent checkout,
+install the runtime in the environment where you will use it, then sign in:
+
+.. code-block:: bash
+
+   ./rpent-install.sh install infra-dsh --venv .venv-dsh
+   .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
+
+Follow the prompts to finish signing in. Developers can then call RPent tools
+from the SDK. The ``rpent --planner`` choices do not yet include dsh. See
+:ref:`deepseek-runtime-bridge`.
