@@ -95,11 +95,13 @@ class PlannerInteractionControl:
             if self._interaction.planner_activity == "ended":
                 return
             self._outstanding_completions = max(0, self._outstanding_completions - 1)
-            self._interaction.set_planner_activity(
+            activity = (
                 "busy"
                 if self._outstanding_completions or self._submission_paused
                 else "idle"
             )
+            if self._interaction.planner_activity != activity:
+                self._interaction.set_planner_activity(activity)
             await self._flush(driver)
             if not self._outstanding_completions and not self._submission_paused:
                 continuation = getattr(self._interaction, "continue_exploration", None)

@@ -521,6 +521,182 @@ def test_manual_resume_refreshes_observation_and_retains_records_until_consumed(
     assert state.claim_next_pending_message().observation is None
 
 
+def test_api_interrupt_retains_an_unconsumed_manual_action_for_the_next_message(
+    tmp_path,
+):
+    from fastapi.testclient import TestClient
+
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+    from rpent.dashboard.server import DashboardServer
+    from rpent.planner.api_loop import _Session
+
+    state = _ready_state(tmp_path)
+    task = _claim_started_task(state)
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move_to,)
+    toolkit.execute_tool.return_value = ToolResult(data={"executed_steps": 73})
+    toolkit.exploration_continuation.return_value = None
+    state.bind_toolkit(toolkit)
+    driver = _Session(MagicMock(), "dashboard-test", interactive=True)
+    control = PlannerInteractionControl(
+        interaction=state,
+        cancel_active_and_wait=toolkit.cancel_active_and_wait,
+        resume_calls=toolkit.resume_calls,
+        emit_user=lambda text: None,
+        emit_initial_user=lambda: None,
+        defer_message_ack=True,
+        submit_while_busy=True,
+    )
+    driver.control = control
+
+    async def run(client):
+        await control.start()
+        await control.complete(driver)
+        assert (
+            client.post(
+                "/api/session/primitive",
+                json={"name": "move_to", "arguments": {}, "generation": task.number},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/session/messages", json={"text": "first continuation"}
+            ).status_code
+            == 202
+        )
+        await control._process(driver)
+        assert driver.inbox.qsize() == 1
+        assert (
+            client.post(
+                "/api/session/interrupt", json={"generation": task.number}
+            ).status_code
+            == 202
+        )
+        await control._process(driver)
+        assert driver.inbox.empty()
+        assert state.snapshot()["interaction"]["messages"][0]["status"] == "unsent"
+        assert (
+            client.post(
+                "/api/session/messages", json={"text": "second continuation"}
+            ).status_code
+            == 202
+        )
+        await control._process(driver)
+        second = driver.inbox.get_nowait()
+        assert '"executed_steps": 73' in second.text
+
+    with TestClient(DashboardServer(state=state)._app) as client:
+        asyncio.run(run(client))
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+@pytest.mark.parametrize("outcome", ["sent", "failed", "withdrawn"])
+def test_successive_messages_share_only_unconfirmed_manual_actions(
+    tmp_path, refresh, outcome
+):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.configure_planner_control(
+        refresh_manual_observations=refresh, withdraw_queued=True
+    )
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move_to,)
+    toolkit.execute_tool.return_value = ToolResult(data={"executed_steps": 7})
+    toolkit.refresh_observation.return_value = ToolResult(data={"view": "updated"})
+    state.bind_toolkit(toolkit)
+    _confirm_manual_pause(state)
+    state.execute_primitive("move_to", {})
+    first = state.submit_input("first")
+    state.submit_input("second")
+    assert '"executed_steps": 7' in state.claim_next_pending_message().text
+    assert state.claim_next_pending_message() is None
+    if outcome == "sent":
+        state.mark_message_sent(first.message_id)
+    elif outcome == "failed":
+        state.mark_message_failed(first.message_id, "request refused")
+    else:
+        state.withdraw_message(first.message_id)
+        state.complete_message_withdrawal(first.message_id, withdrawn=True)
+    second = state.claim_next_pending_message()
+    assert ('"executed_steps": 7' in second.text) is (outcome != "sent")
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+def test_late_consumption_confirms_only_actions_attached_to_that_message(
+    tmp_path, refresh
+):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.configure_planner_control(
+        refresh_manual_observations=refresh, withdraw_queued=True
+    )
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move_to,)
+    toolkit.execute_tool.side_effect = [
+        ToolResult(data={"executed_steps": n}) for n in (7, 13)
+    ]
+    toolkit.refresh_observation.return_value = ToolResult(data={"view": "updated"})
+    state.bind_toolkit(toolkit)
+    _confirm_manual_pause(state)
+    state.execute_primitive("move_to", {})
+    first = state.submit_input("first")
+    assert '"executed_steps": 7' in state.claim_next_pending_message().text
+    state.mark_message_failed(first.message_id, "missing submit acknowledgement")
+    state.execute_primitive("move_to", {})
+    assert state.reconcile_consumed_message(first.message_id)
+    assert state.reconcile_consumed_message(first.message_id) is None
+    _confirm_manual_pause(state)
+    state.submit_input("continue")
+    following = state.claim_next_pending_message()
+    assert '"executed_steps": 7' not in following.text
+    assert '"executed_steps": 13' in following.text
+
+
+def test_new_planner_session_hands_off_only_undelivered_actions(tmp_path):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    assert state.begin_planner_session() == []
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move_to,)
+    toolkit.execute_tool.side_effect = [
+        ToolResult(data={"executed_steps": n}) for n in (7, 13)
+    ]
+    state.bind_toolkit(toolkit)
+    state.configure_planner_control(
+        refresh_manual_observations=False, withdraw_queued=True
+    )
+    _confirm_manual_pause(state)
+    state.execute_primitive("move_to", {})
+    delivered = state.submit_input("delivered")
+    state.claim_next_pending_message()
+    state.mark_message_sent(delivered.message_id)
+    state.execute_primitive("move_to", {})
+    old = state.submit_input("discard this instruction")
+    state.claim_next_pending_message()
+    state.withdraw_message(old.message_id)
+    state.unbind_toolkit(toolkit)
+
+    actions = state.begin_planner_session()
+    assert len(actions) == 1 and '"executed_steps": 13' in actions[0]
+    assert state.claim_message_withdrawals() == []
+    assert state.reconcile_consumed_message(old.message_id) is None
+    assert state.snapshot()["interaction"]["messages"][-1]["status"] == "unsent"
+    fresh = MagicMock(spec=Toolkit)
+    state.bind_toolkit(fresh)
+    state.configure_planner_control(
+        refresh_manual_observations=True, withdraw_queued=True
+    )
+    _confirm_manual_pause(state)
+    assert state.snapshot()["primitives_available"]
+    state.submit_input("inspect the fresh scene")
+    message = state.claim_next_pending_message()
+    assert message.text == "inspect the fresh scene"
+    assert message.observation is None
+    fresh.refresh_observation.assert_not_called()
+    assert state.begin_planner_session() == []
+
+
 def test_failed_refresh_preserves_manual_history_for_an_explicit_retry(tmp_path):
     state = _ready_state(tmp_path)
     _claim_started_task(state)
@@ -1137,7 +1313,8 @@ def test_withdrawal_accounts_only_for_the_turn_created_by_that_message(
     asyncio.run(scenario())
 
 
-def test_manual_pause_survives_a_late_turn_completion(tmp_path):
+@pytest.mark.parametrize("queued_turns", [0, 2])
+def test_manual_pause_survives_late_turn_completions(tmp_path, queued_turns):
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -1153,19 +1330,26 @@ def test_manual_pause_survives_a_late_turn_completion(tmp_path):
         emit_user=lambda text: None,
         emit_initial_user=lambda: None,
         refresh_manual_observations=True,
+        submit_while_busy=True,
     )
     driver = AsyncMock()
     driver.interrupt.return_value = 0
+    driver.submit.return_value = 1
 
     async def scenario():
         await control.start()
+        for index in range(queued_turns):
+            state.submit_input(f"follow-up {index}")
+            await control._process(driver)
         assert state.request_interrupt() == "accepted"
         await control._process(driver)
-        assert not state.snapshot()["primitives_available"]
+        for _ in range(queued_turns):
+            await control.complete(driver)
+            assert state.planner_activity == "busy"
+            assert not state.snapshot()["primitives_available"]
         await control.complete(driver)
         assert state.snapshot()["primitives_available"]
         state.submit_input("Continue the task")
-        driver.submit.return_value = 1
         await control._process(driver)
         assert not state.snapshot()["primitives_available"]
 

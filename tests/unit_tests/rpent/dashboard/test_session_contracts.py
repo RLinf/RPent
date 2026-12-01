@@ -265,8 +265,8 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         def emit(self, event: Any) -> None:
             del event
 
-        def begin_planner_session(self, **kwargs: Any) -> None:
-            del kwargs
+        def begin_planner_session(self, **kwargs: Any) -> list[str]:
+            return ['{"executed_steps": 19}'] if planner_runs else []
 
         def bind_toolkit(self, toolkit: Any) -> None:
             del toolkit
@@ -286,6 +286,8 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
                 assert task.status == "running"
             else:
                 assert task is None
+            prompt = kwargs["user_message"]
+            assert ('"executed_steps": 19' in prompt) is bool(planner_runs)
             planner_runs.append(True)
             return PlannerResult(
                 finish_result={"status": "success"},

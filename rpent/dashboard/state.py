@@ -235,6 +235,7 @@ class DashboardState:
         self._toolkit: Toolkit | None = None
         self._active_primitive_calls: dict[int, int] = {}
         self._manual_results: list[str] = []
+        self._confirmed_manual_actions = 0
         self._manual_pause_confirmed = False
         self._refresh_manual_observations = False
         self._withdraw_queued = False
@@ -818,6 +819,7 @@ class DashboardState:
         self._messages_by_id = {}
         self._next_pending_message_index = 0
         self._manual_results = []
+        self._confirmed_manual_actions = 0
         self._manual_pause_confirmed = False
         self._refresh_manual_observations = self._withdraw_queued = False
         self._message_withdrawals = []
@@ -880,8 +882,8 @@ class DashboardState:
             if changed:
                 self._interaction_changed_locked()
 
-    def begin_planner_session(self, *, video_path: Path | None = None) -> None:
-        """Prepare the current TaskRun for a fresh planner and toolkit."""
+    def begin_planner_session(self, *, video_path: Path | None = None) -> list[str]:
+        """Open a fresh planner session and return undelivered manual actions for its handoff."""
         with self._condition:
             if self._session_state == "fatal":
                 raise InteractionUnavailableError("Dashboard Session is fatal")
@@ -891,18 +893,20 @@ class DashboardState:
                 raise InteractionUnavailableError(
                     "Dashboard TaskRun replacement is pending"
                 )
+            self._seal_interaction_locked()
+            previous_actions, self._manual_results = self._manual_results, []
+            self._confirmed_manual_actions = 0
+            self._exploration_message = None
             self._planner_activity = "starting"
             self._manual_pause_confirmed = False
             self._refresh_manual_observations = self._withdraw_queued = False
             self._messages_by_id.clear()
             self._next_pending_message_index = len(self._messages)
-            self._accepting_input = False
-            self._interrupt_requested = False
-            self._interrupt_in_flight = False
             self._planner_usage_base = dict(self._usage)
             if video_path is not None:
                 self.video_path = Path(video_path)
             self._interaction_changed_locked()
+            return previous_actions
 
     def _submit_message(self, text: str) -> DashboardMessage:
         """Create one pending user message and notify the owning bridge."""
@@ -977,6 +981,12 @@ class DashboardState:
                 or self._interrupt_requested
                 or self._interrupt_in_flight
                 or self._active_primitive_calls
+            ):
+                return None
+            if self._manual_results and any(
+                m.status == "sending"
+                and m.manual_actions_through > self._confirmed_manual_actions
+                for m in self._messages_by_id.values()
             ):
                 return None
             while self._next_pending_message_index < len(self._messages):
@@ -1063,9 +1073,16 @@ class DashboardState:
                 + "\n[User continuation]\n"
                 + message.text
             )
-            if message.observation is None:
-                self._manual_results = []
+            message.manual_actions_through = self._confirmed_manual_actions + len(
+                self._manual_results
+            )
         return replace(message)
+
+    def _confirm_manual_actions_locked(self, message: DashboardMessage) -> None:
+        through = message.manual_actions_through
+        if through > self._confirmed_manual_actions:
+            del self._manual_results[: through - self._confirmed_manual_actions]
+            self._confirmed_manual_actions = through
 
     def mark_message_sent(self, message_id: str) -> DashboardMessage:
         """Commit one successfully queried message."""
@@ -1077,11 +1094,7 @@ class DashboardState:
             )
             message.withdrawable = False
             message.withdrawal_requested = False
-            if (
-                message.source == "dashboard_continuation"
-                and message.observation is not None
-            ):
-                self._manual_results = []
+            self._confirm_manual_actions_locked(message)
             self._interaction_changed_locked()
             return replace(message)
 
@@ -1109,11 +1122,7 @@ class DashboardState:
             self._message_withdrawals = [
                 item for item in self._message_withdrawals if item != message_id
             ]
-            if (
-                message.source == "dashboard_continuation"
-                and message.observation is not None
-            ):
-                self._manual_results = []
+            self._confirm_manual_actions_locked(message)
             self._interaction_changed_locked()
             return replace(message)
 

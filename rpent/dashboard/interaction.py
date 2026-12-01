@@ -46,6 +46,7 @@ class DashboardMessage:
     withdrawal_requested: bool = False
     withdrawable: bool = False
     operator_text: str | None = None
+    manual_actions_through: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         """Return the JSON-safe representation exposed to the frontend."""

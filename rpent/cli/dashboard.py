@@ -338,9 +338,15 @@ def _run_dashboard_task(
                     state_output_dir = (
                         output_dir / "sessions" / f"session_{session_number:03d}"
                     )
-                    state.begin_planner_session(
+                    previous_actions = state.begin_planner_session(
                         video_path=state_output_dir / "episode.mp4",
                     )
+                    if previous_actions:
+                        session_message += (
+                            "\n\nManual actions recorded during the previous exploration session. "
+                            "Use these as history and inspect the current scene before acting:\n"
+                            + "\n".join(previous_actions)
+                        )
                 if robot_spec.supports_exploration:
                     operator_kwargs = {}
                     if human_interactive_run:

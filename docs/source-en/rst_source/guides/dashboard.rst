@@ -111,15 +111,18 @@ Esc does not reorder the queue; any earlier queued messages are sent first.
 If interruption fails, no new message is sent until a successful interrupt
 retry. A successful ``finish`` ends the task without sending pending messages.
 
-Click **Withdraw** next to a message while it is queued in the Dashboard.
-Once the Dashboard hands the message to the planner, you can still withdraw
-it if the planner supports withdrawal from its own queue and has yet to start
-processing it. The message appears in the conversation when processing starts.
+Click **Withdraw** next to a queued message. After the Dashboard sends it to
+the planner, you can still withdraw it before processing starts if the
+planner supports withdrawal. When the message appears in the conversation,
+the planner has started processing it.
 
-If the manual controls require a pause, press Esc and wait for the controls
-to become available. After a manual action, your next message includes a
-record of what you did. Planners that refresh observations automatically also
-receive a new observation.
+Use the **Primitive controls** panel to move the robot manually. If the panel
+requires a pause, press Esc and wait for the controls to become available.
+For example, if you move the arm and then withdraw a message, the next
+message the planner receives still includes a record of that move. Planners
+that refresh observations automatically also receive a new observation.
+If exploration starts a fresh session first, the action record goes in the
+handoff.
 
 .. warning::
 
