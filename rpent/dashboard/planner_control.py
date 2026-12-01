@@ -168,6 +168,8 @@ class PlannerInteractionControl:
                         0, self._outstanding_completions - completed
                     )
                 except Exception as exc:
+                    if self._interaction.planner_activity == "ended":
+                        return
                     if self._queue_until_complete:
                         self._submission_paused = True
                     self._interaction.complete_interrupt(error=_exception_text(exc))

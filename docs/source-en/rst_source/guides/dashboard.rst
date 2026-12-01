@@ -111,18 +111,21 @@ Esc does not reorder the queue; any earlier queued messages are sent first.
 If interruption fails, no new message is sent until a successful interrupt
 retry. A successful ``finish`` ends the task without sending pending messages.
 
-Click **Withdraw** next to a queued message. After the Dashboard sends it to
-the planner, you can still withdraw it before processing starts if the
-planner supports withdrawal. When the message appears in the conversation,
-the planner has started processing it.
+Click **Withdraw** next to a queued message to cancel it. After the Dashboard
+sends it to the planner, withdrawal is available only if the planner supports
+it and has yet to start processing. When the message appears in the
+conversation, processing has started.
 
-Use the **Primitive controls** panel to move the robot manually. If the panel
-requires a pause, press Esc and wait for the controls to become available.
-For example, if you move the arm and then withdraw a message, the next
-message the planner receives still includes a record of that move. Planners
-that refresh observations automatically also receive a new observation.
-If exploration starts a fresh session first, the action record goes in the
-handoff.
+To move the robot manually, use the **Primitive controls** panel. If its
+buttons are unavailable while the planner is running, press Esc to pause and
+wait for the buttons to become available.
+
+RPent records each manual action and sends it with the next message the
+planner receives. For example, if you move the arm and then withdraw a
+message, the planner still sees the move with your next message. Planners
+that refresh observations automatically also receive a new observation. In
+exploration mode (``--explore``), if a new session starts first, it receives
+the action record along with the task.
 
 .. warning::
 

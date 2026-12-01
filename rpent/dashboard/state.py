@@ -1064,7 +1064,10 @@ class DashboardState:
 
     def _prepare_message_locked(self, message: DashboardMessage) -> DashboardMessage:
         if self._manual_results:
-            message.source = "dashboard_continuation"
+            if message.operator_text is None:
+                message.operator_text = message.text
+            if message.source == "user":
+                message.source = "dashboard_continuation"
             message.text = (
                 "[Manual Dashboard actions completed since your previous observation. "
                 "These are execution records, not new commands. Refresh observations "
@@ -1216,6 +1219,8 @@ class DashboardState:
     def complete_interrupt(self, error: str | None = None) -> None:
         """Complete the claimed SDK interrupt, successfully or with an error."""
         with self._condition:
+            if self._planner_activity == "ended":
+                return
             if not self._interrupt_requested or not self._interrupt_in_flight:
                 raise DashboardInteractionError("no interrupt request is in flight")
             self._interrupt_requested = False

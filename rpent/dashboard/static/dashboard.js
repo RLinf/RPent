@@ -416,7 +416,7 @@ function resetPrimitivePanel() {
 }
 
 function selectPrimitive(name) {
-  if (primitiveState.executing) return;
+  if (!primitiveState.available || primitiveState.executing) return;
   const primitive = primitiveState.primitives.find(item => item.name === name);
   if (!primitive?.analysis.supported) return;
   primitiveState.selected = primitive;
@@ -457,11 +457,10 @@ function renderPrimitiveChoices(primitives) {
   });
   $("#primitiveButtons").replaceChildren(...buttons);
   const supported = primitiveState.primitives.filter(item => item.analysis.supported);
-  $("#primitiveAvailability").textContent = copy.primitiveReady(supported.length);
-  $("#primitiveAvailability").classList.add("available");
   if (supported.length) {
     selectPrimitive(supported[0].name);
   }
+  renderPrimitiveAvailability();
 }
 
 async function loadPrimitiveSchemas(generation) {
@@ -487,24 +486,32 @@ async function loadPrimitiveSchemas(generation) {
 
 function syncPrimitiveAvailability(snapshot) {
   const available = Boolean(snapshot.primitives_available);
-  if (!available) {
-    if (primitiveState.available || primitiveState.loadingGeneration != null) {
+  if (available !== primitiveState.available) {
+    if (!available && primitiveState.loadedGeneration == null) {
       resetPrimitivePanel();
     }
-    return;
+    primitiveState.available = available;
+    if (primitiveState.loadedGeneration != null) renderPrimitiveAvailability();
   }
-  primitiveState.available = true;
-  if (primitiveState.loadedGeneration !== runState.taskGeneration &&
+  if (available && primitiveState.loadedGeneration !== runState.taskGeneration &&
       Date.now() >= primitiveState.retryAt) {
     loadPrimitiveSchemas(runState.taskGeneration);
   }
 }
 
+function renderPrimitiveAvailability() {
+  const available = primitiveState.available;
+  const count = primitiveState.primitives.filter(item => item.analysis.supported).length;
+  $("#primitiveAvailability").textContent = available ? copy.primitiveReady(count) : copy.primitiveUnavailable;
+  $("#primitiveAvailability").classList.toggle("available", available);
+  setPrimitiveFormDisabled(!available || primitiveState.executing);
+}
+
 function setPrimitiveFormDisabled(disabled) {
-  primitiveState.executing = disabled;
   for (const control of $("#primitiveForm").querySelectorAll("input, select, button")) {
     control.disabled = disabled;
   }
+  $("#executePrimitive").disabled = disabled || !primitiveState.selected;
   for (const button of $("#primitiveButtons").querySelectorAll("button")) {
     const item = primitiveState.primitives.find(primitive => primitive.name === button.dataset.name);
     button.disabled = disabled || !item?.analysis.supported;
@@ -514,7 +521,7 @@ function setPrimitiveFormDisabled(disabled) {
 async function executeSelectedPrimitive(event) {
   event.preventDefault();
   const primitive = primitiveState.selected;
-  if (!primitive || primitiveState.executing) return;
+  if (!primitive || !primitiveState.available || primitiveState.executing) return;
   let argumentsObject;
   try {
     argumentsObject = readPrimitiveArguments(
@@ -527,6 +534,7 @@ async function executeSelectedPrimitive(event) {
     return;
   }
   const epoch = primitiveState.epoch;
+  primitiveState.executing = true;
   setPrimitiveFormDisabled(true);
   $("#executePrimitive").textContent = copy.executingPrimitive;
   setPrimitiveStatus(copy.executingPrimitive);
@@ -548,7 +556,8 @@ async function executeSelectedPrimitive(event) {
     }
   } finally {
     if (epoch === primitiveState.epoch) {
-      setPrimitiveFormDisabled(false);
+      primitiveState.executing = false;
+      setPrimitiveFormDisabled(!primitiveState.available);
       $("#executePrimitive").textContent = copy.executePrimitive;
     }
   }

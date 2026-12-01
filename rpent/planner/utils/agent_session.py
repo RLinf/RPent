@@ -137,7 +137,7 @@ class TerminalInteraction:
 
     def mark_message_sent(self, message_id: str) -> DashboardMessage:
         message = self._messages[message_id]
-        message.status = "sent"
+        message.status, message.error = "sent", None
         return message
 
     def reconcile_consumed_message(self, message_id: str) -> DashboardMessage | None:
@@ -148,13 +148,17 @@ class TerminalInteraction:
 
     def mark_message_failed(self, message_id: str, error: str) -> DashboardMessage:
         message = self._messages[message_id]
+        if message.status in {"sent", "unsent", "withdrawn"}:
+            return message
         message.status, message.error = "failed", error
         logger.error("Message was not sent: %s", error)
         return message
 
     def mark_message_unsent(self, message_id: str) -> DashboardMessage:
         message = self._messages[message_id]
-        message.status = "unsent"
+        if message.status in {"sent", "unsent", "withdrawn"}:
+            return message
+        message.status, message.error = "unsent", None
         return message
 
     def claim_interrupt_request(self) -> bool:

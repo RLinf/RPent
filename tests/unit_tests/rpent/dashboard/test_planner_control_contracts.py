@@ -258,6 +258,54 @@ def make_control(
     )
 
 
+def test_terminal_consumption_is_confirmed_once_despite_late_delivery_errors():
+    import queue
+
+    from rpent.planner.utils.agent_session import TerminalInteraction
+
+    lines = queue.Queue()
+    terminal = TerminalInteraction(lines)
+    shown = []
+    control = PlannerInteractionControl(
+        interaction=terminal,
+        cancel_active_and_wait=lambda: None,
+        resume_calls=lambda: None,
+        emit_user=shown.append,
+        emit_initial_user=lambda: None,
+        defer_message_ack=True,
+    )
+    driver = FakeDriver([])
+
+    async def scenario():
+        await control.start()
+        version = terminal.interaction_version
+        reader = asyncio.create_task(terminal.read_input())
+        try:
+            lines.put("inspect the scene")
+            assert (
+                await asyncio.to_thread(
+                    terminal.wait_for_interaction_change, version, 2
+                )
+                != version
+            )
+            await control.complete(driver)
+            (message,) = driver.submissions
+            terminal.mark_message_failed(
+                message.message_id, "submit acknowledgement lost"
+            )
+            control.message_started(message.message_id, message.text)
+            control.message_started(message.message_id, message.text)
+            control.message_discarded(message.message_id)
+            terminal.mark_message_failed(message.message_id, "late driver error")
+            assert (message.status, message.error) == ("sent", None)
+            assert shown == ["inspect the scene"]
+        finally:
+            control.end()
+            await reader
+
+    asyncio.run(scenario())
+
+
 def test_terminal_supports_optional_controller_features():
     import queue
 

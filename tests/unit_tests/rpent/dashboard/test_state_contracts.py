@@ -196,6 +196,44 @@ def test_dashboard_message_lifecycle_is_ordered_and_returns_detached_values(
     ]
 
 
+@pytest.mark.parametrize("stop", ["shutdown", "fatal"])
+def test_failed_interrupt_during_session_teardown_keeps_the_original_state(
+    tmp_path, stop
+):
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+
+    class Driver:
+        async def interrupt(self):
+            if stop == "fatal":
+                state.fail_session("manual action outcome unknown")
+            else:
+                state.request_shutdown()
+            raise RuntimeError("driver stopped during interrupt")
+
+    async def run():
+        control = PlannerInteractionControl(
+            interaction=state,
+            cancel_active_and_wait=lambda: None,
+            resume_calls=lambda: pytest.fail("session resumed after teardown"),
+            emit_user=lambda _: None,
+            emit_initial_user=lambda: None,
+        )
+        await control.start()
+        assert state.request_interrupt() == "accepted"
+        await control.run(Driver())
+
+    asyncio.run(run())
+    assert state.planner_activity == "ended"
+    state.complete_interrupt(error="late interrupt callback")
+    if stop == "fatal":
+        assert state.snapshot()["error"] == "manual action outcome unknown"
+    else:
+        assert state.shutdown_requested
+
+
 def test_dashboard_interrupt_lifecycle_accepts_only_busy_active_tasks(
     tmp_path: Path,
 ) -> None:
@@ -825,6 +863,53 @@ def test_explore_continuation_queues_at_idle_and_interrupt_pauses(tmp_path):
     assert state.claim_next_pending_message() is None
     state.continue_exploration(explicit=True)
     assert state.claim_next_pending_message() is not None
+
+
+def test_exploration_continuation_keeps_manual_details_out_of_dashboard_messages(
+    tmp_path,
+):
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.dashboard_spec = {
+        **state.dashboard_spec,
+        "operator_commands": {"/continue": None},
+    }
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move_to,)
+    toolkit.execute_tool.return_value = ToolResult(data={"executed_steps": 7})
+    toolkit.exploration_continuation.return_value = "Inspect the current scene."
+    state.bind_toolkit(toolkit)
+    state.set_planner_activity("idle", accepting_input=True)
+    state.execute_primitive("move_to", {})
+    state.submit_input("/continue")
+
+    shown = []
+    control = PlannerInteractionControl(
+        interaction=state,
+        cancel_active_and_wait=lambda: None,
+        resume_calls=lambda: None,
+        emit_user=shown.append,
+        emit_initial_user=lambda: None,
+    )
+
+    submitted = []
+
+    class Driver:
+        async def submit(self, message):
+            submitted.append(message)
+            return 1
+
+    asyncio.run(control._process(Driver()))
+    (message,) = submitted
+    assert message.source == "exploration_continuation"
+    assert '"executed_steps": 7' in message.text
+    assert (
+        state.snapshot()["interaction"]["messages"][-1]["text"]
+        == "Inspect the current scene."
+    )
+    assert shown == ["Inspect the current scene."]
 
 
 def test_explore_continuation_does_not_queue_when_busy_or_rule_blocks(tmp_path):
