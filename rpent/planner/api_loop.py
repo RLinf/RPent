@@ -490,17 +490,26 @@ class _HarnessToolkit(FunctionToolset):
         """Return native multimodal content for an ordinary tool."""
         with self.capture.tool(ctx) if self.capture else nullcontext():
             result = await self.execute(name, arguments, ctx)
-            content: list[str | BinaryContent] = [result.to_text()]
-            for image in result.images:
-                content.append(
-                    "[Image omitted: --no-images is enabled.]"
-                    if self.no_images
-                    else _ToolReturnImage(data=image, media_type="image/png")
+            if self.no_images and result.images:
+                text = "\n".join(
+                    [result.to_text()]
+                    + [
+                        "[Image omitted: --no-images is enabled.]"
+                        for _ in result.images
+                    ]
                 )
-            result = ToolReturn(return_value=content)
+                tool_return = ToolReturn(return_value=text)
+            elif result.images:
+                images = [
+                    _ToolReturnImage(data=image, media_type="image/png")
+                    for image in result.images
+                ]
+                tool_return = ToolReturn(return_value=result.to_text(), content=images)
+            else:
+                tool_return = ToolReturn(return_value=result.to_text())
             if self.capture is not None:
-                self.capture.feedback(ctx, "pydantic_ai.tool_return", result)
-            return result
+                self.capture.feedback(ctx, "pydantic_ai.tool_return", tool_return)
+            return tool_return
 
     def cancel_active_and_wait(self) -> None:
         """Stop admitting tools before requesting physical cancellation."""
