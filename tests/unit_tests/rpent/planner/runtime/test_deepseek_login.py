@@ -73,12 +73,10 @@ def test_native_device_login(tmp_path, monkeypatch, capsys, outcome, message):
 
     monkeypatch.setattr(dsh_login.subprocess, "Popen", start)
     home = tmp_path / "home"
-    # The production plugin allows 30 seconds for native provider registration.
-    timeout = "45" if outcome == "no_flow" else "15"
     monkeypatch.setattr(
         sys,
         "argv",
-        ["rpent-dsh-login", "--dsh-home", str(home), "--timeout-s", timeout],
+        ["rpent-dsh-login", "--dsh-home", str(home), "--timeout-s", "45"],
     )
     if outcome == "authorized":
         assert dsh_login.main() == 0

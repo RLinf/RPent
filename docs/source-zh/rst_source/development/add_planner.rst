@@ -172,11 +172,13 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
 
-下面的示例启动本地工具服务和 SDK。机器人工具就绪后，可以在注释标出的位置发送任务。如果无法确认动作是否完成，或模型是否收到了结果，请停止发送动作。开始新会话前，请检查 :ref:`stop_info 中的四个条件 <planner-exploration-checks>`。
+展开 **启动 SDK 运行时**\ 查看怎样启动本地工具服务和 SDK。等机器人工具就绪后，再发送任务。
 
 .. dropdown:: 启动 SDK 运行时
 
    ``build_runtime_patch`` 把机器人的 MCP 服务接到 SDK，并从已安装的 RPent 包加载桥接程序。GPT 一次请求多个 RPent 工具时，这些工具会依次执行。这份配置会关闭内置的 shell、文件工具、子智能体和会话遥测。在 ``HarnessConfig(env=...)`` 中设置 ``DSH_TELEMETRY_DISABLED="1"``，即可一并关闭运行时遥测。
+
+   根据机器人的工具和本机网络调整下面三项设置。
 
    - 选择要开放的机器人工具。在 ``bridge_config`` 中为这些工具名加上 ``mcp__rpent__`` 前缀，再填入系统提示词、预期的模型配置，以及工具记录和会话状态的保存路径。
    - 分别设置模型决策和工具调用的次数上限。示例中，``maxSteps`` 允许模型最多决策 100 次。一次决策如果请求多个工具，每次调用都计入 ``max_turns``。
@@ -239,6 +241,8 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
               boundary.cancel_active_and_wait()
 
    规划器为每个会话生成一个新 ID，并用它订阅会话事件。在 ``try`` 内调用 ``client.session_prompt()`` 发送用户任务，传入同一个 ID、``[{"type": "text", "text": user_message}]`` 和 ``notification_subscription=subscription``。持续处理事件，直到任务结束。退出时先等正在执行的工具停下，再依次关闭订阅、SDK 客户端和工具服务。
+
+如果无法确认动作是否完成，或模型是否收到了结果，请停止发送动作。在探索模式下，规划器应在 ``PlannerResult.stop_info`` 中逐项说明 :ref:`开始新会话的四个条件 <planner-exploration-checks>` 是否满足。
 
 要用本地模拟模型检验工具结果和图像是否送达，先按\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 安装 ``infra-dsh`` 和 ``infra-dev``，再从源码目录运行这条测试：
 

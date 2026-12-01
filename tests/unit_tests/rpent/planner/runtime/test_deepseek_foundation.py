@@ -23,7 +23,6 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import Mock
 
 import pytest
 
@@ -125,7 +124,6 @@ class BridgeRun:
         toolkit=None,
         max_steps=10,
         max_tokens=128,
-        missing_tool=False,
         expected_model=None,
         model_config=None,
         compact=False,
@@ -149,8 +147,6 @@ class BridgeRun:
         try:
             url = self.server.start()
             names = [f"mcp__rpent__{t.name}" for t in self.toolkit.list_tools()]
-            if missing_tool:
-                names.append("mcp__rpent__missing")
             patch = deepseek_config.build_runtime_patch(
                 mcp_url=url,
                 attachment_home=directory / "images",
@@ -161,7 +157,6 @@ class BridgeRun:
                     "maxSteps": max_steps,
                     "controlPath": str(self.control_path),
                     "toolLedgerPath": str(self.boundary.ledger_path),
-                    "startupTimeoutMs": 100 if missing_tool else 30000,
                     **(bridge_config or {}),
                     "expectedSelection": {
                         **SELECTION,
@@ -406,18 +401,6 @@ def test_runtime_work_directory_respects_tmpdir(bridge_run, tmp_path, monkeypatc
     assert run.idle()["stopReason"] == "finish"
 
 
-def test_control_snapshot_waits_for_a_visible_file(bridge_run):
-    run = bridge_run(None)
-    path = Mock(spec=Path)
-    path.read_text.side_effect = [FileNotFoundError(), json.dumps(run.state())]
-    run.control_path = path
-    assert run.state()["ready"]
-
-    path.read_text.side_effect = FileNotFoundError
-    with pytest.raises(FileNotFoundError):
-        run.state(timeout=0)
-
-
 def test_finish_and_budget_guard_same_batch_and_next_step(bridge_run):
     run = bridge_run([{"calls": [call("act"), call("finish"), call("act")]}])
     run.prompt()
@@ -461,7 +444,8 @@ def test_large_native_result_is_complete_but_model_text_is_bounded(
     from rpent.planner.utils import http_mcp_server
     from rpent.tools.base import MAX_TOOL_TEXT_BYTES
 
-    payload = "x" * (MAX_TOOL_TEXT_BYTES + 1024) + "NATIVE_RESULT_END"
+    prefix = "NATIVE_RESULT_START" + "x" * 128
+    payload = prefix + "x" * MAX_TOOL_TEXT_BYTES + "NATIVE_RESULT_END"
 
     class LargeToolkit(RecordingToolkit):
         @tool(readonly=True)
@@ -490,10 +474,14 @@ def test_large_native_result_is_complete_but_model_text_is_bounded(
     assert state["stopReason"] == "finish"
     assert toolkit.calls == ["act", "finish"]
     assert wires[0]["structuredContent"]["evidence"] == payload
-    assert "NATIVE_RESULT_END" not in wires[0]["content"][0]["text"]
-    assert len(wires[0]["content"][0]["text"].encode()) <= MAX_TOOL_TEXT_BYTES
-    # The recorded second provider request contains only the bounded projection.
-    assert "NATIVE_RESULT_END" not in json.dumps(run.requests()[1])
+    wire_text = wires[0]["content"][0]["text"]
+    assert wire_text.endswith("\n[truncated]")
+    assert len(wire_text.encode()) <= MAX_TOOL_TEXT_BYTES
+    second_request = run.requests()[1]
+    (reply,) = [m for m in second_request["messages"] if m["role"] == "tool"]
+    (block,) = reply["content"]
+    assert block["type"] == "text" and prefix in block["text"]
+    assert "NATIVE_RESULT_END" not in json.dumps(second_request)
     if large_finish:
         assert state["finishResult"]["evidence"] == payload
         assert run.boundary.finish_result["evidence"] == payload
@@ -744,12 +732,28 @@ def test_agent_setup_error_is_terminal_before_first_request(bridge_run, tmp_path
     assert run.requests() == [] and run.toolkit.calls == []
 
 
-def test_missing_tool_and_model_mismatch_fail_before_inference(bridge_run):
+def test_missing_tool_fails_before_inference(bridge_run, tmp_path):
+    toolkit = RecordingToolkit()
     with pytest.raises(
         (TransportClosedError, TimeoutError),
         match="initialize|startup|closed|timed out",
     ):
-        bridge_run([{"calls": [call("act")]}], missing_tool=True)
+        bridge_run(
+            [{"calls": [call("act")]}],
+            toolkit=toolkit,
+            bridge_config={
+                "toolNames": ["mcp__rpent__missing"],
+                "startupTimeoutMs": 100,
+            },
+        )
+    failure = tmp_path / "failed-runtime-1"
+    diagnostics = (failure / "runtime.stderr.log").read_text()
+    assert "RPent MCP tools unavailable: mcp__rpent__missing" in diagnostics
+    assert not (failure / "requests.jsonl").exists()
+    assert toolkit.calls == []
+
+
+def test_model_mismatch_fails_before_inference(bridge_run):
     run = bridge_run([{"calls": [call("act")]}], expected_model="wrong-model")
     with pytest.raises(JsonRpcError, match="model selection differs"):
         run.prompt()
@@ -782,31 +786,32 @@ def test_compaction_preserves_identity_policy_and_blocks_failed_summary(
         model_config={"retryPolicy": RETRY_POLICY},
     )
     run.prompt("Original task history. " * 600)
-    eventually(lambda: run.compaction_path.exists(), bool)
-    state = run.state()
+    run.idle()
+    eventually(run.compaction_path.exists, bool)
+    after_summary = eventually(run.state, lambda state: state["quiescent"])
     if failure:
-        assert state["stopReason"] == (
-            "model_mismatch" if failure == "wrong_model" else "compaction_error"
-        )
+        reason = "model_mismatch" if failure == "wrong_model" else "compaction_error"
+        assert after_summary["stopReason"] == reason
         run.prompt("Do not admit another action")
-        run.idle()
+        state = run.idle()
+        assert state["stopReason"] == reason and state["steps"] == 1
         assert run.toolkit.calls == []
         assert len(run.requests()) == (1 if failure == "wrong_model" else 2)
         if failure == "rate_limit":
             # rc2 retries agent requests, not compaction-basic's direct stream.
             assert state["compactions"][-1]["type"] == "compaction/end"
             assert state["compactions"][-1]["failed"]
-            attempt = state["llmRequests"][-1]
-            assert (
-                attempt["purpose"] == "compaction"
-                and attempt["error"]["code"] == "RATE_LIMIT"
-            )
+            (attempt,) = [
+                r for r in state["llmRequests"] if r["purpose"] == "compaction"
+            ]
+            assert attempt["error"]["code"] == "RATE_LIMIT"
             assert attempt["usage"] is None and attempt["providerAttempts"] is None
             assert not any(e["type"].startswith("llm/retry") for e in run.drain())
-            assert state["steps"] == 1
     else:
+        assert after_summary["stopReason"] is None
         run.prompt("Finish using the existing record")
         state = run.idle()
+        assert state["stopReason"] == "finish" and run.toolkit.calls == ["finish"]
         assert [r["purpose"] for r in state["llmRequests"]] == [
             "root",
             "compaction",

@@ -225,11 +225,8 @@ tool log:
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
 
-The example below starts the local tool server and the SDK. Send the task at the
-marked line, after the robot's tools are ready. If you cannot confirm an action
-or the delivery of its result, stop sending actions. Before starting another
-session, check the
-:ref:`exploration conditions in stop_info <planner-exploration-checks>`.
+Expand **Start the SDK Runtime** to see how to start the local tool server
+and the SDK. Send the task once the robot's tools are ready.
 
 .. dropdown:: Start the SDK Runtime
 
@@ -238,6 +235,8 @@ session, check the
    tools, RPent runs them in sequence. The patch disables the built-in shell,
    file tools, subagents, and session telemetry. Set ``DSH_TELEMETRY_DISABLED="1"``
    in ``HarnessConfig(env=...)`` to turn off runtime telemetry as well.
+
+   Adjust these settings for your robot and network.
 
    - Choose the tools the robot exposes. In ``bridge_config``, prefix their names
      with ``mcp__rpent__``, then supply the system prompt, expected model settings,
@@ -310,6 +309,10 @@ session, check the
    ``notification_subscription=subscription``. Process events until the run ends.
    On exit your planner waits for active tools to stop, then closes the
    subscription, SDK client, and tool server in that order.
+
+If you cannot confirm an action or the delivery of its result, stop sending
+actions. In exploration mode, report the :ref:`four conditions for starting a
+new session <planner-exploration-checks>` in ``PlannerResult.stop_info``.
 
 To check tool results and images with a local mock model, follow the
 :ref:`offline test setup <deepseek-runtime-tests>` to install ``infra-dsh``

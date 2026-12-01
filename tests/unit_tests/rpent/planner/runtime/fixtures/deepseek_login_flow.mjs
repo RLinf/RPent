@@ -20,7 +20,17 @@ export const inject = ['authorization'];
 export function apply(ctx, config) {
   globalThis.fetch = () => { throw new Error('Unexpected network call during offline login'); };
   if (config.outcome === 'no_flow') {
-    ctx.authorization.describe = () => undefined;
+    // Advance just the missing-flow deadline check after one registration poll.
+    const now = Date.now;
+    let polled = false;
+    ctx.authorization.describe = () => {
+      if (polled) {
+        Date.now = () => now() + 60_000;
+        queueMicrotask(() => { Date.now = now; });
+      }
+      polled = true;
+      return undefined;
+    };
   }
   ctx.authorization.begin = async ({ key, method, interaction }) => {
     assert.equal(key, 'llm-pi-ai/openai-codex');
