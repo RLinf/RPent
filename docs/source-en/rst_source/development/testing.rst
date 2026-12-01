@@ -32,14 +32,20 @@ Run the repository layout check without activating a virtualenv:
 Test the DeepSeek Harness Runtime
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The standard ``infra-unit_cpu`` environment skips tests that require DeepSeek Harness.
-Create a separate environment with ``infra-dsh`` and the ``infra-dev`` test tools to exercise the :ref:`SDK bridge <deepseek-runtime-bridge>`
-with a local mock model. The suite checks tool results, images, retries, and
-process cleanup on CPU. Run these commands from your RPent checkout:
+Run the :ref:`SDK bridge <deepseek-runtime-bridge>` tests on CPU with a
+local mock model. The default ``infra-unit_cpu`` environment skips this suite,
+which covers tool results, images, retries, and process cleanup.
+If you followed the custom planner guide, you already have the test tools.
+Otherwise, create the development environment from your RPent checkout.
 
 .. code-block:: bash
 
    ./rpent-install.sh install infra-dsh infra-dev --venv .venv-dsh
+
+Run the suite from the checkout.
+
+.. code-block:: bash
+
    .venv-dsh/bin/python -m pytest -q tests/unit_tests/rpent/planner/runtime
 
 CI tests Python 3.10, 3.11, and 3.12. For each version it runs the suite

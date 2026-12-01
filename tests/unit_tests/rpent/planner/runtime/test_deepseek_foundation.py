@@ -761,6 +761,49 @@ def test_model_mismatch_fails_before_inference(bridge_run):
     assert run.requests() == [] and run.toolkit.calls == []
 
 
+@pytest.mark.parametrize("outcome", ["success", "cancel", "missing_end"])
+def test_quiescence_requires_the_compaction_end_record(bridge_run, tmp_path, outcome):
+    release = tmp_path / "release-summary"
+    run = bridge_run(
+        [{"text": "Recorded."}, {"purpose": "compaction", "text": "Keep the goal."}],
+        compact=True,
+        model_config={
+            "releaseSummaryPath": str(release),
+            "failCompactionEnd": outcome == "missing_end",
+            "cancelSummary": outcome == "cancel",
+        },
+    )
+    run.prompt("Original task history. " * 600)
+    try:
+        pending = eventually(
+            run.state,
+            lambda s: any(
+                r["purpose"] == "compaction" and r["finished"] for r in s["llmRequests"]
+            ),
+        )
+        assert [e["type"] for e in pending["compactions"]] == ["compaction/start"]
+        assert not pending["quiescent"]
+    finally:
+        release.touch()
+    state = eventually(
+        run.state,
+        lambda s: s["quiescent"] or (outcome == "missing_end" and s["stopReason"]),
+    )
+    if outcome == "missing_end":
+        assert state["stopReason"] == "compaction_error" and not state["quiescent"]
+        assert not any(e["type"] == "compaction/end" for e in state["compactions"])
+    else:
+        assert state["quiescent"]
+        end = state["compactions"][-1]
+        assert end["type"] == "compaction/end"
+        assert bool(end.get("failed")) == (outcome == "cancel")
+        assert state["stopReason"] == (
+            "compaction_error" if outcome == "cancel" else None
+        )
+    assert run.toolkit.calls == []
+    assert len(run.requests()) == 2
+
+
 @pytest.mark.parametrize(
     "failure", [None, "summary_error", "rate_limit", "wrong_model"]
 )
@@ -787,8 +830,13 @@ def test_compaction_preserves_identity_policy_and_blocks_failed_summary(
     )
     run.prompt("Original task history. " * 600)
     run.idle()
-    eventually(run.compaction_path.exists, bool)
-    after_summary = eventually(run.state, lambda state: state["quiescent"])
+    after_summary = eventually(
+        run.state,
+        lambda s: (
+            s["quiescent"]
+            and any(e["type"] == "compaction/end" for e in s["compactions"])
+        ),
+    )
     if failure:
         reason = "model_mismatch" if failure == "wrong_model" else "compaction_error"
         assert after_summary["stopReason"] == reason

@@ -140,14 +140,14 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 登录并检查模型
 ~~~~~~~~~~~~~~
 
-通过 ``openai-codex`` 使用 GPT 需要 ChatGPT 账号。在 RPent 源码目录运行以下命令，安装可选的 SDK 并登录。
+通过 ``openai-codex`` 使用 GPT 需要 ChatGPT 账号。在 RPent 源码目录运行以下命令，安装 SDK 和测试工具，然后登录。
 
 .. code-block:: bash
 
-   ./rpent-install.sh install infra-dsh --venv .venv-dsh
+   ./rpent-install.sh install infra-dsh infra-dev --venv .venv-dsh
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
-看到 ``Authorized.`` 后，用 ``.venv-dsh/bin/python`` 运行下面的示例，查看 DeepSeek Harness 识别的模型和登录状态。这项离线检查会读取本机配置和登录信息，并打印模型名称及支持的输入类型。首次实际调用成功后，即可确认当前账号有权使用这个模型。
+看到 ``Authorized.`` 后，用 ``.venv-dsh/bin/python`` 运行下面的示例。模型和推理等级可以换成你的账号支持的选项。使用示例配置时，离线检查会打印 ``gpt-6.1-sol`` 和支持的输入类型（文本和图像）。首次实际调用成功后，即可确认账号有权使用这个模型。
 
 .. code-block:: python
 
@@ -161,7 +161,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 接入机器人工具
 ~~~~~~~~~~~~~~
 
-下面两段示意代码展示如何在 ``Planner.solve()`` 中接入 SDK。其中 ``toolkit``、``system_prompt``、``user_message`` 和 ``max_turns`` 来自 ``solve()``，``config`` 来自上一步模型检查。为每个会话新建输出目录 :samp:`{session_dir}`，该会话的工具记录和状态文件都保存在这里。再为图像附件选择本机可写的路径 :samp:`{attachment_dir}`。这两个路径都用 ``pathlib.Path`` 对象表示。
+在自定义规划器的 ``solve()`` 方法中，使用传入的 ``toolkit``、``system_prompt``、``user_message``、``max_turns`` 和上一步返回的 ``config``。为每个会话新建输出目录 :samp:`{session_dir}`，该会话的工具记录和状态文件都保存在这里。再为图像附件选择本机可写的路径 :samp:`{attachment_dir}`。这两个路径都用 ``pathlib.Path`` 对象表示。
 
 先用机器人的工具包和记录文件路径准备工具服务：
 
@@ -172,7 +172,23 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
 
-展开 **启动 SDK 运行时**\ 查看怎样启动本地工具服务和 SDK。等机器人工具就绪后，再发送任务。
+SDK 就绪后，把任务发给新会话。发送调用返回时，运行时已经接收了消息。继续读取会话事件，直到本轮结束，就能取得结束原因。
+
+.. code-block:: python
+
+   def send_task(client, session_id, subscription, user_message):
+       client.session_prompt(
+           session_id, [{"type": "text", "text": user_message}],
+           notification_subscription=subscription,
+       )
+       while True:
+           notice = subscription.next()
+           if notice.method == "session.event":
+               event = notice.payload["event"]
+               if event["type"] == "turn/end":
+                   return event["data"]["reason"]
+
+查看 ``boundary.finish_result``，可以确认机器人是否接受了 ``finish`` 调用。若 ``boundary.execution_uncertain`` 为真，动作可能已经执行。若 ``boundary.result_delivery_failed`` 为真，或者会话的 ``status.json`` 中 ``stopReason`` 为 ``tool_transport_error`` 或 ``image_pipeline_error``，模型可能没有收到完整的工具结果。两种情况都应停止发送动作。
 
 .. dropdown:: 启动 SDK 运行时
 
@@ -236,15 +252,13 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
               session_id = str(uuid4())
               subscription = client.subscribe_session_notifications(session_id)
               services.callback(subscription.close)
-              # 在这里调用 client.session_prompt() 发送 user_message，并处理会话事件。
+              turn_reason = send_task(client, session_id, subscription, user_message)
           finally:
               boundary.cancel_active_and_wait()
 
-   规划器为每个会话生成一个新 ID，并用它订阅会话事件。在 ``try`` 内调用 ``client.session_prompt()`` 发送用户任务，传入同一个 ID、``[{"type": "text", "text": user_message}]`` 和 ``notification_subscription=subscription``。持续处理事件，直到任务结束。退出时先等正在执行的工具停下，再依次关闭订阅、SDK 客户端和工具服务。
+探索时，规划器应在 ``PlannerResult.stop_info`` 中记录\ :ref:`开始新会话的四个条件 <planner-exploration-checks>`\ 是否满足。
 
-如果无法确认动作是否完成，或模型是否收到了结果，请停止发送动作。在探索模式下，规划器应在 ``PlannerResult.stop_info`` 中逐项说明 :ref:`开始新会话的四个条件 <planner-exploration-checks>` 是否满足。
-
-要用本地模拟模型检验工具结果和图像是否送达，先按\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 安装 ``infra-dsh`` 和 ``infra-dev``，再从源码目录运行这条测试：
+在同一个开发环境中，从源码目录运行下面的测试，即可用本地模拟模型验证机器人工具。其他测试见\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 。
 
 .. code-block:: bash
 
@@ -252,4 +266,4 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 
 .. note::
 
-   RPent 使用 ``deepseek-harness-sdk`` 和 ``deepseek-harness-runtime-bin`` 的 ``0.2.1rc2`` 版本，两者均采用 MIT 许可证，第三方声明见运行时包内的 ``THIRD_PARTY_NOTICES.md``。升级前请运行\ :ref:`离线测试 <deepseek-runtime-tests>`，检查 SDK 的内置插件是否有变动。
+   RPent 使用 ``deepseek-harness-sdk`` 和 ``deepseek-harness-runtime-bin`` 的 ``0.2.1rc2`` 版本，两者均采用 MIT 许可证，第三方声明见运行时包内的 ``THIRD_PARTY_NOTICES.md``。升级时，请安装新版 SDK 和运行时，执行\ :ref:`离线测试 <deepseek-runtime-tests>`\ ，并核对内置插件的变化。

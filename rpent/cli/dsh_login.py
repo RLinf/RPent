@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import TextIO
 
 from rpent.install.require import MissingComponentError, require
-from rpent.planner.deepseek_config import redact_diagnostics
+from rpent.planner.deepseek_config import redact_diagnostics, require_dsh_versions
 
 _MARKER = "RPENT_DSH_LOGIN "
 
@@ -66,6 +66,7 @@ def login(dsh_home: Path, *, timeout_s: float = 960) -> bool:
     if not math.isfinite(timeout_s) or timeout_s <= 0:
         raise ValueError("--timeout-s must be a finite positive number")
     runtime = require("infra-dsh", "deepseek_harness_runtime")
+    require_dsh_versions()
 
     dsh_home = dsh_home.expanduser().resolve()
     dsh_home.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -118,7 +119,7 @@ def login(dsh_home: Path, *, timeout_s: float = 960) -> bool:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise TimeoutError("DeepSeek Harness login timed out")
+                    break
                 try:
                     line = events.get(timeout=min(remaining, 0.5))
                 except queue.Empty:
@@ -168,6 +169,11 @@ def login(dsh_home: Path, *, timeout_s: float = 960) -> bool:
                 process.stdin.close()
             reader.join(timeout=1)
             process.stderr.close()
+        detail = "\n".join(diagnostics)
+        raise TimeoutError(
+            f"DeepSeek Harness login timed out (exit status after cleanup: {process.returncode})"
+            + (f"\n{detail}" if detail else "")
+        )
 
 
 def main() -> int:

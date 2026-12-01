@@ -36,6 +36,24 @@ function delay(milliseconds, signal) {
 }
 
 export async function apply(ctx, config) {
+  if (config.releaseSummaryPath) {
+    const summarize = ctx.compaction.summarize.bind(ctx.compaction);
+    ctx.compaction.summarize = async (input, agent, signal) => {
+      const result = await summarize(input, agent, signal);
+      while (!existsSync(config.releaseSummaryPath)) await delay(10, signal);
+      if (config.cancelSummary) agent.cancel({ kind: 'user' });
+      return result;
+    };
+  }
+  if (config.failCompactionEnd) {
+    ctx.on('agent/created', ({ agent }) => {
+      const append = agent.session.append.bind(agent.session);
+      agent.session.append = (type, ...args) => {
+        if (type === 'compaction/end') throw new Error('Simulated journal append failure');
+        return append(type, ...args);
+      };
+    });
+  }
   if (config.hideToolPath) {
     const get = ctx.tools.get.bind(ctx.tools);
     ctx.tools.get = name => name === 'mcp__rpent__act' && existsSync(config.hideToolPath)

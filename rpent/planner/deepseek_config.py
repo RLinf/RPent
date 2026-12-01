@@ -126,6 +126,22 @@ def resolve_dsh_home(value: str | Path | None) -> Path:
     return Path(selected).expanduser().resolve()
 
 
+def require_dsh_versions() -> None:
+    """Require the supported SDK and bundled runtime before launching dsh."""
+    try:
+        installed = {
+            package: version(package)
+            for package in ("deepseek-harness-sdk", "deepseek-harness-runtime-bin")
+        }
+    except PackageNotFoundError as exc:
+        raise RuntimeError(f"Install infra-dsh to use DeepSeek Harness: {exc}") from exc
+    if set(installed.values()) != {SDK_VERSION}:
+        found = ", ".join(f"{package}=={value}" for package, value in installed.items())
+        raise RuntimeError(
+            f"DeepSeek Harness requires SDK/runtime {SDK_VERSION}, found {found}"
+        )
+
+
 def redact_diagnostics(text: str) -> str:
     """Remove credential values from bounded runtime diagnostics."""
     from rpent.planner.check import redact_secrets
@@ -208,20 +224,7 @@ def preflight_configuration(
     if not math.isfinite(timeout_s) or timeout_s <= 0:
         raise ValueError("preflight timeout must be finite and positive")
     home = resolve_dsh_home(dsh_home)
-    try:
-        installed = {
-            package: version(package)
-            for package in ("deepseek-harness-sdk", "deepseek-harness-runtime-bin")
-        }
-    except PackageNotFoundError as exc:
-        raise RuntimeError(
-            "Install infra-dsh before checking the Harness configuration"
-        ) from exc
-    if set(installed.values()) != {SDK_VERSION}:
-        found = ", ".join(f"{package}=={value}" for package, value in installed.items())
-        raise RuntimeError(
-            f"Preflight requires SDK/runtime {SDK_VERSION}, found {found}"
-        )
+    require_dsh_versions()
 
     from deepseek_harness import HarnessClient, HarnessConfig
 

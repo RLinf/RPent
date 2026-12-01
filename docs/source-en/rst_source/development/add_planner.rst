@@ -183,18 +183,17 @@ Sign In and Check Your Model
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 You need a ChatGPT account to use GPT through the ``openai-codex`` provider.
-Run these commands from your RPent checkout to install the optional SDK and sign in.
+From your RPent checkout, install the SDK and its test tools, then sign in.
 
 .. code-block:: bash
 
-   ./rpent-install.sh install infra-dsh --venv .venv-dsh
+   ./rpent-install.sh install infra-dsh infra-dev --venv .venv-dsh
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
-When you see ``Authorized.``, run this example with ``.venv-dsh/bin/python``
-to check which model DeepSeek Harness recognizes and whether you are signed in.
-This offline check reads your local settings and saved sign-in information,
-then prints the model name and supported input types. Your first successful
-live request confirms access to the model.
+After you see ``Authorized.``, run this example with ``.venv-dsh/bin/python``.
+Choose a model and reasoning effort your account supports. For the example
+below, the offline check prints ``gpt-6.1-sol`` and the supported input types
+(text and images). Your first live request confirms access to the model.
 
 .. code-block:: python
 
@@ -225,8 +224,30 @@ tool log:
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
 
-Expand **Start the SDK Runtime** to see how to start the local tool server
-and the SDK. Send the task once the robot's tools are ready.
+Once the SDK is ready, send the task to a fresh session. The call returns
+when the runtime accepts the message. Read the session events until the
+turn ends to get its result.
+
+.. code-block:: python
+
+   def send_task(client, session_id, subscription, user_message):
+       client.session_prompt(
+           session_id, [{"type": "text", "text": user_message}],
+           notification_subscription=subscription,
+       )
+       while True:
+           notice = subscription.next()
+           if notice.method == "session.event":
+               event = notice.payload["event"]
+               if event["type"] == "turn/end":
+                   return event["data"]["reason"]
+
+Check ``boundary.finish_result`` to see whether the robot accepted a ``finish``
+call. If ``boundary.execution_uncertain`` is true, the action may already have
+happened. If ``boundary.result_delivery_failed`` is true or the session's
+``status.json`` reports ``tool_transport_error`` or ``image_pipeline_error``
+in ``stopReason``, the model may be missing the tool result. In either case,
+stop before issuing another action.
 
 .. dropdown:: Start the SDK Runtime
 
@@ -299,24 +320,16 @@ and the SDK. Send the task once the robot's tools are ready.
               session_id = str(uuid4())
               subscription = client.subscribe_session_notifications(session_id)
               services.callback(subscription.close)
-              # Send user_message with client.session_prompt() and process its events here.
+              turn_reason = send_task(client, session_id, subscription, user_message)
           finally:
               boundary.cancel_active_and_wait()
 
-   Your planner chooses a fresh session ID and subscribes to its events.
-   Inside the ``try`` block, send the user's task with ``client.session_prompt()``.
-   Pass that same ID, ``[{"type": "text", "text": user_message}]``, and
-   ``notification_subscription=subscription``. Process events until the run ends.
-   On exit your planner waits for active tools to stop, then closes the
-   subscription, SDK client, and tool server in that order.
+For exploration, record whether the :ref:`four conditions for starting a new
+session <planner-exploration-checks>` hold in ``PlannerResult.stop_info``.
 
-If you cannot confirm an action or the delivery of its result, stop sending
-actions. In exploration mode, report the :ref:`four conditions for starting a
-new session <planner-exploration-checks>` in ``PlannerResult.stop_info``.
-
-To check tool results and images with a local mock model, follow the
-:ref:`offline test setup <deepseek-runtime-tests>` to install ``infra-dsh``
-and ``infra-dev``. Then run this test from your checkout:
+Use the same development environment to try the robot tools with a local mock
+model. Run this test from your checkout, or see the :ref:`full offline suite
+<deepseek-runtime-tests>`.
 
 .. code-block:: bash
 
@@ -326,6 +339,6 @@ and ``infra-dev``. Then run this test from your checkout:
 
    RPent uses version ``0.2.1rc2`` of the MIT-licensed ``deepseek-harness-sdk``
    and ``deepseek-harness-runtime-bin`` packages (see ``THIRD_PARTY_NOTICES.md``
-   in the runtime for third-party notices). Before upgrading, run the
-   :ref:`offline tests <deepseek-runtime-tests>` to check for changes to the
-   SDK's built-in plugins.
+   in the runtime for third-party notices). When upgrading, run the
+   :ref:`offline tests <deepseek-runtime-tests>` with the new SDK and runtime
+   and review any changes to the built-in plugins.

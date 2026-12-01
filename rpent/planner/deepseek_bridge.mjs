@@ -122,6 +122,7 @@ export async function apply(ctx, config) {
   const allowed = new Set(config.toolNames);
   let rootAgent;
   let activeTools = 0;
+  const openCompactions = new Set();
   let nativeSequence = 0;
   let activityEpoch = 0;
   const ledger = () => {
@@ -168,7 +169,10 @@ export async function apply(ctx, config) {
     const epoch = activityEpoch;
     void rootAgent.whenIdle().then(() => {
       if (epoch === activityEpoch && activeTools === 0) {
-        state.quiescent = true;
+        // rc2 waits for compaction maintenance in whenIdle(). An opening event
+        // still unmatched here means the session journal failed to close it.
+        if (openCompactions.size) state.stopReason ??= 'compaction_error';
+        else state.quiescent = true;
         persist();
       }
     }).catch(() => {
@@ -488,9 +492,13 @@ export async function apply(ctx, config) {
       if (event.type === 'turn/end') {
         followIdle();
       } else if (event.type.startsWith('compaction/')) {
-        if (event.type === 'compaction/start') markBusy();
-        if (event.type === 'compaction/end' && event.data.error) {
-          state.stopReason ??= 'compaction_error';
+        if (event.type === 'compaction/start') {
+          openCompactions.add(event.data.compactionId);
+          markBusy();
+          followIdle();
+        } else if (event.type === 'compaction/end') {
+          openCompactions.delete(event.data.compactionId);
+          if (event.data.error) state.stopReason ??= 'compaction_error';
         }
         // Retain provenance and metering, never summary text or replay state.
         state.compactions.push({

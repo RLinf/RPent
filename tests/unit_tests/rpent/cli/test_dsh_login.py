@@ -17,10 +17,12 @@
 import subprocess
 import sys
 import types
+from importlib.metadata import PackageNotFoundError
 
 import pytest
 
 from rpent.cli import dsh_login
+from rpent.planner import deepseek_config
 
 
 def _runtime(tmp_path, monkeypatch, body):
@@ -29,6 +31,9 @@ def _runtime(tmp_path, monkeypatch, body):
     module = types.ModuleType("deepseek_harness_runtime")
     module.resolve_bundled_launch_args = lambda: (sys.executable, str(script))
     monkeypatch.setitem(sys.modules, "deepseek_harness_runtime", module)
+    monkeypatch.setattr(
+        deepseek_config, "version", lambda name: deepseek_config.SDK_VERSION
+    )
     processes = []
     original_popen = subprocess.Popen
 
@@ -39,6 +44,40 @@ def _runtime(tmp_path, monkeypatch, body):
 
     monkeypatch.setattr(dsh_login.subprocess, "Popen", capture)
     return processes
+
+
+@pytest.mark.parametrize(
+    "package", ["deepseek-harness-sdk", "deepseek-harness-runtime-bin"]
+)
+@pytest.mark.parametrize("missing", [False, True], ids=["wrong-version", "missing"])
+def test_login_checks_both_distributions_before_starting(
+    tmp_path, monkeypatch, package, missing
+):
+    _runtime(tmp_path, monkeypatch, "")
+    home = tmp_path / "not-created"
+
+    def installed(name):
+        if name == package:
+            if missing:
+                raise PackageNotFoundError(name)
+            return "0.2.0"
+        return deepseek_config.SDK_VERSION
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail(
+            "login must reject the installed versions before launching any process"
+        )
+
+    monkeypatch.setattr(deepseek_config, "version", installed)
+    monkeypatch.setattr(dsh_login.subprocess, "Popen", unexpected_launch)
+    with pytest.raises(RuntimeError) as caught:
+        dsh_login.login(home)
+    message = str(caught.value)
+    if missing:
+        assert package in message and "infra-dsh" in message
+    else:
+        assert deepseek_config.SDK_VERSION in message and f"{package}==0.2.0" in message
+    assert not home.exists()
 
 
 def test_login_reports_device_code_and_reaps_authorized_runtime(
@@ -69,9 +108,47 @@ def test_login_reports_device_code_and_reaps_authorized_runtime(
 
 def test_login_timeout_reaps_waiting_runtime(tmp_path, monkeypatch):
     processes = _runtime(tmp_path, monkeypatch, "import time\ntime.sleep(30)\n")
-    with pytest.raises(TimeoutError, match="timed out"):
+    with pytest.raises(TimeoutError, match="timed out") as caught:
         dsh_login.login(tmp_path / "home", timeout_s=0.1)
     assert processes[0].poll() is not None
+    assert str(caught.value).splitlines() == [
+        f"DeepSeek Harness login timed out (exit status after cleanup: {processes[0].returncode})"
+    ]
+
+
+def test_timed_out_cli_keeps_bounded_stderr_through_cleanup(
+    tmp_path, monkeypatch, capsys
+):
+    processes = _runtime(
+        tmp_path,
+        monkeypatch,
+        "import signal, sys, time\n"
+        "def on_stop(signum, frame):\n"
+        "    print('cleanup access_token=PRIVATE_FIXTURE_TOKEN', file=sys.stderr, flush=True)\n"
+        "    sys.exit(23)\n"
+        "signal.signal(signal.SIGTERM, on_stop)\n"
+        "for n in range(15): print('progress', n, file=sys.stderr)\n"
+        "print('x' * 2000, file=sys.stderr, flush=True)\n"
+        "time.sleep(30)\n",
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["rpent-dsh-login", "--dsh-home", str(tmp_path / "home"), "--timeout-s", "2"],
+    )
+    with pytest.raises(SystemExit) as caught:
+        dsh_login.main()
+    assert caught.value.code == 1 and processes[0].returncode == 23
+    out = capsys.readouterr()
+    lines = out.err.splitlines()
+    assert not out.out
+    assert (
+        lines[0] == "DeepSeek Harness login timed out (exit status after cleanup: 23)"
+    )
+    assert lines[-1] == "cleanup access_token=<redacted>"
+    assert "progress 14" in lines and "progress 0" not in lines
+    assert len(lines) <= 9 and max(map(len, lines[1:])) <= 500
+    assert "PRIVATE_FIXTURE_TOKEN" not in out.err
 
 
 def test_login_eof_is_not_success(tmp_path, monkeypatch):
