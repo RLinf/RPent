@@ -23,6 +23,7 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -253,8 +254,16 @@ class BridgeRun:
             self.close()
             raise
 
-    def state(self):
-        return json.loads(self.control_path.read_text())
+    def state(self, timeout=15):
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                return json.loads(self.control_path.read_text())
+            except FileNotFoundError:
+                # Shared filesystems can briefly hide an atomically replaced file.
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
 
     def requests(self):
         return (
@@ -370,6 +379,18 @@ def test_runtime_work_directory_respects_tmpdir(bridge_run, tmp_path, monkeypatc
     assert run.directory.parent == custom
     run.prompt()
     assert run.idle()["stopReason"] == "finish"
+
+
+def test_control_snapshot_waits_for_a_visible_file(bridge_run):
+    run = bridge_run(None)
+    path = Mock(spec=Path)
+    path.read_text.side_effect = [FileNotFoundError(), json.dumps(run.state())]
+    run.control_path = path
+    assert run.state()["ready"]
+
+    path.read_text.side_effect = FileNotFoundError
+    with pytest.raises(FileNotFoundError):
+        run.state(timeout=0)
 
 
 def test_finish_and_budget_guard_same_batch_and_next_step(bridge_run):
