@@ -373,12 +373,26 @@ class RoboDojoPrimitives:
             raise ValueError("substeps must be a nonnegative integer")
         if gripper is not None and (not np.isfinite(gripper) or not 0 <= gripper <= 1):
             raise ValueError("gripper must be finite and in [0,1]")
-        self._check_cancelled()
-        if quat is None:
-            quat = self.env.get_motion_state()[f"{arm}_eef_pose"][3:]
-        planned = self.env.plan_arm_path(arm, [*xyz, *quat])
-        self._check_cancelled()
-        if planned["status"] != "Success":
+        from components.tools.move_to import MoveRequest, run_move_to
+        from robots.robodojo.tool_spec import ROBODOJO_MOVE_TO_SPEC
+
+        adapter = ROBODOJO_MOVE_TO_SPEC.bind_adapter(
+            env=self.env,
+            check_cancelled=self._check_cancelled,
+            execute_updates=self._execute,
+        )
+        outcome = run_move_to(
+            ROBODOJO_MOVE_TO_SPEC,
+            adapter,
+            MoveRequest(
+                xyz=xyz,
+                arm=arm,
+                quat_wxyz=quat,
+                gripper=gripper,
+                substeps=substeps,
+            ),
+        )
+        if outcome.status == "plan_failed":
             return ToolResult(
                 data={
                     "success": False,
@@ -386,26 +400,25 @@ class RoboDojoPrimitives:
                     "requested_steps": 0,
                     "executed_steps": 0,
                     "stop_reason": "plan_failed",
-                    "plan_status": planned["status"],
+                    "plan_status": outcome.diagnostics["plan_status"],
+                    "reached": outcome.reached,
+                    "move_status": outcome.status,
                 }
             )
-        path = np.asarray(planned["position"], dtype=float)
-        if substeps == 1:
-            path = path[-1:]
-        elif substeps >= 2 and len(path) > substeps:
-            path = path[np.linspace(0, len(path) - 1, substeps).astype(int)]
-        result = self._execute(
-            [{"arm": arm, "arm_qpos": q.tolist(), "gripper": gripper} for q in path]
+        result = dict(outcome.diagnostics["execution"])
+        result.update(
+            plan_status=outcome.diagnostics["plan_status"],
+            waypoints=outcome.waypoints,
+            reached=outcome.reached,
+            move_status=outcome.status,
         )
-        result.update(plan_status=planned["status"], waypoints=len(path))
-        try:
-            final = np.asarray(self.env.get_motion_state()[f"{arm}_eef_pose"][:3])
+        if outcome.final_xyz is not None and outcome.position_error_m is not None:
             result.update(
-                final_eef_xyz=final.tolist(),
-                final_dist_m=float(np.linalg.norm(final - np.asarray(xyz))),
+                final_eef_xyz=outcome.final_xyz,
+                final_dist_m=outcome.position_error_m,
             )
-        except Exception as exc:
-            result["feedback_error"] = str(exc)
+        elif "feedback_error" in outcome.diagnostics:
+            result["feedback_error"] = outcome.diagnostics["feedback_error"]
         return ToolResult(data=result)
 
     @tool

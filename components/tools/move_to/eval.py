@@ -80,10 +80,11 @@ class ReplayBundle:
     cases: list[MoveToEvalCase]
 
 
+AdapterFactory = Callable[[], ServoMotionAdapter | PlannedMotionAdapter]
 EpisodeSwitchFn = Callable[
     [str],
     tuple[
-        ServoMotionAdapter | PlannedMotionAdapter,
+        ServoMotionAdapter | PlannedMotionAdapter | AdapterFactory,
         Callable[[], Any],
         Callable[[Sequence[dict[str, Any]]], None] | None,
     ],
@@ -100,6 +101,7 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
         *,
         spec: MoveToSpec,
         adapter: ServoMotionAdapter | PlannedMotionAdapter | None = None,
+        adapter_factory: AdapterFactory | None = None,
         reset_fn: Callable[[], Any] | None = None,
         replay_fn: Callable[[Sequence[dict[str, Any]]], None] | None = None,
         switch_episode_fn: EpisodeSwitchFn | None = None,
@@ -107,6 +109,7 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
     ) -> None:
         self.spec = spec
         self.adapter = adapter
+        self._adapter_factory = adapter_factory
         self._reset_fn = reset_fn
         self._replay_fn = replay_fn
         self._switch_episode_fn = switch_episode_fn
@@ -134,12 +137,17 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
             and case.episode_id != self._active_episode_id
         ):
             self.adapter = None
+            self._adapter_factory = None
             self._reset_fn = None
             self._replay_fn = None
             self._active_episode_id = None
-            self.adapter, self._reset_fn, self._replay_fn = self._switch_episode_fn(
+            bound, self._reset_fn, self._replay_fn = self._switch_episode_fn(
                 case.episode_id
             )
+            if callable(bound):
+                self._adapter_factory = bound
+            else:
+                self.adapter = bound
             self._active_episode_id = case.episode_id
         if self._reset_fn is not None:
             self._reset_fn()
@@ -147,6 +155,8 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
             if self._replay_fn is None:
                 raise RuntimeError("replay_fn is required to replay prefix actions")
             self._replay_fn(case.prefix_actions)
+        if self._adapter_factory is not None:
+            self.adapter = self._adapter_factory()
         if case.expected_before_xyz is not None:
             actual = self._current_xyz(case.arm)
             expected = np.asarray(case.expected_before_xyz, dtype=np.float64)
@@ -621,14 +631,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                         f"[move_to] env ready ({ep_tag}, {time.perf_counter() - env_started:.1f}s)\n"
                     )
                     sys.stderr.flush()
-                env = runtime_kwargs["env"]
-                adapter = move_to_spec.bind_adapter(env=env)
+                env = runtime_kwargs.get("env") or runtime_kwargs["env_client"]
+                adapter_factory = partial(move_to_spec.bind_adapter, env=env)
                 replay_fn = (
                     partial(move_to_spec.replay_actions, env)
                     if move_to_spec.replay_actions is not None
                     else None
                 )
-                return adapter, env.reset, replay_fn
+                return adapter_factory, env.reset, replay_fn
 
             evaluator = MoveToEvaluator(
                 spec=move_to_spec,
@@ -652,11 +662,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"[move_to] env ready ({time.perf_counter() - env_started:.1f}s)\n"
                 )
                 sys.stderr.flush()
-            env = runtime_kwargs["env"]
-            adapter = move_to_spec.bind_adapter(env=env)
+            env = runtime_kwargs.get("env") or runtime_kwargs["env_client"]
             evaluator = MoveToEvaluator(
                 spec=move_to_spec,
-                adapter=adapter,
+                adapter_factory=partial(move_to_spec.bind_adapter, env=env),
                 reset_fn=env.reset,
                 robot_name=robot_name,
             )

@@ -213,7 +213,73 @@ def test_move_path_sampling_and_measured_feedback(motion, substeps, indices):
     assert env.plans[0][1][3:] == env.pose[3:]
     assert all(u["gripper"] is None for u in env.updates)
     assert result["completed"] and result["final_dist_m"] == pytest.approx(0.1)
-    assert "reached" not in result
+    assert result["reached"] is False and result["move_status"] == "not_reached"
+
+    # When the arm arrives within tolerance, reached and move_status report arrival.
+    env.pose = [0.1, 0.2, 0.9, 1.0, 0.0, 0.0, 0.0]
+    arrived = primitive.move_to(arm="left", xyz=[0.1, 0.2, 0.9], substeps=substeps).data
+    assert arrived["reached"] is True and arrived["move_status"] == "reached"
+    assert arrived["final_dist_m"] == pytest.approx(0.0)
+
+
+def test_move_to_tool_spec_cancellation_feedback_error_and_replay(motion):
+    from robots.robodojo.tool_spec import replay_robodojo_actions
+    from rpent.robots import get_tool_specs
+
+    spec = get_tool_specs("robodojo")["move_to"]
+    assert spec.mode == "planned" and spec.arms == ("left", "right")
+
+    env, primitive = motion
+
+    # Cancellation during waypoint execution preserves receipt without re-raising.
+    def cancel_after_two():
+        if len(env.updates) >= 2:
+            raise ToolCancelled("stop")
+
+    primitive._check_cancelled = cancel_after_two
+    cancelled = primitive.move_to(arm="left", xyz=[0.1, 0.2, 0.9], substeps=5).data
+    assert cancelled["interrupted"] is True and cancelled["stop_reason"] == "cancelled"
+    assert cancelled["executed_steps"] == 2 and cancelled["reached"] is False
+
+    # Post-execution feedback failure preserves the confirmed execution receipt.
+    primitive._check_cancelled = lambda: None
+    calls = 0
+    orig_get_motion_state = env.get_motion_state
+
+    def fail_second_read():
+        nonlocal calls
+        calls += 1
+        if calls >= 2:
+            raise ConnectionError("feedback read lost")
+        return orig_get_motion_state()
+
+    env.get_motion_state = fail_second_read
+    no_fb = primitive.move_to(arm="left", xyz=[0.1, 0.2, 0.9], substeps=2).data
+    assert no_fb["completed"] is True and no_fb["executed_steps"] == 2
+    assert no_fb["feedback_error"] == "feedback read lost" and no_fb["reached"] is False
+
+    # replay_robodojo_actions steps dict payloads and stops early on episode_ended.
+    stepped: list[dict] = []
+
+    class _ReplayEnv:
+        episode_ended = False
+
+        def step(self, action):
+            stepped.append(action)
+            self.episode_ended = len(stepped) >= 2
+
+    replay_robodojo_actions(
+        _ReplayEnv(),
+        [
+            {"format": "robodojo.action.joint", "data": {"left_arm": [float(i)] * 6}}
+            for i in range(3)
+        ],
+    )
+    assert len(stepped) == 2
+    with pytest.raises(ValueError, match="expected 'robodojo.action.\\*'"):
+        replay_robodojo_actions(
+            _ReplayEnv(), [{"format": "libero.action", "data": [0.0] * 7}]
+        )
 
 
 def test_planning_failure_does_not_execute_or_change_orientation(motion):
@@ -223,6 +289,7 @@ def test_planning_failure_does_not_execute_or_change_orientation(motion):
     result = primitive.move_to(arm="right", xyz=[0, 0, 1], quat=quat).data
     assert len(env.plans) == 1 and env.plans[0][1][3:] == quat
     assert not env.updates and result["stop_reason"] == "plan_failed"
+    assert result["reached"] is False and result["move_status"] == "plan_failed"
 
 
 def test_rotation_is_world_z_not_local_axis(motion):

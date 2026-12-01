@@ -456,21 +456,55 @@ def test_export_move_to_cases_handles_robotwin_zero_step_plan_failed_and_reset(
     ]
 
 
-def test_export_move_to_cases_supports_robodojo_dict_actions_and_robot_filter(
+def test_export_move_to_cases_supports_robocasa_robodojo_and_robot_filter(
     tmp_path: Path,
 ) -> None:
     _write_trajectory(
-        tmp_path / "run_libero" / "trajectories" / "lib_ep",
-        task_id="lib_ep",
+        tmp_path / "run_robocasa" / "trajectories" / "rc_ep",
+        task_id="rc_ep",
         arguments={
-            "robot_name": "libero",
-            "suite": "libero_goal_swap",
-            "task": 0,
-            "seed": 0,
+            "robot_name": "robocasa",
+            "task_name": "OpenDrawer",
+            "split": "target",
+            "seed": 3,
         },
-        run_cfg={"recipe_tag": "goal_swap_t0_s0", "task_desc": {}},
-        planners=[{"planner_id": "P1", "tool_calls": []}],
-        actions=[],
+        run_cfg={"recipe_tag": "OpenDrawer_target_s3", "task_desc": {}},
+        planners=[
+            {
+                "planner_id": "P1",
+                "tool_calls": [
+                    _tool_call(
+                        "T1", "move_base", {"forward": 0.1}, raw_data={"ok": True}
+                    ),
+                    _tool_call(
+                        "T2",
+                        "move_to",
+                        {"xyz": [0.2, 0.1, 0.9], "gripper": "hold"},
+                        raw_data={
+                            "ok": False,
+                            "reached": False,
+                            "move_status": "not_reached",
+                            "final_dist": 0.041,
+                        },
+                    ),
+                ],
+            }
+        ],
+        actions=[
+            _action_row(
+                "A1",
+                "T1",
+                fmt="robocasa.action",
+                data=_ndarray([0.0] * 11 + [-1.0]),
+                after_obs={
+                    "observation_id": "O1",
+                    "payload": {
+                        "format": "robocasa.observation",
+                        "data": {"robot0_eef_pos": _ndarray([0.1, 0.0, 0.85])},
+                    },
+                },
+            )
+        ],
     )
     _write_trajectory(
         tmp_path / "run_robodojo" / "trajectories" / "rd_ep",
@@ -481,15 +515,10 @@ def test_export_move_to_cases_supports_robodojo_dict_actions_and_robot_filter(
             "layout": "layout_0",
             "seed": 3,
             "mode": "dev",
+            "env_cfg_type": "default",
+            "random": False,
         },
-        run_cfg={
-            "recipe_tag": "robodojo_bottles_s3",
-            "task_desc": {
-                "task": "put_bottles_into_dustbin",
-                "layout": "layout_0",
-                "mode": "dev",
-            },
-        },
+        run_cfg={"recipe_tag": "robodojo_bottles_s3", "task_desc": {}},
         planners=[
             {
                 "planner_id": "P1",
@@ -501,6 +530,17 @@ def test_export_move_to_cases_supports_robodojo_dict_actions_and_robot_filter(
                         "T2",
                         "move_to",
                         {"arm": "left", "xyz": [0.2, 0.1, 0.8]},
+                        raw_data={
+                            "reached": False,
+                            "move_status": "not_reached",
+                            "interrupted": True,
+                            "stop_reason": "cancelled",
+                        },
+                    ),
+                    _tool_call(
+                        "T3",
+                        "move_to",
+                        {"arm": "right", "xyz": [0.3, -0.1, 0.85]},
                         raw_data={"reached": False, "move_status": "plan_failed"},
                     ),
                 ],
@@ -515,6 +555,19 @@ def test_export_move_to_cases_supports_robodojo_dict_actions_and_robot_filter(
                     "left_arm": _ndarray([0.1, 0.2, 0.3, 0.4, 0.5, 0.6], "float32"),
                     "left_gripper": [0.5],
                 },
+                after_obs={
+                    "observation_id": "O1",
+                    "payload": {
+                        "format": "robodojo.observation",
+                        "data": {
+                            "state": {
+                                "right_ee_pose": _ndarray(
+                                    [0.25, -0.1, 0.8, 1.0, 0.0, 0.0, 0.0]
+                                )
+                            }
+                        },
+                    },
+                },
             )
         ],
     )
@@ -522,14 +575,19 @@ def test_export_move_to_cases_supports_robodojo_dict_actions_and_robot_filter(
     with pytest.raises(ValueError, match="Mixed robots"):
         export_move_to_cases(tmp_path, tmp_path / "mixed.json")
 
-    out = tmp_path / "robodojo_cases.json"
-    doc = export_move_to_cases(tmp_path, out, robot="robodojo")
-    assert doc["robot"] == "robodojo"
-    assert doc["summary"]["trajectories"] == 1
-    assert doc["summary"]["bad_cases"] == 1
-    ep = doc["episodes"]["rd_ep"]
+    rc_doc = export_move_to_cases(tmp_path, tmp_path / "rc.json", robot="robocasa")
+    assert rc_doc["robot"] == "robocasa" and rc_doc["summary"]["bad_cases"] == 1
+    assert rc_doc["cases"][0]["expected_before_xyz"] == pytest.approx([0.1, 0.0, 0.85])
+    assert rc_doc["cases"][0]["source"]["orig_final_dist_m"] == pytest.approx(0.041)
+
+    rd_doc = export_move_to_cases(tmp_path, tmp_path / "rd.json", robot="robodojo")
+    assert rd_doc["robot"] == "robodojo" and rd_doc["summary"]["bad_cases"] == 1
+    assert rd_doc["summary"]["ignored_breakdown"] == {"call_cancelled": 1}
+    assert rd_doc["cases"][0]["expected_before_xyz"] == pytest.approx([0.25, -0.1, 0.8])
+    ep = rd_doc["episodes"]["rd_ep"]
     assert ep["env_config"]["layout"] == "layout_0"
-    assert ep["env_config"]["mode"] == "dev"
+    assert ep["env_config"]["env_cfg_type"] == "default"
+    assert ep["env_config"]["random"] is False
     assert ep["actions"] == [
         {
             "format": "robodojo.action.joint",

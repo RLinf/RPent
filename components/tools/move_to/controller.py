@@ -140,7 +140,10 @@ def _run_servo(
             break
         if adapter.is_done():
             break
-        step_dxyz = np.clip(diff, -step_clip, step_clip)
+        if spec.step_norm == "l2":
+            step_dxyz = diff if dist <= step_clip else (diff / dist) * step_clip
+        else:
+            step_dxyz = np.clip(diff, -step_clip, step_clip)
         step_dyaw = (
             float(np.clip(yaw_err, -yaw_step_clip, yaw_step_clip))
             if control_yaw
@@ -246,7 +249,27 @@ def _run_planned(
     feedback = adapter.execute_path(arm, waypoints, gripper=request.gripper)
     adapter.check_cancelled()
 
-    final_pose = adapter.get_pose(arm)
+    try:
+        final_pose = adapter.get_pose(arm)
+    except Exception as exc:
+        return MoveOutcome(
+            reached=False,
+            status="episode_ended" if feedback.episode_ended else "not_reached",
+            target_xyz=target_xyz.tolist(),
+            final_xyz=None,
+            position_error_m=None,
+            steps_used=feedback.executed_steps,
+            target_quat_wxyz=target_quat.tolist(),
+            waypoints=len(waypoints),
+            arm=arm or None,
+            frame_id=spec.frame_id,
+            error=str(exc),
+            diagnostics={
+                "plan_status": planned.status,
+                "execution": feedback.details,
+                "feedback_error": str(exc),
+            },
+        )
     final_xyz = np.asarray(final_pose.xyz, dtype=np.float64)
     pos_err = float(np.linalg.norm(final_xyz - target_xyz))
     final_quat: list[float] | None = None
@@ -257,7 +280,8 @@ def _run_planned(
         ori_err = quat_angle_rad(unit_final_quat, target_quat)
 
     reached = (
-        feedback.executed_steps == feedback.requested_steps
+        not feedback.failed
+        and feedback.executed_steps == feedback.requested_steps
         and pos_err <= pos_tol
         and (ori_err is None or ori_err <= rot_tol)
     )
@@ -279,6 +303,11 @@ def _run_planned(
         waypoints=len(waypoints),
         arm=arm or None,
         frame_id=spec.frame_id,
+        error=(
+            str(feedback.details["error"])
+            if feedback.failed and feedback.details.get("error") is not None
+            else None
+        ),
         diagnostics={
             "plan_status": planned.status,
             "execution": feedback.details,

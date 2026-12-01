@@ -55,6 +55,8 @@ _SCENE_ARG_KEYS = frozenset(
         "split",
         "layout",
         "mode",
+        "env_cfg_type",
+        "random",
         "max_episode_steps",
     }
 )
@@ -80,6 +82,8 @@ def classify_move_to_call(
         return "ignored", "missing_raw_result"
 
     move_status = raw.get("move_status")
+    if raw.get("interrupted") is True or raw.get("stop_reason") == "cancelled":
+        return "ignored", "call_cancelled"
     if move_status == "episode_ended":
         return "ignored", "episode_ended"
     if call_status == "failed" or raw.get("error") is not None:
@@ -166,6 +170,11 @@ def _extract_before_xyz(
         key = f"{arm}_eef_pose" if arm else "left_eef_pose"
         if key in robot_state:
             return _inline_xyz(root, robot_state[key])
+    state = data.get("state")
+    if isinstance(state, dict):
+        key = f"{arm}_ee_pose" if arm else "left_ee_pose"
+        if key in state:
+            return _inline_xyz(root, state[key])
     for key in ("robot0_eef_pos", "robot0_base_to_eef_pos"):
         if key in data:
             return _inline_xyz(root, data[key])
@@ -384,7 +393,11 @@ def export_move_to_cases(
                     "call_status": call.get("status"),
                     "orig_status": reason,
                     "orig_reached": raw_dict.get("reached"),
-                    "orig_final_dist_m": raw_dict.get("final_dist_m"),
+                    "orig_final_dist_m": (
+                        raw_dict["final_dist_m"]
+                        if "final_dist_m" in raw_dict
+                        else raw_dict.get("final_dist")
+                    ),
                     "orig_error": raw_dict.get("error"),
                 },
                 "tags": tags,

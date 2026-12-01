@@ -50,6 +50,7 @@ class FakeServoAdapter:
         self.done_after = done_after
         self.steps = 0
         self.orientation_reads = 0
+        self.step_dxyzs: list[np.ndarray] = []
 
     def get_position(self) -> np.ndarray:
         return self.xyz.copy()
@@ -73,6 +74,7 @@ class FakeServoAdapter:
     ) -> None:
         del gripper
         self.steps += 1
+        self.step_dxyzs.append(step_dxyz.copy())
         self.xyz += np.clip(step_dxyz / action_scale, -1.0, 1.0) * action_scale
         if step_dyaw is not None:
             self.yaw += (
@@ -97,6 +99,7 @@ class FakePlannedAdapter:
         plan_status: str = "Success",
         plan_length: int = 20,
         end_after: int | None = None,
+        failed: bool = False,
     ) -> None:
         self.pose = Pose(
             xyz=np.array([0.0, 0.0, 0.5]),
@@ -106,6 +109,7 @@ class FakePlannedAdapter:
         self.plan_status = plan_status
         self.plan_length = plan_length
         self.end_after = end_after
+        self.failed = failed
         self.planned_targets: list[tuple[str, np.ndarray]] = []
         self.executed_waypoints: list[np.ndarray] = []
 
@@ -139,11 +143,15 @@ class FakePlannedAdapter:
             if self.end_after is not None
             else len(waypoints)
         )
+        details: dict[str, object] = {"executed_actions": executed}
+        if self.failed:
+            details["error"] = "sync lost"
         return ExecutionFeedback(
             requested_steps=len(waypoints),
             executed_steps=executed,
             episode_ended=self.end_after is not None,
-            details={"executed_actions": executed},
+            failed=self.failed,
+            details=details,
         )
 
     def check_cancelled(self) -> None:
@@ -209,6 +217,17 @@ def test_servo_converges_and_reports_unfinished_outcomes() -> None:
     assert pre_ended.reached is False and pre_ended.status == "episode_ended"
     assert pre_ended.steps_used == 0 and already_done.steps == 0
 
+    # L2 step norm caps Euclidean step length along diagonals instead of per-axis.
+    l2_adapter = FakeServoAdapter()
+    run_move_to(
+        MoveToSpec(mode="servo", step_norm="l2", step_clip_m=0.02),
+        l2_adapter,
+        MoveRequest(xyz=[0.3, 0.4, 0.0], max_steps=1),
+    )
+    assert float(np.linalg.norm(l2_adapter.step_dxyzs[0])) == pytest.approx(
+        0.02, abs=1e-9
+    )
+
 
 def test_planned_executes_downsampled_path_and_checks_arrival() -> None:
     spec = MoveToSpec(
@@ -244,6 +263,14 @@ def test_planned_executes_downsampled_path_and_checks_arrival() -> None:
     )
     assert ended.steps_used == 2
     assert ended.reached is False and ended.status == "episode_ended"
+
+    failed_exec = run_move_to(
+        spec,
+        FakePlannedAdapter(failed=True),
+        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left"),
+    )
+    assert failed_exec.reached is False and failed_exec.status == "not_reached"
+    assert failed_exec.error == "sync lost"
 
 
 def test_planned_plan_failed_is_json_safe() -> None:

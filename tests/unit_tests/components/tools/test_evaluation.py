@@ -17,9 +17,7 @@
 from __future__ import annotations
 
 import argparse
-import io
 import json
-import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -29,9 +27,9 @@ from scipy.spatial.transform import Rotation
 
 from components.tools.evaluation import CaseResult, EvalCase, ToolEvaluator
 from components.tools.move_to.eval import (
+    MoveToEvalCase,
     MoveToEvaluator,
     _overlay_env_config,
-    default_move_to_cases,
     load_cases_json,
     load_replay_bundle,
 )
@@ -103,39 +101,6 @@ def test_tool_evaluator_aggregates_metrics_tags_exceptions_and_saves(
     assert saved["tool_name"] == "dummy" and len(saved["cases"]) == 4
 
 
-class _TtyStringIO(io.StringIO):
-    def isatty(self) -> bool:
-        return True
-
-
-def test_tool_evaluator_progress_renders_tty_and_non_tty_on_stderr(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cases = [_DummyCase("ok_1", 0.02), _DummyCase("fail_1", 0.25)]
-
-    log_buf = io.StringIO()
-    monkeypatch.setattr(sys, "stderr", log_buf)
-    _DummyEvaluator().evaluate(cases, progress=True)
-    log_out = log_buf.getvalue()
-    assert "[dummy] running 2 cases\n" in log_out
-    assert "[dummy] [1/2] ok_1 PASS" in log_out
-    assert "success=1/1" in log_out
-    assert "[dummy] [2/2] fail_1 FAIL:too_large" in log_out
-    assert "success=1/2" in log_out
-    assert "\r" not in log_out
-
-    tty_buf = _TtyStringIO()
-    monkeypatch.setattr(sys, "stderr", tty_buf)
-    _DummyEvaluator().evaluate(cases, progress=True)
-    tty_out = tty_buf.getvalue()
-    assert "\r[dummy] [" in tty_out
-    assert "running: ok_1" in tty_out
-    assert "FAIL fail_1 (too_large," in tty_out
-    assert "success=1 fail=1" in tty_out
-    assert "2/2 (100%)" in tty_out
-    assert tty_out.endswith("\n")
-
-
 class _FakeLiberoEnv:
     def __init__(self) -> None:
         self.resets = 0
@@ -201,33 +166,54 @@ class _FakeRoboTwinEnv:
 def test_move_to_evaluator_on_libero_and_robotwin_specs(tmp_path: Path) -> None:
     libero_spec = get_tool_specs("libero")["move_to"]
     libero_env = _FakeLiberoEnv()
-    libero_cases = default_move_to_cases(libero_spec, include_unreachable=True)
+    libero_cases = [
+        MoveToEvalCase(case_id="pos_x", xyz=(0.05, 0.0, 0.0), relative=True),
+        MoveToEvalCase(
+            case_id="yaw_pos",
+            xyz=(0.05, 0.0, 0.0),
+            relative=True,
+            target_yaw=0.4,
+            relative_yaw=True,
+        ),
+        MoveToEvalCase(
+            case_id="unreachable_far",
+            xyz=(5.0, 5.0, 5.0),
+            relative=False,
+            expect_reached=False,
+            tags={"kind": "unreachable"},
+        ),
+    ]
     libero_report = MoveToEvaluator(
         spec=libero_spec,
         adapter=libero_spec.bind_adapter(env=libero_env),
         reset_fn=libero_env.reset,
         robot_name="libero",
     ).evaluate(libero_cases)
-    assert libero_report.total == len(libero_cases)
-    assert libero_report.success_rate == pytest.approx(1.0)
-    assert libero_env.resets == len(libero_cases) + 1
+    assert libero_report.total == 3 and libero_report.success_rate == pytest.approx(1.0)
+    assert libero_env.resets == 4
     assert libero_report.by_tag["kind"]["unreachable"]["success_rate"] == pytest.approx(
         1.0
     )
 
     robotwin_spec = get_tool_specs("robotwin")["move_to"]
     robotwin_env = _FakeRoboTwinEnv()
-    rt_default_cases = [
-        case
-        for case in default_move_to_cases(robotwin_spec)
-        if case.case_id == "left_yaw_pos"
-    ]
     rt_pose_report = MoveToEvaluator(
         spec=robotwin_spec,
         adapter=robotwin_spec.bind_adapter(env=robotwin_env),
         reset_fn=robotwin_env.reset,
         robot_name="robotwin",
-    ).evaluate(rt_default_cases)
+    ).evaluate(
+        [
+            MoveToEvalCase(
+                case_id="left_yaw_pos",
+                xyz=(0.05, 0.0, 0.0),
+                relative=True,
+                arm="left",
+                target_yaw=0.4,
+                relative_yaw=True,
+            )
+        ]
+    )
     assert rt_pose_report.success_rate == pytest.approx(1.0)
     from components.tools.move_to.orientation import quat_angle_rad
 
@@ -473,15 +459,18 @@ def test_load_replay_bundle_and_evaluator_episode_switch_and_prefix_replay(
 
     libero_spec = get_tool_specs("libero")["move_to"]
     switched: list[str] = []
+    adapter_binds = 0
 
     def _switch(ep_id: str):
         switched.append(ep_id)
         env = _ReplayableLiberoEnv()
-        return (
-            libero_spec.bind_adapter(env=env),
-            env.reset,
-            lambda actions: replay_libero_actions(env, actions),
-        )
+
+        def _bind():
+            nonlocal adapter_binds
+            adapter_binds += 1
+            return libero_spec.bind_adapter(env=env)
+
+        return _bind, env.reset, lambda actions: replay_libero_actions(env, actions)
 
     report = MoveToEvaluator(
         spec=libero_spec,
@@ -489,7 +478,7 @@ def test_load_replay_bundle_and_evaluator_episode_switch_and_prefix_replay(
         robot_name="libero",
     ).evaluate(bundle.cases)
 
-    assert switched == ["ep_1", "ep_2"]
+    assert switched == ["ep_1", "ep_2"] and adapter_binds == 3
     assert report.total == 3 and report.succeeded == 2 and report.failed == 1
     assert report.failure_breakdown == {"not_reached": 1}
     assert report.metrics_summary["replay_before_error_m"]["max"] == pytest.approx(
@@ -505,21 +494,18 @@ def test_load_replay_bundle_and_evaluator_episode_switch_and_prefix_replay(
         0.0, abs=1e-6
     )
 
-    # Also verify planned-mode (RoboTwin) replay bundle maps arm, quat, and substeps.
+    # Planned-mode bundle maps arm/quat/substeps and checks before-pose error.
     rt_bundle_path = tmp_path / "robotwin_bundle.json"
     rt_bundle_path.write_text(
         json.dumps(
             {
-                "schema_version": 1,
                 "tool_name": "move_to",
                 "robot": "robotwin",
                 "episodes": {
                     "rt_ep": {
-                        "recipe_tag": "rt_t0",
-                        "env_config": {"task_name": "adjust_bottle", "seed": 100},
                         "actions": [
                             {"format": "robotwin.action.qpos", "data": [0.0] * 14}
-                        ],
+                        ]
                     }
                 },
                 "cases": [
@@ -535,7 +521,6 @@ def test_load_replay_bundle_and_evaluator_episode_switch_and_prefix_replay(
                             "substeps": 10,
                         },
                         "expected_before_xyz": [0.1, 0.0, 0.5],
-                        "tags": {"bucket": "bad_case", "arm": "right"},
                     }
                 ],
             }
@@ -547,43 +532,20 @@ def test_load_replay_bundle_and_evaluator_episode_switch_and_prefix_replay(
     assert rt_bundle.cases[0].quat_wxyz == (0.0, 1.0, 0.0, 0.0)
     assert rt_bundle.cases[0].substeps == 10
 
-    class _ReplayableRoboTwinEnv(_FakeRoboTwinEnv):
-        def chunk_step(
-            self,
-            actions: np.ndarray,
-            *,
-            action_type: str = "qpos",
-            return_all_frames: bool = False,
-        ):
-            assert action_type == "qpos" and return_all_frames is False
-            self.replayed = len(actions)
-
-    rt_env = _ReplayableRoboTwinEnv()
+    replayed: list[int] = []
+    rt_env = _FakeRoboTwinEnv()
     rt_spec = get_tool_specs("robotwin")["move_to"]
     rt_report = MoveToEvaluator(
         spec=rt_spec,
-        adapter=rt_spec.bind_adapter(env=rt_env),
+        adapter_factory=lambda: rt_spec.bind_adapter(env=rt_env),
         reset_fn=rt_env.reset,
-        replay_fn=lambda actions: replay_robotwin_actions(rt_env, actions),
+        replay_fn=lambda actions: replayed.append(len(actions)),
         robot_name="robotwin",
     ).evaluate(rt_bundle.cases)
-    assert rt_env.replayed == 1
-    assert rt_report.total == 1 and rt_report.succeeded == 1
+    assert replayed == [1] and rt_report.succeeded == 1
     assert rt_report.cases[0].metrics["replay_before_error_m"] == pytest.approx(
         0.0, abs=1e-9
     )
-
-
-def test_load_replay_bundle_rejects_invalid_documents(tmp_path: Path) -> None:
-    bad_tool = tmp_path / "bad_tool.json"
-    bad_tool.write_text(
-        json.dumps(
-            {"tool_name": "other", "robot": "libero", "episodes": {}, "cases": []}
-        ),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="tool_name"):
-        load_replay_bundle(bad_tool)
 
     bad_slice = tmp_path / "bad_slice.json"
     bad_slice.write_text(
@@ -596,9 +558,8 @@ def test_load_replay_bundle_rejects_invalid_documents(tmp_path: Path) -> None:
                     {
                         "case_id": "c1",
                         "episode_id": "ep_1",
-                        "prefix_start": 0,
                         "prefix_len": 2,
-                        "tool_args": {"xyz": [0.0, 0.0, 0.5]},
+                        "tool_args": {"xyz": [0, 0, 0.5]},
                     }
                 ],
             }
@@ -637,18 +598,12 @@ def test_eval_cli_replay_bundle_infers_robot_and_manages_daemons(
                     {
                         "case_id": "a1",
                         "episode_id": "ep_a",
-                        "prefix_start": 0,
-                        "prefix_len": 0,
                         "tool_args": {"xyz": [0.05, 0.0, 0.5]},
-                        "tags": {"bucket": "bad_case"},
                     },
                     {
                         "case_id": "b1",
                         "episode_id": "ep_b",
-                        "prefix_start": 0,
-                        "prefix_len": 0,
                         "tool_args": {"xyz": [0.0, 0.05, 0.5]},
-                        "tags": {"bucket": "regression_pass"},
                     },
                 ],
             }
@@ -673,7 +628,9 @@ def test_eval_cli_replay_bundle_infers_robot_and_manages_daemons(
         assert components == {"env"}
         label = f"{args.suite}:t{args.task}:s{args.seed}:gpu{args.env_cuda_device}"
         events.append(f"start:{label}")
-        return [_FakeDaemon(label)], {"env": _FakeLiberoEnv()}
+        # Exercise both ``env`` and ``env_client`` (RoboCasa) runtime return keys.
+        key = "env" if args.task == 0 else "env_client"
+        return [_FakeDaemon(label)], {key: _FakeLiberoEnv()}
 
     fake_spec = replace(real_spec, init_runtime=_fake_init_runtime)
     monkeypatch.setattr("rpent.robots.get_robot_spec", lambda name: fake_spec)

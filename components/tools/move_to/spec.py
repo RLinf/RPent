@@ -25,6 +25,7 @@ import numpy as np
 MoveMode = Literal["servo", "planned"]
 QuatOrder = Literal["wxyz", "xyzw"]
 OrientationMode = Literal["none", "yaw", "quat"]
+StepNorm = Literal["linf", "l2"]
 MoveStatus = Literal[
     "reached",
     "not_reached",
@@ -58,6 +59,7 @@ class ExecutionFeedback:
     requested_steps: int
     executed_steps: int
     episode_ended: bool = False
+    failed: bool = False
     details: dict[str, Any] = field(default_factory=dict)
 
 
@@ -178,6 +180,7 @@ class MoveToSpec:
     # Servo defaults
     max_steps: int = 80
     step_clip_m: float = 0.025
+    step_norm: StepNorm = "linf"
     yaw_step_clip_rad: float = 0.1
     action_scale: float = 0.05
     yaw_action_scale: float = 0.10
