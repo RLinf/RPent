@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -106,6 +106,24 @@ def bind_move_to_adapter(
     )
 
 
+def replay_libero_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
+    """Replay recorded ``libero.action`` entries via batched ``chunk_step``."""
+    if not actions:
+        return
+    vectors: list[np.ndarray] = []
+    for item in actions:
+        fmt = item.get("format")
+        if fmt != "libero.action":
+            raise ValueError(f"expected 'libero.action', got {fmt!r}")
+        vectors.append(np.asarray(item["data"], dtype=np.float32))
+    batch_size = 64
+    for start in range(0, len(vectors), batch_size):
+        if env.terminated or env.truncated:
+            break
+        batch = np.stack(vectors[start : start + batch_size], axis=0)
+        env.chunk_step(batch, return_all_frames=False)
+
+
 LIBERO_MOVE_TO_SPEC = MoveToSpec(
     mode="servo",
     arms=(),
@@ -120,6 +138,7 @@ LIBERO_MOVE_TO_SPEC = MoveToSpec(
     action_scale=0.05,
     yaw_action_scale=0.10,
     bind_adapter=bind_move_to_adapter,
+    replay_actions=replay_libero_actions,
 )
 
 

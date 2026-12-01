@@ -183,5 +183,6 @@ class MoveToSpec:
     yaw_action_scale: float = 0.10
     # Planned defaults
     substeps: int = 25
-    # Runtime adapter factory bound by each robot's ``tool_spec.py``.
+    # Runtime hooks bound by each robot's ``tool_spec.py``.
     bind_adapter: Callable[..., ServoMotionAdapter | PlannedMotionAdapter] | None = None
+    replay_actions: Callable[[Any, Sequence[dict[str, Any]]], None] | None = None
