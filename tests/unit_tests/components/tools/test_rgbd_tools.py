@@ -169,6 +169,9 @@ def test_segment_rejects_combined_or_empty_prompts_before_observation(
     )
     result = tool.segment(camera="overhead", **prompts).data
     assert result["status"] == "error" and "exactly one" in result["error"]
+    frame = _obs("overhead")
+    with pytest.raises(ValueError, match="Supply exactly one of prompt or point"):
+        tool.segment_observation(frame, frame.png_bytes(), tag="test", **prompts)
 
 
 @pytest.mark.parametrize(

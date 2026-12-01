@@ -211,6 +211,7 @@ def run_case(
     robot: str,
     robot_argv: list[str],
     output_dir: Path,
+    python: str = sys.executable,
     action_tool: str | None = None,
     action_count_field: str | None = None,
     tool_args: dict[str, dict[str, Any]] | None = None,
@@ -253,7 +254,7 @@ def run_case(
     repo_root = Path(__file__).resolve().parents[2]
     completed = subprocess.run(
         [
-            sys.executable,
+            python,
             "-m",
             "tests.e2e_tests.runner",
             str(output_dir),
