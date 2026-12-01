@@ -338,17 +338,17 @@ def test_circle_accepts_an_arc_exactly_at_the_default_threshold():
 @pytest.mark.parametrize(
     ("view", "arc_deg", "expected_warning"),
     [
-        ("clipped_rim", 360, "circular_boundary_at_image_border"),
+        ("clipped_rim", 360, None),
+        ("clipped_rim_missing_edge_depth", 360, None),
+        ("clipped_rim_inset_mask", 360, None),
         ("depth_gap", 224, "insufficient_circle_angular_coverage"),
         ("depth_gap", 226, None),
         ("clipped_handle", 360, None),
     ],
 )
-def test_rim_center_checks_arc_coverage_and_image_clipping(
-    tmp_path, view, arc_deg, expected_warning
-):
+def test_rim_center_checks_arc_coverage(tmp_path, view, arc_deg, expected_warning):
     rows, cols = np.indices((335, 380))
-    cx, cy = 159 if view == "clipped_rim" else 187, 167
+    cx, cy = 135 if view.startswith("clipped_rim") else 187, 167
     x, y = cols - cx, rows - cy
     radius = np.hypot(x, y)
     mask = radius <= 160
@@ -356,13 +356,14 @@ def test_rim_center_checks_arc_coverage_and_image_clipping(
     if view == "depth_gap":
         angle = np.abs(np.rad2deg(np.arctan2(y, x)))
         height[mask & (radius > 125) & (angle > arc_deg / 2)] = np.nan
-    else:
-        if view == "clipped_handle":
-            handle = (abs(y) <= 4) & (x < 0) & ~mask
-            mask |= handle
-            height[handle] = 0.045
-        # Depth alone cannot tell whether the part at the image edge is the rim.
+    elif view == "clipped_handle":
+        handle = (abs(y) <= 4) & (x < 0) & ~mask
+        mask |= handle
+        height[handle] = 0.045
+    elif view == "clipped_rim_missing_edge_depth":
         height[:, 0] = np.nan
+    elif view == "clipped_rim_inset_mask":
+        mask[:, 0] = False
     pose = np.diag([1.0, -1.0, -1.0, 1.0])
     pose[2, 3] = 1.0
     obs = GeometryObservation(
@@ -387,28 +388,28 @@ def test_rim_center_checks_arc_coverage_and_image_clipping(
     if expected_warning is None:
         assert out["status"] == "usable"
         np.testing.assert_allclose(rim["value"], [0, 0, 0.08], atol=0.0005)
-    else:
-        assert out["status"] == "insufficient_evidence"
-        assert out["missing_geometry"] == ["ring_center"]
-        assert "value" not in rim
-        assert expected_warning in rim["warnings"]
+        return
 
-    if view == "clipped_rim":
-        # Older cached artifacts kept rejected coordinates in value. Replay must hide them.
-        artifact = out["geometry_artifact"]
-        record = state.load(artifact, step=0)
-        rejected = record["geometry"]["ring_center"]
-        assert rejected["value"] is None
-        rejected.update(
-            value=rejected["quality"].pop("candidate_parameters")["center"],
-            reason=None,
-            evidence_status="inferred",
-        )
-        record.update(status="warning", found=True, evidence_status="inferred")
-        del record["missing_geometry"], record["reason"]
-        state.save(artifact, record, step=0)
-        assert measure() == out
-        assert state.load(artifact, step=0) == record
+    assert out["status"] == "insufficient_evidence"
+    assert out["missing_geometry"] == ["ring_center"]
+    assert "value" not in rim
+    assert expected_warning in rim["warnings"]
+
+    # Replay must hide rejected coordinates stored as values by older versions.
+    artifact = out["geometry_artifact"]
+    record = state.load(artifact, step=0)
+    rejected = record["geometry"]["ring_center"]
+    assert rejected["value"] is None
+    rejected.update(
+        value=rejected["quality"].pop("candidate_parameters")["center"],
+        reason=None,
+        evidence_status="inferred",
+    )
+    record.update(status="warning", found=True, evidence_status="inferred")
+    del record["missing_geometry"], record["reason"]
+    state.save(artifact, record, step=0)
+    assert measure() == out
+    assert state.load(artifact, step=0) == record
 
 
 def test_square_outline_does_not_supply_a_rim_center():

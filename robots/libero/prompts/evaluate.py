@@ -69,8 +69,8 @@ GEOMETRY_TOOL = """For `geometry`, use `query` to describe the whole object,
 including distinguishing appearance or spatial relations. Give SAM3 a short object_prompt
 with a common object name and useful shape or color. Omit "black" from object_prompt.
 Use camera="agentview" and the recorded step. Geometry fits use only that frame.
-Request ring_center at lip height when the upper circular rim fits inside the image.
-Some rim depth may be missing.
+Request ring_center for the center of the upper circular rim at lip height.
+The fit can use a partial rim with enough measured depth.
     `geometry({"query":"blue cup left of the plate","object_prompt":"blue cup","camera":"agentview","step":0,"required_geometry":["ring_center"]})`
 In the returned overlay, check that the highlighted object matches the full query,
 including its appearance and spatial relations. If the match is wrong or unclear,

@@ -104,9 +104,9 @@ class GeometryTool:
         A single SAM3 text mask is used directly. With several masks, a Molmo
         point on the original image selects a unique hit, or the tool uses the
         highest score with an object-selection warning. With no text masks,
-        SAM3 segments from the Molmo point. The rim must fit inside the image.
-        By default its measured boundary must span at least 225 degrees. An accepted
-        fit returns the center at lip height as a world-frame [x, y, z] in metres.
+        SAM3 segments from the Molmo point. The fit can use part of a rim, with
+        a measured arc of at least 225 degrees by default. An accepted fit
+        returns the center at lip height as a world-frame [x, y, z] in metres.
         Before using a center, confirm that the highlighted object in the overlay
         matches the query's appearance and spatial relations. If the match is
         wrong or unclear, discard the coordinates and locate the target again.

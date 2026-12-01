@@ -30,7 +30,7 @@
 测量口沿圆心
 ~~~~~~~~~~~~
 
-将 ``required_geometry`` 设为 ``["ring_center"]``。圆心位于口沿所在的平面。整个口沿应在画面内。默认要求落在拟合圆周上的有效深度点覆盖至少 225°，杯内或盘内可以没有深度。若需要凹盘的承托面高度，可用 ``back_project`` 在盘面上取点。
+将 ``required_geometry`` 设为 ``["ring_center"]``。圆心位于口沿所在的平面。口沿部分出画或缺少深度时，工具可以用测到的圆弧拟合。默认要求落在拟合圆周上的有效深度点覆盖至少 225°，杯内或盘内可以没有深度。若需要凹盘的承托面高度，可用 ``back_project`` 在盘面上取点。
 
 口沿圆心测量结果
 ~~~~~~~~~~~~~~~~
@@ -56,7 +56,7 @@ LIBERO 默认仍使用自身的 ``back_project`` 和 ``segment``。加入 ``--rg
    {"camera": "agentview", "step": 0, "query": "the white cup on the plate",
     "object_prompt": "white cup", "required_geometry": ["ring_center"]}
 
-使用圆心前，先核对返回的叠加图中高亮的物体。拟合通过时返回 ``usable``。如果无法唯一确定目标，但选中的物体通过了拟合检查，则返回 ``warning``。部分口沿超出画面或拟合未通过质量检查时，工具返回 ``insufficient_evidence`` 并说明原因，结果中没有圆心坐标。
+使用圆心前，先核对返回的叠加图中高亮的物体。拟合通过后，选物有歧义时返回 ``warning``\ ，否则返回 ``usable``。拟合未通过质量检查时，工具返回 ``insufficient_evidence`` 并说明原因，结果中没有圆心坐标。
 
 为机器人接入工具
 ----------------
