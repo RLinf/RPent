@@ -113,7 +113,7 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 动作模型部署与任务运行
 ----------------------
 
-公共动作模型参数、GPU 选择及兼容别名统一见 :doc:`cli`。独立 worker 的 ``--help`` 列出其自身不带模型前缀的参数，例如 ``--config`` 和 ``--predict-future``。
+公共动作模型参数、GPU 选择及兼容别名统一见 :doc:`cli`。独立 worker 的 ``--help`` 列出其自身不带模型前缀的参数，例如 ``--config`` 和 ``--predict-future``。RoboTwin 上的 UniWAM 部署见 :doc:`../simulators/robotwin` 中的 :ref:`uniwam-backend`。
 
 独立部署模型服务
 ~~~~~~~~~~~~~~~~
@@ -130,7 +130,7 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 
 checkpoint 目录包含 ``Cosmos-Policy-LIBERO-Predict2-2B.pt``、``libero_dataset_statistics.json`` 和 ``libero_t5_embeddings.pkl``。可用 ``--dataset-stats``、``--text-embeddings`` 覆盖辅助路径。默认使用 5 步动作去噪、seed 1，每次预测 16 个动作，不生成未来状态和价值。``--cached-instructions-only`` 拒绝未缓存指令，否则由官方运行时处理未缓存文字。``--predict-future`` 可开启可选输出，但 RPent 尚不利用这些输出规划。
 
-在已准备好的 Fast-WAM 环境中启动。LIBERO worker 的模型环境需要安装 RLinf ``release/v0.4`` 的 Fast-WAM 接入，以及其 ``requirements/install.sh`` 指定的 Fast-WAM 版本（已验证版本为 ``45d8e1458921d83f8ad6cf9ce993d371208dabd0``）。在 RLinf 仓库执行 ``bash requirements/install.sh embodied --model fastwam`` 配套安装；其他 Fast-WAM 版本的 VAE 接口可能不兼容。RLinf 的该策略尚不支持 RoboTwin 的三相机/qpos14 接口，因此 RoboTwin 保留官方 Fast-WAM 推理路径。
+在已准备好的 Fast-WAM 环境中启动。LIBERO worker 的模型环境需要安装 RLinf ``release/v0.4`` 的 Fast-WAM 接入，以及其 ``requirements/install.sh`` 指定的 Fast-WAM 版本（已验证版本为 ``45d8e1458921d83f8ad6cf9ce993d371208dabd0``）。在 RLinf 仓库执行 ``bash requirements/install.sh embodied --model fastwam`` 配套安装；其他 Fast-WAM 版本的 VAE 接口可能不兼容。RLinf 的策略封装尚不支持 RoboTwin 的三相机与 qpos14 接口，因此 RoboTwin 保留官方 Fast-WAM 推理路径。
 
 .. code-block:: bash
 

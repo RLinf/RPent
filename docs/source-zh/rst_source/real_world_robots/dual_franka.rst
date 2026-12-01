@@ -23,14 +23,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
      --venv .venv-dual-franka-real
    source .venv-dual-franka-real/bin/activate
 
-
-下载 Python 依赖较慢时，可在执行该安装命令前设置 `清华 PyPI 镜像 <https://mirrors.tuna.tsinghua.edu.cn/help/pypi/>`_\ （其他镜像与 CUDA 后端选项见 :doc:`../get_started/installation`）：
-
-.. code-block:: bash
-
-   export UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-
-镜像只替换 Python 包索引，不代理 Git 仓库、直接下载链接或模型权重。
+PyPI 镜像与 CUDA 后端选项见 :doc:`../get_started/installation`。
 
 连接机械臂前，请核对 libfranka 与机器人固件的兼容性。标定状态读取程序还需要 libfranka 开发库，见下文的标定步骤。
 
@@ -239,14 +232,7 @@ VLA 配置
 
 .. warning::
 
-	该 checkpoint 仅在我们的内部测试环境（机器人位姿、相机、工作空间布局和物体）上训练，切换到不同的环境时预计表现会较差。若要部署到你自己的机器上，请使用 RLinf 采集示教数据并微调你自己的 checkpoint，参见 `RLinf 双臂 Franka 指南 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/dual_franka.html>`_ （采集 GELLO 示教数据、转换为 tcp_rot6d、运行 SFT，然后部署）。
-
-.. _dual-franka-codex-isolation:
-
-Codex 配置
-----------------
-
-使用 Codex 时，先按\ :ref:`planner-codex-isolation`\ 配置独立的运行目录并登录。
+	该 checkpoint 仅在我们的内部测试环境（机器人位姿、相机、工作空间布局和物体）上训练，切换到不同的环境时预计表现会较差。若要部署到你自己的机器上，请使用 RLinf 采集示教数据并微调你自己的 checkpoint，参见 `RLinf 双臂 Franka 指南 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/dual_franka.html>`_\ （采集 GELLO 示教数据、转换为 tcp_rot6d、运行 SFT，然后部署）。
 
 启动双节点 Ray 集群
 --------------------

@@ -378,22 +378,9 @@ These session settings do not modify global configuration.
 Configure Planner Limits
 ------------------------
 
-Common settings are listed below; see :doc:`cli` for all options:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 35 65
-
-   * - Option
-     - Purpose
-   * - ``--max-turns``
-     - RPent tool-call budget for the whole task, default ``100``. Follow-up messages and interrupts do not reset it.
-   * - ``--planner-timeout-s``
-     - Wall-clock timeout in seconds for online planner runs (interactive API/Claude terminal sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``.
-   * - ``--max-tokens``
-     - ``api`` only: token limit per response, default ``8192``.
-   * - ``--reasoning-effort``
-     - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. API defaults to ``high``; others to ``none``.
+Control online planner budgets with ``--max-turns``, ``--planner-timeout-s``,
+``--max-tokens`` (``api`` only), and ``--reasoning-effort``; see :doc:`cli` for
+defaults and environment-variable fallbacks.
 
 Gemini CLI supports reasoning levels up to ``high``; OpenCode uses the selected
 model's advertised levels. For these two backends, ``none`` keeps the CLI configuration.

@@ -87,12 +87,7 @@ RoboTwin 要求 Python 3.11。宿主机需预先具备兼容的 CUDA toolkit/NVC
    ./rpent-install.sh install robot-robotwin --venv .venv-robotwin
    source .venv-robotwin/bin/activate
 
-国内网络可通过 ``--index-url`` 指定 PyPI 镜像（更多镜像与 CUDA 后端参数见 :doc:`../get_started/installation`）：
-
-.. code-block:: bash
-
-   ./rpent-install.sh install robot-robotwin --venv .venv-robotwin \
-     --index-url https://mirrors.aliyun.com/pypi/simple
+PyPI 镜像（``--index-url``）与 CUDA 后端参数见 :doc:`../get_started/installation`。
 
 .. note::
 
@@ -120,13 +115,14 @@ RoboTwin 要求 Python 3.11。宿主机需预先具备兼容的 CUDA toolkit/NVC
 
 .. code-block:: bash
 
-   # 国内用户可设置 HF_ENDPOINT=https://hf-mirror.com
    hf download RLinf/LingBot-VLA-RoboTwin-EEF-ckpt1500 \
       --revision e727b46cd220b66981ea4d2fd9ba84adc189e2cc \
       --local-dir /path/to/LingBot-VLA-RoboTwin-EEF-ckpt1500
    export LINGBOT_MODEL_PATH=/path/to/LingBot-VLA-RoboTwin-EEF-ckpt1500
 
 模型目录中已经包含 RoboTwin 的默认机器人配置。
+
+.. _uniwam-backend:
 
 UniWAM 后端
 ~~~~~~~~~~~~~~
@@ -174,7 +170,7 @@ checkpoint 的 ``config.json`` 中，``flow_source.mode`` 为 ``history``，``hi
 Fast-WAM 配置
 ~~~~~~~~~~~~~
 
-按 :doc:`../development/add_action_model` 准备 RoboTwin Fast-WAM worker。它使用头部及左右腕部 RGB、原生关节目标，输出 qpos14 动作块。通过 ``--am-backend fast-wam`` 选择该模型，无需 LingBot 权重。在仿真环境中运行：
+按 :ref:`action-model-deployment` 准备 RoboTwin Fast-WAM worker。它使用头部及左右腕部 RGB、原生关节目标，输出 qpos14 动作块。通过 ``--am-backend fast-wam`` 选择该模型，无需 LingBot 权重。在仿真环境中运行：
 
 .. code-block:: bash
 
@@ -192,8 +188,7 @@ Fast-WAM 配置
 
 .. code-block:: bash
 
-   # 国内用户可设置 HF_ENDPOINT=https://hf-mirror.com,
-   # 因为下面的命令运行过程中会下载相关的memory数据
+   # 国内用户可设置 HF_ENDPOINT=https://hf-mirror.com（运行过程中会下载记忆数据）
    rpent --robot robotwin \
       --task-name beat_block_hammer \
       --seed 100000 \

@@ -90,13 +90,7 @@ to run the RLinf installer or clone RoboTwin separately:
    ./rpent-install.sh install robot-robotwin --venv .venv-robotwin
    source .venv-robotwin/bin/activate
 
-For networks closer to Chinese PyPI mirrors, pass ``--index-url`` (see
-:doc:`../get_started/installation` for mirror and CUDA backend options):
-
-.. code-block:: bash
-
-   ./rpent-install.sh install robot-robotwin --venv .venv-robotwin \
-     --index-url https://mirrors.aliyun.com/pypi/simple
+See :doc:`../get_started/installation` for PyPI mirror (``--index-url``) and CUDA backend options.
 
 .. note::
 
@@ -128,13 +122,14 @@ Download the LingBot checkpoint and set its location:
 
 .. code-block:: bash
 
-   # add HF_ENDPOINT=https://hf-mirror.com for mainland China users
    hf download RLinf/LingBot-VLA-RoboTwin-EEF-ckpt1500 \
       --revision e727b46cd220b66981ea4d2fd9ba84adc189e2cc \
       --local-dir /path/to/LingBot-VLA-RoboTwin-EEF-ckpt1500
    export LINGBOT_MODEL_PATH=/path/to/LingBot-VLA-RoboTwin-EEF-ckpt1500
 
 The checkpoint includes the default RoboTwin robot configuration.
+
+.. _uniwam-backend:
 
 UniWAM Backend
 ~~~~~~~~~~~~~~
@@ -203,7 +198,7 @@ For task runs, replace ``--am-checkpoint`` and ``--am-python`` with
 Fast-WAM Configuration
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Prepare a RoboTwin Fast-WAM worker using :doc:`../development/add_action_model`.
+Prepare a RoboTwin Fast-WAM worker using :ref:`action-model-deployment`.
 It uses head/left-wrist/right-wrist RGB, native joint targets, and qpos14 action
 chunks. Select it with ``--am-backend fast-wam``; LingBot weights are not
 required. From the simulator environment:

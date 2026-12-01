@@ -149,7 +149,8 @@ Action-Model Deployment and Task Runs
 
 Common action-model options, GPU selection, and compatibility aliases are described
 in :doc:`cli`. Each standalone worker's ``--help`` lists its own unprefixed
-options, such as ``--config`` or ``--predict-future``.
+options, such as ``--config`` or ``--predict-future``. For UniWAM deployment on
+RoboTwin, see :ref:`uniwam-backend` in :doc:`../simulators/robotwin`.
 
 Start a Standalone Worker
 ~~~~~~~~~~~~~~~~~~~~~~~~~

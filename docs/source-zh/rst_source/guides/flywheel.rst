@@ -157,7 +157,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 使用 RLinf 训练
 ---------------
 
-对于上述 LIBERO 示例，可使用导出的 LeRobot 数据集，在独立的 RLinf 环境中进行 Pi0.5 监督微调。RPent 负责采集和导出；模型训练、日志和权重保存由 RLinf 管理。
+对于上述 LIBERO 示例，可使用导出的 LeRobot 数据集，在独立的 RLinf 环境中对 Pi0.5 做监督微调。RPent 负责采集和导出；模型训练、日志和权重保存由 RLinf 管理。
 
 环境安装和训练配置请参考 `RLinf OpenPI 监督微调指南 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/sft_openpi.html>`_。将 ``data.train_data_paths`` 设为导出目录下的 ``train/`` 子目录，其中包含 ``meta/info.json``。
 

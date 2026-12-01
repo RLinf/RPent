@@ -39,7 +39,7 @@
      --planner codex --model gpt-6-astra --reasoning-effort low \
      --memory-version GPT_5.5_xhigh
 
-CLI 和 Dashboard 都在每个任务开始前解析 memory 根目录。在 Dashboard 的 **下一任务的模型** 中修改模型后，下一任务会重新进行自动选择；正在运行的任务保留原模型和 memory。显式指定的 memory 版本不会随模型切换而改变。
+CLI 和 Dashboard 都在每个任务开始前解析 memory 根目录。在 Dashboard 的 **下一任务的模型** 中修改模型后，下一任务会自动重新选择；正在运行的任务保留原模型和 memory。显式指定的 memory 版本不会随模型切换而改变。
 
 仅下载所选版本。LIBERO 缓存位于 ``memory/libero/.versions/``，按仓库、提交和版本隔离，每次复用前校验文件集合完全一致及每份文件的哈希。额外文件会使缓存失效，固定 revision 时也不例外；联网同步会重建无效缓存。``HF_HUB_OFFLINE=1`` 要求所选版本及 revision 已有完整、未改动的缓存。下载失败不会改用另一模型的 memory；缓存缺失或不完整会明确报错。旧缓存记录未标明版本来源时，需要联网成功刷新一次；不复用旧的无版本缓存。其他机器人保持原有的 memory 同步行为。
 
@@ -95,7 +95,7 @@ Dashboard 后续任务也使用这些参数。``main`` 等分支可能在任务�
 本地评测和探索模式均不能显式指定远程 ``--memory-version``。\
 每次独立探索应使用单独的空目录。
 
-分版本下载使用 LIBERO 专用命令；共享的 ``rpent-memory`` 继续提供 ``merge``、 ``validate`` 和 ``build-index`` 三个命令。
+分版本下载使用 LIBERO 专用命令；共享的 ``rpent-memory`` 继续提供 ``merge``、``validate`` 和 ``build-index`` 三个命令。
 
 发布来源与兼容性
 ~~~~~~~~~~~~~~~~
@@ -104,7 +104,7 @@ Dashboard 后续任务也使用这些参数。``main`` 等分支可能在任务�
 
 两个版本根目录都使用 ``MEMORY.md``、``global/``、``task-family/`` 和 ``task-specific/``。GPT-5.5 还在 ``flash/`` 中包含 78 对 plan/anchor 文件，正文与已合入的 Flash 发布版本一致。Flash 从所选版本的这个目录读取计划。Astra 没有重放资产，显式选用它执行 Flash 时会报错。
 
-Astra 发布版合并了 Long 与 Spatial/Object/Goal 两批探索 memory；三个重名但内容不同的 global 文件分别加来源后缀并保留两份。79 对任务 audit/recipe 保持原始内容，Long Swap task 6 没有专属经验，不补造。历史 **741/800** 成绩使用原先两份冻结快照按套件分别评测， **合并发布版尚未重新评测**。生成环境为运行提交 ``014a0fa``，属于场景 seed 修复前版本。原始来源 revision 分别为 ``cf5d14ce9b3ec6c72de5477ec0fea806a3884efa`` （Long）和 ``984c57f7c6caf48b572f5926851dd9134ae041d8`` （Spatial/Object/Goal）。
+Astra 发布版合并了 Long 与 Spatial/Object/Goal 两批探索 memory；三个重名但内容不同的 global 文件分别加来源后缀并保留两份。79 对任务 audit/recipe 保持原始内容，Long Swap task 6 没有专属经验，不补造。历史 **741/800** 成绩使用原先两份冻结快照按套件分别评测，**合并发布版尚未重新评测**。生成环境为运行提交 ``014a0fa``，属于场景 seed 修复前版本。原始来源 revision 分别为 ``cf5d14ce9b3ec6c72de5477ec0fea806a3884efa``\ （Long）和 ``984c57f7c6caf48b572f5926851dd9134ae041d8``\ （Spatial/Object/Goal）。
 
 当前加载器要求 Hub 数据按模型分版本存放，不转换旧布局，也不回退到旧的无版本语料。代码与数据需要配套更新。当前目录名需搭配 `RPent #190 <https://github.com/RLinf/RPent/pull/190>`_ 的共享 memory 命名更新，以及 `对应数据更新 <https://huggingface.co/datasets/RLinf/RPent-memory/discussions/13>`_。数据集 ``main`` 持续更新，``reproduce/memory`` 保留历史内容和布局，供匹配的机器人历史复现分支使用。历史 GPT-5.5 复现使用匹配的历史客户端与原始数据 revision ``21a62795fe3b7e500c8381ac47938f6d713ebe18``：
 
@@ -173,5 +173,5 @@ Astra 发布版合并了 Long 与 Spatial/Object/Goal 两批探索 memory；三�
 ------------
 
 - :doc:`../simulators/robocasa` 和 :doc:`../simulators/robotwin` 支持探索；任务参数、复位行为和记忆范围见各自页面。
-- :doc:`../real_world_robots/dual_franka` 探索需要现场操作员复位场景并确认结果，默认不自动合并记忆。先完成部署与自检，再开始探索。
+- :doc:`../real_world_robots/dual_franka` 探索需要现场操作员复位场景并确认结果，默认自动合并记忆（传入 ``--no-auto-merge-memory`` 可保留草稿供审核）。先完成部署与自检，再开始探索。
 - :doc:`../real_world_robots/franka` 当前不支持探索模式。

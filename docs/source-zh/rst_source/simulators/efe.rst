@@ -250,13 +250,7 @@ Linux 宿主机前置要求：
      - 自动探测
      - 用于构建 Wheel 的 RPent 源码根目录（从已安装包导入 ``RPentEfeAgent`` 时需显式指定）。
 
-任务记忆
---------
-
-- 传入 ``--agent-kwarg memory_source=/path`` 可上传已有 RPent 记忆目录；未指定时 \
-  Trial 从空的 ``memory/`` 开始。
-- 每次 Trial 使用独立的 ``codex-home/``，模型由 ``--model`` 指定，密钥由 Harbor \
-  从环境变量转发。
+每次 Trial 使用独立的 ``codex-home/``，模型由 ``--model`` 指定，密钥由 Harbor 从环境变量转发。
 
 对照 Skills 与 Raw
 ------------------

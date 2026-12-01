@@ -145,7 +145,7 @@ bases provide common routing and locking on top of ``RpcFacade``. Subclass
 ``RpcFacade`` directly only for a service type without a specialized base. Do
 not implement ``healthz`` or ``shutdown`` in application subclasses.
 
-Details are in the env_server / vla_server sections of :doc:`add_robot`.
+Details are in :doc:`add_robot` (``env_server``) and :doc:`add_action_model` (``vla_server``).
 
 WAM workers use ``BaseWAMClient`` and ``BaseWAMFacade`` with ``--am-endpoint``.
 See :doc:`add_action_model` for model adapters, control matching and lifecycle.

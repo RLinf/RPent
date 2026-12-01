@@ -90,9 +90,9 @@ VLA 启动函数也使用 ``AMConfig.spawn_worker()``。平台保留各自的服
 
    ``BaseVLAFacade`` 会注册 ``vla.predict`` 并串行化模型调用。构造时传入 ``model_meta=...`` 还会注册只读的 ``vla.get_model_meta`` 路由，元数据字段由具体模型定义。继承的 ``RpcFacade.serve`` 负责绑定传输层、处理 ``healthz`` 和 ``shutdown``、检测父进程退出并清理资源。
 
-2. **编写 model client。** 继承 :class:`rpent.components.models.client.BaseVLAClient`；它已经提供公共的 ``vla.predict`` 调用，子类按需补充环境专用的输入 / 输出适配。LIBERO 的实现可参考 ``components.models.openpi.client.Pi05VLAClient``。
+2. **编写模型客户端**：继承 :class:`rpent.components.models.client.BaseVLAClient`；它已经提供公共的 ``vla.predict`` 调用，子类按需补充环境专用的输入 / 输出适配。LIBERO 的实现可参考 ``components.models.openpi.client.Pi05VLAClient``。
 
-3. **在 primitives 中添加方法。** 在当前机器人的 primitives 类中调用 model client，将其返回的动作块交给环境执行，并返回 ``ToolResult``。model client 的接口是 :meth:`components.models.openpi.client.Pi05VLAClient.predict`，指令从 ``env_obs["task_descriptions"]`` 中读取，返回形状为 ``[chunk, action_dim]`` 的 NumPy 动作块（已移除 batch 维度）：
+3. **在 primitives 中添加方法**：在当前机器人的 primitives 类中调用模型客户端，将其返回的动作块交给环境执行，并返回 ``ToolResult``。模型客户端的接口是 :meth:`components.models.openpi.client.Pi05VLAClient.predict`，指令从 ``env_obs["task_descriptions"]`` 中读取，返回形状为 ``[chunk, action_dim]`` 的 NumPy 动作块（已移除 batch 维度）：
 
    .. code-block:: python
 
@@ -105,7 +105,7 @@ VLA 启动函数也使用 ``AMConfig.spawn_worker()``。平台保留各自的服
           self._env.chunk_step(chunk)
           return ToolResult(data={"model": "mymodel", "target": target})
 
-4. **在 toolkit 中注册声明的工具。** 具体做法与脚本化原语相同。
+4. **在 toolkit 中注册声明的工具**：具体做法与脚本化原语相同。
 
 5. **连接各组件**：在 ``robot_spec.py`` 中，机器人的 ``get_toolkit`` 使用 ``runtime_kwargs`` 构造 toolkit：
 
@@ -128,7 +128,7 @@ VLA 启动函数也使用 ``AMConfig.spawn_worker()``。平台保留各自的服
 按客户端隔离策略状态
 ~~~~~~~~~~~~~~~~~~~~
 
-大多数 VLA 后端是无状态的：``predict`` 只做推理，不保存各客户端的中间状态，``session_id`` 可以忽略。但有些模型带按客户端隔离的策略状态（如 RLDX-1 的 memory/RTC），同一个 ``vla_server`` 服务多个客户端时，不同客户端的策略状态会互相污染，必须按 session 隔离。接入分三块：
+大多数 VLA 后端是无状态的：``predict`` 只做推理，不保存各客户端的中间状态，``session_id`` 可以忽略。但有些模型带按客户端隔离的策略状态（如 RLDX-1 的 memory/RTC），同一个 ``vla_server`` 服务多个客户端时，不同客户端的策略状态会互相污染，必须按 session 隔离。接入分三部分：
 
 - **facade 侧**：构造 ``BaseVLAFacade`` 子类时传 ``enable_sessions=True`` 和 ``session_timeout_s``，并实现 ``_on_session_drop``——session 结束（客户端调用 ``session.close`` RPC 或空闲超时）时在这里清理该客户端的策略状态。需要显式重置时，额外提供 ``reset_session`` RPC（只清策略状态，不销毁 session）。``serve`` 必须传 ``session_sweep_s``\ （> 0），让后台线程定期回收过期 session。
 
@@ -156,7 +156,7 @@ Cosmos Policy 和 Cosmos3 支持 LIBERO、LIBERO-Pro；Fast-WAM 支持 LIBERO、
 
 RPC 路由为 ``wam.get_model_meta``、``wam.predict`` 和 ``wam.reset``。请求包含 ``images``、``state``、``instruction``、``embodiment`` 和 ``action_space``。模型元数据包含 ``control`` 控制字典、必需相机与状态维度、可执行 ``chunk_size``、后端与 checkpoint 标识及会话设置。预测结果包含 ``actions``，可选返回 ``future_observation``、``value`` 和 ``metadata``。
 
-当模型元数据声明 ``joint_target_history_shape=(max_length, width)`` 时，请求必须包含按时间先后排列、形状为 ``[1..max_length, width]`` 的 ``joint_target_history``，且所有数值必须为有限实数（不含 NaN 或 Inf）。UniWAM 声明 ``(16, 14)``；没有此声明的模型不要求历史。服务端在编码前校验历史，历史长度与动作块长度独立。
+模型元数据声明 ``joint_target_history_shape=(max_length, width)`` 时，请求必须包含按时间先后排列、形状为 ``[1..max_length, width]`` 的 ``joint_target_history``，且所有数值必须为有限实数（不含 NaN 或 Inf）。UniWAM 声明 ``(16, 14)``；没有此声明的模型不要求历史。服务端在编码前校验历史，历史长度与动作块长度独立。
 
 ``BaseWAMClient`` 在构造时查询一次模型元数据并保存在 ``model_meta``，后续预测直接使用该快照。可选的 ``prediction_timeout_s`` 提供客户端请求预算，未提供时默认为 300 秒；显式传入的 client 超时优先。Cosmos3 在原生 HTTP 超时上增加 30 秒作为 RPC 开销余量。
 
@@ -171,7 +171,7 @@ RPC 路由为 ``wam.get_model_meta``、``wam.predict`` 和 ``wam.reset``。请�
 
 增加平台时，提供物理观测、原生控制定义、平台 client 及工具和运行时接线。每个模型仍需匹配的 checkpoint 和自己的转换；仅完成注册并不代表权重兼容。RoboTwin 已定义 EEF16 控制方式，但 Fast-WAM 的 RoboTwin facade 使用 qpos14。Cosmos Policy 不提供 RoboTwin 契约。
 
-``future_observation`` 和 ``value`` 为模型预测预留字段，独立的预测与规划 RPC 以及规划器使用预测结果尚未实现。每个 toolkit 必须持有 ``MemoryManager``，并注册记忆文件工具。可通过 ``--memory-dir`` 指定记忆目录。
+``future_observation`` 和 ``value`` 为模型预测预留字段，独立的预测与规划 RPC 以及规划器使用预测结果尚未实现。可通过 ``--memory-dir`` 指定记忆目录。
 
 UniWAM 根据机器人最近实际执行的动作记录生成下一段动作。这些记录也包含 ``move_to`` 等工具执行的动作。部署方法见 :doc:`../simulators/robotwin`。
 

@@ -197,7 +197,7 @@ To switch planners, see :doc:`../guides/configure_planner`.
 WAM Evaluation
 ~~~~~~~~~~~~~~
 
-Prepare a worker with :doc:`../development/add_action_model` and keep the simulator
+Prepare a worker with :ref:`action-model-deployment` and keep the simulator
 and SAM3 setup above. Pi0.5 weights are not needed for WAM. With Cosmos on port 8116:
 
 .. code-block:: bash
@@ -341,11 +341,6 @@ Physical action tools advance the environment and record new state and images.
 
 These tools do not advance the environment.
 
-Dashboard
----------
-
-See :doc:`../guides/dashboard` to monitor runs, submit tasks, and stop a session.
-
 Bringing Your Own VLA
 ---------------------
 
@@ -358,4 +353,4 @@ client without touching the robot by:
 3. Optionally updating the LIBERO toolkit if the tool surface (for example,
    ``pi0_pick`` → ``mymodel_pick``) needs to change.
 
-See :doc:`../development/add_primitive` for the full walkthrough.
+See :doc:`../development/add_action_model` for the full walkthrough.

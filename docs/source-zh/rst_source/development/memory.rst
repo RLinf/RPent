@@ -59,7 +59,7 @@ RoboCasa 评测同时使用 task-specific 与 global memory。当前 ``target50.
 
 探索会保留各次尝试的状态和工具调用记录，并生成注明来源的经验草稿。运行器根据环境结果决定任务是否成功，再调用 ``MemoryManager.merge_memory`` 合并草稿、更新索引；成功任务的运行记录（audit）和动作序列有单独的发布条件。
 
-仿真环境默认自动合并，可用 ``--no-auto-merge-memory`` 保留草稿供人工检查。双臂 Franka 默认不自动合并，并通过人工评价确认成功。人工运行 ``rpent-memory merge`` 时，``--solved`` 是调用方提供的成功标记，只有核实环境或操作员结果后才能使用。
+仿真环境与双臂 Franka 默认自动合并，可用 ``--no-auto-merge-memory`` 保留草稿供人工检查（双臂 Franka 由现场操作员确认是否成功）。人工运行 ``rpent-memory merge`` 时，``--solved`` 是调用方提供的成功标记，只有核实环境或操作员结果后才能使用。
 
 ``rpent-memory validate`` 检查记忆文件结构，不能验证任务是否真实成功。工具权限和合并实现见 ``rpent/memory/manager.py``，运行模式与结果处理见各机器人的 ``robot_spec.py`` 和 ``rpent/cli/main.py``。
 

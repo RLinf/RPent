@@ -182,7 +182,7 @@ SAM3 配置
 WAM 评测
 ~~~~~~~~
 
-按 :doc:`../development/add_action_model` 准备 worker，保留上面的仿真环境和 SAM3 配置。WAM 不需要 Pi0.5 权重。Cosmos 在端口 8116 启动后：
+按 :ref:`action-model-deployment` 准备 worker，保留上面的仿真环境和 SAM3 配置。WAM 不需要 Pi0.5 权重。Cosmos 在端口 8116 启动后：
 
 .. code-block:: bash
 
@@ -285,11 +285,6 @@ LIBERO 工具分为物理动作工具和只读工具。
 
 这些工具不会推进环境。
 
-Dashboard
----------
-
-实时监控、提交任务和停止会话的方法见 :doc:`../guides/dashboard`。
-
 接入自定义 VLA
 ----------------
 
@@ -299,4 +294,4 @@ Dashboard
 2. 用 ``--am-endpoint [protocol://]host:port`` 指向它。
 3. 若需调整可用工具（例如将 ``pi0_pick`` 改为 ``mymodel_pick``），相应更新 LIBERO 工具集。
 
-完整流程见 :doc:`../development/add_primitive`。
+完整流程见 :doc:`../development/add_action_model`。

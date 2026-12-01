@@ -27,17 +27,7 @@ arms, local SAM3, and their dependencies:
      --venv .venv-dual-franka-real
    source .venv-dual-franka-real/bin/activate
 
-If Python package downloads are slow, set the
-`Tsinghua PyPI mirror <https://mirrors.tuna.tsinghua.edu.cn/help/pypi/>`_
-before running that install command (see :doc:`../get_started/installation` for
-other mirror and CUDA backend options):
-
-.. code-block:: bash
-
-   export UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-
-The mirror changes only the Python package index; it does not proxy Git
-repositories, direct download URLs or model weights.
+See :doc:`../get_started/installation` for PyPI mirror and CUDA backend options.
 
 Check libfranka compatibility with the robot firmware before connecting.
 The calibration state reader also needs libfranka development files; see the
@@ -340,14 +330,6 @@ weights and use ``id_0`` as shown above.
 	`RLinf dual-Franka guide
 	<https://rlinf.readthedocs.io/en/latest/rst_source/examples/embodied/dual_franka.html>`_
 	(collect GELLO demos, convert to tcp_rot6d, run SFT, then deploy).
-
-.. _dual-franka-codex-isolation:
-
-Codex Configuration
--------------------
-
-Before using Codex, configure separate runtime directories and log in by following
-:ref:`planner-codex-isolation`.
 
 Start the Two-node Ray Cluster
 ------------------------------

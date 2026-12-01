@@ -319,22 +319,7 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
 设置规划器的运行限制
 -----------------------
 
-常用参数如下，完整选项见 :doc:`cli`：
-
-.. list-table::
-   :header-rows: 1
-   :widths: 35 65
-
-   * - 参数
-     - 用途
-   * - ``--max-turns``
-     - 整个任务的 RPent 工具调用上限，默认 ``100``。追加消息和中断均不重置额度。
-   * - ``--planner-timeout-s``
-     - 在线规划器运行的墙钟超时（秒；终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``。
-   * - ``--max-tokens``
-     - 仅 ``api``：单次回复 token 上限，默认 ``8192``。
-   * - ``--reasoning-effort``
-     - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。API 默认 ``high``，其余默认 ``none``。
+在线规划器的预算可通过 ``--max-turns``、``--planner-timeout-s``、``--max-tokens``\ （仅 ``api``）和 ``--reasoning-effort`` 控制，默认值与环境变量回退规则见 :doc:`cli`。
 
 Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提供的档位。这两个后端的 ``none`` 表示沿用 CLI 配置。
 

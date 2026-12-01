@@ -55,4 +55,4 @@ RPent 遵循三条设计原则：**服务化、标准化、可组合**\ （servi
 
 在线规划器可选择 ``api``、``claude_code``、``codex``、``gemini_cli`` 或 ``opencode``；LIBERO 还提供用于执行已有计划的 :doc:`Flash Mode <../guides/flash>`。模型服务配置见 :doc:`../guides/configure_planner`。
 
-从 :doc:`quickstart` 开始运行第一个任务。评测成绩和资源开销见 :doc:`../leaderboard/index`，研究背景见 :doc:`../resources/harnessvla`。Cosmos Policy、Fast-WAM 和 UniWAM 等 WAM 后端的使用方法见 :doc:`../simulators/libero` 与 :doc:`../development/add_action_model`；DreamZero 仍在规划中，暂无使用文档。
+从 :doc:`quickstart` 开始运行第一个任务。评测成绩和资源开销见 :doc:`../leaderboard/index`，研究背景见 :doc:`../resources/harnessvla`。Cosmos Policy、Fast-WAM 和 UniWAM 等 WAM 后端的使用方法见 :doc:`../simulators/libero`、:doc:`../simulators/robotwin` 与 :ref:`action-model-deployment`；DreamZero 仍在规划中，暂无使用文档。

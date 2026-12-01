@@ -16,9 +16,9 @@
 计划文件
 ------------
 
-计划不随 Git 仓库提交，而是通过 Hugging Face 上的 `GPT-5.5 memory 目录 <https://huggingface.co/datasets/RLinf/RPent-memory/tree/main/libero/GPT_5.5_xhigh>`_ 分发。Flash 默认选择 ``--memory-version GPT_5.5_xhigh``，使用该版本的独立缓存。发布目录 ``GPT_5.5_xhigh/flash/`` 包含 78 对 plan/anchor 文件：Spatial 20 对、 Object 20 对、Goal 19 对、Long 19 对。``goal_swap_t0`` 和 ``10_swap_t9`` 没有成功源计划，仍然缺失。文件正文与已合入的 Hugging Face Flash 发布版本一致；将文件归入版本目录不代表重新进行了模拟器评测。
+计划不随 Git 仓库提交，而是通过 Hugging Face 上的 `GPT-5.5 memory 目录 <https://huggingface.co/datasets/RLinf/RPent-memory/tree/main/libero/GPT_5.5_xhigh>`_ 分发。Flash 默认选择 ``--memory-version GPT_5.5_xhigh``，使用该版本的独立缓存。发布目录 ``GPT_5.5_xhigh/flash/`` 包含 78 对 plan/anchor 文件：Spatial 20 对、Object 20 对、Goal 19 对、Long 19 对。``goal_swap_t0`` 和 ``10_swap_t9`` 没有成功源计划，仍然缺失。文件正文与已合入的 Hugging Face Flash 发布版本一致；将文件归入版本目录不代表重新跑过仿真评测。
 
-使用 ``--memory-profile local --memory-dir /path/to/memory/libero/GPT_5.5_xhigh`` 时，从所选根目录下的 ``flash/`` 读取计划，不下载数据。本地生成的语料同样可以使用任意包含 ``flash/`` 的根目录。缺少计划或锚点文件时会报错。 Astra memory 没有重放资产，不能用于 Flash。详见 :ref:`使用记忆与探索模式 <memory-management>`。
+使用 ``--memory-profile local --memory-dir /path/to/memory/libero/GPT_5.5_xhigh`` 时，从所选根目录下的 ``flash/`` 读取计划，不下载数据。本地生成的语料同样可以使用任意包含 ``flash/`` 的根目录。缺少计划或锚点文件时会报错。Astra memory 没有重放资产，不能用于 Flash。详见 :ref:`使用记忆与探索模式 <memory-management>`。
 
 .. code-block:: text
 
@@ -129,9 +129,7 @@ RPent Flash Mode 直接使用官方发布的 GPT-5.5 探索记忆，Molmo2-8B �
 历史对比
 ~~~~~~~~
 
-下图保留早期 Flash/Codex 对比。图中的 Flash 耗时取每个计划对应的成功源回合，与上方统计全部评测回合的平均耗时口径不同。
-
-在 LIBERO-PRO 完整的 800 次运行中（Spatial、Object、Goal 和 Long；task/swap；每个任务 10 个 seed），Flash Mode 成功 581 次（72.63%）。不使用 reasoning 的 Codex 成功 500 次（62.50%），high reasoning Codex 成功 628 次（78.50%）。两个没有成功源轨迹、因而没有计划的任务按 0/10 保守计入。
+下图保留早期 Flash/Codex 对比。图中的 Flash 耗时取每个计划对应的成功源回合，与上方统计全部评测回合的平均耗时口径不同。在同样的 800 次 LIBERO-PRO 评测中（Flash Mode 成功 581 次，72.63%），不使用 reasoning 的 Codex 成功 500 次（62.50%），high reasoning Codex 成功 628 次（78.50%）。
 
 .. image:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/flash/flash_libero_pro_performance_time.png
    :alt: Flash Mode 与 Codex 在 LIBERO-PRO 全系列上的逐任务成功率和执行时间对比

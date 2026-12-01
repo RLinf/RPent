@@ -1,7 +1,7 @@
 添加动作原语
 ==================
 
-在 RPent 中，*动作原语* 负责将一次工具调用转换为环境可执行的动作。它既可以基于 VLA、WAM 或 Diffusion Policy，也可以是 ``move_to``、 ``open_gripper`` 等脚本化例程。本页介绍工具声明、注册与执行。
+在 RPent 中，*动作原语* 负责将一次工具调用转换为环境可执行的动作。它既可以基于 VLA、WAM 或 Diffusion Policy，也可以是 ``move_to``、``open_gripper`` 等脚本化例程。本页介绍工具声明、注册与执行。
 
 两类原语
 --------
@@ -20,7 +20,7 @@
      - Pi0.5（LIBERO）、RLDX-1（RoboCasa）
    * - **脚本化**
        （运动学 / 启发式）
-     - 在 agent 进程内运行；需要进行运动学计算时，可能通过一次
+     - 在 agent 进程内运行；需要运动学计算时，可能通过一次
        server 侧 RPC 完成。不需要加载模型权重。
      - ``move_to``、``rotate_wrist``、``release``、
        ``back_project``

@@ -256,13 +256,8 @@ Pass adapter options via ``--agent-kwarg key=value``:
      - Auto-detected
      - RPent checkout used to build the wheel (set explicitly if importing ``RPentEfeAgent`` from an installed package).
 
-Task Memory
------------
-
-- Pass ``--agent-kwarg memory_source=/path`` to seed a trial with an existing
-  RPent memory directory; otherwise the trial starts with an empty ``memory/``.
-- Each trial runs in an isolated ``codex-home/`` directory using the model and
-  credentials forwarded by Harbor.
+Each trial runs in an isolated ``codex-home/`` directory using the model and
+credentials forwarded by Harbor.
 
 Compare Skills and Raw
 ----------------------

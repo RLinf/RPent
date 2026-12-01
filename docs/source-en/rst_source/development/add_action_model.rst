@@ -311,8 +311,7 @@ RoboTwin facade uses qpos14. Cosmos Policy serves no RoboTwin contract.
 
 ``future_observation`` and ``value`` reserve space for model predictions.
 Separate forecasting/planning RPCs and planner consumption of predictions are
-not implemented. Every toolkit requires a ``MemoryManager`` and registers memory
-file tools. Use ``--memory-dir`` to select the memory directory.
+not implemented. Use ``--memory-dir`` to select the toolkit's memory directory.
 
 UniWAM generates the next action chunk from the robot's recent executed actions.
 This history also includes actions executed through tools such as ``move_to``.

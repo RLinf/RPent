@@ -18,7 +18,7 @@
 </div>
 
 <h1 align="center">
-  <sub>RPent: 面向物理世界的智能体基础设施</sub>
+  <sub>RPent：面向物理世界的智能体基础设施</sub>
 </h1>
 
 **RPent（Recursive Physical Agent）** 是一个开源具身智能体框架，让智能体在与物理世界的递归交互中持续演进。RPent 将感知、推理、记忆、执行与自我演化整合为统一架构，支持接入不同基础模型，让智能体在交互、反思与适应中习得新能力。框架按**服务化**、**标准化**和**可组合**原则设计，方便跨仿真环境、模型与真机扩展。
@@ -97,9 +97,9 @@ RPent 面向以下四类用户：
             <li>DreamZero</li>
             <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html#vpp2">VPP2</a>（RoboDojo）✅</li>
             <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html#awomo05">Awomo05</a>（RoboDojo）✅</li>
-            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_action_model.html">Cosmos Policy</a>（LIBERO / LIBERO-Pro）</li>
-            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_action_model.html">Fast-WAM</a>（LIBERO / LIBERO-Pro / RoboTwin）</li>
-            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_action_model.html">UniWAM</a>（RoboTwin）</li>
+            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/advanced_deployment.html#action-model-deployment">Cosmos Policy</a>（LIBERO / LIBERO-Pro）</li>
+            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/advanced_deployment.html#action-model-deployment">Fast-WAM</a>（LIBERO / LIBERO-Pro / RoboTwin）</li>
+            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robotwin.html#uniwam-backend">UniWAM</a>（RoboTwin）</li>
           </ul>
         </ul>
       </td>
@@ -192,7 +192,7 @@ rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --see
 
 ### 交互模式
 
-使用 `claude_code`、`codex`、`gemini_cli` 或 `opencode` 时，加上 `--tui`（`-t`）即可在终端交互。内置任务会预填在 `you>` 提示符处，可编辑后提交，也可直接按 Enter。追加消息默认排队，等待当前轮次完成；使用 `/interrupt [消息]` 可中断当前轮次，附带的消息会优先于队列发送。`/help` 查看命令，`/quit` 或 Ctrl-D 结束会话。需要真实终端（TTY）。`api` planner 使用原生 CLI，先运行预设任务，再在每轮运行完成后接收输入，使用 `/exit` 退出。
+使用 `claude_code`、`codex`、`gemini_cli` 或 `opencode` 时，加上 `--tui`（`-t`）即可在终端交互。内置任务会预填在 `you>` 提示符处，可编辑后提交，也可直接按 Enter。追加消息默认排队，等待当前轮次完成；使用 `/interrupt [消息]` 可中断当前轮次，附带的消息会优先于队列发送。`/help` 查看命令，`/quit` 或 Ctrl-D 结束会话。需要真实终端（TTY）。`api` 规划器使用原生 CLI，先运行预设任务，再在每轮运行完成后接收输入，使用 `/exit` 退出。
 
 ```bash
 rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
@@ -219,7 +219,7 @@ RPent 已被多家企业和科研机构采用，用户与合作伙伴包括 NVID
 ✨ 如果你觉得 RPent 对具身智能研究或机器人应用开发有所帮助，欢迎联系我们或提交 PR，将你的组织加入该列表。
 
 <div align="center">
-  <img src="https://cdn.jsdelivr.net/gh/RLinf/misc@beb75d9289a0dee012004c26436f8fb1c688f310/rpent/adoption/adoption.png" alt="RPent 社区：上方为含 Z-Trans AI（Zetta 项目） 和老板电器在内的 10 家企业，下方为 22 所高校和 8 家科研机构"/>
+  <img src="https://cdn.jsdelivr.net/gh/RLinf/misc@beb75d9289a0dee012004c26436f8fb1c688f310/rpent/adoption/adoption.png" alt="RPent 社区：上方为含 Z-Trans AI（Zetta 项目）和老板电器在内的 10 家企业，下方为 22 所高校和 8 家科研机构"/>
 </div>
 
 ## 参与贡献

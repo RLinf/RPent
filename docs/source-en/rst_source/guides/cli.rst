@@ -124,7 +124,7 @@ Cosmos Policy, Cosmos3 and Fast-WAM use the ``local`` memory profile with memory
 backend-specific directory; ``--memory-dir`` overrides it. WAM currently rejects
 HF memory, Flash and exploration for these backends. UniWAM retains RoboTwin
 exploration and memory selection; see :doc:`../simulators/robotwin`. See
-:doc:`../development/add_action_model` for model launch options and supported pairs.
+:ref:`action-model-deployment` for model launch options and :doc:`../development/add_action_model` for supported backend contracts.
 
 ``--predict-future`` enables future-state/value outputs during local deployment.
 Currently only Cosmos Policy supports this option; other backends reject it.
@@ -147,7 +147,7 @@ and the WAM worker on GPU 1.
 Standalone service commands retain their own ``--cuda-device`` where supported.
 ``rpent --robot libero --am-backend fast-wam --help`` groups connection,
 local deployment and selected-model options. Model-specific options retain
-their model prefix; options for another model are rejected. The action-model guide separates
+their model prefix; options for another model are rejected. :ref:`action-model-deployment` separates
 one-time worker deployment from repeated task commands and includes examples
 for both external services and workers started by RPent.
 

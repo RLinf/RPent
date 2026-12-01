@@ -226,5 +226,5 @@ Other Environments
 ------------------
 
 - :doc:`../simulators/robocasa` and :doc:`../simulators/robotwin` support exploration; see their pages for task arguments, resets, and memory scope.
-- :doc:`../real_world_robots/dual_franka` exploration requires an operator to reset the scene and judge results. Automatic merging is disabled by default. Complete deployment and motion checks first.
+- :doc:`../real_world_robots/dual_franka` exploration requires an operator to reset the scene and judge results. Automatic merging is enabled by default (pass ``--no-auto-merge-memory`` to retain drafts for review). Complete deployment and motion checks first.
 - :doc:`../real_world_robots/franka` does not currently support exploration.
