@@ -263,6 +263,12 @@ environment, recording settings, and run outcome.
      - The environment's run result. For LIBERO's success and validity fields, see :doc:`../simulators/libero`.
    * - ``transcript_*.json``
      - Planner conversation, tool calls, and completion information.
+   * - ``memory/``
+     - The working copy for this exploration run when you choose ``--memory-workspace copy``.
+   * - ``memory-source.json``
+     - Shows where the memory came from when you use a working copy or a verified published memory.
+   * - ``memory-merge.json``
+     - After merging memory, check this file for the result, conflicts, or reason for failure.
    * - ``trajectories/<task_id>/``
      - Task records and attachments saved by ``--record-trajectory``. Exploration records are under each ``sessions/session_*/`` directory. See :doc:`flywheel`.
    * - ``episode.mp4``

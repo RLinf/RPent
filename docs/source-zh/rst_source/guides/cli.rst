@@ -222,6 +222,12 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - 环境记录的运行结果。成功判定和评测有效性字段的示例见 :doc:`LIBERO <../simulators/libero>`。
    * - ``transcript_*.json``
      - 规划器对话、工具调用及结束信息。
+   * - ``memory/``
+     - 本次探索的记忆副本。使用 ``--memory-workspace copy`` 时生成。
+   * - ``memory-source.json``
+     - 使用副本或经过校验的公开记忆时，在这里查看记忆来源。
+   * - ``memory-merge.json``
+     - 整理记忆后，在这里查看合并结果、冲突或失败原因。
    * - ``trajectories/<task_id>/``
      - ``--record-trajectory`` 保存的任务记录及附件。探索模式的记录位于各 ``sessions/session_*/`` 目录下。详见 :doc:`flywheel`。
    * - ``episode.mp4``
