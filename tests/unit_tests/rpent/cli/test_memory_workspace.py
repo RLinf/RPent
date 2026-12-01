@@ -31,7 +31,7 @@ from rpent.robots import PromptBundle, RobotSpec, RunConfig
 
 
 @pytest.mark.parametrize("entrypoint", ["cli", "dashboard"])
-@pytest.mark.parametrize("mode", ["auto", "copy"])
+@pytest.mark.parametrize("mode", ["auto", "in-place", "copy"])
 def test_workspace_routes_merge_to_active_root_and_keeps_source_argument(
     tmp_path, monkeypatch, entrypoint, mode
 ):
@@ -174,13 +174,31 @@ def test_workspace_routes_merge_to_active_root_and_keeps_source_argument(
         assert sorted(path.name for path in source.iterdir()) == ["MEMORY.md", "global"]
 
 
-def test_memory_workspace_requires_exploration(monkeypatch):
+@pytest.mark.parametrize("mode", ["copy", "in-place"])
+@pytest.mark.parametrize(
+    "entry",
+    [["--suite", "libero_10_task", "--task", "0"], ["--dashboard"]],
+    ids=["cli", "dashboard"],
+)
+def test_memory_workspace_requires_exploration(monkeypatch, capsys, mode, entry):
     monkeypatch.setattr(
-        sys, "argv", ["rpent", "--robot", "libero", "--memory-workspace", "copy"]
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--planner",
+            "codex",
+            *entry,
+            "--memory-workspace",
+            mode,
+        ],
     )
     with pytest.raises(SystemExit) as exc:
         cli.main()
     assert exc.value.code == 2
+    assert "--memory-workspace requires --explore" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("destination", ["nested", "existing"])

@@ -95,7 +95,7 @@ Dashboard 后续任务也使用这些参数。``main`` 等分支可能在任务�
 
 ``--memory-profile local`` 读取 ``--memory-dir`` 指定的目录，不下载 memory。\
 本地评测和探索模式均不能显式指定远程 ``--memory-version``。\
-如需分别保存每次探索的经验，可以使用副本，也可以为每次探索指定单独的记忆目录。
+如需分别保存每次探索的经验，可用 ``--memory-workspace copy`` 创建副本，也可用 ``--memory-dir`` 为每次探索指定单独的记忆目录。
 
 分版本下载使用 LIBERO 专用命令；共享的 ``rpent-memory`` 继续提供 ``merge``、 ``validate`` 和 ``build-index`` 三个命令。
 

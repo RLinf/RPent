@@ -121,7 +121,7 @@ Standalone Download and Local Evaluation
 
 ``--memory-profile local`` reads the directory specified by ``--memory-dir``
 without downloading memory. Local evaluation and exploration cannot be combined
-with an explicit remote ``--memory-version``. To keep independent exploration runs separate, use copy mode or give each run its own memory directory.
+with an explicit remote ``--memory-version``. To keep independent exploration runs separate, use ``--memory-workspace copy`` or give each run its own ``--memory-dir``.
 
 Versioned downloads are a LIBERO-specific command. The shared ``rpent-memory``
 command continues to provide ``merge``, ``validate`` and ``build-index``.
