@@ -262,11 +262,7 @@ run_rpent_install() {
   if [[ -z "${UV_FIND_LINKS:-}" && -n "${UV_CACHE_DIR:-}" && -d "$UV_CACHE_DIR/wheelhouse" ]]; then
     export UV_FIND_LINKS="$UV_CACHE_DIR/wheelhouse"
   fi
-  local -a extra_args=()
-  if [[ "${1:-}" == "install" && -n "${RPENT_GITHUB_MIRROR:-}" ]]; then
-    extra_args=(--github-mirror "$RPENT_GITHUB_MIRROR")
-  fi
-  timeout --kill-after=2m "$install_timeout" "$repo_root/rpent-install.sh" "$@" "${extra_args[@]}"
+  timeout --kill-after=2m "$install_timeout" "$repo_root/rpent-install.sh" "$@"
 }
 
 install_test_runner() {

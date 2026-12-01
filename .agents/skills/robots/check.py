@@ -230,9 +230,9 @@ def check_lazy_imports(rel: str, root: Path | None = None) -> list[route.Finding
 
 def _check_component_manifests(base: Path) -> list[route.Finding]:
     """Validate every ``component.toml`` manifest under ``base``."""
-    repo_str = str(route.REPO_ROOT)
-    if repo_str not in sys.path:
-        sys.path.insert(0, repo_str)
+    skills_repo = str(route.SKILLS_DIR.parents[1])
+    if skills_repo not in sys.path:
+        sys.path.insert(0, skills_repo)
     from rpent.install.errors import InstallConfigError
     from rpent.install.manifest import COMPONENT_ROOTS, Component, load_component
 

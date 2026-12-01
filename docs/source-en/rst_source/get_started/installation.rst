@@ -50,6 +50,9 @@ to select a PyTorch wheel index (``auto``, ``cpu``, ``cu124``, ``cu126``,
 
 You can also set ``UV_INDEX_URL``, ``UV_DEFAULT_INDEX``, or
 ``UV_TORCH_BACKEND`` in the shell environment before invoking the installer.
+For GitHub-hosted Git dependencies, pass ``--use-mirror`` (or
+``--github-mirror <prefix-url>``, or set ``RPENT_GITHUB_MIRROR``) to route
+``https://github.com/`` clones through a mirror prefix.
 
 Common Environments
 -------------------
@@ -262,16 +265,13 @@ Slow Installs, GitHub Clone Stalls, or Cache Lock Timeouts
   against a shared cache at the same time can hit cache lock timeouts. Run them
   sequentially and raise ``UV_LOCK_TIMEOUT`` (for example,
   ``UV_LOCK_TIMEOUT=1200``).
-- **Slow GitHub clones:** Pass Git's temporary ``insteadOf`` environment
-  variables before running the installer to route Git fetches through a mirror
-  without changing global Git config. Include ``https://`` in
-  ``<mirror-prefix>`` and omit any trailing slash (for example,
-  ``https://gh-proxy.com``; a trailing slash produces an invalid
-  ``//https://github.com/`` URL):
+- **Slow GitHub clones:** Pass ``--use-mirror`` (or ``--github-mirror <mirror-prefix>``,
+  or set ``RPENT_GITHUB_MIRROR=<mirror-prefix>``) to route GitHub Git fetches
+  through a mirror without modifying global Git config:
 
   .. code-block:: bash
 
-     GIT_CONFIG_COUNT=1 \
-     GIT_CONFIG_KEY_0="url.<mirror-prefix>/https://github.com/.insteadOf" \
-     GIT_CONFIG_VALUE_0="https://github.com/" \
-     ./rpent-install.sh install robot-libero --venv .venv-libero
+     ./rpent-install.sh install robot-libero --venv .venv-libero --use-mirror
+     # or with a custom mirror prefix:
+     ./rpent-install.sh install robot-libero --venv .venv-libero \
+       --github-mirror https://gh-proxy.com

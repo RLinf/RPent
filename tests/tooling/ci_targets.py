@@ -332,7 +332,7 @@ def _is_comment_or_whitespace_only_python_change(
         return False
     try:
         return ast.dump(ast.parse(old_src)) == ast.dump(ast.parse(new_src))
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         return False
 
 

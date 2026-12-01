@@ -410,13 +410,14 @@ def _resolve_github_mirror(
 def _inject_github_mirror(env: dict[str, str], mirror: str) -> None:
     """Append a Git ``insteadOf`` rewrite for GitHub without clobbering existing entries."""
     try:
-        count = int(env.get("GIT_CONFIG_COUNT", "0"))
+        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
     except ValueError:
         count = 0
+    prefix = mirror.rstrip("/")
+    if prefix.endswith("/https://github.com"):
+        prefix = prefix[: -len("/https://github.com")]
     env["GIT_CONFIG_COUNT"] = str(count + 1)
-    env[f"GIT_CONFIG_KEY_{count}"] = (
-        f"url.{mirror.rstrip('/')}/https://github.com/.insteadOf"
-    )
+    env[f"GIT_CONFIG_KEY_{count}"] = f"url.{prefix}/https://github.com/.insteadOf"
     env[f"GIT_CONFIG_VALUE_{count}"] = "https://github.com/"
 
 

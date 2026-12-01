@@ -835,6 +835,14 @@ def test_github_mirror_resolution_and_git_config_injection():
     assert env["GIT_CONFIG_VALUE_1"] == "https://github.com/"
     assert env["GIT_CONFIG_KEY_0"] == "a"
 
+    env2 = {"GIT_CONFIG_COUNT": "-3"}
+    installer._inject_github_mirror(env2, "https://mirror.example/https://github.com/")
+    assert env2["GIT_CONFIG_COUNT"] == "1"
+    assert (
+        env2["GIT_CONFIG_KEY_0"]
+        == "url.https://mirror.example/https://github.com/.insteadOf"
+    )
+
 
 def test_cli_install_forwards_mirror_flags(tmp_path, monkeypatch):
     captured: dict[str, object] = {}

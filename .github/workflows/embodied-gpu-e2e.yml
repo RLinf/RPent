@@ -32,8 +32,9 @@ concurrency:
 env:
   # Shared resource root consumed by tests/e2e_tests/suites/*.toml
   RPENT_SHARED_ROOT: /mnt/public/rpent_shared
-  # Ephemeral and cached CI venvs live on /dev/shm (tmpfs) to avoid yrfs metadata I/O bottlenecks
-  # and the 68G container root overlay limit.
+  # Per-run ephemeral venvs live on /dev/shm (tmpfs, single-host runner container)
+  # to avoid yrfs metadata I/O bottlenecks and the 68G container root overlay limit.
+  # Long-lived content-hashed cached venvs stay under $RPENT_SHARED_ROOT/ci-venvs/cached.
   RPENT_CI_VENVS_ROOT: /dev/shm/rpent-ci-venvs
   E2E_RUN_ID: ${{ github.run_id }}
   MUJOCO_GL: egl
@@ -166,7 +167,7 @@ jobs:
           set -euo pipefail
           out_dir="$RUNNER_TEMP/rpent-eval-$E2E_RUN_ID-${{ matrix.job.suite }}-${{ matrix.job.case }}"
           if [[ "$RPENT_VENV_MODE" == "cached" ]]; then
-            venv_arg="$RPENT_CI_VENVS_ROOT/cached"
+            venv_arg="$RPENT_SHARED_ROOT/ci-venvs/cached"
             # Warm cached venv before acquiring GPU slots so GPUs are never held idle.
             bash tests/e2e_tests/run_gpu_suite.sh prepare-cache \
               "${{ matrix.job.component }}" "$out_dir/cache-install" "$venv_arg"
@@ -204,25 +205,27 @@ jobs:
   cleanup:
     name: Clean up shared run venvs
     # Keep per-run venvs on failure so "Re-run failed jobs" can reuse already-built
-    # venvs under the same run_id; stale directories are reaped externally by the CI host/bot.
-    if: >-
-      needs.select.outputs.has_install == 'true' &&
-      (needs.install.result == 'success' || needs.install.result == 'skipped') &&
-      (needs.eval.result == 'success' || needs.eval.result == 'skipped')
+    # venvs under the same run_id; directories older than 12 hours are always reaped below.
+    if: always() && needs.select.outputs.has_install == 'true'
     needs: [select, install, eval]
     runs-on: rpent-gpu
     timeout-minutes: 15
     steps:
       - name: Remove per-run and stale CI venv directories
         shell: bash
+        env:
+          INSTALL_RESULT: ${{ needs.install.result }}
+          EVAL_RESULT: ${{ needs.eval.result }}
         run: |
           set -euo pipefail
           run_venvs="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID"
-          if [[ -d "$run_venvs" ]]; then
+          if [[ ( "$INSTALL_RESULT" == "success" || "$INSTALL_RESULT" == "skipped" ) && \
+                ( "$EVAL_RESULT" == "success" || "$EVAL_RESULT" == "skipped" ) && \
+                -d "$run_venvs" ]]; then
             rm -rf "$run_venvs"
           fi
           if [[ -d "$RPENT_CI_VENVS_ROOT" ]]; then
-            find "$RPENT_CI_VENVS_ROOT" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +720 -exec rm -rf {} +
+            find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +720 -exec rm -rf {} + || true
           fi
 
   # Single stable status check for branch rulesets.

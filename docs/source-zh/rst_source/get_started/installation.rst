@@ -37,7 +37,7 @@ PyPI 镜像与 CUDA PyTorch 后端
      --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
      --torch-backend cu126
 
-也可以在运行安装命令前通过环境变量 ``UV_INDEX_URL``、``UV_DEFAULT_INDEX`` 或 ``UV_TORCH_BACKEND`` 配置。
+也可以在运行安装命令前通过环境变量 ``UV_INDEX_URL``、``UV_DEFAULT_INDEX`` 或 ``UV_TORCH_BACKEND`` 配置。若需通过镜像拉取 GitHub 上的 Git 依赖，可传入 ``--use-mirror``\ （或 ``--github-mirror <镜像前缀>``，或设置环境变量 ``RPENT_GITHUB_MIRROR``）。
 
 常用环境
 --------
@@ -213,11 +213,11 @@ PyPI 镜像与 CUDA PyTorch 后端
 
 - **共用缓存变慢**：多人或多任务共享同一个 ``uv`` 缓存目录时，请保持使用同一个 PyPI 镜像源；随意切换镜像源会错失缓存，重新下载大体积依赖包。
 - **并发安装超时**：同一个 Python 版本的多个安装任务同时写入共享缓存容易抢锁超时，建议顺序安装，并适当调大 ``UV_LOCK_TIMEOUT``\ （如 ``UV_LOCK_TIMEOUT=1200``）。
-- **拉取 GitHub 很慢**：可在安装命令前通过 Git 临时环境变量走镜像加速，无需修改宿主机全局配置。``<镜像前缀>`` 需包含 ``https://`` 且不要带末尾斜杠（例如 ``https://gh-proxy.com``；带末尾斜杠会拼出失效的 ``//https://github.com/``）：
+- **拉取 GitHub 很慢**：传入 ``--use-mirror``\ （或 ``--github-mirror <镜像前缀>``，或设置 ``RPENT_GITHUB_MIRROR=<镜像前缀>``）即可通过镜像拉取 GitHub 依赖，无需修改宿主机全局 Git 配置：
 
   .. code-block:: bash
 
-     GIT_CONFIG_COUNT=1 \
-     GIT_CONFIG_KEY_0="url.<镜像前缀>/https://github.com/.insteadOf" \
-     GIT_CONFIG_VALUE_0="https://github.com/" \
-     ./rpent-install.sh install robot-libero --venv .venv-libero
+     ./rpent-install.sh install robot-libero --venv .venv-libero --use-mirror
+     # 或指定自定义镜像前缀：
+     ./rpent-install.sh install robot-libero --venv .venv-libero \
+       --github-mirror https://gh-proxy.com
