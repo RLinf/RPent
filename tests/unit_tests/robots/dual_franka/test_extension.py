@@ -149,3 +149,36 @@ def test_runtime_starts_vla_for_dashboard_and_exploration(
         args, tmp_path, SimpleNamespace(emit=lambda event: None), {"vla"}
     )
     assert started == ["vla"]
+
+
+def test_runtime_ignores_sam3_when_only_env_and_vla_are_requested(
+    monkeypatch, tmp_path
+):
+    from robots.dual_franka import robot_spec
+
+    spawned = []
+    waited = []
+    monkeypatch.setenv("SAM3_CHECKPOINT_PATH", "/unused/sam3.pt")
+    monkeypatch.setattr(
+        robot_spec,
+        "try_spawn_server",
+        lambda owned, events, name, fn: spawned.append(name) or (None, object()),
+    )
+    monkeypatch.setattr(
+        robot_spec,
+        "try_wait_server",
+        lambda owned, events, name, *args, **kwargs: waited.append(name) or {},
+    )
+    args = SimpleNamespace(
+        task_id=2,
+        am_endpoint=None,
+        sam3_endpoint="http://unused:9999",
+        _flash_options=None,
+    )
+    _, runtime_kwargs = robot_spec._init_runtime(
+        args, tmp_path, SimpleNamespace(emit=lambda event: None), {"env", "vla"}
+    )
+    assert set(spawned) == {"env", "vla"}
+    assert "sam3" not in spawned
+    assert "sam3" not in waited
+    assert "sam3_client" not in runtime_kwargs
