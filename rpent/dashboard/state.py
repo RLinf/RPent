@@ -1058,8 +1058,7 @@ class DashboardState:
         elif error is not None:
             status = "failed"
         elif observation is not None:
-            message.observation = observation
-            return self._prepare_message_locked(message)
+            return self._prepare_message_locked(message, observation=observation)
         else:
             status = "unsent"
 
@@ -1072,7 +1071,9 @@ class DashboardState:
         )
         return None
 
-    def _prepare_message_locked(self, message: DashboardMessage) -> DashboardMessage:
+    def _prepare_message_locked(
+        self, message: DashboardMessage, *, observation: ToolResult | None = None
+    ) -> DashboardMessage:
         if self._manual_results:
             if message.operator_text is None:
                 message.operator_text = message.text
@@ -1089,7 +1090,7 @@ class DashboardState:
             message.manual_actions_through = self._confirmed_manual_actions + len(
                 self._manual_results
             )
-        return replace(message)
+        return replace(message, observation=observation)
 
     def _confirm_manual_actions_locked(self, message: DashboardMessage) -> None:
         through = message.manual_actions_through

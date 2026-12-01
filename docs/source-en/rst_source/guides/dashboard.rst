@@ -112,9 +112,9 @@ If interruption fails, no new message is sent until a successful interrupt
 retry. A successful ``finish`` ends the task without sending pending messages.
 
 Click **Withdraw** next to a queued message to cancel it. After the Dashboard
-sends it to the planner, withdrawal is available only if the planner supports
-it and has yet to start processing. When the message appears in the
-conversation, processing has started.
+hands the message to the planner, you can still cancel the message if the
+planner supports withdrawal and has yet to start processing it. The message
+appears in the conversation when processing starts.
 
 To move the robot manually, open the **Primitive controls** panel. If the
 buttons are unavailable during a task, press Esc to interrupt the planner and
@@ -125,8 +125,9 @@ RPent records each manual action and sends it with the next message the
 planner receives. For example, if you move the arm and then withdraw a
 message, the planner still sees the move with your next message. Planners
 that refresh observations automatically also receive a new observation. In
-exploration mode (``--explore``), if the planner starts its next session first,
-that session receives the action record along with the task.
+exploration mode (``--explore``), a new planning session may start before
+your next message reaches the planner. In that case, RPent sends the task and
+the action record to the new session.
 
 .. warning::
 

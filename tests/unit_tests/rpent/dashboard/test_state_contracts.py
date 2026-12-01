@@ -641,6 +641,9 @@ def test_api_interrupt_retains_an_unconsumed_manual_action_for_the_next_message(
 def test_successive_messages_share_only_unconfirmed_manual_actions(
     tmp_path, refresh, outcome
 ):
+    import gc
+    import weakref
+
     state = _ready_state(tmp_path)
     _claim_started_task(state)
     state.configure_planner_control(
@@ -649,13 +652,19 @@ def test_successive_messages_share_only_unconfirmed_manual_actions(
     toolkit = MagicMock(spec=Toolkit)
     toolkit.list_tools.return_value = (move_to,)
     toolkit.execute_tool.return_value = ToolResult(data={"executed_steps": 7})
-    toolkit.refresh_observation.return_value = ToolResult(data={"view": "updated"})
+    toolkit.refresh_observation.side_effect = lambda: ToolResult(
+        data={"view": "updated"}, images=[b"current camera frame"]
+    )
     state.bind_toolkit(toolkit)
     _confirm_manual_pause(state)
     state.execute_primitive("move_to", {})
     first = state.submit_input("first")
     state.submit_input("second")
-    assert '"executed_steps": 7' in state.claim_next_pending_message().text
+    outgoing = state.claim_next_pending_message()
+    assert '"executed_steps": 7' in outgoing.text
+    if refresh:
+        assert outgoing.observation.images == [b"current camera frame"]
+        previous_frame = weakref.ref(outgoing.observation)
     assert state.claim_next_pending_message() is None
     if outcome == "sent":
         state.mark_message_sent(first.message_id)
@@ -664,6 +673,10 @@ def test_successive_messages_share_only_unconfirmed_manual_actions(
     else:
         state.withdraw_message(first.message_id)
         state.complete_message_withdrawal(first.message_id, withdrawn=True)
+    del outgoing
+    if refresh:
+        gc.collect()
+        assert previous_frame() is None
     second = state.claim_next_pending_message()
     assert ('"executed_steps": 7' in second.text) is (outcome != "sent")
 
