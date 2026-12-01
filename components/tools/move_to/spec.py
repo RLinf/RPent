@@ -57,6 +57,7 @@ class ExecutionFeedback:
 
     requested_steps: int
     executed_steps: int
+    episode_ended: bool = False
     details: dict[str, Any] = field(default_factory=dict)
 
 

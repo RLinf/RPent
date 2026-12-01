@@ -700,6 +700,7 @@ def _make_motion_env(
     *,
     plan_status: str = "Success",
     pose_bias: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    terminate_after: int | None = None,
 ):
     status = {"take_action_cnt": 0, "step_lim": 100, "eval_success": False}
     state = {
@@ -733,7 +734,10 @@ def _make_motion_env(
         final = target.copy()
         final[:3] += pose_bias
         state[f"{arm}_eef_pose"] = final.tolist()
-        return {}, 0.0, False, False, {**env.last_info, "executed_actions": 1}
+        if terminate_after is not None and len(executed_actions) >= terminate_after:
+            env.terminated = True
+            status["eval_success"] = True
+        return {}, 0.0, env.terminated, False, {**env.last_info, "executed_actions": 1}
 
     env.plan_arm_path.side_effect = plan_arm_path
     env.step.side_effect = step
@@ -765,6 +769,18 @@ def test_robotwin_move_to_via_primitives_and_standalone_tool_spec():
     assert not miss.is_error
     assert miss.data["success"] is True
     assert miss.data["reached"] is False and miss.data["move_status"] == "not_reached"
+
+    ended_env, ended_actions = _make_motion_env(
+        pose_bias=(0.05, 0.0, 0.0), terminate_after=1
+    )
+    ended = RoboTwinPrimitives(
+        env=ended_env, model=Mock(), seed=0, check_cancelled=lambda: None
+    ).move_to(arm="left", xyz=[0.2, -0.1, 0.6], substeps=4)
+    assert not ended.is_error and len(ended_actions) == 1
+    assert ended.data["stop_reason"] == "native_success"
+    assert (
+        ended.data["reached"] is False and ended.data["move_status"] == "episode_ended"
+    )
 
     failed_env, failed_actions = _make_motion_env(plan_status="Failed")
     failed_res = RoboTwinPrimitives(

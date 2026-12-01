@@ -259,9 +259,14 @@ def _run_planned(
         and pos_err <= pos_tol
         and (ori_err is None or ori_err <= rot_tol)
     )
+    status = (
+        "reached"
+        if reached
+        else ("episode_ended" if feedback.episode_ended else "not_reached")
+    )
     return MoveOutcome(
         reached=reached,
-        status="reached" if reached else "not_reached",
+        status=status,
         target_xyz=target_xyz.tolist(),
         final_xyz=final_xyz.tolist(),
         position_error_m=pos_err,

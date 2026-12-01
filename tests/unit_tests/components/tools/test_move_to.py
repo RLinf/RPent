@@ -96,6 +96,7 @@ class FakePlannedAdapter:
         final_pose: Pose | None = None,
         plan_status: str = "Success",
         plan_length: int = 20,
+        end_after: int | None = None,
     ) -> None:
         self.pose = Pose(
             xyz=np.array([0.0, 0.0, 0.5]),
@@ -104,6 +105,7 @@ class FakePlannedAdapter:
         self.final_pose = final_pose
         self.plan_status = plan_status
         self.plan_length = plan_length
+        self.end_after = end_after
         self.planned_targets: list[tuple[str, np.ndarray]] = []
         self.executed_waypoints: list[np.ndarray] = []
 
@@ -132,10 +134,16 @@ class FakePlannedAdapter:
         else:
             target = self.planned_targets[-1][1]
             self.pose = Pose(xyz=target[:3].copy(), quat_wxyz=target[3:].copy())
+        executed = (
+            min(len(waypoints), self.end_after)
+            if self.end_after is not None
+            else len(waypoints)
+        )
         return ExecutionFeedback(
             requested_steps=len(waypoints),
-            executed_steps=len(waypoints),
-            details={"executed_actions": len(waypoints)},
+            executed_steps=executed,
+            episode_ended=self.end_after is not None,
+            details={"executed_actions": executed},
         )
 
     def check_cancelled(self) -> None:
@@ -223,6 +231,14 @@ def test_planned_executes_downsampled_path_and_checks_arrival() -> None:
     )
     assert missed.steps_used == 4
     assert missed.reached is False and missed.status == "not_reached"
+
+    ended = run_move_to(
+        spec,
+        FakePlannedAdapter(final_pose=drifted, end_after=2),
+        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="right", substeps=4),
+    )
+    assert ended.steps_used == 2
+    assert ended.reached is False and ended.status == "episode_ended"
 
 
 def test_planned_plan_failed_is_json_safe() -> None:

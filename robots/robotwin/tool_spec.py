@@ -78,6 +78,7 @@ class RoboTwinPlannedAdapter:
         return ExecutionFeedback(
             requested_steps=len(updates),
             executed_steps=int(execution.get("executed_actions", 0)),
+            episode_ended=bool(self._env.terminated or self._env.truncated),
             details=execution,
         )
 
