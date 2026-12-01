@@ -58,7 +58,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
 
    dependencies = []
 
-仿真器包依赖（例如 ``dependencies = ["my-simulator==1.2"]``）与 ``env_server.py`` 放在 ``components/sim/<name>/`` 中，以便多个机器人复用；只有真机驱动没有共享仿真器组件时，才把 ``env_server.py`` 与硬件专属的 ``dependencies`` 直接放在 ``robots/<name>/`` 下。
+仿真环境包依赖（例如 ``dependencies = ["my-simulator==1.2"]``）与 ``env_server.py`` 放在 ``components/sim/<name>/`` 中，以便多个机器人复用；只有真机驱动没有共享仿真环境组件时，才把 ``env_server.py`` 与硬件专属的 ``dependencies`` 直接放在 ``robots/<name>/`` 下。
 
 所有环境均面向 Linux ``x86_64``，因此清单无需声明平台字段；核心字段说明如下：
 
@@ -75,11 +75,11 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
    * - ``probe``
      - 可导入的包路径。``rpent-install install`` 与 ``doctor`` 会导入该包及其包含的入口模块（``robot_spec``、``env_client``），确认真实依赖已就绪。
    * - ``planner``
-     - 设为 ``true`` 时，在运行时层 ``rpent`` 之上额外安装 ``rpent[planner]``；仅提供模型服务或仿真器的组件可省略此字段。
+     - 设为 ``true`` 时，在运行时层 ``rpent`` 之上额外安装 ``rpent[planner]``；仅提供模型服务或仿真环境的组件可省略此字段。
    * - ``python``
      - 支持的 Python 版本范围（例如 ``">=3.10,<3.13"``）；``rpent-install`` 会选择环境内所有组件共同支持的最新版本。
    * - ``requires``
-     - 需安装到同一环境中的其他组件（通常是对应的仿真器、模型服务和工具）。
+     - 需安装到同一环境中的其他组件（通常是对应的仿真环境、模型服务和工具）。
    * - ``dependencies``
      - 仅限本机器人独有的 Python 依赖；多个组件共用的依赖应放到 ``components/infra/`` 下的基础设施组件中。
    * - ``imports``
@@ -164,7 +164,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
        """
        ...
 
-``resolve_dashboard`` 是可选回调；环境不支持 Dashboard 控制时保持为 ``None``。支持时，回调返回机器人包中定义的配置：``task`` 描述命令、校验字段、展示模板和输出目录名称，``runtime_components`` 定义界面中的服务列表，``primitives`` 按顺序列出 Dashboard 展示并允许直接执行的 Toolkit 动作。机器人专用的会话设置仍通过普通命令行参数传入。相机标签页根据每步记录的 PNG 图像文件自动生成。任务候选项应直接保存在该配置中，避免导入机器人包时依赖仿真器包。完整结构参考 ``robots/libero/robot_spec.py``。
+``resolve_dashboard`` 是可选回调；环境不支持 Dashboard 控制时保持为 ``None``。支持时，回调返回机器人包中定义的配置：``task`` 描述命令、校验字段、展示模板和输出目录名称，``runtime_components`` 定义界面中的服务列表，``primitives`` 按顺序列出 Dashboard 展示并允许直接执行的 Toolkit 动作。机器人专用的会话设置仍通过普通命令行参数传入。相机标签页根据每步记录的 PNG 图像文件自动生成。任务候选项应直接保存在该配置中，避免导入机器人包时依赖仿真环境包。完整结构参考 ``robots/libero/robot_spec.py``。
 
 ``resolve_dashboard(args)`` 回调接收解析后的会话参数，可根据 ``--am-backend`` 等选项选择组件。固定布局直接返回静态配置即可，如上例所示。实体环境检查和 Dashboard 启动均调用此回调。
 
@@ -417,13 +417,13 @@ JSON 产物应使用 ``write_json_atomic``，避免中断写入留下不完整�
 
 以下 ``myrobot`` 替换为新机器人的包名：
 
-- ``tests/unit_tests/robots/myrobot/``：离线单元测试，覆盖配置解析、client 参数处理、工具分派，以及 runtime 启动和清理逻辑。用 fake 替代仿真器和模型，保证可在 CPU 上运行。
+- ``tests/unit_tests/robots/myrobot/``：离线单元测试，覆盖配置解析、client 参数处理、工具分派，以及 runtime 启动和清理逻辑。用 fake 替代仿真环境和模型，保证可在 CPU 上运行。
 - ``tests/e2e_tests/suites/myrobot.toml``：声明式 GPU 端到端套件，声明安装组件、共享资产与权重路径、工具示例参数，以及一条或多条 ``[[cases]]``\ （每个动作模型后端对应一条用例）。示例见 ``tests/e2e_tests/suites/libero.toml``。
 
 GPU 套件测什么
 ~~~~~~~~~~~~~~
 
-通用 E2E 运行器（``tests/e2e_tests/runner.py`` 与 ``tests/e2e_tests/test_suites.py``）使用离线工具遍历 ``FunctionModel``，针对真实仿真器和模型服务驱动公开 CLI：
+通用 E2E 运行器（``tests/e2e_tests/runner.py`` 与 ``tests/e2e_tests/test_suites.py``）使用离线工具遍历 ``FunctionModel``，针对真实仿真环境和模型服务驱动公开 CLI：
 
 - 每个暴露的工具都会至少调用一次且无报错，随后调用 ``finish``；``tool-coverage.json`` 记录已执行、缺失和失败的调用。
 - 至少执行一次真实环境动作并在 ``states.json`` 中无错误记录，生成预期观测工件，且测试结束后自己启动的 daemon 全部正常退出。

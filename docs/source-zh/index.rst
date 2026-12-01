@@ -7,7 +7,7 @@
    :alt: RPent
    :class: rpent-home-logo
 
-**RPent（Recursive Physical Agent）** 是一个开源具身智能体框架，让智能体在与物理世界的递归交互中持续演进。它不绑定单一基础模型，而是将感知、推理、记忆、执行与自我演进整合进统一架构。各项能力以可复用服务与统一接口接入各类仿真器和真机平台。
+**RPent（Recursive Physical Agent）** 是一个开源具身智能体框架，让智能体在与物理世界的递归交互中持续演进。它不绑定单一基础模型，而是将感知、推理、记忆、执行与自我演进整合进统一架构。各项能力以可复用服务与统一接口接入各类仿真环境和真机平台。
 
 .. grid:: 1 1 2 2
    :gutter: 3
@@ -104,7 +104,7 @@
    :caption: 工具包
 
    动作原语与工具 <rst_source/toolkits/overview>
-   具身 RGB-D 工具包 <rst_source/toolkits/rgbd>
+   具身 RGB-D 工具集 <rst_source/toolkits/rgbd>
    外部 MCP 工具 <rst_source/toolkits/mcp>
 
 .. toctree::

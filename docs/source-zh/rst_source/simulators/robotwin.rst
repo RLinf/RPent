@@ -8,7 +8,7 @@ RoboTwin
 
    RoboTwin 2.0 概览。图片来源：`RoboTwin 项目 <https://robotwin-platform.github.io/>`_。图中实验结果来自 RoboTwin 项目。
 
-使用 RPent 在 `RoboTwin <https://robotwin-platform.github.io/>`_ 中运行双臂桌面操作任务，并复现随机场景下的 C2R 实验。RPent 通过 RLinf 接入仿真器，使用 LingBot-VLA 生成动作。
+使用 RPent 在 `RoboTwin <https://robotwin-platform.github.io/>`_ 中运行双臂桌面操作任务，并复现随机场景下的 C2R 实验。RPent 通过 RLinf 接入仿真环境，使用 LingBot-VLA 生成动作。
 
 .. _robotwin-overview:
 
@@ -174,7 +174,7 @@ checkpoint 的 ``config.json`` 中，``flow_source.mode`` 为 ``history``，``hi
 Fast-WAM 配置
 ~~~~~~~~~~~~~
 
-按 :doc:`../development/add_action_model` 准备 RoboTwin Fast-WAM worker。它使用头部及左右腕部 RGB、原生关节目标，输出 qpos14 动作块。通过 ``--am-backend fast-wam`` 选择该模型，无需 LingBot 权重。在仿真器环境中运行：
+按 :doc:`../development/add_action_model` 准备 RoboTwin Fast-WAM worker。它使用头部及左右腕部 RGB、原生关节目标，输出 qpos14 动作块。通过 ``--am-backend fast-wam`` 选择该模型，无需 LingBot 权重。在仿真环境中运行：
 
 .. code-block:: bash
 
@@ -230,7 +230,7 @@ RPent 默认使用 RoboTwin 的 ``demo_randomized`` 任务配置，该配置带�
 - ``--am-checkpoint``：覆盖 ``LINGBOT_MODEL_PATH`` 指定的模型目录。
 - ``--env-cuda-device 0 --am-cuda-device 1``：让本地仿真环境使用 GPU 0，本地动作模型使用 GPU 1。GPU 默认值和覆盖规则见 :doc:`../guides/cli`。
 
-规划器配置、外部服务和离线参考资料的说明分别见 :doc:`../guides/configure_planner`、 :doc:`../guides/advanced_deployment` 和 :doc:`../guides/memory`。
+规划器配置、外部服务和离线参考资料的说明分别见 :doc:`../guides/configure_planner`、:doc:`../guides/advanced_deployment` 和 :doc:`../guides/memory`。
 
 使用 HF 记忆模式评测时，RPent 会在运行前从公开数据集 `RLinf/RPent-memory <https://huggingface.co/datasets/RLinf/RPent-memory/tree/main/robotwin>`_ 同步可选的 RoboTwin 经验和任务参考。这些内容包含经过验证的操作方法，可以帮助规划器提高任务表现；即使无法下载，任务仍可正常启动。
 

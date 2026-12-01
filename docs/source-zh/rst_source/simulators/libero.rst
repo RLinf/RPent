@@ -293,7 +293,7 @@ Dashboard
 接入自定义 VLA
 ----------------
 
-如果要接入其他兼容 LIBERO 的 VLA，无需修改机器人实现，只需替换模型客户端：
+如果要接入其他兼容 LIBERO 的 VLA，无需修改机器人实现，直接替换模型客户端：
 
 1. 写一个新的模型服务，暴露相同的 ``predict`` RPC 契约（HTTP 或 socket 均可）。
 2. 用 ``--am-endpoint [protocol://]host:port`` 指向它。
