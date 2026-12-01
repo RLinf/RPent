@@ -3,17 +3,10 @@
 Embodied RGB-D Toolkit
 ======================
 
-RPent's read-only RGB-D perception tools look up the 3D surface position at
-image pixels, segment objects, and measure the geometry of specified object
-parts from recorded camera observations.
-
-For example, if the planner selects a pixel on the side of a cup,
-``back_project`` can return the 3D coordinates of that surface point.
-Given that pixel or the description "white cup", ``segment`` can return a
-candidate mask. To locate the center of the opening, use ``geometry`` to fit
-the cup's upper inner ring. It returns the center when the evidence is
-sufficient. Both the surface point and the ring center use metres in the world
-frame identified by ``world_frame_id``.
+Use the read-only RGB-D tools to sample a point on a cup wall with
+``back_project``, select the whole cup with ``segment``, or find the center of
+its opening with ``geometry``. Coordinates are in metres in the world frame
+identified by ``world_frame_id``.
 
 Choose a Tool
 -------------
@@ -36,59 +29,29 @@ the latest record. When selecting a pixel on a preview, use the preview's
      - Use ``prompt`` to describe the target or ``point`` to specify a pixel on it. If you provide both, the tool generates a candidate mask from the description and returns it only after confirming that it contains the selected point.
      - The result includes the paths to the saved candidate mask and overlay image. If enough points inside the mask have valid depth, the three components of ``world_xyz`` are the medians of their X, Y and Z coordinates, respectively.
    * - ``geometry``
-     - Experimental. Locates the whole object, then fits a specified part and returns geometric quantities such as the center of a cup opening or plate face.
-     - The quantities that pass the quality checks. Quantities that do not pass are listed in ``missing_geometry``.
+     - Fit the upper circular rim of a cup, bowl or plate from one frame.
+     - An accepted fit returns the center in ``geometry.ring_center.value``.
 
-Supported Geometry Measurements
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Measure a Rim Center
+~~~~~~~~~~~~~~~~~~~~
 
-``geometry`` takes the quantity to measure in ``required_geometry`` and the
-object part to look at in ``feature``. The quantities implemented so far are:
+Pass ``["ring_center"]`` in ``required_geometry``. The center lies in the plane of
+the lip. Keep the rim inside the image. By default, valid depth samples on the
+fitted circle must span at least 225°. The interior can have missing depth.
+To measure the height of a recessed plate surface, use ``back_project`` on a
+pixel on that surface.
 
-.. list-table::
-   :header-rows: 1
-   :widths: 32 28 40
+Rim Center Accuracy
+~~~~~~~~~~~~~~~~~~~
 
-   * - Quantity
-     - ``required_geometry``
-     - ``feature``
-   * - Center of a circular opening
-     - ``ring_center``
-     - ``upper_inner_ring``, ``upper_outer_ring``
-   * - Center of a circular face
-     - ``disk_center``
-     - ``upper_face``
-   * - Center of a rectangular face
-     - ``rectangle_center``
-     - ``upper_face``
-   * - Base center of an upright round object
-     - ``base_center``
-     - ``supported_round_base``
+The ``plan-65-v002.json`` checklist measures cup, mug and bowl rims in 60
+LIBERO scenes (12 tasks, seeds 1 to 5). With SAM3 and Molmo2-8B on the
+recorded ``agentview`` frame at step 0, all 65 requests returned a center
+without warnings. The mean 3D error against the MuJoCo reference was
+0.854 mm, the median was 0.823 mm and the maximum was 1.163 mm.
 
-Geometry Test Results
-~~~~~~~~~~~~~~~~~~~~~
-
-The first round of fixed-frame tests on LIBERO covers 16 tasks, each with seeds
-1 to 5, for 80 scenes. In each scene, ``geometry`` measured two targets on the
-``agentview`` RGB-D frame at step 0, for 160 requests in total.
-
-.. list-table::
-   :header-rows: 1
-
-   * - Requests
-     - Returned
-     - Mean error
-     - Median error
-     - Max error
-   * - 160
-     - 160
-     - 1.359 mm
-     - 1.184 mm
-     - 2.947 mm
-
-All 160 requests returned a result with status ``usable``, each within 3 mm of
-its reference position in 3D. The full request list and results are in
-`RPent-geometry-test <https://github.com/nanji17/RPent-geometry-test>`_.
+The `earlier 160-request benchmark <https://github.com/nanji17/RPent-geometry-test>`_
+covered a broader set of measurements.
 
 Use the Tools in a Simulator
 ----------------------------
@@ -96,8 +59,7 @@ Use the Tools in a Simulator
 LIBERO
 ~~~~~~
 
-LIBERO's adapter loads the RGB image, world XYZ map and calibration by camera
-name and step. The generic ``back_project`` and ``segment`` tools support both
+The generic ``back_project`` and ``segment`` tools support both
 the ``agentview`` and ``wrist`` cameras. The experimental ``geometry`` tool
 supports only the primary ``agentview`` camera.
 
@@ -111,17 +73,19 @@ For Molmo startup instructions, see
 `Configure Molmo <../guides/flash.html#configure-molmo>`_. LIBERO starts SAM3
 locally by default. To connect an existing service, pass ``--sam3-endpoint``.
 
-For example, the planner can request the center of a cup's upper inner ring:
+Name the whole object in ``object_prompt``. In ``query``, give a detail that
+identifies it, such as its color or location.
 
 .. code-block:: json
 
    {"camera": "agentview", "step": 0, "query": "the white cup on the plate",
-    "object_prompt": "white cup", "required_geometry": ["ring_center"],
-    "feature": "upper_inner_ring"}
+    "object_prompt": "white cup", "required_geometry": ["ring_center"]}
 
-The status is ``usable`` when every requested quantity passes, or ``warning``
-when they all pass with an object-selection or fit warning. ``partial`` means
-some passed, and ``insufficient_evidence`` means none passed.
+Check the highlighted object in the returned overlay before using its center.
+An accepted fit returns ``usable``, or ``warning`` if object selection was
+ambiguous. If the rim is clipped by the image edge or the fit fails its quality
+checks, the tool returns ``insufficient_evidence`` with a reason and omits the
+coordinates.
 
 Integrate on a Robot
 --------------------
