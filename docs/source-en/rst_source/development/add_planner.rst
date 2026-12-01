@@ -207,8 +207,8 @@ Connect Your Robot's Tools
 
 These sketches fit inside your implementation of ``Planner.solve()``.
 Use the ``toolkit``, ``system_prompt``, ``user_message``, and ``max_turns``
-arguments to ``solve()`` and the ``config`` returned by preflight. Provide the
-existing session output directory as a ``pathlib.Path`` (:samp:`{session_dir}`).
+arguments to ``solve()`` and the ``config`` returned by preflight. For
+:samp:`{session_dir}`, pass the existing session output directory as a ``pathlib.Path``.
 Choose a writable local path for image attachments (:samp:`{attachment_dir}`).
 
 To prepare the tool server, pass the robot's toolkit and the path for its
@@ -233,13 +233,14 @@ received its result, stop sending actions.
    file tools, subagents, and session telemetry. Set ``DSH_TELEMETRY_DISABLED="1"``
    in ``HarnessConfig(env=...)`` to turn off runtime telemetry as well.
 
-   In ``bridge_config``, prefix each tool name with ``mcp__rpent__`` to select
-   it from the robot's MCP server. Pass the system prompt, expected model settings,
-   and paths for the tool log and session status. In this sketch ``maxSteps``
-   allows 100 model decisions. The toolkit counts individual tool calls against
-   ``max_turns``, even when one decision requests several calls. In
-   ``HarnessConfig(env=...)``, add loopback addresses to ``no_proxy`` so the SDK
-   can reach the local tool server when a proxy is configured.
+   - Choose the tools the robot exposes. In ``bridge_config``, prefix their names
+     with ``mcp__rpent__``, then supply the system prompt, expected model settings,
+     and paths for the tool log and session status.
+   - Set separate limits for model decisions and tool calls. In this example,
+     ``maxSteps`` allows 100 decisions. Each tool call counts toward ``max_turns``,
+     even when one decision requests several.
+   - If you use a proxy, add loopback addresses to ``no_proxy`` in
+     ``HarnessConfig(env=...)`` so the SDK can reach the local tool server.
 
    .. code-block:: python
 
