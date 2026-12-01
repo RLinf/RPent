@@ -210,10 +210,10 @@ Connect Your Robot's Tools
 
 These sketches fit inside your implementation of ``Planner.solve()``.
 Use the ``toolkit``, ``system_prompt``, ``user_message``, and ``max_turns``
-arguments to ``solve()`` and the ``config`` returned by preflight. Create a fresh
-output directory for each session (:samp:`{session_dir}`) so each run keeps its
-own tool log and status file. Choose a writable local path for image attachments
-(:samp:`{attachment_dir}`). Pass both paths as ``pathlib.Path`` objects.
+arguments to ``solve()`` and the ``config`` returned by preflight. For each
+session, create a new output directory (:samp:`{session_dir}`) for both its
+tool log and status file. Choose a writable local path for image attachments
+(:samp:`{attachment_dir}`). Use ``pathlib.Path`` objects for both paths.
 
 To prepare the tool server, pass the robot's toolkit and the path for its
 tool log:
@@ -225,9 +225,10 @@ tool log:
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
 
-The example below starts the SDK, waits for the robot's tools, and shows where
-to send the task. If you cannot confirm an action or the delivery of its result,
-stop sending actions. Before starting another session, check the
+The example below starts the local tool server and the SDK. Send the task at the
+marked line, after the robot's tools are ready. If you cannot confirm an action
+or the delivery of its result, stop sending actions. Before starting another
+session, check the
 :ref:`exploration conditions in stop_info <planner-exploration-checks>`.
 
 .. dropdown:: Start the SDK Runtime

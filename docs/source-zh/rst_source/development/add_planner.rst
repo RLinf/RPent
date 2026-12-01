@@ -161,7 +161,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 接入机器人工具
 ~~~~~~~~~~~~~~
 
-下面两段示意代码展示如何在 ``Planner.solve()`` 中接入 SDK。其中 ``toolkit``、``system_prompt``、``user_message`` 和 ``max_turns`` 来自 ``solve()``，``config`` 来自上一步模型检查。为每个会话新建输出目录 :samp:`{session_dir}`，分别保存工具记录和会话状态。再为图像附件选择本机可写的路径 :samp:`{attachment_dir}`。这两个参数都用 ``pathlib.Path`` 传入。
+下面两段示意代码展示如何在 ``Planner.solve()`` 中接入 SDK。其中 ``toolkit``、``system_prompt``、``user_message`` 和 ``max_turns`` 来自 ``solve()``，``config`` 来自上一步模型检查。为每个会话新建输出目录 :samp:`{session_dir}`，该会话的工具记录和状态文件都保存在这里。再为图像附件选择本机可写的路径 :samp:`{attachment_dir}`。这两个路径都用 ``pathlib.Path`` 对象表示。
 
 先用机器人的工具包和记录文件路径准备工具服务：
 
@@ -172,7 +172,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
 
-展开下面的示例，可以看到怎样启动 SDK、等待机器人工具就绪，以及在哪里发送任务。如果无法确认动作是否完成，或模型是否收到了结果，请停止发送动作。开始新会话前，请检查 :ref:`stop_info 中的四个条件 <planner-exploration-checks>`。
+下面的示例启动本地工具服务和 SDK。机器人工具就绪后，可以在注释标出的位置发送任务。如果无法确认动作是否完成，或模型是否收到了结果，请停止发送动作。开始新会话前，请检查 :ref:`stop_info 中的四个条件 <planner-exploration-checks>`。
 
 .. dropdown:: 启动 SDK 运行时
 
