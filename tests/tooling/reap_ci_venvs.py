@@ -24,10 +24,9 @@ Workflow integration:
 - Set repository variable ``RPENT_CI_VENVS_ROOT`` to point ``ci-venvs`` at a
   fast local/NVMe mount when available (defaults to
   ``/mnt/public/rpent_shared/ci-venvs``).
-- Set repository variable ``RPENT_CI_ASYNC_CLEANUP=true`` (or pre-create
-  ``$RPENT_CI_VENVS_ROOT/.trash``) to make the CI ``cleanup`` job atomically
-  ``enqueue`` the run directory in <1s and let a host cron/systemd timer reap
-  it asynchronously.
+- Set repository variable ``RPENT_CI_ASYNC_CLEANUP=true`` to make the CI
+  ``cleanup`` job atomically ``enqueue`` the run directory in <1s and let a
+  host cron/systemd timer reap it asynchronously.
 
 Example host cron (every 15 minutes)::
 
