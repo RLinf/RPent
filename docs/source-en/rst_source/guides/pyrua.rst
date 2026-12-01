@@ -132,7 +132,7 @@ effect. Check the robot state before continuing.
 LIBERO-PRO Evaluation
 ---------------------
 
-With PyRUA, LIBERO-PRO recorded 663 successes in 800 episodes (82.88%). See
+With PyRUA, LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). See
 :doc:`Performance <../leaderboard/performance>` and
 :doc:`Time & Token Costs <../leaderboard/time-token-costs>`.
 
