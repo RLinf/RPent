@@ -635,3 +635,12 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
     result = robot_toolkit.execute_tool("segment", {"prompt": "next"})
     assert result.data["segment_artifact"] == f"segment_{calls + 1:02d}.json"
     assert state.load(result.data["segment_artifact"], step=0)["prompt"] == "next"
+
+
+def test_flash_pick_succeeded_reads_grasp_detected() -> None:
+    from robots.libero.flash.replay import pick_succeeded
+
+    assert pick_succeeded({"grasp_detected": True}) is True
+    assert pick_succeeded({"log": {"result": {"grasp_detected": True}}}) is True
+    assert pick_succeeded({"grasp_detected": False}) is False
+    assert pick_succeeded({"success": True}) is False

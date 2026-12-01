@@ -195,8 +195,8 @@ def action_result(raw):
 
 
 def pick_succeeded(raw) -> bool:
-    """Return the success decision made by ``pi0_pick`` itself."""
-    return action_result(raw).get("success") is True
+    """Return the grasp decision made by ``pi0_pick`` itself."""
+    return action_result(raw).get("grasp_detected") is True
 
 
 def execute(toolkit: Any, name: str, arguments: dict[str, Any]) -> dict[str, Any]:

@@ -1531,3 +1531,69 @@ def test_cli_rejects_a_missing_mcp_config(
         cli.main()
 
     assert "MCP config not found" in capsys.readouterr().err
+
+
+def test_cli_keyboard_interrupt_closes_run_manifest_and_stops_daemons(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cli = _cli_module()
+    output_dir = tmp_path / "out"
+    daemon_stopped = False
+
+    class FakeDaemon:
+        def stop(self) -> None:
+            nonlocal daemon_stopped
+            daemon_stopped = True
+
+    def fake_get_toolkit(name: str, **kwargs: Any) -> Any:
+        del name, kwargs
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
+    monkeypatch.setattr(cli, "get_toolkit", fake_get_toolkit)
+    monkeypatch.setattr(
+        cli,
+        "get_robot_spec",
+        lambda name: SimpleNamespace(
+            name=name,
+            add_cli_args=lambda parser, use_dashboard: None,
+            parse_config=lambda args: RunConfig(
+                recipe_tag="run",
+                output_dir=output_dir,
+                prompt_vars={},
+                task_desc={},
+            ),
+            init_runtime=lambda *args: ([FakeDaemon()], {}),
+            prepare_memory=None,
+            prepare_prompt_vars=None,
+            prompts=SimpleNamespace(render=lambda *args, **kwargs: "prompt"),
+            validate_args=None,
+            resolve_dashboard=None,
+            finalize_run=None,
+            supports_exploration=False,
+            supports_human_interactive_exploration=False,
+            is_real_robot=False,
+            truth_source="environment",
+            collects_verdict=lambda planner: False,
+        ),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--planner",
+            "gemini_cli",
+            "--memory-profile",
+            "local",
+        ],
+    )
+
+    assert cli.main() == 1
+    assert daemon_stopped is True
+    manifest = json.loads((output_dir / "run.json").read_text())
+    assert manifest["finished_at"] is not None
+    assert manifest["error"] == "Interrupted by operator."

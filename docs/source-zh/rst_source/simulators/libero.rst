@@ -86,9 +86,13 @@ LIBERO
    * - 动作
      - 规划器调用 Pi0.5 工具，或 ``move_to``、``set_gripper`` 等动作原语，由工具执行环境动作。
    * - 奖励与成功判定
-     - 任务成功以最终状态的顶层 ``terminated`` 为准。达到步数上限或规划器调用 ``finish`` 均不代表成功。
+     - 任务成功以环境的原生 ``terminated`` 标志为准。评测模式下规划器只能看到 ``episode_over``；达到步数上限或规划器调用 ``finish`` 均不代表成功。
    * - 任务指令
      - 任务指令来自所选套件、任务及当前环境。
+
+评测模式下，规划器看不到基准判定。``view_env_state`` 与所有有状态工具只暴露 ``episode_over``\ （涵盖任务完成与步数上限截断），省略 ``terminated``、``truncated`` 及各类成功标志（包括步骤日志中的嵌套副本）。``pi0_pick`` 上报 ``grasp_detected`` 而非成功标志。
+
+运行器在内部步骤记录中保留完整判定，因此动作序列、指标以及写入 ``run.json`` 和 ``transcript.json`` 的运行判定不受影响。探索模式保留规划器视角下的 ``terminated``，便于判断哪些回合已解决。
 
 安装与资源准备
 --------------
@@ -195,9 +199,9 @@ Fast-WAM 使用 ``--am-backend fast-wam`` 及其 worker 地址。LIBERO-Pro 需�
 查看结果
 ------------
 
-终端会显示服务器启动、规划器对话和工具调用。结束后查看输出目录中的 ``episode.mp4``、``transcript_*.json`` 和 ``run.log``；默认目录与逐步观测文件见 :ref:`run-output-files`。
+终端会显示服务器启动、规划器对话和工具调用。结束后查看输出目录中的 ``run.json``、``transcript.json``、``episode.mp4`` 和 ``run.log``；默认目录与逐步观测文件见 :ref:`run-output-files`。
 
-通过 ``view_env_state(step=-1)`` 查看最终状态，顶层 ``terminated`` 表示环境是否判定成功。规划器调用 ``finish`` 只表示结束规划。实时观察方法见 :doc:`../guides/dashboard`。
+评测结果请以 ``run.json``\ （``accepted``、``stop_reason``、``failure_category``）或 ``transcript.json``\ （``environment_success``）中的原生判定为准，规划器调用 ``finish`` 只表示结束规划。探索模式下，``view_env_state(step=-1)`` 仍会暴露顶层 ``terminated``。实时观察方法见 :doc:`../guides/dashboard`。
 
 .. _libero-exploration:
 

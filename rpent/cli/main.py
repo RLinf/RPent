@@ -836,13 +836,6 @@ def main() -> int:
     finish_result, messages, agent_error = None, [], None
     stats: dict = {}
     first_user_msg: str | None = user_msg
-    if await_first_prompt is not None:
-        # Block until the opening prompt typed during startup is ready.
-        first_user_msg = await_first_prompt()
-        if first_user_msg is None:
-            logger.info("no task entered; ending session before start.")
-    if human_interactive_exploration:
-        prompt_vars = {**prompt_vars, "initial_user_message": first_user_msg}
     # Exploration may hand off between independent planner contexts.
     sessions = max(1, int(getattr(args, "explore_sessions", 1) or 1))
     if not getattr(args, "explore", False):
@@ -854,6 +847,13 @@ def main() -> int:
     memory_manager: MemoryManager | None = None
     collects_verdict = robot_spec.collects_verdict(args.planner)
     try:
+        if await_first_prompt is not None:
+            # Block until the opening prompt typed during startup is ready.
+            first_user_msg = await_first_prompt()
+            if first_user_msg is None:
+                logger.info("no task entered; ending session before start.")
+        if human_interactive_exploration:
+            prompt_vars = {**prompt_vars, "initial_user_message": first_user_msg}
         if first_user_msg is not None:
             dashboard_events.emit(RunStartedEvent())
         session_msg = first_user_msg
@@ -1003,6 +1003,9 @@ def main() -> int:
                     )
                     continue
                 break
+    except KeyboardInterrupt:
+        agent_error = "Interrupted by operator."
+        logger.info("%s", agent_error)
     except Exception as exc:
         agent_error = f"{type(exc).__name__}: {exc}"
         logger.error("EXCEPTION in agent loop: %s", agent_error)

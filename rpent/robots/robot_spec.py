@@ -127,7 +127,8 @@ class RobotSpec:
         real-robot evaluation is judged outside the harness and reports none.
         """
         return (
-            self.supports_exploration
+            not self.is_real_robot
+            or self.supports_exploration
             or self.finalize_run is not None
             or planner == "flash"
         )

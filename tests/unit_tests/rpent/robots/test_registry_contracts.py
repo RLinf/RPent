@@ -360,3 +360,33 @@ def test_robotwin_runtime_contracts_contain_execution_critical_metadata() -> Non
         )["action_layouts"]
     )
     assert "mutated" not in vla_runtime_contract()["camera_order"]
+
+
+def test_robot_spec_collects_verdict_matches_simulator_and_real_robot_contracts() -> (
+    None
+):
+    dummy = lambda *args, **kwargs: None  # noqa: E731
+    sim_spec = RobotSpec(
+        name="sim",
+        prompts=get_robot_spec("libero").prompts,
+        add_cli_args=dummy,
+        parse_config=dummy,
+        init_runtime=dummy,
+        is_real_robot=False,
+        supports_exploration=False,
+        finalize_run=None,
+    )
+    assert sim_spec.collects_verdict("api") is True
+
+    real_spec = RobotSpec(
+        name="real",
+        prompts=get_robot_spec("libero").prompts,
+        add_cli_args=dummy,
+        parse_config=dummy,
+        init_runtime=dummy,
+        is_real_robot=True,
+        supports_exploration=False,
+        finalize_run=None,
+    )
+    assert real_spec.collects_verdict("api") is False
+    assert real_spec.collects_verdict("flash") is True

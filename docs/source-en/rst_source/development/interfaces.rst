@@ -33,8 +33,8 @@ functions implemented in ``robot_spec.py`` for ``main.py`` to call:
    * - ``prompts``
      - A ``PromptBundle`` with ``system`` and ``user`` prompt factories (see
        ``robots/<robot>/prompt_bundle.py``).
-   * - ``dashboard``
-     - Optional Dashboard description. ``None`` disables Dashboard control for
+   * - ``resolve_dashboard``
+     - Optional Dashboard resolver hook. ``None`` disables Dashboard control for
        the robot. Otherwise, the spec defines its task command and
        fields, runtime components, and frame channels.
    * - ``add_cli_args``
@@ -48,11 +48,11 @@ functions implemented in ``robot_spec.py`` for ``main.py`` to call:
        normal CLI passes ``None``; the Dashboard passes explicit shared and
        unique subsets derived from its spec. A ``DashboardEventSink``
        reports status.
-   * - ``truth_source`` / ``collects_verdict``
-     - ``truth_source`` declares whether the environment (``"environment"``,
-       default) or an operator (``"operator"``) establishes the run verdict.
-       ``collects_verdict(planner)`` reports whether the runner collects a
-       verdict for the selected planner.
+   * - ``truth_source``
+     - Declares whether the environment (``"environment"``, default) or an
+       operator (``"operator"``) establishes the run verdict. The built-in
+       ``RobotSpec.collects_verdict(planner)`` helper method reports whether
+       the runner collects a verdict for the selected planner.
 
 ``get_toolkit`` usually passes ``runtime_kwargs`` into your robot subclass;
 ``dashboard_events`` and ``config`` are supplied by the active runner. It must
@@ -113,9 +113,10 @@ and ``images`` holds PNG bytes.
   tool, schema or signature mismatch, ``ToolRejected`` precondition refusal,
   ``ToolLimitExceeded``, or pre-dispatch cancellation. ``to_dict()`` publishes
   both flags because the tool never ran.
-- **Handler or serialization failure** (``call_ok=False``,
-  ``no_execution=False``): an unhandled exception inside the handler or a JSON
-  serialization failure, where the robot may already have acted.
+- **Handler, cancellation, or serialization failure** (``call_ok=False``,
+  ``no_execution=False``): an unhandled exception inside the handler,
+  post-dispatch cancellation, or a JSON serialization failure, where the robot
+  may already have acted.
 - **Payload error** (``call_ok=True``): the tool ran and reported an ``error``
   key in ``data``.
 

@@ -31,9 +31,8 @@
    * - ``prompts``
      - ``PromptBundle``：``system`` 与 ``user`` 两套 prompt 工厂（见
        ``robots/<robot>/prompt_bundle.py``）。
-   * - ``dashboard``
-     - 可选的 Dashboard 描述。设为 ``None`` 时，该机器人不支持 Dashboard 控制；
-       否则由该配置定义任务命令与字段、运行组件和图像通道。
+   * - ``resolve_dashboard``
+     - 可选的 Dashboard 解析钩子。设为 ``None`` 时，该机器人不支持 Dashboard 控制；否则由该配置定义任务命令与字段、运行组件和图像通道。
    * - ``add_cli_args``
      - 注册本机器人的 CLI 参数（如 ``--suite``、``--env-endpoint``）。
    * - ``parse_config``
@@ -42,8 +41,8 @@
    * - ``init_runtime``
      - 启动或连接全部 runtime components，或只处理指定名称的子集，并构造对应的
        ``runtime_kwargs``。普通 CLI 传 ``None``；Dashboard 从 spec 得到显式声明的 shared 和 unique 子集后分别传入。``DashboardEventSink`` 用于上报运行时状态。
-   * - ``truth_source`` / ``collects_verdict``
-     - ``truth_source`` 声明运行判定来自环境（默认 ``"environment"``）还是操作员（``"operator"``）。``collects_verdict(planner)`` 判断当前规划器下是否采集判定结果。
+   * - ``truth_source``
+     - 声明运行判定来自环境（默认 ``"environment"``）还是操作员（``"operator"``）。内置辅助方法 ``RobotSpec.collects_verdict(planner)`` 判断当前规划器下是否采集判定结果（无需子类实现）。
 
 ``get_toolkit`` 一般只需把 ``runtime_kwargs`` 传给机器人子类；``dashboard_events`` 和 ``config`` 由当前 runner 传入。必须构造一个
 :class:`~rpent.memory.MemoryManager`\ （root 取自
@@ -51,8 +50,8 @@
 
 参考实现：``robots/libero/robot_spec.py``。
 
-Planner
--------
+规划器
+------
 
 多数用户使用内置的 ``api``、``claude_code``、``codex``、``gemini_cli`` 或 ``opencode``，见 :doc:`../guides/configure_planner`。自定义 planner 才需实现
 ``rpent.planner.base.Planner``：
@@ -86,7 +85,7 @@ Planner
 ``ToolResult`` 还通过 ``call_ok`` 与 ``no_execution`` 区分不同层级的失败：
 
 - **执行前拒收**\ （``call_ok=False``、``no_execution=True``）：未知工具、参数不匹配 schema 或签名、``ToolRejected`` 前置拒收、``ToolLimitExceeded`` 或调度前取消；工具未执行，``to_dict()`` 会同时输出两个标记。
-- **执行异常或序列化失败**\ （``call_ok=False``、``no_execution=False``）：工具函数抛出未捕获异常或结果无法序列化，此时环境可能已发生变化。
+- **执行异常、执行中取消或序列化失败**\ （``call_ok=False``、``no_execution=False``）：工具函数抛出未捕获异常、执行中取消或结果无法序列化，此时环境可能已发生变化。
 - **载荷错误**\ （``call_ok=True``）：工具正常执行，但在 ``data`` 中返回了 ``error``。
 
 ``ToolResult.is_error`` 汇总 ``not call_ok`` 与载荷中的 ``error``。回合结束且在途工具排空后，运行器调用 ``Toolkit.solved() -> bool | None`` 获取任务判定，区分“尚未判定”（``None``）与“判定失败”（``False``）。
@@ -108,7 +107,7 @@ Planner
 
    [protocol://]host:port    # 未写协议时默认为 http
 
-常见：``--env-endpoint``、``--am-endpoint``。``http`` 为默认，走 ``POST /call`` 传 JSON，其中 NumPy 数组编码为 ``{"__ndarray__": <base64>, "dtype": ..., "shape": ...}``； NumPy 标量编码为 ``{"__npscalar__": <value>, "dtype": ...}`` 以保留精确 dtype；观测数据很大、或是多帧堆叠的嵌套 NumPy 字典时可改 ``socket``，用带长度前缀的 pickle 数据帧传输，省掉反复的 JSON 编解码。pickle 不适合不可信输入，socket 只应连接可信端点。
+常见：``--env-endpoint``、``--am-endpoint``。``http`` 为默认，走 ``POST /call`` 传 JSON，其中 NumPy 数组编码为 ``{"__ndarray__": <base64>, "dtype": ..., "shape": ...}``；NumPy 标量编码为 ``{"__npscalar__": <value>, "dtype": ...}`` 以保留精确 dtype；观测数据很大、或是多帧堆叠的嵌套 NumPy 字典时可改 ``socket``，用带长度前缀的 pickle 数据帧传输，省掉反复的 JSON 编解码。pickle 不适合不可信输入，socket 只应连接可信端点。
 
 环境和 VLA client 通常应分别继承 ``BaseEnvClient``、``BaseVLAClient``；服务端分别继承 ``BaseEnvFacade``、``BaseVLAFacade``，并通过 ``_register_rpc`` 注册扩展路由。这些基类在 ``RpcFacade`` 之上提供公共路由和锁。只有尚无专用基类的服务类型才直接继承 ``RpcFacade``。业务子类不必实现 ``healthz`` / ``shutdown``。
 
