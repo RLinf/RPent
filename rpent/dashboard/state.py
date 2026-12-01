@@ -1514,6 +1514,7 @@ class DashboardState:
     def _snapshot_locked(self) -> dict[str, Any]:
         frame_idx, frame_available = self._frame_snapshot()
         return {
+            "projection_version": self._projection_version,
             "state": self._visible_state_locked(),
             "terminated": self._terminated,
             "truncated": self._truncated,

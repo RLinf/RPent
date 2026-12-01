@@ -29,9 +29,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from rpent.dashboard.events import RunStartedEvent
+from rpent.dashboard.events import RunStartedEvent, StepRecordEvent
 from rpent.dashboard.server import DashboardServer
 from rpent.dashboard.state import DashboardState
+from rpent.session import EnvState, StepRecord
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.human_in_the_loop import HumanInTheLoopInput
 from rpent.utils.logging import init_output_dir
@@ -223,4 +224,57 @@ def test_manual_retry_restores_live_status_and_operator_prompts(
         state.fail_session("Toolkit cleanup failed")
         expect(status).to_contain_text("Toolkit cleanup failed")
     finally:
+        page.close()
+
+
+def test_delayed_timeline_keeps_a_new_operator_prompt(
+    browser, active_task, dashboard_server, monkeypatch, tmp_path
+):
+    state = active_task
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move,)
+    state.bind_toolkit(toolkit)
+    state.set_planner_activity("busy", accepting_input=True)
+    operator = HumanInTheLoopInput(interactive=True, on_change=state.operator_changed)
+    state.operator = operator
+    state.emit(
+        StepRecordEvent(
+            StepRecord(1, {}, command={"action": "move"}), EnvState(tmp_path / "robot")
+        )
+    )
+    captured, release = Event(), Event()
+    session_detail = state.session_detail
+
+    def delayed_detail(**kwargs):
+        snapshot = session_detail(**kwargs)
+        if not captured.is_set():
+            assert snapshot["operator"]["pending"] is None
+            captured.set()
+            assert release.wait(15)
+        return snapshot
+
+    monkeypatch.setattr(state, "session_detail", delayed_detail)
+    page = browser.new_page()
+    page.set_default_timeout(5000)
+    try:
+        page.goto(dashboard_server.start())
+        assert captured.wait(5)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            reply = pool.submit(
+                operator.request, "Check the gripper.", lambda: None, kind="verdict"
+            )
+            try:
+                status = page.locator("#interactionStatus")
+                playwright.expect(status).to_contain_text("Check the gripper.")
+                release.set()
+                playwright.expect(page.locator("#timeline .act")).to_have_text("move")
+                playwright.expect(status).to_contain_text("Check the gripper.")
+                field = page.locator("#chatInput")
+                field.fill("/continue")
+                field.press("Enter")
+                assert reply.result(timeout=5) == "continue"
+            finally:
+                operator.close()
+    finally:
+        release.set()
         page.close()

@@ -327,6 +327,7 @@ $("#modelForm").addEventListener("submit", async (event) => {
 
 const runState = {
   eventSource: null,
+  latestSnapshot: null,
   lastStepCount: -1,
   lastEventCount: -1,
   taskGeneration: null,
@@ -1202,6 +1203,11 @@ function refreshFrame(idx, opts = {}) {
 function applySessionSnapshot(snapshot) {
   const generationState = syncTaskGeneration(snapshot);
   if (generationState === "stale") return;
+  if (
+    generationState === "unchanged"
+    && snapshot.projection_version < runState.latestSnapshot.projection_version
+  ) return;
+  runState.latestSnapshot = snapshot;
   setBadge(snapshot.state, snapshot.control_error || snapshot.error);
   setResult(snapshot.terminated, snapshot.state);
   renderRuntimeStatus(snapshot.runtime);
@@ -1218,22 +1224,22 @@ async function refreshMeta() {
   const r = await requestJSON(
     `/api/session/state?timeline_since=${timelineSince}`,
   );
-  const generationState = applySessionSnapshot(r);
-  if (generationState == null) return;
-  const currentTask = r.current_task;
-  renderTaskMeta(currentTask);
-  const timelineCurrent = timelineSince === timelineState.loaded;
-  if (timelineCurrent) {
-    renderTimeline(r.timeline || [], r.n_steps, r.has_video, {
+  applySessionSnapshot(r);
+  const current = runState.latestSnapshot;
+  if (r.task_generation !== current.task_generation) return;
+  renderTaskMeta(current.current_task);
+  // A late HTTP response can still supply the timeline omitted from a newer stream event.
+  if (timelineSince === timelineState.loaded && r.n_steps === current.n_steps) {
+    renderTimeline(r.timeline || [], current.n_steps, current.has_video, {
       animateNew: timelineState.initialized,
     });
-    runState.lastStepCount = r.n_steps;
+    runState.lastStepCount = current.n_steps;
   }
-  if (!r.has_video && mediaState.kind === "video") setFrameKind(defaultFrameKind());
+  if (!current.has_video && mediaState.kind === "video") setFrameKind(defaultFrameKind());
   if (
     isRealtimeKind(mediaState.kind)
-    && currentTask
-  ) refreshFrame(r.frame_idx);
+    && current.current_task
+  ) refreshFrame(current.frame_idx);
 }
 
 function refreshTranscriptIfChanged(snapshot) {
@@ -1274,6 +1280,7 @@ function connectSSE() {
 
 function connectSession() {
   runState.taskGeneration = null;
+  runState.latestSnapshot = null;
   resetRenderedTaskProjection();
   renderRuntimeStatus(null);
   $("#transcript").innerHTML = `<div class="empty">${copy.loading}</div>`;
