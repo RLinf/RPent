@@ -85,6 +85,35 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return records
 
 
+def _tool_call_order_key(call: dict[str, Any], fallback_index: int) -> tuple[int, int]:
+    tool_call_id = call.get("tool_call_id")
+    if isinstance(tool_call_id, str) and tool_call_id.startswith("T"):
+        suffix = tool_call_id[1:]
+        if suffix.isdigit():
+            return (0, int(suffix))
+    return (1, fallback_index)
+
+
+def read_tool_calls(trajectory_root: Path | str) -> list[dict[str, Any]]:
+    """Read all tool calls in registration order across planners and unlinked records."""
+    root = Path(trajectory_root).expanduser().resolve()
+    calls: list[dict[str, Any]] = []
+    for planner in _read_jsonl(root / "planners.jsonl"):
+        planner_calls = planner.get("tool_calls")
+        if isinstance(planner_calls, list):
+            calls.extend(item for item in planner_calls if isinstance(item, dict))
+    unlinked = root / "unlinked_tool_calls.jsonl"
+    if unlinked.is_file():
+        calls.extend(_read_jsonl(unlinked))
+    return [
+        call
+        for _, call in sorted(
+            enumerate(calls),
+            key=lambda pair: _tool_call_order_key(pair[1], pair[0]),
+        )
+    ]
+
+
 def read_array(trajectory_root: Path | str, value: dict[str, Any]) -> np.ndarray:
     """Load an inline or artifact ndarray, checking its dtype, shape, and path."""
     if value.get("$type") == "ndarray":
