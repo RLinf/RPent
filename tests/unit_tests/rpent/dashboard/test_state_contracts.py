@@ -493,10 +493,8 @@ def test_late_consumption_confirmation_stays_closed_and_rejects_old_task_ids(
     state.claim_next_pending_message()
     state.seal_interaction()
     confirmed = state.reconcile_consumed_message(consumed.message_id)
-    assert confirmed.message.text == "same text across tasks"
-    assert confirmed.previous_status == (
-        "unsent" if initial_status == "sending" else initial_status
-    )
+    assert confirmed.text == "same text across tasks"
+    assert confirmed.submission_failed == (initial_status == "failed")
     assert state.reconcile_consumed_message(consumed.message_id) is None
     assert not state.reconcile_consumed_message("foreign-id")
     messages = state.snapshot()["interaction"]["messages"]
@@ -1107,6 +1105,51 @@ def test_uncertain_manual_result_during_teardown_stays_with_its_task(
         assert state.wait_for_task(timeout=0) is None
 
 
+def test_slow_manual_journal_allows_status_reads_but_unbind_waits(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from threading import Event
+
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.configure_planner_control(
+        refresh_manual_observations=True, withdraw_queued=False
+    )
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move_to,)
+    toolkit.execute_tool.return_value = ToolResult(execution_uncertain=True)
+    state.bind_toolkit(toolkit)
+    _confirm_manual_pause(state)
+
+    journal = state.video_path.parent / "manual_actions.jsonl"
+    opened, release, draining = Event(), Event(), Event()
+    original_open = Path.open
+
+    def slow_open(path, *args, **kwargs):
+        if path == journal:
+            opened.set()
+            assert release.wait(10)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", slow_open)
+    toolkit.cancel_active_and_wait.side_effect = draining.set
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        action = pool.submit(state.execute_primitive, "move_to", {})
+        try:
+            assert opened.wait(5)
+            assert pool.submit(lambda: state.session_state).result(timeout=2) == "fatal"
+            unbind = pool.submit(state.unbind_toolkit, toolkit)
+            assert draining.wait(2)
+            assert not unbind.done()
+        finally:
+            release.set()
+        assert action.result(timeout=5).execution_uncertain
+        unbind.result(timeout=5)
+    assert journal.is_file()
+
+
 def test_uncertain_refresh_cannot_be_retried_or_replaced(tmp_path):
     state = _ready_state(tmp_path)
     _claim_started_task(state)
@@ -1446,7 +1489,14 @@ def test_withdrawal_accounts_only_for_the_turn_created_by_that_message(
 
 
 @pytest.mark.parametrize(
-    "receipt", ["before_error", "after_error", "rejected", "before_success"]
+    "receipt",
+    [
+        "before_error",
+        "after_error",
+        "discard_before_error",
+        "rejected",
+        "before_success",
+    ],
 )
 def test_serial_turn_accounts_for_consumption_once_across_submit_and_interrupt(
     tmp_path, receipt
@@ -1471,6 +1521,8 @@ def test_serial_turn_accounts_for_consumption_once_across_submit_and_interrupt(
         async def submit(self, message):
             submitted.append(message.text)
             if message.text == "first":
+                if receipt == "discard_before_error":
+                    control.message_discarded(message.message_id)
                 if receipt in {"before_error", "before_success"}:
                     control.message_started(message.message_id, message.text)
                 if receipt != "before_success":
@@ -1513,6 +1565,71 @@ def test_serial_turn_accounts_for_consumption_once_across_submit_and_interrupt(
         await control.complete(driver)
         assert state.planner_activity == "ended"
         assert submitted == ["first", "second"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("serial", [True, False])
+@pytest.mark.parametrize(
+    "retired_by", ["none", "complete", "interrupt", "start_during_interrupt"]
+)
+def test_consumption_after_discard_preserves_the_actual_turn_boundary(
+    tmp_path, retired_by, serial
+):
+    from unittest.mock import AsyncMock
+
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.exploration_continuation.return_value = None
+    state.bind_toolkit(toolkit)
+    shown = []
+    control = PlannerInteractionControl(
+        interaction=state,
+        cancel_active_and_wait=lambda: None,
+        resume_calls=lambda: None,
+        emit_user=shown.append,
+        emit_initial_user=lambda: None,
+        defer_message_ack=True,
+        queue_until_complete=serial,
+        submit_while_busy=not serial,
+        refresh_manual_observations=True,
+    )
+    driver = AsyncMock()
+    driver.submit.return_value = 1
+
+    async def scenario():
+        await control.start()
+        first = state.submit_input("first")
+        await control.complete(driver)
+        control.message_discarded(first.message_id)
+        if retired_by in {"interrupt", "start_during_interrupt"}:
+
+            async def interrupt():
+                if retired_by == "start_during_interrupt":
+                    control.message_started(first.message_id, first.text)
+                return 1  # This turn will not emit another completion.
+
+            driver.interrupt.side_effect = interrupt
+            assert state.request_interrupt() == "accepted"
+            await control._process(driver)
+            assert state.snapshot()["primitives_available"]
+        elif retired_by == "complete":
+            await control.complete(driver)
+        control.message_started(first.message_id, first.text)
+        control.message_started(first.message_id, first.text)
+        assert shown == ["first"]
+        assert state.planner_activity == ("busy" if retired_by == "none" else "idle")
+        if retired_by in {"interrupt", "start_during_interrupt"}:
+            assert state.snapshot()["primitives_available"]
+        state.submit_input("next")
+        await control._process(driver)
+        if retired_by == "none" and serial:
+            assert driver.submit.await_count == 1
+            await control.complete(driver)
+        assert driver.submit.await_count == 2
 
     asyncio.run(scenario())
 

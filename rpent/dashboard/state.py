@@ -445,35 +445,34 @@ class DashboardState:
             summary["error"] = f"{type(exc).__name__}: {exc}"
             raise
         finally:
+            record = json.dumps(summary, default=str)
             with self._condition:
-                record = json.dumps(summary, default=str)
-                current_task = task_generation == self._task_generation
-                if current_task:
+                if task_generation == self._task_generation:
                     if not summary["execution_certain"] or not result_delivered:
                         self.fail_session(
                             "Manual action execution or result delivery is uncertain."
                         )
                     self._manual_results.append(record[:6000])
-                if manual_log is not None:
-                    try:
-                        manual_log.parent.mkdir(parents=True, exist_ok=True)
-                        with manual_log.open("a") as log:
-                            log.write(record + "\n")
-                    except OSError as exc:
-                        warning = (
-                            f"Could not save the record of manual action {name}: {exc}"
+
+            # The primitive stays active until its task's journal write completes.
+            warning = None
+            if manual_log is not None:
+                try:
+                    manual_log.parent.mkdir(parents=True, exist_ok=True)
+                    with manual_log.open("a") as log:
+                        log.write(record + "\n")
+                except OSError as exc:
+                    warning = (
+                        f"Could not save the record of manual action {name}: {exc}"
+                    )
+                    logger.warning("%s", warning)
+            with self._condition:
+                if warning and task_generation == self._task_generation:
+                    self.emit(
+                        TranscriptEvent(
+                            {"type": "meta", "tag": "Dashboard", "text": warning}
                         )
-                        logger.warning("%s", warning)
-                        if current_task:
-                            self.emit(
-                                TranscriptEvent(
-                                    {
-                                        "type": "meta",
-                                        "tag": "Dashboard",
-                                        "text": warning,
-                                    }
-                                )
-                            )
+                    )
                 remaining = self._active_primitive_calls[toolkit_key] - 1
                 if remaining:
                     self._active_primitive_calls[toolkit_key] = remaining
@@ -1113,25 +1112,21 @@ class DashboardState:
             self._interaction_changed_locked()
             return replace(message)
 
-    def reconcile_consumed_message(self, message_id: str) -> MessageConsumption | None:
+    def reconcile_consumed_message(
+        self, message_id: str, *, turn_active: bool = True
+    ) -> MessageConsumption | None:
         """Return the first confirmed consumption without reopening an ended run."""
         with self._condition:
             # The index is replaced for each TaskRun; old or foreign IDs cannot
             # mutate a new generation, even when its text happens to match.
             message = self._messages_by_id.get(message_id)
-            if message is None or message.status not in {
-                "sending",
-                "unsent",
-                "failed",
-            }:
+            if message is None or (receipt := message.confirm_consumption()) is None:
                 return None
-            # Consumption closes the idle/manual boundary in the same critical
-            # section that acknowledges the message. Ended sessions stay sealed.
-            if self._planner_activity != "ended":
+            if self._planner_activity != "ended" and (
+                turn_active or receipt.submission_failed
+            ):
                 self._planner_activity = "busy"
                 self._manual_pause_confirmed = False
-            previous_status = message.status
-            message.status = "sent"
             message.error = _ALREADY_CONSUMED if message.withdrawal_requested else None
             message.withdrawable = False
             message.withdrawal_requested = False
@@ -1140,7 +1135,7 @@ class DashboardState:
             ]
             self._confirm_manual_actions_locked(message)
             self._interaction_changed_locked()
-            return MessageConsumption(replace(message), previous_status)
+            return receipt
 
     def mark_message_failed(
         self,
@@ -1151,6 +1146,8 @@ class DashboardState:
         error_text = str(error)
         with self._condition:
             message = self._message_locked(message_id)
+            if message.status in {"sending", "unsent"}:
+                message.submission_failed = True
             if message.status in {"failed", "sent", "unsent", "withdrawn"}:
                 return replace(message)
             message = self._transition_sending_message_locked(

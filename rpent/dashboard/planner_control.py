@@ -58,6 +58,7 @@ class PlannerInteractionControl:
         self._queued_completions: dict[str, int] = {}
         self._lock = asyncio.Lock()
         self._outstanding_completions = 0
+        self._submitting_id: str | None = None
         self._interrupting = False
 
     async def start(self) -> None:
@@ -116,20 +117,20 @@ class PlannerInteractionControl:
     def message_started(self, message_id: str, text: str) -> None:
         """Acknowledge one deferred submission when execution starts."""
         self._queued_completions.pop(message_id, None)
-        receipt = self._interaction.reconcile_consumed_message(message_id)
+        receipt = self._interaction.reconcile_consumed_message(
+            message_id,
+            turn_active=(
+                self._outstanding_completions > 0 or self._submitting_id == message_id
+            ),
+        )
         if receipt is not None:
             if (
                 self._queue_until_complete
-                and receipt.previous_status == "failed"
+                and receipt.submission_failed
                 and self._interaction.planner_activity != "ended"
             ):
                 self._outstanding_completions += 1
-            message = receipt.message
-            self._emit_user(
-                message.operator_text
-                if message.operator_text is not None
-                else message.text
-            )
+            self._emit_user(receipt.text)
 
     def message_discarded(self, message_id: str) -> None:
         """Restore one deferred submission that never started."""
@@ -242,6 +243,7 @@ class PlannerInteractionControl:
                 return
             if self._withdraw:
                 self._queued_completions[message.message_id] = 0
+            self._submitting_id = message.message_id
             try:
                 added_completions = await driver.submit(message)
             except Exception as exc:
@@ -264,6 +266,8 @@ class PlannerInteractionControl:
                     return
                 self._outstanding_completions += added_completions
                 self._interaction.set_planner_activity("busy")
+            finally:
+                self._submitting_id = None
             if self._queue_until_complete and self._outstanding_completions:
                 return
             message = await self._claim_message()

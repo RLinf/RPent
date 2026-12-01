@@ -60,7 +60,7 @@ def browser():
             or shutil.which("chromium")
             or driver.chromium.executable_path
         )
-        if not Path(executable).is_file():
+        if not executable or not Path(executable).is_file():
             pytest.skip("Dashboard browser tests require Chromium")
         browser = driver.chromium.launch(executable_path=executable)
         yield browser
@@ -89,6 +89,15 @@ def active_task(tmp_path):
     return state
 
 
+@pytest.fixture
+def dashboard_server(active_task):
+    server = DashboardServer(state=active_task)
+    yield server
+    active_task.request_shutdown()
+    if server._server is not None:
+        server._server.should_exit = True
+
+
 @pytest.mark.parametrize(
     "result,message,available",
     [
@@ -98,7 +107,7 @@ def active_task(tmp_path):
     ],
 )
 def test_manual_action_keeps_its_form_and_result(
-    browser, active_task, result, message, available
+    browser, active_task, dashboard_server, result, message, available
 ):
     state = active_task
     entered, release = Event(), Event()
@@ -114,11 +123,10 @@ def test_manual_action_keeps_its_form_and_result(
     toolkit.execute_tool.side_effect = execute
     state.bind_toolkit(toolkit)
     state.set_planner_activity("idle", accepting_input=True)
-    server = DashboardServer(state=state)
     page = browser.new_page()
     page.set_default_timeout(5000)
     try:
-        page.goto(server.start())
+        page.goto(dashboard_server.start())
         page.locator("summary").filter(has_text="Primitive controls").click()
         choice = page.get_by_role("button", name="move", exact=True)
         choice.click()
@@ -146,12 +154,11 @@ def test_manual_action_keeps_its_form_and_result(
     finally:
         release.set()
         page.close()
-        server._server.should_exit = True
 
 
 @pytest.mark.parametrize("failure", ["refresh", "journal"])
 def test_manual_retry_restores_live_status_and_operator_prompts(
-    browser, active_task, failure
+    browser, active_task, dashboard_server, failure
 ):
     state = active_task
     toolkit = MagicMock(spec=Toolkit)
@@ -169,10 +176,10 @@ def test_manual_retry_restores_live_status_and_operator_prompts(
     state.set_planner_activity("idle")
     operator = HumanInTheLoopInput(interactive=True, on_change=state.operator_changed)
     state.operator = operator
-    server = DashboardServer(state=state)
     page = browser.new_page()
+    page.set_default_timeout(5000)
     try:
-        page.goto(server.start())
+        page.goto(dashboard_server.start())
         journal = state.video_path.parent / "manual_actions.jsonl"
         if failure == "journal":
             journal.mkdir(parents=True)
@@ -217,4 +224,3 @@ def test_manual_retry_restores_live_status_and_operator_prompts(
         expect(status).to_contain_text("Toolkit cleanup failed")
     finally:
         page.close()
-        server._server.should_exit = True

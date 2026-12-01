@@ -137,19 +137,15 @@ class FakeInteraction:
     def mark_message_unsent(self, message_id: str) -> DashboardMessage:
         return self._transition(message_id, "unsent")
 
-    def reconcile_consumed_message(self, message_id: str) -> MessageConsumption | None:
-        for message in self.messages:
-            if message.message_id == message_id and message.status in {
-                "sending",
-                "failed",
-                "unsent",
-            }:
-                if self.activity != "ended":
-                    self.activity = "busy"
-                previous_status = message.status
-                message.status = "sent"
-                return MessageConsumption(replace(message), previous_status)
-        return None
+    def reconcile_consumed_message(
+        self, message_id: str, *, turn_active: bool = True
+    ) -> MessageConsumption | None:
+        message = next((m for m in self.messages if m.message_id == message_id), None)
+        if message is None or (receipt := message.confirm_consumption()) is None:
+            return None
+        if self.activity != "ended" and (turn_active or receipt.submission_failed):
+            self.activity = "busy"
+        return receipt
 
     def _transition(
         self,
@@ -170,6 +166,8 @@ class FakeInteraction:
                 f"message is {message.status}, not sending"
             )
         message.status = status
+        if status == "failed":
+            message.submission_failed = True
         message.error = error
         self.version += 1
         return replace(message)

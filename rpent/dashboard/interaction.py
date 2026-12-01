@@ -47,6 +47,19 @@ class DashboardMessage:
     withdrawable: bool = False
     operator_text: str | None = None
     manual_actions_through: int = 0
+    submission_failed: bool = False
+
+    def confirm_consumption(self) -> MessageConsumption | None:
+        """Commit one receipt and preserve whether the submit call failed."""
+        if self.status not in {"sending", "failed", "unsent"}:
+            return None
+        receipt = MessageConsumption(
+            self.operator_text if self.operator_text is not None else self.text,
+            self.submission_failed,
+        )
+        self.submission_failed = False
+        self.status, self.error = "sent", None
+        return receipt
 
     def as_dict(self) -> dict[str, Any]:
         """Return the JSON-safe representation exposed to the frontend."""
@@ -63,10 +76,10 @@ class DashboardMessage:
 
 @dataclass(frozen=True, slots=True)
 class MessageConsumption:
-    """First positive receipt and the message status it replaced."""
+    """First consumption by the backend, including whether submit raised."""
 
-    message: DashboardMessage
-    previous_status: DashboardMessageStatus
+    text: str
+    submission_failed: bool
 
 
 class PlannerSessionDriver(Protocol):
@@ -128,8 +141,10 @@ class DashboardInteractionPort(Protocol):
         """Commit one successfully submitted message."""
         ...
 
-    def reconcile_consumed_message(self, message_id: str) -> MessageConsumption | None:
-        """Return the message and its previous status on the first consumption receipt."""
+    def reconcile_consumed_message(
+        self, message_id: str, *, turn_active: bool = True
+    ) -> MessageConsumption | None:
+        """Confirm input once. A receipt for retired work leaves the planner idle."""
         ...
 
     def mark_message_failed(
@@ -147,7 +162,12 @@ class DashboardInteractionPort(Protocol):
     def configure_planner_control(
         self, *, refresh_manual_observations: bool, withdraw_queued: bool
     ) -> None:
-        """Enable the optional receipt and manual controls for this session."""
+        """Select the controls supported by the planner.
+
+        A driver requesting fresh observations also requires a confirmed pause
+        for manual actions and journals them before the operator continues.
+        Withdrawal lets the driver cancel submitted input before consumption.
+        """
         ...
 
     def claim_message_withdrawals(self) -> list[str]:

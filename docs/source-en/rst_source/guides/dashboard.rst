@@ -115,7 +115,7 @@ With Claude Code, Codex, Gemini CLI, and OpenCode, click **Withdraw** beside
 a queued message to cancel it. With ``api``, the Dashboard sends messages
 directly to the planner, even while the planner is busy.
 
-With any Dashboard planner, you can move the robot manually from the
+With any Dashboard planner, you can control the robot manually from the
 **Primitive controls** panel when the planner is idle. If the planner is busy,
 press Esc in the input box and wait for the controls to become available.
 
@@ -123,8 +123,8 @@ For example, move the arm, then send "Check the cup's position again."
 The planner receives your instruction together with a record of the move.
 
 If exploration (``--explore``) starts a new planner session before you send
-your next message, RPent tells the new session about any manual moves the
-planner has yet to see. See :doc:`memory` for exploration settings.
+your next message, RPent sends the new session a record of any manual actions
+the planner has yet to see. See :doc:`memory` for exploration settings.
 
 .. warning::
 

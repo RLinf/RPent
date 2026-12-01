@@ -144,18 +144,22 @@ class TerminalInteraction:
         message.status, message.error = "sent", None
         return message
 
-    def reconcile_consumed_message(self, message_id: str) -> MessageConsumption | None:
+    def reconcile_consumed_message(
+        self, message_id: str, *, turn_active: bool = True
+    ) -> MessageConsumption | None:
         message = self._messages.get(message_id)
-        if message is None or message.status not in {"sending", "failed", "unsent"}:
+        if message is None or (receipt := message.confirm_consumption()) is None:
             return None
-        previous_status = message.status
-        self.mark_message_sent(message_id)
-        if self.planner_activity not in {"busy", "ended"}:
+        if self.planner_activity not in {"busy", "ended"} and (
+            turn_active or receipt.submission_failed
+        ):
             self.set_planner_activity("busy")
-        return MessageConsumption(message, previous_status)
+        return receipt
 
     def mark_message_failed(self, message_id: str, error: str) -> DashboardMessage:
         message = self._messages[message_id]
+        if message.status in {"sending", "unsent"}:
+            message.submission_failed = True
         if message.status in {"failed", "sent", "unsent", "withdrawn"}:
             return message
         message.status, message.error = "failed", error
