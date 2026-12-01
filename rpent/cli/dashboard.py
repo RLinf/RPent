@@ -534,7 +534,7 @@ def _run_dashboard_task(
                 "result_delivery_complete",
                 "cleanup_complete",
             )
-            if boundary.get(key) is not True
+            if key in boundary and boundary[key] is not True
         ]
         if unconfirmed:
             reason = (

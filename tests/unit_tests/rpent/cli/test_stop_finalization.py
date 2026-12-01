@@ -110,6 +110,15 @@ _SAFE_STOP = {
             "failed",
         ),
         (PlannerResult(stop_info={}), 1, False, "succeeded"),
+        (
+            PlannerResult(
+                stop_reason="cancelled",
+                stop_info={**_SAFE_STOP, "result_delivery_complete": None},
+            ),
+            1,
+            False,
+            "cancelled",
+        ),
         (PlannerResult(stop_info={}, error="Planner timed out"), 1, False, "failed"),
         (
             PlannerResult(
@@ -150,6 +159,54 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
     expected_sessions,
     fail_second,
     expected_state,
+):
+    _check_runner_stop(
+        tmp_path,
+        monkeypatch,
+        entrypoint,
+        outcome,
+        expected_sessions,
+        fail_second,
+        expected_state,
+        explore=True,
+    )
+
+
+@pytest.mark.parametrize("entrypoint", ["cli", "dashboard"])
+@pytest.mark.parametrize("explore", [False, True])
+def test_ordinary_provider_error_fails_only_the_current_task(
+    tmp_path, monkeypatch, entrypoint, explore
+):
+    _check_runner_stop(
+        tmp_path,
+        monkeypatch,
+        entrypoint,
+        PlannerResult(
+            stop_reason="planner_error",
+            stop_info={
+                "reason": "planner_error",
+                "category": "error",
+                "allow_new_session": False,
+            },
+            error="Provider returned HTTP 429",
+        ),
+        1,
+        False,
+        "failed",
+        explore=explore,
+    )
+
+
+def _check_runner_stop(
+    tmp_path,
+    monkeypatch,
+    entrypoint,
+    outcome,
+    expected_sessions,
+    fail_second,
+    expected_state,
+    *,
+    explore,
 ):
     stop_info = outcome.stop_info
     planner_error = outcome.error
@@ -223,17 +280,18 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
         "local",
         "--memory-dir",
         str(tmp_path / "memory"),
-        "--explore",
         "--output-dir",
         str(tmp_path / "run"),
     ]
+    if explore:
+        argv.append("--explore")
     runner = cli if entrypoint == "cli" else dashboard
     monkeypatch.setattr(
         runner, "build_planner", lambda *a, **kw: SimpleNamespace(solve=solve)
     )
     monkeypatch.setattr(runner, "get_toolkit", lambda *a, **kw: toolkit)
     native = outcome.stop_reason or outcome.stats.get("stop_reason")
-    reason = (outcome.stats.get("stop_info") or {}).get("reason") or native
+    reason = (stop_info or outcome.stats.get("stop_info") or {}).get("reason") or native
     expected_error = None
     if expected_state == "failed":
         expected_error = (
@@ -290,7 +348,7 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
             stop_info if stop_info is not None else outcome.stats.get("stop_info")
         )
         if boundary is not None and any(
-            boundary.get(key) is not True
+            key in boundary and boundary[key] is not True
             for key in (
                 "execution_certain",
                 "result_delivery_complete",
@@ -310,6 +368,9 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
                 )
         else:
             assert snapshot["error"] == expected_error
+            assert state.session_state == "ready"
+            state.request_task({})
+            assert claim(timeout=0).number == 2
         assert snapshot["state"] == expected_state
     assert len(merges) == (1 if expected_state == "succeeded" else 0)
     assert len(solve_calls) == expected_sessions

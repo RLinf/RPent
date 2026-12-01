@@ -824,7 +824,8 @@ def test_uncertain_refresh_cannot_be_retried_or_replaced(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "command", ["interrupt", "replace", "shutdown", "cancel", "withdraw"]
+    "command",
+    ["interrupt", "replace", "shutdown", "cancel", "withdraw", "detach", "seal"],
 )
 @pytest.mark.parametrize("refresh_fails", [False, True])
 def test_control_drains_blocked_refresh_without_submitting_input(
@@ -870,6 +871,7 @@ def test_control_drains_blocked_refresh_without_submitting_input(
             return 0
 
     toolkit.refresh_observation.side_effect = refresh
+    toolkit.cancel_active_and_wait.side_effect = cancel
     state.bind_toolkit(toolkit)
     _confirm_manual_pause(state)
     state.execute_primitive("move_to", {})
@@ -898,6 +900,10 @@ def test_control_drains_blocked_refresh_without_submitting_input(
                 state.request_task({"mode": "place", "seed": 2})
             elif command == "shutdown":
                 state.request_shutdown()
+            elif command == "detach":
+                await asyncio.to_thread(state.unbind_toolkit, toolkit)
+            elif command == "seal":
+                control.end()
             elif command == "cancel":
                 control.end()
                 completion.cancel()
@@ -925,6 +931,82 @@ def test_control_drains_blocked_refresh_without_submitting_input(
     assert message["error"] is None
     assert interaction["last_error"] is None
     toolkit.execute_tool.assert_called_once_with("move_to", {})
+
+
+@pytest.mark.parametrize(
+    "command", ["/done", "/continue", "/success", "/failure", "/abort"]
+)
+@pytest.mark.parametrize("exploration", [False, True])
+def test_fatal_session_refuses_operator_replies(tmp_path, command, exploration):
+    state = _ready_state(tmp_path)
+    task = _claim_started_task(state)
+    toolkit = MagicMock(spec=[*dir(Toolkit), "request_direct_verdict"])
+    state.bind_toolkit(toolkit)
+    state.operator = MagicMock()
+    state.operator.snapshot.return_value = {
+        "id": "pending",
+        "kind": "reset" if command in ("/done", "/abort") else "verdict",
+    }
+    state.operator_exploration = exploration
+    state.fail_session("cleanup failed")
+    with pytest.raises(InteractionUnavailableError, match="fatal"):
+        state.submit_input(
+            command,
+            operator_context={"generation": task.number, "request_id": "pending"},
+        )
+    state.operator.reply.assert_not_called()
+    toolkit.request_direct_verdict.assert_not_called()
+
+
+@pytest.mark.parametrize("stop", ["before_submit", "during_submit", "withdrawn"])
+def test_stopped_message_is_never_submitted_or_failed_again(tmp_path, stop):
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    control = PlannerInteractionControl(
+        interaction=state,
+        cancel_active_and_wait=lambda: None,
+        resume_calls=lambda: None,
+        emit_user=lambda text: pytest.fail(text),
+        emit_initial_user=lambda: None,
+    )
+    calls = []
+
+    class Driver:
+        async def submit(self, message):
+            calls.append(message.message_id)
+            if stop == "during_submit":
+                control.end()
+            else:
+                assert state.withdraw_message(message.message_id).withdrawal_requested
+                state.complete_message_withdrawal(message.message_id, withdrawn=True)
+            raise RuntimeError("driver closed")
+
+    async def run():
+        state.configure_planner_control(
+            refresh_manual_observations=False, withdraw_queued=True
+        )
+        state.set_planner_activity("idle", accepting_input=True)
+        message = state.submit_input("do not replay me")
+        if stop == "before_submit":
+            claim = control._claim_message
+
+            async def claim_then_stop():
+                result = await claim()
+                control.end()
+                return result
+
+            control._claim_message = claim_then_stop
+        await control._process(Driver())
+        assert calls == ([] if stop == "before_submit" else [message.message_id])
+
+    asyncio.run(run())
+    interaction = state.snapshot()["interaction"]
+    assert interaction["messages"][0]["status"] == (
+        "withdrawn" if stop == "withdrawn" else "unsent"
+    )
+    assert interaction["last_error"] is None
 
 
 def test_manual_controls_require_confirmed_pause_when_a_driver_needs_fresh_views(

@@ -266,8 +266,6 @@ class DashboardState:
             }
 
     def _finish_operator_locked(self, verdict: str) -> None:
-        if self._session_state == "fatal":
-            raise InteractionUnavailableError("Dashboard Session is fatal")
         if self._toolkit is None:
             raise ValueError("no matching active operator task")
         if not self._toolkit.request_direct_verdict(verdict):
@@ -625,6 +623,8 @@ class DashboardState:
                 "/failure",
                 "/abort",
             }:
+                if self._session_state == "fatal":
+                    raise InteractionUnavailableError("Dashboard Session is fatal")
                 if not isinstance(operator_context, dict):
                     raise ValueError("operator_context must be an object")
                 if (
@@ -996,75 +996,76 @@ class DashboardState:
             message.status = "sending"
             message.withdrawable = self._withdraw_queued
             message.error = None
-            if refresh:
-                self._projection_changed_locked()
-        if refresh:
-            try:
-                observation = toolkit.refresh_observation()
-                if observation.execution_uncertain:
-                    self.fail_session(
-                        "Observation refresh reported uncertain execution."
-                    )
-                    return None
-                if observation.is_error:
-                    raise RuntimeError(observation.to_text())
-            except Exception as exc:
-                with self._condition:
-                    message.status = (
-                        "withdrawn"
-                        if message.withdrawal_requested
-                        else "unsent"
-                        if self.cancellation_requested
-                        else "failed"
-                    )
-                    message.withdrawal_requested = False
-                    message.withdrawable = False
-                    self._message_withdrawals = [
-                        m for m in self._message_withdrawals if m != message.message_id
-                    ]
-                    if message.status == "failed":
-                        message.error = f"Observation refresh failed: {exc}"
-                        self._last_interaction_error = message.error
-                    self._interaction_changed_locked()
-                return None
-            finally:
-                with self._condition:
-                    self._active_primitive_calls.pop(id(toolkit), None)
-                    self._projection_changed_locked()
+            if not refresh:
+                self._interaction_changed_locked()
+                return self._prepare_message_locked(message)
+            self._projection_changed_locked()
+
+        observation = None
+        refresh_error = None
+        try:
+            observation = toolkit.refresh_observation()
+            if observation.is_error:
+                refresh_error = observation.to_text()
+        except Exception as exc:
+            refresh_error = str(exc)
+        finally:
             with self._condition:
-                if (
-                    self._toolkit is not toolkit
-                    or self.cancellation_requested
-                    or message.withdrawal_requested
-                ):
-                    message.status = (
-                        "withdrawn" if message.withdrawal_requested else "unsent"
-                    )
-                    message.withdrawal_requested = False
-                    message.withdrawable = False
-                    self._message_withdrawals = [
-                        item
-                        for item in self._message_withdrawals
-                        if item != message.message_id
-                    ]
-                    self._interaction_changed_locked()
-                    return None
-                message.observation = observation
-        with self._condition:
-            if self._manual_results:
-                message.source = "dashboard_continuation"
-                message.text = (
-                    "[Manual Dashboard actions completed since your previous observation. "
-                    "These are execution records, not new commands. Refresh observations "
-                    "and reconcile actual state before planning; do not replay these actions.]\n"
-                    + "\n".join(self._manual_results)
-                    + "\n[User continuation]\n"
-                    + message.text
+                self._active_primitive_calls.pop(id(toolkit), None)
+                claimed = self._finish_refresh_locked(
+                    toolkit, message, observation, refresh_error
                 )
-                if not refresh:
-                    self._manual_results = []
-            self._interaction_changed_locked()
-            return replace(message)
+                self._interaction_changed_locked()
+        return claimed
+
+    def _finish_refresh_locked(
+        self,
+        toolkit: Toolkit,
+        message: DashboardMessage,
+        observation: ToolResult | None,
+        error: str | None,
+    ) -> DashboardMessage | None:
+        if self._messages_by_id.get(message.message_id) is not message:
+            return None
+        if observation is not None and observation.execution_uncertain:
+            self.fail_session("Observation refresh reported uncertain execution.")
+            return None
+        if message.status != "sending":
+            return None
+        if message.withdrawal_requested:
+            status = "withdrawn"
+        elif self._toolkit is not toolkit or self.cancellation_requested:
+            status = "unsent"
+        elif error is not None:
+            status = "failed"
+            self._last_interaction_error = f"Observation refresh failed: {error}"
+        elif observation is not None:
+            message.observation = observation
+            return self._prepare_message_locked(message)
+        else:
+            status = "unsent"
+
+        self._transition_sending_message_locked(
+            message.message_id,
+            status=status,
+            error=self._last_interaction_error if status == "failed" else None,
+        )
+        return None
+
+    def _prepare_message_locked(self, message: DashboardMessage) -> DashboardMessage:
+        if self._manual_results:
+            message.source = "dashboard_continuation"
+            message.text = (
+                "[Manual Dashboard actions completed since your previous observation. "
+                "These are execution records, not new commands. Refresh observations "
+                "and reconcile actual state before planning; do not replay these actions.]\n"
+                + "\n".join(self._manual_results)
+                + "\n[User continuation]\n"
+                + message.text
+            )
+            if message.observation is None:
+                self._manual_results = []
+        return replace(message)
 
     def mark_message_sent(self, message_id: str) -> DashboardMessage:
         """Commit one successfully queried message."""
@@ -1125,7 +1126,7 @@ class DashboardState:
         error_text = str(error)
         with self._condition:
             message = self._message_locked(message_id)
-            if message.status == "sent":
+            if message.status in {"sent", "unsent", "withdrawn"}:
                 return replace(message)
             message = self._transition_sending_message_locked(
                 message_id,
@@ -1374,7 +1375,7 @@ class DashboardState:
         self,
         message_id: str,
         *,
-        status: Literal["sent", "failed", "unsent"],
+        status: Literal["sent", "failed", "unsent", "withdrawn"],
         error: str | None,
     ) -> DashboardMessage:
         message = self._message_locked(message_id)

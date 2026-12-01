@@ -225,13 +225,18 @@ class PlannerInteractionControl:
         ):
             return
         message = await self._claim_message()
-        while message is not None and not self._interaction.task_replacement_requested:
+        while message is not None:
+            if self._interaction.cancellation_requested:
+                self.message_discarded(message.message_id)
+                return
             if self._withdraw:
                 self._queued_completions[message.message_id] = 0
             try:
                 added_completions = await driver.submit(message)
             except Exception as exc:
                 self._queued_completions.pop(message.message_id, None)
+                if self._interaction.planner_activity == "ended":
+                    return
                 self._interaction.mark_message_failed(
                     message.message_id,
                     _exception_text(exc),
