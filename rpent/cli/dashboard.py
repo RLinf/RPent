@@ -150,7 +150,7 @@ def run_dashboard_session(
     # Shared robot services may validate memory before a task is claimed.
     # Robots with a preparation hook select memory at each task boundary instead.
     if (
-        getattr(args, "policy_mode", "tools") == "tools"
+        args.policy_mode == "tools"
         and robot_spec.prepare_memory is None
         and not getattr(args, "explore", False)
         and getattr(args, "memory_profile", "hf") == "hf"
@@ -217,7 +217,7 @@ def _run_dashboard_task(
         setattr(task_args, name, value)
     if task_args.explore and not robot_spec.supports_exploration:
         raise ValueError(f"--explore is not supported for robot {robot_spec.name!r}")
-    if task_args.explore and getattr(task_args, "policy_mode", "tools") == "code":
+    if task_args.explore and task_args.policy_mode == "code":
         raise ValueError("--policy-mode code cannot be used with --explore")
     task_args.output_dir = str(claimed.output_dir)
     run_config = _with_shared_mcp_servers(
@@ -227,7 +227,7 @@ def _run_dashboard_task(
     run_config = configure_policy(run_config, task_args)
     from rpent.memory.loading import prepare_run_memory
 
-    if getattr(task_args, "policy_mode", "tools") == "tools":
+    if task_args.policy_mode == "tools":
         prepare_run_memory(task_args, robot_spec, run_config)
     output_dir = init_output_dir(run_config.output_dir, verbose=args.verbose)
 
@@ -429,10 +429,7 @@ def _run_dashboard_task(
                     if robot_spec.supports_exploration:
                         solved = bool(toolkit.solved())
                         environment_success = solved
-                        if (
-                            getattr(task_args, "policy_mode", "tools") == "tools"
-                            and solved
-                        ):
+                        if task_args.policy_mode == "tools" and solved:
                             recipe_path = (
                                 toolkit.write_recipe(recipe_tag) or recipe_path
                             )
@@ -491,7 +488,7 @@ def _run_dashboard_task(
             state.operator = None
         if recipe_path:
             logger.info("recipe: %s", recipe_path)
-        elif getattr(task_args, "policy_mode", "tools") == "tools":
+        elif task_args.policy_mode == "tools":
             logger.info("recipe: not written (cell unsolved)")
         for daemon in reversed(task_daemons):
             try:
@@ -503,9 +500,9 @@ def _run_dashboard_task(
         record = {
             **run_config.task_desc,
             "model": task_args.model,
-            "policy_mode": getattr(task_args, "policy_mode", "tools"),
-            "code_timeout_s": getattr(task_args, "code_timeout_s", None),
-            "code_max_calls": getattr(task_args, "code_max_calls", None),
+            "policy_mode": task_args.policy_mode,
+            "code_timeout_s": task_args.code_timeout_s,
+            "code_max_calls": task_args.code_max_calls,
             "elapsed_s": round(time.time() - started, 1),
             "finish": finish_result,
             "environment_success": environment_success,
@@ -558,8 +555,7 @@ def _run_dashboard_task(
     )
     category = outcome["category"]
     if (
-        getattr(task_args, "policy_mode", "tools") == "tools"
-        and getattr(task_args, "explore", False)
+        task_args.explore
         and getattr(task_args, "auto_merge_memory", False)
         and not agent_error
         and category not in ("error", "cancelled")

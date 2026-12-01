@@ -41,12 +41,12 @@ def validate_policy_options(args: Namespace, robot: RobotSpec) -> None:
 
 def configure_policy(config: RunConfig, args: Namespace) -> RunConfig:
     """Select the policy prompts and memory configuration."""
-    if getattr(args, "policy_mode", "tools") != "code":
+    if args.policy_mode != "code":
         return config
     prompt_vars = {
         **config.prompt_vars,
         "policy_mode": "code",
-        "no_am": getattr(args, "no_am", False),
+        "no_am": args.no_am,
     }
     for name in ("memory_dir", "memory_inbox"):
         prompt_vars.pop(name, None)
@@ -61,7 +61,7 @@ def planner_policy(
     prompt_vars: dict[str, Any],
 ) -> Iterator[tuple[Toolkit, dict[str, Any]]]:
     """Lend a robot toolkit to a planner, wrapping it in Python mode if selected."""
-    if getattr(args, "policy_mode", "tools") != "code":
+    if args.policy_mode != "code":
         yield toolkit, prompt_vars
         return
 

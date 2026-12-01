@@ -94,7 +94,7 @@ def test_code_policy_builds_efe_toolkit_without_memory(tmp_path, efe_client):
         RunConfig(
             "test", tmp_path, {"skills": False, "memory_dir": tmp_path / "memory"}, {}
         ),
-        Namespace(policy_mode="code"),
+        Namespace(policy_mode="code", no_am=False),
     )
     toolkit = get_toolkit(
         runtime_kwargs={"client": efe_client},

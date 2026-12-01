@@ -1099,8 +1099,7 @@ def main() -> int:
 
     # Publish exploration artifacts into the corpus after the session loop.
     if (
-        args.policy_mode == "tools"
-        and getattr(args, "explore", False)
+        args.explore
         and getattr(args, "auto_merge_memory", False)
         and not agent_error
         and category not in ("error", "cancelled")
