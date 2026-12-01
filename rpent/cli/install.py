@@ -294,7 +294,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument(
         "--strict",
         action="store_true",
-        help="treat freeze drift and override-induced pip check warnings as failures",
+        help="treat all doctor warnings as failures",
     )
     doctor.set_defaults(handler=command_doctor)
     return parser

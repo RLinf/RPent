@@ -101,9 +101,8 @@ for dist in importlib.metadata.distributions():
             continue
         target = canonicalize_name(req.name)
         inst_ver = installed.get(target)
-        issue = None
         if inst_ver is None:
-            issue = f"{owner} requires {req.name}, which is not installed"
+            other_issues.append(f"{owner} requires {req.name}, which is not installed")
         elif req.specifier:
             try:
                 if not req.specifier.contains(Version(inst_ver), prereleases=True):
@@ -111,13 +110,12 @@ for dist in importlib.metadata.distributions():
                         f"{owner} requires {req.name}{req.specifier}, "
                         f"but {target} {inst_ver} is installed"
                     )
+                    if target in overridden:
+                        overridden_issues.append(issue)
+                    else:
+                        other_issues.append(issue)
             except InvalidVersion:
                 pass
-        if issue is not None:
-            if target in overridden:
-                overridden_issues.append(issue)
-            else:
-                other_issues.append(issue)
 
 print(
     json.dumps(
@@ -645,6 +643,33 @@ def _torch_cuda_version(frozen_stdout: str) -> tuple[int, int] | None:
     return int(match.group(1)), int(match.group(2))
 
 
+def _has_external_site_symlinks(venv: Path) -> bool:
+    """Return whether ``venv`` site-packages contains symlinks outside ``venv``."""
+    resolved_venv = venv.resolve()
+    site_dirs = [
+        *venv.glob("lib/python*/site-packages"),
+        venv / "Lib" / "site-packages",
+    ]
+    for site_dir in site_dirs:
+        if not site_dir.is_dir():
+            continue
+        for child in site_dir.iterdir():
+            candidates = [child]
+            if child.is_dir() and not child.is_symlink():
+                if child.name.endswith(".dist-info"):
+                    candidates.append(child / "METADATA")
+                else:
+                    candidates.append(child / "__init__.py")
+            for candidate in candidates:
+                if candidate.is_symlink():
+                    try:
+                        if not candidate.resolve().is_relative_to(resolved_venv):
+                            return True
+                    except OSError:
+                        return True
+    return False
+
+
 def _driver_cuda_version() -> tuple[int, int] | None:
     """Return ``(major, minor)`` CUDA version reported by ``nvidia-smi``, or ``None``."""
     nvidia_smi = shutil.which("nvidia-smi")
@@ -720,6 +745,11 @@ def install(
         verbose=verbose,
     )
     cmd_env = dict(os.environ)
+    if (
+        any(comp.no_symlink for comp in resolution.components.values())
+        and cmd_env.get("UV_LINK_MODE", "").strip().lower() == "symlink"
+    ):
+        cmd_env["UV_LINK_MODE"] = "copy"
     if torch_backend:
         cmd_env["UV_TORCH_BACKEND"] = torch_backend
     mirror = _resolve_github_mirror(github_mirror, use_mirror, cmd_env)
@@ -1000,12 +1030,12 @@ def check_installation(
     else:
         checks.append(Check(OK, f"platform: {current_platform}"))
 
+    warn_status = FAIL if strict else WARN
     try:
         uv = find_uv()
     except InstallError as exc:
-        checks.append(Check(WARN, str(exc)))
+        checks.append(Check(warn_status, str(exc)))
         uv = None
-    drift_status = FAIL if strict else WARN
     frozen_stdout: str | None = None
     if uv is not None:
         frozen = _run_diag([uv, "pip", "freeze", "--python", str(python)])
@@ -1016,7 +1046,7 @@ def check_installation(
             if freeze_sha256(frozen.stdout) != fingerprint.get("freeze_sha256"):
                 checks.append(
                     Check(
-                        drift_status,
+                        warn_status,
                         "installed packages differ from recorded freeze (e.g. overlaid "
                         f"packages); rerun `{repair_command(resolution, force=True)} "
                         f"--venv {venv}` to reset",
@@ -1053,7 +1083,7 @@ def check_installation(
                 if overridden_issues:
                     checks.append(
                         Check(
-                            drift_status,
+                            warn_status,
                             "dependency check reported override-induced mismatches: "
                             + "; ".join(overridden_issues),
                         )
@@ -1061,20 +1091,19 @@ def check_installation(
                 if not other_issues and not overridden_issues:
                     checks.append(Check(OK, "dependency check (with overrides)"))
 
-    if os.environ.get("UV_LINK_MODE", "").strip().lower() == "symlink":
-        no_symlink_components = sorted(
-            name for name, comp in resolution.components.items() if comp.no_symlink
-        )
-        if no_symlink_components:
-            names = ", ".join(no_symlink_components)
-            checks.append(
-                Check(
-                    drift_status,
-                    f"UV_LINK_MODE=symlink is set with {names}; "
-                    "relative asset lookups may resolve into the read-only uv cache "
-                    "(recreate with UV_LINK_MODE=copy)",
-                )
+    no_symlink_components = sorted(
+        name for name, comp in resolution.components.items() if comp.no_symlink
+    )
+    if no_symlink_components and _has_external_site_symlinks(venv):
+        names = ", ".join(no_symlink_components)
+        checks.append(
+            Check(
+                warn_status,
+                f"{venv} contains symlinked site-packages files with {names}; "
+                "relative asset lookups may resolve into the read-only uv cache "
+                "(recreate with `--force`)",
             )
+        )
     if frozen_stdout is not None:
         wheel_cuda = _torch_cuda_version(frozen_stdout)
         if wheel_cuda is not None:
@@ -1082,7 +1111,7 @@ def check_installation(
             if driver_cuda is None:
                 checks.append(
                     Check(
-                        drift_status,
+                        warn_status,
                         f"CUDA PyTorch wheel (CUDA {wheel_cuda[0]}.{wheel_cuda[1]}) is "
                         "installed, but nvidia-smi is unavailable or did not report a "
                         "CUDA driver version",
@@ -1091,7 +1120,7 @@ def check_installation(
             elif driver_cuda < wheel_cuda:
                 checks.append(
                     Check(
-                        drift_status,
+                        warn_status,
                         f"CUDA PyTorch wheel requires CUDA "
                         f"{wheel_cuda[0]}.{wheel_cuda[1]}, but nvidia-smi reports "
                         f"driver CUDA {driver_cuda[0]}.{driver_cuda[1]}; reinstall "

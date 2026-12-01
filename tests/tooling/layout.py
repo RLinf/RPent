@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import ast
 import re
+import subprocess
 import sys
 import tokenize
 from dataclasses import dataclass
@@ -293,9 +294,28 @@ def _declared_imports(root: Path) -> dict[str, set[str]]:
     }
 
 
+def _gitignored_top_level(root: Path, names: list[str]) -> set[str]:
+    """Return untracked top-level ``names`` ignored by Git in ``root``."""
+    if not names or not (root / ".git").exists():
+        return set()
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "check-ignore", "-z", "--stdin"],
+            input="\0".join(names) + "\0",
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return set()
+    if result.returncode not in {0, 1}:
+        return set()
+    return {name.rstrip("/") for name in result.stdout.split("\0") if name}
+
+
 def check_top_level(root: Path) -> list[Finding]:
     """Return K1 violations."""
     findings: list[Finding] = []
+    candidates: list[Path] = []
     for entry in sorted(root.iterdir()):
         name = entry.name
         if name.startswith(".") or name in IGNORED_TOP_LEVEL:
@@ -304,15 +324,24 @@ def check_top_level(root: Path) -> list[Finding]:
             continue
         if entry.is_dir():
             if name not in ALLOWED_TOP_LEVEL:
-                findings.append(
-                    Finding(
-                        entry,
-                        0,
-                        f"top-level directory {name!r} has no owner; add it "
-                        "to the layout whitelist before creating it",
-                    )
-                )
+                candidates.append(entry)
         elif not any(fnmatch(name, pattern) for pattern in ALLOWED_ROOT_FILES):
+            candidates.append(entry)
+    ignored = _gitignored_top_level(root, [entry.name for entry in candidates])
+    for entry in candidates:
+        name = entry.name
+        if name in ignored:
+            continue
+        if entry.is_dir():
+            findings.append(
+                Finding(
+                    entry,
+                    0,
+                    f"top-level directory {name!r} has no owner; add it "
+                    "to the layout whitelist before creating it",
+                )
+            )
+        else:
             findings.append(
                 Finding(
                     entry,
@@ -385,9 +414,9 @@ def check_imports(root: Path) -> list[Finding]:
                 continue
             if target is None:
                 continue
-            target_kind, target_name = target
-            if target_name == name:
+            if target == owner:
                 continue
+            target_kind, target_name = target
             if kind == "robot":
                 if target_kind == "robot" and target_name not in declared_imports.get(
                     name, set()

@@ -137,7 +137,7 @@ PyPI 镜像与 CUDA PyTorch 后端
       ok   uv pip check
       ok   probe robot-libero: import robots.libero
 
-   如果在环境中额外安装了其他包（例如 ``modelscope`` 或自定义 CUDA 版本的 PyTorch），只要 ``uv pip check`` 与全部组件导入检查均通过，``doctor`` 只输出 ``warn`` 提示，不会判定失败。传入 ``--strict`` 可将已安装包漂移或 override 引起的 ``uv pip check`` 告警判为失败。
+   如果在环境中额外安装了其他包（例如 ``modelscope`` 或自定义 CUDA 版本的 PyTorch），只要 ``uv pip check`` 与全部组件导入检查均通过，``doctor`` 只输出 ``warn`` 提示，不会判定失败。传入 ``--strict`` 可将所有 ``doctor`` 告警（已安装包漂移、override 引起的依赖不匹配、``no_symlink`` 组件的软链接安装以及 PyTorch 与驱动 CUDA 版本不匹配）均判为失败。
 
 .. dropdown:: 从旧版 ``pyproject.toml`` Extras 迁移
 
@@ -182,8 +182,8 @@ PyPI 镜像与 CUDA PyTorch 后端
 
    - **默认路径**：省略 ``--venv`` 时，环境创建在源码目录的 ``.rpent/venvs/<组件名以 + 连接>`` 下。
    - **复用与额外安装包**：对相同组件集合重复执行 ``install`` 且安装输入未变化时，原地更新依赖并保留额外安装的包（如 ``modelscope``、``pre-commit`` 或可编辑安装的 RLinf）。
-   - **自动重建与冲突保护**：清单、override 文件、``pyproject.toml`` 依赖或镜像索引配置变化时，工具自动清空并重建该环境；若目录中已安装不同组件集合，则报错要求更换 ``--venv`` 或传入 ``--force``。随时可传入 ``--force`` 强制重建，重建失败会自动恢复原环境。
-   - **外部管理的虚拟环境**：``rpent-install`` 不会覆盖非空普通目录。对于其他工具创建的已有虚拟环境，未传 ``--force`` 时也会拒绝写入。在外部维护的环境中，请直接用 ``uv pip install`` 安装 RPent：只运行服务的主机（如 :doc:`../real_world_robots/yam` 中的推理机）执行 ``uv pip install -e .``，需要运行 ``rpent`` CLI 的环境（如 :doc:`../simulators/efe` 中的 Harbor）执行 ``uv pip install -e ".[planner]"``。
+   - **自动重建与冲突保护**：清单、override 文件、``pyproject.toml`` 依赖、清单索引配置或 ``[tool.uv]`` 配置变化时，工具自动清空并重建该环境；若目录中已安装不同组件集合，则报错要求更换 ``--venv`` 或传入 ``--force``。随时可传入 ``--force`` 强制重建，重建失败会自动恢复原环境。
+   - **外部管理的虚拟环境**：``rpent-install`` 不会覆盖非空普通目录。其他工具创建的已有虚拟环境，未传 ``--force`` 时同样会拒绝写入。在外部维护的环境中，请直接用 ``uv pip install`` 安装 RPent：只运行服务的主机（如 :doc:`../real_world_robots/yam` 中的推理机）执行 ``uv pip install -e .``，需要运行 ``rpent`` CLI 的环境（如 :doc:`../simulators/efe` 中的 Harbor）执行 ``uv pip install -e ".[planner]"``。
    - **PyPI wheel 与源码目录**：``pip install rpent`` 只包含核心运行时（``rpent[planner]`` 额外包含规划器适配器与 Dashboard），不含机器人集成与仿真/模型组件。运行机器人请在源码目录中通过 ``./rpent-install.sh`` 创建环境。
 
 开发者用于校验组件清单的命令（``list``、``check --all``、``--resolve``）见 :doc:`../development/testing`。
@@ -219,5 +219,5 @@ PyPI 镜像与 CUDA PyTorch 后端
   .. code-block:: bash
 
      ./rpent-install.sh install robot-libero --venv .venv-libero --use-mirror
-     # 或指定自定义镜像前缀（需包含 https://，不要带末尾斜杠）：
+     # 或指定自定义镜像前缀（需包含 https://）：
      ./rpent-install.sh install robot-libero --venv .venv-libero --github-mirror https://gh-proxy.com

@@ -809,6 +809,7 @@ def test_override_dep_check_script_classifies_real_dist_metadata(tmp_path):
             [
                 "torch==2.7.1",
                 "missing-pkg>=1.0",
+                "missing-overridden>=1.0",
                 'optional-only>=1.0; extra == "dev"',
                 'win-only>=1.0; sys_platform == "win32"',
             ],
@@ -831,46 +832,61 @@ def test_override_dep_check_script_classifies_real_dist_metadata(tmp_path):
         + installer._OVERRIDE_DEP_CHECK_SCRIPT
     )
     proc = subprocess.run(
-        [sys.executable, "-c", wrapper, json.dumps(["torch"])],
+        [
+            sys.executable,
+            "-c",
+            wrapper,
+            json.dumps(["torch", "missing-overridden"]),
+        ],
         check=True,
         capture_output=True,
         text=True,
     )
     data = json.loads(proc.stdout)
     assert any("torch" in issue for issue in data["overridden"])
+    assert not any("torch" in issue for issue in data["other"])
     assert any("missing-pkg" in issue for issue in data["other"])
+    assert any("missing-overridden" in issue for issue in data["other"])
+    assert not any("missing-overridden" in issue for issue in data["overridden"])
     assert not any("optional-only" in issue for issue in data["other"])
     if sys.platform != "win32":
         assert not any("win-only" in issue for issue in data["other"])
 
 
 @pytest.mark.parametrize(
-    ("no_symlink", "env_vars", "freeze_out", "driver_cuda", "expected_substr"),
+    ("no_symlink", "external_symlink", "freeze_out", "driver_cuda", "expected_substr"),
     [
         (
             True,
-            {"UV_LINK_MODE": "symlink"},
+            True,
             "numpy==1.26.4\n",
             None,
-            "UV_LINK_MODE=symlink",
+            "symlinked site-packages files",
+        ),
+        (
+            True,
+            False,
+            "numpy==1.26.4\n",
+            None,
+            None,
         ),
         (
             False,
-            {},
+            False,
             "numpy==1.26.4\ntorch==2.6.0+cu128\n",
             None,
             "nvidia-smi is unavailable",
         ),
         (
             False,
-            {},
+            False,
             "numpy==1.26.4\ntorch==2.6.0+cu128\n",
             (12, 4),
             "requires CUDA 12.8",
         ),
         (
             False,
-            {},
+            False,
             "numpy==1.26.4\ntorch==2.6.0+cu128\n",
             (12, 8),
             None,
@@ -882,7 +898,7 @@ def test_doctor_proactive_hints(
     repo,
     monkeypatch,
     no_symlink,
-    env_vars,
+    external_symlink,
     freeze_out,
     driver_cuda,
     expected_substr,
@@ -894,12 +910,19 @@ def test_doctor_proactive_hints(
             encoding="utf-8",
         )
     venv = _fake_venv(tmp_path / ".venv-hints")
+    if external_symlink:
+        cache_file = tmp_path / "uv-cache" / "METADATA"
+        cache_file.parent.mkdir(parents=True)
+        cache_file.write_text("Name: demo\n", encoding="utf-8")
+        dist_dir = venv / "lib/python3.12/site-packages/demo-1.0.dist-info"
+        dist_dir.mkdir(parents=True)
+        (dist_dir / "METADATA").symlink_to(cache_file)
     _write_valid_fingerprint(
         repo, venv, "infra-a", freeze_sha256=installer.freeze_sha256(freeze_out)
     )
-    monkeypatch.delenv("UV_LINK_MODE", raising=False)
-    for key, value in env_vars.items():
-        monkeypatch.setenv(key, value)
+    # Even when UV_LINK_MODE=symlink is in the shell, doctor only warns if
+    # site-packages actually contains external symlinks.
+    monkeypatch.setenv("UV_LINK_MODE", "symlink")
     monkeypatch.setattr(installer, "find_uv", lambda: "uv")
     monkeypatch.setattr(installer, "_driver_cuda_version", lambda: driver_cuda)
 
@@ -922,6 +945,53 @@ def test_doctor_proactive_hints(
             c.status == installer.FAIL and expected_substr in c.message
             for c in strict_checks
         )
+
+
+def test_install_overrides_uv_link_mode_for_no_symlink_components(
+    tmp_path, repo, mock_uv, monkeypatch
+):
+    (repo / "components/infra/a/component.toml").write_text(
+        'schema = 2\nname = "infra-a"\nprobe = "json"\n'
+        "no_symlink = true\ndependencies = []\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("UV_LINK_MODE", "symlink")
+    venv = tmp_path / ".venv-nosym"
+    commands = mock_uv()
+
+    installer.install(["infra-a"], root=repo, venv=venv, verbose=False)
+
+    pip_envs = [env for cmd, env in commands if cmd[:3] == ["uv", "pip", "install"]]
+    assert pip_envs
+    assert all(env and env.get("UV_LINK_MODE") == "copy" for env in pip_envs)
+
+
+def test_resolve_resolution_honors_rpent_github_mirror(repo, monkeypatch):
+    from rpent.install.manifest import discover
+    from rpent.install.resolve import resolve, resolve_resolution
+
+    catalog = discover(repo)
+    resolution = resolve(["infra-a"], catalog)
+    captured: list[dict[str, str] | None] = []
+
+    def fake_run(command, *, env=None, capture=False, cwd=None, timeout=0):
+        captured.append(env)
+        out_path = Path(command[command.index("--output-file") + 1])
+        out_path.write_text("numpy==1.26.4\n", encoding="utf-8")
+        return ""
+
+    monkeypatch.setattr(installer, "run_command", fake_run)
+    monkeypatch.setenv("RPENT_GITHUB_MIRROR", "https://mirror.example.com/")
+    resolve_resolution(resolution, root=repo, uv="uv", python="3.12")
+
+    assert len(captured) == 1
+    assert captured[0] is not None
+    assert captured[0]["GIT_CONFIG_COUNT"] == "1"
+    assert (
+        captured[0]["GIT_CONFIG_KEY_0"]
+        == "url.https://mirror.example.com/https://github.com/.insteadOf"
+    )
+    assert captured[0]["GIT_CONFIG_VALUE_0"] == "https://github.com/"
 
 
 def test_rpent_install_sh_reuses_local_python_and_falls_back_to_uv(tmp_path):
@@ -966,6 +1036,8 @@ def test_rpent_install_sh_reuses_local_python_and_falls_back_to_uv(tmp_path):
     )
     assert "UV_CALLED:run --no-project --python >=3.10,<3.13" in proc_fb.stdout
     assert "--with packaging" in proc_fb.stdout
+    assert "python -m rpent.cli.install" in proc_fb.stdout
+    assert "python -P" not in proc_fb.stdout
 
 
 def test_install_rejects_broken_venv_with_same_closure_fingerprint_without_deleting(

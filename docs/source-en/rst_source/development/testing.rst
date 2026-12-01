@@ -168,7 +168,8 @@ Reference Details
 .. dropdown:: Simulator CI Selection and Scheduling Internals
 
    GitHub runs CPU unit tests, ``./tests/tooling/run.sh layout``, and
-   ``./rpent-install.sh check --all --resolve`` on every push and pull request,
+   ``./rpent-install.sh check --all --resolve`` on every push to ``main`` and
+   non-draft pull request,
    reporting line coverage in the test logs. **Simulator CI** validates
    installation and GPU suites under the following rules:
 

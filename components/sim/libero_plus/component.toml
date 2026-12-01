@@ -2,6 +2,7 @@ schema = 2
 name = "sim-libero_plus"
 probe = "liberoplus"
 python = ">=3.10,<3.13"
+no_symlink = true
 # LIBERO-plus fork (robosuite<1.5); reuses sim-libero/robot-libero code so ships no Python package.
 requires = ["infra-rlinf"]
 env_conflicts = [

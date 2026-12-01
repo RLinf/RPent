@@ -157,8 +157,9 @@ passes dependency checks, and can import every installed component:
    If you added extra packages to the environment (such as ``modelscope`` or a
    custom CUDA PyTorch wheel) and both ``uv pip check`` and all component
    probes succeed, ``doctor`` reports a ``warn`` line instead of failing. Pass
-   ``--strict`` when freeze drift or override-induced ``uv pip check`` warnings
-   should fail the check.
+   ``--strict`` to treat all ``doctor`` warnings (freeze drift,
+   override-induced dependency mismatches, symlinked ``no_symlink`` packages,
+   and PyTorch/driver CUDA mismatches) as failures.
 
 .. dropdown:: Migrating from Legacy ``pyproject.toml`` Extras
 
@@ -202,14 +203,15 @@ passes dependency checks, and can import every installed component:
 
 .. dropdown:: Environment Reuse, Extra Packages, and Wheel Scope
 
-   - **Default path:** omitting ``--venv`` installs into
+   - **Default path:** Omitting ``--venv`` installs into
      ``.rpent/venvs/<components joined by +>`` inside the checkout.
-   - **Reuse and extra packages:** re-running ``install`` for the same set of
+   - **Reuse and extra packages:** Re-running ``install`` for the same set of
      components with unchanged inputs updates packages in place and preserves
      extra installed packages (such as ``modelscope``, ``pre-commit``, or
      editable RLinf checkouts).
-   - **Auto-rebuild and conflict protection:** when manifests, override files,
-     ``pyproject.toml`` dependencies, or index settings change, ``install``
+   - **Auto-rebuild and conflict protection:** When manifests, override files,
+     ``pyproject.toml`` dependencies, manifest index settings, or
+     ``[tool.uv]`` settings change, ``install``
      automatically rebuilds the virtual environment cleanly in place. If the
      existing environment holds a different component set, ``install`` refuses
      to overwrite it and asks for a different ``--venv`` or ``--force``. Pass
@@ -278,5 +280,5 @@ Slow Installs, GitHub Clone Stalls, or Cache Lock Timeouts
   .. code-block:: bash
 
      ./rpent-install.sh install robot-libero --venv .venv-libero --use-mirror
-     # Or specify a custom mirror prefix (include https://, no trailing slash):
+     # Or specify a custom mirror prefix (include https://):
      ./rpent-install.sh install robot-libero --venv .venv-libero --github-mirror https://gh-proxy.com

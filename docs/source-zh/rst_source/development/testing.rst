@@ -152,7 +152,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
 .. dropdown:: Simulator CI 选择与调度机制
 
-   GitHub 在每次推送和 PR 时自动运行 CPU 单元测试、``./tests/tooling/run.sh layout`` 与 ``./rpent-install.sh check --all --resolve``，并在日志中输出代码行覆盖率。**Simulator CI** 按以下规则验证安装流程与 GPU 套件：
+   GitHub 在每次推送到 ``main`` 和非草稿 PR 时自动运行 CPU 单元测试、``./tests/tooling/run.sh layout`` 与 ``./rpent-install.sh check --all --resolve``，并在日志中输出代码行覆盖率。**Simulator CI** 按以下规则验证安装流程与 GPU 套件：
 
    - **触发与门禁**：在提交合入 ``main``、非草稿 PR 贴上 ``run-ci`` 标签，或手动触发 ``workflow_dispatch``\ （支持指定单个 ``suite`` 或 ``all``）时运行。未贴标签或仍为草稿的 PR 会在选择阶段拦截。
    - **安装与评测拆分**：任务拆分为组件级 ``install``\ （不占 GPU 槽位，通过 ``gpu_slots.py --kind install`` 控制安装并发）与用例级 ``eval``\ （``<suite>:<case>``）。GPU 槽位由 ``tests/tooling/gpu_slots.py`` 的本机 ``flock`` 槽位池按需分配（1 张或多张）。

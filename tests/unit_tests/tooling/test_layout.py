@@ -517,3 +517,35 @@ def test_core_tool_entry_point_may_import_a_tool(tmp_path, write_toml):
 
     assert result.returncode == 1
     assert result.stdout.count("core must not import tools") == 1
+
+
+def test_sim_must_not_import_same_name_robot(tmp_path, write_toml):
+    _component(write_toml, "robots", "foo", "robot")
+    _component(write_toml, "components/sim", "foo", "sim")
+    _write(
+        tmp_path / "components" / "sim" / "foo" / "env_server.py",
+        "from robots.foo import spec\n",
+    )
+
+    result = _run(tmp_path)
+
+    assert result.returncode == 1
+    assert "sim 'foo' must not import robot 'foo'" in result.stdout
+
+
+def test_top_level_skips_gitignored_entries_in_git_checkout(tmp_path, write_toml):
+    _component(write_toml, "robots", "alpha", "robot")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    _write(tmp_path / ".gitignore", "logs/\nuv.lock\n")
+    (tmp_path / "logs").mkdir()
+    _write(tmp_path / "uv.lock", "")
+
+    clean = _run(tmp_path)
+    assert clean.returncode == 0
+    assert "layout ok" in clean.stdout
+
+    # Non-ignored untracked entries are still rejected.
+    (tmp_path / "scratch").mkdir()
+    dirty = _run(tmp_path)
+    assert dirty.returncode == 1
+    assert "top-level directory 'scratch'" in dirty.stdout

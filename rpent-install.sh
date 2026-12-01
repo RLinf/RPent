@@ -20,6 +20,7 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 export PYTHONPATH="$repo_root${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONSAFEPATH=1
 export RPENT_DEFAULT_ROOT="$repo_root"
 export RPENT_INSTALL_BOOTSTRAP=1
 export RPENT_CALLER_VENV="${VIRTUAL_ENV:-}"
@@ -34,11 +35,7 @@ import packaging
 if sys.version_info[:2] == (3, 10):
     import tomli
 ' >/dev/null 2>&1; then
-    if "$py" -P -c '' >/dev/null 2>&1; then
-      exec "$py" -P -m rpent.cli.install "$@"
-    else
-      exec "$py" -m rpent.cli.install "$@"
-    fi
+    exec "$py" -m rpent.cli.install "$@"
   fi
 done
 
@@ -68,9 +65,9 @@ fi
 if ((${#uv_index_args[@]} > 0)); then
   exec uv run --no-project --python '>=3.10,<3.13' "${uv_index_args[@]}" \
     --with packaging --with "tomli; python_version < '3.11'" -- \
-    python -P -m rpent.cli.install "$@"
+    python -m rpent.cli.install "$@"
 else
   exec uv run --no-project --python '>=3.10,<3.13' \
     --with packaging --with "tomli; python_version < '3.11'" -- \
-    python -P -m rpent.cli.install "$@"
+    python -m rpent.cli.install "$@"
 fi

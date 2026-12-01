@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -566,7 +567,11 @@ def resolve_resolution(
     planner_dependencies: tuple[str, ...] = (),
 ) -> str:
     """Verify that ``resolution`` compiles with ``uv pip compile``."""
-    from rpent.install.installer import run_command
+    from rpent.install.installer import (
+        _inject_github_mirror,
+        _resolve_github_mirror,
+        run_command,
+    )
 
     platform_tag = PLATFORM_TAG.format(
         baseline=manylinux_baseline(resolution.components.values())
@@ -598,5 +603,10 @@ def resolve_resolution(
         for component in resolution.components.values():
             for override in component.overrides:
                 command.extend(["--override", str(override)])
-        run_command(command, capture=True, cwd=root)
+        cmd_env: dict[str, str] | None = None
+        mirror = _resolve_github_mirror(None, False, os.environ)
+        if mirror:
+            cmd_env = dict(os.environ)
+            _inject_github_mirror(cmd_env, mirror)
+        run_command(command, env=cmd_env, capture=True, cwd=root)
         return output.read_text(encoding="utf-8")

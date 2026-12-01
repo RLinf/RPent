@@ -222,14 +222,14 @@ jobs:
           if [[ ! -d "$run_venvs" ]]; then
             exit 0
           fi
-          if [[ "$RPENT_CI_ASYNC_CLEANUP" == "true" || -d "$RPENT_CI_VENVS_ROOT/.trash" ]]; then
+          if [[ "$RPENT_CI_ASYNC_CLEANUP" == "true" ]]; then
             python3 tests/tooling/reap_ci_venvs.py enqueue \
               --root "$RPENT_CI_VENVS_ROOT" --run-id "$E2E_RUN_ID"
           else
             trashed=$(python3 tests/tooling/reap_ci_venvs.py enqueue \
               --root "$RPENT_CI_VENVS_ROOT" --run-id "$E2E_RUN_ID")
             if [[ -n "$trashed" && -d "$trashed" ]]; then
-              find "$trashed" -mindepth 1 -maxdepth 1 -print0 | xargs -0 -r -P 8 rm -rf
+              find "$trashed" -mindepth 1 -maxdepth 1 -print0 | xargs -0 -r -P 8 -n 1 rm -rf
               rm -rf "$trashed"
             fi
             rmdir "$RPENT_CI_VENVS_ROOT/.trash" 2>/dev/null || true
