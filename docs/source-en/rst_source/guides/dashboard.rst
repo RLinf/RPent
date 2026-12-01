@@ -117,7 +117,8 @@ directly to the planner, even while the planner is busy.
 
 With any Dashboard planner, you can open the **Primitive controls** panel
 to control the robot manually when the planner is idle. If the planner is busy,
-press Esc in the input box and wait for the controls to become available.
+withdraw any queued messages first so the next one does not start a new turn.
+Then press Esc in the input box and wait for the controls to become available.
 
 For example, move the arm, then send "Check the cup's position again."
 The planner receives your instruction together with a record of the move.

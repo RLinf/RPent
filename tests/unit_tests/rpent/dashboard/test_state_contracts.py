@@ -170,9 +170,20 @@ def test_dashboard_message_lifecycle_is_ordered_and_returns_detached_values(
     withdrawn.status = "sent"
     assert state.withdraw_message(withdrawn.message_id).status == "withdrawn"
 
+    state.configure_planner_control(
+        refresh_manual_observations=False, withdraw_queued=True
+    )
     sent = state.submit_input("send this")
+    with pytest.raises(DashboardMessageConflictError, match="pending, not sending"):
+        state.mark_message_sent(sent.message_id)
     assert state.claim_next_pending_message().message_id == sent.message_id
-    assert state.mark_message_sent(sent.message_id).status == "sent"
+    state.withdraw_message(sent.message_id)
+    marked = state.mark_message_sent(sent.message_id)
+    assert marked.status == "sent" and "consumed" in marked.error
+    assert not marked.withdrawable and not marked.withdrawal_requested
+    assert state.claim_message_withdrawals() == []
+    assert state.planner_activity == "idle"
+    marked.status = "pending"
     with pytest.raises(DashboardMessageConflictError, match="not sending"):
         state.mark_message_sent(sent.message_id)
 
@@ -562,7 +573,7 @@ def test_manual_resume_refreshes_observation_and_retains_records_until_consumed(
     assert '"executed_steps": 3' in retry.text
     assert toolkit.refresh_observation.call_count == 2
     toolkit.get_env_state.assert_not_called()
-    state.mark_message_sent(retry.message_id)
+    assert state.reconcile_consumed_message(retry.message_id)
     state.submit_input("next")
     assert state.claim_next_pending_message().observation is None
 
@@ -667,7 +678,7 @@ def test_successive_messages_share_only_unconfirmed_manual_actions(
         previous_frame = weakref.ref(outgoing.observation)
     assert state.claim_next_pending_message() is None
     if outcome == "sent":
-        state.mark_message_sent(first.message_id)
+        assert state.reconcile_consumed_message(first.message_id)
     elif outcome == "failed":
         state.mark_message_failed(first.message_id, "request refused")
     else:
@@ -729,7 +740,8 @@ def test_new_planner_session_hands_off_only_undelivered_actions(tmp_path):
     state.execute_primitive("move_to", {})
     delivered = state.submit_input("delivered")
     state.claim_next_pending_message()
-    state.mark_message_sent(delivered.message_id)
+    assert state.reconcile_consumed_message(delivered.message_id)
+    state.set_planner_activity("idle")
     state.execute_primitive("move_to", {})
     old = state.submit_input("discard this instruction")
     state.claim_next_pending_message()
@@ -902,7 +914,8 @@ def test_explore_continuation_queues_at_idle_and_interrupt_pauses(tmp_path):
     state.continue_exploration()
     message = state.claim_next_pending_message()
     assert message.text == "read current state and continue"
-    state.mark_message_sent(message.message_id)
+    assert state.reconcile_consumed_message(message.message_id)
+    state.set_planner_activity("idle")  # The planner finished the turn.
     state.request_interrupt()  # idle Esc also suppresses automatic restart
     state.continue_exploration()
     assert state.claim_next_pending_message() is None
@@ -1484,6 +1497,43 @@ def test_withdrawal_accounts_only_for_the_turn_created_by_that_message(
             "unsent" if control_event == "end" else "withdrawn"
         )
         control.end()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("withdraw_all", [True, False])
+def test_manual_controls_after_esc_when_messages_are_queued(tmp_path, withdraw_all):
+    from unittest.mock import AsyncMock
+
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.bind_toolkit(MagicMock(spec=Toolkit))
+    control = PlannerInteractionControl(
+        interaction=state,
+        cancel_active_and_wait=lambda: None,
+        resume_calls=lambda: None,
+        emit_user=lambda _: None,
+        emit_initial_user=lambda: None,
+        queue_until_complete=True,
+    )
+    driver = AsyncMock()
+    driver.interrupt.return_value = driver.submit.return_value = 1
+
+    async def scenario():
+        await control.start()
+        first = state.submit_input("check the cup")
+        second = state.submit_input("then check the drawer")
+        state.withdraw_message(first.message_id)
+        if withdraw_all:
+            state.withdraw_message(second.message_id)
+        assert state.request_interrupt() == "accepted"
+        await control._process(driver)
+        assert state.snapshot()["primitives_available"] == withdraw_all
+        assert [c.args[0].text for c in driver.submit.await_args_list] == (
+            [] if withdraw_all else ["then check the drawer"]
+        )
 
     asyncio.run(scenario())
 

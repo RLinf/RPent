@@ -1092,24 +1092,11 @@ class DashboardState:
             )
         return replace(message, observation=observation)
 
-    def _confirm_manual_actions_locked(self, message: DashboardMessage) -> None:
-        through = message.manual_actions_through
-        if through > self._confirmed_manual_actions:
-            del self._manual_results[: through - self._confirmed_manual_actions]
-            self._confirmed_manual_actions = through
-
     def mark_message_sent(self, message_id: str) -> DashboardMessage:
-        """Commit one successfully queried message."""
+        """Strict acknowledgement for an existing send, without starting a turn."""
         with self._condition:
-            message = self._transition_sending_message_locked(
-                message_id,
-                status="sent",
-                error=None,
-            )
-            message.withdrawable = False
-            message.withdrawal_requested = False
-            self._confirm_manual_actions_locked(message)
-            self._interaction_changed_locked()
+            message = self._sending_message_locked(message_id)
+            self._confirm_consumption_locked(message, turn_active=False)
             return replace(message)
 
     def reconcile_consumed_message(
@@ -1120,20 +1107,32 @@ class DashboardState:
             # The index is replaced for each TaskRun; old or foreign IDs cannot
             # mutate a new generation, even when its text happens to match.
             message = self._messages_by_id.get(message_id)
-            if message is None or (receipt := message.confirm_consumption()) is None:
+            if message is None:
                 return None
-            if self._planner_activity != "ended" and turn_active:
-                self._planner_activity = "busy"
-                self._manual_pause_confirmed = False
-            message.error = _ALREADY_CONSUMED if message.withdrawal_requested else None
-            message.withdrawable = False
-            message.withdrawal_requested = False
-            self._message_withdrawals = [
-                item for item in self._message_withdrawals if item != message_id
-            ]
-            self._confirm_manual_actions_locked(message)
-            self._interaction_changed_locked()
-            return receipt
+            return self._confirm_consumption_locked(message, turn_active=turn_active)
+
+    def _confirm_consumption_locked(
+        self, message: DashboardMessage, *, turn_active: bool
+    ) -> MessageConsumption | None:
+        receipt = message.confirm_consumption()
+        if receipt is None:
+            return None
+        if self._planner_activity != "ended" and turn_active:
+            self._planner_activity = "busy"
+            self._manual_pause_confirmed = False
+        if message.withdrawal_requested:
+            message.error = _ALREADY_CONSUMED
+        message.withdrawable = False
+        message.withdrawal_requested = False
+        self._message_withdrawals = [
+            item for item in self._message_withdrawals if item != message.message_id
+        ]
+        through = message.manual_actions_through
+        if through > self._confirmed_manual_actions:
+            del self._manual_results[: through - self._confirmed_manual_actions]
+            self._confirmed_manual_actions = through
+        self._interaction_changed_locked()
+        return receipt
 
     def mark_message_failed(
         self, message_id: str, error: str, *, delivery_unknown: bool = False
@@ -1387,24 +1386,24 @@ class DashboardState:
                 self._session_state = "running"
             self._interaction_changed_locked()
 
-    def _transition_sending_message_locked(
-        self,
-        message_id: str,
-        *,
-        status: Literal["sent", "failed", "unsent", "withdrawn"],
-        error: str | None,
-    ) -> DashboardMessage:
+    def _sending_message_locked(self, message_id: str) -> DashboardMessage:
         message = self._message_locked(message_id)
         if message.status != "sending":
             raise DashboardMessageConflictError(
                 f"message is {message.status}, not sending"
             )
+        return message
+
+    def _transition_sending_message_locked(
+        self,
+        message_id: str,
+        *,
+        status: Literal["failed", "unsent", "withdrawn"],
+        error: str | None,
+    ) -> DashboardMessage:
+        message = self._sending_message_locked(message_id)
         message.status = status
-        message.error = (
-            _ALREADY_CONSUMED
-            if status == "sent" and message.withdrawal_requested
-            else error
-        )
+        message.error = error
         if message.withdrawal_requested:
             self._message_withdrawals = [
                 m for m in self._message_withdrawals if m != message_id
