@@ -232,10 +232,11 @@ received its result, stop sending actions.
    subagents and telemetry are disabled.
 
    In ``bridge_config``, prefix each tool name with ``mcp__rpent__`` to select
-   it from the robot's MCP server. Pass the task prompt and step budget, the
-   expected model settings, and separate paths for the tool log and session
-   status. The loopback entries in ``no_proxy`` let the SDK reach the local
-   tool server when a proxy is configured.
+   it from the robot's MCP server. Pass the task prompt, expected model settings,
+   and paths for the tool log and session status. In this sketch ``maxSteps``
+   allows 100 model decisions. The toolkit counts individual tool calls against
+   ``max_turns``, even when one decision requests several calls. Loopback entries
+   in ``no_proxy`` keep the tool server reachable when a proxy is configured.
 
    .. code-block:: python
 
@@ -250,6 +251,8 @@ received its result, stop sending actions.
           os.getenv("no_proxy"), os.getenv("NO_PROXY"), "127.0.0.1,localhost,::1",
       )))
       with ExitStack() as services:
+          toolkit.set_tool_budget(max_turns)
+          services.callback(toolkit.set_tool_budget, None)
           services.callback(server.stop)
           try:
               url = server.start()
@@ -257,7 +260,7 @@ received its result, stop sending actions.
                   mcp_url=url, attachment_home=attachment_dir, tool_timeout_ms=60_000,
                   bridge_config={
                       "toolNames": [f"mcp__rpent__{t.name}" for t in boundary.list_tools()],
-                      "systemPrompt": system_prompt, "maxSteps": max_turns,
+                      "systemPrompt": system_prompt, "maxSteps": 100,
                       "expectedSelection": {
                           "provider": config["provider"], "model": config["model"],
                           "reasoningEffort": config["reasoning_effort"],

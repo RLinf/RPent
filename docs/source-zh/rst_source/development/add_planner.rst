@@ -176,7 +176,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 
    ``build_runtime_patch`` 把机器人的 MCP 服务接到 SDK，并从已安装的 RPent 包加载桥接程序。GPT 一次请求多个 RPent 工具时，这些工具会依次执行。内置的 shell、文件工具、子智能体和遥测均已关闭。
 
-   在 ``bridge_config`` 中，给工具名加上 ``mcp__rpent__`` 前缀，表示调用机器人 MCP 服务里的工具。传入任务提示词、最大步数和预期的模型配置，分别指定工具记录和会话状态的保存路径。给 ``no_proxy`` 加上本机地址后，即使配置了代理，SDK 也能直连本地工具服务。
+   在 ``bridge_config`` 中，给工具名加上 ``mcp__rpent__`` 前缀，表示调用机器人 MCP 服务里的工具。传入任务提示词、预期的模型配置，以及工具记录和会话状态的保存路径。这里的 ``maxSteps`` 表示模型最多决策 100 次。一次决策可能请求多个工具，工具包会为每次调用单独计数，上限由 ``max_turns`` 指定。给 ``no_proxy`` 加上本机地址后，即使配置了代理，SDK 也能直连本地工具服务。
 
    .. code-block:: python
 
@@ -191,6 +191,8 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
           os.getenv("no_proxy"), os.getenv("NO_PROXY"), "127.0.0.1,localhost,::1",
       )))
       with ExitStack() as services:
+          toolkit.set_tool_budget(max_turns)
+          services.callback(toolkit.set_tool_budget, None)
           services.callback(server.stop)
           try:
               url = server.start()
@@ -198,7 +200,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
                   mcp_url=url, attachment_home=attachment_dir, tool_timeout_ms=60_000,
                   bridge_config={
                       "toolNames": [f"mcp__rpent__{t.name}" for t in boundary.list_tools()],
-                      "systemPrompt": system_prompt, "maxSteps": max_turns,
+                      "systemPrompt": system_prompt, "maxSteps": 100,
                       "expectedSelection": {
                           "provider": config["provider"], "model": config["model"],
                           "reasoningEffort": config["reasoning_effort"],
