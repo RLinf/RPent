@@ -57,17 +57,17 @@ def test_server_arguments_reach_runtime_config():
         ]
     )
     cfg = env_server.build_config(args)
-    assert cfg.seed == 8 and not cfg.auto_reset
-    assert cfg.task_config.task_name == "fill_pen_holder"
-    assert cfg.task_config.source_root == "/data/code"
-    assert cfg.task_config.save_dir == "/data/output"
-    assert cfg.task_config.cuda_device == 2
-    assert cfg.task_config.headless and cfg.task_config.random
-    assert cfg.task_config.max_episode_steps == 1200
+    assert cfg["seed"] == 8
+    assert cfg["task_config"]["task_name"] == "fill_pen_holder"
+    assert cfg["task_config"]["source_root"] == "/data/code"
+    assert cfg["task_config"]["save_dir"] == "/data/output"
+    assert cfg["task_config"]["cuda_device"] == 2
+    assert cfg["task_config"]["headless"] and cfg["task_config"]["random"]
+    assert cfg["task_config"]["max_episode_steps"] == 1200
     assert (
-        env_server.build_config(
-            env_server.build_parser().parse_args([])
-        ).task_config.source_root
+        env_server.build_config(env_server.build_parser().parse_args([]))[
+            "task_config"
+        ]["source_root"]
         is None
     )
     with pytest.raises(ValueError, match="one environment"):

@@ -63,35 +63,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def build_config(args: argparse.Namespace):
-    """Translate CLI settings into the RLinf wrapper and runtime task config."""
-    from omegaconf import OmegaConf
-
+def build_config(args: argparse.Namespace) -> dict:
+    """Translate CLI settings into the runtime task config."""
     if args.num_envs != 1:
         raise ValueError("RoboDojo RPC serves exactly one environment")
-    return OmegaConf.create(
-        {
-            "seed": args.layout,
-            "group_size": 1,
-            "auto_reset": False,
-            "ignore_terminations": False,
-            "use_rel_reward": False,
-            "use_custom_reward": False,
-            "use_fixed_reset_state_ids": True,
+    return {
+        "seed": args.layout,
+        "max_episode_steps": args.max_episode_steps,
+        "task_config": {
+            "task_name": args.task,
+            "env_cfg_type": args.env_cfg_type,
+            "source_root": args.source_root,
+            "cuda_device": args.cuda_device,
+            "save_dir": args.save_dir,
+            "headless": args.headless,
+            "kit_args": args.kit_args,
+            "random": args.random,
             "max_episode_steps": args.max_episode_steps,
-            "task_config": {
-                "task_name": args.task,
-                "env_cfg_type": args.env_cfg_type,
-                "source_root": args.source_root,
-                "cuda_device": args.cuda_device,
-                "save_dir": args.save_dir,
-                "headless": args.headless,
-                "kit_args": args.kit_args,
-                "random": args.random,
-                "max_episode_steps": args.max_episode_steps,
-            },
-        }
-    )
+        },
+    }
 
 
 def main() -> None:
