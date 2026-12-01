@@ -60,15 +60,15 @@ outside ``/mnt/public/rpent_shared``) and filter with ``pytest -k`` (such as
 Unit Test Standards
 -------------------
 
-RPent's offline CPU unit tests follow two core principles:
+RPent's offline CPU unit tests follow two principles:
 
-- **Layer by dependency**: pure CPU unit tests cover core logic and shared contracts without heavy external stacks (such as ``rlinf``, ``harbor``, real simulators, or model weights) and without silent skips in CI.
-- **Mock only external edges**: replace only the outermost I/O, model, or hardware boundary (using ``FunctionModel`` / ``TestModel``, local loopback servers, or explicit protocol-conforming fakes) and run real production code everywhere in between.
+- **Layer by dependency**: CPU unit tests cover offline-runnable logic without requiring ``rlinf``, ``harbor``, real simulators, or model weights, and without silent skips in CI.
+- **Mock or fake only external boundaries**: replace only the outermost I/O, model, or hardware interface (using ``FunctionModel`` / ``TestModel``, local test servers, or fakes implementing the public interface) and run real code for state machines, validation, and scheduling.
 
 Test Layers and Ownership
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Place each kind of check in its owning layer rather than mixing everything into ``tests/unit_tests/``:
+Keep each type of check in its owning layer instead of mixing everything into ``tests/unit_tests/``:
 
 .. list-table::
    :header-rows: 1
@@ -77,50 +77,50 @@ Place each kind of check in its owning layer rather than mixing everything into 
    * - Layer
      - Location / entry point
      - Scope
-   * - **Static gates**
+   * - **Static checks**
      - ``static`` CI job / ``pre-commit``
      - Repository layout (``./tests/tooling/run.sh layout``), manifest checks (``./rpent-install.sh check --all``), import boundaries, formatting, and docs lint. Do not duplicate whole-repo static scans inside pytest.
-   * - **Product unit tests**
+   * - **CPU unit tests**
      - ``tests/unit_tests/{rpent,robots,components}/``
-     - Offline CPU coverage of public APIs, CLI/config parsing, protocol serialization, state machines, coordinate/data transforms, local loopback RPC/MCP, and daemon lifecycle.
-   * - **End-to-end and heavy-dependency suites**
+     - Offline CPU coverage of public APIs, CLI and config parsing, protocol serialization, state machines, coordinate/data transforms, local RPC/MCP communication, and daemon lifecycle.
+   * - **End-to-end and heavy-dependency tests**
      - ``tests/e2e_tests/``
-     - Integration and contract checks that require real ``rlinf``, ``harbor``, simulators, model weights, or GPUs.
+     - Integration tests that require real ``rlinf``, ``harbor``, simulators, model weights, or GPUs.
 
-Non-product repository helpers (``.agents/skills/`` scripts, linter scripts, and CI matrix glue) do not get unit tests under ``tests/unit_tests/``. Keep ``tests/unit_tests/tooling/`` strictly for non-trivial OS or concurrency invariants (such as host-local GPU slot locking).
+Repository helper scripts (``.agents/skills/`` scripts, linters, and CI scripts) do not belong in ``tests/unit_tests/``. Keep ``tests/unit_tests/tooling/`` only for core tooling logic such as file-locking and concurrency (for example ``gpu_slots.py``).
 
-Rules for Writing Unit Tests
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Guidelines
+~~~~~~~~~~
 
 1. **Zero silent skips in CI**:
 
-   - Do not use ``pytest.importorskip`` in ``tests/unit_tests/`` for packages absent from ``infra-unit_cpu`` (such as ``rlinf``, ``harbor``, or ``i2rt``). Move tests that require those packages to ``tests/e2e_tests/`` or an explicit optional-dependency job.
+   - Do not use ``pytest.importorskip`` in ``tests/unit_tests/`` for packages absent from ``infra-unit_cpu`` (such as ``rlinf``, ``harbor``, or ``i2rt``). Move tests that require those packages to ``tests/e2e_tests/`` or a dedicated job.
    - Do not call ``pytest.skip(...)`` conditionally inside a parametrized test; narrow the parametrization or split the test instead.
 
-2. **No synthetic upstream contracts via ``sys.modules``**:
+2. **Do not forge upstream modules in ``sys.modules``**:
 
-   - Do not copy upstream field lists (for example ``rlinf`` dataclasses) into test fixtures to build fake modules and assert that RPent config keys match them. Such tests stay green when upstream changes and only duplicate maintenance.
-   - If a production module cannot be imported on CPU because it subclasses a heavy external base class, extract the pure logic or inject the dependency instead of stubbing ``sys.modules`` in tests.
+   - Do not copy upstream field lists (for example ``rlinf`` dataclasses) into test fixtures to build fake modules and assert that RPent config keys match them. Such tests stay green when upstream changes and only add maintenance overhead.
+   - If a production module cannot be imported on CPU because it subclasses a heavy external base class, extract the pure logic or inject the dependency instead of injecting fake modules into ``sys.modules``.
 
-3. **Test public boundaries, not private internals**:
+3. **Test public interfaces, not private internals**:
 
-   - Prefer real objects, ``tmp_path``, local loopback transports, ``TestModel`` / ``FunctionModel``, and explicit fakes that implement the public protocol.
+   - Prefer real objects, ``tmp_path``, local loopback servers, ``TestModel`` / ``FunctionModel``, and fakes implementing the public interface.
    - Do not bypass ``__init__`` with ``cls.__new__(cls)`` to attach private ``._*`` attributes or methods.
-   - Do not intercept internal call steps with ``monkeypatch`` plus sentinel exceptions just to assert internal call order.
+   - Do not intercept internal steps with ``monkeypatch`` and custom exceptions just to assert internal call order.
 
-4. **Assert observable behavior and invariants**:
+4. **Test behavior, not copied constants**:
 
-   - Do not mirror source constant sets or default timeout dicts with exact ``==`` checks; test their observable effect (default behavior and explicit overrides).
-   - For structured outputs with dynamic fields (timestamps, IDs, paths), assert the contract fields rather than brittle full-dict equality with manual ``pop(...)`` cleanup.
+   - Do not mirror source constant sets or default timeout dicts with ``==`` checks; verify that defaults take effect and explicit arguments override them.
+   - For outputs with dynamic fields (timestamps, IDs, paths), assert the relevant fields directly instead of full-dict equality with ``pop(...)`` cleanup.
 
 5. **Test prompt structure, not prose**:
 
-   - Prompt unit tests should verify template rendering (no unresolved placeholders) and capability toggles (expected tool names or sections included/excluded), not bulk substring assertions over natural-language sentences.
+   - Prompt unit tests should check template rendering (no unresolved placeholders) and feature toggles (expected tool names or sections included/excluded), not bulk substring assertions on natural-language sentences.
 
-6. **Share cross-robot contracts and bound complexity**:
+6. **Share cross-robot checks and keep files focused**:
 
-   - Put contracts shared across all robots (discovery, CLI ``--help``, tool schemas, base config validation) once in parametrized tests under ``tests/unit_tests/robots/``. Keep ``tests/unit_tests/robots/<name>/`` focused on robot-specific logic.
-   - Aim for **<= 300–400 lines** per test file. More than **3** ``monkeypatch.setattr`` calls in a single test is a signal to introduce a cleaner dependency boundary in production code.
+   - Put checks shared across all robots (discovery, CLI ``--help``, tool schemas, base config validation) once in parametrized tests under ``tests/unit_tests/robots/``. Keep ``tests/unit_tests/robots/<name>/`` focused on robot-specific logic.
+   - Aim for **<= 300–400 lines** per test file. More than **3** ``monkeypatch.setattr`` calls in one test is a signal to improve dependency injection in production code.
 
 Tests Required for a New Robot or Model
 ---------------------------------------
@@ -218,9 +218,9 @@ Reference Details
       * - ``components/models/<name>/``
         - ``tests/unit_tests/components/models/``
       * - ``components/tools/<name>/``
-        - ``tests/unit_tests/components/tools/``
+        - ``tests/unit_tests/components/tools/<name>/``
       * - ``tests/tooling/``
-        - ``tests/unit_tests/tooling/`` (only for non-trivial OS/concurrency logic such as ``gpu_slots.py``; linter and CI-glue scripts are not unit-tested)
+        - ``tests/unit_tests/tooling/`` (only for core file-locking/concurrency utilities such as ``gpu_slots.py``; linters and CI scripts are not unit-tested)
       * - ``component.toml`` install manifests
         - Validated by ``./tests/tooling/run.sh layout``, ``./rpent-install.sh check --all``, and pairwise conflict checks in ``tests/unit_tests/rpent/install/test_catalog.py``
 
