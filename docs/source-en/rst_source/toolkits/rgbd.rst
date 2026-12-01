@@ -32,8 +32,8 @@ Choose a Tool
      - Reads the 3D position of visible surfaces at selected pixels or inside a rectangular box. It can keep only points within a height range in the world frame.
      - For selected points, the 3D coordinates in input order, with ``null`` for points with invalid depth or points excluded by the filter. For a box, the coordinates of one measured surface point and the 3D bounds of the visible surfaces inside the box.
    * - ``segment``
-     - Segments a candidate mask of the target from a text description or from one pixel on the target.
-     - When the target is found, the file names of the mask and overlay image, with the overlay attached for review. If enough points inside the mask have valid depth, also ``world_xyz``, the medians of their X, Y and Z coordinates.
+     - Produces a candidate mask from a text description or a pixel on the target.
+     - When the tool returns a candidate mask, it lists the filenames for the mask and overlay and attaches the overlay for review. If enough pixels in the mask have valid depth, ``world_xyz`` gives the medians of their X, Y and Z coordinates.
    * - ``geometry``
      - Describe the target in ``query``. You can request the 3D coordinates of a point on its visible surface or the bounds of its visible region. To measure the position or size of a specific part, list the measurements in ``required_geometry``.
      - The tool selects image points internally and checks whether they lie on the target object. If needed, it also examines images recorded by other cameras at the same step. It returns a numerical value for a fitted quantity only if the fit passes its quality checks.
@@ -43,8 +43,18 @@ Use the Tools in a Simulator
 
 All three tools take a recorded ``step``. Use ``step=-1`` for the latest
 record. When selecting a pixel on an image, set ``image_shape`` to that image's
-height and width and give the pixel as [row, column]. The examples below
-use LIBERO's ``agentview`` camera and its 1024×1024 image.
+height and width and give the pixel as [row, column].
+
+LIBERO
+~~~~~~
+
+Add ``--rgbd-tools`` to the :doc:`LIBERO run command <../simulators/libero>`
+to switch to the generic ``back_project`` and ``segment`` tools. These tools
+use the RGB image, world XYZ map and calibration for the requested camera
+(``agentview`` or ``wrist``) and step.
+
+The JSON examples below show the arguments the planner passes to each tool.
+They use a 1024×1024 image from ``agentview``.
 
 To read the 3D surface position at a pixel, call ``back_project``:
 
@@ -78,14 +88,6 @@ Or give one pixel on the target, together with ``image_shape``:
 
    {"camera": "agentview", "step": 0, "point": [200, 240],
     "image_shape": [1024, 1024]}
-
-LIBERO
-~~~~~~
-
-For the requested camera (``agentview`` or ``wrist``) and step, LIBERO's
-adapter loads the RGB image, world XYZ map and calibration. LIBERO runs keep
-their own ``back_project`` and ``segment`` unless you add ``--rgbd-tools``,
-which replaces them with the generic tools and their schemas for any planner.
 
 ``geometry`` is experimental and requires a Molmo service that supports native
 pointing and target verification (``molmo.verify``). For startup instructions,
