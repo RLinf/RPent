@@ -152,7 +152,7 @@ class CodePolicyTools(Toolkit):
 
     def _request_operator(self, name: str, **arguments: Any) -> ToolResult:
         result = self._toolkit.execute_tool(name, arguments)
-        return result if self._include_images else ToolResult(data=result.data)
+        return result if self._include_images else replace(result, images=[])
 
     def _dispatch(self, name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
         with self._scheduler.condition:

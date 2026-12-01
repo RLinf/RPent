@@ -1397,6 +1397,8 @@ def test_reasoning_effort_reaches_openai_chat_request_body(tmp_path, effort):
 
 
 def test_api_executes_readonly_calls_concurrently(tmp_path, monkeypatch):
+    from weakref import ref
+
     from rpent.session.env_capture import current_tool_call
     from rpent.session.planner_capture import CapturingModel
 
@@ -1404,6 +1406,7 @@ def test_api_executes_readonly_calls_concurrently(tmp_path, monkeypatch):
     toolkit = capturing_toolkit(tmp_path, events)
     rendezvous = threading.Barrier(2)
     completed = {}
+    captures = []
     before_request = CapturingModel.before_request
 
     def check_settled_calls(capture, ctx):
@@ -1416,6 +1419,7 @@ def test_api_executes_readonly_calls_concurrently(tmp_path, monkeypatch):
     def sense(label: str) -> ToolResult:
         capture = current_tool_call.get()
         assert capture is not None
+        captures.append(ref(capture))
         rendezvous.wait(timeout=5)
         completed[label] = capture.tool_call_id
         return ToolResult(data={"label": label})
@@ -1432,12 +1436,17 @@ def test_api_executes_readonly_calls_concurrently(tmp_path, monkeypatch):
             )
         else:
             assert current_tool_call.get() is None
+            assert [
+                call.status for call in toolkit.state.planner_records()[0].tool_calls
+            ] == ["completed", "completed"]
             yield finish()
 
     result, _, _ = solve(
         tmp_path, FunctionModel(stream_function=stream), toolkit, events
     )
     assert result.error is None
+    # Worker completion can precede context release; solve() joins the executor.
+    assert all(capture() is None for capture in captures)
     calls = toolkit.state.planner_records()[0].tool_calls
     assert [c.raw_result.data["data"]["label"] for c in calls] == ["left", "right"]
     assert completed == {"left": calls[0].tool_call_id, "right": calls[1].tool_call_id}
