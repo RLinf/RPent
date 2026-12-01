@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -76,7 +77,12 @@ def test_finish_with_a_native_path_can_be_delivered(tmp_path):
 def test_ledger_write_failure_seals_tool_admission(tmp_path):
     toolkit = Toolkit()
     toolkit.result = ToolResult(data={"moved": True})
-    boundary = ToolBoundary(toolkit, tmp_path / "missing" / "ledger.json")
+    session = tmp_path / "session"
+    session.mkdir()
+    ledger = session / "ledger.json"
+    boundary = ToolBoundary(toolkit, ledger)
+    ledger.unlink()
+    session.rmdir()
 
     with pytest.raises(FileNotFoundError):
         boundary.execute_tool("move", {})
@@ -88,6 +94,29 @@ def test_ledger_write_failure_seals_tool_admission(tmp_path):
         boundary.resume_calls()
     assert boundary.execute_tool("move", {}).is_error
     assert toolkit.calls == ["move"]
+
+
+def test_stale_ledger_is_preserved_without_executing_tools(tmp_path):
+    ledger = tmp_path / "ledger.json"
+    previous = '{"seq":1,"name":"move"}'
+    ledger.write_text(previous)
+    toolkit = Toolkit()
+    with pytest.raises(FileExistsError):
+        ToolBoundary(toolkit, ledger)
+    assert ledger.read_text() == previous
+    assert toolkit.calls == []
+
+
+def test_only_one_boundary_can_claim_a_new_ledger(tmp_path):
+    toolkit = Toolkit()
+    ledger = tmp_path / "ledger.json"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = [pool.submit(ToolBoundary, toolkit, ledger) for _ in range(2)]
+    errors = [claim.exception() for claim in claims]
+    assert errors.count(None) == 1
+    assert sum(isinstance(error, FileExistsError) for error in errors) == 1
+    assert json.loads(ledger.read_text()) == {"seq": 0}
+    assert toolkit.calls == []
 
 
 def test_nonfinite_native_success_stops_when_mcp_encodes_the_response():

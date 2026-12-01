@@ -18,7 +18,7 @@
  * boundary inside the agent runtime, before another model step or tool starts.
  * It imports no npm packages and can be loaded by the bundled dsh executable.
  */
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -127,10 +127,14 @@ export async function apply(ctx, config) {
   const ledger = () => {
     try {
       return JSON.parse(readFileSync(config.toolLedgerPath, 'utf8'));
-    } catch (error) {
-      return error.code === 'ENOENT' ? { seq: 0 } : undefined;
+    } catch {
+      return undefined;
     }
   };
+  if (!statSync(config.toolLedgerPath, { throwIfNoEntry: false })?.isFile()
+      || !isDeepStrictEqual(ledger(), { seq: 0 })) {
+    throw new Error('RPent requires a fresh tool ledger from ToolBoundary');
+  }
   const state = {
     ready: false,
     steps: 0,

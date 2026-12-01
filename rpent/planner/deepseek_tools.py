@@ -47,7 +47,7 @@ class ToolBoundary:
 
         Args:
             toolkit: Robot tools used for this session.
-            ledger_path: File read by the dsh bridge to verify each tool result.
+            ledger_path: New file for the dsh bridge to verify each tool result.
         """
         self.toolkit = toolkit
         self.stopped = threading.Event()
@@ -57,6 +57,9 @@ class ToolBoundary:
         self.execution_uncertain = False
         self.result_delivery_failed = False
         self.ledger_path = ledger_path
+        if ledger_path is not None:
+            with ledger_path.open("x", encoding="utf-8") as file:
+                json.dump({"seq": 0}, file)
 
     @property
     def state(self) -> EnvState:

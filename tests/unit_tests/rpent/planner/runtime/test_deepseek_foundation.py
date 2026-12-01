@@ -370,6 +370,31 @@ def test_production_sdk_patch_starts_without_a_model_request(bridge_run):
     )
 
 
+@pytest.mark.parametrize("kind", ["used", "corrupt", "missing", "directory"])
+def test_bridge_rejects_invalid_ledger_before_inference(bridge_run, tmp_path, kind):
+    ledger = tmp_path / "ledger.json"
+    contents = {"used": '{"seq":1,"name":"act"}', "corrupt": "{"}.get(kind)
+    if contents is not None:
+        ledger.write_text(contents)
+    elif kind == "directory":
+        ledger.mkdir()
+    toolkit = RecordingToolkit()
+    with pytest.raises((TransportClosedError, TimeoutError)):
+        bridge_run(
+            [{"calls": [call("act")]}],
+            toolkit=toolkit,
+            bridge_config={"toolLedgerPath": str(ledger)},
+        )
+    failure = tmp_path / "failed-runtime-1"
+    assert (
+        "requires a fresh tool ledger" in (failure / "runtime.stderr.log").read_text()
+    )
+    assert not (failure / "requests.jsonl").exists()
+    assert toolkit.calls == []
+    assert (ledger.read_text() if ledger.is_file() else None) == contents
+    assert ledger.is_dir() == (kind == "directory")
+
+
 def test_runtime_work_directory_respects_tmpdir(bridge_run, tmp_path, monkeypatch):
     custom = tmp_path / ("custom-" + "x" * 100)
     custom.mkdir()

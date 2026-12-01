@@ -60,6 +60,8 @@ Any planner must:
 A planner calls ``finish`` to request the end of a run. Record why
 it stopped in ``stop_reason`` and let the environment judge success.
 
+.. _planner-exploration-checks:
+
 Exploration (``--explore``) reuses the same environment. If an action might
 still be running, the next session could repeat it or act on an outdated
 observation. After a cancellation or error, exploration can start another
@@ -180,7 +182,8 @@ a custom planner, use the `Custom Planners`_ interface and follow
 Sign In and Check Your Model
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-From your RPent checkout, install the optional SDK and sign in:
+You need a ChatGPT account to use GPT through the ``openai-codex`` provider.
+Run these commands from your RPent checkout to install the optional SDK and sign in.
 
 .. code-block:: bash
 
@@ -189,8 +192,8 @@ From your RPent checkout, install the optional SDK and sign in:
 
 When you see ``Authorized.``, run this example with ``.venv-dsh/bin/python``
 to check which model DeepSeek Harness recognizes and whether you are signed in.
-The example reads local settings and prints the model name and supported input
-types using the default provider, ``openai-codex``. Your first successful
+This offline check reads your local settings and saved sign-in information,
+then prints the model name and supported input types. Your first successful
 live request confirms access to the model.
 
 .. code-block:: python
@@ -207,9 +210,10 @@ Connect Your Robot's Tools
 
 These sketches fit inside your implementation of ``Planner.solve()``.
 Use the ``toolkit``, ``system_prompt``, ``user_message``, and ``max_turns``
-arguments to ``solve()`` and the ``config`` returned by preflight. For
-:samp:`{session_dir}`, pass the existing session output directory as a ``pathlib.Path``.
-Choose a writable local path for image attachments (:samp:`{attachment_dir}`).
+arguments to ``solve()`` and the ``config`` returned by preflight. Create a fresh
+output directory for each session (:samp:`{session_dir}`) so each run keeps its
+own tool log and status file. Choose a writable local path for image attachments
+(:samp:`{attachment_dir}`). Pass both paths as ``pathlib.Path`` objects.
 
 To prepare the tool server, pass the robot's toolkit and the path for its
 tool log:
@@ -221,9 +225,10 @@ tool log:
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
 
-Start a new SDK runtime for each session. Send the task once the robot's tools
-are ready. If you cannot confirm what an action did or whether the model
-received its result, stop sending actions.
+The example below starts the SDK, waits for the robot's tools, and shows where
+to send the task. If you cannot confirm an action or the delivery of its result,
+stop sending actions. Before starting another session, check the
+:ref:`exploration conditions in stop_info <planner-exploration-checks>`.
 
 .. dropdown:: Start the SDK Runtime
 
@@ -298,11 +303,11 @@ received its result, stop sending actions.
           finally:
               boundary.cancel_active_and_wait()
 
-   The adapter chooses a fresh session ID and subscribes to its events.
+   Your planner chooses a fresh session ID and subscribes to its events.
    Inside the ``try`` block, send the user's task with ``client.session_prompt()``.
    Pass that same ID, ``[{"type": "text", "text": user_message}]``, and
    ``notification_subscription=subscription``. Process events until the run ends.
-   On exit the adapter waits for active tools to stop, then closes the
+   On exit your planner waits for active tools to stop, then closes the
    subscription, SDK client, and tool server in that order.
 
 To check tool results and images with a local mock model, follow the
