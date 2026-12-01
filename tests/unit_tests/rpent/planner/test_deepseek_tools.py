@@ -57,6 +57,39 @@ def test_native_finish_latches_before_later_call():
     assert boundary.finish_result == toolkit.result.data
 
 
+def test_finish_with_a_native_path_can_be_delivered(tmp_path):
+    toolkit = Toolkit()
+    toolkit.result.data["artifact"] = tmp_path
+    ledger = tmp_path / "ledger.json"
+    boundary = _ToolBoundary(toolkit, ledger)
+    result = boundary.execute_tool("finish", {})
+
+    assert json.loads(ledger.read_text())["seq"] == 1
+    assert boundary.finish_result["artifact"] == tmp_path
+    assert mcp_result(result, include_structured=True)["structuredContent"][
+        "artifact"
+    ] == str(tmp_path)
+    assert boundary.execute_tool("move", {}).is_error
+    assert toolkit.calls == ["finish"]
+
+
+def test_ledger_write_failure_seals_tool_admission(tmp_path):
+    toolkit = Toolkit()
+    toolkit.result = ToolResult(data={"moved": True})
+    boundary = _ToolBoundary(toolkit, tmp_path / "missing" / "ledger.json")
+
+    with pytest.raises(FileNotFoundError):
+        boundary.execute_tool("move", {})
+    assert boundary.completed_calls == 1
+    assert boundary.result_delivery_failed
+    assert not boundary.execution_uncertain
+    assert boundary.stopped.is_set()
+    with pytest.raises(RuntimeError):
+        boundary.resume_calls()
+    assert boundary.execute_tool("move", {}).is_error
+    assert toolkit.calls == ["move"]
+
+
 @pytest.mark.parametrize("payload", [{"error": "refused"}, {"status": "success"}])
 def test_refused_or_unmarked_finish_does_not_conclude(payload):
     toolkit = Toolkit()

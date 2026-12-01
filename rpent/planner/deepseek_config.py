@@ -42,7 +42,7 @@ def redact_diagnostics(text: str) -> str:
     from rpent.planner.check import redact_secrets
 
     text = redact_secrets(text)
-    text = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._~-]+", r"\1<redacted>", text)
+    text = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+", r"\1<redacted>", text)
     return re.sub(
         r"(?i)((?:(?:access|refresh|id)[_-]?token|api[_-]?key)(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?)[^\\\s,\"'}]+",
         r"\1<redacted>",

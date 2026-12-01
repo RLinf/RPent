@@ -32,8 +32,9 @@ Run the repository layout check without activating a virtualenv:
 Test the DeepSeek Harness Runtime
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-These tests start the pinned runtime with a local model fixture. They run on
-CPU without credentials and cover tool results, images, retries, and cleanup.
+The DeepSeek Harness tests run a local model on the pinned runtime to check
+tool results, images, retries, and cleanup. On a CPU machine, install the test
+components and run the suite from your RPent checkout. No login is required.
 
 .. code-block:: bash
 

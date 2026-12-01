@@ -189,7 +189,7 @@ rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --see
 See the [planner docs](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html) to configure other planners (`api`, `codex`, `gemini_cli`, `opencode`) and model providers.
 For the exploration workflow and local-memory evaluation, see [LIBERO exploration mode](https://rpent.readthedocs.io/en/latest/rst_source/simulators/libero.html#libero-exploration).
 
-Use the optional [DeepSeek Harness login command](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#deepseek-harness-login) to connect a Codex/GPT account.
+This release supports DeepSeek Harness through the SDK only. To call RPent tools from Codex/GPT, [sign in to DeepSeek Harness](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#deepseek-harness-login).
 
 ### Interactive CLI mode
 

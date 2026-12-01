@@ -131,8 +131,8 @@ ACP CLI 适配器
 使用 DeepSeek Harness 运行时
 ----------------------------
 
-通过运行时桥接，Codex/GPT 会话可以调用 RPent 工具。为每个会话启动独立的 SDK 运行时，只开放当前机器人的工具，每次只执行一个工具。会话的取消和清理由适配器负责。
+要让 Codex/GPT 会话调用 RPent 工具，先按 :ref:`deepseek-harness-login` 完成登录，再把同一登录目录传给 ``rpent/planner/deepseek_config.py`` 中的 ``preflight_configuration``，检查模型和它支持的功能。
 
-用 ``HttpMcpServer(..., include_structured=True)`` 开放工具包。RPent 保留工具的完整结果，据此核对 ``finish`` 和动作是否执行成功。模型接收 MCP 文本和图像。如果无法确认动作结果或结果是否送达，应先结束会话。
+为每个会话启动独立的 SDK 运行时，加载 ``rpent/planner/deepseek_bridge.mjs``，只启用当前机器人的工具。使用 ``rpent/planner/utils/http_mcp_server.py`` 中的 ``HttpMcpServer`` 提供这些工具，并设置 ``include_structured=True``。模型接收文本和图像，RPent 保留工具的完整结果，据此核对 ``finish`` 和动作执行情况。每次只执行一个工具。如果无法确认动作是否完成或结果是否送达，适配器须在发起下一个动作前结束会话并清理资源。
 
 ``infra-dsh`` 将 SDK 和配套运行时都固定为 ``0.2.1rc2``。两者均随包提供 MIT 许可证，运行时还附有第三方声明 ``THIRD_PARTY_NOTICES.md``。升级时先核对 SDK 配置启用的插件，再运行\ :ref:`离线运行时测试 <deepseek-runtime-tests>`。

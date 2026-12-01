@@ -72,6 +72,7 @@ def login(dsh_home: Path, *, timeout_s: float = 960) -> bool:
     env = os.environ.copy()
     env["DSH_HOME"] = str(dsh_home)
     env["DSH_PRIMARY_RUNTIME"] = ""
+    env["DSH_TELEMETRY_DISABLED"] = "1"
     with tempfile.TemporaryDirectory(prefix="rpent-dsh-login-") as temporary:
         patch = Path(temporary) / "login.patch.json"
         patch.write_text(

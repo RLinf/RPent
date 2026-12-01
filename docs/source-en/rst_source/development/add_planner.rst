@@ -171,14 +171,17 @@ those tests pass, validate real model connectivity separately.
 Use the DeepSeek Harness Runtime
 --------------------------------
 
-Use the optional runtime bridge to let a Codex/GPT session call RPent tools.
-Start a fresh SDK runtime with only the robot's tools enabled and run one
-tool at a time. The adapter owns session cancellation and cleanup.
+To let a Codex/GPT session call RPent tools, first :ref:`sign in to the runtime <deepseek-harness-login>`.
+Pass the same login directory to ``preflight_configuration`` in
+``rpent/planner/deepseek_config.py`` to check the model and its capabilities.
 
-Expose the Toolkit with ``HttpMcpServer(..., include_structured=True)``.
-RPent keeps the complete native result for checking ``finish`` and action
-outcomes. The model receives MCP text and images. If an action's outcome
-or its result delivery is uncertain, end the session before issuing another action.
+Start a fresh SDK runtime with ``rpent/planner/deepseek_bridge.mjs`` and enable
+only the current robot's tools. Expose them through ``HttpMcpServer`` in
+``rpent/planner/utils/http_mcp_server.py`` with ``include_structured=True``.
+The model receives text and images. RPent retains the complete native result
+to check ``finish`` and action outcomes. Run one tool at a time. If the adapter
+cannot confirm an action's outcome or delivery of its result, end the session
+and clean up before issuing another action.
 
 The ``infra-dsh`` component pins both the SDK and the bundled runtime to
 ``0.2.1rc2``. Both ship an MIT license; the runtime includes

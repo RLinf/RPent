@@ -44,10 +44,12 @@ def _runtime(tmp_path, monkeypatch, body):
 def test_login_reports_device_code_and_reaps_authorized_runtime(
     tmp_path, monkeypatch, capsys
 ):
+    monkeypatch.setenv("DSH_TELEMETRY_DISABLED", "0")
     processes = _runtime(
         tmp_path,
         monkeypatch,
-        "import sys,time\n"
+        "import os,sys,time\n"
+        "assert os.environ['DSH_TELEMETRY_DISABLED'] == '1'\n"
         "print('private-provider-response', file=sys.stderr, flush=True)\n"
         'print(\'RPENT_DSH_LOGIN {"event":"device_code",'
         '"url":"https://auth.openai.com/codex/device",'
@@ -100,7 +102,7 @@ def test_login_crash_preserves_bounded_redacted_diagnostics(tmp_path, monkeypatc
         "import sys\n"
         "for n in range(20): print(f'old diagnostic {n}', file=sys.stderr)\n"
         "print('native plugin failed access_token=PRIVATE_TOKEN', file=sys.stderr)\n"
-        "print('Authorization: Bearer PRIVATE_BEARER', file=sys.stderr)\n"
+        "print('Authorization: Bearer PRIVATE_BEARER+TAIL/END==', file=sys.stderr)\n"
         "sys.exit(7)\n",
     )
     with pytest.raises(RuntimeError) as caught:
@@ -111,6 +113,7 @@ def test_login_crash_preserves_bounded_redacted_diagnostics(tmp_path, monkeypatc
     assert "<redacted>" in error
     assert "PRIVATE_TOKEN" not in error
     assert "PRIVATE_BEARER" not in error
+    assert "+TAIL/END==" not in error
     assert "old diagnostic 0" not in error
     assert len(error.splitlines()) <= 9
     assert processes[0].returncode == 7

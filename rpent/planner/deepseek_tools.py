@@ -97,17 +97,21 @@ class _ToolBoundary:
                         pass
                     else:
                         business_error_hash = hashlib.sha256(text.encode()).hexdigest()
-                write_json_atomic(
-                    self.ledger_path,
-                    {
-                        "seq": self.completed_calls,
-                        "name": name,
-                        "isError": result.is_error,
-                        "executionUncertain": result.execution_uncertain,
-                        "canonicalBusinessErrorSha256": business_error_hash,
-                        "finishResult": self.finish_result,
-                    },
-                )
+                try:
+                    write_json_atomic(
+                        self.ledger_path,
+                        {
+                            "seq": self.completed_calls,
+                            "name": name,
+                            "isError": result.is_error,
+                            "executionUncertain": result.execution_uncertain,
+                            "canonicalBusinessErrorSha256": business_error_hash,
+                        },
+                    )
+                except BaseException:
+                    self.result_delivery_failed = True
+                    self.stopped.set()
+                    raise
             return result
 
     def cancel_active_and_wait(self) -> None:
