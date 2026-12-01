@@ -195,9 +195,41 @@ Fast-WAM 使用 ``--am-backend fast-wam`` 及其 worker 地址。LIBERO-Pro 需�
 查看结果
 ------------
 
-终端会显示服务器启动、规划器对话和工具调用。结束后查看输出目录中的 ``episode.mp4``、``transcript_*.json`` 和 ``run.log``；默认目录与逐步观测文件见 :ref:`run-output-files`。
+模型服务故障、运行出错或人工取消的任务都不计入 LIBERO 成功率。打开输出目录中的 ``result.json``，只统计 ``valid=true`` 的运行。例如，10 次运行中有 8 次有效，其中 6 次的 ``environment_success`` 为 ``true``，成功率就是 6/8 = 75%。
 
-通过 ``view_env_state(step=-1)`` 查看最终状态，顶层 ``terminated`` 表示环境是否判定成功。规划器调用 ``finish`` 只表示结束规划。实时观察方法见 :doc:`../guides/dashboard`。
+任务成败由 LIBERO 根据环境的最终状态判定。规划器请求结束任务时，``finish_accepted`` 记录 RPent 是否接受请求，``operator_verdict`` 记录操作员的判断。
+
+.. list-table::
+   :header-rows: 1
+
+   * - ``termination_category``
+     - 常见的 ``termination_reason``
+     - 能否计入成功率
+   * - ``finish``
+     - ``finish``、``operator_finished``
+     - 有条件
+   * - ``completed``
+     - ``completed``、``model_output``
+     - 有条件
+   * - ``budget``
+     - ``request_limit``、``tool_limit``、``response_truncated``
+     - 有条件
+   * - ``timeout``
+     - ``timeout``
+     - 有条件
+   * - ``cancelled``
+     - ``cancelled``、``interrupted``、``operator``、``task_replaced``
+     - 否
+   * - ``error``
+     - ``error``、``planner_error``
+     - 否
+   * - ``unknown``
+     - ``stopped``
+     - 否
+
+表中标为“有条件”的运行，只有在 LIBERO 给出明确的成败判定后才可能计入。如果规划器提供了停止详情，还要确认每个动作都有结果、工具结果都已送达、会话也已清理完毕。运行中可用 ``view_env_state(step=-1)`` 查看最近一次观测的 ``terminated``。
+
+输出目录中的 ``episode.mp4``、``transcript_*.json`` 和 ``run.log`` 分别保存录像、对话和运行日志。各步观测文件的位置见\ :ref:`run-output-files`。运行期间可在终端或 :doc:`Dashboard <../guides/dashboard>` 查看进展。
 
 .. _libero-exploration:
 

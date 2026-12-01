@@ -219,9 +219,51 @@ that call only. Chunk budgets do not specify where to stop inside a chunk.
 View Results
 ------------
 
-The terminal shows server startup, planner conversation, and tool calls. After the run, inspect ``episode.mp4``, ``transcript_*.json``, and ``run.log`` in the output directory; see :ref:`run-output-files` for default paths and step artifacts.
+LIBERO's success rate excludes provider outages, runtime failures, and manual
+cancellations. Open ``result.json`` and count only runs with ``valid=true``.
+If 8 of 10 runs are valid and 6 of those have ``environment_success=true``,
+the success rate is 6/8 = 75%.
 
-Inspect the final state with ``view_env_state(step=-1)``. Its top-level ``terminated`` value is the native success result; ``finish`` ends planning. See :doc:`../guides/dashboard` for live monitoring.
+LIBERO judges success from the final environment state. ``finish_accepted``
+records whether RPent accepted the planner's request to end the run.
+``operator_verdict`` records the operator's judgment.
+
+.. list-table::
+   :header-rows: 1
+
+   * - ``termination_category``
+     - Common ``termination_reason`` values
+     - Can the run count?
+   * - ``finish``
+     - ``finish``, ``operator_finished``
+     - Eligible
+   * - ``completed``
+     - ``completed``, ``model_output``
+     - Eligible
+   * - ``budget``
+     - ``request_limit``, ``tool_limit``, ``response_truncated``
+     - Eligible
+   * - ``timeout``
+     - ``timeout``
+     - Eligible
+   * - ``cancelled``
+     - ``cancelled``, ``interrupted``, ``operator``, ``task_replaced``
+     - No
+   * - ``error``
+     - ``error``, ``planner_error``
+     - No
+   * - ``unknown``
+     - ``stopped``
+     - No
+
+An eligible run counts only if LIBERO reports success or failure. If the planner
+supplies stop details, they must also confirm each action's outcome, delivery
+of the tool results, and session cleanup. During a run, use
+``view_env_state(step=-1)`` to check ``terminated`` in the latest observation.
+
+Open ``episode.mp4``, ``transcript_*.json``, or ``run.log`` in the output
+directory to review a run. For step observations, see :ref:`run-output-files`.
+Follow a run live in the terminal or :doc:`../guides/dashboard`.
 
 .. _libero-exploration:
 
