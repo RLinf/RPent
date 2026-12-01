@@ -45,6 +45,7 @@ class ToolResult:
     # declared persistent resource. Post-action capture exceptions are uncertain;
     # a pure observation/cache handler failure alone does not imply side effects.
     execution_uncertain: bool = False
+    text_indent: int | None = 2
 
     @property
     def is_error(self) -> bool:
@@ -58,7 +59,7 @@ class ToolResult:
         """Encode the original tool payload without truncating internal state."""
         # ASCII output makes character counts equal to UTF-8 byte counts.
         text = json.dumps(
-            self.to_dict(), indent=2, allow_nan=False, ensure_ascii=True, default=str
+            self.to_dict(), indent=self.text_indent, allow_nan=False, default=str
         )
         if len(text) <= MAX_TOOL_TEXT_BYTES:
             return text

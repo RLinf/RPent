@@ -1,0 +1,11 @@
+schema = 2
+name = "sim-behavior"
+probe = "components.sim.behavior"
+python = ">=3.11,<3.12"
+env_conflicts = ["infra-rlinf", "sim-robodojo"]
+
+# Use --sim-python or --env-endpoint with the BEHAVIOR SDK, assets and RLinf's
+# fixed-instance reset and get_scene_state extensions to this PT50-compatible base.
+dependencies = [
+  "rlinf @ git+https://github.com/Forging-ahead/RLinf.git@962886627599ff2ef084841fe1020cc2cf18b237",
+]

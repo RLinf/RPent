@@ -1,0 +1,11 @@
+schema = 2
+name = "robot-behavior"
+probe = "robots.behavior"
+planner = true
+python = ">=3.11,<3.12"
+requires = ["sim-behavior", "model-openpi"]
+
+dependencies = [
+  "nvidia-curobo @ git+https://github.com/NVlabs/curobo.git@v0.7.8",
+  "pyarrow<26",  # RLinf's datasets must import with OpenPI's NumPy 1.x.
+]

@@ -1,0 +1,28 @@
+component = "robot-behavior"
+
+[env]
+BEHAVIOR_ENV_CONFIG = "assets/behavior/turning_on_radio.yaml"
+BEHAVIOR_SIM_PYTHON = "venvs/behavior-sim/bin/python"
+BEHAVIOR_VLA_PYTHON = "venvs/behavior-pt50/bin/python"
+BEHAVIOR_VLA_GPU = "{gpu}"
+PI05_CHECKPOINT_PATH = "models/pi05-b1kpt50-cs32"
+OMNIGIBSON_DATA_PATH = "assets/behavior/datasets"
+OMNI_KIT_ACCEPT_EULA = "YES"
+
+[[cases]]
+name = "pi05"
+models = ["model-openpi"]
+args = [
+  "--env-config", "{env:BEHAVIOR_ENV_CONFIG}", "--instance-id", "303",
+  "--sim-python", "{env:BEHAVIOR_SIM_PYTHON}", "--am-python", "{env:BEHAVIOR_VLA_PYTHON}",
+  "--am-cuda-device", "{env:BEHAVIOR_VLA_GPU}",
+]
+require_paths = [
+  "{env:BEHAVIOR_ENV_CONFIG}", "{env:BEHAVIOR_SIM_PYTHON}", "{env:BEHAVIOR_VLA_PYTHON}",
+  "{env:PI05_CHECKPOINT_PATH}/model.safetensors",
+  "{env:OMNIGIBSON_DATA_PATH}/omnigibson-robot-assets/models/r1pro/urdf/r1pro.urdf",
+]
+action_tool = "vla_act"
+action_count_field = "executed_actions"
+require_post_action_image = true
+tool_args = { view_env_state = { step = 0 }, move_to = { arm = "left", xyz = [0.10, 0.30, 0.55] } }
