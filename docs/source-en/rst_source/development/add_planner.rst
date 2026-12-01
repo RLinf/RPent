@@ -206,9 +206,10 @@ Connect Your Robot's Tools
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 These sketches fit inside your implementation of ``Planner.solve()``.
-Use the ``toolkit``, ``system_prompt``, and ``max_turns`` arguments to ``solve()``
-and the ``config`` returned by preflight. Your adapter chooses the session output
-directory (:samp:`{session_dir}`) and image directory (:samp:`{attachment_dir}`).
+Use the ``toolkit``, ``system_prompt``, ``user_message``, and ``max_turns``
+arguments to ``solve()`` and the ``config`` returned by preflight. Provide the
+existing session output directory as a ``pathlib.Path`` (:samp:`{session_dir}`).
+Choose a writable local path for image attachments (:samp:`{attachment_dir}`).
 
 To prepare the tool server, pass the robot's toolkit and the path for its
 tool log:
@@ -227,9 +228,10 @@ received its result, stop sending actions.
 .. dropdown:: Start the SDK Runtime
 
    ``build_runtime_patch`` connects the SDK to the robot's MCP server and loads
-   the bridge from the installed RPent package. When GPT requests several native
-   RPent tools, RPent runs them in sequence. The built-in shell, file tools,
-   subagents and telemetry are disabled.
+   the bridge from the installed RPent package. When GPT requests several RPent
+   tools, RPent runs them in sequence. The patch disables the built-in shell,
+   file tools, subagents, and session telemetry. Set ``DSH_TELEMETRY_DISABLED="1"``
+   in ``HarnessConfig(env=...)`` to turn off runtime telemetry as well.
 
    In ``bridge_config``, prefix each tool name with ``mcp__rpent__`` to select
    it from the robot's MCP server. Pass the system prompt, expected model settings,

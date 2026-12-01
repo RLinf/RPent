@@ -159,7 +159,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 接入机器人工具
 ~~~~~~~~~~~~~~
 
-下面两段示意代码展示如何在 ``Planner.solve()`` 中接入 SDK。用到的 ``toolkit``、``system_prompt`` 和 ``max_turns`` 都是 ``solve()`` 的参数，``config`` 来自上一步模型检查。适配器负责指定会话输出目录 :samp:`{session_dir}` 和图像附件目录 :samp:`{attachment_dir}`。
+下面两段示意代码展示如何在 ``Planner.solve()`` 中接入 SDK。其中 ``toolkit``、``system_prompt``、``user_message`` 和 ``max_turns`` 来自 ``solve()``，``config`` 来自上一步模型检查。先创建会话输出目录，将它的 ``pathlib.Path`` 对象用作 :samp:`{session_dir}`。为图像附件选择一个本地可写路径 :samp:`{attachment_dir}`。
 
 先用机器人的工具包和记录文件路径准备工具服务：
 
@@ -174,7 +174,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 
 .. dropdown:: 启动 SDK 运行时
 
-   ``build_runtime_patch`` 把机器人的 MCP 服务接到 SDK，并从已安装的 RPent 包加载桥接程序。GPT 一次请求多个 RPent 工具时，这些工具会依次执行。内置的 shell、文件工具、子智能体和遥测均已关闭。
+   ``build_runtime_patch`` 把机器人的 MCP 服务接到 SDK，并从已安装的 RPent 包加载桥接程序。GPT 一次请求多个 RPent 工具时，这些工具会依次执行。这份配置会关闭内置的 shell、文件工具、子智能体和会话遥测。在 ``HarnessConfig(env=...)`` 中设置 ``DSH_TELEMETRY_DISABLED="1"``，即可一并关闭运行时遥测。
 
    在 ``bridge_config`` 中，给工具名加上 ``mcp__rpent__`` 前缀，表示调用机器人 MCP 服务里的工具。传入系统提示词、预期的模型配置，以及工具记录和会话状态的保存路径。这里的 ``maxSteps`` 表示模型最多决策 100 次。一次决策可能请求多个工具，工具包会为每次调用单独计数，上限由 ``max_turns`` 指定。在 ``HarnessConfig(env=...)`` 中给 ``no_proxy`` 加上本机地址，即使配置了代理，SDK 也能直连本地工具服务。
 
