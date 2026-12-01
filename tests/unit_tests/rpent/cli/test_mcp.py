@@ -24,17 +24,6 @@ import pytest
 from rpent.robots import RunConfig
 from rpent.utils.mcp_servers import McpServerSpec
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
-ROBOT_HELP_CASES = [
-    ("libero", ("--suite", "--task", "--libero-type")),
-    ("robocasa", ("--task-name", "--split", "--hi-res")),
-    ("robotwin", ("--task-name", "--task-config", "--robotwin-assets-path")),
-]
-
-
-class ConfigCaptured(Exception):
-    """Stop the CLI immediately after argument validation in routing tests."""
-
 
 def _cli_module():
     from rpent.cli import main as cli

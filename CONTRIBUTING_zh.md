@@ -86,7 +86,7 @@ pre-commit run --all-files
 .venv-unit-cpu/bin/python -m pytest tests/unit_tests -v
 
 # 开发时运行单个文件中的相关测试。
-pytest tests/unit_tests/rpent/cli/test_cli_args.py -k xxx -x
+pytest tests/unit_tests/rpent/cli/test_args.py -k <expression> -x
 ```
 
 如果检查失败或修改了文件，请检查这些变化并重新运行。

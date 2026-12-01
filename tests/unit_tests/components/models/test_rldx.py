@@ -62,3 +62,65 @@ def test_current_rldx_processor_geometry_is_not_rebuilt(monkeypatch) -> None:
     assert _normalize_legacy_processor_geometry(processor) is False
     assert processor.image_max_area == 131072
     assert processor.image_resize_m == 64
+
+
+def test_server_cli_needs_no_revision(monkeypatch) -> None:
+    import sys
+    import types
+
+    from components.models.rldx import server as vla_server
+
+    captured = {}
+
+    class Facade:
+        def __init__(self, model_path, **kwargs):
+            captured["model_path"] = model_path
+            captured.update(kwargs)
+
+        def serve(self, **kwargs):
+            captured["serve"] = kwargs
+
+    monkeypatch.setattr(sys, "argv", ["vla_server.py", "--model-path", "checkpoint"])
+    monkeypatch.setitem(sys.modules, "flash_attn", types.ModuleType("flash_attn"))
+    monkeypatch.setattr(vla_server, "RoboCasaVLAFacade", Facade)
+    vla_server.main()
+    assert captured["model_path"] == "checkpoint"
+    assert "backbone_revision" not in captured
+    assert captured["serve"]["transport"] == "http"
+
+
+def test_facade_automatically_uses_setup_snapshot(monkeypatch) -> None:
+    import sys
+    import types
+
+    from components.models.rldx import server as vla_server
+
+    calls = []
+    processor = SimpleNamespace(image_max_area=65536, image_resize_m=32)
+    policy = SimpleNamespace(
+        policy=SimpleNamespace(processor=processor),
+        get_modality_config=lambda: {"video": SimpleNamespace(delta_indices=[-2, 0])},
+    )
+
+    def factory(*args, **kwargs):
+        calls.append((args, kwargs))
+        return policy
+
+    for name in ("rldx", "rldx.data", "rldx.eval"):
+        module = types.ModuleType(name)
+        module.__path__ = []
+        monkeypatch.setitem(sys.modules, name, module)
+    tags = types.ModuleType("rldx.data.embodiment_tags")
+    tags.EmbodimentTag = SimpleNamespace(GENERAL_EMBODIMENT="general")
+    rollout = types.ModuleType("rldx.eval.rollout_policy")
+    rollout.create_rldx_sim_policy = factory
+    monkeypatch.setitem(sys.modules, tags.__name__, tags)
+    monkeypatch.setitem(sys.modules, rollout.__name__, rollout)
+    facade = vla_server.RoboCasaVLAFacade("checkpoint")
+    assert calls == [
+        (
+            ("checkpoint", "general", "", None),
+            {"backbone_revision": vla_server.RLDX_BACKBONE_REVISION},
+        )
+    ]
+    assert facade.get_modality_config()["video_delta_indices"] == [-2, 0]

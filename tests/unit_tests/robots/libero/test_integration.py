@@ -173,6 +173,32 @@ def test_wam_toolkit_rejects_motion_after_episode_end(tmp_path, monkeypatch, ter
     env.chunk_step.assert_not_called()
 
 
+@pytest.mark.parametrize("mode", ["evaluation", "exploration"])
+def test_libero_toolkit_wraps_env_capture_only_in_evaluation_mode(
+    tmp_path, monkeypatch, mode
+):
+    monkeypatch.setattr(
+        libero_toolkit.libero_tools,
+        "dump_state",
+        lambda *args, **kwargs: SimpleNamespace(step_idx=0, terminated=False),
+    )
+    env = _Env()
+    toolkit = libero_toolkit.LiberoToolkit(
+        runtime_kwargs={
+            "env": env,
+            "model": _Model(),
+            "sam3_client": SimpleNamespace(),
+        },
+        dashboard_events=NullDashboardEventSink(),
+        memory=MemoryManager(tmp_path / "memory"),
+        mode=mode,
+        state_output_dir=tmp_path / "state",
+    )
+    assert isinstance(toolkit._primitives.env, CapturingEnvClient) is (
+        mode == "evaluation"
+    )
+
+
 @pytest.fixture
 def captured_primitives(tmp_path):
     state = EnvState(tmp_path)

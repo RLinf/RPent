@@ -170,12 +170,9 @@ def test_confirmed_prefix_keeps_last_observation_on_clean_cancel(capture):
     assert "after_observation_id" not in call.missing
 
 
-@pytest.mark.parametrize(
-    ("mode", "record_trajectory"),
-    [("evaluation", True), ("exploration", True), ("evaluation", False)],
-)
+@pytest.mark.parametrize("record_trajectory", [True, False])
 def test_api_agent_loop_links_tool_calls_predictions_and_action_sources(
-    tmp_path, monkeypatch, mode, record_trajectory
+    tmp_path, monkeypatch, record_trajectory
 ):
     import json
     from dataclasses import replace
@@ -207,9 +204,7 @@ def test_api_agent_loop_links_tool_calls_predictions_and_action_sources(
                 state=EnvState(state_dir),
                 memory=MemoryManager(tmp_path / "memory"),
             )
-            self.env = (
-                CapturingEnvClient(env, self.state) if mode == "evaluation" else env
-            )
+            self.env = CapturingEnvClient(env, self.state)
             self.add_tools(iter_tools(self))
             self.add_tool(
                 replace(self.execute_action, action_source="direct"), replace=True
@@ -227,11 +222,7 @@ def test_api_agent_loop_links_tool_calls_predictions_and_action_sources(
         @tool()
         def policy_step(self, prompt: str) -> ToolResult:
             """Step inside a policy prediction."""
-            if mode == "evaluation":
-                with self.env.prediction(prompt):
-                    self.env.step([2])
-                    self.env.step([3])
-            else:
+            with self.env.prediction(prompt):
                 self.env.step([2])
                 self.env.step([3])
             return ToolResult(data={"ok": True})
@@ -278,6 +269,7 @@ def test_api_agent_loop_links_tool_calls_predictions_and_action_sources(
 
     assert result.error is None
     assert result.finish_result["status"] == "success"
+    assert len(executed) == 6
     actions = toolkit.state.action_records()
     if not record_trajectory:
         assert toolkit.state.get_task() is None
@@ -285,9 +277,6 @@ def test_api_agent_loop_links_tool_calls_predictions_and_action_sources(
         assert actions == []
         assert toolkit.state.prediction_records() == []
         assert not (tmp_path / "state" / "trajectories").exists()
-        return
-    if mode == "exploration":
-        assert actions == [] and toolkit.state.prediction_records() == []
         return
 
     assert [a.source for a in actions] == ["tool_computed", "vla", "vla", "direct"]

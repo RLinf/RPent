@@ -52,7 +52,9 @@ TOOL_DECLARATIONS = {
 
 @pytest.mark.parametrize("robot_name", sorted(TOOL_DECLARATIONS))
 def test_robot_tool_schemas_have_valid_object_inputs(robot_name: str) -> None:
-    for spec in TOOL_DECLARATIONS[robot_name]:
+    declarations = TOOL_DECLARATIONS[robot_name]
+    assert len({spec.name for spec in declarations}) == len(declarations)
+    for spec in declarations:
         assert isinstance(spec.description, str) and spec.description.strip()
 
         input_schema = spec.input_schema

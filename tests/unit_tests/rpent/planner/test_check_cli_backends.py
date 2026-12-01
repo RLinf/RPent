@@ -609,9 +609,8 @@ def test_sdk_backend_timeout_reports_network_error(
 # claude_code probe: SDK message-parsing contract
 #
 # The probe's success criterion is "a non-empty assistant reply", so it must
-# parse the SDK's message stream. These tests pin that parsing against the
-# real SDK types instead of a hand-shaped double, the way
-# test_codex_contracts.py pins TurnHandle.
+# parse the SDK's message stream. These tests verify that parsing against the
+# real SDK message types instead of hand-shaped doubles.
 # ---------------------------------------------------------------------------
 
 

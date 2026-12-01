@@ -132,6 +132,7 @@ def test_local_spawn_uses_packaged_source_root(monkeypatch, tmp_path):
     ("inherited", "explicit", "component", "backend"),
     [
         (None, None, "env", "vpp2"),
+        ("", None, "env", "vpp2"),
         ("2,3", None, "env", "awomo05"),
         ("2,3", 0, "env", "vpp2"),
         ("2,3", 0, "sam3", "vpp2"),

@@ -577,7 +577,7 @@ def test_cancel_active_and_wait_interrupts_inflight_mcp_call_promptly(
     ) -> types.CallToolResult:
         del name, arguments, headers
         started.set()
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(10.0)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text="done")]
         )

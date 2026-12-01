@@ -280,3 +280,92 @@ def test_chunk_uses_step_observation_without_second_acquisition(worker_classes):
     assert len(seen) == 2
     assert np.asarray(result["observation"][1]["states"]).item() == 2
     assert not hasattr(worker, "last_obs")
+
+
+def _robot_with_parts(parts):
+    return SimpleNamespace(
+        child=lambda side: SimpleNamespace(child=parts[side].__getitem__)
+    )
+
+
+@pytest.mark.parametrize(("opened", "expected"), [(True, 1), (False, -1)])
+def test_single_arm_motion_preserves_gripper(worker_classes, opened, expected):
+    worker = worker_classes[0].__new__(worker_classes[0])
+    worker.action_dim = 7
+    worker.action_scale = [1, 1, 1]
+    worker.use_relative_frame = False
+    worker._raw_state = lambda: SimpleNamespace(gripper_open=opened)
+    actions = []
+
+    def step(action):
+        actions.append(action)
+        return ({"states": np.zeros((1, 7))},)
+
+    worker.env = SimpleNamespace(step=step)
+    worker._step_delta(np.zeros(3), np.zeros(3), frame="base")
+    assert actions[0][0, -1] == expected
+
+
+def test_selected_perception_config(monkeypatch, tmp_path):
+    from robots.dual_franka import perception
+    from robots.franka import runtime_config
+
+    path = tmp_path / "robot.yaml"
+    path.write_text("perception:\n  base_frames:\n    marker: custom\n")
+    monkeypatch.setattr(runtime_config, "_robot_config_path", path)
+    assert perception._load_perception_config()["base_frames"]["marker"] == "custom"
+
+
+def test_joint_reset_dispatches_both_arm_resets(worker_classes):
+    worker = worker_classes[1].__new__(worker_classes[1])
+    waited = []
+
+    def controller(arm):
+        return SimpleNamespace(reset_joint=lambda qpos: waited.append((arm, qpos)))
+
+    parts = {arm: {"arm": controller(arm)} for arm in ("left", "right")}
+    raw = SimpleNamespace(robot=_robot_with_parts(parts))
+    worker._raw_rlinf_env = lambda: raw
+    assert worker._reset_both_joints_no_gripper([[1], [2]]) == {
+        "left": None,
+        "right": None,
+    }
+    assert sorted(waited) == [("left", [1]), ("right", [2])]
+
+
+def test_missing_hand_state_is_not_silently_defaulted(worker_classes):
+    worker = worker_classes[1].__new__(worker_classes[1])
+    raw = SimpleNamespace(
+        config=SimpleNamespace(is_dummy=False),
+        robot=_robot_with_parts(
+            {arm: {"end_effector": SimpleNamespace()} for arm in ("left", "right")}
+        ),
+    )
+    worker._raw_rlinf_env = lambda: raw
+    with pytest.raises(AttributeError, match="is_open"):
+        worker._gripper_states()
+
+
+@pytest.mark.parametrize("task_id", [None, 2])
+def test_runtime_starts_vla_for_dashboard_and_exploration(
+    monkeypatch, tmp_path, task_id
+):
+    from robots.dual_franka import robot_spec
+
+    started = []
+    monkeypatch.setattr(
+        robot_spec,
+        "try_spawn_server",
+        lambda owned, events, name, fn: started.append(name) or (None, object()),
+    )
+    monkeypatch.setattr(robot_spec, "try_wait_server", lambda *args, **kwargs: {})
+    args = SimpleNamespace(
+        task_id=task_id,
+        am_endpoint=None,
+        sam3_endpoint=None,
+        _flash_options=None,
+    )
+    robot_spec._init_runtime(
+        args, tmp_path, SimpleNamespace(emit=lambda event: None), {"vla"}
+    )
+    assert started == ["vla"]

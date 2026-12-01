@@ -222,3 +222,83 @@ def test_replay_directory_and_flash_asset_preparation(hub, tmp_path, monkeypatch
     with pytest.raises(ValueError, match="has no Flash/Task Card replay assets"):
         loading.prepare_run_memory(args, spec, config)
     assert len(hub.calls) == 1
+
+
+def test_corrupt_pin_pointer_cannot_redirect_an_explicit_commit(
+    hub, tmp_path, monkeypatch
+):
+    cache = tmp_path / "cache"
+    first = sync_version(version=ASTRA, revision=hub.sha, cache_dir=cache)
+    hub.sha = "b" * 40
+    second = sync_version(version=ASTRA, revision=hub.sha, cache_dir=cache)
+    key = hashlib.sha256(f"{'a' * 40}:{ASTRA}".encode()).hexdigest()
+    (first.parents[2] / f"{key}.json").write_text(
+        json.dumps(
+            {"commit": hub.sha, "version": ASTRA, "repo": memory_cli.DEFAULT_REPO}
+        )
+    )
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    assert sync_version(version=ASTRA, revision="a" * 40, cache_dir=cache) == first
+    assert first != second
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("repo", "other/repo"),
+        ("version", GPT5),
+        ("commit", "../outside"),
+        ("commit", None),
+    ],
+)
+def test_invalid_branch_pointer_is_rejected_offline(
+    hub, tmp_path, monkeypatch, field, value
+):
+    cache = tmp_path / "cache"
+    root = sync_version(version=ASTRA, cache_dir=cache)
+    key = hashlib.sha256(f"main:{ASTRA}".encode()).hexdigest()
+    pointer = root.parents[2] / f"{key}.json"
+    data = json.loads(pointer.read_text())
+    data[field] = value
+    pointer.write_text(json.dumps(data))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    with pytest.raises(RuntimeError, match="no complete cache"):
+        sync_version(version=ASTRA, cache_dir=cache)
+
+
+def test_hub_must_resolve_the_requested_immutable_commit(hub, tmp_path):
+    with pytest.raises(ValueError, match="requested memory commit"):
+        sync_version(version=ASTRA, revision="b" * 40, cache_dir=tmp_path / "cache")
+    assert not hub.calls
+
+
+def test_full_commit_is_normalized_for_hub(hub, tmp_path):
+    sync_version(
+        version=ASTRA,
+        revision=hub.sha.upper(),
+        cache_dir=tmp_path / "cache",
+    )
+    assert hub.info_calls[-1]["revision"] == hub.sha
+
+
+def test_changed_export_is_not_published(hub, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    copytree = memory_cli.shutil.copytree
+
+    def changed_copy(source, destination, *args, **kwargs):
+        result = copytree(source, destination, *args, **kwargs)
+        index = Path(destination) / "MEMORY.md"
+        if index.exists():
+            index.write_text("modified during copy")
+        return result
+
+    monkeypatch.setattr(memory_cli.shutil, "copytree", changed_copy)
+    output = tmp_path / "export"
+    with pytest.raises(ValueError, match="changed during export"):
+        sync_version(
+            version=ASTRA,
+            cache_dir=tmp_path / "cache",
+            output_dir=output,
+        )
+    assert not output.exists()
