@@ -49,9 +49,7 @@ LIBERO scenes (12 tasks, seeds 1 to 5). With SAM3 and Molmo2-8B on the
 recorded ``agentview`` frame at step 0, all 65 requests returned a center
 without warnings. The mean 3D error against the MuJoCo reference was
 0.854 mm, the median was 0.823 mm and the maximum was 1.163 mm.
-
-The `earlier 160-request benchmark <https://github.com/nanji17/RPent-geometry-test>`_
-covered a broader set of measurements.
+See the `full checklist and results <https://github.com/nanji17/RPent-geometry-test>`_.
 
 Use the Tools in a Simulator
 ----------------------------
