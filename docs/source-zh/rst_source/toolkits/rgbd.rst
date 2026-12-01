@@ -35,9 +35,7 @@
 口沿圆心测量结果
 ~~~~~~~~~~~~~~~~
 
-固定帧清单 ``plan-65-v002.json`` 测量杯口和碗口，覆盖 12 个 LIBERO 任务、60 个场景，种子为 1 至 5。使用 SAM3 和 Molmo2-8B 处理第 0 步的 ``agentview`` 图像，65 条请求均返回圆心，均无警告。圆心与 MuJoCo 参考坐标的三维距离平均为 0.854 mm，中位数为 0.823 mm，最大值为 1.163 mm。
-
-`早期的 160 条请求基准 <https://github.com/nanji17/RPent-geometry-test>`_ 涵盖了更多种类的几何量。
+固定帧清单 ``plan-65-v002.json`` 测量杯口和碗口，覆盖 12 个 LIBERO 任务、60 个场景，种子为 1 至 5。使用 SAM3 和 Molmo2-8B 处理第 0 步的 ``agentview`` 图像，65 条请求均返回圆心，均无警告。圆心与 MuJoCo 参考坐标的三维距离平均为 0.854 mm，中位数为 0.823 mm，最大值为 1.163 mm。完整清单和测试结果见 `RPent-geometry-test <https://github.com/nanji17/RPent-geometry-test>`_。
 
 在仿真器中使用
 --------------
