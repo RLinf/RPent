@@ -1122,9 +1122,7 @@ class DashboardState:
             message = self._messages_by_id.get(message_id)
             if message is None or (receipt := message.confirm_consumption()) is None:
                 return None
-            if self._planner_activity != "ended" and (
-                turn_active or receipt.submission_failed
-            ):
+            if self._planner_activity != "ended" and turn_active:
                 self._planner_activity = "busy"
                 self._manual_pause_confirmed = False
             message.error = _ALREADY_CONSUMED if message.withdrawal_requested else None
@@ -1146,8 +1144,6 @@ class DashboardState:
         error_text = str(error)
         with self._condition:
             message = self._message_locked(message_id)
-            if message.status in {"sending", "unsent"}:
-                message.submission_failed = True
             if message.status in {"failed", "sent", "unsent", "withdrawn"}:
                 return replace(message)
             message = self._transition_sending_message_locked(

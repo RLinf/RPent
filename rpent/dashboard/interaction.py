@@ -47,19 +47,15 @@ class DashboardMessage:
     withdrawable: bool = False
     operator_text: str | None = None
     manual_actions_through: int = 0
-    submission_failed: bool = False
 
     def confirm_consumption(self) -> MessageConsumption | None:
-        """Commit one receipt and preserve whether the submit call failed."""
+        """Return the operator text the first time the driver confirms delivery."""
         if self.status not in {"sending", "failed", "unsent"}:
             return None
-        receipt = MessageConsumption(
-            self.operator_text if self.operator_text is not None else self.text,
-            self.submission_failed,
-        )
-        self.submission_failed = False
         self.status, self.error = "sent", None
-        return receipt
+        return MessageConsumption(
+            self.operator_text if self.operator_text is not None else self.text
+        )
 
     def as_dict(self) -> dict[str, Any]:
         """Return the JSON-safe representation exposed to the frontend."""
@@ -76,10 +72,9 @@ class DashboardMessage:
 
 @dataclass(frozen=True, slots=True)
 class MessageConsumption:
-    """First consumption by the backend, including whether submit raised."""
+    """The original operator text for a confirmed delivery."""
 
     text: str
-    submission_failed: bool
 
 
 class PlannerSessionDriver(Protocol):
@@ -95,6 +90,9 @@ class PlannerSessionDriver(Protocol):
         Steering an active turn may return zero. With deferred acknowledgement,
         the driver reports when the message starts or is discarded through
         ``PlannerInteractionControl``; returning only confirms acceptance.
+        A receipt after a lost response can confirm a new turn submitted from
+        idle, or input steering an active turn. If the driver cannot establish
+        which turn consumed the input or completed, it must end the session.
         """
         ...
 

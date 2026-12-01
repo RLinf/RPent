@@ -143,7 +143,7 @@ class FakeInteraction:
         message = next((m for m in self.messages if m.message_id == message_id), None)
         if message is None or (receipt := message.confirm_consumption()) is None:
             return None
-        if self.activity != "ended" and (turn_active or receipt.submission_failed):
+        if self.activity != "ended" and turn_active:
             self.activity = "busy"
         return receipt
 
@@ -166,8 +166,6 @@ class FakeInteraction:
                 f"message is {message.status}, not sending"
             )
         message.status = status
-        if status == "failed":
-            message.submission_failed = True
         message.error = error
         self.version += 1
         return replace(message)

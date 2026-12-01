@@ -150,16 +150,12 @@ class TerminalInteraction:
         message = self._messages.get(message_id)
         if message is None or (receipt := message.confirm_consumption()) is None:
             return None
-        if self.planner_activity not in {"busy", "ended"} and (
-            turn_active or receipt.submission_failed
-        ):
+        if self.planner_activity not in {"busy", "ended"} and turn_active:
             self.set_planner_activity("busy")
         return receipt
 
     def mark_message_failed(self, message_id: str, error: str) -> DashboardMessage:
         message = self._messages[message_id]
-        if message.status in {"sending", "unsent"}:
-            message.submission_failed = True
         if message.status in {"failed", "sent", "unsent", "withdrawn"}:
             return message
         message.status, message.error = "failed", error
