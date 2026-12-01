@@ -230,7 +230,8 @@ def fit_circle(points: np.ndarray, options: FitOptions | None = None) -> ShapeFi
         result.warn("insufficient_circle_consensus")
     if best.mean() < options.min_inlier_ratio:
         result.warn("low_circle_inlier_ratio")
-    if coverage < options.min_circle_coverage_deg:
+    # An exact threshold arc can round down when converted from radians.
+    if options.min_circle_coverage_deg - coverage > 1e-9:
         result.warn("insufficient_circle_angular_coverage")
     if relative_residual > options.max_relative_residual:
         result.warn("noncircular_boundary_residual")
