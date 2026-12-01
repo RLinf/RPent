@@ -188,19 +188,16 @@ Each session creates a fresh toolkit; attempts within that session start with an
 
 On normal completion, the runner validates and merges drafts and updates the index. It publishes successful task audits and action sequences only when LIBERO reports success. Generated data stays local and is not uploaded automatically. Add ``--dashboard`` to watch exploration; see :doc:`dashboard` for controls.
 
-To keep the original corpus for another run, add ``--memory-workspace copy``.
-The planner reads and updates a copy in ``<output-dir>/memory``. Each Dashboard
-task gets its own copy. If that directory already exists, choose a new output
-directory. You can pass the copy to a later run with ``--memory-dir``.
-With the default ``auto``, these planners update the selected memory directory.
-You can also select ``in-place`` explicitly.
+In the default ``auto`` mode, exploration updates the selected memory directory.
+To keep the original for another run, add ``--memory-workspace copy`` and choose an output directory
+outside the original. RPent reads and updates the copy in ``<output-dir>/memory``.
+Each Dashboard task keeps its copy in its own output directory. If a copy already
+exists, choose a new output directory. To reuse the copy, pass its path with ``--memory-dir``.
 
-The output directory contains ``memory-source.json`` when you use a copy or a
-verified published corpus. LIBERO merges drafts by default. Use
-``--no-auto-merge-memory`` to keep the drafts for later. After a merge,
-``memory-merge.json`` in the output directory records the outcome and any
-conflicts. If the merge failed, inspect the active memory directory for changes
-already written.
+When you use a copy or a verified published corpus, ``memory-source.json`` in the
+output directory identifies the source. After a merge, ``memory-merge.json``
+in the same directory lists the outcome and any conflicts. If a merge fails,
+check the active memory directory for changes already written.
 
 Evaluate with Local Memory
 --------------------------

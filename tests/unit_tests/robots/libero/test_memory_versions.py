@@ -151,6 +151,24 @@ def test_only_selected_subtree_and_complete_offline_cache(hub, tmp_path):
         sync_version(version=ASTRA, cache_dir=cache)
 
 
+def test_receipt_write_failure_keeps_previous_offline_ref(hub, tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    previous = sync_version(version=ASTRA, cache_dir=cache)
+    hub.sha = "b" * 40
+    write_json = memory_cli._write_json
+
+    def fail_new_receipt(path, value):
+        if path.name.endswith(".receipt.json"):
+            raise OSError("receipt write failed")
+        write_json(path, value)
+
+    monkeypatch.setattr(memory_cli, "_write_json", fail_new_receipt)
+    with pytest.raises(OSError, match="receipt write failed"):
+        sync_version(version=ASTRA, cache_dir=cache)
+    hub.fail = True
+    assert sync_version(version=ASTRA, cache_dir=cache) == previous
+
+
 def test_pinned_revisions_and_repositories_never_share_fallback(hub, tmp_path):
     cache = tmp_path / "cache"
     first = sync_version(version=ASTRA, revision="a" * 40, cache_dir=cache)

@@ -30,20 +30,12 @@ from rpent.utils.logging import get_logger
 logger = get_logger("memory")
 
 
-def resolve_memory_workspace(
-    mode: str, *, explore: bool, requires_copy: bool = False
-) -> str:
-    """Resolve the CLI choice and the planner's exploration requirement."""
+def resolve_memory_workspace(mode: str, *, explore: bool) -> str:
+    """Resolve the workspace mode requested for this run."""
     if mode not in ("auto", "copy", "in-place"):
         raise ValueError(f"Unknown memory workspace: {mode!r}")
     if not explore and mode != "auto":
         raise ValueError("--memory-workspace requires --explore")
-    if explore and requires_copy:
-        if mode == "in-place":
-            raise ValueError(
-                "This planner requires --memory-workspace copy for exploration"
-            )
-        return "copy"
     return "in-place" if mode == "auto" else mode
 
 

@@ -244,6 +244,7 @@ def sync_version(
             "TRUE",
             "ON",
         )
+        info = None
         try:
             if offline:
                 raise ConnectionError("HF_HUB_OFFLINE")
@@ -347,13 +348,14 @@ def sync_version(
                         shutil.rmtree(root)
                     corpus.replace(root)
                     receipt = {"prefix": prefix, "files": hashes}
-            _write_json(ref, {"commit": sha, "version": version, "repo": repo_id})
         origin = {"repo": repo_id, "commit": sha, "version": version}
         # Upgrade verified caches written before receipts included their HF origin.
         receipt_path = root.parent / f"{version}.receipt.json"
         if any(receipt.get(k) != v for k, v in origin.items()):
             receipt.update(origin)
             _write_json(receipt_path, receipt)
+        if info is not None:
+            _write_json(ref, origin)
     logger.info("memory: %s @ %s, root=%s", version, sha, root)
     if output_dir is not None:
         destination = Path(output_dir).resolve()

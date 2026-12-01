@@ -65,6 +65,7 @@ def run_dashboard_session(
     robot_spec: RobotSpec,
     *,
     parser: argparse.ArgumentParser,
+    workspace: str = "in-place",
 ) -> int:
     """Run one long-lived Dashboard Session with sequential fresh TaskRuns."""
     if robot_spec.resolve_dashboard is None:
@@ -127,6 +128,20 @@ def run_dashboard_session(
         session_root = get_repo_root() / "logs" / f"{timestamp}_dashboard_session"
     else:
         session_root = Path(args.output_dir)
+    if workspace == "copy":
+        source = (
+            Path(args.memory_dir or get_memory_dir(robot_spec.name))
+            .expanduser()
+            .resolve()
+        )
+        session_root = session_root.expanduser().resolve()
+        tasks = (session_root / "tasks").resolve()
+        if (
+            session_root.is_relative_to(source)
+            or tasks.is_relative_to(source)
+            or source.is_relative_to(tasks)
+        ):
+            parser.error("Exploration output must be outside the source memory corpus")
     session_root = init_output_dir(session_root, verbose=args.verbose)
     logger.info("physical agent cmd: %s", shlex.join([sys.executable, *sys.argv]))
 

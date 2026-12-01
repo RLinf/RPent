@@ -233,3 +233,50 @@ def test_cli_rejects_invalid_copy_before_opening_run_log(
     assert list(source.iterdir()) == [source / "MEMORY.md"]
     if destination == "existing":
         assert (run / "run.log").read_text() == "previous run\n"
+
+
+@pytest.mark.parametrize(
+    "layout", ["inside-source", "source-under-tasks", "tasks-alias"]
+)
+def test_dashboard_rejects_copy_overlap_before_startup(
+    tmp_path, monkeypatch, capsys, layout
+):
+    root = tmp_path / "session"
+    source = tmp_path / "source"
+    if layout == "inside-source":
+        root = source / "session"
+    elif layout == "source-under-tasks":
+        source = root / "tasks" / "corpus"
+    else:
+        root.mkdir()
+        (root / "tasks").symlink_to(source, target_is_directory=True)
+    source.mkdir(parents=True)
+    (source / "MEMORY.md").write_text("original")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--planner",
+            "codex",
+            "--dashboard",
+            "--explore",
+            "--memory-workspace",
+            "copy",
+            "--memory-dir",
+            str(source),
+            "--output-dir",
+            str(root),
+        ],
+    )
+    monkeypatch.setattr(
+        dashboard, "init_output_dir", lambda *a, **kw: pytest.fail("opened session log")
+    )
+    with pytest.raises(SystemExit) as caught:
+        cli.main()
+    assert caught.value.code == 2
+    assert "outside the source" in capsys.readouterr().err
+    assert list(source.iterdir()) == [source / "MEMORY.md"]
+    assert not (root / "run.log").exists()

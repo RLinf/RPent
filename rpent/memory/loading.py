@@ -36,14 +36,11 @@ def memory_source_root(args: Namespace, spec: RobotSpec, config: RunConfig) -> P
     )
 
 
-def prepare_run_memory(
-    args: Namespace, spec: RobotSpec, config: RunConfig, *, requires_copy: bool = False
-) -> None:
+def prepare_run_memory(args: Namespace, spec: RobotSpec, config: RunConfig) -> None:
     """Select the corpus and bind prompts, tools and merges to the active root."""
     mode = resolve_memory_workspace(
         getattr(args, "memory_workspace", "auto"),
         explore=getattr(args, "explore", False),
-        requires_copy=requires_copy,
     )
     args.model = resolve_model(args.planner, args.model)
     verified = None

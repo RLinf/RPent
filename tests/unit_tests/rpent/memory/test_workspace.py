@@ -26,18 +26,7 @@ from rpent.memory.source import VerifiedMemorySource
 from rpent.memory.workspace import (
     merge_run_memory,
     prepare_workspace,
-    resolve_memory_workspace,
 )
-
-
-def test_planner_can_require_a_copy():
-    assert resolve_memory_workspace("auto", explore=True, requires_copy=True) == "copy"
-    assert (
-        resolve_memory_workspace("auto", explore=False, requires_copy=True)
-        == "in-place"
-    )
-    with pytest.raises(ValueError, match="requires"):
-        resolve_memory_workspace("in-place", explore=True, requires_copy=True)
 
 
 @pytest.mark.parametrize("use_symlink", [False, True])

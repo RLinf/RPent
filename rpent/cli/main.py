@@ -601,7 +601,9 @@ def main() -> int:
     if args.dashboard:
         from rpent.cli.dashboard import run_dashboard_session
 
-        return run_dashboard_session(args, robot_spec, parser=parser)
+        return run_dashboard_session(
+            args, robot_spec, parser=parser, workspace=workspace
+        )
 
     from rpent.session.planner_capture import (
         end_planner_task,
