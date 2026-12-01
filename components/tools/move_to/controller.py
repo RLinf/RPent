@@ -138,6 +138,8 @@ def _run_servo(
             yaw_err = 0.0
         if dist < pos_tol and abs(yaw_err) < yaw_tol:
             break
+        if adapter.is_done():
+            break
         step_dxyz = np.clip(diff, -step_clip, step_clip)
         step_dyaw = (
             float(np.clip(yaw_err, -yaw_step_clip, yaw_step_clip))

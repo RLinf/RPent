@@ -204,6 +204,11 @@ def test_servo_converges_and_reports_unfinished_outcomes() -> None:
     )
     assert ended.reached is False and ended.status == "episode_ended"
 
+    already_done = FakeServoAdapter(done_after=0)
+    pre_ended = run_move_to(spec, already_done, MoveRequest(xyz=[0.2, 0.0, 0.0]))
+    assert pre_ended.reached is False and pre_ended.status == "episode_ended"
+    assert pre_ended.steps_used == 0 and already_done.steps == 0
+
 
 def test_planned_executes_downsampled_path_and_checks_arrival() -> None:
     spec = MoveToSpec(
