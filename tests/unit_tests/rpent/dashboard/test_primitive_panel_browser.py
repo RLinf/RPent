@@ -22,6 +22,7 @@ Set ``CHROME_BIN`` to use an existing Chromium executable.
 import os
 import re
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 from unittest.mock import MagicMock
@@ -32,6 +33,7 @@ from rpent.dashboard.events import RunStartedEvent
 from rpent.dashboard.server import DashboardServer
 from rpent.dashboard.state import DashboardState
 from rpent.tools import Toolkit, ToolResult, tool
+from rpent.tools.human_in_the_loop import HumanInTheLoopInput
 from rpent.utils.logging import init_output_dir
 
 playwright = pytest.importorskip("playwright.sync_api")
@@ -65,17 +67,8 @@ def browser():
         browser.close()
 
 
-@pytest.mark.parametrize(
-    "result,message,available",
-    [
-        (ToolResult(), "Executed", True),
-        (ToolResult(data={"error": "target out of view"}), "target out of view", True),
-        (ToolResult(execution_uncertain=True), "outcome is uncertain", False),
-    ],
-)
-def test_manual_action_keeps_its_form_and_result(
-    browser, tmp_path, result, message, available
-):
+@pytest.fixture
+def active_task(tmp_path):
     spec = {
         "task": {
             "command": "/task",
@@ -93,6 +86,21 @@ def test_manual_action_keeps_its_form_and_result(
     state.submit_input("/task")
     assert state.wait_for_task(timeout=0) is not None
     state.emit(RunStartedEvent())
+    return state
+
+
+@pytest.mark.parametrize(
+    "result,message,available",
+    [
+        (ToolResult(), "Executed", True),
+        (ToolResult(data={"error": "target out of view"}), "target out of view", True),
+        (ToolResult(execution_uncertain=True), "outcome is uncertain", False),
+    ],
+)
+def test_manual_action_keeps_its_form_and_result(
+    browser, active_task, result, message, available
+):
+    state = active_task
     entered, release = Event(), Event()
 
     def execute(name, arguments):
@@ -137,5 +145,76 @@ def test_manual_action_keeps_its_form_and_result(
         toolkit.execute_tool.assert_called_once()
     finally:
         release.set()
+        page.close()
+        server._server.should_exit = True
+
+
+@pytest.mark.parametrize("failure", ["refresh", "journal"])
+def test_manual_retry_restores_live_status_and_operator_prompts(
+    browser, active_task, failure
+):
+    state = active_task
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move,)
+    toolkit.execute_tool.return_value = ToolResult(data={"executed_steps": 4})
+    toolkit.refresh_observation.return_value = ToolResult(data={"view": "fresh"})
+    state.bind_toolkit(toolkit)
+    state.configure_planner_control(
+        refresh_manual_observations=True, withdraw_queued=False
+    )
+    state.set_planner_activity("busy", accepting_input=True)
+    assert state.request_interrupt() == "accepted"
+    assert state.claim_interrupt_request()
+    state.complete_interrupt()
+    state.set_planner_activity("idle")
+    operator = HumanInTheLoopInput(interactive=True, on_change=state.operator_changed)
+    state.operator = operator
+    server = DashboardServer(state=state)
+    page = browser.new_page()
+    try:
+        page.goto(server.start())
+        journal = state.video_path.parent / "manual_actions.jsonl"
+        if failure == "journal":
+            journal.mkdir(parents=True)
+        state.execute_primitive("move", {"steps": 4})
+        if failure == "journal":
+            journal.rmdir()
+            state.execute_primitive("move", {"steps": 4})
+            assert journal.is_file()
+        else:
+            toolkit.refresh_observation.side_effect = [
+                RuntimeError("camera offline"),
+                ToolResult(data={"view": "fresh"}),
+            ]
+            state.submit_input("resume")
+            assert state.claim_next_pending_message() is None
+
+        retry = state.submit_input("inspect the scene")
+        assert state.claim_next_pending_message().observation is not None
+        state.reconcile_consumed_message(retry.message_id)
+        expect = playwright.expect
+        status = page.locator("#interactionStatus")
+        expect(status).to_contain_text("The agent is working")
+        if failure == "refresh":
+            expect(page.locator("#pendingMessages")).to_contain_text("camera offline")
+        else:
+            expect(page.locator("#transcript")).to_contain_text("manual_actions.jsonl")
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            reply = pool.submit(
+                operator.request, "Check the gripper.", lambda: None, kind="verdict"
+            )
+            try:
+                expect(status).to_contain_text("Check the gripper.")
+                field = page.locator("#chatInput")
+                field.fill("/continue")
+                field.press("Enter")
+                assert reply.result(timeout=5) == "continue"
+            finally:
+                operator.close()
+
+        state.fail_session("Toolkit cleanup failed")
+        expect(status).to_contain_text("Toolkit cleanup failed")
+    finally:
         page.close()
         server._server.should_exit = True

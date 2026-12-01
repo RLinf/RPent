@@ -116,16 +116,17 @@ sends it to the planner, withdrawal is available only if the planner supports
 it and has yet to start processing. When the message appears in the
 conversation, processing has started.
 
-To move the robot manually, use the **Primitive controls** panel. If its
-buttons are unavailable while the planner is running, press Esc to pause and
-wait for the buttons to become available.
+To move the robot manually, open the **Primitive controls** panel. If the
+buttons are unavailable during a task, press Esc to interrupt the planner and
+wait for the buttons to become available. Some planners require this step
+even when they are waiting for input.
 
 RPent records each manual action and sends it with the next message the
 planner receives. For example, if you move the arm and then withdraw a
 message, the planner still sees the move with your next message. Planners
 that refresh observations automatically also receive a new observation. In
-exploration mode (``--explore``), if a new session starts first, it receives
-the action record along with the task.
+exploration mode (``--explore``), if the planner starts its next session first,
+that session receives the action record along with the task.
 
 .. warning::
 

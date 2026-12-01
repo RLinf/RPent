@@ -459,11 +459,20 @@ class DashboardState:
                         with manual_log.open("a") as log:
                             log.write(record + "\n")
                     except OSError as exc:
-                        logger.error(
-                            "Failed to record manual Dashboard action: %s", exc
+                        warning = (
+                            f"Could not save the record of manual action {name}: {exc}"
                         )
+                        logger.warning("%s", warning)
                         if current_task:
-                            self._last_interaction_error = str(exc)
+                            self.emit(
+                                TranscriptEvent(
+                                    {
+                                        "type": "meta",
+                                        "tag": "Dashboard",
+                                        "text": warning,
+                                    }
+                                )
+                            )
                 remaining = self._active_primitive_calls[toolkit_key] - 1
                 if remaining:
                     self._active_primitive_calls[toolkit_key] = remaining
@@ -1048,7 +1057,6 @@ class DashboardState:
             status = "unsent"
         elif error is not None:
             status = "failed"
-            self._last_interaction_error = f"Observation refresh failed: {error}"
         elif observation is not None:
             message.observation = observation
             return self._prepare_message_locked(message)
@@ -1058,7 +1066,9 @@ class DashboardState:
         self._transition_sending_message_locked(
             message.message_id,
             status=status,
-            error=self._last_interaction_error if status == "failed" else None,
+            error=f"Observation refresh failed: {error}"
+            if status == "failed"
+            else None,
         )
         return None
 

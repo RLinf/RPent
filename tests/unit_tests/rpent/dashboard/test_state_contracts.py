@@ -519,8 +519,10 @@ def _confirm_manual_pause(state):
     state.set_planner_activity("idle")
 
 
+@pytest.mark.parametrize("write_fails", [False, True])
 def test_manual_resume_refreshes_observation_and_retains_records_until_consumed(
     tmp_path,
+    write_fails,
 ):
     state = _ready_state(tmp_path)
     _claim_started_task(state)
@@ -535,10 +537,16 @@ def test_manual_resume_refreshes_observation_and_retains_records_until_consumed(
     )
     state.bind_toolkit(toolkit)
     _confirm_manual_pause(state)
+    journal = state.video_path.parent / "manual_actions.jsonl"
+    if write_fails:
+        journal.mkdir(parents=True)
+        state.execute_primitive("move_to", {})
+        journal.rmdir()
+        assert state.snapshot()["interaction"]["last_error"] is None
+        assert "manual_actions.jsonl" in state.events_since(0)[-1]["text"]
     state.execute_primitive("move_to", {})
-    toolkit.execute_tool.assert_called_once_with("move_to", {})
-    journal = list(tmp_path.rglob("manual_actions.jsonl"))
-    assert len(journal) == 1 and '"source": "dashboard"' in journal[0].read_text()
+    toolkit.execute_tool.assert_called_with("move_to", {})
+    assert '"source": "dashboard"' in journal.read_text()
     state.submit_input("continue")
     message = state.claim_next_pending_message()
     assert message.observation.images == [b"png"]
@@ -761,6 +769,11 @@ def test_failed_refresh_preserves_manual_history_for_an_explicit_retry(tmp_path)
     message = state.claim_next_pending_message()
     assert message.message_id == retry.message_id
     assert '"executed_steps": 4' in message.text
+
+    state.reconcile_consumed_message(retry.message_id)
+    interaction = state.snapshot()["interaction"]
+    assert interaction["last_error"] is None
+    assert "camera offline" in interaction["messages"][0]["error"]
 
 
 @pytest.mark.parametrize("consume_first", [False, True])
