@@ -8,7 +8,7 @@ RoboDojo
 
    RoboDojo 仿真与真机基准概览。图片来源：`RoboDojo 项目 <https://robodojo-benchmark.com/>`_。
 
-使用 RPent 在 RoboDojo 仿真环境中运行双臂桌面操作任务。仿真器基于 Isaac Sim / IsaacLab，使用双臂 ARX-X5。RPent 支持 VPP2 和 Awomo05 动作模型，并提供运动 Primitive 与 SAM3 物体分割工具。
+使用 RPent 在 RoboDojo 仿真环境中运行双臂桌面操作任务。仿真环境基于 Isaac Sim / IsaacLab，使用双臂 ARX-X5。RPent 支持 VPP2 和 Awomo05 动作模型，并提供运动 Primitive 与 SAM3 物体分割工具。
 
 概览
 ----
@@ -313,7 +313,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 - ``videos/``：头部、左腕和右腕相机的视频。
 - ``robodojo_env_server.log``、``sam3_server.log``、``robodojo_vpp2_server.log`` 或 ``robodojo_awomo05_server.log``：\
   本地启动服务的日志和报错信息。
-- ``run.log`` 和 ``transcript.json``：主进程日志、规划器对话和错误。
+- ``run.log`` 和 ``transcript_*.json``：主进程日志、规划器对话和错误。
 
 先检查 ``environment_result_available=true`` 和\
 ``agent_error_present=false``，再看 ``success`` 是否为 ``true``。该字段记录 RoboDojo 的原生任务判定，\
@@ -373,7 +373,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 常用参数
 --------
 
-默认由 RPent 在当前 Python 环境中启动仿真、SAM3 和所选 VLA 模型服务。仿真器或动作模型安装在独立环境时，分别使用 ``--sim-python`` 或 ``--am-python`` 指定对应的 Python 解释器。
+默认由 RPent 在当前 Python 环境中启动仿真、SAM3 和所选 VLA 模型服务。仿真环境或动作模型安装在独立环境时，分别使用 ``--sim-python`` 或 ``--am-python`` 指定对应的 Python 解释器。
 
 使用 ``--task`` 选择任务。固定场景通过 ``--seed`` 选择官方布局组，通过 ``--layout`` 选择组内布局，两者默认均为 ``0``。例如，``--task stack_blocks --seed 0 --layout 2`` 使用第 0 组的第 2 个布局。需要随机生成场景时，添加 ``--random``，此时 ``--layout`` 不生效。
 
@@ -389,7 +389,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 工具
 ----
 
-规划器会自动选择工具，并在动作后检查新的观测。用户通过 ``--am-backend`` 选择动作模型，可在 ``transcript.json`` 中查看实际调用。
+规划器会自动选择工具，并在动作后检查新的观测。用户通过 ``--am-backend`` 选择动作模型，可在 ``transcript_*.json`` 中查看实际调用。
 
 .. list-table::
    :header-rows: 1

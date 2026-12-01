@@ -169,9 +169,8 @@ Each ``harbor run`` creates a timestamped job directory under ``--jobs-dir``:
        ├── agent/
        │   ├── setup/           # Container agent install log
        │   └── rpent/           # Mounted from /logs/agent/rpent/ in container
-       │       ├── run.json          # Run manifest, environment snapshot, and verdict
-       │       ├── transcript.json   # CLI transcript and planner stats
-       │       ├── efe-result.json   # EFE metrics, verdict fields, and finalization data
+       │       ├── transcript_*.json # CLI transcript and planner stats
+       │       ├── efe-result.json   # EFE metrics and finalization data
        │       ├── codex_*.txt       # Planner transcript
        │       ├── codex-home/       # Isolated CODEX_HOME for this trial
        │       └── memory/           # Memory directory for this trial
@@ -181,14 +180,14 @@ Each ``harbor run`` creates a timestamped job directory under ``--jobs-dir``:
        ├── lock.json
        └── trial.log
 
-If a trial aborts before writing ``result.json``, ``run.json``, or
-``transcript.json``, inspect ``trial.log`` and ``agent/rpent/run.log`` first.
+If a trial aborts before writing ``result.json`` or ``transcript_*.json``,
+inspect ``trial.log`` and ``agent/rpent/run.log`` first.
 
 Success Criterion
 ~~~~~~~~~~~~~~~~~
 
 - **Native evaluation score**: read ``verifier_result.rewards.success`` in ``<trial_name>/result.json`` (copied from ``verifier/reward.json``). Tasks with retries also log ``first_success`` for the first attempt, while ``success`` reflects the final attempt.
-- Calling ``finish(status="completed")`` does not by itself indicate task success. The standalone ``rpent --robot efe`` CLI uses the three-state exit codes in :ref:`cli-exit-codes` (``0`` accepted, ``1`` failed or error, ``75`` unjudged such as hidden-success tasks); Harbor reads ``run.json`` so any closed episode is still passed to the verifier for native grading.
+- Neither ``finish(status="completed")`` nor a ``0`` CLI exit code indicates task success.
 - A trial whose planner exhausts its time budget is still graded: the adapter
   treats budget exhaustion as a normal stop, so the verifier checks the final
   state of the last attempt as usual.
@@ -341,10 +340,10 @@ can create a dedicated environment with
 Isolation and Measurement Mode
 ------------------------------
 
-- **Harbor default (``sandbox=read-only``)**: blocks shell file writes and
+- **Harbor default** (``sandbox=read-only``): blocks shell file writes and
   network access so all robot actions go through RPent tools and are counted in
   ``efe-result.json``.
-- **Unrestricted shell (``sandbox=full-access``)**: allows shell scripts to call
+- **Unrestricted shell** (``sandbox=full-access``): allows shell scripts to call
   ``rcb_client`` directly, bypassing RPent tools and metrics. Do not mix with
   ``read-only`` runs in comparisons.
 - When debugging via the generic ``rpent`` CLI, pass ``--planner codex

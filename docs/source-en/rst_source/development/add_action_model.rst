@@ -162,7 +162,7 @@ primitive requires a few additional components:
 4. **Register the declared tool in the toolkit.** Follow the
    same pattern as for a scripted primitive.
 
-5. **Wire the components together in ``robot_spec.py``.** The
+5. **Wire the components together** in ``robot_spec.py``. The
    robot's ``get_toolkit`` builds the toolkit with
    ``runtime_kwargs``:
 

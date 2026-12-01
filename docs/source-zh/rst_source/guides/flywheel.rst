@@ -62,7 +62,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
    * - ``task.config``
      - 本次运行的配置，具体内容保存在 ``task.config.data`` 中。
    * - ``task.result``
-     - 任务运行的结果。 ``task.result.data.environment_success`` 表示任务是否成功。
+     - 任务运行的结果。``task.result.data.environment_success`` 表示任务是否成功。
 
 .. list-table:: ``planners.jsonl`` 每行记录一次模型调用
    :header-rows: 1
@@ -185,9 +185,9 @@ SFT 实验结果
 LIBERO-PRO VLA 微调结果
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-使用 RPent 采集的成功轨迹，对 ``RLinf-Pi05-LIBERO-130-fullshot-SFT`` 进行微调，并在 RPent 中替换 VLA 模型进行对比评测。
+使用 RPent 采集的成功轨迹微调 ``RLinf-Pi05-LIBERO-130-fullshot-SFT``，并在 RPent 中替换 VLA 模型做对照评测。
 
-评测使用 ``libero_goal_swap`` 的 task 0–9、seed 25–34，每组共 100 场。两组使用相同的 DeepSeek-V4.1-Flash-1017 规划器（reasoning effort 为 ``none``）并加载 Hugging Face 数据集 ``RLinf/RPent-memory`` 中的 ``libero/GPT_5.5_xhigh`` 任务记忆。
+评测使用 ``libero_goal_swap`` 的任务 0–9、种子 25–34，每组共 100 场。两组均使用 DeepSeek-V4.1-Flash-1017 规划器（推理强度为 ``none``），并加载 Hugging Face 数据集 ``RLinf/RPent-memory`` 中的 ``libero/GPT_5.5_xhigh`` 任务记忆。
 
 成功率如下：
 
@@ -209,9 +209,9 @@ LIBERO-PRO VLA 微调结果
 RoboTwin VLA 微调结果
 ~~~~~~~~~~~~~~~~~~~~~
 
-使用 RPent 采集的成功轨迹，对 ``LingBot-VLA-RoboTwin-EEF-ckpt1500`` 进行微调，并在 RPent 中替换 VLA 模型进行对比评测。
+使用 RPent 采集的成功轨迹微调 ``LingBot-VLA-RoboTwin-EEF-ckpt1500``，并在 RPent 中替换 VLA 模型做对照评测。
 
-评测覆盖 RoboTwin ``demo_randomized`` 中与训练相同的 10 个任务，每任务 5 个固定测试场景，每组共 50 场。两组使用相同的 DeepSeek-V4.1-Flash-1017 规划器（reasoning effort 为 ``none``）并加载 Hugging Face 数据集 ``RLinf/RPent-memory`` 中的 ``robotwin/`` 任务记忆（GPT-5.5 生成，推理强度为 ``xhigh``）。
+评测覆盖 RoboTwin ``demo_randomized`` 中与训练相同的 10 个任务，每任务 5 个固定测试场景，每组共 50 场。两组均使用 DeepSeek-V4.1-Flash-1017 规划器（推理强度为 ``none``），并加载 Hugging Face 数据集 ``RLinf/RPent-memory`` 中的 ``robotwin/`` 任务记忆（GPT-5.5 生成，推理强度为 ``xhigh``）。
 
 成功率如下：
 

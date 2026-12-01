@@ -131,18 +131,11 @@ RoboTwin 要求 Python 3.11。宿主机需预先具备兼容的 CUDA toolkit/NVC
 UniWAM 后端
 ~~~~~~~~~~~~~~
 
-通过 ``--am-backend uniwam`` 启用 UniWAM。规划器使用 ``wam_act(max_chunks=1)``
-执行动作，每块包含 16 步关节／夹爪动作。UniWAM 会参考最近的动作记录预测下一步，
-支持 RoboTwin 的评估、探索和记忆配置。
-不传 ``prompt`` 时使用原生任务指令，也可以通过该参数指定本次调用的子任务指令。
+通过 ``--am-backend uniwam`` 启用 UniWAM。规划器使用 ``wam_act(max_chunks=1)`` 执行动作，每块包含 16 步关节／夹爪动作。UniWAM 会参考最近的动作记录预测下一步，支持 RoboTwin 的评估、探索和记忆配置。不传 ``prompt`` 时使用原生任务指令，也可以通过该参数指定本次调用的子任务指令。
 
 在独立的 Python 3.11 模型环境中，按 `UniWAM 官方 RoboTwin 部署说明 <https://github.com/UniWAM/UniWAM/tree/8dcd3401bccda8c002fc558e356b975b1789eecd/inference/robotwin/uniwam>`_ 安装策略依赖，再安装 RPent：``pip install -e /path/to/RPent``。该环境由 UniWAM 部署维护，不由 ``rpent-install`` 组件管理，``rpent-install doctor`` 不覆盖它。已验证的依赖组合为 Torch 2.6.0+cu124、torchvision 0.21.0+cu124、FlashAttention 2.7.4.post1、Transformers 4.57.3、Diffusers 0.35.1、DeepSpeed 0.16.9 和 NumPy 1.26.4。
 
-从 `UniWAM 模型集合 <https://huggingface.co/collections/chenpyyy/uniwam>`_
-获取 RoboTwin-clean history-flow checkpoint，并准备
-`Wan2.2-TI2V-5B <https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B>`_ 和
-`Qwen3-VL-2B-Instruct <https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct>`_。
-将资源组织为以下结构；已有目录可以通过软链接复用：
+从 `UniWAM 模型集合 <https://huggingface.co/collections/chenpyyy/uniwam>`_ 获取 RoboTwin-clean history-flow checkpoint，并准备 `Wan2.2-TI2V-5B <https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B>`_ 和 `Qwen3-VL-2B-Instruct <https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct>`_。将资源组织为以下结构；已有目录可以通过软链接复用：
 
 .. code-block:: text
 
@@ -154,8 +147,7 @@ UniWAM 后端
    ├── wan/                     # Wan2.2-TI2V-5B
    └── vlm/                     # Qwen3-VL-2B-Instruct
 
-checkpoint 的 ``config.json`` 中，``flow_source.mode`` 为 ``history``，
-``history_length`` 为 16。UniWAM 每次生成动作块时，使用 4 个去噪推理步。
+checkpoint 的 ``config.json`` 中，``flow_source.mode`` 为 ``history``，``history_length`` 为 16。UniWAM 每次生成动作块时，使用 4 个去噪推理步。
 
 配置好 :doc:`规划器 <../guides/configure_planner>` 后，在 RoboTwin 环境中运行：
 
@@ -168,8 +160,7 @@ checkpoint 的 ``config.json`` 中，``flow_source.mode`` 为 ``history``，
       --task-name beat_block_hammer --task-config demo_randomized --seed 100000 \
       --planner codex --model gpt-5.5
 
-``--am-checkpoint`` 指定上述资源目录，``--am-python`` 指定模型环境的解释器。
-RPent 负责启动和清理模型进程。
+``--am-checkpoint`` 指定上述资源目录，``--am-python`` 指定模型环境的解释器。RPent 负责启动和清理模型进程。
 
 如需在多次任务间复用模型，在模型环境中单独启动服务：
 
@@ -178,8 +169,7 @@ RPent 负责启动和清理模型进程。
    python -m components.models.uniwam.server \
       --checkpoint /path/to/uniwam --port 8118
 
-运行任务时，用 ``--am-endpoint http://127.0.0.1:8118`` 替换
-``--am-checkpoint`` 和 ``--am-python``；该服务由启动者管理。
+运行任务时，用 ``--am-endpoint http://127.0.0.1:8118`` 替换 ``--am-checkpoint`` 和 ``--am-python``；该服务由启动者管理。
 
 Fast-WAM 配置
 ~~~~~~~~~~~~~
@@ -225,11 +215,11 @@ Fast-WAM 配置
 
 - ``run.log``：RPent 主进程日志。
 - ``robotwin_env_server.log`` 和 ``lingbot_vla_server.log``：仿真环境与模型服务的启动和报错信息。
-- ``transcript.json``：规划器对话和最终回复。
+- ``transcript_*.json``：规划器对话和最终回复。
 
 任务是否成功以最新工具结果中的 RoboTwin 原生 ``TASK_ENV.eval_success`` 为准。``finish`` 只负责结束规划器循环，不会另外定义一套成功条件。
 
-添加 ``--dashboard`` 可以在浏览器中查看规划器输出以及头部和腕部相机画面。 Dashboard 启动后，访问地址会显示在终端中。
+添加 ``--dashboard`` 可以在浏览器中查看规划器输出以及头部和腕部相机画面。Dashboard 启动后，访问地址会显示在终端中。
 
 常用参数
 --------
@@ -238,7 +228,7 @@ RPent 默认使用 RoboTwin 的 ``demo_randomized`` 任务配置，该配置带�
 
 - ``--robotwin-assets-path``：覆盖 ``ROBOTWIN_ASSETS_PATH`` 指定的资源目录。
 - ``--am-checkpoint``：覆盖 ``LINGBOT_MODEL_PATH`` 指定的模型目录。
-- ``--env-cuda-device 0 --am-cuda-device 1``：让本地仿真器使用 GPU 0，本地动作模型使用 GPU 1。GPU 默认值和覆盖规则见 :doc:`../guides/cli`。
+- ``--env-cuda-device 0 --am-cuda-device 1``：让本地仿真环境使用 GPU 0，本地动作模型使用 GPU 1。GPU 默认值和覆盖规则见 :doc:`../guides/cli`。
 
 规划器配置、外部服务和离线参考资料的说明分别见 :doc:`../guides/configure_planner`、 :doc:`../guides/advanced_deployment` 和 :doc:`../guides/memory`。
 
@@ -305,11 +295,4 @@ RPent 默认使用 RoboTwin 的 ``demo_randomized`` 任务配置，该配置带�
 HF 语料选择
 -----------
 
-CLI 与 Dashboard 默认继续使用 HF ``main`` 的未分版本 ``robotwin/`` 语料。
-如需显式选择已发布的子目录，添加
-``--memory-profile hf --memory-version <语料目录名>``，读取
-``robotwin/<语料目录名>/``。不预设模型与语料的映射。
-可用 ``--memory-repo owner/dataset@revision`` 选择其他数据集或版本。
-离线评测前先下载对应子目录，再使用
-``--memory-profile local --memory-dir <下载的语料目录>``，不传
-``--memory-version``。所选目录需保留 RoboTwin 的记忆布局。
+CLI 与 Dashboard 默认继续使用 HF ``main`` 的未分版本 ``robotwin/`` 语料。如需显式选择已发布的子目录，添加 ``--memory-profile hf --memory-version <语料目录名>``，读取 ``robotwin/<语料目录名>/``。不预设模型与语料的映射。可用 ``--memory-repo owner/dataset@revision`` 选择其他数据集或版本。离线评测前先下载对应子目录，再使用 ``--memory-profile local --memory-dir <下载的语料目录>``，不传 ``--memory-version``。所选目录需保留 RoboTwin 的记忆布局。

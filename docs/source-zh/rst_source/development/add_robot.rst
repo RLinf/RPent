@@ -1,12 +1,12 @@
 添加机器人或仿真环境
 ==============================
 
-本指南介绍如何将新的真实机器人或仿真环境接入 RPent，让语言模型通过工具调用完成任务。完整的参考实现见 ``robots/libero/``。
+本指南介绍如何将新的真机或仿真环境接入 RPent，让语言模型通过工具调用完成任务。完整的参考实现见 ``robots/libero/``。
 
 接入原则
 --------
 
-- **复用 RPent 公共抽象。** Env、VLA、运行时和 Memory 优先复用已有组件，例如 ``BaseEnvClient``、``BaseEnvFacade``、``BaseVLAClient``、 ``BaseVLAFacade`` 和 ``MemoryManager``。
+- **复用 RPent 公共抽象。** Env、VLA、运行时和 Memory 优先复用已有组件，例如 ``BaseEnvClient``、``BaseEnvFacade``、``BaseVLAClient``、``BaseVLAFacade`` 和 ``MemoryManager``。
 - **优先复用 RLinf 的 Env 或 VLA。** 如果 RLinf 已有对应实现，RPent 尽量只增加必要的适配层。
 - **尽量和现有机器人接入方式保持一致。** ``RobotSpec``、Prompt、Toolkit 和运行时尽量参考已有实现，不为单个机器人引入新的公共机制。
 - **无法复用时说明原因。** 如果 RPent 或 RLinf 已有相关 Env / VLA 但无法复用，请在 PR 描述中说明或提交 issue，帮助改进现有抽象。
@@ -83,7 +83,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
    * - ``dependencies``
      - 仅限本机器人独有的 Python 依赖；多个组件共用的依赖应放到 ``components/infra/`` 下的基础设施组件中。
    * - ``imports``
-     - 只有本机器人直接复用另一个机器人的代码时填写对方名称，且两者之一须在 ``requires`` 中声明对方以确保一同安装。工具包与模型服务通过契约解耦，不互相 import。
+     - 只有本机器人直接复用另一个机器人的代码时填写对方名称，且两者之一须在 ``requires`` 中声明对方以确保一同安装。工具集与模型服务通过契约解耦，不互相 import。
 
 ``__init__.py`` 是包入口，不能在导入时加载重依赖。CLI 参数解析（``rpent --robot <name> --help``）、组件导入检查（``rpent-install doctor``）和布局检查导入 ``robots.<name>`` 时，不得提前拉起可选的仿真环境或模型依赖。通过 ``__getattr__`` 暴露工厂：
 
@@ -325,8 +325,8 @@ toolkit 模块通常包含四部分：
 建议遵循的约定
 --------------
 
-- ``output_dir`` 是 runner 为单次运行创建的工作目录。环境观测由 ``EnvState`` 管理；调用方只使用逻辑基础文件名，不自行拼接存储路径。 transcript 等运行管理输出与环境工件共享该目录。
-- 工具提供 ``name``、``description`` 和 ``input_schema``，由各 planner 转换成对应模型接口的格式。
+- ``output_dir`` 是 runner 为单次运行创建的工作目录。环境观测由 ``EnvState`` 管理；调用方只使用逻辑基础文件名，不自行拼接存储路径。transcript 等运行管理输出与环境工件共享该目录。
+- 工具提供 ``name``、``description`` 和 ``input_schema``，由各规划器转换成对应模型接口的格式。
 - 环境侧的返回值必须可 pickle，且不包含 torch 对象。
 - 每个原语工具执行后要 dump 一次新的状态快照，这样下一次 ``view_env_state`` 看到的是动作后的世界。
 - ``dump_state`` 是 Agent 获取环境状态的唯一数据来源；任何新的模态（例如触觉、力）都通过它提供。
@@ -338,11 +338,11 @@ toolkit 模块通常包含四部分：
 
 机器人特有的 CLI 参数通过两个钩子接入 ``rpent/cli/main.py`` 的解析流程，并参与最终的 argparse 解析：
 
-**``_add_cli_args(parser, use_dashboard) -> None``。** 将机器人参数注册到 main.py 已创建的共享 parser。``use_dashboard`` 决定原本必填的参数是否保持可选。每个 Dashboard TaskRun 会在 ``parse_config`` 调用前，由机器人 Dashboard spec 定义的任务命令提供其声明的字段。main.py 会在 ``parser.parse_args()`` 之前调用该钩子，因此 argparse 的 usage 和错误信息也会包含机器人参数。
+``_add_cli_args(parser, use_dashboard) -> None``：将机器人参数注册到 main.py 已创建的共享 parser。``use_dashboard`` 决定原本必填的参数是否保持可选。每个 Dashboard TaskRun 会在 ``parse_config`` 调用前，由机器人 Dashboard spec 定义的任务命令提供其声明的字段。main.py 会在 ``parser.parse_args()`` 之前调用该钩子，因此 argparse 的 usage 和错误信息也会包含机器人参数。
 
-**``_parse_config(args) -> RunConfig``。** 普通 CLI 模式下，该钩子在 ``parser.parse_args()`` 后调用；Dashboard 模式下，每个 TaskRun 会先把请求字段写入任务参数，再调用该钩子。该钩子校验这些字段并返回 :class:`~rpent.robots.RunConfig`：
+``_parse_config(args) -> RunConfig``：普通 CLI 模式下，该钩子在 ``parser.parse_args()`` 后调用；Dashboard 模式下，每个 TaskRun 会先把请求字段写入任务参数，再调用该钩子。该钩子校验这些字段并返回 :class:`~rpent.robots.RunConfig`：
 
-- ``recipe_tag`` —— 单次运行的机器人标签，用于 recipe 路径、planner CLI 输出文件和 transcript 中的 ``recipe_tag`` 字段（LIBERO 使用 ``f"{suite.replace('libero_', '')}_t{task}_s{seed}"``）。
+- ``recipe_tag`` —— 单次运行的机器人标签，用于 recipe 路径、规划器 CLI 输出文件和 transcript 中的 ``recipe_tag`` 字段（LIBERO 使用 ``f"{suite.replace('libero_', '')}_t{task}_s{seed}"``）。
 - ``output_dir`` —— 单次运行的临时目录路径。main.py 随后调用 ``init_output_dir`` 创建目录并配置日志。
 - ``prompt_vars`` —— 传给 ``PromptBundle.render`` 的字典，通常包含运行标识和 prompt 引用的其他变量。
 - ``task_desc`` —— 机器人特定的任务标识字典，会原样写入 transcript JSON 记录（LIBERO 使用 ``{"suite": ..., "task": ..., "seed": ...}``）。

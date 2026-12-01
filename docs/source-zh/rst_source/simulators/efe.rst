@@ -48,7 +48,7 @@ Agent 容器、运行 RPent、记录 Verifier 评分并清理容器。
      - 支持情况与行为
    * - ``standard``
      - 1066
-     - 支持 ``eai-standard/2.2`` 与 ``2.4`` 协议。仿真器在收到 Agent 动作后推进步进。
+     - 支持 ``eai-standard/2.2`` 与 ``2.4`` 协议。仿真环境在收到 Agent 动作后推进步进。
    * - ``standard-realtime``
      - 84
      - 不支持（使用 ``eai-standard/2.3`` 或 ``eai-standard-realtime/1.0`` 协议）。
@@ -165,9 +165,8 @@ Linux 宿主机前置要求：
        ├── agent/
        │   ├── setup/           # 容器内 Agent 安装日志
        │   └── rpent/           # 对应容器内 /logs/agent/rpent/
-       │       ├── run.json          # 运行清单、环境快照与统一判定
-       │       ├── transcript.json   # CLI 对话与规划器统计
-       │       ├── efe-result.json   # EFE 指标、判定字段与收尾结果
+       │       ├── transcript_*.json # CLI 对话与规划器统计
+       │       ├── efe-result.json   # EFE 指标与收尾结果
        │       ├── codex_*.txt       # 规划器对话记录
        │       ├── codex-home/       # 本次 Trial 独立的 CODEX_HOME
        │       └── memory/           # 本次 Trial 的记忆目录
@@ -177,14 +176,14 @@ Linux 宿主机前置要求：
        ├── lock.json
        └── trial.log
 
-若 Trial 中途失败导致缺少 ``result.json``、``run.json`` 或 ``transcript.json``，请先排查 \
+若 Trial 中途失败导致缺少 ``result.json`` 或 ``transcript_*.json``，请先排查 \
 ``trial.log`` 与 ``agent/rpent/run.log``。
 
 成功判定
 ~~~~~~~~
 
 - **任务成功指标**：以 ``<trial_name>/result.json`` 中的 ``verifier_result.rewards.success`` 为准（源自 ``verifier/reward.json``）。支持重试的任务还会记录首次尝试的 ``first_success``，最终得分取最后一次尝试。
-- 规划器调用 ``finish(status="completed")`` 本身不代表任务成功。独立运行 ``rpent --robot efe`` 时遵循 :ref:`cli-exit-codes` 的三态退出码（``0`` 通过、``1`` 失败或报错、``75`` 无判定，如隐藏成功标志的任务）；Harbor 通过 ``run.json`` 识别已正常结束的回合，并照常交由评分程序给出原生得分。
+- 规划器调用 ``finish(status="completed")`` 或 CLI 退出码为 ``0`` 仅代表进程正常结束，不代表任务成功。
 - 规划器用完时间预算时，Trial 仍会评分：适配器把预算耗尽当作正常结束，评分程序照常检查最后一次尝试的最终状态。
 
 批量运行 benchmark
@@ -332,8 +331,8 @@ IK 技能（**Skills**）：
 运行隔离与测量方式
 ------------------
 
-- **Harbor 默认沙箱（``sandbox=read-only``）**：禁止 Shell 写文件或访问网络，确保所有机器人动作均通过 RPent 工具执行并计入 ``efe-result.json`` 的 ``metrics``。
-- **完全放开 Shell（``sandbox=full-access``）**：允许 Shell 脚本直接调用 ``rcb_client`` 绕过 RPent 工具与统计，结果不可与 ``read-only`` 运行直接对比。
+- **Harbor 默认沙箱**\ （``sandbox=read-only``）：禁止 Shell 写文件或访问网络，确保所有机器人动作均通过 RPent 工具执行并计入 ``efe-result.json`` 的 ``metrics``。
+- **完全放开 Shell**\ （``sandbox=full-access``）：允许 Shell 脚本直接调用 ``rcb_client`` 绕过 RPent 工具与统计，结果不可与 ``read-only`` 运行直接对比。
 - 使用通用 CLI 手动复现 Harbor 默认配置时，需显式传入 ``--planner codex --codex-sandbox read-only``。
 
 复现一次评测

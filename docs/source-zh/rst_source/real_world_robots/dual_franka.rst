@@ -95,11 +95,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
    python robots/dual_franka/calibration/raw_camera_service.py \
      --base-serial BASE_SERIAL --d455-serial D455_SERIAL
 
-将 ChArUco 板固定在右臂末端，相机保持不动。默认板为 6×8 格、格边长 25 mm、
-标记边长 18 mm、DICT_4X4_100、非 legacy 布局。其他板可通过
-``--squares-x``、``--squares-y``、``--square-m``、``--marker-m`` 和
-``--dictionary`` 配置，长度单位为米。
-请实测打印后的格边长，确保与配置一致。
+将 ChArUco 板固定在右臂末端，相机保持不动。默认板为 6×8 格、格边长 25 mm、标记边长 18 mm、DICT_4X4_100、非 legacy 布局。其他板可通过 ``--squares-x``、``--squares-y``、``--square-m``、``--marker-m`` 和 ``--dictionary`` 配置，长度单位为米。请实测打印后的格边长，确保与配置一致。
 
 在同一相机节点另开终端，激活上一步选用的环境后运行：
 
@@ -141,7 +137,7 @@ D455 使用同样步骤，将会话目录和输出文件改为 ``d455-to-right``
 
 **4. 配置 RPent**
 
-在自己的 robot config 中填写经过验证的 YAML 路径：
+在你的机器人配置文件中填写经过验证的 YAML 路径：
 
 .. code-block:: yaml
 
@@ -150,8 +146,7 @@ D455 使用同样步骤，将会话目录和输出文件改为 ``d455-to-right``
        base_camera: /absolute/path/to/base_to_right.yaml
        d455_camera: /absolute/path/to/d455_to_right.yaml
 
-通过下文的 ``--robot-config`` 加载配置。
-保留并核对 ``perception.base_frames`` 和定位边界；本工具不会自动标定左右基座关系。
+通过下文的 ``--robot-config`` 加载配置。保留并核对 ``perception.base_frames`` 和定位边界；本工具不会自动标定左右基座关系。
 
 腕部投影为可选功能。默认的 Lumos 观测相机不会自动启用 RGBD 投影，选择腕部锚点前须先完成以下配置：
 
@@ -335,8 +330,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 * ``reset``：等待操作员回复 ``done`` 后，在同一环境中复位双臂；回复 ``abort`` 则不执行复位。
 * ``quit``：退出控制台。
 
-启动时不会自动回位。运行中按 ``Ctrl+C`` 或创建日志目录下的 ``STOP`` 文件可停止；正在执行的 RPC 仍可能完成，这不是硬件急停。
-输入和预测保存为 JSON/NPZ。如果提示执行状态不确定，请检查现场后重启会话。
+启动时不会自动回位。运行中按 ``Ctrl+C`` 或创建日志目录下的 ``STOP`` 文件可停止；正在执行的 RPC 仍可能完成，这不是硬件急停。输入和预测保存为 JSON/NPZ。如果提示执行状态不确定，请检查现场后重启会话。
 
 每块动作步数自动从 VLA 服务读取，也可用 ``--expected-action-steps`` 显式指定。
 
@@ -369,7 +363,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 
 每次运行使用新的 ``--output-dir``。重点查看：
 
-* ``transcript.json``：规划器消息、工具调用与结束结果。
+* ``transcript_*.json``：规划器消息、工具调用与结束结果。
 * ``run.log`` 及各组件 ``*_server.log``：运行或启动错误。
 * ``states.json`` 及其引用的图像、深度和机器人状态文件：每步执行后的观测证据。
 * ``operator_events.json``：复位确认与人工判定。
@@ -379,7 +373,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 工具与状态产物
 --------------
 
-双臂 Franka 扩展提供 ``view_env_state``、``view_camera_meta``、 ``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``。每次解析式运动只会作用于一条臂（``left`` 或 ``right``）。所有会改变环境状态的工具都会在 RPent 统一的 ``EnvState`` 中保存每条臂的状态以及同步的 left-wrist、base 和 right-wrist 图像。
+双臂 Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``。每次解析式运动只会作用于一条臂（``left`` 或 ``right``）。所有会改变环境状态的工具都会在 RPent 统一的 ``EnvState`` 中保存每条臂的状态以及同步的 left-wrist、base 和 right-wrist 图像。
 
 探索模式（人工复位与判定）
 --------------------------
@@ -397,7 +391,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 
 ``sessions/session_<NNN>/`` 保存相机和机器人状态，``exploration.json`` 记录尝试边界，``operator_events.json`` 记录人工反馈。失败尝试的记录会保留，工作笔记位于 ``<memory-dir>/_internal/inbox/<recipe_tag>/wip/``。
 
-默认启用 memory 合并。正常结束后合并合法的 ``global`` / ``task-family`` 草稿，包括失败尝试的经验；成功时还将完整的 audit/recipe 文件对保存到 ``task-specific``。使用 ``--no-auto-merge-memory`` 可保留记录而不合并。运行错误、中止、切换任务或关闭 Dashboard 会话时不合并。记忆目录说明见 :doc:`../guides/memory`。
+默认启用记忆合并。正常结束后合并合法的 ``global`` / ``task-family`` 草稿，包括失败尝试的经验；成功时还将完整的 audit/recipe 文件对保存到 ``task-specific``。使用 ``--no-auto-merge-memory`` 可保留记录而不合并。运行错误、中止、切换任务或关闭 Dashboard 会话时不合并。记忆目录说明见 :doc:`../guides/memory`。
 
 探索命令
 ~~~~~~~~
@@ -414,9 +408,4 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 Flash 回放
 ----------
 
-双臂使用共享的 :ref:`Franka Flash 流程 <franka-flash>`。以下以任务 ``0`` 为例；其他任务应同时替换生成和回放参数中的任务编号。生成任务卡时使用
-``--robot dual_franka --task dual_franka_t0``，回放时使用
-``--robot dual_franka --planner flash --task-id 0``，并提供双臂任务卡及配置。
-平移标注使用具有深度和有效标定的 ``base``、``d455``、``left_wrist`` 或
-``right_wrist`` 相机。移动原语通过 ``arm: left`` 或 ``arm: right`` 指定机械臂；
-左臂工作空间检查会把共享的右基座目标坐标转换到左基座坐标系。
+双臂使用共享的 :ref:`Franka Flash 流程 <franka-flash>`。以下以任务 ``0`` 为例；其他任务应同时替换生成和回放参数中的任务编号。生成任务卡时使用 ``--robot dual_franka --task dual_franka_t0``，回放时使用 ``--robot dual_franka --planner flash --task-id 0``，并提供双臂任务卡及配置。平移标注使用具有深度和有效标定的 ``base``、``d455``、``left_wrist`` 或 ``right_wrist`` 相机。移动原语通过 ``arm: left`` 或 ``arm: right`` 指定机械臂；左臂工作空间检查会把共享的右基座目标坐标转换到左基座坐标系。

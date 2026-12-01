@@ -168,18 +168,14 @@ RLDX-1 需要微调权重和基础模型的支持文件，两项都要下载。�
 查看结果
 ------------
 
-任务是否成功由环境的 ``_check_success()`` 判定，其布尔结果记录在 ``state.success`` 中。规划器调用 ``finish`` 会结束对话，但其中声明的状态不作为评测结果。查看输出目录中的 ``result.json``、``transcript.json`` 和 ``run.log``；服务启动问题分别记录在 ``env_server.log``、``vla_server.log``。
+任务是否成功由环境的 ``_check_success()`` 判定，其布尔结果记录在 ``state.success`` 中。规划器调用 ``finish`` 会结束对话，但其中声明的状态不作为评测结果。查看输出目录中的 ``result.json``、``transcript_*.json`` 和 ``run.log``；服务启动问题分别记录在 ``env_server.log``、``vla_server.log``。
 
 可使用 ``--dashboard`` 观察相机和规划器输出，通用操作见 :doc:`../guides/dashboard`。
 
 任务记忆
 ------------
 
-CLI 与 Dashboard 默认按规划器模型选择 HF 记忆：``gpt-5.5`` 使用
-``robocasa/GPT_5.5_xhigh/``，``gpt-6-astra`` 使用
-``robocasa/GPT_6_astra_high/``；其他模型使用 GPT-5.5 记忆并给出提示。
-HF 默认分支为 ``main``。记忆选择不会改变模型的推理档位。
-可用 ``--memory-version`` 显式选择：
+CLI 与 Dashboard 默认按规划器模型选择 HF 记忆：``gpt-5.5`` 使用 ``robocasa/GPT_5.5_xhigh/``，``gpt-6-astra`` 使用 ``robocasa/GPT_6_astra_high/``；其他模型使用 GPT-5.5 记忆并给出提示。HF 默认分支为 ``main``。记忆选择不会改变模型的推理档位。可用 ``--memory-version`` 显式选择：
 
 .. code-block:: bash
 
@@ -351,9 +347,9 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
 
    Seen/Unseen 指任务是否出现在预训练数据中；target 厨房场景是独立的保留场景划分，详见 `RoboCasa 数据定义 <https://robocasa.ai/docs/build/html/datasets/datasets_overview.html>`_。50 个任务分三组：
 
-   - **Atomic (18)** —— 开合、搬运等单项操作任务： ``CloseBlenderLid``、 ``CloseFridge``、``CloseToasterOvenDoor``、``CoffeeSetupMug``、 ``NavigateKitchen``、``OpenCabinet``、``OpenDrawer``、 ``OpenStandMixerHead``、``PickPlaceCounterToCabinet``、 ``PickPlaceCounterToStove``、``PickPlaceDrawerToCounter``、 ``PickPlaceSinkToCounter``、``PickPlaceToasterToCounter``、 ``SlideDishwasherRack``、``TurnOffStove``、``TurnOnElectricKettle``、 ``TurnOnMicrowave``、``TurnOnSinkFaucet``。
-   - **Composite seen (16)** —— 预训练数据中出现过的组合任务： ``ScrubCuttingBoard``、``StackBowlsCabinet``、``WashLettuce``、 ``RinseSinkBasin``、``PreSoakPan``、``StirVegetables``、 ``LoadDishwasher``、``SteamInMicrowave``、``SetUpCuttingStation``、 ``GetToastedBread``、``DeliverStraw``、``KettleBoiling``、 ``PrepareCoffee``、``StoreLeftoversInBowl``、``SearingMeat``、 ``PackIdenticalLunches``。
-   - **Composite unseen (16)** —— 预训练数据中未出现过的组合任务： ``ArrangeBreadBasket``、``ArrangeTea``、 ``BreadSelection``、``CategorizeCondiments``、 ``CuttingToolSelection``、``GarnishPancake``、``GatherTableware``、 ``HeatKebabSandwich``、``MakeIceLemonade``、``PanTransfer``、 ``PortionHotDogs``、``RecycleBottlesByType``、 ``SeparateFreezerRack``、``WaffleReheat``、``WashFruitColander``、 ``WeighIngredients``。
+   - **Atomic (18)** —— 开合、搬运等单项操作任务：``CloseBlenderLid``、``CloseFridge``、``CloseToasterOvenDoor``、``CoffeeSetupMug``、``NavigateKitchen``、``OpenCabinet``、``OpenDrawer``、``OpenStandMixerHead``、``PickPlaceCounterToCabinet``、``PickPlaceCounterToStove``、``PickPlaceDrawerToCounter``、``PickPlaceSinkToCounter``、``PickPlaceToasterToCounter``、``SlideDishwasherRack``、``TurnOffStove``、``TurnOnElectricKettle``、``TurnOnMicrowave``、``TurnOnSinkFaucet``。
+   - **Composite seen (16)** —— 预训练数据中出现过的组合任务：``ScrubCuttingBoard``、``StackBowlsCabinet``、``WashLettuce``、``RinseSinkBasin``、``PreSoakPan``、``StirVegetables``、``LoadDishwasher``、``SteamInMicrowave``、``SetUpCuttingStation``、``GetToastedBread``、``DeliverStraw``、``KettleBoiling``、``PrepareCoffee``、``StoreLeftoversInBowl``、``SearingMeat``、``PackIdenticalLunches``。
+   - **Composite unseen (16)** —— 预训练数据中未出现过的组合任务：``ArrangeBreadBasket``、``ArrangeTea``、``BreadSelection``、``CategorizeCondiments``、``CuttingToolSelection``、``GarnishPancake``、``GatherTableware``、``HeatKebabSandwich``、``MakeIceLemonade``、``PanTransfer``、``PortionHotDogs``、``RecycleBottlesByType``、``SeparateFreezerRack``、``WaffleReheat``、``WashFruitColander``、``WeighIngredients``。
 
    任选一个传给 ``--task-name`` 即可。RoboCasa 完整目录更大，参见 `RoboCasa <https://robocasa.ai>`_ 上游。
 

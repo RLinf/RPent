@@ -8,7 +8,7 @@ LIBERO
 
    LIBERO 基准概览。图片来源：`LIBERO 项目 <https://libero-project.github.io/>`_。
 
-使用 RPent 在 `LIBERO <https://libero-project.github.io/>`_ 中运行桌面操作任务，并复现 LIBERO-PRO 实验。仿真器基于 MuJoCo/robosuite，RPent 支持 ``standard``、``pro`` 和 ``plus`` 三种版本，默认动作模型为 Pi0.5。
+使用 RPent 在 `LIBERO <https://libero-project.github.io/>`_ 中运行桌面操作任务，并复现 LIBERO-PRO 实验。仿真环境基于 MuJoCo/robosuite，RPent 支持 ``standard``、``pro`` 和 ``plus`` 三种版本，默认动作模型为 Pi0.5。
 
 .. _libero-overview:
 
@@ -86,13 +86,9 @@ LIBERO
    * - 动作
      - 规划器调用 Pi0.5 工具，或 ``move_to``、``set_gripper`` 等动作原语，由工具执行环境动作。
    * - 奖励与成功判定
-     - 任务成功以环境的原生 ``terminated`` 标志为准。评测模式下规划器只能看到 ``episode_over``；达到步数上限或规划器调用 ``finish`` 均不代表成功。
+     - 以最终环境状态的顶层 ``terminated`` 判定成功。达到步数上限或规划器调用 ``finish`` 均不代表成功。
    * - 任务指令
      - 任务指令来自所选套件、任务及当前环境。
-
-评测模式下，规划器看不到基准判定。``view_env_state`` 与所有有状态工具只暴露 ``episode_over``\ （涵盖任务完成与步数上限截断），省略 ``terminated``、``truncated`` 及各类成功标志（包括步骤日志中的嵌套副本）。``pi0_pick`` 上报 ``grasp_detected`` 而非成功标志。
-
-运行器在内部步骤记录中保留完整判定，因此动作序列、指标以及写入 ``run.json`` 和 ``transcript.json`` 的运行判定不受影响。探索模式保留规划器视角下的 ``terminated``，便于判断哪些回合已解决。
 
 安装与资源准备
 --------------
@@ -186,7 +182,7 @@ SAM3 配置
 WAM 评测
 ~~~~~~~~
 
-按 :doc:`../development/add_action_model` 准备 worker，保留上面的仿真器和 SAM3 配置。WAM 不需要 Pi0.5 权重。Cosmos 在端口 8116 启动后：
+按 :doc:`../development/add_action_model` 准备 worker，保留上面的仿真环境和 SAM3 配置。WAM 不需要 Pi0.5 权重。Cosmos 在端口 8116 启动后：
 
 .. code-block:: bash
 
@@ -204,9 +200,9 @@ WAM 必须启用本地记忆管理器和文件工具，默认目录按后端区�
 查看结果
 ------------
 
-终端会显示服务器启动、规划器对话和工具调用。结束后查看输出目录中的 ``run.json``、``transcript.json``、``episode.mp4`` 和 ``run.log``；默认目录与逐步观测文件见 :ref:`run-output-files`。
+终端会显示服务器启动、规划器对话和工具调用。结束后查看输出目录中的 ``episode.mp4``、``transcript_*.json`` 和 ``run.log``；默认目录与逐步观测文件见 :ref:`run-output-files`。
 
-评测结果请以 ``run.json``\ （``accepted``、``stop_reason``、``failure_category``）或 ``transcript.json``\ （``environment_success``）中的原生判定为准，规划器调用 ``finish`` 只表示结束规划。探索模式下，``view_env_state(step=-1)`` 仍会暴露顶层 ``terminated``。实时观察方法见 :doc:`../guides/dashboard`。
+通过 ``view_env_state(step=-1)`` 查看最终状态，顶层 ``terminated`` 表示环境是否判定成功。规划器调用 ``finish`` 只表示结束规划。实时观察方法见 :doc:`../guides/dashboard`。
 
 .. _libero-exploration:
 
@@ -282,9 +278,9 @@ LIBERO 工具分为物理动作工具和只读工具。
 **只读工具：**
 
 - ``back_project(row, col, ...)`` —— 将图像像素反投影到世界坐标。
-- ``segment(prompt=... / point=..., ...)`` —— 通过 SAM3 对已有图像进行文本或点提示分割。
+- ``segment(prompt=... / point=..., ...)`` —— 使用 SAM3 按文本或点提示分割已有图像。
 - ``view_env_state(step=-1)`` —— 读取已记录的状态和内嵌观测图像；第 0 步为初始状态，``-1`` 表示最新状态。
-- ``view_camera_meta(camera=..., step=-1)`` —— 读取指定步骤的相机元数据； ``-1`` 表示最新状态。
+- ``view_camera_meta(camera=..., step=-1)`` —— 读取指定步骤的相机元数据；``-1`` 表示最新状态。
 - ``finish(status, summary)`` —— 结束当前运行。
 
 这些工具不会推进环境。
@@ -297,10 +293,10 @@ Dashboard
 接入自定义 VLA
 ----------------
 
-如果你有一个与 LIBERO 兼容、但并非 Pi0.5 的 VLA，可以在不修改机器人实现的情况下替换 model client：
+如果要接入其他兼容 LIBERO 的 VLA，无需修改机器人实现，只需替换模型客户端：
 
 1. 写一个新的模型服务，暴露相同的 ``predict`` RPC 契约（HTTP 或 socket 均可）。
 2. 用 ``--am-endpoint [protocol://]host:port`` 指向它。
-3. 如果可用工具需要调整（例如将 ``pi0_pick`` 改成 ``mymodel_pick``），相应更新 LIBERO 工具集。
+3. 若需调整可用工具（例如将 ``pi0_pick`` 改为 ``mymodel_pick``），相应更新 LIBERO 工具集。
 
 完整流程见 :doc:`../development/add_primitive`。

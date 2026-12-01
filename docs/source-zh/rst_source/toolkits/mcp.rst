@@ -56,7 +56,7 @@
       rpent --robot libero --mcp-config power.yaml \
         --suite libero_goal_task --task 1 --seed 0 --planner claude_code --tui
 
-任务启动后，RPent 会连接 ``power`` 服务并注册 ``power__read_power_meter``。使用 ``claude_code`` 等 CLI 规划器进入 ``--tui`` 时，输入框默认已填好 LIBERO 任务提示词，先删掉默认内容，再输入 ``Read the power meter``\ （如果改用 ``--planner api``，``--tui`` 会先直接开始运行 LIBERO 任务，等规划器完成一轮回复后再发送 ``Read the power meter``）。规划器会调用 ``power__read_power_meter`` 并收到 ``battery 82%, outlet idle``，调用记录也会写入输出目录的 ``transcript.json``\ （见 :ref:`run-output-files`\ ）。如果使用 Dashboard（见 :ref:`dashboard-usage`\ ），在页面提交任务后同样可以查看工具调用结果。
+任务启动后，RPent 会连接 ``power`` 服务并注册 ``power__read_power_meter``。使用 ``claude_code`` 等 CLI 规划器进入 ``--tui`` 时，输入框默认已填好 LIBERO 任务提示词，先删掉默认内容，再输入 ``Read the power meter``\ （如果改用 ``--planner api``，``--tui`` 会先直接开始运行 LIBERO 任务，等规划器完成一轮回复后再发送 ``Read the power meter``）。规划器会调用 ``power__read_power_meter`` 并收到 ``battery 82%, outlet idle``，调用记录也会写入输出目录的 ``transcript_*.json``\ （见 :ref:`run-output-files`\ ）。如果使用 Dashboard（见 :ref:`dashboard-usage`\ ），在页面提交任务后同样可以查看工具调用结果。
 
 如果服务连不上，或配置了服务端不存在的工具，RPent 会在规划开始前退出，并在终端和 ``run.log`` 中输出错误原因；如果是工具名不匹配，还会列出服务端实际提供的工具。
 
@@ -141,13 +141,13 @@
 
 .. dropdown:: 配置合并与会话限制
 
-   - **配置合并：** 如果所用机器人自带默认 MCP 配置，会与 ``--mcp-config`` 合并，服务名不能重复。
-   - **无状态会话与静态发现：** 每次调用都会建立新的无状态 MCP 会话，不会跨调用保留服务端会话状态。RPent 仅开放启动时发现的 MCP 工具，不转发 Resources、Prompts 或动态的 ``tools/list_changed`` 通知。
+   - **配置合并**：如果所用机器人自带默认 MCP 配置，会与 ``--mcp-config`` 合并，服务名不能重复。
+   - **无状态会话与静态发现**：每次调用都会建立新的无状态 MCP 会话，不会跨调用保留服务端会话状态。RPent 仅开放启动时发现的 MCP 工具，不转发 Resources、Prompts 或动态的 ``tools/list_changed`` 通知。
 
 .. dropdown:: 取消、内容限制与脱敏
 
-   - **取消机制：** 取消任务或中断 Dashboard 运行时，正在执行的 MCP 调用会立即中止，不会等待远端执行结束。
-   - **内容转发与大小上限：** 文本、结构化 JSON 和 ``image/png`` 图像块会转发给模型，其中文本和结构化 JSON 超过 60,000 字节会自动截断；其他媒体或资源块只保留元数据，启用 ``--no-images``\ （仅 ``api``）时同样会省略外部 PNG 图像。
-   - **凭据处理与脱敏：** 请求头中的凭据仅保留在 RPent 进程内，不会出现在任何子进程命令行中；写入 ``task.json`` 和 Dashboard 任务记录时，请求头取值以及 URL 中的查询参数与锚点都会自动脱敏。
+   - **取消机制**：取消任务或中断 Dashboard 运行时，正在执行的 MCP 调用会立即中止，不会等待远端执行结束。
+   - **内容转发与大小上限**：文本、结构化 JSON 和 ``image/png`` 图像块会转发给模型，其中文本和结构化 JSON 超过 60,000 字节会自动截断；其他媒体或资源块只保留元数据，启用 ``--no-images``\ （仅 ``api``）时同样会省略外部 PNG 图像。
+   - **凭据处理与脱敏**：请求头中的凭据仅保留在 RPent 进程内，不会出现在任何子进程命令行中；写入 ``task.json`` 和 Dashboard 任务记录时，请求头取值以及 URL 中的查询参数与锚点都会自动脱敏。
 
 如需在机器人接入代码中显式控制 MCP 工具注册，见 :ref:`add-robot-toolkit`。

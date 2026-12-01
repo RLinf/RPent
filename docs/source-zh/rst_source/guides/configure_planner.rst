@@ -17,7 +17,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
      - 环境变量；可用 ``--base-url`` 覆盖地址。
    * - :ref:`claude_code <planner-claude-code>`
      - 使用 Claude Code；支持 Anthropic Messages 兼容服务。
-     - Claude 登录，或 ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_AUTH_TOKEN`` / ``ANTHROPIC_BASE_URL``。
+     - Claude 登录，或 ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``。
    * - :ref:`codex <planner-codex>`
      - 使用 Codex；支持 OpenAI Responses 兼容服务。
      - Codex 登录，或 ``CODEX_API_KEY`` / ``CODEX_BASE_URL``。
@@ -90,7 +90,7 @@ API 规划器（直接调用模型 API）
 Claude Code 规划器
 ------------------------
 
-RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配置 Claude 登录、``ANTHROPIC_API_KEY`` 或 ``ANTHROPIC_AUTH_TOKEN``，再运行：
+RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配置 Claude 登录或 ``ANTHROPIC_API_KEY``，再运行：
 
 .. code-block:: bash
 
@@ -295,19 +295,19 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    :widths: 20 40 40
 
    * - 规划器
-     - 指令与 skills
+     - 指令与 skill
      - 可用工具
    * - Claude Code
      - 不加载用户和项目的 Claude Code 配置。
      - RPent 工具，以及默认开放的 Bash、Read、Write、Glob、Grep。
    * - Codex
-     - 不加载项目开发指令，并禁用 RPent 仓库中的 skills。
+     - 不加载项目开发指令，并禁用 RPent 仓库中的 skill。
      - RPent 工具和 Codex 原生工具；原生工具的权限受 ``--codex-sandbox`` 限制。
    * - Gemini CLI
-     - 不加载项目开发指令，禁用 skills。
+     - 不加载项目开发指令，禁用 skill。
      - 只开放 RPent 工具，禁用扩展。
    * - OpenCode
-     - 禁用项目配置、Claude Code 配置与外部 skills，保留自身全局配置。
+     - 禁用项目配置、Claude Code 配置与外部 skill，保留自身全局配置。
      - 只开放 RPent 工具，禁用外部插件。
 
 如需添加工具，见 :ref:`external-mcp-servers`；如需让规划器直接提交控制数值，见 :ref:`planner-direct-actions`。

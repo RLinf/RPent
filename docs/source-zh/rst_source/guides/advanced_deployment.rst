@@ -120,7 +120,7 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 
 反复运行任务时，先用下面的命令启动一次 worker，再在每次 RPent 运行时通过 ``--am-endpoint`` 连接。RPent 退出后模型服务继续运行，使用结束后需单独停止。也可以使用后面的单次运行示例，让 RPent 自动启动和停止 worker。
 
-先准备官方模型环境、checkpoint 和辅助文件，并安装 RPent 运行时依赖；``PYTHONPATH`` 只让该环境能导入当前代码，不会安装依赖。仿真器保留在 RPent 环境中。在已准备好的 Cosmos 源码目录启动：
+先准备官方模型环境、checkpoint 和辅助文件，并安装 RPent 运行时依赖；``PYTHONPATH`` 只让该环境能导入当前代码，不会安装依赖。仿真环境保留在 RPent 环境中。在已准备好的 Cosmos 源码目录启动：
 
 .. code-block:: bash
 
@@ -203,7 +203,7 @@ Cosmos3 需要转换为 Diffusers 组件格式的任务训练 checkpoint，并�
 连接已有服务运行任务
 ~~~~~~~~~~~~~~~~~~~~
 
-准备好平台资产和规划器凭据后，在 RPent 仿真器环境中运行下面任一示例（前置配置见 :doc:`../simulators/libero`）：
+准备好平台资产和规划器凭据后，在 RPent 仿真环境中运行下面任一示例（前置配置见 :doc:`../simulators/libero`）：
 
 .. code-block:: bash
 
@@ -222,7 +222,7 @@ Cosmos3 需要转换为 Diffusers 组件格式的任务训练 checkpoint，并�
      --am-backend cosmos3 --am-endpoint http://127.0.0.1:8118 \
      --memory-profile local --planner api --model openai:gpt-5.5
 
-之后修改 task 或 suite 即可继续使用兼容的 worker。模型路径和推理选项在部署服务时配置，无需在每次任务命令中重复填写。规划器模型可换成你已配置的供应商支持的模型。RoboTwin 的任务命令见 :doc:`../simulators/robotwin`。
+之后修改任务或套件即可继续复用兼容的 worker。模型路径和推理选项在部署服务时配置，无需在每次任务命令中重复填写。规划器模型可换成你已配置的供应商支持的模型。RoboTwin 的任务命令见 :doc:`../simulators/robotwin`。
 
 由 RPent 在每次运行时启动服务
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -261,7 +261,7 @@ Cosmos3 需要 ``--cosmos3-config`` 和 ``--cosmos3-sglang-endpoint``；该方�
 
    export PYTHONPATH=/path/to/rlinf:$PYTHONPATH
 
-由 RPent 自动拉起的 server 无需手动设置：RLinf 源码路径从 ``RPENT_RLINF_ROOT`` （或 ``RLINF_REPO_PATH`` ）解析，默认回退到 RPent 仓库旁边的 ``rlinf`` 目录。解析出的路径不存在也无妨：Python 会忽略无效的 ``PYTHONPATH`` 条目，server 将导入已安装的 ``rlinf`` 包。
+由 RPent 自动拉起的 server 无需手动设置：RLinf 源码路径从 ``RPENT_RLINF_ROOT``\ （或 ``RLINF_REPO_PATH``\ ）解析，默认回退到 RPent 仓库旁边的 ``rlinf`` 目录。解析出的路径不存在也无妨：Python 会忽略无效的 ``PYTHONPATH`` 条目，server 将导入已安装的 ``rlinf`` 包。
 
 .. _libero-parallel-eval:
 
@@ -270,7 +270,7 @@ Cosmos3 需要 ``--cosmos3-config`` 和 ``--cosmos3-sglang-endpoint``；该方�
 
 以下以使用 Pi0.5 VLA 和 SAM3 的 LIBERO 评测为例说明如何并行评测。其他机器人或评测配置可能使用不同的服务和 endpoint。
 
-要对同一个 LIBERO 任务并行运行多次评测，先按照上文的说明各启动一个 Pi0.5 VLA 服务和一个 SAM3 服务。等待两个服务输出 ``RPC server listening on ...`` 后，为每个并发的 ``rpent`` 进程传入相同的 endpoint： ``http://VLA_HOST:VLA_PORT`` 和 ``http://SAM3_HOST:SAM3_PORT``，其中各占位符替换为对应服务的主机地址和端口。
+要对同一个 LIBERO 任务并行运行多次评测，先按照上文的说明各启动一个 Pi0.5 VLA 服务和一个 SAM3 服务。等待两个服务输出 ``RPC server listening on ...`` 后，为每个并发的 ``rpent`` 进程传入相同的 endpoint：``http://VLA_HOST:VLA_PORT`` 和 ``http://SAM3_HOST:SAM3_PORT``，其中各占位符替换为对应服务的主机地址和端口。
 
 如果服务与 RPent 在同一台机器上，host 可以使用 ``127.0.0.1``。这样所有进程会共同访问同一组 VLA 和 SAM3 服务。省略 ``--env-endpoint``，则每个进程会单独启动自己的 ``env_server``，评测环境彼此独立；VLA 和 SAM3 模型只加载一次，无需为每次评测重复启动。
 
