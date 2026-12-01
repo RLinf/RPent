@@ -56,6 +56,7 @@ if TYPE_CHECKING:
 RUNTIME_STATUSES = {"pending", "starting", "ready", "failed"}
 TERMINAL_RUN_STATES = {"succeeded", "failed", "cancelled"}
 _PLANNER_ACTIVITIES = {"starting", "idle", "busy", "ended"}
+_ALREADY_CONSUMED = "Input was already consumed and could not be withdrawn."
 InterruptRequestResult = Literal["accepted", "duplicate", "noop"]
 InputMode = Literal["command_only", "conversation", "disabled"]
 TaskRequest = dict[str, Any]
@@ -234,11 +235,30 @@ class DashboardState:
         self._toolkit: Toolkit | None = None
         self._active_primitive_calls: dict[int, int] = {}
         self._manual_results: list[str] = []
+        self._manual_execution_uncertain = False
+        self._manual_pause_confirmed = False
+        self._refresh_manual_observations = False
+        self._withdraw_queued = False
+        self._message_withdrawals: list[str] = []
         self._explore_paused = False
         self._exploration_message: DashboardMessage | None = None
         self.operator: HumanInTheLoopInput | None = None
         self.operator_verdict: str | None = None
         self.operator_exploration = False
+
+    def configure_planner_control(
+        self, *, refresh_manual_observations: bool, withdraw_queued: bool
+    ) -> None:
+        """Enable capabilities implemented by the active planner driver."""
+        with self._condition:
+            self._refresh_manual_observations = refresh_manual_observations
+            self._withdraw_queued = withdraw_queued
+
+    @property
+    def manual_execution_uncertain(self) -> bool:
+        """Whether a manual action lacks a certain outcome in this task."""
+        with self._lock:
+            return self._manual_execution_uncertain
 
     def operator_changed(self) -> None:
         with self._condition:
@@ -253,6 +273,8 @@ class DashboardState:
             }
 
     def _finish_operator_locked(self, verdict: str) -> None:
+        if self._session_state == "fatal":
+            raise InteractionUnavailableError("Dashboard Session is fatal")
         if self._toolkit is None:
             raise ValueError("no matching active operator task")
         if not self._toolkit.request_direct_verdict(verdict):
@@ -288,12 +310,20 @@ class DashboardState:
                 lambda: self._active_primitive_calls.get(toolkit_key, 0) == 0,
             )
 
-    def _primitives_available_locked(self) -> bool:
+    def _primitives_available_locked(self, *, manual: bool = True) -> bool:
         """Return whether manual primitives are safe at this planner boundary."""
         return (
             self._toolkit is not None
-            and self._session_state != "switch_pending"
+            and self._session_state not in {"switch_pending", "fatal"}
             and self._planner_activity == "idle"
+            and (
+                not manual
+                or not self._refresh_manual_observations
+                or self._manual_pause_confirmed
+            )
+            and not self._interrupt_requested
+            and not self._interrupt_in_flight
+            and not self._manual_execution_uncertain
             and not self._active_primitive_calls
             and not any(m.status == "sending" for m in self._messages)
         )
@@ -336,9 +366,12 @@ class DashboardState:
         self,
         name: str,
         arguments: dict[str, Any],
+        *,
+        generation: int | None = None,
     ) -> ToolResult:
         """Execute one allowlisted primitive through the current Toolkit."""
         with self._condition:
+            self._check_generation_locked(generation)
             toolkit = self._toolkit
             if not self._primitives_available_locked():
                 raise InteractionUnavailableError(
@@ -371,12 +404,16 @@ class DashboardState:
                 self._active_primitive_calls.get(toolkit_key, 0) + 1
             )
         summary = {
+            "source": "dashboard",
+            "execution_certain": False,
             "tool": name,
             "arguments": arguments,
             "outcome": "execution outcome unknown",
         }
+        result_delivered = False
         try:
             result = toolkit.execute_tool(name, arguments)
+            summary["execution_certain"] = not result.execution_uncertain
             raw = result.to_dict()
             log = raw.get("log")
             if isinstance(log, dict) and isinstance(log.get("result"), dict):
@@ -400,6 +437,7 @@ class DashboardState:
             summary["outcome"] = (
                 "returned; consult actual result, not transport success"
             )
+            result_delivered = raw.get("code") != "tool_result_serialization_failed"
             return result
         except Exception as exc:
             summary["error"] = f"{type(exc).__name__}: {exc}"
@@ -407,7 +445,25 @@ class DashboardState:
         finally:
             with self._condition:
                 if self._toolkit is toolkit:
-                    self._manual_results.append(json.dumps(summary, default=str)[:6000])
+                    if not summary["execution_certain"] or not result_delivered:
+                        self._manual_execution_uncertain = True
+                        self.fail_session(
+                            "Manual action execution or result delivery is uncertain."
+                        )
+                    record = json.dumps(summary, default=str)
+                    self._manual_results.append(record[:6000])
+                    if self._refresh_manual_observations:
+                        try:
+                            self.video_path.parent.mkdir(parents=True, exist_ok=True)
+                            with (self.video_path.parent / "manual_actions.jsonl").open(
+                                "a"
+                            ) as log:
+                                log.write(record + "\n")
+                        except OSError as exc:
+                            logger.error(
+                                "Failed to record manual Dashboard action: %s", exc
+                            )
+                            self._last_interaction_error = str(exc)
                 remaining = self._active_primitive_calls[toolkit_key] - 1
                 if remaining:
                     self._active_primitive_calls[toolkit_key] = remaining
@@ -419,6 +475,23 @@ class DashboardState:
     def session_state(self) -> str:
         with self._lock:
             return self._session_state
+
+    @property
+    def shutdown_requested(self) -> bool:
+        """Whether the operator has requested process-level shutdown."""
+        with self._lock:
+            return self._shutdown_requested
+
+    @property
+    def cancellation_requested(self) -> bool:
+        """Whether control requires the current input or observation to stop."""
+        with self._lock:
+            return (
+                self._shutdown_requested
+                or self._interrupt_requested
+                or self._session_state == "switch_pending"
+                or self._planner_activity == "ended"
+            )
 
     @property
     def task_replacement_requested(self) -> bool:
@@ -448,8 +521,11 @@ class DashboardState:
             self._interaction_changed_locked()
 
     def fail_session(self, error: BaseException | str) -> None:
-        """Make a shared-service failure fatal for this in-memory Session."""
+        """Seal an unsafe Session until process exit, preserving its first cause."""
         with self._condition:
+            if self._session_state == "fatal":
+                return
+            self._task_state = "failed"
             self._session_state = "fatal"
             self._error = str(error)
             self._control_error = str(error)
@@ -461,13 +537,14 @@ class DashboardState:
         """Wake the controller so process-level cleanup can proceed."""
         with self._condition:
             self._shutdown_requested = True
+            self._seal_interaction_locked()
             self._interaction_changed_locked()
 
     def continue_exploration(self, *, explicit: bool = False) -> None:
         with self._condition:
             if self._explore_paused and not explicit:
                 return
-            if not self._primitives_available_locked():
+            if not self._primitives_available_locked(manual=False):
                 if explicit:
                     raise InteractionUnavailableError(
                         "Wait for the active Agent/tool to finish or interrupt it first"
@@ -499,6 +576,7 @@ class DashboardState:
                         message_id=f"msg_{uuid.uuid4().hex}",
                         text=message,
                         status="pending",
+                        source="exploration_continuation",
                     )
                     self._exploration_message = queued
                     self._messages.append(queued)
@@ -580,7 +658,10 @@ class DashboardState:
         if request is not None:
             self.request_task(request)
             return request
-        return self._submit_message(text)
+        with self._condition:
+            if isinstance(operator_context, dict):
+                self._check_generation_locked(operator_context.get("generation"))
+            return self._submit_message(text)
 
     def request_task(self, request: TaskRequest) -> None:
         """Atomically record the latest desired TaskRun and close old input."""
@@ -655,7 +736,8 @@ class DashboardState:
             if self._session_state != "switch_pending":
                 return
             if error is not None:
-                self._last_interaction_error = str(error)
+                self.fail_session(error)
+                return
             self._seal_interaction_locked()
             self._interaction_changed_locked()
 
@@ -728,6 +810,10 @@ class DashboardState:
         self._messages_by_id = {}
         self._next_pending_message_index = 0
         self._manual_results = []
+        self._manual_execution_uncertain = False
+        self._manual_pause_confirmed = False
+        self._refresh_manual_observations = self._withdraw_queued = False
+        self._message_withdrawals = []
         self._explore_paused = False
         self._exploration_message = None
         self._last_interaction_error = None
@@ -776,6 +862,8 @@ class DashboardState:
                 return
             changed = self._planner_activity != activity
             self._planner_activity = activity
+            if activity == "busy":
+                self._manual_pause_confirmed = False
             if accepting_input is not None:
                 requested_accepting = bool(accepting_input)
                 if self._task_state in TERMINAL_RUN_STATES:
@@ -788,6 +876,8 @@ class DashboardState:
     def begin_planner_session(self, *, video_path: Path | None = None) -> None:
         """Prepare the current TaskRun for a fresh planner and toolkit."""
         with self._condition:
+            if self._session_state == "fatal":
+                raise InteractionUnavailableError("Dashboard Session is fatal")
             if self._task_state not in {"starting", "running"}:
                 raise InteractionUnavailableError("Dashboard TaskRun is not active")
             if self._session_state == "switch_pending":
@@ -795,6 +885,10 @@ class DashboardState:
                     "Dashboard TaskRun replacement is pending"
                 )
             self._planner_activity = "starting"
+            self._manual_pause_confirmed = False
+            self._refresh_manual_observations = self._withdraw_queued = False
+            self._messages_by_id.clear()
+            self._next_pending_message_index = len(self._messages)
             self._accepting_input = False
             self._interrupt_requested = False
             self._interrupt_in_flight = False
@@ -820,6 +914,7 @@ class DashboardState:
                 message_id=f"msg_{uuid.uuid4().hex}",
                 text=text,
                 status="pending",
+                operator_text=text,
             )
             self._messages.append(message)
             self._messages_by_id[message.message_id] = message
@@ -827,9 +922,15 @@ class DashboardState:
             return replace(message)
 
     def withdraw_message(self, message_id: str) -> DashboardMessage:
-        """Atomically withdraw a message that is still pending."""
+        """Withdraw pending input or request withdrawal before SDK consumption."""
         with self._condition:
             message = self._message_locked(message_id)
+            if message.status == "sending" and message.withdrawable:
+                if not message.withdrawal_requested:
+                    message.withdrawal_requested = True
+                    self._message_withdrawals.append(message_id)
+                    self._interaction_changed_locked()
+                return replace(message)
             if message.status != "pending":
                 raise DashboardMessageConflictError(
                     f"message is {message.status}, not pending"
@@ -839,6 +940,27 @@ class DashboardState:
             self._interaction_changed_locked()
             return replace(message)
 
+    def claim_message_withdrawals(self) -> list[str]:
+        """Take the SDK withdrawal requests for the driver to acknowledge."""
+        with self._condition:
+            claimed, self._message_withdrawals = self._message_withdrawals, []
+            return claimed
+
+    def complete_message_withdrawal(self, message_id: str, *, withdrawn: bool) -> None:
+        """Record the SDK acknowledgement without overriding consumed input."""
+        with self._condition:
+            message = self._messages_by_id.get(message_id)
+            if message is None:
+                return
+            message.withdrawal_requested = not withdrawn and message.status == "sending"
+            message.withdrawable = False
+            if withdrawn and message.status == "sending":
+                message.status = "withdrawn"
+                message.error = None
+            elif not withdrawn and message.status == "sent":
+                message.error = _ALREADY_CONSUMED
+            self._interaction_changed_locked()
+
     def claim_next_pending_message(self) -> DashboardMessage | None:
         """Claim one message so task replacement can stop later sends."""
         with self._condition:
@@ -846,6 +968,8 @@ class DashboardState:
                 self._planner_activity == "ended"
                 or self._session_state == "switch_pending"
                 or self._interrupt_requested
+                or self._interrupt_in_flight
+                or self._manual_execution_uncertain
                 or self._active_primitive_calls
             ):
                 return None
@@ -856,7 +980,70 @@ class DashboardState:
                     break
             else:
                 return None
+            toolkit = self._toolkit
+            refresh = bool(self._manual_results and self._refresh_manual_observations)
+            if refresh:
+                if toolkit is None or self._planner_activity != "idle":
+                    self._next_pending_message_index -= 1
+                    return None
+                self._active_primitive_calls[id(toolkit)] = 1
+            message.status = "sending"
+            message.withdrawable = self._withdraw_queued
+            message.error = None
+        if refresh:
+            try:
+                observation = toolkit.refresh_observation()
+                if observation.execution_uncertain:
+                    self.fail_session(
+                        "Observation refresh reported uncertain execution."
+                    )
+                    return None
+                if observation.is_error:
+                    raise RuntimeError(observation.to_text())
+            except Exception as exc:
+                with self._condition:
+                    message.status = (
+                        "withdrawn"
+                        if message.withdrawal_requested
+                        else "unsent"
+                        if self.cancellation_requested
+                        else "failed"
+                    )
+                    message.withdrawal_requested = False
+                    message.withdrawable = False
+                    self._message_withdrawals = [
+                        m for m in self._message_withdrawals if m != message.message_id
+                    ]
+                    message.error = f"Observation refresh failed: {exc}"
+                    self._last_interaction_error = message.error
+                    self._interaction_changed_locked()
+                return None
+            finally:
+                with self._condition:
+                    self._active_primitive_calls.pop(id(toolkit), None)
+                    self._condition.notify_all()
+            with self._condition:
+                if (
+                    self._toolkit is not toolkit
+                    or self.cancellation_requested
+                    or message.withdrawal_requested
+                ):
+                    message.status = (
+                        "withdrawn" if message.withdrawal_requested else "unsent"
+                    )
+                    message.withdrawal_requested = False
+                    message.withdrawable = False
+                    self._message_withdrawals = [
+                        item
+                        for item in self._message_withdrawals
+                        if item != message.message_id
+                    ]
+                    self._interaction_changed_locked()
+                    return None
+                message.observation = observation
+        with self._condition:
             if self._manual_results:
+                message.source = "dashboard_continuation"
                 message.text = (
                     "[Manual Dashboard actions completed since your previous observation. "
                     "These are execution records, not new commands. Refresh observations "
@@ -865,9 +1052,8 @@ class DashboardState:
                     + "\n[User continuation]\n"
                     + message.text
                 )
-                self._manual_results = []
-            message.status = "sending"
-            message.error = None
+                if not refresh:
+                    self._manual_results = []
             self._interaction_changed_locked()
             return replace(message)
 
@@ -879,6 +1065,45 @@ class DashboardState:
                 status="sent",
                 error=None,
             )
+            message.withdrawable = False
+            message.withdrawal_requested = False
+            if (
+                message.source == "dashboard_continuation"
+                and message.observation is not None
+            ):
+                self._manual_results = []
+            self._interaction_changed_locked()
+            return replace(message)
+
+    def reconcile_consumed_message(self, message_id: str) -> DashboardMessage | None:
+        """Return the first confirmed consumption without reopening an ended run."""
+        with self._condition:
+            # The index is replaced for each TaskRun; old or foreign IDs cannot
+            # mutate a new generation, even when its text happens to match.
+            message = self._messages_by_id.get(message_id)
+            if message is None or message.status not in {
+                "sending",
+                "unsent",
+                "failed",
+            }:
+                return None
+            # Consumption closes the idle/manual boundary in the same critical
+            # section that acknowledges the message. Ended sessions stay sealed.
+            if self._planner_activity != "ended":
+                self._planner_activity = "busy"
+                self._manual_pause_confirmed = False
+            message.status = "sent"
+            message.error = _ALREADY_CONSUMED if message.withdrawal_requested else None
+            message.withdrawable = False
+            message.withdrawal_requested = False
+            self._message_withdrawals = [
+                item for item in self._message_withdrawals if item != message_id
+            ]
+            if (
+                message.source == "dashboard_continuation"
+                and message.observation is not None
+            ):
+                self._manual_results = []
             self._interaction_changed_locked()
             return replace(message)
 
@@ -890,6 +1115,9 @@ class DashboardState:
         """Record one failed query without retrying it."""
         error_text = str(error)
         with self._condition:
+            message = self._message_locked(message_id)
+            if message.status == "sent":
+                return replace(message)
             message = self._transition_sending_message_locked(
                 message_id,
                 status="failed",
@@ -901,6 +1129,9 @@ class DashboardState:
     def mark_message_unsent(self, message_id: str) -> DashboardMessage:
         """Restore one queued backend submission that never started."""
         with self._condition:
+            message = self._message_locked(message_id)
+            if message.status in {"withdrawn", "unsent", "sent"}:
+                return replace(message)
             message = self._transition_sending_message_locked(
                 message_id,
                 status="unsent",
@@ -917,16 +1148,37 @@ class DashboardState:
         ):
             self._exploration_message.status = "withdrawn"
 
-    def request_interrupt(self) -> InterruptRequestResult:
+    def _interrupt_available_locked(self) -> bool:
+        return (
+            self._task_state not in TERMINAL_RUN_STATES
+            and self._planner_activity != "ended"
+            and (
+                self._planner_activity == "busy"
+                or bool(self._active_primitive_calls)
+                or (
+                    self._planner_activity == "idle"
+                    and self._refresh_manual_observations
+                    and not self._manual_pause_confirmed
+                )
+            )
+        )
+
+    def _check_generation_locked(self, generation: int | None) -> None:
+        if generation is not None and generation != self._task_generation:
+            raise InteractionUnavailableError(
+                "The active task changed. Refresh the page and try again."
+            )
+
+    def request_interrupt(
+        self, *, generation: int | None = None
+    ) -> InterruptRequestResult:
         """Record an Esc request without waiting for the planner backend."""
         with self._condition:
+            self._check_generation_locked(generation)
             self._pause_exploration_locked()
             if self._interrupt_requested:
                 return "duplicate"
-            if (
-                self._planner_activity != "busy"
-                or self._task_state in TERMINAL_RUN_STATES
-            ):
+            if not self._interrupt_available_locked():
                 return "noop"
             self._interrupt_requested = True
             self._interrupt_in_flight = False
@@ -949,6 +1201,7 @@ class DashboardState:
                 raise DashboardInteractionError("no interrupt request is in flight")
             self._interrupt_requested = False
             self._interrupt_in_flight = False
+            self._manual_pause_confirmed = error is None
             if error is not None:
                 self._last_interaction_error = str(error)
             else:
@@ -1101,6 +1354,8 @@ class DashboardState:
 
     def _start(self) -> None:
         with self._condition:
+            if self._session_state == "fatal":
+                return
             self._task_state = "running"
             if self._session_state != "switch_pending":
                 self._session_state = "running"
@@ -1119,7 +1374,17 @@ class DashboardState:
                 f"message is {message.status}, not sending"
             )
         message.status = status
-        message.error = error
+        message.error = (
+            _ALREADY_CONSUMED
+            if status == "sent" and message.withdrawal_requested
+            else error
+        )
+        if message.withdrawal_requested:
+            self._message_withdrawals = [
+                m for m in self._message_withdrawals if m != message_id
+            ]
+        message.withdrawable = False
+        message.withdrawal_requested = False
         return message
 
     def _message_locked(self, message_id: str) -> DashboardMessage:
@@ -1135,11 +1400,14 @@ class DashboardState:
         self._accepting_input = False
         self._interrupt_requested = False
         self._interrupt_in_flight = False
+        self._message_withdrawals = []
         for message in self._messages:
             if message.status not in {"pending", "sending"}:
                 continue
             message.status = "unsent"
             message.error = None
+            message.withdrawable = False
+            message.withdrawal_requested = False
 
     def _interaction_changed_locked(self) -> None:
         self._interaction_version += 1
@@ -1154,6 +1422,7 @@ class DashboardState:
             "input_mode": self._input_mode_locked(),
             "planner_activity": self._planner_activity,
             "interrupt_requested": self._interrupt_requested,
+            "interrupt_available": self._interrupt_available_locked(),
             "messages": [message.as_dict() for message in self._messages],
             "last_error": self._last_interaction_error,
         }

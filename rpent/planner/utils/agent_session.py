@@ -121,6 +121,12 @@ class TerminalInteraction:
         message.status = "sent"
         return message
 
+    def reconcile_consumed_message(self, message_id: str) -> DashboardMessage | None:
+        message = self._messages.get(message_id)
+        if message is None or message.status not in {"sending", "failed", "unsent"}:
+            return None
+        return self.mark_message_sent(message_id)
+
     def mark_message_failed(self, message_id: str, error: str) -> DashboardMessage:
         message = self._messages[message_id]
         message.status, message.error = "failed", error

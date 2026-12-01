@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -439,6 +440,195 @@ def test_manual_result_does_not_resume_agent_without_user_message(tmp_path):
     assert "timeout" in state.claim_next_pending_message().text
 
 
+@pytest.mark.parametrize("initial_status", ["sending", "failed"])
+def test_late_consumption_confirmation_stays_closed_and_rejects_old_task_ids(
+    tmp_path, initial_status
+):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.set_planner_activity("idle", accepting_input=True)
+    consumed = state.submit_input("same text across tasks")
+    state.claim_next_pending_message()
+    if initial_status == "failed":
+        state.mark_message_failed(consumed.message_id, "submission ACK lost")
+    queued = state.submit_input("never consumed")
+    state.claim_next_pending_message()
+    state.seal_interaction()
+    confirmed = state.reconcile_consumed_message(consumed.message_id)
+    assert confirmed.text == "same text across tasks"
+    assert state.reconcile_consumed_message(consumed.message_id) is None
+    assert not state.reconcile_consumed_message("foreign-id")
+    messages = state.snapshot()["interaction"]["messages"]
+    assert [message["status"] for message in messages] == ["sent", "unsent"]
+    assert state.planner_activity == "ended"
+    state.complete_task(state="cancelled")
+    _claim_started_task(state, "/rpent-task place 2")
+    state.set_planner_activity("idle", accepting_input=True)
+    current = state.submit_input("same text across tasks")
+    state.claim_next_pending_message()
+    assert not state.reconcile_consumed_message(consumed.message_id)
+    assert not state.reconcile_consumed_message(queued.message_id)
+    assert current.message_id not in {consumed.message_id, queued.message_id}
+    assert state.snapshot()["interaction"]["messages"][0]["status"] == "sending"
+    assert state.planner_activity == "idle"
+
+
+def _confirm_manual_pause(state):
+    state.set_planner_activity("busy", accepting_input=True)
+    assert state.request_interrupt() == "accepted"
+    assert state.claim_interrupt_request()
+    state.complete_interrupt()
+    state.set_planner_activity("idle")
+
+
+def test_manual_resume_refreshes_observation_and_retains_records_until_consumed(
+    tmp_path,
+):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.configure_planner_control(
+        refresh_manual_observations=True, withdraw_queued=True
+    )
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move_to,)
+    toolkit.execute_tool.return_value = ToolResult(data={"executed_steps": 3})
+    toolkit.refresh_observation.return_value = ToolResult(
+        data={"state": "fresh"}, images=[b"png"]
+    )
+    state.bind_toolkit(toolkit)
+    _confirm_manual_pause(state)
+    state.execute_primitive("move_to", {})
+    toolkit.execute_tool.assert_called_once_with("move_to", {})
+    journal = list(tmp_path.rglob("manual_actions.jsonl"))
+    assert len(journal) == 1 and '"source": "dashboard"' in journal[0].read_text()
+    state.submit_input("continue")
+    message = state.claim_next_pending_message()
+    assert message.observation.images == [b"png"]
+    assert message.source == "dashboard_continuation"
+    assert message.operator_text == message.as_dict()["text"] == "continue"
+    assert "observation" not in message.as_dict()
+    assert "operator_text" not in message.as_dict()
+    state.withdraw_message(message.message_id)
+    assert state.claim_message_withdrawals() == [message.message_id]
+    state.complete_message_withdrawal(message.message_id, withdrawn=True)
+    state.submit_input("try again")
+    retry = state.claim_next_pending_message()
+    assert '"executed_steps": 3' in retry.text
+    assert toolkit.refresh_observation.call_count == 2
+    toolkit.get_env_state.assert_not_called()
+    state.mark_message_sent(retry.message_id)
+    state.submit_input("next")
+    assert state.claim_next_pending_message().observation is None
+
+
+def test_failed_refresh_preserves_manual_history_for_an_explicit_retry(tmp_path):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.configure_planner_control(
+        refresh_manual_observations=True, withdraw_queued=True
+    )
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move_to,)
+    toolkit.execute_tool.return_value = ToolResult(data={"executed_steps": 4})
+    toolkit.refresh_observation.side_effect = [
+        RuntimeError("camera offline"),
+        ToolResult(data={"state": "fresh"}),
+    ]
+    state.bind_toolkit(toolkit)
+    _confirm_manual_pause(state)
+    state.execute_primitive("move_to", {})
+    state.submit_input("continue")
+    assert state.claim_next_pending_message() is None
+    snapshot = state.snapshot()["interaction"]
+    assert snapshot["messages"][-1]["status"] == "failed"
+    assert "camera offline" in snapshot["messages"][-1]["error"]
+    assert state.claim_next_pending_message() is None
+    retry = state.submit_input("resume with a fresh observation")
+    message = state.claim_next_pending_message()
+    assert message.message_id == retry.message_id
+    assert '"executed_steps": 4' in message.text
+
+
+@pytest.mark.parametrize("consume_first", [False, True])
+def test_withdrawal_losing_consumption_race_preserves_sent_status(
+    tmp_path, consume_first
+):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.configure_planner_control(
+        refresh_manual_observations=True, withdraw_queued=True
+    )
+    state.set_planner_activity("busy", accepting_input=True)
+    state.submit_input("steer")
+    message = state.claim_next_pending_message()
+    state.withdraw_message(message.message_id)
+    if consume_first:
+        state.reconcile_consumed_message(message.message_id)
+    state.complete_message_withdrawal(message.message_id, withdrawn=False)
+    if not consume_first:
+        assert state.snapshot()["interaction"]["messages"][-1]["error"] is None
+        state.reconcile_consumed_message(message.message_id)
+    observed = state.snapshot()["interaction"]["messages"][-1]
+    assert observed["status"] == "sent"
+    assert "consumed" in observed["error"]
+
+
+def test_submit_failure_clears_withdrawal_and_retains_the_original_error(tmp_path):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.configure_planner_control(
+        refresh_manual_observations=True, withdraw_queued=True
+    )
+    state.set_planner_activity("busy", accepting_input=True)
+    message = state.submit_input("steer")
+    state.claim_next_pending_message()
+    state.withdraw_message(message.message_id)
+    state.mark_message_failed(message.message_id, "runtime refused input")
+    assert state.claim_message_withdrawals() == []
+    state.complete_message_withdrawal(message.message_id, withdrawn=False)
+    observed = state.snapshot()["interaction"]["messages"][-1]
+    assert observed["status"] == "failed"
+    assert observed["error"] == "runtime refused input"
+    assert not observed.get("withdrawal_requested")
+
+
+def test_consumption_evidence_survives_a_later_submit_failure(tmp_path):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.set_planner_activity("idle", accepting_input=True)
+    message = state.submit_input("consume before acknowledgement")
+    state.claim_next_pending_message()
+    assert state.reconcile_consumed_message(message.message_id)
+    state.mark_message_failed(message.message_id, "submission ACK lost")
+    observed = state.snapshot()["interaction"]["messages"][-1]
+    assert observed["status"] == "sent"
+    assert observed.get("error") is None
+
+
+def test_fatal_session_stays_sealed_after_task_completion_and_late_start(tmp_path):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.bind_toolkit(MagicMock(spec=Toolkit))
+    state.set_planner_activity("idle", accepting_input=True)
+    state.request_task({"mode": "place", "seed": 2})
+    state.fail_session("toolkit drain failed")
+    state.complete_task(state="succeeded")
+    state.shared_services_ready()
+    state.emit(RunStartedEvent())
+    state.fail_session("later cleanup error")
+    snapshot = state.snapshot()
+    assert snapshot["session_state"] == "fatal"
+    assert snapshot["state"] == "failed"
+    assert snapshot["error"] == "toolkit drain failed"
+    assert snapshot["pending_task"] is None
+    assert not snapshot["primitives_available"]
+    assert state.wait_for_task(timeout=0) is None
+    with pytest.raises(InteractionUnavailableError, match="fatal"):
+        state.begin_planner_session()
+    with pytest.raises(InteractionUnavailableError, match="fatal"):
+        state.request_task({"mode": "pick", "seed": 3})
+
+
 def test_explore_continuation_queues_at_idle_and_interrupt_pauses(tmp_path):
     state = _ready_state(tmp_path)
     _claim_started_task(state)
@@ -507,3 +697,286 @@ def test_interrupt_withdraws_unsent_automatic_continuation(tmp_path):
     state.continue_exploration()
     state.request_interrupt()
     assert state.claim_next_pending_message() is None
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+@pytest.mark.parametrize("fault", ["execution", "delivery", "exception", "serialized"])
+def test_uncertain_manual_action_seals_task_and_session(tmp_path, refresh, fault):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.configure_planner_control(
+        refresh_manual_observations=refresh, withdraw_queued=refresh
+    )
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move_to,)
+    result = ToolResult(
+        data={"error": "encoding failed", "code": "tool_result_serialization_failed"}
+        if fault == "serialized"
+        else {},
+        execution_uncertain=fault == "execution",
+    )
+    if fault == "delivery":
+        result = MagicMock(spec=ToolResult, execution_uncertain=False)
+        result.to_dict.side_effect = ValueError("result encoding failed")
+    if fault == "exception":
+        toolkit.execute_tool.side_effect = RuntimeError("execution outcome unavailable")
+    else:
+        toolkit.execute_tool.return_value = result
+    state.bind_toolkit(toolkit)
+    _confirm_manual_pause(state)
+
+    if fault in {"execution", "serialized"}:
+        assert state.execute_primitive("move_to", {}) is result
+    else:
+        with pytest.raises((RuntimeError, ValueError)):
+            state.execute_primitive("move_to", {})
+    state.complete_task(state="succeeded")
+    assert state.session_state == "fatal"
+    assert state.planner_activity == "ended"
+    assert not state.snapshot()["primitives_available"]
+    with pytest.raises(InteractionUnavailableError):
+        state.request_task({"mode": "place", "seed": 2})
+
+
+def test_uncertain_refresh_cannot_be_retried_or_replaced(tmp_path):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.configure_planner_control(
+        refresh_manual_observations=True, withdraw_queued=True
+    )
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move_to,)
+    toolkit.execute_tool.return_value = ToolResult(data={"executed_steps": 1})
+    toolkit.refresh_observation.return_value = ToolResult(
+        data={}, execution_uncertain=True
+    )
+    state.bind_toolkit(toolkit)
+    _confirm_manual_pause(state)
+    state.execute_primitive("move_to", {})
+    state.submit_input("continue")
+
+    assert state.claim_next_pending_message() is None
+    assert state.session_state == "fatal"
+    assert state.planner_activity == "ended"
+    assert state.claim_next_pending_message() is None
+    toolkit.refresh_observation.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "command", ["interrupt", "replace", "shutdown", "cancel", "withdraw"]
+)
+@pytest.mark.parametrize("refresh_fails", [False, True])
+def test_control_drains_blocked_refresh_without_submitting_input(
+    tmp_path, command, refresh_fails
+):
+    import threading
+
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.configure_planner_control(
+        refresh_manual_observations=True, withdraw_queued=True
+    )
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.list_tools.return_value = (move_to,)
+    toolkit.execute_tool.return_value = ToolResult(data={"executed_steps": 1})
+    entered, release, exited = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def refresh():
+        entered.set()
+        try:
+            assert release.wait(2), "controller never cancelled the blocked refresh"
+            if refresh_fails:
+                raise RuntimeError("observation cancelled")
+            return ToolResult(data={"state": "fresh"})
+        finally:
+            exited.set()
+
+    def cancel():
+        calls.append("cancel")
+        release.set()
+
+    class Driver:
+        async def submit(self, message):
+            calls.append("submit")
+            return 1
+
+        async def interrupt(self):
+            assert exited.is_set()
+            calls.append("interrupt")
+            return 0
+
+    toolkit.refresh_observation.side_effect = refresh
+    state.bind_toolkit(toolkit)
+    _confirm_manual_pause(state)
+    state.execute_primitive("move_to", {})
+    message = state.submit_input("continue")
+    control = PlannerInteractionControl(
+        interaction=state,
+        cancel_active_and_wait=cancel,
+        resume_calls=lambda: None,
+        emit_user=lambda text: calls.append("user"),
+        emit_initial_user=lambda: None,
+        refresh_manual_observations=True,
+    )
+
+    async def scenario():
+        driver = Driver()
+        completion = asyncio.create_task(control.complete(driver))
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            assert state.snapshot()["interaction"]["interrupt_available"]
+            if command == "interrupt":
+                assert state.request_interrupt() == "accepted"
+            elif command == "replace":
+                state.request_task({"mode": "place", "seed": 2})
+            elif command == "shutdown":
+                state.request_shutdown()
+            elif command == "cancel":
+                control.end()
+                completion.cancel()
+            else:
+                state.withdraw_message(message.message_id)
+                release.set()
+            if command == "cancel":
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(completion, 1)
+            else:
+                await asyncio.wait_for(completion, 1)
+            assert exited.is_set()
+            await control._process(driver)
+        finally:
+            release.set()
+            if not completion.done():
+                await completion
+
+    asyncio.run(scenario())
+    assert "submit" not in calls and "user" not in calls
+    assert ("cancel" in calls) is (command != "withdraw")
+    assert state.snapshot()["interaction"]["messages"][-1]["status"] == (
+        "withdrawn" if command == "withdraw" else "unsent"
+    )
+    toolkit.execute_tool.assert_called_once_with("move_to", {})
+
+
+def test_manual_controls_require_confirmed_pause_when_a_driver_needs_fresh_views(
+    tmp_path,
+):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.configure_planner_control(
+        refresh_manual_observations=True, withdraw_queued=False
+    )
+    state.bind_toolkit(MagicMock(spec=Toolkit))
+    state.set_planner_activity("idle", accepting_input=True)
+    assert not state.snapshot()["primitives_available"]
+    assert state.request_interrupt() == "accepted"
+    assert state.claim_interrupt_request()
+    state.complete_interrupt("pause was refused")
+    assert not state.snapshot()["primitives_available"]
+    _confirm_manual_pause(state)
+    assert state.snapshot()["primitives_available"]
+    state.set_planner_activity("busy")
+    state.set_planner_activity("idle")
+    assert not state.snapshot()["primitives_available"]
+
+
+def test_old_browser_controls_cannot_act_on_a_new_task(tmp_path):
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    old_generation = state.snapshot()["task_generation"]
+    state.complete_task(state="succeeded")
+    _claim_started_task(state, "/rpent-task place 2")
+    state.set_planner_activity("busy", accepting_input=True)
+    with pytest.raises(InteractionUnavailableError, match="active task changed"):
+        state.submit_input(
+            "old message", operator_context={"generation": old_generation}
+        )
+    with pytest.raises(InteractionUnavailableError, match="active task changed"):
+        state.request_interrupt(generation=old_generation)
+    with pytest.raises(InteractionUnavailableError, match="active task changed"):
+        state.execute_primitive("move_to", {}, generation=old_generation)
+    assert not state.snapshot()["interaction"]["messages"]
+    assert not state.snapshot()["interaction"]["interrupt_requested"]
+
+
+@pytest.mark.parametrize("new_turn", [False, True])
+def test_withdrawal_accounts_only_for_the_turn_created_by_that_message(
+    tmp_path, new_turn
+):
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    withdrawn = []
+
+    async def withdraw(message_id):
+        withdrawn.append(message_id)
+        return True
+
+    class Driver:
+        async def submit(self, message):
+            return int(new_turn)
+
+    async def scenario():
+        control = PlannerInteractionControl(
+            interaction=state,
+            cancel_active_and_wait=lambda: None,
+            resume_calls=lambda: None,
+            emit_user=lambda text: pytest.fail(text),
+            emit_initial_user=lambda: None,
+            defer_message_ack=True,
+            submit_while_busy=True,
+            withdraw=withdraw,
+        )
+        driver = Driver()
+        await control.start()
+        if new_turn:
+            await control.complete(driver)
+        message = state.submit_input("wait for the next decision")
+        await control._process(driver)
+        assert state.withdraw_message(message.message_id).withdrawal_requested
+        await control._process(driver)
+        assert withdrawn == [message.message_id]
+        assert state.planner_activity == ("idle" if new_turn else "busy")
+        assert state.snapshot()["interaction"]["messages"][0]["status"] == "withdrawn"
+        control.end()
+
+    asyncio.run(scenario())
+
+
+def test_manual_pause_survives_a_late_turn_completion(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+
+    state = _ready_state(tmp_path)
+    _claim_started_task(state)
+    state.bind_toolkit(MagicMock(spec=Toolkit))
+    control = PlannerInteractionControl(
+        interaction=state,
+        cancel_active_and_wait=lambda: None,
+        resume_calls=lambda: None,
+        emit_user=lambda text: None,
+        emit_initial_user=lambda: None,
+        refresh_manual_observations=True,
+    )
+    driver = AsyncMock()
+    driver.interrupt.return_value = 0
+
+    async def scenario():
+        await control.start()
+        assert state.request_interrupt() == "accepted"
+        await control._process(driver)
+        assert not state.snapshot()["primitives_available"]
+        await control.complete(driver)
+        assert state.snapshot()["primitives_available"]
+        state.submit_input("Continue the task")
+        driver.submit.return_value = 1
+        await control._process(driver)
+        assert not state.snapshot()["primitives_available"]
+
+    asyncio.run(scenario())

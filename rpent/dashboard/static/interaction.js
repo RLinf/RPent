@@ -85,6 +85,7 @@ export function createInteractionController({ copy, select }) {
     snapshot: null,
     submissionInFlight: false,
     interruptInFlight: false,
+    interruptRequest: null,
     withdrawalsInFlight: new Set(),
     requestError: null,
     notice: null,
@@ -101,13 +102,15 @@ export function createInteractionController({ copy, select }) {
 
   function renderPendingMessages(messages) {
     const visible = (Array.isArray(messages) ? messages : []).filter(message =>
-      ["pending", "sending", "failed", "unsent"].includes(message?.status)
+      ["pending", "sending", "failed", "unsent"].includes(message?.status) || Boolean(message?.error)
     );
     const renderKey = JSON.stringify(visible.map(message => [
       message.message_id,
       message.text,
       message.status,
       message.error,
+      message.withdrawable,
+      message.withdrawal_requested,
       state.withdrawalsInFlight.has(message.message_id),
     ]));
     if (renderKey === state.pendingRenderKey) return;
@@ -156,9 +159,10 @@ export function createInteractionController({ copy, select }) {
         button.textContent = copy.withdraw;
         button.setAttribute("aria-label", copy.withdrawMessage(message.text || ""));
         button.disabled =
-          message.status !== "pending"
+          (message.status !== "pending" && !message.withdrawable)
+          || message.withdrawal_requested
           || state.withdrawalsInFlight.has(message.message_id);
-        if (message.status === "pending") {
+        if (message.status === "pending" || message.withdrawable) {
           button.addEventListener("click", () => withdrawMessage(message.message_id));
         }
         item.appendChild(button);
@@ -336,6 +340,7 @@ export function createInteractionController({ copy, select }) {
     state.snapshot = null;
     state.submissionInFlight = false;
     state.interruptInFlight = false;
+    state.interruptRequest = null;
     state.withdrawalsInFlight.clear();
     state.requestError = null;
     state.notice = null;
@@ -356,6 +361,16 @@ export function createInteractionController({ copy, select }) {
     const previous = state.snapshot?.interaction;
     state.snapshot = snapshot;
     const interaction = snapshot.interaction;
+    if (
+      state.interruptRequest
+      && (
+        snapshot.task_generation !== state.interruptRequest.snapshot.task_generation
+        || (!interaction.interrupt_available && interaction.planner_activity !== "busy")
+      )
+    ) {
+      state.interruptInFlight = false;
+      state.interruptRequest = null;
+    }
 
     if (
       previous?.interrupt_requested
@@ -391,6 +406,7 @@ export function createInteractionController({ copy, select }) {
       || state.submissionInFlight
     ) return;
 
+    const generation = state.snapshot.task_generation;
     state.submissionInFlight = true;
     state.requestError = null;
     render();
@@ -405,13 +421,13 @@ export function createInteractionController({ copy, select }) {
           },
         } },
       );
-      if (input.value === draft) input.value = "";
+      if (state.snapshot?.task_generation === generation && input.value === draft) input.value = "";
     } catch (error) {
-      state.requestError = copy.submitFailed(
-        errorText(error) || copy.unknownRequestError
-      );
+      if (state.snapshot?.task_generation === generation) {
+        state.requestError = copy.submitFailed(errorText(error) || copy.unknownRequestError);
+      }
     } finally {
-      state.submissionInFlight = false;
+      if (state.snapshot?.task_generation === generation) state.submissionInFlight = false;
       render();
     }
   }
@@ -424,6 +440,7 @@ export function createInteractionController({ copy, select }) {
       || state.withdrawalsInFlight.has(messageId)
     ) return;
 
+    const generation = state.snapshot.task_generation;
     state.withdrawalsInFlight.add(messageId);
     state.requestError = null;
     render();
@@ -433,9 +450,9 @@ export function createInteractionController({ copy, select }) {
         { method: "DELETE" },
       );
     } catch (error) {
-      state.requestError = copy.withdrawFailed(
-        errorText(error) || copy.unknownRequestError
-      );
+      if (state.snapshot?.task_generation === generation) {
+        state.requestError = copy.withdrawFailed(errorText(error) || copy.unknownRequestError);
+      }
     } finally {
       state.withdrawalsInFlight.delete(messageId);
       render();
@@ -446,22 +463,25 @@ export function createInteractionController({ copy, select }) {
     const interaction = state.snapshot?.interaction;
     if (
       !interaction
-      || interaction.planner_activity !== "busy"
+      || (!interaction.interrupt_available && interaction.planner_activity !== "busy")
       || interaction.interrupt_requested
       || state.interruptInFlight
     ) return;
 
+    const request = { snapshot: state.snapshot };
+    state.interruptRequest = request;
     state.interruptInFlight = true;
     state.requestError = null;
     render();
     try {
       const result = await requestJSON(
         "/api/session/interrupt",
-        { method: "POST" },
+        { method: "POST", body: { generation: request.snapshot.task_generation } },
       );
       if (
         result?.interrupt_requested
-        && state.snapshot?.interaction
+        && state.interruptRequest === request
+        && state.snapshot === request.snapshot
       ) {
         applySnapshot({
           ...state.snapshot,
@@ -472,11 +492,16 @@ export function createInteractionController({ copy, select }) {
         });
       }
     } catch (error) {
-      state.requestError = copy.interruptFailed(
-        errorText(error) || copy.unknownRequestError
-      );
+      if (state.interruptRequest === request) {
+        state.requestError = copy.interruptFailed(
+          errorText(error) || copy.unknownRequestError
+        );
+      }
     } finally {
-      state.interruptInFlight = false;
+      if (state.interruptRequest === request) {
+        state.interruptInFlight = false;
+        state.interruptRequest = null;
+      }
       render();
     }
   }

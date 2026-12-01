@@ -536,6 +536,7 @@ async function executeSelectedPrimitive(event) {
       body: {
         name: primitive.name,
         arguments: argumentsObject,
+        generation: runState.taskGeneration,
       },
     });
     if (epoch === primitiveState.epoch) {

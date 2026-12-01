@@ -212,9 +212,11 @@ class DashboardServer:
             return JSONResponse({"ok": True})
 
         @app.post("/api/session/interrupt")
-        def api_interrupt() -> JSONResponse:
+        def api_interrupt(payload: dict[str, Any] = Body(default={})) -> JSONResponse:
             try:
-                result = self._state.request_interrupt()
+                result = self._state.request_interrupt(
+                    generation=payload.get("generation")
+                )
             except InteractionUnavailableError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=409)
             if result == "noop":
@@ -269,7 +271,9 @@ class DashboardServer:
                     status_code=422,
                 )
             try:
-                tool_result = self._state.execute_primitive(name, arguments)
+                tool_result = self._state.execute_primitive(
+                    name, arguments, generation=payload.get("generation")
+                )
             except InteractionUnavailableError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=409)
             except PrimitiveArgumentError as exc:

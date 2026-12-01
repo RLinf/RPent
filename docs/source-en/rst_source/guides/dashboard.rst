@@ -111,6 +111,15 @@ Esc does not reorder the queue; any earlier queued messages are sent first.
 If interruption fails, no new message is sent until a successful interrupt
 retry. A successful ``finish`` ends the task without sending pending messages.
 
+To take back a message, click **Withdraw** while the button is available.
+Some planners can also withdraw messages from their own queue. Once the
+planner starts using a message, it appears in the conversation.
+
+If manual controls require a pause, press Esc and wait for them to become
+available. After a manual action, the next message carries a fresh observation.
+If Dashboard cannot confirm an action or finish cleanup, it shows the error
+and stops accepting tasks.
+
 ``--dashboard`` cannot be combined with ``--tui`` or
 ``--env-endpoint``. External ``--am-endpoint`` and ``--sam3-endpoint``
 services remain supported. Use ``--dashboard-language zh-cn`` for the

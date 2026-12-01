@@ -286,7 +286,30 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
             state=state, start_shared=lambda: ([], {}), run_task=run_task
         ).run()
         snapshot = state.snapshot()
-        assert snapshot["error"] == expected_error
+        boundary = (
+            stop_info if stop_info is not None else outcome.stats.get("stop_info")
+        )
+        if boundary is not None and any(
+            boundary.get(key) is not True
+            for key in (
+                "execution_certain",
+                "result_delivery_complete",
+                "cleanup_complete",
+            )
+        ):
+            assert state.session_state == "fatal"
+            expected_state = "failed"
+            if planner_error:
+                assert snapshot["error"] == planner_error
+            elif boundary.get("cleanup_complete") is False:
+                assert snapshot["error"] == "Session cleanup could not be confirmed."
+            else:
+                assert (
+                    f"Planner stopped ({reason or 'unknown'}); unconfirmed:"
+                    in snapshot["error"]
+                )
+        else:
+            assert snapshot["error"] == expected_error
         assert snapshot["state"] == expected_state
     assert len(merges) == (1 if expected_state == "succeeded" else 0)
     assert len(solve_calls) == expected_sessions

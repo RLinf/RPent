@@ -185,7 +185,7 @@ def run_dashboard_session(
     )
     try:
         controller.run()
-        if state.session_state == "fatal":
+        if state.session_state == "fatal" and not state.shutdown_requested:
             logger.error(
                 "Dashboard Session is fatal. Still serving at %s; "
                 "press Ctrl+C to stop.",
@@ -475,8 +475,12 @@ def _run_dashboard_task(
         record_failure(exc)
     finally:
         if human_interactive_run and state.operator is not None:
-            state.operator.close()
-            state.operator = None
+            try:
+                state.operator.close()
+            except Exception as exc:
+                record_failure(exc, cleanup=True)
+            finally:
+                state.operator = None
         if recipe_path:
             logger.info("recipe: %s", recipe_path)
         else:
@@ -517,6 +521,32 @@ def _run_dashboard_task(
             cancelled_reason = "task_replaced"
         elif state.task_finalization_cancelled:
             cancelled_reason = "operator"
+    boundary = getattr(result, "stop_info", None)
+    if boundary is None:
+        boundary = stats.get("stop_info")
+    if stop_info and stop_info.get("cleanup_complete") is False:
+        state.fail_session(agent_error or "Session cleanup could not be confirmed.")
+    elif isinstance(boundary, Mapping):
+        unconfirmed = [
+            key
+            for key in (
+                "execution_certain",
+                "result_delivery_complete",
+                "cleanup_complete",
+            )
+            if boundary.get(key) is not True
+        ]
+        if unconfirmed:
+            reason = (
+                boundary.get("reason")
+                or stop_reason
+                or stats.get("stop_reason")
+                or "unknown"
+            )
+            state.fail_session(
+                agent_error
+                or f"Planner stopped ({reason}); unconfirmed: " + ", ".join(unconfirmed)
+            )
     capture_result = (
         PlannerResult(
             error=agent_error, stop_info=stop_info, stop_reason=stop_reason, stats=stats
