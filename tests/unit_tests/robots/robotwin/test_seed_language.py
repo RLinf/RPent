@@ -5,6 +5,12 @@
 # You may obtain a copy of the License at
 #
 #     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
 """Regression tests for RoboTwin exact-seed language initialization."""
 
@@ -25,25 +31,39 @@ class _StubRoboTwinEnv:
         pass
 
 
-for _mod_name, _attrs in (
-    ("rlinf.envs.sim.robotwin.robotwin_env", {"RoboTwinEnv": _StubRoboTwinEnv}),
-    ("robotwin.assets", {"validate_root": lambda *a: None}),
-    ("robotwin.config", {"load_task_config": lambda *a: {}}),
-):
-    if _mod_name not in sys.modules:
+@pytest.fixture
+def robotwin_env_classes(monkeypatch):
+    for name, attrs in (
+        ("rlinf.envs.sim.robotwin.robotwin_env", {"RoboTwinEnv": _StubRoboTwinEnv}),
+        ("robotwin.assets", {"validate_root": lambda *a: None}),
+        ("robotwin.config", {"load_task_config": lambda *a: {}}),
+    ):
         try:
-            importlib.import_module(_mod_name)
+            importlib.import_module(name)
         except ModuleNotFoundError:
-            _stub = ModuleType(_mod_name)
-            _stub.__dict__.update(_attrs)
-            sys.modules[_mod_name] = _stub
-
-rlinf_robotwin = importlib.import_module("rlinf.envs.sim.robotwin.robotwin_env")
-rpent_robotwin = importlib.import_module("components.sim.robotwin.rlinf_env")
-rpent_env_server = importlib.import_module("components.sim.robotwin.env_server")
-RoboTwinEnv = rlinf_robotwin.RoboTwinEnv
-RoboTwinAgentEnv = rpent_robotwin.RoboTwinAgentEnv
-RoboTwinEnvFacade = rpent_env_server.RoboTwinEnvFacade
+            stub = ModuleType(name)
+            stub.__dict__.update(attrs)
+            monkeypatch.setitem(sys.modules, name, stub)
+    for name in (
+        "components.sim.robotwin.rlinf_env",
+        "components.sim.robotwin.env_server",
+    ):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    rlinf_robotwin = importlib.import_module("rlinf.envs.sim.robotwin.robotwin_env")
+    rpent_robotwin = importlib.import_module("components.sim.robotwin.rlinf_env")
+    rpent_env_server = importlib.import_module("components.sim.robotwin.env_server")
+    try:
+        yield (
+            rlinf_robotwin.RoboTwinEnv,
+            rpent_robotwin.RoboTwinAgentEnv,
+            rpent_env_server.RoboTwinEnvFacade,
+        )
+    finally:
+        for name in (
+            "components.sim.robotwin.rlinf_env",
+            "components.sim.robotwin.env_server",
+        ):
+            sys.modules.pop(name, None)
 
 
 class _FakeEnv:
@@ -82,16 +102,19 @@ class _FakeTask:
         self.instruction = instruction
 
 
-def _agent_env(*, initial_env_seeds, num_envs=1):
-    env = RoboTwinAgentEnv.__new__(RoboTwinAgentEnv)
+def _agent_env(agent_cls, *, initial_env_seeds, num_envs=1):
+    env = agent_cls.__new__(agent_cls)
     env.cfg = {"initial_env_seeds": initial_env_seeds}
     env.num_envs = num_envs
     env.seed = 7
     return env
 
 
-def test_requested_seeds_initialize_vector_env_and_language_prewalk():
-    env = _agent_env(initial_env_seeds=[100003, 100007], num_envs=2)
+def test_requested_seeds_initialize_vector_env_and_language_prewalk(
+    robotwin_env_classes,
+):
+    _, agent_cls, _ = robotwin_env_classes
+    env = _agent_env(agent_cls, initial_env_seeds=[100003, 100007], num_envs=2)
 
     env._init_reset_state_ids()
 
@@ -100,19 +123,23 @@ def test_requested_seeds_initialize_vector_env_and_language_prewalk():
     assert env._current_seed_index == 0
 
 
-def test_initial_seed_count_must_match_environment_count():
-    env = _agent_env(initial_env_seeds=[100003], num_envs=2)
+def test_initial_seed_count_must_match_environment_count(robotwin_env_classes):
+    _, agent_cls, _ = robotwin_env_classes
+    env = _agent_env(agent_cls, initial_env_seeds=[100003], num_envs=2)
 
     with pytest.raises(ValueError, match="expected 2, got 1"):
         env._init_reset_state_ids()
 
 
-def test_initialization_falls_back_to_rlinf_without_requested_seeds(monkeypatch):
-    env = _agent_env(initial_env_seeds=None)
+def test_initialization_falls_back_to_rlinf_without_requested_seeds(
+    robotwin_env_classes, monkeypatch
+):
+    base_cls, agent_cls, _ = robotwin_env_classes
+    env = _agent_env(agent_cls, initial_env_seeds=None)
     calls = []
 
     monkeypatch.setattr(
-        RoboTwinEnv,
+        base_cls,
         "_init_reset_state_ids",
         lambda self: calls.append(self),
     )
@@ -122,9 +149,10 @@ def test_initialization_falls_back_to_rlinf_without_requested_seeds(monkeypatch)
     assert calls == [env]
 
 
-def test_standard_evaluation_rebinds_language_from_seed_table():
+def test_standard_evaluation_rebinds_language_from_seed_table(robotwin_env_classes):
+    _, _, facade_cls = robotwin_env_classes
     env = _FakeEnv(actual_seed=100003, instruction="stale prewalk language")
-    facade = RoboTwinEnvFacade(
+    facade = facade_cls(
         env,
         metadata={
             "seed": 100003,
@@ -145,9 +173,10 @@ def test_standard_evaluation_rebinds_language_from_seed_table():
     assert info["instruction_source"] == "evaluation_seed_table"
 
 
-def test_seed_outside_evaluation_table_keeps_native_language():
+def test_seed_outside_evaluation_table_keeps_native_language(robotwin_env_classes):
+    _, _, facade_cls = robotwin_env_classes
     env = _FakeEnv(actual_seed=999999, instruction="native custom language")
-    facade = RoboTwinEnvFacade(
+    facade = facade_cls(
         env,
         metadata={
             "seed": 999999,
@@ -166,7 +195,8 @@ def test_seed_outside_evaluation_table_keeps_native_language():
     assert info["instruction_source"] == "native"
 
 
-def test_rebound_language_updates_all_native_instruction_stores():
+def test_rebound_language_updates_all_native_instruction_stores(robotwin_env_classes):
+    _, agent_cls, _ = robotwin_env_classes
     task = _FakeTask("stale task language")
     sub_env = SimpleNamespace(
         lock=Lock(),
@@ -174,7 +204,7 @@ def test_rebound_language_updates_all_native_instruction_stores():
         args={"instruction": "stale args language"},
         task=task,
     )
-    env = RoboTwinAgentEnv.__new__(RoboTwinAgentEnv)
+    env = agent_cls.__new__(agent_cls)
     env._sub_env = lambda env_id: sub_env
 
     env.set_task_language("published evaluation language")
@@ -185,18 +215,21 @@ def test_rebound_language_updates_all_native_instruction_stores():
 
 
 @pytest.mark.parametrize("left_joints,right_joints", [(6, 6), (7, 4)])
-def test_action_spec_uses_native_robot_layout(left_joints, right_joints):
+def test_action_spec_uses_native_robot_layout(
+    robotwin_env_classes, left_joints, right_joints
+):
+    _, agent_cls, facade_cls = robotwin_env_classes
     robot = SimpleNamespace(
         get_left_arm_jointState=lambda: [0.0] * left_joints + [1.0],
         get_right_arm_jointState=lambda: [0.0] * right_joints + [1.0],
         get_left_ee_pose=lambda: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
         get_right_ee_pose=lambda: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
     )
-    env = RoboTwinAgentEnv.__new__(RoboTwinAgentEnv)
+    env = agent_cls.__new__(agent_cls)
     env.venv = SimpleNamespace(
         envs=[SimpleNamespace(lock=Lock(), task=SimpleNamespace(robot=robot))]
     )
-    specs = RoboTwinEnvFacade(env, metadata={}).get_action_spec()
+    specs = facade_cls(env, metadata={}).get_action_spec()
     assert len(specs["qpos"]["low"]) == left_joints + right_joints + 2
     assert specs["qpos"]["low"][left_joints] == 0.0
     assert specs["qpos"]["high"][-1] == 1.0
@@ -204,7 +237,10 @@ def test_action_spec_uses_native_robot_layout(left_joints, right_joints):
 
 
 @pytest.mark.parametrize("action_type,dimension", [("qpos", 14), ("ee", 16)])
-def test_chunk_reports_each_executed_state_without_rendering(action_type, dimension):
+def test_chunk_reports_each_executed_state_without_rendering(
+    robotwin_env_classes, action_type, dimension
+):
+    _, agent_cls, _ = robotwin_env_classes
     task = SimpleNamespace(take_action_cnt=0, step_lim=3, ep_num=7, eval_success=False)
     task.robot = SimpleNamespace(
         get_left_arm_jointState=lambda: [float(task.take_action_cnt)] * 7,
@@ -215,7 +251,7 @@ def test_chunk_reports_each_executed_state_without_rendering(action_type, dimens
         task.take_action_cnt += 1
 
     task.take_action = take_action
-    env = RoboTwinAgentEnv.__new__(RoboTwinAgentEnv)
+    env = agent_cls.__new__(agent_cls)
     env.record_metrics = False
     env.venv = SimpleNamespace(
         envs=[SimpleNamespace(lock=Lock(), task=task)],
