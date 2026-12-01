@@ -273,28 +273,34 @@ def test_terminal_consumption_is_confirmed_once_despite_late_delivery_errors():
         emit_user=shown.append,
         emit_initial_user=lambda: None,
         defer_message_ack=True,
+        queue_until_complete=True,
     )
     queued = []
 
     class Driver:
         async def submit(self, message):
             queued.append(message)
-            raise OSError("submit acknowledgement lost")
+            if len(queued) == 1:
+                raise OSError("submit acknowledgement lost")
+            return 1
+
+    async def queue_line(text):
+        version = terminal.interaction_version
+        lines.put(text)
+        assert (
+            await asyncio.to_thread(terminal.wait_for_interaction_change, version, 2)
+            > version
+        )
 
     async def scenario():
+        driver = Driver()
         await control.start()
-        version = terminal.interaction_version
         reader = asyncio.create_task(terminal.read_input())
         try:
-            lines.put("inspect the scene")
-            assert (
-                await asyncio.to_thread(
-                    terminal.wait_for_interaction_change, version, 2
-                )
-                != version
-            )
-            await control.complete(Driver())
+            await queue_line("inspect the scene")
+            await control.complete(driver)
             (message,) = queued
+            assert terminal.planner_activity == "idle"
             control.message_discarded(message.message_id)
             control.message_discarded(message.message_id)
             terminal.mark_message_failed(message.message_id, "duplicate error")
@@ -303,12 +309,32 @@ def test_terminal_consumption_is_confirmed_once_despite_late_delivery_errors():
                 "OSError: submit acknowledgement lost",
             )
             assert shown == []
+            await queue_line("move the cup")
+            version = terminal.interaction_version
             control.message_started(message.message_id, message.text)
             control.message_started(message.message_id, message.text)
             control.message_discarded(message.message_id)
             terminal.mark_message_failed(message.message_id, "late driver error")
+            await control._process(driver)
+            assert queued == [message]
+            assert (terminal.planner_activity, terminal.interaction_version) == (
+                "busy",
+                version + 1,
+            )
             assert (message.status, message.error) == ("sent", None)
             assert shown == ["inspect the scene"]
+
+            await control.complete(driver)
+            assert [m.text for m in queued] == ["inspect the scene", "move the cup"]
+            control.end()
+            version = terminal.interaction_version
+            control.message_started(queued[1].message_id, queued[1].text)
+            control.message_started(queued[1].message_id, queued[1].text)
+            assert (terminal.planner_activity, terminal.interaction_version) == (
+                "ended",
+                version,
+            )
+            assert shown == ["inspect the scene", "move the cup"]
         finally:
             control.end()
             await reader

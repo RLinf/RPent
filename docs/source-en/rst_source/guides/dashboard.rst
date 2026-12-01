@@ -107,20 +107,20 @@ position during a task:
    backend turn. Once it has stopped, RPent automatically sends the first
    queued message and continues in the same conversation.
 
-Queued messages are sent in order. If the interrupt fails, leave your message
-in the queue and press Esc again to retry. A successful ``finish`` ends the
-task without sending pending messages.
+Queued messages are sent in order. If the interrupt fails, your message stays
+in the queue. Press Esc in the input box to retry. A successful ``finish`` ends
+the task without sending pending messages.
 
-To cancel a message that is still in the Dashboard queue, click **Withdraw**
-beside it.
+With these four planners, click **Withdraw** beside a message to cancel it
+while it is still in the Dashboard queue. With ``api``, the Dashboard forwards
+messages even while the planner is busy.
 
-To move the robot manually, open the **Primitive controls** panel. If the
-planner is busy, press Esc in the input box and wait for the controls to
-become available.
+With any Dashboard planner, you can move the robot manually from the
+**Primitive controls** panel when the planner is idle. If it is busy,
+press Esc in the input box and wait for the controls to become available.
 
-RPent sends your manual action record with the next message that reaches
-the planner. For example, if you move the arm, queue a message and then withdraw
-it, the planner still sees the move when your next message arrives.
+For example, move the arm, then send "Check the cup's position again."
+The planner receives your instruction together with a record of the move.
 
 In exploration mode (``--explore``), a new planner session can start before
 your next message arrives. RPent carries any undelivered action records

@@ -144,7 +144,10 @@ class TerminalInteraction:
         message = self._messages.get(message_id)
         if message is None or message.status not in {"sending", "failed", "unsent"}:
             return None
-        return self.mark_message_sent(message_id)
+        self.mark_message_sent(message_id)
+        if self.planner_activity not in {"busy", "ended"}:
+            self.set_planner_activity("busy")
+        return message
 
     def mark_message_failed(self, message_id: str, error: str) -> DashboardMessage:
         message = self._messages[message_id]
