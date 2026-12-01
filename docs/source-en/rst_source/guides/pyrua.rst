@@ -3,10 +3,13 @@
 PyRUA Mode
 ==========
 
-In PyRUA Mode, a planner can call several robot tools in one Python cell
-and use their results to decide what to do next. This guide runs a LIBERO-PRO
-task and shows where to find its result, code, and tool calls. For standard
-LIBERO with SAM3 only, see :ref:`pyrua-no-am`.
+PyRUA lets the planner call several robot tools in one Python cell and use
+each result to choose the next call. In the default ``tools`` mode, the
+planner receives tool results between model turns.
+
+Run a LIBERO-PRO task below and inspect its result, code, and tool calls.
+To use native controls and keep SAM3 for perception on standard LIBERO,
+see :ref:`pyrua-no-am`.
 
 For the research on composing robot primitives in Python and selecting which
 observations to return to the planner, see the
@@ -17,14 +20,31 @@ observations to return to the planner, see the
 Set Up the Sandbox
 ------------------
 
-On the RPent host, use Linux with Landlock and seccomp enabled. Add the
-``nono`` binary from the
-`v0.82.0 release <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_
-to your ``PATH`` and check it with ``nono --version``. On Ubuntu, install
-the seccomp library with ``sudo apt install libseccomp2``.
+PyRUA runs planner-submitted Python in a separate sandboxed process, called
+the worker. On the RPent host, use Linux with Landlock and seccomp enabled.
+The sandbox limits access to host files and the network. The
+``--codex-sandbox`` option sets Codex shell permissions separately.
+
+On x86-64 Ubuntu, install nono in your user directory and check its version:
+
+.. code-block:: bash
+
+   sudo apt install libseccomp2
+   curl -fLO https://github.com/nolabs-ai/nono/releases/download/v0.82.0/nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz
+   tar -xzf nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz nono
+   install -Dm755 nono "$HOME/.local/bin/nono"
+   export PATH="$HOME/.local/bin:$PATH"
+   nono --version
+
+For other Linux setups, install the package that provides
+``libseccomp.so.2`` on your distribution and choose the matching CPU
+archive from the
+`nono v0.82.0 release <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_.
 
 Run a LIBERO-PRO Task
 ---------------------
+
+Before running the local example, prepare the simulator and planner.
 
 - Use an NVIDIA GPU with a driver compatible with your PyTorch CUDA build.
 - Follow steps 1 and 2 of :doc:`../get_started/quickstart` to install
@@ -43,12 +63,7 @@ Run Object Swap task 2 with seed 0:
 
 After the run, check ``environment_success`` in
 ``./runs/pyrua/transcript_*.json`` for LIBERO's task verdict.
-Choose a new ``--output-dir`` when rerunning either example.
-
-Pass ``--policy-mode code`` in the CLI or :doc:`Dashboard <dashboard>` with
-``api``, ``claude_code``, ``codex``, ``gemini_cli``, or ``opencode``.
-Use the default ``tools`` mode for task memory, action sequence export,
-exploration, and the Flash planner. See :doc:`cli` for options.
+Choose a new ``--output-dir`` when repeating a run.
 
 .. _pyrua-no-am:
 
@@ -62,6 +77,8 @@ Then set up the :ref:`sandbox <pyrua-sandbox>`,
 :ref:`SAM3 <libero-sam3>`, and :ref:`Codex <planner-codex>`.
 You can also connect to a running SAM3 service with ``--sam3-endpoint``.
 
+Download the standard LIBERO assets and run Object task 0 with seed 0:
+
 .. code-block:: bash
 
    libero-download-assets --skip-existing
@@ -72,9 +89,9 @@ You can also connect to a running SAM3 service with ``--sam3-endpoint``.
      --policy-mode code --no-am --output-dir ./runs/pyrua-no-am
 
 Check ``environment_success`` in ``./runs/pyrua-no-am/transcript_*.json``
-for the task verdict. With ``--no-am``, the planner can call
-``view_env_state`` for images. Review its calls in
-``./runs/pyrua-no-am/code_policy/calls.jsonl``.
+for the task verdict. On standard LIBERO, motion replies omit images under
+``--no-am``, so the planner can call ``view_env_state`` to get images.
+Review its calls in ``./runs/pyrua-no-am/code_policy/calls.jsonl``.
 
 These robots and simulators also support ``--policy-mode code --no-am``.
 Follow the linked guides for environment, perception, and operator setup.
@@ -105,6 +122,15 @@ Use task 0 to verify native control on Franka, Dual Franka, or YAM.
 Franka and Dual Franka task 1 require an action model. Dual Franka task 2
 allows direct control. For YAM sorting tasks 1–2, follow the VLA setup in
 the :doc:`YAM guide <../real_world_robots/yam>`.
+
+Planner Compatibility
+---------------------
+
+Pass ``--policy-mode code`` in the CLI or :doc:`Dashboard <dashboard>` with
+``api``, ``claude_code``, ``codex``, ``gemini_cli``, or ``opencode``.
+PyRUA disables task memory and action sequence export, and rejects
+``--explore`` and ``--planner flash``. Use the default ``tools`` mode
+for those workflows. See the :doc:`CLI reference <cli>` for options.
 
 .. _pyrua-run-records:
 
@@ -140,30 +166,30 @@ If a cell times out or exceeds the call limit, check its ``cell_*.json``
 for the error. Adjust ``--code-timeout-s`` or ``--code-max-calls`` for the
 next run if the cell needs more time or calls.
 
-Run Limits and Sandbox
-----------------------
+Run Limits and Cell Results
+---------------------------
 
-By default, each cell has 120 seconds, including tool execution, and up to 100 robot calls.
+By default, each cell has 120 seconds, including robot tool calls, and
+allows up to 100 robot calls.
 Change these limits with ``--code-timeout-s`` and ``--code-max-calls``.
 ``--max-turns`` counts the planner's Python and operator tool calls.
 Operator requests run outside the cell timeout.
 
-Python cells can use the standard library and NumPy and write to ``scratch/``.
-nono restricts the worker's access to host files and the network.
-Codex shell permissions are configured separately with ``--codex-sandbox``.
+The worker exposes robot tools through the ``robo`` object. Cells can use
+the standard library and NumPy, write to ``scratch/``, and return tool
+images. Use ``--no-images`` to omit the images.
 
-The cell reply can include images from a robot tool. Use ``--no-images``
-to omit them.
+Python variables carry over between cells. A successful ``robo.finish(...)``
+ends the session and discards those variables. A timeout or cancellation also
+discards them and waits for active robot calls to end. Completed robot actions
+remain in effect, so check the robot state before continuing.
 
-Use ``getattr(robo, name)`` for external MCP tool names with hyphens or
-a leading digit. For a no-argument tool named ``3d-dock__read-status``,
-call ``getattr(robo, "3d-dock__read-status")()``. The tool reference lists
-the keyword arguments for each tool.
+.. dropdown:: External MCP Tools in Python
 
-Python variables carry over between cells. An accepted ``robo.finish()`` ends
-the cell and clears its variables. A timeout or cancellation also clears them
-and waits for any active robot call to exit. Check the robot state before
-continuing because completed actions remain in effect.
+   RPent includes registered :doc:`MCP tools <../toolkits/mcp>` in the planner's
+   Python API reference. The reference shows the call syntax and keyword
+   arguments. For names with hyphens or a leading digit, it shows a lookup such
+   as ``getattr(robo, "3d-dock__read-status")()`` for a tool with no arguments.
 
 LIBERO-PRO Evaluation
 ---------------------

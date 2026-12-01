@@ -614,8 +614,9 @@ observations without an action model.
 
 1. Set ``RobotSpec.supports_no_am=True``.
 2. Use ``rpent.components.models.backends.select_optional_am`` to resolve
-   the model configuration. Mark the model service with ``role="action_model"``
-   and call ``rpent.robots.runtime.select_runtime_components`` in the runtime hook.
+   the model configuration. Add ``"role": "action_model"`` to the model entry in
+   ``runtime_components``. In the runtime hook, call
+   ``rpent.robots.runtime.select_runtime_components`` to select services.
 3. Pass whether the run connected to an action model to ``Toolkit`` as
    ``action_model_available``. Mark tools that require the model with
    ``@tool(requires_action_model=True)``.

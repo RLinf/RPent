@@ -83,7 +83,7 @@ RPent is built for four kinds of users:
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-gemini-cli">Gemini CLI</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-opencode">OpenCode</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/development/add_planner.html">Custom Planner</a> ✅</li>
-          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html">PyRUA Mode (Python tool calls)</a></li>
+          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html">PyRUA Mode (Python tool calls)</a> ✅</li>
         </ul>
       </td>
       <td>
@@ -242,7 +242,7 @@ If you find **RPent** or **Harness VLA** helpful, please cite the paper:
 }
 ```
 
-If you use PyRUA Mode in your research, cite the [PyRUA-Lean paper](https://arxiv.org/abs/2610.01939).
+If you use PyRUA Mode in your research, cite the PyRUA-Lean paper [*Fewer Tokens, Better Action*](https://arxiv.org/abs/2610.01939).
 
 ```bibtex
 @misc{si2026fewertokensbetteraction,

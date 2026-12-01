@@ -83,7 +83,7 @@ RPent 面向以下四类用户：
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-gemini-cli">Gemini CLI</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-opencode">OpenCode</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_planner.html">Custom Planner</a> ✅</li>
-          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html">PyRUA 模式（用 Python 调用工具）</a></li>
+          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html">PyRUA 模式（用 Python 调用工具）</a> ✅</li>
         </ul>
       </td>
       <td>
@@ -242,7 +242,7 @@ rpent --robot libero --dashboard --dashboard-language zh-cn \
 }
 ```
 
-如果在研究中使用了 PyRUA 模式，请引用 [PyRUA-Lean 论文](https://arxiv.org/abs/2610.01939)。
+如果在研究中使用了 PyRUA 模式，请引用 PyRUA-Lean 论文 [《Fewer Tokens, Better Action》](https://arxiv.org/abs/2610.01939)。
 
 ```bibtex
 @misc{si2026fewertokensbetteraction,

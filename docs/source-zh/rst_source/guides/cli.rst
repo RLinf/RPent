@@ -240,7 +240,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
    * - ``env_server.log`` / ``vla_server.log`` / ``wam_server.log`` / ``sam3_server.log``
      - 由本次运行启动的环境和模型服务器日志。
    * - ``*_recipe.jsonl``
-     - 支持此功能的机器人在工具模式下成功完成任务后导出的动作序列。
+     - 支持此功能的机器人在 ``tools`` 模式下成功完成任务后导出的动作序列。
    * - ``states.json``
      - ``EnvState`` 的内部状态索引。通过 Dashboard 或 ``view_env_state`` 查看状态，调用方不要直接解析此文件。
    * - ``agentview_depth.npz/00.npz``

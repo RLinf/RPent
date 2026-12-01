@@ -226,7 +226,8 @@ Open ``http://127.0.0.1:8000`` in your local browser. Keep the SSH connection an
 Run PyRUA with Remote Services
 ------------------------------
 
-Set up the :ref:`PyRUA sandbox <pyrua-sandbox>` on the RPent host. Add
+The Python worker runs alongside RPent. Set up the
+:ref:`PyRUA sandbox <pyrua-sandbox>` on that host and add
 ``--policy-mode code`` to the client command in *Connect RPent* or to the
 Dashboard launch command above.
 
@@ -234,5 +235,7 @@ To skip the action model, download the standard assets on the environment
 host with ``libero-download-assets --skip-existing``. Start the
 :ref:`remote-libero-environment` with ``LIBERO_TYPE=standard`` and
 ``--suite libero_object --task 0 --seed 0``. On the client, match the suite,
-task, and seed, set ``--libero-type standard``, add ``--no-am``, and omit
-``--am-endpoint``.
+task, and seed, set ``--libero-type standard``, pass
+``--policy-mode code --no-am``, and omit ``--am-endpoint``.
+Perception still uses SAM3. Keep ``--sam3-endpoint`` to reuse the remote
+service, or :ref:`configure SAM3 <libero-sam3>` on the RPent host.

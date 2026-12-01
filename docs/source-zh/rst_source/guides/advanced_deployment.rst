@@ -173,6 +173,8 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 用 PyRUA 连接远程服务
 ----------------------
 
-在 RPent 主机上配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>`\ 。给“连接 RPent”中的客户端命令或上面的 Dashboard 启动命令加上 ``--policy-mode code``\ 。
+Python worker 与 RPent 运行在同一台主机上。在这台主机配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>`\ ，再给“连接 RPent”中的客户端命令或上面的 Dashboard 启动命令加上 ``--policy-mode code``\ 。
 
-要跳过动作模型，先在环境主机上用 ``libero-download-assets --skip-existing`` 下载标准 LIBERO 资产。按 :ref:`remote-libero-environment` 启动服务，将设置改为 ``LIBERO_TYPE=standard`` 和 ``--suite libero_object --task 0 --seed 0``\ 。客户端沿用相同的套件、任务和种子，指定 ``--libero-type standard``\ ，加上 ``--no-am`` 并省略 ``--am-endpoint``\ 。
+要跳过动作模型，先在环境主机上用 ``libero-download-assets --skip-existing`` 下载标准 LIBERO 资产。按 :ref:`remote-libero-environment` 启动服务，将设置改为 ``LIBERO_TYPE=standard`` 和 ``--suite libero_object --task 0 --seed 0``\ 。客户端沿用相同的套件、任务和种子，指定 ``--libero-type standard`` 和 ``--policy-mode code --no-am``\ ，并省略 ``--am-endpoint``\ 。
+
+感知仍使用 SAM3。保留 ``--sam3-endpoint`` 可复用远程服务，也可在 RPent 主机上 :ref:`配置 SAM3 <libero-sam3>`\ 。

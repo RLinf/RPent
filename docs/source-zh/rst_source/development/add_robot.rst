@@ -7,7 +7,7 @@
 --------
 
 - **复用 RPent 公共抽象。** Env、VLA、运行时和 Memory 优先复用已有组件，例如 ``BaseEnvClient``、``BaseEnvFacade``、``BaseVLAClient``、 ``BaseVLAFacade`` 和 ``MemoryManager``。
-- **优先复用 RLinf 的 Env 或 VLA、WAM。** 如果 RLinf 已有对应实现，RPent 尽量只增加必要的适配层。
+- **优先复用 RLinf 的 Env、VLA 或 WAM。** 如果 RLinf 已有对应实现，RPent 尽量只增加必要的适配层。
 - **尽量和现有机器人接入方式保持一致。** ``RobotSpec``、Prompt、Toolkit 和运行时尽量参考已有实现，不为单个机器人引入新的公共机制。
 - **无法复用时说明原因。** 如果 RPent 或 RLinf 已有相关 Env / VLA 但无法复用，请在 PR 描述中说明或提交 issue，帮助改进现有抽象。
 
@@ -423,10 +423,10 @@ JSON 产物应使用 ``write_json_atomic``，避免中断写入留下不完整�
 机器人无需动作模型也能执行控制指令并返回观测时，可以支持 ``--no-am``。
 
 1. 设置 ``RobotSpec.supports_no_am=True``。
-2. 用 ``rpent.components.models.backends.select_optional_am`` 解析动作模型配置。将模型服务标为 ``role="action_model"``，在运行时钩子中用 ``rpent.robots.runtime.select_runtime_components`` 筛选服务。
+2. 用 ``rpent.components.models.backends.select_optional_am`` 解析动作模型配置。在 ``runtime_components`` 的模型条目中加入 ``"role": "action_model"``\ ，再在运行时钩子中调用 ``rpent.robots.runtime.select_runtime_components`` 筛选服务。
 3. 根据本次运行是否连接动作模型，向 ``Toolkit`` 传入 ``action_model_available``。用 ``@tool(requires_action_model=True)`` 标记依赖动作模型的工具。
 
-参照 :doc:`../guides/pyrua`，用 ``--policy-mode code --no-am`` 运行任务。确认模型跳过启动，原生控制和观测仍可用。参考实现见 ``robots/libero/`` 和 ``robots/robodojo/``。
+参照 :doc:`../guides/pyrua`\ ，用 ``--policy-mode code --no-am`` 运行任务。确认 RPent 跳过动作模型启动，原生控制和观测仍可用。参考实现见 ``robots/libero/`` 和 ``robots/robodojo/``\ 。
 
 .. _add-robot-testing:
 
