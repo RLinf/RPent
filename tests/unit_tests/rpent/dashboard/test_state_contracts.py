@@ -814,6 +814,8 @@ def test_withdrawal_losing_consumption_race_preserves_sent_status(
 
 
 def test_submit_failure_clears_withdrawal_and_retains_the_original_error(tmp_path):
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+
     state = _ready_state(tmp_path)
     _claim_started_task(state)
     state.configure_planner_control(
@@ -821,14 +823,30 @@ def test_submit_failure_clears_withdrawal_and_retains_the_original_error(tmp_pat
     )
     state.set_planner_activity("busy", accepting_input=True)
     message = state.submit_input("steer")
-    state.claim_next_pending_message()
-    state.withdraw_message(message.message_id)
-    state.mark_message_failed(message.message_id, "runtime refused input")
+
+    class Driver:
+        async def submit(self, queued):
+            state.withdraw_message(queued.message_id)
+            raise RuntimeError("runtime refused input")
+
+    control = PlannerInteractionControl(
+        interaction=state,
+        cancel_active_and_wait=lambda: None,
+        resume_calls=lambda: None,
+        emit_user=lambda text: pytest.fail(text),
+        emit_initial_user=lambda: None,
+        defer_message_ack=True,
+        submit_while_busy=True,
+    )
+    asyncio.run(control._process(Driver()))
+    control.message_discarded(message.message_id)
+    control.message_discarded(message.message_id)
+    state.mark_message_failed(message.message_id, "duplicate error")
     assert state.claim_message_withdrawals() == []
     state.complete_message_withdrawal(message.message_id, withdrawn=False)
     observed = state.snapshot()["interaction"]["messages"][-1]
     assert observed["status"] == "failed"
-    assert observed["error"] == "runtime refused input"
+    assert observed["error"] == "RuntimeError: runtime refused input"
     assert not observed.get("withdrawal_requested")
 
 

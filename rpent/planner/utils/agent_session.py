@@ -148,7 +148,7 @@ class TerminalInteraction:
 
     def mark_message_failed(self, message_id: str, error: str) -> DashboardMessage:
         message = self._messages[message_id]
-        if message.status in {"sent", "unsent", "withdrawn"}:
+        if message.status in {"failed", "sent", "unsent", "withdrawn"}:
             return message
         message.status, message.error = "failed", error
         logger.error("Message was not sent: %s", error)
@@ -156,7 +156,7 @@ class TerminalInteraction:
 
     def mark_message_unsent(self, message_id: str) -> DashboardMessage:
         message = self._messages[message_id]
-        if message.status in {"sent", "unsent", "withdrawn"}:
+        if message.status in {"failed", "sent", "unsent", "withdrawn"}:
             return message
         message.status, message.error = "unsent", None
         return message

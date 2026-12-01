@@ -1149,7 +1149,7 @@ class DashboardState:
         error_text = str(error)
         with self._condition:
             message = self._message_locked(message_id)
-            if message.status in {"sent", "unsent", "withdrawn"}:
+            if message.status in {"failed", "sent", "unsent", "withdrawn"}:
                 return replace(message)
             message = self._transition_sending_message_locked(
                 message_id,
@@ -1163,7 +1163,7 @@ class DashboardState:
         """Restore one queued backend submission that never started."""
         with self._condition:
             message = self._message_locked(message_id)
-            if message.status in {"withdrawn", "unsent", "sent"}:
+            if message.status in {"failed", "sent", "unsent", "withdrawn"}:
                 return replace(message)
             message = self._transition_sending_message_locked(
                 message_id,

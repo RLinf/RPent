@@ -274,7 +274,12 @@ def test_terminal_consumption_is_confirmed_once_despite_late_delivery_errors():
         emit_initial_user=lambda: None,
         defer_message_ack=True,
     )
-    driver = FakeDriver([])
+    queued = []
+
+    class Driver:
+        async def submit(self, message):
+            queued.append(message)
+            raise OSError("submit acknowledgement lost")
 
     async def scenario():
         await control.start()
@@ -288,11 +293,16 @@ def test_terminal_consumption_is_confirmed_once_despite_late_delivery_errors():
                 )
                 != version
             )
-            await control.complete(driver)
-            (message,) = driver.submissions
-            terminal.mark_message_failed(
-                message.message_id, "submit acknowledgement lost"
+            await control.complete(Driver())
+            (message,) = queued
+            control.message_discarded(message.message_id)
+            control.message_discarded(message.message_id)
+            terminal.mark_message_failed(message.message_id, "duplicate error")
+            assert (message.status, message.error) == (
+                "failed",
+                "OSError: submit acknowledgement lost",
             )
+            assert shown == []
             control.message_started(message.message_id, message.text)
             control.message_started(message.message_id, message.text)
             control.message_discarded(message.message_id)

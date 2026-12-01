@@ -111,23 +111,24 @@ Esc does not reorder the queue; any earlier queued messages are sent first.
 If interruption fails, no new message is sent until a successful interrupt
 retry. A successful ``finish`` ends the task without sending pending messages.
 
-Click **Withdraw** next to a queued message to cancel it. After the Dashboard
-hands the message to the planner, you can still cancel the message if the
-planner supports withdrawal and has yet to start processing it. The message
-appears in the conversation when processing starts.
+Click **Withdraw** beside a queued message to cancel it. Some planners also
+let you withdraw a message they have received but have not started
+processing. Once the planner starts processing it, the message appears in
+the conversation.
 
 To move the robot manually, open the **Primitive controls** panel. If the
-buttons are unavailable during a task, press Esc to interrupt the planner and
-wait for the buttons to become available. Some planners require this step
-even when they are waiting for input.
+buttons are unavailable during a task, press Esc to interrupt the planner
+and wait until the controls are ready. Some planners require this step even
+when they are waiting for input.
 
-RPent records each manual action and sends it with the next message the
-planner receives. For example, if you move the arm and then withdraw a
-message, the planner still sees the move with your next message. Planners
-that refresh observations automatically also receive a new observation. In
-exploration mode (``--explore``), a new planning session may start before
-your next message reaches the planner. In that case, RPent sends the task and
-the action record to the new session.
+RPent sends a record of your manual actions with the next message the planner
+receives. For example, if you move the arm and then withdraw a message, the
+planner still sees the move when your next message arrives. Planners that refresh
+observations automatically also receive a fresh observation.
+
+In exploration mode (``--explore``), if a new planning session starts before
+your next message reaches the planner, RPent sends the task and action
+record to the new session.
 
 .. warning::
 
