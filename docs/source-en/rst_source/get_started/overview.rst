@@ -28,8 +28,8 @@ is not only deployed, but continuously built, expanded, and evolved.
 Leaderboard
 -----------
 
-Compare success rates on LIBERO, LIBERO-PRO, RoboCasa365 Target50, and RoboTwin
-C2R. Rankings apply to the methods and evaluation coverage shown; see
+Compare success rates on LIBERO, LIBERO-PRO, RoboCasa365 Target50, RoboTwin C2R,
+and RoboDojo simulation. Rankings apply to the methods and evaluation coverage shown; see
 :doc:`../leaderboard/index` for detailed results, configurations, and sources.
 
 .. raw:: html

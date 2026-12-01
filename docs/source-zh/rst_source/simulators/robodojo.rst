@@ -326,6 +326,45 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 ``score=null`` 表示未取得分数；读取失败时还会记录 ``score_error``。
 ``eval-fair`` 模式禁止访问评测结果，因此不提供 Score。
 
+实验复现
+--------
+
+实验使用 XPolicyLab 仿真、ARX-X5、VPP2 和 SAM3。Codex 规划器使用 GPT-6.2 Astra，推理强度为 high。发布的记忆参考为 ``RLinf/RPent-memory`` 的 ``da70381c8b105a191d353acf9f5fcb095f89b5c8`` 版本。
+
+RoboDojo 的基线为 ``main`` 的 ``f57e1633ffed59761bc8e568cfe7530c4b33381c`` 提交。复现使用 `RoboDojo PR #87 <https://github.com/RoboDojo-Benchmark/RoboDojo/pull/87>`_ 的 ``688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5`` 修正版本。按\ `实验版本的 XPolicyLab 指南 <https://github.com/RLinf/RPent/blob/442aeac55821f50410de422c3dc1d7e56fa0ba07/docs/source-zh/rst_source/simulators/robodojo.rst#L384>`_\ 开启深度和相机标定，再运行批量评测。
+
+:doc:`RPent 排行榜 <../leaderboard/performance>` 汇总了 seed 1 下 46 个任务变体的 1,700 个评测回合。标准泛化和随机泛化各评测 12 个任务变体，布局均为 0–24。精细操作、记忆和长程分别评测 8、6、8 个任务，布局为 0–49，其中 ``deposit_coin`` 用布局 50、51、52 替换了 4、10、23。下表给出原生任务进度分数的均值，取值范围为 0–100。
+
+.. list-table::
+   :header-rows: 1
+
+   * - 评测分项
+     - 回合数
+     - 平均 Score
+   * - 总体
+     - 1,700
+     - 79.83
+   * - 泛化
+     - 600
+     - 73.22
+   * - 标准泛化
+     - 300
+     - 82.88
+   * - 随机泛化
+     - 300
+     - 63.55
+   * - 精细操作
+     - 400
+     - 79.44
+   * - 记忆
+     - 300
+     - 93.05
+   * - 长程
+     - 400
+     - 73.61
+
+成功率按评测器的原生判定计算。每组任务变体、seed 和布局只计入最终采用的回合。标准泛化与随机泛化合并计算泛化成绩。总体成绩对泛化、精细操作、记忆和长程四个维度等权平均，评测范围不含 Open。
+
 任务记忆与探索模式
 ------------------
 

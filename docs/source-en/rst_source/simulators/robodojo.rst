@@ -389,6 +389,60 @@ Without ``--output-dir``, results go to
 ``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/``. Use different directories for
 concurrent runs. For live monitoring, see :doc:`../guides/dashboard`.
 
+Experiment Reproduction
+-----------------------
+
+The evaluation uses XPolicyLab simulation with ARX-X5, Codex with GPT-6.2
+Astra at high reasoning effort, VPP2, and SAM3. The published memory reference
+is ``RLinf/RPent-memory`` at revision ``da70381c8b105a191d353acf9f5fcb095f89b5c8``.
+
+The RoboDojo base is ``main`` at ``f57e1633ffed59761bc8e568cfe7530c4b33381c``.
+For reproduction, use the patched revision ``688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5``
+from `RoboDojo PR #87 <https://github.com/RoboDojo-Benchmark/RoboDojo/pull/87>`_.
+Follow the `XPolicyLab evaluation instructions from the RPent experiment revision
+<https://github.com/RLinf/RPent/blob/442aeac55821f50410de422c3dc1d7e56fa0ba07/docs/source-en/rst_source/simulators/robodojo.rst#evaluate-through-xpolicylab>`_
+to enable depth and camera calibration before running the batch.
+
+The :doc:`RPent leaderboard <../leaderboard/performance>` reports 1,700
+episodes across 46 task variants at seed 1. Standard and randomized
+Generalization each cover 12 task variants with layouts 0–24. Precision,
+Memory, and Long-Horizon cover eight, six, and eight tasks, respectively,
+with layouts 0–49. For ``deposit_coin``, layouts 50, 51, and 52 replace
+4, 10, and 23. The table gives mean native task-progress scores on a 0–100 scale.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Evaluation split
+     - Episodes
+     - Mean Score
+   * - Overall
+     - 1,700
+     - 79.83
+   * - Generalization
+     - 600
+     - 73.22
+   * - Standard Generalization
+     - 300
+     - 82.88
+   * - Randomized Generalization
+     - 300
+     - 63.55
+   * - Precision
+     - 400
+     - 79.44
+   * - Memory
+     - 300
+     - 93.05
+   * - Long-Horizon
+     - 400
+     - 73.61
+
+Count one final episode per task variant, seed, and layout. Use the evaluator's
+verdict to compute success rates. Combine standard and randomized episodes for
+Generalization. Overall weights Generalization, Precision, Memory, and
+Long-Horizon equally. The evaluation excludes Open.
+
 Task Memory and Exploration Mode
 --------------------------------
 
