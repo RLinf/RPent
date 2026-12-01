@@ -1016,6 +1016,8 @@ class _Session(AbstractCapability):
                 # run_done already released interrupt(); wait for its input
                 # cleanup before consuming the next conversation submission.
                 await self.control.complete(self, wait_for_interrupt=True)
+            if self._closing:
+                return
             submission = await self.inbox.get()
             self.control.message_started(submission.message_id, submission.text)
             prompt = submission.text
