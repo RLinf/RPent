@@ -206,9 +206,9 @@ Connect Your Robot's Tools
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 These sketches fit inside your implementation of ``Planner.solve()``.
-Use its ``toolkit``, ``system_prompt``, and ``max_turns`` arguments and the
-``config`` returned by preflight. Your adapter chooses the directories for session output
-and image attachments.
+Use the ``toolkit``, ``system_prompt``, and ``max_turns`` arguments to ``solve()``
+and the ``config`` returned by preflight. Your adapter chooses the session output
+directory (:samp:`{session_dir}`) and image directory (:samp:`{attachment_dir}`).
 
 To prepare the tool server, pass the robot's toolkit and the path for its
 tool log:
@@ -232,7 +232,7 @@ received its result, stop sending actions.
    subagents and telemetry are disabled.
 
    In ``bridge_config``, prefix each tool name with ``mcp__rpent__`` to select
-   it from the robot's MCP server. Pass the task prompt, expected model settings,
+   it from the robot's MCP server. Pass the system prompt, expected model settings,
    and paths for the tool log and session status. In this sketch ``maxSteps``
    allows 100 model decisions. The toolkit counts individual tool calls against
    ``max_turns``, even when one decision requests several calls. Loopback entries
@@ -243,6 +243,7 @@ received its result, stop sending actions.
       import json
       import os
       from contextlib import ExitStack
+      from uuid import uuid4
 
       from deepseek_harness import HarnessClient, HarnessConfig
       from rpent.planner.deepseek_config import build_runtime_patch
@@ -286,14 +287,18 @@ received its result, stop sending actions.
                   cwd=str(session_dir), provider=config["provider"],
                   model=config["model"], reasoning_effort=config["reasoning_effort"],
               )
+              session_id = str(uuid4())
+              subscription = client.subscribe_session_notifications(session_id)
+              services.callback(subscription.close)
           finally:
               boundary.cancel_active_and_wait()
 
-   Inside the ``try`` block, after ``client.initialize()``, subscribe to the
-   session's notifications and call ``client.session_prompt()`` with the
-   session ID and ``[{"type": "text", "text": user_message}]``. Handle events
-   until the run stops. The ``finally`` block cancels and drains active tools
-   before the SDK and server close.
+   The adapter chooses a fresh session ID and subscribes to its events.
+   Inside the ``try`` block, send the user's task with ``client.session_prompt()``.
+   Pass that same ID, ``[{"type": "text", "text": user_message}]``, and
+   ``notification_subscription=subscription``. Process events until the run ends.
+   On exit the adapter waits for active tools to stop, then closes the
+   subscription, SDK client, and tool server in that order.
 
 To check tool results and images with a local mock model, follow the
 :ref:`offline test setup <deepseek-runtime-tests>` to install ``infra-dsh``

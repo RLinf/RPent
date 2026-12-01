@@ -19,13 +19,16 @@ export const inject = ['authorization'];
 
 export function apply(ctx, config) {
   globalThis.fetch = () => { throw new Error('Unexpected network call during offline login'); };
+  if (config.outcome === 'no_flow') {
+    ctx.authorization.describe = () => undefined;
+  }
   ctx.authorization.begin = async ({ key, method, interaction }) => {
     assert.equal(key, 'llm-pi-ai/openai-codex');
     assert.ok(ctx.authorization.describe(key));
     assert.equal(method, 'oauth');
-    const choice = await interaction.prompt({
-      kind: 'select', options: [{ id: 'browser' }, { id: 'device_code' }],
-    });
+    const options = [{ id: 'browser' }];
+    if (config.outcome !== 'no_device') options.push({ id: 'device_code' });
+    const choice = await interaction.prompt({ kind: 'select', options });
     assert.equal(choice, 'device_code');
     interaction.notify({ url: 'https://example.invalid/device', code: 'TEST-CODE' });
     if (config.outcome === 'eof') {
@@ -35,7 +38,12 @@ export function apply(ctx, config) {
     if (config.outcome === 'error') {
       throw Object.assign(new Error('Private provider response'), { code: 'TEST_DENIED' });
     }
-    return { status: 'authorized' };
+    if (config.outcome === 'private_error') {
+      throw Object.assign(new Error('Private provider response'), {
+        name: 'provider access_token=PRIVATE_TEST_NAME', code: 'Bearer PRIVATE_TEST_CODE',
+      });
+    }
+    return { status: config.outcome === 'cancelled' ? 'cancelled' : 'authorized' };
   };
   ctx.provide('rpentLoginTestReady', true);
 }

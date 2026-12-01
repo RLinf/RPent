@@ -117,3 +117,26 @@ def test_login_crash_preserves_bounded_redacted_diagnostics(tmp_path, monkeypatc
     assert "old diagnostic 0" not in error
     assert len(error.splitlines()) <= 9
     assert processes[0].returncode == 7
+
+
+def test_missing_runtime_reports_its_component(tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "deepseek_harness_runtime", None)
+    monkeypatch.setattr(sys, "argv", ["rpent-dsh-login", "--dsh-home", str(tmp_path)])
+    with pytest.raises(SystemExit) as caught:
+        dsh_login.main()
+    assert caught.value.code == 1
+    error = capsys.readouterr().err
+    assert "component 'infra-dsh' requires 'deepseek_harness_runtime'" in error
+    assert "install" in error
+
+
+def test_broken_runtime_preserves_its_import_error(tmp_path, monkeypatch):
+    monkeypatch.delitem(sys.modules, "deepseek_harness_runtime", raising=False)
+    (tmp_path / "deepseek_harness_runtime.py").write_text(
+        "import rpent_test_missing_transitive_module\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["rpent-dsh-login", "--dsh-home", str(tmp_path)])
+    with pytest.raises(ModuleNotFoundError) as caught:
+        dsh_login.main()
+    assert caught.value.name == "rpent_test_missing_transitive_module"

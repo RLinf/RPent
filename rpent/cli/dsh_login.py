@@ -29,6 +29,7 @@ from collections import deque
 from pathlib import Path
 from typing import TextIO
 
+from rpent.install.require import MissingComponentError, require
 from rpent.planner.deepseek_config import redact_diagnostics
 
 _MARKER = "RPENT_DSH_LOGIN "
@@ -64,7 +65,7 @@ def login(dsh_home: Path, *, timeout_s: float = 960) -> bool:
     """
     if not math.isfinite(timeout_s) or timeout_s <= 0:
         raise ValueError("--timeout-s must be a finite positive number")
-    from deepseek_harness_runtime import resolve_bundled_launch_args
+    runtime = require("infra-dsh", "deepseek_harness_runtime")
 
     dsh_home = dsh_home.expanduser().resolve()
     dsh_home.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -86,7 +87,13 @@ def login(dsh_home: Path, *, timeout_s: float = 960) -> bool:
             )
         )
         process = subprocess.Popen(
-            [*resolve_bundled_launch_args(), "--profile", "sdk", "--patch", str(patch)],
+            [
+                *runtime.resolve_bundled_launch_args(),
+                "--profile",
+                "sdk",
+                "--patch",
+                str(patch),
+            ],
             cwd=temporary,
             env=env,
             stdin=subprocess.PIPE,
@@ -134,6 +141,17 @@ def login(dsh_home: Path, *, timeout_s: float = 960) -> bool:
                 elif event.get("event") == "settled":
                     return event.get("status") == "authorized"
                 elif event.get("event") == "error":
+                    code = event.get("code")
+                    if code == "AUTH_FLOW_UNAVAILABLE":
+                        raise RuntimeError(
+                            "DeepSeek Harness could not find the openai-codex "
+                            "sign-in method (AUTH_FLOW_UNAVAILABLE)."
+                        )
+                    if code == "DEVICE_CODE_UNAVAILABLE":
+                        raise RuntimeError(
+                            "The provider did not offer device-code sign-in "
+                            "(DEVICE_CODE_UNAVAILABLE)."
+                        )
                     raise RuntimeError(
                         "DeepSeek Harness authorization failed "
                         f"({event.get('name')}: {event.get('code')})"
@@ -166,11 +184,8 @@ def main() -> int:
         parser.error("pass --dsh-home or set DSH_HOME")
     try:
         authorized = login(Path(args.dsh_home), timeout_s=args.timeout_s)
-    except ImportError:
-        parser.exit(
-            1,
-            "Install infra-dsh in the environment where you run rpent-dsh-login.\n",
-        )
+    except MissingComponentError as exc:
+        parser.exit(1, f"{exc}\n")
     except KeyboardInterrupt:
         parser.exit(130, "Login interrupted.\n")
     except (OSError, RuntimeError, TimeoutError, ValueError) as exc:

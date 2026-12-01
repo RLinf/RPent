@@ -23,7 +23,9 @@ export function apply(ctx) {
     try {
       const deadline = Date.now() + 30000;
       while (!ctx.authorization.describe(key)) {
-        if (Date.now() >= deadline) throw new Error('Authorization flow unavailable');
+        if (Date.now() >= deadline) {
+          throw Object.assign(new Error('Authorization flow unavailable'), { code: 'AUTH_FLOW_UNAVAILABLE' });
+        }
         await new Promise(resolve => setTimeout(resolve, 100));
       }
       const result = await ctx.authorization.begin({
@@ -39,7 +41,7 @@ export function apply(ctx) {
             if (prompt.kind === 'select' && prompt.options?.some(option => option.id === 'device_code')) {
               return 'device_code';
             }
-            throw new Error('Device-code login is unavailable');
+            throw Object.assign(new Error('Device-code login is unavailable'), { code: 'DEVICE_CODE_UNAVAILABLE' });
           },
         },
       });
@@ -47,7 +49,13 @@ export function apply(ctx) {
     } catch (error) {
       // Provider exceptions can contain response bodies. Keep credentials out
       // of CLI output by reporting only the error class and stable code.
-      emit({event: 'error', name: error?.name || 'Error', code: error?.code || 'LOGIN_FAILED'});
+      const name = error?.name;
+      const code = error?.code;
+      emit({
+        event: 'error',
+        name: typeof name === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(name) ? name : 'Error',
+        code: typeof code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(code) ? code : 'LOGIN_FAILED',
+      });
     }
   })();
 }
