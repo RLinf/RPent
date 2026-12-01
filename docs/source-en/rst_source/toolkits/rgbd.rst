@@ -43,8 +43,8 @@ Use the Tools in a Simulator
 
 All three tools take a recorded ``step``. Use ``step=-1`` for the latest
 record. When selecting a pixel on an image, set ``image_shape`` to that image's
-height and width and give the pixel as [row, column]. For a 1024×1024
-``agentview_high.png``, ``image_shape`` is [1024, 1024].
+height and width and give the pixel as [row, column]. The examples below
+use LIBERO's ``agentview`` camera and its 1024×1024 image.
 
 To read the 3D surface position at a pixel, call ``back_project``:
 
@@ -55,8 +55,15 @@ To read the 3D surface position at a pixel, call ``back_project``:
 
 ``samples_xyz`` in the result lists the 3D coordinates in input order. To read
 a region, replace ``points_rc`` with a rectangular box ``box_rc`` as
-[top, left, bottom, right]; the bottom and right edges are exclusive. To keep
-only points within a height range, add ``height_m`` as [low, high].
+[top, left, bottom, right]. The bottom and right edges are exclusive. To keep
+only points within a height range, put ``height_m`` inside ``selection``.
+This box selects surfaces between 0.75 and 0.85 metres high.
+
+.. code-block:: json
+
+   {"camera": "agentview", "step": 0,
+    "selection": {"image_shape": [1024, 1024], "box_rc": [180, 220, 240, 280],
+                  "height_m": [0.75, 0.85]}}
 
 To segment an object, call ``segment`` with exactly one of ``prompt`` or
 ``point``. To describe the target in text:
@@ -102,6 +109,36 @@ in metres and ``height`` in ``missing_geometry``. If both quantities
 can be estimated but one fails a quality check, ``warning`` includes only the
 accepted value. If neither passes, ``insufficient_evidence`` lets the planner
 choose another action.
+
+RoboTwin
+~~~~~~~~
+
+Add ``--rgbd-tools`` to a :doc:`RoboTwin run <../simulators/robotwin>` to
+enable ``back_project`` and ``segment``. Both tools read the recorded
+``head``, ``left_wrist`` or ``right_wrist`` camera at the requested step.
+For example, to segment the object under a pixel in a 240×320 head image:
+
+.. code-block:: json
+
+   {"camera": "head", "step": 0, "point": [120, 160], "image_shape": [240, 320]}
+
+For a local SAM3 worker, install SAM3 in the same Python 3.11 environment
+as RoboTwin. After configuring the RoboTwin assets, LingBot checkpoint and
+planner, set the checkpoint path to your copy of ``sam3.pt`` and run:
+
+.. code-block:: bash
+
+   ./rpent-install.sh install robot-robotwin model-sam3 --venv .venv-robotwin-rgbd
+   source .venv-robotwin-rgbd/bin/activate
+   export SAM3_CHECKPOINT_PATH="$HOME/models/sam3/sam3.pt"
+   rpent --robot robotwin --task-name beat_block_hammer --seed 100000 \
+     --planner codex --model gpt-5.5 --rgbd-tools \
+     --output-dir "$HOME/rpent-runs/robotwin-rgbd"
+
+With a running SAM3 service, use the standard RoboTwin environment and add
+``--sam3-endpoint http://127.0.0.1:8114`` to the same ``rpent`` command,
+substituting the service address. See :doc:`../guides/advanced_deployment`
+for service setup.
 
 .. _generic-toolkit-registration:
 

@@ -157,10 +157,8 @@ class SegmentTool:
         tool's ``segment_*`` records separate from intermediate geometry masks.
         """
         prompt = (prompt or "").strip() or None
-        if prompt is None and point is None:
-            raise ValueError(
-                "Supply a text prompt, a positive point [row,col], or both."
-            )
+        if (prompt is None) == (point is None):
+            raise ValueError("Supply exactly one of prompt or point.")
         if self._segmenter is None:
             raise ValueError("segment requires an injected segmenter")
         if point is not None:

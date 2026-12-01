@@ -16,13 +16,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
+from rpent.session.base import EnvState
 from tests.e2e_tests.runner import (
     publish_check,
     run_case,
@@ -30,6 +33,39 @@ from tests.e2e_tests.runner import (
     selected_cuda_ordinals,
 )
 from tests.e2e_tests.suite import load_suite, resolve_case
+
+
+def _check_recorded_rgbd(output_dir: Path, tool_args: dict[str, Any]) -> None:
+    """Compare the two tool results with the pinned RoboTwin camera artifacts."""
+    (trajectory,) = output_dir.glob("trajectories/*/planners.jsonl")
+    results = {}
+    with trajectory.open() as records:
+        for line in records:
+            for call in json.loads(line)["tool_calls"]:
+                if call["name"] in {"back_project", "segment"}:
+                    results[call["name"]] = call["raw_result"]["data"]["data"]
+
+    projected, segmented = results["back_project"], results["segment"]
+    camera, step = tool_args["segment"]["camera"], tool_args["segment"]["step"]
+    assert projected["camera"] == segmented["camera"] == camera
+    assert projected["step"] == segmented["source_step"] == step
+    assert projected["world_frame_id"] == segmented["world_frame_id"]
+    state = EnvState(output_dir)
+    world = state.load(f"{camera}_world_xyz.npy", step=step)
+    depth = state.load(f"{camera}_depth.npy", step=step)
+    point = tool_args["segment"]["point"]
+    assert list(world.shape[:2]) == tool_args["segment"]["image_shape"]
+    assert projected["points_rc"] == [point] and segmented["point"] == point
+    xyz = world[tuple(point)]
+    assert np.isfinite(xyz).all() and depth[tuple(point)] > 0
+    np.testing.assert_allclose(projected["samples_xyz"], [xyz], rtol=1e-6)
+    assert segmented["found"], segmented.get("reason")
+    mask = state.load(segmented["mask_artifact"], step=step)
+    assert mask.dtype == np.bool_ and mask.shape == world.shape[:2]
+    assert mask[tuple(point)]
+    valid = mask & np.isfinite(world).all(axis=-1) & np.isfinite(depth) & (depth > 0)
+    assert valid.sum() == segmented["n_valid"] >= 10
+    np.testing.assert_allclose(segmented["world_xyz"], np.median(world[valid], axis=0))
 
 
 def _selected_cases() -> list[Any]:
@@ -90,6 +126,7 @@ def test_suite_case(
             robot=resolved["robot"],
             robot_argv=robot_argv,
             output_dir=case_output,
+            python=resolved["python"],
             action_tool=resolved["action_tool"],
             action_count_field=resolved["action_count_field"],
             tool_args=resolved["tool_args"],
@@ -97,4 +134,6 @@ def test_suite_case(
             require_post_action_image=resolved["require_post_action_image"],
         )
     assert result["status"] == "passed"
+    if case.get("check_recorded_rgbd"):
+        _check_recorded_rgbd(case_output, resolved["tool_args"])
     publish_check(f"{suite['suite']}_{case['name']}", result)

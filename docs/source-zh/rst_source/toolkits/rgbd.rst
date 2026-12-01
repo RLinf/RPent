@@ -30,7 +30,7 @@
 在仿真器中使用
 --------------
 
-三个工具都接受观测步号 ``step``，``step=-1`` 表示最近一次记录。在图像上选点时，``image_shape`` 填该图像的高和宽，像素按 ``[行, 列]`` 传入。例如在 1024×1024 的 ``agentview_high.png`` 上选点时，``image_shape`` 为 ``[1024, 1024]``。
+三个工具都接受观测步号 ``step``，``step=-1`` 表示最近一次记录。在图像上选点时，``image_shape`` 填图像的高和宽，像素按 ``[行, 列]`` 传入。下例使用 LIBERO 的 ``agentview`` 相机，图像大小为 1024×1024。
 
 用 ``back_project`` 读取某个像素的三维表面位置：
 
@@ -39,7 +39,13 @@
    {"camera": "agentview", "step": 0,
     "selection": {"image_shape": [1024, 1024], "points_rc": [[200, 240]]}}
 
-结果中的 ``samples_xyz`` 按输入顺序给出每个点的三维坐标。要读取一个区域，把 ``points_rc`` 换成矩形框 ``box_rc``，格式为 ``[上, 左, 下, 右]``，下边界和右边界不含在框内。只想保留某个高度范围内的点时，加入 ``height_m``，格式为 ``[最低, 最高]``。
+结果中的 ``samples_xyz`` 按输入顺序给出每个点的三维坐标。要读取一个区域，把 ``points_rc`` 换成矩形框 ``box_rc``，格式为 ``[上, 左, 下, 右]``，下边界和右边界不含在框内。按高度筛选时，把 ``height_m`` 放在 ``selection`` 内。下例保留框中高度在 0.75 至 0.85 米之间的表面点。
+
+.. code-block:: json
+
+   {"camera": "agentview", "step": 0,
+    "selection": {"image_shape": [1024, 1024], "box_rc": [180, 220, 240, 280],
+                  "height_m": [0.75, 0.85]}}
 
 用 ``segment`` 分割目标物体时，``prompt`` 和 ``point`` 二选一。用文字描述目标示例如下：
 
@@ -71,6 +77,28 @@ LIBERO 的适配器按相机名（``agentview`` 或 ``wrist``）和步号读取 
     "required_geometry": ["rim_radius", "height"]}
 
 两项拟合都通过时返回 ``usable``。如果杯口清晰，但所有已记录视角都看不到杯底，则返回 ``partial``，给出以米为单位的杯口半径，并在 ``missing_geometry`` 中列出 ``height``。如果两项都能估算，但其中一项触发质量警告，则返回 ``warning``，只给出通过检查的那一项的值。两项都缺乏可靠证据时返回 ``insufficient_evidence``，由规划器选择下一步。
+
+RoboTwin
+~~~~~~~~
+
+在 :doc:`RoboTwin 运行命令 <../simulators/robotwin>` 中加入 ``--rgbd-tools``，即可启用 ``back_project`` 和 ``segment``。两个工具都可以读取指定步号下 ``head``、``left_wrist`` 或 ``right_wrist`` 相机记录的画面。例如，要在 240×320 的头部相机图像上分割指定像素处的物体：
+
+.. code-block:: json
+
+   {"camera": "head", "step": 0, "point": [120, 160], "image_shape": [240, 320]}
+
+如需在本机启动 SAM3，将它和 RoboTwin 安装在同一个 Python 3.11 环境。按 RoboTwin 文档配置仿真资源、LingBot 权重和规划器后，将 ``SAM3_CHECKPOINT_PATH`` 设为本机 ``sam3.pt`` 的实际路径，再运行：
+
+.. code-block:: bash
+
+   ./rpent-install.sh install robot-robotwin model-sam3 --venv .venv-robotwin-rgbd
+   source .venv-robotwin-rgbd/bin/activate
+   export SAM3_CHECKPOINT_PATH="$HOME/models/sam3/sam3.pt"
+   rpent --robot robotwin --task-name beat_block_hammer --seed 100000 \
+     --planner codex --model gpt-5.5 --rgbd-tools \
+     --output-dir "$HOME/rpent-runs/robotwin-rgbd"
+
+已有 SAM3 服务时，在常规 RoboTwin 环境中运行上面的 ``rpent`` 命令，追加 ``--sam3-endpoint http://127.0.0.1:8114`` 并换成服务的实际地址。服务启动方法见 :doc:`../guides/advanced_deployment`。
 
 .. _generic-toolkit-registration:
 
