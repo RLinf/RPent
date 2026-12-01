@@ -187,7 +187,7 @@ Run these commands from your RPent checkout:
    ./rpent-install.sh install infra-dsh --venv .venv-dsh
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
-When you see ``Authorized.``, run this example in ``.venv-dsh/bin/python``
+When you see ``Authorized.``, run this example with ``.venv-dsh/bin/python``
 to check the model and reasoning effort. It prints the model name and supported
 input types. Your first successful request confirms that your account can use
 that model.
@@ -204,8 +204,8 @@ that model.
 Connect Your Robot's Tools
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-In this adapter sketch, supply your robot's toolkit and the path to the
-session output directory to start an MCP server:
+In your adapter, pass the robot's toolkit and the path to a tool log file.
+This sketch uses ``tools.json`` in the session output directory:
 
 .. code-block:: python
 
@@ -233,7 +233,7 @@ stop sending actions. On exit, close the runtime and call ``server.stop()``.
      selected. Enable that provider in ``llm-pi-ai``.
    - Point ``toolLedgerPath`` to the example's ``tools.json``. Use a
      separate ``controlPath`` file for session status. Add ``rpentBridgeReady``
-     to the injections on ``sdk-jsonrpc-server`` so it waits for the tools.
+     to the existing ``inject`` list on ``sdk-jsonrpc-server`` so it waits for the tools.
 
    For a complete working setup, see
    ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``.

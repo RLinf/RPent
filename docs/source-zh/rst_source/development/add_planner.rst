@@ -145,7 +145,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义
    ./rpent-install.sh install infra-dsh --venv .venv-dsh
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
-看到 ``Authorized.`` 后，在 ``.venv-dsh/bin/python`` 中运行下面的示例，检查所选模型和推理强度。它会打印模型名称和支持的输入类型。首次成功调用该模型，即可确认当前账号有权使用它。
+看到 ``Authorized.`` 后，用 ``.venv-dsh/bin/python`` 运行下面的示例，检查所选模型和推理强度。它会打印模型名称和支持的输入类型。首次成功调用该模型，即可确认当前账号有权使用它。
 
 .. code-block:: python
 
@@ -159,7 +159,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义
 接入机器人工具
 ~~~~~~~~~~~~~~
 
-下面是适配器的写法示例。把机器人的工具包和本次会话的输出目录传进来，即可启动 MCP 服务：
+在适配器中，传入机器人的工具包和工具记录文件的路径。下面的示例把记录写到本次会话目录下的 ``tools.json``：
 
 .. code-block:: python
 
@@ -169,7 +169,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义
    server = boundary.mcp_server()
    url = server.start()
 
-每个会话单独启动一个运行时，等工具就绪后再发送任务。如果无法确认动作是否完成，或模型是否收到了工具反馈，请停止发送动作。退出时关闭运行时，再用 ``server.stop()`` 关闭工具服务。
+每个会话单独启动一个运行时，等工具就绪后再发送任务。如果无法确认动作是否完成，或模型是否收到了工具结果，请停止发送动作。退出时关闭运行时，再用 ``server.stop()`` 关闭工具服务。
 
 .. dropdown:: 适配器开发者使用的 SDK 配置
 
@@ -177,7 +177,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义
 
    - 在 ``toolNames`` 中按 ``mcp__rpent__<name>`` 列出机器人的工具。在 ``agent-loop`` 上将 ``maxParallelToolCalls`` 设为 1。
    - 用 ``systemPrompt`` 提供任务指令，用 ``maxSteps`` 设置步数上限（正整数）。在 ``expectedSelection`` 中填写已选的 ``provider``、``model`` 和 ``reasoningEffort``，提供方填 ``openai-codex``，并在 ``llm-pi-ai`` 中启用该提供方。
-   - 将 ``toolLedgerPath`` 指向上例的 ``tools.json``，另用一个 ``controlPath`` 文件记录会话状态。将 ``rpentBridgeReady`` 加入 ``sdk-jsonrpc-server`` 的依赖，让它等工具就绪后再启动。
+   - 将 ``toolLedgerPath`` 指向上例的 ``tools.json``，另用一个 ``controlPath`` 文件记录会话状态。在 ``sdk-jsonrpc-server`` 现有的 ``inject`` 列表中加入 ``rpentBridgeReady``，让它等工具就绪后再启动。
 
    完整示例见 ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``。按\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 安装后，下面的命令会用本地模拟模型检查工具结果和图像是否送达：
 

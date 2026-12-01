@@ -49,3 +49,25 @@ def test_catalog_checks_before_gpu_and_reaps_runtime(
     assert processes and all(process.poll() is not None for process in processes)
     assert not list(home.glob("sessions/**/*.jsonl"))
     assert not (home / ".credentials.yaml").exists()
+
+
+def test_pinned_sdk_exposes_runtime_failure_diagnostics(tmp_path):
+    patch = tmp_path / "invalid-rpent-patch.json"
+    patch.write_text("{invalid")
+    client = deepseek_harness.HarnessClient(
+        deepseek_harness.HarnessConfig(
+            dsh_home=str(tmp_path),
+            cwd=str(tmp_path),
+            patches=(str(patch),),
+            env={"DSH_TELEMETRY_DISABLED": "1"},
+        )
+    )
+    try:
+        client.start()
+        exit_code = client._proc.wait(timeout=10)
+        assert exit_code != 0
+        diagnostics = client._runtime_diagnostics()
+        assert f"exit code: {exit_code}" in diagnostics
+        assert patch.name in diagnostics
+    finally:
+        client.close()
