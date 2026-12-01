@@ -76,9 +76,10 @@ localization sweep):**
   probes it locked onto a look-alike hundreds of pixels away. **NEVER let the
   wrist freely re-identify a non-basket target.**
 
-With `geometry` enabled, fit shapes in the recorded agentview frame. Record a
-missing center as unresolved. For manual localization with the default toolset,
-follow the current run's perception algorithm.
+With `geometry` enabled, measure an upper circular rim that fits inside the
+recorded agentview frame. Leave its center unresolved if the fit fails. For
+manual localization with the default toolset, follow the current run's
+perception algorithm.
 
 1. **Identity (agentview)** — in `agentview_high.png` choose the target by RGB /
    label / shape / global spatial relation; sample 3–8 pixels on it and median
@@ -101,11 +102,11 @@ per task-relevant entity (every movable target, destination, support, fixture
 and relation landmark named by `task_language`). Record the name or role,
 agentview identity evidence, measurement source and step,
 final coordinates, and uncertainty. For manual localization, include the
-sampled pixels, median xy and wrist-refinement outcome. When `geometry` is
-enabled, an accepted measurement of the requested quantity fills that entry
-directly. Before a coordinate-based action, check that its targets have usable
-coordinates, any wrist refinement agrees with agentview, and basket placement
-uses the open interior. Rationale: in single-attempt
+sampled pixels, median xy and wrist-refinement outcome. For a rim measurement,
+confirm the highlighted object before recording the accepted `ring_center`.
+Before a coordinate-based action, check that its targets have usable coordinates,
+any wrist refinement agrees with agentview, and basket placement uses the open
+interior. Rationale: in single-attempt
 mode a **wrong-target first grab is unrecoverable** (it tips/displaces both the
 grabbed object and the target zone), so the cheap insurance is to identify all
 entities up front instead of recovering later.

@@ -44,11 +44,11 @@ def proven_levers(geometry: bool) -> str:
     if geometry:
         target = (
             "choose the target from `agentview_high.png` by its appearance and spatial relation, "
-            "then use `geometry` on that frame if you need the center of a fully visible circular rim."
+            "then use `geometry` if you need the center of a circular rim inside that frame."
         )
         grasp_target = "identified target"
         plate_center = (
-            "use the accepted `ring_center` of the plate's fully visible rim for x,y. "
+            "use the plate's accepted `ring_center` for x,y. "
             "Use `back_project` on the plate's supporting surface for its height."
         )
     else:
@@ -446,7 +446,8 @@ NAMED_GEOMETRY = """For geometry, use query to describe the whole object,
 including distinguishing appearance or spatial relations. Give SAM3 a short object_prompt
 with a common object name and useful shape or color. Omit "black" from object_prompt.
 Use camera="agentview" and the recorded step. Geometry fits use only that frame.
-Request ring_center for the center of a fully visible upper circular rim at lip height.
+Request ring_center at lip height when the upper circular rim fits inside the image.
+Some rim depth may be missing.
     geometry({"query":"blue cup left of the plate","object_prompt":"blue cup","camera":"agentview","step":0,"required_geometry":["ring_center"]})
 In the returned overlay, check that the highlighted object matches the full query,
 including its appearance and spatial relations. If the match is wrong or unclear,
@@ -475,7 +476,7 @@ from the recorded agentview image and its depth.
 1. Use task_language, object_names and agentview RGB to identify every target,
    destination and relation landmark. Use visible labels, shape, color and spatial
    relations to distinguish similar objects. For a basket, identify the open interior.
-2. For a fully visible upper circular rim, request ring_center from `geometry` at
+2. For an upper circular rim inside the image, request ring_center from `geometry` at
    the same step. Confirm the highlighted object before recording an accepted center.
    For a visible surface position, sample 3–8 agentview pixels on the material
    with `back_project` and record their median, or use the mask median from `segment`.

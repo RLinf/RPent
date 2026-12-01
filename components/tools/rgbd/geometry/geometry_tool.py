@@ -99,13 +99,14 @@ class GeometryTool:
             list[Literal["ring_center"]], Field(min_length=1, max_length=1)
         ],
     ) -> ToolResult:
-        """Fit a fully visible upper circular rim in one calibrated primary-camera frame.
+        """Fit an upper circular rim in one calibrated primary-camera frame.
 
         A single SAM3 text mask is used directly. With several masks, a Molmo
         point on the original image selects a unique hit, or the tool uses the
         highest score with an object-selection warning. With no text masks,
-        SAM3 segments from the Molmo point. An accepted fit returns the rim
-        center at lip height as a world-frame [x, y, z] in metres.
+        SAM3 segments from the Molmo point. The rim must fit inside the image.
+        By default its measured boundary must span at least 225 degrees. An accepted
+        fit returns the center at lip height as a world-frame [x, y, z] in metres.
         Before using a center, confirm that the highlighted object in the overlay
         matches the query's appearance and spatial relations. If the match is
         wrong or unclear, discard the coordinates and locate the target again.
