@@ -12,13 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Measure circular rims and disk faces in a segmented RGB-D observation."""
+"""Fit the upper circular rim of a segmented object in one RGB-D observation."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Any, Literal, get_args
+from typing import Any
 
 import numpy as np
 from scipy.ndimage import binary_dilation, binary_fill_holes, find_objects
@@ -29,21 +28,10 @@ from components.tools.rgbd.geometry.geometry import (
     fit_circle,
     outer_boundary,
 )
-from components.tools.rgbd.geometry.rgbd_parts import (
-    PLANE_TOLERANCE_M,
-    face_candidates,
-    object_points,
-    upper_rim_plane,
-)
+from components.tools.rgbd.geometry.rgbd_parts import upper_rim_plane
 from components.tools.rgbd.observation import GeometryObservation
 
-GeometryQuantity = Literal["ring_center", "disk_center"]
-QUANTITIES = get_args(GeometryQuantity)
-
-CENTER_DEFINITIONS = {
-    "ring_center": "center_of_visible_upper_rim_in_its_plane",
-    "disk_center": "center_of_selected_observed_circular_planar_surface",
-}
+PLANE_TOLERANCE_M = 0.0019
 
 
 @dataclass(frozen=True)
@@ -117,49 +105,13 @@ def _ring_center(region: _ObjectRegion, options: FitOptions) -> ShapeFit:
     return region.circle_on_plane(origin, normal, options)
 
 
-def _disk_center(
-    region: _ObjectRegion, options: FitOptions, cancel: Callable[[], None]
+def fit_ring_center(
+    obs: GeometryObservation, mask: np.ndarray, options: FitOptions
 ) -> ShapeFit:
-    obs = region.observation
-    cloud = object_points(
-        region.world, region.valid, region.mask, obs.camera_to_world[:3, 2]
-    )
-    if len(cloud) < 25:
-        return ShapeFit(reason="too_few_valid_object_points")
-    rejected = None
-    for origin, normal, support in face_candidates(cloud, obs.up_direction):
-        cancel()
-        fit = region.circle_on_plane(origin, normal, options)
-        if fit.parameters:
-            center = np.asarray(fit.parameters["center"])
-            offset = support - center
-            heights = offset @ normal
-            radial_sq = np.einsum("ij,ij->i", offset, offset) - heights**2
-            central = radial_sq < (0.5 * fit.parameters["radius"]) ** 2
-            count = int(central.sum())
-            fit.quality.update(surface_samples=len(support), central_face_support=count)
-            if count < max(options.min_points // 3, len(support) / 8):
-                fit.warn("disk_interior_not_observed")
-            elif fit.accepted:
-                # The center belongs at the measured surface height of this face.
-                fit.parameters["center"] = (
-                    center + np.median(heights[central]) * normal
-                ).tolist()
-                return fit
-        if rejected is None or (not rejected.parameters and fit.parameters):
-            rejected = fit
-    return rejected or ShapeFit(reason="selected_face_not_observed")
-
-
-def fit_centers(
-    names: list[GeometryQuantity],
-    obs: GeometryObservation,
-    mask: np.ndarray,
-    options: FitOptions,
-    cancel: Callable[[], None],
-) -> Iterator[tuple[GeometryQuantity, ShapeFit]]:
-    """Measure each requested center independently on the same pinned mask."""
+    """Fit the center of the object's fully visible upper rim in its own plane."""
     box = find_objects(mask, max_label=1)[0]
+    if box is None:
+        return ShapeFit(reason="too_few_valid_object_points")
     roi = tuple(slice(max(0, span.start - 1), span.stop + 1) for span in box)
     material = mask[roi]
     # SAM supplies the object outline even if depth beyond it is missing.
@@ -167,26 +119,18 @@ def fit_centers(
     region = _ObjectRegion(
         obs.world_xyz[roi], obs.valid_mask[roi], material, outline, obs
     )
-    for name in names:
-        cancel()
-        try:
-            if name == "ring_center":
-                fit = _ring_center(region, options)
-            else:
-                fit = _disk_center(region, options, cancel)
-        except (np.linalg.LinAlgError, FloatingPointError):
-            fit = ShapeFit(reason="unstable_circle_fit")
-        yield name, fit
+    try:
+        return _ring_center(region, options)
+    except (np.linalg.LinAlgError, FloatingPointError):
+        return ShapeFit(reason="unstable_circle_fit")
 
 
-def center_result(
-    name: GeometryQuantity, obs: GeometryObservation, fit: ShapeFit
-) -> dict[str, Any]:
-    """Package the center and dimensions from one fit with their shared evidence."""
+def ring_center_result(obs: GeometryObservation, fit: ShapeFit) -> dict[str, Any]:
+    """Package the rim measurement and its evidence for the saved artifact."""
     params = fit.parameters
     field = {
         "value": params["center"] if fit.accepted else None,
-        "definition": CENTER_DEFINITIONS[name],
+        "definition": "center_of_visible_upper_rim_in_its_plane",
         "unit": "m",
         "source_step": obs.step,
         "source_camera": obs.camera,
@@ -205,38 +149,24 @@ def center_result(
     return field
 
 
-def summarize_fits(data: dict, fields: dict) -> None:
-    """Report the requested fits and their object-selection warnings."""
-    object_warnings = data.get("warnings", [])
-    warnings = object_warnings + [
-        {"quantity": name, "reason": warning}
-        for name, field in fields.items()
+def summarize_ring(data: dict, field: dict) -> None:
+    """Report the rim fit and any object-selection warning."""
+    warnings = data.get("warnings", []) + [
+        {"quantity": "ring_center", "reason": warning}
         for warning in field.get("warnings", ())
     ]
-    missing = [
-        name
-        for name, field in fields.items()
-        if not field.get("fit_accepted") or field.get("value") is None
-    ]
-    found = len(missing) < len(fields)
-    if not found:
-        status = "insufficient_evidence"
-    elif missing:
-        status = "partial"
-    elif warnings:
-        status = "warning"
-    else:
-        status = "usable"
+    found = bool(field.get("fit_accepted") and field.get("value") is not None)
     data.update(
-        geometry=fields,
+        geometry={"ring_center": field},
         found=found,
-        status=status,
         warnings=warnings,
         evidence_status="inferred" if found else "unknown",
     )
-    if missing:
-        data["missing_geometry"] = missing
-        data["reason"] = next(
-            (fields[name]["reason"] for name in missing if fields[name].get("reason")),
-            "requested_geometry_incomplete",
+    if found:
+        data["status"] = "warning" if warnings else "usable"
+    else:
+        data.update(
+            status="insufficient_evidence",
+            missing_geometry=["ring_center"],
+            reason=field.get("reason") or "requested_geometry_incomplete",
         )

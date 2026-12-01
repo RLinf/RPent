@@ -12,18 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Fit physical features using a single segmented object's calibrated RGB-D samples."""
+"""Estimate the plane of the upper circular rim from calibrated RGB-D samples."""
 
 from __future__ import annotations
 
 import numpy as np
-from scipy.ndimage import binary_erosion, label
 from scipy.optimize import least_squares
 
-from components.tools.rgbd.geometry.depth_foreground import local_depth_range
 from components.tools.rgbd.geometry.geometry import _basis
-
-PLANE_TOLERANCE_M = 0.0019
 
 
 def _ridge_center(points, normal, *, tolerance=0.0025):
@@ -131,64 +127,3 @@ def upper_rim_plane(
             return None
         center -= normal * ((center - origin) @ normal)
     return center, normal
-
-
-def face_candidates(points, up):
-    """Return distinct observed upward faces, highest first."""
-    heights = points @ up
-    thresholds = (0.15, 0.55, 0.79, 0.90)
-    proposals = []
-    for level in (heights, -heights):
-        for cutoff in np.unique(np.quantile(level, thresholds)):
-            sample = points[level >= cutoff]
-            plane = _plane(sample, up, 0.0018)
-            if plane is None:
-                continue
-            p, n = plane
-            inliers = abs((points - p) @ n) < PLANE_TOLERANCE_M
-            count = int(inliers.sum())
-            if count < 25 or n @ up < 0.91:
-                continue
-            proposals.append((count * (n @ up) ** 3, p, n, inliers, count))
-
-    # Height bands can recover slightly different planes from the same face.
-    # Keep the best supported plane before comparing distinct physical levels.
-    seen = []
-    faces = []
-    for strength, p, n, inliers, count in sorted(
-        proposals, key=lambda c: c[0], reverse=True
-    ):
-        if any(
-            np.count_nonzero(inliers & other) >= 0.8 * min(count, size)
-            for other, size in seen
-        ):
-            continue
-        seen.append((inliers, count))
-        support = points[inliers]
-        # A sloping shoulder can bias a face plane fitted near the perimeter.
-        # Refine on the central quarter of the observed material first.
-        distances = np.linalg.norm(support - np.median(support, axis=0), axis=1)
-        central = support[distances <= np.quantile(distances, 0.25)]
-        refined = _plane(central, up, tol=PLANE_TOLERANCE_M)
-        if refined is not None and refined[1] @ up >= 0.91:
-            p, n = refined
-            support = points[abs((points - p) @ n) < PLANE_TOLERANCE_M]
-        rank = (support.mean(axis=0) @ up, strength)
-        faces.append((rank, p, n, support))
-    ranked = sorted(faces, key=lambda c: c[0], reverse=True)
-    return [choice[1:] for choice in ranked]
-
-
-def object_points(world, valid, mask, camera_forward):
-    """Clean face samples in the cropped object region."""
-    kept = mask & valid
-    spread = local_depth_range(world @ camera_forward, valid)
-    kept &= spread < 0.014
-    kept = binary_erosion(kept, border_value=0)
-    components, count = label(kept)
-    if count:
-        areas = np.bincount(components.ravel())[1:]
-        # Both sides of an aperture can be disconnected in depth.
-        keep = np.r_[False, areas >= max(15, areas.max() * 0.06)]
-        kept = keep[components]
-    return world[kept]

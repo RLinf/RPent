@@ -44,10 +44,13 @@ def proven_levers(geometry: bool) -> str:
     if geometry:
         target = (
             "choose the target from `agentview_high.png` by its appearance and spatial relation, "
-            "then use `geometry` on that frame if you need the center of a circular rim or face."
+            "then use `geometry` on that frame if you need the center of a fully visible circular rim."
         )
         grasp_target = "identified target"
-        plate_center = "use the accepted `disk_center` of the plate's visible supporting face in agentview."
+        plate_center = (
+            "use the accepted `ring_center` of the plate's fully visible rim for x,y. "
+            "Use `back_project` on the plate's supporting surface for its height."
+        )
     else:
         target = """identify the target SEMANTICALLY in the
   global agentview, then use the wrist only for geometry. The wrist camera is a
@@ -443,21 +446,18 @@ NAMED_GEOMETRY = """For geometry, use query to describe the whole object,
 including distinguishing appearance or spatial relations. Give SAM3 a short object_prompt
 with a common object name and useful shape or color. Omit "black" from object_prompt.
 Use camera="agentview" and the recorded step. Geometry fits use only that frame.
-Use ring_center for the center of a fully visible circular rim at the height
-of the lip. Use disk_center for the center of a measured circular face at its
-surface height. For a recessed plate these heights can differ. Request either
-or both in required_geometry.
+Request ring_center for the center of a fully visible upper circular rim at lip height.
     geometry({"query":"blue cup left of the plate","object_prompt":"blue cup","camera":"agentview","step":0,"required_geometry":["ring_center"]})
 In the returned overlay, check that the highlighted object matches the full query,
 including its appearance and spatial relations. If the match is wrong or unclear,
 discard the coordinates and locate the target again. For a confirmed object, use
-geometry.<quantity>.value in world coordinates (metres) when fit_accepted=true.
+geometry.ring_center.value in world coordinates (metres) when fit_accepted=true.
 For visible surface positions, use back_project for selected pixels or segment
 for the median position of a mask's valid depth samples.
 An object-selection warning means SAM3's highest-scoring mask was used without a
 unique point match.
-On partial or insufficient_evidence, leave each center in missing_geometry unresolved.
-Retry a missing center only if a later agentview frame shows new evidence."""
+On insufficient_evidence, leave the rim center unresolved. Retry only if a later
+agentview frame shows new evidence."""
 
 SURFACE_SAMPLING = """When sampling pixels manually, each valid point lies on a visible surface.
 For a grasp/place target use its x,y. For z use the object's resting height
@@ -475,9 +475,8 @@ from the recorded agentview image and its depth.
 1. Use task_language, object_names and agentview RGB to identify every target,
    destination and relation landmark. Use visible labels, shape, color and spatial
    relations to distinguish similar objects. For a basket, identify the open interior.
-2. For a circular rim or face, request the needed center from `geometry` at
-   the same step. Record accepted centers after confirming the highlighted object.
-   Leave missing centers unresolved.
+2. For a fully visible upper circular rim, request ring_center from `geometry` at
+   the same step. Confirm the highlighted object before recording an accepted center.
    For a visible surface position, sample 3–8 agentview pixels on the material
    with `back_project` and record their median, or use the mask median from `segment`.
 3. For each entity, record its role, visual evidence, measurement source and step,
