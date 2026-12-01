@@ -50,6 +50,7 @@ GROUP_PACKAGES = (
 )
 COMPONENT_MODULE_KINDS = {"sim": "sim", "models": "model", "tools": "tool"}
 CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
+SHARED_TOOL_MODULES = frozenset({"evaluation"})
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
 
 ERROR = "error"
@@ -171,6 +172,13 @@ def _owner(path: Path, root: Path) -> tuple[str, str] | None:
     if relative[0] == "robots" and len(relative) > 1:
         return "robot", relative[1]
     if relative[0] == "components" and len(relative) > 2:
+        if (
+            relative[1] == "tools"
+            and len(relative) == 3
+            and relative[2].endswith(".py")
+            and relative[2].removesuffix(".py") in SHARED_TOOL_MODULES
+        ):
+            return "tool_shared", relative[2].removesuffix(".py")
         kind = COMPONENT_MODULE_KINDS.get(relative[1])
         if kind is not None:
             return kind, relative[2]
@@ -182,6 +190,8 @@ def _owner(path: Path, root: Path) -> tuple[str, str] | None:
 def _component_target(module: str) -> tuple[str, str] | None:
     parts = module.split(".")
     if len(parts) >= 3 and parts[0] == "components":
+        if parts[1] == "tools" and parts[2] in SHARED_TOOL_MODULES:
+            return "tool_shared", parts[2]
         kind = COMPONENT_MODULE_KINDS.get(parts[1])
         if kind is not None:
             return kind, parts[2]
@@ -290,7 +300,7 @@ def check_imports(root: Path) -> list[Finding]:
                         )
                     )
             elif kind == "model":
-                if target_kind in {"robot", "model", "tool"}:
+                if target_kind in {"robot", "model", "tool", "tool_shared"}:
                     findings.append(
                         Finding(
                             path,
@@ -299,7 +309,7 @@ def check_imports(root: Path) -> list[Finding]:
                         )
                     )
             elif kind == "tool":
-                if target_kind != "model":
+                if target_kind not in {"model", "tool_shared"}:
                     findings.append(
                         Finding(
                             path,

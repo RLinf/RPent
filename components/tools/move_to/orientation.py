@@ -94,3 +94,22 @@ def quat_angle_rad(
             float(np.linalg.norm(left + right)),
         )
     )
+
+
+def rotate_quat_z_wxyz(
+    quat_wxyz: Sequence[float] | np.ndarray,
+    delta_yaw_rad: float,
+) -> np.ndarray:
+    """Rotate a ``wxyz`` quaternion about world Z by ``delta_yaw_rad`` radians."""
+    w2, x2, y2, z2 = to_wxyz(quat_wxyz, "wxyz")
+    half = float(delta_yaw_rad) / 2.0
+    w1, z1 = float(np.cos(half)), float(np.sin(half))
+    return np.array(
+        [
+            w1 * w2 - z1 * z2,
+            w1 * x2 - z1 * y2,
+            w1 * y2 + z1 * x2,
+            w1 * z2 + z1 * w2,
+        ],
+        dtype=np.float64,
+    )
