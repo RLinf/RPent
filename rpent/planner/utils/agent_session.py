@@ -27,7 +27,11 @@ from typing import Any
 
 from rpent.cli.tui import next_user_line
 from rpent.dashboard.events import DashboardEventSink, TranscriptEvent
-from rpent.dashboard.interaction import DashboardInteractionPort, DashboardMessage
+from rpent.dashboard.interaction import (
+    DashboardInteractionPort,
+    DashboardMessage,
+    MessageConsumption,
+)
 from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner.base import cancel_and_wait
 from rpent.planner.utils.agent_runtime import AgentArtifacts, write_jsonl
@@ -140,14 +144,15 @@ class TerminalInteraction:
         message.status, message.error = "sent", None
         return message
 
-    def reconcile_consumed_message(self, message_id: str) -> DashboardMessage | None:
+    def reconcile_consumed_message(self, message_id: str) -> MessageConsumption | None:
         message = self._messages.get(message_id)
         if message is None or message.status not in {"sending", "failed", "unsent"}:
             return None
+        previous_status = message.status
         self.mark_message_sent(message_id)
         if self.planner_activity not in {"busy", "ended"}:
             self.set_planner_activity("busy")
-        return message
+        return MessageConsumption(message, previous_status)
 
     def mark_message_failed(self, message_id: str, error: str) -> DashboardMessage:
         message = self._messages[message_id]

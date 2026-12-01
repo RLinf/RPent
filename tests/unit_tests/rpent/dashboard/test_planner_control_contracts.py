@@ -24,6 +24,7 @@ from rpent.dashboard.interaction import (
     DashboardMessage,
     DashboardMessageConflictError,
     InteractionUnavailableError,
+    MessageConsumption,
     UnknownDashboardMessageError,
 )
 from rpent.dashboard.planner_control import PlannerInteractionControl
@@ -136,7 +137,7 @@ class FakeInteraction:
     def mark_message_unsent(self, message_id: str) -> DashboardMessage:
         return self._transition(message_id, "unsent")
 
-    def reconcile_consumed_message(self, message_id: str) -> DashboardMessage | None:
+    def reconcile_consumed_message(self, message_id: str) -> MessageConsumption | None:
         for message in self.messages:
             if message.message_id == message_id and message.status in {
                 "sending",
@@ -145,8 +146,9 @@ class FakeInteraction:
             }:
                 if self.activity != "ended":
                     self.activity = "busy"
+                previous_status = message.status
                 message.status = "sent"
-                return replace(message)
+                return MessageConsumption(replace(message), previous_status)
         return None
 
     def _transition(
@@ -274,6 +276,7 @@ def test_terminal_consumption_is_confirmed_once_despite_late_delivery_errors():
         emit_initial_user=lambda: None,
         defer_message_ack=True,
         queue_until_complete=True,
+        submit_while_busy=True,
     )
     queued = []
 

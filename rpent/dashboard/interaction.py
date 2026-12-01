@@ -61,6 +61,14 @@ class DashboardMessage:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class MessageConsumption:
+    """First positive receipt and the message status it replaced."""
+
+    message: DashboardMessage
+    previous_status: DashboardMessageStatus
+
+
 class PlannerSessionDriver(Protocol):
     """Backend operations used by the Dashboard planner control.
 
@@ -120,8 +128,8 @@ class DashboardInteractionPort(Protocol):
         """Commit one successfully submitted message."""
         ...
 
-    def reconcile_consumed_message(self, message_id: str) -> DashboardMessage | None:
-        """Return the message only when consumption is first confirmed."""
+    def reconcile_consumed_message(self, message_id: str) -> MessageConsumption | None:
+        """Return the message and its previous status on the first consumption receipt."""
         ...
 
     def mark_message_failed(

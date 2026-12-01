@@ -111,20 +111,20 @@ Queued messages are sent in order. If the interrupt fails, your message stays
 in the queue. Press Esc in the input box to retry. A successful ``finish`` ends
 the task without sending pending messages.
 
-With these four planners, click **Withdraw** beside a message to cancel it
-while it is still in the Dashboard queue. With ``api``, the Dashboard forwards
-messages even while the planner is busy.
+With Claude Code, Codex, Gemini CLI, and OpenCode, click **Withdraw** beside
+a queued message to cancel it. With ``api``, the Dashboard sends messages
+directly to the planner, even while the planner is busy.
 
 With any Dashboard planner, you can move the robot manually from the
-**Primitive controls** panel when the planner is idle. If it is busy,
+**Primitive controls** panel when the planner is idle. If the planner is busy,
 press Esc in the input box and wait for the controls to become available.
 
 For example, move the arm, then send "Check the cup's position again."
 The planner receives your instruction together with a record of the move.
 
-In exploration mode (``--explore``), a new planner session can start before
-your next message arrives. RPent carries any undelivered action records
-into that planner session. See :doc:`memory` for the exploration settings.
+If exploration (``--explore``) starts a new planner session before you send
+your next message, RPent tells the new session about any manual moves the
+planner has yet to see. See :doc:`memory` for exploration settings.
 
 .. warning::
 

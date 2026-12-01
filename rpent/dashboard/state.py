@@ -41,6 +41,7 @@ from rpent.dashboard.interaction import (
     DashboardMessage,
     DashboardMessageConflictError,
     InteractionUnavailableError,
+    MessageConsumption,
     PlannerActivity,
     UnknownDashboardMessageError,
 )
@@ -1112,7 +1113,7 @@ class DashboardState:
             self._interaction_changed_locked()
             return replace(message)
 
-    def reconcile_consumed_message(self, message_id: str) -> DashboardMessage | None:
+    def reconcile_consumed_message(self, message_id: str) -> MessageConsumption | None:
         """Return the first confirmed consumption without reopening an ended run."""
         with self._condition:
             # The index is replaced for each TaskRun; old or foreign IDs cannot
@@ -1129,6 +1130,7 @@ class DashboardState:
             if self._planner_activity != "ended":
                 self._planner_activity = "busy"
                 self._manual_pause_confirmed = False
+            previous_status = message.status
             message.status = "sent"
             message.error = _ALREADY_CONSUMED if message.withdrawal_requested else None
             message.withdrawable = False
@@ -1138,7 +1140,7 @@ class DashboardState:
             ]
             self._confirm_manual_actions_locked(message)
             self._interaction_changed_locked()
-            return replace(message)
+            return MessageConsumption(replace(message), previous_status)
 
     def mark_message_failed(
         self,

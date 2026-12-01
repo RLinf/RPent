@@ -116,8 +116,15 @@ class PlannerInteractionControl:
     def message_started(self, message_id: str, text: str) -> None:
         """Acknowledge one deferred submission when execution starts."""
         self._queued_completions.pop(message_id, None)
-        message = self._interaction.reconcile_consumed_message(message_id)
-        if message is not None:
+        receipt = self._interaction.reconcile_consumed_message(message_id)
+        if receipt is not None:
+            if (
+                self._queue_until_complete
+                and receipt.previous_status == "failed"
+                and self._interaction.planner_activity != "ended"
+            ):
+                self._outstanding_completions += 1
+            message = receipt.message
             self._emit_user(
                 message.operator_text
                 if message.operator_text is not None
@@ -241,10 +248,13 @@ class PlannerInteractionControl:
                 self._queued_completions.pop(message.message_id, None)
                 if self._interaction.planner_activity == "ended":
                     return
-                self._interaction.mark_message_failed(
+                recorded = self._interaction.mark_message_failed(
                     message.message_id,
                     _exception_text(exc),
                 )
+                # A driver can report consumption before its submit call fails.
+                if self._queue_until_complete and recorded.status == "sent":
+                    self._outstanding_completions += 1
             else:
                 if not self._defer_message_ack:
                     self.message_started(message.message_id, message.text)
@@ -254,8 +264,8 @@ class PlannerInteractionControl:
                     return
                 self._outstanding_completions += added_completions
                 self._interaction.set_planner_activity("busy")
-                if self._queue_until_complete and added_completions:
-                    return
+            if self._queue_until_complete and self._outstanding_completions:
+                return
             message = await self._claim_message()
 
 
