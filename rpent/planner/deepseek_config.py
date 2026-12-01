@@ -29,6 +29,95 @@ from typing import Any
 SDK_VERSION = "0.2.1rc2"
 
 
+_DISABLED_RUNTIME_PLUGINS = (
+    "tool-plugin-manager",
+    "plugin-manager",
+    "hmr",
+    "tool-working-directory",
+    "tool-bash",
+    "tool-pwsh",
+    "tool-jobs",
+    "tool-fs",
+    "tool-fs-search",
+    "agent-instructions",
+    "skill",
+    "skill-filesystem",
+    "tool-skill",
+    "skill-office",
+    "workspace-dependencies",
+    "goal",
+    "goal-round-driver",
+    "command-goal",
+    "plan-mode",
+    "subagent",
+    "subagent-spawn-in-process",
+    "subagent-fork-in-process",
+    "tool-subagent-control",
+    "tool-subagent-list-agents",
+    "tool-subagent",
+    "tool-subagent-fork",
+    "ptc-runtime",
+    "workflow-ptc",
+    "tool-workflow",
+    "tool-todo",
+    "tool-goal",
+    "tool-web",
+    "mcp-resources",
+    "session-telemetry-otel",
+    "session-title-llm",
+)
+
+
+def build_runtime_patch(
+    *,
+    mcp_url: str,
+    attachment_home: Path,
+    tool_timeout_ms: int,
+    bridge_config: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Build the pinned SDK overlay for a single robot session.
+
+    Args:
+        mcp_url: Address returned by the session's ToolBoundary MCP server.
+        attachment_home: Local directory for the runtime's image attachments.
+        tool_timeout_ms: Time the MCP client may wait for an individual call.
+        bridge_config: Session tool names, prompt, budget, expected model
+            selection, and paths for the native tool log and runtime status.
+    """
+    return [
+        *({"id": name, "disabled": True} for name in _DISABLED_RUNTIME_PLUGINS),
+        {"id": "tools", "config": {"mode": "native"}},
+        {"id": "agent-loop", "config": {"agents": [], "maxParallelToolCalls": 1}},
+        {"id": "llm-pi-ai", "config": {"providers": {"openai-codex": {}}}},
+        {"id": "attachment-local", "config": {"dshHome": str(attachment_home)}},
+        {
+            "id": "sdk-jsonrpc-server",
+            "inject": ["sdkAppStartup", "loader", "rpentBridgeReady"],
+        },
+        {
+            "insert": [
+                {
+                    "id": "mcp-rpent",
+                    "name": "@deepseek-ai/dsh-mcp-client",
+                    "config": {
+                        "serverName": "rpent",
+                        "transport": "streamable-http",
+                        "url": mcp_url,
+                        "toolCallTimeoutMs": tool_timeout_ms,
+                        "failOnStartupError": True,
+                        "reconnect": {"enabled": False},
+                    },
+                },
+                {
+                    "id": "rpent-bridge",
+                    "name": str(Path(__file__).with_name("deepseek_bridge.mjs")),
+                    "config": bridge_config,
+                },
+            ]
+        },
+    ]
+
+
 def resolve_dsh_home(value: str | Path | None) -> Path:
     """Resolve the explicit runtime home without importing credentials."""
     selected = value or os.environ.get("DSH_HOME")
@@ -213,6 +302,12 @@ def preflight_configuration(
         raise ValueError(
             "Selected model does not support the requested reasoning or image input"
         )
+    if result.get("status") == "inspection_failed":
+        phase = result.get("phase")
+        if phase == "catalog":
+            raise RuntimeError("Harness could not inspect the model catalog")
+        if phase == "credentials":
+            raise RuntimeError("Harness could not inspect credential metadata")
     if result.get("status") != "ready":
         raise RuntimeError(
             "Harness could not inspect the selected model or credential metadata"

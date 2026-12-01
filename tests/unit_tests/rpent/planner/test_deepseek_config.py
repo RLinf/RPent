@@ -91,6 +91,28 @@ def test_preflight_failures_are_stable_and_do_not_echo_raw_diagnostics(
     assert runtime.clients[0].closed
 
 
+@pytest.mark.parametrize(
+    "status,phase,description",
+    [
+        ("inspection_failed", "catalog", "the model catalog"),
+        ("inspection_failed", "credentials", "credential metadata"),
+        (
+            "inspection_failed",
+            {"secret": "private"},
+            "the selected model or credential metadata",
+        ),
+        ("invalid_status", "credentials", "the selected model or credential metadata"),
+    ],
+)
+def test_preflight_reports_only_recognized_inspection_phases(
+    runtime, tmp_path, status, phase, description
+):
+    runtime.result = {"status": status, "phase": phase, "detail": "private"}
+    with pytest.raises(RuntimeError) as caught:
+        check(tmp_path / "home")
+    assert str(caught.value) == f"Harness could not inspect {description}"
+
+
 def test_preflight_timeout_closes_runtime(runtime, tmp_path):
     runtime.result = None
     with pytest.raises(TimeoutError, match="timed out"):

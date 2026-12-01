@@ -40,7 +40,6 @@ from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.utils.logging import init_output_dir
 
-BRIDGE = Path(deepseek_config.__file__).with_name("deepseek_bridge.mjs")
 SELECTION = {
     "provider": "openai-codex",
     "model": "gpt-6.1-sol",
@@ -146,120 +145,67 @@ class BridgeRun:
         self.control_path = directory / "control.json"
         self.requests_path = directory / "requests.jsonl"
         self.compaction_path = directory / "compaction.json"
-        disabled = (
-            "llm-pi-ai",
-            "tool-plugin-manager",
-            "plugin-manager",
-            "hmr",
-            "tool-working-directory",
-            "tool-bash",
-            "tool-pwsh",
-            "tool-jobs",
-            "tool-fs",
-            "tool-fs-search",
-            "agent-instructions",
-            "skill",
-            "skill-filesystem",
-            "tool-skill",
-            "skill-office",
-            "workspace-dependencies",
-            "goal",
-            "goal-round-driver",
-            "command-goal",
-            "plan-mode",
-            "subagent",
-            "subagent-spawn-in-process",
-            "subagent-fork-in-process",
-            "tool-subagent-control",
-            "tool-subagent-list-agents",
-            "tool-subagent",
-            "tool-subagent-fork",
-            "ptc-runtime",
-            "workflow-ptc",
-            "tool-workflow",
-            "tool-todo",
-            "tool-goal",
-            "tool-web",
-            "mcp-resources",
-            "session-telemetry-otel",
-            "session-title-llm",
-        )
         try:
             url = self.server.start()
-            patch = [{"id": name, "disabled": True} for name in disabled]
             names = [f"mcp__rpent__{t.name}" for t in self.toolkit.list_tools()]
             if missing_tool:
                 names.append("mcp__rpent__missing")
-            patch += [
-                {"id": "tools", "config": {"mode": "native"}},
-                {
-                    "id": "agent-loop",
-                    "config": {"agents": [], "maxParallelToolCalls": 1},
+            patch = deepseek_config.build_runtime_patch(
+                mcp_url=url,
+                attachment_home=directory / "images",
+                tool_timeout_ms=10000,
+                bridge_config={
+                    "toolNames": names,
+                    "systemPrompt": PROMPT,
+                    "maxSteps": max_steps,
+                    "controlPath": str(self.control_path),
+                    "toolLedgerPath": str(self.boundary.ledger_path),
+                    "startupTimeoutMs": 100 if missing_tool else 30000,
+                    **(bridge_config or {}),
+                    "expectedSelection": {
+                        **SELECTION,
+                        **({"model": expected_model} if expected_model else {}),
+                    },
                 },
-                {
-                    "id": "attachment-local",
-                    "config": {"dshHome": str(directory / "images")},
-                },
-                {
-                    "id": "sdk-jsonrpc-server",
-                    "inject": [
-                        "sdkAppStartup",
-                        "loader",
-                        "rpentBridgeReady",
-                        "rpentTestModelReady",
-                    ],
-                },
-                {
-                    "insert": [
-                        {
-                            "id": "rpent-test-model",
-                            "name": str(
-                                Path(__file__).parent / "fixtures/deepseek_model.mjs"
-                            ),
-                            "config": {
-                                "responses": responses,
-                                "requestsPath": str(self.requests_path),
-                                "compactAfterTurn": 1 if compact else None,
-                                "compactionPath": str(self.compaction_path),
-                                **(model_config or {}),
-                            },
-                        },
-                        {
-                            "id": "mcp-rpent",
-                            "name": "@deepseek-ai/dsh-mcp-client",
-                            "config": {
-                                "serverName": "rpent",
-                                "transport": "streamable-http",
-                                "url": url,
-                                "toolCallTimeoutMs": 10000,
-                                "failOnStartupError": True,
-                                "reconnect": {"enabled": False},
-                            },
-                        },
-                        {
-                            "id": "rpent-bridge",
-                            "name": str(BRIDGE),
-                            "config": {
-                                "toolNames": names,
-                                "systemPrompt": PROMPT,
-                                "maxSteps": max_steps,
-                                "controlPath": str(self.control_path),
-                                "toolLedgerPath": str(self.boundary.ledger_path),
-                                "startupTimeoutMs": 100 if missing_tool else 30000,
-                                **(bridge_config or {}),
-                                "expectedSelection": {
-                                    **SELECTION,
-                                    **(
-                                        {"model": expected_model}
-                                        if expected_model
-                                        else {}
-                                    ),
+            )
+            if responses is not None:
+                # Override only the live provider. The mock model and its fault
+                # hooks must be installed before the bridge creates an agent.
+                patch.insert(
+                    0,
+                    {
+                        "insert": [
+                            {
+                                "id": "rpent-test-model",
+                                "name": str(
+                                    Path(__file__).parent
+                                    / "fixtures/deepseek_model.mjs"
+                                ),
+                                "config": {
+                                    "responses": responses,
+                                    "requestsPath": str(self.requests_path),
+                                    "compactAfterTurn": 1 if compact else None,
+                                    "compactionPath": str(self.compaction_path),
+                                    **(model_config or {}),
                                 },
-                            },
+                            }
+                        ]
+                    },
+                )
+                patch.extend(
+                    [
+                        {"id": "llm-pi-ai", "disabled": True},
+                        {
+                            "id": "sdk-jsonrpc-server",
+                            "inject": [
+                                "sdkAppStartup",
+                                "loader",
+                                "rpentBridgeReady",
+                                "rpentTestModelReady",
+                            ],
                         },
                     ]
-                },
-            ]
+                )
             if compact or auto_compact:
                 policy = {
                     "auto": auto_compact,
@@ -364,7 +310,7 @@ def bridge_run(tmp_path):
     active, directories = [], []
 
     def create(responses, **kwargs):
-        directory = tempfile.TemporaryDirectory(prefix="rpent-foundation-", dir="/tmp")
+        directory = tempfile.TemporaryDirectory(prefix="rpent-")
         directories.append(directory)
         # Preserve startup evidence if the native runtime fails before the
         # fixture can register it for normal teardown.
@@ -403,6 +349,27 @@ def bridge_run(tmp_path):
         run.close()
     for directory in directories:
         directory.cleanup()
+
+
+def test_production_sdk_patch_starts_without_a_model_request(bridge_run):
+    run = bridge_run(None)
+    control = run.state()
+    assert control["ready"] and control["stopReason"] is None
+    assert control["llmRequests"] == [] and run.toolkit.calls == []
+    assert control["toolNames"] == sorted(
+        f"mcp__rpent__{t.name}" for t in run.toolkit.list_tools()
+    )
+
+
+def test_runtime_work_directory_respects_tmpdir(bridge_run, tmp_path, monkeypatch):
+    custom = tmp_path / ("custom-" + "x" * 100)
+    custom.mkdir()
+    monkeypatch.setenv("TMPDIR", str(custom))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    run = bridge_run([{"calls": [call("finish")]}])
+    assert run.directory.parent == custom
+    run.prompt()
+    assert run.idle()["stopReason"] == "finish"
 
 
 def test_finish_and_budget_guard_same_batch_and_next_step(bridge_run):

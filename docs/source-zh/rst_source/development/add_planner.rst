@@ -145,7 +145,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义
    ./rpent-install.sh install infra-dsh --venv .venv-dsh
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
-看到 ``Authorized.`` 后，用 ``.venv-dsh/bin/python`` 运行下面的示例，检查所选模型和推理强度。它会打印模型名称和支持的输入类型。首次成功调用该模型，即可确认当前账号有权使用它。
+看到 ``Authorized.`` 后，用 ``.venv-dsh/bin/python`` 运行下面的示例，查看 dsh 识别的模型和登录状态。示例会打印模型名称和支持的输入类型，无需发送模型请求。首次成功调用所选模型时，才能确认当前账号有权使用该模型。
 
 .. code-block:: python
 
@@ -159,7 +159,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义
 接入机器人工具
 ~~~~~~~~~~~~~~
 
-在适配器中，传入机器人的工具包和工具记录文件的路径。下面的示例把记录写到本次会话目录下的 ``tools.json``：
+以下代码示意如何在适配器中启动工具服务。传入机器人的工具包和工具记录文件路径，此处将记录保存在本次会话目录下的 ``tools.json``：
 
 .. code-block:: python
 
@@ -167,17 +167,47 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义
 
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
-   url = server.start()
 
-每个会话单独启动一个运行时，等工具就绪后再发送任务。如果无法确认动作是否完成，或模型是否收到了工具结果，请停止发送动作。退出时关闭运行时，再用 ``server.stop()`` 关闭工具服务。
+每个会话都用 ``HarnessClient`` 和 ``HarnessConfig`` 启动独立的运行时，写法见下方 SDK 配置。等工具就绪后再发送任务。如果无法确认动作是否完成，或模型是否收到了工具结果，请停止发送动作。退出时关闭运行时，再用 ``server.stop()`` 关闭工具服务。
 
-.. dropdown:: 适配器开发者使用的 SDK 配置
+.. dropdown:: 为适配器启动 SDK（开发者）
 
-   使用 ``@deepseek-ai/dsh-mcp-client`` 连接上例的 ``url``，服务名填 ``rpent``，传输方式选 ``streamable-http``。加载 ``rpent/planner/deepseek_bridge.mjs`` 时，需要设置以下参数：
+   ``build_runtime_patch`` 把机器人的 MCP 服务接到 SDK，并从已安装的 RPent 包加载 ``deepseek_bridge.mjs``。它会关闭内置的 shell、文件工具、子智能体和遥测，在 ``llm-pi-ai`` 中启用 ``openai-codex``，每次只运行一个机器人工具。
 
-   - 在 ``toolNames`` 中按 ``mcp__rpent__<name>`` 列出机器人的工具。在 ``agent-loop`` 上将 ``maxParallelToolCalls`` 设为 1。
-   - 用 ``systemPrompt`` 提供任务指令，用 ``maxSteps`` 设置步数上限（正整数）。在 ``expectedSelection`` 中填写已选的 ``provider``、``model`` 和 ``reasoningEffort``，提供方填 ``openai-codex``，并在 ``llm-pi-ai`` 中启用该提供方。
-   - 将 ``toolLedgerPath`` 指向上例的 ``tools.json``，另用一个 ``controlPath`` 文件记录会话状态。在 ``sdk-jsonrpc-server`` 现有的 ``inject`` 列表中加入 ``rpentBridgeReady``，让它等工具就绪后再启动。
+   下面接着上面的代码示意。传入会话的系统提示词和保存图像附件的本地目录。``controlPath`` 指向桥接器写入会话状态的文件。
+
+   .. code-block:: python
+
+      import json
+      from deepseek_harness import HarnessClient, HarnessConfig
+      from rpent.planner.deepseek_config import build_runtime_patch
+
+      try:
+          url = server.start()
+          patch = build_runtime_patch(
+              mcp_url=url, attachment_home=attachment_dir, tool_timeout_ms=60_000,
+              bridge_config={
+                  "toolNames": [f"mcp__rpent__{t.name}" for t in boundary.list_tools()],
+                  "systemPrompt": system_prompt, "maxSteps": 100,
+                  "expectedSelection": {
+                      "provider": config["provider"], "model": config["model"],
+                      "reasoningEffort": config["reasoning_effort"],
+                  },
+                  "toolLedgerPath": str(boundary.ledger_path),
+                  "controlPath": str(session_dir / "status.json"),
+              },
+          )
+          patch_path = session_dir / "sdk-patch.json"
+          patch_path.write_text(json.dumps(patch))
+          with HarnessClient(HarnessConfig(
+              profile="sdk", dsh_home=config["dsh_home"], patches=(str(patch_path),)
+          )) as client:
+              client.initialize(cwd=str(session_dir), provider=config["provider"],
+                                model=config["model"], reasoning_effort=config["reasoning_effort"])
+      finally:
+          server.stop()
+
+   配置会让 ``@deepseek-ai/dsh-mcp-client`` 通过 ``streamable-http`` 连接 ``url``，将 ``agent-loop`` 的 ``agents`` 设为空列表、``maxParallelToolCalls`` 设为 1，并在 ``sdk-jsonrpc-server`` 的 ``inject`` 列表中加入 ``rpentBridgeReady``。这样初始化会等待工具就绪，之后就可以在 ``with`` 代码块中用客户端发送任务。
 
    完整示例见 ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``。按\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 安装后，下面的命令会用本地模拟模型检查工具结果和图像是否送达：
 
@@ -185,4 +215,6 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义
 
       .venv-dsh/bin/python -m pytest -q tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py -k prompt_allowlist_and_image_geometry
 
-SDK 和运行时均固定为 ``0.2.1rc2``。升级前请运行\ :ref:`离线测试 <deepseek-runtime-tests>`，其中 ``test_deepseek_plugin_inventory.py`` 会检查启用的插件。两个包均采用 MIT 许可证，运行时的第三方声明见 ``THIRD_PARTY_NOTICES.md``。
+.. note::
+
+   RPent 将 ``deepseek-harness-sdk`` 和 ``deepseek-harness-runtime-bin`` 固定为 ``0.2.1rc2``。两者均采用 MIT 许可证，运行时附带第三方声明 ``THIRD_PARTY_NOTICES.md``。升级前运行\ :ref:`离线测试 <deepseek-runtime-tests>`，其中 ``test_deepseek_plugin_inventory.py`` 会检查 SDK 配置中的插件是否有变动。

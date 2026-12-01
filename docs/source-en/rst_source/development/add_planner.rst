@@ -188,9 +188,9 @@ Run these commands from your RPent checkout:
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
 When you see ``Authorized.``, run this example with ``.venv-dsh/bin/python``
-to check the model and reasoning effort. It prints the model name and supported
-input types. Your first successful request confirms that your account can use
-that model.
+to check the local model catalog and credential metadata. The example prints
+the model and its input types without making a model request. Your first
+successful live request confirms access to that model.
 
 .. code-block:: python
 
@@ -213,27 +213,59 @@ This sketch uses ``tools.json`` in the session output directory:
 
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
-   url = server.start()
 
-Start a fresh runtime for each session. Send the task once its tools are
-ready. If you cannot confirm an action's outcome or delivery of its result,
+For each session, start a fresh SDK runtime with ``HarnessClient`` and
+``HarnessConfig``, as shown below. Send the task once its tools are ready. If you cannot confirm an action's outcome or delivery of its result,
 stop sending actions. On exit, close the runtime and call ``server.stop()``.
 
-.. dropdown:: SDK settings for adapter developers
+.. dropdown:: Start the SDK for your adapter (developers)
 
-   Use ``@deepseek-ai/dsh-mcp-client`` for the server named ``rpent`` at
-   ``url`` with the ``streamable-http`` transport. Load
-   ``rpent/planner/deepseek_bridge.mjs`` with these settings:
+   ``build_runtime_patch`` connects the robot's MCP server to the SDK and
+   loads ``deepseek_bridge.mjs`` from the installed RPent package. It disables
+   the built-in shell, file tools, subagents and telemetry. It enables
+   ``openai-codex`` in ``llm-pi-ai`` and uses native tools with one call at a time.
 
-   - ``toolNames`` lists your robot's tools as ``mcp__rpent__<name>``.
-     Set ``maxParallelToolCalls`` to 1 on ``agent-loop``.
-   - ``systemPrompt`` supplies the task instructions and ``maxSteps`` is
-     the positive step limit. Set ``expectedSelection`` to the
-     ``provider`` (``openai-codex``), ``model`` and ``reasoningEffort`` you
-     selected. Enable that provider in ``llm-pi-ai``.
-   - Point ``toolLedgerPath`` to the example's ``tools.json``. Use a
-     separate ``controlPath`` file for session status. Add ``rpentBridgeReady``
-     to the existing ``inject`` list on ``sdk-jsonrpc-server`` so it waits for the tools.
+   This continues the adapter sketch above. Supply the session's system prompt
+   and a local directory for image attachments. ``controlPath`` points to a
+   file where the bridge reports session status.
+
+   .. code-block:: python
+
+      import json
+      from deepseek_harness import HarnessClient, HarnessConfig
+      from rpent.planner.deepseek_config import build_runtime_patch
+
+      try:
+          url = server.start()
+          patch = build_runtime_patch(
+              mcp_url=url, attachment_home=attachment_dir, tool_timeout_ms=60_000,
+              bridge_config={
+                  "toolNames": [f"mcp__rpent__{t.name}" for t in boundary.list_tools()],
+                  "systemPrompt": system_prompt, "maxSteps": 100,
+                  "expectedSelection": {
+                      "provider": config["provider"], "model": config["model"],
+                      "reasoningEffort": config["reasoning_effort"],
+                  },
+                  "toolLedgerPath": str(boundary.ledger_path),
+                  "controlPath": str(session_dir / "status.json"),
+              },
+          )
+          patch_path = session_dir / "sdk-patch.json"
+          patch_path.write_text(json.dumps(patch))
+          with HarnessClient(HarnessConfig(
+              profile="sdk", dsh_home=config["dsh_home"], patches=(str(patch_path),)
+          )) as client:
+              client.initialize(cwd=str(session_dir), provider=config["provider"],
+                                model=config["model"], reasoning_effort=config["reasoning_effort"])
+      finally:
+          server.stop()
+
+   The patch connects ``@deepseek-ai/dsh-mcp-client`` to ``url`` over
+   ``streamable-http``. It sets ``agents`` to an empty list and
+   ``maxParallelToolCalls`` to 1 on ``agent-loop``, and adds ``rpentBridgeReady``
+   to the ``inject`` list on ``sdk-jsonrpc-server`` so initialization waits
+   for the tools. Submit tasks through the initialized client inside the
+   ``with`` block.
 
    For a complete working setup, see
    ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``.
@@ -244,7 +276,10 @@ stop sending actions. On exit, close the runtime and call ``server.stop()``.
 
       .venv-dsh/bin/python -m pytest -q tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py -k prompt_allowlist_and_image_geometry
 
-The SDK and runtime are pinned to ``0.2.1rc2``. Before upgrading, run the
-:ref:`offline tests <deepseek-runtime-tests>`, including
-``test_deepseek_plugin_inventory.py`` for the list of enabled plugins. Both
-packages use the MIT license. The runtime includes ``THIRD_PARTY_NOTICES.md``.
+.. note::
+
+   RPent pins ``deepseek-harness-sdk`` and ``deepseek-harness-runtime-bin`` to
+   ``0.2.1rc2``. Both use the MIT license. The runtime includes
+   ``THIRD_PARTY_NOTICES.md``. Before upgrading, run the
+   :ref:`offline tests <deepseek-runtime-tests>`. The plugin inventory check
+   in ``test_deepseek_plugin_inventory.py`` detects changes to the SDK profile.

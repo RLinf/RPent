@@ -33,7 +33,7 @@ Test the DeepSeek Harness Runtime
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The standard ``infra-unit_cpu`` environment skips tests that require DeepSeek Harness.
-Install ``infra-dsh`` and the ``infra-dev`` test tools to exercise the :ref:`SDK bridge <deepseek-runtime-bridge>`
+Create a separate environment with ``infra-dsh`` and the ``infra-dev`` test tools to exercise the :ref:`SDK bridge <deepseek-runtime-bridge>`
 with a local mock model. The suite checks tool results, images, retries, and
 process cleanup on CPU. Run these commands from your RPent checkout:
 
@@ -43,8 +43,9 @@ process cleanup on CPU. Run these commands from your RPent checkout:
    .venv-dsh/bin/python -m pytest -q tests/unit_tests/rpent/planner/runtime
 
 CI tests Python 3.10, 3.11, and 3.12. For each version it runs the suite
-from the source checkout, installs the core wheel in a separate environment,
-and runs the suite again outside the checkout with ``python -I``.
+from the source checkout, installs the core wheel in a second environment
+with ``infra-dsh`` and ``infra-dev``, and runs the suite outside the checkout
+with ``python -I``.
 
 Run GPU Suites Locally
 ~~~~~~~~~~~~~~~~~~~~~~
