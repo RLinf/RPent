@@ -188,9 +188,9 @@ Run these commands from your RPent checkout:
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
 When you see ``Authorized.``, run this example with ``.venv-dsh/bin/python``
-to check the local model catalog and credential metadata. The example prints
-the model and its input types without making a model request. Your first
-successful live request confirms access to that model.
+to check which model DeepSeek Harness recognizes and whether you are signed in.
+The example reads local settings and prints the model name and supported input
+types. Your first successful live request confirms access to the model.
 
 .. code-block:: python
 
@@ -204,8 +204,8 @@ successful live request confirms access to that model.
 Connect Your Robot's Tools
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-In your adapter, pass the robot's toolkit and the path to a tool log file.
-This sketch uses ``tools.json`` in the session output directory:
+To prepare the tool server, pass the robot's toolkit and a path for its
+tool log. This sketch uses ``tools.json`` in the session output directory:
 
 .. code-block:: python
 
@@ -214,58 +214,72 @@ This sketch uses ``tools.json`` in the session output directory:
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
 
-For each session, start a fresh SDK runtime with ``HarnessClient`` and
-``HarnessConfig``, as shown below. Send the task once its tools are ready. If you cannot confirm an action's outcome or delivery of its result,
-stop sending actions. On exit, close the runtime and call ``server.stop()``.
+Start a new SDK runtime for each session. Send the task once the robot's tools
+are ready. If you cannot confirm what an action did or whether the model
+received its result, stop sending actions.
 
-.. dropdown:: Start the SDK for your adapter (developers)
+.. dropdown:: Start the SDK Runtime
 
-   ``build_runtime_patch`` connects the robot's MCP server to the SDK and
-   loads ``deepseek_bridge.mjs`` from the installed RPent package. It disables
-   the built-in shell, file tools, subagents and telemetry. It enables
-   ``openai-codex`` in ``llm-pi-ai`` and uses native tools with one call at a time.
+   ``build_runtime_patch`` connects the SDK to the robot's MCP server and loads
+   the bridge from the installed RPent package. When GPT requests several native
+   RPent tools, RPent runs them in sequence. The built-in shell, file tools,
+   subagents and telemetry are disabled.
 
-   This continues the adapter sketch above. Supply the session's system prompt
-   and a local directory for image attachments. ``controlPath`` points to a
-   file where the bridge reports session status.
+   In the sketch below, supply the task's system prompt and a directory for
+   image attachments. The bridge writes session status to ``status.json``.
 
    .. code-block:: python
 
       import json
+      import os
+      from contextlib import ExitStack
+
       from deepseek_harness import HarnessClient, HarnessConfig
       from rpent.planner.deepseek_config import build_runtime_patch
 
-      try:
-          url = server.start()
-          patch = build_runtime_patch(
-              mcp_url=url, attachment_home=attachment_dir, tool_timeout_ms=60_000,
-              bridge_config={
-                  "toolNames": [f"mcp__rpent__{t.name}" for t in boundary.list_tools()],
-                  "systemPrompt": system_prompt, "maxSteps": 100,
-                  "expectedSelection": {
-                      "provider": config["provider"], "model": config["model"],
-                      "reasoningEffort": config["reasoning_effort"],
+      no_proxy = ",".join(filter(None, (
+          os.getenv("no_proxy"), os.getenv("NO_PROXY"), "127.0.0.1,localhost,::1",
+      )))
+      with ExitStack() as services:
+          services.callback(server.stop)
+          try:
+              url = server.start()
+              patch = build_runtime_patch(
+                  mcp_url=url, attachment_home=attachment_dir, tool_timeout_ms=60_000,
+                  bridge_config={
+                      "toolNames": [f"mcp__rpent__{t.name}" for t in boundary.list_tools()],
+                      "systemPrompt": system_prompt, "maxSteps": 100,
+                      "expectedSelection": {
+                          "provider": config["provider"], "model": config["model"],
+                          "reasoningEffort": config["reasoning_effort"],
+                      },
+                      "toolLedgerPath": str(boundary.ledger_path),
+                      "controlPath": str(session_dir / "status.json"),
                   },
-                  "toolLedgerPath": str(boundary.ledger_path),
-                  "controlPath": str(session_dir / "status.json"),
-              },
-          )
-          patch_path = session_dir / "sdk-patch.json"
-          patch_path.write_text(json.dumps(patch))
-          with HarnessClient(HarnessConfig(
-              profile="sdk", dsh_home=config["dsh_home"], patches=(str(patch_path),)
-          )) as client:
-              client.initialize(cwd=str(session_dir), provider=config["provider"],
-                                model=config["model"], reasoning_effort=config["reasoning_effort"])
-      finally:
-          server.stop()
+              )
+              patch_path = session_dir / "sdk-patch.json"
+              patch_path.write_text(json.dumps(patch))
+              sdk = HarnessConfig(
+                  profile="sdk", dsh_home=config["dsh_home"], cwd=str(session_dir),
+                  patches=(str(patch_path),),
+                  env={
+                      "no_proxy": no_proxy, "NO_PROXY": no_proxy,
+                      "DSH_TELEMETRY_DISABLED": "1",
+                  },
+              )
+              client = HarnessClient(sdk)
+              services.callback(client.close)
+              client.start()
+              client.initialize(
+                  cwd=str(session_dir), provider=config["provider"],
+                  model=config["model"], reasoning_effort=config["reasoning_effort"],
+              )
+          finally:
+              boundary.cancel_active_and_wait()
 
-   The patch connects ``@deepseek-ai/dsh-mcp-client`` to ``url`` over
-   ``streamable-http``. It sets ``agents`` to an empty list and
-   ``maxParallelToolCalls`` to 1 on ``agent-loop``, and adds ``rpentBridgeReady``
-   to the ``inject`` list on ``sdk-jsonrpc-server`` so initialization waits
-   for the tools. Submit tasks through the initialized client inside the
-   ``with`` block.
+   Submit the task inside the ``try`` block, immediately after
+   ``client.initialize()`` returns. On exit, the adapter cancels active tools
+   and waits for them to stop, then closes the SDK and the MCP server.
 
    For a complete working setup, see
    ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``.
@@ -278,8 +292,8 @@ stop sending actions. On exit, close the runtime and call ``server.stop()``.
 
 .. note::
 
-   RPent pins ``deepseek-harness-sdk`` and ``deepseek-harness-runtime-bin`` to
-   ``0.2.1rc2``. Both use the MIT license. The runtime includes
-   ``THIRD_PARTY_NOTICES.md``. Before upgrading, run the
-   :ref:`offline tests <deepseek-runtime-tests>`. The plugin inventory check
-   in ``test_deepseek_plugin_inventory.py`` detects changes to the SDK profile.
+   RPent uses version ``0.2.1rc2`` of the MIT-licensed ``deepseek-harness-sdk``
+   and ``deepseek-harness-runtime-bin`` packages (see ``THIRD_PARTY_NOTICES.md``
+   in the runtime for third-party notices). Before upgrading, run the
+   :ref:`offline tests <deepseek-runtime-tests>` to check for changes to the
+   SDK's built-in plugins.
