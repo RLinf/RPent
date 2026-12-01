@@ -176,7 +176,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 
    ``build_runtime_patch`` 把机器人的 MCP 服务接到 SDK，并从已安装的 RPent 包加载桥接程序。GPT 一次请求多个 RPent 工具时，这些工具会依次执行。内置的 shell、文件工具、子智能体和遥测均已关闭。
 
-   在 ``bridge_config`` 中，给工具名加上 ``mcp__rpent__`` 前缀，表示调用机器人 MCP 服务里的工具。传入系统提示词、预期的模型配置，以及工具记录和会话状态的保存路径。这里的 ``maxSteps`` 表示模型最多决策 100 次。一次决策可能请求多个工具，工具包会为每次调用单独计数，上限由 ``max_turns`` 指定。给 ``no_proxy`` 加上本机地址后，即使配置了代理，SDK 也能直连本地工具服务。
+   在 ``bridge_config`` 中，给工具名加上 ``mcp__rpent__`` 前缀，表示调用机器人 MCP 服务里的工具。传入系统提示词、预期的模型配置，以及工具记录和会话状态的保存路径。这里的 ``maxSteps`` 表示模型最多决策 100 次。一次决策可能请求多个工具，工具包会为每次调用单独计数，上限由 ``max_turns`` 指定。在 ``HarnessConfig(env=...)`` 中给 ``no_proxy`` 加上本机地址，即使配置了代理，SDK 也能直连本地工具服务。
 
    .. code-block:: python
 
@@ -230,6 +230,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
               session_id = str(uuid4())
               subscription = client.subscribe_session_notifications(session_id)
               services.callback(subscription.close)
+              # 在这里调用 client.session_prompt() 发送 user_message，并处理会话事件。
           finally:
               boundary.cancel_active_and_wait()
 

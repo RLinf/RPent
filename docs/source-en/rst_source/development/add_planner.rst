@@ -235,8 +235,9 @@ received its result, stop sending actions.
    it from the robot's MCP server. Pass the system prompt, expected model settings,
    and paths for the tool log and session status. In this sketch ``maxSteps``
    allows 100 model decisions. The toolkit counts individual tool calls against
-   ``max_turns``, even when one decision requests several calls. Loopback entries
-   in ``no_proxy`` keep the tool server reachable when a proxy is configured.
+   ``max_turns``, even when one decision requests several calls. In
+   ``HarnessConfig(env=...)``, add loopback addresses to ``no_proxy`` so the SDK
+   can reach the local tool server when a proxy is configured.
 
    .. code-block:: python
 
@@ -290,6 +291,7 @@ received its result, stop sending actions.
               session_id = str(uuid4())
               subscription = client.subscribe_session_notifications(session_id)
               services.callback(subscription.close)
+              # Send user_message with client.session_prompt() and process its events here.
           finally:
               boundary.cancel_active_and_wait()
 
