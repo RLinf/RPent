@@ -382,11 +382,20 @@ class LiberoPrimitives:
             ),
         )
         if outcome.status == "degenerate_orientation":
-            return ToolResult(data={"error": outcome.error, "name": "move_to"})
+            return ToolResult(
+                data={
+                    "error": outcome.error,
+                    "name": "move_to",
+                    "reached": outcome.reached,
+                    "move_status": outcome.status,
+                }
+            )
 
         assert outcome.final_xyz is not None and outcome.position_error_m is not None
         data: dict[str, Any] = {
             "name": "move_to",
+            "reached": outcome.reached,
+            "move_status": outcome.status,
             "target_xyz": outcome.target_xyz,
             "final_eef_pos": [round(float(x), 4) for x in outcome.final_xyz],
             "final_dist_m": round(float(outcome.position_error_m), 4),

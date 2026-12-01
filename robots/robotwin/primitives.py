@@ -392,6 +392,8 @@ class RoboTwinPrimitives:
                     "executed_steps": 0,
                     "stop_reason": "plan_failed",
                     "success": False,
+                    "reached": outcome.reached,
+                    "move_status": outcome.status,
                     "plan_status": outcome.diagnostics["plan_status"],
                     "hint": "target may be unreachable or in collision",
                 }
@@ -409,6 +411,8 @@ class RoboTwinPrimitives:
                     status=status,
                 ),
                 "success": True,
+                "reached": outcome.reached,
+                "move_status": outcome.status,
                 "plan_status": outcome.diagnostics["plan_status"],
                 "waypoints": outcome.waypoints,
                 "final_eef_xyz": outcome.final_xyz,

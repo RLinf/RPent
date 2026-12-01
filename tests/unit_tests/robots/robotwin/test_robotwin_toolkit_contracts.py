@@ -696,7 +696,11 @@ def test_wam_executes_selected_control_and_refreshes_observation(action_type, di
     )
 
 
-def _make_motion_env(*, plan_status: str = "Success"):
+def _make_motion_env(
+    *,
+    plan_status: str = "Success",
+    pose_bias: tuple[float, float, float] = (0.0, 0.0, 0.0),
+):
     status = {"take_action_cnt": 0, "step_lim": 100, "eval_success": False}
     state = {
         "left_eef_pose": [0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0],
@@ -726,7 +730,9 @@ def _make_motion_env(*, plan_status: str = "Success"):
         status["take_action_cnt"] += 1
         state["qpos_target14"] = executed_actions[-1].copy()
         arm, target = planned_targets[-1]
-        state[f"{arm}_eef_pose"] = target.tolist()
+        final = target.copy()
+        final[:3] += pose_bias
+        state[f"{arm}_eef_pose"] = final.tolist()
         return {}, 0.0, False, False, {**env.last_info, "executed_actions": 1}
 
     env.plan_arm_path.side_effect = plan_arm_path
@@ -742,24 +748,32 @@ def test_robotwin_move_to_via_primitives_and_standalone_tool_spec():
     primitive = RoboTwinPrimitives(
         env=env, model=Mock(), seed=0, check_cancelled=lambda: None
     )
-    result = primitive.move_to(
-        arm="left", xyz=[0.2, -0.1, 0.6], gripper=0.4, substeps=4
-    ).data
+    ok = primitive.move_to(arm="left", xyz=[0.2, -0.1, 0.6], gripper=0.4, substeps=4)
+    assert not ok.is_error
+    result = ok.data
     assert result["success"] is True and result["waypoints"] == 4
+    assert result["reached"] is True and result["move_status"] == "reached"
     assert result["final_dist_m"] == pytest.approx(0.0, abs=1e-9)
     assert primitive.native_actions == 4 and all(
         a[6] == pytest.approx(0.4) for a in actions
     )
 
+    miss_env, _ = _make_motion_env(pose_bias=(0.05, 0.0, 0.0))
+    miss = RoboTwinPrimitives(
+        env=miss_env, model=Mock(), seed=0, check_cancelled=lambda: None
+    ).move_to(arm="left", xyz=[0.2, -0.1, 0.6], substeps=3)
+    assert not miss.is_error
+    assert miss.data["success"] is True
+    assert miss.data["reached"] is False and miss.data["move_status"] == "not_reached"
+
     failed_env, failed_actions = _make_motion_env(plan_status="Failed")
-    failed = (
-        RoboTwinPrimitives(
-            env=failed_env, model=Mock(), seed=0, check_cancelled=lambda: None
-        )
-        .move_to(arm="right", xyz=[5.0, 0.0, 0.0])
-        .data
-    )
+    failed_res = RoboTwinPrimitives(
+        env=failed_env, model=Mock(), seed=0, check_cancelled=lambda: None
+    ).move_to(arm="right", xyz=[5.0, 0.0, 0.0])
+    assert not failed_res.is_error
+    failed = failed_res.data
     assert failed["success"] is False and failed["stop_reason"] == "plan_failed"
+    assert failed["reached"] is False and failed["move_status"] == "plan_failed"
     assert failed_actions == []
 
     spec = get_tool_specs("robotwin")["move_to"]
