@@ -115,7 +115,9 @@ Prompts and tool descriptions are model inputs, not developer prose:
 
 ## Tests
 
-- Mirror production layout: `tests/unit_tests/rpent/`, `tests/unit_tests/robots/<robot>/`, `tests/unit_tests/components/`, `tests/unit_tests/installs/`, `tests/unit_tests/tooling/`, `tests/unit_tests/skills/`.
-- Unit tests run offline on CPU. Use real objects, real local loopback transports (HTTP/socket/MCP), or fakes at external edges (LLM APIs, simulators, hardware SDKs).
-- Flag tests that are mostly mock setup, tests that only assert a mock was called, tests that mirror internal implementation details rather than observable contracts, and tests that still pass without the change.
+- Mirror production layout: `tests/unit_tests/rpent/`, `tests/unit_tests/robots/<robot>/`, `tests/unit_tests/components/`, and `tests/unit_tests/tooling/` (for `tests/tooling/` logic such as `layout.py`, `ci_targets.py`, and `gpu_slots.py`). Do not add unit tests for `.agents/skills/` scripts.
+- Unit tests run offline on CPU with zero silent skips in CI: do not use `pytest.importorskip` for packages absent from `infra-unit_cpu` (`rlinf`, `harbor`, `i2rt`), and do not call conditional `pytest.skip` inside parametrized tests.
+- Mock only external edges (LLM APIs via `TestModel`/`FunctionModel`, simulators, hardware SDKs, or local loopback HTTP/socket/MCP transports). Do not stub upstream packages in `sys.modules` to forge contract tests against hand-copied field lists.
+- Test observable contracts through public boundaries: flag `cls.__new__(cls)` + manual `._private` patching, constant/dict mirror assertions, bulk substring assertions over prompt prose, tests with > 3 `monkeypatch.setattr` calls, and tests that still pass without the change.
+- Share cross-robot contracts once under `tests/unit_tests/robots/` via parametrization; keep `tests/unit_tests/robots/<robot>/` focused on robot-specific logic and target <= 300–400 lines per test file.
 - Never weaken or delete a failing test to make CI pass.

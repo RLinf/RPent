@@ -57,6 +57,71 @@ outside ``/mnt/public/rpent_shared``) and filter with ``pytest -k`` (such as
    CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
      RPENT_E2E_SUITE=<target> pytest tests/e2e_tests/test_suites.py -v -k <expression>
 
+Unit Test Standards
+-------------------
+
+RPent's offline CPU unit tests follow two principles:
+
+- **Layer by dependency**: CPU unit tests cover offline-runnable logic without requiring ``rlinf``, ``harbor``, real simulators, or model weights, and without silent skips in CI.
+- **Mock or fake only external boundaries**: replace only the outermost I/O, model, or hardware interface (using ``FunctionModel`` / ``TestModel``, local test servers, or fakes implementing the public interface) and run real code for state machines, validation, and scheduling.
+
+Test Layers and Ownership
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Keep each type of check in its owning layer instead of mixing everything into ``tests/unit_tests/``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 28 48
+
+   * - Layer
+     - Location / entry point
+     - Scope
+   * - **Static checks**
+     - ``static`` CI job / ``pre-commit``
+     - Repository layout (``./tests/tooling/run.sh layout``), manifest checks (``./rpent-install.sh check --all``), import boundaries, formatting, and docs lint. Do not duplicate whole-repo static scans inside pytest.
+   * - **CPU unit tests**
+     - ``tests/unit_tests/{rpent,robots,components}/``
+     - Offline CPU coverage of public APIs, CLI and config parsing, protocol serialization, state machines, coordinate/data transforms, local RPC/MCP communication, and daemon lifecycle.
+   * - **End-to-end and heavy-dependency tests**
+     - ``tests/e2e_tests/``
+     - Integration tests that require real ``rlinf``, ``harbor``, simulators, model weights, or GPUs.
+
+Review helper scripts under ``.agents/skills/`` do not belong in ``tests/unit_tests/``. Keep ``tests/unit_tests/tooling/`` focused on ``tests/tooling/`` logic (layout checks, CI target selection, and ``gpu_slots.py`` locking).
+
+Guidelines
+~~~~~~~~~~
+
+1. **Zero silent skips in CI**:
+
+   - Do not use ``pytest.importorskip`` in ``tests/unit_tests/`` for packages absent from ``infra-unit_cpu`` (such as ``rlinf``, ``harbor``, or ``i2rt``). Move tests that require those packages to ``tests/e2e_tests/`` or a dedicated job.
+   - Do not call ``pytest.skip(...)`` conditionally inside a parametrized test; narrow the parametrization or split the test instead.
+
+2. **Do not forge upstream modules**:
+
+   - Do not copy upstream field lists (for example ``rlinf`` dataclasses) into test fixtures to build fake modules and assert that RPent config keys match them. Such tests stay green when upstream changes and only add maintenance overhead.
+   - If a production module cannot be imported on CPU because it subclasses a heavy external base class, extract the pure logic or inject the dependency instead of injecting fake modules into ``sys.modules``.
+
+3. **Test public interfaces, not private internals**:
+
+   - Prefer real objects, ``tmp_path``, local loopback servers, ``TestModel`` / ``FunctionModel``, and fakes implementing the public interface.
+   - Do not bypass ``__init__`` with ``cls.__new__(cls)`` to attach private ``._*`` attributes or methods.
+   - Do not intercept internal steps with ``monkeypatch`` and custom exceptions to assert internal call order.
+
+4. **Test behavior, not copied constants**:
+
+   - Do not mirror source constant sets or default timeout dicts with ``==`` checks; verify that defaults take effect and explicit arguments override them.
+   - For outputs with dynamic fields (timestamps, IDs, paths), assert the relevant fields directly instead of full-dict equality with ``pop(...)`` cleanup.
+
+5. **Test prompt structure, not prose**:
+
+   - Prompt unit tests should check template rendering (no unresolved placeholders) and feature toggles (expected tool names or sections included/excluded), not bulk substring assertions on natural-language sentences.
+
+6. **Share cross-robot checks and keep files focused**:
+
+   - Put checks shared across all robots (discovery, CLI ``--help``, tool schemas, base config validation) once in parametrized tests under ``tests/unit_tests/robots/``. Keep ``tests/unit_tests/robots/<name>/`` focused on robot-specific logic.
+   - Aim for **under 400 lines** per test file. More than **3** ``monkeypatch.setattr`` calls in one test is a signal to improve dependency injection in production code.
+
 Tests Required for a New Robot or Model
 ---------------------------------------
 
@@ -69,7 +134,7 @@ When adding a robot under ``robots/<name>/`` (and an optional simulator under ``
 
    - Verify robot registration, CLI flags, configuration parsing, prompts, and tool schemas.
    - Verify CLI execution, local RPC communication, and child-process cleanup using lightweight local test servers instead of real simulators or models.
-   - Run ``./tests/tooling/run.sh layout`` and ``tests/unit_tests/installs/`` to verify ``component.toml`` and import boundaries.
+   - Run ``./tests/tooling/run.sh layout`` and ``tests/unit_tests/rpent/install/test_catalog.py`` to verify ``component.toml`` and import boundaries.
 
 2. **GPU end-to-end suite** (add ``tests/e2e_tests/suites/<name>.toml``; see ``robocasa.toml`` or ``libero.toml`` in the same directory):
 
@@ -123,21 +188,6 @@ Reference Details
 
 .. dropdown:: Test Directory Layout and Naming Conventions
 
-   ``tests/`` contains three top-level directories:
-
-   .. list-table::
-      :header-rows: 1
-      :widths: 26 74
-
-      * - Directory
-        - Scope
-      * - ``tests/unit_tests/``
-        - Offline CPU unit tests that run without a GPU, simulator, or model weights. They verify interfaces, configuration parsing, data transforms, and process cleanup using lightweight in-memory test doubles.
-      * - ``tests/tooling/``
-        - Standalone scripts that validate repository layout, ``component.toml`` manifests, and import boundaries before any Python environment is installed.
-      * - ``tests/e2e_tests/``
-        - Declarative GPU end-to-end suites under ``suites/*.toml`` driven by a shared runner (``run_gpu_suite.sh``) that exercises every advertised tool through the public CLI.
-
    Unit test directories mirror the source tree:
 
    .. list-table::
@@ -152,18 +202,20 @@ Reference Details
         - ``tests/unit_tests/robots/<name>/``
       * - ``components/models/<name>/``
         - ``tests/unit_tests/components/models/``
+      * - ``components/sim/<name>/``
+        - ``tests/unit_tests/components/sim/<name>/``
       * - ``components/tools/<name>/``
-        - ``tests/unit_tests/components/tools/``
+        - ``tests/unit_tests/components/tools/<name>/``
       * - ``tests/tooling/``
         - ``tests/unit_tests/tooling/``
       * - ``component.toml`` install manifests
-        - Validated by ``tests/unit_tests/installs/`` and ``./tests/tooling/run.sh layout``
+        - Validated by ``./tests/tooling/run.sh layout``, ``./rpent-install.sh check --all``, and pairwise conflict checks in ``tests/unit_tests/rpent/install/test_catalog.py``
 
    Conventions:
 
    - Keep test helper classes and setup code inside the test file that uses them; move shared setup helpers to ``conftest.py`` only when multiple test files reuse them.
-   - Name test files after their focus: ``*_contracts.py`` for public APIs and configuration, ``*_loopback.py`` for local socket or HTTP communication, ``*_lifecycle.py`` for startup and cleanup, and ``*_smoke.py`` for basic startup checks.
-   - Keep ``tests/unit_tests/rpent/install/`` focused on installer logic using temporary directories, and keep checks on the checked-in ``component.toml`` files in ``tests/unit_tests/installs/``.
+   - Name test files after the module or behavior they verify: ``test_<module>.py`` by default, ``*_loopback.py`` for local socket or HTTP communication, and ``*_lifecycle.py`` for startup and cleanup. Avoid history-based names such as ``test_review_regressions.py``.
+   - Keep installer and checked-in manifest checks together under ``tests/unit_tests/rpent/install/``.
 
 .. dropdown:: Simulator CI Selection and Scheduling Internals
 

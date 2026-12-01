@@ -28,10 +28,6 @@ import pytest
 
 @pytest.fixture
 def session(monkeypatch, tmp_path):
-    cv2 = pytest.importorskip("cv2")
-    if not hasattr(cv2, "aruco") or not hasattr(cv2.aruco, "CharucoDetector"):
-        pytest.skip("Calibration requires OpenCV with the ChArUco detector")
-    pytest.importorskip("scipy")
     monkeypatch.syspath_prepend(
         str(Path(__file__).resolve().parents[4] / "robots/dual_franka/calibration")
     )

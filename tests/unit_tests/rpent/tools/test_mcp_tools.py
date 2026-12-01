@@ -638,7 +638,7 @@ def test_timeout_pagination_reserved_fields_and_payload_bounds(
     ) -> types.CallToolResult:
         del headers
         if name == "hang":
-            await asyncio.sleep(5.0)
+            await asyncio.sleep(1.0)
             return types.CallToolResult(content=[])
         if name == "page_one":
             return types.CallToolResult(

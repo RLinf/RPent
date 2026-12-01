@@ -58,7 +58,7 @@ Both take `--base REF`. Files no area owns, such as agent instructions, are list
 
 ## Add a skill
 
-Create `.agents/skills/<name>/SKILL.md` (`.claude/skills/<name>` resolves automatically through the directory symlink `.claude/skills -> ../.agents/skills`), register the skill in the tables above and in [AGENTS.md](../../AGENTS.md), and add offline CPU unit tests under `tests/unit_tests/skills/` for any helper script. An area skill also declares `paths:` and ships `check.py` built on `route.check_parser`, `route.select`, and `route.report`; `route.py` refuses a skill that declares `paths:` without a check.
+Create `.agents/skills/<name>/SKILL.md` (`.claude/skills/<name>` resolves automatically through the directory symlink `.claude/skills -> ../.agents/skills`) and register the skill in the tables above and in [AGENTS.md](../../AGENTS.md). An area skill also declares `paths:` and ships `check.py` built on `route.check_parser`, `route.select`, and `route.report`; `route.py` refuses a skill that declares `paths:` without a check.
 
 ## If a skill is not recognized
 

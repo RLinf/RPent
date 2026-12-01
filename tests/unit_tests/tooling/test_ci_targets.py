@@ -187,3 +187,13 @@ def test_component_cache_hash_tracks_cli_install_runner_and_root_suites(
     )
     h3 = component_cache_hash("robot-demo", tmp_path)
     assert h3 != h2
+
+
+def test_non_e2e_workflow_edit_does_not_trigger_full_simulator_ci() -> None:
+    plan = plan_ci(
+        [".github/workflows/pre-commit.yml", ".github/workflows/unittest.yml"],
+        REPO_ROOT,
+        environ={},
+    )
+    assert plan["install_jobs"] == []
+    assert plan["eval_jobs"] == []

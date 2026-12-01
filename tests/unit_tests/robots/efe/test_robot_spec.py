@@ -381,3 +381,11 @@ def test_generic_cli_renders_the_tools_the_session_registers(
     assert ("efe_reset" in prompt) is (client.reset_budget > 0)
     assert ("efe_end_episode" in prompt) is client.success_hidden
     assert ("Shell commands have no network access" in prompt) is shell_restricted
+
+
+def test_efe_sandbox_choices_match_the_codex_sdk() -> None:
+    import openai_codex
+
+    from robots.efe.constants import SANDBOX_CHOICES
+
+    assert set(SANDBOX_CHOICES) == {sandbox.value for sandbox in openai_codex.Sandbox}

@@ -121,10 +121,6 @@ ignore = [
     "C901", # "complex-structure"
     "E501", # "line-too-long"
     "E741", # "ambiguous-variable-name"
-    "D100", # "Missing docstring in public module"
-    "D104", # "Missing docstring in public package"
-    "D203", # "incorrect-blank-line-before-class", conflict with D211,
-    "D213", # "multi-line-summary-second-line", conflict with D212
 ]
 fixable = ["ALL"]
 unfixable = []
