@@ -358,30 +358,29 @@ def sync_version(
             _write_json(ref, origin)
     logger.info("memory: %s @ %s, root=%s", version, sha, root)
     if output_dir is not None:
-        destination = Path(output_dir).resolve()
+        target = Path(output_dir)
+        destination = target.parent.resolve() / target.name
         if destination != root:
-            if destination.exists():
+            exported_receipt = destination.with_name(f"{destination.name}.receipt.json")
+            if destination.exists() or destination.is_symlink():
                 raise ValueError(
                     f"Output directory already exists: {destination}; choose a new directory"
                 )
+            if exported_receipt.exists() or exported_receipt.is_symlink():
+                raise ValueError(f"Memory receipt already exists: {exported_receipt}")
             destination.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
                 copy = Path(staging) / "corpus"
                 shutil.copytree(root, copy)
                 if not _matches_files(copy, receipt["files"]):
                     raise ValueError("Memory contents changed during export")
-                exported_receipt = destination.with_name(
-                    f"{destination.name}.receipt.json"
-                )
-                if exported_receipt.exists():
-                    raise ValueError(
-                        f"Memory receipt already exists: {exported_receipt}"
-                    )
-                copy.rename(destination)
+                staged_receipt = Path(staging) / "receipt.json"
+                staged_receipt.write_text(json.dumps(receipt, indent=2) + "\n")
+                exported_receipt.hardlink_to(staged_receipt)
                 try:
-                    _write_json(exported_receipt, receipt)
+                    copy.rename(destination)
                 except BaseException:
-                    shutil.rmtree(destination)
+                    exported_receipt.unlink()
                     raise
         root = destination
     return root

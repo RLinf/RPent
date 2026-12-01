@@ -69,6 +69,8 @@ corpus version on this machine; it may be older than the current Hub revision.
 LIBERO logs the resolved commit and corpus root. To reuse that snapshot,
 pass its full commit SHA in the next run.
 
+After a run with a verified published corpus, open ``memory-source.json`` in the run output directory to see which corpus it used.
+
 .. _shared-source-selection:
 
 Choose a Memory Repository
@@ -115,12 +117,11 @@ Standalone Download and Local Evaluation
      --planner codex --model gpt-6-astra --reasoning-effort low \
      --memory-profile local --memory-dir /path/to/new-astra-memory
 
-``sync`` prints the actual corpus root. ``--output-dir`` must not already exist.
+``sync`` prints the exported directory and writes a source record next to it, named ``<output-dir>.receipt.json``. Keep them together when reusing the export. Choose a new name if either the directory or its source record already exists.
 
 ``--memory-profile local`` reads the directory specified by ``--memory-dir``
 without downloading memory. Local evaluation and exploration cannot be combined
-with an explicit remote ``--memory-version``. Use a separate empty directory
-for each independent exploration.
+with an explicit remote ``--memory-version``. To keep independent exploration runs separate, use copy mode or give each run its own memory directory.
 
 Versioned downloads are a LIBERO-specific command. The shared ``rpent-memory``
 command continues to provide ``merge``, ``validate`` and ``build-index``.
@@ -184,14 +185,14 @@ This command uses a separate local directory, with up to 3 planner sessions and 
      --memory-dir ./memory/libero-local \
      --output-dir logs/explore_10_task_t0_s0
 
+Choose where exploration saves new experience:
+
+- To update the source directory selected by ``--memory-dir``, use the default ``--memory-workspace auto`` or select ``in-place``.
+- To keep the source unchanged, use ``--memory-workspace copy`` and choose an output directory outside the source with no existing ``memory`` subdirectory. RPent reads and updates ``<output-dir>/memory``. In the Dashboard, the copy is under the individual task's output directory. Pass the copy to ``--memory-dir`` to use it again.
+
 Each session creates a fresh toolkit; attempts within that session start with an environment reset. State and observations are saved under ``<output-dir>/sessions/session_NNN/``, and experience drafts under ``_internal/inbox/<cell>/`` in the active memory directory.
 
 On normal completion, the runner validates and merges drafts and updates the index. It publishes successful task audits and action sequences only when LIBERO reports success. Generated data stays local and is not uploaded automatically. Add ``--dashboard`` to watch exploration; see :doc:`dashboard` for controls.
-
-By default (``--memory-workspace auto``), exploration updates the source memory directory.
-To keep the source unchanged, use ``--memory-workspace copy`` and set ``--output-dir`` to a directory outside the source with no existing ``memory`` subdirectory.
-
-RPent reads and updates ``<output-dir>/memory`` (each Dashboard task has its own output directory), and you can pass that copy to ``--memory-dir`` on your next run.
 
 When you use a copy or a verified published corpus, ``memory-source.json`` in the
 output directory identifies the source. After a merge, ``memory-merge.json``
@@ -229,6 +230,8 @@ To review drafts before publishing, add ``--no-auto-merge-memory`` to exploratio
 
    rpent-memory --memory-dir ./memory/libero-local merge \
      --cell 10_task_t0_s0 --output-dir logs/explore_10_task_t0_s0 --solved
+
+If you explored with ``--memory-workspace copy``, point ``--memory-dir`` at ``<output-dir>/memory`` when merging. That copy contains the drafts you reviewed.
 
 Structural validation does not prove real task success. See :doc:`../development/memory` for layout, permissions, and publication rules.
 

@@ -48,6 +48,8 @@ CLI 和 Dashboard 都在每个任务开始前解析 memory 根目录。在 Dashb
 它可能落后于 Hub 当前版本。LIBERO 日志会显示实际提交和语料根目录；\
 后续运行可用该完整提交 SHA 固定来源。
 
+使用经过校验的公开记忆运行任务后，可在本次输出目录的 ``memory-source.json`` 中查看用了哪份记忆。
+
 指定记忆仓库和版本
 ~~~~~~~~~~~~~~~~~~
 
@@ -89,11 +91,11 @@ Dashboard 后续任务也使用这些参数。``main`` 等分支可能在任务�
      --planner codex --model gpt-6-astra --reasoning-effort low \
      --memory-profile local --memory-dir /path/to/new-astra-memory
 
-``sync`` 输出实际 memory 根目录，``--output-dir`` 必须是尚不存在的目录。
+``sync`` 会打印导出的目录，并在旁边生成来源文件 ``<output-dir>.receipt.json``。下次使用这份记忆时，请将目录和来源文件放在一起。如果任一名称已存在，请给本次导出换一个名字。
 
 ``--memory-profile local`` 读取 ``--memory-dir`` 指定的目录，不下载 memory。\
 本地评测和探索模式均不能显式指定远程 ``--memory-version``。\
-每次独立探索应使用单独的空目录。
+如需分别保存每次探索的经验，可以使用副本，也可以为每次探索指定单独的记忆目录。
 
 分版本下载使用 LIBERO 专用命令；共享的 ``rpent-memory`` 继续提供 ``merge``、 ``validate`` 和 ``build-index`` 三个命令。
 
@@ -131,13 +133,14 @@ Astra 发布版合并了 Long 与 Spatial/Object/Goal 两批探索 memory；三�
      --memory-dir ./memory/libero-local \
      --output-dir logs/explore_10_task_t0_s0
 
+探索时，可以选择把新经验保存在哪里。
+
+- 要直接更新 ``--memory-dir`` 指定的记忆，使用默认的 ``--memory-workspace auto`` 即可，也可以显式选择 ``in-place``。
+- 要保留原记忆，请使用 ``--memory-workspace copy``，并在原目录之外选择一个还没有 ``memory`` 子目录的输出目录。RPent 会在 ``<output-dir>/memory`` 中读取和更新副本。使用 Dashboard 时，副本在对应任务的输出目录下。下次运行可用 ``--memory-dir`` 指定这份副本。
+
 每个规划会话创建独立的工具集（toolkit），会话内每次尝试前都会复位环境。状态和观测保存在 ``<output-dir>/sessions/session_NNN/``，经验草稿写入本次使用的记忆目录下的 ``_internal/inbox/<cell>/``。
 
 正常结束时，运行器校验并合并草稿、更新索引。只有 LIBERO 判定成功后，才将成功任务的运行记录（audit）和动作序列加入可供后续任务读取的记忆。探索产生的数据保存在本地，不会自动上传。添加 ``--dashboard`` 可观看探索过程，操作方法见 :doc:`dashboard`。
-
-探索默认使用 ``--memory-workspace auto``，直接更新所选记忆目录。要保留原有记忆，请使用 ``--memory-workspace copy``，并用 ``--output-dir`` 指定原目录以外、不含 ``memory`` 子目录的输出目录。
-
-RPent 会读取和更新 ``<output-dir>/memory`` 中的副本，Dashboard 使用每个任务输出目录下的 ``memory`` 子目录。下次运行可用 ``--memory-dir`` 指定副本路径。
 
 使用副本或经过校验的公开记忆时，可以在输出目录的 ``memory-source.json`` 中查看记忆来源。合并结束后，同一目录下的 ``memory-merge.json`` 会列出合并结果和冲突。如果合并失败，请检查本次使用的记忆目录，部分改动可能已经写入。
 
@@ -172,6 +175,8 @@ RPent 会读取和更新 ``<output-dir>/memory`` 中的副本，Dashboard 使用
 
    rpent-memory --memory-dir ./memory/libero-local merge \
      --cell 10_task_t0_s0 --output-dir logs/explore_10_task_t0_s0 --solved
+
+如果探索时使用了 ``--memory-workspace copy``，请在合并命令中把 ``--memory-dir`` 指向 ``<output-dir>/memory``。你要合并的草稿就在这份副本中。
 
 格式校验不证明任务真实成功。目录、权限和发布规则见 :doc:`../development/memory`。
 

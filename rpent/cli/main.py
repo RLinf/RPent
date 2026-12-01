@@ -582,13 +582,10 @@ def main() -> int:
     from rpent.memory.workspace import (
         copy_destination,
         merge_run_memory,
-        resolve_memory_workspace,
+        use_memory_copy,
     )
 
     try:
-        workspace = resolve_memory_workspace(
-            args.memory_workspace, explore=args.explore
-        )
         if args.memory_repo is not None:
             from rpent.memory.source import parse_repo
 
@@ -601,9 +598,7 @@ def main() -> int:
     if args.dashboard:
         from rpent.cli.dashboard import run_dashboard_session
 
-        return run_dashboard_session(
-            args, robot_spec, parser=parser, workspace=workspace
-        )
+        return run_dashboard_session(args, robot_spec, parser=parser)
 
     from rpent.session.planner_capture import (
         end_planner_task,
@@ -612,10 +607,11 @@ def main() -> int:
     )
 
     try:
+        copy_memory = use_memory_copy(args)
         run_config = _with_shared_mcp_servers(
             robot_spec.parse_config(args), args.shared_mcp_servers
         )
-        if workspace == "copy":
+        if copy_memory:
             copy_destination(
                 memory_source_root(args, robot_spec, run_config), run_config.output_dir
             )
@@ -632,7 +628,7 @@ def main() -> int:
     output_dir = init_output_dir(output_dir, verbose=args.verbose)
     logger.info("physical agent cmd: %s", shlex.join([sys.executable, *sys.argv]))
 
-    prepare_run_memory(args, robot_spec, run_config)
+    prepare_run_memory(args, robot_spec, run_config, copy_memory=copy_memory)
 
     dashboard_events = NullDashboardEventSink()
 

@@ -683,6 +683,66 @@ def test_full_commit_is_normalized_for_hub(hub, tmp_path):
     assert hub.info_calls[-1]["revision"] == hub.sha
 
 
+@pytest.mark.parametrize(
+    "target", ["receipt", "receipt-link", "receipt-dangling", "output-dangling"]
+)
+def test_existing_export_targets_are_preserved_before_copy(
+    hub, tmp_path, monkeypatch, target
+):
+    cache = tmp_path / "cache"
+    sync_version(version=ASTRA, cache_dir=cache)
+    output = tmp_path / "export"
+    receipt = tmp_path / "export.receipt.json"
+    existing = output if target == "output-dangling" else receipt
+    if target == "receipt":
+        existing.write_text("original")
+    else:
+        linked = tmp_path / "linked"
+        if target == "receipt-link":
+            linked.write_text("original")
+        existing.symlink_to(linked)
+    monkeypatch.setattr(
+        memory_cli.shutil,
+        "copytree",
+        lambda *a, **kw: pytest.fail("copied before checking targets"),
+    )
+    with pytest.raises(ValueError, match="already exists"):
+        sync_version(version=ASTRA, cache_dir=cache, output_dir=output)
+    if target == "receipt":
+        assert existing.read_text() == "original"
+    else:
+        assert existing.readlink() == linked
+        if target == "receipt-link":
+            assert linked.read_text() == "original"
+
+
+def test_failed_export_receipt_write_keeps_existing_files(hub, tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    sync_version(version=ASTRA, cache_dir=cache)
+    parent = tmp_path / "export-directory"
+    parent.mkdir()
+    sentinel = parent / "export.receipt.tmp"
+    sentinel.write_text("original")
+    write = Path.write_text
+
+    def fail_receipt(path, text, *args, **kwargs):
+        if parent not in path.parents:
+            return write(path, text, *args, **kwargs)
+        write(path, "partial", *args, **kwargs)
+        raise OSError("receipt write failed")
+
+    monkeypatch.setattr(Path, "write_text", fail_receipt)
+    with pytest.raises(OSError, match="receipt write failed"):
+        sync_version(
+            version=ASTRA,
+            revision=hub.sha,
+            cache_dir=cache,
+            output_dir=parent / "export",
+        )
+    assert list(parent.iterdir()) == [sentinel]
+    assert sentinel.read_text() == "original"
+
+
 def test_changed_export_is_not_published(hub, tmp_path, monkeypatch):
     copytree = memory_cli.shutil.copytree
 

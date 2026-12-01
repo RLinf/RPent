@@ -23,7 +23,8 @@ import pytest
 
 from rpent.cli import dashboard
 from rpent.cli import main as cli
-from rpent.dashboard.state import ClaimedTask, DashboardState
+from rpent.dashboard.server import DashboardServer
+from rpent.dashboard.state import ClaimedTask
 from rpent.memory import MemoryManager
 from rpent.planner.base import PlannerResult
 from rpent.robots import PromptBundle, RobotSpec, RunConfig
@@ -72,6 +73,17 @@ def test_workspace_routes_merge_to_active_root_and_keeps_source_argument(
         parse_config=parse_config,
         init_runtime=init_runtime,
         supports_exploration=True,
+        resolve_dashboard=lambda args: {
+            "task": {
+                "command": "/task",
+                "usage": "/task",
+                "fields": (),
+                "display": "task",
+                "output_slug": "task",
+            },
+            "runtime_components": (),
+            "primitives": (),
+        },
     )
 
     class Toolkit:
@@ -129,39 +141,21 @@ def test_workspace_routes_merge_to_active_root_and_keeps_source_argument(
         "--output-dir",
         str(run),
     ]
-    if entrypoint == "cli":
-        monkeypatch.setattr(sys, "argv", ["rpent", *options])
-        assert cli.main() == 0
-    else:
-        parser = cli._build_argparser()
-        spec.add_cli_args(parser, use_dashboard=True)
-        args = parser.parse_args(options)
-        state = DashboardState(
-            output_dir=tmp_path,
-            dashboard_spec={
-                "task": {
-                    "command": "/task",
-                    "usage": "/task",
-                    "fields": (),
-                    "display": "task",
-                    "output_slug": "task",
-                },
-                "runtime_components": (),
-                "primitives": (),
-            },
-        )
-        assert (
-            dashboard._run_dashboard_task(
-                args=args,
-                robot_spec=spec,
-                state=state,
-                claimed=ClaimedTask(number=1, request={}, output_dir=run),
-                shared_runtime_kwargs={},
-                unique_components=set(),
-                session_root=tmp_path,
+    if entrypoint == "dashboard":
+
+        def run_one_task(controller):
+            assert (
+                controller._run_task(
+                    ClaimedTask(number=1, request={}, output_dir=run), {}
+                )
+                is None
             )
-            is None
-        )
+
+        monkeypatch.setattr(DashboardServer, "start", lambda self: "http://localhost")
+        monkeypatch.setattr(dashboard.DashboardSessionController, "run", run_one_task)
+        options.append("--dashboard")
+    monkeypatch.setattr(sys, "argv", ["rpent", *options])
+    assert cli.main() == 0
     receipt = json.loads((run / "memory-merge.json").read_text())
     assert roots == [active, active]
     assert receipt["result"]["conflicts"] == 1
@@ -238,8 +232,9 @@ def test_cli_rejects_invalid_copy_before_opening_run_log(
 @pytest.mark.parametrize(
     "layout", ["inside-source", "source-under-tasks", "tasks-alias"]
 )
+@pytest.mark.parametrize("direct", [False, True])
 def test_dashboard_rejects_copy_overlap_before_startup(
-    tmp_path, monkeypatch, capsys, layout
+    tmp_path, monkeypatch, capsys, layout, direct
 ):
     root = tmp_path / "session"
     source = tmp_path / "source"
@@ -275,7 +270,15 @@ def test_dashboard_rejects_copy_overlap_before_startup(
         dashboard, "init_output_dir", lambda *a, **kw: pytest.fail("opened session log")
     )
     with pytest.raises(SystemExit) as caught:
-        cli.main()
+        if direct:
+            from robots.libero.robot_spec import get_robot_spec
+
+            spec = get_robot_spec()
+            parser = cli._build_argparser()
+            spec.add_cli_args(parser, use_dashboard=True)
+            dashboard.run_dashboard_session(parser.parse_args(), spec, parser=parser)
+        else:
+            cli.main()
     assert caught.value.code == 2
     assert "outside the source" in capsys.readouterr().err
     assert list(source.iterdir()) == [source / "MEMORY.md"]

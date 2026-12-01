@@ -65,12 +65,14 @@ def run_dashboard_session(
     robot_spec: RobotSpec,
     *,
     parser: argparse.ArgumentParser,
-    workspace: str = "in-place",
 ) -> int:
     """Run one long-lived Dashboard Session with sequential fresh TaskRuns."""
     if robot_spec.resolve_dashboard is None:
         parser.error(f"robot {robot_spec.name!r} does not support Dashboard control")
+    from rpent.memory.workspace import use_memory_copy
+
     try:
+        copy_memory = use_memory_copy(args)
         dashboard_spec = robot_spec.resolve_dashboard(args)
     except ValueError as exc:
         parser.error(str(exc))
@@ -128,7 +130,7 @@ def run_dashboard_session(
         session_root = get_repo_root() / "logs" / f"{timestamp}_dashboard_session"
     else:
         session_root = Path(args.output_dir)
-    if workspace == "copy":
+    if copy_memory:
         source = (
             Path(args.memory_dir or get_memory_dir(robot_spec.name))
             .expanduser()
@@ -196,6 +198,7 @@ def run_dashboard_session(
             shared_runtime_kwargs=shared,
             unique_components=unique_components,
             session_root=session_root,
+            copy_memory=copy_memory,
         ),
     )
     try:
@@ -221,6 +224,7 @@ def _run_dashboard_task(
     shared_runtime_kwargs: dict[str, Any],
     unique_components: set[str],
     session_root: Path,
+    copy_memory: bool | None = None,
 ) -> str | None:
     """Execute one fresh Dashboard TaskRun against Session-owned services."""
     human_interactive_run = (
@@ -239,7 +243,7 @@ def _run_dashboard_task(
     from rpent.memory.loading import prepare_run_memory
     from rpent.memory.workspace import merge_run_memory
 
-    prepare_run_memory(task_args, robot_spec, run_config)
+    prepare_run_memory(task_args, robot_spec, run_config, copy_memory=copy_memory)
     output_dir = init_output_dir(run_config.output_dir, verbose=args.verbose)
 
     recipe_tag = run_config.recipe_tag

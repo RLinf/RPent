@@ -21,7 +21,7 @@ from pathlib import Path
 
 from rpent.memory import MemoryManager
 from rpent.memory.source import prepare_explicit_source
-from rpent.memory.workspace import prepare_workspace, resolve_memory_workspace
+from rpent.memory.workspace import prepare_workspace, use_memory_copy
 from rpent.planner.base import resolve_model
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.utils.config import get_memory_dir
@@ -36,12 +36,16 @@ def memory_source_root(args: Namespace, spec: RobotSpec, config: RunConfig) -> P
     )
 
 
-def prepare_run_memory(args: Namespace, spec: RobotSpec, config: RunConfig) -> None:
+def prepare_run_memory(
+    args: Namespace,
+    spec: RobotSpec,
+    config: RunConfig,
+    *,
+    copy_memory: bool | None = None,
+) -> None:
     """Select the corpus and bind prompts, tools and merges to the active root."""
-    mode = resolve_memory_workspace(
-        getattr(args, "memory_workspace", "auto"),
-        explore=getattr(args, "explore", False),
-    )
+    if copy_memory is None:
+        copy_memory = use_memory_copy(args)
     args.model = resolve_model(args.planner, args.model)
     verified = None
     if spec.prepare_memory is not None:
@@ -60,12 +64,12 @@ def prepare_run_memory(args: Namespace, spec: RobotSpec, config: RunConfig) -> N
                     remote_repo=spec.memory_repo_id
                 )
 
-    if mode == "copy" or verified is not None:
+    if copy_memory or verified is not None:
         source = memory_source_root(args, spec, config)
         active = prepare_workspace(
-            source, Path(config.output_dir), copy=mode == "copy", verified=verified
+            source, Path(config.output_dir), copy=copy_memory, verified=verified
         )
-        if mode == "copy":
+        if copy_memory:
             config.prompt_vars.update(
                 memory_dir=str(active),
                 memory_inbox=str(active / "_internal" / "inbox" / config.recipe_tag),

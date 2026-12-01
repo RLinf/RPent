@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+from argparse import Namespace
 from pathlib import Path
 from typing import Any
 
@@ -30,13 +31,14 @@ from rpent.utils.logging import get_logger
 logger = get_logger("memory")
 
 
-def resolve_memory_workspace(mode: str, *, explore: bool) -> str:
-    """Resolve the workspace mode requested for this run."""
+def use_memory_copy(args: Namespace) -> bool:
+    """Decide once at startup whether exploration should use a working copy."""
+    mode = getattr(args, "memory_workspace", "auto")
     if mode not in ("auto", "copy", "in-place"):
         raise ValueError(f"Unknown memory workspace: {mode!r}")
-    if not explore and mode != "auto":
+    if not getattr(args, "explore", False) and mode != "auto":
         raise ValueError("--memory-workspace requires --explore")
-    return "in-place" if mode == "auto" else mode
+    return mode == "copy"
 
 
 def _files(root: Path, *, copy_to: Path | None = None) -> dict[str, str]:
