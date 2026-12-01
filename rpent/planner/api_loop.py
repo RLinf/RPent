@@ -961,13 +961,14 @@ class _Session(AbstractCapability):
                 self.control.end()
         except Exception as exc:
             self.record_failure(exc, cleanup=True)
+        # The narrator can be waiting for an image behind an exclusive action.
         try:
-            if self.subagent is not None:
-                await self.subagent.stop()
+            await cancel_and_wait(self.toolkit.cancel_active_and_wait)
         except Exception as exc:
             self.record_failure(exc, cleanup=True)
         try:
-            await cancel_and_wait(self.toolkit.cancel_active_and_wait)
+            if self.subagent is not None:
+                await self.subagent.stop()
         except Exception as exc:
             self.record_failure(exc, cleanup=True)
         if self.cancellation is not None:

@@ -2195,17 +2195,17 @@ def test_session_cleanup_drains_tools_and_tasks_when_narrator_stop_is_cancelled(
         try:
             await asyncio.wait_for(tool_started.wait(), timeout=1)
             state.seal_interaction()
-            await asyncio.wait_for(child_cleanup_started.wait(), timeout=1)
-            run_task.cancel()
-            await asyncio.sleep(0)
-            assert not run_task.done() and not child_task.done()
-            release_child.set()
             await asyncio.wait_for(tool_cleanup_started.wait(), timeout=1)
             if cancel_during_tool_drain:
                 run_task.cancel()
                 await asyncio.sleep(0)
                 assert not run_task.done() and not tool_finished.is_set()
             release_tool.set()
+            await asyncio.wait_for(child_cleanup_started.wait(), timeout=1)
+            run_task.cancel()
+            await asyncio.sleep(0)
+            assert not run_task.done() and not child_task.done()
+            release_child.set()
             with pytest.raises(asyncio.CancelledError):
                 await run_task
             assert child_task.done() and tool_finished.is_set()
@@ -2220,6 +2220,66 @@ def test_session_cleanup_drains_tools_and_tasks_when_narrator_stop_is_cancelled(
 
     asyncio.run(scenario())
     assert state.planner_activity == "ended"
+
+
+@pytest.mark.parametrize("shutdown", ["close", "timeout"])
+def test_dashboard_shutdown_drains_action_with_narrator_image_queued(
+    tmp_path, image_state, shutdown
+):
+    from rpent.tools.toolkit import current_tool_operation
+
+    state = dashboard(tmp_path)
+    toolkit = RobotToolkit(state, state=image_state)
+    toolkit.get_env_state = lambda **kwargs: ToolResult(data=kwargs["result"])
+    toolkit.register("tts__synthesize", lambda: ToolResult())
+    moving = threading.Event()
+    reader_queued = threading.Event()
+    action_cancelled = threading.Event()
+
+    @declare_tool
+    def move() -> ToolResult:
+        moving.set()
+        with toolkit._scheduler.condition:
+            assert toolkit._scheduler.condition.wait_for(
+                lambda: bool(toolkit._scheduler.pending), timeout=2
+            )
+        reader_queued.set()
+        if shutdown == "close":
+            state.seal_interaction()
+        # Bound the simulated action so a deadlock fails the assertion after solve.
+        if current_tool_operation().cancel_event.wait(timeout=3):
+            action_cancelled.set()
+            toolkit.raise_if_cancelled()
+        return ToolResult()
+
+    toolkit.add_tool(move)
+
+    async def narrator_stream(messages, info):
+        assert await asyncio.to_thread(moving.wait, 2)
+        yield tool("read_image", {"name": "camera.png"})
+
+    async def main_stream(messages, info):
+        if len(messages) == 1:
+            yield tool("start_scene_narrator")
+        else:
+            yield tool("move")
+
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=main_stream),
+        toolkit,
+        state,
+        dashboard_interaction=state,
+        subagent_name="narrator",
+        subagent_model=FunctionModel(stream_function=narrator_stream),
+        timeout_s=1 if shutdown == "timeout" else 5,
+    )
+    assert reader_queued.is_set()
+    assert action_cancelled.is_set()
+    if shutdown == "timeout":
+        assert result.stop_reason == "timeout"
+    else:
+        assert result.error is None
 
 
 def test_narrator_requires_registered_synthesis_tool(tmp_path):
