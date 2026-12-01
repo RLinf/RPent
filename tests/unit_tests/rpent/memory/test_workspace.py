@@ -17,6 +17,7 @@
 import hashlib
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -37,6 +38,43 @@ def test_planner_can_require_a_copy():
     )
     with pytest.raises(ValueError, match="requires"):
         resolve_memory_workspace("in-place", explore=True, requires_copy=True)
+
+
+@pytest.mark.parametrize("use_symlink", [False, True])
+def test_relative_source_rejects_nested_copy(tmp_path, monkeypatch, use_symlink):
+    monkeypatch.chdir(tmp_path)
+    source = Path("corpus")
+    source.mkdir()
+    if use_symlink:
+        Path("alias").symlink_to(source, target_is_directory=True)
+        source = Path("alias")
+    monkeypatch.setattr(
+        "rpent.memory.workspace._files",
+        lambda *a, **kw: pytest.fail("started copying into the source"),
+    )
+    with pytest.raises(ValueError, match="outside the source"):
+        prepare_workspace(source, source / "run", copy=True, verified=None)
+    assert not (source / "run").exists()
+
+
+def test_receipt_root_and_source_can_name_the_same_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "corpus"
+    source.mkdir()
+    Path("alias").symlink_to(source, target_is_directory=True)
+    (source / "MEMORY.md").write_text("seed")
+    verified = VerifiedMemorySource(
+        Path("alias"),
+        "owner/repo",
+        "a" * 40,
+        "version",
+        {"MEMORY.md": hashlib.sha256(b"seed").hexdigest()},
+    )
+    run = tmp_path / "run"
+    prepare_workspace(Path("corpus"), run, copy=True, verified=verified)
+    record = json.loads((run / "memory-source.json").read_text())
+    assert record["source_root"] == str(source)
+    assert record["source_kind"] == "published"
 
 
 def test_copy_is_writable_and_never_replaces_an_existing_run(tmp_path):

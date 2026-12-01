@@ -187,3 +187,49 @@ def test_memory_workspace_requires_exploration(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         cli.main()
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("destination", ["nested", "existing"])
+def test_cli_rejects_invalid_copy_before_opening_run_log(
+    tmp_path, monkeypatch, capsys, destination
+):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "MEMORY.md").write_text("seed")
+    run = source / "run" if destination == "nested" else tmp_path / "run"
+    if destination == "existing":
+        (run / "memory").mkdir(parents=True)
+        (run / "run.log").write_text("previous run\n")
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--suite",
+            "libero_10_task",
+            "--task",
+            "0",
+            "--explore",
+            "--memory-dir",
+            str(source),
+            "--memory-workspace",
+            "copy",
+            "--output-dir",
+            str(run),
+        ],
+    )
+    monkeypatch.setattr(
+        cli, "init_output_dir", lambda *a, **kw: pytest.fail("opened run log")
+    )
+    with pytest.raises(SystemExit) as caught:
+        cli.main()
+    assert caught.value.code == 2
+    assert (
+        "outside the source" if destination == "nested" else "already exists"
+    ) in capsys.readouterr().err
+    assert list(source.iterdir()) == [source / "MEMORY.md"]
+    if destination == "existing":
+        assert (run / "run.log").read_text() == "previous run\n"

@@ -578,11 +578,17 @@ def main() -> int:
         parser.error("--memory-dir requires --memory-profile local or --explore")
     if args.memory_repo is not None and args.memory_profile == "local":
         parser.error("--memory-repo requires HF evaluation")
-    from rpent.memory.loading import prepare_run_memory
-    from rpent.memory.workspace import merge_run_memory, resolve_memory_workspace
+    from rpent.memory.loading import memory_source_root, prepare_run_memory
+    from rpent.memory.workspace import (
+        copy_destination,
+        merge_run_memory,
+        resolve_memory_workspace,
+    )
 
     try:
-        resolve_memory_workspace(args.memory_workspace, explore=args.explore)
+        workspace = resolve_memory_workspace(
+            args.memory_workspace, explore=args.explore
+        )
         if args.memory_repo is not None:
             from rpent.memory.source import parse_repo
 
@@ -607,6 +613,10 @@ def main() -> int:
         run_config = _with_shared_mcp_servers(
             robot_spec.parse_config(args), args.shared_mcp_servers
         )
+        if workspace == "copy":
+            copy_destination(
+                memory_source_root(args, robot_spec, run_config), run_config.output_dir
+            )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     recipe_tag = run_config.recipe_tag

@@ -80,18 +80,26 @@ def _files(root: Path, *, copy_to: Path | None = None) -> dict[str, str]:
     return files
 
 
+def copy_destination(source: Path, run: Path) -> Path:
+    """Return the new working directory, rejecting overlaps and existing copies."""
+    source = source.expanduser().resolve()
+    active = run.expanduser().resolve() / "memory"
+    if active.is_relative_to(source) or source.is_relative_to(active):
+        raise ValueError("Exploration output must be outside the source memory corpus")
+    if active.exists() or active.is_symlink():
+        raise FileExistsError(f"Memory workspace already exists: {active}")
+    return active
+
+
 def prepare_workspace(
     source: Path, run: Path, *, copy: bool, verified: VerifiedMemorySource | None
 ) -> Path:
     """Record the source and return the directory to use throughout this run."""
-    run = run.resolve()
-    active = run / "memory" if copy else source
-    if verified is not None and verified.root != source:
+    source = source.expanduser().resolve()
+    run = run.expanduser().resolve()
+    active = copy_destination(source, run) if copy else source
+    if verified is not None and verified.root.expanduser().resolve() != source:
         raise ValueError("Verified memory source differs from the selected corpus")
-    if copy and (
-        source == active or source in active.parents or active in source.parents
-    ):
-        raise ValueError("Exploration output must be outside the source memory corpus")
     run.mkdir(parents=True, exist_ok=True)
     manifest = {} if verified is None else verified.files
     if copy:

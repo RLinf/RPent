@@ -77,7 +77,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Local memory directory; use with the local profile or exploration.
    * - ``--memory-workspace``
      - ``auto``
-     - With ``--explore``, use ``in-place`` to update the selected corpus or ``copy`` to keep changes in the run directory. See :doc:`memory`.
+     - For exploration, ``auto`` uses the planner default, ``in-place`` updates the selected memory directory, and ``copy`` writes to ``<output-dir>/memory``. See :doc:`memory`.
    * - ``--memory-repo``
      - ``—``
      - HF dataset ID or URL with optional @revision; evaluation only.

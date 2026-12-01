@@ -27,6 +27,15 @@ from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.utils.config import get_memory_dir
 
 
+def memory_source_root(args: Namespace, spec: RobotSpec, config: RunConfig) -> Path:
+    """Return the configured source directory before a working copy is created."""
+    return Path(
+        config.prompt_vars.get("memory_dir")
+        or args.memory_dir
+        or get_memory_dir(spec.name)
+    )
+
+
 def prepare_run_memory(
     args: Namespace, spec: RobotSpec, config: RunConfig, *, requires_copy: bool = False
 ) -> None:
@@ -55,15 +64,7 @@ def prepare_run_memory(
                 )
 
     if mode == "copy" or verified is not None:
-        source = (
-            Path(
-                config.prompt_vars.get("memory_dir")
-                or args.memory_dir
-                or get_memory_dir(spec.name)
-            )
-            .expanduser()
-            .resolve()
-        )
+        source = memory_source_root(args, spec, config)
         active = prepare_workspace(
             source, Path(config.output_dir), copy=mode == "copy", verified=verified
         )

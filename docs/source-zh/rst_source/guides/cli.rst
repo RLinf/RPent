@@ -72,7 +72,7 @@
      - 本地记忆目录；与本地模式或探索一起使用。
    * - ``--memory-workspace``
      - ``auto``
-     - 探索时，``in-place`` 更新所选记忆目录，``copy`` 把改动留在本次运行的副本里。见 :doc:`memory`。
+     - 探索时，``auto`` 使用规划器的默认设置，``in-place`` 更新所选记忆目录，``copy`` 在 ``<output-dir>/memory`` 中更新副本。见 :doc:`memory`。
    * - ``--memory-repo``
      - ``—``
      - HF 数据集 ID 或 URL，可附加 @revision；仅用于评测。

@@ -131,13 +131,13 @@ Astra 发布版合并了 Long 与 Spatial/Object/Goal 两批探索 memory；三�
      --memory-dir ./memory/libero-local \
      --output-dir logs/explore_10_task_t0_s0
 
-每个规划会话创建独立的工具集（toolkit），会话内每次尝试前都会复位环境。状态和观测保存在 ``<output-dir>/sessions/session_NNN/``，经验草稿写入当前工作目录下的 ``_internal/inbox/<cell>/``。
+每个规划会话创建独立的工具集（toolkit），会话内每次尝试前都会复位环境。状态和观测保存在 ``<output-dir>/sessions/session_NNN/``，经验草稿写入本次使用的记忆目录下的 ``_internal/inbox/<cell>/``。
 
 正常结束时，运行器校验并合并草稿、更新索引。只有 LIBERO 判定成功后，才将成功任务的运行记录（audit）和动作序列加入可供后续任务读取的记忆。探索产生的数据保存在本地，不会自动上传。添加 ``--dashboard`` 可观看探索过程，操作方法见 :doc:`dashboard`。
 
-想保留原有记忆供其他任务使用，可以在探索命令中加上 ``--memory-workspace copy``。规划器会在 ``<output-dir>/memory`` 的副本里读取和更新记忆。Dashboard 的每个任务都有自己的副本。如果 ``<output-dir>/memory`` 已经存在，请换一个输出目录。下次运行时，可以用 ``--memory-dir`` 指向这个副本，接着使用这次学到的经验。
+要保留原有记忆，请在探索命令中添加 ``--memory-workspace copy``。规划器会在 ``<output-dir>/memory`` 中读取和更新副本。Dashboard 为每个任务单独创建副本。如果该目录已存在，请选择新的输出目录。下次运行时，可以用 ``--memory-dir`` 指定这份副本。使用默认值 ``auto`` 时，这些规划器会直接更新所选记忆目录，也可以显式选择 ``in-place``。
 
-现有规划器默认使用 ``auto``，直接更新所选记忆目录。要核对副本来自哪里，查看运行目录里的 ``memory-source.json``。开启自动合并后，``memory-merge.json`` 会记录合并是否完成、有没有冲突。如果合并中途失败，可以在工作目录里检查已经写入的内容。
+使用副本或已通过校验的发布版语料时，输出目录中的 ``memory-source.json`` 会记录记忆来源。LIBERO 默认合并经验草稿。要留待以后处理，可以添加 ``--no-auto-merge-memory``。合并结束后，输出目录中的 ``memory-merge.json`` 会记录结果和冲突。如果合并失败，请在本次使用的记忆目录中检查已经写入的内容。
 
 使用本地记忆评测
 ------------------------
