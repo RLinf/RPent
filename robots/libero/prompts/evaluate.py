@@ -69,15 +69,11 @@ GEOMETRY_TOOL = """For `geometry`, use `query` to describe the whole object,
 including distinguishing appearance or spatial relations. Give SAM3 a short object_prompt
 with a common object name and useful shape or color. Omit "black" from object_prompt.
 Use camera="agentview" and the recorded step. Geometry fits use only that frame.
-Choose required_geometry and feature using the evidence visible in that frame.
-For ring_center, set feature to upper_inner_ring or upper_outer_ring.
-For disk_center or rectangle_center, use upper_face.
-For base_center, the surface supporting the object must be visible nearby.
-Use supported_round_base for an upright cylindrical body (bottle or mug) or a round
-bowl or plate with a visible circular rim and concentric surface. Its rotation axis
-meets the support at the requested center. A base_contact_occluded warning means the
-lowest visible body samples are above the support and contact is inferred.
-    `geometry({"query":"blue cup left of the plate","object_prompt":"blue cup","camera":"agentview","step":0,"required_geometry":["ring_center"],"feature":"upper_inner_ring"})`
+Use ring_center for the center of a fully visible circular rim at the height
+of the lip. Use disk_center for the center of a measured circular face at its
+surface height. For a recessed plate these heights can differ. Request either
+or both in required_geometry.
+    `geometry({"query":"blue cup left of the plate","object_prompt":"blue cup","camera":"agentview","step":0,"required_geometry":["ring_center"]})`
 In the returned overlay, check that the highlighted object matches the full query,
 including its appearance and spatial relations. If the match is wrong or unclear,
 discard the coordinates and locate the target again. For a confirmed object, use

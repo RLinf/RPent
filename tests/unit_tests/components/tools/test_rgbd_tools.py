@@ -21,7 +21,6 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from PIL import Image
-from scipy.ndimage import label
 
 from components.models.molmo.client import MolmoResult
 from components.models.sam3.client import Sam3Result
@@ -165,97 +164,20 @@ def test_geometry_rejects_a_frame_from_a_different_camera_or_step(
         "agentview",
         object_prompt="cup",
         required_geometry=["ring_center"],
-        feature="upper_inner_ring",
     ).data
     assert result["code"] == "observation_unavailable"
     assert (result["camera"], result["step"]) == ("agentview", 0)
 
 
-class _PaintedMasks:
-    """Return each painted patch as an instance in the supplied original RGB image."""
-
-    def __init__(self, color):
-        self.color = color
-        self.prompts = []
-
-    def segment_candidates(self, image, *, text_prompt, min_score):
-        from components.models.sam3.client import Sam3Result
-
-        assert isinstance(image, bytes)
-        with Image.open(io.BytesIO(image)) as im:
-            image = np.array(im)
-        self.prompts.append((text_prompt, image.shape[:2]))
-        instances, count = label(np.all(image == self.color, axis=2))
-        return [
-            Sam3Result(found=True, score=0.9, mask=instances == i)
-            for i in range(1, count + 1)
-        ]
-
-
-def test_geometry_shows_the_selected_mask_when_the_query_names_the_other_cube(tmp_path):
+def test_geometry_overlay_and_cache_follow_the_selected_object_and_source_step(
+    tmp_path,
+):
     rows, cols = np.indices((60, 100))
-    left = (abs(rows - 30) <= 9) & (abs(cols - 22) <= 9)
-    right = (abs(rows - 30) <= 9) & (abs(cols - 72) <= 9)
+    left = np.hypot(rows - 30, cols - 22) <= 14
+    right = np.hypot(rows - 30, cols - 72) <= 14
     rgb = np.full((*rows.shape, 3), 140, np.uint8)
     rgb[left | right] = [255, 0, 0]
     xyz = np.stack((cols * 0.002, rows * 0.002, (left | right) * 0.038), axis=-1)
-    pose = np.diag([1.0, -1.0, -1.0, 1.0])
-    pose[2, 3] = 1.0
-    frame = GeometryObservation(
-        "overhead",
-        0,
-        "bench",
-        rgb,
-        world_xyz=xyz,
-        camera_to_world=pose,
-        up_direction=[0, 0, 1],
-    )
-    state = EnvState(tmp_path)
-    with state.record_step(state={}):
-        pass
-    candidates = Mock(return_value=[Sam3Result(True, mask=left, score=0.9)])
-    ground = Mock()
-    tool = GeometryTool(
-        state=state,
-        observations=SimpleNamespace(get_observation=lambda **_: frame),
-        segmenter=SimpleNamespace(segment_candidates=candidates),
-        grounder=SimpleNamespace(ground=ground),
-    )
-
-    def measure():
-        return tool.geometry(
-            "the red cube on the right",
-            "overhead",
-            object_prompt="red cube",
-            required_geometry=["rectangle_center"],
-            feature="upper_face",
-        )
-
-    result = measure()
-    assert result.data["status"] == "usable"
-    np.testing.assert_allclose(
-        result.data["geometry"]["rectangle_center"]["value"], xyz[30, 22], atol=0.002
-    )
-    (png,) = result.images
-    with Image.open(io.BytesIO(png)) as image:
-        assert image.format == "PNG"
-        overlay = np.asarray(image)
-    np.testing.assert_array_equal(overlay[~left], rgb[~left])
-    assert np.abs(overlay[left].astype(int) - rgb[left]).max() > 64
-    assert measure() == result
-    candidates.assert_called_once()
-    ground.assert_not_called()
-
-
-def test_geometry_uses_a_single_mask_directly_and_reuses_evidence_within_a_step(
-    tmp_path,
-):
-    height, width = 70, 110
-    rows, cols = np.indices((height, width))
-    rgb = np.full((height, width, 3), 140, dtype=np.uint8)
-    xyz = np.stack((cols * 0.002, rows * 0.002, rows * 0.0), axis=2)
-    rgb[25:44, 63:82] = [215, 15, 13]
-    xyz[25:44, 63:82, 2] = 0.038
     pose = np.diag([1.0, -1.0, -1.0, 1.0])
     pose[2, 3] = 1.0
 
@@ -267,148 +189,79 @@ def test_geometry_uses_a_single_mask_directly_and_reuses_evidence_within_a_step(
             rgb,
             world_xyz=xyz,
             camera_to_world=pose,
-            up_direction=np.array([0.0, 0.0, 1.0]),
+            up_direction=[0, 0, 1],
         )
 
-    class Grounder:
-        ground_queries = []
-        point = (15.0, 34.0)
-
-        def ground(self, image, query):
-            self.ground_queries.append(query)
-            return MolmoResult(self.point is not None, self.point, (width, height))
-
     state = EnvState(tmp_path)
-    backend = Grounder()
-    sam = _PaintedMasks([215, 15, 13])
+    candidates = Mock(return_value=[Sam3Result(True, mask=left, score=0.9)])
+    ground = Mock(return_value=MolmoResult(False))
     tool = GeometryTool(
         state=state,
         observations=SimpleNamespace(get_observation=snapshot),
-        grounder=LocalPointAgent(backend),
-        segmenter=sam,
+        segmenter=SimpleNamespace(segment_candidates=candidates),
+        grounder=SimpleNamespace(ground=ground),
     )
-    with state.record_step(state={}):
-        pass
 
-    def fit_cube(query="the red cube"):
+    def measure():
         return tool.geometry(
-            query,
+            "the red disk on the right",
             "overhead",
-            object_prompt="red cube",
-            required_geometry=["rectangle_center"],
-            feature="upper_face",
-        ).data
+            object_prompt="red disk",
+            required_geometry=["disk_center"],
+        )
 
-    first = fit_cube()
-    assert first["status"] == "usable" and not first["warnings"]
-    np.testing.assert_allclose(
-        first["geometry"]["rectangle_center"]["value"], xyz[34, 72], atol=0.002
-    )
-    detail = state.load(first["geometry_artifact"], step=0)
-    assert detail["identity_evidence"]["object"]["method"] == "sam3_single_candidate"
-    assert detail["calls"]["grounding"] == 0
-    assert backend.ground_queries == []
-    assert sam.prompts == [("red cube", (height, width))]
-    backend.point = (72.0, 34.0)
-    assert fit_cube() == first and len(sam.prompts) == 1
     with state.record_step(state={}):
         pass
-    fitted = fit_cube()
-    assert fitted["status"] == "usable" and fitted["step"] == 1
-    assert backend.ground_queries == []
-    assert sam.prompts == [("red cube", (height, width))] * 2
-
-    for request, feature, code in (
-        ([], "upper_face", "unsupported_geometry_quantity"),
-        (["plane_normal"], "upper_face", "unsupported_geometry_quantity"),
-        (["rectangle_center"], None, "invalid_geometry_feature"),
-        (["rectangle_center"], "upper_inner_ring", "invalid_geometry_feature"),
-        (["ring_center"], "lower_outer_ring", "invalid_geometry_feature"),
-        (["disk_center"], "lower_face", "invalid_geometry_feature"),
-        (["rectangle_center"], "largest_face", "invalid_geometry_feature"),
-        (["base_center"], "supported_base", "invalid_geometry_feature"),
-        (["base_center"], "supported_rectangular_base", "invalid_geometry_feature"),
-        (["cylinder_base_center"], "supported_base", "unsupported_geometry_quantity"),
-        (
-            ["disk_center", "base_center"],
-            "supported_round_base",
-            "invalid_geometry_feature",
-        ),
-    ):
-        result = tool.geometry(
-            "the red cube",
-            "overhead",
-            required_geometry=request,
-            feature=feature,
-            object_prompt="red cube",
-        ).data
-        assert result["status"] == "error" and result["code"] == code
-    assert len(sam.prompts) == 2
-
-    assert fitted["feature"] == "upper_face"
-    center = fitted["geometry"]["rectangle_center"]
-    np.testing.assert_allclose(center["value"], xyz[34, 72], atol=0.002)
-    assert center["fit_accepted"]
-    detail = state.load(fitted["geometry_artifact"], step=1)
-    assert detail["request"]["feature"] == "upper_face"
-    assert "measurement" not in detail["request"]
-    assert "world_xyz" not in fitted
-    assert detail["calls"]["segment"] == 1
-    assert detail["calls"]["back_project"] == 1
-    for field in detail["geometry"].values():
-        assert field["source_refs"]["object_mask"] == detail["object_mask_artifact"]
-    wrong_shape = tool.geometry(
-        "the red cube",
-        "overhead",
-        object_prompt="red cube",
-        required_geometry=["ring_center"],
-        feature="upper_outer_ring",
-    ).data["geometry"]["ring_center"]
-    assert not wrong_shape["fit_accepted"] and "value" not in wrong_shape
-    rgb[26:44, 15:34] = [215, 15, 13]
-    xyz[26:44, 15:34, 2] = 0.038
-    tool.reset_cache()
-    full_query = "the red cube to the right of the other cube"
-    previous_calls = len(backend.ground_queries)
-    selected = fit_cube(full_query)
+    result = measure()
+    data = result.data
+    assert data["status"] == "usable"
     np.testing.assert_allclose(
-        selected["geometry"]["rectangle_center"]["value"], xyz[34, 72], atol=0.002
+        data["geometry"]["disk_center"]["value"], xyz[30, 22], atol=0.002
     )
-    assert backend.ground_queries[previous_calls:] == [full_query]
-    assert sam.prompts[-1] == ("red cube", (height, width))
-    backend.point = None
-    fallback_fit = fit_cube()
-    assert fallback_fit["status"] == "warning"
-    assert fallback_fit["warnings"] == [
+    # Only the left disk was proposed, although the query asked for the right one.
+    with Image.open(io.BytesIO(result.images[0])) as image:
+        overlay = np.asarray(image)
+    np.testing.assert_array_equal(overlay[~left], rgb[~left])
+    assert np.abs(overlay[left].astype(int) - rgb[left]).max() > 64
+    record = state.load(data["geometry_artifact"], step=0)
+    assert record["request"] == {
+        "query": "the red disk on the right",
+        "object_prompt": "red disk",
+        "required_geometry": ["disk_center"],
+    }
+    assert "feature" not in record and "feature" not in data
+    assert (
+        record["geometry"]["disk_center"]["source_refs"]["object_mask"]
+        == record["object_mask_artifact"]
+    )
+    assert measure() == result
+    candidates.assert_called_once()
+    ground.assert_not_called()
+
+    with state.record_step(state={}):
+        pass
+    candidates.return_value.append(Sam3Result(True, mask=right, score=0.8))
+    fallback = measure().data
+    assert fallback["step"] == 1 and fallback["status"] == "warning"
+    assert fallback["warnings"] == [
         {
             "stage": "object",
             "reason": "no_single_molmo_point",
             "source_camera": "overhead",
         }
     ]
-    center = fallback_fit["geometry"]["rectangle_center"]
-    assert center["fit_accepted"]
-    np.testing.assert_allclose(center["value"], xyz[34, 72], atol=0.002)
-    mixed = tool.geometry(
-        "the red cube",
-        "overhead",
-        object_prompt="red cube",
-        feature="upper_face",
-        required_geometry=["rectangle_center", "disk_center"],
-    ).data
-    assert mixed["status"] == "partial" and mixed["missing_geometry"] == ["disk_center"]
-    assert fallback_fit["warnings"][0] in mixed["warnings"]
+    np.testing.assert_allclose(
+        fallback["geometry"]["disk_center"]["value"], xyz[30, 22], atol=0.002
+    )
 
-    # Material identified in RGB still needs a real depth sample in the mask.
-    xyz[rgb[..., 0] == 215] = np.nan
     with state.record_step(state={}):
         pass
-    no_depth = fit_cube()
-    assert no_depth["status"] == "insufficient_evidence"
-    assert no_depth["reason"] == "no_valid_depth_in_object_mask"
-    assert no_depth["warnings"] == fallback_fit["warnings"]
-    assert no_depth["missing_geometry"] == ["rectangle_center"]
-    assert "value" not in no_depth["geometry"]["rectangle_center"]
+    xyz[left] = np.nan
+    missing = measure().data
+    assert missing["status"] == "insufficient_evidence"
+    assert missing["reason"] == "no_valid_depth_in_object_mask"
+    assert missing["missing_geometry"] == ["disk_center"]
+    assert "value" not in missing["geometry"]["disk_center"]
 
 
 def test_back_project_uses_the_calibrated_frame_and_optical_depth():
@@ -435,69 +288,25 @@ def test_back_project_uses_the_calibrated_frame_and_optical_depth():
     np.testing.assert_allclose(data["samples_xyz"], [[5.0, 2.5, 1.5]])
 
 
-def test_depth_dropouts_do_not_supply_face_or_rim_boundaries():
-    from components.tools.rgbd.geometry.geometry import observed_silhouette
-    from components.tools.rgbd.geometry.measured_rectangle import observed_face
-
-    mask = np.zeros((72, 88), bool)
-    mask[15:56, 20:68] = True
-    depth = np.where(mask, 0.9, 1.04)
-    depth[30:35, 40:44] = 0  # Missing depth inside a solid face.
-    valid = np.ones_like(mask)
-    valid[24:28, 30:34] = False
-    depth[~valid] = 2.0  # A finite placeholder can also be marked invalid.
-    pose = np.diag([1.0, -1.0, -1.0, 1.0])
-    pose[2, 3] = 1.4
-
-    def frame():
-        return GeometryObservation(
-            "front",
-            0,
-            "bench",
-            np.zeros((*depth.shape, 3), np.uint8),
-            intrinsics=np.array([[240.0, 0, 44.0], [0, 240.0, 36.0], [0, 0, 1.0]]),
-            camera_to_world=pose,
-            up_direction=[0, 0, 1],
-            depth_m=depth,
-            valid_mask=valid,
-        )
-
-    obs = frame()
-    visible = mask & obs.valid_mask
-    plane = (obs.world_xyz[15, 40], obs.up_direction)
-    face = observed_face(obs, visible, object_mask=mask, plane=plane)
-    assert face["supported"].all()
-    boundary = observed_silhouette(visible, obs.valid_mask)
-    assert boundary[15, 40]
-    assert not boundary[29, 41] and not boundary[23, 31]
-
-    depth[10:62, 60:75] = 0  # Hide one entire side and both of its corners.
-    obs = frame()
-    visible = mask & obs.valid_mask
-    face = observed_face(obs, visible, object_mask=mask, plane=plane)
-    assert face["supported"].sum() == 3
+def _tool_for_mask(tmp_path, observation, mask):
+    state = EnvState(tmp_path)
+    with state.record_step(state={}):
+        pass
+    return GeometryTool(
+        state=state,
+        observations=SimpleNamespace(get_observation=lambda **_: observation),
+        segmenter=SimpleNamespace(
+            segment_candidates=Mock(
+                return_value=[Sam3Result(True, mask=mask, score=0.9)]
+            )
+        ),
+        grounder=Mock(),
+    ), state
 
 
-def test_silhouette_uses_only_adjacent_pixels_in_the_frame():
-    from components.tools.rgbd.geometry.geometry import observed_silhouette
-
-    mask = np.ones((12, 18), bool)
-    mask[-1, :] = False
-    mask[:, -1] = False
-    boundary = observed_silhouette(mask, np.ones_like(mask))
-    assert boundary[-2, 5] and boundary[5, -2]
-    assert not boundary[0, 5] and not boundary[5, 0]
-
-
-def _stored_fit(state, result, quantity):
-    evidence = state.load(result["geometry_artifact"], step=result["step"])
-    return evidence["geometry"][quantity]
-
-
-def _fit_face_center(mask, x, y, z, quantity, feature):
+def _fit_centers(mask, x, y, z, quantities):
     from components.tools.rgbd.geometry.geometry import FitOptions
-    from components.tools.rgbd.geometry.object_features import fit_features
-    from components.tools.rgbd.geometry.rgbd_parts import object_points
+    from components.tools.rgbd.geometry.object_features import fit_centers
 
     pose = np.diag([1.0, -1.0, -1.0, 1.0])
     pose[2, 3] = 1.0
@@ -511,210 +320,152 @@ def _fit_face_center(mask, x, y, z, quantity, feature):
         up_direction=[0, 0, 1],
     )
     mask.setflags(write=False)
-    cloud = object_points(obs.world_xyz, obs.valid_mask, mask, pose[:3, 2])
-    _, fit = next(
-        fit_features([quantity], feature, obs, mask, cloud, FitOptions(), lambda: None)
-    )
-    return fit
+    return dict(fit_centers(quantities, obs, mask, FitOptions(), lambda: None))
 
 
-@pytest.mark.parametrize("stepped", [False, True])
-def test_disk_center_uses_the_outer_rim_only_on_a_continuous_shallow_face(stepped):
+@pytest.mark.parametrize("step_height", [None, 0.002])
+def test_disk_center_stays_on_its_offset_face_inside_a_circular_rim(step_height):
     rows, cols = np.indices((151, 151))
     x, y = (cols - 75) * 0.0008, (75 - rows) * 0.0008
     mask = np.hypot(x, y) <= 0.055
     # The planar patch is offset from the enclosing circular outline.
     radius = np.hypot(x - 0.0032, y)
     rise = (
-        0.006 * (radius > 0.038)
-        if stepped
+        step_height * (radius > 0.038)
+        if step_height is not None
         else 0.008 * np.clip((radius - 0.035) / 0.018, 0, 1)
     )
     z = np.where(mask, 0.05 + rise, 0.01)
-    fit = _fit_face_center(mask, x, y, z, "disk_center", "upper_face")
-    assert fit.accepted
+    fits = _fit_centers(mask, x, y, z, ["ring_center", "disk_center"])
+    assert fits["ring_center"].accepted and fits["disk_center"].accepted
     np.testing.assert_allclose(
-        fit.parameters["center"], [0.0032 if stepped else 0, 0, 0.05], atol=0.0003
+        fits["disk_center"].parameters["center"], [0.0032, 0, 0.05], atol=0.0003
+    )
+    np.testing.assert_allclose(
+        fits["ring_center"].parameters["center"],
+        [0, 0, 0.05 + (step_height or 0.008)],
+        atol=0.0003,
     )
 
 
-@pytest.mark.parametrize("missing_cols, clipped", [(1, False), (2, False), (0, True)])
-def test_rectangle_center_requires_a_measured_fourth_edge(missing_cols, clipped):
-    rows, cols = np.indices((77, 101))
-    x, y = (cols - 50) * 0.001, (38 - rows) * 0.001
-    left = 0 if clipped else 20
-    face = (cols >= left) & (cols <= 80) & (abs(rows - 38) <= 20)
-    mask = face & (cols <= 80 - missing_cols)
-    missing_edge_pixels = np.count_nonzero(face & ~mask)
-    # A disconnected patch at the same height also has a pixel in the object mask.
-    face[15:17, 78:81] = True
-    mask[15, 79] = True
-    fit = _fit_face_center(
-        mask, x, y, np.where(face, 0.05, 0.01), "rectangle_center", "upper_face"
-    )
-    if missing_cols == 1:
-        assert fit.accepted
-        assert 0 < fit.quality["adjacent_edge_samples"] <= missing_edge_pixels
-        np.testing.assert_allclose(fit.parameters["center"], [0, 0, 0.05], atol=0.0005)
-    else:
-        assert not fit.accepted and not fit.parameters
-        if clipped:
-            assert fit.reason == "rectangle_face_at_image_border"
-            assert fit.quality["image_borders"] == ["left"]
-        else:
-            assert fit.reason == "rectangle_edges_not_observed"
-
-
-@pytest.mark.parametrize("edge", ["one_pixel", "two_pixels", "separated", "occluded"])
-def test_clipped_rectangle_requires_four_in_frame_edge_segments(edge):
-    from scipy.ndimage import binary_erosion
-
-    rows, cols = np.indices((167, 179))
-    # At the top plane the calibrated pixel pitch is 1 mm. Rotation clips the
-    # left corner while leaving a measurable segment of each physical side.
-    x = (cols - 89) * 0.001 + 0.038
-    y = (83 - rows) * 0.001
-    angle = np.deg2rad(35)
-    along = x * np.cos(angle) + y * np.sin(angle)
-    across = -x * np.sin(angle) + y * np.cos(angle)
-    top = (abs(along) <= 0.052) & (abs(across) <= 0.032)
-    mask = top.copy()
-    z = np.where(top, 0.05, 0.0)
-    if edge in ("one_pixel", "two_pixels"):
-        mask = binary_erosion(
-            top, iterations=1 if edge == "one_pixel" else 2, border_value=1
-        )
-    else:
-        strip = (across > 0.032) & (across < 0.046) & (abs(along) < 0.062)
-        if edge == "separated":
-            # Two small clusters can span a side without establishing its line.
-            strip &= (abs(along + 0.009) > 0.0022) & (abs(along - 0.030) > 0.0022)
-        z[strip] = 0.08 if edge == "occluded" else np.nan
-    fit = _fit_face_center(
-        mask,
-        (cols - 89) * (1 - z) / 950,
-        (83 - rows) * (1 - z) / 950,
-        z,
-        "rectangle_center",
-        "upper_face",
-    )
-    assert fit.quality["image_borders"] == ["left"]
-    if edge == "one_pixel":
-        assert fit.accepted and fit.quality["adjacent_edge_samples"] > 0
-        np.testing.assert_allclose(
-            fit.parameters["center"], [-0.038, 0, 0.05], atol=0.001
-        )
-        np.testing.assert_allclose(
-            fit.parameters["side_lengths_m"], [0.104, 0.064], atol=0.002
-        )
-    else:
-        assert not fit.accepted and not fit.parameters
-        assert fit.reason == "rectangle_face_at_image_border"
-
-
-@pytest.mark.parametrize("clipped", [False, True])
-def test_disk_fit_uses_only_the_primary_frame_even_when_a_second_view_is_available(
-    tmp_path, clipped
+@pytest.mark.parametrize("view", ["clipped_rim", "missing_arc", "clipped_handle"])
+def test_rim_needs_its_whole_circle_while_the_recessed_face_stays_measurable(
+    tmp_path, view
 ):
-    rows, cols = np.indices((96, 128))
-    k = np.array([[300.0, 0, 64], [0, 300.0, 48], [0, 0, 1]])
-
-    def view(camera, col, row):
-        # Both cameras see the same 12 cm plate centered at (0, 0, 0.03) m.
-        depth = 0.72
-        disc = np.hypot(cols - col, rows - row) <= 0.06 * k[0, 0] / depth
-        rgb = np.full((*disc.shape, 3), 110, dtype=np.uint8)
-        rgb[disc] = 225
-        pose = np.diag([1.0, -1.0, -1.0, 1.0])
-        pose[:3, 3] = [(64 - col) * depth / 300, (row - 48) * depth / 300, 0.75]
-        return GeometryObservation(
-            camera,
-            0,
-            "table",
-            rgb,
-            depth_m=np.where(disc, depth, 0.75),
-            intrinsics=k,
-            camera_to_world=pose,
-            up_direction=[0, 0, 1],
-        )
-
-    frames = {
-        "front": view("front", 3, 3) if clipped else view("front", 64, 48),
-        "wrist": view("wrist", 64, 48),
-    }
-    reads = []
-
-    def get_observation(*, camera, step):
-        reads.append((camera, step))
-        return frames[camera]
-
-    state = EnvState(tmp_path)
-    with state.record_step(state={}):
-        pass
-    tool = GeometryTool(
-        observations=SimpleNamespace(
-            get_observation=get_observation,
-            additional_observations=lambda primary: [
-                get_observation(camera="wrist", step=primary.step)
-            ],
-        ),
-        segmenter=_PaintedMasks([225, 225, 225]),
-        grounder=SimpleNamespace(),
-        state=state,
+    rows, cols = np.indices((335, 380))
+    cx, cy = 159 if view == "clipped_rim" else 187, 167
+    x, y = cols - cx, rows - cy
+    radius = np.hypot(x, y)
+    mask = radius <= 160
+    height = np.select([radius <= 98, mask], [0.07, 0.08], default=0.0)
+    if view == "missing_arc":
+        height[mask & (radius > 125) & (x > 0) & (abs(y) < 0.5 * x)] = np.nan
+    else:
+        if view == "clipped_handle":
+            handle = (abs(y) <= 4) & (x < 0) & ~mask
+            mask |= handle
+            height[handle] = 0.045
+        # Depth alone cannot tell whether the part at the image edge is the rim.
+        height[:, 0] = np.nan
+    pose = np.diag([1.0, -1.0, -1.0, 1.0])
+    pose[2, 3] = 1.0
+    obs = GeometryObservation(
+        "front",
+        0,
+        "table",
+        np.zeros((*mask.shape, 3), np.uint8),
+        depth_m=1 - height,
+        intrinsics=np.array([[1800, 0, cx], [0, 1800, cy], [0, 0, 1]]),
+        camera_to_world=pose,
+        up_direction=[0, 0, 1],
     )
+    tool, _ = _tool_for_mask(tmp_path, obs, mask)
     out = tool.geometry(
         "plate",
         "front",
-        required_geometry=["disk_center"],
-        feature="upper_face",
         object_prompt="plate",
+        required_geometry=["ring_center", "disk_center"],
     ).data
-    field = out["geometry"]["disk_center"]
-    assert reads == [("front", 0)]
-    assert field["source_camera"] == "front"
-    record = state.load(out["geometry_artifact"], step=0)
-    assert record["status"] == out["status"]
-    assert record["found"] == out["found"] == (not clipped)
-    if clipped:
-        assert out["status"] == "insufficient_evidence" and "value" not in field
-        assert record["missing_geometry"] == out["missing_geometry"] == ["disk_center"]
-        assert "insufficient_circle_angular_coverage" in field["warnings"]
-        assert (
-            record["reason"]
-            == field["reason"]
-            == "insufficient_circle_angular_coverage"
-        )
-        rejected = record["geometry"]["disk_center"]
-        assert rejected["value"] is None and field["evidence_status"] == "unknown"
-        assert len(rejected["quality"]["candidate_parameters"]["center"]) == 3
-        # Replay a pre-refactor record through the same artifact cache.
-        record.update(status="warning", found=True, evidence_status="inferred")
-        del record["missing_geometry"], record["reason"]
-        rejected.update(
-            value=rejected["quality"].pop("candidate_parameters")["center"],
-            reason=None,
-            evidence_status="inferred",
-        )
-        artifact = out["geometry_artifact"]
-        state.save(artifact, record, step=0)
-        historical = tool.geometry(
-            "plate",
-            "front",
-            object_prompt="plate",
-            required_geometry=["disk_center"],
-            feature="upper_face",
-        ).data
-        assert historical == out
-        assert state.load(artifact, step=0) == record
-    else:
+    np.testing.assert_allclose(
+        out["geometry"]["disk_center"]["value"], [0, 0, 0.07], atol=0.0005
+    )
+    rim = out["geometry"]["ring_center"]
+    if view == "clipped_handle":
         assert out["status"] == "usable"
-        np.testing.assert_allclose(field["value"], [0, 0, 0.03], atol=0.001)
-        fit = _stored_fit(state, out, "disk_center")
-        assert fit["radius_m"] == pytest.approx(0.06, abs=0.002)
-        np.testing.assert_allclose(fit["normal_world"], [0, 0, 1], atol=1e-6)
+        np.testing.assert_allclose(rim["value"], [0, 0, 0.08], atol=0.0005)
+    else:
+        assert out["status"] == "partial" and out["missing_geometry"] == ["ring_center"]
+        assert "value" not in rim
+        expected = (
+            "circular_boundary_at_image_border"
+            if view == "clipped_rim"
+            else "insufficient_circle_angular_coverage"
+        )
+        assert expected in rim["warnings"]
 
 
-def test_geometry_fits_the_upper_outer_ring_of_a_cylinder(tmp_path):
+def test_square_face_does_not_supply_a_circular_center():
+    rows, cols = np.indices((65, 65))
+    x, y = (cols - 32) * 0.002, (rows - 32) * 0.002
+    mask = (abs(x) <= 0.04) & (abs(y) <= 0.04)
+    fits = _fit_centers(
+        mask, x, y, np.where(mask, 0.08, 0), ["ring_center", "disk_center"]
+    )
+    assert all(not fit.accepted for fit in fits.values())
+
+
+def test_clipped_disk_keeps_rejected_coordinates_out_of_planner_results(tmp_path):
+    rows, cols = np.indices((96, 128))
+    mask = np.hypot(cols - 3, rows - 3) <= 25
+    pose = np.diag([1.0, -1.0, -1.0, 1.0])
+    pose[2, 3] = 0.75
+    obs = GeometryObservation(
+        "front",
+        0,
+        "table",
+        np.zeros((*mask.shape, 3), np.uint8),
+        depth_m=np.where(mask, 0.72, 0.75),
+        intrinsics=np.array([[300.0, 0, 64], [0, 300.0, 48], [0, 0, 1]]),
+        camera_to_world=pose,
+        up_direction=[0, 0, 1],
+    )
+    tool, state = _tool_for_mask(tmp_path, obs, mask)
+
+    def measure():
+        return tool.geometry(
+            "plate", "front", object_prompt="plate", required_geometry=["disk_center"]
+        ).data
+
+    out = measure()
+    assert out["status"] == "insufficient_evidence" and out["missing_geometry"] == [
+        "disk_center"
+    ]
+    field = out["geometry"]["disk_center"]
+    assert (
+        "value" not in field
+        and "insufficient_circle_angular_coverage" in field["warnings"]
+    )
+    artifact = out["geometry_artifact"]
+    record = state.load(artifact, step=0)
+    rejected = record["geometry"]["disk_center"]
+    assert rejected["value"] is None
+
+    # Cached records from earlier versions kept rejected coordinates in value.
+    record.update(
+        status="warning", found=True, evidence_status="inferred", feature="upper_face"
+    )
+    del record["missing_geometry"], record["reason"]
+    rejected.update(
+        value=rejected["quality"].pop("candidate_parameters")["center"],
+        reason=None,
+        evidence_status="inferred",
+    )
+    state.save(artifact, record, step=0)
+    assert measure() == out
+    assert state.load(artifact, step=0) == record
+
+
+def test_rim_center_tracks_the_lip_above_a_cylindrical_wall():
     angles = np.linspace(0, 2 * np.pi, 144, endpoint=False)
     heights = np.linspace(0.2, 0.31, 28)
     mask = np.zeros((30, 146), dtype=bool)
@@ -723,59 +474,26 @@ def test_geometry_fits_the_upper_outer_ring_of_a_cylinder(tmp_path):
     world[1:-1, 1:-1, 0] = 0.04 * np.cos(angles)
     world[1:-1, 1:-1, 1] = 0.04 * np.sin(angles)
     world[1:-1, 1:-1, 2] = heights[:, None]
-    rgb = np.zeros_like(world, dtype=np.uint8)
-    rgb[mask] = 220
-    obs = GeometryObservation(
-        "front",
-        0,
-        "table",
-        rgb,
-        world_xyz=world,
-        camera_to_world=np.eye(4),
-        up_direction=[0, 0, 1],
-    )
-    state = EnvState(tmp_path)
-    with state.record_step(state={}):
-        pass
-    segmenter = _PaintedMasks([220, 220, 220])
-    tool = GeometryTool(
-        state=state,
-        observations=SimpleNamespace(get_observation=lambda **_: obs),
-        segmenter=segmenter,
-        grounder=SimpleNamespace(
-            ground=lambda *_: MolmoResult(True, (50.0, 14.0), (146, 30))
-        ),
-    )
-
-    result = tool.geometry(
-        "cup",
-        "front",
-        required_geometry=["ring_center"],
-        feature="upper_outer_ring",
-        object_prompt="cup",
-    ).data
-    assert result["status"] == "usable"
-    assert set(result["geometry"]) == {"ring_center"}
-    field = result["geometry"]["ring_center"]
-    np.testing.assert_allclose(field["value"], [0, 0, 0.31], atol=0.002)
-    assert {"radius_m", "normal_world"}.isdisjoint(field)
-    fit = _stored_fit(state, result, "ring_center")
-    assert fit["radius_m"] == pytest.approx(0.04, abs=0.001)
-    np.testing.assert_allclose(fit["normal_world"], [0, 0, 1], atol=1e-6)
+    fit = _fit_centers(mask, *np.moveaxis(world, -1, 0), ["ring_center"])["ring_center"]
+    assert fit.accepted
+    np.testing.assert_allclose(fit.parameters["center"], [0, 0, 0.31], atol=0.002)
+    assert fit.parameters["radius"] == pytest.approx(0.04, abs=0.001)
 
 
 @pytest.mark.parametrize(
-    "interior", ["recess", "solid", "through_hole", "missing_depth"]
+    "interior", ["recess", "solid", "through_hole", "rim_depth_only"]
 )
-def test_round_face_distinguishes_material_holes_and_depth_dropouts(tmp_path, interior):
+def test_rim_and_face_return_their_own_evidence_in_any_request_order(
+    tmp_path, interior
+):
     rows, cols = np.indices((84, 84))
     radius = np.hypot(cols - 42, rows - 42)
     mask = radius <= 26
     height = np.where(mask, 0.08, 0)
     if interior == "recess":
-        height[radius < 18] = 0.03
-    elif interior == "missing_depth":
-        height[radius < 18] = np.nan
+        height[radius < 18] = 0.076
+    elif interior == "rim_depth_only":
+        height[(radius < 25) | ~mask] = np.nan
     elif interior == "through_hole":
         mask[radius < 18] = False
         height[radius < 18] = 0.0
@@ -793,98 +511,65 @@ def test_round_face_distinguishes_material_holes_and_depth_dropouts(tmp_path, in
         camera_to_world=pose,
         up_direction=[0, 0, 1],
     )
-    state = EnvState(tmp_path)
-    with state.record_step(state={}):
-        pass
-    tool = GeometryTool(
-        state=state,
-        observations=SimpleNamespace(get_observation=lambda **_: obs),
-        segmenter=_PaintedMasks([220, 220, 220]),
-        grounder=SimpleNamespace(
-            ground=lambda *_: MolmoResult(True, (42.0, 42.0), (84, 84))
-        ),
+    tool, state = _tool_for_mask(tmp_path, obs, mask)
+
+    def measure(names):
+        tool.reset_cache()
+        return tool.geometry(
+            "round object",
+            "front",
+            object_prompt="round object",
+            required_geometry=names,
+        ).data
+
+    both = measure(["ring_center", "disk_center"])
+    fields = both["geometry"]
+    stored = state.load(both["geometry_artifact"], step=0)["geometry"]
+    np.testing.assert_allclose(
+        fields["ring_center"]["value"], [0.084, 0.084, 0.08], atol=0.0005
     )
-    out = tool.geometry(
-        "round object",
-        "front",
-        object_prompt="round object",
-        required_geometry=["ring_center"],
-        feature="upper_inner_ring",
-    ).data
-    field = out["geometry"]["ring_center"]
-    if interior in {"recess", "through_hole"}:
-        assert field["fit_accepted"]
-        assert _stored_fit(state, out, "ring_center")["radius_m"] == pytest.approx(
-            0.036, abs=0.002
-        )
-        np.testing.assert_allclose(field["value"], [0.084, 0.084, 0.08], atol=0.002)
-    else:
-        assert out["status"] == "insufficient_evidence"
-        assert field["reason"] == "inner_ring_not_observed"
-    outer = tool.geometry(
-        "round object",
-        "front",
-        object_prompt="round object",
-        required_geometry=["ring_center"],
-        feature="upper_outer_ring",
-    ).data
-    assert outer["geometry"]["ring_center"]["fit_accepted"]
-    assert _stored_fit(state, outer, "ring_center")["radius_m"] == pytest.approx(
-        0.052, abs=0.002
-    )
-    result = tool.geometry(
-        "round object",
-        "front",
-        object_prompt="round object",
-        required_geometry=["disk_center", "rectangle_center"],
-        feature="upper_face",
-    ).data
-    disk, rectangle = (
-        result["geometry"]["disk_center"],
-        result["geometry"]["rectangle_center"],
-    )
-    assert not rectangle["fit_accepted"] and "value" not in rectangle
+    assert {"radius_m", "normal_world"}.isdisjoint(fields["ring_center"])
+    assert stored["ring_center"]["radius_m"] == pytest.approx(0.052, abs=0.002)
     if interior in {"recess", "solid"}:
-        assert result["status"] == "partial" and disk["fit_accepted"]
+        assert both["status"] == "usable"
+        z = 0.076 if interior == "recess" else 0.08
         np.testing.assert_allclose(
-            disk["value"],
-            [0.084, 0.084, 0.03 if interior == "recess" else 0.08],
-            atol=0.002,
+            fields["disk_center"]["value"], [0.084, 0.084, z], atol=0.0005
         )
-        assert _stored_fit(state, result, "disk_center")["radius_m"] == pytest.approx(
+        assert stored["disk_center"]["radius_m"] == pytest.approx(
             0.036 if interior == "recess" else 0.052, abs=0.002
         )
-        assert result["missing_geometry"] == ["rectangle_center"]
     else:
-        assert result["status"] == "insufficient_evidence"
-        assert not disk["fit_accepted"] and "value" not in disk
+        assert both["status"] == "partial" and both["missing_geometry"] == [
+            "disk_center"
+        ]
+        assert "value" not in fields["disk_center"]
+
+    if interior in {"recess", "rim_depth_only"}:
+        for name in fields:
+            assert measure([name])["geometry"] == {name: fields[name]}
+        reversed_order = measure(["disk_center", "ring_center"])
+        assert (
+            reversed_order["geometry"] == fields
+            and reversed_order["warnings"] == both["warnings"]
+        )
 
 
-@pytest.mark.parametrize("quantity", ["disk_center", "rectangle_center"])
-def test_fitter_distinguishes_the_upper_face_from_the_largest_face(quantity):
+def test_disk_center_uses_the_upper_circular_face_in_a_rotated_world_frame():
     from components.tools.rgbd.geometry.geometry import FitOptions
-    from components.tools.rgbd.geometry.object_features import fit_features
-    from components.tools.rgbd.geometry.rgbd_parts import object_points
+    from components.tools.rgbd.geometry.object_features import fit_centers
 
     rows, cols = np.indices((90, 140))
     left_col, right_col, row = 40, 98, 45
-    if quantity == "disk_center":
-        left = np.hypot(cols - left_col, rows - row) <= 21
-        right = np.hypot(cols - right_col, rows - row) <= 18
-    else:
-        left = (abs(cols - left_col) <= 22) & (abs(rows - row) <= 13)
-        right = (abs(cols - right_col) <= 18) & (abs(rows - row) <= 10)
+    left = np.hypot(cols - left_col, rows - row) <= 21
+    right = np.hypot(cols - right_col, rows - row) <= 26
     # A thin bridge connects the two levels in the object mask.
     bridge = (rows == row) & (cols > left_col) & (cols < right_col)
     mask = left | right | bridge
     heights = np.select([left, right, bridge], [0.12, 0.06, 0.09], default=0.0)
-    # The lower right face has fewer samples and a larger physical area.
-    scale = np.clip((cols - 66) / 12, 0, 1)
-    x = 0.002 * (cols + np.maximum(cols - 72, 0))
-    y = 0.002 * (rows + scale * (rows - row))
-    world = np.stack((x, y, heights), axis=2)
+    noise = 0.0004 * np.sin(0.8 * cols) * np.cos(0.6 * rows)
+    world = np.stack((cols * 0.002, rows * 0.002, heights + noise), axis=2)
     rgb = np.zeros((*mask.shape, 3), np.uint8)
-    rgb[mask] = 220
     pose = np.diag([1.0, -1.0, -1.0, 1.0])
     pose[2, 3] = 1.0
     # Tilt both faces in a Y-up world frame. Normals must follow the fitted plane.
@@ -901,180 +586,13 @@ def test_fitter_distinguishes_the_upper_face_from_the_largest_face(quantity):
         camera_to_world=pose,
         up_direction=[0, 1, 0],
     )
-    cloud = object_points(obs.world_xyz, obs.valid_mask, mask, pose[:3, 2])
-    for feature, col in (("upper_face", left_col), ("largest_face", right_col)):
-        _, fit = next(
-            fit_features(
-                [quantity], feature, obs, mask, cloud, FitOptions(), lambda: None
-            )
-        )
-        assert fit.accepted, fit.reason
-        params = fit.parameters
-        np.testing.assert_allclose(params["center"], world[row, col], atol=0.002)
-        np.testing.assert_allclose(params["normal"], rotation[:, 2], atol=1e-6)
-        if quantity == "disk_center":
-            assert params["radius"] == pytest.approx(
-                0.072 if col == right_col else 0.042, abs=0.003
-            )
-        else:
-            sides = [0.144, 0.080] if col == right_col else [0.088, 0.052]
-            np.testing.assert_allclose(params["side_lengths_m"], sides, atol=0.002)
-
-
-@pytest.mark.parametrize("view", ["supported", "floating", "short_arc", "no_support"])
-def test_cylindrical_base_uses_the_sidewall_and_its_support(tmp_path, view):
-    # Orthographic oblique rays see a handled cylindrical body on a raised tray.
-    # Its underside is hidden. Everything outside the tray is a lower floor.
-    rows, cols = np.indices((160, 180))
-    down = np.array([0, -0.5, -np.sqrt(0.75)])
-    forward = np.array([0, np.sqrt(0.75), -0.5])
-    pos = np.array([0, -0.4, 0.065 + 0.4 / np.sqrt(3)])
-    x = (cols - 88) * 0.001
-    origin = pos + (rows - 80)[:, :, None] * 0.001 * down
-    origin[:, :, 0] = x
-
-    def at_height(z):
-        return origin + ((z - origin[:, :, 2]) / forward[2])[:, :, None] * forward
-
-    plane = at_height(0.02)
-    tray = np.hypot(plane[:, :, 0], plane[:, :, 1]) < 0.052
-    world = np.where(tray[:, :, None], plane, at_height(0.0))
-    radius = 0.03
-    gap = 0.025 if view == "floating" else 0.0
-    base_z = 0.02 + gap
-    front_y = -np.sqrt(np.maximum(0, radius**2 - x**2))
-    wall = origin + ((front_y - origin[:, :, 1]) / forward[1])[:, :, None] * forward
-    side = (
-        (abs(x) < radius) & (wall[:, :, 2] >= base_z) & (wall[:, :, 2] < base_z + 0.09)
+    _, fit = next(fit_centers(["disk_center"], obs, mask, FitOptions(), lambda: None))
+    assert fit.accepted, fit.reason
+    np.testing.assert_allclose(
+        fit.parameters["center"], world[row, left_col], atol=0.002
     )
-    cap = at_height(base_z + 0.09)
-    top = np.hypot(cap[:, :, 0], cap[:, :, 1]) < radius
-    handle = origin + ((-0.002 - origin[:, :, 1]) / forward[1])[:, :, None] * forward
-    handle_h = handle[:, :, 2] - base_z
-    grip = (x >= 0.028) & (x < 0.048) & (handle_h >= 0.023) & (handle_h < 0.065)
-    grip &= (x > 0.043) | (handle_h < 0.029) | (handle_h > 0.06)
-    mask = side | top | grip
-    world[grip] = handle[grip]
-    world[side] = wall[side]
-    world[top] = cap[top]
-    if view == "short_arc":
-        mask &= abs(x) < 0.009
-    if view == "no_support":
-        world[~mask] = np.nan
-    # Exercise the observation's up vector in a Y-up world frame.
-    rotate = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]])
-    pose = np.eye(4)
-    pose[:3, :3] = rotate @ np.column_stack(([1, 0, 0], down, forward))
-    pose[:3, 3] = rotate @ pos
-    rgb = np.zeros((*mask.shape, 3), dtype=np.uint8)
-    rgb[mask] = 220
-    obs = GeometryObservation(
-        "front",
-        0,
-        "world",
-        rgb,
-        world_xyz=world @ rotate.T,
-        camera_to_world=pose,
-        up_direction=rotate[:, 2],
-    )
-    state = EnvState(tmp_path)
-    with state.record_step(state={}):
-        pass
-    tool = GeometryTool(
-        state=state,
-        observations=SimpleNamespace(get_observation=lambda **_: obs),
-        grounder=SimpleNamespace(),
-        segmenter=_PaintedMasks([220, 220, 220]),
-    )
-    result = tool.geometry(
-        "upright mug",
-        "front",
-        object_prompt="mug",
-        required_geometry=["base_center"],
-        feature="supported_round_base",
-    ).data
-    field = result["geometry"]["base_center"]
-    if view == "supported":
-        assert result["status"] == "usable", field
-        np.testing.assert_allclose(field["value"], rotate @ [0, 0, 0.02], atol=0.002)
-        assert field["evidence_status"] == "inferred"
-        assert set(result["geometry"]) == {"base_center"}
-        raw = _stored_fit(state, result, "base_center")
-        assert raw["quality"]["sidewall_radius_m"] == pytest.approx(radius, abs=0.002)
-        assert "radius_m" not in raw
-    else:
-        assert result["status"] == "insufficient_evidence" and "value" not in field
-
-
-@pytest.mark.parametrize("view", ["resting", "floating", "eccentric", "no_support"])
-def test_round_base_needs_a_concentric_body_on_a_local_support(view):
-    from components.tools.rgbd.geometry.geometry import FitOptions
-    from components.tools.rgbd.geometry.object_features import fit_features
-    from components.tools.rgbd.geometry.rgbd_parts import object_points
-
-    rows, cols = np.indices((140, 150))
-    x, y = (cols - 73) * 0.001, (rows - 70) * 0.001
-    radius = 0.052
-    radial_sq = (x**2 + y**2) / radius**2
-    mask = radial_sq <= 1
-    # The symmetry axis is tilted relative to the raised support. Dropping the
-    # rim center vertically would miss the axis intersection by over 6 mm.
-    tilt = 0.17
-    axis = np.array([np.sin(tilt), 0.0, np.cos(tilt)])
-    across = np.array([np.cos(tilt), 0.0, -np.sin(tilt)])
-    base = np.array([0.018, -0.011, 0.025])
-    rise = 0.038 - 0.033 * (1 - radial_sq)
-    if view == "eccentric":
-        rise += 0.022 * (x / radius) * (1 - radial_sq)
-    if view == "floating":
-        rise += 0.025
-    surface = (
-        base + x[..., None] * across + y[..., None] * [0, 1, 0] + rise[..., None] * axis
-    )
-    world = surface.copy()
-    world[~mask, 2] = np.nan if view == "no_support" else base[2]
-    pose = np.diag([1.0, -1.0, -1.0, 1.0])
-    pose[2, 3] = 1.0
-    obs = GeometryObservation(
-        "front",
-        0,
-        "world",
-        np.zeros((*mask.shape, 3), np.uint8),
-        world_xyz=world,
-        camera_to_world=pose,
-        up_direction=[0, 0, 1],
-    )
-    cloud = object_points(world, obs.valid_mask, mask, pose[:3, 2])
-    name, fit = next(
-        fit_features(
-            ["base_center"],
-            "supported_round_base",
-            obs,
-            mask,
-            cloud,
-            FitOptions(),
-            lambda: None,
-        )
-    )
-    assert name == "base_center"
-    if view == "resting":
-        assert fit.accepted, fit.reason
-        np.testing.assert_allclose(fit.parameters["center"], base, atol=0.001)
-    else:
-        assert not fit.accepted and "center" not in fit.parameters
-
-
-def test_noisy_tilted_faces_keep_two_distinct_levels():
-    from components.tools.rgbd.geometry.rgbd_parts import face_candidates
-
-    rows, cols = np.indices((22, 29))
-    x, y = (cols - 14) * 0.002, (rows - 10) * 0.002
-    z = 0.05 + 0.18 * x + 0.0013 * np.sin(0.8 * cols) * np.cos(0.6 * rows)
-    lower = np.stack((x, y, z), axis=-1).reshape(-1, 3)
-    cloud = np.concatenate([lower, lower + [0.08, 0, 0.035]])
-    faces = face_candidates(cloud, np.array([0.0, 0.0, 1.0]), feature="upper_face")
-    heights = [support[:, 2].mean() for _, _, support in faces]
-    np.testing.assert_allclose(heights, [0.085, 0.05], atol=0.001)
+    np.testing.assert_allclose(fit.parameters["normal"], rotation[:, 2], atol=0.005)
+    assert fit.parameters["radius"] == pytest.approx(0.042, abs=0.003)
 
 
 @pytest.mark.parametrize(
@@ -1086,8 +604,7 @@ def test_noisy_tilted_faces_keep_two_distinct_levels():
         "warning",
     ),
     [
-        ((11.25, 3.75), (14, 12), [0], 0, None),
-        ((3, 4), (14, 12), [2], 2, None),
+        ((2.75, 4.25), (14, 12), [2], 2, None),
         ((5, 4), (14, 12), [1, 2], 0, "molmo_point_hits_multiple_object_masks"),
         # A point in a hole in the mask still misses the object.
         ((10, 4), (14, 12), [], 0, "molmo_point_outside_object_masks"),
@@ -1146,7 +663,6 @@ def test_geometry_selects_unique_molmo_hits_and_warns_on_sam_fallback(
         "front",
         object_prompt="  white cup  ",
         required_geometry=["disk_center"],
-        feature="upper_face",
     ).data
     detail = state.load(result["geometry_artifact"], step=0)
     assert detail["calls"] == {
@@ -1191,7 +707,7 @@ def test_geometry_selects_unique_molmo_hits_and_warns_on_sam_fallback(
 )
 def test_geometry_point_prompt_recovers_only_an_aligned_mask(tmp_path, outcome, reason):
     rows, cols = np.indices((40, 60))
-    mask = (abs(rows - 17) <= 9) & (abs(cols - 38) <= 12)
+    mask = np.hypot(rows - 17, cols - 38) <= 14
     xyz = np.stack((cols * 0.002, rows * 0.002, mask * 0.04), axis=-1)
     pose = np.diag([1.0, -1.0, -1.0, 1.0])
     pose[2, 3] = 1.0
@@ -1207,12 +723,12 @@ def test_geometry_point_prompt_recovers_only_an_aligned_mask(tmp_path, outcome, 
     calls = []
 
     def candidates(image, *, text_prompt, min_score):
-        assert image == obs.png_bytes() and text_prompt == "box"
+        assert image == obs.png_bytes() and text_prompt == "tin"
         calls.append("text")
         return []
 
     def ground(image, query):
-        assert image == obs.png_bytes() and query == "black box next to the cup"
+        assert image == obs.png_bytes() and query == "black tin next to the cup"
         calls.append("ground")
         if outcome == "no_point":
             return MolmoResult(False)
@@ -1243,11 +759,10 @@ def test_geometry_point_prompt_recovers_only_an_aligned_mask(tmp_path, outcome, 
         segmenter=SimpleNamespace(segment_candidates=candidates, segment=segment),
     )
     measurement = tool.geometry(
-        "black box next to the cup",
+        "black tin next to the cup",
         "front",
-        object_prompt="box",
-        required_geometry=["rectangle_center"],
-        feature="upper_face",
+        object_prompt="tin",
+        required_geometry=["disk_center"],
     )
     result = measurement.data
     prompted = outcome not in {"no_point", "wrong_image"}
@@ -1258,7 +773,7 @@ def test_geometry_point_prompt_recovers_only_an_aligned_mask(tmp_path, outcome, 
     assert [a["mode"] for a in detail["segment_attempts"]] == (
         ["text", "point"] if prompted else ["text"]
     )
-    field = result["geometry"]["rectangle_center"]
+    field = result["geometry"]["disk_center"]
     if reason:
         assert (
             result["status"] == "insufficient_evidence" and result["reason"] == reason
