@@ -81,7 +81,7 @@ Target50 包含以下任务类别，完整任务、seed 和运行限制见本页
 安装与资源准备
 ---------------------
 
-需要 Linux、NVIDIA GPU、可用的 CUDA/EGL，以及 ``git`` 和 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_。RoboCasa 使用 Python 3.10，``rpent-install`` 会按组件声明的版本范围选用：
+需要 Linux、NVIDIA GPU、可用的 CUDA/EGL，以及 ``git`` 和 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_。RoboCasa365 使用 Python 3.10，``rpent-install`` 会按组件声明的版本范围选用：
 
 .. code-block:: bash
 
@@ -151,7 +151,7 @@ RLDX-1 需要微调权重和基础模型的支持文件，两项都要下载。�
 运行一个任务
 ------------------
 
-先按 :doc:`../guides/configure_planner` 配置模型服务，并用 ``rpent-check-llm`` 检查连接。以下命令运行种子为 1 的 ``OpenDrawer`` 任务：
+先按 :doc:`../guides/configure_planner` 配置模型服务，并用 ``rpent-check-llm`` 检查连接。以下命令运行 seed 为 1 的 ``OpenDrawer`` 任务：
 
 .. code-block:: bash
 
@@ -189,7 +189,7 @@ CLI 与 Dashboard 默认按规划器模型选择 HF 记忆：``gpt-5.5`` 使用 
    ├── task-specific/
    └── global/
 
-global 文件必须存在。任务记录（JSON）与动作序列（recipe）必须成对存在，也可以同时缺失。任务 Markdown 为可选文件。RPent 文件工具只开放当前任务允许读取的记忆。
+global 文件必须存在。任务记录（JSON）与动作序列必须成对存在，也可以同时缺失。任务 Markdown 为可选文件。RPent 文件工具只开放当前任务允许读取的记忆。
 
 需要固定一份本地记忆完成评测时，使用 ``--memory-profile local --memory-dir <目录>``，下载与运行示例见 :ref:`reproduce-target50`。文件命名、本地探索产物和自定义来源见下方说明。
 
@@ -204,15 +204,15 @@ global 文件必须存在。任务记录（JSON）与动作序列（recipe）必
    - 发布语料：``task-specific/<Task>_s0.json`` 与 ``<Task>_s0_recipe.jsonl``。
    - 探索产物：``task-specific/<Task>_<split>_s0.json`` 与 ``<Task>_<split>_s0_recipe.jsonl``。
 
-   JSON 与 recipe 必须成对存在，也可以同时缺失；同时缺失时仍可使用 global 与实时观测。若同一任务的两套文件同时存在，请用不同的 ``--memory-dir`` 分开。``<Task>.md`` 为可选文件，缺失时记录日志。
+   JSON 与动作序列必须成对存在，也可以同时缺失；同时缺失时仍可使用 global memory 与实时观测。若同一任务的两套文件同时存在，请用不同的 ``--memory-dir`` 分开。``<Task>.md`` 为可选文件，缺失时记录日志。
 
    本地评测还开放 ``global/*.md``，以及 YAML frontmatter 同时匹配 ``suite: robocasa``、``regime: <split>``、``task_id: <Task>`` 的 ``task-family/*.md``。global 层至少需要一份可读文件。
 
-   提示词和 RPent 文件工具使用同一份可读文件列表。工具拒绝访问其他任务、其他 split、根索引 ``MEMORY.md`` 及 ``_internal/``；限制仅作用于 RPent 工具。CLI 在启动服务前检查记忆；Dashboard 在每个任务的模型确定后选择并校验 HF 记忆，此时共享服务可能已经启动。本地模式仍在共享服务启动前检查目录和 global，再逐任务校验。
+   提示词和 RPent 文件工具使用同一份可读文件列表。工具拒绝访问其他任务、其他 split、根索引 ``MEMORY.md`` 及 ``_internal/``；限制仅作用于 RPent 工具。CLI 在启动服务前检查记忆；Dashboard 在每个任务的模型确定后选择并校验 HF 记忆，此时共享服务可能已经启动。本地模式仍在共享服务启动前检查目录和 global 层，再逐任务校验。
 
    模型按需读取记忆。实时任务语言、RGB-D、任务进展和工具结果优先；有接触、持物或可见进展时继续调用 VLA，连续两次无接触且无进展后再定位并有限调整姿态。每次调用使用完整的实时任务语言；历史 ``vla_act`` 仅供理解策略，历史坐标不可回放。
 
-   每次运行单独记录文件选择、缺失层和实际读取，即使复用输出目录也会重新开始。零读取或部分读取都可产生有效环境结果；审计文件缺失或损坏单独报告。结果记录所用 profile 和任务族身份，供校验任务边界。
+   每次运行单独记录文件选择、缺失层和实际读取，即使复用输出目录也会重新开始。零读取或部分读取都可产生有效环境结果；运行记录文件缺失或损坏单独报告。结果记录所用 profile 和任务族身份，供校验任务边界。
 
    .. rubric:: 自定义记忆来源
 
@@ -245,14 +245,14 @@ global 文件必须存在。任务记录（JSON）与动作序列（recipe）必
 
 - **保存内容：** 探索笔记先写入当前任务的草稿目录（inbox）；探索时可读取根索引 ``MEMORY.md``。
 - **合并结果：** 正常结束且无智能体执行错误时，自动将通过校验的经验写入 ``task-family/`` 和 ``global/``，成功尝试的记录与动作序列写入 ``task-specific/``，并更新索引。加 ``--no-auto-merge-memory`` 可关闭自动合并。
-- **用于评测：** 使用 seed 为 0 的探索产物，通过 ``--memory-profile local`` 指向同一目录。先确认 global 已发布；评测仅开放当前任务和 split 的记忆。
+- **用于评测：** 使用 seed 为 0 的探索产物，通过 ``--memory-profile local`` 指向同一目录。先确认 global memory 已发布；评测仅开放当前任务和 split 的记忆。
 
 .. _reproduce-target50:
 
 实验复现（Target50）
 ----------------------
 
-Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GPT-5.5、xhigh，配合当前任务记忆与 global memory 完成评测。
+Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GPT-5.5、xhigh，配合 task-specific 与 global memory 完成评测。
 
 1. 准备记忆和运行参数
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -292,7 +292,7 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
 
 接着按下表，为每个任务与 seed 组合各运行一次。任务名见 :ref:`完整任务列表 <robocasa-task-list>`，清单位于 ``robots/robocasa/eval/target50.json``。
 
-.. list-table:: RoboCasa Target50 矩阵
+.. list-table:: RoboCasa365 Target50 矩阵
    :header-rows: 1
    :widths: 30 15 20 20 15
 
@@ -368,7 +368,7 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
         - 含义
       * - ``RLDX_MAX_CHUNKS``
         - 40
-        - 每次调用最多预测的动作块数；普通 RoboCasa 使用 70。
+        - 每次调用最多预测的动作块数；普通 RoboCasa365 使用 70。
       * - ``RLDX_SETTLE_PATIENCE``
         - 999
         - 末端与夹爪连续多少个动作块几乎不动时，才按静止判定停止。该值超过 40 个动作块的上限。
@@ -381,14 +381,14 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
    .. _robocasa-protocol-history:
    .. _robocasa-evaluation-protocol:
 
-   本评测同时使用 task-specific 与 global memory。``target50.json`` 使用 ``robocasa-harness-vla-v2`` 协议和 ``1.1`` 结果格式，参考配置为 GPT-5.5。软件依赖由 RoboCasa 相关组件清单（``robot-robocasa``、``sim-robocasa``、``model-rldx``）管理。自定义任务、seed 或规划器配置时，将当前协议的清单传给校验器：
+   本评测同时使用 task-specific 与 global memory。``target50.json`` 使用 ``robocasa-harness-vla-v2`` 协议和 ``1.1`` 结果格式，参考配置为 GPT-5.5。软件依赖由 RoboCasa365 相关组件清单（``robot-robocasa``、``sim-robocasa``、``model-rldx``）管理。自定义任务、seed 或规划器配置时，将当前协议的清单传给校验器：
 
    .. code-block:: bash
 
       python -m robots.robocasa.eval.validate_target50 /path/to/results \
          --manifest /path/to/manifest.json
 
-   比较实验时保留同一份记忆，并在本地记录 HF commit 或文件哈希，以及源码依赖 ``rpent_v0.2`` 分支实际安装的提交。程序不锁定 memory 版本，校验器也不比较各次运行的记忆正文。
+   比较实验时保留同一份记忆，并在本地记录 HF commit 或文件哈希，以及源码依赖 ``rpent_v0.2`` 分支实际安装的提交。程序不锁定记忆版本，校验器也不比较各次运行的记忆正文。
 
 .. dropdown:: Target50 公开成绩
 
@@ -408,7 +408,7 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
 端到端 GPU 检查
 ~~~~~~~~~~~~~~~
 
-安装依赖、厨房资源并下载 RLDX-1 权重后，选择一张空闲 GPU 和新的输出目录，运行声明式 RoboCasa 套件（无需规划器 API Key，通过公开 CLI 覆盖全部工具并验证动作执行）：
+安装依赖、厨房资源并下载 RLDX-1 权重后，选择一张空闲 GPU 和新的输出目录，运行声明式 RoboCasa365 套件（无需规划器 API Key，通过公开 CLI 覆盖全部工具并验证动作执行）：
 
 .. code-block:: bash
 
@@ -468,17 +468,17 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
 记忆读取
 ~~~~~~~~~~~~
 
-``read_text_file`` 找不到当前任务记忆时，检查所选语料的 ``task-specific/`` 目录，以及任务名是否正确。详见 :ref:`记忆文件选择规则 <robocasa-memory-selection>`。Atomic 任务没有发布可选的 ``<Task>.md``；系统不会用其他任务的记忆替代。
+``read_text_file`` 找不到 task-specific memory 时，检查所选语料的 ``task-specific/`` 目录，以及任务名是否正确。详见 :ref:`记忆文件选择规则 <robocasa-memory-selection>`。Atomic 任务没有发布可选的 ``<Task>.md``；系统不会用其他任务的记忆替代。
 
 实现说明
 ------------
 
-开发接入方式见 :doc:`../development/add_robot`。RoboCasa 专用的观测格式和会话处理见下方。
+开发接入方式见 :doc:`../development/add_robot`。RoboCasa365 专用的观测格式和会话处理见下方。
 
 .. dropdown:: 观测、会话与探索细节
 
-   - **环境工具**：toolkit 提供动作、状态读取和 ``finish``。抓取检测与动作组装在环境服务中执行；动作组件通过环境客户端渲染和执行动作，通过模型客户端调用 RLDX-1。
+   - **环境工具**：工具包提供动作、状态读取和 ``finish``。抓取检测与动作组装在环境服务中执行；动作组件通过环境客户端渲染和执行动作，通过模型客户端调用 RLDX-1。
    - **模型输入**：三路相机的视频张量为 ``(1, T, H, W, 3)``，``T`` 是历史帧数；另有 ``state.*`` 和 ``annotation.*`` 字段。
-   - **会话隔离**：``RpcClient`` 在 ``wait_for_ready`` 时注册私有的 ``rpc_`` + UUID 十六进制 ID。服务器将其传给 ``predict`` / ``reset_session``，隔离各客户端的 RLDX 记忆和 RTC 状态。ID 不放入观测，``rldx_skill`` / ``vla_client`` 无需处理。
-   - **会话清理**：服务器定期清理空闲会话，默认超时 3600 秒；客户端退出时通过 ``atexit`` 发送 ``session.close``。
+   - **会话隔离**：``RpcClient`` 在 ``wait_for_ready`` 时注册私有的 ``rpc_`` + UUID 十六进制 ID。服务端将其传给 ``predict`` / ``reset_session``，隔离各客户端的 RLDX 记忆和 RTC 状态。ID 不放入观测，``rldx_skill`` / ``vla_client`` 无需处理。
+   - **会话清理**：服务端定期清理空闲会话，默认超时 3600 秒；客户端退出时通过 ``atexit`` 发送 ``session.close``。
    - **探索提示词**：``robots/robocasa/prompts/explore.py`` 规定移动底盘、``task_progress``、RLDX 连续执行及失败记录规则。``reset`` 使用环境原有复位流程，只导出最后一次复位后成功尝试的动作序列。

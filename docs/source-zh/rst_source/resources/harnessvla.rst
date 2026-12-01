@@ -9,7 +9,7 @@ Memory-Guided Agents*
 概述
 ----
 
-当前的视觉—语言—动作（Vision-Language-Action，VLA）模型在标准机器人基准上表现出色，但在任务指令、目标绑定或空间布局发生变化后，性能可能明显下降。π\ :sub:`RLinf` 在标准 LIBERO 上的成功率为 95.3%，面对 LIBERO-PRO 扰动时则降至 50.0%。许多失败并非源于 VLA 不会抓取或放置，根源在于它在错误的目标、不合适的状态或长时序任务的错误阶段，执行了局部上看似合理的动作。
+当前的视觉—语言—动作（Vision-Language-Action，VLA）模型在标准机器人基准上表现出色，但在任务指令、目标绑定或空间布局发生变化后，性能可能明显下降。π\ :sub:`RLinf` 在标准 LIBERO 上的成功率为 95.3%，面对 LIBERO-PRO 扰动时则降至 50.0%。许多失败并非源于 VLA 不会抓取或放置，根源在于它在错误的目标、不合适的状态或长程任务的错误阶段，执行了局部上看似合理的动作。
 
 Harness VLA 将问题的重点从“如何训练更大的 VLA”转向“应该如何组织和调用已有的 VLA”。它把冻结的 VLA 封装为可重试的接触密集型 Action Primitive，并由 Agentic Planner 将其与一组规模较小且固定的 Analytic Primitives 组合。Planner 负责重新理解当前任务、为 VLA 创造合适的局部接管条件、检查实际执行结果，并在失败后重新组织后续操作；整个过程中，VLA 权重始终保持冻结。
 
@@ -39,14 +39,14 @@ Harness VLA 将 Agentic Planner、Action Primitives 与两类记忆组织在同�
 实验结果
 --------
 
-Harness VLA 的评估覆盖标准和扰动后的桌面操作、家庭厨房长时序任务，以及 RoboTwin C2R 双臂操作。代表性论文结果如下；当前模型对比与更新的复现结果见 :doc:`排行榜 <../leaderboard/performance>`。
+Harness VLA 的评测覆盖标准和扰动后的桌面操作、家庭厨房长程任务，以及 RoboTwin C2R 双臂操作。代表性论文结果如下；当前模型对比与更新的复现结果见 :doc:`排行榜 <../leaderboard/performance>`。
 
 .. list-table:: Harness VLA 代表性实验结果
    :header-rows: 1
    :widths: 24 34 42
 
    * - 基准
-     - 评估设置
+     - 评测设置
      - 报告的成功率
    * - LIBERO
      - 标准任务套件
@@ -69,7 +69,7 @@ Harness VLA / Opus-4.7 在标准 LIBERO 上取得 96.0% 的成功率，与 π\ :
 以下链接给出各环境已有文档中的代码入口。安装配置和运行命令见对应教程；历史复现应保留当时配套的代码与数据。
 
 * **LIBERO：** :doc:`教程 <../simulators/libero>` — `reproduce/libero <https://github.com/RLinf/RPent/tree/reproduce/libero>`_
-* **RoboCasa：** :doc:`教程 <../simulators/robocasa>` — ``main`` 上的 task-specific + global memory 评测流程
+* **RoboCasa365：** :doc:`教程 <../simulators/robocasa>` — ``main`` 上的 task-specific + global memory 评测流程
 * **RoboTwin：** :doc:`教程 <../simulators/robotwin>` — `reproduce/robotwin <https://github.com/RLinf/RPent/tree/reproduce/robotwin>`_
 
 HF ``reproduce/memory`` 分支保留历史目录布局。上面的 LIBERO、RoboTwin 分支各自保留原有资源加载代码；这些链接不代表已经针对该 HF 归档重新完成运行验证。

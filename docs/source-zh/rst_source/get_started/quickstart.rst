@@ -70,7 +70,7 @@ Pi0.5 用于执行机器人动作，SAM3 用于定位图像中的物体。SAM3 �
 4. 运行第一个任务
 ------------------------
 
-运行 ``libero_object_swap`` 任务集中的任务 ``2``，场景随机种子为 ``0``：
+运行 ``libero_object_swap`` 套件中的任务 ``2``，场景 seed 为 ``0``：
 
 .. code-block:: bash
 
@@ -112,6 +112,6 @@ LIBERO 的任务成功以最终环境状态的顶层 ``terminated`` 为准，可
    * - 资源下载失败
      - 重新运行下载命令。访问 Hugging Face 较慢时，可在下载命令前加上 ``HF_ENDPOINT=https://hf-mirror.com``。
    * - 环境或模型启动失败
-     - 先检查两个 checkpoint 路径，再查看 ``env_server.log``、``vla_server.log`` 或 ``sam3_server.log``；显存不足时检查其他 GPU 进程。
+     - 先检查两个模型权重路径，再查看 ``env_server.log``、``vla_server.log`` 或 ``sam3_server.log``；显存不足时检查其他 GPU 进程。
    * - 任务运行但未成功
      - 回看视频和最后的环境状态，区分操作失败与服务错误。单次任务结果不代表完整基准成绩。

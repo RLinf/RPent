@@ -26,7 +26,7 @@
    * - 输入示例
      - 处理方式
    * - ``检查杯子的位置``
-     - 将消息放到队尾，等待当前 agent 回合结束。一个回合可能包含多次工具调用，单次工具执行完不会立即发送这条消息。
+     - 将消息放到队尾，等待当前智能体回合结束。一个回合可能包含多次工具调用，单次工具执行完不会立即发送这条消息。
    * - ``/interrupt``
      - 中断当前回合，然后发送队首消息。例如，“检查杯子的位置”已经排在队首时，就会发送它。
    * - ``/interrupt 先检查杯子的位置``
@@ -53,22 +53,22 @@ Dashboard 支持 ``api``、``claude_code``、``codex``、``gemini_cli`` 和 ``op
 启动并提交任务
 ~~~~~~~~~~~~~~~~~~~~~
 
-加上 ``--dashboard`` 可启动长生命周期的本地 Dashboard Session。系统会自动选择一个空闲端口，并在终端输出访问 URL：
+加上 ``--dashboard`` 可启动长生命周期的本地 Dashboard 会话。系统会自动选择一个空闲端口，并在终端输出访问 URL：
 
 .. code-block:: bash
 
    rpent --robot libero --dashboard \
      --planner claude_code --model claude-opus-4-8
 
-Session 配置全部来自命令行，打开地址后会直接进入实时监控。共享服务就绪后，输入以下命令启动 TaskRun：
+会话配置全部来自命令行，打开地址后会直接进入实时监控。共享服务就绪后，输入以下命令启动 TaskRun：
 
 .. code-block:: text
 
    /rpent-task libero_object_swap 2 0
 
-每个 TaskRun 使用独立环境，VLA 和 SAM3 服务由 Session 复用。可通过新的 ``/rpent-task`` 启动或切换任务；运行中也可以提交追加消息，或按 Esc 请求中断。在终端按 Ctrl+C 可结束 Session。
+每个 TaskRun 使用独立环境，VLA 和 SAM3 服务由会话复用。可通过新的 ``/rpent-task`` 启动或切换任务；运行中也可以提交追加消息，或按 Esc 请求中断。在终端按 Ctrl+C 可结束会话。
 
-使用 Claude Code、Codex、Gemini CLI 或 OpenCode 时，普通消息会排队等待当前 agent 回合结束。例如，想在任务运行中让规划器先检查杯子的位置：
+使用 Claude Code、Codex、Gemini CLI 或 OpenCode 时，普通消息会排队等待当前智能体回合结束。例如，想在任务运行中让规划器先检查杯子的位置：
 
 1. 在输入框中输入“先检查杯子的位置”，按 Enter 提交，消息进入队列。
 2. 若不想等待当前回合自然结束，在输入框中按 Esc 请求中断。

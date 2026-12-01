@@ -146,7 +146,7 @@ VLA 服务使用 ``pi05_yam_joint`` 配置并每次执行前 5 步动作，输�
 数据采集与训练
 --------------
 
-示教数据采集见\ `RLinf YAM 数据采集 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/yam.html>`_，模型训练与评估见\ `YAM Pi0.5 训练与评估 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/yam_openpi.html>`_。
+示教数据采集见\ `RLinf YAM 数据采集 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/yam.html>`_，模型训练与评测见\ `YAM Pi0.5 训练与评估 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/yam_openpi.html>`_。
 
 安全要求
 --------
@@ -239,7 +239,7 @@ VLA 服务使用 ``pi05_yam_joint`` 配置并每次执行前 5 步动作，输�
 手动技能测试
 ------------
 
-测试前停止 Agent，确认现场后，用当前回合 ID 执行上面的 ``start`` 命令。
+测试前停止智能体，确认现场后，用当前回合 ID 执行上面的 ``start`` 命令。
 
 **基础动作检查**
 

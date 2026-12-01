@@ -59,7 +59,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
 1. **离线 CPU 单元测试**\ （位于 ``tests/unit_tests/robots/<name>/``）：
 
-   - 验证机器人注册、CLI 参数、配置解析、Prompt 组装与工具定义。
+   - 验证机器人注册、CLI 参数、配置解析、提示词组装与工具定义。
    - 使用轻量级本地测试服务替代真实仿真环境与模型，验证 CLI 执行、本地 RPC 通信与子进程正常退出。
    - 运行 ``./tests/tooling/run.sh layout`` 与 ``tests/unit_tests/installs/``，确认 ``component.toml`` 与导入边界通过校验。
 
@@ -81,7 +81,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 1. **离线 CPU 单元测试**\ （位于 ``tests/unit_tests/components/models/``，特定机器人的适配逻辑位于 ``tests/unit_tests/robots/<robot>/``）：
 
    - 验证配置校验、启动参数检查，以及 RPent 物理量与模型输入输出之间的格式转换。
-   - 使用轻量级测试后端验证本地 HTTP/socket 通信，包括多会话隔离、reset、错误处理与 worker 正常退出。
+   - 使用轻量级测试后端验证本地 HTTP/socket 通信，包括多会话隔离、重置、错误处理与 worker 正常退出。
 
 2. **GPU 端到端用例**\ （加入对应机器人的 ``tests/e2e_tests/suites/<robot>.toml``）：
 

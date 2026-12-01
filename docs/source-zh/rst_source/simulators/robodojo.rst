@@ -8,7 +8,7 @@ RoboDojo
 
    RoboDojo 仿真与真机基准概览。图片来源：`RoboDojo 项目 <https://robodojo-benchmark.com/>`_。
 
-使用 RPent 在 RoboDojo 仿真环境中运行双臂桌面操作任务。仿真环境基于 Isaac Sim / IsaacLab，使用双臂 ARX-X5。RPent 支持 VPP2 和 Awomo05 动作模型，并提供运动 Primitive 与 SAM3 物体分割工具。
+使用 RPent 在 RoboDojo 仿真环境中运行双臂桌面操作任务。仿真环境基于 Isaac Sim / IsaacLab，使用双臂 ARX-X5。RPent 支持 VPP2 和 Awomo05 动作模型，并提供运动原语与 SAM3 物体分割工具。
 
 概览
 ----
@@ -18,7 +18,7 @@ RoboDojo
 
    .. grid-item-card:: 动作模型
 
-      解析式 Primitive 和 VPP2（默认）、Awomo05
+      解析式原语和 VPP2（默认）、Awomo05
 
    .. grid-item-card:: 规划器
 
@@ -267,7 +267,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 运行一个任务
 ------------
 
-先按 :doc:`../guides/configure_planner` 选择并配置要使用的 planner 和模型。以下以 Codex 为例，\
+先按 :doc:`../guides/configure_planner` 选择并配置要使用的规划器和模型。以下以 Codex 为例，\
 在运行任务的同一终端检查连接：
 
 .. code-block:: bash
@@ -305,7 +305,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 查看结果
 --------
 
-终端会显示服务启动信息、planner 输出和工具调用。运行结束后，查看 ``--output-dir`` 指定目录中的文件：
+终端会显示服务启动信息、规划器输出和工具调用。运行结束后，查看 ``--output-dir`` 指定目录中的文件：
 
 - ``result.json``：环境的任务成功判定及运行错误状态。
 - ``states.json``：工具命令、执行结果及同帧观测记录。
@@ -329,7 +329,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 
 本节说明 RoboDojo 专属的记忆读取规则与探索参数；通用记忆工作流见 :doc:`../guides/memory`。
 
-评测时，规划器只读取记忆库内容，不修改文件。规划器参考同一任务版本在 seed 0、layout 0 上生成的 JSON 任务记录和 JSONL 动作序列，以及对应的 task-family 经验和相关 global 经验。普通版与 ``*_random`` 版本的参考文件分开使用；缺少参考时，规划器记录缺失并根据当前观测继续。其他探索场景的产物可以作为经验保留，但不是评测 prompt 的默认参考。
+评测时，规划器只读取记忆库内容，不修改文件。规划器参考同一任务版本在 seed 0、layout 0 上生成的 JSON 任务记录和 JSONL 动作序列，以及对应的 task-family memory 和相关 global memory。普通版与 ``*_random`` 版本的参考文件分开使用；缺少参考时，规划器记录缺失并根据当前观测继续。其他探索场景的产物可以作为经验保留，但不是评测提示词的默认参考。
 
 使用已准备的本地记忆评测：
 
@@ -410,7 +410,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
    * - ``set_gripper``、``release``
      - 调整夹爪开合或释放物体。0 为闭合，1 为打开；中间值是归一化目标，不是物理宽度。
 
-两个后端都支持观测和运动 Primitive，只提供所选后端的策略工具。评测不提供 ``reset``；探索模式可重置同一场景后重试。
+两个后端都支持观测和运动原语，只提供所选后端的策略工具。评测不提供 ``reset``；探索模式可复位同一场景后重试。
 
 排查任务结果时，先查看 ``result.json`` 和视频，再结合工具调用记录定位问题：
 

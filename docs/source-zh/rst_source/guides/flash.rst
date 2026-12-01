@@ -1,13 +1,13 @@
 使用 Flash Mode
 =================
 
-**Flash 计划** 保存一个 LIBERO 任务的动作序列，并标出这些动作依赖的关键物体或位置。重放时，RPent 从相机画面中找到它们在当前场景里的坐标，更新动作坐标，然后按顺序执行计划中的动作。
+**Flash 计划** 保存一个 LIBERO 任务的动作序列，并标出这些动作依赖的关键物体或位置。回放时，RPent 从相机画面中找到它们在当前场景里的坐标，更新动作坐标，然后按顺序执行计划中的动作。
 
 整个过程可以概括为：
 
 1. 计划决定 **做什么**。
 2. SAM3 或 Molmo 判断在当前场景中 **在哪里做**。
-3. LIBERO toolkit 在更新后的坐标上执行动作。
+3. LIBERO 工具包在更新后的坐标上执行动作。
 
 因此，``--planner flash`` 不会调用 LLM 重新规划动作。Molmo 在这里只负责视觉定位：它在相机画面中指出指定的物体或位置，RPent 再将该像素转换成当前场景坐标。
 
@@ -16,9 +16,9 @@
 计划文件
 ------------
 
-计划不随 Git 仓库提交，而是通过 Hugging Face 上的 `GPT-5.5 memory 目录 <https://huggingface.co/datasets/RLinf/RPent-memory/tree/main/libero/GPT_5.5_xhigh>`_ 分发。Flash 默认选择 ``--memory-version GPT_5.5_xhigh``，使用该版本的独立缓存。发布目录 ``GPT_5.5_xhigh/flash/`` 包含 78 对 plan/anchor 文件：Spatial 20 对、Object 20 对、Goal 19 对、Long 19 对。``goal_swap_t0`` 和 ``10_swap_t9`` 没有成功源计划，仍然缺失。文件正文与已合入的 Hugging Face Flash 发布版本一致；将文件归入版本目录不代表重新跑过仿真评测。
+计划不随 Git 仓库提交，而是通过 Hugging Face 上的 `GPT-5.5 记忆目录 <https://huggingface.co/datasets/RLinf/RPent-memory/tree/main/libero/GPT_5.5_xhigh>`_ 分发。Flash 默认选择 ``--memory-version GPT_5.5_xhigh``，使用该版本的独立缓存。发布目录 ``GPT_5.5_xhigh/flash/`` 包含 78 对 plan/anchor 文件：Spatial 20 对、Object 20 对、Goal 19 对、Long 19 对。``goal_swap_t0`` 和 ``10_swap_t9`` 没有成功源计划，仍然缺失。文件正文与已合入的 Hugging Face Flash 发布版本一致；将文件归入版本目录不代表重新跑过仿真评测。
 
-使用 ``--memory-profile local --memory-dir /path/to/memory/libero/GPT_5.5_xhigh`` 时，从所选根目录下的 ``flash/`` 读取计划，不下载数据。本地生成的语料同样可以使用任意包含 ``flash/`` 的根目录。缺少计划或锚点文件时会报错。Astra memory 没有重放资产，不能用于 Flash。详见 :ref:`使用记忆与探索模式 <memory-management>`。
+使用 ``--memory-profile local --memory-dir /path/to/memory/libero/GPT_5.5_xhigh`` 时，从所选根目录下的 ``flash/`` 读取计划，不下载数据。本地生成的语料同样可以使用任意包含 ``flash/`` 的根目录。缺少计划或锚点文件时会报错。Astra 记忆没有回放资产，不能用于 Flash。详见 :ref:`使用记忆与探索模式 <memory-management>`。
 
 .. code-block:: text
 
@@ -50,7 +50,7 @@ Molmo 需要 ``transformers>=4.57``，与 OpenPI/Pi0.5\ （锁定 ``4.53.2``）�
 运行计划
 ------------
 
-Flash Mode 仅用于评测，不能与 ``--explore`` 同用，执行 memory 中准备好的计划。先启动 Molmo 服务，再把服务地址传给 RPent：
+Flash Mode 仅用于评测，不能与 ``--explore`` 同用，执行记忆中准备好的计划。先启动 Molmo 服务，再把服务地址传给 RPent：
 
 .. code-block:: bash
 
@@ -58,7 +58,7 @@ Flash Mode 仅用于评测，不能与 ``--explore`` 同用，执行 memory 中�
      --suite libero_object_swap --task 3 --seed 0 \
      --molmo-endpoint http://127.0.0.1:20703
 
-计划重放支持 LIBERO-PRO Spatial、Object、Goal、Long（``10``）的 task 和 swap suite，共 80 个任务。
+计划回放支持 LIBERO-PRO Spatial、Object、Goal、Long（``10``）的 task 和 swap 套件，共 80 个任务。
 
 VLA 和 SAM3 沿用普通 LIBERO 运行方式。也可以通过 ``--am-endpoint`` 和 ``--sam3-endpoint`` 连接已经启动的服务。
 
@@ -102,11 +102,11 @@ RPent 将实时锚点位置与计划保存的偏移组合成新的路点，再�
      --recipe results/goal_swap_t3_s7_recipe.jsonl \
      --destination memory/libero/flash
 
-audit 必须包含非空的 ``task_language`` （或 ``perturbed_task_language``）以及 ``libero_terminated: true``。audit 和 recipe 的文件名，以及 audit 中存在的 suite/task/seed 字段，必须指向同一次运行。
+运行记录必须包含非空的 ``task_language``\ （或 ``perturbed_task_language``）以及 ``libero_terminated: true``。运行记录和动作序列的文件名，以及运行记录中存在的套件/task/seed 字段，必须指向同一次运行。
 
-如果运行中保存了 ``segment_*.json`` 分割结果，可通过 ``--segments`` 指定目录；否则生成器会根据任务指令以及 recipe 中按顺序记录的抓取、释放或可动机构操作，生成供 Molmo 使用的语义锚点。相邻的 ``move_to`` 和 ``move_pose`` 坐标会被保存成相对锚点的 XY 偏移，供 Flash 执行时使用。
+如果运行中保存了 ``segment_*.json`` 分割结果，可通过 ``--segments`` 指定目录；否则生成器会根据任务指令以及动作序列中按顺序记录的抓取、释放或可动机构操作，生成供 Molmo 使用的语义锚点。相邻的 ``move_to`` 和 ``move_pose`` 坐标会被保存成相对锚点的 XY 偏移，供 Flash 执行时使用。
 
-关系解析覆盖 LIBERO-PRO 全部 80 个任务：Spatial、Object、Goal、Long（``10``）各自的 task 和 swap suite。Long 任务的操作顺序会被保留，例如先打开炉灶再放置物体，或者先把物体放进设备再关闭设备。
+关系解析覆盖 LIBERO-PRO 全部 80 个任务：Spatial、Object、Goal、Long（``10``）各自的 task 和 swap 套件。Long 任务的操作顺序会被保留，例如先打开炉灶再放置物体，或者先把物体放进设备再关闭设备。
 
 如果只想手动下载计划，可以运行：
 

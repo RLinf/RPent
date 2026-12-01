@@ -140,7 +140,7 @@ Franka Flash 任务卡
 
 新记录保存 ``recording_fingerprint.json``，包含机器人配置及标定文件的哈希。生成器在定位锚点前会拒绝缺少指纹或配置、标定已变更的记录；此时需重新录制。回放也会校验任务卡与当前文件是否一致。
 
-观测记录、确认记录与初始场景重置不会写入任务卡；任务动作之后的重置会被拒绝，避免拼接不同尝试。
+观测记录、确认记录与初始场景复位不会写入任务卡；任务动作之后的复位会被拒绝，避免拼接不同尝试。
 
 在独立操作员终端中回放：
 
@@ -150,7 +150,7 @@ Franka Flash 任务卡
      --robot-config /path/to/robot.yaml --flash-plan plan.json \
      --molmo-endpoint http://localhost:9000
 
-双臂使用 ``--robot dual_franka`` 及对应的任务卡和配置文件。按各机器人部署文档配置环境与 VLA 服务端点；含 ``vla_grasp`` 的单臂任务卡需传入 ``--am-endpoint``。回放在驱动初始化（可能复位机器人）前与执行前请求确认，结束后由操作员判定任务是否成功。本模式不能与 ``--tui``、``--dashboard``、``--explore`` 同用。
+双臂使用 ``--robot dual_franka`` 及对应的任务卡和配置文件。按各机器人部署文档配置环境与 VLA 服务 endpoint；含 ``vla_grasp`` 的单臂任务卡需传入 ``--am-endpoint``。回放在驱动初始化（可能复位机器人）前与执行前请求确认，结束后由操作员判定任务是否成功。本模式不能与 ``--tui``、``--dashboard``、``--explore`` 同用。
 
 像素或深度无效、目标超出工作空间、运动过大、原语执行失败都会停止回放。左臂工作空间检查使用左臂基座坐标系。RPC 成功不代表任务成功，最终结果由操作员确认。``flash_outcome.json`` 和 ``flash_recipe.jsonl`` 保存结果和已下发动作。
 
@@ -159,14 +159,14 @@ Franka Flash 任务卡
 .. _agent:
 .. _optional-agent-grounding-fallback:
 
-Flash 模式加入大模型 Agent 介入选点
+Flash Mode 加入大模型智能体介入选点
 ------------------------------------------
 
-在 Flash 模式下，Molmo 找不到目标、选点的像素或深度无效，或请求失败时，可以由 Agent 重新选点。
+在 Flash Mode 下，Molmo 找不到目标、选点的像素或深度无效，或请求失败时，可以由智能体重新选点。
 
-开启后，RPent 会先刷新观测，再让 Agent 在同一目标部位重试一次。再次失败则停止回放，不执行本次运动。下一次平移仍先用 Molmo。
+开启后，RPent 会先刷新观测，再让智能体在同一目标部位重试一次。再次失败则停止回放，不执行本次运动。下一次平移仍先用 Molmo。
 
-此功能默认关闭，只用于 Flash 模式的实时回放，不用于离线生成任务卡。
+此功能默认关闭，只用于 Flash Mode 的实时回放，不用于离线生成任务卡。
 
 在回放命令中增加 ``--grounding-agent-model`` 即可开启：
 
@@ -179,11 +179,11 @@ Flash 模式加入大模型 Agent 介入选点
 
 用户可以指定 Astra 等 RPent 已支持的大模型来介入选点，以此提高选点成功率。将 ``YOUR_MODEL`` 换成对应的模型名称，所选模型需要支持图像输入和结构化输出。双臂 Franka 使用 ``--robot dual_franka``，并换成对应的任务卡和机器人配置。
 
-模型登录和 API 配置参见 :doc:`../guides/configure_planner`。使用 Codex CLI 时填写 ``codex:model``，使用 API 模型时填写 ``provider:model``。需要更换模型端点时，可增加 ``--grounding-agent-base-url``。
+模型登录和 API 配置参见 :doc:`../guides/configure_planner`。使用 Codex CLI 时填写 ``codex:model``，使用 API 模型时填写 ``provider:model``。需要更换模型 endpoint 时，可增加 ``--grounding-agent-base-url``。
 
-Codex 复用已有的模型/provider 配置和文件登录来运行介入 Agent，不加载用户的 MCP 和插件。如果检测到启用的 MCP，发送图片前会停止请求。若登录凭据只保存在系统钥匙串中，请改用文件登录或设置 ``CODEX_API_KEY``。
+Codex 复用已有的模型/供应商配置和文件登录来运行介入智能体，不加载用户的 MCP 和插件。如果检测到启用的 MCP，发送图片前会停止请求。若登录凭据只保存在系统钥匙串中，请改用文件登录或设置 ``CODEX_API_KEY``。
 
-每次尝试保存到对应步骤的 ``flash_grounding.json``。Agent 请求可能产生模型费用，当前设置的超时时间为 90 秒；Agent 选点请求产生的 token 不计入 Flash 规划器的统计。
+每次尝试保存到对应步骤的 ``flash_grounding.json``。智能体请求可能产生模型费用，当前设置的超时时间为 90 秒；智能体选点请求产生的 token 不计入 Flash 规划器的统计。
 
 停止运行
 ------------

@@ -28,7 +28,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
      - 使用已配置好的 OpenCode 模型服务。
      - 在 OpenCode 中配置。
    * - :doc:`flash`
-     - 重放已有计划，无需在线模型规划。
+     - 回放已有计划，无需在线模型规划。
      - 无需模型 API；仍需感知和 VLA 服务，见 :doc:`flash`。
 
 不同后端的配置方式如下：
@@ -98,7 +98,7 @@ RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配
    rpent --robot libero --planner claude_code --model claude-opus-4-8 \
      --suite libero_goal_task --task 1 --seed 0
 
-``--model`` 不加提供商前缀，省略时使用 ``sonnet``。
+``--model`` 不加供应商前缀，省略时使用 ``sonnet``。
 
 需要限制费用时，设置 ``--claude-code-max-budget-usd``。未指定时读取 ``MAX_BUDGET_USD``，该变量也未设置时使用 10 美元。
 
@@ -231,7 +231,7 @@ RPent 复用 Gemini CLI 的认证和服务地址配置。如果尚未安装，�
 OpenCode 规划器
 --------------------------------
 
-RPent 复用 OpenCode 已有的模型提供商、认证和服务地址配置。如果尚未配置，请按 `OpenCode 安装指南 <https://opencode.ai/docs/>`_ 完成安装和配置，并确认能独立对话。
+RPent 复用 OpenCode 已有的模型供应商、认证和服务地址配置。如果尚未配置，请按 `OpenCode 安装指南 <https://opencode.ai/docs/>`_ 完成安装和配置，并确认能独立对话。
 
 RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本为 v1.18.18。运行 RPent 前，先检查版本和可用选项：
 
@@ -277,7 +277,7 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
 
    - ``ok``：模型已回复。
    - ``missing_config``：模型配置缺失或不完整。
-   - ``unsupported_provider``：不支持该 API 提供商前缀。
+   - ``unsupported_provider``：不支持该 API 供应商前缀。
    - ``missing_api_key``：缺少凭据或需要登录。
    - ``invalid_model``：服务拒绝了模型 ID。
    - ``auth_failed``：认证被拒绝。

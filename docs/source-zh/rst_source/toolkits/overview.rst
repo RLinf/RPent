@@ -42,7 +42,7 @@
 服务与扩展
 ----------
 
-各仿真器与真实机器人页面分别列出其动作模型、模型权重路径、可用工具和任务要求。
+各仿真环境与真实机器人页面分别列出其动作模型、模型权重路径、可用工具和任务要求。
 
 .. dropdown:: 各平台支持的动作模型
 
@@ -64,9 +64,9 @@
       * - :doc:`../simulators/efe`
         - 无（解析式逆运动学 ``Skills`` 或原生 ``Raw`` 动作）
       * - :doc:`../real_world_robots/franka`
-        - Pi0.5 / openpi
+        - Pi0.5 / OpenPI
       * - :doc:`../real_world_robots/dual_franka`
-        - Pi0.5 / openpi
+        - Pi0.5 / OpenPI
       * - :doc:`../real_world_robots/yam`
         - Pi0.5
       * - :doc:`../real_world_robots/so101`

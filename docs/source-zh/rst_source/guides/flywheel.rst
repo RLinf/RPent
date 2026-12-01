@@ -187,7 +187,7 @@ LIBERO-PRO VLA 微调结果
 
 使用 RPent 采集的成功轨迹微调 ``RLinf-Pi05-LIBERO-130-fullshot-SFT``，并在 RPent 中替换 VLA 模型做对照评测。
 
-评测使用 ``libero_goal_swap`` 的任务 0–9、种子 25–34，每组共 100 场。两组均使用 DeepSeek-V4.1-Flash-1017 规划器（推理强度为 ``none``），并加载 Hugging Face 数据集 ``RLinf/RPent-memory`` 中的 ``libero/GPT_5.5_xhigh`` 任务记忆。
+评测使用 ``libero_goal_swap`` 的任务 0–9、seed 25–34，每组共 100 场。两组均使用 DeepSeek-V4.1-Flash-1017 规划器（推理强度为 ``none``），并加载 Hugging Face 数据集 ``RLinf/RPent-memory`` 中的 ``libero/GPT_5.5_xhigh`` 任务记忆。
 
 成功率如下：
 

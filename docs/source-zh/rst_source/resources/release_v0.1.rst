@@ -7,7 +7,7 @@ RPent v0.1 版本发布 🎉
 
 RPent（Recursive Physical Agent）是面向真实物理世界的开源具身智能体基础设施。它连接通用大模型、VLA 模型、记忆与机器人接口，通过任务规划、执行反馈和经验复用完成物理世界任务。
 
-v0.1 支持使用 Codex、Claude Code 等 Agent Harness 进行任务规划，接入 LIBERO 系列、RoboCasa365、RoboTwin、RoboDojo 等仿真环境，以及单臂 Franka、双臂 Franka 和 YAM 真机，提供 Memory、Flash Mode、交互式 CLI 与 Web Dashboard。RPent 已在多种仿真环境和真机任务中完成验证，并在 LIBERO-PRO 等仿真基准上取得榜单所列方法中的领先任务成功率。
+v0.1 支持使用 Codex、Claude Code 等 Agent Harness 进行任务规划，接入 LIBERO 系列、RoboCasa365、RoboTwin、RoboDojo 等仿真环境，以及单臂 Franka、双臂 Franka 和 YAM 真机，提供记忆、Flash Mode、交互式 CLI 与 Web Dashboard。RPent 已在多种仿真环境和真机任务中完成验证，并在 LIBERO-PRO 等仿真基准上取得榜单所列方法中的领先任务成功率。
 
 版本亮点
 --------------------
@@ -29,10 +29,10 @@ v0.1 支持使用 Codex、Claude Code 等 Agent Harness 进行任务规划，接
 
 - **统一接口**\ ：将 VLA 模型与解析式原语封装为统一工具，通过 MCP 或原生工具调用接入规划器，通过 RPC 连接模型、机器人与仿真服务。 :doc:`核心接口 </rst_source/development/interfaces>`
 
-Memory 设计
+记忆设计
 ~~~~~~~~~~~~~~~~~~
 
-- **积累与复用任务经验**\ ：探索模式积累经验，评测模式只读复用分层保存的通用经验、任务策略和执行记录。 :doc:`Memory </rst_source/development/memory>`
+- **积累与复用任务经验**\ ：探索模式积累经验，评测模式只读复用分层保存的通用经验、任务策略和执行记录。 :doc:`记忆机制 </rst_source/development/memory>`
 
 - **用任务卡加快执行**\ ：Flash Mode 将成功流程整理为任务卡，根据当前视觉定位更新动作目标，减少逐步规划开销。在 LIBERO-PRO 的 800 回合评测中，成功率为 **72.63%**\ ，平均耗时 **60.19 秒**\ ，较 Codex + GPT-6 Astra（low reasoning）实现约 **6.8 倍加速**\ 。该评测使用官方公开的 GPT-5.5 探索记忆，成绩采用 seed 0–9 中的最佳评测结果。 :doc:`Flash Mode </rst_source/guides/flash>` ｜ :doc:`评测数据 </rst_source/leaderboard/time-token-costs>`
 
@@ -47,7 +47,7 @@ Memory 设计
 真机
 ~~~~~~~~~~~~
 
-- **单臂与双臂 Franka**\ ：支持机械臂与夹爪控制、多相机观测和手眼标定。单臂可接入外部 VLA 抓取服务；双臂提供抓取、交接和放置技能，支持双节点部署与操作员参与的探索。两者均支持重放经人工审阅的 Flash 任务卡，并由操作员确认结果。 :doc:`单臂 </rst_source/real_world_robots/franka>` ｜ :doc:`双臂 </rst_source/real_world_robots/dual_franka>`
+- **单臂与双臂 Franka**\ ：支持机械臂与夹爪控制、多相机观测和手眼标定。单臂可接入外部 VLA 抓取服务；双臂提供抓取、交接和放置技能，支持双节点部署与操作员参与的探索。两者均支持回放经人工审阅的 Flash 任务卡，并由操作员确认结果。 :doc:`单臂 </rst_source/real_world_robots/franka>` ｜ :doc:`双臂 </rst_source/real_world_robots/dual_franka>`
 
 - **YAM**\ ：支持双臂末端运动、腕部旋转、夹爪控制和多相机观测，并接入 Pi0.5 动作模型。可通过终端或 Dashboard 开展探索、接收人工反馈并保存经验。 :doc:`文档 </rst_source/real_world_robots/yam>`
 
@@ -60,7 +60,7 @@ Memory 设计
 
 - **RoboTwin**\ ：接入双臂仿真，支持 ``demo_clean``、``demo_randomized`` 场景、多相机观测和 50 个任务的评测配置。 :doc:`文档 </rst_source/simulators/robotwin>`
 
-- **RoboDojo**\ ：仿真器基于 Isaac Sim / IsaacLab，采用 ARX-X5 双机械臂平台。当前支持安装。 :doc:`文档 </rst_source/simulators/robodojo>`
+- **RoboDojo**\ ：仿真环境基于 Isaac Sim / IsaacLab，采用 ARX-X5 双机械臂平台。当前支持安装。 :doc:`文档 </rst_source/simulators/robodojo>`
 
 模型
 ~~~~~~~~~~~~
@@ -80,7 +80,7 @@ Memory 设计
 
 - **服务部署**\ ：模型与环境服务可独立部署在本地或远程，连续任务可复用已启动的模型服务。 :doc:`部署指南 </rst_source/guides/advanced_deployment>`
 
-- **Memory**\ ：提供公开的任务经验与任务卡数据集，支持本地记忆校验、合并和索引更新，方便不同智能体复用已有经验。 :doc:`使用指南 </rst_source/guides/memory>` ｜ `数据集 <https://huggingface.co/datasets/RLinf/RPent-memory>`__
+- **记忆**\ ：提供公开的任务经验与任务卡数据集，支持本地记忆校验、合并和索引更新，方便不同智能体复用已有经验。 :doc:`使用指南 </rst_source/guides/memory>` ｜ `数据集 <https://huggingface.co/datasets/RLinf/RPent-memory>`__
 
 Contributors
 ------------------------
@@ -100,21 +100,21 @@ RPent 评测结果
 
 - **运行第一个任务**\ ：从 LIBERO-PRO 开始，完成环境安装、Pi0.5 与 SAM3 权重下载及规划器配置。 :doc:`安装与快速开始 </rst_source/get_started/quickstart>`
 
-- **探索与经验复用**\ ：通过探索生成 Memory，或从成功轨迹生成可复用的 Flash 执行计划。 :doc:`LIBERO 探索 </rst_source/simulators/libero>` ｜ :doc:`Flash Mode </rst_source/guides/flash>`
+- **探索与经验复用**\ ：通过探索生成记忆，或从成功轨迹生成可复用的 Flash 执行计划。 :doc:`LIBERO 探索 </rst_source/simulators/libero>` ｜ :doc:`Flash Mode </rst_source/guides/flash>`
 
 - **真机部署**\ ：按平台指南安装机器人控制软件、配置相机、完成手眼标定，并获取和配置所需模型权重。 :doc:`Franka </rst_source/real_world_robots/franka>` ｜ :doc:`双臂 Franka </rst_source/real_world_robots/dual_franka>` ｜ :doc:`YAM </rst_source/real_world_robots/yam>`
 
 RPent v0.1 Test Results
 ----------------------------------------------
 
-RPent v0.1 在 LIBERO-PRO、RoboCasa365 和 RoboTwin 上完成 180 回合发布版本测试、180 回合论文配置抽样复现及 15 回合 Memory 复用测试，并在双臂 Franka 和 YAM 上完成三项真机任务验证。
+RPent v0.1 在 LIBERO-PRO、RoboCasa365 和 RoboTwin 上完成 180 回合发布版本测试、180 回合论文配置抽样复现及 15 回合记忆复用测试，并在双臂 Franka 和 YAM 上完成三项真机任务验证。
 
 每个任务在一个指定 seed 下运行一次，计为一个测试回合。仿真任务采用环境原生成功判定，失败及超时均计入测试回合数。成功率按成功回合数占比计算；发布版本测试与论文复现的耗时和 Token 用量为每回合平均值，汇总按回合数加权计算。本节为所选任务的发布验证结果，完整基准成绩见文末 Leaderboard。
 
 1. 发布版本仿真测试
 ~~~~~~~~~~~~~~~~~~~~~~
 
-使用 RPent ``release/v0.1`` 和 HF Memory ``release/v0.1``，评测期间只读 Memory。
+使用 RPent ``release/v0.1`` 和 HF 记忆 ``release/v0.1``，评测期间只读记忆。
 
 1.1 LIBERO-PRO
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -422,7 +422,7 @@ RPent v0.1 在 LIBERO-PRO、RoboCasa365 和 RoboTwin 上完成 180 回合发布�
      - **3,084,931.68**
      - **12,587.24**
 
-2. 安装、探索与 Memory 复用验证
+2. 安装、探索与记忆复用验证
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 在 LIBERO-PRO、RoboCasa365 和 RoboTwin 上验证环境安装、探索生成记忆及重启后复用流程，每个环境使用 5 个 seed 测试，共 15 回合。成功率仅统计记忆复用阶段，探索回合单独记录。
@@ -472,7 +472,7 @@ RoboDojo 完成环境安装与 ``put_bottles_into_dustbin`` 单次任务运行�
 3. 论文配置抽样复现
 ~~~~~~~~~~~~~~~~~~~~~~
 
-采用 Harness VLA 配套代码与 Memory，在 LIBERO-PRO、RoboCasa365 和 RoboTwin 上分别完成 80、50、50 回合测试，共 180 回合。各环境的任务及 seed 范围均与第 1 节一致，配置与结果如下。
+采用 Harness VLA 配套代码与记忆，在 LIBERO-PRO、RoboCasa365 和 RoboTwin 上分别完成 80、50、50 回合测试，共 180 回合。各环境的任务及 seed 范围均与第 1 节一致，配置与结果如下。
 
 3.1 LIBERO-PRO
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -780,7 +780,7 @@ RoboDojo 完成环境安装与 ``put_bottles_into_dustbin`` 单次任务运行�
      - **3,551,320.00**
      - **16,488.00**
 
-代码使用 reproduce/libero、reproduce/robocasa 和 reproduce/robotwin 分支，Memory 使用 Hugging Face 数据集的 reproduce/memory 分支。
+代码使用 reproduce/libero、reproduce/robocasa 和 reproduce/robotwin 分支，记忆使用 Hugging Face 数据集的 reproduce/memory 分支。
 
 4. 真机演示验证
 ~~~~~~~~~~~~~~~~~~

@@ -29,7 +29,7 @@
    * - ``name``
      - 机器人名，对应 ``--robot``。
    * - ``prompts``
-     - ``PromptBundle``：``system`` 与 ``user`` 两套 prompt 工厂（见
+     - ``PromptBundle``：``system`` 与 ``user`` 两套提示词工厂（见
        ``robots/<robot>/prompt_bundle.py``）。
    * - ``dashboard``
      - 可选的 Dashboard 描述。设为 ``None`` 时，该机器人不支持 Dashboard 控制；否则由该配置定义任务命令与字段、运行组件和图像通道。
@@ -37,19 +37,19 @@
      - 注册本机器人的 CLI 参数（如 ``--suite``、``--env-endpoint``）。
    * - ``parse_config``
      - 校验参数并返回 ``RunConfig``；``recipe_tag``、``output_dir``、``prompt_vars``
-       三项需由你正确填写（供 prompt 模板插值）。
+       三项需由你正确填写（供提示词模板插值）。
    * - ``init_runtime``
-     - 启动或连接全部 runtime components，或只处理指定名称的子集，并构造对应的
+     - 启动或连接全部运行时组件，或只处理指定名称的子集，并构造对应的
        ``runtime_kwargs``。普通 CLI 传 ``None``；Dashboard 从 spec 得到显式声明的 shared 和 unique 子集后分别传入。``DashboardEventSink`` 用于上报运行时状态。
 
-``get_toolkit`` 一般只需把 ``runtime_kwargs`` 传给机器人子类；``dashboard_events`` 和 ``config`` 由当前 runner 传入。启用记忆时，需要构造一个 :class:`~rpent.memory.MemoryManager`\ （root 取自 ``config.prompt_vars["memory_dir"]``，未设置时回退到 ``get_memory_dir(robot_name)``）并传给 toolkit。Memory 访问权限在 ``MemoryManager`` 上配置。如果某个机器人还需要额外参数，可以继续声明 keyword-only 参数；例如 LIBERO 还使用 ``mode``、``attempts_per_session`` 和 ``state_output_dir``。
+``get_toolkit`` 一般只需把 ``runtime_kwargs`` 传给机器人子类；``dashboard_events`` 和 ``config`` 由当前 runner 传入。启用记忆时，需要构造一个 :class:`~rpent.memory.MemoryManager`\ （root 取自 ``config.prompt_vars["memory_dir"]``，未设置时回退到 ``get_memory_dir(robot_name)``）并传给工具包。记忆访问权限在 ``MemoryManager`` 上配置。如果某个机器人还需要额外参数，可以继续声明 keyword-only 参数；例如 LIBERO 还使用 ``mode``、``attempts_per_session`` 和 ``state_output_dir``。
 
 参考实现：``robots/libero/robot_spec.py``。
 
-Planner
--------
+规划器
+------
 
-多数用户使用内置的 ``api``、``claude_code``、``codex``、``gemini_cli`` 或 ``opencode``，见 :doc:`../guides/configure_planner`。自定义 planner 才需实现
+多数用户使用内置的 ``api``、``claude_code``、``codex``、``gemini_cli`` 或 ``opencode``，见 :doc:`../guides/configure_planner`。自定义规划器才需实现
 ``rpent.planner.base.Planner``：
 
 .. code-block:: python
@@ -67,7 +67,7 @@ Planner
 
 规划器通过 ``toolkit.list_tools()`` 获取工具定义并传给模型，通过 ``toolkit.execute_tool(name, input_dict)`` 执行模型发出的工具调用，再将工具返回结果传给模型。调用 ``finish`` 或用完任务的工具调用额度后，返回 ``PlannerResult``。
 
-工具集
+工具包
 ------
 
 在 ``robots/<robot>/toolkit.py`` 里继承 ``Toolkit``，用 ``add_tool`` 注册机器人工具：
@@ -87,18 +87,18 @@ Planner
 进程间通信
 ----------
 
-连接已启动的服务器，或编写 ``env_server`` / ``vla_server`` 服务端程序时，需要遵循以下通信约定。
+连接已启动的服务端，或编写 ``env_server`` / ``vla_server`` 服务端程序时，需要遵循以下通信约定。
 
-客户端端点（在 ``add_cli_args`` 中暴露，并在适用的普通 CLI 或 Dashboard runtime 钩子中解析）：
+客户端 endpoint（在 ``add_cli_args`` 中暴露，并在适用的普通 CLI 或 Dashboard 运行时钩子中解析）：
 
 .. code-block:: text
 
    [protocol://]host:port    # 未写协议时默认为 http
 
-常见：``--env-endpoint``、``--am-endpoint``。``http`` 为默认，走 ``POST /call`` 传 JSON，其中 NumPy 数组编码为 ``{"__ndarray__": <base64>, "dtype": ..., "shape": ...}``；NumPy 标量编码为 ``{"__npscalar__": <value>, "dtype": ...}`` 以保留精确 dtype；观测数据很大、或是多帧堆叠的嵌套 NumPy 字典时可改 ``socket``，用带长度前缀的 pickle 数据帧传输，省掉反复的 JSON 编解码。pickle 不适合不可信输入，socket 只应连接可信端点。
+常见：``--env-endpoint``、``--am-endpoint``。``http`` 为默认，走 ``POST /call`` 传 JSON，其中 NumPy 数组编码为 ``{"__ndarray__": <base64>, "dtype": ..., "shape": ...}``；NumPy 标量编码为 ``{"__npscalar__": <value>, "dtype": ...}`` 以保留精确 dtype；观测数据很大、或是多帧堆叠的嵌套 NumPy 字典时可改 ``socket``，用带长度前缀的 pickle 数据帧传输，省掉反复的 JSON 编解码。pickle 不适合不可信输入，socket 只应连接可信 endpoint。
 
-环境和 VLA client 通常应分别继承 ``BaseEnvClient``、``BaseVLAClient``；服务端分别继承 ``BaseEnvFacade``、``BaseVLAFacade``，并通过 ``_register_rpc`` 注册扩展路由。这些基类在 ``RpcFacade`` 之上提供公共路由和锁。只有尚无专用基类的服务类型才直接继承 ``RpcFacade``。业务子类不必实现 ``healthz`` / ``shutdown``。
+环境和 VLA 客户端通常应分别继承 ``BaseEnvClient``、``BaseVLAClient``；服务端分别继承 ``BaseEnvFacade``、``BaseVLAFacade``，并通过 ``_register_rpc`` 注册扩展路由。这些基类在 ``RpcFacade`` 之上提供公共路由和锁。只有尚无专用基类的服务类型才直接继承 ``RpcFacade``。业务子类不必实现 ``healthz`` / ``shutdown``。
 
 ``env_server`` 细节见 :doc:`add_robot`，``vla_server`` 细节见 :doc:`add_action_model`。
 
-WAM worker 使用 ``BaseWAMClient`` 和 ``BaseWAMFacade``，通过 ``--am-endpoint`` 连接。模型 adapter、控制匹配和生命周期见 :doc:`add_action_model`。
+WAM worker 使用 ``BaseWAMClient`` 和 ``BaseWAMFacade``，通过 ``--am-endpoint`` 连接。模型适配器、控制匹配和生命周期见 :doc:`add_action_model`。

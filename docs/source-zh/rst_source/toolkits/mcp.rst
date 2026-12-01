@@ -7,7 +7,7 @@
 
 前置条件：
 
-- 外部 MCP 服务提供 Streamable HTTP 端点（``http://`` 或 ``https://``）。RPent 不支持通过 ``command`` 启动 stdio 服务；如果现有服务只提供 stdio 接口，可先用 ``mcp-proxy``、``supergateway`` 等代理将其转为 Streamable HTTP 端点，再将地址填入 ``url``。
+- 外部 MCP 服务提供 Streamable HTTP endpoint（``http://`` 或 ``https://``）。RPent 不支持通过 ``command`` 启动 stdio 服务；如果现有服务只提供 stdio 接口，可先用 ``mcp-proxy``、``supergateway`` 等代理将其转为 Streamable HTTP endpoint，再将地址填入 ``url``。
 - 已完成对应机器人与规划器的基础配置（见 :doc:`../get_started/quickstart`\ ）。
 
 快速开始
@@ -74,7 +74,7 @@
      - 说明
    * - ``url``
      - 是
-     - Streamable HTTP 端点（``http://`` 或 ``https://``）。URL 中不能包含用户名或密码。
+     - Streamable HTTP endpoint（``http://`` 或 ``https://``）。URL 中不能包含用户名或密码。
    * - ``tools``
      - 否
      - 要开放的工具范围：``"*"``\ （默认，开放服务端全部工具）或工具名列表。所有规划器都只会看到这里列出的工具。

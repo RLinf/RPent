@@ -57,7 +57,7 @@ pre-commit install
 - **保持改动聚焦。** 新功能、无关重构和全仓库清理通常应该拆成不同的 Pull Request。
 - **按模块职责放置代码。** 优先复用现有实现。具体机器人的接入代码放在 `robots/<name>/`，仿真环境与模型服务分别放在 `components/sim/<name>/` 和 `components/models/<name>/`。通用能力放在职责相符的公共模块中。只安装依赖包的基础设施组件放在 `components/infra/<name>/`，目录里只有 `component.toml`。已有机器人或仿真环境的纯依赖变体（如 `robots/libero_plus/` 和 `components/sim/libero_plus/`）也可以只包含 `component.toml`。
 - **修改共享模块、类和方法时检查职责与影响。** 确认改动符合原有职责，优先使用合适的现有扩展点，避免将环境专用逻辑或上层依赖放入底层公共组件。检查受影响的调用方、子类和后端，包括不使用新功能的实现；即使接口签名不变，也要核对行为、状态和生命周期是否改变。是否修改公共层应根据共享需求判断，不能只看功能大小。
-- **可选依赖只在使用处导入。** 例如，只在实际使用 RoboCasa 的代码中导入 `robosuite`，不要在模块加载时导入。这样即使没有安装所有仿真环境，`import rpent`、机器人发现和 CLI 帮助信息仍然可用。集成专用依赖应写进该组件自己的 `dependencies`。
+- **可选依赖只在使用处导入。** 例如，只在实际使用 RoboCasa365 的代码中导入 `robosuite`，不要在模块加载时导入。这样即使没有安装所有仿真环境，`import rpent`、机器人发现和 CLI 帮助信息仍然可用。集成专用依赖应写进该组件自己的 `dependencies`。
 - **保持已有接口和行为兼容。** 修改 API、命令行参数、配置或保存数据的格式时，检查已有调用和数据是否仍可使用。即使参数名称和类型不变，也要检查其含义、默认值和执行行为是否改变。确需改变现有用法时，说明影响和调整方式，并更新相关调用、测试和文档。
 - **改动应配套测试。** 新行为和 bug 修复应包含测试。重构应保持已有测试通过；如果行为发生变化，请同步更新测试并说明原因。单测必须能在普通 CPU 机器上离线跑通；需要模拟模型或服务输出时使用内存模拟对象（fake）。安装器单测放在 `tests/unit_tests/rpent/install/`，使用临时测试清单；针对仓库内 `component.toml` 及组件依赖的跨文件契约放在 `tests/unit_tests/installs/`。仓库结构与导入边界检查放在 `tests/tooling/`，对应单测放在 `tests/unit_tests/tooling/`。
 - **遵循项目代码风格。** pre-commit 负责 Ruff 格式化和 lint。公共 Python API 应有类型标注和 Google 风格 docstring，运行时信息应使用项目 logger，而不是 `print`。

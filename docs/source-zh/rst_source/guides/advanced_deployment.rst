@@ -5,12 +5,12 @@
 
 三个参数分别设置对应服务的 endpoint：LIBERO 环境用 ``--env-endpoint``，所选动作模型用 ``--am-endpoint``，SAM3 用 ``--sam3-endpoint``。每个都取 ``[protocol://]HOST:PORT``，省略 protocol 时默认 HTTP，也可用 ``socket://`` 改走 socket RPC。
 
-Dashboard Session 不支持 ``--env-endpoint``，因为每个 TaskRun 都需要使用新的环境服务；Dashboard 模式仍可使用 ``--am-endpoint`` 和 ``--sam3-endpoint``。
+Dashboard 会话不支持 ``--env-endpoint``，因为每个 TaskRun 都需要使用新的环境服务；Dashboard 模式仍可使用 ``--am-endpoint`` 和 ``--sam3-endpoint``。
 
 LIBERO 环境服务
 ---------------
 
-一个环境服务固定对应一组 suite、task、seed 和最大 episode 步数，这些参数必须与 RPent 客户端完全一致。在环境主机上安装 ``sim-libero`` 并启动服务：
+一个环境服务固定对应一组套件、task、seed 和最大 episode 步数，这些参数必须与 RPent 客户端完全一致。在环境主机上安装 ``sim-libero`` 并启动服务：
 
 .. code-block:: bash
 
@@ -49,7 +49,7 @@ APXInf VLA 服务（可选）
 
 APXInf 适配器可以替代 Pi0.5 服务。在已安装 RPent 的环境中，按照 `APXinf-robo 安装说明 <https://github.com/RLinf/APXinf-robo#build-apxinf-robo>`_ 安装推理依赖。上游安装说明中的 ``libero`` 和 ``serve`` extras 并非此 RPent RPC endpoint 的必需依赖。规划器和环境可以继续使用原有 LIBERO 安装及其 OpenPI 依赖。
 
-准备兼容的 Pi0.5 LIBERO 模型权重、SentencePiece tokenizer 和归一化统计文件。
+准备兼容的 Pi0.5 LIBERO checkpoint、SentencePiece tokenizer 和归一化统计文件。
 
 使用该环境的 Python 启动服务：
 
@@ -72,7 +72,7 @@ APXInf-robo 原生的 OpenPI WebSocket 服务不是 RPent RPC endpoint，请使�
 - ``dual_franka``：采用本体坐标系增量 TCP rot6d 的模型，输入三个视角；返回 20 步绝对位姿动作，每步 20 维。
 - ``yam``：采用关节增量模型，输入三个视角；返回 30 步绝对 qpos14 动作，YAM 工具每次执行五步。
 
-修改 ``--embodiment`` 时，需选择匹配的 APXInf-robo 预设、模型权重和统计文件。双臂 Franka 和 YAM 仍处于实验阶段，权重导出、数值一致性和真机执行尚需验证。适配器需要 APXInf 兼容的权重，不会转换原始 RLinf ``actor/model_state_dict/full_weights.pt``；不支持单臂 ``franka``。
+修改 ``--embodiment`` 时，需选择匹配的 APXInf-robo 预设、checkpoint 和统计文件。双臂 Franka 和 YAM 仍处于实验阶段，权重导出、数值一致性和真机执行尚需验证。适配器需要 APXInf 兼容的权重，不会转换原始 RLinf ``actor/model_state_dict/full_weights.pt``；不支持单臂 ``franka``。
 
 SAM3 服务
 ---------
@@ -93,7 +93,7 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 连接 RPent
 ----------
 
-在运行 RPent 的机器上，通过三个 endpoint 参数连接上述服务。suite、task、seed 和最大 episode 步数必须与环境服务的启动参数保持一致：
+在运行 RPent 的机器上，通过三个 endpoint 参数连接上述服务。套件、task、seed 和最大 episode 步数必须与环境服务的启动参数保持一致：
 
 .. code-block:: bash
 
@@ -141,7 +141,7 @@ checkpoint 目录包含 ``Cosmos-Policy-LIBERO-Predict2-2B.pt``、``libero_datas
      --config /path/to/worker.yaml --dataset-stats /path/to/dataset_stats.json \
      --port 8117
 
-LIBERO 直接使用 RLinf 原生模型 YAML。RPent 从部署参数填入 checkpoint 和统计文件路径，由 RLinf 组合官方模型与 processor 配置并解析推理选项。官方配置及 overrides 需匹配 checkpoint；模型与 processor 的组合交给 ``fastwam.config_dir/config_name/overrides``，worker 从已加载的策略中读取可执行 chunk 长度。
+LIBERO 直接使用 RLinf 原生模型 YAML。RPent 从部署参数填入 checkpoint 和统计文件路径，由 RLinf 组合官方模型与 processor 配置并解析推理选项。官方配置及 overrides 需匹配 checkpoint；模型与 processor 的组合交给 ``fastwam.config_dir/config_name/overrides``，worker 从已加载的策略中读取可执行动作块长度。
 
 .. dropdown:: Fast-WAM LIBERO Worker YAML 示例
 
@@ -261,7 +261,7 @@ Cosmos3 需要 ``--cosmos3-config`` 和 ``--cosmos3-sglang-endpoint``；该方�
 
    export PYTHONPATH=/path/to/rlinf:$PYTHONPATH
 
-由 RPent 自动拉起的 server 无需手动设置：RLinf 源码路径从 ``RPENT_RLINF_ROOT``\ （或 ``RLINF_REPO_PATH``\ ）解析，默认回退到 RPent 仓库旁边的 ``rlinf`` 目录。解析出的路径不存在也无妨：Python 会忽略无效的 ``PYTHONPATH`` 条目，server 将导入已安装的 ``rlinf`` 包。
+由 RPent 自动拉起的服务端无需手动设置：RLinf 源码路径从 ``RPENT_RLINF_ROOT``\ （或 ``RLINF_REPO_PATH``\ ）解析，默认回退到 RPent 仓库旁边的 ``rlinf`` 目录。解析出的路径不存在也无妨：Python 会忽略无效的 ``PYTHONPATH`` 条目，服务端将导入已安装的 ``rlinf`` 包。
 
 .. _libero-parallel-eval:
 

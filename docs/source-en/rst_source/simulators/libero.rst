@@ -141,7 +141,7 @@ then point at it via ``PI05_CHECKPOINT_PATH``:
 SAM3 Configuration
 ------------------
 
-SAM 3.0 segmentation is enabled for every LIBERO run. Download ``sam3.pt``
+SAM3 segmentation is enabled for every LIBERO run. Download ``sam3.pt``
 from `Hugging Face: facebook/sam3 <https://huggingface.co/facebook/sam3>`_
 or `ModelScope: facebook/sam3 <https://modelscope.cn/models/facebook/sam3>`_,
 then point at it via ``SAM3_CHECKPOINT_PATH``:
@@ -207,7 +207,7 @@ and SAM3 setup above. Pi0.5 weights are not needed for WAM. With Cosmos on port 
      --am-endpoint http://127.0.0.1:8116 --memory-profile local \
      --planner api --model <planner-model>
 
-Fast-WAM uses ``--am-backend fast-wam`` and its worker endpoint. For LIBERO-Pro,
+Fast-WAM uses ``--am-backend fast-wam`` and its worker endpoint. For LIBERO-PRO,
 select a Pro suite and ``--libero-type pro`` in the ``robot-libero`` environment.
 WAM excludes LIBERO-Plus, Flash, and exploration.
 
@@ -339,7 +339,7 @@ uses their clients to execute the planner's requests.
   RPC (HTTP by default; socket via ``--transport socket``).
 - **vla_server** — holds the Pi0.5 weights and serves action prediction over the
   same RPC transport (HTTP or socket).
-- **sam3_server** — loads SAM 3.0 and segments a target region from a text
+- **sam3_server** — loads SAM3 and segments a target region from a text
   description or one pixel on the target object. If the model produces multiple
   candidates, it selects the one with the highest model score and returns its
   mask as a compressed PNG through the same RPC transports (HTTP or socket).

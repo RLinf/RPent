@@ -21,7 +21,7 @@
   <sub>RPent: Agentic Infrastructure for the Physical World</sub>
 </h1>
 
-**RPent (Recursive Physical Agent)** is an open framework for embodied agents that improve through recursive interaction with the physical world. Rather than prescribing a single foundation model, RPent integrates perception, reasoning, memory, execution, and self-evolution into one architecture so agents acquire new capabilities through interaction and reflection. Designed around **service-oriented**, **standardized**, and **composable** principles, it is straightforward to extend across simulators, models, and real robots.
+**RPent (Recursive Physical Agent)** is an open framework for building embodied agents that continuously evolve through recursive interaction with the physical world. Rather than prescribing a single foundation model, RPent provides a recursive agent framework that harnesses heterogeneous intelligence, including perception, reasoning, memory, execution, and self-evolution, into a unified physical agent. Through continuous interaction, reflection, and adaptation, RPent enables physical agents to acquire new capabilities and evolve beyond their initial design. We build RPent upon a foundation of **service-oriented**, **standardized**, and **composable** design principles, ensuring the framework remains highly extensible.
 
 <div align="center">
   <img src="https://github.com/RLinf/misc/raw/main/pic/rpent_framework.png" alt="RPent framework"/>
@@ -97,8 +97,8 @@ RPent is built for four kinds of users:
             <li>DreamZero</li>
             <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robodojo.html#vpp2-setup">VPP2</a> (RoboDojo) ✅</li>
             <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robodojo.html#awomo05-setup">Awomo05</a> (RoboDojo) ✅</li>
-            <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/advanced_deployment.html#action-model-deployment">Cosmos Policy</a> (LIBERO / LIBERO-Pro)</li>
-            <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/advanced_deployment.html#action-model-deployment">Fast-WAM</a> (LIBERO / LIBERO-Pro / RoboTwin)</li>
+            <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/advanced_deployment.html#action-model-deployment">Cosmos Policy</a> (LIBERO / LIBERO-PRO)</li>
+            <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/advanced_deployment.html#action-model-deployment">Fast-WAM</a> (LIBERO / LIBERO-PRO / RoboTwin)</li>
             <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robotwin.html#uniwam-backend">UniWAM</a> (RoboTwin)</li>
           </ul>
         </ul>
@@ -161,8 +161,6 @@ See the [installation docs](https://rpent.readthedocs.io/en/latest/rst_source/ge
 ```bash
 # Anthropic key; no need to export the base url if you use the official endpoint.
 export ANTHROPIC_API_KEY=sk-xxx
-# Optional: verify planner connectivity before downloading weights.
-rpent-check-llm --planner claude_code --model claude-opus-4-8
 
 # VLA checkpoint — download from
 # https://huggingface.co/RLinf/RLinf-Pi05-LIBERO-130-fullshot-SFT
@@ -174,7 +172,8 @@ export PI05_CHECKPOINT_PATH=$PWD/checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT
 
 # SAM 3.0 checkpoint — download from
 # https://modelscope.cn/models/facebook/sam3
-uv pip install modelscope
+uv pip install -U modelscope
+
 modelscope download --model facebook/sam3 sam3.pt \
   --local_dir ./checkpoints/sam3
 

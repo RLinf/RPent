@@ -1,7 +1,7 @@
 RoboLab
 =======
 
-通过 RPent 的观测和动作工具，调用 RLinf 的 RoboLab 环境运行 Isaac Lab 任务，每次运行连接一个 DROID 关节位置控制环境。任务成功由 RoboLab 原生评估器判定。
+通过 RPent 的观测和动作工具，调用 RLinf 的 RoboLab 环境运行 Isaac Lab 任务，每次运行连接一个 DROID 关节位置控制环境。任务成功由 RoboLab 原生评测器判定。
 
 概览
 ----
@@ -36,7 +36,7 @@ RoboLab
    * - ``--task BananaInBowlTask``
      - 从已安装的 RoboLab 中选择一个基准任务，创建一个仿真环境。
    * - ``--seed 0``
-     - 将种子传入原生环境配置。
+     - 将 seed 传入原生环境配置。
 
 任务类由已安装的 RoboLab 版本提供。RPent 不包含其任务定义或场景资产。
 
