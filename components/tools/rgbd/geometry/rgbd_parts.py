@@ -23,9 +23,11 @@ from scipy.optimize import least_squares
 from components.tools.rgbd.geometry.depth_foreground import local_depth_range
 from components.tools.rgbd.geometry.geometry import _basis
 
+PLANE_TOLERANCE_M = 0.0019
 
-def _circle(points, normal, *, tolerance=0.0025):
-    """RANSAC with equal azimuth weights; refit against the measured ridge."""
+
+def _ridge_center(points, normal, *, tolerance=0.0025):
+    """Fit the center of the measured ridge with equal weight per azimuth."""
     if len(points) < 7:
         return None
     origin = np.median(points, axis=0)
@@ -67,7 +69,7 @@ def _circle(points, normal, *, tolerance=0.0025):
     )
     if not out.success or not np.isfinite(out.x).all() or out.x[2] <= 0:
         return None
-    return origin + axes @ out.x[:2], out.x[2]
+    return origin + axes @ out.x[:2]
 
 
 def _plane(points, up, tol=0.002):
@@ -97,8 +99,10 @@ def _plane(points, up, tol=0.002):
     return origin, normal
 
 
-def rim(points, up, *, outer=False):
-    """Estimate the upper rim plane and radius from the highest points in each sector."""
+def upper_rim_plane(
+    points: np.ndarray, up: np.ndarray
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Estimate the rim plane from the outermost high samples around the object."""
     normal = up.copy()
     center = np.median(points, axis=0)
     for _ in range(4):
@@ -109,41 +113,30 @@ def rim(points, up, *, outer=False):
         height = (points - center) @ normal
         radial = np.linalg.norm(flat, axis=1)
         ridge = []
-        for group in range(72):
-            idx = np.flatnonzero(groups == group)
-            if len(idx) < (1 if outer else 3):
-                continue
-            # Sample the selected radial edge within each sector's extreme band.
-            top = np.quantile(height[idx], 0.98)
-            band = idx[(height[idx] >= top - 0.0012) & (height[idx] <= top + 0.0018)]
-            if not len(band):
-                continue
-            order = band[np.argsort(radial[band])]
-            edge = order[-1] if outer else order[int(0.28 * (len(order) - 1))]
-            ridge.append(points[edge])
+        # Even a one-pixel rim can sit above a well-sampled recessed face.
+        tops = np.full(72, -np.inf)
+        np.maximum.at(tops, groups, height)
+        band = np.flatnonzero(height >= tops[groups] - 0.0012)
+        for group in np.unique(groups[band]):
+            idx = band[groups[band] == group]
+            ridge.append(points[idx[np.argmax(radial[idx])]])
         ridge = np.asarray(ridge)
         plane = _plane(ridge, up)
         if plane is None:
             return None
-        p, normal = plane
-        ridge = ridge[abs((ridge - p) @ normal) < 0.0035]
-        circ = _circle(ridge, normal)
-        if circ is None:
+        origin, normal = plane
+        ridge = ridge[abs((ridge - origin) @ normal) < 0.0035]
+        center = _ridge_center(ridge, normal)
+        if center is None:
             return None
-        center, radius = circ
-        center -= normal * ((center - p) @ normal)
-    return center, normal, radius
+        center -= normal * ((center - origin) @ normal)
+    return center, normal
 
 
-def face_candidates(points, up, *, feature):
-    """Rank observed upward planes by measured support or visible height."""
+def face_candidates(points, up):
+    """Return distinct observed upward faces, highest first."""
     heights = points @ up
-    by_height = feature == "upper_face"
-    thresholds = (0.15, 0.55, 0.79)
-    if by_height:
-        thresholds += (0.90,)
-    elif feature != "largest_face":
-        raise ValueError(f"Unsupported face feature {feature!r}")
+    thresholds = (0.15, 0.55, 0.79, 0.90)
     proposals = []
     for level in (heights, -heights):
         for cutoff in np.unique(np.quantile(level, thresholds)):
@@ -152,7 +145,7 @@ def face_candidates(points, up, *, feature):
             if plane is None:
                 continue
             p, n = plane
-            inliers = abs((points - p) @ n) < 0.0019
+            inliers = abs((points - p) @ n) < PLANE_TOLERANCE_M
             count = int(inliers.sum())
             if count < 25 or n @ up < 0.91:
                 continue
@@ -172,22 +165,24 @@ def face_candidates(points, up, *, feature):
             continue
         seen.append((inliers, count))
         support = points[inliers]
-        rank = (support.mean(axis=0) @ up, strength) if by_height else (strength,)
+        # A sloping shoulder can bias a face plane fitted near the perimeter.
+        # Refine on the central quarter of the observed material first.
+        distances = np.linalg.norm(support - np.median(support, axis=0), axis=1)
+        central = support[distances <= np.quantile(distances, 0.25)]
+        refined = _plane(central, up, tol=PLANE_TOLERANCE_M)
+        if refined is not None and refined[1] @ up >= 0.91:
+            p, n = refined
+            support = points[abs((points - p) @ n) < PLANE_TOLERANCE_M]
+        rank = (support.mean(axis=0) @ up, strength)
         faces.append((rank, p, n, support))
     ranked = sorted(faces, key=lambda c: c[0], reverse=True)
     return [choice[1:] for choice in ranked]
 
 
 def object_points(world, valid, mask, camera_forward):
-    """Remove mixed pixels at silhouettes and detached foreground/background patches."""
-    yy, xx = np.nonzero(mask & valid)
-    if not len(yy):
-        return np.empty((0, 3))
-    region = np.s_[yy.min() : yy.max() + 1, xx.min() : xx.max() + 1]
-    xyz = world[region]
-    kept = mask[region] & valid[region]
-    depth = xyz @ camera_forward
-    spread = local_depth_range(depth, valid[region])
+    """Clean face samples in the cropped object region."""
+    kept = mask & valid
+    spread = local_depth_range(world @ camera_forward, valid)
     kept &= spread < 0.014
     kept = binary_erosion(kept, border_value=0)
     components, count = label(kept)
@@ -196,4 +191,4 @@ def object_points(world, valid, mask, camera_forward):
         # Both sides of an aperture can be disconnected in depth.
         keep = np.r_[False, areas >= max(15, areas.max() * 0.06)]
         kept = keep[components]
-    return xyz[kept]
+    return world[kept]

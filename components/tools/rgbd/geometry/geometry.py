@@ -32,7 +32,8 @@ class FitOptions:
     max_points: int = 2000
     ransac_iterations: int = 384
     min_inlier_ratio: float = 0.6
-    min_circle_coverage_deg: float = 180.0
+    # A complete rasterized boundary still has gaps between measured pixels.
+    min_circle_coverage_deg: float = 345.0
     max_relative_residual: float = 0.05
 
     def __post_init__(self) -> None:

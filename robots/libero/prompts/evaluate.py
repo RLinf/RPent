@@ -44,7 +44,7 @@ def proven_levers(geometry: bool) -> str:
     if geometry:
         target = (
             "choose the target from `agentview_high.png` by its appearance and spatial relation, "
-            "then request its center from `geometry` on that frame when needed."
+            "then use `geometry` on that frame if you need the center of a circular rim or face."
         )
         grasp_target = "identified target"
         plate_center = "use the accepted `disk_center` of the plate's visible supporting face in agentview."
@@ -443,15 +443,11 @@ NAMED_GEOMETRY = """For geometry, use query to describe the whole object,
 including distinguishing appearance or spatial relations. Give SAM3 a short object_prompt
 with a common object name and useful shape or color. Omit "black" from object_prompt.
 Use camera="agentview" and the recorded step. Geometry fits use only that frame.
-Choose required_geometry and feature using the evidence visible in that frame.
-For ring_center, set feature to upper_inner_ring or upper_outer_ring.
-For disk_center or rectangle_center, use upper_face.
-For base_center, the surface supporting the object must be visible nearby.
-Use supported_round_base for an upright cylindrical body (bottle or mug) or a round
-bowl or plate with a visible circular rim and concentric surface. Its rotation axis
-meets the support at the requested center. A base_contact_occluded warning means the
-lowest visible body samples are above the support and contact is inferred.
-    geometry({"query":"blue cup left of the plate","object_prompt":"blue cup","camera":"agentview","step":0,"required_geometry":["ring_center"],"feature":"upper_inner_ring"})
+Use ring_center for the center of a fully visible circular rim at the height
+of the lip. Use disk_center for the center of a measured circular face at its
+surface height. For a recessed plate these heights can differ. Request either
+or both in required_geometry.
+    geometry({"query":"blue cup left of the plate","object_prompt":"blue cup","camera":"agentview","step":0,"required_geometry":["ring_center"]})
 In the returned overlay, check that the highlighted object matches the full query,
 including its appearance and spatial relations. If the match is wrong or unclear,
 discard the coordinates and locate the target again. For a confirmed object, use
@@ -479,8 +475,8 @@ from the recorded agentview image and its depth.
 1. Use task_language, object_names and agentview RGB to identify every target,
    destination and relation landmark. Use visible labels, shape, color and spatial
    relations to distinguish similar objects. For a basket, identify the open interior.
-2. If a center is needed, request its shape and feature from `geometry` at the
-   same step. Record accepted centers after confirming the highlighted object.
+2. For a circular rim or face, request the needed center from `geometry` at
+   the same step. Record accepted centers after confirming the highlighted object.
    Leave missing centers unresolved.
    For a visible surface position, sample 3–8 agentview pixels on the material
    with `back_project` and record their median, or use the mask median from `segment`.

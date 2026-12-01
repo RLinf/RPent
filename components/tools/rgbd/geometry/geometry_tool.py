@@ -26,15 +26,12 @@ from pydantic import Field
 
 from components.tools.rgbd.geometry.geometry import FitOptions, ShapeFit
 from components.tools.rgbd.geometry.object_features import (
-    FEATURES_BY_QUANTITY,
     QUANTITIES,
-    GeometryFeature,
     GeometryQuantity,
-    feature_result,
-    fit_features,
+    center_result,
+    fit_centers,
     summarize_fits,
 )
-from components.tools.rgbd.geometry.rgbd_parts import object_points
 from components.tools.rgbd.geometry.semantic_masks import ObjectSegmenter, select_object
 from components.tools.rgbd.observation import GeometryObservation, ObservationProvider
 from rpent.session import EnvState
@@ -104,7 +101,6 @@ class GeometryTool:
             list[GeometryQuantity],
             Field(min_length=1, max_length=len(QUANTITIES)),
         ],
-        feature: GeometryFeature,
     ) -> ToolResult:
         """Fit the requested centers in one calibrated RGB-D frame from the primary camera.
 
@@ -125,16 +121,9 @@ class GeometryTool:
                 and shape when helpful. Put spatial relations in query.
             camera: Name of the primary camera used for this measurement.
             step: Recorded source step. Use -1 to pin the latest observation.
-            required_geometry: Request the world coordinates of the centers on the
-                selected feature.
-            feature: For ring_center, select the visible inner or outer edge of the
-                upper rim with upper_inner_ring or upper_outer_ring. For disk_center
-                or rectangle_center, use upper_face for the highest visible
-                near-horizontal face that fits the requested shape. For base_center, the
-                local support surface must be visible. Choose supported_round_base
-                for an upright round body with a cylindrical sidewall or a circular
-                rim and concentric bowl or plate surface. The result is where the body's
-                rotation axis meets its support.
+            required_geometry: Request ring_center at the height of a fully visible
+                upper circular rim, or disk_center on the measured circular face.
+                Request both to measure the rim and face heights independently.
         """
         if self._primary_camera is not None and camera != self._primary_camera:
             return ToolResult(
@@ -161,7 +150,7 @@ class GeometryTool:
                 }
             )
         if not required_geometry or any(
-            name not in FEATURES_BY_QUANTITY for name in required_geometry
+            name not in QUANTITIES for name in required_geometry
         ):
             return ToolResult(
                 data={
@@ -171,18 +160,6 @@ class GeometryTool:
                 }
             )
         requested = list(dict.fromkeys(required_geometry))
-        if any(feature not in FEATURES_BY_QUANTITY[name] for name in requested):
-            return ToolResult(
-                data={
-                    "status": "error",
-                    "code": "invalid_geometry_feature",
-                    "error": (
-                        "Use upper_inner_ring or upper_outer_ring for ring_center, "
-                        "upper_face for disk_center or rectangle_center, "
-                        "and supported_round_base for base_center."
-                    ),
-                }
-            )
         with self._lock:
             self._check_cancelled()
             try:
@@ -203,7 +180,6 @@ class GeometryTool:
                 " ".join(query.casefold().split()),
                 object_prompt,
                 tuple(sorted(requested)),
-                feature,
             )
             if key in self._cache:
                 artifact = self._cache[key]
@@ -241,7 +217,6 @@ class GeometryTool:
                 query,
                 object_prompt,
                 requested,
-                feature,
                 tag,
             )
             if data["status"] == "error":
@@ -250,7 +225,6 @@ class GeometryTool:
             data["request"] = {
                 "query": query,
                 "required_geometry": required_geometry,
-                "feature": feature,
                 "object_prompt": object_prompt,
             }
             try:
@@ -282,7 +256,6 @@ class GeometryTool:
         query: str,
         object_prompt: str,
         requested: list[GeometryQuantity],
-        feature: GeometryFeature,
         tag: str,
     ) -> dict:
         data = {
@@ -290,7 +263,6 @@ class GeometryTool:
             "query": query,
             "step": observation.step,
             "camera": observation.camera,
-            "feature": feature,
             "required_geometry": requested,
             "identity_evidence": {},
             "world_frame_id": observation.world_frame_id,
@@ -334,7 +306,7 @@ class GeometryTool:
                     reason = "no_valid_depth_in_object_mask"
             if reason is not None:
                 fields = {
-                    name: feature_result(name, observation, ShapeFit(reason=reason))
+                    name: center_result(name, observation, ShapeFit(reason=reason))
                     for name in requested
                 }
                 summarize_fits(data, fields)
@@ -354,25 +326,15 @@ class GeometryTool:
     def _fit_geometry(self, data, observation, mask):
         requested = data["required_geometry"]
         artifact = data["object_mask_artifact"]
-        self._check_cancelled()
-        cloud = object_points(
-            observation.world_xyz,
-            observation.valid_mask,
-            mask,
-            observation.camera_to_world[:3, 2],
-        )
-        data["quality"]["n_cleaned"] = len(cloud)
         fields = {}
-        for name, fit in fit_features(
+        for name, fit in fit_centers(
             requested,
-            data["feature"],
             observation,
             mask,
-            cloud,
             self._fit_options,
             self._check_cancelled,
         ):
-            fields[name] = feature_result(name, observation, fit)
+            fields[name] = center_result(name, observation, fit)
             fields[name]["source_refs"]["object_mask"] = artifact
         summarize_fits(data, fields)
 
@@ -391,7 +353,6 @@ def _planner_measurement(data: dict) -> dict:
         "missing_geometry",
         "query",
         "measurement",
-        "feature",
         "step",
         "camera",
         "world_frame_id",

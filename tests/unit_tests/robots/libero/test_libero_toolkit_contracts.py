@@ -187,7 +187,7 @@ def test_generic_localization_is_registered_with_libero_observations(
         templates, "default_variables", lambda: {"output_dir": str(tmp_path)}
     )
     rows, cols = np.indices((40, 40))
-    mask = (abs(rows - 20) <= 8) & (abs(cols - 22) <= 10)
+    mask = np.hypot(rows - 20, cols - 22) <= 14
     points = np.stack((cols * 0.002, rows * 0.002, 0.4 + mask * 0.04), axis=-1)
     pose = np.diag([1.0, -1.0, -1.0, 1.0])
     pose[2, 3] = 1.0
@@ -210,22 +210,11 @@ def test_generic_localization_is_registered_with_libero_observations(
     if enabled:
         assert "geometry" in _readonly_names(tk)
         schema = tk._tools["geometry"].input_schema
-        required = {"query", "camera", "object_prompt", "required_geometry", "feature"}
+        required = {"query", "camera", "object_prompt", "required_geometry"}
         assert set(schema["required"]) == required
         assert set(schema["properties"]) == required | {"step"}
         quantities = schema["properties"]["required_geometry"]["items"]["enum"]
-        assert set(quantities) == {
-            "ring_center",
-            "disk_center",
-            "rectangle_center",
-            "base_center",
-        }
-        assert set(schema["properties"]["feature"]["enum"]) == {
-            "upper_inner_ring",
-            "upper_outer_ring",
-            "upper_face",
-            "supported_round_base",
-        }
+        assert set(quantities) == {"ring_center", "disk_center"}
 
     with tk.state.record_step(state={}) as step:
         tk.state.save("agentview_policy.png", np.ones((4, 4, 3), np.uint8), step=step)
@@ -247,27 +236,19 @@ def test_generic_localization_is_registered_with_libero_observations(
     if enabled:
         target = {
             "camera": "agentview",
-            "query": "box",
-            "object_prompt": "box",
+            "query": "plate",
+            "object_prompt": "plate",
             "step": step,
         }
-        request = {
-            **target,
-            "required_geometry": ["rectangle_center"],
-            "feature": "upper_face",
-        }
+        request = {**target, "required_geometry": ["disk_center"]}
         for args, invalid_fields in (
-            (target, {"required_geometry", "feature"}),
+            (target, {"required_geometry"}),
             ({**request, "measurement": "surface_point"}, {"measurement"}),
-            ({**request, "measurement": "visible_region"}, {"measurement"}),
-            ({**request, "feature": "largest_face"}, {"feature"}),
+            ({**request, "feature": "upper_face"}, {"feature"}),
+            ({**request, "required_geometry": []}, {"required_geometry"}),
             (
-                {
-                    **request,
-                    "required_geometry": ["cylinder_base_center"],
-                    "feature": "supported_base",
-                },
-                {"required_geometry", "feature"},
+                {**request, "required_geometry": ["disk_center", "base_center"]},
+                {"required_geometry"},
             ),
         ):
             errors = tk.execute_tool("geometry", args).data["errors"]
@@ -275,7 +256,7 @@ def test_generic_localization_is_registered_with_libero_observations(
         measured = tk.execute_tool("geometry", request).data
         assert measured["status"] == "usable" and measured["camera"] == "agentview"
         np.testing.assert_allclose(
-            measured["geometry"]["rectangle_center"]["value"],
+            measured["geometry"]["disk_center"]["value"],
             points[20, 22],
             atol=0.002,
         )
@@ -383,9 +364,6 @@ def test_generic_tools_and_geometry_are_opt_in(
         assert ("points_rc" in prompt and "box_rc" in prompt) is generic
         assert ('back_project({"row":' in prompt) is not generic
         assert ("mutually exclusive" in prompt) is not generic
-        assert ('geometry({"query":' in prompt) is geometry
-        assert ('"object_prompt":"blue cup"' in prompt) is geometry
-        assert ('"feature":"upper_inner_ring"' in prompt) is geometry
         assert ("insufficient_evidence" in prompt) is geometry
         assert ("highlighted object matches the full query" in prompt) is geometry
         assert ("nudge and re-observe" in prompt) is not geometry
