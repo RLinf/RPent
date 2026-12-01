@@ -20,6 +20,7 @@
  */
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 export const name = 'rpent-bridge';
 export const inject = ['tools', 'systemPrompt', 'agents', 'agentLoop', 'llm', 'attachments'];
@@ -39,6 +40,23 @@ function pngDimensions(block) {
 
 function sameDimensions(first, second) {
   return first?.width === second?.width && first?.height === second?.height;
+}
+
+// The bundled MCP client discards images on isError. RPent returns an ordinary
+// MCP value for a native refusal with images and verifies the complete reply
+// here before allowing the normal image projection hooks to run.
+function matchesImageRefusal(record, result) {
+  const images = record.businessErrorImageSha256;
+  if (!Array.isArray(images) || !images.length || result?.isError
+      || result?.content?.length !== images.length + 1) return false;
+  const [text, ...blocks] = result.content;
+  if (text.type !== 'text' || typeof text.text !== 'string'
+      || createHash('sha256').update(text.text).digest('hex') !== record.canonicalBusinessErrorSha256
+      || result.structuredContent?.error == null
+      || !isDeepStrictEqual(JSON.parse(text.text), result.structuredContent)) return false;
+  return blocks.every((block, index) => block.type === 'image'
+    && block.mimeType === 'image/png' && typeof block.data === 'string'
+    && createHash('sha256').update(Buffer.from(block.data, 'base64')).digest('hex') === images[index]);
 }
 
 function validateConfig(config) {
@@ -275,6 +293,13 @@ export async function apply(ctx, config) {
       if (exec.agent !== rootAgent || !allowed.has(exec.name) || result.isError) {
         return next();
       }
+      const refusalText = nativeOutcomes.get(exec.callId)?.refusalText;
+      if (refusalText && !result.content.some(block => block.type === 'text' && block.text === refusalText)) {
+        state.stopReason = 'tool_transport_error';
+        state.failedTool = exec.name;
+        persist();
+        return { kind: 'block', feedback: [{ type: 'text', text: 'RPent refusal text was not delivered' }] };
+      }
       const sourceImages = result.value?.content?.filter(block => block.type === 'image') ?? [];
       if (sourceImages.length === 0) return next();
       try {
@@ -287,7 +312,7 @@ export async function apply(ctx, config) {
       return next();
     });
 
-    ctx.on('agent/created', ({ agent }) => {
+    const initializeAgent = agent => {
       if (rootAgent !== undefined) {
         throw new Error('RPent does not allow additional agents or session resume');
       }
@@ -328,7 +353,7 @@ export async function apply(ctx, config) {
               } catch (error) {
                 const after = nextRecord();
                 const knownBusinessError = after?.isError === true
-                  && after.executionUncertain === false
+                  && after.executionUncertain === false && !after.businessErrorImageSha256
                   && typeof after.canonicalBusinessErrorSha256 === 'string'
                   && createHash('sha256').update(String(error.message ?? error)).digest('hex')
                     === after.canonicalBusinessErrorSha256;
@@ -337,12 +362,14 @@ export async function apply(ctx, config) {
                 throw error;
               }
               const after = nextRecord();
-              if (!after || after.executionUncertain !== false || after.isError !== false) {
+              if (!after || after.executionUncertain !== false
+                  || (after.isError !== false && !matchesImageRefusal(after, result))) {
                 failTool();
                 throw new Error('RPent could not confirm the native tool result');
               }
+              if (after.isError) outcome.refusalText = result.content[0].text;
               const data = result?.structuredContent;
-              if (nativeName === 'finish' && data?._finish === true && !result.isError) {
+              if (nativeName === 'finish' && !after.isError && data?._finish === true && !result.isError) {
                 // Keep this latch monotonic even if later result delivery fails:
                 // the Python Toolkit has already accepted finish at this point.
                 state.finishResult = data;
@@ -366,6 +393,16 @@ export async function apply(ctx, config) {
       state.sessionId = agent.session.id;
       persist();
       followIdle();
+    };
+    ctx.on('agent/created', ({ agent }) => {
+      try {
+        initializeAgent(agent);
+      } catch (error) {
+        state.stopReason ??= 'control_error';
+        state.startupError ??= String(error);
+        persist();
+        throw error;
+      }
     });
 
     ctx.on('llm/stream', async function* (options, next) {
@@ -471,6 +508,7 @@ export async function apply(ctx, config) {
     // Optional plugin failure can therefore never produce a usable SDK runtime.
     ctx.provide('rpentBridgeReady', { ready: true });
   } catch (error) {
+    state.stopReason ??= 'control_error';
     state.startupError = String(error);
     persist();
     throw error;

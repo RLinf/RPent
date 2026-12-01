@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import shutil
@@ -31,10 +32,12 @@ from deepseek_harness import HarnessClient, HarnessConfig
 from deepseek_harness.errors import JsonRpcError, TransportClosedError
 from PIL import Image
 
+from rpent.dashboard.events import NullDashboardEventSink
+from rpent.memory.manager import MemoryManager
 from rpent.planner import deepseek_config
-from rpent.planner.deepseek_tools import _ToolBoundary
-from rpent.planner.utils.http_mcp_server import HttpMcpServer
-from rpent.tools import ToolResult, tool
+from rpent.planner.deepseek_tools import ToolBoundary
+from rpent.session import EnvState
+from rpent.tools import Toolkit, ToolResult, tool
 from rpent.utils.logging import init_output_dir
 
 BRIDGE = Path(deepseek_config.__file__).with_name("deepseek_bridge.mjs")
@@ -125,8 +128,8 @@ class BridgeRun:
         self.directory = directory
         init_output_dir(directory / "log")
         self.toolkit = toolkit or RecordingToolkit()
-        self.boundary = _ToolBoundary(self.toolkit, directory / "ledger.json")
-        self.server = HttpMcpServer(self.boundary, include_structured=True)
+        self.boundary = ToolBoundary(self.toolkit, directory / "ledger.json")
+        self.server = self.boundary.mcp_server()
         self.client = self.subscription = None
         self.process = None
         self.events = []
@@ -591,7 +594,17 @@ def test_final_runtime_output_rejection_blocks_later_action(
     assert bool(run.boundary.finish_result) == accepted_finish
 
 
-@pytest.mark.parametrize("fault", ["changed", "lost", "image", "truncated"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "changed",
+        "lost",
+        "missing_image",
+        "changed_image",
+        "changed_payload",
+        "truncated",
+    ],
+)
 def test_business_refusal_requires_complete_delivery(bridge_run, monkeypatch, fault):
     from rpent.planner.utils import http_mcp_server
 
@@ -603,6 +616,12 @@ def test_business_refusal_requires_complete_delivery(bridge_run, monkeypatch, fa
         wire = original(result, **kwargs)
         if fault == "changed":
             wire["content"][0]["text"] = "Unrelated transport error"
+        elif fault == "missing_image":
+            wire["content"].pop()
+        elif fault == "changed_image":
+            wire["content"][1]["data"] = base64.b64encode(b"other bytes").decode()
+        elif fault == "changed_payload":
+            wire["structuredContent"]["error"] = "changed refusal"
         return wire
 
     monkeypatch.setattr(http_mcp_server, "mcp_result", alter)
@@ -616,19 +635,92 @@ def test_business_refusal_requires_complete_delivery(bridge_run, monkeypatch, fa
         [{"calls": [call("act"), call("act")]}],
         toolkit=RecordingToolkit(
             action=ToolResult(
-                data=data, images=[stream.getvalue()] if fault == "image" else []
+                data=data,
+                images=[stream.getvalue()]
+                if fault in ("missing_image", "changed_image", "changed_payload")
+                else [],
             )
         ),
     )
     run.prompt()
     assert run.idle()["stopReason"] == "tool_transport_error"
-    if fault in ("image", "truncated"):
+    if fault == "truncated":
         assert run.boundary.result_delivery_failed
         assert run.boundary.stopped.is_set()
         with pytest.raises(RuntimeError):
             run.boundary.resume_calls()
         assert run.boundary.execute_tool("act", {}).is_error
     assert run.toolkit.calls == ["act"]
+
+
+@pytest.mark.parametrize("fault", [None, "imageReadFailure", "loseRefusalText"])
+def test_stateful_refusal_delivers_action_observation(bridge_run, tmp_path, fault):
+    image = io.BytesIO()
+    Image.new("RGB", (16, 12), "blue").save(image, format="PNG")
+    calls = []
+
+    class CameraToolkit(Toolkit):
+        @tool
+        def reset(self) -> ToolResult:
+            """Reset the environment within the current quota."""
+            calls.append("reset")
+            return ToolResult(data={"error": "Reset quota reached; call finish"})
+
+        @tool(readonly=True)
+        def finish(self) -> ToolResult:
+            """Finish the current task."""
+            calls.append("finish")
+            return ToolResult(data={"_finish": True})
+
+        def get_env_state(self, *, command, result, elapsed_s):
+            assert command == {"action": "reset"}
+            assert result["error"] == "Reset quota reached; call finish"
+            return ToolResult(data={"view": "front"}, images=[image.getvalue()])
+
+    toolkit = CameraToolkit(
+        dashboard_events=NullDashboardEventSink(),
+        state=EnvState(tmp_path),
+        memory=MemoryManager(tmp_path / "memory"),
+    )
+    toolkit.add_tool(toolkit.reset)
+    toolkit.add_tool(toolkit.finish, replace=True)
+    run = bridge_run(
+        [{"calls": [call("reset")]}, {"calls": [call("finish")]}],
+        toolkit=toolkit,
+        model_config={fault: True} if fault else {},
+    )
+    run.prompt()
+    state = run.idle()
+    if fault:
+        assert calls == ["reset"]
+        assert state["stopReason"] == (
+            "image_pipeline_error"
+            if fault == "imageReadFailure"
+            else "tool_transport_error"
+        )
+    else:
+        assert calls == ["reset", "finish"]
+        assert state["stopReason"] == "finish"
+        reply = run.requests()[1]["messages"]
+        assert "Reset quota reached; call finish" in json.dumps(reply)
+        images = [
+            b["attachment"] for m in reply for b in m["content"] if b["type"] == "image"
+        ]
+        assert [(i["width"], i["height"]) for i in images] == [(16, 12)]
+
+
+def test_agent_setup_error_is_terminal_before_first_request(bridge_run, tmp_path):
+    flag = tmp_path / "hide-tool"
+    run = bridge_run(
+        [{"calls": [call("act")]}], model_config={"hideToolPath": str(flag)}
+    )
+    flag.touch()
+    with pytest.raises(JsonRpcError, match="MCP tool disappeared"):
+        run.prompt()
+    state = run.state()
+    assert state["activity"] == "terminal" and state["stopReason"] == "control_error"
+    assert "MCP tool disappeared" in state["startupError"]
+    assert run.requests() == [] and run.toolkit.calls == []
 
 
 def test_missing_tool_and_model_mismatch_fail_before_inference(bridge_run):

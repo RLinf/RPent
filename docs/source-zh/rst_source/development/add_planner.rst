@@ -128,13 +128,51 @@ ACP CLI 适配器
 
 .. _deepseek-runtime-bridge:
 
-使用 DeepSeek Harness 运行时
-----------------------------
+在自定义规划器中使用 DeepSeek Harness
+-------------------------------------
 
-通过 SDK 桥接，可以让 GPT 模型（``openai-codex``）调用 RPent 工具。先按\ :ref:`登录指南 <deepseek-harness-login>` 完成登录，再将登录目录传给 ``rpent/planner/deepseek_config.py`` 中的 ``preflight_configuration``，检查模型。
+DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。本节面向自定义规划器的开发者，使用 ``openai-codex`` 连接 GPT。要让用户通过 CLI 选择这个规划器，还需按上文完成注册。
 
-- 用 ``rpent/planner/deepseek_tools.py`` 中的 ``_ToolBoundary`` 包装机器人的 Toolkit，传入本次会话的工具调用记录路径。再用 ``rpent/planner/utils/http_mcp_server.py`` 中的 ``HttpMcpServer(..., include_structured=True)`` 提供这些工具。模型接收文本和图像，RPent 保留完整结果，据此核对动作和 ``finish``。
-- 为每个会话启动独立的 SDK 运行时，加载 ``rpent/planner/deepseek_bridge.mjs``。将 ``toolLedgerPath`` 设为上一步的记录路径，只启用当前机器人的工具，并将 ``maxParallelToolCalls`` 设为 1。完整配置见 ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py`` 中的 ``BridgeRun``，其中包含运行时补丁、工具名、模型选择和启动检查。
-- 如果无法确认动作是否完成或结果是否送达，适配器应在发起下一个动作前结束会话并清理资源。
+.. _deepseek-harness-login:
 
-``infra-dsh`` 将 SDK 和配套运行时都固定为 ``0.2.1rc2``。两者均随包提供 MIT 许可证，运行时还附有第三方声明 ``THIRD_PARTY_NOTICES.md``。升级时先核对 SDK 配置启用的插件，再运行\ :ref:`离线运行时测试 <deepseek-runtime-tests>`。
+登录并检查模型
+~~~~~~~~~~~~~~
+
+在 RPent 源码目录运行：
+
+.. code-block:: bash
+
+   ./rpent-install.sh install infra-dsh --venv .venv-dsh
+   .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
+
+看到 ``Authorized.`` 后，在 ``.venv-dsh/bin/python`` 中运行下面的例子，检查所选模型和推理等级。它会打印模型名称和支持的输入类型。第一次发送模型请求时，才能确认账号可用。
+
+.. code-block:: python
+
+   from rpent.planner.deepseek_config import preflight_configuration
+
+   config = preflight_configuration(
+       dsh_home="~/.dsh", model="gpt-6.1-sol", reasoning_effort="xhigh"
+   )
+   print(config["model"], config["input_modalities"])
+
+接入机器人工具
+~~~~~~~~~~~~~~
+
+用机器人的工具集和本次会话的输出目录启动 MCP 服务：
+
+.. code-block:: python
+
+   from rpent.planner.deepseek_tools import ToolBoundary
+
+   boundary = ToolBoundary(toolkit, session_dir / "tools.json")
+   server = boundary.mcp_server()
+   url = server.start()
+
+每个会话启动一个独立的运行时。把上例的 ``url`` 作为 MCP 服务地址，服务名填 ``rpent``，再加载 ``rpent/planner/deepseek_bridge.mjs``。
+
+- **核对动作结果。** 将 ``toolLedgerPath`` 指向上例的 ``tools.json``，用它核对调用的是哪个工具、是否报错。另选一个文件作为 ``controlPath``，从中读取会话是否就绪。
+- **发送任务。** 只列出当前机器人的工具，名称形如 ``mcp__rpent__<name>``。将 ``maxParallelToolCalls`` 设为 1，等会话就绪后再发送任务。动作结果或送达情况不明时，停止发送动作。
+- **结束会话。** 关闭运行时，再用 ``server.stop()`` 关闭工具服务。
+
+组件固定使用 SDK 和运行时 ``0.2.1rc2``。升级前请核对启用的插件，并运行\ :ref:`离线测试 <deepseek-runtime-tests>`。两个包均采用 MIT 许可证，运行时的第三方声明见 ``THIRD_PARTY_NOTICES.md``。

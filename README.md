@@ -189,8 +189,6 @@ rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --see
 See the [planner docs](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html) to configure other planners (`api`, `codex`, `gemini_cli`, `opencode`) and model providers.
 For the exploration workflow and local-memory evaluation, see [LIBERO exploration mode](https://rpent.readthedocs.io/en/latest/rst_source/simulators/libero.html#libero-exploration).
 
-DeepSeek Harness supports SDK integrations only. To call RPent tools with a GPT model (`openai-codex`), [sign in to DeepSeek Harness](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#deepseek-harness-login).
-
 ### Interactive CLI mode
 
 With `claude_code`, `codex`, `gemini_cli`, or `opencode`, add `--tui` (`-t`) for terminal interaction. The built-in task is pre-filled at the `you>` prompt; edit it or press Enter to submit. Follow-up messages queue until the current turn completes. Use `/interrupt [message]` to interrupt; an attached message goes ahead of the queue. `/help` lists commands; `/quit` or Ctrl-D ends the session. Requires a TTY. The `api` planner uses a native CLI that runs the preset task first and accepts follow-ups between runs; use `/exit` to close it.

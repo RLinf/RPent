@@ -168,29 +168,62 @@ those tests pass, validate real model connectivity separately.
 
 .. _deepseek-runtime-bridge:
 
-Use the DeepSeek Harness Runtime
---------------------------------
+Use DeepSeek Harness in a Custom Planner
+----------------------------------------
 
-Use the SDK bridge to connect a GPT model (``openai-codex``) to RPent tools.
-:ref:`Sign in to DeepSeek Harness <deepseek-harness-login>` and pass the login
-directory to ``preflight_configuration`` in ``rpent/planner/deepseek_config.py``
-to check the model.
+DeepSeek Harness lets GPT call your robot's RPent tools. If you are building
+a custom planner, use the ``openai-codex`` provider to connect to GPT.
+Register your planner as described above to make it available in the CLI.
 
-- Wrap the robot's Toolkit with ``_ToolBoundary`` from
-  ``rpent/planner/deepseek_tools.py``. Give it a ledger path for this session
-  and expose the wrapper with ``HttpMcpServer(..., include_structured=True)``
-  from ``rpent/planner/utils/http_mcp_server.py``. The model receives text
-  and images. RPent keeps the full result for checking actions and ``finish``.
-- Start a fresh SDK runtime and load ``rpent/planner/deepseek_bridge.mjs``.
-  Set ``toolLedgerPath`` to the same path as the wrapper, enable only the
-  robot's tools and set ``maxParallelToolCalls`` to 1. The ``BridgeRun``
-  test helper in ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``
-  shows the runtime patch, tool names, model selection and startup check.
-- If you cannot confirm an action's outcome or delivery of its result, end
-  the session and clean up before issuing another action.
+.. _deepseek-harness-login:
 
-The ``infra-dsh`` component pins both the SDK and the bundled runtime to
-``0.2.1rc2``. Both ship an MIT license; the runtime includes
-``THIRD_PARTY_NOTICES.md``. Check the SDK profile's plugin list when
-upgrading. Run the :ref:`offline runtime tests <deepseek-runtime-tests>`
-before enabling a different version.
+Sign in and check your model
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Run these commands from your RPent checkout:
+
+.. code-block:: bash
+
+   ./rpent-install.sh install infra-dsh --venv .venv-dsh
+   .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
+
+When you see ``Authorized.``, run this example in ``.venv-dsh/bin/python``
+to check the model and reasoning level. It prints the model name and supported
+input types. Your first model request confirms that your account can use it.
+
+.. code-block:: python
+
+   from rpent.planner.deepseek_config import preflight_configuration
+
+   config = preflight_configuration(
+       dsh_home="~/.dsh", model="gpt-6.1-sol", reasoning_effort="xhigh"
+   )
+   print(config["model"], config["input_modalities"])
+
+Connect your robot's tools
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Start an MCP server with your robot's toolkit and its session output directory:
+
+.. code-block:: python
+
+   from rpent.planner.deepseek_tools import ToolBoundary
+
+   boundary = ToolBoundary(toolkit, session_dir / "tools.json")
+   server = boundary.mcp_server()
+   url = server.start()
+
+Start one runtime per session. Use ``url`` as the MCP server address, name
+the server ``rpent``, and load ``rpent/planner/deepseek_bridge.mjs``.
+
+- **Check what the robot did.** Set ``toolLedgerPath`` to the ``tools.json``
+  file in the example to check which tool ran and whether it returned an error. Use a separate
+  ``controlPath`` file to check whether the session is ready.
+- **Send the task.** List only your robot's tools as ``mcp__rpent__<name>``,
+  set ``maxParallelToolCalls`` to 1, and wait until the session is ready.
+  Stop sending actions if you cannot confirm an outcome or delivery of a result.
+- **End the session.** Close the runtime, then call ``server.stop()`` to close the tool server.
+
+The component pins the SDK and runtime to ``0.2.1rc2``. Before upgrading,
+check the enabled plugins and run the :ref:`offline tests <deepseek-runtime-tests>`.
+Both packages use the MIT license. The runtime includes ``THIRD_PARTY_NOTICES.md``.

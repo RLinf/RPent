@@ -20,20 +20,18 @@ import hashlib
 import json
 import threading
 from pathlib import Path
+from typing import Any
 
 from rpent.evaluation import write_json_atomic
-from rpent.planner.utils.http_mcp_server import mcp_result
+from rpent.planner.utils import http_mcp_server
 from rpent.session import EnvState
-from rpent.tools import ToolResult
-from rpent.tools.toolkit import Toolkit
+from rpent.tools import Tool, Toolkit, ToolResult
 
 
 def _business_error_hash(result: ToolResult) -> str | None:
-    """Return a receipt only when the MCP text carries the whole refusal."""
-    if result.images:
-        return None
+    """Hash the complete refusal text; images are checked separately."""
     try:
-        text = mcp_result(result, include_structured=True)["content"][0]["text"]
+        text = ToolResult(data=http_mcp_server.structured_tool_data(result)).to_text()
         # The runtime delivers MCP errors as text. A truncated block is not JSON.
         json.loads(text)
     except Exception:
@@ -41,14 +39,20 @@ def _business_error_hash(result: ToolResult) -> str | None:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-class _ToolBoundary:
+class ToolBoundary:
     """Serialize MCP calls and latch native completion before returning over HTTP."""
 
-    def __init__(self, toolkit: Toolkit, ledger_path: Path | None = None):
+    def __init__(self, toolkit: Toolkit, ledger_path: Path | None = None) -> None:
+        """Bind one session's toolkit and optional native result ledger.
+
+        Args:
+            toolkit: Robot tools used for this session.
+            ledger_path: File read by the dsh bridge to verify each tool result.
+        """
         self.toolkit = toolkit
         self.stopped = threading.Event()
         self.lock = threading.Lock()
-        self.finish_result: dict | None = None
+        self.finish_result: dict[str, Any] | None = None
         self.completed_calls = 0
         self.execution_uncertain = False
         self.result_delivery_failed = False
@@ -59,10 +63,26 @@ class _ToolBoundary:
         """Expose the native artifact store to MCP trajectory capture."""
         return self.toolkit.state
 
-    def list_tools(self):
+    def list_tools(self) -> tuple[Tool, ...]:
+        """Return the tool declarations exposed to this session."""
         return self.toolkit.list_tools()
 
-    def execute_tool(self, name: str, arguments: dict) -> ToolResult:
+    @staticmethod
+    def encode_result(result: ToolResult) -> dict[str, Any]:
+        """Encode a native result without losing images on a recoverable refusal."""
+        wire = http_mcp_server.mcp_result(result, include_structured=True)
+        if result.is_error and result.images and not result.execution_uncertain:
+            # rc2 turns an MCP isError response into a text-only exception.
+            # Keep the native error in the payload and deliver all camera blocks.
+            wire["isError"] = False
+        return wire
+
+    def mcp_server(self) -> http_mcp_server.HttpMcpServer:
+        """Create the local HTTP server for this runtime; the caller starts and stops it."""
+        return http_mcp_server.HttpMcpServer(self, encode_result=self.encode_result)
+
+    def execute_tool(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+        """Execute a native tool once and record its outcome before replying."""
         with self.lock:
             if self.stopped.is_set() or self.finish_result is not None:
                 return ToolResult(
@@ -106,6 +126,12 @@ class _ToolBoundary:
                             "isError": result.is_error,
                             "executionUncertain": result.execution_uncertain,
                             "canonicalBusinessErrorSha256": business_error_hash,
+                            "businessErrorImageSha256": [
+                                hashlib.sha256(image).hexdigest()
+                                for image in result.images
+                            ]
+                            if business_error_hash and result.images
+                            else None,
                         },
                     )
                 except BaseException:
@@ -115,6 +141,7 @@ class _ToolBoundary:
             return result
 
     def cancel_active_and_wait(self) -> None:
+        """Close admission and wait for the active tool and its result record."""
         self.stopped.set()
         self.toolkit.cancel_active_and_wait()
         # Toolkit cancellation may return before the MCP wrapper records its

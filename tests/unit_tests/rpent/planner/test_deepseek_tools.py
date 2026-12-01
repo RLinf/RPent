@@ -24,7 +24,7 @@ import pytest
 
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
-from rpent.planner.deepseek_tools import _ToolBoundary
+from rpent.planner.deepseek_tools import ToolBoundary
 from rpent.planner.utils.http_mcp_server import mcp_result
 from rpent.tools import Toolkit as NativeToolkit
 from rpent.tools import ToolResult, tool
@@ -50,7 +50,7 @@ class Toolkit:
 
 def test_native_finish_latches_before_later_call():
     toolkit = Toolkit()
-    boundary = _ToolBoundary(toolkit)
+    boundary = ToolBoundary(toolkit)
     assert boundary.execute_tool("finish", {}).data["_finish"]
     assert boundary.execute_tool("move", {}).is_error
     assert toolkit.calls == ["finish"]
@@ -61,7 +61,7 @@ def test_finish_with_a_native_path_can_be_delivered(tmp_path):
     toolkit = Toolkit()
     toolkit.result.data["artifact"] = tmp_path
     ledger = tmp_path / "ledger.json"
-    boundary = _ToolBoundary(toolkit, ledger)
+    boundary = ToolBoundary(toolkit, ledger)
     result = boundary.execute_tool("finish", {})
 
     assert json.loads(ledger.read_text())["seq"] == 1
@@ -76,7 +76,7 @@ def test_finish_with_a_native_path_can_be_delivered(tmp_path):
 def test_ledger_write_failure_seals_tool_admission(tmp_path):
     toolkit = Toolkit()
     toolkit.result = ToolResult(data={"moved": True})
-    boundary = _ToolBoundary(toolkit, tmp_path / "missing" / "ledger.json")
+    boundary = ToolBoundary(toolkit, tmp_path / "missing" / "ledger.json")
 
     with pytest.raises(FileNotFoundError):
         boundary.execute_tool("move", {})
@@ -94,7 +94,7 @@ def test_ledger_write_failure_seals_tool_admission(tmp_path):
 def test_refused_or_unmarked_finish_does_not_conclude(payload):
     toolkit = Toolkit()
     toolkit.result = ToolResult(data=payload)
-    boundary = _ToolBoundary(toolkit)
+    boundary = ToolBoundary(toolkit)
     boundary.execute_tool("finish", {"status": "success"})
     boundary.execute_tool("move", {})
     assert boundary.finish_result is None
@@ -148,15 +148,27 @@ def test_business_refusal_requires_a_complete_canonical_payload(
     elif failure == "serialization":
         toolkit.result.data["code"] = "tool_result_serialization_failed"
     path = tmp_path / "ledger.json"
-    boundary = _ToolBoundary(toolkit, path if with_ledger else None)
+    boundary = ToolBoundary(toolkit, path if with_ledger else None)
     result = boundary.execute_tool("act", {})
     assert result is toolkit.result
+    if failure == "image":
+        legacy = mcp_result(result)
+        encoded = boundary.encode_result(result)
+        assert legacy["isError"] and not encoded["isError"]
+        assert encoded["structuredContent"]["error"] == result.data["error"]
+        assert encoded["content"][1:] == legacy["content"][1:]
     assert boundary.execution_uncertain is (failure == "uncertain")
-    assert boundary.result_delivery_failed is (failure not in (None, "uncertain"))
+    assert boundary.result_delivery_failed is (
+        failure not in (None, "image", "uncertain")
+    )
     if with_ledger:
         ledger = json.loads(path.read_text())
         assert ledger["isError"]
-        if failure is None:
+        if failure == "image":
+            assert ledger["businessErrorImageSha256"] == [
+                hashlib.sha256(b"image").hexdigest()
+            ]
+        if failure in (None, "image"):
             text = mcp_result(result, include_structured=True)["content"][0]["text"]
             assert (
                 ledger["canonicalBusinessErrorSha256"]
@@ -164,7 +176,7 @@ def test_business_refusal_requires_a_complete_canonical_payload(
             )
         else:
             assert ledger["canonicalBusinessErrorSha256"] is None
-    if failure is None:
+    if failure in (None, "image"):
         assert not boundary.stopped.is_set()
         toolkit.result = ToolResult(data={"moved": True})
         assert not boundary.execute_tool("move", {}).is_error
@@ -179,7 +191,7 @@ def test_business_refusal_requires_a_complete_canonical_payload(
 
 def test_cancel_prevents_queued_calls():
     toolkit = Toolkit()
-    boundary = _ToolBoundary(toolkit)
+    boundary = ToolBoundary(toolkit)
     boundary.cancel_active_and_wait()
     assert boundary.execute_tool("move", {}).is_error
     assert toolkit.calls == []
@@ -189,7 +201,7 @@ def test_cancel_prevents_queued_calls():
 def test_uncertain_boundary_never_reopens():
     toolkit = Toolkit()
     toolkit.result = ToolResult(data={"acted": True}, execution_uncertain=True)
-    boundary = _ToolBoundary(toolkit)
+    boundary = ToolBoundary(toolkit)
     boundary.execute_tool("move", {})
     boundary.cancel_active_and_wait()
     with pytest.raises(RuntimeError, match="uncertain"):
@@ -212,7 +224,7 @@ def test_serialization_failure_cannot_reopen_boundary(tmp_path, uncertain_on_err
         return ToolResult(data={"position": float("nan")})
 
     toolkit.add_tool(act)
-    boundary = _ToolBoundary(toolkit)
+    boundary = ToolBoundary(toolkit)
     boundary.execute_tool("act", {})
     assert boundary.stopped.is_set()
     assert not boundary.execution_uncertain

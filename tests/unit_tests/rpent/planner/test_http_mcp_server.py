@@ -31,7 +31,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory.manager import MemoryManager
-from rpent.planner.deepseek_tools import _ToolBoundary
+from rpent.planner.deepseek_tools import ToolBoundary
 from rpent.planner.utils.http_mcp_server import HttpMcpServer, build_mcp_server
 from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient
@@ -248,11 +248,13 @@ def test_mcp_capture_preserves_arguments_feedback_and_environment(
         return ToolResult(data=result, images=[b"png"])
 
     toolkit.add_tool(move)
-    exposed = _ToolBoundary(toolkit) if dsh_boundary else toolkit
+    exposed = ToolBoundary(toolkit) if dsh_boundary else toolkit
 
     async def scenario():
         async with create_connected_server_and_client_session(
-            build_mcp_server(exposed, include_structured=dsh_boundary)
+            build_mcp_server(
+                exposed, encode_result=exposed.encode_result if dsh_boundary else None
+            )
         ) as session:
             result = await session.call_tool(
                 "mcp__rpent__move",

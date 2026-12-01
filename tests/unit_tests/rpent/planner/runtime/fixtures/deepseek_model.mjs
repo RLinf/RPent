@@ -13,10 +13,10 @@
 // limitations under the License.
 
 /** Deterministic model inside the real bundled runtime; no network or login. */
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 
 export const name = 'rpent-test-model';
-export const inject = ['llm', 'attachments', 'agents', 'compaction'];
+export const inject = ['llm', 'attachments', 'agents', 'compaction', 'tools'];
 
 function delay(milliseconds, signal) {
   return new Promise((resolve, reject) => {
@@ -36,6 +36,21 @@ function delay(milliseconds, signal) {
 }
 
 export async function apply(ctx, config) {
+  if (config.hideToolPath) {
+    const get = ctx.tools.get.bind(ctx.tools);
+    ctx.tools.get = name => name === 'mcp__rpent__act' && existsSync(config.hideToolPath)
+      ? undefined : get(name);
+  }
+  if (config.loseRefusalText) {
+    ctx.on('tools/post-execute', async (_exec, result, next) => {
+      if (result.value?.structuredContent?.error) {
+        for (const block of result.content) {
+          if (block.type === 'text') block.text = 'unrelated feedback';
+        }
+      }
+      return next();
+    });
+  }
   if (config.imageStorageFailure) {
     ctx.attachments.saveImages = async () => { throw new Error('Simulated attachment storage failure'); };
   }

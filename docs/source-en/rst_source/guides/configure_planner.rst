@@ -415,21 +415,3 @@ Add a Planner
 -------------
 
 See :doc:`../development/add_planner` for the developer interface to add a backend.
-
-.. _deepseek-harness-login:
-
-Sign in to DeepSeek Harness
----------------------------
-
-DeepSeek Harness supports GPT models through ``openai-codex`` for SDK
-integrations only. For tasks started with ``rpent --planner``, choose one of
-the planners above. To sign in, install the runtime from your RPent checkout:
-
-.. code-block:: bash
-
-   ./rpent-install.sh install infra-dsh --venv .venv-dsh
-   .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
-
-Follow the prompts to sign in with your ChatGPT account. The SDK uses the
-login directory you chose with ``--dsh-home``. To connect robot tools, see
-:ref:`deepseek-runtime-bridge`.

@@ -32,9 +32,10 @@ Run the repository layout check without activating a virtualenv:
 Test the DeepSeek Harness Runtime
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The DeepSeek Harness tests use a local mock model with the pinned runtime to
-check tool results, images, retries, and cleanup. They run on CPU without a
-login. Install the components and run the suite from your RPent checkout:
+The standard ``infra-unit_cpu`` environment skips tests that require DeepSeek Harness.
+Install ``infra-dsh`` to exercise the :ref:`SDK bridge <deepseek-runtime-bridge>`
+with a local mock model. The suite checks tool results, images, retries, and
+process cleanup on CPU. Run these commands from your RPent checkout:
 
 .. code-block:: bash
 
