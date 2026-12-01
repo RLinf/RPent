@@ -90,6 +90,21 @@ def test_ledger_write_failure_seals_tool_admission(tmp_path):
     assert toolkit.calls == ["move"]
 
 
+def test_nonfinite_native_success_stops_when_mcp_encodes_the_response():
+    toolkit = Toolkit()
+    toolkit.result = ToolResult(data={"position": float("nan")})
+    boundary = ToolBoundary(toolkit)
+    result = boundary.execute_tool("move", {})
+    with pytest.raises(ValueError, match="Out of range float"):
+        boundary.encode_result(result)
+    assert boundary.result_delivery_failed and boundary.stopped.is_set()
+    assert not boundary.execution_uncertain
+    with pytest.raises(RuntimeError):
+        boundary.resume_calls()
+    assert boundary.execute_tool("move", {}).is_error
+    assert toolkit.calls == ["move"]
+
+
 @pytest.mark.parametrize("payload", [{"error": "refused"}, {"status": "success"}])
 def test_refused_or_unmarked_finish_does_not_conclude(payload):
     toolkit = Toolkit()
@@ -138,7 +153,9 @@ def test_business_refusal_requires_a_complete_canonical_payload(
     toolkit = Toolkit()
     toolkit.result = ToolResult(
         data={"error": "business refusal", "position": [-0.0]},
-        images=[b"image"] if failure == "image" else [],
+        images=[b"image"]
+        if failure in ("image", "truncated", "serialization", "uncertain")
+        else [],
         execution_uncertain=failure == "uncertain",
     )
     if failure == "nonfinite":
@@ -151,6 +168,8 @@ def test_business_refusal_requires_a_complete_canonical_payload(
     boundary = ToolBoundary(toolkit, path if with_ledger else None)
     result = boundary.execute_tool("act", {})
     assert result is toolkit.result
+    if failure in ("truncated", "serialization", "uncertain"):
+        assert boundary.encode_result(result)["isError"]
     if failure == "image":
         legacy = mcp_result(result)
         encoded = boundary.encode_result(result)

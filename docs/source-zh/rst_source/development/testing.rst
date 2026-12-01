@@ -29,7 +29,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 测试 DeepSeek Harness 运行时
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-只安装 ``infra-unit_cpu`` 时，会跳过依赖 DeepSeek Harness 的测试。要测试\ :ref:`SDK 桥接 <deepseek-runtime-bridge>`，请在 RPent 源码目录安装 ``infra-dsh`` 并运行以下命令。测试在 CPU 上使用本地模拟模型，检查工具结果、图像、重试和进程清理。
+只安装 ``infra-unit_cpu`` 时，会跳过依赖 DeepSeek Harness 的测试。要测试 :ref:`SDK 桥接 <deepseek-runtime-bridge>`，请在 RPent 源码目录安装 ``infra-dsh`` 和测试工具 ``infra-dev``，再运行测试。测试在 CPU 上使用本地模拟模型，检查工具结果、图像、重试和进程清理。
 
 .. code-block:: bash
 

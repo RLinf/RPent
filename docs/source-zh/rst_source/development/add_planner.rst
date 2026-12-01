@@ -131,7 +131,7 @@ ACP CLI 适配器
 在自定义规划器中使用 DeepSeek Harness
 -------------------------------------
 
-DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。本节面向自定义规划器的开发者，使用 ``openai-codex`` 连接 GPT。要让用户通过 CLI 选择这个规划器，还需按上文完成注册。
+DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发自定义规划器时，你可以通过 ``openai-codex`` 连接 GPT。按上文注册后，用户就能在 CLI 中选择你的规划器。
 
 .. _deepseek-harness-login:
 
@@ -145,7 +145,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。本节面向自
    ./rpent-install.sh install infra-dsh --venv .venv-dsh
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
-看到 ``Authorized.`` 后，在 ``.venv-dsh/bin/python`` 中运行下面的例子，检查所选模型和推理等级。它会打印模型名称和支持的输入类型。第一次发送模型请求时，才能确认账号可用。
+看到 ``Authorized.`` 后，在 ``.venv-dsh/bin/python`` 中运行下面的例子，检查所选模型和推理强度。它会打印模型名称和支持的输入类型。第一次发送模型请求时，才能确认账号可用。
 
 .. code-block:: python
 
@@ -159,7 +159,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。本节面向自
 接入机器人工具
 ~~~~~~~~~~~~~~
 
-用机器人的工具集和本次会话的输出目录启动 MCP 服务：
+下面是适配器的写法示例。把机器人的工具包和本次会话的输出目录传进来，即可启动 MCP 服务：
 
 .. code-block:: python
 
@@ -169,10 +169,20 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。本节面向自
    server = boundary.mcp_server()
    url = server.start()
 
-每个会话启动一个独立的运行时。把上例的 ``url`` 作为 MCP 服务地址，服务名填 ``rpent``，再加载 ``rpent/planner/deepseek_bridge.mjs``。
+每个会话单独启动一个运行时，等工具就绪后再发送任务。如果无法确认动作结果或结果是否送达，应停止发送动作。退出时关闭运行时，再用 ``server.stop()`` 关闭工具服务。
 
-- **核对动作结果。** 将 ``toolLedgerPath`` 指向上例的 ``tools.json``，用它核对调用的是哪个工具、是否报错。另选一个文件作为 ``controlPath``，从中读取会话是否就绪。
-- **发送任务。** 只列出当前机器人的工具，名称形如 ``mcp__rpent__<name>``。将 ``maxParallelToolCalls`` 设为 1，等会话就绪后再发送任务。动作结果或送达情况不明时，停止发送动作。
-- **结束会话。** 关闭运行时，再用 ``server.stop()`` 关闭工具服务。
+.. dropdown:: 适配器开发者使用的 SDK 配置
 
-组件固定使用 SDK 和运行时 ``0.2.1rc2``。升级前请核对启用的插件，并运行\ :ref:`离线测试 <deepseek-runtime-tests>`。两个包均采用 MIT 许可证，运行时的第三方声明见 ``THIRD_PARTY_NOTICES.md``。
+   使用 ``@deepseek-ai/dsh-mcp-client`` 连接上例的 ``url``，服务名填 ``rpent``，传输方式选 ``streamable-http``。加载 ``rpent/planner/deepseek_bridge.mjs`` 时，需要设置以下参数：
+
+   - 在 ``toolNames`` 中按 ``mcp__rpent__<name>`` 列出机器人的工具。在 ``agent-loop`` 上将 ``maxParallelToolCalls`` 设为 1。
+   - 用 ``systemPrompt`` 提供任务指令，用 ``maxSteps`` 设置步数上限（正整数）。在 ``expectedSelection`` 中填写已选的 ``provider``、``model`` 和 ``reasoningEffort``，提供方填 ``openai-codex``，并在 ``llm-pi-ai`` 中启用该提供方。
+   - 将 ``toolLedgerPath`` 指向上例的 ``tools.json``，另用一个 ``controlPath`` 文件记录会话状态。将 ``rpentBridgeReady`` 加入 ``sdk-jsonrpc-server`` 的依赖，让它等工具就绪后再启动。
+
+   完整示例见 ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``。按\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 安装后，下面的命令会用本地模拟模型检查工具和图片是否送达：
+
+   .. code-block:: bash
+
+      .venv-dsh/bin/python -m pytest -q tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py -k prompt_allowlist_and_image_geometry
+
+SDK 和运行时均固定为 ``0.2.1rc2``。升级前请运行\ :ref:`离线测试 <deepseek-runtime-tests>`，其中 ``test_deepseek_plugin_inventory.py`` 会检查启用的插件。两个包均采用 MIT 许可证，运行时的第三方声明见 ``THIRD_PARTY_NOTICES.md``。

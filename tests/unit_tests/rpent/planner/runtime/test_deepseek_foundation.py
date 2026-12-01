@@ -47,6 +47,14 @@ SELECTION = {
     "reasoningEffort": "xhigh",
 }
 PROMPT = "Literal {{RPent}} system policy."
+RETRY_POLICY = {
+    "mode": "normal",
+    "maxRetries": 1,
+    "retryableCodes": ["RATE_LIMIT"],
+    "initialDelayMs": 10,
+    "maxDelayMs": 100,
+    "jitterRatio": 0,
+}
 
 
 def call(name):
@@ -736,23 +744,29 @@ def test_missing_tool_and_model_mismatch_fail_before_inference(bridge_run):
     assert run.requests() == [] and run.toolkit.calls == []
 
 
-@pytest.mark.parametrize("failure", [None, "summary_error", "wrong_model"])
+@pytest.mark.parametrize(
+    "failure", [None, "summary_error", "rate_limit", "wrong_model"]
+)
 def test_compaction_preserves_identity_policy_and_blocks_failed_summary(
     bridge_run, failure
 ):
+    summary = {
+        "text": "Preserve the original task and completed action record.",
+        "purpose": "compaction",
+    }
+    if failure == "summary_error":
+        summary = {"error": "Summary failed"}
+    elif failure == "rate_limit":
+        summary = {"failure": {"code": "RATE_LIMIT", "message": "temporary refusal"}}
     run = bridge_run(
         [
             {"text": "First answer", "purpose": "root"},
-            {"error": "Summary failed"}
-            if failure == "summary_error"
-            else {
-                "text": "Preserve the original task and completed action record.",
-                "purpose": "compaction",
-            },
+            summary,
             {"calls": [call("finish")], "purpose": "root"},
         ],
         compact=True,
         summary_model="wrong-model" if failure == "wrong_model" else None,
+        model_config={"retryPolicy": RETRY_POLICY},
     )
     run.prompt("Original task history. " * 600)
     eventually(lambda: run.compaction_path.exists(), bool)
@@ -765,6 +779,18 @@ def test_compaction_preserves_identity_policy_and_blocks_failed_summary(
         run.idle()
         assert run.toolkit.calls == []
         assert len(run.requests()) == (1 if failure == "wrong_model" else 2)
+        if failure == "rate_limit":
+            # rc2 retries agent requests, not compaction-basic's direct stream.
+            assert state["compactions"][-1]["type"] == "compaction/end"
+            assert state["compactions"][-1]["failed"]
+            attempt = state["llmRequests"][-1]
+            assert (
+                attempt["purpose"] == "compaction"
+                and attempt["error"]["code"] == "RATE_LIMIT"
+            )
+            assert attempt["usage"] is None and attempt["providerAttempts"] is None
+            assert not any(e["type"].startswith("llm/retry") for e in run.drain())
+            assert state["steps"] == 1
     else:
         run.prompt("Finish using the existing record")
         state = run.idle()
@@ -797,6 +823,11 @@ def test_lost_native_response_seals_admission_and_retains_finish(
     assert run.idle()["stopReason"] == "tool_transport_error"
     assert run.toolkit.calls == [first] and len(run.requests()) == 1
     assert bool(run.boundary.finish_result) == accepted_finish
+    assert run.boundary.result_delivery_failed and run.boundary.stopped.is_set()
+    with pytest.raises(RuntimeError):
+        run.boundary.resume_calls()
+    assert run.boundary.execute_tool("act", {}).is_error
+    assert run.toolkit.calls == [first]
 
 
 def test_unknown_tool_has_no_native_effect(bridge_run):
@@ -822,21 +853,13 @@ def test_close_during_inference_reaps_owned_runtime_without_actions(bridge_run):
 
 
 def test_retry_preserves_root_step_budget_and_observed_attempts(bridge_run):
-    policy = {
-        "mode": "normal",
-        "maxRetries": 1,
-        "retryableCodes": ["RATE_LIMIT"],
-        "initialDelayMs": 10,
-        "maxDelayMs": 100,
-        "jitterRatio": 0,
-    }
     run = bridge_run(
         [
             {"failure": {"code": "RATE_LIMIT", "message": "temporary refusal"}},
             {"calls": [call("finish")]},
         ],
         max_steps=1,
-        model_config={"retryPolicy": policy},
+        model_config={"retryPolicy": RETRY_POLICY},
     )
     run.prompt()
     state = run.idle()
@@ -849,7 +872,10 @@ def test_retry_preserves_root_step_budget_and_observed_attempts(bridge_run):
     assert run.toolkit.calls == ["finish"]
 
 
-def test_automatic_compaction_retains_tool_pairing_without_repeating_action(bridge_run):
+@pytest.mark.parametrize("rate_limited", [False, True])
+def test_automatic_compaction_retains_tool_pairing_without_repeating_action(
+    bridge_run, rate_limited
+):
     class HistoryToolkit(RecordingToolkit):
         @tool(readonly=True)
         def observe(self) -> ToolResult:
@@ -865,7 +891,9 @@ def test_automatic_compaction_retains_tool_pairing_without_repeating_action(brid
                 "text": "Action recorded.",
                 "usage": {"inputTokens": 8100, "outputTokens": 7, "totalTokens": 8107},
             },
-            {
+            {"failure": {"code": "RATE_LIMIT", "message": "temporary refusal"}}
+            if rate_limited
+            else {
                 "text": "Act completed and observe confirmed it. Do not repeat act; finish next.",
                 "purpose": "compaction",
             },
@@ -874,12 +902,20 @@ def test_automatic_compaction_retains_tool_pairing_without_repeating_action(brid
         toolkit=HistoryToolkit(),
         auto_compact=True,
         max_tokens=8192,
-        model_config={"contextWindow": 16384},
+        model_config={"contextWindow": 16384, "retryPolicy": RETRY_POLICY},
     )
     run.prompt()
     run.idle()
     run.prompt("Finish using the recorded action; do not repeat it")
     state = run.idle()
+    if rate_limited:
+        assert state["stopReason"] == "compaction_error", state
+        assert run.toolkit.calls == ["act", "observe"]
+        assert len(run.requests()) == 3
+        assert state["compactions"][-1]["failed"]
+        assert state["llmRequests"][-1]["error"]["code"] == "RATE_LIMIT"
+        assert state["llmRequests"][-1]["usage"] is None
+        return
     assert state["stopReason"] == "finish", state
     assert run.toolkit.calls == ["act", "observe", "finish"]
     assert (

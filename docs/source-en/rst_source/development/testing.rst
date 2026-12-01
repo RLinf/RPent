@@ -33,7 +33,7 @@ Test the DeepSeek Harness Runtime
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The standard ``infra-unit_cpu`` environment skips tests that require DeepSeek Harness.
-Install ``infra-dsh`` to exercise the :ref:`SDK bridge <deepseek-runtime-bridge>`
+Install ``infra-dsh`` and the ``infra-dev`` test tools to exercise the :ref:`SDK bridge <deepseek-runtime-bridge>`
 with a local mock model. The suite checks tool results, images, retries, and
 process cleanup on CPU. Run these commands from your RPent checkout:
 

@@ -67,15 +67,27 @@ class ToolBoundary:
         """Return the tool declarations exposed to this session."""
         return self.toolkit.list_tools()
 
-    @staticmethod
-    def encode_result(result: ToolResult) -> dict[str, Any]:
-        """Encode a native result without losing images on a recoverable refusal."""
-        wire = http_mcp_server.mcp_result(result, include_structured=True)
-        if result.is_error and result.images and not result.execution_uncertain:
-            # rc2 turns an MCP isError response into a text-only exception.
-            # Keep the native error in the payload and deliver all camera blocks.
-            wire["isError"] = False
-        return wire
+    def encode_result(self, result: ToolResult) -> dict[str, Any]:
+        """Encode a tool response and close admission if it cannot be delivered."""
+        with self.lock:
+            try:
+                wire = http_mcp_server.mcp_result(result, include_structured=True)
+            except BaseException:
+                self.result_delivery_failed = True
+                self.stopped.set()
+                raise
+            if (
+                result.is_error
+                and result.images
+                and not result.execution_uncertain
+                and not self.result_delivery_failed
+                and result.data.get("code") != "tool_result_serialization_failed"
+                and _business_error_hash(result) is not None
+            ):
+                # rc2 turns MCP errors into text-only exceptions. An intact
+                # refusal can travel with its observation as an ordinary value.
+                wire["isError"] = False
+            return wire
 
     def mcp_server(self) -> http_mcp_server.HttpMcpServer:
         """Create the local HTTP server for this runtime; the caller starts and stops it."""

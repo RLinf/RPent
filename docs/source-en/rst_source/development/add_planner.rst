@@ -177,7 +177,7 @@ Register your planner as described above to make it available in the CLI.
 
 .. _deepseek-harness-login:
 
-Sign in and check your model
+Sign In and Check Your Model
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Run these commands from your RPent checkout:
@@ -188,7 +188,7 @@ Run these commands from your RPent checkout:
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
 When you see ``Authorized.``, run this example in ``.venv-dsh/bin/python``
-to check the model and reasoning level. It prints the model name and supported
+to check the model and reasoning effort. It prints the model name and supported
 input types. Your first model request confirms that your account can use it.
 
 .. code-block:: python
@@ -200,10 +200,11 @@ input types. Your first model request confirms that your account can use it.
    )
    print(config["model"], config["input_modalities"])
 
-Connect your robot's tools
+Connect Your Robot's Tools
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Start an MCP server with your robot's toolkit and its session output directory:
+In this adapter sketch, supply your robot's toolkit and the path to the
+session output directory to start an MCP server:
 
 .. code-block:: python
 
@@ -213,17 +214,36 @@ Start an MCP server with your robot's toolkit and its session output directory:
    server = boundary.mcp_server()
    url = server.start()
 
-Start one runtime per session. Use ``url`` as the MCP server address, name
-the server ``rpent``, and load ``rpent/planner/deepseek_bridge.mjs``.
+Start a fresh runtime for each session. Send the task once its tools are
+ready. If you cannot confirm an action's outcome or delivery of its result,
+stop sending actions. On exit, close the runtime and call ``server.stop()``.
 
-- **Check what the robot did.** Set ``toolLedgerPath`` to the ``tools.json``
-  file in the example to check which tool ran and whether it returned an error. Use a separate
-  ``controlPath`` file to check whether the session is ready.
-- **Send the task.** List only your robot's tools as ``mcp__rpent__<name>``,
-  set ``maxParallelToolCalls`` to 1, and wait until the session is ready.
-  Stop sending actions if you cannot confirm an outcome or delivery of a result.
-- **End the session.** Close the runtime, then call ``server.stop()`` to close the tool server.
+.. dropdown:: SDK settings for adapter developers
 
-The component pins the SDK and runtime to ``0.2.1rc2``. Before upgrading,
-check the enabled plugins and run the :ref:`offline tests <deepseek-runtime-tests>`.
-Both packages use the MIT license. The runtime includes ``THIRD_PARTY_NOTICES.md``.
+   Use ``@deepseek-ai/dsh-mcp-client`` for the server named ``rpent`` at
+   ``url`` with the ``streamable-http`` transport. Load
+   ``rpent/planner/deepseek_bridge.mjs`` with these settings:
+
+   - ``toolNames`` lists your robot's tools as ``mcp__rpent__<name>``.
+     Set ``maxParallelToolCalls`` to 1 on ``agent-loop``.
+   - ``systemPrompt`` supplies the task instructions and ``maxSteps`` is
+     the positive step limit. Set ``expectedSelection`` to the
+     ``provider`` (``openai-codex``), ``model`` and ``reasoningEffort`` you
+     selected. Enable that provider in ``llm-pi-ai``.
+   - Point ``toolLedgerPath`` to the example's ``tools.json``. Use a
+     separate ``controlPath`` file for session status. Add ``rpentBridgeReady``
+     to the injections on ``sdk-jsonrpc-server`` so it waits for the tools.
+
+   For a complete working setup, see
+   ``tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py``.
+   After following the :ref:`offline test setup <deepseek-runtime-tests>`,
+   run its tool and image example with a local model:
+
+   .. code-block:: bash
+
+      .venv-dsh/bin/python -m pytest -q tests/unit_tests/rpent/planner/runtime/test_deepseek_foundation.py -k prompt_allowlist_and_image_geometry
+
+The SDK and runtime are pinned to ``0.2.1rc2``. Before upgrading, run the
+:ref:`offline tests <deepseek-runtime-tests>`, including
+``test_deepseek_plugin_inventory.py`` for the list of enabled plugins. Both
+packages use the MIT license. The runtime includes ``THIRD_PARTY_NOTICES.md``.
