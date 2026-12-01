@@ -1136,22 +1136,18 @@ class DashboardState:
             return receipt
 
     def mark_message_failed(
-        self,
-        message_id: str,
-        error: str,
+        self, message_id: str, error: str, *, delivery_unknown: bool = False
     ) -> DashboardMessage:
-        """Record one failed query without retrying it."""
-        error_text = str(error)
+        """Record the failure and close unsafe input before publishing it."""
         with self._condition:
             message = self._message_locked(message_id)
-            if message.status in {"failed", "sent", "unsent", "withdrawn"}:
-                return replace(message)
-            message = self._transition_sending_message_locked(
-                message_id,
-                status="failed",
-                error=error_text,
-            )
-            self._interaction_changed_locked()
+            if message.status not in {"failed", "sent", "unsent", "withdrawn"}:
+                message = self._transition_sending_message_locked(
+                    message_id, status="failed", error=error
+                )
+                self._interaction_changed_locked()
+            if delivery_unknown and message.status != "withdrawn":
+                self.fail_session(error)
             return replace(message)
 
     def mark_message_unsent(self, message_id: str) -> DashboardMessage:

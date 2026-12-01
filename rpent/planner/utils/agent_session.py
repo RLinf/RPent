@@ -139,11 +139,6 @@ class TerminalInteraction:
         message.status = "sending"
         return message
 
-    def mark_message_sent(self, message_id: str) -> DashboardMessage:
-        message = self._messages[message_id]
-        message.status, message.error = "sent", None
-        return message
-
     def reconcile_consumed_message(
         self, message_id: str, *, turn_active: bool = True
     ) -> MessageConsumption | None:
@@ -154,12 +149,15 @@ class TerminalInteraction:
             self.set_planner_activity("busy")
         return receipt
 
-    def mark_message_failed(self, message_id: str, error: str) -> DashboardMessage:
+    def mark_message_failed(
+        self, message_id: str, error: str, *, delivery_unknown: bool = False
+    ) -> DashboardMessage:
         message = self._messages[message_id]
-        if message.status in {"failed", "sent", "unsent", "withdrawn"}:
-            return message
-        message.status, message.error = "failed", error
-        logger.error("Message was not sent: %s", error)
+        if message.status not in {"failed", "sent", "unsent", "withdrawn"}:
+            message.status, message.error = "failed", error
+            logger.error("%s", error)
+        if delivery_unknown and message.status != "withdrawn":
+            self.seal_interaction()
         return message
 
     def mark_message_unsent(self, message_id: str) -> DashboardMessage:

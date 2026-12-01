@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from rpent.dashboard.interaction import (
     DashboardInteractionPort,
     DashboardMessage,
+    MessageSubmissionRejected,
     PlannerSessionDriver,
 )
 from rpent.planner.base import _wait_for_cleanup, cancel_and_wait
@@ -58,8 +59,6 @@ class PlannerInteractionControl:
         self._queued_completions: dict[str, int] = {}
         self._lock = asyncio.Lock()
         self._outstanding_completions = 0
-        # Only failed idle submissions can prove a previously uncounted turn.
-        self._unconfirmed_turns: set[str] = set()
         self._submitting_id: str | None = None
         self._interrupting = False
 
@@ -87,23 +86,17 @@ class PlannerInteractionControl:
                 version,
             )
 
-    def _retire_turns(self, count: int) -> None:
-        if count > self._outstanding_completions and len(self._unconfirmed_turns) == 1:
-            # The only possible producer already completed before its receipt.
-            self._unconfirmed_turns.clear()
-        self._outstanding_completions = max(0, self._outstanding_completions - count)
-
     async def complete(
         self, driver: PlannerSessionDriver, *, wait_for_interrupt: bool = False
     ) -> None:
         """Record one completed backend request and flush queued input."""
         if self._interrupting and not wait_for_interrupt:
-            self._retire_turns(1)
+            self._outstanding_completions = max(0, self._outstanding_completions - 1)
             return
         async with self._lock:
             if self._interaction.planner_activity == "ended":
                 return
-            self._retire_turns(1)
+            self._outstanding_completions = max(0, self._outstanding_completions - 1)
             activity = (
                 "busy"
                 if self._outstanding_completions or self._submission_paused
@@ -120,26 +113,18 @@ class PlannerInteractionControl:
 
     def end(self) -> None:
         """Seal the interaction and preserve unfinished messages as unsent."""
-        self._unconfirmed_turns.clear()
         self._interaction.seal_interaction()
 
     def message_started(self, message_id: str, text: str) -> None:
         """Acknowledge one deferred submission when execution starts."""
         self._queued_completions.pop(message_id, None)
-        new_turn = message_id in self._unconfirmed_turns
         receipt = self._interaction.reconcile_consumed_message(
             message_id,
-            turn_active=bool(
-                self._outstanding_completions
-                or self._submitting_id == message_id
-                or new_turn
+            turn_active=(
+                self._outstanding_completions > 0 or self._submitting_id == message_id
             ),
         )
         if receipt is not None:
-            if new_turn:
-                self._unconfirmed_turns.remove(message_id)
-                if self._interaction.planner_activity != "ended":
-                    self._outstanding_completions += 1
             self._emit_user(receipt.text)
 
     def message_discarded(self, message_id: str) -> None:
@@ -182,7 +167,9 @@ class PlannerInteractionControl:
                     if self._interaction.planner_activity == "ended":
                         return
                     self._resume_calls()
-                    self._retire_turns(completed)
+                    self._outstanding_completions = max(
+                        0, self._outstanding_completions - completed
+                    )
                 except Exception as exc:
                     if self._interaction.planner_activity == "ended":
                         return
@@ -252,23 +239,23 @@ class PlannerInteractionControl:
             if self._withdraw:
                 self._queued_completions[message.message_id] = 0
             self._submitting_id = message.message_id
-            submitted_from_idle = not self._outstanding_completions
             try:
                 added_completions = await driver.submit(message)
             except Exception as exc:
                 self._queued_completions.pop(message.message_id, None)
                 if self._interaction.planner_activity == "ended":
                     return
-                recorded = self._interaction.mark_message_failed(
-                    message.message_id,
-                    _exception_text(exc),
+                rejected = isinstance(exc, MessageSubmissionRejected)
+                reason = (
+                    str(exc)
+                    if rejected
+                    else "RPent could not confirm whether the planner started a turn. This session has stopped."
                 )
-                if submitted_from_idle:
-                    if recorded.status == "sent":
-                        # The driver confirmed consumption before submit raised.
-                        self._outstanding_completions += 1
-                    elif recorded.status in {"failed", "unsent"}:
-                        self._unconfirmed_turns.add(message.message_id)
+                self._interaction.mark_message_failed(
+                    message.message_id, reason, delivery_unknown=not rejected
+                )
+                if not rejected and self._interaction.planner_activity == "ended":
+                    raise RuntimeError(f"{reason} {_exception_text(exc)}") from exc
             else:
                 if not self._defer_message_ack:
                     self.message_started(message.message_id, message.text)

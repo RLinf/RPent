@@ -39,7 +39,11 @@ from rpent.dashboard.events import (
     TranscriptEvent,
     UsageEvent,
 )
-from rpent.dashboard.interaction import DashboardInteractionPort, DashboardMessage
+from rpent.dashboard.interaction import (
+    DashboardInteractionPort,
+    DashboardMessage,
+    MessageSubmissionRejected,
+)
 from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner.base import (
     REASONING_EFFORTS,
@@ -47,6 +51,7 @@ from rpent.planner.base import (
     PlannerResult,
     strip_mcp_prefix,
 )
+from rpent.planner.check import redact_secrets
 from rpent.planner.utils.agent_runtime import (
     AgentArtifacts,
     agent_environment,
@@ -283,13 +288,22 @@ class _CodexSession:
 
     async def submit(self, message: DashboardMessage) -> int:
         """Start a queued turn in the same conversation."""
-        return await self._submit_text(message.text)
+        try:
+            return await self._submit_text(message.text)
+        except (
+            openai_codex.InvalidRequestError,
+            openai_codex.InvalidParamsError,
+            openai_codex.MethodNotFoundError,
+        ) as exc:
+            raise MessageSubmissionRejected(redact_secrets(exc.message)) from exc
 
     async def _submit_text(self, text: str) -> int:
         if self._closing or self._thread is None:
-            raise RuntimeError("Codex conversation is closed")
+            raise MessageSubmissionRejected("Codex conversation is closed")
         if self._turn is not None:
-            raise RuntimeError("Cannot submit while a Codex turn is active")
+            raise MessageSubmissionRejected(
+                "Cannot submit while a Codex turn is active"
+            )
         self._turn = await self._thread.turn(text, **self._turn_options)
         self._interrupt_response = None
         self.stop_reason = None

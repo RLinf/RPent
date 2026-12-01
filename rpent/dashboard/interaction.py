@@ -77,6 +77,10 @@ class MessageConsumption:
     text: str
 
 
+class MessageSubmissionRejected(RuntimeError):
+    """The driver confirmed that it did not accept this input."""
+
+
 class PlannerSessionDriver(Protocol):
     """Backend operations used by the Dashboard planner control.
 
@@ -90,9 +94,8 @@ class PlannerSessionDriver(Protocol):
         Steering an active turn may return zero. With deferred acknowledgement,
         the driver reports when the message starts or is discarded through
         ``PlannerInteractionControl``; returning only confirms acceptance.
-        A receipt after a lost response can confirm a new turn submitted from
-        idle, or input steering an active turn. If the driver cannot establish
-        which turn consumed the input or completed, it must end the session.
+        Raise MessageSubmissionRejected only for a confirmed rejection. A lost
+        response leaves the turn state unknown and ends the interaction.
         """
         ...
 
@@ -135,10 +138,6 @@ class DashboardInteractionPort(Protocol):
         """Claim the next pending message, if task replacement is not pending."""
         ...
 
-    def mark_message_sent(self, message_id: str) -> DashboardMessage:
-        """Commit one successfully submitted message."""
-        ...
-
     def reconcile_consumed_message(
         self, message_id: str, *, turn_active: bool = True
     ) -> MessageConsumption | None:
@@ -149,8 +148,10 @@ class DashboardInteractionPort(Protocol):
         self,
         message_id: str,
         error: str,
+        *,
+        delivery_unknown: bool = False,
     ) -> DashboardMessage:
-        """Record one failed message submission."""
+        """Record a rejection, or stop the session if delivery is unknown."""
         ...
 
     def mark_message_unsent(self, message_id: str) -> DashboardMessage:

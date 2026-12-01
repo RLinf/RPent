@@ -25,6 +25,7 @@ from rpent.dashboard.interaction import (
     DashboardMessageConflictError,
     InteractionUnavailableError,
     MessageConsumption,
+    MessageSubmissionRejected,
     UnknownDashboardMessageError,
 )
 from rpent.dashboard.planner_control import PlannerInteractionControl
@@ -124,15 +125,13 @@ class FakeInteraction:
                 return replace(message)
         return None
 
-    def mark_message_sent(self, message_id: str) -> DashboardMessage:
-        return self._transition(message_id, "sent")
-
     def mark_message_failed(
-        self,
-        message_id: str,
-        error: str,
+        self, message_id: str, error: str, *, delivery_unknown: bool = False
     ) -> DashboardMessage:
-        return self._transition(message_id, "failed", error)
+        message = self._transition(message_id, "failed", error)
+        if delivery_unknown:
+            self.seal_interaction()
+        return message
 
     def mark_message_unsent(self, message_id: str) -> DashboardMessage:
         return self._transition(message_id, "unsent")
@@ -297,43 +296,21 @@ def test_terminal_consumption_is_confirmed_once_despite_late_delivery_errors():
         reader = asyncio.create_task(terminal.read_input())
         try:
             await queue_line("inspect the scene")
-            await control.complete(driver)
+            with pytest.raises(RuntimeError, match="submit acknowledgement lost"):
+                await control.complete(driver)
             (message,) = queued
-            assert terminal.planner_activity == "idle"
-            control.message_discarded(message.message_id)
+            assert terminal.planner_activity == "ended"
+            assert message.status == "failed"
+            original_error = message.error
             control.message_discarded(message.message_id)
             terminal.mark_message_failed(message.message_id, "duplicate error")
-            assert (message.status, message.error) == (
-                "failed",
-                "OSError: submit acknowledgement lost",
-            )
+            assert message.error == original_error
             assert shown == []
-            await queue_line("move the cup")
-            version = terminal.interaction_version
             control.message_started(message.message_id, message.text)
             control.message_started(message.message_id, message.text)
-            control.message_discarded(message.message_id)
-            terminal.mark_message_failed(message.message_id, "late driver error")
-            await control._process(driver)
-            assert queued == [message]
-            assert (terminal.planner_activity, terminal.interaction_version) == (
-                "busy",
-                version + 1,
-            )
             assert (message.status, message.error) == ("sent", None)
+            assert terminal.planner_activity == "ended"
             assert shown == ["inspect the scene"]
-
-            await control.complete(driver)
-            assert [m.text for m in queued] == ["inspect the scene", "move the cup"]
-            control.end()
-            version = terminal.interaction_version
-            control.message_started(queued[1].message_id, queued[1].text)
-            control.message_started(queued[1].message_id, queued[1].text)
-            assert (terminal.planner_activity, terminal.interaction_version) == (
-                "ended",
-                version,
-            )
-            assert shown == ["inspect the scene", "move the cup"]
         finally:
             control.end()
             await reader
@@ -421,22 +398,30 @@ def test_completion_flushes_pending_messages_and_acknowledges_each() -> None:
     ]
 
 
-def test_failed_submission_is_recorded_and_control_recovers_to_idle() -> None:
+def test_confirmed_rejection_is_recorded_and_the_next_submission_can_run() -> None:
     interaction = FakeInteraction()
     interaction.submit("bad", "cannot send")
     events: list[str] = []
     control = make_control(interaction, events)
-    driver = FakeDriver(events, submit_error=RuntimeError("backend unavailable"))
+    driver = FakeDriver(
+        events, submit_error=MessageSubmissionRejected("backend unavailable")
+    )
 
     async def scenario() -> None:
         await control.start()
         await control.complete(driver)
+        assert interaction.activity == "idle"
+        interaction.submit("next", "send this one")
+        driver.submit_error = None
+        await control._process(driver)
+        assert interaction.activity == "busy"
+        await control.complete(driver)
 
     asyncio.run(scenario())
-
+    assert [message.text for message in driver.submissions] == ["send this one"]
     assert interaction.activity == "idle"
     assert interaction.messages[0].status == "failed"
-    assert interaction.messages[0].error == "RuntimeError: backend unavailable"
+    assert interaction.messages[0].error == "backend unavailable"
     assert "user:cannot send" not in events
 
 

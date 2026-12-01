@@ -814,6 +814,7 @@ def test_withdrawal_losing_consumption_race_preserves_sent_status(
 
 
 def test_submit_failure_clears_withdrawal_and_retains_the_original_error(tmp_path):
+    from rpent.dashboard.interaction import MessageSubmissionRejected
     from rpent.dashboard.planner_control import PlannerInteractionControl
 
     state = _ready_state(tmp_path)
@@ -827,7 +828,7 @@ def test_submit_failure_clears_withdrawal_and_retains_the_original_error(tmp_pat
     class Driver:
         async def submit(self, queued):
             state.withdraw_message(queued.message_id)
-            raise RuntimeError("runtime refused input")
+            raise MessageSubmissionRejected("runtime refused input")
 
     control = PlannerInteractionControl(
         interaction=state,
@@ -846,7 +847,7 @@ def test_submit_failure_clears_withdrawal_and_retains_the_original_error(tmp_pat
     state.complete_message_withdrawal(message.message_id, withdrawn=False)
     observed = state.snapshot()["interaction"]["messages"][-1]
     assert observed["status"] == "failed"
-    assert observed["error"] == "RuntimeError: runtime refused input"
+    assert observed["error"] == "runtime refused input"
     assert not observed.get("withdrawal_requested")
 
 
@@ -1487,87 +1488,6 @@ def test_withdrawal_accounts_only_for_the_turn_created_by_that_message(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(
-    "receipt",
-    [
-        "before_error",
-        "after_error",
-        "discard_before_error",
-        "rejected",
-        "before_success",
-    ],
-)
-def test_serial_turn_accounts_for_consumption_once_across_submit_and_interrupt(
-    tmp_path, receipt
-):
-    from rpent.dashboard.planner_control import PlannerInteractionControl
-
-    state = _ready_state(tmp_path)
-    _claim_started_task(state)
-    submitted, shown = [], []
-    control = PlannerInteractionControl(
-        interaction=state,
-        cancel_active_and_wait=lambda: None,
-        resume_calls=lambda: None,
-        emit_user=shown.append,
-        emit_initial_user=lambda: None,
-        defer_message_ack=True,
-        queue_until_complete=True,
-        submit_while_busy=receipt != "after_error",
-    )
-
-    class Driver:
-        async def submit(self, message):
-            submitted.append(message.text)
-            if message.text == "first":
-                if receipt == "discard_before_error":
-                    control.message_discarded(message.message_id)
-                if receipt in {"before_error", "before_success"}:
-                    control.message_started(message.message_id, message.text)
-                if receipt != "before_success":
-                    raise OSError("submit failed")
-            return 1
-
-        async def interrupt(self):
-            return 0  # The active turn reports completion separately.
-
-    async def scenario():
-        driver = Driver()
-        await control.start()
-        first = state.submit_input("first")
-        if receipt.startswith("before_"):
-            state.submit_input("second")
-        await control.complete(driver)
-        assert submitted == ["first"]
-        if not receipt.startswith("before_"):
-            state.submit_input("second")
-        if receipt == "rejected":
-            control.message_discarded(first.message_id)
-        else:
-            control.message_started(first.message_id, first.text)
-            control.message_started(first.message_id, first.text)
-            control.message_discarded(first.message_id)
-            await control._process(driver)
-            assert submitted == ["first"]
-            assert state.request_interrupt() == "accepted"
-            await control._process(driver)
-            assert state.planner_activity == "busy"
-            assert submitted == ["first"]
-            await control.complete(driver)
-        await control._process(driver)
-        assert submitted == ["first", "second"]
-        assert shown == ([] if receipt == "rejected" else ["first"])
-        await control.complete(driver)
-        await control.complete(driver)
-        assert state.planner_activity == "idle"
-        control.end()
-        await control.complete(driver)
-        assert state.planner_activity == "ended"
-        assert submitted == ["first", "second"]
-
-    asyncio.run(scenario())
-
-
 @pytest.mark.parametrize("serial", [True, False])
 @pytest.mark.parametrize(
     "retired_by", ["none", "complete", "interrupt", "start_during_interrupt"]
@@ -1633,10 +1553,11 @@ def test_consumption_after_discard_preserves_the_actual_turn_boundary(
     asyncio.run(scenario())
 
 
-@pytest.fixture
-def nonserial_control(tmp_path):
-    from unittest.mock import AsyncMock
-
+@pytest.mark.parametrize("serial", [False, True])
+@pytest.mark.parametrize("receipt_order", ["before_failure", "after_failure", "none"])
+def test_unknown_submission_ends_session_and_only_confirmed_input_is_shown(
+    tmp_path, serial, receipt_order
+):
     from rpent.dashboard.planner_control import PlannerInteractionControl
 
     state = _ready_state(tmp_path)
@@ -1644,7 +1565,7 @@ def nonserial_control(tmp_path):
     toolkit = MagicMock(spec=Toolkit)
     toolkit.exploration_continuation.return_value = None
     state.bind_toolkit(toolkit)
-    shown = []
+    shown, submitted = [], []
     control = PlannerInteractionControl(
         interaction=state,
         cancel_active_and_wait=lambda: None,
@@ -1652,130 +1573,50 @@ def nonserial_control(tmp_path):
         emit_user=shown.append,
         emit_initial_user=lambda: None,
         defer_message_ack=True,
-        submit_while_busy=True,
-        refresh_manual_observations=True,
+        submit_while_busy=not serial,
+        queue_until_complete=serial,
     )
-    driver = AsyncMock()
-    driver.interrupt.return_value = 0
-    return state, control, driver, shown
 
-
-@pytest.mark.parametrize("started_during_submit", [False, True])
-def test_nonserial_new_turn_stays_busy_until_both_requests_complete(
-    nonserial_control, started_during_submit
-):
-    state, control, driver, shown = nonserial_control
-
-    async def submit(message):
-        if message.text == "first":
-            if started_during_submit:
+    class Driver:
+        async def submit(self, message):
+            submitted.append(message.text)
+            if message.text == "withdrawn":
+                control.message_discarded(message.message_id)
+                return 0
+            if receipt_order == "before_failure":
                 control.message_started(message.message_id, message.text)
-            raise OSError("missing submit response")
-        return 1
-
-    driver.submit.side_effect = submit
+            raise OSError("submission response lost")
 
     async def scenario():
+        driver = Driver()
         await control.start()
-        await control.complete(driver)
-        first = state.submit_input("first")
+        if serial:
+            await control.complete(driver)
+        state.submit_input("withdrawn")
         await control._process(driver)
-        control.message_started(first.message_id, first.text)
-        control.message_started(first.message_id, first.text)
-        assert shown == ["first"]
-        assert state.request_interrupt() == "accepted"
-        await control._process(driver)
-        assert state.planner_activity == "busy"
+        message = state.submit_input("inspect the cup")
+        state.submit_input("move the cup")
+        with pytest.raises(RuntimeError, match="submission response lost"):
+            await control._process(driver)
+        assert state.snapshot()["session_state"] == "fatal"
         assert not state.snapshot()["primitives_available"]
-        state.submit_input("second")
-        await control._process(driver)
+        with pytest.raises(InteractionUnavailableError):
+            state.submit_input("try again")
+        with pytest.raises(InteractionUnavailableError):
+            state.request_task({"mode": "again"})
         await control.complete(driver)
-        assert state.planner_activity == "busy"
-        await control.complete(driver)
-        assert state.planner_activity == "idle"
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize(
-    "submitted_idle, next_turn",
-    [
-        pytest.param(False, "none", id="steering-after-original-turn-completes"),
-        pytest.param(False, "running", id="steering-while-another-turn-runs"),
-        pytest.param(True, "none", id="new-turn-after-its-own-completion"),
-        pytest.param(True, "finished", id="new-turn-after-another-turn-completes"),
-    ],
-)
-def test_late_receipt_counts_only_an_unfinished_new_turn(
-    nonserial_control, submitted_idle, next_turn
-):
-    state, control, driver, shown = nonserial_control
-    driver.submit.side_effect = [OSError("missing submit response"), 1]
-
-    async def scenario():
-        await control.start()
-        if submitted_idle:
-            await control.complete(driver)
-        first = state.submit_input("first")
-        await control._process(driver)
-        if next_turn == "finished":
-            state.submit_input("second")
-            await control._process(driver)
-        await control.complete(driver)
-        if next_turn == "running":
-            state.submit_input("second")
-            await control._process(driver)
-        control.message_started(first.message_id, first.text)
-        control.message_started(first.message_id, first.text)
-        assert shown == ["first"]
-        if next_turn != "none":
-            assert state.request_interrupt() == "accepted"
-            await control._process(driver)
-        assert state.planner_activity == ("idle" if next_turn == "none" else "busy")
-        if next_turn != "none":
-            await control.complete(driver)
-        assert state.planner_activity == "idle"
-
-    asyncio.run(scenario())
-
-
-def test_late_receipt_preserves_an_already_accepted_turn(tmp_path):
-    from unittest.mock import AsyncMock
-
-    from rpent.dashboard.planner_control import PlannerInteractionControl
-
-    state = _ready_state(tmp_path)
-    _claim_started_task(state)
-    control = PlannerInteractionControl(
-        interaction=state,
-        cancel_active_and_wait=lambda: None,
-        resume_calls=lambda: None,
-        emit_user=lambda text: None,
-        emit_initial_user=lambda: None,
-        defer_message_ack=True,
-        queue_until_complete=True,
-        submit_while_busy=True,
-    )
-    driver = AsyncMock()
-    driver.submit.side_effect = [OSError("acknowledgement lost"), 1, 1]
-
-    async def scenario():
-        await control.start()
-        first = state.submit_input("first")
-        state.submit_input("second")
-        await control.complete(driver)
-        assert driver.submit.await_count == 2
-        state.submit_input("third")
-        control.message_started(first.message_id, first.text)
-        await control.complete(driver)
-        assert driver.submit.await_count == 2
-        assert state.planner_activity == "busy"
-        await control.complete(driver)
-        assert [call.args[0].text for call in driver.submit.await_args_list] == [
-            "first",
-            "second",
-            "third",
+        if receipt_order != "none":
+            control.message_started(message.message_id, message.text)
+            control.message_started(message.message_id, message.text)
+        assert shown == ([] if receipt_order == "none" else ["inspect the cup"])
+        msgs = state.snapshot()["interaction"]["messages"]
+        assert [item["status"] for item in msgs] == [
+            "unsent",
+            "failed" if receipt_order == "none" else "sent",
+            "unsent",
         ]
+        assert state.planner_activity == "ended"
+        assert submitted == ["withdrawn", "inspect the cup"]
 
     asyncio.run(scenario())
 
