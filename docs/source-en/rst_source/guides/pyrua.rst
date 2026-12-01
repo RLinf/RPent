@@ -3,27 +3,23 @@
 PyRUA Mode
 ==========
 
-PyRUA lets the planner call several robot tools in one Python cell and use
-each result to choose the next call. In the default ``tools`` mode, the
-planner receives tool results between model turns.
+Use ``--policy-mode code`` to let the planner make multiple robot tool calls
+in one Python cell and use each result to decide what to do next. For the
+method, see the `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
-Run a LIBERO-PRO task below and inspect its result, code, and tool calls.
-To use native controls and keep SAM3 for perception on standard LIBERO,
-see :ref:`pyrua-no-am`.
-
-For the research on composing robot primitives in Python and selecting which
-observations to return to the planner, see the
-`PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
+The CLI and :doc:`Dashboard <dashboard>` support PyRUA with ``api``,
+``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``. Use the default
+``tools`` mode for task memory, action sequence export, ``--explore``, or
+``--planner flash``. See the :doc:`CLI reference <cli>` for all options.
 
 .. _pyrua-sandbox:
 
 Set Up the Sandbox
 ------------------
 
-PyRUA runs planner-submitted Python in a separate sandboxed process, called
-the worker. On the RPent host, use Linux with Landlock and seccomp enabled.
-The sandbox limits access to host files and the network. The
-``--codex-sandbox`` option sets Codex shell permissions separately.
+Install nono on the Linux host running RPent, with Landlock and seccomp
+enabled. PyRUA uses nono to restrict Python cells' access to host files and
+the network.
 
 On x86-64 Ubuntu, install nono in your user directory and check its version:
 
@@ -44,15 +40,12 @@ archive from the
 Run a LIBERO-PRO Task
 ---------------------
 
-Before running the local example, prepare the simulator and planner.
+Follow steps 1 and 2 of :doc:`../get_started/quickstart` for GPU requirements,
+installation, assets, and checkpoints. In the same environment, configure
+:ref:`Codex <planner-codex>` and run ``rpent-check-llm --planner codex``.
 
-- Use an NVIDIA GPU with a driver compatible with your PyTorch CUDA build.
-- Follow steps 1 and 2 of :doc:`../get_started/quickstart` to install
-  LIBERO-PRO and download its assets and checkpoints. Keep the environment active.
-- Set up :ref:`Codex <planner-codex>` and check the connection with
-  ``rpent-check-llm --planner codex``.
-
-Run Object Swap task 2 with seed 0:
+This command runs Object Swap task 2 with seed 0. Choose a new
+``--output-dir`` for each run.
 
 .. code-block:: bash
 
@@ -61,23 +54,35 @@ Run Object Swap task 2 with seed 0:
      --planner codex --reasoning-effort low \
      --policy-mode code --output-dir ./runs/pyrua
 
-After the run, check ``environment_success`` in
-``./runs/pyrua/transcript_*.json`` for LIBERO's task verdict.
-Choose a new ``--output-dir`` when repeating a run.
+.. _pyrua-run-records:
+
+Inspect a Run
+-------------
+
+Open ``transcript_*.json`` in the output directory. LIBERO marks the task
+as successful when ``environment_success`` is ``true``.
+
+The ``code_policy/`` directory contains the Python execution records.
+
+- ``cell_*.py`` and ``cell_*.json`` contain the submitted code,
+  output, and exceptions.
+- ``calls.jsonl`` lists robot calls, results, and durations.
+- ``scratch/`` holds files written by Python cells.
+
+The planner can receive tool images in cell replies. Use ``--no-images`` to
+omit them.
 
 .. _pyrua-no-am:
 
 Run Without an Action Model
 ---------------------------
 
-Add ``--no-am`` to use the robot's native controls without an action model.
-With LIBERO, select ``--libero-type standard``. For a fresh setup, follow
-step 1 of :doc:`../get_started/quickstart` to install ``robot-libero``.
-Then set up the :ref:`sandbox <pyrua-sandbox>`,
+Use ``--no-am`` for direct control on standard LIBERO. For a fresh setup,
+install ``robot-libero`` in step 1 of :doc:`../get_started/quickstart`
+and configure the :ref:`sandbox <pyrua-sandbox>`,
 :ref:`SAM3 <libero-sam3>`, and :ref:`Codex <planner-codex>`.
-You can also connect to a running SAM3 service with ``--sam3-endpoint``.
 
-Download the standard LIBERO assets and run Object task 0 with seed 0:
+Download the standard LIBERO assets, then run Object task 0 with seed 0.
 
 .. code-block:: bash
 
@@ -88,113 +93,46 @@ Download the standard LIBERO assets and run Object task 0 with seed 0:
      --planner codex --reasoning-effort low \
      --policy-mode code --no-am --output-dir ./runs/pyrua-no-am
 
-Check ``environment_success`` in ``./runs/pyrua-no-am/transcript_*.json``
-for the task verdict. On standard LIBERO, motion replies omit images under
-``--no-am``, so the planner can call ``view_env_state`` to get images.
-Review its calls in ``./runs/pyrua-no-am/code_policy/calls.jsonl``.
+On standard LIBERO with ``--no-am``, the planner can call
+``view_env_state`` to get images after a move.
 
-These robots and simulators also support ``--policy-mode code --no-am``.
-Follow the linked guides for environment, perception, and operator setup.
+.. dropdown:: Other Supported Robots and Simulators
 
-.. list-table::
-   :header-rows: 1
+   Follow each guide for environment, perception, and operator setup.
 
-   * - Robot or simulator
-     - Control available with ``--no-am``
-   * - :doc:`RoboDojo <../simulators/robodojo>`
-     - Native ARX-X5 controls.
-   * - :doc:`RoboCasa365 <../simulators/robocasa>` and :doc:`RoboTwin <../simulators/robotwin>`
-     - Scripted motion and gripper tools.
-   * - :doc:`RoboLab <../simulators/robolab>`
-     - Native DROID actions.
-   * - :doc:`EFE <../simulators/efe>`
-     - Tools from the connected EFE controller. EFE already runs without an RPent action model.
-   * - :doc:`Franka <../real_world_robots/franka>`, :doc:`Dual Franka <../real_world_robots/dual_franka>` and :doc:`YAM <../real_world_robots/yam>`
-     - Native motion and gripper tools with the backend's operator controls.
+   - Simulators include :doc:`RoboDojo <../simulators/robodojo>`,
+     :doc:`RoboCasa365 <../simulators/robocasa>`, :doc:`RoboTwin <../simulators/robotwin>`,
+     :doc:`RoboLab <../simulators/robolab>`, and :doc:`EFE <../simulators/efe>`.
+   - On :doc:`Franka <../real_world_robots/franka>`,
+     :doc:`Dual Franka <../real_world_robots/dual_franka>`, and
+     :doc:`YAM <../real_world_robots/yam>`, use task 0 to verify direct control.
+     Dual Franka also supports direct control on task 2. Franka and Dual
+     Franka task 1 and YAM sorting tasks 1–2 require an action model.
 
-.. warning::
+   .. warning::
 
-   Before running hardware, read the safety and emergency-stop instructions in
-   the linked robot guide. Use the hardware emergency stop when motion must
-   stop immediately.
-
-Use task 0 to verify native control on Franka, Dual Franka, or YAM.
-Franka and Dual Franka task 1 require an action model. Dual Franka task 2
-allows direct control. For YAM sorting tasks 1–2, follow the VLA setup in
-the :doc:`YAM guide <../real_world_robots/yam>`.
-
-Planner Compatibility
----------------------
-
-Pass ``--policy-mode code`` in the CLI or :doc:`Dashboard <dashboard>` with
-``api``, ``claude_code``, ``codex``, ``gemini_cli``, or ``opencode``.
-PyRUA disables task memory and action sequence export, and rejects
-``--explore`` and ``--planner flash``. Use the default ``tools`` mode
-for those workflows. See the :doc:`CLI reference <cli>` for options.
-
-.. _pyrua-run-records:
-
-Inspect a Run
--------------
-
-Open ``code_policy/`` under the directory set by ``--output-dir``.
-
-.. list-table::
-   :header-rows: 1
-
-   * - Path
-     - Contents
-   * - ``cell_*.py`` and ``cell_*.json``
-     - Submitted code and its execution result, including output and exceptions.
-   * - ``calls.jsonl``
-     - Robot calls made from Python, with their results and durations.
-   * - ``worker.stderr.log``
-     - Startup and runtime diagnostics.
-   * - ``scratch/``
-     - Files written by Python cells during the session.
+      Read the linked robot guide's safety instructions before running hardware.
+      Use the hardware emergency stop when motion must stop immediately.
 
 .. _pyrua-troubleshooting:
 
 Troubleshoot a Run
 ------------------
 
-If the Python worker fails to start, check ``worker.stderr.log`` for
-sandbox errors. Run ``nono --version`` on the RPent host to check the
-installed version.
+- **Python fails to start.** Check ``code_policy/worker.stderr.log`` and
+  run ``nono --version`` on the RPent host.
+- **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``.
+  The defaults are 120 seconds, including tool calls, and 100 robot calls
+  per cell. Set ``--code-timeout-s`` or ``--code-max-calls`` to adjust them.
 
-If a cell times out or exceeds the call limit, check its ``cell_*.json``
-for the error. Adjust ``--code-timeout-s`` or ``--code-max-calls`` for the
-next run if the cell needs more time or calls.
-
-Run Limits and Cell Results
----------------------------
-
-By default, each cell has 120 seconds, including robot tool calls, and
-allows up to 100 robot calls.
-Change these limits with ``--code-timeout-s`` and ``--code-max-calls``.
-``--max-turns`` counts the planner's Python and operator tool calls.
-Operator requests run outside the cell timeout.
-
-The worker exposes robot tools through the ``robo`` object. Cells can use
-the standard library and NumPy, write to ``scratch/``, and return tool
-images. Use ``--no-images`` to omit the images.
-
-Python variables carry over between cells. A successful ``robo.finish(...)``
-ends the session and discards those variables. A timeout or cancellation also
-discards them and waits for active robot calls to end. Completed robot actions
-remain in effect, so check the robot state before continuing.
-
-.. dropdown:: External MCP Tools in Python
-
-   RPent includes registered :doc:`MCP tools <../toolkits/mcp>` in the planner's
-   Python API reference. The reference shows the call syntax and keyword
-   arguments. For names with hyphens or a leading digit, it shows a lookup such
-   as ``getattr(robo, "3d-dock__read-status")()`` for a tool with no arguments.
+If a cell times out or is cancelled, RPent clears the Python variables
+and waits for active robot calls to end. Completed actions still take
+effect. Check the robot state before continuing.
 
 LIBERO-PRO Evaluation
 ---------------------
 
-PyRUA Mode succeeded in 663 of 800 LIBERO-PRO episodes (82.88%). See
+With PyRUA, LIBERO-PRO recorded 663 successes in 800 episodes (82.88%). See
 :doc:`Performance <../leaderboard/performance>` and
 :doc:`Time & Token Costs <../leaderboard/time-token-costs>`.
 
@@ -218,8 +156,8 @@ PyRUA Mode succeeded in 663 of 800 LIBERO-PRO episodes (82.88%). See
    Runs allowed up to 100 planner turns.
    Each Python cell allowed 120 seconds and 100 robot tool calls.
 
-   The evaluation summary reports aggregate results. It omits the RPent
-   commit, checkpoint revision, and episode timeout needed for an exact rerun.
+   An exact rerun requires the RPent commit, checkpoint revision, and episode
+   timeout, which the evaluation summary omits.
 
    .. list-table:: PyRUA evaluation on LIBERO-PRO (800 cases)
       :header-rows: 1
