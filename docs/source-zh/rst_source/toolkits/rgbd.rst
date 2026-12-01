@@ -3,9 +3,7 @@
 具身 RGB-D 工具包
 =================
 
-RPent 提供的只读 RGB-D 感知工具，可以从已记录的相机观测中查询像素对应的三维表面位置、分割目标物体或获取物体指定部位的几何信息。
-
-以杯子为例，选中杯壁上的一个像素后，``back_project`` 可返回对应表面点的三维坐标。规划器也可以把这个像素或“白色杯子”这样的描述传给 ``segment``，获取候选掩膜。需要杯口中心时，可用 ``geometry`` 拟合杯口内沿，证据充分时返回中心坐标。杯壁表面点和杯口中心都以米为单位，所在的世界坐标系由 ``world_frame_id`` 标明。
+在记录好的 RGB-D 图像上，用 ``back_project`` 可以测量杯壁上一个点的三维坐标，用 ``segment`` 可以分割整只杯子，用 ``geometry`` 可以找到杯口圆心。坐标单位为米，所属的世界坐标系由 ``world_frame_id`` 标明。
 
 选择工具
 --------
@@ -26,54 +24,20 @@ RPent 提供的只读 RGB-D 感知工具，可以从已记录的相机观测中�
      - 用 ``prompt`` 描述目标，或用 ``point`` 指定目标上的一个像素点。两者都提供时，工具先按文字描述生成候选掩膜，确认所选点落在掩膜内后才返回该掩膜。
      - 结果包含候选掩膜和叠加图的保存路径。当掩膜内有足够多的有效深度点时，``world_xyz`` 的三个分量分别取这些点的 X、Y、Z 坐标的中位数。
    * - ``geometry``
-     - 目前是一个实验性工具。先定位整个物体，再拟合它的指定部位，返回杯口中心、盘面中心等几何量。
-     - 返回通过质量检查的几何量，未通过的列在 ``missing_geometry`` 中。
+     - 用单帧图像拟合杯、碗或盘子的圆形口沿。
+     - 拟合通过后，从 ``geometry.ring_center.value`` 读取圆心。
 
-geometry 支持的测量
-~~~~~~~~~~~~~~~~~~~
+测量口沿圆心
+~~~~~~~~~~~~
 
-``geometry`` 用 ``required_geometry`` 指定要测的几何量，用 ``feature`` 指定看物体的哪个部位。目前已实现的几何量如下：
+将 ``required_geometry`` 设为 ``["ring_center"]``。圆心位于口沿所在的平面。整个口沿应在画面内。默认要求落在拟合圆周上的有效深度点覆盖至少 225°，杯内或盘内可以没有深度。若需要凹盘的承托面高度，可用 ``back_project`` 在盘面上取点。
 
-.. list-table::
-   :header-rows: 1
-   :widths: 32 28 40
+口沿圆心测量结果
+~~~~~~~~~~~~~~~~
 
-   * - 可测量的几何量
-     - ``required_geometry``
-     - ``feature``
-   * - 圆形口沿的圆心
-     - ``ring_center``
-     - ``upper_inner_ring``、``upper_outer_ring``
-   * - 圆面的圆心
-     - ``disk_center``
-     - ``upper_face``
-   * - 矩形面的中心
-     - ``rectangle_center``
-     - ``upper_face``
-   * - 直立圆形物体的底部中心
-     - ``base_center``
-     - ``supported_round_base``
+固定帧清单 ``plan-65-v002.json`` 测量杯口和碗口，覆盖 12 个 LIBERO 任务、60 个场景，种子为 1 至 5。使用 SAM3 和 Molmo2-8B 处理第 0 步的 ``agentview`` 图像，65 条请求均返回圆心，均无警告。圆心与 MuJoCo 参考坐标的三维距离平均为 0.854 mm，中位数为 0.823 mm，最大值为 1.163 mm。
 
-geometry 测试效果
-~~~~~~~~~~~~~~~~~
-
-目前在 LIBERO 上做了第一轮固定帧测试，覆盖 16 个任务。每个任务取 seed 1 至 5，共 80 个场景。每个场景用 ``agentview`` 第 0 步的 RGB-D 帧测量两个目标，共 160 条请求。
-
-.. list-table::
-   :header-rows: 1
-
-   * - 请求数
-     - 返回数
-     - 误差均值
-     - 误差中位数
-     - 最大误差
-   * - 160
-     - 160
-     - 1.359 mm
-     - 1.184 mm
-     - 2.947 mm
-
-160 条请求均返回结果，状态均为 ``usable``，与参考位置的三维距离都小于 3 mm。完整的请求清单和结果见 `RPent-geometry-test <https://github.com/nanji17/RPent-geometry-test>`_。
+`早期的 160 条请求基准 <https://github.com/nanji17/RPent-geometry-test>`_ 涵盖了更多种类的几何量。
 
 在仿真器中使用
 --------------
@@ -81,21 +45,20 @@ geometry 测试效果
 LIBERO
 ~~~~~~
 
-LIBERO 的适配器按相机名和步号读取 RGB 图像、世界坐标图和标定数据。通用工具 ``back_project`` 和 ``segment`` 支持 ``agentview`` 和 ``wrist`` 两个视角，实验工具 ``geometry`` 只支持主视角 ``agentview``。
+通用工具 ``back_project`` 和 ``segment`` 支持 ``agentview`` 和 ``wrist`` 两个视角，实验工具 ``geometry`` 只支持主视角 ``agentview``。
 
 LIBERO 默认仍使用自身的 ``back_project`` 和 ``segment``。加入 ``--rgbd-tools`` 后，改用通用版 ``back_project`` 和 ``segment`` 及其参数格式。加入 ``--geometry`` 后，会启用 ``geometry``，同时启用通用版 ``back_project`` 和 ``segment``。
 
 启用 ``--geometry`` 时，必须用 ``--molmo-endpoint`` 指定 Molmo 服务地址。Molmo 的启动方法见\ `配置 Molmo <../guides/flash.html#molmo>`_。LIBERO 默认在本地启动 SAM3，也可用 ``--sam3-endpoint`` 连接已有服务。
 
-规划器使用 ``geometry`` 请求杯口内沿圆心的示例如下：
+在 ``object_prompt`` 中写整个物体的名称，在 ``query`` 中用颜色、位置等线索区分目标。
 
 .. code-block:: json
 
    {"camera": "agentview", "step": 0, "query": "the white cup on the plate",
-    "object_prompt": "white cup", "required_geometry": ["ring_center"],
-    "feature": "upper_inner_ring"}
+    "object_prompt": "white cup", "required_geometry": ["ring_center"]}
 
-请求的几何量全部通过检查时返回 ``usable``；全部通过但有选物或拟合警告时返回 ``warning``。部分通过时返回 ``partial``，全部未通过时返回 ``insufficient_evidence``。
+使用圆心前，先核对返回的叠加图中高亮的物体。拟合通过时返回 ``usable``。如果无法唯一确定目标，但选中的物体通过了拟合检查，则返回 ``warning``。部分口沿超出画面或拟合未通过质量检查时，工具返回 ``insufficient_evidence`` 并说明原因，结果中没有圆心坐标。
 
 为机器人接入工具
 ----------------
