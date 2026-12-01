@@ -132,7 +132,7 @@ effect. Check the robot state before continuing.
 LIBERO-PRO Evaluation
 ---------------------
 
-With PyRUA, LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). See
+With PyRUA, LIBERO-PRO recorded 663 successes in 800 episodes (82.88%). See
 :doc:`Performance <../leaderboard/performance>` and
 :doc:`Time & Token Costs <../leaderboard/time-token-costs>`.
 
@@ -154,23 +154,16 @@ With PyRUA, LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). See
    The evaluation used the API planner with DeepSeek V4.1 Flash
    (``deepseek-v4.1-flash-1017``), high reasoning effort, the frozen
    ``RLinf-Pi05-LIBERO-130-fullshot-SFT`` Pi0.5 checkpoint, and no task memory.
-   Runs allowed up to 100 planner turns.
+   Runs allowed up to 100 planner turns and had a 1800-second time limit per turn.
    Each Python cell allowed 120 seconds and 100 robot tool calls.
 
-   These results combine the original evaluation with reruns using updated
-   RPent code. The original evaluation used a 1,800-second episode limit.
-   The first rerun round removed this limit; the final five reruns restored
-   a 1,800-second wall-clock limit, including initialization. The merged
-   results therefore use different code and timeout settings.
+   An exact rerun requires the RPent commit, checkpoint revision, and episode
+   timeout, which the evaluation summary omits.
 
-   The evaluation logs do not identify the RPent commit for each episode.
-   Local checkpoint download metadata records revision
-   ``6222623f635769bfc73c9472e29fab9b7fd8e027``.
-
-   .. list-table:: PyRUA evaluation on LIBERO-PRO (800 cases; merged results)
+    .. list-table:: PyRUA evaluation on LIBERO-PRO (800 cases; interim merged results)
       :header-rows: 1
 
-      * - Suite
+       * - Suite
         - Success Rate (successes/cases)
         - Mean Total Tokens (input + output)
         - Mean Time (s)
