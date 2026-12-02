@@ -522,8 +522,8 @@
           "id": "robodojo-seed1-scope",
           "configuration_ids": ["gpt-6-2-astra-high"],
           "text": {
-            "en": "Overall weights Generalization, Precision, Memory, and Long-Horizon equally. Generalization pools Gen-Standard and Gen-Random. The counts cover all 1,700 evaluated episodes. The evaluation excludes Open.",
-            "zh": "总体成功率对 Generalization、Precision、Memory 和 Long-Horizon 等权平均。Generalization 合并 Gen-Standard 和 Gen-Random。成功数和总回合数按 1,700 个评测回合汇总，评测范围不含 Open。"
+            "en": "Overall is the equal-weight mean of the Generalization, Precision, Memory, and Long-Horizon success rates. Across those four dimensions, 1,236 of 1,700 evaluated episodes succeeded. Generalization pools Gen-Standard and Gen-Random. The evaluation excludes Open.",
+            "zh": "总体成功率对 Generalization、Precision、Memory 和 Long-Horizon 四个维度等权平均。四个维度合计评测 1,700 个回合，其中 1,236 个成功。Generalization 合并 Gen-Standard 和 Gen-Random。评测范围不含 Open。"
           }
         }
       ]
@@ -731,7 +731,7 @@
     {"id": "long-swap--deepseek-v4-1-flash-xhigh-deepseek-memory", "view_id": "long-swap", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "rate": "74.00", "successes": 74, "episodes": 100, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "protocol_id": "rpent-pro-deepseek-seed0-memory"},
     {"id": "robotwin--deepseek-v4-1-flash-api-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "rate": "65.60", "successes": 164, "episodes": 250, "source_ids": ["deepseek-robotwin-c2r-250-20261116"], "protocol_id": "rpent-robotwin-api-deepseek-c2r", "task_failures": 86, "episode_timeouts": 0},
     {"id": "robotwin--deepseek-v4-1-flash-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "rate": "63.60", "successes": 159, "episodes": 250, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"], "protocol_id": "rpent-robotwin-codex-deepseek-c2r", "task_failures": 91, "episode_timeouts": 0},
-    {"id": "robodojo--gpt-6-2-astra-high", "view_id": "robodojo", "configuration_id": "gpt-6-2-astra-high", "status": "derived", "rate": "74.44", "successes": 1236, "episodes": 1700, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1", "derived_from": ["robodojo-generalization--gpt-6-2-astra-high", "robodojo-precision--gpt-6-2-astra-high", "robodojo-memory--gpt-6-2-astra-high", "robodojo-long-horizon--gpt-6-2-astra-high"], "calculation": "Unweighted arithmetic mean of the four capability dimensions. Successes and episodes are summed across dimensions."},
+    {"id": "robodojo--gpt-6-2-astra-high", "view_id": "robodojo", "configuration_id": "gpt-6-2-astra-high", "status": "derived", "rate": "74.44", "episodes": 1700, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1", "derived_from": ["robodojo-generalization--gpt-6-2-astra-high", "robodojo-precision--gpt-6-2-astra-high", "robodojo-memory--gpt-6-2-astra-high", "robodojo-long-horizon--gpt-6-2-astra-high"], "calculation": "Unweighted arithmetic mean of the four capability dimensions. The episode count is summed across dimensions."},
     {"id": "robodojo-generalization--gpt-6-2-astra-high", "view_id": "robodojo-generalization", "configuration_id": "gpt-6-2-astra-high", "rate": "69.00", "successes": 414, "episodes": 600, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
     {"id": "robodojo-standard--gpt-6-2-astra-high", "view_id": "robodojo-standard", "configuration_id": "gpt-6-2-astra-high", "rate": "79.67", "successes": 239, "episodes": 300, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
     {"id": "robodojo-random--gpt-6-2-astra-high", "view_id": "robodojo-random", "configuration_id": "gpt-6-2-astra-high", "rate": "58.33", "successes": 175, "episodes": 300, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},

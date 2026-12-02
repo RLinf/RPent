@@ -492,7 +492,7 @@ native verdict and progress score for each of the 1,700 seed-1 episodes.
    * - RPent evaluation runner
      - `RPent PR #360 <https://github.com/RLinf/RPent/pull/360>`_ at ``442aeac55821f50410de422c3dc1d7e56fa0ba07``
 
-From an RPent checkout, switch to the evaluation revision from PR #360.
+From an RPent checkout, switch to the evaluation revision from PR #360:
 
 .. code-block:: bash
 
@@ -503,8 +503,9 @@ Use the patched RoboDojo revision in the table. Install the evaluation
 dependencies and start VPP2 and SAM3 as described in the `pinned XPolicyLab guide
 <https://github.com/RLinf/RPent/blob/442aeac55821f50410de422c3dc1d7e56fa0ba07/docs/source-en/rst_source/simulators/robodojo.rst#evaluate-through-xpolicylab>`_.
 
-Download the pinned memory files and set both paths. Replace
-``/path/to/RoboDojo`` with the path to the patched checkout.
+Download the pinned memory files. Replace ``/path/to/RoboDojo`` with the path
+to the patched checkout. Pass the shell variables ``$ROBODOJO_ROOT`` and
+``$ROBODOJO_MEMORY`` to ``--runtime-root`` and ``--memory-dir``, respectively.
 
 .. code-block:: bash
 
@@ -525,21 +526,33 @@ Download the pinned memory files and set both paths. Replace
      ``extrinsic_matrix`` to ``true`` under ``observation.vision``. Keep
      ``approximate_depth: false``.
    - In ``env_cfg/camera/camera_config.yml``, find ``cam_head``,
-     ``cam_left_wrist``, and ``cam_right_wrist`` under ``annotator``. Uncomment
-     the ``distance_to_image_plane_capture`` block for each camera. Keep
+     ``cam_left_wrist``, and ``cam_right_wrist`` under ``annotator``. Set
+     ``enabled: true`` for each camera and uncomment its
+     ``distance_to_image_plane_capture`` block. Keep
      ``type: distance_to_image_plane`` and ``device: cpu`` in all three blocks.
 
-Run one evaluation episode for ``stack_bowls``. Set the endpoints to match
-the running VPP2 and SAM3 services. The command uses ports 9100 and 9200,
-respectively. Use port 9201 for VPP2 if you followed the earlier VPP2 example.
+Set ``--am-endpoint`` and ``--sam3-endpoint`` to match your services. The command
+uses port 9201 from the VPP2 setup above and port 9200 for SAM3. Verify the
+setup by running one ``stack_bowls`` episode:
 
 .. code-block:: bash
 
    python -m robots.robodojo.xpolicylab \
      --runtime-root "$ROBODOJO_ROOT" --task stack_bowls --seed 1 --layouts 0 \
-     --am-endpoint socket://127.0.0.1:9100 --sam3-endpoint socket://127.0.0.1:9200 \
+     --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
      --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
      --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
+
+Open ``manifest.json`` under ``--output-dir`` and follow ``result_dir`` to
+``$ROBODOJO_ROOT/eval_result/RoboDojo/<task>/RPent/arx_x5/<seed>_<output-name>/<run_id>/``.
+That directory contains ``_result.json`` with the official success verdicts
+and progress scores, along with the three camera videos.
+
+The XPolicyLab command saves per-episode planner reports
+(``episodes/*/report.json``) and ``result-check.json`` under ``--output-dir``.
+The standard ``rpent`` command described in View Results writes ``result.json``.
+Run ``bash scripts/robodojo.sh summarize`` from ``$ROBODOJO_ROOT`` to refresh
+the official summary.
 
 The planner has a per-episode limit of 10,000 turns and 4,800 seconds. The
 evaluator applies the task's native action step limit.
@@ -599,34 +612,27 @@ Generalization and weight the four dimensions equally for Overall.
    For ``deposit_coin``, layouts 4, 10, and 23 failed to initialize and
    produced no native result on retry. The batch used reserve layouts 50,
    51, and 52 to keep 50 evaluated layouts. The pinned runner accepts IDs
-   0–49 by default. Run the command below once for each reserve layout,
-   setting ``layout`` to 50, 51, and 52 in turn. It checks the published
-   seed-1 layouts before passing the selected layout to XPolicyLab for
-   native evaluation and scoring.
+   0–49 by default. For the reserve runs only, add the entry below to the
+   existing ``tasks`` mapping in ``$ROBODOJO_ROOT/task/RoboDojo/config/_task.yml``.
+
+   .. code-block:: yaml
+
+      deposit_coin:
+        eval_nums: 53
+
+   Run one published seed-1 reserve layout at a time by setting ``layout`` to
+   50, 51, and 52 in order. Use the same service endpoints as the single-episode
+   example. The explicit layout selects one episode per run. Restore the
+   original configuration after the reserve runs.
 
    .. code-block:: bash
 
       layout=50
-      python - \
+      python -m robots.robodojo.xpolicylab \
         --runtime-root "$ROBODOJO_ROOT" --task deposit_coin --seed 1 --layouts "$layout" \
-        --am-endpoint socket://127.0.0.1:9100 --sam3-endpoint socket://127.0.0.1:9200 \
+        --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
         --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
-        --reasoning-effort high --timeout 4800 --output-dir "./runs/deposit-coin-s1-l$layout" <<'PY'
-      from robots.robodojo.xpolicylab import __main__ as runner
-
-      args = runner.build_parser().parse_args()
-      layout_id = int(args.layouts)
-      root = args.runtime_root.resolve()
-      assets = root / "Assets/Eval_Layout/RoboDojo/arx_x5/1"
-      suffixes = (path.stem.rsplit("_", 1)[-1] for path in assets.glob("deposit_coin_*.json"))
-      published = sorted(int(suffix) for suffix in suffixes if suffix.isdecimal())
-      first_reserve = runner.episode_count(root, args.task, None)
-      if published != list(range(len(published))) or not first_reserve <= layout_id < len(published):
-          raise SystemExit("Expected a published reserve layout for seed-1 deposit_coin")
-
-      runner.selected_layouts = lambda *_args: [layout_id]
-      runner.run(args)
-      PY
+        --reasoning-effort high --timeout 4800 --output-dir "./runs/deposit-coin-s1-l$layout"
 
 Common Options
 --------------

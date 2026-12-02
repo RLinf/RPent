@@ -396,7 +396,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
    * - RPent 评测入口
      - `RPent PR #360 <https://github.com/RLinf/RPent/pull/360>`_ 的 ``442aeac55821f50410de422c3dc1d7e56fa0ba07`` 提交
 
-在本地 RPent 仓库切换到 PR #360 的评测版本。
+在本地 RPent 仓库切换到 PR #360 的评测版本：
 
 .. code-block:: bash
 
@@ -405,7 +405,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 
 使用表中的 RoboDojo 修正版本。按\ `固定版本的 XPolicyLab 指南 <https://github.com/RLinf/RPent/blob/442aeac55821f50410de422c3dc1d7e56fa0ba07/docs/source-zh/rst_source/simulators/robodojo.rst>`_\ 中的“通过 XPolicyLab 评测”一节安装评测依赖，并启动 VPP2 和 SAM3 服务。
 
-下载固定版本的记忆库并设置两个路径。将 ``/path/to/RoboDojo`` 换成本地 RoboDojo 修正版本所在的目录。
+下载固定版本的记忆库。将 ``/path/to/RoboDojo`` 换成本地 RoboDojo 修正版本所在的目录。评测命令将 shell 变量 ``$ROBODOJO_ROOT`` 和 ``$ROBODOJO_MEMORY`` 分别传给 ``--runtime-root`` 和 ``--memory-dir``。
 
 .. code-block:: bash
 
@@ -423,17 +423,21 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
    运行 XPolicyLab 前，在 ``ROBODOJO_ROOT`` 中修改这两个配置文件。
 
    - 在 ``env_cfg/arx_x5.yml`` 的 ``observation.vision`` 下，将 ``depth``、``intrinsic_matrix`` 和 ``extrinsic_matrix`` 设为 ``true``。保留 ``approximate_depth: false``。
-   - 在 ``env_cfg/camera/camera_config.yml`` 的 ``annotator`` 下找到 ``cam_head``、``cam_left_wrist`` 和 ``cam_right_wrist``。取消注释各相机的 ``distance_to_image_plane_capture`` 配置块，保留 ``type: distance_to_image_plane`` 和 ``device: cpu``。
+   - 在 ``env_cfg/camera/camera_config.yml`` 的 ``annotator`` 下，给 ``cam_head``、``cam_left_wrist`` 和 ``cam_right_wrist`` 各自设置 ``enabled: true``，并取消注释各自的 ``distance_to_image_plane_capture`` 配置块。三个配置块均保留 ``type: distance_to_image_plane`` 和 ``device: cpu``。
 
-运行 ``stack_bowls`` 的一个评测回合。示例中 VPP2 使用 9100 端口，SAM3 使用 9200 端口。请按实际启动地址设置。如果使用本页前面的 VPP2 启动示例，将 VPP2 端口改为 9201。
+按实际服务地址设置 ``--am-endpoint`` 和 ``--sam3-endpoint``。命令沿用上文的 VPP2 端口 9201，SAM3 使用 9200 端口。运行一个 ``stack_bowls`` 评测回合，验证配置：
 
 .. code-block:: bash
 
    python -m robots.robodojo.xpolicylab \
      --runtime-root "$ROBODOJO_ROOT" --task stack_bowls --seed 1 --layouts 0 \
-     --am-endpoint socket://127.0.0.1:9100 --sam3-endpoint socket://127.0.0.1:9200 \
+     --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
      --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
      --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
+
+打开 ``--output-dir`` 下的 ``manifest.json``，根据 ``result_dir`` 找到官方结果目录 ``$ROBODOJO_ROOT/eval_result/RoboDojo/<task>/RPent/arx_x5/<seed>_<output-name>/<run_id>/``。目录中的 ``_result.json`` 记录官方成功判定和任务进度分，三路相机录像也保存在这里。
+
+XPolicyLab 命令将每回合的规划器报告（``episodes/*/report.json``）和 ``result-check.json`` 写到 ``--output-dir``。上文“查看结果”中的标准 ``rpent`` 命令写入 ``result.json``。在 ``$ROBODOJO_ROOT`` 下运行 ``bash scripts/robodojo.sh summarize`` 可刷新官方汇总表。
 
 每个回合的规划上限为 10,000 轮和 4,800 秒。评测器使用各任务的原生动作步数上限。
 
@@ -475,31 +479,23 @@ RoboDojo 共 42 个基础任务，本次排除 8 个开放任务（``Open``）�
 
    首次运行失败且未产生原生结果时重试一次。每组任务变体、seed 和布局只计入最终采用的一个回合。基础设施错误导致重试后仍无原生结果时，按顺序采用下一个已发布的备用布局。入榜的 1,700 个回合中，1,236 个回合成功，464 个回合失败，规划超时和基础设施错误均为 0。
 
-   ``deposit_coin`` 的布局 4、10、23 初始化失败，重试后仍未产生原生结果。本批次采用备用布局 50、51、52 补足 50 个评测布局。固定版本的评测入口默认只接受 0–49。用下方命令逐个补跑，将 ``layout`` 依次设为 50、51、52。命令核对官方发布的 seed 1 布局，再由 XPolicyLab 执行原生评测和评分。
+   ``deposit_coin`` 的布局 4、10、23 初始化失败，重试后仍未产生原生结果。本批次采用备用布局 50、51、52 补足 50 个评测布局。固定版本的评测入口默认只接受 0–49。补跑前，在 ``$ROBODOJO_ROOT/task/RoboDojo/config/_task.yml`` 已有的 ``tasks`` 下临时添加以下配置。
+
+   .. code-block:: yaml
+
+      deposit_coin:
+        eval_nums: 53
+
+   沿用单回合示例的服务地址，将 ``layout`` 依次设为 50、51、52，逐个运行 seed 1 的已发布备用布局。每次仅运行指定布局。补跑结束后恢复原配置。
 
    .. code-block:: bash
 
       layout=50
-      python - \
+      python -m robots.robodojo.xpolicylab \
         --runtime-root "$ROBODOJO_ROOT" --task deposit_coin --seed 1 --layouts "$layout" \
-        --am-endpoint socket://127.0.0.1:9100 --sam3-endpoint socket://127.0.0.1:9200 \
+        --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
         --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
-        --reasoning-effort high --timeout 4800 --output-dir "./runs/deposit-coin-s1-l$layout" <<'PY'
-      from robots.robodojo.xpolicylab import __main__ as runner
-
-      args = runner.build_parser().parse_args()
-      layout_id = int(args.layouts)
-      root = args.runtime_root.resolve()
-      assets = root / "Assets/Eval_Layout/RoboDojo/arx_x5/1"
-      suffixes = (path.stem.rsplit("_", 1)[-1] for path in assets.glob("deposit_coin_*.json"))
-      published = sorted(int(suffix) for suffix in suffixes if suffix.isdecimal())
-      first_reserve = runner.episode_count(root, args.task, None)
-      if published != list(range(len(published))) or not first_reserve <= layout_id < len(published):
-          raise SystemExit("Expected a published reserve layout for seed-1 deposit_coin")
-
-      runner.selected_layouts = lambda *_args: [layout_id]
-      runner.run(args)
-      PY
+        --reasoning-effort high --timeout 4800 --output-dir "./runs/deposit-coin-s1-l$layout"
 
 常用参数
 --------
