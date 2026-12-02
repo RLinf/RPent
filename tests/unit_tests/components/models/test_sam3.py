@@ -199,6 +199,11 @@ def test_sam3_text_candidates_keep_each_qualified_nonempty_instance():
         b"image-bytes", text_prompt="cup", min_score=0.95
     )
 
+    response = facade.segment_candidates(
+        _image_b64(), text_prompt="cup", min_score="0.4"
+    )
+    assert [candidate["score"] for candidate in response["candidates"]] == [0.9]
+
 
 def test_sam3_top_result_handles_one_score_and_no_mask():
     import numpy as np
