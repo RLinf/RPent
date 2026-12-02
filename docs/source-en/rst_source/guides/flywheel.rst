@@ -4,7 +4,8 @@ Data Flywheel
 =============
 
 The RPent data flywheel records trajectories from task planning through action
-execution and turns successful trajectories into training data.
+execution and turns them into VLA training data and tool replay evaluation
+bundles.
 
 With the ``api``, ``claude_code``, or ``codex`` planner, ``--record-trajectory``
 records vision-language model (VLM) requests and responses, along with tool calls
@@ -324,8 +325,9 @@ checks) from one or more run directories:
   child directories with ``--pattern``).
 - ``--robot``: Keep trajectories from one robot (required when multiple robots
   exist under the input roots).
-- ``--good-sample``: Number of reached ``move_to`` calls to sample as
-  ``regression_pass`` cases (deterministic with ``--seed``, default ``0``).
+- ``--good-sample``: Number of successful (target-reached) ``move_to`` calls to
+  sample as ``regression_pass`` cases (deterministic with ``--seed``, default
+  ``0``).
 - ``--output``: Destination JSON path for the exported replay bundle.
 
 The exporter selects ``move_to`` calls that ended in ``not_reached``,
@@ -341,10 +343,12 @@ Replay the exported bundle against the simulator:
    rpent-tool-eval --cases /path/to/libero_move_to_cases.json \
      --output /path/to/libero_move_to_report.json
 
-``rpent-tool-eval`` reads the tool name and robot from the bundle, spawns the
-environment per episode, replays each case's prefix actions, executes
-``move_to``, and prints a JSON summary of success rate, failure breakdown,
-tracking errors, and prefix replay drift (``replay_before_error_m``). Pass any
-robot host flags (such as ``--env-cuda-device`` or ``--no-progress``) after
-``--cases``. Multi-episode bundles and RoboCasa365 replay require local
-environment spawning and reject ``--env-endpoint``.
+``rpent-tool-eval`` reads the tool name and robot from the bundle, spawns a
+local environment per episode, replays each case's prefix actions, executes
+``move_to``, and prints a JSON summary (and writes the full report to
+``--output`` when provided) with success rate, failure breakdown, position and
+orientation tracking errors, and prefix replay drift (``replay_before_error_m``).
+Pass evaluator flags (such as ``--no-progress``) or robot runtime flags (such
+as ``--env-cuda-device``) on the same command line. Multi-episode bundles and
+RoboCasa365 replay require spawning a fresh local environment per episode or
+case and reject ``--env-endpoint``.

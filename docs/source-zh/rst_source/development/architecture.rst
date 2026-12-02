@@ -55,9 +55,9 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 
 ``tests/tooling/layout.py`` 按 ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/`` 的依赖方向检查导入边界：
 
-- 核心 ``rpent/`` 按名称动态发现组件，不静态导入具体机器人、仿真器、模型或工具；例外仅限 ``CORE_TOOL_ENTRY_POINTS`` 中的 CLI 入口垫片（\ ``rpent/cli/flywheel.py`` 与 ``rpent/cli/tool_eval.py``\ ），用于向 ``components/tools`` 分发命令。
+- 核心 ``rpent/`` 按名称动态发现组件，不静态导入具体机器人、仿真器、模型或工具；例外仅限 ``CORE_TOOL_ENTRY_POINTS`` 中的 CLI 转发入口（\ ``rpent/cli/flywheel.py`` 与 ``rpent/cli/tool_eval.py``\ ），用于向 ``components/tools/`` 分发命令。
 - ``components/sim/`` 仅依赖 ``rpent/``；``components/models/`` 仅依赖 ``rpent/`` 与 ``components/sim/``；``components/tools/`` 仅依赖 ``rpent/``、``components/models/`` 中的模型 client 以及 ``SHARED_TOOL_MODULES`` 声明的共享工具模块（\ ``components/tools/evaluation.py``\ ）。
-- 仿真器、模型和工具各自禁止同层互导；机器人包之间的跨包导入必须在 ``component.toml`` 的 ``imports`` 中显式声明。
+- 除此之外，仿真器、模型和工具各自禁止同层互导；机器人包之间的跨包导入必须在 ``component.toml`` 的 ``imports`` 中显式声明。
 
 打包上，PyPI wheel（``RPENT_WHEEL_SCOPE=core``）仅包含 ``rpent/``\ （核心运行时与可选扩展 ``rpent[planner]``），而源码仓库通过各目录的 ``component.toml`` 清单配合 ``rpent-install`` 为 ``robots/`` 与 ``components/`` 创建隔离环境。
 

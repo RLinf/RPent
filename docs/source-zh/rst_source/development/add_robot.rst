@@ -106,7 +106,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
            return getattr(robot_spec, name)
        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-若机器人接入 ``tool-move_to`` 等共享工具，在同一个 ``__getattr__`` 中按相同方式懒加载导出 ``tool_spec.py`` 的 ``get_tool_specs``\ （参考 ``robots/libero/__init__.py``\ ）。
+若机器人接入 ``tool-move_to`` 等共享工具，在同一个 ``__getattr__`` 中按相同方式惰性导出 ``tool_spec.py`` 的 ``get_tool_specs``\ （参考 ``robots/libero/__init__.py``、``robots/libero/tool_spec.py`` 与 :doc:`interfaces`\ ）。
 
 ``rpent/robots/base.py`` 中的注册表会按需导入 ``robots.<name>``，并调用这两个函数：
 

@@ -3,7 +3,7 @@
 采集轨迹与数据飞轮
 ========================
 
-RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从成功轨迹中生成训练数据。
+RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并将其转化为 VLA 训练数据或工具回放评测用例。
 
 使用 ``api``、``claude_code`` 或 ``codex`` 规划器时，开启 ``--record-trajectory`` 可记录视觉语言模型（VLM）的请求、回复、工具调用及其结果。在支持动作采集的环境中，还会记录视觉语言动作模型（VLA）的子任务指令、实际执行的动作及对应的观测。
 
@@ -233,7 +233,7 @@ RoboTwin VLA 微调结果
 导出并评测工具用例
 ------------------
 
-针对已采集的轨迹单独调试或回归评测动作原语时，先用 ``rpent-flywheel tool-cases`` 导出回放用例包，再用 ``rpent-tool-eval`` 在仿真环境中重放评测。该流程支持 LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 上的 ``move_to``。
+针对已采集的轨迹单独调试或回归评测动作原语时，先用 ``rpent-flywheel tool-cases`` 导出回放用例包，再用 ``rpent-tool-eval`` 在仿真环境中回放评测。该流程支持 LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 上的 ``move_to``。
 
 ``rpent-flywheel tool-cases`` 仅依赖核心包，无需安装 ``lerobot``；``rpent-tool-eval`` 需在对应机器人的仿真环境中运行。
 
@@ -249,7 +249,7 @@ RoboTwin VLA 微调结果
 
 - ``--input-root``：轨迹目录或上级目录，可重复指定（配合 ``--pattern`` 过滤子目录）。
 - ``--robot``：只保留指定机器人的轨迹（输入目录包含多个机器人时必填）。
-- ``--good-sample``：从已到达的 ``move_to`` 调用中抽样 ``regression_pass`` 回归用例的数量，默认 ``0``\ （配合 ``--seed`` 固定抽样结果）。
+- ``--good-sample``：从成功到达目标的 ``move_to`` 调用中抽样 ``regression_pass`` 回归用例的数量，默认 ``0``\ （配合 ``--seed`` 固定抽样结果）。
 - ``--output``：导出的回放用例包 JSON 路径。
 
 导出程序会筛选结果为 ``not_reached``、``plan_failed``、``degenerate_orientation`` 或调用失败的 ``move_to`` 记录，跳过已取消和因环境结束而中止的调用。每条用例会截取最近一次重置到该调用之前实际执行的动作，并记录重建场景所需的环境参数。
@@ -261,4 +261,4 @@ RoboTwin VLA 微调结果
    rpent-tool-eval --cases /path/to/libero_move_to_cases.json \
      --output /path/to/libero_move_to_report.json
 
-``rpent-tool-eval`` 会从用例包自动识别工具名与机器人类型，按场景启动环境、重放前置动作并执行 ``move_to``，最终输出包含成功率、失败分布、位置与姿态误差以及前置回放偏差（\ ``replay_before_error_m``\ ）的 JSON 报告。传给环境的宿主参数（如 ``--env-cuda-device`` 或 ``--no-progress``）可直接附在命令之后。多场景用例包和 RoboCasa365 需要为每个场景或用例重启环境进程，不支持 ``--env-endpoint``。
+``rpent-tool-eval`` 会从用例包自动识别工具名和机器人类型，按场景启动本地环境、回放前置动作并执行 ``move_to``，最终打印 JSON 摘要（指定 ``--output`` 时同时保存完整报告），包含成功率、失败分布、位置与姿态误差以及前置回放偏差（\ ``replay_before_error_m``\ ）。可在命令行直接附带评测参数（如 ``--no-progress``\ ）或机器人运行参数（如 ``--env-cuda-device``\ ）。多场景用例包需要按场景重启环境，RoboCasa365 需要按用例重启环境，均不支持 ``--env-endpoint``。

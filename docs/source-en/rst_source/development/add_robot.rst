@@ -149,7 +149,8 @@ pull in optional simulator or model packages. Export the factories through
 
 If your robot adopts shared tools such as ``tool-move_to``, lazily expose
 ``get_tool_specs`` from ``tool_spec.py`` in the same ``__getattr__`` hook
-(see ``robots/libero/__init__.py``).
+(see ``robots/libero/__init__.py``, ``robots/libero/tool_spec.py``, and
+:doc:`interfaces`).
 
 The registry in ``rpent/robots/base.py`` imports ``robots.<name>`` on demand
 and calls these two functions:
