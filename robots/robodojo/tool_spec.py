@@ -25,7 +25,7 @@ from components.tools.move_to import ExecutionFeedback, MoveToSpec, PlanResult, 
 
 
 def _noop() -> None:
-    pass
+    """No-op default cancellation callback."""
 
 
 class RoboDojoPlannedAdapter:
@@ -38,6 +38,7 @@ class RoboDojoPlannedAdapter:
         check_cancelled: Callable[[], None] = _noop,
         execute_updates: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None,
     ) -> None:
+        """Bind a RoboDojo environment and optional primitive execution hooks."""
         self._env = env
         self._check_cancelled = check_cancelled
         self._execute_updates = execute_updates
@@ -91,6 +92,7 @@ class RoboDojoPlannedAdapter:
         )
 
     def _step_joint_updates(self, updates: list[dict[str, Any]]) -> dict[str, Any]:
+        """Apply sequential joint updates directly on the environment until done."""
         executed = 0
         episode_ended = bool(self._env.episode_ended)
         episode_status: dict[str, Any] | None = None

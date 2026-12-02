@@ -25,7 +25,7 @@ from components.tools.move_to import MoveToSpec
 
 
 def _noop() -> None:
-    pass
+    """No-op default cancellation callback."""
 
 
 def resolve_robocasa_gripper(
@@ -75,6 +75,7 @@ class RoboCasaServoAdapter:
         get_pos_jac: Callable[[], np.ndarray | None] | None = None,
         set_pos_jac: Callable[[np.ndarray], None] | None = None,
     ) -> None:
+        """Bind a RoboCasa environment and optional primitive or Jacobian hooks."""
         self._env = env
         self._check_cancelled = check_cancelled
         self._step_env = step_env
@@ -96,6 +97,7 @@ class RoboCasaServoAdapter:
         return False
 
     def _ensure_jac_inv(self, gripper: float | str | None) -> np.ndarray:
+        """Return the cached pseudoinverse position Jacobian, calibrating if needed."""
         jac = self._get_pos_jac() if self._get_pos_jac is not None else self._pos_jac
         if jac is None:
             grip_val = resolve_robocasa_gripper(self._env, gripper, self._target_q)

@@ -62,11 +62,7 @@ def yaw_from_quat_wxyz(
     *,
     min_horizontal_proj: float = MIN_YAW_HORIZONTAL_PROJECTION,
 ) -> float | None:
-    """Return world yaw of the local X axis, or ``None`` near vertical singularity.
-
-    Euler ``zyx`` flips sign for gripper-down poses, so heading is extracted from
-    the local X axis projected onto the world XY plane.
-    """
+    """Return world yaw of the local X axis projected onto XY, or ``None`` near vertical."""
     matrix = quat_to_rotmat(quat_wxyz)
     if float(np.hypot(matrix[0, 0], matrix[1, 0])) < min_horizontal_proj:
         return None

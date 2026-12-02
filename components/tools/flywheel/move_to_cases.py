@@ -12,12 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Filter and export ``move_to`` bad cases and regression cases from trajectories.
-
-Consumes schema-v5 trajectory directories produced by ``--record-trajectory``
-and writes a self-contained replay JSON file with shared per-episode action
-prefixes and per-case ``move_to`` arguments.
-"""
+"""Filter and export ``move_to`` bad cases and regression samples from trajectories."""
 
 from __future__ import annotations
 
@@ -65,12 +60,7 @@ _SCENE_ARG_KEYS = frozenset(
 def classify_move_to_call(
     call: dict[str, Any],
 ) -> tuple[Literal["bad_case", "good_case", "ignored"], str]:
-    """Classify one ``move_to`` tool call record using its unified outcome fields.
-
-    Returns:
-        ``(bucket, reason)`` where ``bucket`` is ``"bad_case"``, ``"good_case"``,
-        or ``"ignored"``.
-    """
+    """Classify one ``move_to`` call into ``(bucket, reason)`` using its outcome fields."""
     call_status = call.get("status")
     if call_status in _IGNORED_CALL_STATUSES:
         return "ignored", f"call_{call_status}"
@@ -103,6 +93,7 @@ def classify_move_to_call(
 
 
 def _parse_tool_args(call: dict[str, Any]) -> dict[str, Any]:
+    """Decode recorded tool-call arguments into a dictionary."""
     raw_args = (call.get("arguments") or {}).get("data")
     if isinstance(raw_args, dict):
         return dict(raw_args)
@@ -116,6 +107,7 @@ def _parse_tool_args(call: dict[str, Any]) -> dict[str, Any]:
 
 
 def _decode_value(root: Path, value: Any) -> Any:
+    """Decode inline ndarrays, artifact refs, and tagged scalars into JSON values."""
     if isinstance(value, dict):
         kind = value.get("$type")
         if kind == "ndarray" or (
@@ -133,6 +125,7 @@ def _decode_value(root: Path, value: Any) -> Any:
 
 
 def _inline_xyz(root: Path, value: Any) -> list[float] | None:
+    """Extract the leading ``[x, y, z]`` coordinates from an encoded pose value."""
     if isinstance(value, dict) and value.get("$type") == "ndarray":
         arr = read_array(root, value).reshape(-1)
         return [float(arr[i]) for i in range(3)] if len(arr) >= 3 else None
@@ -182,6 +175,7 @@ def _extract_before_xyz(
 
 
 def _extract_env_config(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Extract scene-identifying environment arguments and ``task_desc`` from a task."""
     config_data = (task.get("config") or {}).get("data") or {}
     arguments = config_data.get("arguments") or {}
     run_cfg = config_data.get("run") or {}
@@ -230,6 +224,7 @@ def _discover_trajectories(
     input_roots: Path | str | Sequence[Path | str],
     pattern: str,
 ) -> list[dict[str, Any]]:
+    """Discover and deduplicate trajectory records across one or more input roots."""
     roots = [input_roots] if isinstance(input_roots, (Path, str)) else list(input_roots)
     if not roots:
         raise ValueError("at least one input_root is required")
@@ -254,23 +249,7 @@ def export_move_to_cases(
     good_sample: int = 0,
     seed: int = 0,
 ) -> dict[str, Any]:
-    """Scan trajectories recursively, filter ``move_to`` bad cases, and save JSON.
-
-    Args:
-        input_roots: One or more trajectory directories or ancestor directories
-            to scan recursively for schema-v5 ``task.json`` records.
-        output_path: Destination JSON file written atomically.
-        pattern: Glob applied to immediate children of each non-leaf
-            ``input_root`` before descending recursively (default ``"*"``).
-        robot: Optional robot name filter (e.g. ``"libero"``, ``"robotwin"``).
-            When omitted, all matched trajectories must share one robot name.
-        good_sample: Number of ``reached`` calls to deterministically sample as
-            ``regression_pass`` cases alongside all ``bad_case`` calls.
-        seed: Random seed used for deterministic ``good_sample`` selection.
-
-    Returns:
-        The exported JSON document dictionary (also written to ``output_path``).
-    """
+    """Scan trajectories recursively, filter ``move_to`` bad cases, and save JSON."""
     if (
         isinstance(good_sample, bool)
         or not isinstance(good_sample, int)
@@ -480,6 +459,7 @@ def export_move_to_cases(
 def _build_parser(
     prog: str = "rpent-flywheel tool-cases move_to",
 ) -> argparse.ArgumentParser:
+    """Build the argument parser for exporting ``move_to`` replay cases."""
     parser = argparse.ArgumentParser(
         prog=prog,
         description=(

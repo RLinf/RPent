@@ -157,6 +157,7 @@ class RoboCasaPrimitives:
 
     # ---- Phase 2: online jacobian + move_to ----
     def _step_and_record(self, action: np.ndarray) -> None:
+        """Step the RoboCasa environment and capture a frame when recording."""
         self.env.step(action)
         if self._recording:
             self.record_frame()

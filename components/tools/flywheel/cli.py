@@ -90,6 +90,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _run_tool_cases(argv: Sequence[str]) -> int:
+    """Dispatch ``rpent-flywheel tool-cases <tool>`` to the tool's exporter."""
     available = ", ".join(sorted(_TOOL_CASE_EXPORTERS))
     if not argv or argv[0] in {"-h", "--help"}:
         print(

@@ -86,6 +86,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def _tool_call_order_key(call: dict[str, Any], fallback_index: int) -> tuple[int, int]:
+    """Return a sort key ordering ``T<n>`` tool calls numerically before fallbacks."""
     tool_call_id = call.get("tool_call_id")
     if isinstance(tool_call_id, str) and tool_call_id.startswith("T"):
         suffix = tool_call_id[1:]

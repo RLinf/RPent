@@ -12,13 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Entry point for the ``rpent-tool-eval`` console script.
-
-Dispatches ``rpent-tool-eval <tool> ...`` dynamically to
-``components.tools.<tool>.eval:main`` (and infers ``<tool>`` from a replay
-bundle's ``tool_name`` when invoked as ``rpent-tool-eval --cases <bundle>``).
-Imports stay inside functions so a core-only wheel keeps a working ``--help``.
-"""
+"""Entry point for the ``rpent-tool-eval`` console script."""
 
 from __future__ import annotations
 
@@ -66,6 +60,7 @@ def _print_uninstalled_help() -> int:
 
 
 def _print_top_help(available: tuple[str, ...]) -> int:
+    """Print top-level ``rpent-tool-eval`` usage and discovered tool names."""
     tools_text = ", ".join(available) if available else "(none found)"
     print(
         "usage: rpent-tool-eval <tool> [options ...]\n"
@@ -80,6 +75,7 @@ def _print_top_help(available: tuple[str, ...]) -> int:
 
 
 def _infer_tool_from_cases(argv: Sequence[str]) -> str | None:
+    """Infer the tool name from ``--cases <bundle.json>`` when present."""
     probe = argparse.ArgumentParser(add_help=False)
     probe.add_argument("--cases", type=Path, default=None)
     known, _ = probe.parse_known_args(list(argv))

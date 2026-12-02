@@ -107,6 +107,7 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
         switch_episode_fn: EpisodeSwitchFn | None = None,
         robot_name: str | None = None,
     ) -> None:
+        """Configure the evaluator with a ``MoveToSpec`` and environment hooks."""
         self.spec = spec
         self.adapter = adapter
         self._adapter_factory = adapter_factory
@@ -166,6 +167,7 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
             self._last_replay_error_m = float(np.linalg.norm(actual - expected))
 
     def _current_xyz(self, arm: str | None) -> np.ndarray:
+        """Read the active end-effector position from the bound motion adapter."""
         assert self.adapter is not None, "adapter must be bound before reading pose"
         if self.spec.mode == "servo":
             return np.asarray(
@@ -309,6 +311,7 @@ def load_cases_json(path: Path | str) -> list[MoveToEvalCase]:
 
 
 def _first_present(mapping: dict[str, Any], *keys: str) -> Any:
+    """Return the first non-``None`` value matching any candidate key."""
     for key in keys:
         if key in mapping and mapping[key] is not None:
             return mapping[key]
@@ -316,6 +319,7 @@ def _first_present(mapping: dict[str, Any], *keys: str) -> Any:
 
 
 def _parse_replay_bundle(raw: dict[str, Any]) -> ReplayBundle:
+    """Validate and parse a trajectory replay JSON bundle into ``ReplayBundle``."""
     if raw.get("tool_name") != "move_to":
         raise ValueError(
             f"replay bundle tool_name must be 'move_to', got {raw.get('tool_name')!r}"
@@ -426,6 +430,7 @@ def load_replay_bundle(path: Path | str) -> ReplayBundle:
 def _overlay_env_config(
     base_args: argparse.Namespace, env_config: dict[str, Any]
 ) -> argparse.Namespace:
+    """Overlay episode scene config onto CLI args without overwriting host flags."""
     ep_args = argparse.Namespace(**vars(base_args))
     for key, value in env_config.items():
         if key in {"robot_name", "cuda_device"} or key.endswith(
@@ -531,6 +536,7 @@ def main(
     show_progress = not args.no_progress
 
     def _stop_daemons() -> None:
+        """Stop and clear all owned environment daemons in reverse startup order."""
         while daemons:
             daemon = daemons.pop()
             try:
@@ -542,6 +548,7 @@ def main(
         if bundle is not None:
 
             def _switch_episode(episode_id: str):
+                """Restart the robot environment for ``episode_id`` and return evaluator hooks."""
                 _stop_daemons()
                 episode = bundle.episodes[episode_id]
                 ep_args = _overlay_env_config(args, episode.get("env_config") or {})

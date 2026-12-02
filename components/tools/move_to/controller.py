@@ -42,6 +42,7 @@ DEGENERATE_YAW_ERROR = (
 
 
 def _normalize_xyz(xyz: Sequence[float] | np.ndarray) -> np.ndarray:
+    """Validate and return a 3D target vector as float64."""
     arr = np.asarray(xyz, dtype=np.float64)
     if arr.shape != (3,) or not np.isfinite(arr).all():
         raise ValueError(f"xyz must contain 3 finite numbers, got {arr.tolist()!r}")
@@ -49,6 +50,7 @@ def _normalize_xyz(xyz: Sequence[float] | np.ndarray) -> np.ndarray:
 
 
 def _validate_positive_finite(value: float, name: str) -> float:
+    """Validate that a numeric tolerance or threshold is finite and positive."""
     number = float(value)
     if not np.isfinite(number) or number <= 0.0:
         raise ValueError(f"{name} must be finite and greater than zero")
@@ -75,6 +77,7 @@ def _run_servo(
     adapter: ServoMotionAdapter,
     request: MoveRequest,
 ) -> MoveOutcome:
+    """Run closed-loop incremental servoing until arrival, budget, or termination."""
     pos_tol = _validate_positive_finite(
         spec.pos_tol_m if request.pos_tol_m is None else request.pos_tol_m,
         "pos_tol_m",
@@ -101,6 +104,7 @@ def _run_servo(
     control_yaw = request.target_yaw is not None
 
     def read_yaw_error() -> float | None:
+        """Read the wrapped world-yaw error, or ``None`` near vertical singularity."""
         quat_wxyz = to_wxyz(adapter.get_orientation(), spec.quat_order)
         yaw = yaw_from_quat_wxyz(quat_wxyz)
         if yaw is None:
@@ -108,6 +112,7 @@ def _run_servo(
         return wrap_angle_rad(float(request.target_yaw) - yaw)
 
     def degenerate_outcome(steps_used: int, iterations: int) -> MoveOutcome:
+        """Build a failure outcome when end-effector yaw becomes singular."""
         final_pos = np.asarray(adapter.get_position(), dtype=np.float64)
         return MoveOutcome(
             reached=False,
@@ -197,6 +202,7 @@ def _run_planned(
     adapter: PlannedMotionAdapter,
     request: MoveRequest,
 ) -> MoveOutcome:
+    """Plan a joint-space path, execute resampled waypoints, and grade arrival."""
     target_xyz = _normalize_xyz(request.xyz)
     substeps = spec.substeps if request.substeps is None else request.substeps
     if isinstance(substeps, bool) or int(substeps) != substeps or substeps < 0:

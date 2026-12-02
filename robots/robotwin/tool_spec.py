@@ -25,7 +25,7 @@ from components.tools.move_to import ExecutionFeedback, MoveToSpec, PlanResult, 
 
 
 def _noop() -> None:
-    pass
+    """No-op default cancellation callback."""
 
 
 class RoboTwinPlannedAdapter:
@@ -38,6 +38,7 @@ class RoboTwinPlannedAdapter:
         check_cancelled: Callable[[], None] = _noop,
         apply_updates: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None,
     ) -> None:
+        """Bind a RoboTwin environment and optional primitive execution hooks."""
         self._env = env
         self._check_cancelled = check_cancelled
         self._apply_updates = apply_updates
@@ -83,6 +84,7 @@ class RoboTwinPlannedAdapter:
         )
 
     def _step_qpos_updates(self, updates: list[dict[str, Any]]) -> dict[str, Any]:
+        """Apply sequential 14-D qpos updates directly on the environment until done."""
         if self._env.terminated or self._env.truncated:
             raise RuntimeError("RoboTwin common episode is terminal; reset is required")
         executed = 0

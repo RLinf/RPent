@@ -25,7 +25,7 @@ from components.tools.move_to import MoveToSpec
 
 
 def _noop() -> None:
-    pass
+    """No-op default cancellation callback."""
 
 
 class LiberoServoAdapter:
@@ -39,6 +39,7 @@ class LiberoServoAdapter:
         get_position: Callable[[], np.ndarray] | None = None,
         step_env: Callable[[np.ndarray], None] | None = None,
     ) -> None:
+        """Bind a LIBERO environment and optional primitive hooks."""
         self._env = env
         self._check_cancelled = check_cancelled
         self._get_position = get_position

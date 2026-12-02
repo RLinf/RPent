@@ -12,11 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared base classes for tool-level evaluation under ``components/tools/``.
-
-Each tool component implements its evaluator in ``components/tools/<tool>/eval.py``
-by subclassing :class:`EvalCase` and :class:`ToolEvaluator`.
-"""
+"""Shared base classes for tool-level evaluation under ``components/tools/``."""
 
 from __future__ import annotations
 
@@ -86,6 +82,7 @@ class EvalReport:
 
 
 def _summarize_metrics(results: Sequence[CaseResult]) -> dict[str, dict[str, float]]:
+    """Compute summary statistics across finite numeric case metrics."""
     buckets: dict[str, list[float]] = {}
     for result in results:
         for key, value in result.metrics.items():
@@ -111,6 +108,7 @@ def _summarize_metrics(results: Sequence[CaseResult]) -> dict[str, dict[str, flo
 def _summarize_by_tag(
     results: Sequence[CaseResult],
 ) -> dict[str, dict[str, dict[str, float | int]]]:
+    """Aggregate total, succeeded, and success rate per case tag."""
     counts: dict[str, dict[str, list[int]]] = {}
     for result in results:
         for key, value in result.tags.items():
@@ -132,6 +130,7 @@ def _summarize_by_tag(
 
 
 def _format_duration(seconds: float) -> str:
+    """Format elapsed or remaining seconds as ``MM:SS`` or ``H:MM:SS``."""
     total = max(0, int(round(seconds)))
     hours, rem = divmod(total, 3600)
     minutes, secs = divmod(rem, 60)
@@ -146,6 +145,7 @@ class _EvalProgress:
     _BAR_WIDTH = 20
 
     def __init__(self, tool_name: str, total: int, stream: TextIO) -> None:
+        """Initialize progress tracking and emit a non-TTY header when needed."""
         self._tool_name = tool_name
         self._total = total
         self._stream = stream
@@ -161,6 +161,7 @@ class _EvalProgress:
             self._stream.flush()
 
     def _render_bar(self, suffix: str) -> None:
+        """Redraw the single-line TTY progress bar with ETA and suffix."""
         ratio = (self._completed / self._total) if self._total else 1.0
         filled = int(round(ratio * self._BAR_WIDTH))
         bar = "█" * filled + "░" * (self._BAR_WIDTH - filled)
@@ -186,10 +187,12 @@ class _EvalProgress:
         self._stream.flush()
 
     def on_start(self, case_id: str) -> None:
+        """Update the TTY progress bar when a case begins."""
         if self._is_tty:
             self._render_bar(f"running: {case_id}")
 
     def on_finish(self, result: CaseResult) -> None:
+        """Record a finished case and emit its progress update."""
         self._completed += 1
         if result.success:
             self._succeeded += 1
@@ -226,6 +229,7 @@ class _EvalProgress:
         self._stream.flush()
 
     def close(self) -> None:
+        """Finalize the TTY progress line with a trailing newline."""
         if self._is_tty and self._total > 0:
             self._stream.write("\n")
             self._stream.flush()
