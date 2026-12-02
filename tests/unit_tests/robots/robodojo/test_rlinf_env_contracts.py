@@ -58,17 +58,14 @@ def test_server_arguments_reach_runtime_config():
         ]
     )
     cfg = env_server.build_config(args)
-    assert set(cfg) == {"task_config"}
-    assert cfg["task_config"]["task_name"] == "fill_pen_holder"
-    assert cfg["task_config"]["source_root"] == "/data/code"
-    assert cfg["task_config"]["save_dir"] == "/data/output"
-    assert cfg["task_config"]["cuda_device"] == 2
-    assert cfg["task_config"]["headless"] and cfg["task_config"]["random"]
-    assert cfg["task_config"]["max_episode_steps"] == 1200
+    assert cfg["task_name"] == "fill_pen_holder"
+    assert cfg["source_root"] == "/data/code"
+    assert cfg["save_dir"] == "/data/output"
+    assert cfg["cuda_device"] == 2
+    assert cfg["headless"] and cfg["random"]
+    assert cfg["max_episode_steps"] == 1200
     assert (
-        env_server.build_config(env_server.build_parser().parse_args([]))[
-            "task_config"
-        ]["source_root"]
+        env_server.build_config(env_server.build_parser().parse_args([]))["source_root"]
         is None
     )
     with pytest.raises(ValueError, match="one environment"):
@@ -135,10 +132,10 @@ def test_agent_env_init_wires_vector_env_and_seed_manager(agent_module, monkeypa
 
     assert len(instances) == 1
     venv = instances[0]
-    assert venv.task_config == cfg["task_config"]
-    assert venv.task_config is not cfg["task_config"]
+    assert venv.task_config == cfg
+    assert venv.task_config is not cfg
     assert events == [
-        ("init", cfg["task_config"], 1, [8]),
+        ("init", cfg, 1, [8]),
         ("init_eval", {"seed": 3}),
         ("reset", [8]),
     ]

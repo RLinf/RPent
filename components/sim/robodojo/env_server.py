@@ -68,17 +68,15 @@ def build_config(args: argparse.Namespace) -> dict:
     if args.num_envs != 1:
         raise ValueError("RoboDojo RPC serves exactly one environment")
     return {
-        "task_config": {
-            "task_name": args.task,
-            "env_cfg_type": args.env_cfg_type,
-            "source_root": args.source_root,
-            "cuda_device": args.cuda_device,
-            "save_dir": args.save_dir,
-            "headless": args.headless,
-            "kit_args": args.kit_args,
-            "random": args.random,
-            "max_episode_steps": args.max_episode_steps,
-        },
+        "task_name": args.task,
+        "env_cfg_type": args.env_cfg_type,
+        "source_root": args.source_root,
+        "cuda_device": args.cuda_device,
+        "save_dir": args.save_dir,
+        "headless": args.headless,
+        "kit_args": args.kit_args,
+        "random": args.random,
+        "max_episode_steps": args.max_episode_steps,
     }
 
 

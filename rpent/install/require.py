@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import importlib
-from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -33,7 +32,6 @@ def _install_hint(
     component: str,
     venv: Path | None,
     fingerprint: dict[str, Any] | None,
-    alternatives: Sequence[str] = (),
 ) -> str:
     if fingerprint is None:
         return (
@@ -49,14 +47,12 @@ def _install_hint(
     )
     raw_components = fingerprint.get("components")
     installed_components = raw_components if isinstance(raw_components, dict) else {}
-    if targets:
-        for provider in (component, *alternatives):
-            if provider in installed_components:
-                return (
-                    f"component {provider!r} belongs to this environment; rerun "
-                    f"`rpent-install install {' '.join(targets)}{venv_flag}` to "
-                    "repair it"
-                )
+    if targets and component in installed_components:
+        return (
+            f"component {component!r} belongs to this environment; rerun "
+            f"`rpent-install install {' '.join(targets)}{venv_flag}` to "
+            "repair it"
+        )
     installed = ", ".join(targets) or "no recorded components"
     combined = " ".join([*targets, component])
     return (
@@ -67,9 +63,7 @@ def _install_hint(
     )
 
 
-def require(
-    component: str, module: str, *, alternatives: Sequence[str] = ()
-) -> ModuleType:
+def require(component: str, module: str) -> ModuleType:
     """Import ``module`` or raise :class:`MissingComponentError` naming ``component``.
 
     Attempts ``importlib.import_module(module)`` directly so any environment
@@ -77,9 +71,6 @@ def require(
     overlaid packages) works regardless of which component name was recorded in
     ``rpent-install.json``. Only when ``module`` or one of its parent packages
     is actually missing does this consult the fingerprint to build the hint.
-    Pass ``alternatives`` when another component provides ``module`` in place
-    of ``component`` so repair hints do not suggest adding a conflicting
-    component.
     """
     try:
         return importlib.import_module(module)
@@ -94,5 +85,5 @@ def require(
         raise MissingComponentError(
             f"component {component!r} requires {module!r}, which is not "
             f"importable in this environment; "
-            f"{_install_hint(component, venv, fingerprint, alternatives=alternatives)}"
+            f"{_install_hint(component, venv, fingerprint)}"
         ) from exc
