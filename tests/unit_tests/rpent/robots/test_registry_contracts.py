@@ -365,8 +365,8 @@ def test_robotwin_runtime_contracts_contain_execution_critical_metadata() -> Non
 def test_get_tool_specs_discovers_migrated_and_unmigrated_robots() -> None:
     from components.tools.move_to import MoveToSpec
 
-    assert isinstance(get_tool_specs("libero")["move_to"], MoveToSpec)
-    assert isinstance(get_tool_specs("robotwin")["move_to"], MoveToSpec)
+    for robot in ("libero", "robotwin", "robocasa", "robodojo"):
+        assert isinstance(get_tool_specs(robot)["move_to"], MoveToSpec)
     assert get_tool_specs("robolab") == {}
     with pytest.raises(ValueError, match="unknown robot"):
         get_tool_specs("no_such_robot")

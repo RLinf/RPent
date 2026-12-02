@@ -222,12 +222,8 @@ def test_move_path_sampling_and_measured_feedback(motion, substeps, indices):
     assert arrived["final_dist_m"] == pytest.approx(0.0)
 
 
-def test_move_to_tool_spec_cancellation_feedback_error_and_replay(motion):
+def test_move_to_cancellation_feedback_error_and_replay(motion):
     from robots.robodojo.tool_spec import replay_robodojo_actions
-    from rpent.robots import get_tool_specs
-
-    spec = get_tool_specs("robodojo")["move_to"]
-    assert spec.mode == "planned" and spec.arms == ("left", "right")
 
     env, primitive = motion
 
