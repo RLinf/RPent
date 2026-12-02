@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -28,6 +29,12 @@ if sys.version_info >= (3, 11):
     import tomllib
 else:
     import tomli as tomllib
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from tests.e2e_tests.suite import discover_suites  # noqa: E402
 
 _INSTALL_GLOBAL_PREFIXES = ("rpent/install/",)
 _INSTALL_GLOBAL_FILES = frozenset(
@@ -60,18 +67,7 @@ def _is_component_install_file(rel_path: str) -> bool:
 
 
 def _load_suites(root: Path) -> list[dict[str, Any]]:
-    suites_dir = root / "tests/e2e_tests/suites"
-    if not suites_dir.is_dir():
-        return []
-    result: list[dict[str, Any]] = []
-    for path in sorted(suites_dir.glob("*.toml"), key=lambda p: p.stem):
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-        data.setdefault("suite", path.stem)
-        data.setdefault("robot", path.stem)
-        data.setdefault("optional_models", [])
-        data.setdefault("cases", [])
-        result.append(data)
-    return result
+    return list(discover_suites(root / "tests/e2e_tests/suites").values())
 
 
 def _load_manifests(
@@ -268,15 +264,6 @@ def plan_ci(
             ):
                 selected_installs.add(comp_name)
 
-    # Order install_jobs deterministically: robot installs first, then standalone components.
-    install_jobs = [
-        {"component": comp, "kind": kinds.get(comp, "component")}
-        for comp in sorted(
-            selected_installs,
-            key=lambda c: (0 if kinds.get(c) == "robot" else 1, c),
-        )
-    ]
-
     # Build eval_jobs in deterministic suite/case order, skipping opt-in cases lacking env.
     eval_jobs: list[dict[str, Any]] = []
     selected_suites_ordered: list[str] = []
@@ -301,6 +288,21 @@ def plan_ci(
         if suite["suite"] not in selected_suites_ordered:
             selected_suites_ordered.append(suite["suite"])
 
+    eval_components = {job["component"] for job in eval_jobs}
+
+    # Order install_jobs deterministically: robot installs first, then standalone components.
+    install_jobs = [
+        {
+            "component": comp,
+            "kind": kinds.get(comp, "component"),
+            "has_eval": comp in eval_components,
+        }
+        for comp in sorted(
+            selected_installs,
+            key=lambda c: (0 if kinds.get(c) == "robot" else 1, c),
+        )
+    ]
+
     return {
         "install_jobs": install_jobs,
         "eval_jobs": eval_jobs,
@@ -308,13 +310,65 @@ def plan_ci(
     }
 
 
+def _is_comment_or_whitespace_only_python_change(
+    rel_path: str, base: str, head: str, *, cwd: Path | None = None
+) -> bool:
+    """Return True if a ``.py`` diff only alters comments or formatting (same AST).
+
+    Docstrings are retained in the AST because tool schemas read them at runtime.
+    """
+    if not rel_path.endswith(".py"):
+        return False
+    try:
+        old_src = subprocess.check_output(
+            ["git", "show", f"{base}:{rel_path}"],
+            cwd=cwd,
+            stderr=subprocess.DEVNULL,
+        ).decode("utf-8")
+        new_src = subprocess.check_output(
+            ["git", "show", f"{head}:{rel_path}"],
+            cwd=cwd,
+            stderr=subprocess.DEVNULL,
+        ).decode("utf-8")
+    except (subprocess.CalledProcessError, UnicodeDecodeError):
+        return False
+    try:
+        return ast.dump(ast.parse(old_src)) == ast.dump(ast.parse(new_src))
+    except (SyntaxError, ValueError):
+        return False
+
+
+def changed_paths_for_diff(
+    base: str, head: str, *, cwd: Path | None = None
+) -> list[str]:
+    """Return changed paths between ``base`` and ``head``, skipping comment-only ``.py`` edits."""
+    raw = subprocess.check_output(
+        ["git", "diff", "--no-renames", "--name-only", "-z", base, head],
+        cwd=cwd,
+    )
+    paths = [os.fsdecode(path) for path in raw.split(b"\0") if path]
+    return [
+        path
+        for path in paths
+        if not _is_comment_or_whitespace_only_python_change(path, base, head, cwd=cwd)
+    ]
+
+
 if __name__ == "__main__":
-    base, head = sys.argv[1:]
-    if base and set(base) != {"0"}:
-        raw = subprocess.check_output(
-            ["git", "diff", "--no-renames", "--name-only", "-z", base, head]
-        )
-        paths = [os.fsdecode(path) for path in raw.split(b"\0") if path]
+    suite_override = os.environ.get("RPENT_CI_SUITE", "").strip()
+    if suite_override and suite_override != "all":
+        suite_rel = f"tests/e2e_tests/suites/{suite_override}.toml"
+        if not (Path.cwd() / suite_rel).is_file():
+            sys.exit(
+                f"Unknown RPENT_CI_SUITE={suite_override!r} ({suite_rel} not found)"
+            )
+        paths = [suite_rel]
+    elif len(sys.argv) >= 3:
+        base, head = sys.argv[1:3]
+        if base and set(base) != {"0"}:
+            paths = changed_paths_for_diff(base, head)
+        else:
+            paths = ["rpent-install.sh"]
     else:
         paths = ["rpent-install.sh"]
 

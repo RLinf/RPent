@@ -41,7 +41,7 @@ When completeness and readability pull in opposite directions, trim the main pat
 
 ## Be accurate
 
-- Verify every command, CLI flag, config key, install extra, default, path, and success signal against `rpent/`, `robots/`, and `pyproject.toml`.
+- Verify every command, CLI flag, config key, `rpent-install` component, default, path, and success signal against `rpent/`, `robots/`, `components/`, `component.toml`, and `pyproject.toml`.
 - Keep bounded functional completion (`finish`) distinct from the environment's native success criterion (`terminated` or benchmark verifier reward).
 - Update all affected EN/ZH pages, docstrings, and README entries when public behavior changes.
 - Use one term per concept ([glossary.md](glossary.md)).

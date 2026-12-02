@@ -228,17 +228,38 @@ def check_lazy_imports(rel: str, root: Path | None = None) -> list[route.Finding
     return findings
 
 
+def _check_component_manifests(base: Path) -> list[route.Finding]:
+    """Validate every ``component.toml`` manifest under ``base``."""
+    skills_repo = str(route.SKILLS_DIR.parents[1])
+    if skills_repo not in sys.path:
+        sys.path.insert(0, skills_repo)
+    from rpent.install.manifest import collect_manifest_errors
+
+    return [
+        route.Finding(
+            "major",
+            manifest_path.relative_to(base).as_posix(),
+            None,
+            "robots/packaging",
+            message,
+        )
+        for manifest_path, message in collect_manifest_errors(base)
+    ]
+
+
 def check_packaging(root: Path | None = None) -> list[route.Finding]:
-    """Validate pyproject.toml extras, conflicts, git pins, and package discovery."""
+    """Validate ``component.toml`` manifests and ``pyproject.toml`` packaging."""
     if tomllib is None:
-        print("skipped: pyproject.toml check needs tomllib (Python 3.11+) or tomli")
+        print("skipped: packaging check needs tomllib (Python 3.11+) or tomli")
         return []
     base = root or route.REPO_ROOT
+    findings: list[route.Finding] = []
+    findings += _check_component_manifests(base)
+
     pyproject_path = base / PYPROJECT
     if not pyproject_path.is_file():
-        return []
+        return findings
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    findings: list[route.Finding] = []
 
     extras = data.get("project", {}).get("optional-dependencies", {})
     for extra_name, deps in extras.items():
@@ -391,7 +412,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
     changed_paths = {c.path for c in selection.changes}
-    if selection.all_lines or PYPROJECT in changed_paths:
+    if (
+        selection.all_lines
+        or PYPROJECT in changed_paths
+        or any(path.endswith("component.toml") for path in changed_paths)
+    ):
         findings += check_packaging()
     if (
         selection.all_lines

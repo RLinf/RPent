@@ -16,11 +16,19 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from tests.e2e_tests.suite import component_cache_hash, resolve_value
+from tests.e2e_tests.suite import (
+    _print_install_meta,
+    component_cache_hash,
+    resolve_value,
+)
+from tests.e2e_tests.suite import (
+    main as suite_main,
+)
 from tests.tooling.ci_targets import plan_ci
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -187,3 +195,167 @@ def test_component_cache_hash_tracks_cli_install_runner_and_root_suites(
     )
     h3 = component_cache_hash("robot-demo", tmp_path)
     assert h3 != h2
+
+
+def test_install_jobs_has_eval_flag() -> None:
+    plan = plan_ci(
+        ["rpent/install/installer.py"],
+        REPO_ROOT,
+        environ={},
+    )
+    by_comp = {j["component"]: j["has_eval"] for j in plan["install_jobs"]}
+    for eval_comp in (
+        "robot-libero",
+        "robot-libero_plus",
+        "robot-robocasa",
+        "robot-robodojo",
+        "robot-robolab",
+        "robot-robotwin",
+    ):
+        assert by_comp[eval_comp] is True
+
+    for standalone_comp in ("robot-franka", "infra-dev"):
+        assert by_comp[standalone_comp] is False
+
+    model_plan = plan_ci(
+        ["components/models/rldx/component.toml"],
+        REPO_ROOT,
+        environ={},
+    )
+    model_by_comp = {j["component"]: j["has_eval"] for j in model_plan["install_jobs"]}
+    assert model_by_comp == {"robot-robocasa": True, "model-rldx": False}
+
+
+def test_install_meta_suite_filtering(capsys: pytest.CaptureFixture[str]) -> None:
+    # Aggregated (default CI behavior): includes both libero and libero-pro.
+    assert suite_main(["install-meta", "robot-libero", "/tmp/py"]) == 0
+    agg_out = capsys.readouterr().out
+    assert "rpent-libero" in agg_out
+    assert "rpent-liberopro" in agg_out
+    assert "libero-download-assets" in agg_out
+    assert "liberopro-download-assets" in agg_out
+
+    # Filtered to libero only: excludes libero-pro setup.
+    assert (
+        suite_main(["install-meta", "robot-libero", "/tmp/py", "--suite", "libero"])
+        == 0
+    )
+    libero_out = capsys.readouterr().out
+    assert "rpent-libero" in libero_out
+    assert "libero-download-assets" in libero_out
+    assert "rpent-liberopro" not in libero_out
+    assert "liberopro-download-assets" not in libero_out
+
+    # Filtered to libero-pro only: excludes standard libero setup.
+    assert suite_main(["install-meta", "robot-libero", "--suite", "libero-pro"]) == 0
+    pro_out = capsys.readouterr().out
+    assert "rpent-liberopro" in pro_out
+    assert "liberopro-download-assets" in pro_out
+    assert "libero-download-assets" not in pro_out
+
+    # Unknown suite raises FileNotFoundError; mismatched component raises ValueError.
+    with pytest.raises(FileNotFoundError, match="Unknown E2E suite"):
+        _print_install_meta("robot-libero", suite_filter="no-such-suite")
+    with pytest.raises(ValueError, match="targets component"):
+        _print_install_meta("robot-robocasa", suite_filter="libero")
+
+
+def test_emit_junit_step_summary_distinguishes_passed_skipped_failed(
+    tmp_path: Path,
+) -> None:
+    script = REPO_ROOT / "tests/e2e_tests/run_gpu_suite.sh"
+    summary_file = tmp_path / "summary.md"
+
+    passed_xml = tmp_path / "passed.xml"
+    passed_xml.write_text(
+        '<testsuite tests="2" skipped="0" failures="0" errors="0">'
+        '<testcase name="a"/><testcase name="b"/></testsuite>',
+        encoding="utf-8",
+    )
+    skipped_xml = tmp_path / "skipped.xml"
+    skipped_xml.write_text(
+        '<testsuite tests="1" skipped="1" failures="0" errors="0">'
+        '<testcase name="a"><skipped message="missing resource /shared/ckpt"/></testcase>'
+        "</testsuite>",
+        encoding="utf-8",
+    )
+    failed_xml = tmp_path / "failed.xml"
+    failed_xml.write_text(
+        '<testsuite tests="2" skipped="0" failures="1" errors="0">'
+        '<testcase name="a"/><testcase name="b"><failure message="boom"/></testcase>'
+        "</testsuite>",
+        encoding="utf-8",
+    )
+
+    # Extract emit_junit_step_summary function definition from run_gpu_suite.sh and run it.
+    bash_cmd = (
+        f'eval "$(sed -n "/^emit_junit_step_summary()/,/^}}/p" "{script}")"\n'
+        f'GITHUB_STEP_SUMMARY="{summary_file}"\n'
+        f'emit_junit_step_summary "libero-pi05" "{passed_xml}"\n'
+        f'emit_junit_step_summary "libero-cosmos" "{skipped_xml}"\n'
+        f'emit_junit_step_summary "robocasa-rldx" "{failed_xml}"\n'
+    )
+    subprocess.run(["bash", "-euo", "pipefail", "-c", bash_cmd], check=True)
+    lines = summary_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3
+    assert "**PASSED**" in lines[0] and "2/2 passed" in lines[0]
+    assert "**SKIPPED**" in lines[1] and "missing resource /shared/ckpt" in lines[1]
+    assert "**FAILED**" in lines[2] and "1 failed" in lines[2]
+
+
+def test_changed_paths_skips_comment_only_python_edits_but_keeps_code_and_docstrings(
+    tmp_path: Path,
+) -> None:
+    from tests.tooling.ci_targets import changed_paths_for_diff
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+
+    comment_only = tmp_path / "comment_only.py"
+    docstring_changed = tmp_path / "docstring_changed.py"
+    code_changed = tmp_path / "code_changed.py"
+    comment_only.write_text(
+        "def f():\n    # old comment\n    return 1\n", encoding="utf-8"
+    )
+    docstring_changed.write_text(
+        'def g():\n    """old"""\n    return 1\n', encoding="utf-8"
+    )
+    code_changed.write_text("def h():\n    return 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "init")
+    base = git("rev-parse", "HEAD")
+
+    comment_only.write_text(
+        "def f():\n    # new comment\n\n    return 1\n", encoding="utf-8"
+    )
+    docstring_changed.write_text(
+        'def g():\n    """new"""\n    return 1\n', encoding="utf-8"
+    )
+    code_changed.write_text("def h():\n    return 2\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "edit")
+    head = git("rev-parse", "HEAD")
+
+    assert changed_paths_for_diff(base, head, cwd=tmp_path) == [
+        "code_changed.py",
+        "docstring_changed.py",
+    ]
+
+
+def test_workflow_dispatch_suite_options_match_declared_suites() -> None:
+    import yaml
+
+    from tests.e2e_tests.suite import discover_suites
+
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/embodied-gpu-e2e.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    on_block = workflow.get("on") or workflow.get(True)
+    options = on_block["workflow_dispatch"]["inputs"]["suite"]["options"]
+    assert options == ["all", *sorted(discover_suites())]

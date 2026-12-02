@@ -5,6 +5,22 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled]
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Single suite to run (or 'all' for full matrix)
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - libero
+          - libero-plus
+          - libero-pro
+          - robocasa
+          - robodojo
+          - robolab
+          - robotwin
 
 permissions:
   contents: read
@@ -16,6 +32,10 @@ concurrency:
 env:
   # Shared resource root consumed by tests/e2e_tests/suites/*.toml
   RPENT_SHARED_ROOT: /mnt/public/rpent_shared
+  # Per-run ephemeral venvs live on /dev/shm (tmpfs, single-host runner container)
+  # to avoid yrfs metadata I/O bottlenecks and the 68G container root overlay limit.
+  # Long-lived content-hashed cached venvs stay under $RPENT_SHARED_ROOT/ci-venvs/cached.
+  RPENT_CI_VENVS_ROOT: /dev/shm/rpent-ci-venvs
   E2E_RUN_ID: ${{ github.run_id }}
   MUJOCO_GL: egl
   PYOPENGL_PLATFORM: egl
@@ -40,14 +60,57 @@ jobs:
       has_install: ${{ steps.targets.outputs.has_install }}
       has_eval: ${{ steps.targets.outputs.has_eval }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check whether PR gates apply (trusted base)
+        id: gate
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          # Any edit to CI workflow or selection/e2e tooling must pass PR gates.
+          if git diff --no-renames --name-only "$BASE" "$GITHUB_SHA" \
+            | grep -E '^(\.github/workflows/|tests/tooling/|tests/e2e_tests/|tests/__init__\.py$)' >/dev/null; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base_wt="$RUNNER_TEMP/rpent-base-select"
+          trap 'git worktree remove --force "$base_wt" 2>/dev/null || rm -rf "$base_wt"' EXIT
+          git worktree add --detach "$base_wt" "$BASE" >/dev/null
+          if [[ ! -f "$base_wt/tests/tooling/ci_targets.py" ]]; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tmp_out="$RUNNER_TEMP/base-targets.out"
+          : > "$tmp_out"
+          (
+            cd "$base_wt"
+            GITHUB_OUTPUT="$tmp_out" python3 -P "$base_wt/tests/tooling/ci_targets.py" "$BASE" "$GITHUB_SHA"
+          )
+          if grep -Eq '^has_(install|eval)=true$' "$tmp_out"; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "required=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Require 'run-ci' label on pull requests
-        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'run-ci')
+        if: >-
+          github.event_name == 'pull_request' &&
+          steps.gate.outputs.required == 'true' &&
+          !contains(github.event.pull_request.labels.*.name, 'run-ci')
         run: |
           echo "This pull request does not have the 'run-ci' label. Add 'run-ci' when ready to run Simulator CI."
           exit 1
 
       - name: Require non-draft pull request
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft == true
+        if: >-
+          github.event_name == 'pull_request' &&
+          steps.gate.outputs.required == 'true' &&
+          github.event.pull_request.draft == true
         run: |
           echo "This pull request is a draft. Mark it ready for review before running Simulator CI."
           exit 1
@@ -55,22 +118,32 @@ jobs:
       - name: Require fresh 'run-ci' approval for fork pull requests
         if: >-
           github.event_name == 'pull_request' &&
+          steps.gate.outputs.required == 'true' &&
           github.event.pull_request.head.repo.full_name != github.repository &&
           !(github.event.action == 'labeled' && github.event.label.name == 'run-ci')
         run: |
           echo "Fork pull request changed. Re-apply the 'run-ci' label after reviewing the new commit."
           exit 1
 
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
       - name: Map changed files to install and eval jobs
         id: targets
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 tests/tooling/ci_targets.py "$BASE" "$GITHUB_SHA"
+          RPENT_CI_SUITE: ${{ inputs.suite || '' }}
+          GATE_REQUIRED: ${{ steps.gate.outputs.required || '' }}
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "pull_request" && "$GATE_REQUIRED" != "true" ]]; then
+            {
+              echo "suites=[]"
+              echo "install_jobs=[]"
+              echo "eval_jobs=[]"
+              echo "has_install=false"
+              echo "has_eval=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -P tests/tooling/ci_targets.py "$BASE" "$GITHUB_SHA"
 
   install:
     name: Install / ${{ matrix.job.component }}
@@ -89,17 +162,20 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Install component into shared run venv
+      - name: Install component into venv
         timeout-minutes: 90
         shell: bash
         env:
           RPENT_INSTALL_TIMEOUT: 90m
           RPENT_CI_PORTABLE_VENV: "1"
+          INSTALL_HAS_EVAL: ${{ matrix.job.has_eval }}
         run: |
           set -euo pipefail
           out_dir="$RUNNER_TEMP/rpent-install-$E2E_RUN_ID-${{ matrix.job.component }}"
-          run_venvs="$RPENT_SHARED_ROOT/ci-venvs/$E2E_RUN_ID"
-          venv_dir="$run_venvs/${{ matrix.job.component }}"
+          venv_dir="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID/${{ matrix.job.component }}"
+          if [[ "$INSTALL_HAS_EVAL" != "true" ]]; then
+            trap 'rm -rf "$venv_dir"' EXIT
+          fi
           python3 tests/tooling/gpu_slots.py --kind install --slots 1 -- \
             bash tests/e2e_tests/run_gpu_suite.sh install \
               "${{ matrix.job.component }}" "$out_dir" "$venv_dir" --portable
@@ -151,7 +227,8 @@ jobs:
             bash tests/e2e_tests/run_gpu_suite.sh prepare-cache \
               "${{ matrix.job.component }}" "$out_dir/cache-install" "$venv_arg"
           else
-            venv_arg="$RPENT_SHARED_ROOT/ci-venvs/$E2E_RUN_ID/${{ matrix.job.component }}"
+            venv_arg="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID/${{ matrix.job.component }}"
+            [[ -d "$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID" ]] && touch "$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID"
           fi
           python3 tests/tooling/gpu_slots.py --kind gpu --slots "${{ matrix.job.gpus }}" -- \
             bash tests/e2e_tests/run_gpu_suite.sh eval \
@@ -184,28 +261,32 @@ jobs:
   cleanup:
     name: Clean up shared run venvs
     # Keep per-run venvs on failure so "Re-run failed jobs" can reuse already-built
-    # venvs under the same run_id; stale directories are reaped externally by the CI host/bot.
-    if: >-
-      needs.select.outputs.has_install == 'true' &&
-      (needs.install.result == 'success' || needs.install.result == 'skipped') &&
-      (needs.eval.result == 'success' || needs.eval.result == 'skipped')
+    # venvs under the same run_id; directories older than 6 hours are reaped below.
+    if: always() && needs.select.result == 'success' && needs.select.outputs.has_install == 'true'
     needs: [select, install, eval]
     runs-on: rpent-gpu
     timeout-minutes: 15
     steps:
-      - name: Remove per-run shared venv directory
+      - name: Remove per-run and stale CI venv directories
         shell: bash
+        env:
+          INSTALL_RESULT: ${{ needs.install.result }}
+          EVAL_RESULT: ${{ needs.eval.result }}
         run: |
-          run_venvs="$RPENT_SHARED_ROOT/ci-venvs/$E2E_RUN_ID"
-          if [[ -d "$run_venvs" ]]; then
+          set -euo pipefail
+          run_venvs="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID"
+          if [[ "$INSTALL_RESULT" != "failure" && "$EVAL_RESULT" != "failure" && -d "$run_venvs" ]]; then
             rm -rf "$run_venvs"
+          fi
+          if [[ -d "$RPENT_CI_VENVS_ROOT" ]]; then
+            find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +360 -exec rm -rf {} + || true
           fi
 
   # Single stable status check for branch rulesets.
   simulator-ci:
     name: simulator-ci
     if: always()
-    needs: [select, install, eval, cleanup]
+    needs: [select, install, eval]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

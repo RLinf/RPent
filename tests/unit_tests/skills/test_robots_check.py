@@ -104,6 +104,43 @@ include = ["rpent*"]
     assert any("missing 'robots'" in m for m in messages)
 
 
+def test_check_packaging_catches_component_toml_errors(tmp_path):
+    bad_toml = tmp_path / "components" / "sim" / "broken_toml" / "component.toml"
+    bad_toml.parent.mkdir(parents=True)
+    bad_toml.write_text("schema = [unclosed\n", encoding="utf-8")
+
+    unpinned = tmp_path / "components" / "sim" / "unpinned" / "component.toml"
+    unpinned.parent.mkdir(parents=True)
+    unpinned.write_text(
+        'schema = 2\nname = "sim-unpinned"\nprobe = "json"\n'
+        'dependencies = ["pkg @ git+https://github.com/example/pkg.git"]\n',
+        encoding="utf-8",
+    )
+
+    bad_refs = tmp_path / "robots" / "badref" / "component.toml"
+    bad_refs.parent.mkdir(parents=True)
+    bad_refs.write_text(
+        'schema = 2\nname = "robot-badref"\nprobe = "json"\n'
+        'requires = ["sim-missing"]\n'
+        'env_conflicts = ["robot-badref"]\n'
+        'imports = ["robot-ghost"]\n',
+        encoding="utf-8",
+    )
+
+    findings = robots_check["check_packaging"](tmp_path)
+    assert all(f.rule == "robots/packaging" for f in findings)
+    messages = [f.message for f in findings]
+    assert any("invalid TOML" in m for m in messages)
+    assert any("has no git ref" in m for m in messages)
+    assert any(
+        "requires references unknown component 'sim-missing'" in m for m in messages
+    )
+    assert any("env_conflicts names the component itself" in m for m in messages)
+    assert any(
+        "imports references unknown component 'robot-ghost'" in m for m in messages
+    )
+
+
 def test_check_e2e_targets_validates_declarative_suite_tomls(tmp_path):
     suites_dir = tmp_path / "tests" / "e2e_tests" / "suites"
     suites_dir.mkdir(parents=True)

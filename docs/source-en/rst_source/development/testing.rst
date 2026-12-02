@@ -69,7 +69,7 @@ When adding a robot under ``robots/<name>/`` (and an optional simulator under ``
 
    - Verify robot registration, CLI flags, configuration parsing, prompts, and tool schemas.
    - Verify CLI execution, local RPC communication, and child-process cleanup using lightweight local test servers instead of real simulators or models.
-   - Run ``./tests/tooling/run.sh layout`` and ``tests/unit_tests/installs/`` to verify ``component.toml`` and import boundaries.
+   - Run ``./tests/tooling/run.sh layout`` and ``tests/unit_tests/rpent/install/test_catalog.py`` to verify ``component.toml`` and import boundaries.
 
 2. **GPU end-to-end suite** (add ``tests/e2e_tests/suites/<name>.toml``; see ``robocasa.toml`` or ``libero.toml`` in the same directory):
 
@@ -157,13 +157,13 @@ Reference Details
       * - ``tests/tooling/``
         - ``tests/unit_tests/tooling/``
       * - ``component.toml`` install manifests
-        - Validated by ``tests/unit_tests/installs/`` and ``./tests/tooling/run.sh layout``
+        - Validated by ``tests/unit_tests/rpent/install/test_catalog.py`` and ``./tests/tooling/run.sh layout``
 
    Conventions:
 
    - Keep test helper classes and setup code inside the test file that uses them; move shared setup helpers to ``conftest.py`` only when multiple test files reuse them.
    - Name test files after their focus: ``*_contracts.py`` for public APIs and configuration, ``*_loopback.py`` for local socket or HTTP communication, ``*_lifecycle.py`` for startup and cleanup, and ``*_smoke.py`` for basic startup checks.
-   - Keep ``tests/unit_tests/rpent/install/`` focused on installer logic using temporary directories, and keep checks on the checked-in ``component.toml`` files in ``tests/unit_tests/installs/``.
+   - Keep ``tests/unit_tests/rpent/install/`` covering installer logic (with temporary directories) and checked-in ``component.toml`` manifest validation (``test_catalog.py``).
 
 .. dropdown:: Simulator CI Selection and Scheduling Internals
 
@@ -171,9 +171,11 @@ Reference Details
    coverage in the test logs. **Simulator CI** validates installation and GPU
    suites under the following rules:
 
-   - **Trigger and gate**: Runs on pushes to ``main`` and on non-draft PRs labeled
-     ``run-ci``. Draft or unlabeled PRs fail the selection gate until marked ready
-     and labeled (fork PRs require re-applying ``run-ci`` after new pushes).
+   - **Trigger and gate**: Runs on pushes to ``main``, manual ``workflow_dispatch``,
+     and PRs whose diff affects install or eval targets. PRs with affected GPU
+     targets must be non-draft and labeled ``run-ci`` (fork PRs require re-applying
+     ``run-ci`` after new pushes); documentation-only or comment-only Python
+     changes skip GPU jobs and pass without ``run-ci``.
    - **Split install and eval**: Splits work into per-component ``install`` jobs
      (0 GPU slots; concurrency-limited via ``gpu_slots.py --kind install``) and
      per-case ``eval`` jobs (``<suite>:<case>``), allocating one or more GPU slots
@@ -183,8 +185,7 @@ Reference Details
      Runtime-only code changes skip ``install`` and run ``eval`` against
      content-hashed cached virtual environments.
    - **Path-based selection**: Once labeled, RLDX runtime changes trigger only
-     ``robocasa:rldx``, shared runtime changes trigger all eval cases, and
-     documentation-only changes skip GPU runs and pass.
+     ``robocasa:rldx`` and shared runtime changes trigger all eval cases.
 
    Each selected GPU suite runs a bounded tool-coverage check (not native task
    success or environment ``terminated`` / evaluator pass), exercising every

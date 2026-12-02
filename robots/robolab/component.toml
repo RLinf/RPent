@@ -7,7 +7,7 @@ planner = true
 python = ">=3.11,<3.12"
 # RoboLab runs on the RLinf runtime and talks to the Pi0.5 policy. OpenPI
 # uses NumPy 1.x, and PyArrow 26 requires NumPy 2 at import time.
-requires = ["infra-rlinf", "model-openpi"]
+requires = ["infra-rlinf", "model-openpi", "sim-robolab"]
 env_conflicts = ["robot-robotwin", "model-molmo", "robot-robodojo", "sim-robodojo"]
 
 dependencies = [

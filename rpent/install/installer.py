@@ -24,13 +24,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
-from rpent.install.errors import InstallError
+from rpent.install.errors import InstallConfigError, InstallError
 from rpent.install.manifest import Catalog, Component, discover
 from rpent.install.resolve import (
     Resolution,
@@ -48,6 +49,7 @@ from rpent.utils.config import get_repo_root
 STATE_DIR = ".rpent"
 FINGERPRINT_NAME = "rpent-install.json"
 DEFAULT_COMMAND_TIMEOUT = 3600.0
+DEFAULT_GITHUB_MIRROR = "https://gh-proxy.com"
 OK = "ok"
 WARN = "warn"
 FAIL = "fail"
@@ -57,7 +59,7 @@ _BASE_DISTRIBUTIONS = frozenset(
 )
 #: Role modules probed for checkout-owned components.
 ROLE_MODULES = {
-    "robot": ("robot_spec", "env_client"),
+    "robot": ("robot_spec", "env_client", "env_server"),
     "sim": ("env_server",),
     "model": ("server",),
     "tool": ("cli",),
@@ -389,6 +391,47 @@ def repair_command(resolution: Resolution, *, force: bool = False) -> str:
     return f"{command} --force" if force else command
 
 
+def _normalize_github_mirror(raw: str, *, source: str) -> str:
+    """Validate and normalize a GitHub mirror prefix URL."""
+    prefix = raw.strip().rstrip("/")
+    if prefix.endswith("/https://github.com"):
+        prefix = prefix[: -len("/https://github.com")].rstrip("/")
+    parsed = urlsplit(prefix)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise InstallConfigError(
+            f"{source} must be an http(s)://<host> mirror prefix, got {raw!r}"
+        )
+    return prefix
+
+
+def _resolve_github_mirror(
+    github_mirror: str | None,
+    use_mirror: bool,
+    env: Mapping[str, str],
+) -> str | None:
+    """Return the GitHub mirror prefix URL to apply, or ``None``."""
+    if github_mirror is not None:
+        return _normalize_github_mirror(github_mirror, source="--github-mirror")
+    from_env = env.get("RPENT_GITHUB_MIRROR", "").strip()
+    if from_env:
+        return _normalize_github_mirror(from_env, source="RPENT_GITHUB_MIRROR")
+    if use_mirror:
+        return DEFAULT_GITHUB_MIRROR
+    return None
+
+
+def _inject_github_mirror(env: dict[str, str], mirror: str) -> None:
+    """Append a Git ``insteadOf`` rewrite for GitHub without clobbering existing entries."""
+    try:
+        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
+    except ValueError:
+        count = 0
+    prefix = _normalize_github_mirror(mirror, source="github_mirror")
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
+    env[f"GIT_CONFIG_KEY_{count}"] = f"url.{prefix}/https://github.com/.insteadOf"
+    env[f"GIT_CONFIG_VALUE_{count}"] = "https://github.com/"
+
+
 def install(
     targets: Iterable[str],
     *,
@@ -399,6 +442,8 @@ def install(
     force: bool = False,
     index_url: str | None = None,
     torch_backend: str | None = None,
+    github_mirror: str | None = None,
+    use_mirror: bool = False,
     verbose: bool = True,
 ) -> dict[str, Any]:
     """Install ``targets`` and their closure into one virtualenv."""
@@ -431,11 +476,17 @@ def install(
         core_dependencies=core,
         planner_dependencies=planner,
     )
-    uv = find_uv()
-    replaced = _prepare_destination(destination, resolution, force=force)
     cmd_env = dict(os.environ)
+    if cmd_env.get("RPENT_INSTALL_BOOTSTRAP") == "1":
+        cmd_env.pop("PYTHONSAFEPATH", None)
     if torch_backend:
         cmd_env["UV_TORCH_BACKEND"] = torch_backend
+    mirror = _resolve_github_mirror(github_mirror, use_mirror, cmd_env)
+    if mirror:
+        _inject_github_mirror(cmd_env, mirror)
+
+    uv = find_uv()
+    replaced = _prepare_destination(destination, resolution, force=force)
 
     created = False
     try:

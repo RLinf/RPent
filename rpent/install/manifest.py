@@ -289,39 +289,78 @@ def _component_manifests(root: Path) -> Iterable[tuple[Path, str]]:
             yield manifest, kind
 
 
-def _check_references(components: dict[str, Component]) -> None:
-    """Validate cross-component references declared in manifests."""
+def reference_errors(components: dict[str, Component]) -> list[tuple[Path, str]]:
+    """Return ``(manifest_path, message)`` pairs for invalid cross-component refs."""
+    errors: list[tuple[Path, str]] = []
     for component in components.values():
         for field in ("requires", "env_conflicts", "imports"):
             for other in getattr(component, field):
                 if other not in components:
-                    raise InstallConfigError(
-                        f"{component.manifest_path}: {field} references unknown "
-                        f"component {other!r}"
+                    errors.append(
+                        (
+                            component.manifest_path,
+                            f"{field} references unknown component {other!r}",
+                        )
                     )
-                if other == component.name:
-                    raise InstallConfigError(
-                        f"{component.manifest_path}: {field} names the component itself"
+                elif other == component.name:
+                    errors.append(
+                        (
+                            component.manifest_path,
+                            f"{field} names the component itself",
+                        )
                     )
         for other in component.imports:
+            if other not in components or other == component.name:
+                continue
             if component.kind != "robot":
-                raise InstallConfigError(
-                    f"{component.manifest_path}: imports is only allowed for robot "
-                    f"components, not {component.kind!r}"
+                errors.append(
+                    (
+                        component.manifest_path,
+                        f"imports is only allowed for robot components, not {component.kind!r}",
+                    )
                 )
-            if components[other].kind != "robot":
-                raise InstallConfigError(
-                    f"{component.manifest_path}: imports {other!r} must name a "
-                    f"robot component, not {components[other].kind!r}"
+            elif components[other].kind != "robot":
+                errors.append(
+                    (
+                        component.manifest_path,
+                        f"imports {other!r} must name a robot component, not {components[other].kind!r}",
+                    )
                 )
-            if (
+            elif (
                 other not in component.requires
                 and component.name not in components[other].requires
             ):
-                raise InstallConfigError(
-                    f"{component.manifest_path}: imports {other!r}, but neither "
-                    "component requires the other"
+                errors.append(
+                    (
+                        component.manifest_path,
+                        f"imports {other!r}, but neither component requires the other",
+                    )
                 )
+    return errors
+
+
+def collect_manifest_errors(root: Path) -> list[tuple[Path, str]]:
+    """Validate every ``component.toml`` under ``root`` without stopping on first error."""
+    errors: list[tuple[Path, str]] = []
+    components: dict[str, Component] = {}
+    for manifest, kind in _component_manifests(root):
+        try:
+            component = load_component(manifest, kind)
+        except InstallConfigError as exc:
+            errors.append((manifest, str(exc)))
+            continue
+        if component.name in components:
+            errors.append((manifest, f"component {component.name!r} is declared twice"))
+            continue
+        components[component.name] = component
+    errors.extend(reference_errors(components))
+    return errors
+
+
+def _check_references(components: dict[str, Component]) -> None:
+    """Validate cross-component references declared in manifests."""
+    for manifest_path, message in reference_errors(components):
+        raise InstallConfigError(f"{manifest_path}: {message}")
 
 
 def discover_components(root: Path | None = None) -> dict[str, Component]:

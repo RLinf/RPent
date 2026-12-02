@@ -802,3 +802,135 @@ def test_install_rejects_broken_venv_with_same_closure_fingerprint_without_delet
         installer.install(["infra-a"], root=repo, venv=venv, verbose=False)
     assert venv.is_dir()
     assert marker.read_text(encoding="utf-8") == "do-not-delete"
+
+
+def test_github_mirror_resolution_and_git_config_injection():
+    assert installer._resolve_github_mirror(None, False, {}) is None
+    assert (
+        installer._resolve_github_mirror(None, True, {})
+        == installer.DEFAULT_GITHUB_MIRROR
+    )
+    assert (
+        installer._resolve_github_mirror(
+            None, True, {"RPENT_GITHUB_MIRROR": "https://mirror.example/"}
+        )
+        == "https://mirror.example"
+    )
+    assert (
+        installer._resolve_github_mirror(
+            "https://explicit.example/",
+            True,
+            {"RPENT_GITHUB_MIRROR": "https://mirror.example"},
+        )
+        == "https://explicit.example"
+    )
+
+    env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "a", "GIT_CONFIG_VALUE_0": "b"}
+    installer._inject_github_mirror(env, "https://mirror.example/")
+    assert env["GIT_CONFIG_COUNT"] == "2"
+    assert (
+        env["GIT_CONFIG_KEY_1"]
+        == "url.https://mirror.example/https://github.com/.insteadOf"
+    )
+    assert env["GIT_CONFIG_VALUE_1"] == "https://github.com/"
+    assert env["GIT_CONFIG_KEY_0"] == "a"
+
+    env2 = {"GIT_CONFIG_COUNT": "-3"}
+    installer._inject_github_mirror(env2, "https://mirror.example/https://github.com/")
+    assert env2["GIT_CONFIG_COUNT"] == "1"
+    assert (
+        env2["GIT_CONFIG_KEY_0"]
+        == "url.https://mirror.example/https://github.com/.insteadOf"
+    )
+
+
+def test_cli_install_forwards_mirror_flags(tmp_path, monkeypatch):
+    captured: dict[str, object] = {}
+
+    def fake_install(targets, **kwargs):
+        captured["targets"] = list(targets)
+        captured.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(install_cli, "install", fake_install)
+    rc = install_cli.main(
+        [
+            "install",
+            "infra-a",
+            "--venv",
+            str(tmp_path / ".venv"),
+            "--use-mirror",
+            "--github-mirror",
+            "https://mirror.example",
+        ]
+    )
+    assert rc == 0
+    assert captured["targets"] == ["infra-a"]
+    assert captured["use_mirror"] is True
+    assert captured["github_mirror"] == "https://mirror.example"
+
+
+def test_install_forwards_github_mirror_env_and_strips_bootstrap_safepath(
+    tmp_path, monkeypatch
+):
+    repo = _write_repo(tmp_path / "repo")
+    venv = tmp_path / ".venv-mirror"
+    commands: list[tuple[list[str], dict | None]] = []
+
+    def fake_run(cmd, *, env=None, capture=False, cwd=None, timeout=3600.0):
+        commands.append((list(cmd), dict(env) if env is not None else None))
+        if cmd[:2] == ["uv", "venv"]:
+            _fake_venv(Path(cmd[-1]))
+        elif "platform.python_version()" in " ".join(cmd):
+            return "3.11.9\n"
+        elif cmd[:3] == ["uv", "pip", "freeze"]:
+            return "numpy==1.26.4\n"
+        return ""
+
+    monkeypatch.setattr(installer, "find_uv", lambda: "uv")
+    monkeypatch.setattr(installer, "run_command", fake_run)
+    monkeypatch.setenv("RPENT_INSTALL_BOOTSTRAP", "1")
+    monkeypatch.setenv("PYTHONSAFEPATH", "1")
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+
+    installer.install(
+        ["infra-a"],
+        root=repo,
+        venv=venv,
+        use_mirror=True,
+        verbose=False,
+    )
+    pip_cmds = [c for c in commands if c[0][:3] == ["uv", "pip", "install"]]
+    assert len(pip_cmds) == 2
+    for _, pip_env in pip_cmds:
+        assert pip_env is not None
+        assert "PYTHONSAFEPATH" not in pip_env
+        assert pip_env["GIT_CONFIG_COUNT"] == "1"
+        assert (
+            pip_env["GIT_CONFIG_KEY_0"]
+            == f"url.{installer.DEFAULT_GITHUB_MIRROR}/https://github.com/.insteadOf"
+        )
+        assert pip_env["GIT_CONFIG_VALUE_0"] == "https://github.com/"
+
+
+@pytest.mark.parametrize("bad_mirror", ["gh-proxy.com", "/", "/https://github.com/"])
+def test_github_mirror_rejects_invalid_url_prefix(bad_mirror, tmp_path):
+    with pytest.raises(installer.InstallConfigError, match=r"http\(s\)://<host>"):
+        installer._resolve_github_mirror(bad_mirror, False, {})
+
+    repo = _write_repo(tmp_path / "repo")
+    venv = tmp_path / ".venv-keep"
+    _fake_venv(venv)
+    marker = venv / "keep.txt"
+    marker.write_text("intact", encoding="utf-8")
+
+    with pytest.raises(installer.InstallConfigError, match=r"http\(s\)://<host>"):
+        installer.install(
+            ["infra-a"],
+            root=repo,
+            venv=venv,
+            force=True,
+            github_mirror=bad_mirror,
+            verbose=False,
+        )
+    assert marker.read_text(encoding="utf-8") == "intact"

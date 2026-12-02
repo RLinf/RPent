@@ -17,7 +17,7 @@ RPent's documentation rules live in [rules/](rules/) (indexed from [docs/STYLE_G
 
 1. **Classify the page** by where it lives ([rules/base.md](rules/base.md) has the table), and open a current page of the same type in the same section, or its template in [templates/](templates/).
 2. **Read** [rules/base.md](rules/base.md), the file for the page type, [rules/english.md](rules/english.md) and [rules/chinese.md](rules/chinese.md) for the languages you write, and [rules/glossary.md](rules/glossary.md) for terms.
-3. **Check the facts** the page will state against the code (`rpent/`, `robots/`, `pyproject.toml`): every command, CLI flag, config key, install extra, default, path, and success criterion.
+3. **Check the facts** the page will state against the code (`rpent/`, `robots/`, `components/`, `component.toml`, `pyproject.toml`): every command, CLI flag, config key, `rpent-install` component, default, path, and success criterion.
 4. **Plan the page**: its type, its reader, the result the reader reaches, and one line per section saying what it answers.
 5. **Write the English and the Chinese page from the plan**, each in its own language. Write the Chinese natively from the plan rather than translating English sentences one by one.
 6. **Place the page** in the matching `:hidden:` toctree in `docs/source-en/index.rst` and `docs/source-zh/index.rst`, plus any directory routing table without adding a duplicate toctree ([rules/index.md](rules/index.md)). When moving or renaming a page, add the old-to-new redirect to both `conf.py` files. Add a README highlight for a major user-visible feature ([rules/readme.md](rules/readme.md)).

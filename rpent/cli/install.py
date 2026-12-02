@@ -23,6 +23,7 @@ from pathlib import Path
 
 from rpent.install.errors import InstallConfigError, InstallError
 from rpent.install.installer import (
+    DEFAULT_GITHUB_MIRROR,
     FAIL,
     check_installation,
     current_venv,
@@ -172,6 +173,8 @@ def command_install(args: argparse.Namespace) -> int:
         force=args.force,
         index_url=args.index_url,
         torch_backend=args.torch_backend,
+        github_mirror=args.github_mirror,
+        use_mirror=args.use_mirror,
         verbose=True,
     )
     return 0
@@ -262,6 +265,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="set UV_TORCH_BACKEND (e.g. auto, cpu, cu124, cu126, cu128)",
     )
+    installer.add_argument(
+        "--github-mirror",
+        default=None,
+        help="prefix URL for GitHub git dependencies (or set RPENT_GITHUB_MIRROR)",
+    )
+    installer.add_argument(
+        "--use-mirror",
+        action="store_true",
+        help=(
+            "route GitHub git dependencies through a mirror "
+            f"(RPENT_GITHUB_MIRROR or {DEFAULT_GITHUB_MIRROR})"
+        ),
+    )
     installer.set_defaults(handler=command_install)
 
     doctor = subcommands.add_parser("doctor", help="diagnose an installed virtualenv")
@@ -277,6 +293,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Run ``rpent-install`` and return a process exit code."""
+    if os.environ.get("RPENT_INSTALL_BOOTSTRAP") == "1":
+        os.environ.pop("PYTHONSAFEPATH", None)
     parser = build_parser()
     args = parser.parse_args(argv)
     needs_checkout = not (args.command == "doctor" and args.fingerprint)
