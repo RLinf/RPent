@@ -134,7 +134,10 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
         if (
             self._switch_episode_fn is not None
             and case.episode_id is not None
-            and case.episode_id != self._active_episode_id
+            and (
+                self.spec.respawn_env_per_case
+                or case.episode_id != self._active_episode_id
+            )
         ):
             self.adapter = None
             self._adapter_factory = None

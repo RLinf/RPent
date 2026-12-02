@@ -480,6 +480,15 @@ def test_load_replay_bundle_and_evaluator_episode_switch_and_prefix_replay(
 
     assert switched == ["ep_1", "ep_2"] and adapter_binds == 3
     assert report.total == 3 and report.succeeded == 2 and report.failed == 1
+
+    # Specs with non-deterministic reset respawn per case even within the same episode.
+    respawns: list[str] = []
+    MoveToEvaluator(
+        spec=replace(libero_spec, respawn_env_per_case=True),
+        switch_episode_fn=lambda ep_id: respawns.append(ep_id) or _switch(ep_id),
+        robot_name="libero",
+    ).evaluate(bundle.cases[:2])
+    assert respawns == ["ep_1", "ep_1"]
     assert report.failure_breakdown == {"not_reached": 1}
     assert report.metrics_summary["replay_before_error_m"]["max"] == pytest.approx(
         0.0, abs=1e-6

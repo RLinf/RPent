@@ -189,3 +189,6 @@ class MoveToSpec:
     # Runtime hooks bound by each robot's ``tool_spec.py``.
     bind_adapter: Callable[..., ServoMotionAdapter | PlannedMotionAdapter] | None = None
     replay_actions: Callable[[Any, Sequence[dict[str, Any]]], None] | None = None
+    # True when repeated env.reset() advances scene RNG instead of restoring the
+    # initial seed, so replay evaluation respawns the env per case.
+    respawn_env_per_case: bool = False

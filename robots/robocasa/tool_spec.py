@@ -182,6 +182,7 @@ ROBOCASA_MOVE_TO_SPEC = MoveToSpec(
     action_scale=0.05,
     bind_adapter=bind_move_to_adapter,
     replay_actions=replay_robocasa_actions,
+    respawn_env_per_case=True,
 )
 
 
