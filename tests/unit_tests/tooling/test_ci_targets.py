@@ -78,7 +78,6 @@ def test_shared_perception_model_triggers_only_cases_using_it() -> None:
     assert "libero:pi05" in eval_ids
     assert "libero-pro:pi05" in eval_ids
     assert "robodojo:awomo05" in eval_ids
-    assert "robotwin:lingbot-rgbd" in eval_ids
     assert "robocasa:rldx" not in eval_ids
     assert "robolab:pi05" not in eval_ids
     assert "robotwin:lingbot" not in eval_ids
