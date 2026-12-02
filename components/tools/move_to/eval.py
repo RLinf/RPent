@@ -565,7 +565,7 @@ def main(
                 )
                 sys.stderr.flush()
             env = runtime_kwargs.get("env") or runtime_kwargs["env_client"]
-            active_env = env
+            active_env = env if ep_daemons else None
             adapter_factory = partial(move_to_spec.bind_adapter, env=env)
             replay_fn = (
                 partial(move_to_spec.replay_actions, env)

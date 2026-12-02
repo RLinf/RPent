@@ -538,6 +538,25 @@ def test_eval_cli_replay_bundle_infers_robot_and_manages_daemons(
     assert spawned_log_dirs[0] != spawned_log_dirs[1]
     monkeypatch.setattr("rpent.robots.get_tool_specs", get_tool_specs)
 
+    # Borrowed external --env-endpoint (no owned daemons) must never call env.close().
+    events.clear()
+    borrowed_spec = replace(
+        real_spec,
+        init_runtime=lambda a, d, s, c: ([], {"env": _CloseableLiberoEnv("borrowed")}),
+    )
+    monkeypatch.setattr("rpent.robots.get_robot_spec", lambda name: borrowed_spec)
+    rc_borrowed = eval_main(
+        [
+            "--cases",
+            str(same_ep_bundle),
+            "--env-endpoint",
+            "http://127.0.0.1:9999",
+            "--no-progress",
+        ]
+    )
+    assert rc_borrowed == 0 and events == []
+    monkeypatch.setattr("rpent.robots.get_robot_spec", lambda name: fake_spec)
+
     with pytest.raises(ValueError, match="does not match replay bundle robot"):
         eval_main(["--robot", "robotwin", "--cases", str(bundle_path)])
 
