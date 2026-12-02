@@ -19,8 +19,6 @@ from __future__ import annotations
 import dataclasses
 from typing import Literal
 
-import numpy as np
-
 from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.tools import ToolResult
@@ -41,22 +39,12 @@ def set_gripper_target(
     steps: int = 10,
 ) -> ToolResult:
     """Interpolate the official controller target using the shared execution path."""
-    if arm not in ("left", "right") or not np.isfinite(val) or not 0 <= val <= 1:
-        raise ValueError("Invalid arm or gripper target")
-    if type(steps) is not int or steps < 1:
-        raise ValueError("steps must be a positive integer")
-    state_key = f"{arm}_gripper_target"
-    state = primitives.env.get_motion_state()
-    values = np.linspace(state[state_key], val, steps + 1)[1:]
-    result = primitives._execute(
-        [{"arm": arm, "gripper": float(value)} for value in values]
-    )
-    try:
-        result["gripper_target"] = primitives.env.get_motion_state()[state_key]
-    except Exception as exc:
-        result["feedback_error"] = str(exc)
-    return ToolResult(
-        data=result, execution_uncertain=result.get("execution_uncertain") is True
+    return primitives.interpolate_gripper(
+        arm=arm,
+        val=val,
+        steps=steps,
+        state_key=f"{arm}_gripper_target",
+        result_key="gripper_target",
     )
 
 

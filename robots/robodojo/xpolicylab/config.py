@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 from importlib.resources import files
 from pathlib import Path
@@ -27,7 +28,8 @@ from typing import Any
 import yaml
 
 from rpent.memory.source import prepare_explicit_source
-from rpent.planner.base import resolve_model
+from rpent.planner.base import REASONING_EFFORTS, resolve_model
+from rpent.planner.check import CHECK_PLANNERS
 from rpent.utils.config import get_repo_root
 
 
@@ -67,15 +69,34 @@ def _memory_identity(memory: Path) -> dict[str, str] | None:
 def deployment_config(overrides: dict[str, Any]) -> dict[str, Any]:
     """Resolve the pinned local evaluation profile and per-run overrides."""
     config = yaml.safe_load(files(__package__).joinpath("deploy.yml").read_text())
-    if overrides.get("planner", config["planner"]) != config["planner"]:
+    planner = overrides.get("planner", config["planner"])
+    if planner not in CHECK_PLANNERS:
+        raise ValueError(
+            f"Unsupported planner {planner!r}; choose from {', '.join(CHECK_PLANNERS)}"
+        )
+    if planner != config["planner"]:
         config["model"] = None
+        if "reasoning_effort" not in overrides:
+            config["reasoning_effort"] = "high" if planner == "api" else "none"
     config.update(overrides)
     if config["env_cfg_type"] != "arx_x5" or config["eval_batch"]:
         raise ValueError("RPent requires single-environment dual ARX X5 evaluation")
+    if config["reasoning_effort"] not in REASONING_EFFORTS:
+        raise ValueError(
+            f"Unsupported reasoning_effort {config['reasoning_effort']!r}; "
+            f"choose from {', '.join(REASONING_EFFORTS)}"
+        )
     for field in ("max_turns", "timeout"):
         if type(config[field]) is not int or config[field] < 1:
             raise ValueError(f"{field} must be a positive integer")
+    revision = config["memory_revision"]
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError(
+            f"memory_revision must be a 40-character lowercase hex commit SHA, got {revision!r}"
+        )
     config["model"] = resolve_model(config["planner"], config["model"])
+    if config["planner"] == "api" and not config["model"]:
+        raise ValueError("--model is required when --planner api is selected")
     return config
 
 
@@ -113,7 +134,7 @@ def evaluation_profile(args: argparse.Namespace) -> dict:
             **fields,
             "am_endpoint": args.am_endpoint,
             "sam3_endpoint": args.sam3_endpoint,
-            "capture_trajectory": args.capture_trajectory,
+            "record_trajectory": args.record_trajectory,
         }
     )
 

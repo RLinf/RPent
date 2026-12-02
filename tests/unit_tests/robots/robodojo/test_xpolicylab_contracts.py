@@ -766,9 +766,11 @@ def test_batch_resume_does_not_rerun_failed_or_completed_tasks(tmp_path, monkeyp
     ]
     tasks[0]["layouts"] = None
     monkeypatch.setattr(batch, "task_plan", lambda _: tasks)
+    monkeypatch.setattr(batch, "check_runtime", lambda _: None)
     monkeypatch.setattr(batch, "run_inputs", lambda *_: ({"sha": "fixed-inputs"}, {}))
     (tmp_path / "XPolicyLab/policy").mkdir(parents=True)
     batch.run_batch(args)
+    assert not args.output_dir.exists()
     started = []
 
     class Worker:
@@ -824,15 +826,15 @@ def test_batch_resume_does_not_rerun_failed_or_completed_tasks(tmp_path, monkeyp
     monkeypatch.setattr(
         batch, "verify_results", lambda *a, **k: verified.append(k["task"])
     )
-    args.dry_run, args.resume = False, True
+    args.dry_run, args.resume = False, False
+    with pytest.raises(RuntimeError, match="Batch incomplete"):
+        batch.run_batch(args)
+    assert started == ["a", "b", "c"]
+    args.resume = True
     with (args.output_dir / ".batch.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with pytest.raises(RuntimeError, match="already running"):
             batch.run_batch(args)
-    assert not started
-    with pytest.raises(RuntimeError, match="Batch incomplete"):
-        batch.run_batch(args)
-    assert started == ["a", "b", "c"]
     with pytest.raises(RuntimeError, match="Batch incomplete"):
         batch.run_batch(args)
     assert started == ["a", "b", "c"]
@@ -848,6 +850,7 @@ def test_batch_resume_does_not_rerun_failed_or_completed_tasks(tmp_path, monkeyp
     script.write_text(
         'cat "$ROBODOJO_EVAL_ROOT"/a/RPent/arx_x5/1_batch/run/_result.json > "$ROBODOJO_EVAL_ROOT/_summary.md"'
     )
+    args.worker = ["2:2"]
     batch.run_batch(args)
     original = tmp_path / "results/a/_result.json"
     assert (
@@ -901,3 +904,187 @@ def test_layout_selection_preserves_official_ids_and_resume_exclusions(tmp_path)
     assert manager.seed_list == [7]
     with pytest.raises(ValueError, match="unavailable"):
         select_seed_queue(manager, [10])
+
+
+def test_deployment_config_validates_planner_reasoning_model_and_revision():
+    from robots.robodojo.xpolicylab.config import deployment_config
+
+    with pytest.raises(ValueError, match="Unsupported planner"):
+        deployment_config({"planner": "flash"})
+    with pytest.raises(ValueError, match="Unsupported planner"):
+        deployment_config({"planner": "unknown"})
+    with pytest.raises(ValueError, match="Unsupported reasoning_effort"):
+        deployment_config({"reasoning_effort": "extreme"})
+    with pytest.raises(ValueError, match="--model is required"):
+        deployment_config({"planner": "api"})
+    with pytest.raises(ValueError, match="40-character lowercase hex"):
+        deployment_config({"memory_revision": "main"})
+
+    switched = deployment_config({"planner": "opencode"})
+    assert switched["model"] is None
+    assert switched["reasoning_effort"] == "none"
+
+    api_cfg = deployment_config({"planner": "api", "model": "openai:gpt-5.4"})
+    assert api_cfg["reasoning_effort"] == "high"
+
+
+def test_set_gripper_target_clips_initial_state_and_rejects_nonfinite():
+    from robots.robodojo.primitives import RoboDojoPrimitives
+    from robots.robodojo.xpolicylab.toolkit import set_gripper_target
+
+    sent = []
+
+    class FakeEnv:
+        def __init__(self, initial):
+            self.initial = initial
+
+        def get_motion_state(self):
+            return {"left_gripper_target": self.initial}
+
+    class FakePrimitives(RoboDojoPrimitives):
+        def __init__(self, initial):
+            self.env = FakeEnv(initial)
+
+        def _check_cancelled(self):
+            pass
+
+        def _execute(self, actions):
+            sent.extend(a["gripper"] for a in actions)
+            return {"steps": len(actions)}
+
+    set_gripper_target(FakePrimitives(1.2), arm="left", val=0.0, steps=2)
+    assert sent == [pytest.approx(0.5), pytest.approx(0.0)]
+
+    with pytest.raises(ValueError, match="Non-finite"):
+        set_gripper_target(FakePrimitives(float("nan")), arm="left", val=0.0, steps=2)
+
+
+def test_model_clean_stop_after_native_end_and_capture_close_order(
+    tmp_path, monkeypatch
+):
+    from robots.robodojo.xpolicylab import model as model_mod
+    from rpent.planner.base import PlannerResult
+    from rpent.session import planner_capture
+
+    events = []
+
+    class FakeEnvClient:
+        history_step = 3
+        inference_count = 1
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def close(self):
+            events.append("env.close")
+
+    class FakeToolkit:
+        state = SimpleNamespace()
+
+        def close(self):
+            events.append("toolkit.close")
+
+    def fake_build_session(*, config, episode, output, env, cancellation):
+        def solve():
+            model.bridge.terminated = True
+            return PlannerResult(
+                finish_result=None,
+                stop_reason="model_output",
+                stats={"turns": 1},
+            )
+
+        return FakeToolkit(), solve
+
+    monkeypatch.setattr(
+        model_mod, "MotionPlanner", lambda _root: SimpleNamespace(plan_arm_path=None)
+    )
+    monkeypatch.setattr(model_mod, "RoboDojoEnvClient", FakeEnvClient)
+    monkeypatch.setattr(model_mod, "build_xpolicylab_session", fake_build_session)
+    monkeypatch.setattr(
+        planner_capture,
+        "start_planner_task",
+        lambda state, *, instruction, config: (
+            events.append("capture.start") or {"handle": 1}
+        ),
+    )
+    monkeypatch.setattr(
+        planner_capture,
+        "end_planner_task",
+        lambda *args, **kwargs: events.append("capture.end"),
+    )
+
+    model = model_mod.Model(
+        {
+            "output_dir": str(tmp_path),
+            "am_endpoint": "socket://vpp2:9201",
+            "memory_dir": str(tmp_path),
+            "record_trajectory": True,
+        }
+    )
+    model.reset()
+    model.update_obs(
+        {
+            "instruction": "stack the bowls",
+            "episode_status": {
+                "step": 0,
+                "step_limit": 100,
+                "terminated": False,
+                "truncated": False,
+            },
+            "rpent_episode": {
+                "task": "stack_bowls",
+                "seed": 1,
+                "layout": 0,
+                "attempt": "a1",
+            },
+        }
+    )
+    model.worker.join(timeout=5)
+    assert model.report["status"] == "completed"
+    assert model.report["history_steps"] == 3
+    assert model.report["inference_count"] == 1
+    assert events == ["capture.start", "toolkit.close", "env.close", "capture.end"]
+
+
+def test_run_batch_checks_runtime_before_creating_output_dir(tmp_path, monkeypatch):
+    from robots.robodojo.xpolicylab import batch
+    from robots.robodojo.xpolicylab.__main__ import build_parser
+
+    out_dir = tmp_path / "batch_out"
+    args = build_parser().parse_args(
+        [
+            "--runtime-root",
+            str(tmp_path),
+            "--dimensions",
+            "memory",
+            "--am-endpoint",
+            "socket://vpp2:9100",
+            "--output-dir",
+            str(out_dir),
+            "--memory-dir",
+            str(tmp_path),
+            "--dry-run",
+        ]
+    )
+    args.seed = 1
+    monkeypatch.setattr(
+        batch,
+        "task_plan",
+        lambda _: [
+            {
+                "task": "a",
+                "seed": 1,
+                "dimension": "memory",
+                "episodes": 1,
+                "layouts": [0],
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        batch,
+        "check_runtime",
+        lambda _: (_ for _ in ()).throw(RuntimeError("ffmpeg missing")),
+    )
+    with pytest.raises(RuntimeError, match="ffmpeg missing"):
+        batch.run_batch(args)
+    assert not out_dir.exists()

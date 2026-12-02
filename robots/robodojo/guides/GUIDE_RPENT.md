@@ -28,14 +28,18 @@ position can be unreachable with the requested orientation.
 
 `set_gripper(arm, val, steps=10)` uses a normalized opening target: `0` is
 closed and `1` is fully open. Intermediate values specify neither physical
-widths in metres nor gripping forces. In the native RPent environment, the
-command interpolates from measured opening and retains other controller targets.
-With XPolicyLab, it starts from the last requested or reported opening target;
-`gripper_target` is a control target, not measured opening. Joint targets are
-retained between Primitive actions. After VPP2, the next Primitive establishes
-its joint holds from the measured joint positions. Its `steps`
-counts action targets, not physics steps. `release` performs the same operation
-with a default target of `1`.
+widths in metres nor gripping forces. Its `steps` argument counts action
+targets, not physics steps. `release` performs the same operation with a
+default target of `1`.
+
+Controller target retention depends on the execution interface. In the native
+RPent environment, `set_gripper` interpolates from measured opening and retains
+other controller targets. With XPolicyLab, `set_gripper` starts from the last
+controller target (or from the reported opening when no target is held), and
+`gripper_target` is a control target rather than measured opening. In
+XPolicyLab, joint targets are retained between Primitive actions; after VPP2,
+the next Primitive establishes its joint holds from the measured joint
+positions.
 
 Commanded closure and measured opening are evidence about the gripper, not
 proof that it holds the intended object. Inspect whether that object moves
