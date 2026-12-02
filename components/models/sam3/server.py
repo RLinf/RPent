@@ -79,6 +79,16 @@ def _encode_mask_png(mask: np.ndarray) -> str:
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
+def _normalize_min_score(value: float | str) -> float:
+    try:
+        min_score = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"min_score must be a number, got {value!r}") from exc
+    if not 0.0 <= min_score <= 1.0:
+        raise ValueError("min_score must be between 0 and 1")
+    return min_score
+
+
 class Sam3Facade(RpcFacade):
     """RPC server wrapping the local SAM 3.0 image segmentation model."""
 
@@ -278,13 +288,12 @@ class Sam3Facade(RpcFacade):
         )
 
     def segment_candidates(
-        self, image_base64: str, *, text_prompt: str, min_score: float = 0.2
+        self, image_base64: str, *, text_prompt: str, min_score: float | str = 0.2
     ) -> dict[str, Any]:
         """Run a single text prompt and retain every qualifying instance mask."""
         if not isinstance(text_prompt, str) or not text_prompt.strip():
             raise ValueError("segment_candidates requires a text prompt")
-        if not 0.0 <= float(min_score) <= 1.0:
-            raise ValueError("min_score must be between 0 and 1")
+        min_score = _normalize_min_score(min_score)
         image = base64.b64decode(image_base64, validate=True)
         with self._lock, self._inference_context():
             state = self._state_for_image(image)
@@ -316,7 +325,7 @@ class Sam3Facade(RpcFacade):
         *,
         text_prompt: str | None = None,
         point: list[int] | None = None,
-        min_score: float = 0.2,
+        min_score: float | str = 0.2,
     ) -> dict[str, Any]:
         has_text = isinstance(text_prompt, str) and bool(text_prompt.strip())
         has_point = point is not None
@@ -326,12 +335,7 @@ class Sam3Facade(RpcFacade):
             text_prompt = text_prompt.strip()
         if has_point and (not isinstance(point, list) or len(point) != 2):
             raise ValueError("point must be [row, col]")
-        try:
-            min_score = float(min_score)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"min_score must be a number, got {min_score!r}") from exc
-        if not 0.0 <= min_score <= 1.0:
-            raise ValueError("min_score must be between 0 and 1")
+        min_score = _normalize_min_score(min_score)
         if not isinstance(image_base64, str):
             raise ValueError("image_base64 must be a string")
 
