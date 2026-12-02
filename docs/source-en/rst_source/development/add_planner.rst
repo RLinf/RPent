@@ -344,9 +344,10 @@ stop before issuing another action.
 For exploration, record whether the :ref:`four conditions for starting a new
 session <planner-exploration-checks>` hold in ``PlannerResult.stop_info``.
 
-Use the same development environment to try the robot tools with a local mock
-model. Run this test from your checkout, or see the :ref:`full offline suite
-<deepseek-runtime-tests>`.
+Run this test from your checkout. It uses a local mock model to call RPent’s
+test tools through DeepSeek Harness and checks that the model receives both
+images in order at their original sizes. See the :ref:`full offline suite
+<deepseek-runtime-tests>` for more tests.
 
 .. code-block:: bash
 

@@ -270,7 +270,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 
 在探索模式下，规划器应在 ``PlannerResult.stop_info`` 中记录\ :ref:`开始新会话的四个条件 <planner-exploration-checks>`\ 是否满足。
 
-在同一个开发环境中，从源码目录运行下面的测试，即可用本地模拟模型验证机器人工具。其他测试见\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 。
+从源码目录运行下面的测试。本地模拟模型会通过 DeepSeek Harness 调用 RPent 的测试工具，测试会检查模型收到的两张图像是否保持原来的顺序和尺寸。其他测试见\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 。
 
 .. code-block:: bash
 
