@@ -32,25 +32,6 @@ the latest record. When selecting a pixel on a preview, use the preview's
      - Fit the upper circular rim of a cup, bowl or plate from one frame.
      - An accepted fit returns the center in ``geometry.ring_center.value``.
 
-Measure a Rim Center
-~~~~~~~~~~~~~~~~~~~~
-
-Pass ``["ring_center"]`` in ``required_geometry``. The center lies in the plane of
-the lip. The fit can use the measured arc when part of the rim is outside the
-image or lacks depth. By default, valid depth samples on the fitted circle must
-span at least 225°. The interior can have missing depth. To measure the height
-of a recessed plate surface, use ``back_project`` on a pixel on that surface.
-
-Rim Center Accuracy
-~~~~~~~~~~~~~~~~~~~
-
-The ``plan-65-v002.json`` checklist measures cup, mug and bowl rims in 60
-LIBERO scenes (12 tasks, seeds 1 to 5). With SAM3 and Molmo2-8B on the
-recorded ``agentview`` frame at step 0, all 65 requests returned a center
-without warnings. The mean 3D error against the MuJoCo reference was
-0.854 mm, the median was 0.823 mm and the maximum was 1.163 mm.
-See the `full checklist and results <https://github.com/nanji17/RPent-geometry-test>`_.
-
 Use the Tools in a Simulator
 ----------------------------
 
@@ -88,6 +69,17 @@ Check the highlighted object in the returned overlay before using its center.
 An accepted fit returns ``usable``, or ``warning`` if object selection was
 ambiguous. If the fit fails its quality checks, the tool returns
 ``insufficient_evidence`` with a reason and omits the coordinates.
+
+Rim Center Tests
+^^^^^^^^^^^^^^^^
+
+The `libero-fixed-frame-tests-r1.json <https://github.com/nanji17/RPent-geometry-test/blob/main/checklists/libero/libero-fixed-frame-tests-r1.json>`_
+checklist measures cup, mug and bowl rims in 60
+LIBERO scenes (12 tasks, seeds 1 to 5). With SAM3 and Molmo2-8B on the
+recorded ``agentview`` frame at step 0, all 65 requests returned a center
+without warnings. The mean 3D error against the MuJoCo reference was
+0.854 mm, the median was 0.823 mm and the maximum was 1.163 mm.
+See the `test results <https://github.com/nanji17/RPent-geometry-test>`_.
 
 .. _generic-toolkit-registration:
 

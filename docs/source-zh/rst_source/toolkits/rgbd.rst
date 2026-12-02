@@ -27,16 +27,6 @@
      - 用单帧图像拟合杯、碗或盘子的圆形口沿。
      - 拟合通过后，从 ``geometry.ring_center.value`` 读取圆心。
 
-测量口沿圆心
-~~~~~~~~~~~~
-
-将 ``required_geometry`` 设为 ``["ring_center"]``。圆心位于口沿所在的平面。口沿部分出画或缺少深度时，工具可以用测到的圆弧拟合。默认要求落在拟合圆周上的有效深度点覆盖至少 225°，杯内或盘内可以没有深度。若需要凹盘的承托面高度，可用 ``back_project`` 在盘面上取点。
-
-口沿圆心测量结果
-~~~~~~~~~~~~~~~~
-
-固定帧清单 ``plan-65-v002.json`` 测量杯口和碗口，覆盖 12 个 LIBERO 任务、60 个场景，种子为 1 至 5。使用 SAM3 和 Molmo2-8B 处理第 0 步的 ``agentview`` 图像，65 条请求均返回圆心，均无警告。圆心与 MuJoCo 参考坐标的三维距离平均为 0.854 mm，中位数为 0.823 mm，最大值为 1.163 mm。完整清单和测试结果见 `RPent-geometry-test <https://github.com/nanji17/RPent-geometry-test>`_。
-
 在仿真器中使用
 --------------
 
@@ -59,6 +49,11 @@ LIBERO 默认在本地启动 SAM3，也可以用 ``--sam3-endpoint`` 连接已�
     "object_prompt": "white cup", "required_geometry": ["ring_center"]}
 
 使用圆心前，先核对返回的叠加图中高亮的物体。拟合通过后，选物有歧义时返回 ``warning``\ ，否则返回 ``usable``。拟合未通过质量检查时，工具返回 ``insufficient_evidence`` 并说明原因，结果中没有圆心坐标。
+
+口沿圆心测试
+^^^^^^^^^^^^
+
+固定帧清单 `libero-fixed-frame-tests-r1.json <https://github.com/nanji17/RPent-geometry-test/blob/main/checklists/libero/libero-fixed-frame-tests-r1.json>`_ 测量杯口和碗口，覆盖 12 个 LIBERO 任务、60 个场景，种子为 1 至 5。使用 SAM3 和 Molmo2-8B 处理第 0 步的 ``agentview`` 图像，65 条请求均返回圆心，均无警告。圆心与 MuJoCo 参考坐标的三维距离平均为 0.854 mm，中位数为 0.823 mm，最大值为 1.163 mm。测试结果见 `RPent-geometry-test <https://github.com/nanji17/RPent-geometry-test>`_。
 
 .. _generic-toolkit-registration:
 
