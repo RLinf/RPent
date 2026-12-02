@@ -1088,3 +1088,24 @@ def test_run_batch_checks_runtime_before_creating_output_dir(tmp_path, monkeypat
     with pytest.raises(RuntimeError, match="ffmpeg missing"):
         batch.run_batch(args)
     assert not out_dir.exists()
+
+
+def test_model_init_initializes_output_root_for_shared_run_log(tmp_path, monkeypatch):
+    from robots.robodojo.xpolicylab import model as model_mod
+
+    recorded = []
+    monkeypatch.setattr(
+        model_mod,
+        "init_output_dir",
+        lambda path: recorded.append(Path(path)) or Path(path),
+    )
+    out_root = tmp_path / "run_root"
+    model = model_mod.Model(
+        {
+            "output_dir": str(out_root),
+            "am_endpoint": "socket://vpp2:9201",
+            "memory_dir": str(tmp_path),
+        }
+    )
+    assert model.output_root == out_root.resolve()
+    assert recorded == [out_root.resolve()]
