@@ -12,7 +12,7 @@ extra-index-urls = ["https://pypi.nvidia.com"]
 overrides = ["requirements/robodojo-override.txt"]
 
 dependencies = [
-  "rlinf @ git+https://github.com/RLinf/RLinf.git@04f629b805b946269c4bb45f496a16d4ecd989a2",
+  "rlinf @ git+https://github.com/RLinf/RLinf.git@2f5b4ae0dd45dbc90ef0bd944abbe681fd7ebfe8",
   "rlinf-robodojo-runtime @ git+https://github.com/RLinf/RoboDojo.git@rpent_v0.2",
   "pyarrow>=21.0.0,<26.0.0",
   "scipy",
