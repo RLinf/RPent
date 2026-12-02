@@ -41,7 +41,7 @@ import queue
 import shlex
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
@@ -55,13 +55,15 @@ from rpent.memory import MemoryManager
 from rpent.planner.base import (
     CODEX_SANDBOX_CHOICES,
     REASONING_EFFORTS,
+    PlannerResult,
     build_planner,
-    is_recoverable_agent_error,
+    exploration_handoff,
 )
 from rpent.planner.check import (
     CHECK_PLANNERS,
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
+from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
 from rpent.utils.logging import get_logger, init_output_dir
 from rpent.utils.mcp_servers import (
@@ -586,6 +588,12 @@ def main() -> int:
 
         return run_dashboard_session(args, robot_spec, parser=parser)
 
+    from rpent.session.planner_capture import (
+        end_planner_task,
+        start_planner_task,
+        task_config_snapshot,
+    )
+
     try:
         run_config = _with_shared_mcp_servers(
             robot_spec.parse_config(args), args.shared_mcp_servers
@@ -711,6 +719,8 @@ def main() -> int:
     # --- agent loop --------------------------------------------------------
     t0 = time.time()
     finish_result, messages, agent_error = None, [], None
+    stop_info: dict | None = None
+    stop_reason: str | None = None
     stats: dict = {}
     first_user_msg: str | None = user_msg
     if await_first_prompt is not None:
@@ -729,6 +739,26 @@ def main() -> int:
     environment_success: bool | None = None
     environment_metrics: dict = {}
     memory_manager: MemoryManager | None = None
+    task_state, result = None, None
+    task_exception: BaseException | None = None
+    cancelled_reason: str | None = None
+
+    def record_failure(exc: Exception, *, cleanup: bool = False) -> None:
+        nonlocal agent_error, stop_info, task_exception
+        diagnostic = f"{type(exc).__name__}: {exc}"
+        if not agent_error:
+            agent_error = diagnostic
+        elif diagnostic not in agent_error:
+            agent_error += f"; {diagnostic}"
+        task_exception = task_exception or exc
+        boundary = stop_info if stop_info is not None else stats.get("stop_info")
+        stop_info = {
+            **(boundary if isinstance(boundary, Mapping) else {}),
+            "category": "error",
+        }
+        if cleanup:
+            stop_info["cleanup_complete"] = False
+
     try:
         if first_user_msg is not None:
             dashboard_events.emit(RunStartedEvent())
@@ -736,7 +766,22 @@ def main() -> int:
         for session_number in range(1, sessions + 1):
             if session_msg is None:
                 break
+            end_planner_task(
+                task_state,
+                result,
+                finish_result=finish_result,
+                environment_success=environment_success,
+                exception=None,
+            )
+            task_state, result = None, None
+            agent_error = None
             environment_success, environment_metrics = None, {}
+            stop_info, stop_reason = None, None
+            stats = {
+                key: value
+                for key, value in stats.items()
+                if key not in ("stop_info", "stop_reason")
+            }
             if session_number > 1:
                 planner, system_prompt, session_msg = _start_continuation_session(
                     args,
@@ -792,12 +837,6 @@ def main() -> int:
                     return True
 
                 operator_input.bind_verdict(accept_verdict)
-            from rpent.session.planner_capture import (
-                end_planner_task,
-                start_planner_task,
-                task_config_snapshot,
-            )
-
             task_state = None
             result = None
             finish_result = None
@@ -819,6 +858,8 @@ def main() -> int:
                 finish_result = result.finish_result
                 messages += result.messages
                 stats = result.stats
+                stop_info = getattr(result, "stop_info", None)
+                stop_reason = getattr(result, "stop_reason", None)
                 agent_error = result.error
                 if getattr(toolkit, "direct_verdict_requested", False):
                     finish_result = toolkit.finalize_direct_verdict()
@@ -837,52 +878,58 @@ def main() -> int:
                     if solved and callable(write_recipe):
                         recipe_path = write_recipe(recipe_tag) or recipe_path
             finally:
+                active_exception = sys.exc_info()[1]
+                if isinstance(active_exception, Exception):
+                    record_failure(active_exception)
                 if operator_input is not None and input_queue is not None:
                     operator_input.bind_verdict(None)
-                try:
-                    if robot_spec.finalize_run is not None:
-                        toolkit.cancel_active_and_wait()
-                        solved_fn = getattr(toolkit, "solved", None)
-                        environment_success = (
-                            bool(solved_fn()) if callable(solved_fn) else None
-                        )
-                        solved = bool(environment_success)
-                        environment_metrics = toolkit.evaluation_metrics(
-                            success=environment_success
-                        )
-                finally:
+                if robot_spec.finalize_run is not None:
                     try:
-                        toolkit.close()
-                    finally:
-                        end_planner_task(
-                            task_state,
-                            result,
-                            finish_result=finish_result,
-                            environment_success=environment_success,
-                            exception=sys.exc_info()[1],
-                        )
+                        toolkit.cancel_active_and_wait()
+                    except Exception as exc:
+                        record_failure(exc, cleanup=True)
+                    else:
+                        try:
+                            solved_fn = getattr(toolkit, "solved", None)
+                            environment_success = (
+                                bool(solved_fn()) if callable(solved_fn) else None
+                            )
+                            solved = bool(environment_success)
+                            environment_metrics = toolkit.evaluation_metrics(
+                                success=environment_success
+                            )
+                        except Exception as exc:
+                            record_failure(exc)
+                try:
+                    toolkit.close()
+                except Exception as exc:
+                    record_failure(exc, cleanup=True)
+            if task_exception is not None:
+                break
             if (
                 solved
                 or (finish_result or {}).get("operator_aborted")
                 or (finish_result or {}).get("operator_finished")
             ):
                 break
-            if agent_error:
-                if (
-                    getattr(args, "explore", False)
-                    and session_number < sessions
-                    and is_recoverable_agent_error(agent_error)
-                ):
-                    logger.warning(
-                        "session %d/%d ended with %s; continuing with a fresh handoff",
-                        session_number,
-                        sessions,
-                        agent_error,
-                    )
-                    continue
+            handoff = exploration_handoff(result)
+            if handoff == "stop":
                 break
+            if handoff == "recover" and session_number < sessions:
+                logger.warning(
+                    "session %d/%d ended with %s; continuing with a fresh handoff",
+                    session_number,
+                    sessions,
+                    agent_error
+                    or (stop_info or {}).get("reason")
+                    or stop_reason
+                    or "unknown",
+                )
+    except KeyboardInterrupt:
+        cancelled_reason = "operator"
+        logger.info("Interrupted by operator.")
     except Exception as exc:
-        agent_error = f"{type(exc).__name__}: {exc}"
+        record_failure(exc)
         logger.error("EXCEPTION in agent loop: %s", agent_error)
     finally:
         if operator_input is not None:
@@ -892,8 +939,26 @@ def main() -> int:
         else:
             logger.info("recipe: not written (cell unsolved)")
         for d in daemons:
-            d.stop()
+            try:
+                d.stop()
+            except Exception as exc:
+                record_failure(exc, cleanup=True)
 
+    capture_result = (
+        PlannerResult(
+            error=agent_error, stop_info=stop_info, stop_reason=stop_reason, stats=stats
+        )
+        if result is not None or agent_error is not None
+        else None
+    )
+    end_planner_task(
+        task_state,
+        capture_result,
+        finish_result=finish_result,
+        environment_success=environment_success,
+        exception=task_exception,
+        cancelled_reason=cancelled_reason,
+    )
     elapsed = time.time() - t0
 
     transcript_path = Path(output_dir) / f"transcript_{recipe_tag}.json"
@@ -939,20 +1004,42 @@ def main() -> int:
                         dict(finish_result) if finish_result is not None else None
                     ),
                     stats=dict(stats),
+                    stop_info=stop_info,
+                    stop_reason=stop_reason,
+                    cancelled_reason=cancelled_reason,
                 )
             )
             if result_path:
                 logger.info("run result: %s", result_path)
         except Exception as exc:
-            agent_error = f"result finalization failed: {type(exc).__name__}: {exc}"
+            finalization_error = (
+                f"result finalization failed: {type(exc).__name__}: {exc}"
+            )
+            agent_error = (
+                f"{agent_error}; {finalization_error}"
+                if agent_error
+                else finalization_error
+            )
             logger.error("%s", agent_error)
+
+    outcome = resolve_stop_info(
+        stop_info,
+        reason=stop_reason,
+        stats=stats,
+        error=agent_error,
+        finish_result=finish_result,
+        cancelled_reason=cancelled_reason,
+    )
+    category = outcome["category"]
+    if category in ("error", "cancelled") and not agent_error:
+        logger.info("Planner stopped: %s", outcome["reason"])
 
     # Publish exploration artifacts into the corpus after the session loop.
     if (
         getattr(args, "explore", False)
         and getattr(args, "auto_merge_memory", False)
         and not agent_error
-        and not (finish_result or {}).get("operator_aborted")
+        and category not in ("error", "cancelled")
         and memory_manager is not None
     ):
         try:
@@ -967,7 +1054,11 @@ def main() -> int:
             agent_error = f"memory finalization failed: {type(exc).__name__}: {exc}"
             logger.error("%s", agent_error)
 
-    return 1 if agent_error else 0
+    if category == "error":
+        return 1
+    if category == "cancelled" and not (finish_result or {}).get("operator_aborted"):
+        return 1
+    return 1 if agent_error or cancelled_reason else 0
 
 
 if __name__ == "__main__":
