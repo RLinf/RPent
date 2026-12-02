@@ -170,6 +170,22 @@ Some NVIDIA resources referenced by the scene load online by default.
 For offline use or repeated resource-loading failures, see
 :ref:`robodojo-local-nvidia-assets` at the end of this page.
 
+.. _robodojo-xpolicylab-depth:
+
+Enable Depth and Camera Calibration Outputs
+-------------------------------------------
+
+For the XPolicyLab leaderboard evaluation, edit these files in the RoboDojo
+checkout used by the evaluator.
+
+- In ``env_cfg/arx_x5.yml``, set ``depth``, ``intrinsic_matrix``, and
+  ``extrinsic_matrix`` to ``true`` under ``observation.vision``. Keep
+  ``approximate_depth: false``.
+- In ``env_cfg/camera/camera_config.yml``, find ``cam_head``,
+  ``cam_left_wrist``, and ``cam_right_wrist`` under ``annotator``. Uncomment
+  the ``distance_to_image_plane_capture`` block for each camera. Keep
+  ``type: distance_to_image_plane`` and ``device: cpu`` in all three blocks.
+
 VLA Configuration
 -----------------
 
@@ -389,60 +405,6 @@ Without ``--output-dir``, results go to
 ``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/``. Use different directories for
 concurrent runs. For live monitoring, see :doc:`../guides/dashboard`.
 
-Experiment Reproduction
------------------------
-
-The evaluation uses XPolicyLab simulation with ARX-X5, Codex with GPT-6.2
-Astra at high reasoning effort, VPP2, and SAM3. The published memory reference
-is ``RLinf/RPent-memory`` at revision ``da70381c8b105a191d353acf9f5fcb095f89b5c8``.
-
-The RoboDojo base is ``main`` at ``f57e1633ffed59761bc8e568cfe7530c4b33381c``.
-For reproduction, use the patched revision ``688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5``
-from `RoboDojo PR #87 <https://github.com/RoboDojo-Benchmark/RoboDojo/pull/87>`_.
-Follow the `XPolicyLab evaluation instructions from the RPent experiment revision
-<https://github.com/RLinf/RPent/blob/442aeac55821f50410de422c3dc1d7e56fa0ba07/docs/source-en/rst_source/simulators/robodojo.rst#evaluate-through-xpolicylab>`_
-to enable depth and camera calibration before running the batch.
-
-The :doc:`RPent leaderboard <../leaderboard/performance>` reports 1,700
-episodes across 46 task variants at seed 1. Standard and randomized
-Generalization each cover 12 task variants with layouts 0–24. Precision,
-Memory, and Long-Horizon cover eight, six, and eight tasks, respectively,
-with layouts 0–49. For ``deposit_coin``, layouts 50, 51, and 52 replace
-4, 10, and 23. The table gives mean native task-progress scores on a 0–100 scale.
-
-.. list-table::
-   :header-rows: 1
-
-   * - Evaluation split
-     - Episodes
-     - Mean Score
-   * - Overall
-     - 1,700
-     - 79.83
-   * - Generalization
-     - 600
-     - 73.22
-   * - Standard Generalization
-     - 300
-     - 82.88
-   * - Randomized Generalization
-     - 300
-     - 63.55
-   * - Precision
-     - 400
-     - 79.44
-   * - Memory
-     - 300
-     - 93.05
-   * - Long-Horizon
-     - 400
-     - 73.61
-
-Count one final episode per task variant, seed, and layout. Use the evaluator's
-verdict to compute success rates. Combine standard and randomized episodes for
-Generalization. Overall weights Generalization, Precision, Memory, and
-Long-Horizon equally. The evaluation excludes Open.
-
 Task Memory and Exploration Mode
 --------------------------------
 
@@ -515,6 +477,119 @@ in the inbox for manual review. Merging updates local files; it does not upload
 them to Hugging Face. Then point the evaluation command above at the same memory
 directory. See :doc:`../guides/memory` for using memory and
 :doc:`../development/memory` for publication and the full file layout.
+
+Experiment Reproduction
+-----------------------
+
+The :doc:`RPent leaderboard <../leaderboard/performance>` reports RoboDojo
+simulation results for 1,700 episodes at seed 1. XPolicyLab runs the evaluation
+and records the native verdict and progress score for each episode.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 74
+
+   * - Component
+     - Configuration or revision
+   * - Planner and model
+     - Codex with GPT-6.2 Astra at ``high`` reasoning effort
+   * - Robot and models
+     - ARX-X5, VPP2 (frozen 100k weights), and SAM3
+   * - Published memory
+     - ``RLinf/RPent-memory`` at ``da70381c8b105a191d353acf9f5fcb095f89b5c8``
+   * - RoboDojo base
+     - ``RoboDojo-Benchmark/RoboDojo`` ``main`` at ``f57e1633ffed59761bc8e568cfe7530c4b33381c``
+   * - RoboDojo patched runtime
+     - `RoboDojo PR #87 <https://github.com/RoboDojo-Benchmark/RoboDojo/pull/87>`_ at ``688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5``
+   * - XPolicyLab evaluator
+     - ``5d0be1499634d3176258c8f2e31f5fe816497b0a``
+   * - RPent batch runner
+     - `RPent PR #360 <https://github.com/RLinf/RPent/pull/360>`_ at ``442aeac55821f50410de422c3dc1d7e56fa0ba07``
+
+Check out the RPent revision from PR #360 to use the batch runner. Run these
+commands from an RPent checkout.
+
+.. code-block:: bash
+
+   git fetch https://github.com/RLinf/RPent.git 442aeac55821f50410de422c3dc1d7e56fa0ba07
+   git switch --detach FETCH_HEAD
+
+Use the patched RoboDojo revision in the table and
+:ref:`enable depth and camera calibration outputs <robodojo-xpolicylab-depth>`
+before running the evaluator. For XPolicyLab dependencies and the VPP2 and SAM3
+services, follow the
+`pinned XPolicyLab setup guide
+<https://github.com/RLinf/RPent/blob/442aeac55821f50410de422c3dc1d7e56fa0ba07/docs/source-en/rst_source/simulators/robodojo.rst#evaluate-through-xpolicylab>`_.
+Set ``ROBODOJO_ROOT`` to the prepared RoboDojo checkout and ``ROBODOJO_MEMORY``
+to the local ``robodojo/`` memory directory.
+
+Run one evaluation episode for ``stack_bowls``.
+
+.. code-block:: bash
+
+   python -m robots.robodojo.xpolicylab \
+     --runtime-root "$ROBODOJO_ROOT" --task stack_bowls --seed 1 --layouts 0 \
+     --am-endpoint socket://127.0.0.1:9100 --sam3-endpoint socket://127.0.0.1:9200 \
+     --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
+     --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
+
+The planner has a per-episode limit of 10,000 turns and 4,800 seconds. The
+evaluator applies the task's native action step limit. Use the batch command
+in the pinned guide to select the four dimensions with the same model,
+reasoning effort, and timeout. Follow the episode selection rules below when
+running the batch and collecting results.
+
+The evaluation excludes the 8 Open tasks, leaving 34 of RoboDojo's 42 base
+tasks. Each of the 12 Generalization tasks has a standard and a randomized
+variant, giving 46 task variants across the four dimensions. Gen-Standard and
+Gen-Random use 25 layouts per variant (0–24). Precision, Memory, and Long-Horizon
+cover 8, 6, and 8 tasks, respectively, with 50 layouts per task (0–49, using
+the next reserve layout if an infrastructure error prevents a native result
+even after a retry).
+
+The leaderboard reports the success rate from the evaluator's binary verdict.
+The table below reports the mean native task-progress score on a 0–100 scale
+for the same episodes. Both metrics pool Gen-Standard and Gen-Random for
+Generalization and weight the four dimensions equally for Overall.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Evaluation split
+     - Episodes
+     - Mean score
+   * - Overall
+     - 1,700
+     - 79.83
+   * - Generalization
+     - 600
+     - 73.22
+   * - Standard Generalization
+     - 300
+     - 82.88
+   * - Randomized Generalization
+     - 300
+     - 63.55
+   * - Precision
+     - 400
+     - 79.44
+   * - Memory
+     - 300
+     - 93.05
+   * - Long-Horizon
+     - 400
+     - 73.61
+
+.. dropdown:: Episode Selection
+
+   Retry a failed run once if it produced no native result. Count one final
+   episode for each task variant, seed, and layout. The 1,700 selected episodes
+   contain 1,236 successes, 464 task failures, 0 planner timeouts, and 0
+   infrastructure errors.
+
+   For ``deposit_coin``, layouts 4, 10, and 23 failed to initialize and
+   produced no native result on retry. Use the next three reserve layouts
+   (50, 51, and 52) to keep 50 evaluated layouts for the task.
 
 Common Options
 --------------

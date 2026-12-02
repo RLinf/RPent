@@ -30,6 +30,13 @@
       }
     },
     {
+      "id": "vla-robodojo",
+      "text": {
+        "en": "RoboDojo uses the VPP2 100k checkpoint from Haodong082399/VPP2 and SAM3 for segmentation. VPP2 weights stay frozen during evaluation.",
+        "zh": "RoboDojo 评测使用 Haodong082399/VPP2 发布的 VPP2 100k 权重，由 SAM3 分割物体。评测期间冻结 VPP2 权重。"
+      }
+    },
+    {
       "id": "comparison-scope",
       "text": {
         "en": "Methods may differ in training data, exploration / memory, inference budgets, and result selection. External results follow their original sources; the environment-specific VLA notes identify same-checkpoint comparisons.",
@@ -502,7 +509,7 @@
       },
       "default_view": "robodojo",
       "views": [
-        {"id": "robodojo", "label": {"en": "Overall", "zh": "Overall"}},
+        {"id": "robodojo", "label": {"en": "Overall", "zh": "总体"}},
         {"id": "robodojo-generalization", "label": {"en": "Generalization", "zh": "Generalization"}},
         {"id": "robodojo-standard", "label": {"en": "Gen-Standard", "zh": "Gen-Standard"}},
         {"id": "robodojo-random", "label": {"en": "Gen-Random", "zh": "Gen-Random"}},
@@ -515,8 +522,8 @@
           "id": "robodojo-seed1-scope",
           "configuration_ids": ["gpt-6-2-astra-high"],
           "text": {
-            "en": "Overall averages the four capability dimensions equally. The counts span all episodes.",
-            "zh": "总体成功率按四个维度等权平均，成功数与完成数按回合合计。"
+            "en": "Overall weights Generalization, Precision, Memory, and Long-Horizon equally. Generalization pools Gen-Standard and Gen-Random. The counts sum successes and evaluated episodes across 1,700 episodes. The evaluation excludes Open.",
+            "zh": "总体成功率对 Generalization、Precision、Memory 和 Long-Horizon 等权平均。Generalization 合并 Gen-Standard 和 Gen-Random。成功数和总回合数按 1,700 个评测回合汇总，评测范围不含 Open。"
           }
         }
       ]
@@ -1016,7 +1023,7 @@
       "robodojo_pr_revision": "688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5",
       "robodojo_pr_url": "https://github.com/RoboDojo-Benchmark/RoboDojo/pull/87",
       "xpolicylab_revision": "5d0be1499634d3176258c8f2e31f5fe816497b0a",
-      "note": "November 18–20, 2026 XPolicyLab evaluation with Codex GPT-6.2 Astra at high reasoning effort, VPP2, and SAM3. The archive selects one final episode per task variant, seed, and layout. Four complete task variants were replaced in the batch. For deposit_coin, layouts 50, 51, and 52 replace layouts 4, 10, and 23. The evaluator reports 1,236 native successes across 1,700 episodes."
+      "note": "November 18–20, 2026 XPolicyLab evaluation with Codex GPT-6.2 Astra at high reasoning effort, VPP2, and SAM3. The planner has a per-episode limit of 10,000 turns and 4,800 seconds. The evaluator applies each task's native action step limit. A failed run is retried once if it produces no native result. For deposit_coin, layouts 50, 51, and 52 replace layouts 4, 10, and 23, which failed to initialize. The 1,700 selected episodes include 1,236 native successes, 464 task failures, zero planner timeouts, and zero infrastructure errors."
     }
   ],
   "palette": {
