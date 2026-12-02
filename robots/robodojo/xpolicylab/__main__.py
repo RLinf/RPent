@@ -182,12 +182,18 @@ def run(args: argparse.Namespace) -> None:
     logger.info("Official result and videos: %s", result_dir)
 
 
+def _nonempty_path(value: str) -> Path:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("path must not be empty")
+    return Path(value)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the single-task, batch and summary command line."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--runtime-root",
-        type=Path,
+        type=_nonempty_path,
         required=True,
         help="Official RoboDojo checkout with XPolicyLab and assets",
     )
@@ -220,11 +226,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sam3-endpoint")
     parser.add_argument(
         "--memory-dir",
-        type=Path,
+        type=_nonempty_path,
         help="Use a local memory directory (default: fetch the pinned snapshot)",
     )
     parser.add_argument("--memory-revision", help="RoboDojo memory commit")
-    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--output-dir", type=_nonempty_path, required=True)
     parser.add_argument("--planner", choices=CHECK_PLANNERS)
     parser.add_argument("--model")
     parser.add_argument("--reasoning-effort", choices=REASONING_EFFORTS)
