@@ -3,9 +3,11 @@
 PyRUA Mode
 ==========
 
-Use ``--policy-mode code`` to let the planner make multiple robot tool calls
-in one Python cell and use each result to decide what to do next. For the
-method, see the `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
+In the default ``tools`` mode, the planner calls one robot tool per turn.
+Add ``--policy-mode code`` to enable PyRUA Mode so the planner can submit
+a Python cell that calls multiple robot tools, inspects each result, and
+branches or loops before returning. For the method, see the
+`PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
 The CLI and :doc:`Dashboard <dashboard>` support PyRUA with ``api``,
 ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``. Use ``--no-images``
@@ -35,6 +37,9 @@ On x86-64 Ubuntu, install nono in your user directory and check its version:
    export PATH="$HOME/.local/bin:$PATH" &&
    nono --version
 
+``export PATH`` applies only to the current shell; add ``$HOME/.local/bin``
+to ``~/.bashrc`` (or your shell profile) so new terminals find ``nono``.
+
 For other Linux setups, install the package that provides
 ``libseccomp.so.2`` on your distribution and choose the matching CPU
 archive from the
@@ -48,8 +53,10 @@ steps 1 and 2 to install LIBERO-PRO and download assets and checkpoints.
 In the same environment, configure :ref:`Codex <planner-codex>` and run
 ``rpent-check-llm --planner codex``.
 
-This command runs Object Swap task 2 with seed 0. Choose a new
-``--output-dir`` for each run.
+This command runs Object Swap task 2 with seed 0. RPent starts the
+LIBERO-PRO, Pi0.5, and SAM3 services automatically and writes submitted
+Python cells and tool calls under ``./runs/pyrua/code_policy/``. Choose a
+new ``--output-dir`` for each run.
 
 .. code-block:: bash
 
@@ -78,12 +85,16 @@ The ``code_policy/`` directory contains the Python execution records.
 Run Without an Action Model
 ---------------------------
 
-LIBERO supports ``--no-am`` only with ``--libero-type standard``. This flag
-removes Pi0.5 tools such as ``pi0_pick`` and ``pi0_doubled`` and keeps
-perception and native controls available. For a fresh setup,
+LIBERO supports ``--no-am`` only with ``--libero-type standard`` (passing
+``pro`` or ``plus`` raises an error). This flag skips starting the Pi0.5
+service and hides Pi0.5 tools such as ``pi0_pick`` and ``pi0_doubled``,
+while keeping perception and native controls available. For a fresh setup,
 install ``robot-libero`` in step 1 of :doc:`../get_started/quickstart`
 and configure the :ref:`sandbox <pyrua-sandbox>`,
-:ref:`SAM3 <libero-sam3>`, and :ref:`Codex <planner-codex>`.
+:ref:`SAM3 <libero-sam3>`, and :ref:`Codex <planner-codex>`. If
+LIBERO-PRO is already installed on the same machine, install
+``robot-libero`` in a separate virtual environment and run the commands
+below from that environment.
 
 Download the standard LIBERO assets, then run Object task 0 with seed 0.
 
@@ -109,8 +120,9 @@ The planner calls ``view_env_state`` when it needs an image after a move.
    - On :doc:`Franka <../real_world_robots/franka>`,
      :doc:`Dual Franka <../real_world_robots/dual_franka>`, and
      :doc:`YAM <../real_world_robots/yam>`, use task 0 to verify direct control.
-     Dual Franka also supports direct control on task 2. Franka and Dual
-     Franka task 1 and YAM sorting tasks 1–2 require an action model.
+     Franka task 1, Dual Franka tasks 1–2, and YAM tasks 1–2 rely on an
+     action model (Franka and Dual Franka task 1 reject ``--no-am`` at
+     startup).
 
    .. warning::
 
@@ -123,8 +135,8 @@ Troubleshoot a Run
 ------------------
 
 - **Python fails to start.** Check ``code_policy/worker.stderr.log`` for
-  startup errors and run ``nono --version`` to confirm the RPent host can
-  find nono.
+  startup errors and run ``nono --version`` to confirm ``nono`` is installed
+  and on ``PATH`` on the RPent host.
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``.
   The defaults are 120 seconds, including tool calls, and 100 robot calls
   per cell. Set ``--code-timeout-s`` or ``--code-max-calls`` to adjust them.

@@ -428,7 +428,7 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
 
 1. 设置 ``RobotSpec.supports_no_am=True``。
 2. 用 ``rpent.components.models.backends.select_optional_am`` 解析动作模型配置。在 ``resolve_dashboard`` 返回的 ``runtime_components`` 中为模型条目添加 ``"role": "action_model"``\ 。在运行时钩子中调用 ``rpent.robots.runtime.select_runtime_components`` 筛选服务。
-3. 调用 ``Toolkit.__init__`` 时，用 ``action_model_available`` 指明本次运行是否连接了动作模型。用 ``@tool(requires_action_model=True)`` 标记依赖动作模型的工具。
+3. 调用 ``Toolkit.__init__`` 时，用 ``action_model_available`` 指明本次运行是否连接了动作模型。用 ``@tool(requires_action_model=True)`` 标记依赖动作模型的工具，未连接动作模型时 ``Toolkit`` 会自动隐藏这些工具。
 
 参照 :doc:`../guides/pyrua`\ ，用 ``--policy-mode code --no-am`` 运行任务。确认 RPent 跳过动作模型启动，原生控制和观测仍可用。参考实现见 ``robots/libero/`` 和 ``robots/robodojo/``\ 。
 

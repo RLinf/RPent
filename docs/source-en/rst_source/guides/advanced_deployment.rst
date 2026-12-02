@@ -238,4 +238,13 @@ host with ``libero-download-assets --skip-existing``. Start the
 task, and seed, set ``--libero-type standard``, pass
 ``--policy-mode code --no-am``, and omit ``--am-endpoint``.
 Perception still uses SAM3. Keep ``--sam3-endpoint`` to reuse the remote
-service, or :ref:`configure SAM3 <libero-sam3>` on the RPent host.
+service, or :ref:`configure SAM3 <libero-sam3>` on the RPent host:
+
+.. code-block:: bash
+
+   rpent --robot libero --libero-type standard \
+     --suite libero_object --task 0 --seed 0 \
+     --env-endpoint http://ENV_HOST:ENV_PORT \
+     --sam3-endpoint http://SAM3_HOST:SAM3_PORT \
+     --planner codex --reasoning-effort low \
+     --policy-mode code --no-am

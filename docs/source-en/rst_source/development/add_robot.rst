@@ -624,7 +624,8 @@ commands and return observations without an action model.
    ``rpent.robots.runtime.select_runtime_components`` to select services.
 3. In ``Toolkit.__init__``, set ``action_model_available`` to indicate whether the
    run connected to an action model. Mark tools that require the model with
-   ``@tool(requires_action_model=True)``.
+   ``@tool(requires_action_model=True)`` so ``Toolkit`` hides them automatically
+   when no action model is connected.
 
 Follow :doc:`../guides/pyrua` to run with ``--policy-mode code --no-am``.
 Verify that RPent skips model startup and that native controls and

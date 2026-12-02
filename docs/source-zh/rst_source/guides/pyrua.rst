@@ -3,7 +3,7 @@
 使用 PyRUA 模式
 ================
 
-用 ``--policy-mode code`` 启用 PyRUA。规划器可以在一段 Python 代码中多次调用机器人工具，并根据返回结果决定下一步。方法详见 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+默认 ``tools`` 模式下，规划器每轮只发起一次工具调用。加上 ``--policy-mode code`` 启用 PyRUA 模式后，规划器可提交一段 Python 代码片段（cell），在同一轮内连续调用多个机器人工具，并根据返回结果做条件判断或循环。方法详见 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
 命令行和 :doc:`Dashboard <dashboard>` 均可使用 PyRUA，支持 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。用 ``--no-images`` 可从代码片段的回复中省略工具返回的图像。
 
@@ -28,6 +28,8 @@ PyRUA 需要启用了 Landlock 和 seccomp 的 Linux 主机。在运行 RPent �
    export PATH="$HOME/.local/bin:$PATH" &&
    nono --version
 
+``export PATH`` 仅对当前终端生效；如需在新终端中持久生效，将 ``$HOME/.local/bin`` 加入 ``~/.bashrc``\ （或对应 shell 配置文件）。
+
 其他 Linux 环境需安装发行版中提供 ``libseccomp.so.2`` 的软件包，再按 CPU 架构从 `nono v0.82.0 发布页 <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_ 下载对应的压缩包。
 
 运行 LIBERO-PRO 任务
@@ -35,7 +37,7 @@ PyRUA 需要启用了 Landlock 和 seccomp 的 Linux 主机。在运行 RPent �
 
 先查阅 :doc:`../get_started/quickstart` 中的 GPU 要求，再按前两步安装 LIBERO-PRO、下载仿真资源和模型权重。沿用这个环境，配置 :ref:`Codex <planner-codex>` 并运行 ``rpent-check-llm --planner codex`` 检查连接。
 
-下面运行 Object Swap 套件的任务 2，随机种子设为 0。每次运行用 ``--output-dir`` 指定新目录。
+下面运行 Object Swap 套件的任务 2，随机种子设为 0。RPent 会自动拉起 LIBERO-PRO、Pi0.5 和 SAM3 服务，并将提交的代码片段与工具调用写入 ``./runs/pyrua/code_policy/``\ 。每次运行用 ``--output-dir`` 指定新目录。
 
 .. code-block:: bash
 
@@ -62,9 +64,9 @@ Python 执行记录保存在 ``code_policy/`` 下。
 跳过动作模型运行任务
 --------------------
 
-在 LIBERO 中，``--no-am`` 仅适用于 ``--libero-type standard``\ 。规划器仍可调用感知和原生控制工具。RPent 会跳过 ``pi0_pick`` 和 ``pi0_doubled`` 等 Pi0.5 工具。
+在 LIBERO 中，``--no-am`` 仅支持 ``--libero-type standard``\ （传入 ``pro`` 或 ``plus`` 会报错）。启用后，RPent 不再启动 Pi0.5 服务，并隐藏 ``pi0_pick`` 和 ``pi0_doubled`` 等动作模型工具，同时保留感知和原生控制工具。
 
-首次运行时，按 :doc:`../get_started/quickstart` 的第一步安装 ``robot-libero``\ ，再配置 :ref:`沙箱 <pyrua-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>`\ 。
+首次运行时，按 :doc:`../get_started/quickstart` 的第一步安装 ``robot-libero``\ ，再配置 :ref:`沙箱 <pyrua-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>`\ 。如果本机已安装 LIBERO-PRO，请为 ``robot-libero`` 使用独立的虚拟环境，并在该环境中运行下面命令。
 
 下载标准 LIBERO 的仿真资源，再运行 Object 套件的任务 0，随机种子设为 0。
 
@@ -84,7 +86,7 @@ Python 执行记录保存在 ``code_policy/`` 下。
    环境、感知和操作员配置见对应指南。
 
    - 仿真环境包括 :doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。
-   - :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 都可用任务 0 验证直接控制。双臂 Franka 的任务 2 也支持直接控制。单臂和双臂 Franka 的任务 1、YAM 的分拣任务 1 和 2 需要动作模型。
+   - :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均用任务 0 验证直接控制。单臂 Franka 任务 1、双臂 Franka 任务 1–2 和 YAM 任务 1–2 均为依赖动作模型的任务（其中单臂与双臂 Franka 的任务 1 会在启动时拒绝 ``--no-am``\ ）。
 
    .. warning::
 
@@ -95,8 +97,8 @@ Python 执行记录保存在 ``code_policy/`` 下。
 排查运行问题
 ------------
 
-- **Python 启动失败。** 打开 ``code_policy/worker.stderr.log`` 查看启动错误。在 RPent 主机上运行 ``nono --version``\ ，确认该命令可用。
-- **代码片段超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json``\ 。每段代码默认限时 120 秒（含工具调用），最多调用 100 次机器人工具。可用 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整。
+- **Python 启动失败。** 查看 ``code_policy/worker.stderr.log`` 中的报错，并在 RPent 主机上运行 ``nono --version``\ ，确认 ``nono`` 已安装且在 ``PATH`` 中。
+- **代码片段超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json``\ 。每个代码片段默认限时 120 秒（含工具调用），最多调用 100 次机器人工具。可用 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整。
 
 代码片段超时或取消后，RPent 会终止 Python 进程、清空变量，并等待正在执行的机器人工具调用结束。已完成的动作仍然生效，继续前先检查机器人状态。
 
@@ -107,7 +109,7 @@ Python 执行记录保存在 ``code_policy/`` 下。
 LIBERO-PRO 评测结果
 -------------------
 
-使用 PyRUA 时，LIBERO-PRO 的 800 个回合中有 668 个成功，成功率为 83.50%。参见 :doc:`评测成绩 <../leaderboard/performance>` 和 :doc:`耗时与 Token 开销 <../leaderboard/time-token-costs>`\ 。
+PyRUA 在 LIBERO-PRO 全部 800 个回合中成功 668 次（83.50%）。参见 :doc:`评测成绩 <../leaderboard/performance>` 和 :doc:`耗时与 Token 开销 <../leaderboard/time-token-costs>`\ 。
 
 .. dropdown:: 评测方法与各套件结果
 
@@ -119,7 +121,7 @@ LIBERO-PRO 评测结果
 
    评测使用 API 规划器和 DeepSeek V4.1 Flash（``deepseek-v4.1-flash-1017``），推理强度为 high，不加载任务记忆。动作由 Pi0.5 执行，权重固定为 ``RLinf-Pi05-LIBERO-130-fullshot-SFT``\ 。每回合最多规划 100 轮，用 ``--planner-timeout-s 1800`` 将单回合限时设为 1800 秒。每个代码片段限时 120 秒，最多调用 100 次机器人工具。
 
-   本次记录未固定精确复跑所需的 RPent commit 和 Pi0.5 权重版本。
+   本次评测未记录精确复跑所需的 RPent commit 和 Pi0.5 权重版本。
 
    .. list-table:: PyRUA 在 LIBERO-PRO 上的 800 回合评测
       :header-rows: 1

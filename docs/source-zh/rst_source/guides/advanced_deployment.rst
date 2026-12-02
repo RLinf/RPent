@@ -177,4 +177,13 @@ PyRUA 在 RPent 主机上执行 Python 代码。在这台主机上配置 :ref:`P
 
 要跳过动作模型，先在环境主机上用 ``libero-download-assets --skip-existing`` 下载标准 LIBERO 仿真资源。参考 :ref:`remote-libero-environment` 一节，用 ``LIBERO_TYPE=standard`` 和 ``--suite libero_object --task 0 --seed 0`` 启动服务。客户端沿用相同的套件、任务和种子，指定 ``--libero-type standard`` 和 ``--policy-mode code --no-am``\ ，并省略 ``--am-endpoint``\ 。
 
-感知仍使用 SAM3。保留 ``--sam3-endpoint`` 可复用远程服务，也可在 RPent 主机上 :ref:`配置 SAM3 <libero-sam3>`\ 。
+感知仍使用 SAM3。保留 ``--sam3-endpoint`` 可复用远程服务，也可在 RPent 主机上 :ref:`配置 SAM3 <libero-sam3>`\ ：
+
+.. code-block:: bash
+
+   rpent --robot libero --libero-type standard \
+     --suite libero_object --task 0 --seed 0 \
+     --env-endpoint http://ENV_HOST:ENV_PORT \
+     --sam3-endpoint http://SAM3_HOST:SAM3_PORT \
+     --planner codex --reasoning-effort low \
+     --policy-mode code --no-am

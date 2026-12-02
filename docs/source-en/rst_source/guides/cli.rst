@@ -36,10 +36,10 @@ These options control the planner, memory, output directory, and Dashboard.
      - RPent tool-call budget for the whole task. Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
    * - ``--policy-mode``
      - ``tools``
-     - Set to ``code`` to let the planner call robot tools from Python. See :doc:`pyrua` for setup and supported planners.
+     - Set to ``code`` to let the planner call robot tools from Python. Cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`pyrua` for setup and supported planners.
    * - ``--no-am``
      - ``false``
-     - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code``. See :doc:`pyrua` for supported robots and simulators.
+     - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code`` (errors if passed alone). See :doc:`pyrua` for supported robots and simulators.
    * - ``--code-timeout-s``
      - ``120``
      - With ``--policy-mode code``, time limit in seconds per Python cell, including robot tool calls.

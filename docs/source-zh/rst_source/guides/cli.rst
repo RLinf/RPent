@@ -36,16 +36,16 @@
      - 整个任务的 RPent 工具调用上限，追加消息和中断均不重置额度。见 :ref:`planner-limits`。
    * - ``--policy-mode``
      - ``tools``
-     - 设为 ``code`` 后，规划器可用 Python 调用机器人工具。安装要求和支持的规划器见 :doc:`pyrua`。
+     - 设为 ``code`` 后，规划器可用 Python 调用机器人工具。不支持与 ``--explore`` 或 ``--planner flash`` 同用。安装要求和支持的规划器见 :doc:`pyrua`。
    * - ``--no-am``
      - ``false``
-     - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ 。支持的机器人和仿真环境见 :doc:`pyrua`\ 。
+     - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ （单独传入会报错）。支持的机器人和仿真环境见 :doc:`pyrua`\ 。
    * - ``--code-timeout-s``
      - ``120``
-     - 仅适用于 ``--policy-mode code``\ 。每段 Python 代码的时间上限，单位为秒，包含工具调用。
+     - 仅适用于 ``--policy-mode code``\ 。每个 Python 代码片段的时间上限，单位为秒，包含工具调用。
    * - ``--code-max-calls``
      - ``100``
-     - 仅适用于 ``--policy-mode code``\ 。每段 Python 代码可调用机器人工具的次数上限。
+     - 仅适用于 ``--policy-mode code``\ 。每个 Python 代码片段可调用机器人工具的次数上限。
    * - ``--max-tokens``
      - ``8192``
      - 仅 ``api``：每次模型回复的 Token 上限。
@@ -66,7 +66,7 @@
      - 外部 MCP 配置文件（YAML）路径，其中的 ``mcp_servers`` 会自动注册到当前机器人的 ``toolkit`` 中；支持在线规划器，``flash`` 会拒绝此参数。参见 :ref:`external-mcp-servers`。
    * - ``--no-images``
      - ``false``
-     - 省略发给 API 规划器的图像。PyRUA 模式下，各规划器收到的 Python 执行结果均省略工具图像。
+     - 使用 ``api`` 规划器时不向模型发送图像；在 ``--policy-mode code`` 下，所有支持的规划器均不会在 Python 代码片段的回复中收到工具图像。
    * - ``--claude-code-max-budget-usd``
      - ``—``
      - Claude Code 美元预算；默认取 ``MAX_BUDGET_USD`` 或 10。

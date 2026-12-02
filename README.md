@@ -47,7 +47,7 @@ RPent is built for four kinds of users:
 
 ## What's NEW!
 
-- [2026/11] 🔥 In PyRUA Mode, Python code chooses the next robot action based on tool results. Use `--no-am` for direct control on supported robots. PyRUA reached a success rate of **83.50% (668/800)** on LIBERO-PRO. See the [PyRUA guide](https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html).
+- [2026/11] 🔥 In PyRUA Mode (`--policy-mode code`), the planner writes Python to choose the next robot action from tool results, and `--no-am` enables direct control without an action model on supported robots. PyRUA reached **83.50% (668/800)** on LIBERO-PRO. See the [PyRUA guide](https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html).
 - [2026/11] 🔥 Replaced per-robot `pyproject.toml` extras with per-component environment installation and diagnostics via `./rpent-install.sh` (`rpent-install`). See the [installation & migration guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html).
 - [2026/11] 🔥 Fixed an issue that caused the API planner to underperform. With DeepSeek V4.1 Flash, the API planner achieved a success rate of **65.6% (164/250)** on RoboTwin C2R. See the [Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html).
 - [2026/11] 🔥 RPent supports Embodied First Exam (EFE) tasks through Harbor, with Skills or the task's native actions. See the [EFE guide](https://rpent.readthedocs.io/en/latest/rst_source/simulators/efe.html).
