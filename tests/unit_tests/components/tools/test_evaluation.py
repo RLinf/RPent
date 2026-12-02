@@ -354,6 +354,32 @@ def test_replay_bundle_prefix_replay_episode_switch_and_respawn(tmp_path: Path) 
     with pytest.raises(ValueError, match="JSON object"):
         load_replay_bundle(array_file)
 
+    for bad_field, bad_value in [
+        ("max_steps", True),
+        ("max_steps", 2.5),
+        ("substeps", 1.5),
+    ]:
+        bad_int = tmp_path / f"bad_{bad_field}.json"
+        bad_int.write_text(
+            json.dumps(
+                {
+                    "tool_name": "move_to",
+                    "robot": "libero",
+                    "episodes": {"ep_1": {"actions": []}},
+                    "cases": [
+                        {
+                            "case_id": "c1",
+                            "episode_id": "ep_1",
+                            "tool_args": {"xyz": [0, 0, 0.5], bad_field: bad_value},
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match=f"field '{bad_field}' must be an integer"):
+            load_replay_bundle(bad_int)
+
 
 def test_eval_cli_replay_bundle_infers_robot_and_manages_daemons(
     tmp_path: Path,

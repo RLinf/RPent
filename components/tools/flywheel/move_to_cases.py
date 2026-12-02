@@ -62,9 +62,7 @@ def classify_move_to_call(
         return "ignored", "episode_ended"
     if call_status == "failed" or raw.get("error") is not None:
         reason = (
-            move_status
-            if isinstance(move_status, str) and move_status
-            else "call_failed"
+            str(move_status) if move_status in _BAD_MOVE_STATUSES else "call_failed"
         )
         return "bad_case", reason
     if move_status in _BAD_MOVE_STATUSES:
@@ -308,6 +306,11 @@ def export_move_to_cases(
             or ""
         )
 
+        if task_id in raw_episodes:
+            raise ValueError(
+                f"Duplicate task_id {task_id!r} found in "
+                f"{raw_episodes[task_id]['source_dir']!r} and {str(traj_root)!r}"
+            )
         raw_episodes[task_id] = {
             "source_dir": str(traj_root),
             "recipe_tag": recipe_tag,
@@ -325,7 +328,11 @@ def export_move_to_cases(
                 ignored_breakdown[reason] += 1
                 continue
 
-            tool_call_id = str(call["tool_call_id"])
+            raw_call_id = call.get("tool_call_id")
+            if raw_call_id is None:
+                ignored_breakdown["missing_tool_call_id"] += 1
+                continue
+            tool_call_id = str(raw_call_id)
             tool_args = _parse_tool_args(call)
             prefix_start, prefix_len = _prefix_slice(
                 ordered_calls, call_order, actions, tool_call_id
@@ -348,7 +355,12 @@ def export_move_to_cases(
 
             case_id = f"{recipe_tag}__{tool_call_id}"
             if case_id in seen_case_ids:
-                case_id = f"{recipe_tag}_{task_id[:8]}__{tool_call_id}"
+                base_case_id = f"{recipe_tag}_{task_id[:8]}__{tool_call_id}"
+                case_id = base_case_id
+                suffix = 2
+                while case_id in seen_case_ids:
+                    case_id = f"{base_case_id}_{suffix}"
+                    suffix += 1
             seen_case_ids.add(case_id)
 
             tags: dict[str, str] = {

@@ -175,3 +175,31 @@ def test_yaw_projection_above_threshold_is_accepted():
     assert "error" not in result
     assert result["final_yaw_error_rad"] == 0.0
     assert not env.actions
+
+
+def test_replay_libero_actions_batches_stops_on_terminal_and_validates():
+    from robots.libero.tool_spec import replay_libero_actions
+
+    class _ChunkEnv:
+        def __init__(self, *, stop_after_first: bool = False) -> None:
+            self.terminated = self.truncated = False
+            self.stop_after_first = stop_after_first
+            self.shapes: list[tuple[int, ...]] = []
+
+        def chunk_step(self, actions: np.ndarray, *, return_all_frames: bool = False):
+            assert return_all_frames is False
+            self.shapes.append(actions.shape)
+            if self.stop_after_first:
+                self.terminated = True
+
+    actions = [{"format": "libero.action", "data": [0.0] * 7} for _ in range(66)]
+    env = _ChunkEnv()
+    replay_libero_actions(env, actions)
+    assert env.shapes == [(64, 7), (2, 7)]
+
+    term_env = _ChunkEnv(stop_after_first=True)
+    replay_libero_actions(term_env, actions)
+    assert term_env.shapes == [(64, 7)]
+
+    with pytest.raises(ValueError, match="expected 'libero.action'"):
+        replay_libero_actions(env, [{"format": "robocasa.action", "data": [0.0] * 12}])

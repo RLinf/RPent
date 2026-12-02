@@ -273,6 +273,15 @@ def _first_present(mapping: dict[str, Any], *keys: str) -> Any:
     return None
 
 
+def _parse_int(value: Any, field_name: str, *, case_id: Any) -> int:
+    """Require a non-bool integer for replay bundle fields."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(
+            f"case {case_id!r} field {field_name!r} must be an integer, got {value!r}"
+        )
+    return value
+
+
 def _parse_replay_bundle(raw: dict[str, Any]) -> ReplayBundle:
     """Validate and parse a trajectory replay JSON bundle into ``ReplayBundle``."""
     if raw.get("tool_name") != "move_to":
@@ -291,22 +300,27 @@ def _parse_replay_bundle(raw: dict[str, Any]) -> ReplayBundle:
 
     cases: list[MoveToEvalCase] = []
     for item in raw_cases:
+        raw_case_id = item.get("case_id")
         episode_id = str(item["episode_id"])
         episode = episodes.get(episode_id)
         if not isinstance(episode, dict):
             raise ValueError(
-                f"case {item.get('case_id')!r} references missing episode {episode_id!r}"
+                f"case {raw_case_id!r} references missing episode {episode_id!r}"
             )
         ep_actions = episode.get("actions") or []
-        prefix_start = int(item.get("prefix_start", 0))
-        prefix_len = int(item.get("prefix_len", 0))
+        prefix_start = _parse_int(
+            item.get("prefix_start", 0), "prefix_start", case_id=raw_case_id
+        )
+        prefix_len = _parse_int(
+            item.get("prefix_len", 0), "prefix_len", case_id=raw_case_id
+        )
         if (
             prefix_start < 0
             or prefix_len < 0
             or prefix_start + prefix_len > len(ep_actions)
         ):
             raise ValueError(
-                f"case {item.get('case_id')!r} prefix slice [{prefix_start}:{prefix_start + prefix_len}] "
+                f"case {raw_case_id!r} prefix slice [{prefix_start}:{prefix_start + prefix_len}] "
                 f"out of bounds for episode {episode_id!r} ({len(ep_actions)} actions)"
             )
         tool_args = item.get("tool_args")
@@ -355,8 +369,16 @@ def _parse_replay_bundle(raw: dict[str, Any]) -> ReplayBundle:
                 action_scale=(
                     None if raw_action_scale is None else float(raw_action_scale)
                 ),
-                max_steps=None if raw_max_steps is None else int(raw_max_steps),
-                substeps=None if raw_substeps is None else int(raw_substeps),
+                max_steps=(
+                    None
+                    if raw_max_steps is None
+                    else _parse_int(raw_max_steps, "max_steps", case_id=raw_case_id)
+                ),
+                substeps=(
+                    None
+                    if raw_substeps is None
+                    else _parse_int(raw_substeps, "substeps", case_id=raw_case_id)
+                ),
                 episode_id=episode_id,
                 prefix_actions=tuple(
                     ep_actions[prefix_start : prefix_start + prefix_len]

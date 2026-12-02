@@ -83,6 +83,7 @@ def _write_traj(
     actions: list[dict[str, Any]],
     *,
     recipe_tag: str = "tag",
+    unlinked_calls: list[dict[str, Any]] | None = None,
 ) -> None:
     root.mkdir(parents=True, exist_ok=True)
     task_doc = {
@@ -105,6 +106,10 @@ def _write_traj(
     (root / "planners.jsonl").write_text(
         json.dumps({"planner_id": "P1", "tool_calls": calls}) + "\n", encoding="utf-8"
     )
+    if unlinked_calls:
+        (root / "unlinked_tool_calls.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in unlinked_calls), encoding="utf-8"
+        )
     (root / "actions.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in actions), encoding="utf-8"
     )
@@ -146,20 +151,13 @@ def test_export_move_to_cases_filters_and_samples_libero(
                 {"reached": False, "move_status": "not_reached", "final_dist_m": 0.084},
             ),
             _call(
-                "T4",
-                "move_to",
-                json.dumps({"xyz": [0.2, 0.0, 0.5], "target_yaw": 0.5}),
-                {"reached": False, "move_status": "degenerate_orientation"},
-                status="failed",
-            ),
-            _call(
-                "T5",
+                "T11",
                 "move_to",
                 json.dumps({"xyz": [0.3, 0.0, 0.5]}),
                 {"reached": False, "move_status": "episode_ended", "terminated": True},
             ),
             _call(
-                "T6",
+                "T12",
                 "move_to",
                 json.dumps({"xyz": [0.0, 0.0, 0.5]}),
                 status="cancelled",
@@ -189,13 +187,22 @@ def test_export_move_to_cases_filters_and_samples_libero(
             ),
             _act(
                 "A4",
-                "T5",
+                "T11",
                 "libero.action",
                 _arr([0.4] * 7, "float32"),
                 after=lobs([0.25, 0.00, 0.50]),
             ),
         ],
         recipe_tag="goal_t1_s4",
+        unlinked_calls=[
+            _call(
+                "T10",
+                "move_to",
+                json.dumps({"xyz": [0.2, 0.0, 0.5], "target_yaw": 0.5}),
+                {"reached": False, "move_status": "degenerate_orientation"},
+                status="failed",
+            )
+        ],
     )
     _write_traj(
         tmp_path / "b" / "trajectories" / "ep2",
@@ -249,7 +256,7 @@ def test_export_move_to_cases_filters_and_samples_libero(
     assert by_id["goal_t1_s4__T3"]["expected_before_xyz"] == pytest.approx(
         [0.1, 0.0, 0.5]
     )
-    assert by_id["goal_t1_s4__T4"]["prefix_len"] == 3
+    assert by_id["goal_t1_s4__T10"]["prefix_len"] == 3
     assert len(doc["episodes"]["ep1"]["actions"]) == 3
     assert doc["episodes"]["ep1"]["env_config"] == {
         "libero_type": "pro",
@@ -258,6 +265,54 @@ def test_export_move_to_cases_filters_and_samples_libero(
         "suite": "libero_goal",
         "task": 1,
     }
+
+    # Exported replay bundle round-trips directly into load_replay_bundle and MoveToEvaluator.
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+
+    from components.tools.move_to.eval import MoveToEvaluator, load_replay_bundle
+    from robots.libero.tool_spec import LIBERO_MOVE_TO_SPEC, replay_libero_actions
+
+    class _RoundTripEnv:
+        def __init__(self) -> None:
+            self.terminated = self.truncated = False
+            self.reset()
+
+        def reset(self) -> None:
+            self.xyz = np.array([0.0, 0.0, 0.4], dtype=np.float64)
+            self.yaw = 0.0
+            self.last_obs = {"states": np.concatenate((self.xyz, np.zeros(5)))}
+
+        def raw_obs(self) -> dict[str, np.ndarray]:
+            rot = Rotation.from_euler("z", self.yaw) * Rotation.from_euler("x", np.pi)
+            return {"robot0_eef_quat": rot.as_quat()}
+
+        def step(self, action: np.ndarray) -> None:
+            self.xyz += np.asarray(action[:3], dtype=np.float64) * 0.05
+            self.yaw += float(action[5]) * 0.1
+            self.last_obs = {"states": np.concatenate((self.xyz, np.zeros(5)))}
+
+        def chunk_step(
+            self, actions: np.ndarray, *, return_all_frames: bool = False
+        ) -> None:
+            assert return_all_frames is False
+            for row in actions:
+                self.step(row)
+
+    bundle = load_replay_bundle(out)
+
+    def _switch(_ep_id: str):
+        env = _RoundTripEnv()
+        return (
+            lambda: LIBERO_MOVE_TO_SPEC.bind_adapter(env=env),
+            env.reset,
+            lambda actions: replay_libero_actions(env, actions),
+        )
+
+    report = MoveToEvaluator(
+        spec=LIBERO_MOVE_TO_SPEC, switch_episode_fn=_switch, robot_name="libero"
+    ).evaluate(bundle.cases)
+    assert report.total == 3 and report.succeeded == 3
 
 
 def test_export_move_to_cases_robotwin_zero_step_and_post_reset(tmp_path: Path) -> None:
@@ -476,6 +531,15 @@ def test_export_move_to_cases_multi_robot_and_declarative_spec(
                 {"arm": "secondary", "xyz": [0.3, 0.2, 0.7]},
                 {"reached": False, "move_status": "plan_failed"},
             ),
+            # Missing tool_call_id is ignored cleanly instead of raising KeyError.
+            {
+                "name": "move_to",
+                "status": "completed",
+                "arguments": {"data": {"xyz": [0.1, 0.1, 0.5]}},
+                "raw_result": {
+                    "data": {"data": {"reached": False, "move_status": "not_reached"}}
+                },
+            },
         ],
         [
             _act(
@@ -502,3 +566,40 @@ def test_export_move_to_cases_multi_robot_and_declarative_spec(
     assert custom_doc["cases"][0]["expected_before_xyz"] == pytest.approx(
         [0.11, 0.22, 0.33]
     )
+    assert custom_doc["summary"]["ignored_breakdown"] == {"missing_tool_call_id": 1}
+
+    # A post-execution failure (e.g. get_env_state error) after move_status="reached"
+    # must record "call_failed", never "reached", in bad_breakdown.
+    assert move_to_cases.classify_move_to_call(
+        _call(
+            "T9",
+            "move_to",
+            {"xyz": [0.1, 0.2, 0.3]},
+            {"reached": True, "move_status": "reached"},
+            status="failed",
+        )
+    ) == ("bad_case", "call_failed")
+    assert move_to_cases.classify_move_to_call(
+        _call(
+            "T10",
+            "move_to",
+            {"xyz": [0.1, 0.2, 0.3]},
+            {
+                "reached": False,
+                "move_status": "degenerate_orientation",
+                "error": "singular",
+            },
+            status="failed",
+        )
+    ) == ("bad_case", "degenerate_orientation")
+
+    # Duplicate task_id across distinct directories is rejected explicitly.
+    _write_traj(
+        tmp_path / "custom" / "trajectories" / "c1_copy",
+        "c1",
+        {"robot_name": "custom_bot", "arena": "lab_a"},
+        [],
+        [],
+    )
+    with pytest.raises(ValueError, match="Duplicate task_id 'c1'"):
+        export_move_to_cases(tmp_path / "custom", tmp_path / "custom_dup.json")
