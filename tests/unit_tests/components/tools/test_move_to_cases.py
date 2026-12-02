@@ -22,7 +22,9 @@ from typing import Any
 
 import pytest
 
+from components.tools.flywheel import move_to_cases
 from components.tools.flywheel.move_to_cases import export_move_to_cases, main
+from components.tools.move_to import MoveToSpec
 
 
 def _arr(values: list[float], dtype: str = "float64") -> dict[str, Any]:
@@ -125,6 +127,8 @@ def test_export_move_to_cases_filters_and_samples_libero(
             "suite": "libero_goal",
             "task": 1,
             "seed": 4,
+            "libero_type": "pro",
+            "layout": "foreign_robot_arg",
             "model": "ignored",
         },
         [
@@ -218,24 +222,21 @@ def test_export_move_to_cases_filters_and_samples_libero(
     )
 
     out = tmp_path / "out" / "libero_cases.json"
-    assert (
-        main(
-            [
-                "--input-root",
-                str(tmp_path / "a"),
-                "--input-root",
-                str(tmp_path / "b"),
-                "--output",
-                str(out),
-                "--good-sample",
-                "1",
-                "--seed",
-                "7",
-            ]
-        )
-        == 0
+    rc = main(
+        [
+            "--input-root",
+            str(tmp_path / "a"),
+            "--input-root",
+            str(tmp_path / "b"),
+            "--output",
+            str(out),
+            "--good-sample",
+            "1",
+            "--seed",
+            "7",
+        ]
     )
-    assert json.loads(capsys.readouterr().out)["robot"] == "libero"
+    assert rc == 0 and json.loads(capsys.readouterr().out)["robot"] == "libero"
 
     doc = json.loads(out.read_text(encoding="utf-8"))
     summary = doc["summary"]
@@ -249,9 +250,14 @@ def test_export_move_to_cases_filters_and_samples_libero(
         [0.1, 0.0, 0.5]
     )
     assert by_id["goal_t1_s4__T4"]["prefix_len"] == 3
-    # Trailing A4 (ignored T5) is trimmed; non-env CLI args are excluded.
     assert len(doc["episodes"]["ep1"]["actions"]) == 3
-    assert "model" not in doc["episodes"]["ep1"]["env_config"]
+    assert doc["episodes"]["ep1"]["env_config"] == {
+        "libero_type": "pro",
+        "robot_name": "libero",
+        "seed": 4,
+        "suite": "libero_goal",
+        "task": 1,
+    }
 
 
 def test_export_move_to_cases_robotwin_zero_step_and_post_reset(tmp_path: Path) -> None:
@@ -322,15 +328,15 @@ def test_export_move_to_cases_robotwin_zero_step_and_post_reset(tmp_path: Path) 
     doc = export_move_to_cases(tmp_path, tmp_path / "rt.json")
     assert doc["summary"]["bad_breakdown"] == {"not_reached": 1, "plan_failed": 1}
     by_call = {case["source"]["tool_call_id"]: case for case in doc["cases"]}
-    # Both T5 (0 steps) and T6 slice after T2 reset (prefix_start=1, prefix_len=2).
     assert by_call["T5"]["prefix_start"] == 1 and by_call["T5"]["prefix_len"] == 2
     assert by_call["T5"]["expected_before_xyz"] == pytest.approx([0.26, -0.19, 0.91])
     assert by_call["T6"]["prefix_start"] == 1 and by_call["T6"]["prefix_len"] == 2
 
 
-def test_export_move_to_cases_robocasa_robodojo_and_robot_filter(
-    tmp_path: Path,
+def test_export_move_to_cases_multi_robot_and_declarative_spec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # RoboCasa: uses world-frame robot0_eef_pos and never falls back to base-relative pos.
     _write_traj(
         tmp_path / "rc" / "trajectories" / "rc_ep",
         "rc_ep",
@@ -353,6 +359,13 @@ def test_export_move_to_cases_robocasa_robodojo_and_robot_filter(
                     "final_dist": 0.041,
                 },
             ),
+            _call("T3", "move_base", {}, {"ok": True}),
+            _call(
+                "T4",
+                "move_to",
+                {"xyz": [0.25, 0.1, 0.9]},
+                {"ok": False, "reached": False, "move_status": "not_reached"},
+            ),
         ],
         [
             _act(
@@ -363,7 +376,17 @@ def test_export_move_to_cases_robocasa_robodojo_and_robot_filter(
                 after=_obs(
                     "robocasa.observation", {"robot0_eef_pos": _arr([0.1, 0.0, 0.85])}
                 ),
-            )
+            ),
+            _act(
+                "A2",
+                "T3",
+                "robocasa.action",
+                _arr([0.0] * 11 + [-1.0]),
+                after=_obs(
+                    "robocasa.observation",
+                    {"robot0_base_to_eef_pos": _arr([0.5, 0.4, 0.3])},
+                ),
+            ),
         ],
     )
     _write_traj(
@@ -411,8 +434,10 @@ def test_export_move_to_cases_robocasa_robodojo_and_robot_filter(
         export_move_to_cases(tmp_path, tmp_path / "mixed.json")
 
     rc_doc = export_move_to_cases(tmp_path, tmp_path / "rc.json", robot="robocasa")
-    assert rc_doc["cases"][0]["expected_before_xyz"] == pytest.approx([0.1, 0.0, 0.85])
-    assert rc_doc["cases"][0]["source"]["orig_final_dist_m"] == pytest.approx(0.041)
+    rc_by_call = {c["source"]["tool_call_id"]: c for c in rc_doc["cases"]}
+    assert rc_by_call["T2"]["expected_before_xyz"] == pytest.approx([0.1, 0.0, 0.85])
+    assert rc_by_call["T2"]["source"]["orig_final_dist_m"] == pytest.approx(0.041)
+    assert rc_by_call["T4"]["expected_before_xyz"] is None
 
     rd_doc = export_move_to_cases(tmp_path, tmp_path / "rd.json", robot="robodojo")
     assert rd_doc["summary"]["ignored_breakdown"] == {"call_cancelled": 1}
@@ -426,3 +451,54 @@ def test_export_move_to_cases_robocasa_robodojo_and_robot_filter(
             },
         }
     ]
+
+    # Custom robot specs drive scene_arg_keys and obs_eef_xyz_path declaratively.
+    custom_spec = MoveToSpec(
+        mode="planned",
+        arms=("primary", "secondary"),
+        scene_arg_keys=("arena",),
+        obs_eef_xyz_path=("nested", "{arm}_pose"),
+    )
+    monkeypatch.setattr(
+        move_to_cases,
+        "get_tool_specs",
+        lambda name: {"move_to": custom_spec} if name == "custom_bot" else {},
+    )
+    _write_traj(
+        tmp_path / "custom" / "trajectories" / "c1",
+        "c1",
+        {"robot_name": "custom_bot", "arena": "lab_a", "suite": "unrelated"},
+        [
+            _call("T1", "pre", {}, {"ok": True}),
+            _call(
+                "T2",
+                "move_to",
+                {"arm": "secondary", "xyz": [0.3, 0.2, 0.7]},
+                {"reached": False, "move_status": "plan_failed"},
+            ),
+        ],
+        [
+            _act(
+                "A1",
+                "T1",
+                "custom.action",
+                _arr([0.0] * 7),
+                after=_obs(
+                    "custom.observation",
+                    {
+                        "nested": {
+                            "secondary_pose": _arr([0.11, 0.22, 0.33, 1, 0, 0, 0])
+                        }
+                    },
+                ),
+            )
+        ],
+    )
+    custom_doc = export_move_to_cases(tmp_path / "custom", tmp_path / "custom.json")
+    assert custom_doc["episodes"]["c1"]["env_config"] == {
+        "arena": "lab_a",
+        "robot_name": "custom_bot",
+    }
+    assert custom_doc["cases"][0]["expected_before_xyz"] == pytest.approx(
+        [0.11, 0.22, 0.33]
+    )

@@ -130,6 +130,8 @@ def _run_servo(
 
     steps_used = 0
     iterations = 0
+    if max_steps > 0 and not adapter.is_done():
+        adapter.prepare(gripper=request.gripper)
     for _ in range(max_steps):
         cur = np.asarray(adapter.get_position(), dtype=np.float64)
         diff = target - cur

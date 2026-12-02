@@ -30,6 +30,7 @@ from components.tools.flywheel.reader import (
     read_tool_calls,
 )
 from rpent.evaluation import write_json_atomic
+from rpent.robots import get_tool_specs
 
 CASE_SCHEMA_VERSION = 1
 
@@ -38,23 +39,6 @@ _IGNORED_CALL_STATUSES = frozenset(
 )
 _BAD_MOVE_STATUSES = frozenset({"not_reached", "plan_failed", "degenerate_orientation"})
 _RESET_TOOL_NAMES = frozenset({"reset", "reset_episode"})
-_SCENE_ARG_KEYS = frozenset(
-    {
-        "robot_name",
-        "suite",
-        "task",
-        "seed",
-        "libero_type",
-        "task_name",
-        "task_config",
-        "split",
-        "layout",
-        "mode",
-        "env_cfg_type",
-        "random",
-        "max_episode_steps",
-    }
-)
 
 
 def classify_move_to_call(
@@ -142,8 +126,12 @@ def _extract_before_xyz(
     prefix_len: int,
     tool_call_id: str,
     arm: str | None,
+    obs_eef_xyz_path: Sequence[str],
+    default_arm: str | None,
 ) -> list[float] | None:
     """Extract inline EEF ``[x, y, z]`` right before ``tool_call_id`` when available."""
+    if not obs_eef_xyz_path:
+        return None
     observation: dict[str, Any] | None = None
     if prefix_len > 0:
         observation = actions[prefix_start + prefix_len - 1].get("after_observation")
@@ -153,34 +141,33 @@ def _extract_before_xyz(
                 observation = action.get("before_observation")
                 break
     payload = (observation or {}).get("payload") or {}
-    data = payload.get("data")
-    if not isinstance(data, dict):
-        return None
-    if "states" in data:
-        return _inline_xyz(root, data["states"])
-    robot_state = data.get("robot_state")
-    if isinstance(robot_state, dict):
-        key = f"{arm}_eef_pose" if arm else "left_eef_pose"
-        if key in robot_state:
-            return _inline_xyz(root, robot_state[key])
-    state = data.get("state")
-    if isinstance(state, dict):
-        key = f"{arm}_ee_pose" if arm else "left_ee_pose"
-        if key in state:
-            return _inline_xyz(root, state[key])
-    for key in ("robot0_eef_pos", "robot0_base_to_eef_pos"):
-        if key in data:
-            return _inline_xyz(root, data[key])
-    return None
+    cursor: Any = payload.get("data")
+    resolved_arm = arm or default_arm
+    for segment in obs_eef_xyz_path:
+        if not isinstance(cursor, dict):
+            return None
+        if "{arm}" in segment:
+            if not resolved_arm:
+                return None
+            key = segment.format(arm=resolved_arm)
+        else:
+            key = segment
+        if key not in cursor:
+            return None
+        cursor = cursor[key]
+    return _inline_xyz(root, cursor)
 
 
-def _extract_env_config(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _extract_env_config(
+    task: dict[str, Any],
+    scene_arg_keys: Sequence[str],
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Extract scene-identifying environment arguments and ``task_desc`` from a task."""
     config_data = (task.get("config") or {}).get("data") or {}
     arguments = config_data.get("arguments") or {}
     run_cfg = config_data.get("run") or {}
     task_desc = dict(run_cfg.get("task_desc") or {})
-    allowed = _SCENE_ARG_KEYS | set(task_desc)
+    allowed = {"robot_name", *scene_arg_keys, *task_desc}
     env_config = {
         key: arguments[key]
         for key in sorted(allowed)
@@ -271,6 +258,10 @@ def export_move_to_cases(
 
     raw_episodes: dict[str, dict[str, Any]] = {}
     episode_actions_raw: dict[str, tuple[Path, list[dict[str, Any]]]] = {}
+    spec_loaded = False
+    scene_arg_keys: tuple[str, ...] = ()
+    obs_eef_xyz_path: tuple[str, ...] = ()
+    default_arm: str | None = None
 
     for trajectory in trajectories:
         traj_root = Path(trajectory["root"]).resolve()
@@ -291,6 +282,13 @@ def export_move_to_cases(
                 f"Mixed robots found ({detected_robot!r} and {traj_robot!r}); "
                 "export each robot separately or pass --robot to filter"
             )
+        if not spec_loaded:
+            move_to_spec = get_tool_specs(detected_robot).get("move_to")
+            if move_to_spec is not None:
+                scene_arg_keys = tuple(move_to_spec.scene_arg_keys)
+                obs_eef_xyz_path = tuple(move_to_spec.obs_eef_xyz_path)
+                default_arm = move_to_spec.arms[0] if move_to_spec.arms else None
+            spec_loaded = True
 
         matched_trajectories += 1
         ordered_calls = read_tool_calls(traj_root)
@@ -300,7 +298,7 @@ def export_move_to_cases(
             if call.get("tool_call_id") is not None
         }
         actions = trajectory["actions"]
-        env_config, task_desc = _extract_env_config(task)
+        env_config, task_desc = _extract_env_config(task, scene_arg_keys)
         run_cfg = ((task.get("config") or {}).get("data") or {}).get("run") or {}
         recipe_tag = str(run_cfg.get("recipe_tag") or task_id[:12])
         task_label = str(
@@ -342,6 +340,8 @@ def export_move_to_cases(
                 prefix_len=prefix_len,
                 tool_call_id=tool_call_id,
                 arm=arm,
+                obs_eef_xyz_path=obs_eef_xyz_path,
+                default_arm=default_arm,
             )
             raw = ((call.get("raw_result") or {}).get("data") or {}).get("data")
             raw_dict = raw if isinstance(raw, dict) else {}

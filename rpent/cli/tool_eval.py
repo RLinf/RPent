@@ -51,10 +51,10 @@ def _print_uninstalled_help() -> int:
         "usage: rpent-tool-eval <tool> [options ...]\n"
         "       rpent-tool-eval --cases <bundle.json> [options ...]\n"
         "\n"
-        "Evaluate a generic RPent tool against exported replay bundles or custom\n"
-        "cases. Tool evaluators live in `components/tools/<tool>/eval.py`, which\n"
-        "this core-only wheel does not ship; install a tool component from an\n"
-        "RPent checkout with `./rpent-install.sh install tool-<name>`."
+        "Evaluate a generic RPent tool against exported trajectory replay bundles.\n"
+        "Tool evaluators live in `components/tools/<tool>/eval.py`, which this\n"
+        "core-only wheel does not ship; install a tool component from an RPent\n"
+        "checkout with `./rpent-install.sh install tool-<name>`."
     )
     return 0
 

@@ -84,6 +84,10 @@ class RoboCasaServoAdapter:
         self._pos_jac: np.ndarray | None = None
         self._target_q = float(env.gripper_qpos[0])
 
+    def prepare(self, *, gripper: float | str | None) -> None:
+        """Calibrate the online position Jacobian before iteration 0 reads pose."""
+        self._ensure_jac_inv(gripper)
+
     def get_position(self) -> np.ndarray:
         """Return the current world-frame end-effector position ``[x, y, z]``."""
         return np.asarray(self._env.eef_pos, dtype=np.float64)
@@ -185,6 +189,8 @@ ROBOCASA_MOVE_TO_SPEC = MoveToSpec(
     bind_adapter=bind_move_to_adapter,
     replay_actions=replay_robocasa_actions,
     respawn_env_per_case=True,
+    scene_arg_keys=("task_name", "split", "seed"),
+    obs_eef_xyz_path=("robot0_eef_pos",),
 )
 
 

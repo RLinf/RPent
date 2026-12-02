@@ -107,6 +107,10 @@ class MoveOutcome:
 class ServoMotionAdapter(Protocol):
     """Platform-owned atomic operations for closed-loop incremental ``move_to``."""
 
+    def prepare(self, *, gripper: float | str | None) -> None:
+        """Run pre-servo setup (such as online Jacobian calibration) before step 0."""
+        ...
+
     def get_position(self) -> np.ndarray:
         """Return the current end-effector position ``[x, y, z]``."""
         ...
@@ -192,3 +196,7 @@ class MoveToSpec:
     # True when repeated env.reset() advances scene RNG instead of restoring the
     # initial seed, so replay evaluation respawns the env per case.
     respawn_env_per_case: bool = False
+    # Scene-identifying CLI arg keys and observation.payload.data path (leading
+    # 3 floats in ``frame_id``; ``{arm}`` expands to the active arm) for replay export.
+    scene_arg_keys: tuple[str, ...] = ()
+    obs_eef_xyz_path: tuple[str, ...] = ()

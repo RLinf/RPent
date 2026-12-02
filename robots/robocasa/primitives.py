@@ -135,12 +135,9 @@ class RoboCasaPrimitives:
         during a +1 carry). Servoing to the grasped width holds the object without crushing
         it and without letting it drift open. A numeric gripper (+1 close / -1 open) is an
         EXPLICIT override and passes through unchanged."""
-        if isinstance(gripper, str) or gripper is None:
-            cur = float(self.env.gripper_qpos[0])
-            return float(
-                np.clip(60.0 * (cur - target_q), -1.0, 1.0)
-            )  # +a[6] closes (qpos↓)
-        return self._hold_gripper_val(gripper)
+        from robots.robocasa.tool_spec import resolve_robocasa_gripper
+
+        return resolve_robocasa_gripper(self.env, gripper, target_q)
 
     def _step_arm(self, dpos=(0, 0, 0), drot=(0, 0, 0), gripper=-1.0, n=1):
         a = self._zero(base_mode=-1.0)

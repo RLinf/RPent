@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -26,15 +25,16 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from components.tools.evaluation import CaseResult, EvalCase, ToolEvaluator
+from components.tools.move_to import ExecutionFeedback, PlanResult, Pose
 from components.tools.move_to.eval import (
+    MoveToEvalCase,
     MoveToEvaluator,
-    _overlay_env_config,
-    load_cases_json,
     load_replay_bundle,
 )
 from components.tools.move_to.eval import (
     main as eval_main,
 )
+from components.tools.move_to.orientation import rotate_quat_z_wxyz, yaw_from_quat_wxyz
 from robots.libero.tool_spec import replay_libero_actions
 from robots.robotwin.tool_spec import replay_robotwin_actions
 from rpent.robots import get_robot_spec, get_tool_specs
@@ -122,40 +122,49 @@ class _FakeLiberoEnv:
             self.step(row)
 
 
-def test_move_to_evaluator_relative_and_negative_cases(tmp_path: Path) -> None:
-    cases_file = tmp_path / "cases.json"
-    cases_file.write_text(
-        json.dumps(
-            [
-                {
-                    "case_id": "yaw_rel",
-                    "xyz": [0.05, 0.0, 0.0],
-                    "relative": True,
-                    "target_yaw": 0.4,
-                    "relative_yaw": True,
-                },
-                {
-                    "case_id": "unreachable",
-                    "xyz": [5.0, 5.0, 5.0],
-                    "relative": False,
-                    "expect_reached": False,
-                    "tags": {"kind": "unreachable"},
-                },
-            ]
-        ),
-        encoding="utf-8",
+def test_move_to_evaluator_planned_mode_resolves_absolute_yaw() -> None:
+    class _PlannedAdapter:
+        def __init__(self, quat_wxyz: np.ndarray) -> None:
+            self.pose = Pose(xyz=np.zeros(3), quat_wxyz=quat_wxyz)
+            self.planned: list[np.ndarray] = []
+
+        def get_pose(self, arm: str) -> Pose:
+            return self.pose
+
+        def plan_path(self, arm: str, target_pose_wxyz: np.ndarray) -> PlanResult:
+            self.planned.append(target_pose_wxyz.copy())
+            return PlanResult(status="Success", path=np.zeros((2, 6)))
+
+        def execute_path(
+            self, arm: str, waypoints: np.ndarray, *, gripper: float | str | None
+        ) -> ExecutionFeedback:
+            target = self.planned[-1]
+            self.pose = Pose(xyz=target[:3].copy(), quat_wxyz=target[3:].copy())
+            return ExecutionFeedback(len(waypoints), len(waypoints))
+
+        def check_cancelled(self) -> None:
+            pass
+
+    spec = get_tool_specs("robotwin")["move_to"]
+    adapter = _PlannedAdapter(rotate_quat_z_wxyz(np.array([1.0, 0.0, 0.0, 0.0]), 0.5))
+    outcome = MoveToEvaluator(
+        spec=spec, adapter=adapter, robot_name="robotwin"
+    ).run_case(
+        MoveToEvalCase(case_id="abs", xyz=(0.0, 0.0, 0.0), arm="left", target_yaw=0.3)
     )
-    spec = get_tool_specs("libero")["move_to"]
-    env = _FakeLiberoEnv()
-    report = MoveToEvaluator(
-        spec=spec,
-        adapter=spec.bind_adapter(env=env),
-        reset_fn=env.reset,
-        robot_name="libero",
-    ).evaluate(load_cases_json(cases_file))
-    assert report.total == 2 and report.success_rate == pytest.approx(1.0)
-    assert env.resets == 3
-    assert report.by_tag["kind"]["unreachable"]["success_rate"] == pytest.approx(1.0)
+    assert outcome.reached is True
+    assert yaw_from_quat_wxyz(adapter.planned[0][3:]) == pytest.approx(0.3)
+
+    # 90-deg pitch about Y makes local X vertical (degenerate yaw).
+    singular = _PlannedAdapter(
+        np.array([np.cos(np.pi / 4), 0.0, np.sin(np.pi / 4), 0.0])
+    )
+    with pytest.raises(ValueError, match="vertical singularity"):
+        MoveToEvaluator(spec=spec, adapter=singular, robot_name="robotwin").run_case(
+            MoveToEvalCase(
+                case_id="singular", xyz=(0.0, 0.0, 0.0), arm="left", target_yaw=0.3
+            )
+        )
 
 
 def test_replay_robotwin_actions_groups_action_types_and_validates() -> None:
@@ -270,16 +279,6 @@ def test_replay_bundle_prefix_replay_episode_switch_and_respawn(tmp_path: Path) 
     )
 
     bundle = load_replay_bundle(bundle_path)
-    overlaid = _overlay_env_config(
-        argparse.Namespace(
-            suite=None, task=None, seed=99, env_cuda_device=1, env_endpoint=None
-        ),
-        bundle.episodes["ep_1"]["env_config"],
-    )
-    assert overlaid.suite == "libero_object_task" and overlaid.task == 0
-    assert overlaid.env_cuda_device == 1 and overlaid.env_endpoint is None
-    assert not hasattr(overlaid, "robot_name")
-
     libero_spec = get_tool_specs("libero")["move_to"]
     switched: list[str] = []
 
@@ -331,6 +330,11 @@ def test_replay_bundle_prefix_replay_episode_switch_and_respawn(tmp_path: Path) 
     with pytest.raises(ValueError, match="out of bounds"):
         load_replay_bundle(bad_slice)
 
+    array_file = tmp_path / "array.json"
+    array_file.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="JSON object"):
+        load_replay_bundle(array_file)
+
 
 def test_eval_cli_replay_bundle_infers_robot_and_manages_daemons(
     tmp_path: Path,
@@ -346,7 +350,14 @@ def test_eval_cli_replay_bundle_infers_robot_and_manages_daemons(
                 "robot": "libero",
                 "episodes": {
                     "ep_a": {
-                        "env_config": {"suite": "libero_spatial", "task": 0, "seed": 0},
+                        "env_config": {
+                            "suite": "libero_spatial",
+                            "task": 0,
+                            "seed": 0,
+                            "env_cuda_device": 3,
+                            "env_endpoint": "http://127.0.0.1:9999",
+                            "robot_name": "libero",
+                        },
                         "actions": [],
                     },
                     "ep_b": {
@@ -384,6 +395,9 @@ def test_eval_cli_replay_bundle_infers_robot_and_manages_daemons(
 
     def _fake_init_runtime(args, log_dir, sink, components):
         assert components == {"env"}
+        # Host flags must not be overwritten by recorded episode env_config.
+        assert args.env_cuda_device == 1 and args.env_endpoint is None
+        assert not hasattr(args, "robot_name")
         label = f"t{args.task}:s{args.seed}:gpu{args.env_cuda_device}"
         events.append(f"start:{label}")
         key = "env" if args.task == 0 else "env_client"

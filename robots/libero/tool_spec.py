@@ -45,6 +45,10 @@ class LiberoServoAdapter:
         self._get_position = get_position
         self._step_env = step_env
 
+    def prepare(self, *, gripper: float | str | None) -> None:
+        """No-op pre-servo hook; LIBERO requires no online calibration."""
+        del gripper
+
     def get_position(self) -> np.ndarray:
         """Return the latest end-effector position ``[x, y, z]``."""
         if self._get_position is not None:
@@ -140,6 +144,8 @@ LIBERO_MOVE_TO_SPEC = MoveToSpec(
     yaw_action_scale=0.10,
     bind_adapter=bind_move_to_adapter,
     replay_actions=replay_libero_actions,
+    scene_arg_keys=("suite", "task", "seed", "libero_type", "max_episode_steps"),
+    obs_eef_xyz_path=("states",),
 )
 
 

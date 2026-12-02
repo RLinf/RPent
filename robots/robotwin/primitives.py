@@ -368,10 +368,15 @@ class RoboTwinPrimitives:
         from components.tools.move_to import MoveRequest, run_move_to
         from robots.robotwin.tool_spec import ROBOTWIN_MOVE_TO_SPEC
 
+        def _apply_and_count(updates: list[dict[str, Any]]) -> dict[str, Any]:
+            execution = self.apply_qpos_updates(updates)
+            self.native_actions += int(execution.get("executed_actions", 0))
+            return execution
+
         adapter = ROBOTWIN_MOVE_TO_SPEC.bind_adapter(
             env=self.env,
             check_cancelled=self._check_cancelled,
-            apply_updates=self.apply_qpos_updates,
+            apply_updates=_apply_and_count,
         )
         outcome = run_move_to(
             ROBOTWIN_MOVE_TO_SPEC,
@@ -400,7 +405,6 @@ class RoboTwinPrimitives:
             )
         execution = outcome.diagnostics["execution"]
         executed = outcome.steps_used
-        self.native_actions += executed
         status = execution["episode_status"]
         return ToolResult(
             data={

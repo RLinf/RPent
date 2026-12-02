@@ -49,6 +49,9 @@ class _FakeServoAdapter:
         self.orientation_reads = 0
         self.step_dxyzs: list[np.ndarray] = []
 
+    def prepare(self, *, gripper: float | str | None) -> None:
+        del gripper
+
     def get_position(self) -> np.ndarray:
         return self.xyz.copy()
 

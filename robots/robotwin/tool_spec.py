@@ -165,6 +165,8 @@ ROBOTWIN_MOVE_TO_SPEC = MoveToSpec(
     substeps=25,
     bind_adapter=bind_move_to_adapter,
     replay_actions=replay_robotwin_actions,
+    scene_arg_keys=("task_name", "task_config", "seed", "max_episode_steps"),
+    obs_eef_xyz_path=("robot_state", "{arm}_eef_pose"),
 )
 
 

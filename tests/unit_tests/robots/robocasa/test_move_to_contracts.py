@@ -20,8 +20,7 @@ import numpy as np
 import pytest
 
 from robots.robocasa.primitives import RoboCasaPrimitives
-from robots.robocasa.tool_spec import ROBOCASA_MOVE_TO_SPEC, replay_robocasa_actions
-from rpent.robots import get_tool_specs
+from robots.robocasa.tool_spec import replay_robocasa_actions
 
 
 class _FakeRoboCasaEnv:
@@ -61,14 +60,15 @@ def _make_primitives(env: _FakeRoboCasaEnv) -> RoboCasaPrimitives:
 
 
 def test_robocasa_move_to_jacobian_hold_and_replay() -> None:
-    assert get_tool_specs("robocasa")["move_to"] is ROBOCASA_MOVE_TO_SPEC
-
     env = _FakeRoboCasaEnv(rot_z_90=True)
     prim = _make_primitives(env)
 
     # First call calibrates the rotated Jacobian and converges with carry-safe hold.
     res = prim.move_to([0.08, -0.06, 0.84], gripper="hold", max_steps=40).data
     assert prim._vla_desync is True and prim._pos_jac is not None
+    # Calibration (9 steps) lands at z=0.86 above target_z=0.84; step 0 must step down.
+    assert env.actions[9][2] < 0.0
+    assert len(env.actions) == 9 + res["steps"]
     assert res["ok"] is True and res["reached"] is True
     assert res["move_status"] == "reached" and res["final_dist"] < 0.012
     assert res["gripper_qpos"] == pytest.approx(0.025, abs=0.002)

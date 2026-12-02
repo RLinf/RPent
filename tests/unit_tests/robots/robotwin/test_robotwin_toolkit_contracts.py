@@ -773,3 +773,19 @@ def test_robotwin_move_to_via_primitives():
     )
     assert failed["success"] is False and failed["move_status"] == "plan_failed"
     assert failed_actions == []
+
+    # Cancellation after apply_qpos_updates still counts executed native actions.
+    from rpent.tools.toolkit import ToolCancelled
+
+    cancel_env, cancel_actions = _env()
+
+    def _cancel_after_steps() -> None:
+        if cancel_actions:
+            raise ToolCancelled("cancelled mid-move")
+
+    cancel_prim = RoboTwinPrimitives(
+        env=cancel_env, model=Mock(), seed=0, check_cancelled=_cancel_after_steps
+    )
+    with pytest.raises(ToolCancelled):
+        cancel_prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6], substeps=4)
+    assert len(cancel_actions) == 4 and cancel_prim.native_actions == 4

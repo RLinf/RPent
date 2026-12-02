@@ -48,15 +48,12 @@ from components.tools.move_to.orientation import (
 
 @dataclass(frozen=True)
 class MoveToEvalCase(EvalCase):
-    """One deterministic ``move_to`` evaluation case."""
+    """One deterministic ``move_to`` replay evaluation case."""
 
     xyz: tuple[float, ...]
-    relative: bool = True
     arm: str | None = None
     target_yaw: float | None = None
-    relative_yaw: bool = True
     quat_wxyz: tuple[float, ...] | None = None
-    expect_reached: bool = True
     gripper: float | str | None = None
     pos_tol_m: float | None = None
     rot_tol_rad: float | None = None
@@ -198,27 +195,22 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
                 raise ValueError(
                     f"adapter did not provide current orientation for arm {selected!r}"
                 )
-            return rotate_quat_z_wxyz(current_quat, case.target_yaw).tolist(), None
-        if not case.relative_yaw:
-            return None, case.target_yaw
-        raw_quat = cast(ServoMotionAdapter, self.adapter).get_orientation()
-        base_yaw = yaw_from_quat_wxyz(to_wxyz(raw_quat, self.spec.quat_order))
-        if base_yaw is None:
-            return None, case.target_yaw
-        return None, wrap_angle_rad(base_yaw + case.target_yaw)
+            base_yaw = yaw_from_quat_wxyz(to_wxyz(current_quat, "wxyz"))
+            if base_yaw is None:
+                raise ValueError(
+                    f"cannot resolve absolute target_yaw for arm {selected!r} "
+                    "near vertical singularity"
+                )
+            delta_yaw = wrap_angle_rad(case.target_yaw - base_yaw)
+            return rotate_quat_z_wxyz(current_quat, delta_yaw).tolist(), None
+        return None, case.target_yaw
 
     def run_case(self, case: MoveToEvalCase) -> MoveOutcome:
-        """Resolve relative offsets and execute ``run_move_to``."""
+        """Execute ``run_move_to`` for a replay case."""
         assert self.adapter is not None, "adapter must be bound before running move_to"
-        if case.relative:
-            target_xyz = (
-                self._current_xyz(case.arm) + np.asarray(case.xyz, dtype=np.float64)
-            ).tolist()
-        else:
-            target_xyz = list(case.xyz)
         quat_wxyz, target_yaw = self._resolve_orientation(case)
         request = MoveRequest(
-            xyz=target_xyz,
+            xyz=list(case.xyz),
             arm=case.arm,
             quat_wxyz=quat_wxyz,
             target_yaw=target_yaw,
@@ -234,33 +226,23 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
         return run_move_to(self.spec, self.adapter, request)
 
     def judge_case(self, case: MoveToEvalCase, output: MoveOutcome) -> CaseResult:
-        """Grade arrival against ``case.expect_reached`` and record error metrics."""
-        if case.expect_reached:
-            success = output.reached
-            failure_reason = None if success else output.status
-            metrics: dict[str, float | int | bool | None] = {
-                "position_error_m": output.position_error_m,
-                "orientation_error_rad": output.orientation_error_rad,
-                "yaw_error_rad": (
-                    None if output.yaw_error_rad is None else abs(output.yaw_error_rad)
-                ),
-                "steps_used": output.steps_used,
-                "waypoints": output.waypoints,
-            }
-        else:
-            success = not output.reached
-            failure_reason = None if success else "unexpected_reached"
-            # Omit out-of-workspace distances from tracking-error aggregates.
-            metrics = {
-                "steps_used": output.steps_used,
-                "waypoints": output.waypoints,
-            }
+        """Grade arrival and record tracking and replay error metrics."""
+        success = output.reached
+        failure_reason = None if success else output.status
+        metrics: dict[str, float | int | bool | None] = {
+            "position_error_m": output.position_error_m,
+            "orientation_error_rad": output.orientation_error_rad,
+            "yaw_error_rad": (
+                None if output.yaw_error_rad is None else abs(output.yaw_error_rad)
+            ),
+            "steps_used": output.steps_used,
+            "waypoints": output.waypoints,
+        }
         if self._last_replay_error_m is not None:
             metrics["replay_before_error_m"] = self._last_replay_error_m
         details: dict[str, Any] = {
             "status": output.status,
             "reached": output.reached,
-            "expect_reached": case.expect_reached,
             "target_xyz": output.target_xyz,
             "final_xyz": output.final_xyz,
             "position_error_m": output.position_error_m,
@@ -280,34 +262,6 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
             tags=dict(case.tags),
             details=details,
         )
-
-
-def load_cases_json(path: Path | str) -> list[MoveToEvalCase]:
-    """Load custom ``MoveToEvalCase`` entries from a JSON array file."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(raw, list):
-        raise ValueError(
-            f"cases file must contain a JSON array, got {type(raw).__name__}"
-        )
-    cases: list[MoveToEvalCase] = []
-    for item in raw:
-        quat = item.get("quat_wxyz")
-        cases.append(
-            MoveToEvalCase(
-                case_id=str(item["case_id"]),
-                xyz=tuple(float(v) for v in item["xyz"]),  # type: ignore[arg-type]
-                relative=bool(item.get("relative", True)),
-                arm=item.get("arm"),
-                target_yaw=item.get("target_yaw"),
-                relative_yaw=bool(item.get("relative_yaw", True)),
-                quat_wxyz=(
-                    None if quat is None else tuple(float(v) for v in quat)  # type: ignore[arg-type]
-                ),
-                expect_reached=bool(item.get("expect_reached", True)),
-                tags=dict(item.get("tags") or {}),
-            )
-        )
-    return cases
 
 
 def _first_present(mapping: dict[str, Any], *keys: str) -> Any:
@@ -389,12 +343,9 @@ def _parse_replay_bundle(raw: dict[str, Any]) -> ReplayBundle:
             MoveToEvalCase(
                 case_id=str(item["case_id"]),
                 xyz=xyz,
-                relative=False,
                 arm=tool_args.get("arm"),
                 target_yaw=None if raw_yaw is None else float(raw_yaw),
-                relative_yaw=False,
                 quat_wxyz=quat_wxyz,
-                expect_reached=True,
                 gripper=tool_args.get("gripper"),
                 pos_tol_m=None if raw_pos_tol is None else float(raw_pos_tol),
                 rot_tol_rad=None if raw_rot_tol is None else float(raw_rot_tol),
@@ -457,14 +408,9 @@ def main(
     known, _ = probe.parse_known_args(argv_list)
 
     bundle: ReplayBundle | None = None
-    custom_cases: list[MoveToEvalCase] | None = None
     if known.cases is not None:
         if known.cases.is_file():
-            raw_cases_doc = json.loads(known.cases.read_text(encoding="utf-8"))
-            if isinstance(raw_cases_doc, dict):
-                bundle = _parse_replay_bundle(raw_cases_doc)
-            else:
-                custom_cases = load_cases_json(known.cases)
+            bundle = load_replay_bundle(known.cases)
         elif "-h" not in argv_list and "--help" not in argv_list:
             raise FileNotFoundError(f"cases file not found: {known.cases}")
 
@@ -476,22 +422,18 @@ def main(
 
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="Evaluate move_to against a replay bundle or custom cases file.",
+        description="Evaluate move_to against a flywheel trajectory replay bundle.",
     )
     parser.add_argument(
         "--cases",
         type=Path,
         required=True,
-        help=(
-            "JSON file: a replay bundle exported by `rpent-flywheel tool-cases move_to` "
-            "or a custom MoveToEvalCase array."
-        ),
+        help="Replay bundle JSON exported by `rpent-flywheel tool-cases move_to`.",
     )
     parser.add_argument(
         "--robot",
-        required=bundle is None,
         default=bundle.robot if bundle is not None else None,
-        help="Robot name (e.g. libero, robotwin). Inferred automatically for replay bundles.",
+        help="Optional robot name check (inferred automatically from the replay bundle).",
     )
     parser.add_argument("--output", type=Path, default=None, help="Report JSON path.")
     parser.add_argument(
@@ -508,21 +450,17 @@ def main(
     if not isinstance(move_to_spec, MoveToSpec) or move_to_spec.bind_adapter is None:
         raise ValueError(f"robot {robot_name!r} does not declare a move_to tool spec")
 
-    robot_spec.add_cli_args(parser, bundle is not None)
+    robot_spec.add_cli_args(parser, True)
     args = parser.parse_args(argv_list)
 
-    if bundle is not None:
-        if (
-            any(case.prefix_actions for case in bundle.cases)
-            and move_to_spec.replay_actions is None
-        ):
-            raise ValueError(
-                f"robot {robot_name!r} move_to spec does not declare replay_actions"
-            )
-        cases = bundle.cases
-    else:
-        assert custom_cases is not None, "--cases must supply a bundle or case array"
-        cases = custom_cases
+    assert bundle is not None, "--cases must supply a replay bundle"
+    if (
+        any(case.prefix_actions for case in bundle.cases)
+        and move_to_spec.replay_actions is None
+    ):
+        raise ValueError(
+            f"robot {robot_name!r} move_to spec does not declare replay_actions"
+        )
 
     if args.output is not None:
         log_dir = args.output.parent
@@ -545,76 +483,51 @@ def main(
                 pass
 
     try:
-        if bundle is not None:
 
-            def _switch_episode(episode_id: str):
-                """Restart the robot environment for ``episode_id`` and return evaluator hooks."""
-                _stop_daemons()
-                episode = bundle.episodes[episode_id]
-                ep_args = _overlay_env_config(args, episode.get("env_config") or {})
-                ep_tag = str(episode.get("recipe_tag") or episode_id[:12])
-                safe_name = f"{ep_tag}_{episode_id[:8]}".replace("/", "_")
-                ep_log_dir = log_dir / "episodes" / safe_name
-                ep_log_dir.mkdir(parents=True, exist_ok=True)
-                if show_progress:
-                    prefix = "\n" if sys.stderr.isatty() else ""
-                    sys.stderr.write(
-                        f"{prefix}[move_to] starting {robot_name} env ({ep_tag})...\n"
-                    )
-                    sys.stderr.flush()
-                env_started = time.perf_counter()
-                ep_daemons, runtime_kwargs = robot_spec.init_runtime(
-                    ep_args,
-                    ep_log_dir,
-                    NullDashboardEventSink(),
-                    {"env"},
-                )
-                daemons.extend(ep_daemons)
-                if show_progress:
-                    sys.stderr.write(
-                        f"[move_to] env ready ({ep_tag}, {time.perf_counter() - env_started:.1f}s)\n"
-                    )
-                    sys.stderr.flush()
-                env = runtime_kwargs.get("env") or runtime_kwargs["env_client"]
-                adapter_factory = partial(move_to_spec.bind_adapter, env=env)
-                replay_fn = (
-                    partial(move_to_spec.replay_actions, env)
-                    if move_to_spec.replay_actions is not None
-                    else None
-                )
-                return adapter_factory, env.reset, replay_fn
-
-            evaluator = MoveToEvaluator(
-                spec=move_to_spec,
-                switch_episode_fn=_switch_episode,
-                robot_name=robot_name,
-            )
-        else:
+        def _switch_episode(episode_id: str):
+            """Restart the robot environment for ``episode_id`` and return evaluator hooks."""
+            _stop_daemons()
+            episode = bundle.episodes[episode_id]
+            ep_args = _overlay_env_config(args, episode.get("env_config") or {})
+            ep_tag = str(episode.get("recipe_tag") or episode_id[:12])
+            safe_name = f"{ep_tag}_{episode_id[:8]}".replace("/", "_")
+            ep_log_dir = log_dir / "episodes" / safe_name
+            ep_log_dir.mkdir(parents=True, exist_ok=True)
             if show_progress:
-                sys.stderr.write(f"[move_to] starting {robot_name} env...\n")
+                prefix = "\n" if sys.stderr.isatty() else ""
+                sys.stderr.write(
+                    f"{prefix}[move_to] starting {robot_name} env ({ep_tag})...\n"
+                )
                 sys.stderr.flush()
             env_started = time.perf_counter()
             ep_daemons, runtime_kwargs = robot_spec.init_runtime(
-                args,
-                log_dir,
+                ep_args,
+                ep_log_dir,
                 NullDashboardEventSink(),
                 {"env"},
             )
             daemons.extend(ep_daemons)
             if show_progress:
                 sys.stderr.write(
-                    f"[move_to] env ready ({time.perf_counter() - env_started:.1f}s)\n"
+                    f"[move_to] env ready ({ep_tag}, {time.perf_counter() - env_started:.1f}s)\n"
                 )
                 sys.stderr.flush()
             env = runtime_kwargs.get("env") or runtime_kwargs["env_client"]
-            evaluator = MoveToEvaluator(
-                spec=move_to_spec,
-                adapter_factory=partial(move_to_spec.bind_adapter, env=env),
-                reset_fn=env.reset,
-                robot_name=robot_name,
+            adapter_factory = partial(move_to_spec.bind_adapter, env=env)
+            replay_fn = (
+                partial(move_to_spec.replay_actions, env)
+                if move_to_spec.replay_actions is not None
+                else None
             )
+            return adapter_factory, env.reset, replay_fn
+
+        evaluator = MoveToEvaluator(
+            spec=move_to_spec,
+            switch_episode_fn=_switch_episode,
+            robot_name=robot_name,
+        )
         report = evaluator.evaluate(
-            cases, output_path=args.output, progress=show_progress
+            bundle.cases, output_path=args.output, progress=show_progress
         )
         summary = {
             "tool": report.tool_name,

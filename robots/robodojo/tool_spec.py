@@ -157,6 +157,15 @@ ROBODOJO_MOVE_TO_SPEC = MoveToSpec(
     substeps=25,
     bind_adapter=bind_move_to_adapter,
     replay_actions=replay_robodojo_actions,
+    scene_arg_keys=(
+        "task",
+        "layout",
+        "seed",
+        "env_cfg_type",
+        "max_episode_steps",
+        "random",
+    ),
+    obs_eef_xyz_path=("state", "{arm}_ee_pose"),
 )
 
 
