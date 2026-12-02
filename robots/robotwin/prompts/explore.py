@@ -23,18 +23,17 @@ RECOVERY = (
     system.BUDGET
     + "\n\n"
     + """Session {{session_number}}/{{session_max}}; attempt budget:
-{{explore_attempts_per_session}} (0 = unlimited). Before reset, save
-{{output_dir}}/attempts/attempt_<N>_failed.json and append a note to
-{{memory_inbox}}/wip/notes.md. An unsolved finish is refused while attempts remain."""
+{{explore_attempts_per_session}} (0 = unlimited). Before `reset`, append a
+concise handoff note (progress, blocker, and next variable) to
+`{{memory_inbox}}/wip/notes.md`. An unsolved `finish` is refused while attempts
+remain."""
 )
 
 SUCCESS = (
     system.SUCCESS_SIGNAL
-    + " On native success, save {{output_dir}}/{{recipe_tag}}.json (with task_name, "
-    "task_config, seed, eval_success, total attempts, final_state, and ordered "
-    "successful_strategy commands after the last reset) and proposals under "
-    "{{memory_inbox}}/, then call finish once. If step_lim is exhausted while "
-    "attempts remain, archive the attempt, reset, and retry."
+    + " On native success, write task-family or global memory proposals under "
+    "`{{memory_inbox}}/`, then call `finish` once. If step_lim is exhausted while "
+    "attempts remain, record the handoff note, `reset`, and retry."
     + "\n\n"
     + """Proposal fields: suite robotwin, regime {{task_config}}, task_id {{task_name}},
 evidence.cells ["{{recipe_tag}}"], evidence.attempts <count>,

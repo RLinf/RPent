@@ -35,44 +35,45 @@ RUNTIME = (
 INITIALIZATION = """Start with `view_env_state(step=0)` (`step=-1` selects the latest step) and
 inspect `task_language`, `state.robot0_eef_pos[2]`, and `agentview_high.png`.
 Consult `{{memory_dir}}/MEMORY.md` and matching entries under `{{memory_dir}}`
-(`task-specific/`, `task-family/`, `global/`) when present. In `*_swap`
-suites, prior scene coordinates are stale and old recipes may contain resets:
-reuse only target descriptions and working prompts, never coordinates."""
+(`task-specific/`, `task-family/`, `global/`) when present. Prior recipes may
+come from perturbed layouts or include legacy resets: reuse only target roles
+and prompt patterns, never coordinates."""
 
 _PERCEPTION_FRAME_AND_CAMERAS = """Check `state.robot0_eef_pos[2]` at `step=0` to identify the scene's table
 z-frame before computing any z target (`table_z` sits ~0.25 m below `eef_home_z`):
-- `≈ 0.26`: low `object` table (`table_z ≈ 0.0`)
-- `≈ 0.68`: `living_room` table (`table_z ≈ 0.43`, OSC stalls below `0.44`)
-- `≈ 1.17`: `kitchen` table (`table_z ≈ 0.90`, OSC stalls below `0.91`; typical
+- `≈ 0.26`: low table (`table_z ≈ 0.0`)
+- `≈ 0.68`: mid table (`table_z ≈ 0.43`, OSC stalls below `0.44`)
+- `≈ 1.17`: high counter (`table_z ≈ 0.90`, OSC stalls below `0.91`; typical
   `pre_pos_z ≈ 1.05`, `carry_z ≈ 1.10-1.15`, `release_z ≈ 1.01`)
 Robot frame is egocentric: `+y` is robot-LEFT (`agentview` image-RIGHT).
 
 Two-camera rule: `agentview_high.png` (1024x1024; never `agentview_policy.png`
 for pixels) is semantic authority for identity, spatial relations (`_1/_2` names
 do not distinguish duplicates), destination surfaces (plate vs stove burner vs
-cabinet/drawer vs basket), and swapped fixtures (`*_swap` also relocates stove,
-cabinet, and wine rack — localize placement surfaces visually). `wrist_high.png`
-refines local `xy/z` only within `~3-5 cm` of the `agentview` anchor (reject
-larger jumps as look-alikes), except for `basket`/cavity where wrist confirms
-the open interior center."""
+cabinet/drawer vs basket), and relocated fixtures (fixtures such as stove,
+cabinet, or rack may move across episodes — localize placement surfaces
+visually). `wrist_high.png` refines local `xy/z` only within `~3-5 cm` of the
+`agentview` anchor (reject larger jumps as look-alikes), except for
+`basket`/cavity where wrist confirms the open interior center."""
 
 STANDARD_TOOLS = """Sample 3-8 interior top-surface pixels in `agentview_high.png` with
 `back_project({"row": ROW, "col": COL, "step": NN})` (1024x1024 default; pass
 `"resolution": "low"` only for 256x256) and take the median `world_xyz`.
-For SAM3 `segment({"prompt": "the black bowl on the cookies box", "camera": "agentview"})`
+For SAM3 `segment({"prompt": "<color shape and relation>", "camera": "agentview"})`
 (or `"point": [ROW, COL]`; `prompt` and `point` are mutually exclusive), use
-plain color+shape+relation phrases rather than internal/brand tokens (`akita`,
-`alphabet_soup`), and verify the returned overlay image before moving."""
+plain visual appearance + spatial relation phrases rather than internal asset
+identifiers from `object_names`, and verify the returned overlay image before
+moving."""
 
 GENERIC_TOOLS = """Sample 3-8 interior pixels on `agentview_high.png` or `wrist_high.png` with
-`back_project({"camera": "agentview", "step": 0, "selection": {"image_shape": [1024, 1024], "points_rc": [[200, 240]]}})`
+`back_project({"camera": "agentview", "step": NN, "selection": {"image_shape": [1024, 1024], "points_rc": [[ROW, COL]]}})`
 (or `box_rc` `[top, left, bottom, right]`) and take the median valid
-`samples_xyz`. For SAM3 `segment({"camera": "agentview", "step": 0, "point": [200, 240], "image_shape": [1024, 1024]})`
-(or `"prompt"` with color+shape+relation phrases rather than internal/brand
-tokens), verify the returned overlay image before moving."""
+`samples_xyz`. For SAM3 `segment({"camera": "agentview", "step": NN, "point": [ROW, COL], "image_shape": [1024, 1024]})`
+(or `"prompt"` with visual appearance + spatial relation phrases rather than
+internal asset identifiers), verify the returned overlay image before moving."""
 
 GEOMETRY_TOOL = """For `geometry`, give `query`, `camera`, and `step`, e.g.
-`geometry({"query": "blue cup left of the plate", "camera": "agentview", "step": 0, "required_geometry": ["rim_center", "height"]})`.
+`geometry({"query": "<appearance and relation>", "camera": "agentview", "step": NN, "required_geometry": ["rim_center", "height"]})`.
 Use accepted `geometry` measurements (`fit_accepted=true`) for motion and
 localize only missing quantities with `back_project` or `segment`; on
 `insufficient_evidence`, retry `geometry` only after a task action changes the

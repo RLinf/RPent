@@ -391,14 +391,14 @@ def test_rgbd_menu_preserves_the_planners_task_and_memory_instructions(settings)
     variables = {**rgbd, "geometry": True}
     actual = prompts.system(variables)
     user = prompts.user(variables)
-    for key in original_user.keys() - {"MODE"}:
-        assert user[key] == original_user[key]
+    assert user["TASK"] == original_user["TASK"]
     if settings.get("policy_kind") == "wam":
         assert len(actual) == 2
         assert actual == baseline
+        assert user == original_user
         return
 
-    assert "`geometry`" in user["MODE"]
+    assert "`geometry`" in user["BEGIN"]
     assert "`geometry`" in actual["PERCEPTION AND LOCALIZATION"]
     for key in baseline:
         if key != "PERCEPTION AND LOCALIZATION":

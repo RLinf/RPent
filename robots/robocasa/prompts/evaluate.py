@@ -35,11 +35,10 @@ RUNTIME = (
 )
 
 INITIALIZATION_HEADER = """Start with `view_env_state(step=0)` and inspect `task_language`,
-`task_progress`, and the three camera views. Consult the authorized current-task
-(`_s0.json`, `_s0_recipe.jsonl`, optional `.md`) and global memory files via
-`read_text_file` as strategy priors (historical `vla_act` or `use_prompt`
-entries denote VLA phases; always call `rldx_skill` or `rldx_arm` with the
-complete live `task_language` and re-ground all coordinates in this kitchen)."""
+`task_progress`, and the three camera views. Consult the authorized memory
+files listed below via `read_text_file` as strategy priors; always call
+`rldx_skill` or `rldx_arm` with the complete live `task_language` and re-ground
+all coordinates in this kitchen."""
 
 _DEFAULT_MEMORY_FILES = (
     "- {{memory_dir}}/task-specific/{{task_name}}_s0.json\n"

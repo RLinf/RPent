@@ -29,6 +29,7 @@ recoverable.""",
         "Omit prompt in wam_act for the native task or supply a grounded subtask "
         f"for this call. Each chunk executes {ACTION_CHUNK_SIZE} qpos actions; "
         "max_chunks defaults to 1. History includes analytic actions. Choose "
-        "chunks from current progress; LingBot recipe counts are not UniWAM timing."
+        "chunks from current progress; recipe counts from other controllers do "
+        "not set UniWAM timing."
     ),
 }

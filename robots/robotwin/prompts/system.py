@@ -56,10 +56,9 @@ one small physical-shaping step, and re-observe after every primitive:
 - `rotate_wrist` fixes EEF `xyz` while the EEF-to-TCP offset sweeps the TCP and
   held object through an arc; rotate only after a verified hold at a safe
   clearance height in small increments.
-- Track each arm's held object; for a true handover verify receiver hold before
-  giver release (`handover` in `task_name` does not require handover unless
-  `task_language` asks for it). A pad, plate, scale, skillet, or stand is a
-  flat support, not a container."""
+- Track each arm's held object; for a bimanual handover verify receiver hold
+  before giver release (task identifiers never override `task_language`). A pad,
+  plate, scale, skillet, or stand is a flat support, not a container."""
 
 BUDGET = """Track `remaining_steps = step_lim - take_action_cnt` (`10000` is a safety
 ceiling; use the same-task recipe's phase count as the complexity prior).
