@@ -47,7 +47,7 @@ RPent 面向以下四类用户：
 
 ## 最新动态
 
-- [2026/11] 🔥 PyRUA 模式下，规划器用 Python 编排机器人动作。运行结束后，可查看代码和工具调用记录。详见 [PyRUA 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html)。
+- [2026/11] 🔥 在 PyRUA 模式下，Python 代码根据机器人工具返回的结果决定下一步动作。用 `--no-am` 可直接控制支持该选项的机器人。PyRUA 在 LIBERO-PRO 上的成功率为 **83.50%（668/800）**。详见 [PyRUA 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html)。
 - [2026/11] 🔥 新增按组件隔离的环境安装与诊断工具 `./rpent-install.sh`（`rpent-install`），替代原有的 `pyproject.toml` extras。详见 [安装与迁移指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
 - [2026/11] 🔥 修复 API 规划器性能较差的问题。搭配 DeepSeek V4.1 Flash，API 规划器在 RoboTwin C2R 上的成功率达到 **65.6%（164/250）**。详见 [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)。
 - [2026/11] 🔥 RPent 支持通过 Harbor 运行 Embodied First Exam（EFE）任务，可使用 Skills 或任务原生动作。详见 [EFE 使用指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/efe.html)。
@@ -83,7 +83,7 @@ RPent 面向以下四类用户：
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-gemini-cli">Gemini CLI</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-opencode">OpenCode</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_planner.html">Custom Planner</a> ✅</li>
-          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html">PyRUA 模式（用 Python 调用工具）</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html">PyRUA 模式（<code>--policy-mode code</code>）</a> ✅</li>
         </ul>
       </td>
       <td>

@@ -42,10 +42,10 @@ These options control the planner, memory, output directory, and Dashboard.
      - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code``. See :doc:`pyrua` for supported robots and simulators.
    * - ``--code-timeout-s``
      - ``120``
-     - Time limit in seconds per Python cell, including robot tool calls.
+     - With ``--policy-mode code``, time limit in seconds per Python cell, including robot tool calls.
    * - ``--code-max-calls``
      - ``100``
-     - Maximum number of robot tool calls per Python cell.
+     - With ``--policy-mode code``, maximum number of robot tool calls per Python cell.
    * - ``--max-tokens``
      - ``8192``
      - ``api`` only: token limit per model response.
@@ -83,7 +83,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - With ``api``, ``claude_code``, or ``codex``, record the task, model requests and responses, and tool calls. In evaluation mode, supported environments also record executed actions and their observations. See :doc:`flywheel` for collection and export.
    * - ``--memory-profile``
      - ``—``
-     - Evaluation normally defaults to ``hf``; exploration and WAM evaluation use ``local``.
+     - Evaluation normally defaults to ``hf``. Exploration and WAM evaluation use ``local``. RPent ignores all ``--memory-*`` options with ``--policy-mode code``.
    * - ``--memory-dir``
      - ``—``
      - Local memory directory; use with the local profile or exploration.

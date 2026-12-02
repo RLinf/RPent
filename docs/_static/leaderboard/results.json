@@ -248,8 +248,8 @@
       "reasoning": true,
       "effort": "high",
       "description": {
-        "en": "DeepSeek V4.1 Flash · API · high",
-        "zh": "DeepSeek V4.1 Flash · API · 高推理强度"
+        "en": "DeepSeek V4.1 Flash · API · high · reasoning",
+        "zh": "DeepSeek V4.1 Flash · API · high · reasoning"
       }
     }
   ],

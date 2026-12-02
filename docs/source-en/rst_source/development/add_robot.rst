@@ -607,22 +607,23 @@ Register the callback as ``RobotSpec(..., finalize_run=_finalize_run)``. Keep
 benchmark manifests, robot-specific runtime fields, and aggregation logic in
 the robot package.
 
-Add PyRUA Support
------------------
+Add PyRUA Support (Optional)
+----------------------------
 
-To give the planner robot-specific instructions in PyRUA Mode, set
-``PromptBundle.code_system``.
+The robot's existing tools work with ``--policy-mode code``. Set
+``PromptBundle.code_system`` to give the planner robot-specific instructions
+in PyRUA Mode.
 
-Support ``--no-am`` if the robot can execute control commands and return
-observations without an action model.
+Separately, add support for ``--no-am`` if the robot can execute control
+commands and return observations without an action model.
 
 1. Set ``RobotSpec.supports_no_am=True``.
 2. Use ``rpent.components.models.backends.select_optional_am`` to resolve
    the model configuration. Add ``"role": "action_model"`` to the model entry in
-   ``runtime_components``. In the runtime hook, call
+   ``runtime_components`` in ``resolve_dashboard``. In the runtime hook, call
    ``rpent.robots.runtime.select_runtime_components`` to select services.
-3. Pass whether the run connected to an action model to ``Toolkit`` as
-   ``action_model_available``. Mark tools that require the model with
+3. In ``Toolkit.__init__``, set ``action_model_available`` to indicate whether the
+   run connected to an action model. Mark tools that require the model with
    ``@tool(requires_action_model=True)``.
 
 Follow :doc:`../guides/pyrua` to run with ``--policy-mode code --no-am``.

@@ -226,7 +226,7 @@ Open ``http://127.0.0.1:8000`` in your local browser. Keep the SSH connection an
 Run PyRUA with Remote Services
 ------------------------------
 
-The Python worker runs alongside RPent. Set up the
+PyRUA runs Python cells on the RPent host. Set up the
 :ref:`PyRUA sandbox <pyrua-sandbox>` on that host and add
 ``--policy-mode code`` to the client command in *Connect RPent* or to the
 Dashboard launch command above.

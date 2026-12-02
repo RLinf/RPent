@@ -42,10 +42,10 @@
      - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ 。支持的机器人和仿真环境见 :doc:`pyrua`\ 。
    * - ``--code-timeout-s``
      - ``120``
-     - 每段 Python 代码的时间上限，单位为秒，包含工具调用。
+     - 仅适用于 ``--policy-mode code``\ 。每段 Python 代码的时间上限，单位为秒，包含工具调用。
    * - ``--code-max-calls``
      - ``100``
-     - 每段 Python 代码可调用机器人工具的次数上限。
+     - 仅适用于 ``--policy-mode code``\ 。每段 Python 代码可调用机器人工具的次数上限。
    * - ``--max-tokens``
      - ``8192``
      - 仅 ``api``：每次模型回复的 Token 上限。
@@ -78,7 +78,7 @@
      - 使用 ``api``、``claude_code`` 或 ``codex`` 时，记录任务、模型请求与回复，以及工具调用。评测模式下，支持动作采集的环境还会记录实际执行的动作及其观测。采集和导出方法见 :doc:`flywheel`。
    * - ``--memory-profile``
      - ``—``
-     - 通常评测默认为 ``hf``；探索和 WAM 评测使用 ``local``。
+     - 评测通常默认使用 ``hf``\ ，探索和 WAM 评测使用 ``local``\ 。指定 ``--policy-mode code`` 后，RPent 忽略所有 ``--memory-*`` 参数。
    * - ``--memory-dir``
      - ``—``
      - 本地记忆目录；与本地模式或探索一起使用。

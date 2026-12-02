@@ -419,16 +419,16 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
 
 用 ``RobotSpec(..., finalize_run=_finalize_run)`` 注册回调。评测清单、机器人专用字段和汇总逻辑都放在机器人的包里。
 
-接入 PyRUA
-----------
+接入 PyRUA（可选）
+-------------------
 
-如需为 PyRUA 模式下的规划器提供机器人专用提示词，可设置 ``PromptBundle.code_system``。
+用 ``--policy-mode code`` 即可在 PyRUA 中调用机器人已有的工具。设置 ``PromptBundle.code_system`` 可为规划器提供机器人专用提示词。
 
-机器人无需动作模型也能执行控制指令并返回观测时，可以支持 ``--no-am``。
+机器人无需动作模型也能执行控制指令并返回观测时，可单独添加 ``--no-am`` 支持。
 
 1. 设置 ``RobotSpec.supports_no_am=True``。
-2. 用 ``rpent.components.models.backends.select_optional_am`` 解析动作模型配置。在 ``runtime_components`` 的模型条目中加入 ``"role": "action_model"``\ ，再在运行时钩子中调用 ``rpent.robots.runtime.select_runtime_components`` 筛选服务。
-3. 根据本次运行是否连接动作模型，向 ``Toolkit`` 传入 ``action_model_available``。用 ``@tool(requires_action_model=True)`` 标记依赖动作模型的工具。
+2. 用 ``rpent.components.models.backends.select_optional_am`` 解析动作模型配置。在 ``resolve_dashboard`` 返回的 ``runtime_components`` 中为模型条目添加 ``"role": "action_model"``\ 。在运行时钩子中调用 ``rpent.robots.runtime.select_runtime_components`` 筛选服务。
+3. 调用 ``Toolkit.__init__`` 时，用 ``action_model_available`` 指明本次运行是否连接了动作模型。用 ``@tool(requires_action_model=True)`` 标记依赖动作模型的工具。
 
 参照 :doc:`../guides/pyrua`\ ，用 ``--policy-mode code --no-am`` 运行任务。确认 RPent 跳过动作模型启动，原生控制和观测仍可用。参考实现见 ``robots/libero/`` 和 ``robots/robodojo/``\ 。
 
