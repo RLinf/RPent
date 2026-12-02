@@ -15,22 +15,17 @@ the robot executes, and the corresponding observations.
 ``rpent-flywheel`` exports VLA or VLM training data:
 
 - ``--vla`` (default): Exports executed VLA action segments from confirmed
-  successful trajectories to a LeRobot dataset for supervised fine-tuning with
-  RLinf.
+  successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
+  with RLinf.
 - ``--vlm``: Exports recorded ``api`` planner turns to ``samples.jsonl`` and a
   deduplicated ``images/`` directory for VLM training.
 
 Fine-tuning on exported trajectories raised task success rates in both VLA
-(LIBERO-PRO, RoboTwin) and VLM (RoboTwin) experiments (see SFT Experiment
-Results below).
+(LIBERO-PRO, RoboTwin) and VLM (RoboTwin) experiments (see
+:ref:`flywheel-sft-results`).
 
 Installation
 ------------
-
-Exporting VLM samples (``--vlm``) works in any RPent environment that includes
-the planner dependencies (such as any ``robot-*`` environment) and does not
-require LeRobot. Exporting VLA datasets (``--vla``) requires the
-``tool-flywheel`` component, which installs LeRobot.
 
 The walkthrough below uses LIBERO-PRO for both recording and export.
 ``robot-libero`` already requires ``tool-flywheel``, so the LIBERO environment
@@ -39,32 +34,39 @@ follow :doc:`../get_started/quickstart` for simulator assets and
 :doc:`configure_planner` for API credentials.
 
 To export existing trajectories without installing a simulator, create a
-standalone exporter environment that supports both ``--vla`` and ``--vlm``:
+standalone ``tool-flywheel`` environment that supports both ``--vla`` and
+``--vlm``:
 
 .. code-block:: bash
 
    ./rpent-install.sh install tool-flywheel --venv .venv-flywheel
    source .venv-flywheel/bin/activate
 
+Exporting VLM samples (``--vlm``) does not require LeRobot and also works in any
+``robot-*`` environment installed from a source checkout, since those
+environments include the planner dependencies. Exporting VLA datasets
+(``--vla``) requires ``tool-flywheel`` with LeRobot.
+
 Record a Trajectory
 -------------------
 
-Trajectory recording is off by default. Enabling ``--record-trajectory`` has
-these requirements:
+Trajectory recording is off by default; pass ``--record-trajectory`` to enable
+it. Mode-specific requirements:
 
 - **VLA training data**: LIBERO, RoboCasa365, RoboTwin, and RoboDojo record
   executed actions and observations only in evaluation mode.
 - **VLM training samples**: Record with ``--planner api``;
   ``rpent-flywheel --vlm`` supports only this backend.
-- **Claude Code planner**: Recording with ``--planner claude_code`` requires
-  ``claude-agent-sdk 0.2.154+`` and ``Claude Code 2.1.274+``.
+- **Claude Code planner**: Applies only when recording with
+  ``--planner claude_code``, which requires ``claude-agent-sdk 0.2.154+`` and
+  ``Claude Code 2.1.274+``.
 
 Enable recording and choose a run directory:
 
 .. code-block:: bash
 
    rpent --robot libero \
-     --suite libero_goal --task 0 --seed 0 \
+     --suite libero_goal_swap --task 0 --seed 0 \
      --planner api --model anthropic:claude-opus-4-8 \
      --record-trajectory \
      --output-dir /path/to/run
@@ -94,7 +96,7 @@ these input and output rules:
      ├── run_001/trajectories/<task_id_1>/
      └── run_002/trajectories/<task_id_2>/
 
-- ``--output-dir`` must not exist, and original recordings remain unchanged.
+- ``--output-dir`` must not exist. Original recordings remain unchanged.
 - Neither mode creates an automatic validation split. Both write
   ``report.json`` in ``--output-dir`` with export counts and exclusions.
 
@@ -162,17 +164,17 @@ VLM export rules:
   must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
   runs or runs without an environment success verdict.
 - Backend and turn validity: Export includes only completed ``api`` planner
-  turns and skips ``claude_code`` and ``codex``. Each turn must have complete
-  request and response payloads, a normal finish reason (not truncated,
-  content-filtered, or errored), valid JSON-object tool arguments, and at least
-  one visible text reply or tool call.
-- Sample layout and reasoning: Each row pairs the recorded conversation history
-  and tool definitions sent to the model with one assistant response to
-  supervise. Internal reasoning content is removed from both earlier assistant
+  turns and skips all other backends (such as ``claude_code`` and ``codex``).
+  Each turn must have complete request and response payloads, a normal finish
+  reason (not truncated, content-filtered, or errored), valid JSON-object tool
+  arguments, and at least one visible text reply or tool call.
+- Sample layout and thinking removal: Each row pairs the recorded conversation
+  history and tool definitions sent to the model with one assistant response to
+  supervise. Internal thinking content is removed from both earlier assistant
   messages and the target response, leaving only visible text and tool calls.
 - Image deduplication: Each distinct referenced image is copied once into
   ``images/`` (named by content hash) and referenced by its relative path in
-  ``samples.jsonl``, making the output directory self-contained. Turns with
+  ``samples.jsonl`` so the output directory is self-contained. Turns with
   missing image files are excluded.
 
 Output layout:
@@ -204,6 +206,69 @@ Output layout:
       * - ``target``
         - The single ``assistant`` response to supervise, containing visible text
           or tool calls.
+      * - ``metadata``
+        - Source metadata for the turn, containing ``backend`` (``api``) and
+          ``model``.
+
+.. dropdown:: ``report.json`` summary fields and exclusion reasons (``--vlm``)
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Field
+        - Meaning
+      * - ``include_unsuccessful``
+        - Whether ``--include-unsuccessful`` was enabled for this export.
+      * - ``episode_count``
+        - Total trajectories read under ``--input-root``.
+      * - ``selected_episode_count``
+        - Trajectories passing the success filter (all trajectories when
+          ``--include-unsuccessful`` is passed).
+      * - ``exported_episode_count``
+        - Trajectories that yielded at least one exported sample.
+      * - ``turn_count``
+        - Total planner turns read across all trajectories.
+      * - ``sample_count``
+        - Supervised samples written to ``samples.jsonl``.
+      * - ``image_count``
+        - Unique deduplicated image files copied to ``images/``.
+      * - ``skipped_backend_counts``
+        - Counts of skipped turns in selected trajectories, grouped by non-``api``
+          backend name.
+      * - ``excluded_episode_counts``
+        - Counts of unselected trajectories (keyed by
+          ``no_confirmed_environment_success``).
+      * - ``excluded_turn_counts``
+        - Counts of excluded turns grouped by the six ``reason`` values below.
+      * - ``excluded``
+        - Per-turn exclusion records with ``episode_id``, ``turn_id``, ``reason``,
+          and optional diagnostic fields (``backend``, ``detail``, or ``paths``).
+
+   Exclusion ``reason`` values:
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Reason
+        - Meaning
+      * - ``no_confirmed_environment_success``
+        - Trajectory lacks confirmed ``environment_success: true``. Without
+          ``--include-unsuccessful``, every turn from an unselected episode is
+          recorded under this reason.
+      * - ``unsupported_backend``
+        - Turn was recorded by a non-``api`` planner backend (includes
+          ``backend``).
+      * - ``incomplete_response``
+        - Turn did not finish cleanly (not ``completed``, missing or incomplete
+          request/response, abnormal finish reason, or no visible text or tool
+          calls).
+      * - ``invalid_tool_arguments``
+        - A tool call contains arguments that are not a valid JSON object.
+      * - ``missing_images``
+        - One or more referenced image artifact files are missing (includes
+          ``paths``).
+      * - ``invalid_turn``
+        - Turn structure or content format is unsupported or malformed.
 
 Load ``samples.jsonl`` and ``images/`` into any VLM fine-tuning framework that
 supports multimodal conversations and tool calls.
@@ -244,6 +309,8 @@ Match the configuration's resource placement and batch size to your available
 GPUs, and use the checkpoint and normalization settings for the selected model
 and dataset.
 
+.. _flywheel-sft-results:
+
 SFT Experiment Results
 ----------------------
 
@@ -282,10 +349,11 @@ Successful trajectories collected with RPent were used to fine-tune
 against the original model within RPent.
 
 Evaluation covered the same 10 tasks used for training in RoboTwin's
-``demo_randomized`` configuration, with five fixed test scenes per task and
-50 runs per model. Both groups used the same DeepSeek-V4.1-Flash-1017 planner
-with reasoning effort set to ``none`` and loaded the task memory generated by GPT-5.5
-(``xhigh``) from ``robotwin/`` in the ``RLinf/RPent-memory`` dataset on Hugging Face.
+``demo_randomized`` configuration, with five seeds per task (one fixed scene per
+seed) and 50 runs per model. Both groups used the same DeepSeek-V4.1-Flash-1017
+planner with reasoning effort set to ``none`` and loaded the task memory
+generated by GPT-5.5 (``xhigh``) from ``robotwin/`` in the ``RLinf/RPent-memory``
+dataset on Hugging Face.
 
 Success rates:
 
@@ -310,11 +378,12 @@ Successful trajectories collected with RPent and exported with
 VLM planner was evaluated against the original model within RPent.
 
 Evaluation covered the same 10 tasks used for training in RoboTwin's
-``demo_randomized`` configuration, with five seeds per task and 50 runs per
-model; 10 of the 50 task-seed pairs overlap with the training trajectories and
-40 do not. Both groups used ``LingBot-VLA-RoboTwin-EEF-ckpt1500`` as the VLA
-model, set planner reasoning effort to ``medium``, and loaded task memory from
-``robotwin/`` in the ``RLinf/RPent-memory`` dataset on Hugging Face.
+``demo_randomized`` configuration, with five seeds per task (one fixed scene per
+seed) and 50 runs per model; 10 of the 50 task-seed pairs overlap with the
+training trajectories and 40 do not. Both groups used
+``LingBot-VLA-RoboTwin-EEF-ckpt1500`` as the VLA model, set planner reasoning
+effort to ``medium``, and loaded task memory from ``robotwin/`` in the
+``RLinf/RPent-memory`` dataset on Hugging Face.
 
 Success rates:
 
