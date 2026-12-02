@@ -14,7 +14,7 @@ RPent 的三条核心设计原则是服务化、标准化和可组合（service-
 排行榜
 ------
 
-对比 LIBERO、LIBERO-PRO、RoboCasa365 Target50 和 RoboTwin C2R 上的成功率。
+对比 LIBERO、LIBERO-PRO、RoboCasa365 Target50、RoboTwin C2R 和 RoboDojo 仿真上的成功率。
 排名仅限图中方法及评测范围；完整结果、模型配置和来源见 :doc:`../leaderboard/index`。
 
 .. raw:: html
@@ -40,7 +40,7 @@ RPent 的三条核心设计原则是服务化、标准化和可组合（service-
    * - :doc:`RoboTwin <../simulators/robotwin>`
      - LingBot-VLA、双臂仿真任务和 C2R 复现。
    * - :doc:`RoboDojo <../simulators/robodojo>`
-     - Isaac Sim 双臂 ARX-X5 操作，支持 VPP2 与 Awomo05 策略。
+     - Isaac Sim 双臂 ARX-X5 操作，支持 VPP2 与 Awomo05 策略。参见 :ref:`排行榜复现指南 <robodojo-experiment-reproduction>`。
    * - :doc:`RoboLab <../simulators/robolab>`
      - RLinf RoboLab Isaac Sim 仿真环境与策略部署。
    * - :doc:`EFE <../simulators/efe>`

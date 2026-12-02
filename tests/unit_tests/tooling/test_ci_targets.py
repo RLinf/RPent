@@ -148,9 +148,9 @@ def test_openpi_manifest_change_installs_all_consuming_e2e_robots() -> None:
     assert {
         "model-openpi",
         "robot-libero",
-        "robot-robodojo",
         "robot-robolab",
     } <= install_comps
+    assert "robot-robodojo" not in install_comps
 
 
 def test_component_cache_hash_tracks_cli_install_runner_and_root_suites(
