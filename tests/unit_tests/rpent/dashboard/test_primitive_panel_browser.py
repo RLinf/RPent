@@ -23,7 +23,6 @@ import os
 import re
 import shutil
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from threading import Event
 from unittest.mock import MagicMock
 
@@ -52,16 +51,45 @@ def move(steps: int) -> ToolResult:
     return ToolResult()
 
 
+def _chromium_executable(managed):
+    override = os.environ.get("CHROME_BIN")
+    if override:
+        return shutil.which(override)
+    return (
+        shutil.which(managed)
+        or shutil.which("google-chrome")
+        or shutil.which("chromium")
+    )
+
+
+@pytest.mark.parametrize(
+    "override,managed_mode,expected",
+    [(True, 0o755, "override"), (False, 0o755, "managed"), (False, 0o644, "chromium")],
+)
+def test_chromium_executable_precedence(
+    tmp_path, monkeypatch, override, managed_mode, expected
+):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for name, mode in [
+        ("override", 0o755),
+        ("managed", managed_mode),
+        ("chromium", 0o755),
+    ]:
+        binary = tmp_path / name
+        binary.touch()
+        binary.chmod(mode)
+    if override:
+        monkeypatch.setenv("CHROME_BIN", str(tmp_path / "override"))
+    else:
+        monkeypatch.delenv("CHROME_BIN", raising=False)
+    assert _chromium_executable(str(tmp_path / "managed")) == str(tmp_path / expected)
+
+
 @pytest.fixture(scope="module")
 def browser():
     with playwright.sync_playwright() as driver:
-        executable = (
-            os.environ.get("CHROME_BIN")
-            or shutil.which("google-chrome")
-            or shutil.which("chromium")
-            or driver.chromium.executable_path
-        )
-        if not executable or not Path(executable).is_file():
+        executable = _chromium_executable(driver.chromium.executable_path)
+        if not executable:
             pytest.skip("Dashboard browser tests require Chromium")
         browser = driver.chromium.launch(executable_path=executable)
         yield browser
