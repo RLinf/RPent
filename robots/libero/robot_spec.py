@@ -608,7 +608,8 @@ def _sam3_clients(args: argparse.Namespace, rpc: RpcClient) -> dict[str, Any]:
         and not client.supports_segment_candidates()
     ):
         raise ValueError(
-            f"--geometry requires sam3.segment_candidates at {args.sam3_endpoint}. "
+            "--geometry requires sam3.capabilities to list sam3.segment_candidates "
+            f"at {args.sam3_endpoint}. "
             "Restart the external SAM3 service with this version of RPent."
         )
     return {"sam3_client": client}

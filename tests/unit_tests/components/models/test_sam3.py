@@ -73,7 +73,7 @@ def test_sam3_dispatch_rejects_the_bare_method_name() -> None:
 
 @pytest.mark.parametrize(
     ("omit_method", "supported"),
-    [(None, True), ("sam3.capabilities", True), ("sam3.segment_candidates", False)],
+    [(None, True), ("sam3.capabilities", False), ("sam3.segment_candidates", False)],
 )
 def test_sam3_detects_candidate_support_without_inference(
     make_server_and_client, omit_method, supported

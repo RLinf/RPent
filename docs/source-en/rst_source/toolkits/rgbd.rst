@@ -70,8 +70,9 @@ LIBERO keeps its own ``back_project`` and ``segment`` by default. Add
 For Molmo startup instructions, see
 `Configure Molmo <../guides/flash.html#configure-molmo>`_. LIBERO starts SAM3
 locally by default. To connect an existing service, pass ``--sam3-endpoint``.
-With ``--geometry``, the external SAM3 service must return all candidate masks
-that match a text prompt.
+With ``--geometry``, the external SAM3 service must advertise its candidate-mask
+RPC in the list returned by ``sam3.capabilities``, for example
+``["sam3.segment", "sam3.segment_candidates"]``.
 
 Name the whole object in ``object_prompt``. In ``query``, give a detail that
 identifies it, such as its color or location.
@@ -85,6 +86,8 @@ Check the highlighted object in the returned overlay before using its center.
 An accepted fit returns ``usable``, or ``warning`` if object selection was
 ambiguous. If the fit fails its quality checks, the tool returns
 ``insufficient_evidence`` with a reason and omits the coordinates.
+
+.. _generic-toolkit-registration:
 
 Integrate on a Robot
 --------------------

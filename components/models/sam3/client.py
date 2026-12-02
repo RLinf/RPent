@@ -49,10 +49,6 @@ def _image_payload(image: bytes | bytearray | memoryview | np.ndarray) -> str:
     return base64.b64encode(image_bytes).decode("ascii")
 
 
-def _unknown_method(error: RpcError) -> bool:
-    return str(error) == f"{error.method}: unknown RPC method: {error.method!r}"
-
-
 class Sam3Client:
     """Client wrapping the SAM3 service over any :class:`RpcClient`."""
 
@@ -61,33 +57,19 @@ class Sam3Client:
         self._timeout_s = timeout_s
 
     def supports_segment_candidates(self) -> bool:
-        """Check whether the service can list text masks without running inference."""
-        method = "sam3.segment_candidates"
+        """Check whether the service advertises the candidate mask RPC."""
+        method = "sam3.capabilities"
         timeout_s = min(self._timeout_s, 5.0)
         try:
-            methods = self._client.call("sam3.capabilities", timeout_s=timeout_s)
+            methods = self._client.call(method, timeout_s=timeout_s)
         except RpcError as exc:
-            if not _unknown_method(exc):
-                raise
-        else:
-            if not isinstance(methods, list):
-                raise RuntimeError(f"invalid SAM3 capabilities: {methods!r}")
-            return method in methods
-
-        # Services predating discovery validate the prompt before decoding the image.
-        try:
-            payload = self._client.call(
-                method,
-                kwargs={"image_base64": "", "text_prompt": ""},
-                timeout_s=timeout_s,
-            )
-        except RpcError as exc:
-            if _unknown_method(exc):
+            if str(exc) == f"{method}: unknown RPC method: {method!r}":
                 return False
-            if str(exc) == f"{method}: segment_candidates requires a text prompt":
-                return True
             raise
-        return isinstance(payload, dict) and isinstance(payload.get("candidates"), list)
+
+        if not isinstance(methods, list):
+            raise RuntimeError(f"invalid SAM3 capabilities: {methods!r}")
+        return "sam3.segment_candidates" in methods
 
     def segment(
         self,

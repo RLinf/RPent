@@ -367,7 +367,7 @@ def test_text_only_api_planner_rejects_geometry_before_startup(
     assert "remove --geometry" in error
 
 
-def test_only_external_geometry_requires_the_sam3_candidate_rpc(
+def test_only_external_geometry_requires_sam3_candidate_discovery(
     tmp_path, monkeypatch, make_server_and_client
 ):
     spec = robot_spec.get_robot_spec()
@@ -380,6 +380,7 @@ def test_only_external_geometry_requires_the_sam3_candidate_rpc(
 
     facade = RpcFacade()
     facade._rpc["sam3.segment"] = lambda **_: {"found": False}
+    facade._rpc["sam3.segment_candidates"] = lambda **_: {"candidates": []}
     facade._dispatch = Mock(wraps=facade._dispatch)
     with make_server_and_client(facade, "http") as rpc:
         endpoint = ("--sam3-endpoint", rpc._base_url)
@@ -388,12 +389,20 @@ def test_only_external_geometry_requires_the_sam3_candidate_rpc(
         assert [call.args[0] for call in facade._dispatch.call_args_list] == ["healthz"]
         assert not clients["sam3_client"].segment(b"image", text_prompt="cup").found
 
+        facade._dispatch.reset_mock()
         with pytest.raises(
-            RuntimeError, match=r"--geometry requires sam3\.segment_candidates"
+            RuntimeError,
+            match=(
+                r"--geometry requires sam3\.capabilities to list "
+                r"sam3\.segment_candidates.*Restart the external SAM3 service"
+            ),
         ):
             start(*geometry, *endpoint)
+        assert [call.args[0] for call in facade._dispatch.call_args_list] == [
+            "healthz",
+            "sam3.capabilities",
+        ]
 
-        facade._rpc["sam3.segment_candidates"] = lambda **_: {"candidates": []}
         facade._rpc["sam3.capabilities"] = lambda: list(facade._rpc)
         _, clients = start(*geometry, *endpoint)
         assert (
