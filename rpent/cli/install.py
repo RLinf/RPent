@@ -293,6 +293,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Run ``rpent-install`` and return a process exit code."""
+    if os.environ.get("RPENT_INSTALL_BOOTSTRAP") == "1":
+        os.environ.pop("PYTHONSAFEPATH", None)
     parser = build_parser()
     args = parser.parse_args(argv)
     needs_checkout = not (args.command == "doctor" and args.fingerprint)

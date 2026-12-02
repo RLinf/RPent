@@ -65,17 +65,39 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Map changed files to install and eval jobs
-        id: targets
+      - name: Check whether PR gates apply (trusted base)
+        id: gate
+        if: github.event_name == 'pull_request'
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          RPENT_CI_SUITE: ${{ inputs.suite || '' }}
-        run: python3 tests/tooling/ci_targets.py "$BASE" "$GITHUB_SHA"
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          # Any edit to CI workflow/selection tooling must pass PR gates.
+          if git diff --name-only "$BASE" "$GITHUB_SHA" \
+            | grep -Eq '^(\.github/workflows/|tests/tooling/ci_targets\.py$|tests/e2e_tests/suite\.py$|tests/e2e_tests/suites/)'; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base_wt="$RUNNER_TEMP/rpent-base-select"
+          trap 'git worktree remove --force "$base_wt" 2>/dev/null || rm -rf "$base_wt"' EXIT
+          git worktree add --detach "$base_wt" "$BASE" >/dev/null
+          if [[ ! -f "$base_wt/tests/tooling/ci_targets.py" ]]; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tmp_out="$RUNNER_TEMP/base-targets.out"
+          : > "$tmp_out"
+          GITHUB_OUTPUT="$tmp_out" python3 "$base_wt/tests/tooling/ci_targets.py" "$BASE" "$GITHUB_SHA"
+          if grep -Eq '^has_(install|eval)=true$' "$tmp_out"; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "required=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Require 'run-ci' label on pull requests
         if: >-
           github.event_name == 'pull_request' &&
-          (steps.targets.outputs.has_install == 'true' || steps.targets.outputs.has_eval == 'true') &&
+          steps.gate.outputs.required == 'true' &&
           !contains(github.event.pull_request.labels.*.name, 'run-ci')
         run: |
           echo "This pull request does not have the 'run-ci' label. Add 'run-ci' when ready to run Simulator CI."
@@ -84,7 +106,7 @@ jobs:
       - name: Require non-draft pull request
         if: >-
           github.event_name == 'pull_request' &&
-          (steps.targets.outputs.has_install == 'true' || steps.targets.outputs.has_eval == 'true') &&
+          steps.gate.outputs.required == 'true' &&
           github.event.pull_request.draft == true
         run: |
           echo "This pull request is a draft. Mark it ready for review before running Simulator CI."
@@ -93,12 +115,19 @@ jobs:
       - name: Require fresh 'run-ci' approval for fork pull requests
         if: >-
           github.event_name == 'pull_request' &&
-          (steps.targets.outputs.has_install == 'true' || steps.targets.outputs.has_eval == 'true') &&
+          steps.gate.outputs.required == 'true' &&
           github.event.pull_request.head.repo.full_name != github.repository &&
           !(github.event.action == 'labeled' && github.event.label.name == 'run-ci')
         run: |
           echo "Fork pull request changed. Re-apply the 'run-ci' label after reviewing the new commit."
           exit 1
+
+      - name: Map changed files to install and eval jobs
+        id: targets
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          RPENT_CI_SUITE: ${{ inputs.suite || '' }}
+        run: python3 tests/tooling/ci_targets.py "$BASE" "$GITHUB_SHA"
 
   install:
     name: Install / ${{ matrix.job.component }}
@@ -215,8 +244,7 @@ jobs:
   cleanup:
     name: Clean up shared run venvs
     # Keep per-run venvs on failure so "Re-run failed jobs" can reuse already-built
-    # venvs under the same run_id; directories older than 6 hours (or beyond the
-    # 3 newest retained runs) are reaped below to bound /dev/shm usage.
+    # venvs under the same run_id; directories older than 6 hours are reaped below.
     if: always() && needs.select.result == 'success' && needs.select.outputs.has_install == 'true'
     needs: [select, install, eval]
     runs-on: rpent-gpu
@@ -230,23 +258,11 @@ jobs:
         run: |
           set -euo pipefail
           run_venvs="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID"
-          if [[ ( "$INSTALL_RESULT" == "success" || "$INSTALL_RESULT" == "skipped" ) && \
-                ( "$EVAL_RESULT" == "success" || "$EVAL_RESULT" == "skipped" ) && \
-                -d "$run_venvs" ]]; then
+          if [[ "$INSTALL_RESULT" != "failure" && "$EVAL_RESULT" != "failure" && -d "$run_venvs" ]]; then
             rm -rf "$run_venvs"
           fi
           if [[ -d "$RPENT_CI_VENVS_ROOT" ]]; then
             find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +360 -exec rm -rf {} + || true
-            # Cap retained failed run directories to the 3 most recent ones.
-            mapfile -t stale_runs < <(
-              find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -printf '%T@ %p\n' 2>/dev/null \
-                | sort -rn \
-                | tail -n +4 \
-                | awk '{print $2}'
-            )
-            if ((${#stale_runs[@]} > 0)); then
-              rm -rf -- "${stale_runs[@]}" || true
-            fi
           fi
 
   # Single stable status check for branch rulesets.
