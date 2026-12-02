@@ -334,8 +334,14 @@ client, and server.
        finally:
            boundary.cancel_active_and_wait()
 
-Check ``boundary.finish_result`` to see whether the robot accepted a ``finish``
-call. If ``boundary.execution_uncertain`` is true, the action may already have
+If ``turn_reason["kind"]`` is ``"error"``, report the SDK error in
+``PlannerResult.error``. For that turn, use the specific bridge fault from
+``status.json`` as ``PlannerResult.stop_reason`` if one was recorded. Otherwise
+use ``"runtime_error"``.
+
+``boundary.finish_result`` records a ``finish`` call accepted by the toolkit.
+The environment determines whether the robot completed the task.
+If ``boundary.execution_uncertain`` is true, the action may already have
 happened. If ``boundary.result_delivery_failed`` is true or the session's
 ``status.json`` reports ``tool_transport_error`` or ``image_pipeline_error``
 in ``stopReason``, the model may be missing the tool result. In either case,
@@ -344,8 +350,8 @@ stop before issuing another action.
 For exploration, record whether the :ref:`four conditions for starting a new
 session <planner-exploration-checks>` hold in ``PlannerResult.stop_info``.
 
-Run this test from your checkout. It uses a local mock model to call RPent’s
-test tools through DeepSeek Harness and checks that the model receives both
+Run this test from your checkout. It uses a local mock model to call RPent's
+test tools through DeepSeek Harness and checks that the model receives two
 images in order at their original sizes. See the :ref:`full offline suite
 <deepseek-runtime-tests>` for more tests.
 

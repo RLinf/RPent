@@ -147,7 +147,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
    ./rpent-install.sh install infra-dsh infra-dev --venv .venv-dsh
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
-看到 ``Authorized.`` 后，用 ``.venv-dsh/bin/python`` 运行下面的示例。模型和推理强度可以换成你的账号支持的选项。使用示例配置时，离线检查会打印 ``gpt-6.1-sol`` 和支持的输入类型（文本和图像）。首次实际调用成功后，即可确认账号有权使用这个模型。
+看到 ``Authorized.`` 后，用 ``.venv-dsh/bin/python`` 运行下面的示例。模型和推理强度可按当前账号支持的选项调整。使用示例配置时，离线检查会打印 ``gpt-6.1-sol`` 和支持的输入类型（文本和图像）。首次实际调用成功后，即可确认账号有权使用这个模型。
 
 .. code-block:: python
 
@@ -161,7 +161,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 接入机器人工具
 ~~~~~~~~~~~~~~
 
-下面的示意代码写在自定义规划器的 ``solve()`` 方法中，使用传入的 ``toolkit``、``system_prompt``、``user_message``、``max_turns`` 和上一步返回的 ``config``。为每个会话新建输出目录 :samp:`{session_dir}`，该会话的工具记录和状态文件都保存在这里。再为图像附件选择本机可写的路径 :samp:`{attachment_dir}`。这两个路径都用 ``pathlib.Path`` 对象表示。
+下面的示意代码写在自定义规划器的 ``solve()`` 方法中，使用传入的 ``toolkit``、``system_prompt``、``user_message``、``max_turns`` 和上一步返回的 ``config``。为每个会话新建输出目录 :samp:`{session_dir}`，工具记录和状态文件都保存在这个目录里。再为图像附件选择本机可写的路径 :samp:`{attachment_dir}`。这两个路径都用 ``pathlib.Path`` 对象表示。
 
 先用机器人的工具包和记录文件路径准备工具服务：
 
@@ -172,7 +172,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
 
-规划器会创建 ``HarnessClient``，为每个会话分配新 ID，并用客户端订阅该 ID 的会话事件。下面的 ``send_task()`` 发送任务并读取事件，收到 ``turn/end`` 后返回本轮的结束原因。
+规划器创建 ``HarnessClient``，为每个会话分配新 ID 并订阅对应的会话事件。下面的 ``send_task()`` 发送任务并读取事件，收到 ``turn/end`` 后返回本轮的结束原因。
 
 .. code-block:: python
 
@@ -266,7 +266,9 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
        finally:
            boundary.cancel_active_and_wait()
 
-查看 ``boundary.finish_result``，可以确认机器人是否接受了 ``finish`` 调用。若 ``boundary.execution_uncertain`` 为真，动作可能已经执行。若 ``boundary.result_delivery_failed`` 为真，或者会话的 ``status.json`` 中 ``stopReason`` 为 ``tool_transport_error`` 或 ``image_pipeline_error``，模型可能没有收到完整的工具结果。两种情况都应停止发送动作。
+若 ``turn_reason["kind"]`` 为 ``"error"``，请在 ``PlannerResult.error`` 中记录 SDK 报错。对于这样的回合，如果 ``status.json`` 记录了具体的桥接故障，``PlannerResult.stop_reason`` 就填这个故障原因，否则填 ``"runtime_error"``。
+
+工具包接受 ``finish`` 调用后，会把结果保存在 ``boundary.finish_result`` 中。机器人是否完成任务由环境判定。若 ``boundary.execution_uncertain`` 为真，动作可能已经执行。若 ``boundary.result_delivery_failed`` 为真，或者会话的 ``status.json`` 中 ``stopReason`` 为 ``tool_transport_error`` 或 ``image_pipeline_error``，模型可能没有收到完整的工具结果。两种情况都应停止发送动作。
 
 在探索模式下，规划器应在 ``PlannerResult.stop_info`` 中记录\ :ref:`开始新会话的四个条件 <planner-exploration-checks>`\ 是否满足。
 
