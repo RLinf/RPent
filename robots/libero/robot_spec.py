@@ -609,6 +609,22 @@ def _connect_molmo_server(
     return None, make_rpc_client(args.molmo_endpoint)
 
 
+def _sam3_clients(args: argparse.Namespace, rpc: RpcClient) -> dict[str, Any]:
+    from components.models.sam3.client import Sam3Client
+
+    client = Sam3Client(rpc)
+    if (
+        args.geometry
+        and args.sam3_endpoint is not None
+        and not client.supports_segment_candidates()
+    ):
+        raise ValueError(
+            f"--geometry requires sam3.segment_candidates at {args.sam3_endpoint}. "
+            "Restart the external SAM3 service with this version of RPent."
+        )
+    return {"sam3_client": client}
+
+
 def _molmo_clients(args: argparse.Namespace, rpc: RpcClient) -> dict[str, Any]:
     from components.models.molmo.client import MolmoClient
 
@@ -631,7 +647,6 @@ def _init_runtime(
     components: set[str] | None,
 ) -> tuple[list[ProcessDaemon], dict[str, Any]]:
     """Initialize every LIBERO component, or only ``components`` when given."""
-    from components.models.sam3.client import Sam3Client
     from robots.libero.env_client import LiberoEnvClient
 
     starters = {
@@ -651,7 +666,7 @@ def _init_runtime(
                 },
             )
         },
-        "sam3": lambda rpc: {"sam3_client": Sam3Client(rpc)},
+        "sam3": lambda rpc: _sam3_clients(args, rpc),
         "molmo": lambda rpc: _molmo_clients(args, rpc),
     }
     selected = {

@@ -47,7 +47,7 @@ LIBERO
 
 LIBERO 默认仍使用自身的 ``back_project`` 和 ``segment``。加入 ``--rgbd-tools`` 后，改用通用版 ``back_project`` 和 ``segment`` 及其参数格式。加入 ``--geometry`` 后，会启用 ``geometry``，同时启用通用版 ``back_project`` 和 ``segment``。
 
-启用 ``--geometry`` 时，必须用 ``--molmo-endpoint`` 指定 Molmo 服务地址。Molmo 的启动方法见\ `配置 Molmo <../guides/flash.html#molmo>`_。LIBERO 默认在本地启动 SAM3，也可用 ``--sam3-endpoint`` 连接已有服务。
+启用 ``--geometry`` 时，必须用 ``--molmo-endpoint`` 指定 Molmo 服务地址。Molmo 的启动方法见\ `配置 Molmo <../guides/flash.html#molmo>`_。LIBERO 默认在本地启动 SAM3，也可用 ``--sam3-endpoint`` 连接已有服务。配合 ``--geometry`` 使用的外部 SAM3 服务必须能返回所有与文字描述匹配的候选掩膜。
 
 在 ``object_prompt`` 中写整个物体的名称，在 ``query`` 中用颜色、位置等线索区分目标。
 
@@ -88,6 +88,8 @@ LIBERO 默认仍使用自身的 ``back_project`` 和 ``segment``。加入 ``--rg
       if grounder is not None:
           from components.tools.rgbd.geometry.geometry_tool import GeometryTool
 
+          # 自定义分割器需实现 segment() 和 segment_candidates()，
+          # 后者对应 SAM3 的 sam3.segment_candidates 接口。
           geometry = GeometryTool(
               observations=observations, state=state, segmenter=segmenter,
               grounder=grounder, check_cancelled=toolkit.raise_if_cancelled,

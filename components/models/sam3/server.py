@@ -131,7 +131,14 @@ class Sam3Facade(RpcFacade):
     def _register_rpc(self) -> None:
         self._rpc["sam3.segment"] = self.segment
         self._rpc["sam3.segment_candidates"] = self.segment_candidates
-        self._readonly_methods.update(("sam3.segment", "sam3.segment_candidates"))
+        self._rpc["sam3.capabilities"] = self.capabilities
+        self._readonly_methods.update(
+            ("sam3.segment", "sam3.segment_candidates", "sam3.capabilities")
+        )
+
+    def capabilities(self) -> list[str]:
+        """List the RPC methods registered by this SAM3 service."""
+        return sorted(self._rpc)
 
     def _segment_bytes(
         self,

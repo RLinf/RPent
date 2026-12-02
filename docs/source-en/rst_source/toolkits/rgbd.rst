@@ -70,6 +70,8 @@ LIBERO keeps its own ``back_project`` and ``segment`` by default. Add
 For Molmo startup instructions, see
 `Configure Molmo <../guides/flash.html#configure-molmo>`_. LIBERO starts SAM3
 locally by default. To connect an existing service, pass ``--sam3-endpoint``.
+With ``--geometry``, the external SAM3 service must return all candidate masks
+that match a text prompt.
 
 Name the whole object in ``object_prompt``. In ``query``, give a detail that
 identifies it, such as its color or location.
@@ -133,6 +135,8 @@ the tools on the robot's toolkit.
       if grounder is not None:
           from components.tools.rgbd.geometry.geometry_tool import GeometryTool
 
+          # A custom segmenter needs segment() and segment_candidates()
+          # (sam3.segment_candidates over RPC).
           geometry = GeometryTool(
               observations=observations, state=state, segmenter=segmenter,
               grounder=grounder, check_cancelled=toolkit.raise_if_cancelled,

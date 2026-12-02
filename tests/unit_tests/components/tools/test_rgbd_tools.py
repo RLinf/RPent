@@ -26,6 +26,7 @@ from components.models.molmo.client import MolmoResult
 from components.models.sam3.client import Sam3Result
 from components.tools.rgbd.geometry.geometry_tool import GeometryTool
 from components.tools.rgbd.geometry.local_point_agent import LocalPointAgent
+from components.tools.rgbd.geometry.semantic_masks import ObjectSegmenter
 from components.tools.rgbd.observation import GeometryObservation
 from rpent.session import EnvState
 
@@ -140,6 +141,25 @@ def test_text_segmentation_checks_the_positive_point_on_the_native_mask(tmp_path
     ]
 
 
+@pytest.mark.parametrize(
+    ("segmenter", "missing_method"),
+    [
+        (SimpleNamespace(segment=Mock()), "segment_candidates"),
+        (SimpleNamespace(segment_candidates=Mock(), segment=None), "segment"),
+    ],
+)
+def test_geometry_rejects_an_incomplete_segmenter_at_construction(
+    tmp_path, segmenter, missing_method
+):
+    with pytest.raises(TypeError, match=rf"callable {missing_method}\(\)"):
+        GeometryTool(
+            state=EnvState(tmp_path),
+            observations=Mock(),
+            grounder=Mock(),
+            segmenter=segmenter,
+        )
+
+
 @pytest.mark.parametrize(("camera", "step"), [("wrist", 0), ("agentview", 1)])
 def test_geometry_rejects_a_frame_from_a_different_camera_or_step(
     tmp_path, camera, step
@@ -198,7 +218,7 @@ def test_geometry_overlay_and_cache_follow_the_selected_object_and_source_step(
     tool = GeometryTool(
         state=state,
         observations=SimpleNamespace(get_observation=snapshot),
-        segmenter=SimpleNamespace(segment_candidates=candidates),
+        segmenter=Mock(spec=ObjectSegmenter, segment_candidates=candidates),
         grounder=SimpleNamespace(ground=ground),
     )
 
@@ -295,10 +315,11 @@ def _tool_for_mask(tmp_path, observation, mask):
     return GeometryTool(
         state=state,
         observations=SimpleNamespace(get_observation=lambda **_: observation),
-        segmenter=SimpleNamespace(
+        segmenter=Mock(
+            spec=ObjectSegmenter,
             segment_candidates=Mock(
                 return_value=[Sam3Result(True, mask=mask, score=0.9)]
-            )
+            ),
         ),
         grounder=Mock(),
     ), state
@@ -534,7 +555,7 @@ def test_geometry_selects_unique_molmo_hits_and_warns_on_sam_fallback(
         state=state,
         observations=SimpleNamespace(get_observation=lambda **_: obs),
         grounder=SimpleNamespace(ground=ground),
-        segmenter=SimpleNamespace(segment_candidates=segment),
+        segmenter=Mock(spec=ObjectSegmenter, segment_candidates=segment),
     )
     result = tool.geometry(
         "the cup next to the bowl",
