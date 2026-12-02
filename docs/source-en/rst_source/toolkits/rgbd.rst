@@ -125,22 +125,14 @@ For example, to segment the object under a pixel in a 240×320 head image:
    {"camera": "head", "step": 0, "point": [120, 160], "image_shape": [240, 320]}
 
 For a local SAM3 worker, install SAM3 in the same Python 3.11 environment
-as RoboTwin. After configuring the RoboTwin assets, LingBot checkpoint and
-planner, set the checkpoint path to your copy of ``sam3.pt`` and run:
+as RoboTwin. Use ``rpent-install.sh`` to install ``robot-robotwin`` and
+``model-sam3`` together, then activate the environment. Follow the RoboTwin
+guide to configure the assets, LingBot checkpoint and planner. Before running
+the task, export ``SAM3_CHECKPOINT_PATH`` with the path to your local ``sam3.pt``.
 
-.. code-block:: bash
-
-   ./rpent-install.sh install robot-robotwin model-sam3 --venv .venv-robotwin-rgbd
-   source .venv-robotwin-rgbd/bin/activate
-   export SAM3_CHECKPOINT_PATH="$HOME/models/sam3/sam3.pt"
-   rpent --robot robotwin --task-name beat_block_hammer --seed 100000 \
-     --planner codex --model gpt-5.5 --rgbd-tools \
-     --output-dir "$HOME/rpent-runs/robotwin-rgbd"
-
-With a running SAM3 service, use the standard RoboTwin environment and add
-``--sam3-endpoint http://127.0.0.1:8114`` to the same ``rpent`` command,
-substituting the service address. See :doc:`../guides/advanced_deployment`
-for service setup.
+If a SAM3 service is already running, run the task in the standard RoboTwin
+environment and pass the service's actual address and port with
+``--sam3-endpoint``. See :doc:`../guides/advanced_deployment` for service setup.
 
 .. _generic-toolkit-registration:
 

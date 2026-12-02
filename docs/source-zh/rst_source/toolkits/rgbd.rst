@@ -89,18 +89,9 @@ RoboTwin
 
    {"camera": "head", "step": 0, "point": [120, 160], "image_shape": [240, 320]}
 
-如需在本机启动 SAM3，将它和 RoboTwin 安装在同一个 Python 3.11 环境。按 RoboTwin 文档配置仿真资源、LingBot 权重和规划器后，将 ``SAM3_CHECKPOINT_PATH`` 设为本机 ``sam3.pt`` 的实际路径，再运行：
+如需在本机启动 SAM3，将它和 RoboTwin 安装在同一个 Python 3.11 环境。用 ``rpent-install.sh`` 一起安装 ``robot-robotwin`` 和 ``model-sam3``，然后激活环境。按 RoboTwin 文档配置仿真资源、LingBot 权重和规划器。运行任务前，将 ``SAM3_CHECKPOINT_PATH`` 导出为环境变量，值为本机 ``sam3.pt`` 的实际路径。
 
-.. code-block:: bash
-
-   ./rpent-install.sh install robot-robotwin model-sam3 --venv .venv-robotwin-rgbd
-   source .venv-robotwin-rgbd/bin/activate
-   export SAM3_CHECKPOINT_PATH="$HOME/models/sam3/sam3.pt"
-   rpent --robot robotwin --task-name beat_block_hammer --seed 100000 \
-     --planner codex --model gpt-5.5 --rgbd-tools \
-     --output-dir "$HOME/rpent-runs/robotwin-rgbd"
-
-已有 SAM3 服务时，在常规 RoboTwin 环境中运行上面的 ``rpent`` 命令，追加 ``--sam3-endpoint http://127.0.0.1:8114`` 并换成服务的实际地址。服务启动方法见 :doc:`../guides/advanced_deployment`。
+已有 SAM3 服务时，在常规 RoboTwin 环境中运行任务，并用 ``--sam3-endpoint`` 指定服务的实际地址和端口。服务启动方法见 :doc:`../guides/advanced_deployment`。
 
 .. _generic-toolkit-registration:
 
