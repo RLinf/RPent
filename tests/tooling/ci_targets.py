@@ -357,7 +357,12 @@ def changed_paths_for_diff(
 if __name__ == "__main__":
     suite_override = os.environ.get("RPENT_CI_SUITE", "").strip()
     if suite_override and suite_override != "all":
-        paths = [f"tests/e2e_tests/suites/{suite_override}.toml"]
+        suite_rel = f"tests/e2e_tests/suites/{suite_override}.toml"
+        if not (Path.cwd() / suite_rel).is_file():
+            sys.exit(
+                f"Unknown RPENT_CI_SUITE={suite_override!r} ({suite_rel} not found)"
+            )
+        paths = [suite_rel]
     elif len(sys.argv) >= 3:
         base, head = sys.argv[1:3]
         if base and set(base) != {"0"}:

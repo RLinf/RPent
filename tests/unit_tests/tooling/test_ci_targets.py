@@ -344,3 +344,18 @@ def test_changed_paths_skips_comment_only_python_edits_but_keeps_code_and_docstr
         "code_changed.py",
         "docstring_changed.py",
     ]
+
+
+def test_workflow_dispatch_suite_options_match_declared_suites() -> None:
+    import yaml
+
+    from tests.e2e_tests.suite import discover_suites
+
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/embodied-gpu-e2e.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    on_block = workflow.get("on") or workflow.get(True)
+    options = on_block["workflow_dispatch"]["inputs"]["suite"]["options"]
+    assert options == ["all", *sorted(discover_suites())]

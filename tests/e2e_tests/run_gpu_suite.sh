@@ -160,12 +160,13 @@ PY
 emit_junit_step_summary() {
   local run_tag=$1
   local junit_path=$2
+  local post_error=${3:-}
   [[ -n "${GITHUB_STEP_SUMMARY:-}" && -f "$junit_path" ]] || return 0
-  python3 - "$run_tag" "$junit_path" >>"$GITHUB_STEP_SUMMARY" <<'PY'
+  python3 - "$run_tag" "$junit_path" "$post_error" >>"$GITHUB_STEP_SUMMARY" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 
-run_tag, junit_path = sys.argv[1], sys.argv[2]
+run_tag, junit_path, post_error = sys.argv[1], sys.argv[2], sys.argv[3]
 root = ET.parse(junit_path).getroot()
 suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
 tests = sum(int(s.attrib.get("tests", 0)) for s in suites)
@@ -182,10 +183,16 @@ for skip_el in root.findall(".//skipped"):
         if single_line not in reasons:
             reasons.append(single_line)
 
-if failures > 0 or errors > 0:
-    parts = [f"{failures} failed", f"{errors} errors", f"{passed}/{tests} passed"]
+if failures > 0 or errors > 0 or post_error:
+    parts = []
+    if failures > 0 or errors > 0:
+        parts.extend([f"{failures} failed", f"{errors} errors", f"{passed}/{tests} passed"])
+    else:
+        parts.append(f"{passed}/{tests} passed")
     if skipped > 0:
         parts.append(f"{skipped} skipped")
+    if post_error:
+        parts.append(post_error)
     print(f"- **FAILED** `{run_tag}`: {', '.join(parts)}")
 elif tests > 0 and skipped == tests:
     reason_text = "; ".join(reasons) if reasons else "no skip reason recorded"
@@ -242,18 +249,26 @@ run_gpu_pytest() {
   set -e
 
   verify_test_session_cleanup "$run_tag" "$output_dir" "$session_file" || cleanup_status=$?
-  emit_junit_step_summary "$run_tag" "$junit_path" || true
+  local post_error=""
+  if ((cleanup_status != 0)); then
+    post_error="session cleanup failed"
+  fi
   if ((test_status != 0)); then
+    emit_junit_step_summary "$run_tag" "$junit_path" "$post_error" || true
     return "$test_status"
   fi
   if [[ -z "$(find "$output_dir" -name tool-coverage.json -print -quit)" ]]; then
     if [[ -n "$case_name" ]] && junit_all_skipped "$junit_path"; then
+      emit_junit_step_summary "$run_tag" "$junit_path" "$post_error" || true
       echo "$run_tag skipped due to missing optional prerequisites"
       return "$cleanup_status"
     fi
+    post_error="${post_error:+$post_error; }missing tool-coverage.json"
+    emit_junit_step_summary "$run_tag" "$junit_path" "$post_error" || true
     echo "$run_tag did not execute a planner/tool coverage test; check skipped prerequisites" >&2
     return 1
   fi
+  emit_junit_step_summary "$run_tag" "$junit_path" "$post_error" || true
   return "$cleanup_status"
 }
 

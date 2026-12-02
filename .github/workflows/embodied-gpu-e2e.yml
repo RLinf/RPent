@@ -15,8 +15,8 @@ on:
         options:
           - all
           - libero
-          - libero-pro
           - libero-plus
+          - libero-pro
           - robocasa
           - robodojo
           - robolab
@@ -228,6 +228,7 @@ jobs:
               "${{ matrix.job.component }}" "$out_dir/cache-install" "$venv_arg"
           else
             venv_arg="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID/${{ matrix.job.component }}"
+            [[ -d "$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID" ]] && touch "$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID"
           fi
           python3 tests/tooling/gpu_slots.py --kind gpu --slots "${{ matrix.job.gpus }}" -- \
             bash tests/e2e_tests/run_gpu_suite.sh eval \

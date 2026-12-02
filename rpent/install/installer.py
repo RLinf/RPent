@@ -411,9 +411,7 @@ def _resolve_github_mirror(
 ) -> str | None:
     """Return the GitHub mirror prefix URL to apply, or ``None``."""
     if github_mirror is not None:
-        explicit = github_mirror.strip()
-        if explicit:
-            return _normalize_github_mirror(explicit, source="--github-mirror")
+        return _normalize_github_mirror(github_mirror, source="--github-mirror")
     from_env = env.get("RPENT_GITHUB_MIRROR", "").strip()
     if from_env:
         return _normalize_github_mirror(from_env, source="RPENT_GITHUB_MIRROR")
