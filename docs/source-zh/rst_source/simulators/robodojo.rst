@@ -135,7 +135,7 @@ NVIDIA 驱动版本建议参考 `Isaac Sim 5.1 官方系统要求 <https://docs.
 
 下载后，目录中应有 ``Assets/Robots``、``Assets/Object``、``Assets/Material`` 和 ``Assets/Eval_Layout``。
 
-``ROBODOJO_ASSETS_ROOT`` 可写时，启动仿真环境会自动从 ``Assets/Robots`` 下的 ``curobo_tmp.yml`` 模板生成对应的 ``curobo.yml``；若资源目录以只读方式共享挂载，请先在可写副本上预生成 ``Assets/Robots/*/curobo.yml``。
+用 ``rpent --robot robodojo`` 启动仿真时，若 ``ROBODOJO_ASSETS_ROOT`` 可写，仿真环境会自动从 ``Assets/Robots`` 下的 ``curobo_tmp.yml`` 模板生成对应的 ``curobo.yml``。若资源目录以只读方式挂载，请先在可写副本上生成 ``Assets/Robots/*/curobo.yml``。
 
 场景引用的部分 NVIDIA 素材默认在线加载。离线运行或相关资源持续加载失败时，参见文末的 :ref:`robodojo-local-nvidia-assets`。
 
@@ -458,6 +458,13 @@ XPolicyLab 入口仅支持 VPP2（不支持 Awomo05），且要求 ``RPent``、`
       ln -s "$ROBODOJO_ASSETS_ROOT/Assets" "$ROBODOJO_ROOT/Assets"
 
 2. **激活运行环境并确认** ``ffmpeg``：在 ``robot-robodojo`` Python 环境中执行下文所有命令，并确认 ``ffmpeg`` 已安装且位于 ``PATH`` 中，用于录制官方回合视频。
+
+   在可写的资源目录中运行以下命令，生成 ``Assets/Robots/x5/curobo.yml``。
+
+   .. code-block:: bash
+
+      (cd "$ROBODOJO_ASSETS_ROOT" && \
+        python "$ROBODOJO_ROOT/utils/update_embodiment_config_path.py")
 
 3. **启动独立的 VPP2 和 SAM3 服务**：按前文 `VPP2 配置`_ 与 `SAM3 配置`_ 中的折叠说明分别启动 VPP2（端口 9201）和 SAM3（端口 9200）服务。
 
