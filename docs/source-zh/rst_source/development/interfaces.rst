@@ -49,6 +49,8 @@
 
 参考实现：``robots/libero/robot_spec.py``。
 
+机器人包还可导出可选的 ``get_tool_specs() -> dict[str, Any]`` 工厂（实现在 ``robots/<robot>/tool_spec.py``\ ），声明 ``MoveToSpec`` 等共享工具规格，供 ``rpent-tool-eval`` 与 ``rpent-flywheel tool-cases`` 使用（参考实现：``robots/libero/tool_spec.py``\ ）。
+
 Planner
 -------
 

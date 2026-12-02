@@ -21,9 +21,10 @@ Rules enforced against the current tree:
 - Layer import direction is ``rpent`` ← ``components/sim`` ← ``components/models``
   ← ``robots``. Core ``rpent/`` never imports concrete robots, simulators, models,
   or tools (except CLI entry shims in ``CORE_TOOL_ENTRY_POINTS``). Tools depend
-  only on ``rpent`` and model clients. Sibling imports across robots require an
-  explicit ``imports`` declaration in ``component.toml``; sibling model/sim/tool
-  imports are forbidden.
+  only on ``rpent``, model clients, and shared tool modules in
+  ``SHARED_TOOL_MODULES`` (``components/tools/evaluation.py``). Sibling imports
+  across robots require an explicit ``imports`` declaration in ``component.toml``;
+  sibling model/sim/tool imports are forbidden.
 - ``robots/<name>/__init__.py`` stays lazy so robot discovery works without
   optional robot dependencies; ``components/models/<name>/__init__.py`` avoids
   eager runtime imports.

@@ -7,7 +7,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 使用 ``api``、``claude_code`` 或 ``codex`` 规划器时，开启 ``--record-trajectory`` 可记录视觉语言模型（VLM）的请求、回复、工具调用及其结果。在支持动作采集的环境中，还会记录视觉语言动作模型（VLA）的子任务指令、实际执行的动作及对应的观测。
 
-``rpent-flywheel`` 目前仅支持导出 VLA 训练数据，可将成功轨迹中的 VLA 样本导出为 LeRobot 数据集，供 RLinf 进行监督微调。在本次对照评测中，微调后 RPent 在 LIBERO-PRO 上的任务成功率从 70% 升至 73%，在 RoboTwin 上从 48% 升至 72%。
+``rpent-flywheel`` 支持两类导出：一是将成功轨迹中的 VLA 样本导出为 LeRobot 数据集供 RLinf 微调，二是通过 ``rpent-flywheel tool-cases`` 导出工具失败案例与回归样本，交给 ``rpent-tool-eval`` 回放评测。
 
 安装
 ----
@@ -229,3 +229,36 @@ RoboTwin VLA 微调结果
      - 72%
 
 本次评测中，SFT 后的模型多成功 12 场，任务成功率从 48% 提升至 72%，提高 24 个百分点。
+
+导出并评测工具用例
+------------------
+
+针对已采集的轨迹单独调试或回归评测动作原语时，先用 ``rpent-flywheel tool-cases`` 导出回放用例包，再用 ``rpent-tool-eval`` 在仿真环境中重放评测。该流程支持 LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 上的 ``move_to``。
+
+``rpent-flywheel tool-cases`` 仅依赖核心包，无需安装 ``lerobot``；``rpent-tool-eval`` 需在对应机器人的仿真环境中运行。
+
+从一个或多个运行目录导出 ``move_to`` 失败案例（可选抽样成功调用作回归检查）：
+
+.. code-block:: bash
+
+   rpent-flywheel tool-cases move_to \
+     --input-root /path/to/run \
+     --robot libero \
+     --good-sample 20 \
+     --output /path/to/libero_move_to_cases.json
+
+- ``--input-root``：轨迹目录或上级目录，可重复指定（配合 ``--pattern`` 过滤子目录）。
+- ``--robot``：只保留指定机器人的轨迹（输入目录包含多个机器人时必填）。
+- ``--good-sample``：从已到达的 ``move_to`` 调用中抽样 ``regression_pass`` 回归用例的数量，默认 ``0``\ （配合 ``--seed`` 固定抽样结果）。
+- ``--output``：导出的回放用例包 JSON 路径。
+
+导出程序会筛选结果为 ``not_reached``、``plan_failed``、``degenerate_orientation`` 或调用失败的 ``move_to`` 记录，跳过已取消和因环境结束而中止的调用。每条用例会截取最近一次重置到该调用之前实际执行的动作，并记录重建场景所需的环境参数。
+
+在仿真环境中回放评测导出的用例包：
+
+.. code-block:: bash
+
+   rpent-tool-eval --cases /path/to/libero_move_to_cases.json \
+     --output /path/to/libero_move_to_report.json
+
+``rpent-tool-eval`` 会从用例包自动识别工具名与机器人类型，按场景启动环境、重放前置动作并执行 ``move_to``，最终输出包含成功率、失败分布、位置与姿态误差以及前置回放偏差（\ ``replay_before_error_m``\ ）的 JSON 报告。传给环境的宿主参数（如 ``--env-cuda-device`` 或 ``--no-progress``）可直接附在命令之后。多场景用例包和 RoboCasa365 需要为每个场景或用例重启环境进程，不支持 ``--env-endpoint``。

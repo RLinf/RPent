@@ -61,6 +61,11 @@ additionally uses ``mode``, ``attempts_per_session``, and ``state_output_dir``.
 
 Reference: ``robots/libero/robot_spec.py``.
 
+A robot package can also export an optional ``get_tool_specs() -> dict[str, Any]``
+factory (implemented in ``robots/<robot>/tool_spec.py``) to declare shared tool
+contracts such as ``MoveToSpec`` for ``rpent-tool-eval`` and
+``rpent-flywheel tool-cases`` (reference: ``robots/libero/tool_spec.py``).
+
 Planner
 -------
 
