@@ -31,7 +31,8 @@ from components.sim.robotwin.contracts import (
 from rpent.robots import enumerate_robots, get_robot_spec
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 
-DASHBOARD_ROBOTS = (
+EXPECTED_ROBOTS = (
+    "behavior",
     "dual_franka",
     "efe",
     "franka",
@@ -42,10 +43,9 @@ DASHBOARD_ROBOTS = (
     "robotwin",
     "yam",
 )
-EXPECTED_ROBOTS = ("behavior", *DASHBOARD_ROBOTS)
 
-# EFE drives one external episode and offers no task switch or reset.
-ROBOTS_WITHOUT_DASHBOARD = ("efe",)
+# BEHAVIOR and EFE each run one CLI-configured episode.
+ROBOTS_WITHOUT_DASHBOARD = ("behavior", "efe")
 
 PROMPT_VARIABLES = {
     "behavior": {"task": "turn on the radio", "instance": 301},
@@ -281,7 +281,7 @@ def test_libero_prompts_observe_task_before_reading_memory(
     )
 
 
-@pytest.mark.parametrize("robot_name", DASHBOARD_ROBOTS)
+@pytest.mark.parametrize("robot_name", EXPECTED_ROBOTS)
 def test_dashboard_metadata_has_consistent_fields_and_runtime_components(
     robot_name: str,
 ) -> None:

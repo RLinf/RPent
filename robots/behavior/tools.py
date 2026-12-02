@@ -25,6 +25,14 @@ from scipy.spatial.transform import Rotation
 from robots.behavior.env_client import EEF_XYZ, BehaviorEnvClient
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
+from rpent.tools.mcp_tools import cap_result_text
+
+
+class _SceneToolResult(ToolResult):
+    """Keep scene measurements within the tool text budget with compact JSON."""
+
+    def to_text(self) -> str:
+        return cap_result_text(json.dumps(self.to_dict(), allow_nan=False, default=str))
 
 
 def dump_state(
@@ -236,4 +244,4 @@ def view_env_state(
             data["progress"] = {
                 name: _object_progress(recent, name) for name in matches
             }
-    return ToolResult(data=data, text_indent=None)
+    return _SceneToolResult(data=data)
