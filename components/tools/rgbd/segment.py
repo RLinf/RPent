@@ -69,24 +69,7 @@ class SegmentTool:
         self._lock = threading.Lock()
         self._index = 0
 
-    @tool(
-        readonly=True,
-        json_schema_extra={
-            "additionalProperties": False,
-            "if": {"required": ["point"], "properties": {"point": {"type": "array"}}},
-            "then": {
-                "required": ["image_shape"],
-                "properties": {
-                    "image_shape": {"type": "array"},
-                    "prompt": {"pattern": r"^\s*$"},
-                },
-            },
-            "else": {
-                "required": ["prompt"],
-                "properties": {"prompt": {"pattern": r"\S"}},
-            },
-        },
-    )
+    @tool(readonly=True)
     def segment(
         self,
         camera: Annotated[str, Field(min_length=1, max_length=128)],
