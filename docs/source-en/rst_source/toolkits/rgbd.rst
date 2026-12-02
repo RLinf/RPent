@@ -70,15 +70,13 @@ An accepted fit returns ``usable``, or ``warning`` if object selection was
 ambiguous. If the fit fails its quality checks, the tool returns
 ``insufficient_evidence`` with a reason and omits the coordinates.
 
-Rim Center Tests
-^^^^^^^^^^^^^^^^
-
-The `libero-fixed-frame-tests-r1.json <https://github.com/nanji17/RPent-geometry-test/blob/main/checklists/libero/libero-fixed-frame-tests-r1.json>`_
-checklist measures cup, mug and bowl rims in 60
-LIBERO scenes (12 tasks, seeds 1 to 5). With SAM3 and Molmo2-8B on the
-recorded ``agentview`` frame at step 0, all 65 requests returned a center
-without warnings. The mean 3D error against the MuJoCo reference was
-0.854 mm, the median was 0.823 mm and the maximum was 1.163 mm.
+Rim center tests used the fixed-frame checklist
+`libero-fixed-frame-tests-r1.json <https://github.com/nanji17/RPent-geometry-test/blob/main/checklists/libero/libero-fixed-frame-tests-r1.json>`_
+to measure cup, mug and bowl rims in 60 LIBERO scenes (12 tasks, seeds 1 to 5).
+With SAM3 and Molmo2-8B on the recorded ``agentview`` frame at step 0, all 65
+requests returned a center without warnings. The mean 3D error against the
+MuJoCo reference was 0.854 mm, the median was 0.823 mm and the maximum was
+1.163 mm.
 See the `test results <https://github.com/nanji17/RPent-geometry-test>`_.
 
 .. _generic-toolkit-registration:
