@@ -135,7 +135,7 @@ NVIDIA 驱动版本建议参考 `Isaac Sim 5.1 官方系统要求 <https://docs.
 
 下载后，目录中应有 ``Assets/Robots``、``Assets/Object``、``Assets/Material`` 和 ``Assets/Eval_Layout``。
 
-当 ``ROBODOJO_ASSETS_ROOT`` 可写时，启动仿真器会自动从 ``Assets/Robots`` 下的 ``curobo_tmp.yml`` 模板生成对应的 ``curobo.yml``；若资源目录以只读方式共享挂载，请先在可写副本上预生成 ``Assets/Robots/*/curobo.yml``。
+``ROBODOJO_ASSETS_ROOT`` 可写时，仿真器启动会自动从 ``Assets/Robots`` 下的 ``curobo_tmp.yml`` 模板生成 ``curobo.yml``；若资源目录以只读方式挂载，需提前生成 ``Assets/Robots/*/curobo.yml`` 并将其中的 ``${ASSETS_PATH}`` 替换为最终只读挂载路径（例如在挂载前以可写状态在该路径启动一次）。
 
 场景引用的部分 NVIDIA 素材默认在线加载。离线运行或相关资源持续加载失败时，参见文末的 :ref:`robodojo-local-nvidia-assets`。
 

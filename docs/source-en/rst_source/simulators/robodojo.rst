@@ -148,10 +148,12 @@ and set the resource directory:
 The download should contain ``Assets/Robots``, ``Assets/Object``,
 ``Assets/Material``, and ``Assets/Eval_Layout``.
 
-``curobo.yml`` files under ``Assets/Robots`` are generated automatically from
-their ``curobo_tmp.yml`` templates at startup when ``ROBODOJO_ASSETS_ROOT`` is
-writable. If the resource directory is mounted read-only, pre-generate
-``Assets/Robots/*/curobo.yml`` once on a writable copy first.
+When ``ROBODOJO_ASSETS_ROOT`` is writable, simulator startup generates each
+``Assets/Robots/*/curobo.yml`` from its ``curobo_tmp.yml`` template. If the
+resource directory is mounted read-only, pre-generate each
+``Assets/Robots/*/curobo.yml`` with ``${ASSETS_PATH}`` set to the final
+read-only mount path (for example, by starting once while that path is
+writable).
 
 Some NVIDIA resources referenced by the scene load online by default.
 For offline use or repeated resource-loading failures, see
