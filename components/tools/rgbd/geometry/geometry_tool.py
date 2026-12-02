@@ -63,6 +63,12 @@ class GeometryTool:
         fit_options: FitOptions | None = None,
         check_cancelled: Callable[[], None] | None = None,
     ) -> None:
+        if segmenter is not None:
+            for method in ("segment_candidates", "segment"):
+                if not callable(getattr(segmenter, method, None)):
+                    raise TypeError(
+                        f"GeometryTool requires a segmenter with callable {method}()"
+                    )
         self._state = state
         self._observations = observations
         self._primary_camera = primary_camera

@@ -25,11 +25,12 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
-from components.models.sam3.client import Sam3Result
+from components.models.sam3.client import Sam3Client, Sam3Result
 from robots.libero import robot_spec, toolkit
 from robots.libero.observations import LiberoGeometryObservations
 from robots.libero.prompts import evaluate
@@ -41,6 +42,7 @@ from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult
 from rpent.tools.common import CommonTools
 from rpent.utils import templates
+from rpent.utils.rpc import RpcFacade
 
 COMMON_TOOLS = {"read_text_file", "write_text_file", "list_dir", "finish"}
 
@@ -325,6 +327,46 @@ def test_pinned_wrist_sample_uses_its_own_calibration(tmp_path):
         obs.get_observation(camera="agentview", step=0)
 
 
+def test_only_external_geometry_requires_the_sam3_candidate_rpc(
+    tmp_path, monkeypatch, make_server_and_client
+):
+    spec = robot_spec.get_robot_spec()
+    parser = argparse.ArgumentParser()
+    spec.add_cli_args(parser, True)
+
+    def start(*flags):
+        args = parser.parse_args(flags)
+        return spec.init_runtime(args, tmp_path, NullDashboardEventSink(), {"sam3"})
+
+    facade = RpcFacade()
+    facade._rpc["sam3.segment"] = lambda **_: {"found": False}
+    facade._dispatch = Mock(wraps=facade._dispatch)
+    with make_server_and_client(facade, "http") as rpc:
+        endpoint = ("--sam3-endpoint", rpc._base_url)
+        geometry = ("--geometry", "--molmo-endpoint", rpc._base_url)
+        _, clients = start("--rgbd-tools", *endpoint)
+        assert [call.args[0] for call in facade._dispatch.call_args_list] == ["healthz"]
+        assert not clients["sam3_client"].segment(b"image", text_prompt="cup").found
+
+        with pytest.raises(
+            RuntimeError, match=r"--geometry requires sam3\.segment_candidates"
+        ):
+            start(*geometry, *endpoint)
+
+        facade._rpc["sam3.segment_candidates"] = lambda **_: {"candidates": []}
+        facade._rpc["sam3.capabilities"] = lambda: list(facade._rpc)
+        _, clients = start(*geometry, *endpoint)
+        assert (
+            clients["sam3_client"].segment_candidates(b"image", text_prompt="cup") == []
+        )
+
+        daemon = Mock(poll=Mock(return_value=None))
+        monkeypatch.setattr(robot_spec, "_spawn_sam3_server", lambda *_: (daemon, rpc))
+        facade._dispatch.reset_mock()
+        start(*geometry)
+        assert [call.args[0] for call in facade._dispatch.call_args_list] == ["healthz"]
+
+
 def test_generic_tools_and_geometry_are_opt_in(
     tmp_path, monkeypatch, fake_single_arm_primitives
 ):
@@ -374,7 +416,7 @@ def test_generic_tools_and_geometry_are_opt_in(
             config=config,
             runtime_kwargs={
                 "env": object(),
-                "sam3_client": object(),
+                "sam3_client": Mock(spec=Sam3Client),
                 "geometry_grounder": object() if geometry else None,
             },
             dashboard_events=NullDashboardEventSink(),

@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from components.models.sam3.client import Sam3Client
 from components.models.sam3.server import Sam3Facade, Sam3Result
 
 
@@ -68,6 +69,20 @@ def test_sam3_segment_is_a_readonly_namespaced_rpc() -> None:
 def test_sam3_dispatch_rejects_the_bare_method_name() -> None:
     with pytest.raises(ValueError, match="unknown RPC method"):
         _StubSam3()._dispatch("segment", (), {})
+
+
+@pytest.mark.parametrize(
+    ("omit_method", "supported"),
+    [(None, True), ("sam3.capabilities", True), ("sam3.segment_candidates", False)],
+)
+def test_sam3_detects_candidate_support_without_inference(
+    make_server_and_client, omit_method, supported
+):
+    facade = _StubSam3()
+    if omit_method is not None:
+        del facade._rpc[omit_method]
+    with make_server_and_client(facade, "socket") as rpc:
+        assert Sam3Client(rpc).supports_segment_candidates() is supported
 
 
 def test_sam3_dispatch_routes_the_registered_method() -> None:
@@ -148,8 +163,6 @@ def test_sam3_result_to_dict_drops_none_fields() -> None:
 def test_sam3_client_accepts_a_strided_image_buffer() -> None:
     from unittest.mock import Mock
 
-    from components.models.sam3.client import Sam3Client
-
     rpc = Mock()
     rpc.call.return_value = {"found": False}
     image = memoryview(b"pxnxg")[::2]
@@ -163,8 +176,6 @@ def test_sam3_text_candidates_keep_each_qualified_nonempty_instance():
     from types import SimpleNamespace
 
     import numpy as np
-
-    from components.models.sam3.client import Sam3Client
 
     facade = _StubSam3(height=4, width=5)
     masks = np.zeros((5, 1, 4, 5), dtype=bool)

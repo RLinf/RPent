@@ -24,7 +24,7 @@ from typing import Any
 import imageio.v2 as imageio
 import numpy as np
 
-from rpent.utils.rpc import RpcClient
+from rpent.utils.rpc import RpcClient, RpcError
 
 
 @dataclass(frozen=True)
@@ -49,12 +49,45 @@ def _image_payload(image: bytes | bytearray | memoryview | np.ndarray) -> str:
     return base64.b64encode(image_bytes).decode("ascii")
 
 
+def _unknown_method(error: RpcError) -> bool:
+    return str(error) == f"{error.method}: unknown RPC method: {error.method!r}"
+
+
 class Sam3Client:
     """Client wrapping the SAM3 service over any :class:`RpcClient`."""
 
     def __init__(self, client: RpcClient, *, timeout_s: float = 120.0) -> None:
         self._client = client
         self._timeout_s = timeout_s
+
+    def supports_segment_candidates(self) -> bool:
+        """Check whether the service can list text masks without running inference."""
+        method = "sam3.segment_candidates"
+        timeout_s = min(self._timeout_s, 5.0)
+        try:
+            methods = self._client.call("sam3.capabilities", timeout_s=timeout_s)
+        except RpcError as exc:
+            if not _unknown_method(exc):
+                raise
+        else:
+            if not isinstance(methods, list):
+                raise RuntimeError(f"invalid SAM3 capabilities: {methods!r}")
+            return method in methods
+
+        # Services predating discovery validate the prompt before decoding the image.
+        try:
+            payload = self._client.call(
+                method,
+                kwargs={"image_base64": "", "text_prompt": ""},
+                timeout_s=timeout_s,
+            )
+        except RpcError as exc:
+            if _unknown_method(exc):
+                return False
+            if str(exc) == f"{method}: segment_candidates requires a text prompt":
+                return True
+            raise
+        return isinstance(payload, dict) and isinstance(payload.get("candidates"), list)
 
     def segment(
         self,
