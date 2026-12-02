@@ -12,15 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline RoboDojo agent adapter fixtures."""
+"""Offline agent adapter fixtures, including environments without RLinf."""
 
 import importlib
 import sys
 from copy import deepcopy
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
+from omegaconf import OmegaConf
 
 from components.sim.robodojo.access import ARX_X5_JOINT_FIELDS, CAMERAS
 from components.sim.robodojo.env_facade import RoboDojoEnvFacade
@@ -29,6 +30,63 @@ from robots.robodojo.env_client import RoboDojoEnvClient
 
 @pytest.fixture
 def agent_module(monkeypatch):
+    name = "rlinf.envs.sim.robodojo.robodojo_env"
+    try:
+        importlib.import_module(name)
+    except ModuleNotFoundError:
+        # The simulator adapter is optional in RPent's base test environment.
+        stub = ModuleType(name)
+
+        class RoboDojoEnv:
+            def __init__(
+                self,
+                cfg,
+                num_envs,
+                seed_offset,
+                total_num_processes,
+                worker_info,
+                record_metrics=True,
+            ):
+                assert worker_info is None
+                self.cfg = cfg
+                self.num_envs = num_envs
+                self.worker_info = worker_info
+                self.venv = None
+                self._init_reset_state_ids()
+                from robodojo_runtime.bridge import VectorEnv
+
+                self.venv = VectorEnv(
+                    task_config=OmegaConf.to_container(cfg.task_config, resolve=True),
+                    n_envs=num_envs,
+                    env_seeds=self.reset_state_ids.tolist(),
+                )
+
+            def _init_reset_state_ids(self):
+                self.update_reset_state_ids()
+
+            def reset(self, env_idx=None, env_seeds=None):
+                seeds = (
+                    self.reset_state_ids.tolist()
+                    if env_seeds is None
+                    else list(env_seeds)
+                )
+                self.venv.reset(env_idx=env_idx, env_seeds=seeds)
+                self.venv.get_obs()
+                return {}, {}
+
+            def offload(self, clear_cache=True):
+                if self.venv is not None:
+                    venv, self.venv = self.venv, None
+                    venv.close(clear_cache)
+
+            def close(self, clear_cache=True):
+                self.offload(clear_cache)
+
+        stub.RoboDojoEnv = RoboDojoEnv
+        for pkg in ("rlinf", "rlinf.envs", "rlinf.envs.sim", "rlinf.envs.sim.robodojo"):
+            if pkg not in sys.modules:
+                monkeypatch.setitem(sys.modules, pkg, ModuleType(pkg))
+        monkeypatch.setitem(sys.modules, name, stub)
     monkeypatch.delitem(sys.modules, "components.sim.robodojo.rlinf_env", raising=False)
     module = importlib.import_module("components.sim.robodojo.rlinf_env")
     yield module
@@ -41,13 +99,28 @@ def make_agent(agent_module):
         agent = object.__new__(agent_module.RoboDojoAgentEnv)
         agent.meta = meta or {}
         agent.eval_fair = agent.meta.get("mode") == "eval-fair"
+        agent.center_crop = False
+        agent._state_perm = None
+        agent.record_metrics = False
+        agent._elapsed_steps = np.zeros(1, dtype=np.int64)
+        agent.prev_step_reward = np.zeros(1, dtype=np.float32)
+        agent._is_start = True
         agent._closed = False
         agent._fresh_reset = fresh_reset
         agent.recorder = recorder or SimpleNamespace(
             record=lambda obs: None, close=lambda: []
         )
         agent.bottle_mon = agent_module._SafetyMonitor()
-        agent.venv = SimpleNamespace(envs=[slot or SimpleNamespace(env=native)])
+        agent.venv = SimpleNamespace(
+            envs=[slot or SimpleNamespace(env=native)],
+            get_obs=lambda: [
+                {
+                    "full_image": np.zeros((2, 2, 3), dtype=np.uint8),
+                    "state": np.zeros(14, dtype=np.float32),
+                    "instruction": "test",
+                }
+            ],
+        )
         return agent
 
     return create

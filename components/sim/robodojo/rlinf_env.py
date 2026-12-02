@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""RPent agent operations over the RoboDojo runtime bridge."""
+"""RPent agent operations over the RLinf RoboDojo training adapter."""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ from copy import deepcopy
 from typing import Any
 
 import numpy as np
+import torch
+from rlinf.envs.sim.robodojo.robodojo_env import RoboDojoEnv
 
 from components.sim.robodojo.agent_support import (
     _arm_target,
@@ -66,34 +68,34 @@ def _policy_action(action: Any) -> dict:
     )
 
 
-class RoboDojoAgentEnv:
+class RoboDojoAgentEnv(RoboDojoEnv):
     """Single-scene agent adapter with native RPC observations and diagnostics."""
 
-    def __init__(
-        self, task_config: dict[str, Any], *, meta: dict, video_dir: str = ""
-    ) -> None:
-        from robodojo_runtime.bridge import VectorEnv
-
+    def __init__(self, cfg, *, meta: dict, video_dir: str = "") -> None:
         self.meta = meta
         self.eval_fair = meta.get("mode", "dev") == "eval-fair"
         self.recorder = _VideoRecorder(video_dir)
         self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
         self._fresh_reset = False
         self._closed = False
-        self.venv = VectorEnv(
-            task_config=dict(task_config),
-            n_envs=1,
-            env_seeds=[meta["layout"]],
-        )
+        super().__init__(cfg, 1, 0, 1, None, record_metrics=False)
         try:
             seed_manager = self.env.seed_manager
             seed_manager.config["seed"] = meta.get("seed", 0)
             seed_manager.init_eval()
-            self.venv.reset(env_seeds=[meta["layout"]])
+            self.reset(env_seeds=[meta["layout"]])
             self._fresh_reset = True
         except BaseException:
             self.close()
             raise
+
+    def _init_reset_state_ids(self) -> None:
+        """Agent episodes use the requested official layout ID."""
+        self.update_reset_state_ids()
+
+    def update_reset_state_ids(self, env_idx=None) -> None:
+        """Agent episodes use the requested official layout ID."""
+        self.reset_state_ids = torch.tensor([self.meta["layout"]], dtype=torch.long)
 
     def _sub_env(self, env_id: int = 0) -> Any:
         """Return the local runtime slot; RPC owns exactly one environment."""
@@ -108,6 +110,12 @@ class RoboDojoAgentEnv:
     def get_native_obs(self, *, capture: bool = True) -> dict:
         """Return native observations, optionally recording their RGB frames."""
         return _obs_dict(self.env, self.recorder if capture else None)
+
+    def reset(self, env_idx=None, env_seeds=None):
+        """Reset through RLinf and reinitialize agent episode diagnostics."""
+        result = super().reset(env_idx=env_idx, env_seeds=env_seeds)
+        self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
+        return result
 
     def _observation(self, *, capture: bool = True) -> dict:
         obs = self.get_native_obs(capture=capture)
@@ -173,9 +181,8 @@ class RoboDojoAgentEnv:
             self._fresh_reset = False
             self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
             return self.get_native_obs()
-        self.venv.reset(env_seeds=[self.meta["layout"]])
+        self.reset(env_seeds=[self.meta["layout"]])
         self._fresh_reset = False
-        self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
         return self.get_native_obs()
 
     def get_motion_state(self) -> dict[str, Any]:
@@ -323,7 +330,7 @@ class RoboDojoAgentEnv:
             logger.info("[robodojo-env] videos written: %s", paths)
         finally:
             self._closed = True
-            self.venv.close(clear_cache)
+            super().close(clear_cache)
             logger.info("[robodojo-env] shutdown complete")
 
     def _receipt(self, before, *, rejection=None):

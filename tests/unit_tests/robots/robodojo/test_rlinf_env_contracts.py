@@ -58,14 +58,17 @@ def test_server_arguments_reach_runtime_config():
         ]
     )
     cfg = env_server.build_config(args)
-    assert cfg["task_name"] == "fill_pen_holder"
-    assert cfg["source_root"] == "/data/code"
-    assert cfg["save_dir"] == "/data/output"
-    assert cfg["cuda_device"] == 2
-    assert cfg["headless"] and cfg["random"]
-    assert cfg["max_episode_steps"] == 1200
+    assert cfg.seed == 8 and not cfg.auto_reset
+    assert cfg.task_config.task_name == "fill_pen_holder"
+    assert cfg.task_config.source_root == "/data/code"
+    assert cfg.task_config.save_dir == "/data/output"
+    assert cfg.task_config.cuda_device == 2
+    assert cfg.task_config.headless and cfg.task_config.random
+    assert cfg.task_config.max_episode_steps == 1200
     assert (
-        env_server.build_config(env_server.build_parser().parse_args([]))["source_root"]
+        env_server.build_config(
+            env_server.build_parser().parse_args([])
+        ).task_config.source_root
         is None
     )
     with pytest.raises(ValueError, match="one environment"):
@@ -100,10 +103,19 @@ def _install_fake_bridge(monkeypatch, *, fail_on: str | None = None):
             events.append(("init", dict(task_config), n_envs, list(env_seeds)))
             instances.append(self)
 
-        def reset(self, *, env_seeds) -> None:
-            events.append(("reset", list(env_seeds)))
+        def reset(self, env_idx=None, *, env_seeds) -> None:
+            events.append(("reset", env_idx, list(env_seeds)))
             if fail_on == "reset":
                 raise RuntimeError("reset boom")
+
+        def get_obs(self) -> list[dict]:
+            return [
+                {
+                    "full_image": np.zeros((2, 2, 3), dtype=np.uint8),
+                    "state": np.zeros(14, dtype=np.float32),
+                    "instruction": "test",
+                }
+            ]
 
         def close(self, clear_cache: bool = True) -> None:
             self.closed_calls.append(clear_cache)
@@ -113,6 +125,7 @@ def _install_fake_bridge(monkeypatch, *, fail_on: str | None = None):
     bridge = ModuleType("robodojo_runtime.bridge")
     bridge.VectorEnv = FakeVectorEnv
     pkg.bridge = bridge
+    monkeypatch.delenv("ROBODOJO_ASSETS_ROOT", raising=False)
     monkeypatch.setitem(sys.modules, "robodojo_runtime", pkg)
     monkeypatch.setitem(sys.modules, "robodojo_runtime.bridge", bridge)
     return events, instances
@@ -132,12 +145,12 @@ def test_agent_env_init_wires_vector_env_and_seed_manager(agent_module, monkeypa
 
     assert len(instances) == 1
     venv = instances[0]
-    assert venv.task_config == cfg
-    assert venv.task_config is not cfg
+    expected_task_config = dict(cfg.task_config)
+    assert venv.task_config == expected_task_config
     assert events == [
-        ("init", cfg, 1, [8]),
+        ("init", expected_task_config, 1, [8]),
         ("init_eval", {"seed": 3}),
-        ("reset", [8]),
+        ("reset", None, [8]),
     ]
     assert env._fresh_reset is True
     assert env._closed is False
@@ -664,7 +677,7 @@ def test_reset_episode_elides_only_initial_constructor_reset(make_agent, make_na
         fresh_reset=True,
     )
     resets: list[list[int]] = []
-    agent.venv.reset = lambda *, env_seeds: resets.append(list(env_seeds))
+    agent.venv.reset = lambda env_idx=None, *, env_seeds: resets.append(list(env_seeds))
     agent.get_native_obs = lambda: {"step": native.take_action_cnt[0]}
 
     # First step-0 reset after __init__ elides the redundant simulator reset.

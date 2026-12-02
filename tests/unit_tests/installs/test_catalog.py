@@ -72,10 +72,13 @@ def test_documented_multi_component_and_variant_installs_resolve(catalog):
     assert "sim-libero_plus" in libero_plus.components
     assert "sim-libero" not in libero_plus.components
 
-    # sim-robodojo uses rlinf-robodojo-runtime directly and declares its own overrides.
+    # sim-robodojo pins an upstream RLinf commit and declares its own overrides.
     sim_robodojo = catalog.components["sim-robodojo"]
-    assert "infra-rlinf" not in sim_robodojo.requires
-    assert not any(dep.startswith("rlinf @") for dep in sim_robodojo.dependencies)
+    assert "infra-rlinf" in sim_robodojo.env_conflicts
+    assert any(
+        dep.startswith("rlinf @ git+https://github.com/RLinf/RLinf.git@")
+        for dep in sim_robodojo.dependencies
+    )
     assert sim_robodojo.overrides
 
 
