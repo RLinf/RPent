@@ -328,7 +328,6 @@ def _planner_measurement(data: dict) -> dict:
         "found",
         "missing_geometry",
         "query",
-        "measurement",
         "step",
         "camera",
         "world_frame_id",
@@ -342,19 +341,9 @@ def _planner_measurement(data: dict) -> dict:
         "error",
     )
     out = {k: data[k] for k in keys if data.get(k) is not None}
-    # Historical surface measurements stored their coordinates at the top level.
-    if (
-        data.get("status") in {"usable", "warning"}
-        and data.get("world_xyz") is not None
-    ):
-        for key in ("world_xyz", "pixel_rc", "visible_bounds_xyz"):
-            if key in data:
-                out[key] = data[key]
-    if data.get("status") in {"usable", "warning"} and data.get("mask_artifact"):
-        out["mask_artifact"] = data["mask_artifact"]
-    field = data.get("geometry", {}).get("ring_center")
-    if field is None:
+    if "geometry" not in data:
         return out
+    field = data["geometry"]["ring_center"]
     summary = {
         key: field[key]
         for key in (
@@ -369,23 +358,7 @@ def _planner_measurement(data: dict) -> dict:
         )
         if field.get(key) is not None
     }
-    status = data.get("status")
-    if field.get("fit_accepted") and status in {"usable", "partial", "warning"}:
-        if field.get("value") is not None:
-            summary["value"] = field["value"]
+    if field["fit_accepted"] and data["status"] in {"usable", "warning"}:
+        summary["value"] = field["value"]
     out["geometry"] = {"ring_center": summary}
-    # Earlier records could store rejected candidates in value or summarize several fits.
-    rejected_value = (
-        field.get("fit_accepted") is False and field.get("value") is not None
-    )
-    if rejected_value:
-        summary["evidence_status"] = "unknown"
-        summary["reason"] = field.get("reason") or next(
-            iter(field.get("warnings", ())), "no_requested_fit_passed_quality_checks"
-        )
-    if status == "partial" or (rejected_value and status != "error"):
-        out.pop("reason", None)
-        out.pop("missing_geometry", None)
-        out["warnings"] = [w for w in out.get("warnings", ()) if "quantity" not in w]
-        summarize_ring(out, summary)
     return out

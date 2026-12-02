@@ -155,7 +155,7 @@ def get_robot_spec() -> RobotSpec:
     Tool schemas, handlers, server lifecycle, and the MCP allowlist live on
     the LIBERO toolkit (see :func:`get_toolkit`).
     """
-    from robots.libero.memory import prepare_memory, validate_options
+    from robots.libero.memory import prepare_memory
     from robots.libero.result import finalize_libero_result
 
     return RobotSpec(
@@ -173,7 +173,7 @@ def get_robot_spec() -> RobotSpec:
         supports_exploration=True,
         supports_no_am=True,
         run_flash=_run_flash,
-        validate_args=validate_options,
+        validate_args=_validate_args,
         prepare_memory=prepare_memory,
         finalize_run=finalize_libero_result,
     )
@@ -324,6 +324,18 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         help="GPU ordinal for the local SAM3 service; may share GPUs with other "
         "services. Defaults to --cuda-device, then inherits CUDA_VISIBLE_DEVICES.",
     )
+
+
+def _validate_args(args: argparse.Namespace) -> None:
+    from robots.libero.memory import validate_options as validate_memory_options
+
+    validate_memory_options(args)
+    if args.planner == "api" and args.geometry and args.no_images:
+        raise ValueError(
+            "The API planner needs to see the target overlay when --geometry is enabled. "
+            "Remove --no-images and use an image-capable model, or remove --geometry "
+            "for text-only planning."
+        )
 
 
 def _parse_config(args: argparse.Namespace) -> RunConfig:
