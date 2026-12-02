@@ -54,7 +54,9 @@ cabinet/drawer vs basket), and relocated fixtures (fixtures such as stove,
 cabinet, or rack may move across episodes — localize placement surfaces
 visually). `wrist_high.png` refines local `xy/z` only within `~3-5 cm` of the
 `agentview` anchor (reject larger jumps as look-alikes), except for
-`basket`/cavity where wrist confirms the open interior center."""
+`basket`/cavity where one wrist check confirms the open mouth; cloth cavity
+liners can bias interior depth, so anchor mouth `xy/rim_z` on rigid outer
+rim/wall pixels."""
 
 STANDARD_TOOLS = """Sample 3-8 interior top-surface pixels in `agentview_high.png` with
 `back_project({"row": ROW, "col": COL, "step": NN})` (1024x1024 default; pass
@@ -89,15 +91,20 @@ ACTION = """- Gripper sign: in `move_to` and `set_gripper`, `gripper=+1` closes/
   and `state.robot0_gripper_qpos` (`~0.01-0.05` gap = holding; `~0.0` = air),
   lock grip with `set_gripper(gripper=1)` (`steps <= 5` for cans, `8-12`
   otherwise), then script carry, `release`, and open-gripper vertical retreat.
-- Rim-hollow objects (bowls, mugs, cups): back-projection/SAM3 gives the hollow
-  center; offset pre-position `eef_y ≈ object_y + 0.045` for a rim grasp and
-  measure the held-object offset in `wrist_high.png` before placing.
-- Contact skills & workspace limits: use `pi0_doubled` for drawer/door
+- Rim-hollow & off-axis grasps: for bowls, mugs, and cups, back-projection/SAM3
+  gives the hollow center, so offset pre-position `eef_y ≈ object_y + 0.045` for
+  a rim grasp. Before placing any grasped object on a tight target or cavity,
+  measure `held_xy - eef_xy` once in `agentview_high.png` and align
+  `target_eef_xy = dest_xy - (held_xy - eef_xy)`; for lined baskets, descend
+  with `action_scale=0.10-0.15` to `eef_z ≈ rim_z + 0.04-0.06` before `release`.
+- Contact skills, workspace & step horizon: use `pi0_doubled` for drawer/door
   open-close and insertions, or `pi0_pick(..., lift_thresh=999, gripper_closed_thresh=0)`
   for knob/contact actuation. Keep every single-step `move_to` within
   `x, y in [-0.30, +0.30]` (split longer carries at safe `carry_z` with
   `step_clip <= 0.020`, `0.012-0.015` for cans/bottles) to avoid OSC IK branch
-  flips."""
+  flips. Keep `move_to`/`move_pose` `max_steps <= 60-80` so stalled contacts do
+  not exhaust the episode step budget (`truncated=true`), batch read-only
+  memory/perception calls in parallel, and commit once aligned."""
 
 WAM_GUIDANCE = """Use `wam_act` for one bounded chunk (`max_chunks <= 4`, omit `prompt` for the
 native task or pass a short grounded subtask when recovering) and inspect the
