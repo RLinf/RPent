@@ -20,10 +20,18 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 export PYTHONPATH="$repo_root${PYTHONPATH:+:$PYTHONPATH}"
-export PYTHONSAFEPATH=1
 export RPENT_DEFAULT_ROOT="$repo_root"
 export RPENT_INSTALL_BOOTSTRAP=1
 export RPENT_CALLER_VENV="${VIRTUAL_ENV:-}"
+
+# Run rpent.cli.install with repo_root ahead of sys.path and CWD stripped so
+# Python 3.10 (which ignores PYTHONSAFEPATH) never imports a shadowed rpent.
+bootstrap_code='
+import os, runpy, sys
+root = os.environ["RPENT_DEFAULT_ROOT"]
+sys.path = [root, *[p for p in sys.path if p not in ("", root)]]
+runpy.run_module("rpent.cli.install", run_name="__main__", alter_sys=True)
+'
 
 # Reuse a compatible local Python interpreter before falling back to `uv run`
 # so environments with Python 3.10–3.12 + packaging avoid network downloads.
@@ -36,7 +44,7 @@ import packaging
 if sys.version_info[:2] == (3, 10):
     import tomli
 ' >/dev/null 2>&1; then
-    exec "$py" -m rpent.cli.install "$@"
+    exec "$py" -c "$bootstrap_code" "$@"
   fi
 done
 
@@ -66,9 +74,9 @@ fi
 if ((${#uv_index_args[@]} > 0)); then
   exec uv run --no-project --python '>=3.10,<3.13' "${uv_index_args[@]}" \
     --with packaging --with "tomli; python_version < '3.11'" -- \
-    python -m rpent.cli.install "$@"
+    python -c "$bootstrap_code" "$@"
 else
   exec uv run --no-project --python '>=3.10,<3.13' \
     --with packaging --with "tomli; python_version < '3.11'" -- \
-    python -m rpent.cli.install "$@"
+    python -c "$bootstrap_code" "$@"
 fi
