@@ -674,3 +674,171 @@ def test_sim_pool_pending_vram_reconciles_nvml_drop_without_double_counting() ->
         await mgr.shutdown()
 
     asyncio.run(_run())
+
+
+def test_sim_pool_router_stale_keepalive_fresh_retry():
+    """RemoteProtocolError retries once on a fresh TCP connection for open/close/idempotent tools."""
+    import json as _json
+    import httpx as _httpx
+    from fastapi import HTTPException as _HTTPException
+
+    async def _run():
+        router = SimPoolRouter(
+            environment="libero",
+            backends=["http://backend-only:28551"],
+            request_timeout_s=30.0,
+            failover_cooldown_s=5.0,
+        )
+
+        # Fake pooled client that always fails with RemoteProtocolError (simulating 300s half-dead socket)
+        class _StaleClient:
+            async def post(self, url, **kwargs):
+                raise _httpx.RemoteProtocolError(
+                    "Server disconnected without sending a response."
+                )
+
+            async def get(self, url, **kwargs):
+                return SimpleNamespace(
+                    raise_for_status=lambda: None,
+                    json=lambda: {
+                        "ok": True,
+                        "workers_target": 16,
+                        "workers_total": 16,
+                        "workers_idle": 16,
+                        "active_sessions": 0,
+                    },
+                )
+
+        fresh_calls = []
+
+        async def _fake_post_fresh(url, *, json_body=None, content=None, headers=None, timeout=None):
+            fresh_calls.append(url)
+            if url.endswith("/sessions/open"):
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {"session_id": "sid-fresh-1"},
+                    headers={"content-type": "application/json"},
+                )
+            if url.endswith("/execute"):
+                return SimpleNamespace(
+                    status_code=200,
+                    content=b"{\"text\":\"ok\"}",
+                    headers={"content-type": "application/json"},
+                )
+            if url.endswith("/close"):
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {"closed": True},
+                    headers={"content-type": "application/json"},
+                )
+            raise AssertionError(f"Unexpected url {url}")
+
+        router._client = _StaleClient()
+        router._post_fresh = _fake_post_fresh  # type: ignore[method-assign]
+
+        # 1. open_session recovers on single backend with 0 failovers
+        opened = await router.open_session({"task": {}})
+        assert opened["session_id"] == "sid-fresh-1"
+        assert router._failovers == 0
+        assert router._stale_conn_retries == 1
+
+        # 2. idempotent execute (view_env, segment) recovers via fresh connection
+        for tool_name in ("view_env", "segment"):
+            body = _json.dumps({"name": tool_name, "arguments": {}}).encode()
+            status, payload, _ = await router.execute("sid-fresh-1", body, "application/json")
+            assert status == 200
+            assert payload == b"{\"text\":\"ok\"}"
+        assert router._stale_conn_retries == 3
+
+        # 3. state-mutating execute (execute_actions) does NOT blindly re-execute
+        mut_body = _json.dumps({"name": "execute_actions", "arguments": {}}).encode()
+        with pytest.raises(_HTTPException) as exc_info:
+            await router.execute("sid-fresh-1", mut_body, "application/json")
+        assert exc_info.value.status_code == 503
+        assert router._stale_conn_retries == 3
+
+        # 4. close_session recovers via fresh connection
+        closed = await router.close_session("sid-fresh-1")
+        assert closed["closed"] is True
+        assert router._stale_conn_retries == 4
+        assert len(fresh_calls) == 4
+
+        h = await router.health()
+        assert h["stale_conn_retries"] == 4
+
+    asyncio.run(_run())
+
+
+def test_server_keepalive_settings():
+    """Verify server uvicorn timeout_keep_alive=900 and router keepalive_expiry=10.0."""
+    import inspect
+    from robots.rl import server as _srv
+
+    src = inspect.getsource(_srv)
+    assert src.count("timeout_keep_alive=900,") == 2
+    assert "timeout_keep_alive=300," not in src
+    assert "keepalive_expiry=10.0," in src
+
+
+def test_sim_pool_worker_import_is_web_and_torch_free():
+    """Importing robots.rl.server in a worker subprocess must not import torch/fastapi/uvicorn/httpx."""
+    import subprocess as _sp
+    import sys as _sys
+
+    code = (
+        "import sys; import robots.rl.server; "
+        "bad = [m for m in ('torch', 'fastapi', 'uvicorn') if m in sys.modules]; "
+        "assert not bad, str(bad); print('OK')"
+    )
+    out = _sp.check_output([_sys.executable, "-c", code], text=True).strip()
+    assert out == "OK"
+
+
+def test_sim_pool_task_affinity_prefers_warm_libero_worker():
+    """SimPoolManager prefers an idle worker whose last_task_key matches the incoming LIBERO task."""
+
+    async def _run():
+        free_vram = {0: 40.0 * 1024.0, 1: 45.0 * 1024.0}
+        mgr = SimPoolManager(
+            environment="libero",
+            gpus=[0, 1],
+            num_workers=2,
+            sim_python="python",
+            sam3_endpoint=None,
+            vram_cache_ttl_s=0.0,
+            vram_provider=lambda: free_vram,
+        )
+
+        def _make_worker(wid: int, gpu: int):
+            w = _WorkerHandle(
+                wid,
+                gpu,
+                SimpleNamespace(poll=lambda: None, kill=lambda: None, pid=None),
+                None,
+                SimpleNamespace(close=lambda: None),
+            )
+
+            async def _rpc(payload):
+                if payload["op"] == "open":
+                    return {"done": False, "success": False, "truncated": False}
+                return {"closed": True}
+
+            w.rpc = _rpc  # type: ignore[method-assign]
+            mgr._workers.add(w)
+            return w
+
+        w0 = _make_worker(0, 0)
+        w1 = _make_worker(1, 1)
+        w0.last_task_key = ("libero", "libero_goal", 3)
+        w1.last_task_key = ("libero", "libero_spatial", 0)
+        await mgr._idle.put(w1)
+        await mgr._idle.put(w0)
+
+        # Even though GPU 1 has slightly more free VRAM (45 vs 40 GiB), w0 matches task 3!
+        res = await mgr.open_session(
+            {"task": {"suite": "libero_goal", "task": 3, "seed": 1}}
+        )
+        assert mgr._sessions[res["session_id"]] is w0
+        await mgr.shutdown()
+
+    asyncio.run(_run())

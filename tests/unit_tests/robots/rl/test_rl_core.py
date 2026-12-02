@@ -298,3 +298,42 @@ def test_sim_pool_replace_worker_is_idempotent():
         assert spawned == [0]
 
     asyncio.run(_run())
+
+
+def test_back_project_pixels_matches_world_from_depth():
+    from robots.rl.geometry import back_project_pixels, world_from_depth
+    from robots.rl.perception import CameraCapture
+
+    rng = np.random.default_rng(7)
+    depth = rng.uniform(0.3, 2.5, size=(64, 64)).astype(np.float32)
+    depth[0, 0] = np.nan
+    meta = {
+        "intrinsic_K": [[500.0, 0.0, 32.0], [0.0, 500.0, 32.0], [0.0, 0.0, 1.0]],
+        "extrinsic_cam2world": [
+            [0.0, -1.0, 0.0, 0.5],
+            [1.0, 0.0, 0.0, -0.2],
+            [0.0, 0.0, 1.0, 0.8],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+    }
+    dense = world_from_depth(depth, meta)
+    rows = np.array([1, 10, 33, 63])
+    cols = np.array([2, 20, 44, 61])
+    sparse = back_project_pixels(depth[rows, cols], rows, cols, meta)
+    assert np.allclose(sparse, dense[rows, cols], atol=1e-6)
+
+    rgb = np.zeros((64, 64, 3), dtype=np.uint8)
+    cap = CameraCapture(
+        raw_rgb=rgb, annotated_rgb=rgb, world=None, depth_m=depth, calibration=meta
+    )
+    assert np.allclose(cap.world_at_pixel(10, 20), dense[10, 20], atol=1e-6)
+    assert np.all(np.isnan(cap.world_at_pixel(0, 0)))
+    mask = np.zeros((64, 64), dtype=bool)
+    mask[10:15, 20:25] = True
+    assert np.allclose(cap.world_in_mask(mask), dense[mask], atol=1e-6)
+    assert np.allclose(
+        cap.world_in_box(10, 20, 15, 25), dense[10:15, 20:25].reshape(-1, 3), atol=1e-6
+    )
+    cap.release_uncompressed_rgb((64, 64))
+    assert cap.raw_rgb is None and cap.annotated_rgb is None
+    assert len(cap.raw_png()) > 0 and len(cap.annotated_png((64, 64))) > 0

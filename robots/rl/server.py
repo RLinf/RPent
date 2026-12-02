@@ -51,10 +51,73 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import httpx
-import uvicorn
-from fastapi import FastAPI, HTTPException, Request, Response
-from pydantic import BaseModel
+httpx: Any = None
+uvicorn: Any = None
+FastAPI: Any = None
+HTTPException: Any = None
+Request: Any = None
+Response: Any = None
+OpenRequest: Any = None
+ExecuteRequest: Any = None
+_LIBC_MALLOC_TRIM: Any = None
+_LIBC_CHECKED = False
+
+
+def _malloc_trim() -> None:
+    """Return freed glibc heap pages back to the OS kernel (best effort)."""
+    global _LIBC_MALLOC_TRIM, _LIBC_CHECKED
+    if not _LIBC_CHECKED:
+        _LIBC_CHECKED = True
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            _LIBC_MALLOC_TRIM = libc.malloc_trim
+        except Exception:
+            _LIBC_MALLOC_TRIM = None
+    if _LIBC_MALLOC_TRIM is not None:
+        try:
+            _LIBC_MALLOC_TRIM(0)
+        except Exception:
+            pass
+
+
+def _ensure_web_deps() -> None:
+    """Import FastAPI/Uvicorn/HTTPX only in serve/router processes, never in workers."""
+    global httpx, uvicorn, FastAPI, HTTPException, Request, Response
+    global OpenRequest, ExecuteRequest
+    if FastAPI is not None:
+        return
+    import httpx as _httpx
+    import uvicorn as _uvicorn
+    from fastapi import (
+        FastAPI as _FastAPI,
+        HTTPException as _HTTPException,
+        Request as _Request,
+        Response as _Response,
+    )
+    from pydantic import BaseModel as _BaseModel
+
+    class _OpenRequest(_BaseModel):
+        task: dict[str, Any]
+        cohort_id: str | None = None
+        max_episode_steps: int = 10000
+        image_size: int = 1024
+        max_actions_per_call: int = 3
+        reasoning: bool = True
+        record_artifacts: bool = False
+        output_dir: str | None = None
+
+    class _ExecuteRequest(_BaseModel):
+        name: str
+        arguments: dict[str, Any] = {}
+
+    httpx = _httpx
+    uvicorn = _uvicorn
+    FastAPI = _FastAPI
+    HTTPException = _HTTPException
+    Request = _Request
+    Response = _Response
+    OpenRequest = _OpenRequest
+    ExecuteRequest = _ExecuteRequest
 
 from rpent.utils.logging import get_logger
 
@@ -166,7 +229,7 @@ def _preload_simulator(environment: str, assets_path: str | None) -> None:
         os.environ.setdefault("ROBOT_PLATFORM", "LIBERO")
         os.environ.setdefault("MUJOCO_GL", "egl")
         os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
-        import torch  # noqa: F401
+        import mujoco  # noqa: F401
 
         from robots.rl.envs import libero  # noqa: F401
     elif environment == "metaworld":
@@ -213,6 +276,7 @@ class _WorkerSessionHost:
         self._daemon = None
         self._toolkit = None
         self._robolab_runtime = None
+        self._cached_libero = None
 
     def start(self, *, scratch_dir: Path | None = None) -> None:
         """Start any runtime owned for the lifetime of this worker."""
@@ -257,14 +321,42 @@ class _WorkerSessionHost:
         if env_name == "libero":
             from robots.rl.envs.libero import LocalLiberoEnv
 
-            return LocalLiberoEnv(
-                suite=str(task["suite"]),
-                task=int(task["task"]),
-                seed=int(task["seed"]),
-                libero_type=task.get("libero_type") or self.libero_type,
+            suite = str(task["suite"])
+            task_id = int(task["task"])
+            seed = int(task["seed"])
+            ltype = task.get("libero_type") or self.libero_type
+            want_key = LocalLiberoEnv.resolve_cache_key(
+                suite=suite,
+                task=task_id,
+                seed=seed,
+                libero_type=ltype,
+                record_artifacts=record_artifacts,
+            )
+            if (
+                self._cached_libero is not None
+                and getattr(self._cached_libero, "cache_key", None) == want_key
+            ):
+                self._cached_libero.reset_episode(
+                    seed=seed, max_episode_steps=max_episode_steps
+                )
+                return self._cached_libero
+            if self._cached_libero is not None:
+                try:
+                    self._cached_libero.close()
+                finally:
+                    self._cached_libero = None
+                gc.collect()
+                _malloc_trim()
+            env = LocalLiberoEnv(
+                suite=suite,
+                task=task_id,
+                seed=seed,
+                libero_type=ltype,
                 max_episode_steps=max_episode_steps,
                 record_artifacts=record_artifacts,
             )
+            self._cached_libero = env
+            return env
         if env_name == "robotwin":
             from robots.rl.envs.robotwin import LocalRoboTwinEnv
 
@@ -414,7 +506,9 @@ class _WorkerSessionHost:
         output_dir = req.get("output_dir")
         from rpent.utils.logging import init_output_dir
 
-        init_output_dir(output_dir or tempfile.gettempdir())
+        init_output_dir(
+            (output_dir if record_artifacts else None) or tempfile.gettempdir()
+        )
 
         env = self._build_env(
             task,
@@ -485,23 +579,27 @@ class _WorkerSessionHost:
                 self._env = None
                 self._robolab_runtime.close_episode()
         if self._env is not None:
-            try:
-                self._env.close()
-            finally:
+            if self._env is self._cached_libero:
                 self._env = None
+            else:
+                try:
+                    self._env.close()
+                finally:
+                    self._env = None
         if self._daemon is not None:
             try:
                 self._daemon.stop()
             finally:
                 self._daemon = None
         gc.collect()
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception:
-            pass
+        _malloc_trim()
+        torch_mod = sys.modules.get("torch")
+        if torch_mod is not None:
+            try:
+                if torch_mod.cuda.is_initialized():
+                    torch_mod.cuda.empty_cache()
+            except Exception:
+                pass
         return {"closed": True}
 
     def shutdown(self) -> None:
@@ -509,6 +607,11 @@ class _WorkerSessionHost:
         try:
             self.close()
         finally:
+            if self._cached_libero is not None:
+                try:
+                    self._cached_libero.close()
+                finally:
+                    self._cached_libero = None
             if self._robolab_runtime is not None:
                 self._robolab_runtime.close()
 
@@ -586,6 +689,7 @@ class _WorkerHandle:
     replaced: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     scratch_dir: Path | None = None
+    last_task_key: Any = None
 
     async def rpc(self, payload: dict[str, Any]) -> dict[str, Any]:
         async with self.lock:
@@ -610,7 +714,16 @@ class _WorkerHandle:
             pass
         if self.proc.poll() is None:
             try:
-                self.proc.kill()
+                pid = getattr(self.proc, "pid", None)
+                if isinstance(pid, int) and pid > 0:
+                    try:
+                        os.killpg(os.getpgid(pid), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    except Exception:
+                        self.proc.kill()
+                else:
+                    self.proc.kill()
                 self.proc.wait(timeout=5)
             except Exception:
                 pass
@@ -993,13 +1106,20 @@ class SimPoolManager:
         env.setdefault("OMP_NUM_THREADS", "1")
         env.setdefault("MKL_NUM_THREADS", "1")
         env.setdefault("OPENBLAS_NUM_THREADS", "1")
+        env.setdefault("MALLOC_ARENA_MAX", "2")
 
         log_fh = subprocess.DEVNULL
         if self.log_dir is not None:
             self.log_dir.mkdir(parents=True, exist_ok=True)
             log_fh = (self.log_dir / f"{self.environment}_worker_{wid}.log").open("ab")
 
-        proc = subprocess.Popen(cmd, stdout=log_fh, stderr=subprocess.STDOUT, env=env)
+        proc = subprocess.Popen(
+            cmd,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            env=env,
+            start_new_session=True,
+        )
         if log_fh is not subprocess.DEVNULL:
             log_fh.close()
 
@@ -1073,11 +1193,20 @@ class SimPoolManager:
                 return
             await asyncio.sleep(min(0.25, remaining))
 
+    def _extract_task_key(self, req: dict[str, Any]) -> Any:
+        task = req.get("task")
+        if not isinstance(task, dict):
+            return None
+        if self.environment == "libero" and "suite" in task and "task" in task:
+            return ("libero", str(task["suite"]), int(task["task"]))
+        return None
+
     async def _acquire_idle_worker(
         self,
         is_disconnected=None,
         *,
         avoid_gpus: set[int] | None = None,
+        task_key: Any = None,
     ) -> tuple[_WorkerHandle, list[float] | None]:
         """Acquire a live idle worker preferring the GPU with the most free VRAM.
 
@@ -1193,11 +1322,13 @@ class SimPoolManager:
                     await self._sleep_cancellable(0.5, is_disconnected)
                     continue
 
-                # Prefer GPUs not in avoid_gpus and with highest effective free VRAM.
+                # Prefer GPUs not in avoid_gpus, then warm task-affinity matches,
+                # then highest effective free VRAM.
                 chosen = max(
                     eligible,
                     key=lambda w: (
                         0 if (w.gpu is not None and w.gpu in avoid) else 1,
+                        1 if (task_key is not None and w.last_task_key == task_key) else 0,
                         _eff_free(w),
                     ),
                 )
@@ -1205,7 +1336,13 @@ class SimPoolManager:
                 non_avoid = [
                     w for w in live_candidates if w.gpu is None or w.gpu not in avoid
                 ]
-                chosen = non_avoid[0] if non_avoid else live_candidates[0]
+                pool = non_avoid if non_avoid else live_candidates
+                matched = (
+                    [w for w in pool if w.last_task_key == task_key]
+                    if task_key is not None
+                    else []
+                )
+                chosen = matched[0] if matched else pool[0]
 
             for cand in live_candidates:
                 if cand is not chosen:
@@ -1277,10 +1414,11 @@ class SimPoolManager:
     ) -> dict[str, Any]:
         if self._sleeping:
             raise RuntimeError("SimPoolManager is sleeping; call /pool/wake first")
+        task_key = self._extract_task_key(req)
         avoid_gpus: set[int] = set()
         for attempt in range(self.open_oom_retries + 1):
             worker, reserve_token = await self._acquire_idle_worker(
-                is_disconnected, avoid_gpus=avoid_gpus
+                is_disconnected, avoid_gpus=avoid_gpus, task_key=task_key
             )
             sid = uuid4().hex
             cohort_id = req.get("cohort_id")
@@ -1296,6 +1434,8 @@ class SimPoolManager:
                 if is_disconnected is not None and await is_disconnected():
                     await self.close_session(sid)
                     raise asyncio.CancelledError("Client disconnected during open")
+                if task_key is not None:
+                    worker.last_task_key = task_key
                 return {"session_id": sid, **result}
             except asyncio.CancelledError:
                 self._sessions.pop(sid, None)
@@ -1497,23 +1637,8 @@ class SimPoolManager:
             pass
 
 
-class OpenRequest(BaseModel):
-    task: dict[str, Any]
-    cohort_id: str | None = None
-    max_episode_steps: int = 10000
-    image_size: int = 1024
-    max_actions_per_call: int = 3
-    reasoning: bool = True
-    record_artifacts: bool = False
-    output_dir: str | None = None
-
-
-class ExecuteRequest(BaseModel):
-    name: str
-    arguments: dict[str, Any] = {}
-
-
 def create_app(manager: SimPoolManager) -> FastAPI:
+    _ensure_web_deps()
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         await manager.start()
@@ -1586,6 +1711,23 @@ def create_app(manager: SimPoolManager) -> FastAPI:
 # ---------------------------------------------------------------------------
 
 
+_IDEMPOTENT_EXECUTE_TOOLS = frozenset(
+    {"view_env", "view_env_state", "segment", "back_project"}
+)
+
+
+def _extract_execute_tool_name(raw_body: bytes) -> str | None:
+    try:
+        payload = json.loads(raw_body)
+    except Exception:
+        return None
+    if isinstance(payload, dict):
+        name = payload.get("name")
+        if isinstance(name, str):
+            return name
+    return None
+
+
 class SimPoolRouter:
     """Load-balance sessions across multiple remote SimPoolManager HTTP backends."""
 
@@ -1597,6 +1739,7 @@ class SimPoolRouter:
         request_timeout_s: float = 1800.0,
         failover_cooldown_s: float = 10.0,
     ) -> None:
+        _ensure_web_deps()
         if not backends:
             raise ValueError("SimPoolRouter requires at least one backend URL")
         self.environment = environment
@@ -1604,24 +1747,47 @@ class SimPoolRouter:
         self.request_timeout_s = request_timeout_s
         self.failover_cooldown_s = max(0.0, float(failover_cooldown_s))
         self._client: Any = None
+        self._client_timeout = httpx.Timeout(
+            connect=30.0, read=self.request_timeout_s, write=120.0, pool=60.0
+        )
         self._capacity: dict[str, int] = dict.fromkeys(self.backends, 1)
         self._reserved: dict[str, int] = dict.fromkeys(self.backends, 0)
         self._cooldown_until: dict[str, float] = dict.fromkeys(self.backends, 0.0)
         self._failovers = 0
+        self._stale_conn_retries = 0
         self._sessions: dict[str, tuple[str, str | None]] = {}
 
     async def start(self) -> None:
+        # keepalive_expiry=10s (<< server timeout_keep_alive=900s) guarantees the
+        # client gracefully closes idle sockets before the server, preventing
+        # half-dead CLOSE-WAIT / RemoteProtocolError races across step pauses.
         self._client = httpx.AsyncClient(
-            timeout=httpx.Timeout(
-                connect=30.0, read=self.request_timeout_s, write=120.0, pool=60.0
-            ),
+            timeout=self._client_timeout,
             limits=httpx.Limits(
                 max_connections=1024,
                 max_keepalive_connections=256,
-                keepalive_expiry=30.0,
+                keepalive_expiry=10.0,
             ),
             trust_env=False,
         )
+
+    async def _post_fresh(
+        self,
+        url: str,
+        *,
+        json_body: Any = None,
+        content: bytes | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float | httpx.Timeout | None = None,
+    ) -> httpx.Response:
+        async with httpx.AsyncClient(
+            timeout=timeout if timeout is not None else self._client_timeout,
+            limits=httpx.Limits(max_connections=4, max_keepalive_connections=0),
+            trust_env=False,
+        ) as fresh:
+            if content is not None:
+                return await fresh.post(url, content=content, headers=headers)
+            return await fresh.post(url, json=json_body, headers=headers)
         await self._refresh_capacities()
         logger.info(
             "SimPoolRouter(%s) ready across %d backends: total_target=%d (%s)",
@@ -1670,6 +1836,7 @@ class SimPoolRouter:
             "sleepable": any(bool(r.get("sleepable")) for r in rows),
             "sleeping": any(bool(r.get("sleeping")) for r in rows),
             "failovers": self._failovers,
+            "stale_conn_retries": self._stale_conn_retries,
             "backends": rows,
         }
 
@@ -1701,9 +1868,25 @@ class SimPoolRouter:
             backend = self._pick_backend(exclude=tried)
             tried.add(backend)
             self._reserved[backend] += 1
-            pending = asyncio.create_task(
-                self._client.post(f"{backend}/sessions/open", json=payload)
-            )
+            async def _open_with_stale_retry() -> httpx.Response:
+                try:
+                    return await self._client.post(
+                        f"{backend}/sessions/open", json=payload
+                    )
+                except httpx.RemoteProtocolError as exc:
+                    self._stale_conn_retries += 1
+                    logger.warning(
+                        "SimPoolRouter(%s) stale keepalive on open to %s (%s); "
+                        "retrying once on a fresh connection",
+                        self.environment,
+                        backend,
+                        exc,
+                    )
+                    return await self._post_fresh(
+                        f"{backend}/sessions/open", json_body=payload
+                    )
+
+            pending = asyncio.create_task(_open_with_stale_retry())
             failover_reason: str | None = None
             try:
                 try:
@@ -1790,11 +1973,30 @@ class SimPoolRouter:
         if accept:
             headers["Accept"] = accept
         try:
-            resp = await self._client.post(
-                f"{backend}/sessions/{session_id}/execute",
-                content=raw_body,
-                headers=headers,
-            )
+            try:
+                resp = await self._client.post(
+                    f"{backend}/sessions/{session_id}/execute",
+                    content=raw_body,
+                    headers=headers,
+                )
+            except httpx.RemoteProtocolError as exc:
+                tool_name = _extract_execute_tool_name(raw_body)
+                if tool_name not in _IDEMPOTENT_EXECUTE_TOOLS:
+                    raise
+                self._stale_conn_retries += 1
+                logger.warning(
+                    "SimPoolRouter(%s) stale keepalive executing %s on %s (%s); "
+                    "retrying once on a fresh connection",
+                    self.environment,
+                    tool_name,
+                    backend,
+                    exc,
+                )
+                resp = await self._post_fresh(
+                    f"{backend}/sessions/{session_id}/execute",
+                    content=raw_body,
+                    headers=headers,
+                )
         except httpx.TransportError as exc:
             logger.warning(
                 "SimPoolRouter(%s) transport error executing session %s on %s: %s",
@@ -1818,9 +2020,25 @@ class SimPoolRouter:
         backend, _ = entry
         self._reserved[backend] = max(0, self._reserved[backend] - 1)
         try:
-            resp = await self._client.post(
-                f"{backend}/sessions/{session_id}/close", json={}, timeout=60.0
-            )
+            try:
+                resp = await self._client.post(
+                    f"{backend}/sessions/{session_id}/close", json={}, timeout=60.0
+                )
+            except httpx.RemoteProtocolError as exc:
+                self._stale_conn_retries += 1
+                logger.warning(
+                    "SimPoolRouter(%s) stale keepalive closing session %s on %s (%s); "
+                    "retrying once on a fresh connection",
+                    self.environment,
+                    session_id,
+                    backend,
+                    exc,
+                )
+                resp = await self._post_fresh(
+                    f"{backend}/sessions/{session_id}/close",
+                    json_body={},
+                    timeout=60.0,
+                )
         except httpx.TransportError as exc:
             logger.warning(
                 "SimPoolRouter(%s) transport error closing session %s on %s: %s",
@@ -1892,6 +2110,8 @@ class SimPoolRouter:
 
 
 def create_router_app(router: SimPoolRouter) -> FastAPI:
+    _ensure_web_deps()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         await router.start()
@@ -2019,6 +2239,7 @@ def main() -> None:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         _run_worker(args)
         return
+    _ensure_web_deps()
     if args.mode == "router":
         router = SimPoolRouter(
             environment=args.env,
@@ -2033,7 +2254,7 @@ def main() -> None:
             port=args.port,
             log_level="warning",
             backlog=2048,
-            timeout_keep_alive=300,
+            timeout_keep_alive=900,
         )
         return
 
@@ -2068,7 +2289,7 @@ def main() -> None:
         port=args.port,
         log_level="warning",
         backlog=2048,
-        timeout_keep_alive=300,
+        timeout_keep_alive=900,
     )
 
 

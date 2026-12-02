@@ -243,21 +243,30 @@ def metric_depth(depth: np.ndarray, camera_meta: dict[str, Any]) -> np.ndarray:
     return near / (1.0 - buffer * (1.0 - near / far))
 
 
-def world_from_depth(depth_m: np.ndarray, camera_meta: dict[str, Any]) -> np.ndarray:
-    """Back-project a metric depth image to world-frame points."""
+def back_project_pixels(
+    depth_m: np.ndarray,
+    rows: np.ndarray,
+    cols: np.ndarray,
+    camera_meta: dict[str, Any],
+) -> np.ndarray:
+    """Back-project selected pixel coordinates from a metric depth map to world xyz."""
     intrinsic = np.asarray(camera_meta["intrinsic_K"], dtype=np.float64)
     extrinsic = np.asarray(camera_meta["extrinsic_cam2world"], dtype=np.float64)
+    r = np.asarray(rows, dtype=np.float64)
+    c = np.asarray(cols, dtype=np.float64)
+    d = np.asarray(depth_m, dtype=np.float64)
+    x = (c - intrinsic[0, 2]) * d / intrinsic[0, 0]
+    y = (r - intrinsic[1, 2]) * d / intrinsic[1, 1]
+    rot = extrinsic[:3, :3]
+    trans = extrinsic[:3, 3]
+    pts = np.stack([x, y, d], axis=-1)
+    return pts @ rot.T + trans
+
+
+def world_from_depth(depth_m: np.ndarray, camera_meta: dict[str, Any]) -> np.ndarray:
+    """Back-project a metric depth image to world-frame points."""
     rows, cols = np.mgrid[0 : depth_m.shape[0], 0 : depth_m.shape[1]]
-    camera_points = np.stack(
-        [
-            (cols - intrinsic[0, 2]) * depth_m / intrinsic[0, 0],
-            (rows - intrinsic[1, 2]) * depth_m / intrinsic[1, 1],
-            depth_m,
-            np.ones_like(depth_m),
-        ],
-        axis=-1,
-    )
-    return (camera_points @ extrinsic.T)[..., :3]
+    return back_project_pixels(depth_m, rows, cols, camera_meta)
 
 
 def valid_points(points: np.ndarray, *, zero_is_invalid: bool = True) -> np.ndarray:
