@@ -203,7 +203,7 @@ jobs:
     name: Clean up shared run venvs
     # Keep per-run venvs on failure so "Re-run failed jobs" can reuse already-built
     # venvs under the same run_id; terminal failed runs are marked with .failed and
-    # reaped after 12h, while unmarked orphans (e.g. cancelled runs) expire after 24h
+    # reaped after 6h, while unmarked orphans (e.g. cancelled runs) expire after 12h
     # so queued evaluations are never swept prematurely.
     if: always() && needs.select.result == 'success' && needs.select.outputs.has_install == 'true'
     needs: [select, install, eval]
@@ -224,8 +224,8 @@ jobs:
             touch "$run_venvs/.failed"
           fi
           if [[ -d "$RPENT_CI_VENVS_ROOT" ]]; then
-            find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 2 -maxdepth 2 -type f -name .failed -mmin +720 -printf '%h\0' | xargs -0 -r rm -rf || true
-            find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +1440 -exec rm -rf {} + || true
+            find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 2 -maxdepth 2 -type f -name .failed -mmin +360 -printf '%h\0' | xargs -0 -r rm -rf || true
+            find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +720 -exec rm -rf {} + || true
           fi
 
   # Single stable status check for branch rulesets.
