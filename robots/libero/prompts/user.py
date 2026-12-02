@@ -16,12 +16,9 @@
 
 from __future__ import annotations
 
-CELL = """- suite:      {{suite}}
-- task:       {{task}}
-- seed:       {{seed}}
-- output_dir: {{output_dir}}
-- audit:      {{output_dir}}/{{recipe_tag}}.json
-- recipe:     {{output_dir}}/{{recipe_tag}}_recipe.jsonl"""
+CELL = """- suite: {{suite}}
+- task:  {{task}}
+- seed:  {{seed}}"""
 
 MODE = """Inspect `agentview_high.png` returned by `view_env_state`, check
 `state.robot0_eef_pos[2]` for the scene z-frame, and localize task entities with

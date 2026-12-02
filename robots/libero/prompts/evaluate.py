@@ -34,12 +34,10 @@ RUNTIME = (
 
 INITIALIZATION = """Start with `view_env_state(step=0)` (`step=-1` selects the latest step) and
 inspect `task_language`, `state.robot0_eef_pos[2]`, and `agentview_high.png`.
-Read `{{memory_dir}}/task-specific/{{reference_tag}}.json` and
-`{{memory_dir}}/task-specific/{{reference_tag}}_recipe.jsonl` when present, plus
-`{{memory_dir}}/MEMORY.md` and matching leaves under `{{memory_dir}}/task-family/`
-and `{{memory_dir}}/global/` (`list_dir` to find relevant object/fixture skills).
-In `*_swap` suites, seed-0 coordinates are stale and old recipes may contain
-resets: reuse only target descriptions and working prompts, never coordinates."""
+Consult `{{memory_dir}}/MEMORY.md` and matching entries under `{{memory_dir}}`
+(`task-specific/`, `task-family/`, `global/`) when present. In `*_swap`
+suites, prior scene coordinates are stale and old recipes may contain resets:
+reuse only target descriptions and working prompts, never coordinates."""
 
 _PERCEPTION_FRAME_AND_CAMERAS = """Check `state.robot0_eef_pos[2]` at `step=0` to identify the scene's table
 z-frame before computing any z target (`table_z` sits ~0.25 m below `eef_home_z`):
@@ -116,9 +114,7 @@ target relation and destination surface identity in `agentview_high.png`."""
 SUCCESS = (
     "Only top-level `terminated=true` in the latest tool result or `view_env_state` "
     "confirms task success (`pi0_pick.success` is only a lift heuristic). Stop "
-    "acting on `terminated=true` or `truncated=true`, save "
-    "`{{output_dir}}/{{recipe_tag}}.json` (`suite`, `task_id`, `seed`, "
-    '`regime: "strict_perception"`, `strategy_notes`, `final_state`, `terminated`), '
+    "acting on `terminated=true` or `truncated=true`, check the latest state, "
     "and call `finish` once."
 )
 

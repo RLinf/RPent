@@ -23,10 +23,9 @@ from robots.robocasa.prompts import explore as explore_parts
 from rpent.prompt import evaluate
 from rpent.prompt.utils import PromptNode
 
-TASK = """- task:       {{task_name}} / {{split}}
-- seed:       {{seed}}
-- output_dir: {{output_dir}}
-- audit:      {{output_dir}}/{{recipe_tag}}.json"""
+TASK = """- task:  {{task_name}}
+- split: {{split}}
+- seed:  {{seed}}"""
 
 
 def system_prompt(

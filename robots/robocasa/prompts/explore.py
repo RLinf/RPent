@@ -31,23 +31,23 @@ RECOVERY = (
     evaluate_parts.RECOVERY
     + "\n\n"
     + """Session {{session_number}}/{{session_max}} (attempt budget:
-{{explore_attempts_per_session}}). Before `reset`, write
-`{{output_dir}}/attempts/attempt_<N>_failed.json` and append a concise handoff
-note to `{{memory_inbox}}/wip/notes.md`. An unsolved `finish` is refused while
-attempts remain."""
+{{explore_attempts_per_session}}). Before `reset`, append a concise handoff
+note (approach, progress, blocker, and next variable) to
+`{{memory_inbox}}/wip/notes.md`. An unsolved `finish` is refused while attempts
+remain."""
 )
 
 SUCCESS = (
     evaluate_parts.SUCCESS
-    + " On native `state.success == true`, save `{{output_dir}}/{{recipe_tag}}.json` "
-    "and write task-family or global memory proposals under `{{memory_inbox}}/` "
+    + " On native `state.success == true`, write task-family or global memory "
+    "proposals under `{{memory_inbox}}/` "
     "(suite: robocasa, regime: {{split}}, task_id: {{task_name}}, seed: {{seed}})."
 )
 
 USER_MODE = (
-    "Exploration mode (`{{explore_attempts_per_session}}` attempts): archive "
-    "failed attempts before `reset`, and on `state.success == true` save the "
-    "audit and inbox proposals before calling `finish`."
+    "Exploration mode (`{{explore_attempts_per_session}}` attempts): record "
+    "handoff notes before `reset`, and on `state.success == true` write inbox "
+    "memory proposals before calling `finish`."
 )
 
 

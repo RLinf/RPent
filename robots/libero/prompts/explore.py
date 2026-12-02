@@ -30,14 +30,15 @@ notes under `{{memory_inbox}}/wip/` before acting."""
 RECOVERY = (
     evaluate_parts.RECOVERY
     + "\n\n"
-    + """Session {{session_number}}/{{session_max}}. Before `reset`, archive the failed
-attempt under `{{output_dir}}/` and append a concise handoff note to
+    + """Session {{session_number}}/{{session_max}}. Before `reset`, append a concise
+handoff note (observed progress, blocker, and next variable to change) to
 `{{memory_inbox}}/wip/notes.md`."""
 )
 
 SUCCESS = (
     evaluate_parts.SUCCESS
-    + " Write task-family or global memory proposals under `{{memory_inbox}}/`."
+    + " On native `terminated=true`, write task-family or global memory proposals "
+    "under `{{memory_inbox}}/` before calling `finish`."
 )
 
 
