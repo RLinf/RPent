@@ -153,7 +153,7 @@ If your robot adopts shared tools such as ``tool-move_to``, lazily expose
 :doc:`interfaces`).
 
 The registry in ``rpent/robots/base.py`` imports ``robots.<name>`` on demand
-and calls these two functions:
+and calls ``get_robot_spec`` and ``get_toolkit``:
 
 .. code-block:: python
 

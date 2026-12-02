@@ -34,6 +34,7 @@ from components.tools.move_to import (
 from components.tools.move_to.orientation import (
     quat_angle_rad,
     quat_to_rotmat,
+    rotate_quat_z_wxyz,
     to_wxyz,
     wrap_angle_rad,
     yaw_from_quat_wxyz,
@@ -176,6 +177,19 @@ def test_orientation_math_matches_scipy_and_flags_singularity() -> None:
         is None
     )
 
+    # World-Z left-multiplication differs from local-Z right-multiplication on tilted poses.
+    tilted = Rotation.from_euler("xy", [0.4, -0.7])
+    delta_z = 0.6
+    got = rotate_quat_z_wxyz(to_wxyz(tilted.as_quat(), "xyzw"), delta_z)
+    expected_world = to_wxyz(
+        (Rotation.from_euler("z", delta_z) * tilted).as_quat(), "xyzw"
+    )
+    wrong_local = to_wxyz(
+        (tilted * Rotation.from_euler("z", delta_z)).as_quat(), "xyzw"
+    )
+    assert quat_angle_rad(got, expected_world) == pytest.approx(0.0, abs=1e-12)
+    assert quat_angle_rad(got, wrong_local) > 0.1
+
 
 def test_servo_converges_and_reports_unfinished_outcomes() -> None:
     spec = MoveToSpec(mode="servo", quat_order="xyzw", orientation_mode="yaw")
@@ -232,6 +246,8 @@ def test_servo_converges_and_reports_unfinished_outcomes() -> None:
         MoveRequest(xyz=[0.0, 0.0, 0.0], max_steps=-1),
         MoveRequest(xyz=[0.0, 0.0, 0.0], step_clip_m=-0.01),
         MoveRequest(xyz=[0.0, 0.0, 0.0], action_scale=0.0),
+        MoveRequest(xyz=[0.0, 0.0, 0.0], target_yaw=float("nan")),
+        MoveRequest(xyz=[0.0, 0.0, 0.0], target_yaw=float("inf")),
     ):
         with pytest.raises(ValueError):
             run_move_to(spec, _FakeServoAdapter(), bad_req)

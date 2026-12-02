@@ -436,7 +436,16 @@ def test_eval_cli_replay_bundle_infers_robot_and_manages_daemons(
         def stop(self) -> None:
             events.append(f"stop:{self.label}")
 
+    class _CloseableLiberoEnv(_FakeLiberoEnv):
+        def __init__(self, label: str) -> None:
+            super().__init__()
+            self._label = label
+
+        def close(self) -> None:
+            events.append(f"close:{self._label}")
+
     real_spec = get_robot_spec("libero")
+    spawned_log_dirs: list[Path] = []
 
     def _fake_init_runtime(args, log_dir, sink, components):
         assert components == {"env"}
@@ -444,9 +453,10 @@ def test_eval_cli_replay_bundle_infers_robot_and_manages_daemons(
         assert args.env_cuda_device == 1 and args.env_endpoint is None
         assert not hasattr(args, "robot_name")
         label = f"t{args.task}:s{args.seed}:gpu{args.env_cuda_device}"
+        spawned_log_dirs.append(log_dir)
         events.append(f"start:{label}")
         key = "env" if args.task == 0 else "env_client"
-        return [_FakeDaemon(label)], {key: _FakeLiberoEnv()}
+        return [_FakeDaemon(label)], {key: _CloseableLiberoEnv(label)}
 
     fake_spec = replace(real_spec, init_runtime=_fake_init_runtime)
     monkeypatch.setattr("rpent.robots.get_robot_spec", lambda name: fake_spec)
@@ -466,12 +476,67 @@ def test_eval_cli_replay_bundle_infers_robot_and_manages_daemons(
     assert rc == 0 and out_path.is_file()
     assert events == [
         "start:t0:s0:gpu1",
+        "close:t0:s0:gpu1",
         "stop:t0:s0:gpu1",
         "start:t1:s2:gpu1",
+        "close:t1:s2:gpu1",
         "stop:t1:s2:gpu1",
     ]
     summary = json.loads(capsys.readouterr().out)
     assert summary["robot"] == "libero" and summary["succeeded"] == 2
+
+    # Per-case respawn uses unique log subdirectories so earlier env_server.log is kept.
+    same_ep_bundle = tmp_path / "same_ep.json"
+    same_ep_bundle.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "tool_name": "move_to",
+                "robot": "libero",
+                "episodes": {
+                    "ep_a": {
+                        "env_config": {"suite": "libero_spatial", "task": 0, "seed": 0},
+                        "actions": [],
+                    }
+                },
+                "cases": [
+                    {
+                        "case_id": "a1",
+                        "episode_id": "ep_a",
+                        "tool_args": {"xyz": [0.05, 0.0, 0.5]},
+                    },
+                    {
+                        "case_id": "a2",
+                        "episode_id": "ep_a",
+                        "tool_args": {"xyz": [0.0, 0.05, 0.5]},
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    spawned_log_dirs.clear()
+    real_libero_move_to = get_tool_specs("libero")["move_to"]
+    monkeypatch.setattr(
+        "rpent.robots.get_tool_specs",
+        lambda name: {
+            "move_to": replace(real_libero_move_to, respawn_env_per_case=True)
+        },
+    )
+    rc_respawn = eval_main(
+        [
+            "--cases",
+            str(same_ep_bundle),
+            "--env-cuda-device",
+            "1",
+            "--output",
+            str(tmp_path / "respawn_report.json"),
+            "--no-progress",
+        ]
+    )
+    assert rc_respawn == 0 and len(spawned_log_dirs) == 2
+    assert spawned_log_dirs[0] != spawned_log_dirs[1]
+    monkeypatch.setattr("rpent.robots.get_tool_specs", get_tool_specs)
 
     with pytest.raises(ValueError, match="does not match replay bundle robot"):
         eval_main(["--robot", "robotwin", "--cases", str(bundle_path)])

@@ -35,7 +35,10 @@ def resolve_robocasa_gripper(
     if isinstance(gripper, str) or gripper is None:
         cur = float(env.gripper_qpos[0])
         return float(np.clip(60.0 * (cur - target_q), -1.0, 1.0))
-    return float(np.clip(float(gripper), -1.0, 1.0))
+    grip_val = float(gripper)
+    if not np.isfinite(grip_val):
+        raise ValueError(f"gripper must be finite, got {gripper!r}")
+    return float(np.clip(grip_val, -1.0, 1.0))
 
 
 def calibrate_pos_jacobian(
@@ -82,10 +85,17 @@ class RoboCasaServoAdapter:
         self._get_pos_jac = get_pos_jac
         self._set_pos_jac = set_pos_jac
         self._pos_jac: np.ndarray | None = None
-        self._target_q = float(env.gripper_qpos[0])
+        self._target_q: float | None = None
+
+    def _resolve_target_q(self) -> float:
+        """Return the hold-width target for the current move, initializing lazily."""
+        if self._target_q is None:
+            self._target_q = float(self._env.gripper_qpos[0])
+        return self._target_q
 
     def prepare(self, *, gripper: float | str | None) -> None:
-        """Calibrate the online position Jacobian before iteration 0 reads pose."""
+        """Snapshot the carry-safe gripper width and calibrate the online Jacobian."""
+        self._target_q = float(self._env.gripper_qpos[0])
         self._ensure_jac_inv(gripper)
 
     def get_position(self) -> np.ndarray:
@@ -104,7 +114,9 @@ class RoboCasaServoAdapter:
         """Return the cached pseudoinverse position Jacobian, calibrating if needed."""
         jac = self._get_pos_jac() if self._get_pos_jac is not None else self._pos_jac
         if jac is None:
-            grip_val = resolve_robocasa_gripper(self._env, gripper, self._target_q)
+            grip_val = resolve_robocasa_gripper(
+                self._env, gripper, self._resolve_target_q()
+            )
             jac = calibrate_pos_jacobian(
                 self._env,
                 gripper=grip_val,
@@ -132,7 +144,9 @@ class RoboCasaServoAdapter:
         action = np.zeros(12, dtype=np.float64)
         action[11] = -1.0
         action[0:3] = np.clip(jac_inv @ step_dxyz, -1.0, 1.0)
-        action[6] = resolve_robocasa_gripper(self._env, gripper, self._target_q)
+        action[6] = resolve_robocasa_gripper(
+            self._env, gripper, self._resolve_target_q()
+        )
         if self._step_env is not None:
             self._step_env(action)
         else:

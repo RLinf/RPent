@@ -77,7 +77,13 @@ class LiberoServoAdapter:
         action[:3] = np.clip(step_dxyz / action_scale, -1.0, 1.0)
         if step_dyaw is not None:
             action[5] = float(np.clip(step_dyaw / yaw_action_scale, -1.0, 1.0))
-        action[6] = -1.0 if gripper is None else float(gripper)
+        if gripper is None:
+            action[6] = -1.0
+        else:
+            grip_val = float(gripper)
+            if not np.isfinite(grip_val):
+                raise ValueError(f"gripper must be finite, got {gripper!r}")
+            action[6] = grip_val
         if self._step_env is not None:
             self._step_env(action)
         else:

@@ -42,8 +42,9 @@ class _FakeRoboCasaEnv:
             else arr[:3]
         )
         self.eef_pos = self.eef_pos + delta * 0.05
+        # Add passive finger drift so gripper="hold" must actively servo back to target_q.
         self.gripper_qpos[0] = float(
-            np.clip(self.gripper_qpos[0] - arr[6] * 0.001, 0.0, 0.04)
+            np.clip(self.gripper_qpos[0] + 0.0003 - arr[6] * 0.004, 0.0, 0.04)
         )
         return {}, 0.0, False, {}
 
@@ -117,3 +118,20 @@ def test_robocasa_move_to_jacobian_hold_and_replay() -> None:
     )
     assert sa_out2.reached is True
     assert len(sa_env.actions) - steps_after_first == sa_out2.steps_used
+
+    # Reusing the adapter for gripper="hold" refreshes target_q to the current opening.
+    sa_env.gripper_qpos[0] = 0.036
+    sa_out3 = run_move_to(
+        ROBOCASA_MOVE_TO_SPEC,
+        sa_adapter,
+        MoveRequest(xyz=[0.14, -0.06, 0.84], gripper="hold", max_steps=15),
+    )
+    assert sa_out3.reached is True
+    assert sa_out3.diagnostics["gripper_qpos"] == pytest.approx(0.036, abs=0.002)
+
+    with pytest.raises(ValueError, match="gripper must be finite"):
+        run_move_to(
+            ROBOCASA_MOVE_TO_SPEC,
+            sa_adapter,
+            MoveRequest(xyz=[0.16, -0.06, 0.84], gripper=float("nan"), max_steps=2),
+        )

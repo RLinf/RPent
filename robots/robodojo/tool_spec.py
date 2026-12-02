@@ -69,6 +69,7 @@ class RoboDojoPlannedAdapter:
         gripper: float | str | None,
     ) -> ExecutionFeedback:
         """Execute resampled joint waypoints via RoboDojo joint updates."""
+        self._cancel_handled = False
         updates = [
             {"arm": arm, "arm_qpos": waypoint.tolist(), "gripper": gripper}
             for waypoint in waypoints
@@ -93,20 +94,49 @@ class RoboDojoPlannedAdapter:
 
     def _step_joint_updates(self, updates: list[dict[str, Any]]) -> dict[str, Any]:
         """Apply sequential joint updates directly on the environment until done."""
+        from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
+
         executed = 0
-        episode_ended = bool(self._env.episode_ended)
-        episode_status: dict[str, Any] | None = None
+        episode_status = self._env.get_status()
+        episode_ended = bool(
+            self._env.episode_ended
+            or episode_status.get("success") is True
+            or episode_status["step"] >= episode_status["step_limit"]
+        )
         stop_reason: str | None = None
         error: str | None = None
         for update in updates:
             if episode_ended:
                 break
             self._check_cancelled()
-            result = self._env.step_joint_update(**update)
+            try:
+                result = self._env.step_joint_update(**update)
+            except ActionRejected as exc:
+                stop_reason, error = "rejected", str(exc)
+                break
+            except ExecutionSyncError as exc:
+                if exc.feedback is not None:
+                    executed += int(exc.feedback["executed_actions"])
+                    episode_status = exc.feedback["episode_status"]
+                    episode_ended = bool(
+                        exc.feedback["terminated"] or exc.feedback["truncated"]
+                    )
+                stop_reason = (
+                    "execution_unknown"
+                    if exc.execution_uncertain
+                    else "synchronization_lost"
+                )
+                error = str(exc)
+                break
             count = int(result["executed_actions"])
             executed += count
             episode_status = result["episode_status"]
-            episode_ended = bool(result["terminated"] or result["truncated"])
+            episode_ended = bool(
+                result["terminated"]
+                or result["truncated"]
+                or episode_status.get("success") is True
+                or episode_status["step"] >= episode_status["step_limit"]
+            )
             if episode_ended:
                 break
             if count != 1:
@@ -124,6 +154,7 @@ class RoboDojoPlannedAdapter:
     def check_cancelled(self) -> None:
         """Check the owning tool cancellation boundary unless execution captured it."""
         if self._cancel_handled:
+            self._cancel_handled = False
             return
         self._check_cancelled()
 

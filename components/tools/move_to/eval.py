@@ -508,10 +508,21 @@ def main(
         log_dir = Path(temp_ctx.name)
 
     daemons: list[Any] = []
+    active_env: Any = None
+    spawn_index = 0
     show_progress = not args.no_progress
 
     def _stop_daemons() -> None:
-        """Stop and clear all owned environment daemons in reverse startup order."""
+        """Close the active env client and stop owned daemons in reverse order."""
+        nonlocal active_env
+        if active_env is not None:
+            close_fn = getattr(active_env, "close", None)
+            active_env = None
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
         while daemons:
             daemon = daemons.pop()
             try:
@@ -523,11 +534,15 @@ def main(
 
         def _switch_episode(episode_id: str):
             """Restart the robot environment for ``episode_id`` and return evaluator hooks."""
+            nonlocal active_env, spawn_index
             _stop_daemons()
+            spawn_index += 1
             episode = bundle.episodes[episode_id]
             ep_args = _overlay_env_config(args, episode.get("env_config") or {})
             ep_tag = str(episode.get("recipe_tag") or episode_id[:12])
             safe_name = f"{ep_tag}_{episode_id[:8]}".replace("/", "_")
+            if move_to_spec.respawn_env_per_case:
+                safe_name = f"{safe_name}_c{spawn_index:03d}"
             ep_log_dir = log_dir / "episodes" / safe_name
             ep_log_dir.mkdir(parents=True, exist_ok=True)
             if show_progress:
@@ -550,6 +565,7 @@ def main(
                 )
                 sys.stderr.flush()
             env = runtime_kwargs.get("env") or runtime_kwargs["env_client"]
+            active_env = env
             adapter_factory = partial(move_to_spec.bind_adapter, env=env)
             replay_fn = (
                 partial(move_to_spec.replay_actions, env)

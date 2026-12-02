@@ -110,6 +110,8 @@ def _run_servo(
         "action_scale",
     )
     control_yaw = request.target_yaw is not None
+    if control_yaw and not np.isfinite(float(request.target_yaw)):
+        raise ValueError(f"target_yaw must be finite, got {request.target_yaw!r}")
 
     def read_yaw_error() -> float | None:
         """Read the wrapped world-yaw error, or ``None`` near vertical singularity."""
