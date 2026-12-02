@@ -66,13 +66,27 @@ LIBERO keeps its own ``back_project`` and ``segment`` by default. Add
 ``--geometry`` to enable ``geometry`` together with the generic
 ``back_project`` and ``segment``.
 
-``--geometry`` requires ``--molmo-endpoint`` with the Molmo service address.
-For Molmo startup instructions, see
-`Configure Molmo <../guides/flash.html#configure-molmo>`_. LIBERO starts SAM3
-locally by default. To connect an existing service, pass ``--sam3-endpoint``.
+``--geometry`` requires a Molmo service that supports native pointing. Follow
+the Molmo setup in :doc:`../guides/flash` to start the service from this version
+of RPent.
+
+LIBERO starts SAM3 locally by default. To connect an existing service, pass
+``--sam3-endpoint``.
 With ``--geometry``, the external SAM3 service must advertise its candidate-mask
 RPC in the list returned by ``sam3.capabilities``, for example
 ``["sam3.segment", "sam3.segment_candidates"]``.
+
+Set ``MOLMO_ENDPOINT`` to the Molmo service address and launch LIBERO with
+``--geometry``.
+
+.. code-block:: bash
+
+   export MOLMO_ENDPOINT=http://127.0.0.1:20703
+   rpent --robot libero \
+     --suite libero_object_swap --task 2 --seed 0 \
+     --planner claude_code --model claude-opus-4-8 \
+     --geometry --molmo-endpoint "$MOLMO_ENDPOINT" \
+     --output-dir "$HOME/rpent-runs/libero-geometry"
 
 Name the whole object in ``object_prompt``. In ``query``, give a detail that
 identifies it, such as its color or location.

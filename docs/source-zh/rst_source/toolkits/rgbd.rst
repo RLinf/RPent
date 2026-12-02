@@ -47,7 +47,20 @@ LIBERO
 
 LIBERO 默认仍使用自身的 ``back_project`` 和 ``segment``。加入 ``--rgbd-tools`` 后，改用通用版 ``back_project`` 和 ``segment`` 及其参数格式。加入 ``--geometry`` 后，会启用 ``geometry``，同时启用通用版 ``back_project`` 和 ``segment``。
 
-启用 ``--geometry`` 时，必须用 ``--molmo-endpoint`` 指定 Molmo 服务地址。Molmo 的启动方法见\ `配置 Molmo <../guides/flash.html#molmo>`_。LIBERO 默认在本地启动 SAM3，也可用 ``--sam3-endpoint`` 连接已有服务。配合 ``--geometry`` 使用的外接 SAM3 服务须在 ``sam3.capabilities`` 返回的清单中声明候选掩膜接口，例如 ``["sam3.segment", "sam3.segment_candidates"]``。
+启用 ``--geometry`` 前，先用本版 RPent 启动支持原生选点的 Molmo 服务。启动步骤见 :doc:`../guides/flash` 中的配置 Molmo 一节。
+
+LIBERO 默认在本地启动 SAM3，也可以用 ``--sam3-endpoint`` 连接已有服务。配合 ``--geometry`` 使用的外接 SAM3 服务须在 ``sam3.capabilities`` 返回的清单中声明候选掩膜接口，例如 ``["sam3.segment", "sam3.segment_candidates"]``。
+
+将 ``MOLMO_ENDPOINT`` 设为 Molmo 服务地址，再启动 LIBERO。
+
+.. code-block:: bash
+
+   export MOLMO_ENDPOINT=http://127.0.0.1:20703
+   rpent --robot libero \
+     --suite libero_object_swap --task 2 --seed 0 \
+     --planner claude_code --model claude-opus-4-8 \
+     --geometry --molmo-endpoint "$MOLMO_ENDPOINT" \
+     --output-dir "$HOME/rpent-runs/libero-geometry"
 
 在 ``object_prompt`` 中写整个物体的名称，在 ``query`` 中用颜色、位置等线索区分目标。
 
