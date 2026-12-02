@@ -266,7 +266,10 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
        finally:
            boundary.cancel_active_and_wait()
 
-若 ``turn_reason["kind"]`` 为 ``"error"``，在 ``PlannerResult.error`` 中记录 SDK 报错。填写 ``PlannerResult.stop_reason`` 时，有桥接故障就用 ``status.json`` 中的 ``stopReason`` 值，否则填 ``"runtime_error"``。
+如果 ``turn_reason["kind"]`` 为 ``"error"``，请在规划结果中填写以下两项。
+
+* 在 ``PlannerResult.error`` 中记录 SDK 的错误消息。
+* 桥接程序记录了故障时，将 ``PlannerResult.stop_reason`` 设为 ``status.json`` 中的 ``stopReason`` 值。没有桥接故障时，填 ``"runtime_error"``。
 
 工具包接受 ``finish`` 调用后，会把结果保存在 ``boundary.finish_result`` 中。机器人是否完成任务由环境判定。若 ``boundary.execution_uncertain`` 为真，动作可能已经执行。若 ``boundary.result_delivery_failed`` 为真，或者会话的 ``status.json`` 中 ``stopReason`` 为 ``tool_transport_error`` 或 ``image_pipeline_error``，模型可能没有收到完整的工具结果。两种情况都应停止发送动作。
 

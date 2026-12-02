@@ -334,10 +334,11 @@ client, and server.
        finally:
            boundary.cancel_active_and_wait()
 
-If ``turn_reason["kind"]`` is ``"error"``, report the SDK error in
-``PlannerResult.error``. For ``PlannerResult.stop_reason``, use the
-``stopReason`` value from ``status.json`` if the bridge recorded a fault.
-Otherwise use ``"runtime_error"``.
+When ``turn_reason["kind"]`` is ``"error"``, fill in both planner result fields.
+
+* Set ``PlannerResult.error`` to the SDK error message.
+* Set ``PlannerResult.stop_reason`` to the ``stopReason`` value from ``status.json``
+  if the bridge recorded a fault. Otherwise use ``"runtime_error"``.
 
 ``boundary.finish_result`` records a ``finish`` call accepted by the toolkit.
 The environment determines whether the robot completed the task.

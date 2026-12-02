@@ -32,11 +32,13 @@ Run the repository layout check without activating a virtualenv:
 Test the DeepSeek Harness Runtime
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Run the :ref:`SDK bridge <deepseek-runtime-bridge>` tests on CPU with a
-local mock model. The default ``infra-unit_cpu`` environment skips this suite,
-which covers tool results, images, retries, and process cleanup.
-If you followed the custom planner guide, you already have the test tools.
-Otherwise, create the development environment from your RPent checkout.
+These CPU tests use a local mock model to check how the
+:ref:`SDK bridge <deepseek-runtime-bridge>` handles tool results, images,
+retries, and process cleanup. The default ``infra-unit_cpu`` environment skips
+this suite.
+
+Create ``.venv-dsh`` from your RPent checkout. If you already created it
+with the custom planner guide, skip to the pytest command below.
 
 .. code-block:: bash
 
