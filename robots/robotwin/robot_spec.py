@@ -554,6 +554,21 @@ def _init_runtime(
         )
         runtime_kwargs.update(env_kwargs)
 
+    # Check SAM3 readiness before opening LingBot's persistent connection.
+    if sam3_pending is not None:
+        from components.models.sam3.client import Sam3Client
+
+        sam3_daemon, sam3_rpc = sam3_pending
+        runtime_kwargs["sam3_client"] = try_wait_server(
+            owned_daemons,
+            dashboard_events,
+            "sam3",
+            sam3_rpc,
+            sam3_daemon,
+            300.0,
+            post_fn=lambda: Sam3Client(sam3_rpc),
+        )
+
     if vla_pending is not None:
         vla_daemon, endpoint = vla_pending
         host, port = endpoint
@@ -596,20 +611,6 @@ def _init_runtime(
                 900.0 if daemon else 300.0,
                 post_fn=connect_wam,
             )
-        )
-
-    if sam3_pending is not None:
-        from components.models.sam3.client import Sam3Client
-
-        sam3_daemon, sam3_rpc = sam3_pending
-        runtime_kwargs["sam3_client"] = try_wait_server(
-            owned_daemons,
-            dashboard_events,
-            "sam3",
-            sam3_rpc,
-            sam3_daemon,
-            300.0,
-            post_fn=lambda: Sam3Client(sam3_rpc),
         )
 
     return list(owned_daemons.values()), runtime_kwargs
