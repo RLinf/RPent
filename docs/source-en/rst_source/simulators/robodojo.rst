@@ -148,12 +148,11 @@ and set the resource directory:
 The download should contain ``Assets/Robots``, ``Assets/Object``,
 ``Assets/Material``, and ``Assets/Eval_Layout``.
 
-When ``ROBODOJO_ASSETS_ROOT`` is writable, simulator startup renders any
-missing or unresolved ``Assets/Robots/*/curobo.yml`` from its
-``curobo_tmp.yml`` template and keeps usable files. For a read-only mount,
-generate these files while the path is writable (for example, by starting
-the simulator once at the final mount path) so ``${ASSETS_PATH}`` expands
-to that path; otherwise the first start fails when trying to write them.
+When launched with ``rpent --robot robodojo``, the simulator generates
+``curobo.yml`` files under ``Assets/Robots`` from their ``curobo_tmp.yml``
+templates if ``ROBODOJO_ASSETS_ROOT`` is writable. If the resource directory
+is mounted read-only, generate ``Assets/Robots/*/curobo.yml`` on a writable copy
+before launch.
 
 Some NVIDIA resources referenced by the scene load online by default.
 For offline use or repeated resource-loading failures, see
@@ -603,6 +602,14 @@ Git checkouts so it can record exact revisions and diffs.
 2. **Activate the environment and verify** ``ffmpeg``: run all commands below
    inside the ``robot-robodojo`` Python environment, and confirm ``ffmpeg`` is
    installed and available on ``PATH`` for official episode recordings.
+
+   Run the following command to generate ``Assets/Robots/x5/curobo.yml``.
+   The resource directory must be writable.
+
+   .. code-block:: bash
+
+      (cd "$ROBODOJO_ASSETS_ROOT" && \
+        python "$ROBODOJO_ROOT/utils/update_embodiment_config_path.py")
 
 3. **Start standalone VPP2 and SAM3 services**: launch the VPP2 server (port
    9201) and SAM3 server (port 9200) using the dropdowns in `VPP2 Setup`_ and
