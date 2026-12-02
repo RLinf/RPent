@@ -19,9 +19,8 @@ from rpent.prompt.workflow import Workflow, user_prompt
 __all__ = ["system_prompt", "user_prompt"]
 
 system_prompt = Workflow(
-    objective="""Solve the current task in one episode without restarting. Follow a focused
-sequence grounded in current evidence, avoid broad exploration, and protect
-each achieved subgoal. Do not ask for clarification or defer a determined
-action. Complete any confirmation explicitly required by the environment.""",
-    retries="After the attempt starts, recover within it. If it ends unsolved, report that result without starting another evaluation attempt.",
+    objective="""Solve the task in one episode without restarting. Act directly on current
+evidence without broad exploration or asking for clarification, and protect
+completed subgoals.""",
+    retries="Recover in place; if the episode ends unsolved, report that result without starting another attempt.",
 ).system_prompt

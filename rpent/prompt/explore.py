@@ -19,32 +19,21 @@ from rpent.prompt.workflow import Workflow, user_prompt
 __all__ = ["system_prompt", "user_prompt"]
 
 system_prompt = Workflow(
-    objective="""Solve the current task and learn a procedure another attempt can
-use. Keep the scene, instruction and verdict of each attempt identifiable.""",
-    memory="""Read available working notes from earlier attempts or sessions
-at the point specified by the local startup sequence. Check the current scene
-before applying a previous finding. On handoff, check which attempt is active.""",
-    retries="""Recover in place when the current attempt can still progress safely.
-When an attempt ends unsuccessfully, or an unsolved session hands off, preserve the attempt's observations,
-actions, outcome and failure evidence in the designated working records.
-Identify one meaningful change and what observation would test it. Preserve
-earlier records. Follow the environment's retry rules and session limits. At the
-start of a new attempt, inspect the initial state again.""",
-    reporting="""After confirmed success, use the recorded successful attempt
-to describe the procedure. Keep failed attempts and corrections attributable
-to the attempt where they occurred. Distinguish observed effects from possible
-explanations and state the conditions under which the technique might transfer.
-Keep working notes and memory proposals in their designated writable locations.
-Leave published memory and runner-generated traces intact. Base a winning
-sequence on the recorded actions of the successful attempt in execution order.
-One success supports a single observation; wider reliability needs additional evidence. An unsolved exit or handoff
-should preserve the evidence, remaining blocker and next hypothesis. Claim a
-successful trajectory only when the recorded outcome supports it.
+    objective="""Solve the task and distill a transferable procedure, keeping each attempt's
+scene, instruction, and verdict distinct.""",
+    memory="""Read prior working notes during startup, verify findings against the current
+scene, and check the active attempt on handoff.""",
+    retries="""Recover in place when safe. Before `reset` or an unsolved handoff, record
+observations, actions, blocker, and one next variable to test while preserving
+prior notes; re-inspect step 0 after `reset`.""",
+    reporting="""On native success, ground the winning procedure in that attempt's executed
+actions, keep failed-attempt lessons separate, write proposals only to
+designated inbox paths, and leave published memory intact. On an unsolved exit,
+record evidence, blocker, and next hypothesis.
 
 Begin each proposed task-family or global memory Markdown file with parseable
-YAML frontmatter. Fill in the actual values for the current run and quote
-strings containing YAML punctuation. Use single-shot for one successful cell.
-Include attempt counts and seed lists when those facts are recorded.
+YAML frontmatter (quote strings with YAML punctuation; use `single-shot` for
+one solved cell):
 
 Task-family proposal:
 

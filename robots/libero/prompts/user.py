@@ -20,15 +20,16 @@ TASK = """- suite: {{suite}}
 - task:  {{task}}
 - seed:  {{seed}}"""
 
-BEGIN = """Call `view_env_state({"step": 0})` and inspect `task_language`,
-`state.robot0_eef_pos[2]`, and `agentview_high.png`. Read matching memory for
-the current task and scene, then localize with `back_project` or `segment`,
-plan, and execute."""
+BEGIN = (
+    "Inspect `view_env_state(step=0)` for `task_language`, consult matching "
+    "memory, localize, and solve."
+)
 
-GEOMETRY_BEGIN = """Call `view_env_state({"step": 0})` and inspect `task_language`,
-`state.robot0_eef_pos[2]`, and `agentview_high.png`. Read matching memory for
-the current task and scene, use accepted `geometry` measurements for motion,
-and localize missing quantities with `back_project` or `segment`."""
+GEOMETRY_BEGIN = (
+    "Inspect `view_env_state(step=0)` for `task_language`, consult matching "
+    "memory, use accepted `geometry` measurements, and fill missing quantities "
+    "via `back_project`/`segment`."
+)
 
 WAM_TASK = """- suite: {{suite}}
 - task:  {{task}}

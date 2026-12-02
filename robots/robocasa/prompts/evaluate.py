@@ -24,20 +24,17 @@ from rpent.prompt import evaluate as shared_evaluate
 from rpent.prompt.utils import PromptNode
 
 ROLE = (
-    "Control the mobile-base PandaOmron manipulator in RoboCasa365 kitchen "
-    "task `{{task_name}}` to satisfy `task_language`."
+    "Control the mobile-base PandaOmron in RoboCasa365 kitchen task "
+    "`{{task_name}}` to satisfy `task_language`."
 )
 
 RUNTIME = (
-    "Use only the authorized current-task and global memory files listed in "
-    "INITIALIZATION AND MEMORY; do not read root `MEMORY.md`, `_internal/`, or "
-    "another task's files."
+    "Read only the authorized memory files listed below; never inspect root "
+    "`MEMORY.md`, `_internal/`, or other tasks."
 )
 
-INITIALIZATION_HEADER = """Start with `view_env_state(step=0)` and inspect `task_language`,
-`task_progress`, and the three camera views. Consult the authorized memory
-files listed below via `read_text_file` as strategy priors; always call
-`rldx_skill` or `rldx_arm` with the complete live `task_language` and re-ground
+INITIALIZATION_HEADER = """Call `view_env_state(step=0)` (`task_language`, `task_progress`, 3 camera views)
+and read the listed memory files via `read_text_file` as strategy priors; re-ground
 all coordinates in this kitchen."""
 
 _DEFAULT_MEMORY_FILES = (
@@ -47,53 +44,39 @@ _DEFAULT_MEMORY_FILES = (
     "- {{memory_dir}}/global/GLOBAL_MEMORY.md"
 )
 
-PERCEPTION = """Kitchen coordinates span `0-6 m` in `xy` (countertops `z ≈ 0.9 m`) while arm
-reach is `~0.8 m`. Use the three cameras by role:
-- `agentview` (calibration-frame RGB): semantic authority for objects and
-  fixtures; sample 3-8 interior top-surface `[row, col]` pixels with
-  `back_project_batch` and use `summary.median_xyz`, or scan height bands with
-  `query_world_map` (e.g. `z_min=0.85, z_max=0.95` for countertops).
-- `wrist` (`eye_in_hand`): close-range (`< 20 cm`) geometry refinement.
-- `navview` (base-mounted floor camera): check path clearance;
-  `query_world_map(camera="navview", z_min=0.0, z_max=0.12)` finds walkable floor.
-After every `navigate_to` or `move_base`, the arm frame changes — always
-re-localize before issuing arm primitives."""
+PERCEPTION = """Kitchen `xy` spans `0-6 m` (counters `z ≈ 0.9 m`), arm reach `~0.8 m`:
+- `agentview`: semantic authority; sample 3-8 interior pixels via
+  `back_project_batch` (`summary.median_xyz`) or scan bands via `query_world_map`
+  (`z_min=0.85, z_max=0.95` for counters).
+- `wrist`: close-range (`< 20 cm`) refinement.
+- `navview`: floor clearance (`query_world_map(camera="navview", z_min=0.0, z_max=0.12)`).
+Re-localize after every `navigate_to` or `move_base` because base motion shifts the arm frame."""
 
-ACTION = """- Navigation (`navigate_to`, `move_base`): if a target fixture or object is
-  beyond `~0.8 m` arm reach, drive the base first with `navigate_to(xy, tol)`
-  (`tol` = approach distance + half-depth, typically `~0.6 m` facing the
-  target), and use `move_base` (`forward <= 0.4`, `turn <= 0.3`, `steps <= 20`)
-  for fine alignment.
-- RLDX VLA rules (`rldx_skill` full-body, `rldx_arm` base-clamped): every call
-  must pass the complete live `task_language` verbatim — never shorten,
-  paraphrase, or substitute a sub-task prompt. Omit `max_chunks` and
-  `settle_patience` so runtime protocol defaults apply. While a VLA call shows
-  contact, a held object, fixture motion, or rising `task_progress`, continue
-  the identical full-task VLA call without inserting manual primitives (manual
-  commands reset VLA frame history and set `vla_desync=true`).
-- Arm & gripper primitives (`move_to`, `move_delta`, `rotate_pitch`,
-  `set_gripper`, `release`, `scripted_grasp`): when carrying a grasped object
-  with `move_to`, omit `gripper` so it defaults to `'hold'` (maintaining finger
-  width without crushing or dropping; `+1` closes, `-1` opens, `release(steps)`
-  drops). Check `task_progress` after each command."""
+ACTION = """- Base (`navigate_to`, `move_base`): beyond `~0.8 m` reach, drive with
+  `navigate_to(xy, tol)` (`tol ≈ 0.6 m` facing target) and `move_base`
+  (`forward <= 0.4`, `turn <= 0.3`, `steps <= 20`) for fine alignment.
+- RLDX VLA (`rldx_skill` full-body, `rldx_arm` base-clamped): pass the complete
+  live `task_language` verbatim (never shorten/paraphrase) and omit `max_chunks`
+  / `settle_patience`. While contact, hold, fixture motion, or `task_progress`
+  continues, repeat the identical VLA call without manual primitives (manual
+  calls reset VLA history and set `vla_desync=true`).
+- Arm primitives (`move_to`, `move_delta`, `rotate_pitch`, `set_gripper`,
+  `release`, `scripted_grasp`): omit `gripper` in `move_to` while carrying so it
+  defaults to `'hold'` (`+1` close, `-1` open, `release(steps)` drop)."""
 
-RECOVERY = """A VLA chunk `'cap'` alone is not failure: after one no-contact VLA call with no
-semantic progress, continue the identical full-task call once; only after two
-consecutive calls with zero contact and zero progress should you re-localize and
-perform a bounded base or arm re-stage (`navigate_to`, `move_base`, or
-`move_to`) before starting a fresh VLA sequence (`vla_desync=true`)."""
+RECOVERY = """A VLA `'cap'` alone is not failure: after one no-contact, no-progress call,
+repeat the identical VLA call once; only after two consecutive zero-contact,
+zero-progress calls re-localize and re-stage (`navigate_to`, `move_base`, or
+`move_to`) before starting a fresh VLA sequence."""
 
 SUCCESS = (
-    "Only native `state.success == true` confirms task completion "
-    "(`task_progress` tracks intermediate milestones). Stop acting on "
-    "`state.success == true` or budget exhaustion, and call "
-    '`finish(status="success", summary=...)` once on native success or '
-    '`finish(status="stuck", summary=...)` if unsolved.'
+    "Only `state.success == true` confirms success (`task_progress` is partial). "
+    "Stop on `state.success == true` or budget exhaustion, and call "
+    '`finish(status="success"|"stuck", summary=...)` once.'
 )
 
 USER_MODE = (
-    "Call `view_env_state(step=0)`, localize task objects and fixtures, "
-    "solve the episode without `reset`, and call `finish`."
+    "Inspect `view_env_state(step=0)`, solve without `reset`, and call `finish`."
 )
 
 
