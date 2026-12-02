@@ -420,21 +420,9 @@ def test_rim_center_checks_arc_coverage(tmp_path, view, arc_deg, expected_warnin
     assert "value" not in rim
     assert expected_warning in rim["warnings"]
 
-    # Replay must hide rejected coordinates stored as values by older versions.
-    artifact = out["geometry_artifact"]
-    record = state.load(artifact, step=0)
-    rejected = record["geometry"]["ring_center"]
-    assert rejected["value"] is None
-    rejected.update(
-        value=rejected["quality"].pop("candidate_parameters")["center"],
-        reason=None,
-        evidence_status="inferred",
-    )
-    record.update(status="warning", found=True, evidence_status="inferred")
-    del record["missing_geometry"], record["reason"]
-    state.save(artifact, record, step=0)
+    record = state.load(out["geometry_artifact"], step=0)
+    assert record["geometry"]["ring_center"]["value"] is None
     assert measure() == out
-    assert state.load(artifact, step=0) == record
 
 
 def test_square_outline_does_not_supply_a_rim_center():

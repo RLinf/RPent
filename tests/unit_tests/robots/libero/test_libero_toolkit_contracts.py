@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -327,6 +328,45 @@ def test_pinned_wrist_sample_uses_its_own_calibration(tmp_path):
         obs.get_observation(camera="agentview", step=0)
 
 
+@pytest.mark.parametrize(
+    "mode_args",
+    [("--suite", "libero_object_task", "--task", "0"), ("--dashboard",)],
+    ids=["cli", "dashboard"],
+)
+def test_text_only_api_planner_rejects_geometry_before_startup(
+    mode_args, monkeypatch, capsys
+):
+    from rpent.cli import dashboard
+    from rpent.cli import main as run_cli
+
+    startup = Mock(side_effect=AssertionError("Invalid arguments reached startup"))
+    monkeypatch.setattr(run_cli, "init_output_dir", startup)
+    monkeypatch.setattr(dashboard, "run_dashboard_session", startup)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--planner",
+            "api",
+            "--no-images",
+            "--geometry",
+            "--molmo-endpoint",
+            "http://localhost:8118",
+            *mode_args,
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        run_cli.main()
+    assert exc.value.code == 2
+    error = capsys.readouterr().err.splitlines()[-1]
+    assert "target overlay" in error
+    assert "Remove --no-images" in error
+    assert "remove --geometry" in error
+
+
 def test_only_external_geometry_requires_the_sam3_candidate_rpc(
     tmp_path, monkeypatch, make_server_and_client
 ):
@@ -372,6 +412,7 @@ def test_generic_tools_and_geometry_are_opt_in(
 ):
     parser = argparse.ArgumentParser()
     parser.add_argument("--planner", default="api")
+    parser.add_argument("--no-images", action="store_true")
     parser.add_argument("--memory-profile")
     parser.add_argument("--memory-dir")
     parser.add_argument("--output-dir")
@@ -395,10 +436,11 @@ def test_generic_tools_and_geometry_are_opt_in(
     for flags, generic, geometry in [
         ([], False, False),
         (["--no-rgbd-tools", "--no-geometry"], False, False),
-        (["--rgbd-tools"], True, False),
+        (["--rgbd-tools", "--no-images"], True, False),
         (["--geometry", "--molmo-endpoint", "http://localhost:8118"], True, True),
     ]:
         args = parser.parse_args(arguments + flags)
+        spec.validate_args(args)
         config = spec.parse_config(args)
         assert config.prompt_vars["generic_tools"] is generic
         assert config.prompt_vars["geometry"] is geometry

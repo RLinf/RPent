@@ -71,7 +71,7 @@ LIBERO 默认仍使用自身的 ``back_project`` 和 ``segment``。加入 ``--rg
 
    在平台的 ``toolkit`` 中注册工具前，先准备观测适配器 ``observations``、当前会话的状态对象 ``state``\ （``EnvState`` 实例）和已初始化的分割客户端 ``segmenter``。
 
-   下面的示例在平台初始化 ``toolkit`` 时注册 ``back_project`` 和 ``segment``，供规划器在任务中调用。如果还要启用 ``geometry``，请提供能在原图上选点的 ``grounder``。
+   下面的示例在平台初始化 ``toolkit`` 时注册 ``back_project`` 和 ``segment``，供规划器在任务中调用。只注册这两个工具时，先设置 ``grounder = None``。如果还要启用 ``geometry``，请提供能在原图上选点的 ``grounder``。
 
    .. code-block:: python
 

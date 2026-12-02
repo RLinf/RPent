@@ -117,8 +117,8 @@ the tools on the robot's toolkit.
 
    The example below registers ``back_project`` and ``segment`` when the platform
    initializes its ``toolkit``, so the planner can call them during a task. To
-   also enable ``geometry``, provide a ``grounder`` that selects points on the
-   original image.
+   register only these two tools, set ``grounder = None``. To also enable
+   ``geometry``, provide a ``grounder`` that selects points on the original image.
 
    .. code-block:: python
 
