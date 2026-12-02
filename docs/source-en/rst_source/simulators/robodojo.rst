@@ -92,8 +92,8 @@ cuRobo. Create the ``robot-robodojo`` environment:
    ./rpent-install.sh install robot-robodojo --venv .venv-robodojo
    source .venv-robodojo/bin/activate
 
-This command installs the RoboDojo simulator runtime, SAM3, and the action-model
-client dependencies (including VPP2 and Awomo05 clients).
+This command installs the RoboDojo simulator runtime, SAM3, and the VPP2 and
+Awomo05 client dependencies.
 
 .. dropdown:: Blackwell GPU installation
 
@@ -148,23 +148,10 @@ and set the resource directory:
 The download should contain ``Assets/Robots``, ``Assets/Object``,
 ``Assets/Material``, and ``Assets/Eval_Layout``.
 
-Generate robot configurations pointing to your local resource directory:
-
-.. code-block:: bash
-
-   python - <<'PY'
-   import os
-   import runpy
-   from robodojo_runtime import source_root
-
-   script = source_root() / "utils/update_embodiment_config_path.py"
-   os.chdir(os.environ["ROBODOJO_ASSETS_ROOT"])
-   runpy.run_path(str(script), run_name="__main__")
-   PY
-   test -s "$ROBODOJO_ASSETS_ROOT/Assets/Robots/x5/curobo.yml"
-
-Run this once after downloading or moving the resources. It regenerates
-``*.yml`` files from ``*_tmp.yml`` templates, overwriting existing configurations.
+``curobo.yml`` files under ``Assets/Robots`` are generated automatically from
+their ``curobo_tmp.yml`` templates at startup when ``ROBODOJO_ASSETS_ROOT`` is
+writable. If the resource directory is mounted read-only, pre-generate
+``Assets/Robots/*/curobo.yml`` once on a writable copy first.
 
 Some NVIDIA resources referenced by the scene load online by default.
 For offline use or repeated resource-loading failures, see
