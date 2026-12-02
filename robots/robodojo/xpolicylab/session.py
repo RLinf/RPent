@@ -35,7 +35,6 @@ def build_xpolicylab_session(
     config: dict[str, Any],
     episode: dict[str, Any],
     output: Path,
-    instruction: str,
     env: RoboDojoEnvClient,
     cancellation: PlannerCancellation,
 ) -> tuple[PolicyToolkit, Callable[[], PlannerResult]]:
@@ -94,36 +93,12 @@ def build_xpolicylab_session(
             planner_timeout_s=config["timeout"],
             dashboard_events=events,
         )
-        capture = None
-        if config["capture_trajectory"]:
-            from rpent.session.planner_capture import start_planner_task
-
-            capture = start_planner_task(
-                toolkit.state, instruction=instruction, config=prompt_vars
-            )
-        result, error = None, None
-        try:
-            result = planner.solve(
-                system_prompt=system,
-                user_message=user,
-                toolkit=toolkit,
-                max_turns=config["max_turns"],
-                cancellation=cancellation,
-            )
-            return result
-        except BaseException as exc:
-            error = exc
-            raise
-        finally:
-            if capture is not None:
-                from rpent.session.planner_capture import end_planner_task
-
-                end_planner_task(
-                    capture,
-                    result,
-                    finish_result=result.finish_result if result else None,
-                    environment_success=None,
-                    exception=error,
-                )
+        return planner.solve(
+            system_prompt=system,
+            user_message=user,
+            toolkit=toolkit,
+            max_turns=config["max_turns"],
+            cancellation=cancellation,
+        )
 
     return toolkit, solve

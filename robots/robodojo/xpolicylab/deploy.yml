@@ -12,6 +12,6 @@ model: gpt-6.2-astra
 reasoning_effort: high
 max_turns: 10000
 timeout: 4800
-capture_trajectory: false
+record_trajectory: false
 memory_repository: RLinf/RPent-memory
 memory_revision: da70381c8b105a191d353acf9f5fcb095f89b5c8

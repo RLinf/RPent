@@ -42,6 +42,8 @@ from robots.robodojo.xpolicylab.evaluator import (
     wait_for_policy,
 )
 from rpent.evaluation import write_json_atomic
+from rpent.planner.base import REASONING_EFFORTS
+from rpent.planner.check import CHECK_PLANNERS
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
 from rpent.utils.logging import get_logger
 
@@ -125,9 +127,8 @@ def run(args: argparse.Namespace) -> None:
         cwd=str(root),
         env_overrides=policy_env,
         log_path=str(output / "policy.log"),
+        prepend_rlinf=False,
     )
-    # ProcessDaemon normally prepends RLinf to this search path.
-    policy.subprocess_env["PYTHONPATH"] = policy_env["PYTHONPATH"]
     command = [
         "bash",
         "scripts/eval_policy.sh",
@@ -224,12 +225,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--memory-revision", help="RoboDojo memory commit")
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--planner")
+    parser.add_argument("--planner", choices=CHECK_PLANNERS)
     parser.add_argument("--model")
-    parser.add_argument("--reasoning-effort")
+    parser.add_argument("--reasoning-effort", choices=REASONING_EFFORTS)
     parser.add_argument("--timeout", type=int)
     parser.add_argument("--max-turns", type=int)
-    parser.add_argument("--capture-trajectory", action="store_true")
+    parser.add_argument("--record-trajectory", action="store_true")
     inherited_gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0].strip()
     parser.add_argument(
         "--env-cuda-device", default=inherited_gpu, help="Evaluator GPU ordinal"

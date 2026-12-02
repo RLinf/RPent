@@ -31,6 +31,7 @@ from tempfile import TemporaryDirectory
 
 from robots.robodojo.xpolicylab.config import evaluation_profile, run_inputs
 from robots.robodojo.xpolicylab.evaluator import (
+    check_runtime,
     checkout_env,
     episode_selection,
     register_local_policy,
@@ -211,9 +212,14 @@ def task_command(
         value = getattr(args, key)
         if value is not None:
             command.extend(["--" + key.replace("_", "-"), str(value)])
-    if args.capture_trajectory:
-        command.append("--capture-trajectory")
+    if args.record_trajectory:
+        command.append("--record-trajectory")
     return command
+
+
+def _plan_identity(plan: dict) -> dict:
+    """Return the immutable evaluation identity, excluding scheduling metadata."""
+    return {key: value for key, value in plan.items() if key != "workers"}
 
 
 def run_batch(args: argparse.Namespace) -> None:
@@ -224,6 +230,7 @@ def run_batch(args: argparse.Namespace) -> None:
         args.memory_dir = args.memory_dir.resolve()
     workers = args.worker or [f"{args.env_cuda_device}:{args.policy_cuda_device}"]
     tasks = task_plan(args)
+    check_runtime(args.runtime_root)
     profile = evaluation_profile(args)
     inputs, _ = run_inputs(args.runtime_root, profile)
     plan = {
@@ -234,11 +241,19 @@ def run_batch(args: argparse.Namespace) -> None:
         "workers": workers,
         "episodes": sum(entry["episodes"] for entry in tasks),
         "tasks": tasks,
-        "capture_trajectory": args.capture_trajectory,
+        "record_trajectory": args.record_trajectory,
     }
+    if args.dry_run:
+        if args.resume:
+            plan_path = output / "batch-plan.json"
+            if _plan_identity(json.loads(plan_path.read_text())) != _plan_identity(
+                plan
+            ):
+                raise ValueError("Batch inputs changed; use a new output directory")
+        logger.info("Planned %d episodes across %d tasks", plan["episodes"], len(tasks))
+        return
     if not args.resume:
-        if not args.dry_run:
-            register_local_policy(args.runtime_root)
+        register_local_policy(args.runtime_root)
         output.mkdir(parents=True, exist_ok=False)
     with (output / ".batch.lock").open("a") as lock:
         try:
@@ -256,19 +271,17 @@ def _run_locked_batch(
     plan_path = output / "batch-plan.json"
     status_path = output / "batch-status.json"
     if args.resume:
-        if json.loads(plan_path.read_text()) != plan:
+        if _plan_identity(json.loads(plan_path.read_text())) != _plan_identity(plan):
             raise ValueError("Batch inputs changed; use a new output directory")
         statuses = json.loads(status_path.read_text())
     else:
         statuses = dict.fromkeys(by_task, "pending")
-    if args.resume and not args.dry_run and "pending" in statuses.values():
+    if args.resume and "pending" in statuses.values():
         register_local_policy(args.runtime_root)
     if not args.resume:
         write_json_atomic(plan_path, plan)
         write_json_atomic(status_path, statuses)
     logger.info("Planned %d episodes across %d tasks", plan["episodes"], len(by_task))
-    if args.dry_run:
-        return
 
     for task, entry in by_task.items():
         task_output = output / task
@@ -306,8 +319,8 @@ def _run_locked_batch(
                     cwd=env["RPENT_REPO_ROOT"],
                     env_overrides=env,
                     log_path=str(output / f"{task}.log"),
+                    prepend_rlinf=False,
                 )
-                daemon.subprocess_env["PYTHONPATH"] = env["PYTHONPATH"]
                 active[index] = task, daemon
                 statuses[task] = "running"
                 write_json_atomic(status_path, statuses)

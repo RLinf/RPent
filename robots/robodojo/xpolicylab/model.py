@@ -132,6 +132,9 @@ class Model:
         bridge = self.bridge
         env = None
         toolkit = None
+        capture = None
+        result = None
+        solve_error: BaseException | None = None
         report = dict(self.report)
         try:
             init_output_dir(self.output)
@@ -149,10 +152,27 @@ class Model:
                 config=self.cfg,
                 episode=self.context,
                 output=self.output,
-                instruction=instruction,
                 env=env,
                 cancellation=self.cancellation,
             )
+            if self.cfg.get("record_trajectory"):
+                from rpent.session.planner_capture import start_planner_task
+
+                capture = start_planner_task(
+                    toolkit.state,
+                    instruction=instruction,
+                    config={
+                        **self.context,
+                        "planner": self.cfg["planner"],
+                        "model": self.cfg["model"],
+                        "reasoning_effort": self.cfg["reasoning_effort"],
+                        "max_turns": self.cfg["max_turns"],
+                        "timeout": self.cfg["timeout"],
+                        "am_endpoint": self.cfg.get("am_endpoint"),
+                        "sam3_endpoint": self.cfg.get("sam3_endpoint"),
+                        "memory_dir": self.cfg.get("memory_dir"),
+                    },
+                )
             result = solve()
             stop = resolve_stop_info(
                 result.stop_info,
@@ -161,9 +181,16 @@ class Model:
                 error=result.error,
                 finish_result=result.finish_result,
             )
-            completed = stop["category"] == "budget" or (
-                result.finish_result is not None
-                and stop["category"] not in {"error", "cancelled", "timeout"}
+            completed = (
+                stop["category"] == "budget"
+                or (
+                    stop["category"] == "completed"
+                    and (bridge.terminated or bridge.truncated)
+                )
+                or (
+                    result.finish_result is not None
+                    and stop["category"] not in {"error", "cancelled", "timeout"}
+                )
             )
             report = dict(
                 report,
@@ -173,11 +200,12 @@ class Model:
                 error=result.error,
                 stats=result.stats,
                 native_steps=bridge.status["step"],
-                history_steps=env._history_step,
-                inference_count=env._inference_index,
+                history_steps=env.history_step,
+                inference_count=env.inference_count,
                 elapsed_s=time.monotonic() - started,
             )
         except asyncio.CancelledError as exc:
+            solve_error = exc
             report = dict(
                 report,
                 status="failed",
@@ -185,6 +213,7 @@ class Model:
                 error=str(exc) or "Planner cancelled",
             )
         except BaseException as exc:
+            solve_error = exc
             logger.exception("XPolicyLab planner episode failed")
             report = dict(report, status="failed", error=f"{type(exc).__name__}: {exc}")
         finally:
@@ -197,6 +226,19 @@ class Model:
                         env.close()
             except Exception as exc:
                 report = dict(report, status="failed", cleanup_error=str(exc))
+            if capture is not None:
+                try:
+                    from rpent.session.planner_capture import end_planner_task
+
+                    end_planner_task(
+                        capture,
+                        result,
+                        finish_result=result.finish_result if result else None,
+                        environment_success=None,
+                        exception=solve_error,
+                    )
+                except Exception as exc:
+                    report = dict(report, status="failed", cleanup_error=str(exc))
             try:
                 write_json_atomic(self.output / "report.json", report)
             except Exception as exc:

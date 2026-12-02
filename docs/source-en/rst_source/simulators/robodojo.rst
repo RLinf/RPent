@@ -299,6 +299,21 @@ Alternatively, download the same file from
 `ModelScope <https://modelscope.cn/models/facebook/sam3>`_ and set
 ``SAM3_CHECKPOINT_PATH`` to the local file.
 
+.. dropdown:: Start a standalone SAM3 service (optional)
+
+   With ``SAM3_CHECKPOINT_PATH`` exported, start the SAM3 RPC service in its
+   Python environment when running XPolicyLab or sharing one SAM3 process
+   across runs:
+
+   .. code-block:: bash
+
+      python -m components.models.sam3.server --transport socket \
+        --host 127.0.0.1 --port 9200
+
+   Pass ``--sam3-endpoint socket://127.0.0.1:9200`` to ``rpent`` or
+   ``python -m robots.robodojo.xpolicylab``. Independently started services
+   remain under their operator's control.
+
 Run a Task
 ----------
 
@@ -474,22 +489,21 @@ native verdict and progress score for each of the 1,700 seed-1 episodes.
    * - XPolicyLab evaluator
      - The ``XPolicyLab`` submodule from ``XPolicyLab/XPolicyLab`` at ``5d0be1499634d3176258c8f2e31f5fe816497b0a``
    * - RPent evaluation runner
-     - `RPent PR #360 <https://github.com/RLinf/RPent/pull/360>`_ at ``442aeac55821f50410de422c3dc1d7e56fa0ba07``
+     - ``python -m robots.robodojo.xpolicylab`` on ``main``
 
-From an RPent checkout, switch to the evaluation revision from PR #360:
+Use the patched RoboDojo checkout from the table above and run inside the
+``robot-robodojo`` Python environment (which installs ``msgpack-numpy`` and the
+other evaluation dependencies). Ensure ``ffmpeg`` is installed and on ``PATH``
+for official episode recordings, then start the standalone VPP2 (port 9201) and
+SAM3 (port 9200) services using the dropdowns in `VPP2 Setup`_ and
+`SAM3 Configuration`_ above.
 
-.. code-block:: bash
-
-   git fetch https://github.com/RLinf/RPent.git 442aeac55821f50410de422c3dc1d7e56fa0ba07
-   git switch --detach FETCH_HEAD
-
-Use the patched RoboDojo revision in the table. Install the evaluation
-dependencies and start VPP2 and SAM3 as described in the `pinned XPolicyLab guide
-<https://github.com/RLinf/RPent/blob/442aeac55821f50410de422c3dc1d7e56fa0ba07/docs/source-en/rst_source/simulators/robodojo.rst#evaluate-through-xpolicylab>`_.
-
-Download the pinned memory files. Replace ``/path/to/RoboDojo`` with the path
-to the patched checkout. Pass the shell variables ``$ROBODOJO_ROOT`` and
-``$ROBODOJO_MEMORY`` to ``--runtime-root`` and ``--memory-dir``, respectively.
+Export ``ROBODOJO_ROOT`` to your patched RoboDojo checkout. By default,
+``python -m robots.robodojo.xpolicylab`` downloads the pinned
+``RLinf/RPent-memory`` snapshot automatically (override the 40-character commit
+SHA with ``--memory-revision``). The examples below reuse a local memory copy
+via ``--memory-dir "$ROBODOJO_MEMORY"``; download it once and export both paths
+(or omit ``--memory-dir`` to auto-fetch):
 
 .. code-block:: bash
 
@@ -515,9 +529,10 @@ to the patched checkout. Pass the shell variables ``$ROBODOJO_ROOT`` and
      ``distance_to_image_plane_capture`` block. Keep
      ``type: distance_to_image_plane`` and ``device: cpu`` in all three blocks.
 
-Set ``--am-endpoint`` and ``--sam3-endpoint`` to match your services. The command
-uses port 9201 from the VPP2 setup above and port 9200 for SAM3. Verify the
-setup by running one ``stack_bowls`` episode:
+Set ``--am-endpoint`` and ``--sam3-endpoint`` to match your running services
+(port 9201 for VPP2 and port 9200 for SAM3). Use a new, non-existent
+``--output-dir`` for each run. Verify the setup by running one ``stack_bowls``
+episode:
 
 .. code-block:: bash
 
@@ -527,16 +542,15 @@ setup by running one ``stack_bowls`` episode:
      --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
      --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
 
-Open ``manifest.json`` under ``--output-dir`` and follow ``result_dir`` to
-``$ROBODOJO_ROOT/eval_result/RoboDojo/<task>/RPent/arx_x5/<seed>_<output-name>/<run_id>/``.
-That directory contains ``_result.json`` with the official success verdicts
-and progress scores, along with the three camera videos.
+Open ``manifest.json`` under ``--output-dir`` and follow its ``result_dir``
+field to the official result directory. That directory contains ``_result.json``
+with the official success verdicts and progress scores, along with the three
+camera videos.
 
-The XPolicyLab command saves per-episode planner reports
-(``episodes/*/report.json``) and ``result-check.json`` under ``--output-dir``.
-The standard ``rpent`` command described in View Results writes ``result.json``.
-Run ``bash scripts/robodojo.sh summarize`` from ``$ROBODOJO_ROOT`` to refresh
-the official summary.
+Unlike the standard ``rpent`` command in `View Results`_ (which writes
+``result.json``), the XPolicyLab runner saves per-episode planner reports
+(``episodes/*/*/report.json``) and ``result-check.json`` under ``--output-dir``
+(or under ``--output-dir/<task>/`` in batch mode).
 
 The planner has a per-episode limit of 10,000 turns and 4,800 seconds. The
 evaluator applies the task's native action step limit.
@@ -547,10 +561,38 @@ variant, giving 46 task variants. Gen-Standard and Gen-Random use 25 layouts
 per variant (0–24). Precision, Memory, and Long-Horizon cover 8, 6, and 8 tasks,
 respectively, with 50 layouts per task (0–49 by default).
 
-After verifying the single episode, use the batch command in the pinned guide
-for Generalization, Precision, Memory, and Long-Horizon. Keep the memory
-directory, service endpoints, model, reasoning effort, and timeout from the
-single run. Follow the episode selection rules below when collecting results.
+After verifying the single episode, run all four benchmark dimensions in batch
+mode:
+
+.. code-block:: bash
+
+   python -m robots.robodojo.xpolicylab \
+     --runtime-root "$ROBODOJO_ROOT" \
+     --dimensions generalization precision memory long-horizon --seed 1 \
+     --worker 0:0 --am-endpoint socket://127.0.0.1:9201 \
+     --sam3-endpoint socket://127.0.0.1:9200 --memory-dir "$ROBODOJO_MEMORY" \
+     --planner codex --model gpt-6.2-astra --reasoning-effort high \
+     --timeout 4800 --output-dir ./runs/robodojo-s1
+
+Key batch options:
+
+- ``--dry-run``: validate the batch plan and runtime without creating
+  ``--output-dir`` or launching episodes.
+- ``--worker ENV_GPU:POLICY_GPU``: repeat to run tasks concurrently across
+  GPUs, assigning the evaluator GPU and the local policy/cuRobo GPU.
+- ``--resume``: verify completed tasks in an existing batch directory and
+  launch remaining pending tasks (interrupted or failed tasks require a new
+  output directory).
+
+To recompute the official summary table (``official-results/_summary.md``) from
+an existing batch directory, run:
+
+.. code-block:: bash
+
+   python -m robots.robodojo.xpolicylab \
+     --runtime-root "$ROBODOJO_ROOT" --summarize --output-dir ./runs/robodojo-s1
+
+Follow the episode selection rules below when collecting results.
 
 The leaderboard reports the success rate from the evaluator's binary verdict.
 The table below reports the mean native task-progress score on a 0–100 scale
@@ -595,19 +637,13 @@ Generalization and weight the four dimensions equally for Overall.
 
    For ``deposit_coin``, layouts 4, 10, and 23 failed to initialize and
    produced no native result on retry. The batch used reserve layouts 50,
-   51, and 52 to keep 50 evaluated layouts. The pinned runner accepts IDs
-   0–49 by default. For the reserve runs only, add the entry below to the
-   existing ``tasks`` mapping in ``$ROBODOJO_ROOT/task/RoboDojo/config/_task.yml``.
-
-   .. code-block:: yaml
-
-      deposit_coin:
-        eval_nums: 53
+   51, and 52 to keep 50 evaluated layouts. Explicit ``--layouts`` IDs are
+   validated directly against the available layout files, so no ``_task.yml``
+   edit is needed.
 
    Run one published seed-1 reserve layout at a time by setting ``layout`` to
-   50, 51, and 52 in order. Use the same service endpoints as the single-episode
-   example. The explicit layout selects one episode per run. Restore the
-   original configuration after the reserve runs.
+   50, 51, and 52 in order, using the same service endpoints as the
+   single-episode example:
 
    .. code-block:: bash
 

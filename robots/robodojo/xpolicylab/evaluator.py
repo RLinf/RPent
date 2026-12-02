@@ -323,7 +323,7 @@ def verify_results(
             raise RuntimeError(
                 f"Expected {episodes} distinct official layouts; recorded {actual_layouts}"
             )
-    elif actual_layouts != layouts:
+    elif actual_layouts != sorted(layouts):
         raise RuntimeError(
             f"Expected layouts {sorted(layouts)}; official evaluator recorded {actual_layouts}"
         )
