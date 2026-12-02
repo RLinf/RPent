@@ -478,8 +478,6 @@ def install(
         core_dependencies=core,
         planner_dependencies=planner,
     )
-    uv = find_uv()
-    replaced = _prepare_destination(destination, resolution, force=force)
     cmd_env = dict(os.environ)
     if cmd_env.get("RPENT_INSTALL_BOOTSTRAP") == "1":
         cmd_env.pop("PYTHONSAFEPATH", None)
@@ -488,6 +486,9 @@ def install(
     mirror = _resolve_github_mirror(github_mirror, use_mirror, cmd_env)
     if mirror:
         _inject_github_mirror(cmd_env, mirror)
+
+    uv = find_uv()
+    replaced = _prepare_destination(destination, resolution, force=force)
 
     created = False
     try:

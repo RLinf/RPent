@@ -37,7 +37,7 @@ PyPI 镜像与 CUDA PyTorch 后端
      --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
      --torch-backend cu126
 
-也可以在运行安装命令前通过环境变量 ``UV_INDEX_URL``、``UV_DEFAULT_INDEX`` 或 ``UV_TORCH_BACKEND`` 配置。若需通过镜像拉取 GitHub 上的 Git 依赖，可传入 ``--use-mirror``\ （或 ``--github-mirror <镜像前缀>``，或设置环境变量 ``RPENT_GITHUB_MIRROR``）。
+也可以在运行安装命令前通过环境变量 ``UV_INDEX_URL``、``UV_DEFAULT_INDEX`` 或 ``UV_TORCH_BACKEND`` 配置。若需通过镜像拉取 GitHub 上的 Git 依赖，可传入 ``--use-mirror``\ （或通过 ``--github-mirror https://gh-proxy.com`` / ``RPENT_GITHUB_MIRROR`` 指定自定义镜像前缀，详见下方 FAQ）。
 
 常用环境
 --------

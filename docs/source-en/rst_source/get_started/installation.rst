@@ -50,9 +50,9 @@ to select a PyTorch wheel index (``auto``, ``cpu``, ``cu124``, ``cu126``,
 
 You can also set ``UV_INDEX_URL``, ``UV_DEFAULT_INDEX``, or
 ``UV_TORCH_BACKEND`` in the shell environment before invoking the installer.
-For GitHub-hosted Git dependencies, pass ``--use-mirror`` (or
-``--github-mirror <mirror-prefix>``, or set ``RPENT_GITHUB_MIRROR``) to route
-``https://github.com/`` clones through a mirror prefix.
+For GitHub-hosted Git dependencies, pass ``--use-mirror`` (or set a custom
+prefix with ``--github-mirror https://gh-proxy.com`` / ``RPENT_GITHUB_MIRROR``;
+see the FAQ below).
 
 Common Environments
 -------------------

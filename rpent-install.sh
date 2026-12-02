@@ -30,8 +30,8 @@ export RPENT_CALLER_VENV="${VIRTUAL_ENV:-}"
 for py in python3 python3.12 python3.11 python3.10; do
   if command -v "$py" >/dev/null 2>&1 && "$py" -c '
 import sys
-assert sys.prefix == sys.base_prefix
-assert (3, 10) <= sys.version_info[:2] < (3, 13)
+if sys.prefix != sys.base_prefix or not ((3, 10) <= sys.version_info[:2] < (3, 13)):
+    raise SystemExit(1)
 import packaging
 if sys.version_info[:2] == (3, 10):
     import tomli
