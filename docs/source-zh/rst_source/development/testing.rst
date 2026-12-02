@@ -29,7 +29,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 测试 DeepSeek Harness 运行时
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-这组测试使用本地模拟模型，在 CPU 上检查\ :ref:`SDK 桥接 <deepseek-runtime-bridge>`\ 的工具结果、图像、重试和进程清理。默认的 ``infra-unit_cpu`` 环境会跳过这组测试。如果已按自定义规划器指南安装开发环境，可直接运行测试。首次使用时，先在 RPent 源码目录安装开发环境。
+这组测试使用本地模拟模型，在 CPU 上检查 :ref:`SDK 桥接 <deepseek-runtime-bridge>`\ 的工具结果、图像、重试和进程清理。默认的 ``infra-unit_cpu`` 环境会跳过这组测试。如果已按自定义规划器指南安装开发环境，可直接运行测试。首次使用时，先在 RPent 源码目录安装开发环境。
 
 .. code-block:: bash
 

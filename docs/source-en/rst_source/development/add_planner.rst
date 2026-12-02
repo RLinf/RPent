@@ -246,7 +246,7 @@ Define ``runtime_config()`` to tell the SDK where to reach the local tool
 server and where the bridge should write the session status file,
 ``session_dir / "status.json"``.
 
-.. dropdown:: Configure the SDK
+.. dropdown:: Define the SDK configuration function ``runtime_config()``
 
    ``build_runtime_patch`` connects the SDK to the robot's MCP server and loads
    the bridge from the installed RPent package. When GPT requests several RPent
@@ -335,9 +335,9 @@ client, and server.
            boundary.cancel_active_and_wait()
 
 If ``turn_reason["kind"]`` is ``"error"``, report the SDK error in
-``PlannerResult.error``. For that turn, use the specific bridge fault from
-``status.json`` as ``PlannerResult.stop_reason`` if one was recorded. Otherwise
-use ``"runtime_error"``.
+``PlannerResult.error``. For ``PlannerResult.stop_reason``, use the
+``stopReason`` value from ``status.json`` if the bridge recorded a fault.
+Otherwise use ``"runtime_error"``.
 
 ``boundary.finish_result`` records a ``finish`` call accepted by the toolkit.
 The environment determines whether the robot completed the task.

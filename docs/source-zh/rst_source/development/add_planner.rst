@@ -190,7 +190,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 
 下面的 ``runtime_config()`` 用本地工具服务返回的地址配置 SDK。桥接程序会把会话状态写入 ``session_dir / "status.json"``。
 
-.. dropdown:: 配置 SDK
+.. dropdown:: 定义 SDK 配置函数 ``runtime_config()``
 
    ``build_runtime_patch`` 把机器人的 MCP 服务接到 SDK，并从已安装的 RPent 包加载桥接程序。GPT 一次请求多个 RPent 工具时，这些工具会依次执行。这份配置会关闭内置的 shell、文件工具、子智能体和会话遥测。在 ``HarnessConfig(env=...)`` 中设置 ``DSH_TELEMETRY_DISABLED="1"``，即可一并关闭运行时遥测。
 
@@ -266,7 +266,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
        finally:
            boundary.cancel_active_and_wait()
 
-若 ``turn_reason["kind"]`` 为 ``"error"``，请在 ``PlannerResult.error`` 中记录 SDK 报错。对于这样的回合，如果 ``status.json`` 记录了具体的桥接故障，``PlannerResult.stop_reason`` 就填这个故障原因，否则填 ``"runtime_error"``。
+若 ``turn_reason["kind"]`` 为 ``"error"``，在 ``PlannerResult.error`` 中记录 SDK 报错。填写 ``PlannerResult.stop_reason`` 时，有桥接故障就用 ``status.json`` 中的 ``stopReason`` 值，否则填 ``"runtime_error"``。
 
 工具包接受 ``finish`` 调用后，会把结果保存在 ``boundary.finish_result`` 中。机器人是否完成任务由环境判定。若 ``boundary.execution_uncertain`` 为真，动作可能已经执行。若 ``boundary.result_delivery_failed`` 为真，或者会话的 ``status.json`` 中 ``stopReason`` 为 ``tool_transport_error`` 或 ``image_pipeline_error``，模型可能没有收到完整的工具结果。两种情况都应停止发送动作。
 
