@@ -92,8 +92,8 @@ cuRobo. Create the ``robot-robodojo`` environment:
    ./rpent-install.sh install robot-robodojo --venv .venv-robodojo
    source .venv-robodojo/bin/activate
 
-This command installs the RoboDojo simulator runtime, SAM3, and the VPP2 and
-Awomo05 client dependencies.
+This command installs the RoboDojo simulator runtime, SAM3, and the
+built-in VPP2 and Awomo05 action-model workers.
 
 .. dropdown:: Blackwell GPU installation
 
@@ -148,12 +148,12 @@ and set the resource directory:
 The download should contain ``Assets/Robots``, ``Assets/Object``,
 ``Assets/Material``, and ``Assets/Eval_Layout``.
 
-When ``ROBODOJO_ASSETS_ROOT`` is writable, simulator startup generates each
-``Assets/Robots/*/curobo.yml`` from its ``curobo_tmp.yml`` template. If the
-resource directory is mounted read-only, pre-generate each
-``Assets/Robots/*/curobo.yml`` with ``${ASSETS_PATH}`` set to the final
-read-only mount path (for example, by starting once while that path is
-writable).
+When ``ROBODOJO_ASSETS_ROOT`` is writable, simulator startup renders any
+missing or unresolved ``Assets/Robots/*/curobo.yml`` from its
+``curobo_tmp.yml`` template and keeps usable files. For a read-only mount,
+generate these files while the path is writable (for example, by starting
+the simulator once at the final mount path) so ``${ASSETS_PATH}`` expands
+to that path; otherwise the first start fails when trying to write them.
 
 Some NVIDIA resources referenced by the scene load online by default.
 For offline use or repeated resource-loading failures, see
