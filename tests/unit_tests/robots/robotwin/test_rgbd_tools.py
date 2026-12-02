@@ -19,12 +19,17 @@ from argparse import ArgumentParser
 from unittest.mock import Mock
 
 import numpy as np
+import pytest
 from PIL import Image
 
+from components.models.lingbot.client import LingBotWebSocketTransport
+from components.models.lingbot.contracts import vla_runtime_contract
 from components.models.sam3.server import Sam3Facade, Sam3Result, _encode_mask_png
 from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
+from robots.robotwin import robot_spec
 from robots.robotwin.robot_spec import get_robot_spec, get_toolkit
 from rpent.dashboard.events import NullDashboardEventSink
+from rpent.robots import runtime
 from rpent.utils.logging import init_output_dir
 
 
@@ -57,6 +62,39 @@ class _CameraEnv:
             "intrinsic_K": [[2, 0, 1], [0, 2, 1], [0, 0, 1]],
             "cam2world_gl": [[0, -1, 0, x], [1, 0, 0, 3], [0, 0, 1, 4], [0, 0, 0, 1]],
         }
+
+
+def test_dashboard_sam3_failure_precedes_lingbot_connection(tmp_path, monkeypatch):
+    spec = get_robot_spec()
+    parser = ArgumentParser()
+    spec.add_cli_args(parser, True)
+    args = parser.parse_args(
+        [
+            "--rgbd-tools",
+            "--am-endpoint",
+            "ws://127.0.0.1:8000",
+            "--sam3-endpoint",
+            "http://127.0.0.1:8114",
+        ]
+    )
+    shared_components = {
+        item["name"]
+        for item in spec.resolve_dashboard(args)["runtime_components"]
+        if item["scope"] == "shared"
+    }
+    lingbot_handshake = Mock(return_value=vla_runtime_contract())
+    monkeypatch.setattr(robot_spec, "_wait_for_tcp", Mock())
+    monkeypatch.setattr(
+        LingBotWebSocketTransport, "get_server_metadata", lingbot_handshake
+    )
+    monkeypatch.setattr(
+        runtime, "wait_for_ready", Mock(side_effect=TimeoutError("SAM3 unavailable"))
+    )
+
+    with pytest.raises(RuntimeError, match=r"\[sam3\].*SAM3 unavailable"):
+        spec.init_runtime(args, tmp_path, NullDashboardEventSink(), shared_components)
+
+    lingbot_handshake.assert_not_called()
 
 
 def test_registered_tools_use_the_recorded_camera_and_step(
