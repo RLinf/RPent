@@ -756,7 +756,7 @@ def test_codex_terminal_without_local_interrupt(
 
 
 @pytest.mark.parametrize("dashboard", [False, True], ids=["cli", "dashboard"])
-@pytest.mark.parametrize("finish_on_last", [False, True])
+@pytest.mark.parametrize("last_tool", ["inspect_scene", "finish", "python"])
 @pytest.mark.parametrize(
     "rpc_error,status,detail,expected_error",
     [
@@ -795,7 +795,7 @@ def test_tool_budget_drains_and_preserves_verdict(
     monkeypatch,
     active_codex_dashboard,
     dashboard,
-    finish_on_last,
+    last_tool,
     rpc_error,
     status,
     detail,
@@ -812,7 +812,14 @@ def test_tool_budget_drains_and_preserves_verdict(
         executed.append("inspect")
         return ToolResult(data={"observed": True})
 
+    @tool(readonly=True)
+    def python() -> ToolResult:
+        return ToolResult(
+            data={"_finish": True, "status": "success", "summary": "done"}
+        )
+
     toolkit.add_tool(inspect_scene)
+    toolkit.add_tool(python)
 
     async def stream(self):
         # Model responses alone must not exhaust the tool budget.
@@ -824,7 +831,7 @@ def test_tool_budget_drains_and_preserves_verdict(
                 ):
                     yield event
         server = FakeMcpServer.instances[0]
-        for name in ("inspect_scene", "finish" if finish_on_last else "inspect_scene"):
+        for name in ("inspect_scene", last_tool):
             args = {"status": "success", "summary": "done"} if name == "finish" else {}
             result = await execute_tool(toolkit, name, args)
             server.on_tool_result(name, args, result)
@@ -846,9 +853,12 @@ def test_tool_budget_drains_and_preserves_verdict(
         max_turns=2,
         dashboard_interaction=active_codex_dashboard if dashboard else None,
     )
+    finish_on_last = last_tool != "inspect_scene"
     assert result.stats["turns_used"] == 2
     assert executed == ["inspect"] * (1 if finish_on_last else 2)
     assert (result.finish_result is not None) == finish_on_last
+    if finish_on_last:
+        assert result.finish_result["summary"] == "done"
     assert result.error == expected_error
     if (
         rpc_error is not None
