@@ -44,6 +44,7 @@ class Model:
     def __init__(self, model_cfg: dict[str, Any]) -> None:
         self.cfg = deployment_config(model_cfg)
         self.output_root = Path(self.cfg["output_dir"]).resolve()
+        init_output_dir(self.output_root)
         self.motion = MotionPlanner(self.cfg.get("runtime_root"))
         self.worker: Thread | None = None
         self.bridge: Bridge | None = None
