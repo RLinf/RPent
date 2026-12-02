@@ -233,102 +233,18 @@ def _check_component_manifests(base: Path) -> list[route.Finding]:
     skills_repo = str(route.SKILLS_DIR.parents[1])
     if skills_repo not in sys.path:
         sys.path.insert(0, skills_repo)
-    from rpent.install.errors import InstallConfigError
-    from rpent.install.manifest import COMPONENT_ROOTS, Component, load_component
+    from rpent.install.manifest import collect_manifest_errors
 
-    findings: list[route.Finding] = []
-    components: dict[str, Component] = {}
-    seen: set[Path] = set()
-    for pattern, kind in COMPONENT_ROOTS:
-        for manifest in sorted(base.glob(pattern)):
-            if manifest.parent.name.startswith((".", "_")):
-                continue
-            resolved = manifest.resolve()
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            rel = manifest.relative_to(base).as_posix()
-            try:
-                component = load_component(manifest, kind)
-            except InstallConfigError as exc:
-                findings.append(
-                    route.Finding("major", rel, None, "robots/packaging", str(exc))
-                )
-                continue
-            if component.name in components:
-                findings.append(
-                    route.Finding(
-                        "major",
-                        rel,
-                        None,
-                        "robots/packaging",
-                        f"component {component.name!r} is declared twice",
-                    )
-                )
-                continue
-            components[component.name] = component
-
-    for component in components.values():
-        rel = component.manifest_path.relative_to(base).as_posix()
-        for field in ("requires", "env_conflicts", "imports"):
-            for other in getattr(component, field):
-                if other not in components:
-                    findings.append(
-                        route.Finding(
-                            "major",
-                            rel,
-                            None,
-                            "robots/packaging",
-                            f"{field} references unknown component {other!r}",
-                        )
-                    )
-                elif other == component.name:
-                    findings.append(
-                        route.Finding(
-                            "major",
-                            rel,
-                            None,
-                            "robots/packaging",
-                            f"{field} names the component itself",
-                        )
-                    )
-        for other in component.imports:
-            if other not in components or other == component.name:
-                continue
-            if component.kind != "robot":
-                findings.append(
-                    route.Finding(
-                        "major",
-                        rel,
-                        None,
-                        "robots/packaging",
-                        f"imports is only allowed for robot components, not {component.kind!r}",
-                    )
-                )
-            elif components[other].kind != "robot":
-                findings.append(
-                    route.Finding(
-                        "major",
-                        rel,
-                        None,
-                        "robots/packaging",
-                        f"imports {other!r} must name a robot component, not {components[other].kind!r}",
-                    )
-                )
-            elif (
-                other not in component.requires
-                and component.name not in components[other].requires
-            ):
-                findings.append(
-                    route.Finding(
-                        "major",
-                        rel,
-                        None,
-                        "robots/packaging",
-                        f"imports {other!r}, but neither component requires the other",
-                    )
-                )
-    return findings
+    return [
+        route.Finding(
+            "major",
+            manifest_path.relative_to(base).as_posix(),
+            None,
+            "robots/packaging",
+            message,
+        )
+        for manifest_path, message in collect_manifest_errors(base)
+    ]
 
 
 def check_packaging(root: Path | None = None) -> list[route.Finding]:

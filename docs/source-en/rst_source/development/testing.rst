@@ -173,8 +173,9 @@ Reference Details
 
    - **Trigger and gate**: Runs on pushes to ``main``, manual ``workflow_dispatch``,
      and PRs whose diff affects install or eval targets. PRs with affected GPU
-     targets must be non-draft and labeled ``run-ci``; documentation-only or
-     comment-only Python changes skip GPU jobs and pass without ``run-ci``.
+     targets must be non-draft and labeled ``run-ci`` (fork PRs require re-applying
+     ``run-ci`` after new pushes); documentation-only or comment-only Python
+     changes skip GPU jobs and pass without ``run-ci``.
    - **Split install and eval**: Splits work into per-component ``install`` jobs
      (0 GPU slots; concurrency-limited via ``gpu_slots.py --kind install``) and
      per-case ``eval`` jobs (``<suite>:<case>``), allocating one or more GPU slots
@@ -184,8 +185,7 @@ Reference Details
      Runtime-only code changes skip ``install`` and run ``eval`` against
      content-hashed cached virtual environments.
    - **Path-based selection**: Once labeled, RLDX runtime changes trigger only
-     ``robocasa:rldx``, shared runtime changes trigger all eval cases, and
-     documentation-only changes skip GPU runs and pass.
+     ``robocasa:rldx`` and shared runtime changes trigger all eval cases.
 
    Each selected GPU suite runs a bounded tool-coverage check (not native task
    success or environment ``terminated`` / evaluator pass), exercising every

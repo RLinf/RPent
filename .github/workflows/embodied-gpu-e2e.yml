@@ -90,6 +90,16 @@ jobs:
           echo "This pull request is a draft. Mark it ready for review before running Simulator CI."
           exit 1
 
+      - name: Require fresh 'run-ci' approval for fork pull requests
+        if: >-
+          github.event_name == 'pull_request' &&
+          (steps.targets.outputs.has_install == 'true' || steps.targets.outputs.has_eval == 'true') &&
+          github.event.pull_request.head.repo.full_name != github.repository &&
+          !(github.event.action == 'labeled' && github.event.label.name == 'run-ci')
+        run: |
+          echo "Fork pull request changed. Re-apply the 'run-ci' label after reviewing the new commit."
+          exit 1
+
   install:
     name: Install / ${{ matrix.job.component }}
     needs: select
@@ -205,8 +215,9 @@ jobs:
   cleanup:
     name: Clean up shared run venvs
     # Keep per-run venvs on failure so "Re-run failed jobs" can reuse already-built
-    # venvs under the same run_id; directories older than 12 hours are always reaped below.
-    if: always() && needs.select.outputs.has_install == 'true'
+    # venvs under the same run_id; directories older than 6 hours (or beyond the
+    # 3 newest retained runs) are reaped below to bound /dev/shm usage.
+    if: always() && needs.select.result == 'success' && needs.select.outputs.has_install == 'true'
     needs: [select, install, eval]
     runs-on: rpent-gpu
     timeout-minutes: 15
@@ -225,7 +236,17 @@ jobs:
             rm -rf "$run_venvs"
           fi
           if [[ -d "$RPENT_CI_VENVS_ROOT" ]]; then
-            find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +720 -exec rm -rf {} + || true
+            find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +360 -exec rm -rf {} + || true
+            # Cap retained failed run directories to the 3 most recent ones.
+            mapfile -t stale_runs < <(
+              find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -printf '%T@ %p\n' 2>/dev/null \
+                | sort -rn \
+                | tail -n +4 \
+                | awk '{print $2}'
+            )
+            if ((${#stale_runs[@]} > 0)); then
+              rm -rf -- "${stale_runs[@]}" || true
+            fi
           fi
 
   # Single stable status check for branch rulesets.
