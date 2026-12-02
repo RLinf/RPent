@@ -32,6 +32,8 @@ def test_tool_eval_dispatch_inference_help_and_missing_component(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    assert tool_eval_cli.main([]) == 2
+    assert "usage: rpent-tool-eval" in capsys.readouterr().out
     assert tool_eval_cli.main(["--help"]) == 0
     assert "Available tools: move_to" in capsys.readouterr().out
     assert tool_eval_cli.main(["no_such_tool"]) == 2
@@ -60,6 +62,9 @@ def test_tool_eval_dispatch_inference_help_and_missing_component(
     assert tool_eval_cli.main(["--cases", str(bundle)]) == 0
     assert calls[-1][0] == "tool-move_to" and calls[-1][3] == "rpent-tool-eval move_to"
 
+    assert tool_eval_cli.main(["--cases", str(tmp_path / "missing.json")]) == 2
+    assert "cases file not found" in capsys.readouterr().err
+
     # Core-only wheel degrades cleanly on --help and reports missing component on run.
     real_import = builtins.__import__
 
@@ -69,6 +74,8 @@ def test_tool_eval_dispatch_inference_help_and_missing_component(
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", no_components)
+    assert tool_eval_cli.main([]) == 2
+    assert "./rpent-install.sh install tool-<name>" in capsys.readouterr().out
     assert tool_eval_cli.main(["--help"]) == 0
     assert "./rpent-install.sh install tool-<name>" in capsys.readouterr().out
 

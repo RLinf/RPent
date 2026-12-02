@@ -229,6 +229,7 @@ def test_move_path_sampling_and_measured_feedback(motion, substeps, indices):
     arrived = primitive.move_to(arm="left", xyz=[0.1, 0.2, 0.9], substeps=substeps).data
     assert arrived["reached"] is True and arrived["move_status"] == "reached"
     assert arrived["final_dist_m"] == pytest.approx(0.0)
+    assert arrived["orientation_error_rad"] == pytest.approx(0.0)
 
 
 def test_move_to_cancellation_feedback_error_and_replay(motion):
@@ -285,6 +286,53 @@ def test_move_to_cancellation_feedback_error_and_replay(motion):
         replay_robodojo_actions(
             _ReplayEnv(), [{"format": "libero.action", "data": [0.0] * 7}]
         )
+
+    # Standalone bind_adapter (used by rpent-tool-eval) steps joint updates directly.
+    from components.tools.move_to import MoveRequest, run_move_to
+    from robots.robodojo.tool_spec import ROBODOJO_MOVE_TO_SPEC
+
+    env.get_motion_state = orig_get_motion_state
+    env.pose = [0.1, 0.2, 0.9, 1.0, 0.0, 0.0, 0.0]
+    sa_adapter = ROBODOJO_MOVE_TO_SPEC.bind_adapter(env=env)
+    sa_ok = run_move_to(
+        ROBODOJO_MOVE_TO_SPEC,
+        sa_adapter,
+        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", gripper=0.5, substeps=2),
+    )
+    assert sa_ok.reached is True and sa_ok.steps_used == 2
+
+    # Truncation mid-path stops early; already-terminal episode executes 0 actions.
+    env.pose = [0.1, 0.2, 0.8, 1.0, 0.0, 0.0, 0.0]
+    env.step_limit = env.step_count + 1
+    sa_trunc = run_move_to(
+        ROBODOJO_MOVE_TO_SPEC,
+        sa_adapter,
+        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=3),
+    )
+    assert sa_trunc.status == "episode_ended" and sa_trunc.steps_used == 1
+    sa_zero = run_move_to(
+        ROBODOJO_MOVE_TO_SPEC,
+        sa_adapter,
+        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=3),
+    )
+    assert sa_zero.status == "episode_ended" and sa_zero.steps_used == 0
+
+    # Unexecuted native action (executed_actions == 0) stops as runtime failure.
+    env.step_limit = env.step_count + 5
+    orig_step_joint = env.step_joint_update
+    env.step_joint_update = lambda **kw: {
+        **orig_step_joint(**kw),
+        "executed_actions": 0,
+    }
+    sa_fail = run_move_to(
+        ROBODOJO_MOVE_TO_SPEC,
+        sa_adapter,
+        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=2),
+    )
+    assert (
+        sa_fail.status == "not_reached"
+        and sa_fail.error == "Native action was not executed"
+    )
 
 
 def test_planning_failure_does_not_execute_or_change_orientation(motion):

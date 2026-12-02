@@ -748,6 +748,7 @@ def test_robotwin_move_to_via_primitives():
     assert (
         ok["reached"] is True
         and ok["move_status"] == "reached"
+        and ok["orientation_error_rad"] == pytest.approx(0.0)
         and prim.native_actions == 4
     )
     assert all(a[6] == pytest.approx(0.4) for a in actions)
@@ -789,3 +790,49 @@ def test_robotwin_move_to_via_primitives():
     with pytest.raises(ToolCancelled):
         cancel_prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6], substeps=4)
     assert len(cancel_actions) == 4 and cancel_prim.native_actions == 4
+
+    # Standalone bind_adapter (used by rpent-tool-eval) steps qpos directly.
+    from components.tools.move_to import MoveRequest, run_move_to
+    from robots.robotwin.tool_spec import ROBOTWIN_MOVE_TO_SPEC
+
+    sa_env, sa_actions = _env()
+    sa_ok = run_move_to(
+        ROBOTWIN_MOVE_TO_SPEC,
+        ROBOTWIN_MOVE_TO_SPEC.bind_adapter(env=sa_env),
+        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", gripper=0.3, substeps=3),
+    )
+    assert sa_ok.reached is True and len(sa_actions) == 3
+    assert all(a[6] == pytest.approx(0.3) for a in sa_actions)
+
+    sa_end_env, sa_end_actions = _env(pose_bias=0.05, terminate_after=1)
+    sa_end_adapter = ROBOTWIN_MOVE_TO_SPEC.bind_adapter(env=sa_end_env)
+    sa_ended = run_move_to(
+        ROBOTWIN_MOVE_TO_SPEC,
+        sa_end_adapter,
+        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", substeps=3),
+    )
+    assert sa_ended.status == "episode_ended" and len(sa_end_actions) == 1
+    sa_terminal = run_move_to(
+        ROBOTWIN_MOVE_TO_SPEC,
+        sa_end_adapter,
+        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", substeps=2),
+    )
+    assert sa_terminal.status == "episode_ended" and sa_terminal.steps_used == 0
+
+    fb_env, _ = _env()
+    orig_step = fb_env.step.side_effect
+
+    def _drop_pose_on_step(action, *, action_type):
+        res = orig_step(action, action_type=action_type)
+        fb_env.last_info["robot_state"].pop("left_eef_pose", None)
+        return res
+
+    fb_env.step.side_effect = _drop_pose_on_step
+    fb_res = (
+        RoboTwinPrimitives(
+            env=fb_env, model=Mock(), seed=0, check_cancelled=lambda: None
+        )
+        .move_to(arm="left", xyz=[0.2, -0.1, 0.6], quat=[1, 0, 0, 0], substeps=1)
+        .data
+    )
+    assert fb_res["reached"] is False and "left_eef_pose" in fb_res["feedback_error"]

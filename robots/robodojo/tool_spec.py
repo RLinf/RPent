@@ -96,21 +96,29 @@ class RoboDojoPlannedAdapter:
         executed = 0
         episode_ended = bool(self._env.episode_ended)
         episode_status: dict[str, Any] | None = None
+        stop_reason: str | None = None
+        error: str | None = None
         for update in updates:
             if episode_ended:
                 break
             self._check_cancelled()
             result = self._env.step_joint_update(**update)
-            executed += int(result["executed_actions"])
+            count = int(result["executed_actions"])
+            executed += count
             episode_status = result["episode_status"]
             episode_ended = bool(result["terminated"] or result["truncated"])
             if episode_ended:
+                break
+            if count != 1:
+                stop_reason, error = "runtime_failure", "Native action was not executed"
                 break
         return {
             "requested_steps": len(updates),
             "executed_steps": executed,
             "episode_ended": episode_ended,
             "episode_status": episode_status,
+            "stop_reason": stop_reason,
+            "error": error,
         }
 
     def check_cancelled(self) -> None:

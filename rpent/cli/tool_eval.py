@@ -74,19 +74,21 @@ def _print_top_help(available: tuple[str, ...]) -> int:
     return 0
 
 
-def _infer_tool_from_cases(argv: Sequence[str]) -> str | None:
-    """Infer the tool name from ``--cases <bundle.json>`` when present."""
+def _infer_tool_from_cases(argv: Sequence[str]) -> tuple[str | None, Path | None]:
+    """Infer ``(tool_name, missing_cases_path)`` from ``--cases <bundle.json>``."""
     probe = argparse.ArgumentParser(add_help=False)
     probe.add_argument("--cases", type=Path, default=None)
     known, _ = probe.parse_known_args(list(argv))
-    if known.cases is None or not known.cases.is_file():
-        return None
+    if known.cases is None:
+        return None, None
+    if not known.cases.is_file():
+        return None, known.cases
     try:
         raw = json.loads(known.cases.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
+        return None, None
     tool_name = raw.get("tool_name") if isinstance(raw, dict) else None
-    return tool_name if isinstance(tool_name, str) and tool_name else None
+    return (tool_name if isinstance(tool_name, str) and tool_name else None), None
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -96,12 +98,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if not args or args[0] in {"-h", "--help"}:
         if available is None:
-            return _print_uninstalled_help()
-        _print_top_help(available)
+            _print_uninstalled_help()
+        else:
+            _print_top_help(available)
         return 0 if args else 2
 
     if args[0].startswith("-"):
-        inferred = _infer_tool_from_cases(args)
+        inferred, missing_cases = _infer_tool_from_cases(args)
+        if missing_cases is not None:
+            print(
+                f"rpent-tool-eval: cases file not found: {missing_cases}",
+                file=sys.stderr,
+            )
+            return 2
         if inferred is None:
             print(
                 "rpent-tool-eval: expected a tool name (e.g. `rpent-tool-eval move_to --cases ...`) "

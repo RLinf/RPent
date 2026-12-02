@@ -120,6 +120,7 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
         return {
             "robot": self.robot_name,
             "mode": self.spec.mode,
+            "orientation_mode": self.spec.orientation_mode,
             "frame_id": self.spec.frame_id,
             "arms": list(self.spec.arms),
             "pos_tol_m": self.spec.pos_tol_m,
@@ -461,6 +462,20 @@ def main(
         raise ValueError(
             f"robot {robot_name!r} move_to spec does not declare replay_actions"
         )
+    if vars(args).get("env_endpoint") is not None:
+        if move_to_spec.respawn_env_per_case:
+            raise ValueError(
+                f"--env-endpoint is not supported for {robot_name!r} replay evaluation "
+                "because each case requires respawning a fresh environment process"
+            )
+        active_episodes = {
+            case.episode_id for case in bundle.cases if case.episode_id is not None
+        }
+        if len(active_episodes) > 1:
+            raise ValueError(
+                "--env-endpoint cannot be used with a multi-episode replay bundle "
+                f"({len(active_episodes)} episodes); let rpent-tool-eval spawn each episode env"
+            )
 
     if args.output is not None:
         log_dir = args.output.parent

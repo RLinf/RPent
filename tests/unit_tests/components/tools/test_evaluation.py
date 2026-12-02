@@ -72,17 +72,20 @@ class _DummyEvaluator(ToolEvaluator[_DummyCase, float]):
 
 def test_tool_evaluator_aggregates_metrics_tags_exceptions_and_saves(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    import io
+    import sys
+
     evaluator = _DummyEvaluator()
     out = tmp_path / "reports" / "dummy.json"
-    report = evaluator.evaluate(
-        [
-            _DummyCase("ok_1", 0.02, tags={"bucket": "a"}),
-            _DummyCase("fail_1", 0.25, tags={"bucket": "b"}),
-            _DummyCase("boom", 0.0, crash=True, tags={"bucket": "b"}),
-        ],
-        output_path=out,
-    )
+    cases = [
+        _DummyCase("ok_1", 0.02, tags={"bucket": "a"}),
+        _DummyCase("fail_1", 0.25, tags={"bucket": "b"}),
+        _DummyCase("boom", 0.0, crash=True, tags={"bucket": "b"}),
+    ]
+    report = evaluator.evaluate(cases, output_path=out, progress=True)
 
     assert report.total == 3 and report.succeeded == 1 and report.failed == 2
     assert report.failure_breakdown == {"exception:RuntimeError": 1, "too_large": 1}
@@ -91,6 +94,22 @@ def test_tool_evaluator_aggregates_metrics_tags_exceptions_and_saves(
     assert report.by_tag["bucket"]["b"]["success_rate"] == pytest.approx(0.0)
     assert evaluator.teardowns == ["ok_1", "fail_1", "boom"]
     assert len(json.loads(out.read_text(encoding="utf-8"))["cases"]) == 3
+    err_log = capsys.readouterr().err
+    assert "ok_1 PASS" in err_log and "fail_1 FAIL:too_large" in err_log
+
+    class _FakeTTY(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    tty = _FakeTTY()
+    monkeypatch.setattr(sys, "stderr", tty)
+    evaluator.evaluate(cases[:2], progress=True)
+    tty_text = tty.getvalue()
+    assert (
+        "FAIL fail_1" in tty_text
+        and "2/2 (100%)" in tty_text
+        and tty_text.endswith("\n")
+    )
 
 
 class _FakeLiberoEnv:
@@ -430,3 +449,52 @@ def test_eval_cli_replay_bundle_infers_robot_and_manages_daemons(
 
     with pytest.raises(ValueError, match="does not match replay bundle robot"):
         eval_main(["--robot", "robotwin", "--cases", str(bundle_path)])
+
+    with pytest.raises(ValueError, match="multi-episode"):
+        eval_main(
+            [
+                "--cases",
+                str(bundle_path),
+                "--env-endpoint",
+                "http://127.0.0.1:9999",
+            ]
+        )
+
+    rc_bundle = tmp_path / "rc_bundle.json"
+    rc_bundle.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "tool_name": "move_to",
+                "robot": "robocasa",
+                "episodes": {
+                    "ep_1": {
+                        "env_config": {
+                            "task_name": "OpenDrawer",
+                            "split": "target",
+                            "seed": 0,
+                        },
+                        "actions": [],
+                    }
+                },
+                "cases": [
+                    {
+                        "case_id": "rc1",
+                        "episode_id": "ep_1",
+                        "tool_args": {"xyz": [0.1, 0.0, 0.85]},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("rpent.robots.get_robot_spec", get_robot_spec)
+    with pytest.raises(ValueError, match="respawning a fresh environment"):
+        eval_main(
+            [
+                "--cases",
+                str(rc_bundle),
+                "--env-endpoint",
+                "http://127.0.0.1:9999",
+            ]
+        )

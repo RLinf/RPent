@@ -96,3 +96,24 @@ def test_robocasa_move_to_jacobian_hold_and_replay() -> None:
         replay_robocasa_actions(
             replay_env, [{"format": "libero.action", "data": [0.0] * 7}]
         )
+
+    # Standalone bind_adapter (used by rpent-tool-eval) calibrates and caches internally.
+    from components.tools.move_to import MoveRequest, run_move_to
+    from robots.robocasa.tool_spec import ROBOCASA_MOVE_TO_SPEC
+
+    sa_env = _FakeRoboCasaEnv(rot_z_90=True)
+    sa_adapter = ROBOCASA_MOVE_TO_SPEC.bind_adapter(env=sa_env)
+    sa_out = run_move_to(
+        ROBOCASA_MOVE_TO_SPEC,
+        sa_adapter,
+        MoveRequest(xyz=[0.08, -0.06, 0.84], gripper="hold", max_steps=40),
+    )
+    assert sa_out.reached is True and sa_env.actions[9][2] < 0.0
+    steps_after_first = len(sa_env.actions)
+    sa_out2 = run_move_to(
+        ROBOCASA_MOVE_TO_SPEC,
+        sa_adapter,
+        MoveRequest(xyz=[0.10, -0.06, 0.84], gripper=-1.0, max_steps=10),
+    )
+    assert sa_out2.reached is True
+    assert len(sa_env.actions) - steps_after_first == sa_out2.steps_used

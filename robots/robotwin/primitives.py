@@ -406,23 +406,26 @@ class RoboTwinPrimitives:
         execution = outcome.diagnostics["execution"]
         executed = outcome.steps_used
         status = execution["episode_status"]
-        return ToolResult(
-            data={
-                **execution,
-                **self._completion(
-                    requested=int(execution["requested_actions"]),
-                    executed=executed,
-                    status=status,
-                ),
-                "success": True,
-                "reached": outcome.reached,
-                "move_status": outcome.status,
-                "plan_status": outcome.diagnostics["plan_status"],
-                "waypoints": outcome.waypoints,
-                "final_eef_xyz": outcome.final_xyz,
-                "final_dist_m": outcome.position_error_m,
-            }
-        )
+        data: dict[str, Any] = {
+            **execution,
+            **self._completion(
+                requested=int(execution["requested_actions"]),
+                executed=executed,
+                status=status,
+            ),
+            "success": True,
+            "reached": outcome.reached,
+            "move_status": outcome.status,
+            "plan_status": outcome.diagnostics["plan_status"],
+            "waypoints": outcome.waypoints,
+            "final_eef_xyz": outcome.final_xyz,
+            "final_dist_m": outcome.position_error_m,
+        }
+        if outcome.orientation_error_rad is not None:
+            data["orientation_error_rad"] = outcome.orientation_error_rad
+        if "feedback_error" in outcome.diagnostics:
+            data["feedback_error"] = outcome.diagnostics["feedback_error"]
+        return ToolResult(data=data)
 
     @tool
     def rotate_wrist(

@@ -216,6 +216,26 @@ def test_servo_converges_and_reports_unfinished_outcomes() -> None:
         0.02, abs=1e-9
     )
 
+    with pytest.raises(ValueError, match="target_yaw is not supported"):
+        run_move_to(
+            MoveToSpec(mode="servo", orientation_mode="none"),
+            _FakeServoAdapter(),
+            MoveRequest(xyz=[0.0, 0.0, 0.0], target_yaw=0.2),
+        )
+    with pytest.raises(ValueError, match="quat_wxyz is not supported"):
+        run_move_to(
+            spec,
+            _FakeServoAdapter(),
+            MoveRequest(xyz=[0.0, 0.0, 0.0], quat_wxyz=[1.0, 0.0, 0.0, 0.0]),
+        )
+    for bad_req in (
+        MoveRequest(xyz=[0.0, 0.0, 0.0], max_steps=-1),
+        MoveRequest(xyz=[0.0, 0.0, 0.0], step_clip_m=-0.01),
+        MoveRequest(xyz=[0.0, 0.0, 0.0], action_scale=0.0),
+    ):
+        with pytest.raises(ValueError):
+            run_move_to(spec, _FakeServoAdapter(), bad_req)
+
 
 def test_planned_executes_downsampled_path_and_handles_failures() -> None:
     spec = MoveToSpec(

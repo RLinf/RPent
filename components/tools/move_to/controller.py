@@ -87,19 +87,27 @@ def _run_servo(
         "yaw_tol",
     )
     target = _normalize_xyz(request.xyz)
-    max_steps = spec.max_steps if request.max_steps is None else int(request.max_steps)
-    step_clip = (
-        spec.step_clip_m if request.step_clip_m is None else float(request.step_clip_m)
+    raw_max_steps = spec.max_steps if request.max_steps is None else request.max_steps
+    if (
+        isinstance(raw_max_steps, bool)
+        or int(raw_max_steps) != raw_max_steps
+        or raw_max_steps < 0
+    ):
+        raise ValueError(f"max_steps must be non-negative, got {raw_max_steps!r}")
+    max_steps = int(raw_max_steps)
+    step_clip = _validate_positive_finite(
+        spec.step_clip_m if request.step_clip_m is None else request.step_clip_m,
+        "step_clip_m",
     )
-    yaw_step_clip = (
+    yaw_step_clip = _validate_positive_finite(
         spec.yaw_step_clip_rad
         if request.yaw_step_clip_rad is None
-        else float(request.yaw_step_clip_rad)
+        else request.yaw_step_clip_rad,
+        "yaw_step_clip_rad",
     )
-    action_scale = (
-        spec.action_scale
-        if request.action_scale is None
-        else float(request.action_scale)
+    action_scale = _validate_positive_finite(
+        spec.action_scale if request.action_scale is None else request.action_scale,
+        "action_scale",
     )
     control_yaw = request.target_yaw is not None
 
@@ -329,6 +337,14 @@ def run_move_to(
     request: MoveRequest,
 ) -> MoveOutcome:
     """Execute a ``move_to`` request using the controller selected by ``spec.mode``."""
+    if request.target_yaw is not None and spec.orientation_mode != "yaw":
+        raise ValueError(
+            f"target_yaw is not supported when orientation_mode={spec.orientation_mode!r}"
+        )
+    if request.quat_wxyz is not None and spec.orientation_mode != "quat":
+        raise ValueError(
+            f"quat_wxyz is not supported when orientation_mode={spec.orientation_mode!r}"
+        )
     if spec.mode == "servo":
         return _run_servo(spec, cast(ServoMotionAdapter, adapter), request)
     if spec.mode == "planned":

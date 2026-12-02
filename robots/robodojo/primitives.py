@@ -423,6 +423,8 @@ class RoboDojoPrimitives:
             )
         elif "feedback_error" in outcome.diagnostics:
             result["feedback_error"] = outcome.diagnostics["feedback_error"]
+        if outcome.orientation_error_rad is not None:
+            result["orientation_error_rad"] = outcome.orientation_error_rad
         return ToolResult(
             data=result, execution_uncertain=result.get("execution_uncertain") is True
         )

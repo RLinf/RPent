@@ -280,6 +280,7 @@ def test_shared_tool_evaluation_module_boundaries(tmp_path):
         "import robots.alpha\n",
     )
     _write(tmp_path, "rpent/other.py", "import components.tools.evaluation\n")
+    _write(tmp_path, "rpent/cli/tool_eval.py", "import components.tools.t1.eval\n")
     _write(
         tmp_path,
         "components/models/m1/server.py",

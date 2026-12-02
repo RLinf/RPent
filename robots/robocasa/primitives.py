@@ -159,19 +159,6 @@ class RoboCasaPrimitives:
         if self._recording:
             self.record_frame()
 
-    def _calibrate_pos_jacobian(self, gripper=-1.0):
-        """Probe 3 unit arm-xyz actions, measure world dpos -> 3x3 jacobian J s.t.
-        world_dpos ~= J @ action_xyz. move_to inverts J to map desired world delta."""
-        from robots.robocasa.tool_spec import calibrate_pos_jacobian
-
-        self._pos_jac = calibrate_pos_jacobian(
-            self.env,
-            gripper=float(gripper),
-            check_cancelled=self._check_cancelled or (lambda: None),
-            step_env=self._step_and_record,
-        )
-        return self._pos_jac
-
     @tool
     def move_to(
         self,

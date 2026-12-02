@@ -85,11 +85,12 @@ class RoboTwinPlannedAdapter:
 
     def _step_qpos_updates(self, updates: list[dict[str, Any]]) -> dict[str, Any]:
         """Apply sequential 14-D qpos updates directly on the environment until done."""
-        if self._env.terminated or self._env.truncated:
-            raise RuntimeError("RoboTwin common episode is terminal; reset is required")
         executed = 0
         episode_status: dict[str, Any] | None = None
         for update in updates:
+            if self._env.terminated or self._env.truncated:
+                break
+            self._check_cancelled()
             state = self._env.last_info["robot_state"]
             action = np.asarray(state["qpos_target14"], dtype=np.float64).copy()
             offset = 0 if update["arm"] == "left" else 7
