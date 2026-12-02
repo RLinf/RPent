@@ -914,6 +914,23 @@ def test_install_forwards_github_mirror_env_and_strips_bootstrap_safepath(
 
 
 @pytest.mark.parametrize("bad_mirror", ["gh-proxy.com", "/", "/https://github.com/"])
-def test_github_mirror_rejects_invalid_url_prefix(bad_mirror):
+def test_github_mirror_rejects_invalid_url_prefix(bad_mirror, tmp_path):
     with pytest.raises(installer.InstallConfigError, match=r"http\(s\)://<host>"):
         installer._resolve_github_mirror(bad_mirror, False, {})
+
+    repo = _write_repo(tmp_path / "repo")
+    venv = tmp_path / ".venv-keep"
+    _fake_venv(venv)
+    marker = venv / "keep.txt"
+    marker.write_text("intact", encoding="utf-8")
+
+    with pytest.raises(installer.InstallConfigError, match=r"http\(s\)://<host>"):
+        installer.install(
+            ["infra-a"],
+            root=repo,
+            venv=venv,
+            force=True,
+            github_mirror=bad_mirror,
+            verbose=False,
+        )
+    assert marker.read_text(encoding="utf-8") == "intact"
