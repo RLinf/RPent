@@ -1870,3 +1870,53 @@ def test_interrupted_tool_arguments_are_retained_without_execution(
     assert call.arguments.data == '{ "position":'
     assert call.arguments.completeness == "partial"
     assert call.status == "not_executed" and toolkit.calls == []
+
+
+def test_openai_chat_attaches_tool_images_via_tool_return_content(
+    tmp_path, monkeypatch
+):
+    from pydantic_ai.models.openai import OpenAIChatModel
+
+    toolkit = capturing_toolkit(tmp_path)
+    histories = []
+
+    async def stream(messages, info):
+        histories.append(copy.deepcopy(messages))
+        if len(histories) == 1:
+            yield tool("observe", index=1)
+        else:
+            yield finish()
+
+    fake_model = FunctionModel(stream_function=stream)
+    builtin_isinstance = isinstance
+    monkeypatch.setattr(
+        "rpent.planner.api_loop.isinstance",
+        lambda obj, cls: (
+            True
+            if (obj is fake_model and cls is OpenAIChatModel)
+            else builtin_isinstance(obj, cls)
+        ),
+        raising=False,
+    )
+    result, _, _ = solve(tmp_path, fake_model, toolkit, no_images=False)
+    assert result.error is None
+    returns = [
+        part
+        for message in histories[1]
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+    ]
+    assert returns and all(
+        not isinstance(item, BinaryContent) for item in returns[0].content
+    )
+    user_images = [
+        item
+        for message in histories[1]
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, UserPromptPart) and not isinstance(part.content, str)
+        for item in part.content
+        if isinstance(item, BinaryContent)
+    ]
+    assert len(user_images) == 1

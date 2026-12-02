@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""User prompt section bodies for a concrete LIBERO evaluation cell."""
+"""User prompt section bodies for a concrete LIBERO cell."""
 
 from __future__ import annotations
 
@@ -23,18 +23,18 @@ CELL = """- suite:      {{suite}}
 - audit:      {{output_dir}}/{{recipe_tag}}.json
 - recipe:     {{output_dir}}/{{recipe_tag}}_recipe.jsonl"""
 
+MODE = """Inspect `agentview_high.png` returned by `view_env_state`, check
+`state.robot0_eef_pos[2]` for the scene z-frame, and localize task entities with
+`back_project` or `segment` before motion."""
 
-MODE = """Inspect `agentview_high.png` returned by `view_env_state`, then use
-`back_project` or `segment` to localize objects before motion."""
+GEOMETRY_MODE = """Identify targets in `agentview_high.png`, check
+`state.robot0_eef_pos[2]` for the scene z-frame, use accepted `geometry`
+measurements for motion, and localize missing quantities with `back_project` or
+`segment`."""
 
-GEOMETRY_MODE = """Identify the target in the recorded agentview image. Use accepted
-`geometry` measurements for motion and localize missing quantities with
-`back_project` or `segment`."""
-
-
-BEGIN = """Call `view_env_state({"step": 0})` and inspect `task_language` and
-`agentview_high.png`. Read matching memory for the current task and scene, then
-localize, plan, and execute."""
+BEGIN = """Call `view_env_state({"step": 0})` and inspect `task_language`,
+`state.robot0_eef_pos[2]`, and `agentview_high.png`. Read matching memory for
+the current task and scene, then localize, plan, and execute."""
 
 WAM_MEMORY = "Local memory directory: {{memory_dir}}."
 

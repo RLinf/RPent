@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Minimal RoboCasa exploration additions to the shared planner workflow."""
+"""RoboCasa PandaOmron exploration additions to the shared planner workflow."""
 
 from __future__ import annotations
 
@@ -20,24 +20,35 @@ from robots.robocasa.prompts import evaluate as evaluate_parts
 from rpent.prompt import explore
 from rpent.prompt.utils import PromptNode
 
-INITIALIZATION = """Start with `view_env_state(step=0)` and inspect the camera images.
-Read relevant memory under `{{memory_dir}}` and notes under `{{memory_inbox}}/wip/`."""
+INITIALIZATION = """Start with `view_env_state(step=0)` and inspect `task_language`,
+`task_progress`, and the three camera views. Use `list_dir` on
+`{{memory_dir}}/task-specific/`, `{{memory_dir}}/task-family/`, and
+`{{memory_dir}}/global/` (skipping missing directories) plus
+`{{memory_inbox}}/wip/` to read relevant priors and handoff notes; never browse
+other paths under `{{memory_dir}}/_internal/`."""
 
 RECOVERY = (
     evaluate_parts.RECOVERY
     + "\n\n"
     + """Session {{session_number}}/{{session_max}} (attempt budget:
-{{explore_attempts_per_session}}). Before reset, archive failed attempts under
-`{{output_dir}}/` and append a note to `{{memory_inbox}}/wip/notes.md`."""
+{{explore_attempts_per_session}}). Before `reset`, write
+`{{output_dir}}/attempts/attempt_<N>_failed.json` and append a concise handoff
+note to `{{memory_inbox}}/wip/notes.md`. An unsolved `finish` is refused while
+attempts remain."""
 )
 
 SUCCESS = (
     evaluate_parts.SUCCESS
-    + " Write task-family or global memory proposals under `{{memory_inbox}}/` "
+    + " On native `state.success == true`, save `{{output_dir}}/{{recipe_tag}}.json` "
+    "and write task-family or global memory proposals under `{{memory_inbox}}/` "
     "(suite: robocasa, regime: {{split}}, task_id: {{task_name}}, seed: {{seed}})."
 )
 
-USER_MODE = "Exploration mode: solve the task, archive failed attempts before reset, save audit and proposals, then call `finish`."
+USER_MODE = (
+    "Exploration mode (`{{explore_attempts_per_session}}` attempts): archive "
+    "failed attempts before `reset`, and on `state.success == true` save the "
+    "audit and inbox proposals before calling `finish`."
+)
 
 
 def system_prompt() -> dict[str, PromptNode]:

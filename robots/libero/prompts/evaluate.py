@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Minimal LIBERO evaluation additions to the shared planner workflow."""
+"""LIBERO Franka robot-specific additions to the shared planner workflow."""
 
 from __future__ import annotations
 
@@ -21,23 +21,140 @@ from collections.abc import Mapping
 from rpent.prompt import evaluate as shared_evaluate
 from rpent.prompt.utils import PromptNode
 
-ROLE = "Control the LIBERO Franka arm to satisfy `task_language`."
-RUNTIME = "Use only curated references under `{{memory_dir}}`."
-INITIALIZATION = """Start with `view_env_state(step=0)` and inspect `agentview_high.png`.
-Read `{{memory_dir}}/MEMORY.md` and matching memory under `{{memory_dir}}` when present."""
-PERCEPTION = "Locate targets in `agentview_high.png` and measure 3D coordinates with `back_project` or `segment`."
-GEOMETRY_PERCEPTION = "Use accepted `geometry` measurements for motion and localize missing quantities with `back_project` or `segment`."
-ACTION = """Use `pi0_pick` for grasps, `pi0_doubled` for non-pick contact skills (short chunks; re-observe after each call),
-and geometric primitives for measured moves, staging, or corrections."""
-WAM_GUIDANCE = "Use `wam_act` for one chunk and inspect the new state and images."
-RECOVERY = (
-    "Track remaining step budget; re-localize after failed grasps or displaced objects."
+ROLE = (
+    "Control the single-arm LIBERO Franka Panda in perception-isolated mode "
+    "(`state` exposes proprioception and `object_names` without object "
+    "coordinates) to satisfy `task_language`."
 )
+
+RUNTIME = (
+    "Use only curated references under `{{memory_dir}}`; never read BDDL or "
+    "init files or `_internal/`."
+)
+
+INITIALIZATION = """Start with `view_env_state(step=0)` (`step=-1` selects the latest step) and
+inspect `task_language`, `state.robot0_eef_pos[2]`, and `agentview_high.png`.
+Read `{{memory_dir}}/task-specific/{{reference_tag}}.json` and
+`{{memory_dir}}/task-specific/{{reference_tag}}_recipe.jsonl` when present, plus
+`{{memory_dir}}/MEMORY.md` and matching leaves under `{{memory_dir}}/task-family/`
+and `{{memory_dir}}/global/` (`list_dir` to find relevant object/fixture skills).
+In `*_swap` suites, seed-0 coordinates are stale and old recipes may contain
+resets: reuse only target descriptions and working prompts, never coordinates."""
+
+_PERCEPTION_FRAME_AND_CAMERAS = """Check `state.robot0_eef_pos[2]` at `step=0` to identify the scene's table
+z-frame before computing any z target (`table_z` sits ~0.25 m below `eef_home_z`):
+- `≈ 0.26`: low `object` table (`table_z ≈ 0.0`)
+- `≈ 0.68`: `living_room` table (`table_z ≈ 0.43`, OSC stalls below `0.44`)
+- `≈ 1.17`: `kitchen` table (`table_z ≈ 0.90`, OSC stalls below `0.91`; typical
+  `pre_pos_z ≈ 1.05`, `carry_z ≈ 1.10-1.15`, `release_z ≈ 1.01`)
+Robot frame is egocentric: `+y` is robot-LEFT (`agentview` image-RIGHT).
+
+Two-camera rule: `agentview_high.png` (1024x1024; never `agentview_policy.png`
+for pixels) is semantic authority for identity, spatial relations (`_1/_2` names
+do not distinguish duplicates), destination surfaces (plate vs stove burner vs
+cabinet/drawer vs basket), and swapped fixtures (`*_swap` also relocates stove,
+cabinet, and wine rack — localize placement surfaces visually). `wrist_high.png`
+refines local `xy/z` only within `~3-5 cm` of the `agentview` anchor (reject
+larger jumps as look-alikes), except for `basket`/cavity where wrist confirms
+the open interior center."""
+
+STANDARD_TOOLS = """Sample 3-8 interior top-surface pixels in `agentview_high.png` with
+`back_project({"row": ROW, "col": COL, "step": NN})` (1024x1024 default; pass
+`"resolution": "low"` only for 256x256) and take the median `world_xyz`.
+For SAM3 `segment({"prompt": "the black bowl on the cookies box", "camera": "agentview"})`
+(or `"point": [ROW, COL]`; `prompt` and `point` are mutually exclusive), use
+plain color+shape+relation phrases rather than internal/brand tokens (`akita`,
+`alphabet_soup`), and verify the returned overlay image before moving."""
+
+GENERIC_TOOLS = """Sample 3-8 interior pixels on `agentview_high.png` or `wrist_high.png` with
+`back_project({"camera": "agentview", "step": 0, "selection": {"image_shape": [1024, 1024], "points_rc": [[200, 240]]}})`
+(or `box_rc` `[top, left, bottom, right]`) and take the median valid
+`samples_xyz`. For SAM3 `segment({"camera": "agentview", "step": 0, "point": [200, 240], "image_shape": [1024, 1024]})`
+(or `"prompt"` with color+shape+relation phrases rather than internal/brand
+tokens), verify the returned overlay image before moving."""
+
+GEOMETRY_TOOL = """For `geometry`, give `query`, `camera`, and `step`, e.g.
+`geometry({"query": "blue cup left of the plate", "camera": "agentview", "step": 0, "required_geometry": ["rim_center", "height"]})`.
+Use accepted `geometry` measurements (`fit_accepted=true`) for motion and
+localize only missing quantities with `back_project` or `segment`; on
+`insufficient_evidence`, retry `geometry` only after a task action changes the
+view."""
+
+ACTION = """- Gripper sign: in `move_to` and `set_gripper`, `gripper=+1` closes/holds and
+  `gripper=-1` opens. Hold `gripper=+1` throughout every carry. `move_pose`
+  defaults `gripper` to `-1` (open) when omitted — always pass `"gripper": 1`
+  while holding an object.
+- Grasp vs transport: `pi0_pick` is for the grasp only (use a short grasp prompt
+  and `max_chunks <= 8-20`, `lift_thresh=0.05` or `0.08` for tall bottles; never
+  let Pi0 run its trained base-task placement). Confirm lift via `wrist_high.png`
+  and `state.robot0_gripper_qpos` (`~0.01-0.05` gap = holding; `~0.0` = air),
+  lock grip with `set_gripper(gripper=1)` (`steps <= 5` for cans, `8-12`
+  otherwise), then script carry, `release`, and open-gripper vertical retreat.
+- Rim-hollow objects (bowls, mugs, cups): back-projection/SAM3 gives the hollow
+  center; offset pre-position `eef_y ≈ object_y + 0.045` for a rim grasp and
+  measure the held-object offset in `wrist_high.png` before placing.
+- Contact skills & workspace limits: use `pi0_doubled` for drawer/door
+  open-close and insertions, or `pi0_pick(..., lift_thresh=999, gripper_closed_thresh=0)`
+  for knob/contact actuation. Keep every single-step `move_to` within
+  `x, y in [-0.30, +0.30]` (split longer carries at safe `carry_z` with
+  `step_clip <= 0.020`, `0.012-0.015` for cans/bottles) to avoid OSC IK branch
+  flips."""
+
+WAM_GUIDANCE = """Use `wam_act` for one bounded chunk (`max_chunks <= 4`, omit `prompt` for the
+native task or pass a short grounded subtask when recovering) and inspect the
+new state and images. For scripted moves, localize with `back_project` or
+`segment`; `gripper=+1` closes/holds and `-1` opens."""
+
+RECOVERY = """Treat `move_to` `log.result.final_dist_m > 0.02` as a stall: retreat to safe
+clearance before issuing `set_gripper`, and switch to `move_pose` (co-varying
+`xyz + pitch + yaw`) when `move_to` walls on deep cabinet, drawer, or microwave
+reaches. If `pi0_pick` misses, walk the prompt ladder (`"pick up the <object>"`
+-> `task_language` -> spatial qualifier -> re-stage pre-position by `~5 cm`)
+after re-localizing. If a clean placement does not fire `terminated`, re-check
+target relation and destination surface identity in `agentview_high.png`."""
+
 SUCCESS = (
-    "Only a fresh native `success=true` from `view_env_state` confirms success. "
-    "Stop acting on native success or step exhaustion, save `{{output_dir}}/{{recipe_tag}}.json`, "
+    "Only top-level `terminated=true` in the latest tool result or `view_env_state` "
+    "confirms task success (`pi0_pick.success` is only a lift heuristic). Stop "
+    "acting on `terminated=true` or `truncated=true`, save "
+    "`{{output_dir}}/{{recipe_tag}}.json` (`suite`, `task_id`, `seed`, "
+    '`regime: "strict_perception"`, `strategy_notes`, `final_state`, `terminated`), '
     "and call `finish` once."
 )
+
+
+WAM_SUCCESS = (
+    "Only top-level `terminated=true` confirms task success. Stop acting when the "
+    "episode terminates or truncates, and call `finish` once with the observed "
+    "outcome."
+)
+
+
+DIRECT_ACTION = (
+    "- Direct action: `execute_action` steps one raw 7-value OSC command when "
+    "explicitly needed."
+)
+
+
+def action_section(variables: Mapping[str, object] | None = None) -> str:
+    """Include `execute_action` guidance only when direct actions are enabled."""
+    if (variables or {}).get("enable_direct_action"):
+        return f"{ACTION}\n{DIRECT_ACTION}"
+    return ACTION
+
+
+def perception_section(variables: Mapping[str, object] | None = None) -> str:
+    """Build the perception section matching the active LIBERO tool schemas."""
+    variables = variables or {}
+    geometry = bool(variables.get("geometry"))
+    generic = geometry or bool(variables.get("generic_tools"))
+    parts = [
+        _PERCEPTION_FRAME_AND_CAMERAS,
+        GENERIC_TOOLS if generic else STANDARD_TOOLS,
+    ]
+    if geometry:
+        parts.append(GEOMETRY_TOOL)
+    return "\n\n".join(parts)
 
 
 def system_prompt(
@@ -47,7 +164,7 @@ def system_prompt(
     variables = variables or {}
     if variables.get("policy_kind") == "wam":
         return shared_evaluate.system_prompt(
-            role=f"{ROLE}\n\n{RUNTIME}\n\n{SUCCESS}",
+            role=f"{ROLE}\n\n{RUNTIME}\n\n{WAM_SUCCESS}",
             runtime=None,
             initialization=None,
             perception=None,
@@ -56,13 +173,12 @@ def system_prompt(
             success=None,
             action_model_guidance=WAM_GUIDANCE,
         )
-    perception = GEOMETRY_PERCEPTION if variables.get("geometry") else PERCEPTION
     return shared_evaluate.system_prompt(
         role=ROLE,
         runtime=RUNTIME,
         initialization=INITIALIZATION,
-        perception=perception,
-        action=ACTION,
+        perception=perception_section(variables),
+        action=action_section(variables),
         recovery=RECOVERY,
         success=SUCCESS,
     )

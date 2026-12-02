@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -321,19 +322,45 @@ def test_generic_tools_and_geometry_are_opt_in(
         prompt = spec.prompts.render(
             "system", variables={**config.prompt_vars, "output_dir": str(tmp_path)}
         )
+        assert ("points_rc" in prompt and "box_rc" in prompt) is generic
+        assert ('back_project({"row":' in prompt) is not generic
+        assert ("mutually exclusive" in prompt) is not generic
         assert ("accepted `geometry` measurements" in prompt) is geometry
+        assert ("insufficient_evidence" in prompt) is geometry
         assert "pro_hybrid_guide.md" not in prompt
         assert "strict_hybrid_guide.md" not in prompt
+        assert "env_calibration.md" not in prompt
         assert "{{" not in prompt
 
+        tk = robot_spec.get_toolkit(
+            config=config,
+            runtime_kwargs={
+                "env": object(),
+                "sam3_client": object(),
+                "geometry_grounder": object() if geometry else None,
+            },
+            dashboard_events=NullDashboardEventSink(),
+            state_output_dir=tmp_path / "state",
+        )
+        schemas = {tool.name: tool.args_schema for tool in tk.list_tools()}
+        examples = re.findall(
+            r"\b(back_project|segment|geometry)\((\{.*?\})\)", prompt, re.S
+        )
+        expected = {"back_project", "segment"} | ({"geometry"} if geometry else set())
+        assert {name for name, _ in examples} == expected
+        for name, example in examples:
+            payload = json.loads(re.sub(r"\b(?:ROW|COL|NN)\b", "0", example))
+            schemas[name].model_validate(payload, strict=True)
+            if generic and name == "segment" and "point" in payload:
+                assert "image_shape" in payload
 
-@pytest.mark.parametrize("guide", ["strict_hybrid_guide.md", "pro_hybrid_guide.md"])
-def test_shared_guides_leave_localization_call_formats_to_the_prompt(guide):
-    text = (Path(robot_spec.__file__).with_name("guides") / guide).read_text()
-    assert not re.search(
-        r'\b(?:back_project|segment|geometry)\(|"row"\s*:|resolution["`]?[=:]|\brow_range\b',
-        text,
-    )
+
+def test_no_external_markdown_guides_in_libero_or_robotwin():
+    from robots.robotwin import robot_spec as robotwin_spec
+
+    for spec_mod in (robot_spec, robotwin_spec):
+        guides_dir = Path(spec_mod.__file__).with_name("guides")
+        assert not list(guides_dir.glob("*.md")) if guides_dir.exists() else True
 
 
 @pytest.mark.parametrize(
@@ -351,8 +378,15 @@ def test_rgbd_menu_preserves_the_planners_task_and_memory_instructions(settings)
     original_user = prompts.user(settings)
 
     rgbd = {**settings, "generic_tools": True}
-    assert prompts.system(rgbd) == baseline
     assert prompts.user(rgbd) == original_user
+    if settings.get("policy_kind") == "wam":
+        assert len(baseline) == 2
+        assert prompts.system(rgbd) == baseline
+    else:
+        rgbd_system = prompts.system(rgbd)
+        for key in baseline:
+            if key != "PERCEPTION AND LOCALIZATION":
+                assert rgbd_system[key] == baseline[key]
 
     variables = {**rgbd, "geometry": True}
     actual = prompts.system(variables)

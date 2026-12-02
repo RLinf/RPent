@@ -254,22 +254,14 @@ def test_libero_prompts_observe_task_before_reading_memory(
     prompts = get_robot_spec("libero").prompts
     system = prompts.render("system", variables=variables)
     user = prompts.render("user", variables=variables)
-    workflow = system.split("\nWORKFLOW\n", 1)[1]
-    memory_step = (
-        "READ EACH AVAILABLE LOCAL MEMORY LAYER"
-        if mode == "eval" and memory_profile == "local"
-        else "READ MEMORY"
-    )
-
+    init = system.split("\nINITIALIZATION AND MEMORY\n", 1)[1].split(
+        "\nPERCEPTION AND LOCALIZATION\n", 1
+    )[0]
     assert (
-        workflow.index("READ THE GUIDES")
-        < workflow.index("INSPECT INITIAL STATE")
-        < workflow.index(memory_step)
+        init.index("view_env_state")
+        < init.index("task_language")
+        < init.index("MEMORY.md")
     )
-    if mode != "eval" or memory_profile != "local":
-        assert workflow.index("INSPECT INITIAL STATE") < workflow.index(
-            "READ SEED-0 STRATEGY REFERENCES"
-        )
     assert "READ MEMORY FIRST" not in system
     begin = user.split("\nBEGIN\n", 1)[1]
     assert (
