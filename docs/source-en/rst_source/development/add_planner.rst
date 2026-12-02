@@ -7,6 +7,9 @@ for a CLI that supports ACP (Agent Client Protocol) to reuse session execution
 and interaction. Both paths use the RPent toolkit and require registration and
 verification after implementation.
 
+For a custom planner that uses GPT, see the optional
+:ref:`DeepSeek Harness example <deepseek-runtime-bridge>`.
+
 Custom Planners
 ----------------
 
@@ -173,17 +176,18 @@ those tests pass, validate real model connectivity separately.
 Use DeepSeek Harness in a Custom Planner
 ----------------------------------------
 
-DeepSeek Harness lets GPT call your robot's RPent tools. If you are building
-a custom planner, use the `Custom Planners`_ interface and follow
-`Wire and Validate the Planner`_ to make it available in the CLI.
+DeepSeek Harness (dsh) is an agent runtime that lets GPT models from the
+``openai-codex`` provider call RPent's robot tools. To use its SDK, implement
+the `Custom Planners`_ interface, then follow `Wire and Validate the Planner`_
+to register the planner for the CLI.
 
 .. _deepseek-harness-login:
 
 Sign In and Check Your Model
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-You need a ChatGPT account to use GPT through the ``openai-codex`` provider.
-From your RPent checkout, install the SDK and its test tools, then sign in.
+From your RPent checkout, install the SDK and its test tools, then sign in
+with a ChatGPT account.
 
 .. code-block:: bash
 
@@ -210,9 +214,9 @@ Connect Your Robot's Tools
 These sketches fit inside your implementation of ``Planner.solve()``.
 Use the ``toolkit``, ``system_prompt``, ``user_message``, and ``max_turns``
 arguments to ``solve()`` and the ``config`` returned by preflight. For each
-session, create a new output directory (:samp:`{session_dir}`) for both its
-tool log and status file. Choose a writable local path for image attachments
-(:samp:`{attachment_dir}`). Use ``pathlib.Path`` objects for both paths.
+session, create a new output directory, :code:`session_dir`, for its tool log and
+status file. Choose a writable local directory, :code:`attachment_dir`, for image
+attachments. Use ``pathlib.Path`` objects for both paths.
 
 To prepare the tool server, pass the robot's toolkit and the path for its
 tool log:
@@ -336,14 +340,14 @@ client, and server.
 
 When ``turn_reason["kind"]`` is ``"error"``, fill in both planner result fields.
 
-* Set ``PlannerResult.error`` to the SDK error message.
-* Set ``PlannerResult.stop_reason`` to the ``stopReason`` value from ``status.json``
+- Set ``PlannerResult.error`` to the SDK error message.
+- Set ``PlannerResult.stop_reason`` to the ``stopReason`` value from ``status.json``
   if the bridge recorded a fault. Otherwise use ``"runtime_error"``.
 
 ``boundary.finish_result`` records a ``finish`` call accepted by the toolkit.
 The environment determines whether the robot completed the task.
-If ``boundary.execution_uncertain`` is true, the action may already have
-happened. If ``boundary.result_delivery_failed`` is true or the session's
+If ``boundary.execution_uncertain`` is ``True``, the action may already have
+happened. If ``boundary.result_delivery_failed`` is ``True`` or the session's
 ``status.json`` reports ``tool_transport_error`` or ``image_pipeline_error``
 in ``stopReason``, the model may be missing the tool result. In either case,
 stop before issuing another action.

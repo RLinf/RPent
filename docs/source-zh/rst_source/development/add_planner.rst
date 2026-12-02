@@ -3,6 +3,8 @@
 
 规划器负责调用模型、执行机器人工具并返回任务结果。接入新的后端有两种方式：直接对接 API 或 SDK 时，继承 ``Planner``；对接支持 ACP（Agent Client Protocol）的 CLI 时，继承 ``AcpPlanner`` 复用会话执行和交互逻辑。两种方式共用 RPent 工具包，完成实现后都需要注册并验证。
 
+如果自定义规划器使用 GPT，可以参考 :ref:`DeepSeek Harness 接入示例 <deepseek-runtime-bridge>`\ 。
+
 自定义规划器
 --------------
 
@@ -133,14 +135,14 @@ ACP CLI 适配器
 在自定义规划器中使用 DeepSeek Harness
 -------------------------------------
 
-DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参考\ `自定义规划器`_\ 的接口，然后按\ `接入与验证`_\ 注册，让用户能在 CLI 中选择你的规划器。
+DeepSeek Harness（dsh）是智能体运行时，可让 ``openai-codex`` 提供的 GPT 模型调用 RPent 的机器人工具。使用它的 SDK 时，先实现\ `自定义规划器`_\ 接口，再按\ `接入与验证`_\ 注册，即可在 CLI 中选用。
 
 .. _deepseek-harness-login:
 
 登录并检查模型
 ~~~~~~~~~~~~~~
 
-通过 ``openai-codex`` 使用 GPT 需要 ChatGPT 账号。在 RPent 源码目录运行以下命令，安装 SDK 和测试工具，然后登录。
+在 RPent 源码目录运行以下命令，安装 SDK 和测试工具，然后用 ChatGPT 账号登录。
 
 .. code-block:: bash
 
@@ -161,7 +163,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 接入机器人工具
 ~~~~~~~~~~~~~~
 
-下面的示意代码写在自定义规划器的 ``solve()`` 方法中，使用传入的 ``toolkit``、``system_prompt``、``user_message``、``max_turns`` 和上一步返回的 ``config``。为每个会话新建输出目录 :samp:`{session_dir}`，工具记录和状态文件都保存在这个目录里。再为图像附件选择本机可写的路径 :samp:`{attachment_dir}`。这两个路径都用 ``pathlib.Path`` 对象表示。
+下面的示意代码写在自定义规划器的 ``solve()`` 方法中，使用传入的 ``toolkit``、``system_prompt``、``user_message``、``max_turns`` 和上一步返回的 ``config``。为每个会话新建输出目录 :code:`session_dir`，用来保存工具记录和状态文件。再为图像附件选择本机可写的目录 :code:`attachment_dir`。这两个路径都用 ``pathlib.Path`` 对象表示。
 
 先用机器人的工具包和记录文件路径准备工具服务：
 
@@ -268,14 +270,14 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 
 如果 ``turn_reason["kind"]`` 为 ``"error"``，请在规划结果中填写以下两项。
 
-* 在 ``PlannerResult.error`` 中记录 SDK 的错误消息。
-* 桥接程序记录了故障时，将 ``PlannerResult.stop_reason`` 设为 ``status.json`` 中的 ``stopReason`` 值。没有桥接故障时，填 ``"runtime_error"``。
+- 在 ``PlannerResult.error`` 中记录 SDK 的错误消息。
+- 桥接程序记录了故障时，将 ``PlannerResult.stop_reason`` 设为 ``status.json`` 中的 ``stopReason`` 值。没有桥接故障时，填 ``"runtime_error"``。
 
-工具包接受 ``finish`` 调用后，会把结果保存在 ``boundary.finish_result`` 中。机器人是否完成任务由环境判定。若 ``boundary.execution_uncertain`` 为真，动作可能已经执行。若 ``boundary.result_delivery_failed`` 为真，或者会话的 ``status.json`` 中 ``stopReason`` 为 ``tool_transport_error`` 或 ``image_pipeline_error``，模型可能没有收到完整的工具结果。两种情况都应停止发送动作。
+工具包接受 ``finish`` 调用后，会把结果保存在 ``boundary.finish_result`` 中。机器人是否完成任务由环境判定。若 ``boundary.execution_uncertain`` 为 ``True``，动作可能已经执行。若 ``boundary.result_delivery_failed`` 为 ``True``，或者会话的 ``status.json`` 中 ``stopReason`` 为 ``tool_transport_error`` 或 ``image_pipeline_error``，模型可能没有收到完整的工具结果。两种情况都应停止发送动作。
 
 在探索模式下，规划器应在 ``PlannerResult.stop_info`` 中记录\ :ref:`开始新会话的四个条件 <planner-exploration-checks>`\ 是否满足。
 
-从源码目录运行下面的测试。本地模拟模型会通过 DeepSeek Harness 调用 RPent 的测试工具，测试会检查模型收到的两张图像是否保持原来的顺序和尺寸。其他测试见\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 。
+在源码目录运行以下命令。本地模拟模型通过 DeepSeek Harness 调用 RPent 测试工具，接收两张图像。用例会检查图像的顺序和尺寸是否保持不变。更多用例见\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 。
 
 .. code-block:: bash
 
