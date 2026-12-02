@@ -224,9 +224,9 @@ tool log:
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
 
-Once the SDK is ready, send the task to a fresh session. The call returns
-when the runtime accepts the message. Read the session events until the
-turn ends to get its result.
+Your planner creates a ``HarnessClient``, assigns a new ID to each session,
+and subscribes to events for that ID. The ``send_task()`` helper sends the
+task and returns the reason the turn ended, as reported by ``turn/end``.
 
 .. code-block:: python
 
@@ -242,14 +242,11 @@ turn ends to get its result.
                if event["type"] == "turn/end":
                    return event["data"]["reason"]
 
-Check ``boundary.finish_result`` to see whether the robot accepted a ``finish``
-call. If ``boundary.execution_uncertain`` is true, the action may already have
-happened. If ``boundary.result_delivery_failed`` is true or the session's
-``status.json`` reports ``tool_transport_error`` or ``image_pipeline_error``
-in ``stopReason``, the model may be missing the tool result. In either case,
-stop before issuing another action.
+Define ``runtime_config()`` to tell the SDK where to reach the local tool
+server and where the bridge should write the session status file,
+``session_dir / "status.json"``.
 
-.. dropdown:: Start the SDK Runtime
+.. dropdown:: Configure the SDK
 
    ``build_runtime_patch`` connects the SDK to the robot's MCP server and loads
    the bridge from the installed RPent package. When GPT requests several RPent
@@ -272,57 +269,77 @@ stop before issuing another action.
 
       import json
       import os
-      from contextlib import ExitStack
-      from uuid import uuid4
 
-      from deepseek_harness import HarnessClient, HarnessConfig
+      from deepseek_harness import HarnessConfig
       from rpent.planner.deepseek_config import build_runtime_patch
 
-      no_proxy = ",".join(filter(None, (
-          os.getenv("no_proxy"), os.getenv("NO_PROXY"), "127.0.0.1,localhost,::1",
-      )))
-      with ExitStack() as services:
-          toolkit.set_tool_budget(max_turns)
-          services.callback(toolkit.set_tool_budget, None)
-          services.callback(server.stop)
-          try:
-              url = server.start()
-              patch = build_runtime_patch(
-                  mcp_url=url, attachment_home=attachment_dir, tool_timeout_ms=60_000,
-                  bridge_config={
-                      "toolNames": [f"mcp__rpent__{t.name}" for t in boundary.list_tools()],
-                      "systemPrompt": system_prompt, "maxSteps": 100,
-                      "expectedSelection": {
-                          "provider": config["provider"], "model": config["model"],
-                          "reasoningEffort": config["reasoning_effort"],
-                      },
-                      "toolLedgerPath": str(boundary.ledger_path),
-                      "controlPath": str(session_dir / "status.json"),
+
+      def runtime_config(url):
+          no_proxy = ",".join(filter(None, (
+              os.getenv("no_proxy"), os.getenv("NO_PROXY"), "127.0.0.1,localhost,::1",
+          )))
+          patch = build_runtime_patch(
+              mcp_url=url, attachment_home=attachment_dir, tool_timeout_ms=60_000,
+              bridge_config={
+                  "toolNames": [f"mcp__rpent__{t.name}" for t in boundary.list_tools()],
+                  "systemPrompt": system_prompt, "maxSteps": 100,
+                  "expectedSelection": {
+                      "provider": config["provider"], "model": config["model"],
+                      "reasoningEffort": config["reasoning_effort"],
                   },
-              )
-              patch_path = session_dir / "sdk-patch.json"
-              patch_path.write_text(json.dumps(patch))
-              sdk = HarnessConfig(
-                  profile="sdk", dsh_home=config["dsh_home"], cwd=str(session_dir),
-                  patches=(str(patch_path),),
-                  env={
-                      "no_proxy": no_proxy, "NO_PROXY": no_proxy,
-                      "DSH_TELEMETRY_DISABLED": "1",
-                  },
-              )
-              client = HarnessClient(sdk)
-              services.callback(client.close)
-              client.start()
-              client.initialize(
-                  cwd=str(session_dir), provider=config["provider"],
-                  model=config["model"], reasoning_effort=config["reasoning_effort"],
-              )
-              session_id = str(uuid4())
-              subscription = client.subscribe_session_notifications(session_id)
-              services.callback(subscription.close)
-              turn_reason = send_task(client, session_id, subscription, user_message)
-          finally:
-              boundary.cancel_active_and_wait()
+                  "toolLedgerPath": str(boundary.ledger_path),
+                  "controlPath": str(session_dir / "status.json"),
+              },
+          )
+          patch_path = session_dir / "sdk-patch.json"
+          patch_path.write_text(json.dumps(patch))
+          return HarnessConfig(
+              profile="sdk", dsh_home=config["dsh_home"], cwd=str(session_dir),
+              patches=(str(patch_path),),
+              env={
+                  "no_proxy": no_proxy, "NO_PROXY": no_proxy,
+                  "DSH_TELEMETRY_DISABLED": "1",
+              },
+          )
+
+Start the tool server and initialize the client with its URL. Subscribe
+before calling ``send_task()`` so the first session events reach the planner.
+On exit, wait for active tools to stop before closing the subscription,
+client, and server.
+
+.. code-block:: python
+
+   from contextlib import ExitStack
+   from uuid import uuid4
+
+   from deepseek_harness import HarnessClient
+
+   with ExitStack() as services:
+       toolkit.set_tool_budget(max_turns)
+       services.callback(toolkit.set_tool_budget, None)
+       services.callback(server.stop)
+       try:
+           url = server.start()
+           client = HarnessClient(runtime_config(url))
+           services.callback(client.close)
+           client.start()
+           client.initialize(
+               cwd=str(session_dir), provider=config["provider"],
+               model=config["model"], reasoning_effort=config["reasoning_effort"],
+           )
+           session_id = str(uuid4())
+           subscription = client.subscribe_session_notifications(session_id)
+           services.callback(subscription.close)
+           turn_reason = send_task(client, session_id, subscription, user_message)
+       finally:
+           boundary.cancel_active_and_wait()
+
+Check ``boundary.finish_result`` to see whether the robot accepted a ``finish``
+call. If ``boundary.execution_uncertain`` is true, the action may already have
+happened. If ``boundary.result_delivery_failed`` is true or the session's
+``status.json`` reports ``tool_transport_error`` or ``image_pipeline_error``
+in ``stopReason``, the model may be missing the tool result. In either case,
+stop before issuing another action.
 
 For exploration, record whether the :ref:`four conditions for starting a new
 session <planner-exploration-checks>` hold in ``PlannerResult.stop_info``.

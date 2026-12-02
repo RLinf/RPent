@@ -147,7 +147,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
    ./rpent-install.sh install infra-dsh infra-dev --venv .venv-dsh
    .venv-dsh/bin/rpent-dsh-login --dsh-home ~/.dsh
 
-看到 ``Authorized.`` 后，用 ``.venv-dsh/bin/python`` 运行下面的示例。模型和推理等级可以换成你的账号支持的选项。使用示例配置时，离线检查会打印 ``gpt-6.1-sol`` 和支持的输入类型（文本和图像）。首次实际调用成功后，即可确认账号有权使用这个模型。
+看到 ``Authorized.`` 后，用 ``.venv-dsh/bin/python`` 运行下面的示例。模型和推理强度可以换成你的账号支持的选项。使用示例配置时，离线检查会打印 ``gpt-6.1-sol`` 和支持的输入类型（文本和图像）。首次实际调用成功后，即可确认账号有权使用这个模型。
 
 .. code-block:: python
 
@@ -161,7 +161,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
 接入机器人工具
 ~~~~~~~~~~~~~~
 
-在自定义规划器的 ``solve()`` 方法中，使用传入的 ``toolkit``、``system_prompt``、``user_message``、``max_turns`` 和上一步返回的 ``config``。为每个会话新建输出目录 :samp:`{session_dir}`，该会话的工具记录和状态文件都保存在这里。再为图像附件选择本机可写的路径 :samp:`{attachment_dir}`。这两个路径都用 ``pathlib.Path`` 对象表示。
+下面的示意代码写在自定义规划器的 ``solve()`` 方法中，使用传入的 ``toolkit``、``system_prompt``、``user_message``、``max_turns`` 和上一步返回的 ``config``。为每个会话新建输出目录 :samp:`{session_dir}`，该会话的工具记录和状态文件都保存在这里。再为图像附件选择本机可写的路径 :samp:`{attachment_dir}`。这两个路径都用 ``pathlib.Path`` 对象表示。
 
 先用机器人的工具包和记录文件路径准备工具服务：
 
@@ -172,7 +172,7 @@ DeepSeek Harness 可以让 GPT 调用 RPent 的机器人工具。开发时可参
    boundary = ToolBoundary(toolkit, session_dir / "tools.json")
    server = boundary.mcp_server()
 
-SDK 就绪后，把任务发给新会话。发送调用返回时，运行时已经接收了消息。继续读取会话事件，直到本轮结束，就能取得结束原因。
+规划器会创建 ``HarnessClient``，为每个会话分配新 ID，并用客户端订阅该 ID 的会话事件。下面的 ``send_task()`` 发送任务并读取事件，收到 ``turn/end`` 后返回本轮的结束原因。
 
 .. code-block:: python
 
@@ -188,9 +188,9 @@ SDK 就绪后，把任务发给新会话。发送调用返回时，运行时已�
                if event["type"] == "turn/end":
                    return event["data"]["reason"]
 
-查看 ``boundary.finish_result``，可以确认机器人是否接受了 ``finish`` 调用。若 ``boundary.execution_uncertain`` 为真，动作可能已经执行。若 ``boundary.result_delivery_failed`` 为真，或者会话的 ``status.json`` 中 ``stopReason`` 为 ``tool_transport_error`` 或 ``image_pipeline_error``，模型可能没有收到完整的工具结果。两种情况都应停止发送动作。
+下面的 ``runtime_config()`` 用本地工具服务返回的地址配置 SDK。桥接程序会把会话状态写入 ``session_dir / "status.json"``。
 
-.. dropdown:: 启动 SDK 运行时
+.. dropdown:: 配置 SDK
 
    ``build_runtime_patch`` 把机器人的 MCP 服务接到 SDK，并从已安装的 RPent 包加载桥接程序。GPT 一次请求多个 RPent 工具时，这些工具会依次执行。这份配置会关闭内置的 shell、文件工具、子智能体和会话遥测。在 ``HarnessConfig(env=...)`` 中设置 ``DSH_TELEMETRY_DISABLED="1"``，即可一并关闭运行时遥测。
 
@@ -204,59 +204,71 @@ SDK 就绪后，把任务发给新会话。发送调用返回时，运行时已�
 
       import json
       import os
-      from contextlib import ExitStack
-      from uuid import uuid4
 
-      from deepseek_harness import HarnessClient, HarnessConfig
+      from deepseek_harness import HarnessConfig
       from rpent.planner.deepseek_config import build_runtime_patch
 
-      no_proxy = ",".join(filter(None, (
-          os.getenv("no_proxy"), os.getenv("NO_PROXY"), "127.0.0.1,localhost,::1",
-      )))
-      with ExitStack() as services:
-          toolkit.set_tool_budget(max_turns)
-          services.callback(toolkit.set_tool_budget, None)
-          services.callback(server.stop)
-          try:
-              url = server.start()
-              patch = build_runtime_patch(
-                  mcp_url=url, attachment_home=attachment_dir, tool_timeout_ms=60_000,
-                  bridge_config={
-                      "toolNames": [f"mcp__rpent__{t.name}" for t in boundary.list_tools()],
-                      "systemPrompt": system_prompt, "maxSteps": 100,
-                      "expectedSelection": {
-                          "provider": config["provider"], "model": config["model"],
-                          "reasoningEffort": config["reasoning_effort"],
-                      },
-                      "toolLedgerPath": str(boundary.ledger_path),
-                      "controlPath": str(session_dir / "status.json"),
-                  },
-              )
-              patch_path = session_dir / "sdk-patch.json"
-              patch_path.write_text(json.dumps(patch))
-              sdk = HarnessConfig(
-                  profile="sdk", dsh_home=config["dsh_home"], cwd=str(session_dir),
-                  patches=(str(patch_path),),
-                  env={
-                      "no_proxy": no_proxy, "NO_PROXY": no_proxy,
-                      "DSH_TELEMETRY_DISABLED": "1",
-                  },
-              )
-              client = HarnessClient(sdk)
-              services.callback(client.close)
-              client.start()
-              client.initialize(
-                  cwd=str(session_dir), provider=config["provider"],
-                  model=config["model"], reasoning_effort=config["reasoning_effort"],
-              )
-              session_id = str(uuid4())
-              subscription = client.subscribe_session_notifications(session_id)
-              services.callback(subscription.close)
-              turn_reason = send_task(client, session_id, subscription, user_message)
-          finally:
-              boundary.cancel_active_and_wait()
 
-探索时，规划器应在 ``PlannerResult.stop_info`` 中记录\ :ref:`开始新会话的四个条件 <planner-exploration-checks>`\ 是否满足。
+      def runtime_config(url):
+          no_proxy = ",".join(filter(None, (
+              os.getenv("no_proxy"), os.getenv("NO_PROXY"), "127.0.0.1,localhost,::1",
+          )))
+          patch = build_runtime_patch(
+              mcp_url=url, attachment_home=attachment_dir, tool_timeout_ms=60_000,
+              bridge_config={
+                  "toolNames": [f"mcp__rpent__{t.name}" for t in boundary.list_tools()],
+                  "systemPrompt": system_prompt, "maxSteps": 100,
+                  "expectedSelection": {
+                      "provider": config["provider"], "model": config["model"],
+                      "reasoningEffort": config["reasoning_effort"],
+                  },
+                  "toolLedgerPath": str(boundary.ledger_path),
+                  "controlPath": str(session_dir / "status.json"),
+              },
+          )
+          patch_path = session_dir / "sdk-patch.json"
+          patch_path.write_text(json.dumps(patch))
+          return HarnessConfig(
+              profile="sdk", dsh_home=config["dsh_home"], cwd=str(session_dir),
+              patches=(str(patch_path),),
+              env={
+                  "no_proxy": no_proxy, "NO_PROXY": no_proxy,
+                  "DSH_TELEMETRY_DISABLED": "1",
+              },
+          )
+
+启动本地工具服务，用它返回的地址初始化客户端。先订阅新会话，再调用 ``send_task()``，这样就能收到任务开始时的事件。退出时，先等正在执行的工具停下，再依次关闭订阅、客户端和工具服务。
+
+.. code-block:: python
+
+   from contextlib import ExitStack
+   from uuid import uuid4
+
+   from deepseek_harness import HarnessClient
+
+   with ExitStack() as services:
+       toolkit.set_tool_budget(max_turns)
+       services.callback(toolkit.set_tool_budget, None)
+       services.callback(server.stop)
+       try:
+           url = server.start()
+           client = HarnessClient(runtime_config(url))
+           services.callback(client.close)
+           client.start()
+           client.initialize(
+               cwd=str(session_dir), provider=config["provider"],
+               model=config["model"], reasoning_effort=config["reasoning_effort"],
+           )
+           session_id = str(uuid4())
+           subscription = client.subscribe_session_notifications(session_id)
+           services.callback(subscription.close)
+           turn_reason = send_task(client, session_id, subscription, user_message)
+       finally:
+           boundary.cancel_active_and_wait()
+
+查看 ``boundary.finish_result``，可以确认机器人是否接受了 ``finish`` 调用。若 ``boundary.execution_uncertain`` 为真，动作可能已经执行。若 ``boundary.result_delivery_failed`` 为真，或者会话的 ``status.json`` 中 ``stopReason`` 为 ``tool_transport_error`` 或 ``image_pipeline_error``，模型可能没有收到完整的工具结果。两种情况都应停止发送动作。
+
+在探索模式下，规划器应在 ``PlannerResult.stop_info`` 中记录\ :ref:`开始新会话的四个条件 <planner-exploration-checks>`\ 是否满足。
 
 在同一个开发环境中，从源码目录运行下面的测试，即可用本地模拟模型验证机器人工具。其他测试见\ :ref:`离线测试说明 <deepseek-runtime-tests>`\ 。
 
