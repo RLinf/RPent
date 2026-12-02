@@ -32,8 +32,8 @@
     {
       "id": "vla-robodojo",
       "text": {
-        "en": "RoboDojo uses the VPP2 100k checkpoint from Haodong082399/VPP2 and SAM3 for segmentation. VPP2 weights stay frozen during evaluation.",
-        "zh": "RoboDojo 评测使用 Haodong082399/VPP2 发布的 VPP2 100k 权重，由 SAM3 分割物体。评测期间冻结 VPP2 权重。"
+        "en": "RoboDojo: RPent uses the VPP2 100k checkpoint from Haodong082399/VPP2 and SAM3 for segmentation. VPP2 weights stay frozen during evaluation.",
+        "zh": "RoboDojo：RPent 使用 Haodong082399/VPP2 发布的 VPP2 100k 权重，并由 SAM3 分割物体。评测期间冻结 VPP2 权重。"
       }
     },
     {
@@ -522,7 +522,7 @@
           "id": "robodojo-seed1-scope",
           "configuration_ids": ["gpt-6-2-astra-high"],
           "text": {
-            "en": "Overall weights Generalization, Precision, Memory, and Long-Horizon equally. Generalization pools Gen-Standard and Gen-Random. The counts sum successes and evaluated episodes across 1,700 episodes. The evaluation excludes Open.",
+            "en": "Overall weights Generalization, Precision, Memory, and Long-Horizon equally. Generalization pools Gen-Standard and Gen-Random. The counts cover all 1,700 evaluated episodes. The evaluation excludes Open.",
             "zh": "总体成功率对 Generalization、Precision、Memory 和 Long-Horizon 等权平均。Generalization 合并 Gen-Standard 和 Gen-Random。成功数和总回合数按 1,700 个评测回合汇总，评测范围不含 Open。"
           }
         }

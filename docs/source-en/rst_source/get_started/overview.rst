@@ -55,7 +55,7 @@ Choose a Platform
    * - :doc:`RoboTwin <../simulators/robotwin>`
      - LingBot-VLA, dual-arm simulation tasks, and C2R reproduction.
    * - :doc:`RoboDojo <../simulators/robodojo>`
-     - Dual-arm ARX-X5 manipulation in Isaac Sim, with VPP2 and Awomo05 policies.
+     - Dual-arm ARX-X5 manipulation in Isaac Sim, with VPP2 and Awomo05 policies. See the :ref:`leaderboard reproduction guide <robodojo-experiment-reproduction>`.
    * - :doc:`RoboLab <../simulators/robolab>`
      - RLinf RoboLab Isaac Sim environment and policy deployment.
    * - :doc:`EFE <../simulators/efe>`

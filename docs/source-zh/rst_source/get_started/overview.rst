@@ -40,7 +40,7 @@ RPent 的三条核心设计原则是服务化、标准化和可组合（service-
    * - :doc:`RoboTwin <../simulators/robotwin>`
      - LingBot-VLA、双臂仿真任务和 C2R 复现。
    * - :doc:`RoboDojo <../simulators/robodojo>`
-     - Isaac Sim 双臂 ARX-X5 操作，支持 VPP2 与 Awomo05 策略。
+     - Isaac Sim 双臂 ARX-X5 操作，支持 VPP2 与 Awomo05 策略。参见 :ref:`排行榜复现指南 <robodojo-experiment-reproduction>`。
    * - :doc:`RoboLab <../simulators/robolab>`
      - RLinf RoboLab Isaac Sim 仿真环境与策略部署。
    * - :doc:`EFE <../simulators/efe>`
