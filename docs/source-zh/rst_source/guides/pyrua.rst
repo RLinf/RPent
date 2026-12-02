@@ -5,24 +5,27 @@
 
 用 ``--policy-mode code`` 启用 PyRUA。规划器可以在一段 Python 代码中多次调用机器人工具，并根据返回结果决定下一步。方法详见 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
-命令行和 :doc:`Dashboard <dashboard>` 均可使用 PyRUA，支持 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。任务记忆、动作序列导出、``--explore`` 和 ``--planner flash`` 需使用默认的 ``tools`` 模式。完整选项见 :doc:`命令行参考 <cli>`\ 。
+命令行和 :doc:`Dashboard <dashboard>` 均可使用 PyRUA，支持 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。用 ``--no-images`` 可从代码片段的回复中省略工具返回的图像。
+
+需要任务记忆、动作序列导出、``--explore`` 或 ``--planner flash`` 时，使用默认的 ``tools`` 模式。完整选项见 :doc:`命令行参考 <cli>`\ 。
 
 .. _pyrua-sandbox:
 
 配置沙箱
 --------
 
-在运行 RPent 的 Linux 主机上安装 nono，并确认已启用 Landlock 和 seccomp。PyRUA 用 nono 限制 Python 代码访问主机文件和网络。
+PyRUA 需要启用了 Landlock 和 seccomp 的 Linux 主机。在运行 RPent 的主机上安装 nono，用来限制 Python 代码访问主机文件和网络。
 
 在 x86-64 Ubuntu 上，用以下命令将 nono 安装到用户目录并检查版本：
 
 .. code-block:: bash
 
    sudo apt install libseccomp2
-   curl -fLO https://github.com/nolabs-ai/nono/releases/download/v0.82.0/nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz
-   tar -xzf nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz nono
-   install -Dm755 nono "$HOME/.local/bin/nono"
-   export PATH="$HOME/.local/bin:$PATH"
+   curl -fLO https://github.com/nolabs-ai/nono/releases/download/v0.82.0/nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz &&
+   echo '2d81384d9025c7ff9c9e29b8f5e83d39cc6739ba37ba8a0c50fe50ceea4653de  nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz' | sha256sum --check &&
+   tar -xzf nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz nono &&
+   install -Dm755 nono "$HOME/.local/bin/nono" &&
+   export PATH="$HOME/.local/bin:$PATH" &&
    nono --version
 
 其他 Linux 环境需安装发行版中提供 ``libseccomp.so.2`` 的软件包，再按 CPU 架构从 `nono v0.82.0 发布页 <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_ 下载对应的压缩包。
@@ -54,14 +57,14 @@ Python 执行记录保存在 ``code_policy/`` 下。
 - ``calls.jsonl`` 记录机器人工具调用、结果和耗时。
 - ``scratch/`` 保存 Python 代码写入的文件。
 
-规划器可在代码片段的回复中收到工具返回的图像。用 ``--no-images`` 可省略这些图像。
-
 .. _pyrua-no-am:
 
 跳过动作模型运行任务
 --------------------
 
-在标准 LIBERO 上加 ``--no-am`` 可直接控制机器人。首次运行时，按 :doc:`../get_started/quickstart` 的第一步安装 ``robot-libero``\ ，再配置 :ref:`沙箱 <pyrua-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>`\ 。
+在 LIBERO 中，``--no-am`` 仅适用于 ``--libero-type standard``\ 。规划器仍可调用感知和原生控制工具。RPent 会跳过 ``pi0_pick`` 和 ``pi0_doubled`` 等 Pi0.5 工具。
+
+首次运行时，按 :doc:`../get_started/quickstart` 的第一步安装 ``robot-libero``\ ，再配置 :ref:`沙箱 <pyrua-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>`\ 。
 
 下载标准 LIBERO 的仿真资源，再运行 Object 套件的任务 0，随机种子设为 0。
 
@@ -74,7 +77,7 @@ Python 执行记录保存在 ``code_policy/`` 下。
      --planner codex --reasoning-effort low \
      --policy-mode code --no-am --output-dir ./runs/pyrua-no-am
 
-标准 LIBERO 使用 ``--no-am`` 时，规划器可在机器人移动后调用 ``view_env_state`` 获取图像。
+用 ``--no-am`` 运行标准 LIBERO 时，动作只返回状态数据。规划器需要查看移动后的图像时，调用 ``view_env_state``\ 。
 
 .. dropdown:: 其他支持跳过动作模型的机器人和仿真环境
 
@@ -92,10 +95,14 @@ Python 执行记录保存在 ``code_policy/`` 下。
 排查运行问题
 ------------
 
-- **Python worker 启动失败。** 查看 ``code_policy/worker.stderr.log``\ ，并在 RPent 主机上运行 ``nono --version`` 检查版本。
+- **Python 启动失败。** 打开 ``code_policy/worker.stderr.log`` 查看启动错误。在 RPent 主机上运行 ``nono --version``\ ，确认该命令可用。
 - **代码片段超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json``\ 。每段代码默认限时 120 秒（含工具调用），最多调用 100 次机器人工具。可用 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整。
 
-代码片段超时或取消后，RPent 会清空 Python 变量，并等待正在执行的机器人工具调用结束。已完成的动作仍然生效，继续前先检查机器人状态。
+代码片段超时或取消后，RPent 会终止 Python 进程、清空变量，并等待正在执行的机器人工具调用结束。已完成的动作仍然生效，继续前先检查机器人状态。
+
+.. warning::
+
+   Python 进程终止后，实体机器人仍可能继续运动。需要立即停止运动时，使用硬件急停。
 
 LIBERO-PRO 评测结果
 -------------------
@@ -108,11 +115,11 @@ LIBERO-PRO 评测结果
 
    每个回合只统计最后一次尝试。成功率以全部 800 回合为分母。记录中的 ``environment_success`` 为 ``true`` 表示 LIBERO 判定成功，未完成的回合（含超时）计为失败。
 
-   每回合的平均耗时和平均总 Token 数按 795 条完整的最终记录计算，其中 668 条成功、127 条失败。5 个回合在测试中达到单回合时间上限，未生成完整的最终耗时和 Token 统计，不纳入这两项平均值。耗时从服务就绪后计起，包含运行结束后的清理。输入 Token 包含缓存输入。
+   每回合的平均耗时和平均总 Token 数按 795 条完整的最终记录计算，其中 668 条成功、127 条失败。5 个回合达到单回合时间上限，未生成完整的最终耗时和 Token 统计，不纳入这两项平均值。耗时从服务就绪后计起，包含运行结束后的清理。输入 Token 包含缓存输入。
 
-   评测使用 API 规划器和 DeepSeek V4.1 Flash（``deepseek-v4.1-flash-1017``），推理强度为 high，不加载任务记忆。动作由 Pi0.5 执行，权重固定为 ``RLinf-Pi05-LIBERO-130-fullshot-SFT``。每回合最多规划 100 轮，单回合限时 1800 秒，每段 Python 代码限时 120 秒，最多调用 100 次机器人工具。
+   评测使用 API 规划器和 DeepSeek V4.1 Flash（``deepseek-v4.1-flash-1017``），推理强度为 high，不加载任务记忆。动作由 Pi0.5 执行，权重固定为 ``RLinf-Pi05-LIBERO-130-fullshot-SFT``\ 。每回合最多规划 100 轮，用 ``--planner-timeout-s 1800`` 将单回合限时设为 1800 秒。每个代码片段限时 120 秒，最多调用 100 次机器人工具。
 
-   精确复跑还需 RPent commit 和 Pi0.5 权重版本设置，现有评测摘要缺少这些信息。
+   本次记录未固定精确复跑所需的 RPent commit 和 Pi0.5 权重版本。
 
    .. list-table:: PyRUA 在 LIBERO-PRO 上的 800 回合评测
       :header-rows: 1

@@ -8,8 +8,10 @@ in one Python cell and use each result to decide what to do next. For the
 method, see the `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
 The CLI and :doc:`Dashboard <dashboard>` support PyRUA with ``api``,
-``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``. Use the default
-``tools`` mode for task memory, action sequence export, ``--explore``, or
+``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``. Use ``--no-images``
+to omit tool images from cell replies.
+
+Use the default ``tools`` mode for task memory, action sequence export, ``--explore``, or
 ``--planner flash``. See the :doc:`CLI reference <cli>` for all options.
 
 .. _pyrua-sandbox:
@@ -17,8 +19,8 @@ The CLI and :doc:`Dashboard <dashboard>` support PyRUA with ``api``,
 Set Up the Sandbox
 ------------------
 
-Install nono on the Linux host running RPent, with Landlock and seccomp
-enabled. PyRUA uses nono to restrict Python cells' access to host files and
+PyRUA requires Linux with Landlock and seccomp enabled. Install nono on
+the host running RPent to restrict Python cells' access to host files and
 the network.
 
 On x86-64 Ubuntu, install nono in your user directory and check its version:
@@ -26,10 +28,11 @@ On x86-64 Ubuntu, install nono in your user directory and check its version:
 .. code-block:: bash
 
    sudo apt install libseccomp2
-   curl -fLO https://github.com/nolabs-ai/nono/releases/download/v0.82.0/nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz
-   tar -xzf nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz nono
-   install -Dm755 nono "$HOME/.local/bin/nono"
-   export PATH="$HOME/.local/bin:$PATH"
+   curl -fLO https://github.com/nolabs-ai/nono/releases/download/v0.82.0/nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz &&
+   echo '2d81384d9025c7ff9c9e29b8f5e83d39cc6739ba37ba8a0c50fe50ceea4653de  nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz' | sha256sum --check &&
+   tar -xzf nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz nono &&
+   install -Dm755 nono "$HOME/.local/bin/nono" &&
+   export PATH="$HOME/.local/bin:$PATH" &&
    nono --version
 
 For other Linux setups, install the package that provides
@@ -40,9 +43,10 @@ archive from the
 Run a LIBERO-PRO Task
 ---------------------
 
-Follow steps 1 and 2 of :doc:`../get_started/quickstart` for GPU requirements,
-installation, assets, and checkpoints. In the same environment, configure
-:ref:`Codex <planner-codex>` and run ``rpent-check-llm --planner codex``.
+Check the GPU requirements in :doc:`../get_started/quickstart` and follow
+steps 1 and 2 to install LIBERO-PRO and download assets and checkpoints.
+In the same environment, configure :ref:`Codex <planner-codex>` and run
+``rpent-check-llm --planner codex``.
 
 This command runs Object Swap task 2 with seed 0. Choose a new
 ``--output-dir`` for each run.
@@ -69,15 +73,14 @@ The ``code_policy/`` directory contains the Python execution records.
 - ``calls.jsonl`` lists robot calls, results, and durations.
 - ``scratch/`` holds files written by Python cells.
 
-The planner can receive tool images in cell replies. Use ``--no-images`` to
-omit them.
-
 .. _pyrua-no-am:
 
 Run Without an Action Model
 ---------------------------
 
-Use ``--no-am`` for direct control on standard LIBERO. For a fresh setup,
+LIBERO supports ``--no-am`` only with ``--libero-type standard``. This flag
+removes Pi0.5 tools such as ``pi0_pick`` and ``pi0_doubled`` and keeps
+perception and native controls available. For a fresh setup,
 install ``robot-libero`` in step 1 of :doc:`../get_started/quickstart`
 and configure the :ref:`sandbox <pyrua-sandbox>`,
 :ref:`SAM3 <libero-sam3>`, and :ref:`Codex <planner-codex>`.
@@ -93,10 +96,10 @@ Download the standard LIBERO assets, then run Object task 0 with seed 0.
      --planner codex --reasoning-effort low \
      --policy-mode code --no-am --output-dir ./runs/pyrua-no-am
 
-On standard LIBERO with ``--no-am``, the planner can call
-``view_env_state`` to get images after a move.
+With ``--no-am``, standard LIBERO actions return state without images.
+The planner calls ``view_env_state`` when it needs an image after a move.
 
-.. dropdown:: Other Supported Robots and Simulators
+.. dropdown:: Other Robots and Simulators Supporting ``--no-am``
 
    Follow each guide for environment, perception, and operator setup.
 
@@ -119,15 +122,21 @@ On standard LIBERO with ``--no-am``, the planner can call
 Troubleshoot a Run
 ------------------
 
-- **Python fails to start.** Check ``code_policy/worker.stderr.log`` and
-  run ``nono --version`` on the RPent host.
+- **Python fails to start.** Check ``code_policy/worker.stderr.log`` for
+  startup errors and run ``nono --version`` to confirm the RPent host can
+  find nono.
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``.
   The defaults are 120 seconds, including tool calls, and 100 robot calls
   per cell. Set ``--code-timeout-s`` or ``--code-max-calls`` to adjust them.
 
-If a cell times out or is cancelled, RPent clears the Python variables
-and waits for active robot calls to end. Completed actions still take
-effect. Check the robot state before continuing.
+If a cell times out or is cancelled, RPent stops the Python process,
+clears its variables, and waits for active robot calls to end. Completed
+actions still take effect. Check the robot state before continuing.
+
+.. warning::
+
+   A physical robot can keep moving after Python stops. Use the hardware
+   emergency stop when motion must stop immediately.
 
 LIBERO-PRO Evaluation
 ---------------------
@@ -136,7 +145,7 @@ With PyRUA, LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). See
 :doc:`Performance <../leaderboard/performance>` and
 :doc:`Time & Token Costs <../leaderboard/time-token-costs>`.
 
-.. dropdown:: Evaluation protocol and suite results
+.. dropdown:: Evaluation Protocol and Suite Results
 
    The evaluation covered Spatial, Object, Goal, and
    Long, with task and swap suites, tasks 0–9, and seeds 1–10 in each suite.
@@ -154,12 +163,14 @@ With PyRUA, LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). See
    The evaluation used the API planner with DeepSeek V4.1 Flash
    (``deepseek-v4.1-flash-1017``), high reasoning effort, the frozen
    ``RLinf-Pi05-LIBERO-130-fullshot-SFT`` Pi0.5 checkpoint, and no task memory.
-   Runs allowed up to 100 planner turns and had a 1800-second time limit per episode.
+   Runs allowed up to 100 planner turns and used an 1800-second episode
+   limit (``--planner-timeout-s 1800``).
    Each Python cell allowed 120 seconds and 100 robot tool calls.
 
-   An exact rerun requires the RPent commit and checkpoint revision, which the evaluation summary omits.
+   This record does not pin the RPent commit or Pi0.5 checkpoint revision
+   required for an exact rerun.
 
-    .. list-table:: PyRUA evaluation on LIBERO-PRO (800 cases)
+   .. list-table:: PyRUA evaluation on LIBERO-PRO (800 cases)
       :header-rows: 1
 
       * - Suite
