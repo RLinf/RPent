@@ -115,6 +115,7 @@ def test_segment_routes_text_and_scaled_point_prompts(tmp_path):
         tool.segment.input_schema,
         tool.segment.args_schema.model_json_schema(),
     ):
+        assert {"if", "then", "else"}.isdisjoint(schema)
         validator = Draft202012Validator(schema)
         for valid in (
             {"prompt": "cup"},
@@ -123,21 +124,14 @@ def test_segment_routes_text_and_scaled_point_prompts(tmp_path):
             {"point": [1, 2], "image_shape": [3, 4], "prompt": " "},
         ):
             validator.validate({"camera": frame.camera, **valid})
-        for invalid in (
-            {},
-            {"prompt": " "},
-            {"point": [1, 2]},
-            {"point": [1, 2], "image_shape": None},
-            {"prompt": "cup", "point": [1, 2], "image_shape": [3, 4]},
-        ):
-            assert not validator.is_valid({"camera": frame.camera, **invalid})
     text_only = tool.segment(camera=frame.camera, prompt="cup").data
     point_only = tool.segment(**args, point=[1, 2]).data
     assert text_only["mode"] == "text" and text_only["point"] is None
     assert point_only["mode"] == "point" and point_only["point"] == [3, 5]
     assert point_only["segment_artifact"].startswith("segment_")
-    unscaled = tool.segment(camera=frame.camera, point=[1, 2]).data
-    assert unscaled["status"] == "error" and "image_shape" in unscaled["error"]
+    for shape in ({}, {"image_shape": None}):
+        unscaled = tool.segment(camera=frame.camera, point=[1, 2], **shape).data
+        assert unscaled["status"] == "error" and "image_shape" in unscaled["error"]
     assert point_only["world_xyz"] == text_only["world_xyz"] == [1.0, 1.0, 1.0]
     assert state.load(point_only["mask_artifact"], step=0)[3, 5]
     missing = tool.segment(camera=frame.camera, prompt="unseen object")
@@ -152,7 +146,7 @@ def test_segment_routes_text_and_scaled_point_prompts(tmp_path):
 
 @pytest.mark.parametrize(
     "prompts",
-    [{"prompt": "cup", "point": [1, 2], "image_shape": [6, 8]}, {"prompt": " "}],
+    [{}, {"prompt": " "}, {"prompt": "cup", "point": [1, 2], "image_shape": [6, 8]}],
 )
 def test_segment_rejects_combined_or_empty_prompts_before_observation(
     tmp_path, prompts
