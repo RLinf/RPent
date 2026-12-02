@@ -255,12 +255,6 @@ def resolve_case(
                 )
                 break
 
-    python = resolve_value(
-        case.get("python", sys.executable), shared=shared, environ=combined_env
-    )
-    if not Path(python).is_file() or not os.access(python, os.X_OK):
-        missing.append(f"missing Python executable {python}")
-
     shared_prefix = shared + "/"
     out_clean = out_str.rstrip("/")
     out_prefix = out_clean + "/"
@@ -302,7 +296,6 @@ def resolve_case(
     return {
         "name": case["name"],
         "robot": suite["robot"],
-        "python": python,
         "args": args,
         "env": case_env,
         "sidecar": sidecar,
