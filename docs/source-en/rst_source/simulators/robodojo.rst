@@ -300,7 +300,7 @@ Alternatively, download the same file from
 `ModelScope <https://modelscope.cn/models/facebook/sam3>`_ and set
 ``SAM3_CHECKPOINT_PATH`` to the local file.
 
-.. dropdown:: Start a standalone SAM3 service (optional for ``rpent``; required for XPolicyLab)
+.. dropdown:: Start a standalone SAM3 service (optional for ``rpent``; required for leaderboard reproduction)
 
    Export ``SAM3_CHECKPOINT_PATH`` in the SAM3 Python environment, then start
    the SAM3 RPC service when running XPolicyLab or sharing one SAM3 process
@@ -551,10 +551,12 @@ covers coordinate frames, grasp geometry, and motion constraints.
 Experiment Reproduction
 -----------------------
 
-Use the configuration below to run the RoboDojo evaluation reported on the
-:doc:`RPent leaderboard <../leaderboard/performance>`. The official XPolicyLab
-evaluator records the native verdict and progress score for each of the 1,700
-seed-1 episodes.
+Unlike standard ``rpent --robot robodojo`` runs above, leaderboard reproduction
+runs through RoboDojo's official XPolicyLab evaluator via
+``python -m robots.robodojo.xpolicylab``. Use the configuration below to
+reproduce the RoboDojo evaluation reported on the
+:doc:`RPent leaderboard <../leaderboard/performance>`, where XPolicyLab records
+the native verdict and progress score for each of the 1,700 seed-1 episodes.
 
 .. list-table::
    :header-rows: 1
@@ -599,12 +601,16 @@ Git checkouts so it can record exact revisions and diffs.
       git -C "$ROBODOJO_ROOT/XPolicyLab" checkout 5d0be1499634d3176258c8f2e31f5fe816497b0a
       ln -s "$ROBODOJO_ASSETS_ROOT/Assets" "$ROBODOJO_ROOT/Assets"
 
-2. **Activate the environment and verify** ``ffmpeg``: run all commands below
-   inside the ``robot-robodojo`` Python environment, and confirm ``ffmpeg`` is
-   installed and available on ``PATH`` for official episode recordings.
+2. **Activate the environment, check prerequisites, and generate cuRobo config**:
+   run all commands below from the RPent repository root inside the
+   ``robot-robodojo`` Python environment. Confirm ``ffmpeg`` is available on
+   ``PATH`` for official episode recordings, configure and verify Codex
+   credentials (:doc:`../guides/configure_planner` and ``rpent-check-llm``),
+   and export ``OMNI_KIT_ACCEPT_EULA=YES`` if the Isaac Sim Kit license has
+   not been accepted on this host.
 
-   Run the following command to generate ``Assets/Robots/x5/curobo.yml``.
-   The resource directory must be writable.
+   Then generate ``Assets/Robots/x5/curobo.yml`` (``ROBODOJO_ASSETS_ROOT``
+   must be writable):
 
    .. code-block:: bash
 
@@ -614,8 +620,6 @@ Git checkouts so it can record exact revisions and diffs.
 3. **Start standalone VPP2 and SAM3 services**: launch the VPP2 server (port
    9201) and SAM3 server (port 9200) using the dropdowns in `VPP2 Setup`_ and
    `SAM3 Configuration`_ above.
-
-.. _robodojo-xpolicylab-depth:
 
 4. **Enable depth and camera calibration outputs**: edit these two files in
    ``ROBODOJO_ROOT`` before running XPolicyLab:
@@ -642,12 +646,16 @@ Git checkouts so it can record exact revisions and diffs.
         --include 'robodojo/**' --local-dir ./robodojo-memory
       export ROBODOJO_MEMORY="$PWD/robodojo-memory/robodojo"
 
+   If you skip this local download and rely on automatic fetching, omit
+   ``--memory-dir "$ROBODOJO_MEMORY"`` from the commands below.
+
 Single-Episode Verification
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Set ``--am-endpoint`` and ``--sam3-endpoint`` to match your running services
-(port 9201 for VPP2 and port 9200 for SAM3), and pass a new, non-existent
-``--output-dir`` for each run. Verify the setup on one ``stack_bowls`` episode:
+Verify the end-to-end setup on a single ``stack_bowls`` episode before starting
+a full batch. Point ``--am-endpoint`` and ``--sam3-endpoint`` to your running
+VPP2 (9201) and SAM3 (9200) servers, and pass a new, non-existent
+``--output-dir`` for each run:
 
 .. code-block:: bash
 
@@ -657,13 +665,13 @@ Set ``--am-endpoint`` and ``--sam3-endpoint`` to match your running services
      --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
      --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
 
-Open ``manifest.json`` under ``--output-dir`` and follow its ``result_dir``
-field to the official result directory, which contains ``_result.json``
-(native success verdicts and progress scores) and the three camera videos.
-Unlike ``rpent`` in `View Results`_ (which writes ``result.json``), the
-XPolicyLab runner saves per-episode planner reports
-(``episodes/*/*/report.json``) and ``result-check.json`` under ``--output-dir``
-(or under ``--output-dir/<task>/`` in batch mode).
+The verification passes when ``result-check.json`` is written under
+``--output-dir`` with ``"videos_complete": true``. Open ``manifest.json``
+under ``--output-dir`` and follow its ``result_dir`` field to the official
+result directory containing ``_result.json`` (native verdicts and progress
+scores) and the three camera videos. Unlike ``rpent`` in `View Results`_ (which
+writes ``result.json``), the XPolicyLab runner stores per-episode planner
+reports under ``--output-dir/episodes/*/*/report.json``.
 
 Full Batch Run
 ~~~~~~~~~~~~~~
@@ -681,6 +689,13 @@ batch mode:
      --planner codex --model gpt-6.2-astra --reasoning-effort high \
      --timeout 4800 --output-dir ./runs/robodojo-s1
 
+.. note::
+
+   ``deposit_coin`` (in ``precision``) fails to initialize on layouts 4, 10,
+   and 23, which stops batch mode before automatic ``_summary.md`` generation.
+   See the ``deposit_coin`` reserve-layout dropdown in `Summarize Results`_
+   below to run its 50 valid layouts and build the combined summary.
+
 Key batch options:
 
 - ``--dry-run``: validate the batch plan and runtime without creating
@@ -688,7 +703,8 @@ Key batch options:
   ``--dry-run`` still fetches the pinned Hugging Face memory snapshot to
   resolve the batch inputs.
 - ``--worker ENV_GPU:POLICY_GPU``: repeat to run tasks concurrently across
-  GPUs, assigning the evaluator GPU and the local policy GPU.
+  GPUs, assigning the evaluator GPU and the local XPolicyLab policy/cuRobo
+  adapter process GPU (separate from the standalone VPP2 server).
 - ``--resume``: verify completed tasks in an existing batch directory and
   launch remaining pending tasks. The runner does not auto-retry interrupted
   or failed tasks; rerun those in a new ``--output-dir``.
@@ -722,7 +738,7 @@ Key batch options:
         - Running VPP2 RPC endpoint (required for ``--task`` and ``--dimensions``; VPP2 only).
       * - ``--sam3-endpoint URI``
         - Unset
-        - Running SAM3 RPC endpoint (recommended for object segmentation).
+        - Running SAM3 RPC endpoint (optional for the runner; required for object segmentation and leaderboard reproduction).
       * - ``--memory-dir PATH`` / ``--memory-revision SHA``
         - Pinned HF snapshot
         - Use a local memory directory, or override the 40-character ``RLinf/RPent-memory`` commit SHA when auto-fetching.
@@ -731,7 +747,7 @@ Key batch options:
         - Output directory for planner artifacts, manifests, and summaries (must not exist for a fresh run).
       * - ``--planner`` / ``--model`` / ``--reasoning-effort``
         - ``codex`` / ``gpt-6.2-astra`` / ``high``
-        - Planner backend (``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``), model name, and Codex reasoning effort.
+        - Planner backend (``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``), model name, and reasoning effort (used by ``codex`` and ``api``).
       * - ``--timeout N`` / ``--max-turns N``
         - ``4800`` / ``10000``
         - Per-episode planner time limit (seconds) and tool-call turn limit.
@@ -740,13 +756,13 @@ Key batch options:
         - Record planner capture artifacts alongside episode reports.
       * - ``--env-cuda-device`` / ``--policy-cuda-device``
         - First GPU in ``CUDA_VISIBLE_DEVICES`` (or ``0``)
-        - Evaluator GPU ordinal and local policy GPU for single-task runs or single-worker batches.
-      * - ``--worker ENV:POLICY`` / ``--dry-run`` / ``--resume``
+        - Evaluator GPU ordinal and local XPolicyLab policy/cuRobo adapter process GPU (separate from the standalone VPP2 server) for single-task runs or single-worker batches.
+      * - ``--worker ENV_GPU:POLICY_GPU`` / ``--dry-run`` / ``--resume``
         - Single worker / ``false``
         - Batch-only scheduling, preflight validation, and pending-task resumption flags.
 
-Summary, Scope, and Progress Scores
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Summarize Results
+~~~~~~~~~~~~~~~~~
 
 To recompute the official summary table (``official-results/_summary.md``) from
 an existing batch directory (or from a directory containing
@@ -756,47 +772,6 @@ an existing batch directory (or from a directory containing
 
    python -m robots.robodojo.xpolicylab \
      --runtime-root "$ROBODOJO_ROOT" --summarize --output-dir ./runs/robodojo-s1
-
-The planner has a per-episode limit of 10,000 turns and 4,800 seconds, while
-the official evaluator enforces each task's native action step limit. The
-evaluation excludes the 8 Open tasks, leaving 34 of RoboDojo's 42 base tasks.
-Each of the 12 Generalization tasks has a standard and a randomized variant,
-giving 46 task variants: Gen-Standard and Gen-Random use 25 layouts per variant
-(0–24), and Precision, Memory, and Long-Horizon cover 8, 6, and 8 tasks,
-respectively, with 50 layouts per task (0–49 by default).
-
-The leaderboard reports the success rate from the evaluator's binary verdict.
-The table below reports the mean native task-progress score on a 0–100 scale
-for the same episodes. Both metrics pool Gen-Standard and Gen-Random for
-Generalization and weight the four dimensions equally for Overall.
-
-.. list-table::
-   :header-rows: 1
-
-   * - Evaluation split
-     - Episodes
-     - Mean score
-   * - Overall
-     - 1,700
-     - 79.83
-   * - Generalization
-     - 600
-     - 73.22
-   * - Gen-Standard
-     - 300
-     - 82.88
-   * - Gen-Random
-     - 300
-     - 63.55
-   * - Precision
-     - 400
-     - 79.44
-   * - Memory
-     - 300
-     - 93.05
-   * - Long-Horizon
-     - 400
-     - 73.61
 
 .. dropdown:: Episode Selection and ``deposit_coin`` Reserve Layouts
 
@@ -830,6 +805,50 @@ Generalization and weight the four dimensions equally for Overall.
    ``batch-plan.json``) and run ``python -m robots.robodojo.xpolicylab
    --runtime-root "$ROBODOJO_ROOT" --summarize --seed 1 --output-dir
    <summary-dir>``.
+
+.. dropdown:: Benchmark Scope and Reference Progress Scores
+
+   The planner has a per-episode limit of 10,000 turns and 4,800 seconds, while
+   the official evaluator enforces each task's native action step limit. The
+   evaluation excludes the 8 Open tasks, leaving 34 of RoboDojo's 42 base tasks.
+   Each of the 12 Generalization tasks has a standard and a randomized variant,
+   giving 46 task variants: Gen-Standard and Gen-Random use 25 layouts per
+   variant (0–24), and Precision, Memory, and Long-Horizon cover 8, 6, and 8
+   tasks, respectively, with 50 layouts per task (0–49 by default).
+
+   The leaderboard reports the success rate from the evaluator's binary
+   verdict. The table below reports the mean native task-progress score on a
+   0–100 scale for the same episodes. Both metrics pool Gen-Standard and
+   Gen-Random for Generalization and weight the four dimensions equally for
+   Overall.
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Evaluation split
+        - Episodes
+        - Mean score
+      * - Overall
+        - 1,700
+        - 79.83
+      * - Generalization
+        - 600
+        - 73.22
+      * - Gen-Standard
+        - 300
+        - 82.88
+      * - Gen-Random
+        - 300
+        - 63.55
+      * - Precision
+        - 400
+        - 79.44
+      * - Memory
+        - 300
+        - 93.05
+      * - Long-Horizon
+        - 400
+        - 73.61
 
 Troubleshooting
 ---------------

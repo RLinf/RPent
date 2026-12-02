@@ -1109,3 +1109,28 @@ def test_model_init_initializes_output_root_for_shared_run_log(tmp_path, monkeyp
     )
     assert model.output_root == out_root.resolve()
     assert recorded == [out_root.resolve()]
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--memory-dir", ""),
+        ("--memory-dir", "   "),
+        ("--runtime-root", ""),
+        ("--output-dir", ""),
+    ],
+)
+def test_build_parser_rejects_empty_path_arguments(tmp_path, flag, value):
+    from robots.robodojo.xpolicylab.__main__ import build_parser
+
+    argv = {
+        "--runtime-root": str(tmp_path),
+        "--output-dir": str(tmp_path / "out"),
+    }
+    argv[flag] = value
+    args_list = ["--task", "stack_bowls"]
+    for key, val in argv.items():
+        args_list.extend([key, val])
+    with pytest.raises(SystemExit) as exc_info:
+        build_parser().parse_args(args_list)
+    assert exc_info.value.code == 2
