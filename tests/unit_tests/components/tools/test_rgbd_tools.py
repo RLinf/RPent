@@ -244,6 +244,10 @@ def test_geometry_overlay_and_cache_follow_the_selected_object_and_source_step(
     np.testing.assert_array_equal(overlay[~left], rgb[~left])
     assert np.abs(overlay[left].astype(int) - rgb[left]).max() > 64
     record = state.load(data["geometry_artifact"], step=0)
+    identity = record["identity_evidence"]["object"]
+    assert identity["method"] == "sam3_single_candidate"
+    assert identity["accepted"] is None
+    assert identity["evidence_status"] == "identity_unchecked"
     assert record["request"] == {
         "query": "the red plate on the right",
         "object_prompt": "red plate",
