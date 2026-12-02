@@ -3,9 +3,9 @@
 使用 PyRUA 模式
 ================
 
-默认 ``tools`` 模式下，规划器每轮只发起一次工具调用。加上 ``--policy-mode code`` 启用 PyRUA 模式后，规划器可提交一段 Python 代码片段（cell），在同一轮内连续调用多个机器人工具，并根据返回结果做条件判断或循环。方法详见 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+默认 ``tools`` 模式下，规划器根据上一轮工具返回结果决定下一轮调用；一轮可以包含多个工具调用，但无法保留 Python 状态，也不能在同一轮内根据某个调用的结果做判断后再发起下一次调用。加上 ``--policy-mode code`` 启用 PyRUA 模式后，规划器可提交一段 Python 代码片段（cell），在同一轮内连续调用多个机器人工具，并根据返回结果做条件判断或循环；变量会在代码片段之间保留，直到超时或取消时清空。方法详见 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
-命令行和 :doc:`Dashboard <dashboard>` 均可使用 PyRUA，支持 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。用 ``--no-images`` 可从代码片段的回复中省略工具返回的图像。
+命令行和 :doc:`Dashboard <dashboard>` 均可使用 PyRUA，支持 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。代码片段回复默认附带工具返回的图像，传 ``--no-images`` 可省略。
 
 需要任务记忆、动作序列导出、``--explore`` 或 ``--planner flash`` 时，使用默认的 ``tools`` 模式。完整选项见 :doc:`命令行参考 <cli>`\ 。
 
@@ -14,7 +14,7 @@
 配置沙箱
 --------
 
-PyRUA 需要启用了 Landlock 和 seccomp 的 Linux 主机。在运行 RPent 的主机上安装 nono，用来限制 Python 代码访问主机文件和网络。
+PyRUA 在 RPent 主机上通过 ``nono`` 沙箱限制 Python 代码访问主机文件和网络，需要启用了 Landlock 和 seccomp 的 Linux 主机。
 
 在 x86-64 Ubuntu 上，用以下命令将 nono 安装到用户目录并检查版本：
 
@@ -55,7 +55,7 @@ PyRUA 需要启用了 Landlock 和 seccomp 的 Linux 主机。在运行 RPent �
 
 Python 执行记录保存在 ``code_policy/`` 下。
 
-- ``cell_*.py`` 和 ``cell_*.json`` 分别保存提交的代码和执行结果，包括输出与异常。
+- ``cell_*.py`` 保存提交的代码；``cell_*.json`` 保存输出、异常和耗时。
 - ``calls.jsonl`` 记录机器人工具调用、结果和耗时。
 - ``scratch/`` 保存 Python 代码写入的文件。
 
@@ -64,9 +64,9 @@ Python 执行记录保存在 ``code_policy/`` 下。
 跳过动作模型运行任务
 --------------------
 
-在 LIBERO 中，``--no-am`` 仅支持 ``--libero-type standard``\ （传入 ``pro`` 或 ``plus`` 会报错）。启用后，RPent 不再启动 Pi0.5 服务，并隐藏 ``pi0_pick`` 和 ``pi0_doubled`` 等动作模型工具，同时保留感知和原生控制工具。
+加上 ``--no-am`` 后，RPent 不再启动动作模型服务，并隐藏依赖动作模型的工具（在 LIBERO 中包括 ``pi0_pick`` 和 ``pi0_doubled`` 等），同时保留感知和原生控制工具。在 LIBERO 中，``--no-am`` 仅适用于标准 LIBERO（显式传 ``--libero-type standard``\ ，或省略该参数并配合标准套件由程序自动推断；``pro`` 和 ``plus`` 会报错）。
 
-首次运行时，按 :doc:`../get_started/quickstart` 的第一步安装 ``robot-libero``\ ，再配置 :ref:`沙箱 <pyrua-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>`\ 。如果本机已安装 LIBERO-PRO，请为 ``robot-libero`` 使用独立的虚拟环境，并在该环境中运行下面命令。
+如果已按上文为 LIBERO-PRO 安装 ``robot-libero``\ ，直接沿用该环境即可。首次运行时，按 :doc:`../get_started/quickstart` 的第一步安装 ``robot-libero``\ ，再配置 :ref:`沙箱 <pyrua-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>`\ 。
 
 下载标准 LIBERO 的仿真资源，再运行 Object 套件的任务 0，随机种子设为 0。
 
@@ -79,14 +79,14 @@ Python 执行记录保存在 ``code_policy/`` 下。
      --planner codex --reasoning-effort low \
      --policy-mode code --no-am --output-dir ./runs/pyrua-no-am
 
-用 ``--no-am`` 运行标准 LIBERO 时，动作只返回状态数据。规划器需要查看移动后的图像时，调用 ``view_env_state``\ 。
+用 ``--no-am`` 运行标准 LIBERO 时，动作工具只返回状态数据、不附带图像；规划器需要查看移动后的画面时，会调用 ``view_env_state``\ 。
 
 .. dropdown:: 其他支持跳过动作模型的机器人和仿真环境
 
    环境、感知和操作员配置见对应指南。
 
    - 仿真环境包括 :doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。
-   - :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均用任务 0 验证直接控制。单臂 Franka 任务 1、双臂 Franka 任务 1–2 和 YAM 任务 1–2 均为依赖动作模型的任务（其中单臂与双臂 Franka 的任务 1 会在启动时拒绝 ``--no-am``\ ）。
+   - :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均用任务 0 验证直接控制。单臂 Franka 任务 1 和双臂 Franka 任务 1 会在启动时拒绝 ``--no-am``\ ；双臂 Franka 任务 2 不会被拒绝，其任务说明允许直接控制。YAM 任务 1–2 在实践中依赖动作模型。
 
    .. warning::
 
@@ -97,7 +97,7 @@ Python 执行记录保存在 ``code_policy/`` 下。
 排查运行问题
 ------------
 
-- **Python 启动失败。** 查看 ``code_policy/worker.stderr.log`` 中的报错，并在 RPent 主机上运行 ``nono --version``\ ，确认 ``nono`` 已安装且在 ``PATH`` 中。
+- **Python 沙箱启动失败。** 查看 ``code_policy/worker.stderr.log`` 中的报错，并在 RPent 主机上运行 ``nono --version``\ ，确认 ``nono`` 已安装且在 ``PATH`` 中。
 - **代码片段超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json``\ 。每个代码片段默认限时 120 秒（含工具调用），最多调用 100 次机器人工具。可用 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整。
 
 代码片段超时或取消后，RPent 会终止 Python 进程、清空变量，并等待正在执行的机器人工具调用结束。已完成的动作仍然生效，继续前先检查机器人状态。

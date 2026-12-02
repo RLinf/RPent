@@ -3,15 +3,18 @@
 PyRUA Mode
 ==========
 
-In the default ``tools`` mode, the planner calls one robot tool per turn.
+In the default ``tools`` mode, the planner chooses the next tool calls from
+the previous turn's results; a turn can contain several calls, but cannot
+keep Python state or branch on one call's result before issuing the next.
 Add ``--policy-mode code`` to enable PyRUA Mode so the planner can submit
 a Python cell that calls multiple robot tools, inspects each result, and
-branches or loops before returning. For the method, see the
+branches or loops before returning. Variables persist across cells until a
+timeout or cancellation clears them. For the method, see the
 `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
 The CLI and :doc:`Dashboard <dashboard>` support PyRUA with ``api``,
-``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``. Use ``--no-images``
-to omit tool images from cell replies.
+``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``. Tool images
+are returned in cell replies by default; pass ``--no-images`` to omit them.
 
 Use the default ``tools`` mode for task memory, action sequence export, ``--explore``, or
 ``--planner flash``. See the :doc:`CLI reference <cli>` for all options.
@@ -21,9 +24,9 @@ Use the default ``tools`` mode for task memory, action sequence export, ``--expl
 Set Up the Sandbox
 ------------------
 
-PyRUA requires Linux with Landlock and seccomp enabled. Install nono on
-the host running RPent to restrict Python cells' access to host files and
-the network.
+PyRUA uses ``nono`` on the RPent host to restrict Python cells' access to
+host files and the network. This requires Linux with Landlock and seccomp
+enabled.
 
 On x86-64 Ubuntu, install nono in your user directory and check its version:
 
@@ -75,8 +78,8 @@ as successful when ``environment_success`` is ``true``.
 
 The ``code_policy/`` directory contains the Python execution records.
 
-- ``cell_*.py`` and ``cell_*.json`` contain the submitted code,
-  output, and exceptions.
+- ``cell_*.py`` saves the submitted code; ``cell_*.json`` saves its output,
+  exceptions, and timing.
 - ``calls.jsonl`` lists robot calls, results, and durations.
 - ``scratch/`` holds files written by Python cells.
 
@@ -85,16 +88,16 @@ The ``code_policy/`` directory contains the Python execution records.
 Run Without an Action Model
 ---------------------------
 
-LIBERO supports ``--no-am`` only with ``--libero-type standard`` (passing
-``pro`` or ``plus`` raises an error). This flag skips starting the Pi0.5
-service and hides Pi0.5 tools such as ``pi0_pick`` and ``pi0_doubled``,
-while keeping perception and native controls available. For a fresh setup,
-install ``robot-libero`` in step 1 of :doc:`../get_started/quickstart`
-and configure the :ref:`sandbox <pyrua-sandbox>`,
-:ref:`SAM3 <libero-sam3>`, and :ref:`Codex <planner-codex>`. If
-LIBERO-PRO is already installed on the same machine, install
-``robot-libero`` in a separate virtual environment and run the commands
-below from that environment.
+Pass ``--no-am`` to skip starting the action model and hide action-model
+tools (such as ``pi0_pick`` and ``pi0_doubled`` on LIBERO) while keeping
+perception and native controls available. On LIBERO, ``--no-am`` works
+only with standard LIBERO (pass ``--libero-type standard`` or omit
+``--libero-type`` with a standard suite; ``pro`` and ``plus`` raise an error).
+
+If you already installed ``robot-libero`` for LIBERO-PRO above, reuse that
+environment. For a fresh setup, install ``robot-libero`` in step 1 of
+:doc:`../get_started/quickstart` and configure the :ref:`sandbox <pyrua-sandbox>`,
+:ref:`SAM3 <libero-sam3>`, and :ref:`Codex <planner-codex>`.
 
 Download the standard LIBERO assets, then run Object task 0 with seed 0.
 
@@ -120,9 +123,10 @@ The planner calls ``view_env_state`` when it needs an image after a move.
    - On :doc:`Franka <../real_world_robots/franka>`,
      :doc:`Dual Franka <../real_world_robots/dual_franka>`, and
      :doc:`YAM <../real_world_robots/yam>`, use task 0 to verify direct control.
-     Franka task 1, Dual Franka tasks 1–2, and YAM tasks 1–2 rely on an
-     action model (Franka and Dual Franka task 1 reject ``--no-am`` at
-     startup).
+     Franka task 1 and Dual Franka task 1 reject ``--no-am`` at startup.
+     Dual Franka task 2 remains available without an action model because its
+     task instructions allow direct control. YAM tasks 1–2 depend on an action
+     model in practice.
 
    .. warning::
 
@@ -134,7 +138,7 @@ The planner calls ``view_env_state`` when it needs an image after a move.
 Troubleshoot a Run
 ------------------
 
-- **Python fails to start.** Check ``code_policy/worker.stderr.log`` for
+- **Python sandbox fails to start.** Check ``code_policy/worker.stderr.log`` for
   startup errors and run ``nono --version`` to confirm ``nono`` is installed
   and on ``PATH`` on the RPent host.
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``.

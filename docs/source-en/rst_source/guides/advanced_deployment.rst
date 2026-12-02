@@ -234,16 +234,21 @@ Dashboard launch command above.
 To skip the action model, download the standard assets on the environment
 host with ``libero-download-assets --skip-existing``. Start the
 :ref:`remote-libero-environment` with ``LIBERO_TYPE=standard`` and
-``--suite libero_object --task 0 --seed 0``. On the client, match the suite,
-task, and seed, set ``--libero-type standard``, pass
-``--policy-mode code --no-am``, and omit ``--am-endpoint``.
+``--suite libero_object --task 0 --seed 0 --max-episode-steps 10000``. On
+the client, match the suite, task, seed, and max episode steps, set
+``--libero-type standard``, pass ``--policy-mode code --no-am``, and omit
+``--am-endpoint``.
+
 Perception still uses SAM3. Keep ``--sam3-endpoint`` to reuse the remote
-service, or :ref:`configure SAM3 <libero-sam3>` on the RPent host:
+service, or :ref:`configure SAM3 <libero-sam3>` on the RPent host.
+
+Example client command using remote environment and SAM3 services:
 
 .. code-block:: bash
 
    rpent --robot libero --libero-type standard \
      --suite libero_object --task 0 --seed 0 \
+     --max-episode-steps 10000 \
      --env-endpoint http://ENV_HOST:ENV_PORT \
      --sam3-endpoint http://SAM3_HOST:SAM3_PORT \
      --planner codex --reasoning-effort low \
