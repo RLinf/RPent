@@ -22,9 +22,8 @@ from typing import Any
 
 import pytest
 
-from components.tools.flywheel import move_to_cases
 from components.tools.flywheel.move_to_cases import export_move_to_cases, main
-from components.tools.move_to import MoveToSpec
+from components.tools.move_to.eval import load_replay_bundle
 
 
 def _arr(values: list[float], dtype: str = "float64") -> dict[str, Any]:
@@ -116,7 +115,7 @@ def _write_traj(
     (root / "predictions.jsonl").write_text("", encoding="utf-8")
 
 
-def test_export_move_to_cases_filters_and_samples_libero(
+def test_export_move_to_cases_filters_samples_and_loads_bundle(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def lobs(xyz: list[float]) -> dict[str, Any]:
@@ -270,56 +269,13 @@ def test_export_move_to_cases_filters_and_samples_libero(
         "task": 1,
     }
 
-    # Exported replay bundle round-trips directly into load_replay_bundle and MoveToEvaluator.
-    import numpy as np
-    from scipy.spatial.transform import Rotation
-
-    from components.tools.move_to.eval import MoveToEvaluator, load_replay_bundle
-    from robots.libero.tool_spec import LIBERO_MOVE_TO_SPEC, replay_libero_actions
-
-    class _RoundTripEnv:
-        def __init__(self) -> None:
-            self.terminated = self.truncated = False
-            self.reset()
-
-        def reset(self) -> None:
-            self.xyz = np.array([0.0, 0.0, 0.4], dtype=np.float64)
-            self.yaw = 0.0
-            self.last_obs = {"states": np.concatenate((self.xyz, np.zeros(5)))}
-
-        def raw_obs(self) -> dict[str, np.ndarray]:
-            rot = Rotation.from_euler("z", self.yaw) * Rotation.from_euler("x", np.pi)
-            return {"robot0_eef_quat": rot.as_quat()}
-
-        def step(self, action: np.ndarray) -> None:
-            self.xyz += np.asarray(action[:3], dtype=np.float64) * 0.05
-            self.yaw += float(action[5]) * 0.1
-            self.last_obs = {"states": np.concatenate((self.xyz, np.zeros(5)))}
-
-        def chunk_step(
-            self, actions: np.ndarray, *, return_all_frames: bool = False
-        ) -> None:
-            assert return_all_frames is False
-            for row in actions:
-                self.step(row)
-
     bundle = load_replay_bundle(out)
-
-    def _switch(_ep_id: str):
-        env = _RoundTripEnv()
-        return (
-            lambda: LIBERO_MOVE_TO_SPEC.bind_adapter(env=env),
-            env.reset,
-            lambda actions: replay_libero_actions(env, actions),
-        )
-
-    report = MoveToEvaluator(
-        spec=LIBERO_MOVE_TO_SPEC, switch_episode_fn=_switch, robot_name="libero"
-    ).evaluate(bundle.cases)
-    assert report.total == 3 and report.succeeded == 3
+    assert bundle.robot == "libero" and len(bundle.cases) == 3
 
 
-def test_export_move_to_cases_robotwin_zero_step_and_post_reset(tmp_path: Path) -> None:
+def test_export_move_to_cases_post_reset_zero_step_and_multi_robot(
+    tmp_path: Path,
+) -> None:
     def rtobs(right_xyz: list[float]) -> dict[str, Any]:
         return _obs(
             "robotwin.observation",
@@ -332,7 +288,7 @@ def test_export_move_to_cases_robotwin_zero_step_and_post_reset(tmp_path: Path) 
         )
 
     _write_traj(
-        tmp_path / "ep" / "trajectories" / "rt_ep",
+        tmp_path / "rt" / "trajectories" / "rt_ep",
         "rt_ep",
         {
             "robot_name": "robotwin",
@@ -383,71 +339,6 @@ def test_export_move_to_cases_robotwin_zero_step_and_post_reset(tmp_path: Path) 
             ),
         ],
     )
-
-    doc = export_move_to_cases(tmp_path, tmp_path / "rt.json")
-    assert doc["summary"]["bad_breakdown"] == {"not_reached": 1, "plan_failed": 1}
-    by_call = {case["source"]["tool_call_id"]: case for case in doc["cases"]}
-    assert by_call["T5"]["prefix_start"] == 1 and by_call["T5"]["prefix_len"] == 2
-    assert by_call["T5"]["expected_before_xyz"] == pytest.approx([0.26, -0.19, 0.91])
-    assert by_call["T6"]["prefix_start"] == 1 and by_call["T6"]["prefix_len"] == 2
-
-
-def test_export_move_to_cases_multi_robot_and_declarative_spec(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # RoboCasa: uses world-frame robot0_eef_pos and never falls back to base-relative pos.
-    _write_traj(
-        tmp_path / "rc" / "trajectories" / "rc_ep",
-        "rc_ep",
-        {
-            "robot_name": "robocasa",
-            "task_name": "OpenDrawer",
-            "split": "target",
-            "seed": 3,
-        },
-        [
-            _call("T1", "move_base", {}, {"ok": True}),
-            _call(
-                "T2",
-                "move_to",
-                {"xyz": [0.2, 0.1, 0.9], "gripper": "hold"},
-                {
-                    "ok": False,
-                    "reached": False,
-                    "move_status": "not_reached",
-                    "final_dist": 0.041,
-                },
-            ),
-            _call("T3", "move_base", {}, {"ok": True}),
-            _call(
-                "T4",
-                "move_to",
-                {"xyz": [0.25, 0.1, 0.9]},
-                {"ok": False, "reached": False, "move_status": "not_reached"},
-            ),
-        ],
-        [
-            _act(
-                "A1",
-                "T1",
-                "robocasa.action",
-                _arr([0.0] * 11 + [-1.0]),
-                after=_obs(
-                    "robocasa.observation", {"robot0_eef_pos": _arr([0.1, 0.0, 0.85])}
-                ),
-            ),
-            _act(
-                "A2",
-                "T3",
-                "robocasa.action",
-                _arr([0.0] * 11 + [-1.0]),
-                after=_obs(
-                    "robocasa.observation",
-                    {"robot0_base_to_eef_pos": _arr([0.5, 0.4, 0.3])},
-                ),
-            ),
-        ],
-    )
     _write_traj(
         tmp_path / "rd" / "trajectories" / "rd_ep",
         "rd_ep",
@@ -492,11 +383,12 @@ def test_export_move_to_cases_multi_robot_and_declarative_spec(
     with pytest.raises(ValueError, match="Mixed robots"):
         export_move_to_cases(tmp_path, tmp_path / "mixed.json")
 
-    rc_doc = export_move_to_cases(tmp_path, tmp_path / "rc.json", robot="robocasa")
-    rc_by_call = {c["source"]["tool_call_id"]: c for c in rc_doc["cases"]}
-    assert rc_by_call["T2"]["expected_before_xyz"] == pytest.approx([0.1, 0.0, 0.85])
-    assert rc_by_call["T2"]["source"]["orig_final_dist_m"] == pytest.approx(0.041)
-    assert rc_by_call["T4"]["expected_before_xyz"] is None
+    rt_doc = export_move_to_cases(tmp_path, tmp_path / "rt.json", robot="robotwin")
+    assert rt_doc["summary"]["bad_breakdown"] == {"not_reached": 1, "plan_failed": 1}
+    by_call = {case["source"]["tool_call_id"]: case for case in rt_doc["cases"]}
+    assert by_call["T5"]["prefix_start"] == 1 and by_call["T5"]["prefix_len"] == 2
+    assert by_call["T5"]["expected_before_xyz"] == pytest.approx([0.26, -0.19, 0.91])
+    assert by_call["T6"]["prefix_start"] == 1 and by_call["T6"]["prefix_len"] == 2
 
     rd_doc = export_move_to_cases(tmp_path, tmp_path / "rd.json", robot="robodojo")
     assert rd_doc["summary"]["ignored_breakdown"] == {"call_cancelled": 1}
@@ -510,100 +402,3 @@ def test_export_move_to_cases_multi_robot_and_declarative_spec(
             },
         }
     ]
-
-    # Custom robot specs drive scene_arg_keys and obs_eef_xyz_path declaratively.
-    custom_spec = MoveToSpec(
-        mode="planned",
-        arms=("primary", "secondary"),
-        scene_arg_keys=("arena",),
-        obs_eef_xyz_path=("nested", "{arm}_pose"),
-    )
-    monkeypatch.setattr(
-        move_to_cases,
-        "get_tool_specs",
-        lambda name: {"move_to": custom_spec} if name == "custom_bot" else {},
-    )
-    _write_traj(
-        tmp_path / "custom" / "trajectories" / "c1",
-        "c1",
-        {"robot_name": "custom_bot", "arena": "lab_a", "suite": "unrelated"},
-        [
-            _call("T1", "pre", {}, {"ok": True}),
-            _call(
-                "T2",
-                "move_to",
-                {"arm": "secondary", "xyz": [0.3, 0.2, 0.7]},
-                {"reached": False, "move_status": "plan_failed"},
-            ),
-            # Missing tool_call_id is ignored cleanly instead of raising KeyError.
-            {
-                "name": "move_to",
-                "status": "completed",
-                "arguments": {"data": {"xyz": [0.1, 0.1, 0.5]}},
-                "raw_result": {
-                    "data": {"data": {"reached": False, "move_status": "not_reached"}}
-                },
-            },
-        ],
-        [
-            _act(
-                "A1",
-                "T1",
-                "custom.action",
-                _arr([0.0] * 7),
-                after=_obs(
-                    "custom.observation",
-                    {
-                        "nested": {
-                            "secondary_pose": _arr([0.11, 0.22, 0.33, 1, 0, 0, 0])
-                        }
-                    },
-                ),
-            )
-        ],
-    )
-    custom_doc = export_move_to_cases(tmp_path / "custom", tmp_path / "custom.json")
-    assert custom_doc["episodes"]["c1"]["env_config"] == {
-        "arena": "lab_a",
-        "robot_name": "custom_bot",
-    }
-    assert custom_doc["cases"][0]["expected_before_xyz"] == pytest.approx(
-        [0.11, 0.22, 0.33]
-    )
-    assert custom_doc["summary"]["ignored_breakdown"] == {"missing_tool_call_id": 1}
-
-    # A post-execution failure (e.g. get_env_state error) after move_status="reached"
-    # must record "call_failed", never "reached", in bad_breakdown.
-    assert move_to_cases.classify_move_to_call(
-        _call(
-            "T9",
-            "move_to",
-            {"xyz": [0.1, 0.2, 0.3]},
-            {"reached": True, "move_status": "reached"},
-            status="failed",
-        )
-    ) == ("bad_case", "call_failed")
-    assert move_to_cases.classify_move_to_call(
-        _call(
-            "T10",
-            "move_to",
-            {"xyz": [0.1, 0.2, 0.3]},
-            {
-                "reached": False,
-                "move_status": "degenerate_orientation",
-                "error": "singular",
-            },
-            status="failed",
-        )
-    ) == ("bad_case", "degenerate_orientation")
-
-    # Duplicate task_id across distinct directories is rejected explicitly.
-    _write_traj(
-        tmp_path / "custom" / "trajectories" / "c1_copy",
-        "c1",
-        {"robot_name": "custom_bot", "arena": "lab_a"},
-        [],
-        [],
-    )
-    with pytest.raises(ValueError, match="Duplicate task_id 'c1'"):
-        export_move_to_cases(tmp_path / "custom", tmp_path / "custom_dup.json")

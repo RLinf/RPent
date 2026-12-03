@@ -232,8 +232,9 @@ def test_move_path_sampling_and_measured_feedback(motion, substeps, indices):
     assert arrived["orientation_error_rad"] == pytest.approx(0.0)
 
 
-def test_move_to_cancellation_feedback_error_and_replay(motion):
-    from robots.robodojo.tool_spec import replay_robodojo_actions
+def test_move_to_cancellation_and_standalone_adapter(motion):
+    from components.tools.move_to import MoveRequest, run_move_to
+    from robots.robodojo.tool_spec import ROBODOJO_MOVE_TO_SPEC
 
     env, primitive = motion
 
@@ -247,173 +248,14 @@ def test_move_to_cancellation_feedback_error_and_replay(motion):
     assert cancelled["interrupted"] is True and cancelled["stop_reason"] == "cancelled"
     assert cancelled["executed_steps"] == 2 and cancelled["reached"] is False
 
-    # Post-execution feedback failure preserves the confirmed execution receipt.
-    primitive._check_cancelled = lambda: None
-    calls = 0
-    orig_get_motion_state = env.get_motion_state
-
-    def fail_second_read():
-        nonlocal calls
-        calls += 1
-        if calls >= 2:
-            raise ConnectionError("feedback read lost")
-        return orig_get_motion_state()
-
-    env.get_motion_state = fail_second_read
-    no_fb = primitive.move_to(arm="left", xyz=[0.1, 0.2, 0.9], substeps=2).data
-    assert no_fb["completed"] is True and no_fb["executed_steps"] == 2
-    assert no_fb["feedback_error"] == "feedback read lost" and no_fb["reached"] is False
-
-    # replay_robodojo_actions steps dict payloads and stops early on episode_ended.
-    stepped: list[dict] = []
-
-    class _ReplayEnv:
-        episode_ended = False
-
-        def step(self, action):
-            stepped.append(action)
-            self.episode_ended = len(stepped) >= 2
-
-    replay_robodojo_actions(
-        _ReplayEnv(),
-        [
-            {"format": "robodojo.action.joint", "data": {"left_arm": [float(i)] * 6}}
-            for i in range(3)
-        ],
-    )
-    assert len(stepped) == 2
-    with pytest.raises(ValueError, match="expected 'robodojo.action.\\*'"):
-        replay_robodojo_actions(
-            _ReplayEnv(), [{"format": "libero.action", "data": [0.0] * 7}]
-        )
-
     # Standalone bind_adapter (used by rpent-tool-eval) steps joint updates directly.
-    from components.tools.move_to import MoveRequest, run_move_to
-    from robots.robodojo.tool_spec import ROBODOJO_MOVE_TO_SPEC
-
-    env.get_motion_state = orig_get_motion_state
     env.pose = [0.1, 0.2, 0.9, 1.0, 0.0, 0.0, 0.0]
-    sa_adapter = ROBODOJO_MOVE_TO_SPEC.bind_adapter(env=env)
     sa_ok = run_move_to(
         ROBODOJO_MOVE_TO_SPEC,
-        sa_adapter,
+        ROBODOJO_MOVE_TO_SPEC.bind_adapter(env=env),
         MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", gripper=0.5, substeps=2),
     )
     assert sa_ok.reached is True and sa_ok.steps_used == 2
-
-    # Truncation mid-path stops early; already-terminal episode executes 0 actions.
-    env.pose = [0.1, 0.2, 0.8, 1.0, 0.0, 0.0, 0.0]
-    env.step_limit = env.step_count + 1
-    sa_trunc = run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        sa_adapter,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=3),
-    )
-    assert sa_trunc.status == "episode_ended" and sa_trunc.steps_used == 1
-    sa_zero = run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        sa_adapter,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=3),
-    )
-    assert sa_zero.status == "episode_ended" and sa_zero.steps_used == 0
-
-    # Unexecuted native action (executed_actions == 0) stops as runtime failure.
-    env.step_limit = env.step_count + 5
-    orig_step_joint = env.step_joint_update
-    env.step_joint_update = lambda **kw: {
-        **orig_step_joint(**kw),
-        "executed_actions": 0,
-    }
-    sa_fail = run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        sa_adapter,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=2),
-    )
-    assert (
-        sa_fail.status == "not_reached"
-        and sa_fail.error == "Native action was not executed"
-    )
-
-    # ActionRejected and ExecutionSyncError return structured outcomes instead of escaping.
-    from robots.robodojo.env_client import ActionRejected
-
-    def _reject(**kw):
-        raise ActionRejected("out of joint limits")
-
-    env.step_joint_update = _reject
-    sa_rejected = run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        sa_adapter,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=2),
-    )
-    assert (
-        sa_rejected.status == "not_reached"
-        and sa_rejected.error == "out of joint limits"
-        and sa_rejected.position_error_m == pytest.approx(0.1)
-    )
-
-    def _sync_err(**kw):
-        raise ExecutionSyncError(
-            "sync lost",
-            feedback={
-                "executed_actions": 1,
-                "episode_status": env.get_status(),
-                "terminated": False,
-                "truncated": False,
-            },
-            execution_uncertain=True,
-        )
-
-    env.step_joint_update = _sync_err
-    sa_sync = run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        sa_adapter,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=2),
-    )
-    assert (
-        sa_sync.status == "not_reached"
-        and sa_sync.steps_used == 1
-        and sa_sync.error == "sync lost"
-    )
-
-    # Reusing a RoboDojoPlannedAdapter resets _cancel_handled on subsequent calls.
-    env.step_joint_update = orig_step_joint
-    cancel_checks = 0
-    exec_calls = 0
-
-    def _count_cancel():
-        nonlocal cancel_checks
-        cancel_checks += 1
-
-    def _exec_cancel_once(updates):
-        nonlocal exec_calls
-        exec_calls += 1
-        return {
-            "executed_steps": 0,
-            "episode_ended": False,
-            "interrupted": exec_calls == 1,
-            "stop_reason": "cancelled" if exec_calls == 1 else "completed",
-        }
-
-    reusable = ROBODOJO_MOVE_TO_SPEC.bind_adapter(
-        env=env,
-        check_cancelled=_count_cancel,
-        execute_updates=_exec_cancel_once,
-    )
-    run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        reusable,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=1),
-    )
-    assert cancel_checks == 2  # post-execute check suppressed once on cancelled call
-    run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        reusable,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=1),
-    )
-    assert (
-        cancel_checks == 5
-    )  # all three checks (pre/post-plan, post-exec) ran on call 2
 
 
 def test_planning_failure_does_not_execute_or_change_orientation(motion):

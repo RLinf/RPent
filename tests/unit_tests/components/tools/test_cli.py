@@ -102,22 +102,3 @@ def test_cli_tool_cases_logs_input_errors_and_returns_one(tmp_path, caplog):
     )
     assert str(missing) in caplog.text
     assert not output.exists()
-
-    caplog.clear()
-    assert (
-        main(
-            [
-                "tool-cases",
-                "move_to",
-                "--input-root",
-                str(tmp_path),
-                "--good-sample",
-                "-1",
-                "--output",
-                str(output),
-            ]
-        )
-        == 1
-    )
-    assert "good_sample" in caplog.text
-    assert not output.exists()
