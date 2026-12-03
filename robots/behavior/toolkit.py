@@ -88,28 +88,27 @@ class BehaviorToolkit(Toolkit):
         self, *, command: dict[str, Any], result: dict[str, Any], elapsed_s: float
     ) -> ToolResult:
         """Record the tool receipt and attach only a confirmed observation."""
-        if result.get("error") is not None:
+        error = result.get("error")
+        if isinstance(error, dict) and error.get("code") in (
+            "episode_ended",
+            "unsupported_state",
+        ):
+            result = {**result, "requested_actions": 0, "executed_actions": 0}
+        executed = result.get("executed_actions")
+        unknown = self._env.execution_unknown
+        if executed == 0 or (error is not None and (executed is None or unknown)):
             previous = self.state.get(-1)
-            # These checks reject the call before any control is sent.
-            error = result["error"]
-            if isinstance(error, dict) and error.get("code") in (
-                "episode_ended",
-                "unsupported_state",
-            ):
-                result = {**result, "requested_actions": 0, "executed_actions": 0}
-            known_stop = (
-                result.get("executed_actions") == 0 and not self._env.execution_unknown
+            known_stop = executed == 0 and not unknown
+            observation_step = (
+                (previous.result or {}).get("observation_step", previous.step_idx)
+                if known_stop
+                else None
             )
-            observation_step = None
-            if known_stop:
-                observation_step = (previous.result or {}).get(
-                    "observation_step", previous.step_idx
-                )
             data = {
                 "requested_actions": None,
                 "executed_actions": None,
                 **result,
-                "execution_unknown": self._env.execution_unknown,
+                "execution_unknown": unknown,
                 "observation_step": observation_step,
             }
             with self.state.record_step(
@@ -121,6 +120,9 @@ class BehaviorToolkit(Toolkit):
                 elapsed_s=elapsed_s,
             ) as step:
                 return ToolResult(data={**data, "step": step})
+        # Even a failed second phase can leave a confirmed new arm observation.
+        if error is not None:
+            result = {**result, "execution_unknown": False}
         if command["action"] == "refresh_observation":
             self._env.last_obs, _ = self._env.get_scene_state()
         record = dump_state(

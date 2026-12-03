@@ -25,4 +25,12 @@ require_paths = [
 action_tool = "vla_act"
 action_count_field = "executed_actions"
 require_post_action_image = true
-tool_args = { view_env_state = { step = 0 }, move_to = { arm = "left", xyz = [0.10, 0.30, 0.55] } }
+[cases.tool_args.view_env_state]
+step = 0
+
+# Measured left TCP at the official radio 303 reset.
+[cases.tool_args.move_to]
+arm = "left"
+xyz_world = [4.60790, 4.42264, 0.45066]
+rpy_world_deg = [179.9884, -3.1043, -82.1445]
+gripper = 0

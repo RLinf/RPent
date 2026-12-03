@@ -24,7 +24,12 @@ from robots.behavior.env_client import BehaviorEnvClient
 from robots.behavior.primitives import BehaviorPrimitives
 from robots.behavior.robot_spec import finalize_run, get_robot_spec
 from robots.behavior.toolkit import BehaviorToolkit
-from robots.behavior.tools import _object_progress, view_env_state
+from robots.behavior.tools import (
+    _can_grasps,
+    _lift_evidence,
+    _object_progress,
+    view_env_state,
+)
 from rpent.dashboard.events import DashboardEventSink
 from rpent.memory import MemoryManager
 
@@ -62,6 +67,29 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
         "states": np.zeros((1, 61), np.float32),
         "task_descriptions": ["turn on the radio"],
     }
+    obs["states"][0, [23, 48]] = 1
+    pose = [0, 0, 0, 0, 0, 0, 1]
+    objects = {"radio_0": {"category": "radio", "pose": pose}}
+    bindings = [
+        {
+            "task_key": "radio_receiver.n.01_1",
+            "object_name": "radio_0",
+            "category": "radio",
+            "status": "bound",
+        },
+        {
+            "task_key": "receiver.n.01_2",
+            "object_name": None,
+            "category": None,
+            "status": "unbound",
+        },
+    ]
+    scene = {
+        "objects": objects,
+        "base_pose_world": pose,
+        "task_objects": bindings,
+        "scene_step": 0,
+    }
     initial = {
         "episode": {"episode_length": np.array([0]), "success_once": np.array([False])}
     }
@@ -69,6 +97,7 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
         "episode": {"episode_length": np.array([1]), "success_once": np.array([True])}
     }
     native = Mock()
+    native.get_scene_state.return_value = obs, scene
     native.reset.return_value = {**obs, "main_depths": np.zeros((1, 2, 2))}, initial
     native.chunk_step.return_value = (
         [None, {**obs, "main_images": image + 1}],
@@ -102,8 +131,6 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
         "view_env_state",
     ]
     assert dashboard.emit.call_args.args[0].record.step_idx == 0
-    objects = {"radio_0": {"category": "radio", "pose": [0, 0, 0, 0, 0, 0, 1]}}
-    native.get_scene_state.return_value = obs, {"objects": objects, "scene_step": 0}
     previous = toolkit.state.latest_record()
     finish_args = {"status": "stuck", "summary": "Continuing - not ending run."}
     for status in ("stuck", "failure", "success"):
@@ -112,27 +139,43 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     assert toolkit.state.latest_record() == previous
     view = toolkit.execute_tool("view_env_state", {})
     assert not view.is_error and view.data["step"] == 0 and len(view.images) == 3
+    assert view.data["task_objects"] == bindings
+    assert view.data["scene_step"] == 0
     assert not toolkit.execute_tool("view_env_state", {}).images
     assert toolkit.state.latest_record() == previous
     filtered = toolkit.execute_tool("view_env_state", {"category": "radio"})
-    assert filtered.data["objects"] == objects and not filtered.images
+    assert set(filtered.data["objects"]) == {"radio_0"} and not filtered.images
+    selected = toolkit.execute_tool("view_env_state", {"object_name": "radio_0"})
+    assert set(selected.data["objects"]) == {"radio_0"}
     assert filtered.data["scene_step"] == filtered.data["recorded_image_step"] == 0
     assert list(env.scene_views) == [0]
     monkeypatch.setattr(
-        "robots.behavior.primitives._solve_arm_ik", lambda *args: (None, 0.04)
+        "robots.behavior.primitives.solve_tcp_ik", lambda *args: (None, 0.04)
     )
     for step in (1, 2):
-        failed = toolkit.execute_tool("move_to", {"arm": "left", "xyz": [0.1, 0, 0]})
+        failed = toolkit.execute_tool(
+            "move_to",
+            {
+                "arm": "left",
+                "xyz_world": [0.1, 0, 0],
+                "rpy_world_deg": [0, 0, 0],
+                "gripper": 1,
+            },
+        )
         assert failed.data["error"]["code"] == "ik_failed" and not failed.images
         assert not failed.execution_uncertain
         receipt = toolkit.state.get(step).result
         assert json.loads(failed.to_text())["error"] == receipt["error"]
         assert receipt["error"]["ik_position_error_m"] == 0.04
-        assert receipt["error"]["requested_offset_m"] == pytest.approx(0.1)
+        assert receipt["gripper_executed_steps"] == 0
         assert receipt["requested_actions"] == receipt["executed_actions"] == 0
         assert receipt["observation_step"] == 0
     assert toolkit.execute_tool("view_env_state", {"step": 2}).images == view.images
     native.chunk_step.assert_not_called()
+    native.get_scene_state.return_value = (
+        {**obs, "main_images": image + 1},
+        {**scene, "scene_step": 1},
+    )
     result = toolkit.execute_tool("vla_act", {})
     assert not result.is_error and result.data["episode_length"] == 1
     assert result.data["requested_actions"] == 3
@@ -172,7 +215,7 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     )
     assert historical.is_error
     assert not toolkit.execute_tool("view_env_state", {}).images
-    assert native.get_scene_state.call_count == 1
+    assert native.get_scene_state.call_count == 2
     assert toolkit.state.latest_record() == record
     assert toolkit.execute_tool("vla_act", {}).is_error
     native.chunk_step.assert_called_once()
@@ -182,7 +225,7 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     env.reset()
     assert env.gripper_commands is None and not env.scene_views
 
-    native.get_scene_state.return_value = {**obs, "main_images": image + 2}, {}
+    native.get_scene_state.return_value = {**obs, "main_images": image + 2}, scene
     fresh = toolkit.refresh_observation()
     assert len(fresh.images) == 3 and fresh.images[0] != view.images[0]
 
@@ -245,22 +288,187 @@ def test_move_to_submits_only_selected_arm_and_reads_actual_pose(
         terminated=False,
         truncated=False,
     )
-    env.chunk_step.return_value = (env.last_obs, 0.0, False, False, {})
+    base = [1, 2, 0, 0, 0, 2**-0.5, 2**-0.5]
+    scene = {"base_pose_world": base, "scene_step": 9}
+    env.get_scene_state.return_value = env.last_obs, scene
+    env.chunk_step.side_effect = lambda actions: (
+        env.last_obs,
+        0.0,
+        False,
+        False,
+        {"executed_actions": len(actions)},
+    )
     solve = Mock(side_effect=[(None, 0.02), (np.full(7, 0.1), None)])
-    monkeypatch.setattr("robots.behavior.primitives._solve_arm_ik", solve)
+    monkeypatch.setattr("robots.behavior.primitives.solve_tcp_ik", solve)
     motion = BehaviorPrimitives(env, Mock(), Mock())
-    target = [0.03, 0, 0]
-    rejected = motion.move_to(arm=arm, xyz=target)
+    goal = {
+        "arm": arm,
+        "xyz_world": [1, 2.03, 0],
+        "rpy_world_deg": [0, 0, 90],
+        "gripper": 1,
+    }
+    rejected = motion.move_to(**goal)
     assert rejected.data["error"]["code"] == "ik_failed"
     assert rejected.data["requested_actions"] == rejected.data["executed_actions"] == 0
     env.chunk_step.assert_not_called()
-    result = motion.move_to(arm=arm, xyz=target)
+    result = motion.move_to(**goal)
     assert not result.data["reached"] and result.data["final_dist_m"] == pytest.approx(
         0.03
     )
+    assert result.data["gripper_executed_steps"] == 0
     (actions,) = env.chunk_step.call_args.args
+    assert result.data["arm_executed_steps"] == len(actions)
     assert np.allclose(actions[-1, moving], 0.1) and np.all(actions[:, still] == 0)
     assert np.all(actions[:, [14, 22]] == env.gripper_commands)
+
+    for request in (-1, 0, 1):
+        at_pose = motion.move_to(**{**goal, "xyz_world": [1, 2, 0], "gripper": request})
+        assert at_pose.data["reached"] and at_pose.data["arm_executed_steps"] == 0
+        assert at_pose.data["scene_step"] == 9
+        if request:
+            (actions,) = env.chunk_step.call_args.args
+            index, other = (14, 22) if arm == "left" else (22, 14)
+            assert at_pose.data["gripper_executed_steps"] == len(actions)
+            assert np.all(actions[:, index] == -request)
+            assert np.all(actions[:, other] == env.gripper_commands[arm == "left"])
+        else:
+            assert at_pose.data["executed_actions"] == 0
+
+
+def test_lost_closure_receipt_retains_confirmed_arm_motion(monkeypatch):
+    st = np.zeros((1, 61), np.float32)
+    st[0, [23, 48]] = 1
+    obs = {"states": st}
+    env = Mock(
+        last_obs=obs,
+        terminated=False,
+        truncated=False,
+        execution_unknown=False,
+        gripper_commands=[1, 1],
+    )
+    base = [0, 0, 0, 0, 0, 0, 1]
+    env.get_scene_state.side_effect = lambda: (
+        obs,
+        {"base_pose_world": base, "scene_step": 0},
+    )
+    sent = []
+
+    def step(actions):
+        sent.append(len(actions))
+        if len(sent) == 1:
+            st[0, 17] = 0.05
+            return obs, 0.0, False, False, {"executed_actions": len(actions)}
+        env.execution_unknown = True
+        raise TimeoutError("closure acknowledgement lost")
+
+    env.chunk_step.side_effect = step
+    monkeypatch.setattr(
+        "robots.behavior.primitives.solve_tcp_ik", lambda *args: (np.full(7, 0.1), None)
+    )
+    result = BehaviorPrimitives(env, Mock(), Mock()).move_to(
+        arm="left", xyz_world=[0.05, 0, 0], rpy_world_deg=[0, 0, 0], gripper=1
+    )
+    assert result.execution_uncertain and result.data["executed_actions"] is None
+    assert (
+        result.data["confirmed_executed_actions"]
+        == result.data["arm_executed_steps"]
+        == sent[0]
+    )
+    assert result.data["gripper_executed_steps"] is None and len(sent) == 2
+
+
+def test_can_candidates_check_clearance_and_both_ik_endpoints(monkeypatch):
+    state = np.zeros(61)
+    state[[23, 48]] = 1
+    pose = [0, 0, 0, 0, 0, 0, 1]
+    can = {
+        "category": "can_of_soda",
+        "obb_world": {
+            "center": [0.3, 0.3, 0.07],
+            "extents": [0.065, 0.065, 0.14],
+            "orientation": pose[3:],
+        },
+    }
+    support = {"aabb_world": {"min": [-1, -1, -0.05], "max": [1, 1, 0]}}
+    scene = {
+        "scene_step": 2,
+        "base_pose_world": pose,
+        "objects": {"can": can, "floor": support},
+    }
+    solve = Mock(return_value=(np.zeros(7), None))
+    monkeypatch.setattr("robots.behavior.tools.solve_tcp_ik", solve)
+    candidates = _can_grasps(scene, state, "can", "left")["candidates"]
+    assert candidates and all(c["arm"] == "left" for c in candidates)
+    assert solve.call_count == 2 * len(candidates)
+    assert all(
+        c["pregrasp"]["gripper"] == -1 and c["grasp"]["gripper"] == 1
+        for c in candidates
+    )
+    # A wrist flip can reach the same opposing contacts when the closest pose fails.
+    chain = []
+
+    def solve_after_flip(sample, arm, base, point, rpy):
+        chain.append((sample.copy(), np.asarray(point).copy(), np.asarray(rpy)))
+        return (None, 0.02) if len(chain) == 1 else (np.full(7, 0.25), None)
+
+    solve.side_effect = solve_after_flip
+    flipped = _can_grasps(scene, state, "can", "left")["candidates"]
+    assert flipped and np.allclose(chain[0][1], chain[1][1])
+    assert not np.allclose(chain[0][2], chain[1][2])
+    assert np.allclose(chain[2][0][3:10], 0.25) and np.all(state[3:10] == 0)
+    solve.side_effect = None
+    solve.reset_mock()
+    support["aabb_world"]["max"][2] = 1
+    blocked = _can_grasps(scene, state, "can", "left")
+    assert not blocked["candidates"] and blocked["rejected"]["obstacle"] > 0
+    solve.assert_not_called()
+    # A compound support can enclose an empty corridor in its whole-object AABB.
+    clear = {"min": [-1, -1, -0.05], "max": [1, 1, 0]}
+    support["collision_aabbs_world"] = [
+        clear,
+        {"min": [-1, -1, 0], "max": [-0.8, 1, 1]},
+    ]
+    assert _can_grasps(scene, state, "can", "left")["candidates"]
+    support["collision_aabbs_world"].append(support["aabb_world"])
+    assert not _can_grasps(scene, state, "can", "left")["candidates"]
+
+
+@pytest.mark.parametrize(
+    ("target_rise", "status"), [(0.05, "followed_lift"), (0.0, "did_not_follow_lift")]
+)
+def test_trial_lift_tracks_only_the_named_can(target_rise, status):
+    base = [0, 0, 0, 0, 0, 0, 1]
+    samples = []
+    for step in (0, 1):
+        st = np.zeros((1, 61))
+        st[0, [23, 48]] = 1
+        st[0, 19] = step * 0.05
+        obj = {"pose": [0, 0, step * target_rise, *base[3:]]}
+        other = {"pose": [0, 0, step * 0.05, *base[3:]]}
+        samples.append(
+            (
+                {"states": st},
+                {
+                    "base_pose_world": base,
+                    "scene_step": step,
+                    "objects": {"can_113": obj, "can_114": other},
+                },
+            )
+        )
+    env = Mock(
+        before_chunk_grippers=[-1, 1],
+        gripper_commands=[-1, 1],
+        before_chunk_scene=samples[0],
+        scene_snapshot=samples[1],
+    )
+    command = {"action": "move_to", "arm": "left", "gripper": 0}
+    evidence = _lift_evidence(env, command, "can_113")
+    assert evidence["object_name"] == "can_113" and evidence["status"] == status
+    assert evidence["object_dz_world_m"] == pytest.approx(target_rise)
+    assert _lift_evidence(env, command, "missing_can")["status"] == "unknown"
+    if target_rise:
+        env.gripper_commands = [1, 1]
+        assert _lift_evidence(env, command, "can_113")["status"] == "unknown"
 
 
 @pytest.mark.parametrize("moves_in_room", [False, True])
