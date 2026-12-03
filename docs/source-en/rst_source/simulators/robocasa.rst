@@ -103,12 +103,11 @@ The command installs the ``rpent_v0.2`` source branches of RoboCasa, RLDX, and
 Robosuite. Do not also install ``rlinf-robocasa365``, which provides the same
 import package.
 
-Check dependencies, download the kitchen assets (~10 GB) outside the Python
-package directory, and set their path in the shell used to launch RPent:
+Download the kitchen assets (~10 GB) outside the Python package directory, and
+set their path in the shell used to launch RPent:
 
 .. code-block:: bash
 
-   uv pip check
    robocasa-download-assets --assets-path ~/.robocasa/assets --no-macros -y
    export ROBOCASA_ASSETS_PATH=~/.robocasa/assets
 
@@ -654,13 +653,13 @@ observation and session details are below.
      client for RLDX-1 inference.
    - **Model inputs:** three camera video tensors have shape ``(1, T, H, W, 3)``,
      where ``T`` is the history length, alongside ``state.*`` and ``annotation.*``.
-   - **Session isolation:** ``RpcClient`` registers a private ``rpc_`` + UUID hex
-     ID during ``wait_for_ready``. The server passes it to ``predict`` /
-     ``reset_session`` to isolate each client's RLDX memory and RTC state. The ID
-     is outside observations; ``rldx_skill`` / ``vla_client`` do not handle it.
-   - **Session cleanup:** the server periodically removes idle sessions, with a
-     default timeout of 3600 seconds. Clients send ``session.close`` via ``atexit``.
-   - **Exploration prompts:** ``robots/robocasa/prompts/explore.py`` covers mobile
-     base use, ``task_progress``, RLDX continuity and failure notes. ``reset`` uses
-     the native episode reset; only the winning commands after the final reset
-     are exported.
+   - **Session isolation:** each client receives a private session ID when it
+     connects, isolating per-client RLDX-1 memory and RTC state across
+     inference and reset calls. The ID is managed transparently and does not
+     appear in observations.
+   - **Session cleanup:** the server periodically removes idle sessions after a
+     default timeout of 3600 seconds, and clients close their session on exit.
+   - **Exploration behavior:** exploration prompts guide mobile-base motion,
+     task-progress tracking, RLDX-1 continuity, and failure notes. ``reset``
+     uses the native episode reset, and only the successful action sequence
+     after the final reset is exported.

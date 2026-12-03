@@ -28,7 +28,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
      - 使用已配置好的 OpenCode 模型服务。
      - 在 OpenCode 中配置。
    * - :doc:`flash`
-     - 重放已有计划，无需在线模型规划。
+     - 回放已有计划，无需在线模型规划。
      - 无需模型 API；仍需感知和 VLA 服务，见 :doc:`flash`。
 
 不同后端的配置方式如下：
@@ -98,7 +98,7 @@ RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配
    rpent --robot libero --planner claude_code --model claude-opus-4-8 \
      --suite libero_goal_task --task 1 --seed 0
 
-``--model`` 不加提供商前缀，省略时使用 ``sonnet``。
+``--model`` 不加供应商前缀，省略时使用 ``sonnet``。
 
 需要限制费用时，设置 ``--claude-code-max-budget-usd``。未指定时读取 ``MAX_BUDGET_USD``，该变量也未设置时使用 10 美元。
 
@@ -231,7 +231,7 @@ RPent 复用 Gemini CLI 的认证和服务地址配置。如果尚未安装，�
 OpenCode 规划器
 --------------------------------
 
-RPent 复用 OpenCode 已有的模型提供商、认证和服务地址配置。如果尚未配置，请按 `OpenCode 安装指南 <https://opencode.ai/docs/>`_ 完成安装和配置，并确认能独立对话。
+RPent 复用 OpenCode 已有的模型供应商、认证和服务地址配置。如果尚未配置，请按 `OpenCode 安装指南 <https://opencode.ai/docs/>`_ 完成安装和配置，并确认能独立对话。
 
 RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本为 v1.18.18。运行 RPent 前，先检查版本和可用选项：
 
@@ -277,7 +277,7 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
 
    - ``ok``：模型已回复。
    - ``missing_config``：模型配置缺失或不完整。
-   - ``unsupported_provider``：不支持该 API 提供商前缀。
+   - ``unsupported_provider``：不支持该 API 供应商前缀。
    - ``missing_api_key``：缺少凭据或需要登录。
    - ``invalid_model``：服务拒绝了模型 ID。
    - ``auth_failed``：认证被拒绝。
@@ -295,19 +295,19 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    :widths: 20 40 40
 
    * - 规划器
-     - 指令与 skills
+     - 指令与 skill
      - 可用工具
    * - Claude Code
      - 不加载用户和项目的 Claude Code 配置。
      - RPent 工具，以及默认开放的 Bash、Read、Write、Glob、Grep。
    * - Codex
-     - 不加载项目开发指令，并禁用 RPent 仓库中的 skills。
+     - 不加载项目开发指令，并禁用 RPent 仓库中的 skill。
      - RPent 工具和 Codex 原生工具；原生工具的权限受 ``--codex-sandbox`` 限制。
    * - Gemini CLI
-     - 不加载项目开发指令，禁用 skills。
+     - 不加载项目开发指令，禁用 skill。
      - 只开放 RPent 工具，禁用扩展。
    * - OpenCode
-     - 禁用项目配置、Claude Code 配置与外部 skills，保留自身全局配置。
+     - 禁用项目配置、Claude Code 配置与外部 skill，保留自身全局配置。
      - 只开放 RPent 工具，禁用外部插件。
 
 如需添加工具，见 :ref:`external-mcp-servers`；如需让规划器直接提交控制数值，见 :ref:`planner-direct-actions`。
@@ -319,22 +319,7 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
 设置规划器的运行限制
 -----------------------
 
-常用参数如下，完整选项见 :doc:`cli`：
-
-.. list-table::
-   :header-rows: 1
-   :widths: 35 65
-
-   * - 参数
-     - 用途
-   * - ``--max-turns``
-     - 整个任务的 RPent 工具调用上限，默认 ``100``。追加消息和中断均不重置额度。
-   * - ``--planner-timeout-s``
-     - 在线规划器运行的墙钟超时（秒；终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``。
-   * - ``--max-tokens``
-     - 仅 ``api``：单次回复 token 上限，默认 ``8192``。
-   * - ``--reasoning-effort``
-     - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。API 默认 ``high``，其余默认 ``none``。
+在线规划器的预算可通过 ``--max-turns``、``--planner-timeout-s``、``--max-tokens``\ （仅 ``api``）和 ``--reasoning-effort`` 控制，默认值与环境变量回退规则见 :doc:`cli`。
 
 Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提供的档位。这两个后端的 ``none`` 表示沿用 CLI 配置。
 

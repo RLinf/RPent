@@ -97,9 +97,9 @@ RPent 面向以下四类用户：
             <li>DreamZero</li>
             <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html#vpp2">VPP2</a>（RoboDojo）✅</li>
             <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html#awomo05">Awomo05</a>（RoboDojo）✅</li>
-            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_action_model.html">Cosmos Policy</a>（LIBERO / LIBERO-Pro）</li>
-            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_action_model.html">Fast-WAM</a>（LIBERO / LIBERO-Pro / RoboTwin）</li>
-            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_action_model.html">UniWAM</a>（RoboTwin）</li>
+            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/advanced_deployment.html#action-model-deployment">Cosmos Policy</a>（LIBERO / LIBERO-PRO）</li>
+            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/advanced_deployment.html#action-model-deployment">Fast-WAM</a>（LIBERO / LIBERO-PRO / RoboTwin）</li>
+            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robotwin.html#uniwam-backend">UniWAM</a>（RoboTwin）</li>
           </ul>
         </ul>
       </td>
@@ -191,7 +191,7 @@ rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --see
 
 ### 交互模式
 
-使用 `claude_code`、`codex`、`gemini_cli` 或 `opencode` 时，加上 `--tui`（`-t`）即可在终端交互。内置任务会预填在 `you>` 提示符处，可编辑后提交，也可直接按 Enter。追加消息默认排队，等待当前轮次完成；使用 `/interrupt [消息]` 可中断当前轮次，附带的消息会优先于队列发送。`/help` 查看命令，`/quit` 或 Ctrl-D 结束会话。需要真实终端（TTY）。`api` planner 使用原生 CLI，先运行预设任务，再在每轮运行完成后接收输入，使用 `/exit` 退出。
+使用 `claude_code`、`codex`、`gemini_cli` 或 `opencode` 时，加上 `--tui`（`-t`）即可在终端交互。内置任务会预填在 `you>` 提示符处，可编辑后提交，也可直接按 Enter。追加消息默认排队，等待当前轮次完成；使用 `/interrupt [消息]` 可中断当前轮次，附带的消息会优先于队列发送。`/help` 查看命令，`/quit` 或 Ctrl-D 结束会话。需要真实终端（TTY）。`api` 规划器使用原生 CLI，先运行预设任务，再在每轮运行完成后接收输入，使用 `/exit` 退出。
 
 ```bash
 rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \

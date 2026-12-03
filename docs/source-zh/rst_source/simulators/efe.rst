@@ -48,13 +48,13 @@ Agent 容器、运行 RPent、记录 Verifier 评分并清理容器。
      - 支持情况与行为
    * - ``standard``
      - 1066
-     - 支持 ``eai-standard/2.2`` 与 ``2.4`` 协议。仿真器在收到 Agent 动作后推进步进。
+     - 支持 ``eai-standard/2.2`` 与 ``2.4`` 协议。仿真环境在收到 Agent 动作后推进步进。
    * - ``standard-realtime``
      - 84
-     - 暂不支持（使用 ``eai-standard/2.3`` 或 ``eai-standard-realtime/1.0`` 协议）。
+     - 不支持（使用 ``eai-standard/2.3`` 或 ``eai-standard-realtime/1.0`` 协议）。
    * - ``privileged``
      - 959
-     - 暂不支持（要求提交完整轨迹或策略文件，而非逐步交互控制）。
+     - 不支持（要求提交完整轨迹或策略文件，而非逐步交互控制）。
 
 .. note::
 
@@ -67,7 +67,7 @@ Agent 容器、运行 RPent、记录 Verifier 评分并清理容器。
 RPent 通过 ``skills`` 参数提供两种控制模式（详见 `对照 Skills 与 Raw`_）：
 
 - **Skills**\ （``skills=true``，默认）：提供 ``move_to_pose`` 与 ``set_gripper``。\
-  若任务的动作布局或运动学不支持 IK 技能，工具集会自动回退为 **Raw**。
+  若任务的动作布局或运动学不支持 IK 技能，工具包会自动回退为 **Raw**。
 - **Raw**\ （``skills=false``）：提供 ``efe_submit``，直接按任务原生动作格式提交数值。
 
 .. list-table::
@@ -127,7 +127,7 @@ Linux 宿主机前置要求：
       export MODEL_HOST=api.openai.com
       test -f "$EFE_TASK/task.toml"
 
-   - ``MODEL_HOST``：传给 ``--allow-agent-host`` 的模型 API 纯主机名（不带 ``https://`` 或路径），用于放行容器网络访问。使用自定义端点时需同步修改 ``OPENAI_BASE_URL`` 与 ``MODEL_HOST``。
+   - ``MODEL_HOST``：传给 ``--allow-agent-host`` 的模型 API 纯主机名（不带 ``https://`` 或路径），用于放行容器网络访问。使用自定义 endpoint 时需同步修改 ``OPENAI_BASE_URL`` 与 ``MODEL_HOST``。
    - 可选连通性自检：在宿主机执行 ``rpent-check-llm --planner codex --model <模型> --json``\ （宿主机需设置 ``CODEX_API_KEY``；容器内若未设置 ``CODEX_*``，适配器会自动从 ``OPENAI_*`` 映射）。
 
 运行一个任务
@@ -205,7 +205,7 @@ Linux 宿主机前置要求：
      --jobs-dir "$RPENT_ROOT/logs/efe-benchmark"
 
 - 批量运行前请确认目标目录下均为 ``eai-standard/2.2`` 或 ``2.4`` 的 ``standard`` 任务，不含 ``realtime`` 或 ``privileged`` 任务。
-- 对比不同配置时，请保持模型、API 端点、任务版本与超时设置一致。
+- 对比不同配置时，请保持模型、API endpoint、任务版本与超时设置一致。
 
 常用参数
 --------
@@ -250,13 +250,7 @@ Linux 宿主机前置要求：
      - 自动探测
      - 用于构建 Wheel 的 RPent 源码根目录（从已安装包导入 ``RPentEfeAgent`` 时需显式指定）。
 
-任务记忆
---------
-
-- 传入 ``--agent-kwarg memory_source=/path`` 可上传已有 RPent 记忆目录；未指定时 \
-  Trial 从空的 ``memory/`` 开始。
-- 每次 Trial 使用独立的 ``codex-home/``，模型由 ``--model`` 指定，密钥由 Harbor \
-  从环境变量转发。
+每次 Trial 使用独立的 ``codex-home/``，模型由 ``--model`` 指定，密钥由 Harbor 从环境变量转发。
 
 对照 Skills 与 Raw
 ------------------
@@ -310,7 +304,7 @@ IK 技能（**Skills**）：
 手动运行（调试）
 ----------------
 
-不经过 Harbor 时，可直接用 ``rpent`` 连接已启动的 EFE 任务服务以调试 Prompt 或\
+不经过 Harbor 时，可直接用 ``rpent`` 连接已启动的 EFE 任务服务以调试提示词或\
 工具调用（该命令不会启动仿真环境，也不运行评分程序）。若需在 ``$EFE_ROOT/.venv`` 之外创建独立的宿主机调试环境，可执行 ``./rpent-install.sh install robot-efe --venv .venv-efe``：
 
 .. code-block:: bash
@@ -331,8 +325,8 @@ IK 技能（**Skills**）：
 运行隔离与测量方式
 ------------------
 
-- **Harbor 默认沙箱（``sandbox=read-only``）**：禁止 Shell 写文件或访问网络，确保所有机器人动作均通过 RPent 工具执行并计入 ``efe-result.json`` 的 ``metrics``。
-- **完全放开 Shell（``sandbox=full-access``）**：允许 Shell 脚本直接调用 ``rcb_client`` 绕过 RPent 工具与统计，结果不可与 ``read-only`` 运行直接对比。
+- **Harbor 默认沙箱**\ （``sandbox=read-only``）：禁止 Shell 写文件或访问网络，确保所有机器人动作均通过 RPent 工具执行并计入 ``efe-result.json`` 的 ``metrics``。
+- **完全放开 Shell**\ （``sandbox=full-access``）：允许 Shell 脚本直接调用 ``rcb_client`` 绕过 RPent 工具与统计，结果不可与 ``read-only`` 运行直接对比。
 - 使用通用 CLI 手动复现 Harbor 默认配置时，需显式传入 ``--planner codex --codex-sandbox read-only``。
 
 复现一次评测

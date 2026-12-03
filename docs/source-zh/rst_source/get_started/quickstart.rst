@@ -10,7 +10,7 @@
 
 - Linux、NVIDIA GPU，以及兼容所选 PyTorch CUDA 构建的驱动。
 - ``git``、``bash`` 和 C/C++ 编译工具。
-- `uv <https://docs.astral.sh/uv/getting-started/installation/>`_，用于创建环境并安装组件。安装器会选择组件共同支持的最新 Python 小版本（本示例为 3.12），并交给 uv 安装。
+- `uv <https://docs.astral.sh/uv/getting-started/installation/>`_，用于创建环境并安装组件。安装器会自动选择组件共同支持的最新 Python 版本（本示例为 3.12），并由 ``uv`` 自动安装。
 - 可访问示例模型的 Anthropic API Key，以及下载仿真资源和模型权重的网络。模型调用会产生 API 费用。
 
 1. 安装 RPent
@@ -25,7 +25,7 @@
    ./rpent-install.sh install robot-libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-这些组件会一起锁定 Python、RLinf 版本、Pi0.5、SAM3 和 LIBERO 相关依赖。若显卡驱动需要指定的 PyTorch CUDA 构建，可在安装命令中添加 ``--torch-backend <backend>``\ （例如 ``cu126`` 或 ``cu128``）。全部组件、各自的安装命令和诊断方法见 :doc:`installation`。
+该命令会将 Python、RLinf、Pi0.5、SAM3 与 LIBERO 相关依赖一并安装并锁定。若显卡驱动需要指定的 PyTorch CUDA 构建，可在安装命令中添加 ``--torch-backend <backend>``\ （例如 ``cu126`` 或 ``cu128``）。全部组件、各自的安装命令和诊断方法见 :doc:`installation`。
 
 后续命令都在这个终端和 RPent 仓库目录中执行。重新打开终端时，先激活 ``.venv-libero``，再设置下文的模型路径与 API Key。
 
@@ -38,14 +38,15 @@
 
    liberopro-download-assets --skip-existing
 
-再下载 Pi0.5 和 SAM3，设置模型路径：
+再下载 Pi0.5 和 SAM3，设置模型路径（``hf download`` 要求 ``huggingface_hub>=0.34``，若缺少 ``hf`` 命令可先执行 ``uv pip install "huggingface_hub>=0.34,<1.0"``）：
 
 .. code-block:: bash
 
-   uv pip install "huggingface_hub>=0.34,<1.0" modelscope
    hf download RLinf/RLinf-Pi05-LIBERO-130-fullshot-SFT \
      --exclude optimizer.pt \
      --local-dir ./checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT
+
+   uv pip install modelscope
    modelscope download --model facebook/sam3 sam3.pt \
      --local_dir ./checkpoints/sam3
 
@@ -64,12 +65,12 @@ Pi0.5 用于执行机器人动作，SAM3 用于定位图像中的物体。SAM3 �
    export ANTHROPIC_API_KEY="YOUR_API_KEY"
    rpent-check-llm --planner claude_code --model claude-opus-4-8
 
-使用 Anthropic 官方服务时无需设置 ``ANTHROPIC_BASE_URL``。自定义服务地址和其他规划器的配置见 :doc:`../guides/configure_planner`。连接检查通过后再启动任务；它只验证模型服务的认证和连通性。
+使用 Anthropic 官方服务时无需设置 ``ANTHROPIC_BASE_URL``。自定义服务地址和其他规划器的配置见 :doc:`../guides/configure_planner`。连接检查只验证模型服务的认证与连通性，通过后再启动任务。
 
 4. 运行第一个任务
 ------------------------
 
-运行 ``libero_object_swap`` 任务集中的任务 ``2``，场景随机种子为 ``0``：
+运行 ``libero_object_swap`` 套件中的任务 ``2``，场景 seed 为 ``0``：
 
 .. code-block:: bash
 
@@ -109,8 +110,8 @@ LIBERO 的任务成功以最终环境状态的顶层 ``terminated`` 为准，可
    * - 模型服务连接失败
      - 检查 Key、模型访问权限和服务地址，重新运行 ``rpent-check-llm``。
    * - 资源下载失败
-     - 重新运行下载命令。访问 Hugging Face 较慢时，可为相应命令设置 ``HF_ENDPOINT=https://hf-mirror.com``。
+     - 重新运行下载命令。访问 Hugging Face 较慢时，可在下载命令前加上 ``HF_ENDPOINT=https://hf-mirror.com``。
    * - 环境或模型启动失败
-     - 先检查两个 checkpoint 路径，再查看 ``env_server.log``、``vla_server.log`` 或 ``sam3_server.log``；显存不足时检查其他 GPU 进程。
+     - 先检查两个模型权重路径，再查看 ``env_server.log``、``vla_server.log`` 或 ``sam3_server.log``；显存不足时检查其他 GPU 进程。
    * - 任务运行但未成功
      - 回看视频和最后的环境状态，区分操作失败与服务错误。单次任务结果不代表完整基准成绩。

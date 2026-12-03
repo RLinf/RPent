@@ -97,9 +97,9 @@ RPent is built for four kinds of users:
             <li>DreamZero</li>
             <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robodojo.html#vpp2-setup">VPP2</a> (RoboDojo) ✅</li>
             <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robodojo.html#awomo05-setup">Awomo05</a> (RoboDojo) ✅</li>
-            <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/development/add_action_model.html">Cosmos Policy</a> (LIBERO / LIBERO-Pro)</li>
-            <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/development/add_action_model.html">Fast-WAM</a> (LIBERO / LIBERO-Pro / RoboTwin)</li>
-            <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/development/add_action_model.html">UniWAM</a> (RoboTwin)</li>
+            <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/advanced_deployment.html#action-model-deployment">Cosmos Policy</a> (LIBERO / LIBERO-PRO)</li>
+            <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/advanced_deployment.html#action-model-deployment">Fast-WAM</a> (LIBERO / LIBERO-PRO / RoboTwin)</li>
+            <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robotwin.html#uniwam-backend">UniWAM</a> (RoboTwin)</li>
           </ul>
         </ul>
       </td>

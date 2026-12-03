@@ -209,9 +209,10 @@ passes dependency checks, and can import every installed component:
      if recreation fails, the previous environment is restored.
    - **Foreign virtual environments:** ``rpent-install`` refuses to overwrite a
      non-empty non-venv directory, and it will not write into a virtualenv
-     created by another tool unless ``--force`` is passed. For externally
-     managed environments, run ``uv pip install -e .`` on service-only hosts
-     (such as the YAM inference machine in :doc:`../real_world_robots/yam`), or
+     created by another tool unless ``--force`` is passed.
+   - **Installing RPent into an externally managed environment:** run
+     ``uv pip install -e .`` on service-only hosts (such as the YAM inference
+     machine in :doc:`../real_world_robots/yam`), or
      ``uv pip install -e ".[planner]"`` when running the ``rpent`` CLI (such as
      Harbor in :doc:`../simulators/efe`).
    - **PyPI wheel vs. checkout:** ``pip install rpent`` installs the core

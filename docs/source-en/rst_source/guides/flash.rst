@@ -195,13 +195,10 @@ Historical Comparison
 
 The following chart records the earlier Flash/Codex comparison. Its timing
 uses the successful source episode for each Flash plan, so it has a different
-measurement scope from the evaluation-episode mean above.
-
-Across the complete 800-case LIBERO-PRO matrix (Spatial, Object, Goal, and Long;
-task/swap; 10 seeds per task), Flash Mode solved 581 episodes (72.63%). Codex
-without reasoning solved 500 (62.50%), while Codex with high reasoning solved
-628 (78.50%). The two tasks without a successful source trace and therefore no
-Flash plan are conservatively counted as 0/10.
+measurement scope from the evaluation-episode mean above. On the same 800-case
+LIBERO-PRO matrix (where Flash Mode solved 581 / 72.63%), Codex without
+reasoning solved 500 (62.50%), while Codex with high reasoning solved 628
+(78.50%).
 
 .. image:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/flash/flash_libero_pro_performance_time.png
    :alt: Per-task success rate and execution-time comparison between Flash Mode and Codex on all LIBERO-PRO suites

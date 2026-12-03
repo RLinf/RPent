@@ -256,13 +256,8 @@ Pass adapter options via ``--agent-kwarg key=value``:
      - Auto-detected
      - RPent checkout used to build the wheel (set explicitly if importing ``RPentEfeAgent`` from an installed package).
 
-Task Memory
------------
-
-- Pass ``--agent-kwarg memory_source=/path`` to seed a trial with an existing
-  RPent memory directory; otherwise the trial starts with an empty ``memory/``.
-- Each trial runs in an isolated ``codex-home/`` directory using the model and
-  credentials forwarded by Harbor.
+Each trial runs in an isolated ``codex-home/`` directory using the model and
+credentials forwarded by Harbor.
 
 Compare Skills and Raw
 ----------------------
@@ -340,10 +335,10 @@ can create a dedicated environment with
 Isolation and Measurement Mode
 ------------------------------
 
-- **Harbor default (``sandbox=read-only``)**: blocks shell file writes and
+- **Harbor default** (``sandbox=read-only``): blocks shell file writes and
   network access so all robot actions go through RPent tools and are counted in
   ``efe-result.json``.
-- **Unrestricted shell (``sandbox=full-access``)**: allows shell scripts to call
+- **Unrestricted shell** (``sandbox=full-access``): allows shell scripts to call
   ``rcb_client`` directly, bypassing RPent tools and metrics. Do not mix with
   ``read-only`` runs in comparisons.
 - When debugging via the generic ``rpent`` CLI, pass ``--planner codex

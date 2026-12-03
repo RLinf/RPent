@@ -7,7 +7,7 @@
 
 前置条件：
 
-- 外部 MCP 服务提供 Streamable HTTP 端点（``http://`` 或 ``https://``）。RPent 不支持通过 ``command`` 启动 stdio 服务；如果现有服务只提供 stdio 接口，可先用 ``mcp-proxy``、``supergateway`` 等代理将其转为 Streamable HTTP 端点，再将地址填入 ``url``。
+- 外部 MCP 服务提供 Streamable HTTP endpoint（``http://`` 或 ``https://``）。RPent 不支持通过 ``command`` 启动 stdio 服务；如果现有服务只提供 stdio 接口，可先用 ``mcp-proxy``、``supergateway`` 等代理将其转为 Streamable HTTP endpoint，再将地址填入 ``url``。
 - 已完成对应机器人与规划器的基础配置（见 :doc:`../get_started/quickstart`\ ）。
 
 快速开始
@@ -74,7 +74,7 @@
      - 说明
    * - ``url``
      - 是
-     - Streamable HTTP 端点（``http://`` 或 ``https://``）。URL 中不能包含用户名或密码。
+     - Streamable HTTP endpoint（``http://`` 或 ``https://``）。URL 中不能包含用户名或密码。
    * - ``tools``
      - 否
      - 要开放的工具范围：``"*"``\ （默认，开放服务端全部工具）或工具名列表。所有规划器都只会看到这里列出的工具。
@@ -141,13 +141,13 @@
 
 .. dropdown:: 配置合并与会话限制
 
-   - **配置合并：** 如果所用机器人自带默认 MCP 配置，会与 ``--mcp-config`` 合并，服务名不能重复。
-   - **无状态会话与静态发现：** 每次调用都会建立新的无状态 MCP 会话，不会跨调用保留服务端会话状态。RPent 仅开放启动时发现的 MCP 工具，不转发 Resources、Prompts 或动态的 ``tools/list_changed`` 通知。
+   - **配置合并**：如果所用机器人自带默认 MCP 配置，会与 ``--mcp-config`` 合并，服务名不能重复。
+   - **无状态会话与静态发现**：每次调用都会建立新的无状态 MCP 会话，不会跨调用保留服务端会话状态。RPent 仅开放启动时发现的 MCP 工具，不转发 Resources、Prompts 或动态的 ``tools/list_changed`` 通知。
 
 .. dropdown:: 取消、内容限制与脱敏
 
-   - **取消机制：** 取消任务或中断 Dashboard 运行时，正在执行的 MCP 调用会立即中止，不会等待远端执行结束。
-   - **内容转发与大小上限：** 文本、结构化 JSON 和 ``image/png`` 图像块会转发给模型，其中文本和结构化 JSON 超过 60,000 字节会自动截断；其他媒体或资源块只保留元数据，启用 ``--no-images``\ （仅 ``api``）时同样会省略外部 PNG 图像。
-   - **凭据处理与脱敏：** 请求头中的凭据仅保留在 RPent 进程内，不会出现在任何子进程命令行中；写入 ``task.json`` 和 Dashboard 任务记录时，请求头取值以及 URL 中的查询参数与锚点都会自动脱敏。
+   - **取消机制**：取消任务或中断 Dashboard 运行时，正在执行的 MCP 调用会立即中止，不会等待远端执行结束。
+   - **内容转发与大小上限**：文本、结构化 JSON 和 ``image/png`` 图像块会转发给模型，其中文本和结构化 JSON 超过 60,000 字节会自动截断；其他媒体或资源块只保留元数据，启用 ``--no-images``\ （仅 ``api``）时同样会省略外部 PNG 图像。
+   - **凭据处理与脱敏**：请求头中的凭据仅保留在 RPent 进程内，不会出现在任何子进程命令行中；写入 ``task.json`` 和 Dashboard 任务记录时，请求头取值以及 URL 中的查询参数与锚点都会自动脱敏。
 
 如需在机器人接入代码中显式控制 MCP 工具注册，见 :ref:`add-robot-toolkit`。
