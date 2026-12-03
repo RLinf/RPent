@@ -85,31 +85,37 @@ Installation and Resources
 For NVIDIA driver recommendations, see the `Isaac Sim 5.1 system requirements
 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_.
 The host also needs the CUDA toolkit/NVCC and a compiler toolchain to build
-cuRobo. From the RPent root, create an environment and install the dependencies:
+cuRobo. Create the ``robot-robodojo`` environment:
 
 .. code-block:: bash
 
-   uv venv --python 3.11 .venv-robodojo
+   ./rpent-install.sh install robot-robodojo --venv .venv-robodojo
    source .venv-robodojo/bin/activate
-   uv pip install -e ".[robodojo-sim,sam3]" --extra-index-url https://pypi.nvidia.com \
-     --override requirements/robodojo-override.txt
+
+This command installs the RoboDojo simulator runtime, SAM3, and the
+built-in VPP2 and Awomo05 action-model workers.
 
 .. dropdown:: Blackwell GPU installation
 
-   For Blackwell GPUs, install the CUDA 12.8 build of PyTorch 2.7.0.
-   Use the following command for initial installation or reinstallation;
-   ``--torch-backend=cu128`` selects the CUDA 12.8 build:
+   Blackwell GPUs need the CUDA 12.8 build of PyTorch. The pinned PyTorch 2.7.0
+   also has a CUDA 12.6 build, but that build does not support Blackwell. For an
+   initial install on these GPUs, pass ``--torch-backend cu128`` (or export
+   ``UV_TORCH_BACKEND=cu128``):
 
    .. code-block:: bash
 
-      uv pip install -e ".[robodojo-sim,sam3]" --extra-index-url https://pypi.nvidia.com \
-        --override requirements/robodojo-override.txt \
-        --torch-backend=cu128
+      ./rpent-install.sh install robot-robodojo --venv .venv-robodojo --torch-backend cu128
 
    If ``torch==2.7.0+cu126`` is already installed, uv considers it compatible
-   with the version requirement and keeps it. Append
-   ``--reinstall-package torch --reinstall-package torchvision`` to the command
-   above to replace it with the CUDA 12.8 build.
+   with the version requirement and keeps it. In that case, replace it in the
+   environment explicitly:
+
+   .. code-block:: bash
+
+      UV_TORCH_BACKEND=cu128 uv pip install --python .venv-robodojo/bin/python \
+        --override components/sim/robodojo/requirements/robodojo-override.txt \
+        --reinstall-package torch --reinstall-package torchvision \
+        torch==2.7.0 torchvision
 
 The pinned IsaacLab revision needs an editable installation to locate its
 extension configuration. Clone it into a writable directory and install it
@@ -142,23 +148,12 @@ and set the resource directory:
 The download should contain ``Assets/Robots``, ``Assets/Object``,
 ``Assets/Material``, and ``Assets/Eval_Layout``.
 
-Generate robot configurations pointing to your local resource directory:
-
-.. code-block:: bash
-
-   python - <<'PY'
-   import os
-   import runpy
-   from robodojo_runtime import source_root
-
-   script = source_root() / "utils/update_embodiment_config_path.py"
-   os.chdir(os.environ["ROBODOJO_ASSETS_ROOT"])
-   runpy.run_path(str(script), run_name="__main__")
-   PY
-   test -s "$ROBODOJO_ASSETS_ROOT/Assets/Robots/x5/curobo.yml"
-
-Run this once after downloading or moving the resources. It regenerates
-``*.yml`` files from ``*_tmp.yml`` templates, overwriting existing configurations.
+When ``ROBODOJO_ASSETS_ROOT`` is writable, simulator startup renders any
+missing or unresolved ``Assets/Robots/*/curobo.yml`` from its
+``curobo_tmp.yml`` template and keeps usable files. For a read-only mount,
+generate these files while the path is writable (for example, by starting
+the simulator once at the final mount path) so ``${ASSETS_PATH}`` expands
+to that path; otherwise the first start fails when trying to write them.
 
 Some NVIDIA resources referenced by the scene load online by default.
 For offline use or repeated resource-loading failures, see
@@ -223,11 +218,12 @@ Set ``VPP2_MODEL_PATH`` to start this model automatically when running a task.
 .. dropdown:: Start a standalone VPP2 service (optional)
 
    To manage the service yourself, install the policy dependencies and RPent's
-   core package in the model environment, then start the service:
+   core package in the model environment, then start the service from the RPent
+   checkout:
 
    .. code-block:: bash
 
-      python -m robots.robodojo.vpp2_server --model-path /path/to/vpp2 \
+      python -m components.models.vpp2.server --model-path /path/to/vpp2 \
         --host 127.0.0.1 --port 9201
 
    Add ``--am-endpoint socket://127.0.0.1:9201`` to the task command in the
@@ -276,11 +272,12 @@ Set ``AWOMO05_MODEL_PATH`` to start this model automatically when running a task
 .. dropdown:: Start a standalone Awomo05 service (optional)
 
    To manage the service yourself, install the policy dependencies and RPent's
-   core package in the model environment, then start the service:
+   core package in the model environment, then start the service from the RPent
+   checkout:
 
    .. code-block:: bash
 
-      python -m robots.robodojo.awomo05_server --model-path /path/to/awomo05 \
+      python -m components.models.awomo05.server --model-path /path/to/awomo05 \
         --host 127.0.0.1 --port 9205
 
    Add ``--am-endpoint socket://127.0.0.1:9205`` to the task command in the
@@ -319,9 +316,6 @@ Replace ``<planner-model>`` with the selected model. After configuring VPP2
 and SAM3, run the bottle-disposal task at seed group 0, layout 0:
 
 .. code-block:: bash
-
-   # Use the RLinf integration installed in the active environment.
-   export RPENT_RLINF_ROOT="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 
    export ROBODOJO_PLACEMENT_SETTLE_STEPS=1000  # Recommended: let objects settle; the default is 20 steps
    export OMNI_KIT_ACCEPT_EULA=YES  # Recommended for the first non-interactive start; omit if the Kit license is already accepted
@@ -453,6 +447,184 @@ in the inbox for manual review. Merging updates local files; it does not upload
 them to Hugging Face. Then point the evaluation command above at the same memory
 directory. See :doc:`../guides/memory` for using memory and
 :doc:`../development/memory` for publication and the full file layout.
+
+.. _robodojo-experiment-reproduction:
+
+Experiment Reproduction
+-----------------------
+
+Use the configuration below to run the RoboDojo evaluation reported on the
+:doc:`RPent leaderboard <../leaderboard/performance>`. XPolicyLab records the
+native verdict and progress score for each of the 1,700 seed-1 episodes.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 74
+
+   * - Component
+     - Configuration or revision
+   * - Planner and model
+     - Codex with GPT-6.2 Astra at ``high`` reasoning effort
+   * - Action and perception
+     - VPP2 (frozen 100k weights) and SAM3 on ARX-X5
+   * - Published memory
+     - ``RLinf/RPent-memory`` at ``da70381c8b105a191d353acf9f5fcb095f89b5c8``
+   * - RoboDojo base
+     - ``RoboDojo-Benchmark/RoboDojo`` ``main`` at ``f57e1633ffed59761bc8e568cfe7530c4b33381c``
+   * - RoboDojo patched runtime
+     - Use ``688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5`` from `RoboDojo PR #87 <https://github.com/RoboDojo-Benchmark/RoboDojo/pull/87>`_, which builds on the base commit above.
+   * - XPolicyLab evaluator
+     - The ``XPolicyLab`` submodule from ``XPolicyLab/XPolicyLab`` at ``5d0be1499634d3176258c8f2e31f5fe816497b0a``
+   * - RPent evaluation runner
+     - `RPent PR #360 <https://github.com/RLinf/RPent/pull/360>`_ at ``442aeac55821f50410de422c3dc1d7e56fa0ba07``
+
+From an RPent checkout, switch to the evaluation revision from PR #360:
+
+.. code-block:: bash
+
+   git fetch https://github.com/RLinf/RPent.git 442aeac55821f50410de422c3dc1d7e56fa0ba07
+   git switch --detach FETCH_HEAD
+
+Use the patched RoboDojo revision in the table. Install the evaluation
+dependencies and start VPP2 and SAM3 as described in the `pinned XPolicyLab guide
+<https://github.com/RLinf/RPent/blob/442aeac55821f50410de422c3dc1d7e56fa0ba07/docs/source-en/rst_source/simulators/robodojo.rst#evaluate-through-xpolicylab>`_.
+
+Download the pinned memory files. Replace ``/path/to/RoboDojo`` with the path
+to the patched checkout. Pass the shell variables ``$ROBODOJO_ROOT`` and
+``$ROBODOJO_MEMORY`` to ``--runtime-root`` and ``--memory-dir``, respectively.
+
+.. code-block:: bash
+
+   hf download RLinf/RPent-memory --repo-type dataset \
+     --revision da70381c8b105a191d353acf9f5fcb095f89b5c8 \
+     --include 'robodojo/**' --local-dir ./robodojo-memory
+   export ROBODOJO_ROOT=/path/to/RoboDojo
+   export ROBODOJO_MEMORY="$PWD/robodojo-memory/robodojo"
+
+.. _robodojo-xpolicylab-depth:
+
+.. dropdown:: Enable Depth and Camera Calibration Outputs
+   :open:
+
+   Edit these files in ``ROBODOJO_ROOT`` before running XPolicyLab.
+
+   - In ``env_cfg/arx_x5.yml``, set ``depth``, ``intrinsic_matrix``, and
+     ``extrinsic_matrix`` to ``true`` under ``observation.vision``. Keep
+     ``approximate_depth: false``.
+   - In ``env_cfg/camera/camera_config.yml``, find ``cam_head``,
+     ``cam_left_wrist``, and ``cam_right_wrist`` under ``annotator``. Set
+     ``enabled: true`` for each camera and uncomment its
+     ``distance_to_image_plane_capture`` block. Keep
+     ``type: distance_to_image_plane`` and ``device: cpu`` in all three blocks.
+
+Set ``--am-endpoint`` and ``--sam3-endpoint`` to match your services. The command
+uses port 9201 from the VPP2 setup above and port 9200 for SAM3. Verify the
+setup by running one ``stack_bowls`` episode:
+
+.. code-block:: bash
+
+   python -m robots.robodojo.xpolicylab \
+     --runtime-root "$ROBODOJO_ROOT" --task stack_bowls --seed 1 --layouts 0 \
+     --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
+     --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
+     --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
+
+Open ``manifest.json`` under ``--output-dir`` and follow ``result_dir`` to
+``$ROBODOJO_ROOT/eval_result/RoboDojo/<task>/RPent/arx_x5/<seed>_<output-name>/<run_id>/``.
+That directory contains ``_result.json`` with the official success verdicts
+and progress scores, along with the three camera videos.
+
+The XPolicyLab command saves per-episode planner reports
+(``episodes/*/report.json``) and ``result-check.json`` under ``--output-dir``.
+The standard ``rpent`` command described in View Results writes ``result.json``.
+Run ``bash scripts/robodojo.sh summarize`` from ``$ROBODOJO_ROOT`` to refresh
+the official summary.
+
+The planner has a per-episode limit of 10,000 turns and 4,800 seconds. The
+evaluator applies the task's native action step limit.
+
+The evaluation excludes the 8 Open tasks, leaving 34 of RoboDojo's 42 base
+tasks. Each of the 12 Generalization tasks has a standard and a randomized
+variant, giving 46 task variants. Gen-Standard and Gen-Random use 25 layouts
+per variant (0–24). Precision, Memory, and Long-Horizon cover 8, 6, and 8 tasks,
+respectively, with 50 layouts per task (0–49 by default).
+
+After verifying the single episode, use the batch command in the pinned guide
+for Generalization, Precision, Memory, and Long-Horizon. Keep the memory
+directory, service endpoints, model, reasoning effort, and timeout from the
+single run. Follow the episode selection rules below when collecting results.
+
+The leaderboard reports the success rate from the evaluator's binary verdict.
+The table below reports the mean native task-progress score on a 0–100 scale
+for the same episodes. Both metrics pool Gen-Standard and Gen-Random for
+Generalization and weight the four dimensions equally for Overall.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Evaluation split
+     - Episodes
+     - Mean score
+   * - Overall
+     - 1,700
+     - 79.83
+   * - Generalization
+     - 600
+     - 73.22
+   * - Gen-Standard
+     - 300
+     - 82.88
+   * - Gen-Random
+     - 300
+     - 63.55
+   * - Precision
+     - 400
+     - 79.44
+   * - Memory
+     - 300
+     - 93.05
+   * - Long-Horizon
+     - 400
+     - 73.61
+
+.. dropdown:: Episode Selection
+
+   Retry a failed run once if it produced no native result. Count one final
+   episode for each task variant, seed, and layout. If an infrastructure error
+   still prevents a native result, use the next published reserve layout. The
+   1,700 selected episodes contain 1,236 successes, 464 task failures, 0 planner
+   timeouts, and 0 infrastructure errors.
+
+   In this batch, ``deposit_coin`` layouts 4, 10, and 23 failed RoboDojo's
+   layout stability check during initialization (``UnStableError``) and
+   produced no native result on retry. The batch used reserve layouts 50,
+   51, and 52 to keep 50 evaluated layouts. The pinned runner accepts IDs
+   0–49 by default. For the reserve runs only, add the entry below to the
+   existing ``tasks`` mapping in ``$ROBODOJO_ROOT/task/RoboDojo/config/_task.yml``.
+
+   .. code-block:: yaml
+
+      deposit_coin:
+        eval_nums: 53
+
+   Run one published seed-1 reserve layout at a time by setting ``layout`` to
+   50, 51, and 52 in order. Use the same service endpoints as the single-episode
+   example. The explicit layout selects one episode per run.
+
+   .. code-block:: bash
+
+      layout=50
+      python -m robots.robodojo.xpolicylab \
+        --runtime-root "$ROBODOJO_ROOT" --task deposit_coin --seed 1 --layouts "$layout" \
+        --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
+        --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
+        --reasoning-effort high --timeout 4800 --output-dir "./runs/deposit-coin-s1-l$layout"
+
+   The layout IDs that fail can vary by environment. If a layout, including a
+   reserve layout, still produces no native result on retry, use the next unused
+   published seed-1 layout in ID order (0–59). Set ``eval_nums`` to at least one
+   more than the largest layout ID you select. Restore the original configuration
+   after the reserve runs.
 
 Common Options
 --------------
@@ -589,3 +761,16 @@ prepare local assets as described below. Skip this if scenes load normally.
    version and configure local loading separately. See the
    `NVIDIA local asset instructions
    <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/install_faq.html#isaac-sim-setup-assets-content-pack>`_.
+
+Missing libXt.so.6 in Minimal Linux Containers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In minimal Ubuntu or Docker containers, ``robodojo_env_server.log`` may report
+``libXt.so.6: cannot open shared object file`` when loading Isaac Sim MaterialX
+plugins (``libMaterialXRenderHw.so``, ``libMaterialXRenderGlsl.so``,
+``libusd_usdBakeMtlx.so``). Install ``libxt6`` on the host or container image
+before starting the environment server:
+
+.. code-block:: bash
+
+   apt-get update && apt-get install -y libxt6

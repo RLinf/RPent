@@ -96,7 +96,7 @@ def generate(
                     "source contains multiple attempts; select one successful attempt"
                 )
             continue
-        if action in {"flash_observe", "observe_for_verdict"}:
+        if action in {"flash_observe", "observe_for_verdict", "refresh_observation"}:
             checked_result(row.get("result"))
             continue
         if action not in ACTIONS:
@@ -164,9 +164,9 @@ def main() -> None:
     parser.add_argument("--molmo-endpoint", required=True)
     parser.add_argument("--destination", required=True, type=Path)
     args = parser.parse_args()
+    from components.models.molmo.client import MolmoClient
     from robots.franka.flash.replay import ask_human
     from robots.franka.runtime_config import set_robot_config_path
-    from rpent.robots.components.molmo_client import MolmoClient
     from rpent.utils.rpc import make_rpc_client
 
     if args.destination.exists():

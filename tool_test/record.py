@@ -539,7 +539,7 @@ def _libero(jobs):
 
 
 def _robotwin_view(output, name, camera, rgb, entity_id, metadata):
-    from robots.robotwin.rlinf_env import _camera_depth, _camera_meta
+    from components.sim.robotwin.rlinf_env import _camera_depth, _camera_meta
     from robots.robotwin.toolkit import _world_from_depth
 
     native = _camera_meta(camera)
@@ -592,7 +592,7 @@ def _robotwin_frame(env, args, output, info):
     import sapien
     from robotwin.assets import validate_root
 
-    from robots.robotwin.observation import ROBOTWIN_CAMERAS
+    from components.sim.robotwin.observation import ROBOTWIN_CAMERAS
 
     sub = env._sub_env(0)
     with sub.lock:
@@ -703,7 +703,7 @@ def _robotwin_frame(env, args, output, info):
 
 
 def _robotwin(jobs):
-    from robots.robotwin.env_server import RoboTwinEnvFacade, make_env
+    from components.sim.robotwin.env_server import RoboTwinEnvFacade, make_env
 
     first = jobs[0]
     config = dict(task_name=first.task, task_config=first.task_config, seed=first.seed)

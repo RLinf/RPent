@@ -27,8 +27,8 @@ from time import perf_counter_ns
 import numpy as np
 from PIL import Image
 
+from components.tools.rgbd.observation import GeometryObservation
 from tool_test.scoring import cases, score
-from toolkits.observation import GeometryObservation
 
 TOOLS = ("back_project", "segment", "geometry")
 SAMPLING = ("framebuffer_samples", "world_unprojection_offset_uv", "gt_ray_offset_uv")
@@ -79,14 +79,14 @@ class _Frame:
 def _clients(args, tools):
     if not ({"segment", "geometry"} & set(tools)):
         return None, None
-    from rpent.robots.components.sam3_client import Sam3Client
+    from components.models.sam3.client import Sam3Client
     from rpent.utils.rpc import make_rpc_client
 
     segmenter = Sam3Client(make_rpc_client(args.sam3_endpoint))
     if "geometry" not in tools:
         return segmenter, None
-    from rpent.robots.components.molmo_client import MolmoClient
-    from toolkits.geometry.local_point_agent import LocalPointAgent
+    from components.models.molmo.client import MolmoClient
+    from components.tools.rgbd.geometry.local_point_agent import LocalPointAgent
 
     return segmenter, LocalPointAgent(
         MolmoClient(make_rpc_client(args.molmo_endpoint), point_mode="native")
@@ -95,18 +95,18 @@ def _clients(args, tools):
 
 def _bind(tool, frames, state, clients):
     if tool == "back_project":
-        from toolkits.back_project import back_project
+        from components.tools.rgbd.back_project import back_project
 
         return partial(back_project, observations=frames), None
     segmenter, grounder = clients
     if tool == "segment":
-        from toolkits.segment import SegmentTool
+        from components.tools.rgbd.segment import SegmentTool
 
         return (
             SegmentTool(observations=frames, state=state, segmenter=segmenter).segment,
             None,
         )
-    from toolkits.geometry.geometry_tool import GeometryTool
+    from components.tools.rgbd.geometry.geometry_tool import GeometryTool
 
     geometry = GeometryTool(
         observations=frames, state=state, segmenter=segmenter, grounder=grounder
