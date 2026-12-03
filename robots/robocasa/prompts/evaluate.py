@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from pathlib import Path
 
 from robots.robocasa.memory import memory_from_variables
 from rpent.prompt import evaluate as shared_evaluate
@@ -87,7 +86,6 @@ def _memory_file_list(variables: Mapping[str, object] | None) -> str:
         variables is not None
         and variables.get("memory_dir")
         and variables.get("task_name")
-        and Path(str(variables["memory_dir"])).expanduser().is_dir()
     ):
         selection = memory_from_variables(variables)
         return "\n".join(f"- {selection.root / name}" for name in selection.selected)

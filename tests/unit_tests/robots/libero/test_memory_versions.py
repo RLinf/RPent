@@ -351,6 +351,7 @@ def test_task_model_changes_resolve_root_again_without_changing_effort(
         )
         assert str(root / "MEMORY.md") in prompt
         assert ("wip/notes.md" in prompt) is explore
+        assert (f"{config.output_dir}/{config.recipe_tag}.json" in prompt) is explore
     assert len(hub.calls) == downloaded
 
 

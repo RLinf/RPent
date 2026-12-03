@@ -30,10 +30,10 @@ remain."""
 )
 
 SUCCESS = (
-    system.SUCCESS_SIGNAL
-    + " On native success, write task-family or global memory proposals under "
-    "`{{memory_inbox}}/`, then call `finish` once. If step_lim is exhausted while "
-    "attempts remain, record the handoff note, `reset`, and retry."
+    system.SUCCESS_SIGNAL + " On native success, write the solved audit to "
+    "`{{output_dir}}/{{recipe_tag}}.json` and task-family or global memory "
+    "proposals under `{{memory_inbox}}/`, then call `finish` once. If step_lim "
+    "is exhausted while attempts remain, record the handoff note, `reset`, and retry."
     + "\n\n"
     + """Proposal fields: suite robotwin, regime {{task_config}}, task_id {{task_name}},
 evidence.cells ["{{recipe_tag}}"], evidence.attempts <count>,

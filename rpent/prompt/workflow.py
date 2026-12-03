@@ -15,8 +15,7 @@
 """Planner instructions and section layout shared by evaluation and exploration.
 
 Use this module (via ``rpent.prompt.evaluate`` or ``rpent.prompt.explore``) for
-the structured multi-section planner workflow. ``rpent.prompt.common`` holds
-standalone legacy snippets for robots that do not use ``Workflow``.
+the structured multi-section planner workflow.
 """
 
 from __future__ import annotations

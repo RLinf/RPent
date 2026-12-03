@@ -346,10 +346,9 @@ API planners.
 For manipulation robots that use layered memory and observation-driven action
 loops, reuse the shared workflow in ``rpent/prompt/`` instead of writing a full
 prompt from scratch, and keep only concise robot-specific rules under
-``robots/<robot>/`` without external guide files (see ``robots/robotwin/``,
-``robots/libero/``, and ``robots/robocasa/``). Evaluation (``evaluate.py``) and
-exploration (``explore.py``) share the seven sections defined in
-``workflow.py``:
+``robots/<robot>/`` (see ``robots/robotwin/``, ``robots/libero/``, and
+``robots/robocasa/``). Evaluation (``evaluate.py``) and exploration
+(``explore.py``) share the seven sections defined in ``workflow.py``:
 
 .. list-table::
    :header-rows: 1
@@ -383,8 +382,9 @@ exploration (``explore.py``) share the seven sections defined in
 Organize robot-specific additions under ``robots/<robot>/prompts/`` (for
 example ``system.py`` / ``evaluate.py`` for shared robot rules and evaluation
 close-out, ``explore.py`` for pre-reset records and handoff notes,
-``action_models.py`` when multiple action-model backends exist, and ``user.py``
-for ``TASK`` and ``BEGIN``).
+``action_models.py`` for prompt format, chunk size, and history rules when
+multiple action-model backends exist, and ``user.py`` for ``TASK`` and
+``BEGIN``).
 
 In ``robots/<robot>/prompt_bundle.py``, select ``evaluate`` or ``explore`` for
 the run mode, append robot-specific ``PromptNode`` values (strings,
@@ -420,7 +420,7 @@ through ``action_model_guidance``:
    def user_prompt(
        variables: Mapping[str, object] | None = None,
    ) -> dict[str, PromptNode]:
-       """Return the user prompt for the selected backend."""
+       """Return the user prompt sections."""
        return evaluate.user_prompt(user.TASK, user.BEGIN)
 
 ``PromptBundle.render`` fills placeholders from the merged render variables:

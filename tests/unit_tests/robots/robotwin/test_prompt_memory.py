@@ -131,6 +131,7 @@ def test_lingbot_explore_prompt_uses_exploration_closeout_and_memory():
     assert "lingbot_act" in system
     assert "wam_act" not in system
     assert "memory/robotwin/_internal/inbox/test/wip/" in system
+    assert "output/robotwin_beat_block_hammer_demo_randomized_s7.json" in system
     assert "step_lim is exhausted while attempts remain" in system
     assert "Stop acting on native success or step exhaustion" not in system
     assert "task: beat_block_hammer" in user

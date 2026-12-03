@@ -14,9 +14,9 @@
 
 """Common prompt for exploration across attempts and session handoffs."""
 
-from rpent.prompt.workflow import Workflow, user_prompt
+from rpent.prompt.workflow import Workflow
 
-__all__ = ["system_prompt", "user_prompt"]
+__all__ = ["system_prompt"]
 
 system_prompt = Workflow(
     objective="""Solve the task and distill a transferable procedure, keeping each attempt's
@@ -26,7 +26,8 @@ scene, and check the active attempt on handoff.""",
     retries="""Recover in place when safe. Before `reset` or an unsolved handoff, record
 observations, actions, blocker, and one next variable to test while preserving
 prior notes; re-inspect step 0 after `reset`.""",
-    reporting="""On native success, ground the winning procedure in that attempt's executed
+    reporting="""On native success, write the solved audit JSON for the winning attempt
+alongside the recipe, ground the winning procedure in that attempt's executed
 actions, keep failed-attempt lessons separate, write proposals only to
 designated inbox paths, and leave published memory intact. On an unsolved exit,
 record evidence, blocker, and next hypothesis.
