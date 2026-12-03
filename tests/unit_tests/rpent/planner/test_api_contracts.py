@@ -32,6 +32,7 @@ import numpy as np
 import pytest
 from pydantic_ai import (
     BinaryContent,
+    ModelHTTPError,
     ModelRequest,
     TextPart,
     ToolReturnPart,
@@ -335,6 +336,60 @@ def test_multimodal_tool_results_and_dashboard_events(tmp_path, no_images):
     assert "Ready." in serialized
     assert "aW1hZ2U=" not in serialized
     assert any(m.get("name") == "observe" for m in result.messages)
+
+
+@pytest.mark.parametrize(
+    ("status", "again", "no_images"),
+    [(413, False, False), (413, True, False), (401, False, False), (413, False, True)],
+)
+def test_api_oversized_request_retries_images_without_replaying_actions(
+    tmp_path, status, again, no_images
+):
+    toolkit = capturing_toolkit(tmp_path / "captures")
+    toolkit.get_env_state = lambda **kwargs: ToolResult(data=kwargs["result"])
+
+    positions = []
+
+    def camera_pair(position):
+        return [bytes([position, camera]) * 64 for camera in (1, 2)]
+
+    @declare_tool
+    def move(position: int) -> ToolResult:
+        positions.append(position)
+        return ToolResult(data={"position": position}, images=camera_pair(position))
+
+    toolkit.add_tool(move)
+    requests = []
+
+    async def stream(messages, info):
+        frames = []
+        for message in messages:
+            for part in message.parts:
+                if isinstance(part, ToolReturnPart):
+                    frames.append(
+                        [x.data for x in part.content if isinstance(x, BinaryContent)]
+                    )
+                    assert json.loads(part.content[0])["position"] == len(frames)
+        requests.append(frames)
+        if len(requests) <= 2:
+            yield tool("move", {"position": len(requests)})
+        elif len(requests) == 3 or again:
+            raise ModelHTTPError(status, "offline")
+        else:
+            yield finish()
+
+    result, _, _ = solve(
+        tmp_path, FunctionModel(stream_function=stream), toolkit, no_images=no_images
+    )
+    assert positions == [1, 2]
+    if not no_images:
+        assert requests[2] == [camera_pair(1), camera_pair(2)]
+    if status == 413 and not no_images:
+        assert len(requests) == 4
+        assert requests[3] == [[], camera_pair(2)]
+    else:
+        assert len(requests) == 3
+    assert bool(result.error) == (again or status != 413 or no_images)
 
 
 @pytest.fixture

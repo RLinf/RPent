@@ -22,10 +22,11 @@ RPent's runner saves the returned transcript through its existing output flow.
 import asyncio
 import json
 import threading
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager, nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
+from dataclasses import replace
 from functools import partial
-from typing import Any
+from typing import Any, TypeVar
 from uuid import uuid4
 
 from jsonschema import Draft202012Validator
@@ -56,11 +57,25 @@ from pydantic_ai.agent import WrapperAgent
 from pydantic_ai.capabilities import AbstractCapability, Thinking, on_event
 from pydantic_ai.capabilities.abstract import AgentNode, NodeResult, WrapRunHandler
 from pydantic_ai.exceptions import (
+    ModelHTTPError,
     UnexpectedModelBehavior,
     UserError,
 )
-from pydantic_ai.messages import ModelMessage, UserContent, UserPromptPart
-from pydantic_ai.models import Model, ModelRequestContext
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ToolReturnPart,
+    UserContent,
+    UserPromptPart,
+)
+from pydantic_ai.models import (
+    Model,
+    ModelRequestContext,
+    ModelRequestParameters,
+    StreamedResponse,
+)
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.run import AgentRun, AgentRunResult
 from pydantic_ai_harness.compaction import SlidingWindowCompaction
 
@@ -83,6 +98,7 @@ from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
 
 logger = get_logger("api")
+_ResponseT = TypeVar("_ResponseT")
 
 
 def _is_response_truncation(exc: UnexpectedModelBehavior) -> bool:
@@ -174,7 +190,7 @@ class ApiAgentLoop(Planner):
         )
         session = _Session(adapter, conversation_id, interactive=self.interactive)
         agent = Agent(
-            capture if capture is not None else self.model,
+            _ImageRetryModel(capture if capture is not None else self.model),
             name="rpent_api",
             system_prompt=(API_PLANNER_INSTRUCTIONS, system_prompt),
             output_type=adapter.output_types,
@@ -313,6 +329,103 @@ class _ToolReturnImage(BinaryContent):
         return f"See file {self.identifier}."
 
 
+def _trim_tool_images(
+    messages: list[ModelMessage], *, after_rejection: bool = False
+) -> list[ModelMessage]:
+    """Keep the newest tool image group unless that group alone was rejected."""
+    groups = []
+    for i, message in enumerate(messages):
+        if not isinstance(message, ModelRequest):
+            continue
+        for j, part in enumerate(message.parts):
+            if not isinstance(part, (ToolReturnPart, UserPromptPart)) or not isinstance(
+                part.content, list
+            ):
+                continue
+            image_type = (
+                BinaryContent if isinstance(part, ToolReturnPart) else _ToolReturnImage
+            )
+            retained = [
+                item
+                for item in part.content
+                if not (isinstance(item, image_type) and item.is_image)
+            ]
+            if len(retained) < len(part.content):
+                groups.append((i, j, retained))
+    if len(groups) != 1 or not after_rejection:
+        groups = groups[:-1]
+    if not groups:
+        return messages
+    messages = messages.copy()
+    for i, j, retained in groups:
+        message = messages[i]
+        parts = list(message.parts)
+        parts[j] = replace(
+            parts[j], content=[*retained, "[Tool images omitted after HTTP 413.]"]
+        )
+        messages[i] = replace(message, parts=parts)
+    return messages
+
+
+class _ImageRetryModel(WrapperModel):
+    """Shrink tool image history after a provider rejects a request body."""
+
+    def __init__(self, wrapped: Model) -> None:
+        super().__init__(wrapped)
+        self._limit_image_history = False
+
+    async def _send(
+        self,
+        messages: list[ModelMessage],
+        send: Callable[[list[ModelMessage]], Awaitable[_ResponseT]],
+    ) -> _ResponseT:
+        if self._limit_image_history:
+            messages = _trim_tool_images(messages)
+        try:
+            return await send(messages)
+        except ModelHTTPError as exc:
+            if exc.status_code != 413:
+                raise
+            reduced = _trim_tool_images(messages, after_rejection=True)
+            if reduced is messages:
+                raise
+            self._limit_image_history = True
+            logger.info("Retrying HTTP 413 with fewer tool images")
+            return await send(reduced)
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        return await self._send(
+            messages,
+            lambda history: self.wrapped.request(
+                history, model_settings, model_request_parameters
+            ),
+        )
+
+    @asynccontextmanager
+    async def request_stream(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+        run_context: RunContext | None = None,
+    ) -> AsyncIterator[StreamedResponse]:
+        async with AsyncExitStack() as stack:
+
+            async def open_stream(history: list[ModelMessage]) -> StreamedResponse:
+                return await stack.enter_async_context(
+                    self.wrapped.request_stream(
+                        history, model_settings, model_request_parameters, run_context
+                    )
+                )
+
+            yield await self._send(messages, open_stream)
+
+
 class _HarnessToolkit(FunctionToolset):
     """Expose Toolkit tools and a read-only image artifact reader."""
 
@@ -423,7 +536,7 @@ class _HarnessToolkit(FunctionToolset):
                         }
                     )
                 else:
-                    image = BinaryContent(
+                    image = _ToolReturnImage(
                         data=state.load_bytes(name, step=record.step_idx),
                         media_type=(
                             "image/jpeg"
