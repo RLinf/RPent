@@ -55,7 +55,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 
 ``tests/tooling/layout.py`` 按 ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/`` 的依赖方向检查导入边界：
 
-- 核心 ``rpent/`` 按名称动态发现组件，不静态导入具体机器人、仿真器、模型或工具；唯二例外是核心工具入口 ``rpent/cli/flywheel.py`` 与 ``rpent/cli/mapping.py`` 导入 ``components/tools``。
+- 核心 ``rpent/`` 按名称动态发现组件，不静态导入具体机器人、仿真器、模型或工具；仅核心工具入口 ``rpent/cli/flywheel.py`` 与 ``rpent/cli/mapping.py`` 例外，会导入 ``components/tools/``。
 - ``components/sim/`` 仅依赖 ``rpent/``；``components/models/`` 仅依赖 ``rpent/`` 与 ``components/sim/``；``components/tools/`` 仅依赖 ``rpent/`` 与 ``components/models/`` 中的模型 client。
 - 仿真器、模型和工具各自禁止同层互导；机器人包之间的跨包导入必须在 ``component.toml`` 的 ``imports`` 中显式声明。
 
