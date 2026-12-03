@@ -24,6 +24,27 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
    ./tests/tooling/run.sh layout
 
+.. _deepseek-runtime-tests:
+
+测试 DeepSeek Harness 运行时
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+这组测试使用本地模拟模型，在 CPU 上检查 :ref:`SDK 桥接 <deepseek-runtime-bridge>`\ 的工具结果、图像、重试和进程清理。默认的 ``infra-unit_cpu`` 环境会跳过这组测试。
+
+在 RPent 源码目录创建 ``.venv-dsh``。如果已按自定义规划器指南创建这个环境，可直接运行下面的 pytest 命令。
+
+.. code-block:: bash
+
+   ./rpent-install.sh install infra-dsh infra-dev --venv .venv-dsh
+
+在源码目录运行测试。
+
+.. code-block:: bash
+
+   .venv-dsh/bin/python -m pytest -q tests/unit_tests/rpent/planner/runtime
+
+CI 会在 Python 3.10、3.11 和 3.12 上分别运行这套测试。每个版本先在源码目录运行测试，再把 RPent 核心 wheel 安装到另一个装有 ``infra-dsh`` 和 ``infra-dev`` 的环境。然后切换到源码目录外，用 ``python -I`` 再次运行同一组测试，确认安装包中的桥接程序可以正常运行。
+
 本地运行 GPU 套件
 ~~~~~~~~~~~~~~~~~
 
