@@ -108,7 +108,7 @@ class ServoMotionAdapter(Protocol):
     """Platform-owned atomic operations for closed-loop incremental ``move_to``."""
 
     def prepare(self, *, gripper: float | str | None) -> None:
-        """Run pre-servo setup (such as online Jacobian calibration) before step 0."""
+        """Run pre-servo setup (such as snapshotting carry-safe gripper width) before step 0."""
         ...
 
     def get_position(self) -> np.ndarray:

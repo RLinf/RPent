@@ -59,7 +59,6 @@ class RoboCasaPrimitives:
         )
         os.makedirs(workdir, exist_ok=True)
         self.env.reset()
-        self._pos_jac = None  # 3x3 action(arm xyz) -> world dpos
         self._fwd_offset = None  # world_forward_heading = base_yaw + offset
         self._cam_meta_cache = {}
         self._rldx = RLDXSkill(
@@ -152,7 +151,7 @@ class RoboCasaPrimitives:
                 self.record_frame()
         return self.env.eef_pos
 
-    # ---- Phase 2: online jacobian + move_to ----
+    # ---- Phase 2: move_to ----
     def _step_and_record(self, action: np.ndarray) -> None:
         """Step the RoboCasa environment and capture a frame when recording."""
         self.env.step(action)
@@ -185,8 +184,6 @@ class RoboCasaPrimitives:
             env=self.env,
             check_cancelled=self._check_cancelled,
             step_env=self._step_and_record,
-            get_pos_jac=lambda: self._pos_jac,
-            set_pos_jac=lambda jac: setattr(self, "_pos_jac", jac),
         )
         outcome = run_move_to(
             ROBOCASA_MOVE_TO_SPEC,
@@ -429,7 +426,6 @@ class RoboCasaPrimitives:
             to = target - bp[:2]
             dist = float(np.linalg.norm(to))
             if dist < tol:
-                self._pos_jac = None  # base moved -> recalibrate arm
                 moved = float(np.linalg.norm(bp[:2] - start))
                 return ToolResult(
                     data={
@@ -457,7 +453,6 @@ class RoboCasaPrimitives:
             if self._recording:
                 self.record_frame()
         bp, _ = self._base_pose()
-        self._pos_jac = None
         moved = float(np.linalg.norm(bp[:2] - start))
         # stuck = ran out of steps having barely moved (rammed a fixture, no path-planning)
         return ToolResult(
@@ -606,7 +601,6 @@ class RoboCasaPrimitives:
         # object placement sampled; arm/base calibration is invalidated.
         self._vla_desync = True
         self.env.reset()
-        self._pos_jac = None
         self._fwd_offset = None
         self._rldx.reset_session()
         return ToolResult(

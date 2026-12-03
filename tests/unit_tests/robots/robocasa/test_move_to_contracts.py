@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from components.tools.move_to import MoveRequest, run_move_to
 from robots.robocasa.primitives import RoboCasaPrimitives
@@ -27,13 +28,20 @@ from robots.robocasa.tool_spec import ROBOCASA_MOVE_TO_SPEC
 
 
 class _FakeRoboCasaEnv:
-    """Minimal PandaOmron env with a 90-deg Z-rotated arm frame."""
+    """Minimal PandaOmron env with base-frame OSC_POSE position control."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self, *, base_yaw: float = np.pi / 2, step0_rebound: np.ndarray | None = None
+    ) -> None:
         self.actions: list[np.ndarray] = []
         self.eef_pos = np.array([0.0, 0.0, 0.8], dtype=np.float64)
         self.eef_quat = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
         self.gripper_qpos = np.array([0.025, -0.025], dtype=np.float64)
+        self._step0_rebound = step0_rebound
+        self.set_base_yaw(base_yaw)
+
+    def set_base_yaw(self, yaw: float) -> None:
+        self.base_quat = Rotation.from_euler("z", yaw).as_quat()
 
     def reset(self):
         return {}
@@ -41,8 +49,11 @@ class _FakeRoboCasaEnv:
     def step(self, action: np.ndarray):
         arr = np.asarray(action, dtype=np.float64).copy()
         self.actions.append(arr)
-        delta = np.array([-arr[1], arr[0], arr[2]], dtype=np.float64)
-        self.eef_pos = self.eef_pos + delta * 0.05
+        base_rot = Rotation.from_quat(self.base_quat).as_matrix()
+        delta = base_rot @ (arr[:3] * 0.015)
+        if len(self.actions) == 1 and self._step0_rebound is not None:
+            delta = delta + self._step0_rebound
+        self.eef_pos = self.eef_pos + delta
         # Add passive finger drift so gripper="hold" must actively servo back to target_q.
         self.gripper_qpos[0] = float(
             np.clip(self.gripper_qpos[0] + 0.0003 - arr[6] * 0.004, 0.0, 0.04)
@@ -50,35 +61,41 @@ class _FakeRoboCasaEnv:
         return {}, 0.0, False, {}
 
 
-def test_robocasa_move_to_jacobian_hold_and_standalone_adapter(tmp_path: Path) -> None:
-    env = _FakeRoboCasaEnv()
+def test_robocasa_move_to_tracks_live_base_orientation_without_probing(
+    tmp_path: Path,
+) -> None:
+    env = _FakeRoboCasaEnv(
+        base_yaw=np.pi / 2,
+        step0_rebound=np.array([-0.04, 0.03, 0.0], dtype=np.float64),
+    )
     prim = RoboCasaPrimitives(env, str(tmp_path), False, None)
     prim._vla_desync = False
 
-    # First call calibrates the rotated Jacobian and converges with carry-safe hold.
+    # Converges with zero probing steps despite rotated base and step-0 rebound.
     res = prim.move_to([0.08, -0.06, 0.84], gripper="hold", max_steps=40).data
-    assert prim._vla_desync is True and prim._pos_jac is not None
-    # Calibration (9 steps) lands at z=0.86 above target_z=0.84; step 0 must step down.
-    assert env.actions[9][2] < 0.0
-    assert len(env.actions) == 9 + res["steps"]
+    assert prim._vla_desync is True
+    assert len(env.actions) == res["steps"]
     assert res["ok"] is True and res["reached"] is True
     assert res["move_status"] == "reached" and res["final_dist"] < 0.012
     assert res["gripper_qpos"] == pytest.approx(0.025, abs=0.002)
 
-    # Cached Jacobian is reused without recalibrating; budget miss reports not_reached.
+    # Rotating the base mid-episode (as move_base / rldx_skill do) requires no cache reset.
+    env.set_base_yaw(-1.1)
     steps_before = len(env.actions)
-    res2 = prim.move_to([0.10, -0.06, 0.84], gripper=-1.0, max_steps=10).data
-    assert res2["ok"] is True and len(env.actions) - steps_before == res2["steps"]
+    delta_res = prim.move_delta([0.05, 0.07, -0.03], gripper=-1.0, max_steps=20).data
+    assert delta_res["ok"] is True and delta_res["reached"] is True
+    assert len(env.actions) - steps_before == delta_res["steps"]
+    np.testing.assert_allclose(env.eef_pos, [0.13, 0.01, 0.81], atol=0.012)
 
     miss = prim.move_to([1.0, 1.0, 0.84], max_steps=2).data
     assert miss["ok"] is False and miss["reached"] is False
     assert miss["move_status"] == "not_reached" and miss["steps"] == 2
 
-    # Standalone bind_adapter (used by rpent-tool-eval) calibrates and converges.
-    sa_env = _FakeRoboCasaEnv()
+    # Standalone bind_adapter (used by rpent-tool-eval) uses the same analytic transform.
+    sa_env = _FakeRoboCasaEnv(base_yaw=2.3)
     sa_out = run_move_to(
         ROBOCASA_MOVE_TO_SPEC,
         ROBOCASA_MOVE_TO_SPEC.bind_adapter(env=sa_env),
         MoveRequest(xyz=[0.08, -0.06, 0.84], gripper="hold", max_steps=40),
     )
-    assert sa_out.reached is True and sa_env.actions[9][2] < 0.0
+    assert sa_out.reached is True and len(sa_env.actions) == sa_out.steps_used

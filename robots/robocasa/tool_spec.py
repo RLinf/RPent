@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 
 from components.tools.move_to import MoveToSpec
+from components.tools.move_to.orientation import quat_to_rotmat, to_wxyz
 
 
 def resolve_robocasa_gripper(
@@ -37,32 +38,6 @@ def resolve_robocasa_gripper(
     return float(np.clip(grip_val, -1.0, 1.0))
 
 
-def calibrate_pos_jacobian(
-    env: Any,
-    *,
-    gripper: float,
-    check_cancelled: Callable[[], None] | None = None,
-    step_env: Callable[[np.ndarray], None] | None = None,
-) -> np.ndarray:
-    """Probe the 3 arm axes to estimate ``world_dpos ~= J @ action_xyz``."""
-    cols: list[np.ndarray] = []
-    for axis in range(3):
-        p0 = np.asarray(env.eef_pos, dtype=np.float64).copy()
-        action = np.zeros(12, dtype=np.float64)
-        action[11] = -1.0
-        action[axis] = 0.4
-        action[6] = gripper
-        for _ in range(3):
-            if check_cancelled is not None:
-                check_cancelled()
-            if step_env is not None:
-                step_env(action)
-            else:
-                env.step(action)
-        cols.append((np.asarray(env.eef_pos, dtype=np.float64) - p0) / (0.4 * 3))
-    return np.stack(cols, axis=1)
-
-
 class RoboCasaServoAdapter:
     """Adapt a RoboCasa environment to ``ServoMotionAdapter``."""
 
@@ -72,16 +47,11 @@ class RoboCasaServoAdapter:
         env: Any,
         check_cancelled: Callable[[], None] | None = None,
         step_env: Callable[[np.ndarray], None] | None = None,
-        get_pos_jac: Callable[[], np.ndarray | None] | None = None,
-        set_pos_jac: Callable[[np.ndarray], None] | None = None,
     ) -> None:
-        """Bind a RoboCasa environment and optional primitive or Jacobian hooks."""
+        """Bind a RoboCasa environment and optional primitive hooks."""
         self._env = env
         self._check_cancelled = check_cancelled
         self._step_env = step_env
-        self._get_pos_jac = get_pos_jac
-        self._set_pos_jac = set_pos_jac
-        self._pos_jac: np.ndarray | None = None
         self._target_q: float | None = None
 
     def _resolve_target_q(self) -> float:
@@ -91,9 +61,9 @@ class RoboCasaServoAdapter:
         return self._target_q
 
     def prepare(self, *, gripper: float | str | None) -> None:
-        """Snapshot the carry-safe gripper width and calibrate the online Jacobian."""
+        """Snapshot the carry-safe gripper opening before servo step 0."""
+        del gripper
         self._target_q = float(self._env.gripper_qpos[0])
-        self._ensure_jac_inv(gripper)
 
     def get_position(self) -> np.ndarray:
         """Return the current world-frame end-effector position ``[x, y, z]``."""
@@ -107,25 +77,6 @@ class RoboCasaServoAdapter:
         """RoboCasa runs with ``ignore_done=True``; servoing runs to arrival or budget."""
         return False
 
-    def _ensure_jac_inv(self, gripper: float | str | None) -> np.ndarray:
-        """Return the cached pseudoinverse position Jacobian, calibrating if needed."""
-        jac = self._get_pos_jac() if self._get_pos_jac is not None else self._pos_jac
-        if jac is None:
-            grip_val = resolve_robocasa_gripper(
-                self._env, gripper, self._resolve_target_q()
-            )
-            jac = calibrate_pos_jacobian(
-                self._env,
-                gripper=grip_val,
-                check_cancelled=self._check_cancelled,
-                step_env=self._step_env,
-            )
-            if self._set_pos_jac is not None:
-                self._set_pos_jac(jac)
-            else:
-                self._pos_jac = jac
-        return np.linalg.pinv(jac)
-
     def step_towards(
         self,
         step_dxyz: np.ndarray,
@@ -135,12 +86,16 @@ class RoboCasaServoAdapter:
         yaw_action_scale: float,
         gripper: float | str | None,
     ) -> None:
-        """Map a world-frame delta through the online Jacobian and step PandaOmron."""
-        del step_dyaw, action_scale, yaw_action_scale
-        jac_inv = self._ensure_jac_inv(gripper)
+        """Transform a world-frame delta into PandaOmron's base frame and step OSC_POSE."""
+        del step_dyaw, yaw_action_scale
+        # PandaOmron right-arm OSC_POSE runs in input_ref_frame="base" whose site
+        # orientation matches robot0_base_quat (robosuite xyzw) with identity offset.
+        base_rot = quat_to_rotmat(to_wxyz(self._env.base_quat, "xyzw"))
+        raw_arm = (base_rot.T @ step_dxyz) / action_scale
+        peak = float(np.max(np.abs(raw_arm)))
         action = np.zeros(12, dtype=np.float64)
         action[11] = -1.0
-        action[0:3] = np.clip(jac_inv @ step_dxyz, -1.0, 1.0)
+        action[0:3] = raw_arm / peak if peak > 1.0 else raw_arm
         action[6] = resolve_robocasa_gripper(
             self._env, gripper, self._resolve_target_q()
         )
@@ -179,7 +134,9 @@ ROBOCASA_MOVE_TO_SPEC = MoveToSpec(
     max_steps=200,
     step_clip_m=0.02,
     step_norm="l2",
-    action_scale=0.05,
+    # Effective single-step displacement per unit action for PandaOmron OSC_POSE
+    # in achieved-goal mode (kp=150, damping_ratio=1, 20 Hz, output_max=0.05 -> ~0.0153 m).
+    action_scale=0.015,
     bind_adapter=RoboCasaServoAdapter,
     replay_actions=replay_robocasa_actions,
     respawn_env_per_case=True,
