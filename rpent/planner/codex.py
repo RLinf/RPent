@@ -44,7 +44,9 @@ from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner.base import (
     REASONING_EFFORTS,
     Planner,
+    PlannerCancellation,
     PlannerResult,
+    run_planner_loop,
     strip_mcp_prefix,
 )
 from rpent.planner.utils.agent_runtime import (
@@ -131,6 +133,7 @@ class CodexPlanner(Planner):
         max_turns: int,
         input_queue: queue.Queue[str | None] | None = None,
         dashboard_interaction: DashboardInteractionPort | None = None,
+        cancellation: PlannerCancellation | None = None,
     ) -> PlannerResult:
         """Run one or more Codex SDK turns for the given prompt."""
         if input_queue is not None and dashboard_interaction is not None:
@@ -149,7 +152,7 @@ class CodexPlanner(Planner):
         prompt = f"{system_prompt}\n\n{user_message}" if system_prompt else user_message
         result = None
         try:
-            result = asyncio.run(
+            result = run_planner_loop(
                 self._solve(
                     prompt=prompt,
                     toolkit=toolkit,
@@ -157,7 +160,8 @@ class CodexPlanner(Planner):
                     interaction=dashboard_interaction,
                     input_queue=input_queue,
                     trace_root=trace_root,
-                )
+                ),
+                cancellation,
             )
             return result
         finally:

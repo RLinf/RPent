@@ -325,6 +325,27 @@ other reads. The inherited ``RpcFacade.serve`` handles transport binding (HTTP
 or socket), ``healthz`` / ``shutdown``, parent-death detection, and clean
 teardown.
 
+RoboDojo's Official Evaluator
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+XPolicyLab owns the episode loop. Its WebSocket client sends observations,
+requests actions, and decides when the episode ends. The policy-side ``Model``
+starts the RPent planner on the first observation. ``ExternalEnvironment``
+supplies the transport for ``RoboDojoEnvClient`` so existing tools can read
+observations and send actions during evaluation. ``Bridge`` acknowledges an action only after the evaluator
+reports the next step.
+
+The policy process runs cuRobo locally to compute joint paths for geometric
+motion commands. Learned actions come from the separate VPP2 inference server.
+When the evaluator closes an episode, ``PlannerCancellation`` lets the policy
+thread cancel the planner's async work before the next episode starts.
+Launching children with ``ProcessDaemon`` and ``prepend_rlinf=False`` keeps the
+host's RLinf checkout from taking precedence over the evaluation environment.
+
+To reproduce a run, the manifest identifies the RPent, RoboDojo, and XPolicyLab
+commits and records checksums for local changes. The run also saves the patches,
+including changes to camera settings, alongside the manifest.
+
 .. _add-robot-prompts:
 
 2. ``prompt_bundle.py``

@@ -8,7 +8,7 @@ RoboDojo
 
    RoboDojo 仿真与真机基准概览。图片来源：`RoboDojo 项目 <https://robodojo-benchmark.com/>`_。
 
-使用 RPent 在 RoboDojo 仿真环境中运行双臂桌面操作任务。仿真器基于 Isaac Sim / IsaacLab，使用双臂 ARX-X5。RPent 支持 VPP2 和 Awomo05 动作模型，并提供运动 Primitive 与 SAM3 物体分割工具。
+使用 RPent 在 RoboDojo 仿真环境中运行双臂桌面操作任务。该环境基于 Isaac Sim / IsaacLab，搭载双臂 ARX-X5。RPent 支持 VPP2 和 Awomo05 动作模型，并提供动作原语与 SAM3 物体分割工具。
 
 概览
 ----
@@ -18,7 +18,7 @@ RoboDojo
 
    .. grid-item-card:: 动作模型
 
-      解析式 Primitive 和 VPP2（默认）、Awomo05
+      解析式动作原语、VPP2（默认）和 Awomo05
 
    .. grid-item-card:: 规划器
 
@@ -135,7 +135,7 @@ NVIDIA 驱动版本建议参考 `Isaac Sim 5.1 官方系统要求 <https://docs.
 
 下载后，目录中应有 ``Assets/Robots``、``Assets/Object``、``Assets/Material`` 和 ``Assets/Eval_Layout``。
 
-``ROBODOJO_ASSETS_ROOT`` 可写时，仿真器启动会从 ``Assets/Robots`` 下的 ``curobo_tmp.yml`` 模板生成缺失或路径失效的 ``curobo.yml``，并保留已可用的文件。若资源目录以只读方式挂载，请先在可写状态下于最终挂载路径启动一次仿真器生成这些文件，使 ``${ASSETS_PATH}`` 展开为该路径；否则首次启动会因无法写入而失败。
+用 ``rpent --robot robodojo`` 启动仿真时，若 ``ROBODOJO_ASSETS_ROOT`` 可写，仿真器会从 ``curobo_tmp.yml`` 模板生成缺失或路径失效的 ``Assets/Robots/*/curobo.yml``，并保留可用的配置。资源需要只读挂载时，先在最终挂载位置开启写权限，启动一次仿真器生成配置，再改为只读。cuRobo 会按配置中的绝对路径读取资源。
 
 场景引用的部分 NVIDIA 素材默认在线加载。离线运行或相关资源持续加载失败时，参见文末的 :ref:`robodojo-local-nvidia-assets`。
 
@@ -147,7 +147,7 @@ VLA 配置
 - VPP2：官方 `VPP2 RoboDojo 实现 <https://github.com/roboterax/video-prediction-policy-2/tree/72c17acf022494ff63617be86079bb92e92f5bf8>`_，以及 `Haodong082399/VPP2 <https://huggingface.co/Haodong082399/VPP2>`_ 发布的配对 100k 权重。
 - Awomo05：`官方实现 <https://github.com/Awomo-WestlakeDI/Awomo-0.5>`_、`XPolicyLab RoboDojo 评测适配器 <https://github.com/XPolicyLab/XPolicyLab/blob/562c14cf08b9e6e411e7d76f192740afced77160/policy/Awomo05/README.md>`__，以及 `Auwomo/Awomo-0.5-Robodojo 权重与配套统计文件 <https://huggingface.co/Auwomo/Awomo-0.5-Robodojo>`_。
 
-模型依赖需按对应的推理环境说明单独安装。默认由 RPent 使用当前 Python 环境自动启动和关闭模型服务，模型在单张 GPU 上完整加载。若模型安装在独立 Python 环境，在 ``rpent`` 任务启动命令中添加 ``--am-python`` 指定该环境的 Python 路径，并通过 ``--am-checkpoint`` 指定模型目录。完整示例见下方“运行一个任务”。
+模型依赖需按对应的推理环境说明单独安装。默认由 RPent 使用当前 Python 环境自动启动和关闭模型服务。若模型安装在独立 Python 环境，在 ``rpent`` 任务启动命令中添加 ``--am-python`` 指定该环境的 Python 路径，并通过 ``--am-checkpoint`` 指定模型目录。完整示例见下方“运行一个任务”。
 
 VPP2 配置
 ~~~~~~~~~
@@ -179,7 +179,11 @@ VPP2 配置
 
 按固定版本的 `推理环境说明 <https://github.com/roboterax/video-prediction-policy-2/blob/72c17acf022494ff63617be86079bb92e92f5bf8/docs/robodojo.md#policy-environment>`_ 安装模型依赖。设置 ``VPP2_MODEL_PATH`` 后，运行任务时会自动启动该模型。
 
-.. dropdown:: 手动启动 VPP2 服务（可选）
+CPU 卸载可以降低推理所需的显存。VPP2 将部分权重保存在主机内存中，用到时再加载到 GPU。默认模式 ``auto`` 会在 GPU 总显存低于 60 GiB 时启用卸载，VPP2 环境中需安装 ``accelerate``。
+
+将 ``RPENT_VPP2_OFFLOAD`` 设为 ``cpu`` 可强制启用卸载，设为 ``none`` 可关闭。启动独立服务时，还可以用 ``--offload {auto,cpu,none}`` 覆盖环境变量。
+
+.. dropdown:: 手动启动 VPP2 服务（:ref:`robodojo-experiment-reproduction` 必需，标准 ``rpent`` 可选）
 
    需要自行管理模型服务时，在模型环境中安装策略依赖和 RPent 核心包，然后在 RPent 源码目录中启动：
 
@@ -249,10 +253,21 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 也可以从 `ModelScope <https://modelscope.cn/models/facebook/sam3>`_ 下载同一文件，\
 再将 ``SAM3_CHECKPOINT_PATH`` 指向本地文件。
 
+.. dropdown:: 手动启动 SAM3 服务（:ref:`robodojo-experiment-reproduction` 必需，标准 ``rpent`` 可选）
+
+   运行 XPolicyLab 或跨任务复用同一 SAM3 进程时，先在 SAM3 所在的 Python 环境中导出 ``SAM3_CHECKPOINT_PATH``，再启动服务：
+
+   .. code-block:: bash
+
+      python -m components.models.sam3.server --transport socket \
+        --host 127.0.0.1 --port 9200
+
+   随后在 ``rpent`` 或 ``python -m robots.robodojo.xpolicylab`` 命令中添加 ``--sam3-endpoint socket://127.0.0.1:9200``。手动启动的服务需自行启停，RPent 不会自动关闭。
+
 运行一个任务
 ------------
 
-先按 :doc:`../guides/configure_planner` 选择并配置要使用的 planner 和模型。以下以 Codex 为例，\
+先按 :doc:`../guides/configure_planner` 选择并配置要使用的规划器和模型。以下以 Codex 为例，\
 在运行任务的同一终端检查连接：
 
 .. code-block:: bash
@@ -287,7 +302,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 查看结果
 --------
 
-终端会显示服务启动信息、planner 输出和工具调用。运行结束后，查看 ``--output-dir`` 指定目录中的文件：
+终端会显示服务启动信息、规划器输出和工具调用。运行结束后，查看 ``--output-dir`` 指定目录中的文件：
 
 - ``result.json``：环境的任务成功判定及运行错误状态。
 - ``states.json``：工具命令、执行结果及同帧观测记录。
@@ -295,7 +310,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 - ``videos/``：头部、左腕和右腕相机的视频。
 - ``robodojo_env_server.log``、``sam3_server.log``、``robodojo_vpp2_server.log`` 或 ``robodojo_awomo05_server.log``：\
   本地启动服务的日志和报错信息。
-- ``run.log`` 和 ``transcript_*.json``：主进程日志、planner 对话和错误。
+- ``run.log`` 和 ``transcript_*.json``：主进程日志、规划器对话和错误。
 
 先检查 ``environment_result_available=true`` 和\
 ``agent_error_present=false``，再看 ``success`` 是否为 ``true``。该字段记录 RoboDojo 的原生任务判定，\
@@ -304,9 +319,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 未指定输出目录时，结果保存在 ``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/``。并发运行应使用不同目录。\
 实时查看方式见 :doc:`../guides/dashboard`。
 
-``score`` 记录原生任务进度分数，范围为 0–100。成功回合记为 100；失败回合使用原生阶段分数，没有阶段评分的任务记为 0。该分数用于结果统计，不提供给规划器。``score_available=false`` 且
-``score=null`` 表示未取得分数；读取失败时还会记录 ``score_error``。
-``eval-fair`` 模式禁止访问评测结果，因此不提供 Score。
+``score`` 记录原生任务进度分数，范围为 0–100。成功回合记为 100；失败回合使用原生阶段分数，没有阶段评分的任务记为 0。该分数用于结果统计，不提供给规划器。``score_available=false`` 且 ``score=null`` 表示未取得分数；读取失败时还会记录 ``score_error``。``eval-fair`` 模式禁止访问评测结果，因此不提供 ``score``。
 
 任务记忆与探索模式
 ------------------
@@ -350,146 +363,15 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 
 探索正常结束且无智能体执行错误时，默认自动合并本地经验；使用 ``--no-auto-merge-memory`` 可将草稿和工作笔记保留在 inbox 中供手动审核。合并只更新本地文件，不会上传到 Hugging Face。随后用上面的评测命令指向同一个记忆目录即可。记忆使用方式见 :doc:`../guides/memory`，发布流程及完整目录结构见 :doc:`../development/memory`。
 
-.. _robodojo-experiment-reproduction:
-
-实验复现
---------
-
-按下列配置运行 :doc:`RPent 排行榜 <../leaderboard/performance>` 上的 RoboDojo 仿真评测。XPolicyLab 记录 seed 1 下 1,700 个回合的原生成功判定和任务进度分。
-
-.. list-table::
-   :header-rows: 1
-   :widths: 26 74
-
-   * - 项目
-     - 配置或版本
-   * - 规划器与模型
-     - Codex 规划器，GPT-6.2 Astra，推理强度为 ``high``
-   * - 动作与感知
-     - ARX-X5 上使用 VPP2（冻结的 100k 权重）和 SAM3
-   * - 已发布的记忆库
-     - ``RLinf/RPent-memory``，提交 ``da70381c8b105a191d353acf9f5fcb095f89b5c8``
-   * - RoboDojo 基础提交
-     - ``RoboDojo-Benchmark/RoboDojo`` 的 ``main`` 分支，提交 ``f57e1633ffed59761bc8e568cfe7530c4b33381c``
-   * - RoboDojo 修正版本
-     - 复现使用 `RoboDojo PR #87 <https://github.com/RoboDojo-Benchmark/RoboDojo/pull/87>`_ 的 ``688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5`` 提交，它以上一行所列的提交为基础。
-   * - XPolicyLab 评测框架
-     - ``XPolicyLab`` 子模块来自 ``XPolicyLab/XPolicyLab`` 仓库，提交 ``5d0be1499634d3176258c8f2e31f5fe816497b0a``
-   * - RPent 评测入口
-     - `RPent PR #360 <https://github.com/RLinf/RPent/pull/360>`_ 的 ``442aeac55821f50410de422c3dc1d7e56fa0ba07`` 提交
-
-在本地 RPent 仓库切换到 PR #360 的评测版本：
-
-.. code-block:: bash
-
-   git fetch https://github.com/RLinf/RPent.git 442aeac55821f50410de422c3dc1d7e56fa0ba07
-   git switch --detach FETCH_HEAD
-
-使用表中的 RoboDojo 修正版本。按\ `固定版本的 XPolicyLab 指南 <https://github.com/RLinf/RPent/blob/442aeac55821f50410de422c3dc1d7e56fa0ba07/docs/source-zh/rst_source/simulators/robodojo.rst>`_\ 中的“通过 XPolicyLab 评测”一节安装评测依赖，并启动 VPP2 和 SAM3 服务。
-
-下载固定版本的记忆库。将 ``/path/to/RoboDojo`` 换成本地 RoboDojo 修正版本所在的目录。评测命令将 shell 变量 ``$ROBODOJO_ROOT`` 和 ``$ROBODOJO_MEMORY`` 分别传给 ``--runtime-root`` 和 ``--memory-dir``。
-
-.. code-block:: bash
-
-   hf download RLinf/RPent-memory --repo-type dataset \
-     --revision da70381c8b105a191d353acf9f5fcb095f89b5c8 \
-     --include 'robodojo/**' --local-dir ./robodojo-memory
-   export ROBODOJO_ROOT=/path/to/RoboDojo
-   export ROBODOJO_MEMORY="$PWD/robodojo-memory/robodojo"
-
-.. _robodojo-xpolicylab-depth:
-
-.. dropdown:: 开启深度和相机标定输出
-   :open:
-
-   运行 XPolicyLab 前，在 ``ROBODOJO_ROOT`` 中修改这两个配置文件。
-
-   - 在 ``env_cfg/arx_x5.yml`` 的 ``observation.vision`` 下，将 ``depth``、``intrinsic_matrix`` 和 ``extrinsic_matrix`` 设为 ``true``。保留 ``approximate_depth: false``。
-   - 在 ``env_cfg/camera/camera_config.yml`` 的 ``annotator`` 下，给 ``cam_head``、``cam_left_wrist`` 和 ``cam_right_wrist`` 各自设置 ``enabled: true``，并取消注释各自的 ``distance_to_image_plane_capture`` 配置块。三个配置块均保留 ``type: distance_to_image_plane`` 和 ``device: cpu``。
-
-按实际服务地址设置 ``--am-endpoint`` 和 ``--sam3-endpoint``。命令沿用上文的 VPP2 端口 9201，SAM3 使用 9200 端口。运行一个 ``stack_bowls`` 评测回合，验证配置：
-
-.. code-block:: bash
-
-   python -m robots.robodojo.xpolicylab \
-     --runtime-root "$ROBODOJO_ROOT" --task stack_bowls --seed 1 --layouts 0 \
-     --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
-     --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
-     --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
-
-打开 ``--output-dir`` 下的 ``manifest.json``，根据 ``result_dir`` 找到官方结果目录 ``$ROBODOJO_ROOT/eval_result/RoboDojo/<task>/RPent/arx_x5/<seed>_<output-name>/<run_id>/``。目录中的 ``_result.json`` 记录官方成功判定和任务进度分，三路相机录像也保存在这里。
-
-XPolicyLab 命令将每回合的规划器报告（``episodes/*/report.json``）和 ``result-check.json`` 写到 ``--output-dir``。上文“查看结果”中的标准 ``rpent`` 命令写入 ``result.json``。在 ``$ROBODOJO_ROOT`` 下运行 ``bash scripts/robodojo.sh summarize`` 可刷新官方汇总表。
-
-每个回合的规划上限为 10,000 轮和 4,800 秒。评测器使用各任务的原生动作步数上限。
-
-RoboDojo 共 42 个基础任务，本次排除 8 个开放任务（``Open``），剩 34 个。12 个泛化任务各评测标准和随机两个版本，合计 46 个任务变体。标准泛化（``Gen-Standard``）和随机泛化（``Gen-Random``）每个变体使用 25 个布局（0–24）。精细操作（``Precision``）、记忆（``Memory``）和长程任务（``Long-Horizon``）分别有 8、6、8 个任务，每个任务使用 50 个布局（默认 0–49）。
-
-验证单回合后，用固定版本指南中的批量命令评测泛化、精细操作、记忆和长程任务。沿用单回合的记忆目录、服务地址、模型、推理强度和超时设置，按下文规则选取回合并汇总结果。
-
-排行榜的成功率来自评测器的原生成功判定。下表为同一批回合的平均进度分，范围为 0–100。两项指标的泛化成绩均合并标准和随机回合，总体成绩均对四个维度等权平均。
-
-.. list-table::
-   :header-rows: 1
-
-   * - 评测分项
-     - 回合数
-     - 平均进度分
-   * - 总体
-     - 1,700
-     - 79.83
-   * - 泛化
-     - 600
-     - 73.22
-   * - 标准泛化
-     - 300
-     - 82.88
-   * - 随机泛化
-     - 300
-     - 63.55
-   * - 精细操作
-     - 400
-     - 79.44
-   * - 记忆
-     - 300
-     - 93.05
-   * - 长程任务
-     - 400
-     - 73.61
-
-.. dropdown:: 回合选取规则
-
-   首次运行失败且未产生原生结果时重试一次。每组任务变体、seed 和布局只计入最终采用的一个回合。基础设施错误导致重试后仍无原生结果时，按顺序采用下一个已发布的备用布局。入榜的 1,700 个回合中，1,236 个回合成功，464 个回合失败，规划超时和基础设施错误均为 0。
-
-   本批次 ``deposit_coin`` 的布局 4、10、23 在初始化时未通过 RoboDojo 的布局稳定性检查，触发了 ``UnStableError`` 异常。重试后仍未产生原生结果，采用备用布局 50、51、52 补足 50 个评测布局。固定版本的评测入口默认只接受 0–49。补跑前，在 ``$ROBODOJO_ROOT/task/RoboDojo/config/_task.yml`` 已有的 ``tasks`` 下临时添加以下配置。
-
-   .. code-block:: yaml
-
-      deposit_coin:
-        eval_nums: 53
-
-   沿用单回合示例的服务地址，将 ``layout`` 依次设为 50、51、52，逐个运行 seed 1 的已发布备用布局。每次仅运行指定布局。
-
-   .. code-block:: bash
-
-      layout=50
-      python -m robots.robodojo.xpolicylab \
-        --runtime-root "$ROBODOJO_ROOT" --task deposit_coin --seed 1 --layouts "$layout" \
-        --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
-        --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
-        --reasoning-effort high --timeout 4800 --output-dir "./runs/deposit-coin-s1-l$layout"
-
-   失败的布局编号可能随环境变化。如果某个布局（包括备用布局）重试后仍未产生原生结果，从 seed 1 已发布的布局（0–59）中按编号选用下一个尚未使用的布局。将 ``eval_nums`` 设为至少比所选最大布局编号大 1。补跑结束后恢复原配置。
-
 常用参数
 --------
 
-默认由 RPent 在当前 Python 环境中启动仿真、SAM3 和所选 VLA 模型服务。仿真器或动作模型安装在独立环境时，分别使用 ``--sim-python`` 或 ``--am-python`` 指定对应的 Python 解释器。
+以下参数适用于 ``rpent --robot robodojo``。默认由 RPent 在当前 Python 环境中启动仿真环境、SAM3 和所选 VLA 模型服务。如果仿真环境或动作模型安装在独立环境中，分别使用 ``--sim-python`` 或 ``--am-python`` 指定对应的 Python 解释器。
 
 使用 ``--task`` 选择任务。固定场景通过 ``--seed`` 选择官方布局组，通过 ``--layout`` 选择组内布局，两者默认均为 ``0``。例如，``--task stack_blocks --seed 0 --layout 2`` 使用第 0 组的第 2 个布局。需要随机生成场景时，添加 ``--random``，此时 ``--layout`` 不生效。
 
 - ``--env-cuda-device``、``--am-cuda-device``、``--sam3-cuda-device``：分别选择本地服务的 GPU；省略时回退到 ``--cuda-device``，再沿用 ``CUDA_VISIBLE_DEVICES``。
-- ``--am-backend``：选择动作模型，目前支持 ``vpp2``\ （默认）或 ``awomo05``。
+- ``--am-backend``：选择动作模型，支持 ``vpp2``\ （默认）或 ``awomo05``。
 - ``--am-checkpoint``：指向包含 ``policy/`` 和 ``checkpoints/`` 的资源根目录，覆盖所选后端的 ``VPP2_MODEL_PATH`` 或 ``AWOMO05_MODEL_PATH``。
 - ``--env-endpoint``、``--sam3-endpoint``、``--am-endpoint``：连接已有 RPent RPC 服务；VLA 协议必须匹配所选后端。
 - ``--source-root``：使用本地 RoboDojo 源码替代包内源码。
@@ -523,7 +405,7 @@ RoboDojo 共 42 个基础任务，本次排除 8 个开放任务（``Open``）�
    * - ``set_gripper``、``release``
      - 调整夹爪开合或释放物体。0 为闭合，1 为打开；中间值是归一化目标，不是物理宽度。
 
-两个后端都支持观测和运动 Primitive，只提供所选后端的策略工具。评测不提供 ``reset``；探索模式可重置同一场景后重试。
+两个后端都支持观测和动作原语，只提供所选后端的策略工具。评测不提供 ``reset``；探索模式可重置同一场景后重试。
 
 排查任务结果时，先查看 ``result.json`` 和视频，再结合工具调用记录定位问题：
 
@@ -532,6 +414,271 @@ RoboDojo 共 42 个基础任务，本次排除 8 个开放任务（``Open``）�
 - 是否遇到服务故障：若执行状态不确定，先检查日志和最新观测，不要直接重发运动命令。若策略历史失效，探索模式需 ``reset``，评测需另起回合才能恢复策略调用。
 
 自定义动作的参数和返回值见 `运动工具 <https://github.com/RLinf/RPent/blob/main/robots/robodojo/primitives.py>`_ 与 `感知工具 <https://github.com/RLinf/RPent/blob/main/robots/robodojo/tools.py>`_。坐标系、夹持点和运动约束见 `机器人操作指南 <https://github.com/RLinf/RPent/blob/main/robots/robodojo/guides/GUIDE_RPENT.md>`_。
+
+.. _robodojo-experiment-reproduction:
+
+实验复现
+--------
+
+:doc:`RPent 排行榜 <../leaderboard/performance>` 上的 RoboDojo 成绩由官方评测器 XPolicyLab 给出，它逐回合判定任务是否成功，并记录进度分。复现目前仅支持 VPP2 搭配 SAM3（不支持 Awomo05），所需的任务记忆会自动从 Hugging Face 下载，版本已固定。榜单实验使用 seed 1，共运行 1,700 个回合，总体成功率为 74.44%，平均进度分为 79.83。
+
+单回合验证
+~~~~~~~~~~
+
+在 RPent 的 Git 工作目录中激活 ``robot-robodojo`` 环境，确认能从命令行运行 ``ffmpeg`` 录制视频。按 :doc:`../guides/configure_planner` 配置 Codex 凭据，并用 ``rpent-check-llm`` 检查连接。首次以非交互方式启动 Isaac Sim 前，导出 ``OMNI_KIT_ACCEPT_EULA=YES``。
+
+先按 `下载仿真资源`_ 一节准备资源，并完成下方的一次性配置。随后按 `VPP2 配置`_ 和 `SAM3 配置`_ 启动两个独立服务，端口分别为 9201 和 9200。
+
+.. dropdown:: 首次配置官方评测器
+
+   将 ``ROBODOJO_ROOT`` 设为新建源码目录的路径。以下命令检出 RoboDojo 和 XPolicyLab 子模块，并链接已下载的资源。
+
+   .. code-block:: bash
+
+      export ROBODOJO_ROOT=/path/to/RoboDojo
+      git clone https://github.com/RoboDojo-Benchmark/RoboDojo.git "$ROBODOJO_ROOT"
+      git -C "$ROBODOJO_ROOT" fetch origin pull/87/head:pr-87
+      git -C "$ROBODOJO_ROOT" checkout 688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5
+      git -C "$ROBODOJO_ROOT" submodule update --init XPolicyLab
+      git -C "$ROBODOJO_ROOT/XPolicyLab" fetch origin 5d0be1499634d3176258c8f2e31f5fe816497b0a
+      git -C "$ROBODOJO_ROOT/XPolicyLab" checkout 5d0be1499634d3176258c8f2e31f5fe816497b0a
+      ln -s "$ROBODOJO_ASSETS_ROOT/Assets" "$ROBODOJO_ROOT/Assets"
+
+   在资源的最终挂载位置开启写权限，生成 XPolicyLab 需要的 ``Assets/Robots/x5/curobo.yml``。
+
+   .. code-block:: bash
+
+      (cd "$ROBODOJO_ASSETS_ROOT" && \
+        python "$ROBODOJO_ROOT/utils/update_embodiment_config_path.py")
+
+   在 RoboDojo 源码目录中修改两处相机配置，开启深度图和标定参数输出。
+
+   - 在 ``env_cfg/arx_x5.yml`` 的 ``observation.vision`` 下，将 ``depth``、``intrinsic_matrix`` 和 ``extrinsic_matrix`` 设为 ``true``，并保留 ``approximate_depth: false``。
+   - 在 ``env_cfg/camera/camera_config.yml`` 的 ``annotator`` 下，为 ``cam_head``、``cam_left_wrist`` 和 ``cam_right_wrist`` 分别设置 ``enabled: true``，取消注释各自的 ``distance_to_image_plane_capture`` 配置块，并保留 ``type: distance_to_image_plane`` 和 ``device: cpu``。
+
+先用 ``stack_bowls`` 跑一个回合，``--output-dir`` 指向尚不存在的目录。已有任务记忆时，可用 ``--memory-dir`` 指定本地记忆库中的 ``robodojo/`` 目录。
+
+.. code-block:: bash
+
+   python -m robots.robodojo.xpolicylab \
+     --runtime-root "$ROBODOJO_ROOT" --task stack_bowls --seed 1 --layouts 0 \
+     --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
+     --planner codex --model gpt-6.2-astra \
+     --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
+
+.. code-block:: text
+
+   runs/stack-bowls-s1-l0/
+   ├── result-check.json
+   ├── manifest.json
+   └── episodes/<tag>/<attempt>/report.json
+
+   <result_dir>/
+   └── _result.json
+
+   # 完整批次结束后
+   runs/robodojo-s1/
+   └── official-results/_summary.md
+
+.. list-table::
+   :header-rows: 1
+
+   * - 文件
+     - 查看内容
+   * - ``result-check.json``
+     - 记录已核验的布局和回合结果。``"videos_complete": true`` 表示三路录像齐全。
+   * - ``manifest.json``
+     - 查看 ``result_dir`` 字段，可找到官方结果和录像所在的目录。
+   * - ``_result.json``
+     - 官方评测器给出的各回合成功判定和进度分。
+   * - ``report.json``
+     - 规划器在本次回合中的执行结果。
+   * - ``_summary.md``
+     - 整个批次完成后生成的官方汇总表。
+
+完整批量运行
+~~~~~~~~~~~~
+
+单回合验证通过后，用以下命令评测全部四个维度。
+
+.. code-block:: bash
+
+   python -m robots.robodojo.xpolicylab \
+     --runtime-root "$ROBODOJO_ROOT" \
+     --dimensions generalization precision memory long-horizon --seed 1 \
+     --worker 0:0 --am-endpoint socket://127.0.0.1:9201 \
+     --sam3-endpoint socket://127.0.0.1:9200 \
+     --planner codex --model gpt-6.2-astra --reasoning-effort high \
+     --timeout 4800 --output-dir ./runs/robodojo-s1
+
+.. note::
+
+   原始实验中，``precision`` 的 ``deposit_coin`` 在布局 4、10、23 上初始化失败。若有任务失败，批次不会自动生成 ``_summary.md``。单独运行 50 个有效布局并合并汇总表的方法见下文 `汇总结果`_ 中的折叠说明。
+
+- ``--worker ENV_GPU:POLICY_GPU`` 中，冒号左侧指定官方评测器使用的 GPU，右侧指定本地 cuRobo 运动规划使用的 GPU。上例的 ``0:0`` 表示两者都使用 0 号 GPU。VPP2 使用启动服务时指定的 GPU。要并行运行多个 worker，可多次传入 ``--worker``。
+- ``--dry-run`` 只检查运行环境和批次配置，不创建输出目录。省略 ``--memory-dir`` 时仍会下载任务记忆。
+- ``--resume`` 校验已完成的任务，继续运行尚未开始的任务。失败或中断的任务需要另选输出目录重跑。
+
+.. dropdown:: XPolicyLab 运行器参数
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 28 18 54
+
+      * - 参数
+        - 默认值
+        - 说明与适用模式
+      * - ``--runtime-root PATH``
+        - 必填
+        - 包含 ``XPolicyLab/`` 和 ``Assets/`` 的 RoboDojo 修正版本目录（所有模式）。
+      * - ``--task TASK`` / ``--dimensions ...`` / ``--summarize``
+        - 三选一必填
+        - 互斥模式选择：单任务运行、按维度批量运行（``generalization``、``memory``、``long-horizon``、``precision``），或重新生成汇总表。
+      * - ``--tasks TASK [...]``
+        - 维度内全部任务
+        - 在所选 ``--dimensions`` 范围内进一步限定任务列表（仅批量模式）。
+      * - ``--seed N``
+        - ``1``
+        - 布局 seed 组（默认 ``1``；``--summarize`` 模式下默认沿用批次已保存的 seed）。
+      * - ``--layouts SPEC`` / ``--episodes N``
+        - 官方默认布局
+        - 互斥的布局选择：显式指定 ID 或区间（如 ``all``、``0-9``、``2,7``），或仅运行前 ``N`` 个官方布局。
+      * - ``--am-endpoint URI``
+        - 评测必填
+        - 运行中的 VPP2 RPC 服务地址（``--task`` 和 ``--dimensions`` 必填；仅支持 VPP2）。
+      * - ``--sam3-endpoint URI``
+        - 未设置
+        - 运行中的 SAM3 RPC 服务地址（运行器本身可选；启用物体分割与复现排行榜结果时必需）。
+      * - ``--memory-dir PATH`` / ``--memory-revision SHA``
+        - 固定 HF 快照
+        - 指定本地记忆目录，或在自动拉取时覆盖 ``RLinf/RPent-memory`` 的 40 位提交 SHA。
+      * - ``--output-dir PATH``
+        - 必填
+        - 规划器产物、清单与汇总表的输出目录（新运行必须指向尚不存在的目录）。
+      * - ``--planner`` / ``--model`` / ``--reasoning-effort``
+        - ``codex`` / ``gpt-6.2-astra`` / ``high``
+        - 规划器后端（``api``、``claude_code``、``codex``、``gemini_cli``、``opencode``）、模型名称及推理强度。五种后端均可设置推理强度，``codex`` 和 ``api`` 默认为 ``high``，其余默认为 ``none``。
+      * - ``--timeout N`` / ``--max-turns N``
+        - ``4800`` / ``10000``
+        - 单回合规划时长上限（秒）与工具调用轮数上限。
+      * - ``--record-trajectory``
+        - ``false``
+        - 在保存回合报告的同时记录规划器轨迹产物。
+      * - ``--env-cuda-device`` / ``--policy-cuda-device``
+        - ``CUDA_VISIBLE_DEVICES`` 首卡（默认 ``0``）
+        - 单任务或单 worker 批次中，分别指定官方评测器和本地 cuRobo 运动规划使用的 GPU。
+      * - ``--worker ENV_GPU:POLICY_GPU`` / ``--dry-run`` / ``--resume``
+        - 单 worker / ``false``
+        - 仅批量模式使用的多卡调度、预检与待执行任务续跑参数。
+
+汇总结果
+~~~~~~~~
+
+如需重新生成已完成批次的官方汇总表，运行以下命令。
+
+.. code-block:: bash
+
+   python -m robots.robodojo.xpolicylab \
+     --runtime-root "$ROBODOJO_ROOT" --summarize --output-dir ./runs/robodojo-s1
+
+.. dropdown:: 回合选取规则与 ``deposit_coin`` 备用布局
+
+   XPolicyLab 运行器不会自动重试失败回合。若官方评测器没有给出结果，换一个新的 ``--output-dir`` 重试一次。同一任务变体、seed 和布局只计入一次。若重试后仍因基础设施故障拿不到结果，按编号选用下一个已发布的备用布局。入榜的 1,700 个回合中，1,236 个回合成功，464 个回合失败，规划超时和基础设施错误均为 0。
+
+   原始实验中，``deposit_coin`` 的布局 4、10、23 未通过初始化稳定性检查（``UnStableError``），重试后仍未得到评测结果。原始实验改用备用布局 50、51、52。使用以下命令通过 ``--layouts`` 指定入榜的全部 50 个布局。
+
+   .. code-block:: bash
+
+      python -m robots.robodojo.xpolicylab \
+        --runtime-root "$ROBODOJO_ROOT" --task deposit_coin --seed 1 \
+        --layouts 0-3,5-9,11-22,24-52 \
+        --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
+        --planner codex --model gpt-6.2-astra \
+        --reasoning-effort high --timeout 4800 --output-dir ./runs/deposit-coin-s1-50
+
+   失败的布局编号可能随环境变化。前文下载的仿真资源已包含此任务在 seed 1 下的备用布局 50–59。若某个布局重试后仍无评测结果，按编号选用下一个尚未使用的备用布局，并更新 ``--layouts``。
+
+   上例共选取 50 个布局，沿用默认的 ``eval_nums: 50`` 即可。若要在一次运行中评测 53 个布局，可在 ``$ROBODOJO_ROOT/task/RoboDojo/config/_task.yml`` 的 ``tasks`` 下临时调整回合数上限，运行后恢复原配置。
+
+   .. code-block:: yaml
+
+      deposit_coin:
+        eval_nums: 53
+
+   汇总全部 46 个任务变体时，先新建一个空目录，如 ``./runs/combined``。各任务的清单位于 ``./runs/robodojo-s1/<task>/manifest.json``。单独补跑的任务使用补跑目录中的清单，例如上例中的 ``./runs/deposit-coin-s1-50/manifest.json``。每份清单的 ``result_dir`` 指向 ``_result.json`` 所在的目录。将整个目录链接为 ``./runs/combined/<task>``。
+
+   .. code-block:: bash
+
+      python -m robots.robodojo.xpolicylab --runtime-root "$ROBODOJO_ROOT" \
+        --summarize --seed 1 --output-dir ./runs/combined
+
+seed 1 榜单成绩
+~~~~~~~~~~~~~~~~~~~
+
+本次评测覆盖 34 个基础任务，未纳入 8 个开放任务。12 个泛化任务各有标准和随机两个版本，每个版本评测 25 个布局。精细操作有 8 个任务，记忆有 6 个，长程任务有 8 个，每个任务评测 50 个布局。每个任务沿用官方的动作步数上限。
+
+成功率按官方评测器对各回合的成功判定计算，进度分取值为 0–100。泛化成绩合并标准和随机两个版本，总体成绩取四个维度的等权平均值。
+
+.. list-table::
+   :header-rows: 1
+
+   * - 评测分项
+     - 回合数
+     - 成功率
+     - 平均进度分
+   * - 总体
+     - 1,700
+     - 74.44%
+     - 79.83
+   * - 泛化
+     - 600
+     - 69.00%
+     - 73.22
+   * - 标准泛化
+     - 300
+     - 79.67%
+     - 82.88
+   * - 随机泛化
+     - 300
+     - 58.33%
+     - 63.55
+   * - 精细操作
+     - 400
+     - 75.75%
+     - 79.44
+   * - 记忆
+     - 300
+     - 93.00%
+     - 93.05
+   * - 长程任务
+     - 400
+     - 60.00%
+     - 73.61
+
+.. dropdown:: 实验配置与版本
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 26 74
+
+      * - 项目
+        - 配置或版本
+      * - 规划器与模型
+        - Codex 规划器，GPT-6.2 Astra，推理强度为 ``high``
+      * - 动作与感知
+        - ARX-X5 上使用 VPP2（冻结的 100k 权重）和 SAM3
+      * - 已发布的记忆库
+        - ``RLinf/RPent-memory``，提交 ``da70381c8b105a191d353acf9f5fcb095f89b5c8``
+      * - RoboDojo 基础提交
+        - ``RoboDojo-Benchmark/RoboDojo`` 的 ``main`` 分支，提交 ``f57e1633ffed59761bc8e568cfe7530c4b33381c``
+      * - RoboDojo 修正版本
+        - `RoboDojo PR #87 <https://github.com/RoboDojo-Benchmark/RoboDojo/pull/87>`_ 的 ``688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5`` 提交，基于上一行提交构建
+      * - 官方评测器（XPolicyLab）
+        - ``XPolicyLab`` 子模块，来自 ``XPolicyLab/XPolicyLab`` 仓库提交 ``5d0be1499634d3176258c8f2e31f5fe816497b0a``
+      * - XPolicyLab 运行器
+        - ``main`` 分支上的 ``python -m robots.robodojo.xpolicylab``
+      * - 2026 年 11 月榜单成绩
+        - `RPent PR #360 <https://github.com/RLinf/RPent/pull/360>`_ 的提交 ``442aeac55821f50410de422c3dc1d7e56fa0ba07``
 
 常见问题
 --------
