@@ -387,8 +387,8 @@ def view_env_state(
 ) -> ToolResult:
     """Show the latest saved state and any new head and wrist images.
 
-    At reset, task_objects lists task bindings and their status. Live object queries return
-    data only. Object and part pose_world and hand tcp_world use world
+    At reset, task_objects lists all bindings and their status. With object_name it lists
+    only matching bindings. Live queries return data only. pose_world and tcp_world use world
     [x,y,z,qx,qy,qz,qw]. The pose field uses the base frame. scene_step is the
     simulator clock. Replay images at recorded_image_step. Each hand_to_part_m
     list ends with the latest distance.
