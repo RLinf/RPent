@@ -93,7 +93,9 @@ def test_prompt_requires_live_task_language_and_fresh_geometry(tmp_path: Path) -
         },
     )
 
-    assert "task_language" in rendered
+    assert "live `task_language` verbatim" in rendered
+    assert "never shorten/paraphrase" in rendered
+    assert "only after two consecutive zero-contact" in rendered
     assert "rldx_skill" in rendered
     assert "previous episode" in rendered
     assert "{{" not in rendered

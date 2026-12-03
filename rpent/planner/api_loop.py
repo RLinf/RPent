@@ -166,13 +166,10 @@ class ApiAgentLoop(Planner):
             if state is not None and state.get_task() is not None
             else None
         )
-        from pydantic_ai.models.openai import OpenAIChatModel
-
         adapter = _HarnessToolkit(
             toolkit,
             dashboard_events=self.dashboard_events,
             no_images=self.no_images,
-            split_tool_images=isinstance(self.model, OpenAIChatModel),
             capture=capture,
         )
         session = _Session(adapter, conversation_id, interactive=self.interactive)
@@ -336,14 +333,12 @@ class _HarnessToolkit(FunctionToolset):
         *,
         dashboard_events: DashboardEventSink,
         no_images: bool,
-        split_tool_images: bool = False,
         capture: CapturingModel | None = None,
     ) -> None:
         super().__init__(id="rpent")
         self.toolkit = toolkit
         self.dashboard_events = dashboard_events
         self.no_images = no_images
-        self.split_tool_images = split_tool_images
         self.capture = capture
         self.finish_result: dict[str, Any] | None = None
         self.tool_calls = 0
@@ -506,26 +501,17 @@ class _HarnessToolkit(FunctionToolset):
         """Return native multimodal content for an ordinary tool."""
         with self.capture.tool(ctx) if self.capture else nullcontext():
             result = await self.execute(name, arguments, ctx)
-            if self.split_tool_images and result.images and not self.no_images:
-                images = [
-                    _ToolReturnImage(data=image, media_type="image/png")
-                    for image in result.images
-                ]
-                tool_return = ToolReturn(
-                    return_value=[result.to_text()], content=images
+            content: list[str | BinaryContent] = [result.to_text()]
+            for image in result.images:
+                content.append(
+                    "[Image omitted: --no-images is enabled.]"
+                    if self.no_images
+                    else _ToolReturnImage(data=image, media_type="image/png")
                 )
-            else:
-                content: list[str | BinaryContent] = [result.to_text()]
-                for image in result.images:
-                    content.append(
-                        "[Image omitted: --no-images is enabled.]"
-                        if self.no_images
-                        else _ToolReturnImage(data=image, media_type="image/png")
-                    )
-                tool_return = ToolReturn(return_value=content)
+            result = ToolReturn(return_value=content)
             if self.capture is not None:
-                self.capture.feedback(ctx, "pydantic_ai.tool_return", tool_return)
-            return tool_return
+                self.capture.feedback(ctx, "pydantic_ai.tool_return", result)
+            return result
 
     def cancel_active_and_wait(self) -> None:
         """Stop admitting tools before requesting physical cancellation."""

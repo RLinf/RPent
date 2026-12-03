@@ -74,6 +74,7 @@ def test_uniwam_prompt_selects_wam_tool_and_memory_for_mode(mode):
     assert "{{" not in system + user
     assert "wam_act" in system + user
     assert "lingbot_act" not in system + user
+    assert "VLA chunk cadence" not in system
     if mode == "eval":
         assert "shared-memory/MEMORY.md" in system
         assert "Stop acting on native success or step exhaustion" in system

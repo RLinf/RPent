@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from rpent.prompt.utils import BulletList, Numbered, PromptNode
+from rpent.prompt.utils import PromptNode, render_template
 
 ROLE = """Control the robot through registered RPent tools. Derive required state
 changes from the instruction, and call the next determined tool immediately."""
@@ -64,31 +64,8 @@ success signal; tool or policy completion alone is not success. Stop motion on
 confirmed success or terminal exhaustion, and finish with evidence."""
 
 
-def _node_to_text(node: PromptNode) -> str:
-    """Convert a PromptNode to template-preserving markdown text."""
-    if isinstance(node, str):
-        return node.strip()
-    if isinstance(node, BulletList):
-        lines = [f"- {_node_to_text(item)}" for item in node.items]
-        return "\n".join(line for line in lines if line != "- ")
-    if isinstance(node, Numbered):
-        items = [_node_to_text(item) for item in node.items]
-        return "\n".join(f"{idx}. {text}" for idx, text in enumerate(items, 1) if text)
-    if isinstance(node, dict):
-        parts = []
-        for key, value in node.items():
-            body = _node_to_text(value)
-            if body:
-                parts.append(f"### {key}\n\n{body}")
-        return "\n\n".join(parts)
-    if isinstance(node, (list, tuple)):
-        lines = [f"- {_node_to_text(item)}" for item in node]
-        return "\n".join(line for line in lines if line != "- ")
-    return str(node).strip()
-
-
 def _paragraphs(*parts: PromptNode) -> str:
-    rendered = [_node_to_text(part) for part in parts]
+    rendered = [render_template(part, depth=1) for part in parts]
     return "\n\n".join(part for part in rendered if part)
 
 

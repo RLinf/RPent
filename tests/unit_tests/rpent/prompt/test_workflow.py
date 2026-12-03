@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
+
 from rpent.prompt import evaluate, explore
 from rpent.prompt.utils import BulletList, Numbered, format_prompt
 from rpent.prompt.workflow import Workflow, user_prompt
@@ -49,14 +51,21 @@ def test_workflow_omits_sections_when_none() -> None:
 
 def test_workflow_supports_prompt_nodes_and_variables() -> None:
     sections = evaluate.system_prompt(
-        initialization=Numbered(["Inspect {{step}}", "Read {{mem}}"]),
-        action=BulletList(["Use tool A", "Verify state"]),
+        role=MappingProxyType({"Sub": {"Nested": "Detail"}}),
+        initialization=Numbered(["Inspect {{step}}", "", "Read {{mem}}"]),
+        action=BulletList(["Use tool A\ncheck output", "Verify state"]),
+        recovery="""
+            Indented line 1
+            Indented line 2
+        """,
     )
     rendered = format_prompt(sections, variables={"step": "step=0", "mem": "MEMORY.md"})
+    assert "### Sub\n\n#### Nested\n\nDetail" in rendered
     assert "1. Inspect step=0" in rendered
     assert "2. Read MEMORY.md" in rendered
-    assert "- Use tool A" in rendered
+    assert "- Use tool A\n  check output" in rendered
     assert "- Verify state" in rendered
+    assert "Indented line 1\nIndented line 2" in rendered
 
 
 def test_runtime_guardrails_present() -> None:

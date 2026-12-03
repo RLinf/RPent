@@ -22,9 +22,10 @@ Omit prompt for the native task or supply a grounded subtask when needed."""
 GUIDANCE = {
     "fast-wam": DEFAULT_WAM_GUIDANCE,
     "lingbot": """Call `lingbot_act` with the exact complete current `task_language`
-and `use_length=50`. Use the same-task recipe's chunk cadence as a prior;
-repeated VLA calls are allowed when contact and physical state remain
-recoverable.""",
+and `use_length=50`. VLA chunk cadence: `1` near contact, completion, or
+instability; `2` for steady motion; `3` only for a smooth recipe-backed phase.
+Use the same-task recipe's chunk cadence as a prior; repeated VLA calls are
+allowed when contact and physical state remain recoverable.""",
     "uniwam": (
         "Omit prompt in wam_act for the native task or supply a grounded subtask "
         f"for this call. Each chunk executes {ACTION_CHUNK_SIZE} qpos actions; "

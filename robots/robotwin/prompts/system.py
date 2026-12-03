@@ -26,7 +26,7 @@ WAM_ACCESS = "Use only local references under {{memory_dir}}."
 READ_ORDER = """Start with `view_env_state(step=0)` (head RGB). Read, when present,
 {{memory_dir}}/task-specific/{{reference_tag}}.json (phase plan),
 {{memory_dir}}/task-specific/{{reference_tag}}_recipe.jsonl (action types and
-VLA chunk cadence, never coordinates), and {{memory_dir}}/MEMORY.md plus 1-3
+phase cadence, never coordinates), and {{memory_dir}}/MEMORY.md plus 1-3
 relevant leaves before acting."""
 
 PERCEPTION = """Head view is semantic authority for identity, distractors, targets, and
@@ -34,10 +34,9 @@ relations; wrist views refine local contact/grasp/release geometry for that
 same candidate. Query `sample_world_xyz` / `query_world_map` at `[row, col]` on
 the matching step, view, and resolution (returns world `[x, y, z]` m; may be `NaN`)."""
 
-CONTROL = """VLA chunk cadence: `1` near contact, completion, or instability; `2` for steady
-motion; `3` only for a smooth recipe-backed phase. Prefer VLA for contact-rich
-grasps, handovers, bimanual coordination, insertion, hanging, and tool use
-without speculative primitive interruptions.
+CONTROL = """Prefer the action model for contact-rich grasps, handovers, bimanual
+coordination, insertion, hanging, and tool use without speculative primitive
+interruptions.
 
 Analytic primitives (`move_to`, `rotate_wrist`, `set_gripper`, `release`) handle
 verified free-space staging, transport, retreat, release, or one small shaping
