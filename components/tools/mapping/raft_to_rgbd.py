@@ -16,9 +16,7 @@
 
 from __future__ import annotations
 
-import argparse
 import json
-import logging
 import shutil
 from pathlib import Path
 
@@ -87,21 +85,3 @@ def convert_depth(*, source: Path, flow_dir: Path, output: Path) -> None:
         shutil.copyfile(source / "pairs" / name / "im0.png", output / "rgb" / filename)
     shutil.copyfile(source / "camera.yaml", output / "camera.yaml")
     logger.info("Converted %d RGB-D pairs into %s", len(names), output)
-
-
-def main(argv: list[str] | None = None) -> None:
-    """Convert official RAFT-Stereo flow files to aligned RGB-D images."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", dest="source", type=Path, required=True)
-    parser.add_argument("--flow-dir", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    try:
-        convert_depth(**vars(args))
-    except (OSError, ValueError) as exc:
-        parser.exit(1, f"Depth conversion failed: {exc}\n")
-
-
-if __name__ == "__main__":
-    main()

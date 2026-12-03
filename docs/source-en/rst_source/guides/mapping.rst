@@ -122,11 +122,12 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
 
       Keep the quotes around ``--left_imgs`` and ``--right_imgs`` so ``demo.py`` expands the wildcards and writes ``flow/<timestamp>.npy``.
 
-   4. **Convert flow to RGB-D:** Reactivate ``.venv-mapping`` and convert ``prepared/`` and ``flow/`` into ``rgbd/``:
+   4. **Convert flow to RGB-D:** Deactivate the Conda environment, reactivate ``.venv-mapping``, and convert ``prepared/`` and ``flow/`` into ``rgbd/``:
 
       .. code-block:: bash
 
-         source .venv-mapping/bin/activate
+         conda deactivate
+         source /path/to/.venv-mapping/bin/activate
          rpent-mapping raft-to-rgbd \
            --input /path/to/prepared \
            --flow-dir /path/to/flow \
@@ -181,12 +182,14 @@ Import the RGB-D frames, run visual odometry and graph optimization, and export 
 
 .. code-block:: bash
 
-   cd /path/to/new-map
-   set -o pipefail
-   export QT_QPA_PLATFORM=offscreen
-   rtabmap-dataRecorder -hide rtabmap.ini raw.db 2>&1 | tee import.log &&
-   rtabmap-reprocess -default -odom -c rtabmap.ini raw.db rtabmap.db 2>&1 | tee mapping.log &&
-   rtabmap-export --map --cloud --opt 2 --output map rtabmap.db 2>&1 | tee export.log
+   (
+     cd /path/to/new-map &&
+     set -o pipefail &&
+     export QT_QPA_PLATFORM=offscreen &&
+     rtabmap-dataRecorder -hide rtabmap.ini raw.db 2>&1 | tee import.log &&
+     rtabmap-reprocess -default -odom -c rtabmap.ini raw.db rtabmap.db 2>&1 | tee mapping.log &&
+     rtabmap-export --map --cloud --opt 2 --output map rtabmap.db 2>&1 | tee export.log
+   )
 
 * ``rtabmap-dataRecorder -hide rtabmap.ini raw.db``: Imports the ``rgb/`` and ``depth/`` sequence into an unprocessed database ``raw.db`` without opening a GUI window.
 * ``rtabmap-reprocess -default -odom -c rtabmap.ini raw.db rtabmap.db``: Replays ``raw.db`` with visual odometry (``-odom``) and loop-closure optimization using ``rtabmap.ini`` to produce ``rtabmap.db``.
