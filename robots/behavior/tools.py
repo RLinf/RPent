@@ -385,23 +385,25 @@ def view_env_state(
     state: EnvState | Path,
     env: BehaviorEnvClient | None = None,
 ) -> ToolResult:
-    """Call without arguments for the latest recorded state and any new head and wrist images.
+    """Show the latest saved state and any new head and wrist images.
 
-    At reset this shows all three cameras. Pass step explicitly to see an image again.
-    Query an exact simulator object_name for world geometry and upright soda-can grasp
-    candidates (pregrasp and grasp are move_to arguments). Select the bound instance
-    from task_objects on the first frame. pose_world and hands[*].tcp_world are
-    [x_m,y_m,z_m,qx,qy,qz,qw]. pose remains in base coordinates. scene_step is the
-    simulator clock; recorded_image_step identifies the latest saved view for replay.
-    Each hand_to_part_m list gives 3D distances in scene_steps order, oldest first.
-    Use pose_world[:3] for world xyz. Use the last distance for current clearance.
-    moving_with_hand can be unknown when the observation history is insufficient.
+    At reset, task_objects lists task bindings and their status. Live object queries return
+    data only. Object and part pose_world and hand tcp_world use world
+    [x,y,z,qx,qy,qz,qw]. The pose field uses the base frame. scene_step is the
+    simulator clock. Replay images at recorded_image_step. Each hand_to_part_m
+    list ends with the latest distance.
+
+    For an upright soda can, grasp_candidates.status is available when candidates
+    pass screening. For filtered or unavailable, inspect reason, rejected and
+    blocking_objects when present. lift_evidence.status=unknown means the
+    observations cannot verify a lift. execution_unknown means the action outcome
+    is unconfirmed.
 
     Args:
-        category: Query live object poses and recent progress as data only. Omit step.
-        object_name: Query one exact bound simulator name. Omit step and category.
-        arm: Restrict grasp candidate IK to this hand when querying object_name.
-        step: Replay head and wrist images at a recorded index (0 = reset, -1 = latest).
+        category: Query a live category. Use alone.
+        object_name: Query an exact live instance name. May be combined with arm.
+        arm: Restrict soda-can candidates to this hand. Requires object_name.
+        step: Replay saved images. Use alone (0 = reset, -1 = latest).
     """
     if (category is not None and object_name is not None) or (arm and not object_name):
         return ToolResult(

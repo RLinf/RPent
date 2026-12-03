@@ -223,18 +223,19 @@ class BehaviorPrimitives:
         rpy_world_deg: Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)],
         gripper: Literal[-1, 0, 1],
     ) -> ToolResult:
-        """Move one TCP to a world pose and change its gripper after measured arrival.
+        """Move the TCP between the fingers to a world pose, then apply the gripper command.
 
         Use a clear, short path. The base, torso and other hand hold their commands.
-        The TCP +Z points toward the fingertips and Y spans the jaws. An open/close
-        command reports control steps. Verify a grasp with a measured lift.
-        Read reached, final_tcp_world, scene_step and both stage execution counts.
-        A null executed count means the submission lacks an exact receipt.
+        TCP +Z points toward the fingertips and Y spans the jaws. For a can candidate,
+        open at pregrasp with -1. Once open, approach grasp with 0, then close at the
+        same pose with +1. Read reached and final_tcp_world at scene_step.
+        arm_executed_steps and gripper_executed_steps count the two stages separately.
+        ik_failed executes zero steps. Null executed_actions means execution is unknown.
 
         Args:
             arm: Selected hand, left or right.
             xyz_world: Absolute TCP [x,y,z] in world metres.
-            rpy_world_deg: Fixed-axis world [roll,pitch,yaw] in degrees, Rz Ry Rx.
+            rpy_world_deg: Absolute fixed-axis [roll,pitch,yaw] in degrees, Rz Ry Rx.
             gripper: -1 open, 0 hold the current command, +1 close.
         """
         phase = "preflight"
@@ -345,6 +346,8 @@ class BehaviorPrimitives:
         xy_base: Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)],
     ) -> ToolResult:
         """Translate the base along a short clear path, holding the arms and grippers.
+
+        Read moved_xy_m and final_dist_m even when reached is false.
 
         Args:
             xy_base: Floor point for the base centre in metres from the starting base

@@ -25,9 +25,11 @@ from rpent.prompt.utils import PromptNode
 def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Describe the available action and how to use its receipt."""
     navigate = bool(variables and variables.get("enable_navigate_to"))
-    approach = evaluate_parts.NAVIGATION if navigate else evaluate_parts.VLA_APPROACH
+    approach = evaluate_parts.VLA_APPROACH
+    if navigate:
+        approach += "\n" + evaluate_parts.NAVIGATION
     sections = {
-        "CONTROL": evaluate_parts.CONTROL + approach,
+        "CONTROL": evaluate_parts.CONTROL + "\n" + approach,
         "MOTION": evaluate_parts.MOTION,
         "CONTACT": evaluate_parts.CONTACT,
     }

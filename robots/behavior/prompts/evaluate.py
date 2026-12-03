@@ -15,23 +15,23 @@
 """System prompt sections for BEHAVIOR evaluation."""
 
 CONTROL = (
-    "Start with the task_objects from reset. Match the next unfinished task condition to a "
-    "bound instance name and query view_env_state(object_name=...) for its pose, parts and "
-    "the latest head and wrist views. Use a part's world pose when targeting a switch or "
-    "handle. Keep the instance name through contact and recheck it before the next action. "
-    "Stop on native termination, truncation or unknown execution.\n"
+    "Choose the next unfinished task condition and its bound instance from reset task_objects. "
+    "Use view_env_state(object_name=...) for measurements and state, including a switch or "
+    "handle's world pose. For camera images, use view_env_state() for new views or "
+    "view_env_state(step=recorded_image_step) to replay a saved frame. "
+    "End on native termination or truncation. If execution_unknown is true, stop issuing "
+    "actions and report the uncertainty with finish."
 )
 
 VLA_APPROACH = (
-    "Approach an out-of-reach target with one vla_act() block at a time. This tool follows "
-    "the task instruction. A stationary world target stays valid after a base turn. "
-    "Inspect the new hand poses and approach clearance before reaching."
+    "Use one vla_act() block for a whole-body approach or contact. The task policy chooses "
+    "the base, torso and both hands. Check the hand-to-target gap or intended state change "
+    "before repeating a block."
 )
 
 NAVIGATION = (
-    "If the VLA approach stalls outside arm reach, choose a clear nearby floor stance. "
-    "navigate_to(xy_base=[x, y]) uses the current base frame in metres (+x forward, +y left) "
-    "and preserves heading. Check final_dist_m and the wrist views after moving."
+    "If the approach stalls outside arm reach, use navigate_to for a short translation to a "
+    "clear floor stance. Check final_dist_m and remeasure the hand-to-target gap."
 )
 
 FINISH = (
@@ -41,25 +41,20 @@ FINISH = (
 )
 
 MOTION = (
-    "move_to(arm, xyz_world, rpy_world_deg, gripper) targets the centre between the fingers. "
-    "For translation alone, reuse the selected hand's measured world RPY. For an upright "
-    "soda can, choose a reachable grasp candidate for one hand. Open at its pregrasp, "
-    "approach its grasp pose with fingers open, then request closure at that same pose. "
-    "Check arrival and gripper execution separately. If IK failed with zero steps, choose "
-    "another approach. For a floor can below arm reach, let vla_act() lower the torso, then "
-    "query the same instance for fresh candidates. If the arm stopped short, inspect the "
-    "measured TCP and clearance. "
-    "After closure, query the same can, lift a short distance with gripper=0 and query it "
-    "again. Start transport when the can rises with the TCP and the wrist view supports a hold. "
-    "If the can stayed on the support, reopen and reacquire. For other objects, align a free "
-    "hand with the observed part and use the task policy when contact is needed."
+    "Use move_to for a short, clear TCP motion in world coordinates. For translation alone, "
+    "reuse the selected hand's measured world RPY. A static world target stays fixed after "
+    "a base turn. If IK fails with zero steps, change the approach before retrying. If the "
+    "arm stops short, inspect final_tcp_world and clearance. Read reached and "
+    "gripper_executed_steps separately. "
+    "When a grasp candidate is available, open at pregrasp and hold open on approach. Close "
+    "at the grasp pose, query the same instance, then lift briefly with gripper=0 and query "
+    "it again. Use lift_evidence.status to decide. Carry on followed_lift, reacquire on "
+    "did_not_follow_lift, and inspect the reason and gather evidence on unknown."
 )
 
 CONTACT = (
-    "Check the intended state change in the same object's observation before advancing. "
-    "Watch the object and fingers through the first transport block. If they separate, "
-    "reacquire the object. At a closed destination use a free hand, verify opening, then "
-    "verify insertion and release. The environment reports task completion."
+    "After contact, query the same instance for the intended change before advancing. "
+    "Track any held object and the wrist through the first transport block."
 )
 
 VLA_ONLY = "Only vla_act() can move the {body} in this run."
