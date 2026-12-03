@@ -89,6 +89,7 @@ class LiberoToolkit(Toolkit):
         if generic_tools:
             from components.tools.rgbd.back_project import back_project
             from components.tools.rgbd.segment import SegmentTool
+            from components.tools.rgbd.spatial_relation import spatial_relation
             from robots.libero.observations import LiberoGeometryObservations
 
             observations = LiberoGeometryObservations(state)
@@ -103,6 +104,11 @@ class LiberoToolkit(Toolkit):
                     state=state,
                     segmenter=sam3,
                 ).segment
+            )
+            self.add_tool(
+                spatial_relation.with_handler(
+                    partial(spatial_relation, observations=observations, state=state)
+                )
             )
             if geometry_grounder is not None:
                 from components.tools.rgbd.geometry.geometry_tool import GeometryTool
