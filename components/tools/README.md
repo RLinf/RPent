@@ -4,8 +4,8 @@ Installable tool components live in `components/tools/<name>/`. Each one has its
 own `component.toml` and owns the implementation, the input contract, the
 internal primitives, and the tools it exposes to the planner. Two shapes exist:
 
-- a process tool (for example `flywheel/`) with a `cli.py` that runs outside a
-  robot or model environment;
+- a process tool (for example `flywheel/` or `mapping/`) with a `cli.py` that
+  runs outside a robot or model environment;
 - a tool capability (for example `rgbd/`) that a robot slice registers, so it
   runs in the RPent process family beside the planner.
 
@@ -18,5 +18,6 @@ robot slice installs a tool by naming it in its `requires`, or
 `rgbd/` is the generic RGB-D perception capability: it back-projects a pixel to
 a world position, segments an object, and measures target parts from recorded
 camera views, over the `GeometryObservation` contract that each robot adapts.
-Add another tool here only when it has an independent consumer; a capability one
-robot needs stays in that slice.
+Add another tool here only when it has an independent consumer (for example,
+offline training export in `flywheel/` or offline map construction for mobile
+navigation in `mapping/`); a capability one robot needs stays in that slice.
