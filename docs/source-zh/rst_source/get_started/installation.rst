@@ -92,7 +92,7 @@
      - ``rpent install --robot yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`
 
-.. dropdown:: 独立模型服务与开发环境
+.. dropdown:: 独立模型服务、工具与开发环境
 
    .. list-table::
       :header-rows: 1
