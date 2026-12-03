@@ -92,8 +92,8 @@ cuRobo. Create the ``robot-robodojo`` environment:
    ./rpent-install.sh install robot-robodojo --venv .venv-robodojo
    source .venv-robodojo/bin/activate
 
-This command installs the RoboDojo simulator runtime, SAM3, and the action-model
-client dependencies (including VPP2 and Awomo05 clients and Pi0.5 VLA support).
+This command installs the RoboDojo simulator runtime, SAM3, and the
+built-in VPP2 and Awomo05 action-model workers.
 
 .. dropdown:: Blackwell GPU installation
 
@@ -148,23 +148,12 @@ and set the resource directory:
 The download should contain ``Assets/Robots``, ``Assets/Object``,
 ``Assets/Material``, and ``Assets/Eval_Layout``.
 
-Generate robot configurations pointing to your local resource directory:
-
-.. code-block:: bash
-
-   python - <<'PY'
-   import os
-   import runpy
-   from robodojo_runtime import source_root
-
-   script = source_root() / "utils/update_embodiment_config_path.py"
-   os.chdir(os.environ["ROBODOJO_ASSETS_ROOT"])
-   runpy.run_path(str(script), run_name="__main__")
-   PY
-   test -s "$ROBODOJO_ASSETS_ROOT/Assets/Robots/x5/curobo.yml"
-
-Run this once after downloading or moving the resources. It regenerates
-``*.yml`` files from ``*_tmp.yml`` templates, overwriting existing configurations.
+When ``ROBODOJO_ASSETS_ROOT`` is writable, simulator startup renders any
+missing or unresolved ``Assets/Robots/*/curobo.yml`` from its
+``curobo_tmp.yml`` template and keeps usable files. For a read-only mount,
+generate these files while the path is writable (for example, by starting
+the simulator once at the final mount path) so ``${ASSETS_PATH}`` expands
+to that path; otherwise the first start fails when trying to write them.
 
 Some NVIDIA resources referenced by the scene load online by default.
 For offline use or repeated resource-loading failures, see
@@ -327,9 +316,6 @@ Replace ``<planner-model>`` with the selected model. After configuring VPP2
 and SAM3, run the bottle-disposal task at seed group 0, layout 0:
 
 .. code-block:: bash
-
-   # Use the RLinf integration installed in the active environment.
-   export RPENT_RLINF_ROOT="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 
    export ROBODOJO_PLACEMENT_SETTLE_STEPS=1000  # Recommended: let objects settle; the default is 20 steps
    export OMNI_KIT_ACCEPT_EULA=YES  # Recommended for the first non-interactive start; omit if the Kit license is already accepted
