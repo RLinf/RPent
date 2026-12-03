@@ -36,9 +36,10 @@ handoff note (observed progress, blocker, and next variable to change) to
 )
 
 SUCCESS = (
-    evaluate_parts.SUCCESS
+    evaluate_parts.SUCCESS_SIGNAL
     + " On native `terminated=true`, write task-family or global memory proposals "
-    "under `{{memory_inbox}}/` before calling `finish`."
+    "under `{{memory_inbox}}/` before calling `finish`. If the episode ends "
+    "unsolved while session attempts remain, record the handoff note, `reset`, and retry."
 )
 
 

@@ -69,9 +69,11 @@ repeat the identical VLA call once; only after two consecutive zero-contact,
 zero-progress calls re-localize and re-stage (`navigate_to`, `move_base`, or
 `move_to`) before starting a fresh VLA sequence."""
 
+SUCCESS_SIGNAL = (
+    "Only `state.success == true` confirms success (`task_progress` is partial)."
+)
 SUCCESS = (
-    "Only `state.success == true` confirms success (`task_progress` is partial). "
-    "Stop on `state.success == true` or budget exhaustion, and call "
+    SUCCESS_SIGNAL + " Stop on `state.success == true` or budget exhaustion, and call "
     '`finish(status="success"|"stuck", summary=...)` once.'
 )
 

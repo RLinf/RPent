@@ -38,21 +38,16 @@ def _guidance(backend: str, variables: Mapping[str, object]) -> str:
 def system_prompt(
     variables: Mapping[str, object] | None = None,
 ) -> dict[str, PromptNode]:
+    """Return the RoboTwin system prompt for the selected backend and run mode."""
     variables = variables or {}
     backend = _backend(variables)
     guidance = _guidance(backend, variables)
     if backend not in {"lingbot", "uniwam"}:
-        # Non-UniWAM WAM adapters use a compact 2-section evaluation prompt.
-        return evaluate.system_prompt(
-            role=f"{system.ROLE}\n\n{system.EVAL_ACCESS}\n\n{system.SUCCESS}",
-            runtime=None,
-            initialization=None,
-            perception=None,
-            action="",
-            recovery=None,
-            success=None,
-            action_model_guidance=guidance,
-        )
+        # Preserve a compact 2-section prompt for non-UniWAM WAM adapters.
+        return {
+            "ROLE AND TASK": f"{system.ROLE}\n\n{system.WAM_ACCESS}\n\n{system.SUCCESS}",
+            "ACTION AND VERIFICATION": guidance,
+        }
 
     exploring = variables.get("mode") == "explore"
     workflow = explore if exploring else evaluate
@@ -72,6 +67,7 @@ def system_prompt(
 def user_prompt(
     variables: Mapping[str, object] | None = None,
 ) -> dict[str, PromptNode]:
+    """Return the RoboTwin user prompt for the selected backend."""
     backend = _backend(variables or {})
     if backend not in {"lingbot", "uniwam"}:
         return evaluate.user_prompt(user.WAM_TASK, user.WAM_BEGIN)

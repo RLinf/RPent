@@ -21,6 +21,7 @@ ROLE = (
 )
 
 EVAL_ACCESS = "Read only curated references under {{memory_dir}}."
+WAM_ACCESS = "Use only local references under {{memory_dir}}."
 
 READ_ORDER = """Start with `view_env_state(step=0)` (head RGB). Read, when present,
 {{memory_dir}}/task-specific/{{reference_tag}}.json (phase plan),

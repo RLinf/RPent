@@ -38,10 +38,12 @@ remain."""
 )
 
 SUCCESS = (
-    evaluate_parts.SUCCESS
+    evaluate_parts.SUCCESS_SIGNAL
     + " On native `state.success == true`, write task-family or global memory "
     "proposals under `{{memory_inbox}}/` "
-    "(suite: robocasa, regime: {{split}}, task_id: {{task_name}}, seed: {{seed}})."
+    "(suite: robocasa, regime: {{split}}, task_id: {{task_name}}, seed: {{seed}}) "
+    "before calling `finish`. If the episode ends unsolved while attempts remain, "
+    "record the handoff note, `reset`, and retry."
 )
 
 USER_MODE = (

@@ -79,9 +79,20 @@ def test_explore_yaml_evidence_fields_nested() -> None:
 
 def test_custom_workflow_and_user_prompt() -> None:
     wf = Workflow(objective="Custom objective.")
-    sections = wf.system_prompt(role="Extra.", action_model_guidance="Use model X.")
+    sections = wf.system_prompt(
+        role="Extra.",
+        runtime="   ",
+        action="local control",
+        action_model_guidance="Use model X.",
+    )
     assert "Custom objective." in str(sections["ROLE AND TASK"])
     assert "Extra." in str(sections["ROLE AND TASK"])
-    assert "Use model X." in str(sections["ACTION AND VERIFICATION"])
+    assert sections["RUNTIME AND SAFETY"] == wf.system_prompt()["RUNTIME AND SAFETY"]
+    assert str(sections["ACTION AND VERIFICATION"]).endswith(
+        "local control\n\nUse model X."
+    )
+    for module in (evaluate, explore):
+        rendered = format_prompt(module.system_prompt())
+        assert "{{" not in rendered
     up = user_prompt("Task body", "Begin body")
     assert up == {"TASK": "Task body", "BEGIN": "Begin body"}

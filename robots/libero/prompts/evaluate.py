@@ -93,13 +93,16 @@ RECOVERY = """On `move_to` `final_dist_m > 0.02`, retreat before `set_gripper` a
 qualifier -> `~5 cm` re-stage. If placement misses `terminated`, re-check target
 relation and surface identity in `agentview_high.png`."""
 
-SUCCESS = (
+SUCCESS_SIGNAL = (
     "Only top-level `terminated=true` confirms success (`pi0_pick.success` is "
-    "just a lift check). Stop acting on `terminated=true` or `truncated=true` "
-    "and call `finish` once."
+    "just a lift check)."
+)
+SUCCESS = (
+    SUCCESS_SIGNAL
+    + " Stop acting on `terminated=true` or `truncated=true` and call `finish` once."
 )
 
-
+WAM_ACCESS = "Read only local files under `{{memory_dir}}`; never inspect BDDL, init files, or `_internal/`."
 WAM_SUCCESS = (
     "Only top-level `terminated=true` confirms task success. Stop acting when the "
     "episode terminates or truncates, and call `finish` once with the observed "
@@ -140,16 +143,10 @@ def system_prompt(
     """Build the LIBERO evaluation system prompt."""
     variables = variables or {}
     if variables.get("policy_kind") == "wam":
-        return shared_evaluate.system_prompt(
-            role=f"{ROLE}\n\n{RUNTIME}\n\n{WAM_SUCCESS}",
-            runtime=None,
-            initialization=None,
-            perception=None,
-            action="",
-            recovery=None,
-            success=None,
-            action_model_guidance=WAM_GUIDANCE,
-        )
+        return {
+            "ROLE AND TASK": f"{ROLE}\n\n{WAM_ACCESS}\n\n{WAM_SUCCESS}",
+            "ACTION AND VERIFICATION": WAM_GUIDANCE,
+        }
     return shared_evaluate.system_prompt(
         role=ROLE,
         runtime=RUNTIME,
