@@ -26,7 +26,7 @@ import time
 from collections import Counter, deque
 from pathlib import Path
 
-from robots.robodojo.xpolicylab.__main__ import selected_layouts, verify_results
+from robots.robodojo.xpolicylab.__main__ import episode_count, verify_results
 from rpent.evaluation import write_json_atomic
 from rpent.utils.config import get_repo_root
 from rpent.utils.daemon import ProcessDaemon
@@ -62,15 +62,11 @@ def task_plan(args: argparse.Namespace) -> list[dict]:
         )
     plan = []
     for t in tasks:
-        layouts = selected_layouts(
-            args.runtime_root, t["name"], args.layouts, args.episodes
-        )
         plan.append(
             {
                 "task": t["name"],
                 "dimension": t["dimension"],
-                "episodes": len(layouts),
-                "layouts": layouts,
+                "episodes": episode_count(args.runtime_root, t["name"], args.episodes),
             }
         )
     return plan
@@ -90,6 +86,7 @@ def fingerprint(args: argparse.Namespace) -> str:
         args.memory_dir,
         get_repo_root() / "robots/robodojo/prompts",
         get_repo_root() / "robots/robodojo/guides",
+        get_repo_root() / "robots/robodojo/xpolicylab",
     ]
     for source in sources:
         files = sorted(source.rglob("*")) if source.is_dir() else [source]
@@ -122,7 +119,6 @@ def task_command(
         "runtime_root",
         "seed",
         "episodes",
-        "layouts",
         "am_endpoint",
         "sam3_endpoint",
         "memory_dir",
@@ -134,8 +130,8 @@ def task_command(
         value = getattr(args, key)
         if value is not None:
             command.extend(["--" + key.replace("_", "-"), str(value)])
-    if getattr(args, "rgb_only", False):
-        command.append("--rgb-only")
+    if not args.rgb_only:
+        command.append("--no-rgb-only")
     return command
 
 
@@ -190,7 +186,7 @@ def run_batch(args: argparse.Namespace) -> None:
         if statuses[t["task"]] == "complete":
             manifest = json.loads((task_output / "manifest.json").read_text())
             verify_results(
-                root, Path(manifest["result_dir"]), task_output, t["layouts"]
+                root, Path(manifest["result_dir"]), task_output, t["episodes"]
             )
         elif task_output.exists():
             statuses[t["task"]] = "interrupted"

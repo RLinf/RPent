@@ -67,9 +67,8 @@ matching fails, identify the same visible feature in two views and query
 `estimate_rgb_xyz` with `paired_view` and `paired_pixels`, or obtain a clearer
 view. Do not replace an unknown point with a historical memory coordinate.
 Compare several visible surface samples when a single point is ambiguous.
-`render` refreshes
-the observation without commanding robot motion; repeated captures alone do
-not establish that an object has settled over physical time.
+`render` records the latest available observation without commanding robot
+motion. Repeated observations alone do not establish that an object has settled.
 
 SAM3 identifies visible regions. Inspect its overlay before using a result.
 `point_rc` lies in the mask; a mask centroid can lie outside a concave region.
@@ -81,8 +80,8 @@ occlusion, or deformation; cloth does not retain a fixed rigid offset to a hand.
 ## Motion targets and execution feedback
 
 Initial observations and motion feedback include `episode_status.step`,
-`step_limit` and `remaining_steps`: the native actions used, total budget and
-remaining budget. Read them before planning and after motion. The top-level
+`step_limit` and `remaining_steps`, which report the confirmed action count,
+total budget and remaining budget. Read them before planning and after motion. The top-level
 `step` identifies an observation; historical records show the budget at capture
 time. Reading a saved observation does not consume action steps.
 

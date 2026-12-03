@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from robots.robodojo.xpolicylab.task_step_limits import TASK_STEP_LIMITS
 from tests.e2e_tests.offline_planner_server import (
     OFFLINE_MODEL_NAME,
     OfflinePlannerServer,
@@ -55,9 +56,14 @@ def test_two_official_episodes():
         ),
         ScriptedToolCall("set_gripper", {"arm": "right", "val": 0.5, "steps": 2}),
         ScriptedToolCall("view_env_state", {"step": -1}),
+        # Keep the planner active until the official budget ends the episode.
         ScriptedToolCall(
-            "finish",
-            {"status": "stuck", "summary": "Bounded integration check completed."},
+            "set_gripper",
+            {
+                "arm": "right",
+                "val": 0.5,
+                "steps": TASK_STEP_LIMITS["stack_blocks"] - 33,
+            },
         ),
     )
     with OfflinePlannerServer(sequence * 2) as server:
@@ -77,8 +83,8 @@ def test_two_official_episodes():
             "stack_blocks",
             "--seed",
             "1",
-            "--layouts",
-            "2,7",
+            "--episodes",
+            "2",
             "--am-endpoint",
             os.environ["RPENT_ROBODOJO_VLA_ENDPOINT"],
             "--memory-dir",
@@ -98,14 +104,21 @@ def test_two_official_episodes():
         ]
         subprocess.run(command, env=env, check=True)
         server.assert_complete()
-    reports = [
-        json.loads(p.read_text())
-        for p in sorted((output / "episodes").glob("*/report.json"))
-    ]
-    assert [r["episode"]["layout"] for r in reports] == [2, 7]
-    assert all(r["status"] == "completed" for r in reports)
-    assert all(r["native_steps"] == r["history_steps"] == 33 for r in reports)
-    assert all(r["inference_count"] == 1 for r in reports)
+    episodes = list((output / "episodes").iterdir())
+    assert len(episodes) == 2
+    for episode in episodes:
+        report = json.loads((episode / "report.json").read_text())
+        assert report["status"] == "closed" and "layout" not in report["episode"]
+        steps = json.loads((episode / "states.json").read_text())["steps"]
+        assert [s["extras"]["episode_status"]["step"] for s in steps] == [
+            0,
+            2,
+            7,
+            31,
+            33,
+        ]
+        assert steps[3]["command"]["action"] == "vpp2_act"
+        assert steps[3]["result"]["executed_chunks"] == 1
     result_dir = Path(json.loads((output / "manifest.json").read_text())["result_dir"])
     # Verify partial batches too: official aggregate tables require full counts.
     spec = importlib.util.spec_from_file_location(
@@ -117,7 +130,7 @@ def test_two_official_episodes():
     cameras, count = summary.video_inventory(str(result_dir))
     assert len(entries) == 2
     details = json.loads((result_dir / "_result.json").read_text())["details"]
-    assert {entry["layout_id"] for entry in details.values()} == {2, 7}
+    assert len({entry["layout_id"] for entry in details.values()}) == 2
     # Official video names use record IDs; details map them to original layouts.
     assert count == 6 and all(
         cameras[str(int(record))] == summary.EXPECTED_CAMERAS for record in details

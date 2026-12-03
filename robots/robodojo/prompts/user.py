@@ -16,13 +16,15 @@
 
 from __future__ import annotations
 
-TASK = """- task:   {{task}}
-- seed group: {{seed}}
-- layout: {{layout}}
-- env_cfg: {{env_cfg_type}}
+XPL_TASK = """- env_cfg: {{env_cfg_type}}
 - control: analytic joint targets and {{policy_control}}
-- output_dir: {{output_dir}}
-- scene (static hint): {{task_summary}}"""
+- output_dir: {{output_dir}}"""
+
+TASK = (
+    "- task:   {{task}}\n- seed group: {{seed}}\n- layout: {{layout}}\n"
+    + XPL_TASK
+    + "\n- scene (static hint): {{task_summary}}"
+)
 
 BEGIN = """Call `view_env_state` first to read the instruction, observe the scene
 and check the native action budget before planning. Localize relevant targets,

@@ -233,6 +233,16 @@ def test_rgb_prompt_keeps_control_and_memory_rules():
     ("field", "value", "message"),
     [
         ("depth", True, "requires observation"),
+        (
+            "common",
+            "distance_to_image_plane",
+            "Disable distance_to_image_plane capture for cam_head",
+        ),
+        (
+            "cam_right_wrist",
+            "distance_to_image_plane",
+            "Disable distance_to_image_plane capture for cam_right_wrist",
+        ),
         ("approximate_depth", True, "requires observation"),
         ("intrinsic_matrix", False, "Enable observation"),
         ("extrinsic_matrix", False, "Enable observation"),
@@ -253,25 +263,40 @@ def test_rgb_startup_rejects_incompatible_observations(
         "intrinsic_matrix": True,
         "extrinsic_matrix": True,
     }
-    vision[field] = value
-    config.write_text(yaml.safe_dump({"observation": {"vision": vision}}))
+    if field in vision:
+        vision[field] = value
+    else:
+        camera_dir = config.parent / "camera"
+        camera_dir.mkdir()
+        annotators = {"common": {"enabled": True, "rgb_capture": {"type": "rgb"}}}
+        annotators[field] = {
+            **annotators["common"],
+            "depth_capture": {"type": value, "device": "cpu"},
+        }
+        (camera_dir / "fixture.yml").write_text(
+            yaml.safe_dump({"annotator": annotators})
+        )
+    config.write_text(
+        yaml.safe_dump(
+            {"config": {"camera": "fixture"}, "observation": {"vision": vision}}
+        )
+    )
     args = cli.build_parser().parse_args(
         [
             "--runtime-root",
             str(tmp_path),
             "--task",
             "push_T",
-            "--layouts",
-            "0",
+            "--episodes",
+            "1",
             "--am-endpoint",
             "socket://localhost:9100",
-            "--rgb-only",
             "--output-dir",
             str(tmp_path / "result"),
         ]
     )
     monkeypatch.setattr(cli.shutil, "which", lambda _: "/test/ffmpeg")
-    monkeypatch.setattr(cli, "selected_layouts", lambda *a: [0])
+    monkeypatch.setattr(cli, "episode_count", lambda *a: 1)
     with pytest.raises(ValueError, match=message):
         cli.prepare(args)
     assert not args.output_dir.exists()

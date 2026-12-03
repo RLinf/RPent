@@ -45,14 +45,13 @@ def prepare(args: argparse.Namespace) -> tuple[dict, dict[str, str], Path]:
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("ffmpeg is required on PATH for official episode videos")
     root, output = args.runtime_root.resolve(), args.output_dir.resolve()
-    layouts = selected_layouts(root, args.task, args.layouts, args.episodes)
+    count = episode_count(root, args.task, args.episodes)
     repo = get_repo_root()
-    observations = yaml.safe_load((root / "env_cfg/arx_x5.yml").read_text())[
-        "observation"
-    ]
-    rgb_only = getattr(args, "rgb_only", False)
-    if rgb_only and any(
-        observations["vision"].get(k) for k in ("depth", "approximate_depth")
+    env_cfg = yaml.safe_load((root / "env_cfg/arx_x5.yml").read_text())
+    vision = env_cfg["observation"]["vision"]
+    rgb_only = args.rgb_only
+    if rgb_only and (
+        vision.get("depth", False) or vision.get("approximate_depth", True)
     ):
         raise ValueError(
             "RGB-only mode requires observation.vision.depth=false and approximate_depth=false"
@@ -63,26 +62,29 @@ def prepare(args: argparse.Namespace) -> tuple[dict, dict[str, str], Path]:
         else ("depth", "intrinsic_matrix", "extrinsic_matrix")
     )
     for field in fields:
-        if not observations["vision"].get(field):
+        if not vision.get(field):
             raise ValueError(f"Enable observation.vision.{field} in env_cfg/arx_x5.yml")
-    if not rgb_only and observations["vision"].get("approximate_depth", True):
+    if not rgb_only and vision.get("approximate_depth", True):
         raise ValueError(
             "Set observation.vision.approximate_depth=false for metric depth"
         )
-    cameras = yaml.safe_load((root / "env_cfg/camera/camera_config.yml").read_text())[
-        "annotator"
-    ]
+    camera_config = env_cfg["config"]["camera"]
+    cameras = yaml.safe_load(
+        (root / f"env_cfg/camera/{camera_config}.yml").read_text()
+    )["annotator"]
     for camera in ("cam_head", "cam_left_wrist", "cam_right_wrist"):
-        capture = cameras[camera]
-        if not rgb_only and (
-            not capture.get("enabled")
-            or not any(
-                isinstance(value, dict)
-                and value.get("type") == "distance_to_image_plane"
-                and value.get("device") == "cpu"
-                for value in capture.values()
+        capture = cameras.get(camera, cameras.get("common", {}))
+        depth_devices = {
+            value.get("device")
+            for value in capture.values()
+            if isinstance(value, dict)
+            and value.get("type") == "distance_to_image_plane"
+        }
+        if rgb_only and capture.get("enabled") and depth_devices:
+            raise ValueError(
+                f"Disable distance_to_image_plane capture for {camera} in RGB-only mode"
             )
-        ):
+        if not rgb_only and (not capture.get("enabled") or "cpu" not in depth_devices):
             raise ValueError(f"Enable CPU distance_to_image_plane capture for {camera}")
     if not args.memory_dir.is_dir():
         raise ValueError(f"Memory directory not found: {args.memory_dir}")
@@ -100,6 +102,7 @@ def prepare(args: argparse.Namespace) -> tuple[dict, dict[str, str], Path]:
     config = yaml.safe_load((package / "deploy.yml").read_text())
     config.update(
         port=pick_free_port(),
+        task=args.task,
         output_dir=str(output),
         memory_dir=str(args.memory_dir.resolve()),
         am_endpoint=args.am_endpoint,
@@ -114,6 +117,7 @@ def prepare(args: argparse.Namespace) -> tuple[dict, dict[str, str], Path]:
     sources = [
         repo / "robots/robodojo/prompts",
         repo / "robots/robodojo/guides",
+        repo / "robots/robodojo/xpolicylab",
         args.memory_dir,
     ]
     hashes = {
@@ -163,8 +167,7 @@ def prepare(args: argparse.Namespace) -> tuple[dict, dict[str, str], Path]:
             "sha256": hashes,
             "task": args.task,
             "seed": args.seed,
-            "episodes": len(layouts),
-            "layouts": layouts,
+            "episodes": count,
             "run_id": run_id,
             "result_dir": str(result_root / run_id),
             "env_cuda_device": args.env_cuda_device,
@@ -175,8 +178,7 @@ def prepare(args: argparse.Namespace) -> tuple[dict, dict[str, str], Path]:
         os.environ,
         RPENT_REPO_ROOT=str(repo),
         ROBODOJO_RUN_ID=run_id,
-        EVAL_NUM=str(len(layouts)),
-        RPENT_XPL_LAYOUTS=json.dumps(layouts),
+        EVAL_NUM=str(count),
         PYTHONUNBUFFERED="1",
     )
     env["PYTHONPATH"] = os.pathsep.join(
@@ -213,7 +215,7 @@ def run(args: argparse.Namespace) -> None:
             sys.executable,
             "-u",
             "-m",
-            "robots.robodojo.xpolicylab.evaluator",
+            "src.eval_client.main",
             "--task_name",
             args.task,
             "--num_envs",
@@ -272,7 +274,19 @@ def run(args: argparse.Namespace) -> None:
             time.sleep(1)
         if evaluator.poll() != 0:
             raise RuntimeError(f"Evaluation stopped; see {output / 'environment.log'}")
-        verify_results(root, result_dir, output, json.loads(env["RPENT_XPL_LAYOUTS"]))
+        # The native loop can end immediately after take_action, with no final observation.
+        # Release the last planner and flush its audit before shutting down the server.
+        client = WsModelClient(
+            url=f"ws://127.0.0.1:{config['port']}",
+            evaluation_id="rpent-cleanup",
+            trial_id="cleanup",
+            request_timeout_s=150,
+        )
+        try:
+            client.call(func_name="reset")
+        finally:
+            client.close()
+        verify_results(root, result_dir, output, int(env["EVAL_NUM"]))
         if not os.environ.get("RPENT_XPL_BATCH"):
             with (output / "summarize.log").open("w") as summary_log:
                 subprocess.run(
@@ -298,31 +312,18 @@ def episode_count(root: Path, task: str, requested: int | None) -> int:
     return min(native, requested) if requested is not None else native
 
 
-def selected_layouts(
-    root: Path, task: str, selection: str | None, episodes: int | None = None
-) -> list[int]:
-    """Resolve explicit layout IDs within the official evaluation range."""
-    native = episode_count(root, task, None)
-    if selection in (None, "all"):
-        return list(range(episode_count(root, task, episodes)))
-    layouts = []
-    for part in selection.split(","):
-        bounds = part.split("-")
-        if len(bounds) not in (1, 2) or not all(b.isdigit() for b in bounds):
-            raise ValueError("Use --layouts all, 0-9, or 2,7,9")
-        first, last = int(bounds[0]), int(bounds[-1])
-        if not 0 <= first <= last < native:
-            raise ValueError(f"{task}: layout range must be within 0–{native - 1}")
-        layouts.extend(range(first, last + 1))
-    if len(layouts) != len(set(layouts)):
-        raise ValueError("Duplicate layout IDs")
-    return sorted(layouts)
-
-
 def verify_results(
-    root: Path, result_dir: Path, output: Path, expected: list[int] | None = None
+    root: Path, result_dir: Path, output: Path, expected: int | None = None
 ) -> None:
-    """Check native results and video completeness using the official parser."""
+    """Reject failed planner runs and check native results and video completeness."""
+    for episode in sorted((output / "episodes").glob("*/")):
+        path = episode / "report.json"
+        report = json.loads(path.read_text())
+        if report["status"] == "failed":
+            error = (
+                report.get("error") or report.get("cleanup_error") or "Planner failed"
+            )
+            raise RuntimeError(f"{error}; see {path}")
     spec = importlib.util.spec_from_file_location(
         "robodojo_summary", root / "scripts/internal/summarize_result.py"
     )
@@ -330,33 +331,22 @@ def verify_results(
     spec.loader.exec_module(summary)
     entries = summary.load_entries(str(result_dir))
     if not entries:
-        errors = list((result_dir / "rpent").glob("*/infrastructure-error.json"))
-        if errors:
-            error = json.loads(errors[0].read_text())["error"]
-            raise RuntimeError(f"Official evaluation failed: {error}; see {errors[0]}")
         raise RuntimeError(f"Official results missing or empty: {result_dir}")
     cameras, _ = summary.video_inventory(str(result_dir))
     details = json.loads((result_dir / "_result.json").read_text())["details"]
-    if expected is not None and (
-        len(entries) != len(expected)
-        or {entry["layout_id"] for entry in details.values()} != set(expected)
-    ):
-        raise RuntimeError(f"Expected layouts {expected}; results are incomplete")
-    reports = {}
-    for path in (output / "episodes").glob("*/report.json"):
-        report = json.loads(path.read_text())
-        reports[report["episode"]["layout"]] = report
-    for record, entry in details.items():
-        layout = entry["layout_id"]
-        report = reports.get(layout)
-        if report is None or report["status"] != "completed":
-            raise RuntimeError(f"Missing completed planner report for layout {layout}")
+    layouts = [entry["layout_id"] for entry in details.values()]
+    if len(entries) != len(layouts) or len(set(layouts)) != len(layouts):
+        raise RuntimeError("Official results contain inconsistent layout records")
+    if expected is not None and len(entries) != expected:
+        raise RuntimeError(f"Expected {expected} episodes, found {len(entries)}")
+    for record in details:
         if cameras.get(str(int(record))) != summary.EXPECTED_CAMERAS:
             raise RuntimeError(f"Missing official camera videos for record {record}")
     write_json_atomic(
         output / "result-check.json",
         {
             "episodes": len(entries),
+            "layout_ids": layouts,
             "successes": sum(success for success, _ in entries),
             "result_dir": str(result_dir),
             "videos_complete": True,
@@ -403,14 +393,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Resume unstarted tasks with unchanged inputs",
     )
     parser.add_argument("--seed", type=int, default=1)
-    layouts = parser.add_mutually_exclusive_group()
-    layouts.add_argument(
-        "--layouts", help="Layout IDs: all, 0-49, or 2,7,9 (default: all)"
-    )
-    layouts.add_argument(
+    parser.add_argument(
         "--episodes",
         type=int,
-        help="Run the first N layouts; omitted uses official task count",
+        help="Limit the official queue to N episodes (default: official task count)",
     )
     parser.add_argument(
         "--am-endpoint", required=True, help="Existing RPent VPP2 RPC endpoint"
@@ -427,10 +413,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--rgb-only",
-        action="store_true",
-        help="Experimental calibrated RGB localization; runtime depth must be disabled",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use calibrated RGB localization (default). For local depth comparisons, use --no-rgb-only.",
     )
-    parser.add_argument("--planner", default="codex")
+    parser.add_argument("--planner", choices=("codex", "api"), default="codex")
     parser.add_argument("--model")
     parser.add_argument("--reasoning-effort", default="high")
     parser.add_argument("--timeout", type=int, default=4800)

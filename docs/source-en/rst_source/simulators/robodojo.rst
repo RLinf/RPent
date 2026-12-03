@@ -548,13 +548,22 @@ install ``websockets==15.0.1`` and ``msgpack-numpy==0.4.8`` in the launch
 environment. The official install script pins WebSocket 12.0, which lacks
 the ``websockets.asyncio`` API used by this XPolicyLab server.
 
-For the default depth-based mode, enable ``depth``, ``intrinsic_matrix`` and ``extrinsic_matrix`` under
-``observation.vision`` in ``env_cfg/arx_x5.yml``. Also enable the existing
-``distance_to_image_plane_capture`` entries with ``device: cpu`` for
-``cam_head``, ``cam_left_wrist`` and ``cam_right_wrist`` under ``annotator``
-in ``env_cfg/camera/camera_config.yml``. Keep ``approximate_depth: false``
-so depth remains in metres. These are observation configuration changes;
-task success checks and action limits stay with the official evaluator.
+Single-task and batch XPolicyLab evaluations default to RGB images, robot
+proprioception and camera calibration. In the evaluation checkout, set these
+fields under ``observation.vision`` in ``env_cfg/arx_x5.yml``:
+
+.. code-block:: yaml
+
+   depth: false
+   approximate_depth: false
+   intrinsic_matrix: true
+   extrinsic_matrix: true
+
+In ``env_cfg/camera/camera_config.yml``, keep RGB capture enabled for
+``cam_head``, ``cam_left_wrist`` and ``cam_right_wrist``. Leave the
+``distance_to_image_plane`` entries disabled for all three cameras, including
+any inherited from ``annotator.common``. The launcher checks the runtime
+configuration before starting the evaluation.
 
 Install the ``ffmpeg`` executable and make it available on ``PATH``; the
 official evaluator starts video recording with the first observation.
@@ -572,7 +581,7 @@ official evaluator starts video recording with the first observation.
      --output-dir /path/to/results/stack-bowls-seed1
 
 The command registers the adapter at ``XPolicyLab/policy/RPent`` and runs
-layouts 0 and 1. Omit ``--episodes`` to use the official task count. Use a fresh
+two episodes from the official queue. Omit ``--episodes`` to use the official task count. Use a fresh
 ``--output-dir`` for each run. For concurrent runs, allocate separate GPUs and
 output directories; each invocation starts its own policy server.
 
@@ -584,53 +593,38 @@ official result directory. Run ``bash scripts/robodojo.sh summarize`` from the
 RoboDojo checkout to refresh its summary. Partial batches retain individual
 results, but aggregate cells remain empty until the required count is present.
 
-The planner reads the environment's native task instruction through
-``view_env_state`` and uses the shared RoboDojo evaluation prompt and memory
-rules. Website descriptions and scoring criteria are not added to its input.
-Each episode's ``task-instruction.json`` saves the native instruction and its source.
+The planner receives the native instruction through ``view_env_state``.
+For legacy evaluation, the single-task launch configuration selects frozen
+read-only task memory and a published action limit from
+``xpolicylab/task_step_limits.py``. The prompt uses fixed reference paths.
+Remaining actions equal that limit minus actions acknowledged by a subsequent
+official observation. The native loop may end before acknowledging its final
+action. The evaluator owns termination and scoring. If it requests another
+action after the planner finishes, the policy reports an early finish as a
+failed attempt and sends no further actions. Each episode's
+``task-instruction.json`` records the native instruction.
 
-RGB-Only Localization (Experimental)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+RGB-Only Localization
+~~~~~~~~~~~~~~~~~~~~~
 
-Use ``--rgb-only`` to estimate sparse world coordinates from calibrated RGB
-views instead of simulator depth. The motion tools, VPP2 and native result
-recording remain available. This mode needs no additional model checkpoint.
-Prepare a separate RoboDojo runtime checkout so existing depth-based runs keep
-their observation configuration.
-
-In that checkout's ``env_cfg/arx_x5.yml``, set the following fields under
-``observation.vision``, retaining its other settings:
-
-.. code-block:: yaml
-
-   depth: false
-   approximate_depth: false
-   intrinsic_matrix: true
-   extrinsic_matrix: true
-
-In ``env_cfg/camera/camera_config.yml``, keep the RGB capture enabled for
-``cam_head``, ``cam_left_wrist`` and ``cam_right_wrist``. Remove capture entries
-whose ``type`` is ``distance_to_image_plane`` from their annotator mappings
-and from ``annotator.common`` if present. Do not disable the cameras themselves.
-Use this runtime with the same service endpoints and memory as above:
+The planner estimates sparse world coordinates from calibrated RGB views.
+The motion tools and VPP2 use their existing checkpoints. To run one episode:
 
 .. code-block:: bash
 
    python -m robots.robodojo.xpolicylab \
      --runtime-root /path/to/RoboDojo-rgb \
-     --task push_T --seed 1 --layouts 0 --rgb-only \
+     --task push_T --seed 1 --episodes 1 \
      --am-endpoint socket://127.0.0.1:9100 \
      --sam3-endpoint socket://127.0.0.1:9200 \
      --memory-dir /path/to/memory/robodojo \
      --planner codex --reasoning-effort high --timeout 4800 \
      --env-cuda-device 0 --policy-cuda-device 1 \
-     --output-dir /path/to/results/push-T-rgb-seed1-layout0
+     --output-dir /path/to/results/push-T-rgb-run
 
-The flag is also supported by batch evaluation. Startup rejects enabled depth
-observations or missing calibration; the flag does not rewrite runtime files.
-The planner receives RGB-specific perception instructions and the same memory
-and controller-selection rules. No memory conversion is required, but the
-resulting actions and success rate can differ from depth-based runs.
+Existing commands with ``--rgb-only`` select the same default. Local comparisons
+with legacy simulator depth require the explicit ``--no-rgb-only`` option and
+a separate depth-enabled runtime. Use the RGB default for official retests.
 
 ``estimate_rgb_xyz`` returns candidate coordinates, matching overlays and
 uncertain points without coordinates. It supports automatic matching and
@@ -656,7 +650,7 @@ hardware; omitting them runs serially on GPU 0. Reserve GPUs for these services 
 
    python -m robots.robodojo.xpolicylab \
      --runtime-root /path/to/RoboDojo \
-     --dimensions generalization memory long-horizon precision --seed 1 --layouts all \
+     --dimensions generalization memory long-horizon precision --seed 1 \
      --worker 0:0 --worker 1:1 --worker 2:2 --worker 3:3 \
      --am-endpoint socket://127.0.0.1:9100 \
      --sam3-endpoint socket://127.0.0.1:9200 \
@@ -667,16 +661,11 @@ hardware; omitting them runs serially on GPU 0. Reserve GPUs for these services 
 ``--dry-run`` writes ``batch-plan.json`` without starting a simulator or model.
 At the revisions above, the four groups contain 46 task variants and 1,700
 seed-1 episodes: Generalization 600 (25 standard + 25 Random per base task),
-Memory 300, Long Horizon 400 and Precision 400. ``--layouts all`` selects
-these official counts. Open tasks are not selected.
+Memory 300, Long Horizon 400 and Precision 400. Open tasks are excluded.
 
-Use ``--tasks stack_blocks swap_T`` to restrict a batch to named tasks within
-the selected groups. ``--layouts 0-9`` selects an inclusive range;
-``--layouts 2,7,9`` selects individual scenes without renumbering them.
-Generalization variants use IDs 0–24; the other three groups use 0–49.
-For recovery, select only the affected layouts and use a fresh output directory
-to preserve the original results. ``--episodes N`` remains available for the
-first N layouts and cannot be combined with ``--layouts``.
+Use ``--tasks stack_blocks swap_T`` to restrict the task list and ``--episodes N``
+to limit episodes per task. The official evaluator selects the layouts. For
+paired comparisons, use the actual ``layout_id`` values in its ``_result.json``.
 
 After reviewing the plan, repeat the command with ``--resume`` instead of
 ``--dry-run``. Resume rejects changed code, configuration or memory, checks
