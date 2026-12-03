@@ -173,12 +173,17 @@ class StereoCalibration:
                 f"Calibration image_size must match native per-eye dimensions {size}"
             )
         cameras = []
-        for side in ("left", "right"):
-            k, d = _intrinsics(raw[side])
-            cameras.append((k, d))
-        rotation = np.asarray(raw["R"], dtype=float).reshape(3, 3)
-        r_rect = np.asarray(raw.get("R_rect", np.eye(3)), dtype=float).reshape(3, 3)
-        translation = np.asarray(raw["T_m"], dtype=float).reshape(3)
+        try:
+            for side in ("left", "right"):
+                k, d = _intrinsics(raw[side])
+                cameras.append((k, d))
+            rotation = np.asarray(raw["R"], dtype=float).reshape(3, 3)
+            r_rect = np.asarray(raw.get("R_rect", np.eye(3)), dtype=float).reshape(3, 3)
+            translation = np.asarray(raw["T_m"], dtype=float).reshape(3)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Invalid stereo calibration fields in {path}: {exc}"
+            ) from exc
         if (
             not np.isfinite(rotation).all()
             or not np.isfinite(r_rect).all()
@@ -256,8 +261,13 @@ class StereoCalibration:
 
 
 def _intrinsics(raw: dict) -> tuple[np.ndarray, np.ndarray]:
-    k = np.asarray(raw["K"], dtype=float).reshape(3, 3)
-    d = np.asarray(raw["D"], dtype=float).reshape(-1)
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid pinhole intrinsics/distortion")
+    try:
+        k = np.asarray(raw["K"], dtype=float).reshape(3, 3)
+        d = np.asarray(raw["D"], dtype=float).reshape(-1)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Invalid pinhole intrinsics/distortion") from exc
     if (
         not np.isfinite(k).all()
         or not np.isfinite(d).all()
@@ -319,10 +329,8 @@ def prepare_stereo(
         mount = Rotation.from_euler("xyz", camera_pose[3:], degrees=True).as_matrix()
         corrected = mount @ optical @ cal.left_rotation.T @ optical.T
         angles = Rotation.from_matrix(corrected).as_euler("xyz")
-        logger.info(
-            "RTAB-Map localTransform=%s",
-            " ".join(map(str, [*camera_pose[:3], *angles])),
-        )
+        local_transform = " ".join(map(str, [*camera_pose[:3], *angles]))
+        logger.info("RTAB-Map localTransform=%s", local_transform)
         k = cal.projection[:, :3]
         camera = {
             "camera_name": "camera",
@@ -361,6 +369,7 @@ def prepare_stereo(
                     "image_size": cal.size,
                     "fx_baseline": cal.fx_baseline,
                     "source_first_timestamp_ns": first[0],
+                    "local_transform": local_transform,
                 },
                 indent=2,
             )

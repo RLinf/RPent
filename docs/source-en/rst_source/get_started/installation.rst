@@ -99,7 +99,7 @@ platform's guide for extra system prerequisites or asset downloads.
      - ``./rpent-install.sh install robot-yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`
 
-.. dropdown:: Standalone Model and Developer Environments
+.. dropdown:: Standalone Model, Tool, and Developer Environments
 
    .. list-table::
       :header-rows: 1
