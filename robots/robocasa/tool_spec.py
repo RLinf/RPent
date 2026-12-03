@@ -24,10 +24,6 @@ import numpy as np
 from components.tools.move_to import MoveToSpec
 
 
-def _noop() -> None:
-    """No-op default cancellation callback."""
-
-
 def resolve_robocasa_gripper(
     env: Any, gripper: float | str | None, target_q: float
 ) -> float:
@@ -45,7 +41,7 @@ def calibrate_pos_jacobian(
     env: Any,
     *,
     gripper: float,
-    check_cancelled: Callable[[], None] = _noop,
+    check_cancelled: Callable[[], None] | None = None,
     step_env: Callable[[np.ndarray], None] | None = None,
 ) -> np.ndarray:
     """Probe the 3 arm axes to estimate ``world_dpos ~= J @ action_xyz``."""
@@ -57,7 +53,8 @@ def calibrate_pos_jacobian(
         action[axis] = 0.4
         action[6] = gripper
         for _ in range(3):
-            check_cancelled()
+            if check_cancelled is not None:
+                check_cancelled()
             if step_env is not None:
                 step_env(action)
             else:
@@ -73,7 +70,7 @@ class RoboCasaServoAdapter:
         self,
         *,
         env: Any,
-        check_cancelled: Callable[[], None] = _noop,
+        check_cancelled: Callable[[], None] | None = None,
         step_env: Callable[[np.ndarray], None] | None = None,
         get_pos_jac: Callable[[], np.ndarray | None] | None = None,
         set_pos_jac: Callable[[np.ndarray], None] | None = None,
@@ -154,29 +151,12 @@ class RoboCasaServoAdapter:
 
     def check_cancelled(self) -> None:
         """Check the owning tool cancellation boundary."""
-        self._check_cancelled()
+        if self._check_cancelled is not None:
+            self._check_cancelled()
 
     def diagnostics(self) -> dict[str, Any]:
         """Expose current gripper finger width for tool results."""
         return {"gripper_qpos": round(float(self._env.gripper_qpos[0]), 4)}
-
-
-def bind_move_to_adapter(
-    *,
-    env: Any,
-    check_cancelled: Callable[[], None] = _noop,
-    step_env: Callable[[np.ndarray], None] | None = None,
-    get_pos_jac: Callable[[], np.ndarray | None] | None = None,
-    set_pos_jac: Callable[[np.ndarray], None] | None = None,
-) -> RoboCasaServoAdapter:
-    """Build a :class:`RoboCasaServoAdapter` for ``RoboCasaPrimitives`` or standalone use."""
-    return RoboCasaServoAdapter(
-        env=env,
-        check_cancelled=check_cancelled,
-        step_env=step_env,
-        get_pos_jac=get_pos_jac,
-        set_pos_jac=set_pos_jac,
-    )
 
 
 def replay_robocasa_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
@@ -200,7 +180,7 @@ ROBOCASA_MOVE_TO_SPEC = MoveToSpec(
     step_clip_m=0.02,
     step_norm="l2",
     action_scale=0.05,
-    bind_adapter=bind_move_to_adapter,
+    bind_adapter=RoboCasaServoAdapter,
     replay_actions=replay_robocasa_actions,
     respawn_env_per_case=True,
     scene_arg_keys=("task_name", "split", "seed"),

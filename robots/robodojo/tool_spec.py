@@ -24,10 +24,6 @@ import numpy as np
 from components.tools.move_to import ExecutionFeedback, MoveToSpec, PlanResult, Pose
 
 
-def _noop() -> None:
-    """No-op default cancellation callback."""
-
-
 class RoboDojoPlannedAdapter:
     """Adapt a RoboDojo environment to ``PlannedMotionAdapter``."""
 
@@ -35,7 +31,7 @@ class RoboDojoPlannedAdapter:
         self,
         *,
         env: Any,
-        check_cancelled: Callable[[], None] = _noop,
+        check_cancelled: Callable[[], None] | None = None,
         execute_updates: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None,
     ) -> None:
         """Bind a RoboDojo environment and optional primitive execution hooks."""
@@ -108,7 +104,8 @@ class RoboDojoPlannedAdapter:
         for update in updates:
             if episode_ended:
                 break
-            self._check_cancelled()
+            if self._check_cancelled is not None:
+                self._check_cancelled()
             try:
                 result = self._env.step_joint_update(**update)
             except ActionRejected as exc:
@@ -156,21 +153,8 @@ class RoboDojoPlannedAdapter:
         if self._cancel_handled:
             self._cancel_handled = False
             return
-        self._check_cancelled()
-
-
-def bind_move_to_adapter(
-    *,
-    env: Any,
-    check_cancelled: Callable[[], None] = _noop,
-    execute_updates: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None,
-) -> RoboDojoPlannedAdapter:
-    """Build a :class:`RoboDojoPlannedAdapter` for ``RoboDojoPrimitives`` or standalone use."""
-    return RoboDojoPlannedAdapter(
-        env=env,
-        check_cancelled=check_cancelled,
-        execute_updates=execute_updates,
-    )
+        if self._check_cancelled is not None:
+            self._check_cancelled()
 
 
 def replay_robodojo_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
@@ -194,7 +178,7 @@ ROBODOJO_MOVE_TO_SPEC = MoveToSpec(
     pos_tol_m=0.02,
     rot_tol_rad=0.1,
     substeps=25,
-    bind_adapter=bind_move_to_adapter,
+    bind_adapter=RoboDojoPlannedAdapter,
     replay_actions=replay_robodojo_actions,
     scene_arg_keys=(
         "task",

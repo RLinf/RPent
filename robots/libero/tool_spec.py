@@ -24,10 +24,6 @@ import numpy as np
 from components.tools.move_to import MoveToSpec
 
 
-def _noop() -> None:
-    """No-op default cancellation callback."""
-
-
 class LiberoServoAdapter:
     """Adapt a LIBERO environment to ``ServoMotionAdapter``."""
 
@@ -35,7 +31,7 @@ class LiberoServoAdapter:
         self,
         *,
         env: Any,
-        check_cancelled: Callable[[], None] = _noop,
+        check_cancelled: Callable[[], None] | None = None,
         get_position: Callable[[], np.ndarray] | None = None,
         step_env: Callable[[np.ndarray], None] | None = None,
     ) -> None:
@@ -91,7 +87,8 @@ class LiberoServoAdapter:
 
     def check_cancelled(self) -> None:
         """Check the owning tool cancellation boundary."""
-        self._check_cancelled()
+        if self._check_cancelled is not None:
+            self._check_cancelled()
 
     def diagnostics(self) -> dict[str, Any]:
         """Expose LIBERO episode termination flags."""
@@ -99,22 +96,6 @@ class LiberoServoAdapter:
             "terminated": self._env.terminated,
             "truncated": self._env.truncated,
         }
-
-
-def bind_move_to_adapter(
-    *,
-    env: Any,
-    check_cancelled: Callable[[], None] = _noop,
-    get_position: Callable[[], np.ndarray] | None = None,
-    step_env: Callable[[np.ndarray], None] | None = None,
-) -> LiberoServoAdapter:
-    """Build a :class:`LiberoServoAdapter` for ``LiberoPrimitives`` or standalone use."""
-    return LiberoServoAdapter(
-        env=env,
-        check_cancelled=check_cancelled,
-        get_position=get_position,
-        step_env=step_env,
-    )
 
 
 def replay_libero_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
@@ -148,7 +129,7 @@ LIBERO_MOVE_TO_SPEC = MoveToSpec(
     yaw_step_clip_rad=0.1,
     action_scale=0.05,
     yaw_action_scale=0.10,
-    bind_adapter=bind_move_to_adapter,
+    bind_adapter=LiberoServoAdapter,
     replay_actions=replay_libero_actions,
     scene_arg_keys=("suite", "task", "seed", "libero_type", "max_episode_steps"),
     obs_eef_xyz_path=("states",),

@@ -183,7 +183,7 @@ class RoboCasaPrimitives:
         self._vla_desync = True
         adapter = ROBOCASA_MOVE_TO_SPEC.bind_adapter(
             env=self.env,
-            check_cancelled=self._check_cancelled or (lambda: None),
+            check_cancelled=self._check_cancelled,
             step_env=self._step_and_record,
             get_pos_jac=lambda: self._pos_jac,
             set_pos_jac=lambda jac: setattr(self, "_pos_jac", jac),

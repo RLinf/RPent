@@ -24,10 +24,6 @@ import numpy as np
 from components.tools.move_to import ExecutionFeedback, MoveToSpec, PlanResult, Pose
 
 
-def _noop() -> None:
-    """No-op default cancellation callback."""
-
-
 class RoboTwinPlannedAdapter:
     """Adapt a RoboTwin environment to ``PlannedMotionAdapter``."""
 
@@ -35,7 +31,7 @@ class RoboTwinPlannedAdapter:
         self,
         *,
         env: Any,
-        check_cancelled: Callable[[], None] = _noop,
+        check_cancelled: Callable[[], None] | None = None,
         apply_updates: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None,
     ) -> None:
         """Bind a RoboTwin environment and optional primitive execution hooks."""
@@ -90,7 +86,8 @@ class RoboTwinPlannedAdapter:
         for update in updates:
             if self._env.terminated or self._env.truncated:
                 break
-            self._check_cancelled()
+            if self._check_cancelled is not None:
+                self._check_cancelled()
             state = self._env.last_info["robot_state"]
             action = np.asarray(state["qpos_target14"], dtype=np.float64).copy()
             offset = 0 if update["arm"] == "left" else 7
@@ -111,21 +108,8 @@ class RoboTwinPlannedAdapter:
 
     def check_cancelled(self) -> None:
         """Check the owning tool cancellation boundary."""
-        self._check_cancelled()
-
-
-def bind_move_to_adapter(
-    *,
-    env: Any,
-    check_cancelled: Callable[[], None] = _noop,
-    apply_updates: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None,
-) -> RoboTwinPlannedAdapter:
-    """Build a :class:`RoboTwinPlannedAdapter` for ``RoboTwinPrimitives`` or standalone use."""
-    return RoboTwinPlannedAdapter(
-        env=env,
-        check_cancelled=check_cancelled,
-        apply_updates=apply_updates,
-    )
+        if self._check_cancelled is not None:
+            self._check_cancelled()
 
 
 def replay_robotwin_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
@@ -164,7 +148,7 @@ ROBOTWIN_MOVE_TO_SPEC = MoveToSpec(
     pos_tol_m=0.02,
     rot_tol_rad=0.1,
     substeps=25,
-    bind_adapter=bind_move_to_adapter,
+    bind_adapter=RoboTwinPlannedAdapter,
     replay_actions=replay_robotwin_actions,
     scene_arg_keys=("task_name", "task_config", "seed", "max_episode_steps"),
     obs_eef_xyz_path=("robot_state", "{arm}_eef_pose"),
