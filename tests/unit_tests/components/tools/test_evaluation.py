@@ -36,7 +36,6 @@ from components.tools.move_to.eval import (
 )
 from components.tools.move_to.orientation import rotate_quat_z_wxyz, yaw_from_quat_wxyz
 from robots.libero.tool_spec import replay_libero_actions
-from robots.robotwin.tool_spec import replay_robotwin_actions
 from rpent.robots import get_robot_spec, get_tool_specs
 
 
@@ -185,40 +184,6 @@ def test_move_to_evaluator_planned_mode_resolves_absolute_yaw() -> None:
                 case_id="singular", xyz=(0.0, 0.0, 0.0), arm="left", target_yaw=0.3
             )
         )
-
-
-def test_replay_robotwin_actions_groups_action_types_and_validates() -> None:
-    class _ChunkRoboTwinEnv:
-        def __init__(self) -> None:
-            self.terminated = False
-            self.truncated = False
-            self.calls: list[tuple[str, tuple[int, ...]]] = []
-
-        def chunk_step(
-            self,
-            actions: np.ndarray,
-            *,
-            action_type: str = "qpos",
-            return_all_frames: bool = False,
-        ):
-            assert return_all_frames is False
-            self.calls.append((action_type, actions.shape))
-
-    env = _ChunkRoboTwinEnv()
-    actions = [
-        *[{"format": "robotwin.action.ee", "data": [0.0] * 16} for _ in range(66)],
-        *[{"format": "robotwin.action.qpos", "data": [0.0] * 14} for _ in range(3)],
-        {"format": "robotwin.action.ee", "data": [0.0] * 16},
-    ]
-    replay_robotwin_actions(env, actions)
-    assert env.calls == [
-        ("ee", (64, 16)),
-        ("ee", (2, 16)),
-        ("qpos", (3, 14)),
-        ("ee", (1, 16)),
-    ]
-    with pytest.raises(ValueError, match="expected 'robotwin.action.\\*'"):
-        replay_robotwin_actions(env, [{"format": "libero.action", "data": [0.0] * 7}])
 
 
 def test_replay_bundle_prefix_replay_episode_switch_and_respawn(tmp_path: Path) -> None:

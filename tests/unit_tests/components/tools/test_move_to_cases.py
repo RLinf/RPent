@@ -256,6 +256,10 @@ def test_export_move_to_cases_filters_and_samples_libero(
     assert by_id["goal_t1_s4__T3"]["expected_before_xyz"] == pytest.approx(
         [0.1, 0.0, 0.5]
     )
+    assert by_id["obj_t0_s1__T1"]["prefix_len"] == 0
+    assert by_id["obj_t0_s1__T1"]["expected_before_xyz"] == pytest.approx(
+        [0.0, 0.0, 0.26]
+    )
     assert by_id["goal_t1_s4__T10"]["prefix_len"] == 3
     assert len(doc["episodes"]["ep1"]["actions"]) == 3
     assert doc["episodes"]["ep1"]["env_config"] == {

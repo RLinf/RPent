@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -33,6 +35,9 @@ class _FakeRoboCasaEnv:
         self.eef_quat = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
         self.gripper_qpos = np.array([0.025, -0.025], dtype=np.float64)
 
+    def reset(self):
+        return {}
+
     def step(self, action: np.ndarray):
         arr = np.asarray(action, dtype=np.float64).copy()
         self.actions.append(arr)
@@ -49,20 +54,10 @@ class _FakeRoboCasaEnv:
         return {}, 0.0, False, {}
 
 
-def _make_primitives(env: _FakeRoboCasaEnv) -> RoboCasaPrimitives:
-    prim = RoboCasaPrimitives.__new__(RoboCasaPrimitives)
-    prim.env = env
-    prim._check_cancelled = None
-    prim._pos_jac = None
-    prim._vla_desync = False
-    prim._recording = False
-    prim._frames = []
-    return prim
-
-
-def test_robocasa_move_to_jacobian_hold_and_replay() -> None:
+def test_robocasa_move_to_jacobian_hold_and_replay(tmp_path: Path) -> None:
     env = _FakeRoboCasaEnv(rot_z_90=True)
-    prim = _make_primitives(env)
+    prim = RoboCasaPrimitives(env, str(tmp_path), False, None)
+    prim._vla_desync = False
 
     # First call calibrates the rotated Jacobian and converges with carry-safe hold.
     res = prim.move_to([0.08, -0.06, 0.84], gripper="hold", max_steps=40).data

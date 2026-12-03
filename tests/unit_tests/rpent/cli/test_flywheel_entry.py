@@ -27,18 +27,24 @@ from rpent.install.require import MissingComponentError
 
 def test_flywheel_entry_runs_the_component_cli(monkeypatch: pytest.MonkeyPatch):
     calls: list[tuple] = []
+    required: list[tuple[str, str]] = []
 
     def component_main(*args):
         calls.append(args)
         return 3
 
-    monkeypatch.setattr(
-        flywheel_cli,
-        "require",
-        lambda component, module: SimpleNamespace(main=component_main),
-    )
+    def fake_require(component: str, module: str):
+        required.append((component, module))
+        return SimpleNamespace(main=component_main)
+
+    monkeypatch.setattr(sys, "argv", ["rpent-flywheel", "--input-root", "/tmp/run"])
+    monkeypatch.setattr(flywheel_cli, "require", fake_require)
 
     assert flywheel_cli.main() == 3
+    assert required == [
+        ("tool-flywheel", "lerobot"),
+        ("tool-flywheel", "components.tools.flywheel.cli"),
+    ]
     # The component parses ``sys.argv`` itself.
     assert calls == [()]
 
