@@ -148,11 +148,12 @@ and set the resource directory:
 The download should contain ``Assets/Robots``, ``Assets/Object``,
 ``Assets/Material``, and ``Assets/Eval_Layout``.
 
-When launched with ``rpent --robot robodojo``, the simulator generates
-``curobo.yml`` files under ``Assets/Robots`` from their ``curobo_tmp.yml``
-templates if ``ROBODOJO_ASSETS_ROOT`` is writable. If the resource directory
-is mounted read-only, generate ``Assets/Robots/*/curobo.yml`` on a writable copy
-before launch.
+When ``ROBODOJO_ASSETS_ROOT`` is writable, ``rpent --robot robodojo`` uses
+the ``curobo_tmp.yml`` templates to regenerate missing or stale
+``Assets/Robots/*/curobo.yml`` files and keeps valid configurations. To
+share the assets read-only, start the simulator once while the final mount
+path is writable, then mount it read-only. The absolute paths stored in
+the configurations will match the paths used at runtime.
 
 Some NVIDIA resources referenced by the scene load online by default.
 For offline use or repeated resource-loading failures, see
@@ -609,8 +610,8 @@ Git checkouts so it can record exact revisions and diffs.
    and export ``OMNI_KIT_ACCEPT_EULA=YES`` if the Isaac Sim Kit license has
    not been accepted on this host.
 
-   Then generate ``Assets/Robots/x5/curobo.yml`` (``ROBODOJO_ASSETS_ROOT``
-   must be writable):
+   While the final mount path is writable, run this command to generate
+   ``Assets/Robots/x5/curobo.yml`` for XPolicyLab.
 
    .. code-block:: bash
 
@@ -691,8 +692,9 @@ batch mode:
 
 .. note::
 
-   ``deposit_coin`` (in ``precision``) fails to initialize on layouts 4, 10,
-   and 23, which stops batch mode before automatic ``_summary.md`` generation.
+   In the published run, ``deposit_coin`` (in ``precision``) failed to
+   initialize on layouts 4, 10, and 23. If any task fails, the batch does
+   not generate ``_summary.md`` automatically.
    See the ``deposit_coin`` reserve-layout dropdown in `Summarize Results`_
    below to run its 50 valid layouts and build the combined summary.
 
@@ -783,12 +785,11 @@ an existing batch directory (or from a directory containing
    1,236 successes, 464 task failures, 0 planner timeouts, and 0 infrastructure
    errors.
 
-   For ``deposit_coin``, layouts 4, 10, and 23 failed to initialize and
-   produced no native result on retry. Because batch mode evaluates layouts
-   0–49 by default and stops before summary generation if any task fails, run
-   ``deposit_coin`` separately with the 50 valid layouts (substituting reserve
-   layouts 50, 51, and 52). Explicit ``--layouts`` IDs are validated against
-   the upper bound of available layout files on disk:
+   In the published run, ``deposit_coin`` layouts 4, 10, and 23 failed
+   the stability check during initialization (``UnStableError``) and produced
+   no native result on retry. The command below substitutes reserve layouts
+   50, 51, and 52 to run the 50 layouts used for the leaderboard. The current
+   runner checks explicit ``--layouts`` IDs against the layout files on disk.
 
    .. code-block:: bash
 
@@ -798,6 +799,20 @@ an existing batch directory (or from a directory containing
         --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
         --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
         --reasoning-effort high --timeout 4800 --output-dir ./runs/deposit-coin-s1-50
+
+   The layouts that fail can vary by environment. If a layout still produces
+   no native result on retry, select the next unused published seed-1 layout
+   in ID order (0–59) and update ``--layouts``.
+
+   The example selects 50 layouts, so the default ``eval_nums: 50`` is
+   sufficient. To evaluate 53 layouts in one run, temporarily raise the
+   episode limit under ``tasks`` in ``$ROBODOJO_ROOT/task/RoboDojo/config/_task.yml``
+   as shown below. Restore the original setting after the run.
+
+   .. code-block:: yaml
+
+      deposit_coin:
+        eval_nums: 53
 
    To generate a combined ``_summary.md`` across all 46 task variants after
    replacing ``deposit_coin``, copy or symlink each task's ``_result.json``

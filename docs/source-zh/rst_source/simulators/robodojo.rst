@@ -135,7 +135,7 @@ NVIDIA 驱动版本建议参考 `Isaac Sim 5.1 官方系统要求 <https://docs.
 
 下载后，目录中应有 ``Assets/Robots``、``Assets/Object``、``Assets/Material`` 和 ``Assets/Eval_Layout``。
 
-用 ``rpent --robot robodojo`` 启动仿真时，若 ``ROBODOJO_ASSETS_ROOT`` 可写，仿真环境会自动从 ``Assets/Robots`` 下的 ``curobo_tmp.yml`` 模板生成对应的 ``curobo.yml``。若资源目录以只读方式挂载，请先在可写副本上生成 ``Assets/Robots/*/curobo.yml``。
+用 ``rpent --robot robodojo`` 启动仿真时，若 ``ROBODOJO_ASSETS_ROOT`` 可写，仿真器会从 ``curobo_tmp.yml`` 模板生成缺失或路径失效的 ``Assets/Robots/*/curobo.yml``，并保留可用的配置。若要以只读方式共享资产，先在最终挂载路径可写时启动一次仿真器，再切换为只读。这样配置中记录的绝对路径与运行时一致。
 
 场景引用的部分 NVIDIA 素材默认在线加载。离线运行或相关资源持续加载失败时，参见文末的 :ref:`robodojo-local-nvidia-assets`。
 
@@ -459,7 +459,7 @@ XPolicyLab 运行器仅支持 VPP2（不支持 Awomo05），且要求 ``RPent``�
 
 2. **激活运行环境、检查前置条件并生成 cuRobo 配置**：在 RPent 仓库根目录的 ``robot-robodojo`` Python 环境中执行下文所有命令，确认 ``ffmpeg`` 已安装且位于 ``PATH`` 中（用于录制官方回合视频）；如尚未配置规划器，按 :doc:`../guides/configure_planner` 配置 Codex 凭据并用 ``rpent-check-llm`` 校验；首次非交互启动 Isaac Sim 前导出 ``OMNI_KIT_ACCEPT_EULA=YES``。
 
-   随后在可写的资源目录中运行以下命令，生成 ``Assets/Robots/x5/curobo.yml``：
+   在最终挂载路径仍可写时，运行以下命令生成 XPolicyLab 使用的 ``Assets/Robots/x5/curobo.yml``。
 
    .. code-block:: bash
 
@@ -516,7 +516,7 @@ XPolicyLab 运行器仅支持 VPP2（不支持 Awomo05），且要求 ``RPent``�
 
 .. note::
 
-   ``precision`` 中的 ``deposit_coin`` 在布局 4、10、23 上会初始化失败，导致批量模式中止而不自动生成 ``_summary.md``。单独运行其 50 个有效布局并合并汇总表的方法见下文 `汇总结果`_ 中的折叠说明。
+   原始实验中，``precision`` 的 ``deposit_coin`` 在布局 4、10、23 上初始化失败。若有任务失败，批次不会自动生成 ``_summary.md``。单独运行 50 个有效布局并合并汇总表的方法见下文 `汇总结果`_ 中的折叠说明。
 
 常用批量参数：
 
@@ -590,7 +590,7 @@ XPolicyLab 运行器仅支持 VPP2（不支持 Awomo05），且要求 ``RPent``�
 
    XPolicyLab 运行器不会自动重试失败回合。首次运行失败且未产生原生结果时，需更换新的 ``--output-dir`` 手动重试一次；每组任务变体、seed 和布局只计入最终采用的一个回合。若基础设施错误导致重试后仍无原生结果，则按顺序采用下一个已发布的备用布局。入榜的 1,700 个回合中，1,236 个回合成功，464 个回合失败，规划超时和基础设施错误均为 0。
 
-   ``deposit_coin`` 的布局 4、10、23 初始化失败，重试后仍未产生原生结果。批量模式默认评测布局 0–49，且任一任务失败会中止而不生成汇总表，因此需单独运行 ``deposit_coin`` 的 50 个有效布局（以备用布局 50、51、52 替代）。显式传入的 ``--layouts`` 会按磁盘上可用布局文件的数量上界校验：
+   原始实验中，``deposit_coin`` 的布局 4、10、23 在初始化时触发稳定性检查异常 ``UnStableError``，重试后仍无原生结果。以下命令用备用布局 50、51、52 替代这三个布局，运行入榜的 50 个布局。当前入口按磁盘上的布局文件校验显式传入的 ``--layouts``。
 
    .. code-block:: bash
 
@@ -600,6 +600,15 @@ XPolicyLab 运行器仅支持 VPP2（不支持 Awomo05），且要求 ``RPent``�
         --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
         --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
         --reasoning-effort high --timeout 4800 --output-dir ./runs/deposit-coin-s1-50
+
+   失败的布局编号可能随环境变化。若某个布局重试后仍无原生结果，从 seed 1 已发布的布局（0–59）中按编号选择下一个尚未使用的布局，并更新 ``--layouts``。
+
+   上例共选取 50 个布局，沿用默认的 ``eval_nums: 50`` 即可。若要在一次运行中评测 53 个布局，可在 ``$ROBODOJO_ROOT/task/RoboDojo/config/_task.yml`` 的 ``tasks`` 下临时调整回合数上限，运行后恢复原配置。
+
+   .. code-block:: yaml
+
+      deposit_coin:
+        eval_nums: 53
 
    替换 ``deposit_coin`` 后如需汇总全部 46 个任务变体，可将各任务的 ``_result.json`` 复制或软链到同一目录（按 ``<summary-dir>/<task>/_result.json`` 组织，且不含 ``batch-plan.json``），再运行 ``python -m robots.robodojo.xpolicylab --runtime-root "$ROBODOJO_ROOT" --summarize --seed 1 --output-dir <summary-dir>`` 生成完整的 ``_summary.md``。
 
