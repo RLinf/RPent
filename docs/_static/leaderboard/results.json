@@ -78,6 +78,30 @@
       "effort": "xhigh"
     },
     {
+      "id": "mimo-v2-6-pro-api-high",
+      "kind": "rpent",
+      "backend": "API",
+      "model": "MiMo-V2.6-Pro",
+      "reasoning": true,
+      "effort": "high"
+    },
+    {
+      "id": "kimi-k3-api-high",
+      "kind": "rpent",
+      "backend": "API",
+      "model": "Kimi K3",
+      "reasoning": true,
+      "effort": "high"
+    },
+    {
+      "id": "glm-5-3-flash-api-high",
+      "kind": "rpent",
+      "backend": "API",
+      "model": "GLM-5.3-Flash",
+      "reasoning": true,
+      "effort": "high"
+    },
+    {
       "id": "gpt-6-astra-high",
       "kind": "rpent",
       "backend": "Codex",
@@ -472,6 +496,16 @@
             "zh": "Composite-Unseen"
           }
         }
+      ],
+      "notes": [
+        {
+          "id": "robocasa-deepseek-gpt55-memory",
+          "configuration_ids": ["deepseek-v4-1-flash-api-xhigh"],
+          "text": {
+            "en": "DeepSeek V4.1 Flash evaluated with memory explored by GPT-5.5.",
+            "zh": "DeepSeek V4.1 Flash 使用 GPT-5.5 探索的 memory 评测。"
+          }
+        }
       ]
     },
     {
@@ -737,7 +771,14 @@
     {"id": "robodojo-random--gpt-6-2-astra-high", "view_id": "robodojo-random", "configuration_id": "gpt-6-2-astra-high", "rate": "58.33", "successes": 175, "episodes": 300, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
     {"id": "robodojo-precision--gpt-6-2-astra-high", "view_id": "robodojo-precision", "configuration_id": "gpt-6-2-astra-high", "rate": "75.75", "successes": 303, "episodes": 400, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
     {"id": "robodojo-memory--gpt-6-2-astra-high", "view_id": "robodojo-memory", "configuration_id": "gpt-6-2-astra-high", "rate": "93.00", "successes": 279, "episodes": 300, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
-    {"id": "robodojo-long-horizon--gpt-6-2-astra-high", "view_id": "robodojo-long-horizon", "configuration_id": "gpt-6-2-astra-high", "rate": "60.00", "successes": 240, "episodes": 400, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"}
+    {"id": "robodojo-long-horizon--gpt-6-2-astra-high", "view_id": "robodojo-long-horizon", "configuration_id": "gpt-6-2-astra-high", "rate": "60.00", "successes": 240, "episodes": 400, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
+    {"id": "robotwin--mimo-v2-6-pro-api-high", "view_id": "robotwin", "configuration_id": "mimo-v2-6-pro-api-high", "rate": "66.80", "successes": 167, "episodes": 250, "source_ids": ["mimo-robotwin-c2r-250-20261129"], "protocol_id": "rpent-robotwin-api-mimo-c2r", "task_failures": 45, "episode_timeouts": 38},
+    {"id": "robocasa--deepseek-v4-1-flash-api-xhigh", "view_id": "robocasa", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "rate": "41.80", "episodes": 340, "source_ids": ["deepseek-robocasa-target50-340-20261129"], "protocol_id": "robocasa-harness-vla-v2"},
+    {"id": "robocasa-atomic-seen--deepseek-v4-1-flash-api-xhigh", "view_id": "robocasa-atomic-seen", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "rate": "75.00", "successes": 135, "episodes": 180, "source_ids": ["deepseek-robocasa-target50-340-20261129"], "protocol_id": "robocasa-harness-vla-v2"},
+    {"id": "robocasa-composite-seen--deepseek-v4-1-flash-api-xhigh", "view_id": "robocasa-composite-seen", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "rate": "33.75", "successes": 27, "episodes": 80, "source_ids": ["deepseek-robocasa-target50-340-20261129"], "protocol_id": "robocasa-harness-vla-v2"},
+    {"id": "robocasa-composite-unseen--deepseek-v4-1-flash-api-xhigh", "view_id": "robocasa-composite-unseen", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "rate": "12.50", "successes": 10, "episodes": 80, "source_ids": ["deepseek-robocasa-target50-340-20261129"], "protocol_id": "robocasa-harness-vla-v2"},
+    {"id": "robotwin--kimi-k3-api-high", "view_id": "robotwin", "configuration_id": "kimi-k3-api-high", "rate": "51.60", "successes": 129, "episodes": 250, "source_ids": ["kimi-robotwin-c2r-250-20261201"], "protocol_id": "rpent-robotwin-api-kimi-c2r", "task_failures": 103, "episode_timeouts": 18},
+    {"id": "robotwin--glm-5-3-flash-api-high", "view_id": "robotwin", "configuration_id": "glm-5-3-flash-api-high", "rate": "58.80", "successes": 147, "episodes": 250, "source_ids": ["glm-robotwin-c2r-250-20261201"], "protocol_id": "rpent-robotwin-api-glm-c2r", "task_failures": 52, "episode_timeouts": 51}
   ],
   "cost_results": {
     "source_ids": ["contributor-qwen-costs-20260918"],
@@ -756,7 +797,11 @@
       {"id": "libero-pro--deepseek-v4-1-flash-xhigh", "benchmark_id": "libero-pro", "configuration_id": "deepseek-v4-1-flash-xhigh", "mean_elapsed_seconds": 963.25, "source_ids": ["deepseek-libero-pro-800-20261001"], "mean_total_tokens": 5229711.52},
       {"id": "libero-pro--deepseek-v4-1-flash-xhigh-deepseek-memory", "benchmark_id": "libero-pro", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "mean_elapsed_seconds": 632.65, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "mean_total_tokens": 4309012.18},
       {"id": "robotwin--deepseek-v4-1-flash-api-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "mean_elapsed_seconds": 591.48, "total_output_tokens": 12535527, "source_ids": ["deepseek-robotwin-c2r-250-20261116"]},
-      {"id": "robotwin--deepseek-v4-1-flash-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "mean_elapsed_seconds": 763.53, "total_output_tokens": 15179818, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"]}
+      {"id": "robotwin--deepseek-v4-1-flash-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "mean_elapsed_seconds": 763.53, "total_output_tokens": 15179818, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"]},
+      {"id": "robotwin--mimo-v2-6-pro-api-high", "benchmark_id": "robotwin", "configuration_id": "mimo-v2-6-pro-api-high", "mean_elapsed_seconds": 1910.14, "total_output_tokens": 22405128, "source_ids": ["mimo-robotwin-c2r-250-20261129"]},
+      {"id": "robocasa--deepseek-v4-1-flash-api-xhigh", "benchmark_id": "robocasa", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "mean_elapsed_seconds": 913.58, "total_output_tokens": 19930615, "source_ids": ["deepseek-robocasa-target50-340-20261129"]},
+      {"id": "robotwin--kimi-k3-api-high", "benchmark_id": "robotwin", "configuration_id": "kimi-k3-api-high", "mean_elapsed_seconds": 1283.44, "total_output_tokens": 6107402, "source_ids": ["kimi-robotwin-c2r-250-20261201"]},
+      {"id": "robotwin--glm-5-3-flash-api-high", "benchmark_id": "robotwin", "configuration_id": "glm-5-3-flash-api-high", "mean_elapsed_seconds": 2028.44, "total_output_tokens": 6595453, "source_ids": ["glm-robotwin-c2r-250-20261201"]}
     ]
   },
   "sources": [
@@ -1024,6 +1069,26 @@
       "robodojo_pr_url": "https://github.com/RoboDojo-Benchmark/RoboDojo/pull/87",
       "xpolicylab_revision": "5d0be1499634d3176258c8f2e31f5fe816497b0a",
       "note": "November 18–20, 2026 XPolicyLab evaluation with Codex GPT-6.2 Astra at high reasoning effort, VPP2, and SAM3. The planner has a per-episode limit of 10,000 turns and 4,800 seconds. The evaluator applies each task's native action step limit. A failed run is retried once if it produces no native result. For deposit_coin, layouts 50, 51, and 52 replace layouts 4, 10, and 23, which failed to initialize. The 1,700 selected episodes include 1,236 native successes, 464 task failures, zero planner timeouts, and zero infrastructure errors."
+    },
+    {
+      "id": "mimo-robotwin-c2r-250-20261129",
+      "type": "experiment_report",
+      "note": "Infini GenStudio mimo-v2.6-pro, the hosted API for XiaomiMiMo/MiMo-V2.6-Pro-RL (the provider does not publish the exact weights), with the RPent API planner, high reasoning effort, max_tokens 32768, max_turns 100, a 4800 s planner timeout and max_episode_steps 10000 (the limits of the reproduce/robotwin command), and frozen LingBot-VLA-RoboTwin-EEF-ckpt1500 (revision e727b46c), using the published RLinf/RPent-memory RoboTwin clean-scene corpus (revision da70381c, 107 files). Evaluated on RPent main 0379691 from 2026-11-27 to 2026-11-29. Completed all 50 RoboTwin C2R demo_randomized tasks across their five verified seeds per task: 167/250 native simulator successes (66.80%), 45 task failures, 38 episode timeouts, and zero final infrastructure errors. Episodes interrupted by provider errors were rerun from the start and the interrupted attempts excluded: 113 attempts hit rate limits (HTTP 429), and 23 episodes hit 42 request timeouts (the 600 s pydantic-ai default) and 3 HTTP 400 responses. Counting the first attempt of those 23 episodes as a failure gives 153/250 (61.20%). Costs report mean planner elapsed_s (1910.14 s) and total output tokens (22,405,128) across all 250 final episodes; total input tokens were 1,116,513,204 (including 378,813,696 cached input tokens), giving a mean input plus output total of 4,555,673.33 tokens per episode."
+    },
+    {
+      "id": "deepseek-robocasa-target50-340-20261129",
+      "type": "experiment_report",
+      "note": "Infini GenStudio deepseek-v4.1-flash-1017 with the RPent API planner, xhigh reasoning effort, max_tokens 32768, max_turns 100, and frozen RLDX-1-FT-RC365 (revision 587e9ecd) with RLDX-1-VLM (revision 4b9f870d), using the published RLinf/RPent-memory RoboCasa GPT_5.5_xhigh corpus (revision da70381c), which RPent uses by default for non-GPT planners. Evaluated on RPent main 0379691 from 2026-11-28 to 2026-11-29 under the robocasa-harness-vla-v2 Target50 protocol (1800 s atomic and 3600 s composite cell timeouts); validate_target50 accepted all 340 cells. Overall task-weighted success rate 41.80%; Atomic-Seen 135/180 (75.00%), Composite-Seen 27/80 (33.75%), and Composite-Unseen 10/80 (12.50%), with zero final infrastructure errors. 380 attempts in 131 cells hit rate limits (HTTP 429) and were rerun from the start; there were no other provider errors. Costs report mean planner elapsed_s (913.58 s) and total output tokens (19,930,615) across all 340 final cells; total input tokens were 1,154,603,490 (including 1,085,950,976 cached input tokens), giving a mean input plus output total of 3,454,512.07 tokens per cell."
+    },
+    {
+      "id": "kimi-robotwin-c2r-250-20261201",
+      "type": "experiment_report",
+      "note": "Infini GenStudio kimi-k3 with the RPent API planner, high reasoning effort, max_tokens 32768, max_turns 100, a 4800 s planner timeout and max_episode_steps 10000 (the limits of the reproduce/robotwin command), and frozen LingBot-VLA-RoboTwin-EEF-ckpt1500 (revision e727b46c), using the published RLinf/RPent-memory RoboTwin clean-scene corpus (revision da70381c, 107 files). Evaluated on RPent main 0379691 from 2026-11-29 to 2026-12-02. Completed all 50 RoboTwin C2R demo_randomized tasks across their five verified seeds per task: 129/250 native simulator successes (51.60%), 103 task failures, 18 episode timeouts, and zero final infrastructure errors. The 103 task failures include 78 episodes that the API planner ended with UnexpectedModelBehavior because the model's tool arguments still failed validation after the one allowed retry; like truncated responses, these count as task failures and are not rerun. This rule was set on 2026-12-01 after the errors appeared and applies to all four runs in this update; 27 of the 78 episodes succeeded on a rerun that is not counted. Other provider errors were rerun from the start: 23 request timeouts (the 600 s pydantic-ai default), 22 HTTP 400 channel-unavailable responses, and 2 HTTP 500 responses. Counting the first attempt of each episode rerun for those errors as a failure gives 120/250 (48.00%). Costs report mean planner elapsed_s (1283.44 s) and total output tokens (6,107,402) across all 250 scored episodes, using the scored attempt for the 78 tool-argument failures; total input tokens were 510,996,341 (including 424,955,693 cached input tokens), giving a mean input plus output total of 2,068,414.97 tokens per episode."
+    },
+    {
+      "id": "glm-robotwin-c2r-250-20261201",
+      "type": "experiment_report",
+      "note": "Infini GenStudio glm-5.3-flash with the RPent API planner, high reasoning effort, max_tokens 32768, max_turns 100, a 4800 s planner timeout and max_episode_steps 10000 (the limits of the reproduce/robotwin command), and frozen LingBot-VLA-RoboTwin-EEF-ckpt1500 (revision e727b46c), using the published RLinf/RPent-memory RoboTwin clean-scene corpus (revision da70381c, 107 files). Evaluated on RPent main 0379691 from 2026-11-29 to 2026-12-02. Completed all 50 RoboTwin C2R demo_randomized tasks across their five verified seeds per task: 147/250 native simulator successes (58.80%), 52 task failures, 51 episode timeouts, and zero final infrastructure errors. One task failure (move_stapler_pad, seed 100002) is an episode the API planner ended with UnexpectedModelBehavior after the model kept calling a nonexistent tool; it counts as a task failure and was not rerun, under the same rule as the Kimi K3 run. Other provider errors were rerun from the start: 19 request timeouts (the 600 s pydantic-ai default), one HTTP 400 response, one connection error, and one empty response stream. Counting the first attempt of each episode rerun for those errors as a failure gives 141/250 (56.40%). Costs report mean planner elapsed_s (2028.44 s) and total output tokens (6,595,453) across all 250 scored episodes; total input tokens were 790,165,980 (including 26,440,320 cached input tokens), giving a mean input plus output total of 3,187,045.73 tokens per episode."
     }
   ],
   "palette": {
