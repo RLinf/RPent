@@ -106,13 +106,14 @@ RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配
 
 .. dropdown:: 通过 Claude Code 使用本地模型
 
-   本地服务需要兼容 Anthropic Messages API。例如，服务已在端口 8000 提供 ``Qwen/Qwen3.6-27B``：
+   本地服务需要兼容 Anthropic Messages API。例如，服务已在端口 8000 提供 ``Qwen/Qwen3.8-27B``：
 
    .. code-block:: bash
 
       export ANTHROPIC_BASE_URL=http://127.0.0.1:8000
       export ANTHROPIC_API_KEY=EMPTY
-      rpent --robot libero --planner claude_code --model Qwen/Qwen3.6-27B \
+      export CLAUDE_CODE_EFFORT_LEVEL=medium
+      rpent --robot libero --planner claude_code --model Qwen/Qwen3.8-27B \
         --suite libero_goal_task --task 1 --seed 0
 
    ``EMPTY`` 仅用于无需认证的本地服务。
@@ -140,12 +141,12 @@ Codex 规划器默认复用已有登录。使用自定义服务时，先确认�
 
 .. dropdown:: 通过 Codex 使用本地模型
 
-   例如，使用 vLLM 提供 Qwen3.6-27B 的 Responses API：
+   例如，使用 vLLM 提供 Qwen3.8-27B 的 Responses API：
 
    .. code-block:: bash
 
-      vllm serve /path/to/Qwen3.6-27B \
-        --served-model-name Qwen/Qwen3.6-27B \
+      vllm serve /path/to/Qwen3.8-27B \
+        --served-model-name Qwen/Qwen3.8-27B \
         --max-model-len 262144 \
         --reasoning-parser qwen3 \
         --enable-auto-tool-choice \
@@ -159,7 +160,7 @@ Codex 规划器默认复用已有登录。使用自定义服务时，先确认�
       export CODEX_API_KEY=EMPTY
       export CODEX_MODEL_CONTEXT_WINDOW=262144
       export CODEX_AUTO_COMPACT_TOKEN_LIMIT=230000
-      rpent --robot libero --planner codex --model Qwen/Qwen3.6-27B \
+      rpent --robot libero --planner codex --model Qwen/Qwen3.8-27B \
         --suite libero_goal_task --task 1 --seed 0
 
    这里手动设置上下文长度，是因为 vLLM 返回的字段为 ``max_model_len``，而 Codex 读取的是 ``context_window``。两者不一致，Codex 遇到未知模型 ID 时便会回退到默认元数据。

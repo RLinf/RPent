@@ -124,13 +124,14 @@ For other authentication options, see the `Claude Agent SDK docs
 .. dropdown:: Local Models with Claude Code
 
    The local server must implement the Anthropic Messages API. For example, if
-   port 8000 already serves ``Qwen/Qwen3.6-27B``:
+   port 8000 already serves ``Qwen/Qwen3.8-27B``:
 
    .. code-block:: bash
 
       export ANTHROPIC_BASE_URL=http://127.0.0.1:8000
       export ANTHROPIC_API_KEY=EMPTY
-      rpent --robot libero --planner claude_code --model Qwen/Qwen3.6-27B \
+      export CLAUDE_CODE_EFFORT_LEVEL=medium
+      rpent --robot libero --planner claude_code --model Qwen/Qwen3.8-27B \
         --suite libero_goal_task --task 1 --seed 0
 
    Use ``EMPTY`` only for a local service that needs no authentication.
@@ -162,12 +163,12 @@ change reasoning effort.
 
 .. dropdown:: Local Models with Codex
 
-   For example, serve Qwen3.6-27B through vLLM's Responses API:
+   For example, serve Qwen3.8-27B through vLLM's Responses API:
 
    .. code-block:: bash
 
-      vllm serve /path/to/Qwen3.6-27B \
-        --served-model-name Qwen/Qwen3.6-27B \
+      vllm serve /path/to/Qwen3.8-27B \
+        --served-model-name Qwen/Qwen3.8-27B \
         --max-model-len 262144 \
         --reasoning-parser qwen3 \
         --enable-auto-tool-choice \
@@ -181,7 +182,7 @@ change reasoning effort.
       export CODEX_API_KEY=EMPTY
       export CODEX_MODEL_CONTEXT_WINDOW=262144
       export CODEX_AUTO_COMPACT_TOKEN_LIMIT=230000
-      rpent --robot libero --planner codex --model Qwen/Qwen3.6-27B \
+      rpent --robot libero --planner codex --model Qwen/Qwen3.8-27B \
         --suite libero_goal_task --task 1 --seed 0
 
    Set the context length manually here because vLLM reports ``max_model_len``,
