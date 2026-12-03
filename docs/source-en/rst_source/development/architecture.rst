@@ -67,8 +67,9 @@ Import boundaries are enforced by ``tests/tooling/layout.py`` along the layer
 order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/``:
 
 - Core ``rpent/`` discovers components dynamically and never imports concrete
-  robots, simulators, models, or tools statically; the only exception is
-  ``rpent/cli/flywheel.py``, which imports ``components/tools``.
+  robots, simulators, models, or tools statically; the only exceptions are the
+  core tool entry points ``rpent/cli/flywheel.py`` and ``rpent/cli/mapping.py``,
+  which import ``components/tools``.
 - ``components/sim/`` imports only ``rpent/``; ``components/models/`` imports
   only ``rpent/`` and ``components/sim/``; ``components/tools/`` imports only
   ``rpent/`` and model clients under ``components/models/``.

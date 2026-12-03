@@ -16,10 +16,8 @@
 
 from __future__ import annotations
 
-import argparse
 import itertools
 import json
-import logging
 import math
 from collections.abc import Iterator
 from contextlib import closing
@@ -376,35 +374,3 @@ def prepare_stereo(
             + "\n"
         )
     logger.info("Prepared %d stereo pairs in %s", len(names), output)
-
-
-def main(argv: list[str] | None = None) -> None:
-    """Prepare rectified stereo files for the official RAFT-Stereo demo."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", dest="source", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--calibration", type=Path, required=True)
-    parser.add_argument(
-        "--camera-pose",
-        type=float,
-        nargs=6,
-        required=True,
-        help=(
-            "Measured left camera mounting pose relative to the robot: "
-            "x y z in meters, mechanical roll pitch yaw in degrees"
-        ),
-    )
-    timing = parser.add_mutually_exclusive_group()
-    timing.add_argument("--fps", type=float)
-    timing.add_argument("--timestamps-from-names", action="store_true")
-    parser.add_argument("--step", type=int, default=1)
-    args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    try:
-        prepare_stereo(**vars(args))
-    except (OSError, ValueError) as exc:
-        parser.exit(1, f"Stereo preparation failed: {exc}\n")
-
-
-if __name__ == "__main__":
-    main()
