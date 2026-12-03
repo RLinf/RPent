@@ -110,6 +110,15 @@ _SAFE_STOP = {
             "failed",
         ),
         (PlannerResult(stop_info={}), 1, False, "succeeded"),
+        (
+            PlannerResult(
+                stop_reason="cancelled",
+                stop_info={**_SAFE_STOP, "result_delivery_complete": None},
+            ),
+            1,
+            False,
+            "cancelled",
+        ),
         (PlannerResult(stop_info={}, error="Planner timed out"), 1, False, "failed"),
         (
             PlannerResult(
@@ -150,6 +159,54 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
     expected_sessions,
     fail_second,
     expected_state,
+):
+    _check_runner_stop(
+        tmp_path,
+        monkeypatch,
+        entrypoint,
+        outcome,
+        expected_sessions,
+        fail_second,
+        expected_state,
+        explore=True,
+    )
+
+
+@pytest.mark.parametrize("entrypoint", ["cli", "dashboard"])
+@pytest.mark.parametrize("explore", [False, True])
+def test_ordinary_provider_error_fails_only_the_current_task(
+    tmp_path, monkeypatch, entrypoint, explore
+):
+    _check_runner_stop(
+        tmp_path,
+        monkeypatch,
+        entrypoint,
+        PlannerResult(
+            stop_reason="planner_error",
+            stop_info={
+                "reason": "planner_error",
+                "category": "error",
+                "allow_new_session": False,
+            },
+            error="Provider returned HTTP 429",
+        ),
+        1,
+        False,
+        "failed",
+        explore=explore,
+    )
+
+
+def _check_runner_stop(
+    tmp_path,
+    monkeypatch,
+    entrypoint,
+    outcome,
+    expected_sessions,
+    fail_second,
+    expected_state,
+    *,
+    explore,
 ):
     stop_info = outcome.stop_info
     planner_error = outcome.error
@@ -223,17 +280,18 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
         "local",
         "--memory-dir",
         str(tmp_path / "memory"),
-        "--explore",
         "--output-dir",
         str(tmp_path / "run"),
     ]
+    if explore:
+        argv.append("--explore")
     runner = cli if entrypoint == "cli" else dashboard
     monkeypatch.setattr(
         runner, "build_planner", lambda *a, **kw: SimpleNamespace(solve=solve)
     )
     monkeypatch.setattr(runner, "get_toolkit", lambda *a, **kw: toolkit)
     native = outcome.stop_reason or outcome.stats.get("stop_reason")
-    reason = (outcome.stats.get("stop_info") or {}).get("reason") or native
+    reason = (stop_info or outcome.stats.get("stop_info") or {}).get("reason") or native
     expected_error = None
     if expected_state == "failed":
         expected_error = (
@@ -286,7 +344,33 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
             state=state, start_shared=lambda: ([], {}), run_task=run_task
         ).run()
         snapshot = state.snapshot()
-        assert snapshot["error"] == expected_error
+        boundary = (
+            stop_info if stop_info is not None else outcome.stats.get("stop_info")
+        )
+        if boundary is not None and any(
+            key in boundary and boundary[key] is not True
+            for key in (
+                "execution_certain",
+                "result_delivery_complete",
+                "cleanup_complete",
+            )
+        ):
+            assert state.session_state == "fatal"
+            expected_state = "failed"
+            if planner_error:
+                assert snapshot["error"] == planner_error
+            elif boundary.get("cleanup_complete") is False:
+                assert snapshot["error"] == "Session cleanup could not be confirmed."
+            else:
+                assert (
+                    f"Planner stopped ({reason or 'unknown'}); unconfirmed:"
+                    in snapshot["error"]
+                )
+        else:
+            assert snapshot["error"] == expected_error
+            assert state.session_state == "ready"
+            state.request_task({})
+            assert claim(timeout=0).number == 2
         assert snapshot["state"] == expected_state
     assert len(merges) == (1 if expected_state == "succeeded" else 0)
     assert len(solve_calls) == expected_sessions
@@ -355,6 +439,8 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
             "shutdown",
             "model_switch",
             "fatal",
+            "operator_close",
+            "operator_setup",
         )
     ],
 )
@@ -398,11 +484,13 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
         memory = None
         direct_verdict_requested = False
         closed = False
+        drained = False
 
         def __init__(self):
             self.state = EnvState(tmp_path / "trajectory")
 
         def cancel_active_and_wait(self):
+            self.drained = True
             if event == "drain":
                 raise RuntimeError("drain failed")
 
@@ -478,7 +566,8 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
         return original_result
 
     def finalize(context):
-        assert toolkit.closed and daemon.stopped
+        assert daemon.stopped
+        assert toolkit.closed is (event != "operator_setup")
         captured.append(context)
         if event in ("result_write", "result_write_after_cancel"):
             raise OSError("result write failed")
@@ -536,7 +625,19 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
         return SimpleNamespace(solve=solve)
 
     monkeypatch.setattr(runner, "build_planner", build)
-    monkeypatch.setattr(runner, "get_toolkit", lambda *a, **kw: toolkit)
+
+    def get_toolkit(*args, **kwargs):
+        if event in ("operator_close", "operator_setup"):
+
+            def broken_close():
+                raise RuntimeError("operator close failed")
+
+            monkeypatch.setattr(kwargs["operator_input"], "close", broken_close)
+            if event == "operator_setup":
+                raise RuntimeError("toolkit setup failed")
+        return toolkit
+
+    monkeypatch.setattr(runner, "get_toolkit", get_toolkit)
     if entrypoint == "cli":
         monkeypatch.setattr(cli, "get_robot_spec", lambda name: spec)
         monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
@@ -579,6 +680,15 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
         ).run()
         snapshot = state.snapshot()
         error = snapshot["error"]
+        if event in ("operator_close", "operator_setup"):
+            assert state.session_state == "fatal"
+            assert state.operator is None
+            assert "operator close failed" in error
+            assert toolkit.drained is (event == "operator_close")
+            assert captured[0].stop_info["cleanup_complete"] is False
+            if event == "operator_setup":
+                assert "toolkit setup failed" in error
+                return
         if event in ("shutdown", "interrupt", "abort", "success", "failure", "fatal"):
             assert snapshot["state"] == {
                 "success": "succeeded",

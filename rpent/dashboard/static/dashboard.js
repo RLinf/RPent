@@ -55,9 +55,9 @@ const COPY = {
     interruptRequested: "Interrupt requested; any active tool will stop at its next safe boundary.",
     interruptSucceeded: "The agent was interrupted; queued messages are being submitted.",
     submittingMessage: "Submitting message…",
-    pendingHeading: "Messages to be submitted after next tool call",
-    inactiveMessagesHeading: "Messages not submitted",
+    messageStatusHeading: "Message status",
     messageStates: {
+      sent: "sent",
       pending: "pending",
       sending: "sending",
       failed: "failed",
@@ -163,9 +163,9 @@ const COPY = {
     interruptRequested: "已请求中断；活动工具将在下一个安全边界停止。",
     interruptSucceeded: "智能体已中断；正在提交排队消息。",
     submittingMessage: "正在提交消息…",
-    pendingHeading: "等待下次工具调用后提交的消息",
-    inactiveMessagesHeading: "未提交的消息",
+    messageStatusHeading: "消息状态",
     messageStates: {
+      sent: "已发送",
       pending: "等待中",
       sending: "发送中",
       failed: "发送失败",
@@ -327,6 +327,7 @@ $("#modelForm").addEventListener("submit", async (event) => {
 
 const runState = {
   eventSource: null,
+  latestSnapshot: null,
   lastStepCount: -1,
   lastEventCount: -1,
   taskGeneration: null,
@@ -416,7 +417,7 @@ function resetPrimitivePanel() {
 }
 
 function selectPrimitive(name) {
-  if (primitiveState.executing) return;
+  if (!primitiveState.available || primitiveState.executing) return;
   const primitive = primitiveState.primitives.find(item => item.name === name);
   if (!primitive?.analysis.supported) return;
   primitiveState.selected = primitive;
@@ -457,11 +458,10 @@ function renderPrimitiveChoices(primitives) {
   });
   $("#primitiveButtons").replaceChildren(...buttons);
   const supported = primitiveState.primitives.filter(item => item.analysis.supported);
-  $("#primitiveAvailability").textContent = copy.primitiveReady(supported.length);
-  $("#primitiveAvailability").classList.add("available");
   if (supported.length) {
     selectPrimitive(supported[0].name);
   }
+  renderPrimitiveAvailability();
 }
 
 async function loadPrimitiveSchemas(generation) {
@@ -487,24 +487,32 @@ async function loadPrimitiveSchemas(generation) {
 
 function syncPrimitiveAvailability(snapshot) {
   const available = Boolean(snapshot.primitives_available);
-  if (!available) {
-    if (primitiveState.available || primitiveState.loadingGeneration != null) {
+  if (available !== primitiveState.available) {
+    if (!available && primitiveState.loadedGeneration == null) {
       resetPrimitivePanel();
     }
-    return;
+    primitiveState.available = available;
+    if (primitiveState.loadedGeneration != null) renderPrimitiveAvailability();
   }
-  primitiveState.available = true;
-  if (primitiveState.loadedGeneration !== runState.taskGeneration &&
+  if (available && primitiveState.loadedGeneration !== runState.taskGeneration &&
       Date.now() >= primitiveState.retryAt) {
     loadPrimitiveSchemas(runState.taskGeneration);
   }
 }
 
+function renderPrimitiveAvailability() {
+  const available = primitiveState.available;
+  const count = primitiveState.primitives.filter(item => item.analysis.supported).length;
+  $("#primitiveAvailability").textContent = available ? copy.primitiveReady(count) : copy.primitiveUnavailable;
+  $("#primitiveAvailability").classList.toggle("available", available);
+  setPrimitiveFormDisabled(!available || primitiveState.executing);
+}
+
 function setPrimitiveFormDisabled(disabled) {
-  primitiveState.executing = disabled;
   for (const control of $("#primitiveForm").querySelectorAll("input, select, button")) {
     control.disabled = disabled;
   }
+  $("#executePrimitive").disabled = disabled || !primitiveState.selected;
   for (const button of $("#primitiveButtons").querySelectorAll("button")) {
     const item = primitiveState.primitives.find(primitive => primitive.name === button.dataset.name);
     button.disabled = disabled || !item?.analysis.supported;
@@ -514,7 +522,7 @@ function setPrimitiveFormDisabled(disabled) {
 async function executeSelectedPrimitive(event) {
   event.preventDefault();
   const primitive = primitiveState.selected;
-  if (!primitive || primitiveState.executing) return;
+  if (!primitive || !primitiveState.available || primitiveState.executing) return;
   let argumentsObject;
   try {
     argumentsObject = readPrimitiveArguments(
@@ -527,6 +535,7 @@ async function executeSelectedPrimitive(event) {
     return;
   }
   const epoch = primitiveState.epoch;
+  primitiveState.executing = true;
   setPrimitiveFormDisabled(true);
   $("#executePrimitive").textContent = copy.executingPrimitive;
   setPrimitiveStatus(copy.executingPrimitive);
@@ -536,6 +545,7 @@ async function executeSelectedPrimitive(event) {
       body: {
         name: primitive.name,
         arguments: argumentsObject,
+        generation: runState.taskGeneration,
       },
     });
     if (epoch === primitiveState.epoch) {
@@ -547,7 +557,8 @@ async function executeSelectedPrimitive(event) {
     }
   } finally {
     if (epoch === primitiveState.epoch) {
-      setPrimitiveFormDisabled(false);
+      primitiveState.executing = false;
+      setPrimitiveFormDisabled(!primitiveState.available);
       $("#executePrimitive").textContent = copy.executePrimitive;
     }
   }
@@ -1192,6 +1203,11 @@ function refreshFrame(idx, opts = {}) {
 function applySessionSnapshot(snapshot) {
   const generationState = syncTaskGeneration(snapshot);
   if (generationState === "stale") return;
+  if (
+    generationState === "unchanged"
+    && snapshot.projection_version < runState.latestSnapshot.projection_version
+  ) return;
+  runState.latestSnapshot = snapshot;
   setBadge(snapshot.state, snapshot.control_error || snapshot.error);
   setResult(snapshot.terminated, snapshot.state);
   renderRuntimeStatus(snapshot.runtime);
@@ -1208,22 +1224,22 @@ async function refreshMeta() {
   const r = await requestJSON(
     `/api/session/state?timeline_since=${timelineSince}`,
   );
-  const generationState = applySessionSnapshot(r);
-  if (generationState == null) return;
-  const currentTask = r.current_task;
-  renderTaskMeta(currentTask);
-  const timelineCurrent = timelineSince === timelineState.loaded;
-  if (timelineCurrent) {
-    renderTimeline(r.timeline || [], r.n_steps, r.has_video, {
+  applySessionSnapshot(r);
+  const current = runState.latestSnapshot;
+  if (r.task_generation !== current.task_generation) return;
+  renderTaskMeta(current.current_task);
+  // A late HTTP response can still supply the timeline omitted from a newer stream event.
+  if (timelineSince === timelineState.loaded && r.n_steps === current.n_steps) {
+    renderTimeline(r.timeline || [], current.n_steps, current.has_video, {
       animateNew: timelineState.initialized,
     });
-    runState.lastStepCount = r.n_steps;
+    runState.lastStepCount = current.n_steps;
   }
-  if (!r.has_video && mediaState.kind === "video") setFrameKind(defaultFrameKind());
+  if (!current.has_video && mediaState.kind === "video") setFrameKind(defaultFrameKind());
   if (
     isRealtimeKind(mediaState.kind)
-    && currentTask
-  ) refreshFrame(r.frame_idx);
+    && current.current_task
+  ) refreshFrame(current.frame_idx);
 }
 
 function refreshTranscriptIfChanged(snapshot) {
@@ -1264,6 +1280,7 @@ function connectSSE() {
 
 function connectSession() {
   runState.taskGeneration = null;
+  runState.latestSnapshot = null;
   resetRenderedTaskProjection();
   renderRuntimeStatus(null);
   $("#transcript").innerHTML = `<div class="empty">${copy.loading}</div>`;

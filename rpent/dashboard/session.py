@@ -96,7 +96,8 @@ class DashboardSessionController:
                 except Exception as exc:
                     cleanup_errors.append(str(exc))
             if cleanup_errors:
-                logger.warning(
-                    "shared runtime cleanup failed: %s",
-                    "; ".join(cleanup_errors),
+                diagnostic = "shared runtime cleanup failed: " + "; ".join(
+                    cleanup_errors
                 )
+                logger.warning("%s", diagnostic)
+                self._state.fail_session(diagnostic)

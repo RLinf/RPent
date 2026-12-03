@@ -143,58 +143,61 @@ def run_dashboard_session(
         model=args.model,
         base_url=args.base_url,
     )
-    dashboard_url = dashboard_server.start()
-    print(f"Dashboard: {dashboard_url}", flush=True)
-    logger.info("Dashboard: %s", dashboard_url)
-
-    # Shared robot services may validate memory before a task is claimed.
-    # Robots with a preparation hook select memory at each task boundary instead.
-    if (
-        robot_spec.prepare_memory is None
-        and not getattr(args, "explore", False)
-        and getattr(args, "memory_profile", "hf") == "hf"
-    ):
-        if args.memory_repo is not None:
-            from rpent.memory.source import prepare_explicit_source
-
-            args.memory_dir = str(
-                prepare_explicit_source(args.memory_repo, robot_spec.name)
-            )
-        else:
-            MemoryManager(get_memory_dir(robot_spec.name)).sync(
-                remote_repo=robot_spec.memory_repo_id,
-            )
-
-    controller = DashboardSessionController(
-        state=state,
-        start_shared=lambda: robot_spec.init_runtime(
-            args,
-            session_root,
-            state,
-            shared_components,
-        ),
-        run_task=lambda claimed, shared: _run_dashboard_task(
-            args=args,
-            robot_spec=robot_spec,
-            state=state,
-            claimed=claimed,
-            shared_runtime_kwargs=shared,
-            unique_components=unique_components,
-            session_root=session_root,
-        ),
-    )
     try:
-        controller.run()
-        if state.session_state == "fatal":
-            logger.error(
-                "Dashboard Session is fatal. Still serving at %s; "
-                "press Ctrl+C to stop.",
-                dashboard_url,
-            )
-            threading.Event().wait()
-    except KeyboardInterrupt:
-        state.request_shutdown()
-    return int(state.session_state == "fatal")
+        dashboard_url = dashboard_server.start()
+        print(f"Dashboard: {dashboard_url}", flush=True)
+        logger.info("Dashboard: %s", dashboard_url)
+
+        # Shared robot services may validate memory before a task is claimed.
+        # Robots with a preparation hook select memory at each task boundary instead.
+        if (
+            robot_spec.prepare_memory is None
+            and not getattr(args, "explore", False)
+            and getattr(args, "memory_profile", "hf") == "hf"
+        ):
+            if args.memory_repo is not None:
+                from rpent.memory.source import prepare_explicit_source
+
+                args.memory_dir = str(
+                    prepare_explicit_source(args.memory_repo, robot_spec.name)
+                )
+            else:
+                MemoryManager(get_memory_dir(robot_spec.name)).sync(
+                    remote_repo=robot_spec.memory_repo_id,
+                )
+
+        controller = DashboardSessionController(
+            state=state,
+            start_shared=lambda: robot_spec.init_runtime(
+                args,
+                session_root,
+                state,
+                shared_components,
+            ),
+            run_task=lambda claimed, shared: _run_dashboard_task(
+                args=args,
+                robot_spec=robot_spec,
+                state=state,
+                claimed=claimed,
+                shared_runtime_kwargs=shared,
+                unique_components=unique_components,
+                session_root=session_root,
+            ),
+        )
+        try:
+            controller.run()
+            if state.session_state == "fatal" and not state.shutdown_requested:
+                logger.error(
+                    "Dashboard Session is fatal. Still serving at %s; "
+                    "press Ctrl+C to stop.",
+                    dashboard_url,
+                )
+                threading.Event().wait()
+        except KeyboardInterrupt:
+            state.request_shutdown()
+        return int(state.session_state == "fatal")
+    finally:
+        dashboard_server.stop()
 
 
 def _run_dashboard_task(
@@ -338,9 +341,15 @@ def _run_dashboard_task(
                     state_output_dir = (
                         output_dir / "sessions" / f"session_{session_number:03d}"
                     )
-                    state.begin_planner_session(
+                    previous_actions = state.begin_planner_session(
                         video_path=state_output_dir / "episode.mp4",
                     )
+                    if previous_actions:
+                        session_message += (
+                            "\n\nManual actions recorded during the previous exploration session. "
+                            "Use these as history and inspect the current scene before acting:\n"
+                            + "\n".join(previous_actions)
+                        )
                 if robot_spec.supports_exploration:
                     operator_kwargs = {}
                     if human_interactive_run:
@@ -475,8 +484,12 @@ def _run_dashboard_task(
         record_failure(exc)
     finally:
         if human_interactive_run and state.operator is not None:
-            state.operator.close()
-            state.operator = None
+            try:
+                state.operator.close()
+            except Exception as exc:
+                record_failure(exc, cleanup=True)
+            finally:
+                state.operator = None
         if recipe_path:
             logger.info("recipe: %s", recipe_path)
         else:
@@ -517,6 +530,32 @@ def _run_dashboard_task(
             cancelled_reason = "task_replaced"
         elif state.task_finalization_cancelled:
             cancelled_reason = "operator"
+    boundary = getattr(result, "stop_info", None)
+    if boundary is None:
+        boundary = stats.get("stop_info")
+    if stop_info and stop_info.get("cleanup_complete") is False:
+        state.fail_session(agent_error or "Session cleanup could not be confirmed.")
+    elif isinstance(boundary, Mapping):
+        unconfirmed = [
+            key
+            for key in (
+                "execution_certain",
+                "result_delivery_complete",
+                "cleanup_complete",
+            )
+            if key in boundary and boundary[key] is not True
+        ]
+        if unconfirmed:
+            reason = (
+                boundary.get("reason")
+                or stop_reason
+                or stats.get("stop_reason")
+                or "unknown"
+            )
+            state.fail_session(
+                agent_error
+                or f"Planner stopped ({reason}); unconfirmed: " + ", ".join(unconfirmed)
+            )
     capture_result = (
         PlannerResult(
             error=agent_error, stop_info=stop_info, stop_reason=stop_reason, stats=stats

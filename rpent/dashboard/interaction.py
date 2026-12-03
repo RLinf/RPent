@@ -17,7 +17,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+if TYPE_CHECKING:
+    from rpent.tools.base import ToolResult
 
 PlannerActivity = Literal["starting", "idle", "busy", "ended"]
 DashboardMessageStatus = Literal[
@@ -38,19 +41,48 @@ class DashboardMessage:
     text: str
     status: DashboardMessageStatus
     error: str | None = None
+    source: str = "user"
+    observation: ToolResult | None = None
+    withdrawal_requested: bool = False
+    withdrawable: bool = False
+    operator_text: str | None = None
+    manual_actions_through: int = 0
+
+    def confirm_consumption(self) -> MessageConsumption | None:
+        """Return the operator text the first time the driver confirms delivery."""
+        if self.status not in {"sending", "failed", "unsent"}:
+            return None
+        self.status, self.error = "sent", None
+        return MessageConsumption(
+            self.operator_text if self.operator_text is not None else self.text
+        )
 
     def as_dict(self) -> dict[str, Any]:
         """Return the JSON-safe representation exposed to the frontend."""
         return {
             "message_id": self.message_id,
-            "text": self.text,
+            "text": self.operator_text if self.operator_text is not None else self.text,
             "status": self.status,
             "error": self.error,
+            **({"source": self.source} if self.source != "user" else {}),
+            **({"withdrawal_requested": True} if self.withdrawal_requested else {}),
+            **({"withdrawable": True} if self.withdrawable else {}),
         }
 
 
+@dataclass(frozen=True, slots=True)
+class MessageConsumption:
+    """The original operator text for a confirmed delivery."""
+
+    text: str
+
+
+class MessageSubmissionRejected(RuntimeError):
+    """The driver confirmed that it did not accept this input."""
+
+
 class PlannerSessionDriver(Protocol):
-    """Backend operations used by the shared planner interaction control.
+    """Backend operations used by the Dashboard planner control.
 
     The controller drains physical toolkit work before requesting an interrupt.
     Drivers own their SDK resources, event consumers, and cleanup.
@@ -62,6 +94,8 @@ class PlannerSessionDriver(Protocol):
         Steering an active turn may return zero. With deferred acknowledgement,
         the driver reports when the message starts or is discarded through
         ``PlannerInteractionControl``; returning only confirms acceptance.
+        Raise MessageSubmissionRejected only for a confirmed rejection. A lost
+        response leaves the turn state unknown and ends the interaction.
         """
         ...
 
@@ -83,6 +117,11 @@ class DashboardInteractionPort(Protocol):
         ...
 
     @property
+    def cancellation_requested(self) -> bool:
+        """Whether pending control must cancel an in-flight observation."""
+        ...
+
+    @property
     def interaction_version(self) -> int:
         """Return the monotonic interaction-state version."""
         ...
@@ -99,20 +138,43 @@ class DashboardInteractionPort(Protocol):
         """Claim the next pending message, if task replacement is not pending."""
         ...
 
-    def mark_message_sent(self, message_id: str) -> DashboardMessage:
-        """Commit one successfully submitted message."""
+    def reconcile_consumed_message(
+        self, message_id: str, *, turn_active: bool = True
+    ) -> MessageConsumption | None:
+        """Confirm input once. A receipt for retired work leaves the planner idle."""
         ...
 
     def mark_message_failed(
         self,
         message_id: str,
         error: str,
+        *,
+        delivery_unknown: bool = False,
     ) -> DashboardMessage:
-        """Record one failed message submission."""
+        """Record a rejection, or stop the session if delivery is unknown."""
         ...
 
     def mark_message_unsent(self, message_id: str) -> DashboardMessage:
         """Restore one queued submission that never started."""
+        ...
+
+    def configure_planner_control(
+        self, *, refresh_manual_observations: bool, withdraw_queued: bool
+    ) -> None:
+        """Select the controls supported by the planner.
+
+        A driver requesting fresh observations also requires a confirmed pause
+        for manual actions and journals them before the operator continues.
+        Withdrawal lets the driver cancel submitted input before consumption.
+        """
+        ...
+
+    def claim_message_withdrawals(self) -> list[str]:
+        """Claim SDK input withdrawal requests without interrupting the run."""
+        ...
+
+    def complete_message_withdrawal(self, message_id: str, *, withdrawn: bool) -> None:
+        """Apply the backend receipt's withdrawal outcome."""
         ...
 
     def claim_interrupt_request(self) -> bool:
