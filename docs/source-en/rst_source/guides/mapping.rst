@@ -239,7 +239,7 @@ After export, ``/path/to/new-map/`` contains:
    * - ``map_cloud.ply``
      - Colored 3D point cloud for checking scene geometry and coverage.
    * - ``trajectory_poses.txt``
-     - Optimized camera poses (from the optional trajectory export).
+     - Optimized robot base poses (from the optional trajectory export; pass ``--poses_camera`` for camera poses).
    * - ``planar.db``, ``planar.pgm`` + ``planar.yaml``, ``planar_cloud.ply``
      - 3-DoF planar database, 2D occupancy grid, and 3D point cloud (from the optional planar pass).
    * - ``raw.db``
