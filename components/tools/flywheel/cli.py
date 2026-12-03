@@ -12,14 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Command-line export of recorded trajectories to training data."""
+"""Command-line export of recorded trajectories to training data or tool cases."""
+
+from __future__ import annotations
 
 import argparse
+import importlib
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from rpent.utils.logging import get_logger
 
 logger = get_logger("flywheel")
+
+_TOOL_CASE_EXPORTERS: dict[str, str] = {
+    "move_to": "components.tools.flywheel.move_to_cases",
+}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -28,6 +37,10 @@ def _parser() -> argparse.ArgumentParser:
         description=(
             "Export successful VLA trajectory segments as per-step training data. "
             "Robot type is read from task records; export each robot separately."
+        ),
+        epilog=(
+            "To export tool bad cases for replay evaluation instead, run "
+            "`rpent-flywheel tool-cases <tool> --help`."
         ),
     )
     parser.add_argument(
@@ -76,9 +89,43 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
-    """Export trajectories and display the resulting counts and paths."""
-    args = _parser().parse_args()
+def _run_tool_cases(argv: Sequence[str]) -> int:
+    """Dispatch ``rpent-flywheel tool-cases <tool>`` to the tool's exporter."""
+    available = ", ".join(sorted(_TOOL_CASE_EXPORTERS))
+    if not argv or argv[0] in {"-h", "--help"}:
+        print(
+            "usage: rpent-flywheel tool-cases <tool> [options ...]\n"
+            "\n"
+            "Export tool bad cases and optional regression samples from recorded trajectories.\n"
+            f"Available tools: {available}\n"
+            "\n"
+            "Run `rpent-flywheel tool-cases <tool> --help` for tool-specific options."
+        )
+        return 0 if argv else 2
+
+    tool, rest = argv[0], argv[1:]
+    module_name = _TOOL_CASE_EXPORTERS.get(tool)
+    if module_name is None:
+        print(
+            f"rpent-flywheel tool-cases: unknown tool {tool!r}; available tools: {available}",
+            file=sys.stderr,
+        )
+        return 2
+    module = importlib.import_module(module_name)
+    try:
+        return int(module.main(rest, prog=f"rpent-flywheel tool-cases {tool}"))
+    except (OSError, ValueError) as exc:
+        logger.error("%s", exc)
+        return 1
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Export trajectories as VLA training data or tool replay cases."""
+    argv_list = list(sys.argv[1:] if argv is None else argv)
+    if argv_list and argv_list[0] == "tool-cases":
+        return _run_tool_cases(argv_list[1:])
+
+    args = _parser().parse_args(argv_list)
     try:
         from components.tools.flywheel.export import export_dataset
 

@@ -27,18 +27,24 @@ from rpent.install.require import MissingComponentError
 
 def test_flywheel_entry_runs_the_component_cli(monkeypatch: pytest.MonkeyPatch):
     calls: list[tuple] = []
+    required: list[tuple[str, str]] = []
 
     def component_main(*args):
         calls.append(args)
         return 3
 
-    monkeypatch.setattr(
-        flywheel_cli,
-        "require",
-        lambda component, module: SimpleNamespace(main=component_main),
-    )
+    def fake_require(component: str, module: str):
+        required.append((component, module))
+        return SimpleNamespace(main=component_main)
+
+    monkeypatch.setattr(sys, "argv", ["rpent-flywheel", "--input-root", "/tmp/run"])
+    monkeypatch.setattr(flywheel_cli, "require", fake_require)
 
     assert flywheel_cli.main() == 3
+    assert required == [
+        ("tool-flywheel", "lerobot"),
+        ("tool-flywheel", "components.tools.flywheel.cli"),
+    ]
     # The component parses ``sys.argv`` itself.
     assert calls == [()]
 
@@ -97,3 +103,29 @@ def test_flywheel_entry_reports_a_missing_component(
 
     assert flywheel_cli.main() == 1
     assert "component 'tool-flywheel' requires" in capsys.readouterr().err
+
+
+def test_tool_cases_subcommand_skips_lerobot_and_dispatches(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    required: list[tuple[str, str]] = []
+
+    def fake_require(component: str, module: str):
+        required.append((component, module))
+        if module == "lerobot":
+            raise AssertionError("tool-cases must not require lerobot")
+        return __import__(module, fromlist=["main"])
+
+    monkeypatch.setattr(flywheel_cli, "require", fake_require)
+    monkeypatch.setattr(
+        sys, "argv", ["rpent-flywheel", "tool-cases", "move_to", "--help"]
+    )
+    with pytest.raises(SystemExit) as exit_info:
+        flywheel_cli.main()
+    assert exit_info.value.code == 0
+    assert "usage: rpent-flywheel tool-cases move_to" in capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "argv", ["rpent-flywheel", "tool-cases", "unknown_tool"])
+    assert flywheel_cli.main() == 2
+    assert required == [("tool-flywheel", "components.tools.flywheel.cli")]
+    assert "unknown tool 'unknown_tool'" in capsys.readouterr().err

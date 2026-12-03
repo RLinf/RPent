@@ -694,3 +694,132 @@ def test_wam_executes_selected_control_and_refreshes_observation(action_type, di
     np.testing.assert_array_equal(
         calls[1].args[0]["robot_state"]["qpos_target14"], np.full(14, 3)
     )
+
+
+def test_robotwin_move_to_via_primitives():
+    def _env(*, plan_status="Success", pose_bias=0.0, terminate_after=None):
+        status = {"take_action_cnt": 0, "step_lim": 100, "eval_success": False}
+        state = {
+            "left_eef_pose": [0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0],
+            "right_eef_pose": [0.1, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0],
+            "qpos_target14": np.zeros(14, dtype=np.float64),
+        }
+        env = Mock(
+            terminated=False,
+            truncated=False,
+            last_info={"episode_status": status, "robot_state": state},
+        )
+        planned, actions = [], []
+
+        def plan_arm_path(arm, target):
+            planned.append((arm, np.asarray(target, dtype=np.float64)))
+            if plan_status != "Success":
+                return {"status": plan_status, "position": None}
+            return {"status": "Success", "position": np.zeros((10, 6))}
+
+        def step(action, *, action_type):
+            assert action_type == "qpos"
+            actions.append(np.asarray(action, dtype=np.float64).copy())
+            status["take_action_cnt"] += 1
+            state["qpos_target14"] = actions[-1].copy()
+            arm, target = planned[-1]
+            final = target.copy()
+            final[0] += pose_bias
+            state[f"{arm}_eef_pose"] = final.tolist()
+            if terminate_after is not None and len(actions) >= terminate_after:
+                env.terminated = status["eval_success"] = True
+            return (
+                {},
+                0.0,
+                env.terminated,
+                False,
+                {**env.last_info, "executed_actions": 1},
+            )
+
+        env.plan_arm_path.side_effect = plan_arm_path
+        env.step.side_effect = step
+        return env, actions
+
+    env, actions = _env()
+    prim = RoboTwinPrimitives(
+        env=env, model=Mock(), seed=0, check_cancelled=lambda: None
+    )
+    ok = prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6], gripper=0.4, substeps=4).data
+    assert (
+        ok["reached"] is True
+        and ok["move_status"] == "reached"
+        and ok["orientation_error_rad"] == pytest.approx(0.0)
+        and prim.native_actions == 4
+    )
+    assert all(a[6] == pytest.approx(0.4) for a in actions)
+
+    ended_env, ended_actions = _env(pose_bias=0.05, terminate_after=1)
+    ended = (
+        RoboTwinPrimitives(
+            env=ended_env, model=Mock(), seed=0, check_cancelled=lambda: None
+        )
+        .move_to(arm="left", xyz=[0.2, -0.1, 0.6], substeps=4)
+        .data
+    )
+    assert len(ended_actions) == 1 and ended["stop_reason"] == "native_success"
+    assert ended["reached"] is False and ended["move_status"] == "episode_ended"
+
+    failed_env, failed_actions = _env(plan_status="Failed")
+    failed = (
+        RoboTwinPrimitives(
+            env=failed_env, model=Mock(), seed=0, check_cancelled=lambda: None
+        )
+        .move_to(arm="right", xyz=[5.0, 0.0, 0.0])
+        .data
+    )
+    assert failed["success"] is False and failed["move_status"] == "plan_failed"
+    assert failed_actions == []
+
+    # Standalone bind_adapter (used by rpent-tool-eval) steps qpos directly.
+    from components.tools.move_to import MoveRequest, run_move_to
+    from robots.robotwin.tool_spec import ROBOTWIN_MOVE_TO_SPEC
+
+    sa_env, sa_actions = _env()
+    sa_ok = run_move_to(
+        ROBOTWIN_MOVE_TO_SPEC,
+        ROBOTWIN_MOVE_TO_SPEC.bind_adapter(env=sa_env),
+        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", gripper=0.3, substeps=3),
+    )
+    assert sa_ok.reached is True and len(sa_actions) == 3
+    assert all(a[6] == pytest.approx(0.3) for a in sa_actions)
+
+
+def test_replay_robotwin_actions_groups_action_types_and_validates() -> None:
+    from robots.robotwin.tool_spec import replay_robotwin_actions
+
+    class _ChunkRoboTwinEnv:
+        def __init__(self) -> None:
+            self.terminated = False
+            self.truncated = False
+            self.calls: list[tuple[str, tuple[int, ...]]] = []
+
+        def chunk_step(
+            self,
+            actions: np.ndarray,
+            *,
+            action_type: str = "qpos",
+            return_all_frames: bool = False,
+        ):
+            assert return_all_frames is False
+            self.calls.append((action_type, actions.shape))
+
+    env = _ChunkRoboTwinEnv()
+    actions = [
+        *[{"format": "robotwin.action.ee", "data": [0.0] * 16} for _ in range(66)],
+        *[{"format": "robotwin.action.qpos", "data": [0.0] * 14} for _ in range(3)],
+        {"format": "robotwin.action.ee", "data": [0.0] * 16},
+    ]
+    replay_robotwin_actions(env, actions)
+    assert env.calls == [
+        ("ee", (64, 16)),
+        ("ee", (2, 16)),
+        ("qpos", (3, 14)),
+        ("ee", (1, 16)),
+    ]
+    with pytest.raises(ValueError, match="expected 'robotwin.action.\\*'"):
+        replay_robotwin_actions(env, [{"format": "libero.action", "data": [0.0] * 7}])

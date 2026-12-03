@@ -22,10 +22,9 @@ import pytest
 from components.tools.flywheel.cli import main
 from components.tools.flywheel.export import load_dataset
 
-pytest.importorskip("lerobot")
-
 
 def test_cli_exports_images_with_requested_threads(trajectory, tmp_path, monkeypatch):
+    pytest.importorskip("lerobot")
     from lerobot.datasets import image_writer
 
     writers = set()
@@ -61,6 +60,7 @@ def test_cli_exports_images_with_requested_threads(trajectory, tmp_path, monkeyp
 def test_cli_unsupported_format_aborts_without_partial_export(
     trajectory, tmp_path, monkeypatch, caplog
 ):
+    pytest.importorskip("lerobot")
     jobs = tmp_path / "jobs"
     shutil.copytree(trajectory["root"], jobs / "first")
     second = shutil.copytree(trajectory["root"], jobs / "second")
@@ -81,3 +81,24 @@ def test_cli_unsupported_format_aborts_without_partial_export(
     assert actions[1]["action_id"] in caplog.text
     assert not output.exists()
     assert not list(tmp_path.glob(".export-*"))
+
+
+def test_cli_tool_cases_logs_input_errors_and_returns_one(tmp_path, caplog):
+    output = tmp_path / "cases.json"
+    missing = tmp_path / "missing_runs"
+
+    assert (
+        main(
+            [
+                "tool-cases",
+                "move_to",
+                "--input-root",
+                str(missing),
+                "--output",
+                str(output),
+            ]
+        )
+        == 1
+    )
+    assert str(missing) in caplog.text
+    assert not output.exists()

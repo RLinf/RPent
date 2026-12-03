@@ -1,0 +1,459 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Offline CPU contracts for tool evaluation base class and ``move_to`` evaluator."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from components.tools.evaluation import CaseResult, EvalCase, ToolEvaluator
+from components.tools.move_to.eval import (
+    MoveToEvaluator,
+    load_replay_bundle,
+)
+from components.tools.move_to.eval import (
+    main as eval_main,
+)
+from robots.libero.tool_spec import replay_libero_actions
+from rpent.robots import get_robot_spec, get_tool_specs
+
+
+def _write_bundle(
+    path: Path,
+    *,
+    robot: str = "libero",
+    episodes: dict[str, dict[str, Any]],
+    cases: list[dict[str, Any]],
+) -> Path:
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "tool_name": "move_to",
+                "robot": robot,
+                "episodes": episodes,
+                "cases": cases,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+@dataclass(frozen=True)
+class _DummyCase(EvalCase):
+    value: float
+    crash: bool = False
+
+
+class _DummyEvaluator(ToolEvaluator[_DummyCase, float]):
+    tool_name = "dummy"
+
+    def __init__(self) -> None:
+        self.teardowns: list[str] = []
+
+    def teardown_case(self, case: _DummyCase) -> None:
+        self.teardowns.append(case.case_id)
+
+    def run_case(self, case: _DummyCase) -> float:
+        if case.crash:
+            raise RuntimeError("boom")
+        return case.value
+
+    def judge_case(self, case: _DummyCase, output: float) -> CaseResult:
+        ok = output <= 0.1
+        return CaseResult(
+            case_id=case.case_id,
+            success=ok,
+            failure_reason=None if ok else "too_large",
+            metrics={"error": output, "flag": True, "missing": None},
+        )
+
+
+def test_tool_evaluator_aggregates_metrics_tags_exceptions_and_saves(
+    tmp_path: Path,
+) -> None:
+    evaluator = _DummyEvaluator()
+    out = tmp_path / "reports" / "dummy.json"
+    cases = [
+        _DummyCase("ok_1", 0.02, tags={"bucket": "a"}),
+        _DummyCase("fail_1", 0.25, tags={"bucket": "b"}),
+        _DummyCase("boom", 0.0, crash=True, tags={"bucket": "b"}),
+    ]
+    report = evaluator.evaluate(cases, output_path=out)
+
+    assert report.total == 3 and report.succeeded == 1 and report.failed == 2
+    assert report.failure_breakdown == {"exception:RuntimeError": 1, "too_large": 1}
+    assert set(report.metrics_summary) == {"error"}
+    assert report.by_tag["bucket"]["a"]["success_rate"] == pytest.approx(1.0)
+    assert report.by_tag["bucket"]["b"]["success_rate"] == pytest.approx(0.0)
+    assert evaluator.teardowns == ["ok_1", "fail_1", "boom"]
+    assert len(json.loads(out.read_text(encoding="utf-8"))["cases"]) == 3
+
+
+class _FakeLiberoEnv:
+    def __init__(self) -> None:
+        self.terminated = False
+        self.truncated = False
+        self.reset()
+
+    def reset(self) -> None:
+        self.xyz = np.array([0.0, 0.0, 0.5], dtype=np.float64)
+        self.yaw = 0.2
+        self.last_obs = {"states": np.concatenate((self.xyz, np.zeros(5)))}
+
+    def raw_obs(self) -> dict[str, np.ndarray]:
+        rot = Rotation.from_euler("z", self.yaw) * Rotation.from_euler("x", np.pi)
+        return {"robot0_eef_quat": rot.as_quat()}
+
+    def step(self, action: np.ndarray):
+        self.xyz += action[:3] * 0.05
+        self.yaw += float(action[5]) * 0.1
+        self.last_obs = {"states": np.concatenate((self.xyz, np.zeros(5)))}
+        return self.last_obs, 0.0, False, False, {}
+
+    def chunk_step(self, actions: np.ndarray, *, return_all_frames: bool = False):
+        assert return_all_frames is False
+        for row in actions:
+            self.step(row)
+
+
+def test_replay_bundle_prefix_replay_episode_switch_and_respawn(tmp_path: Path) -> None:
+    bundle_path = _write_bundle(
+        tmp_path / "libero_bundle.json",
+        episodes={
+            "ep_1": {
+                "env_config": {"suite": "libero_object_task", "task": 0, "seed": 0},
+                "actions": [
+                    {"format": "libero.action", "data": [1, 0, 0, 0, 0, 0, -1]},
+                    {"format": "libero.action", "data": [0, 1, 0, 0, 0, 0, -1]},
+                ],
+            },
+            "ep_2": {
+                "env_config": {"suite": "libero_object_task", "task": 1, "seed": 0},
+                "actions": [
+                    {"format": "libero.action", "data": [0, 0, 1, 0, 0, 0, -1]},
+                ],
+            },
+        },
+        cases=[
+            {
+                "case_id": "ep1_c1",
+                "episode_id": "ep_1",
+                "prefix_len": 1,
+                "tool_args": {"xyz": [0.1, 0.0, 0.5], "tol": 0.015, "max_steps": 40},
+                "expected_before_xyz": [0.05, 0.0, 0.5],
+            },
+            {
+                "case_id": "ep1_c2_miss",
+                "episode_id": "ep_1",
+                "prefix_len": 2,
+                "tool_args": {"xyz": [0.5, 0.05, 0.5], "max_steps": 2},
+                "expected_before_xyz": [0.05, 0.05, 0.5],
+            },
+            {
+                "case_id": "ep2_c1",
+                "episode_id": "ep_2",
+                "prefix_len": 1,
+                "tool_args": {"xyz": [0.0, 0.0, 0.6]},
+                "expected_before_xyz": [0.0, 0.0, 0.55],
+            },
+        ],
+    )
+
+    bundle = load_replay_bundle(bundle_path)
+    libero_spec = get_tool_specs("libero")["move_to"]
+    switched: list[str] = []
+
+    def _switch(ep_id: str):
+        switched.append(ep_id)
+        env = _FakeLiberoEnv()
+        return (
+            lambda: libero_spec.bind_adapter(env=env),
+            env.reset,
+            lambda actions: replay_libero_actions(env, actions),
+        )
+
+    report = MoveToEvaluator(
+        spec=libero_spec, switch_episode_fn=_switch, robot_name="libero"
+    ).evaluate(bundle.cases)
+    assert switched == ["ep_1", "ep_2"]
+    assert report.succeeded == 2 and report.failure_breakdown == {"not_reached": 1}
+    assert report.metrics_summary["replay_before_error_m"]["max"] == pytest.approx(
+        0.0, abs=1e-6
+    )
+
+    respawns: list[str] = []
+    MoveToEvaluator(
+        spec=replace(libero_spec, respawn_env_per_case=True),
+        switch_episode_fn=lambda ep_id: respawns.append(ep_id) or _switch(ep_id),
+        robot_name="libero",
+    ).evaluate(bundle.cases[:2])
+    assert respawns == ["ep_1", "ep_1"]
+
+    bad_slice = _write_bundle(
+        tmp_path / "bad_slice.json",
+        episodes={"ep_1": {"actions": []}},
+        cases=[
+            {
+                "case_id": "c1",
+                "episode_id": "ep_1",
+                "prefix_len": 2,
+                "tool_args": {"xyz": [0, 0, 0.5]},
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="out of bounds"):
+        load_replay_bundle(bad_slice)
+
+
+def test_eval_cli_manages_daemons_and_protects_borrowed_endpoints(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    bundle_path = _write_bundle(
+        tmp_path / "bundle.json",
+        episodes={
+            "ep_a": {
+                "env_config": {
+                    "suite": "libero_spatial",
+                    "task": 0,
+                    "seed": 0,
+                    "env_cuda_device": 3,
+                    "env_endpoint": "http://127.0.0.1:9999",
+                    "robot_name": "libero",
+                },
+                "actions": [],
+            },
+            "ep_b": {
+                "env_config": {"suite": "libero_spatial", "task": 1, "seed": 2},
+                "actions": [],
+            },
+        },
+        cases=[
+            {
+                "case_id": "a1",
+                "episode_id": "ep_a",
+                "tool_args": {"xyz": [0.05, 0, 0.5]},
+            },
+            {
+                "case_id": "b1",
+                "episode_id": "ep_b",
+                "tool_args": {"xyz": [0, 0.05, 0.5]},
+            },
+        ],
+    )
+
+    events: list[str] = []
+
+    class _FakeDaemon:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def stop(self) -> None:
+            events.append(f"stop:{self.label}")
+
+    class _CloseableLiberoEnv(_FakeLiberoEnv):
+        def __init__(self, label: str) -> None:
+            super().__init__()
+            self._label = label
+
+        def close(self) -> None:
+            events.append(f"close:{self._label}")
+
+    real_spec = get_robot_spec("libero")
+
+    def _fake_init_runtime(args, log_dir, sink, components):
+        assert components == {"env"}
+        # Host flags must not be overwritten by recorded episode env_config.
+        assert args.env_cuda_device == 1 and args.env_endpoint is None
+        assert not hasattr(args, "robot_name")
+        label = f"t{args.task}:s{args.seed}"
+        events.append(f"start:{label}")
+        return [_FakeDaemon(label)], {"env": _CloseableLiberoEnv(label)}
+
+    monkeypatch.setattr(
+        "rpent.robots.get_robot_spec",
+        lambda name: replace(real_spec, init_runtime=_fake_init_runtime),
+    )
+
+    out_path = tmp_path / "report.json"
+    rc = eval_main(
+        [
+            "--cases",
+            str(bundle_path),
+            "--env-cuda-device",
+            "1",
+            "--output",
+            str(out_path),
+            "--no-progress",
+        ]
+    )
+    assert rc == 0 and out_path.is_file()
+    assert events == [
+        "start:t0:s0",
+        "close:t0:s0",
+        "stop:t0:s0",
+        "start:t1:s2",
+        "close:t1:s2",
+        "stop:t1:s2",
+    ]
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["robot"] == "libero" and summary["succeeded"] == 2
+
+    # Borrowed external --env-endpoint (no owned daemons) must never call env.close().
+    single_ep = _write_bundle(
+        tmp_path / "single_ep.json",
+        episodes={
+            "ep_a": {
+                "env_config": {"suite": "libero_spatial", "task": 0, "seed": 0},
+                "actions": [],
+            }
+        },
+        cases=[
+            {
+                "case_id": "a1",
+                "episode_id": "ep_a",
+                "tool_args": {"xyz": [0.05, 0, 0.5]},
+            }
+        ],
+    )
+    events.clear()
+    monkeypatch.setattr(
+        "rpent.robots.get_robot_spec",
+        lambda name: replace(
+            real_spec,
+            init_runtime=lambda a, d, s, c: ([], {"env": _CloseableLiberoEnv("ext")}),
+        ),
+    )
+    assert (
+        eval_main(
+            [
+                "--cases",
+                str(single_ep),
+                "--env-endpoint",
+                "http://127.0.0.1:9999",
+                "--no-progress",
+            ]
+        )
+        == 0
+    )
+    assert events == []
+
+    monkeypatch.setattr("rpent.robots.get_robot_spec", get_robot_spec)
+    with pytest.raises(ValueError, match="does not match replay bundle robot"):
+        eval_main(["--robot", "robotwin", "--cases", str(bundle_path)])
+    with pytest.raises(ValueError, match="multi-episode"):
+        eval_main(
+            ["--cases", str(bundle_path), "--env-endpoint", "http://127.0.0.1:9999"]
+        )
+    rc_bundle = _write_bundle(
+        tmp_path / "rc_bundle.json",
+        robot="robocasa",
+        episodes={
+            "ep_1": {
+                "env_config": {"task_name": "OpenDrawer", "split": "target", "seed": 0},
+                "actions": [],
+            }
+        },
+        cases=[
+            {
+                "case_id": "rc1",
+                "episode_id": "ep_1",
+                "tool_args": {"xyz": [0.1, 0, 0.85]},
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="respawning a fresh environment"):
+        eval_main(
+            ["--cases", str(rc_bundle), "--env-endpoint", "http://127.0.0.1:9999"]
+        )
+
+
+def test_eval_cli_aborts_on_env_startup_failure_and_cleans_up_daemons(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    two_ep = _write_bundle(
+        tmp_path / "two_ep.json",
+        episodes={
+            "ep_1": {
+                "recipe_tag": "ep1",
+                "env_config": {"suite": "libero_goal", "task": 0, "seed": 0},
+                "actions": [],
+            },
+            "ep_2": {
+                "recipe_tag": "ep2",
+                "env_config": {"suite": "libero_goal", "task": 1, "seed": 0},
+                "actions": [],
+            },
+        },
+        cases=[
+            {
+                "case_id": "c1",
+                "episode_id": "ep_1",
+                "tool_args": {"xyz": [0.05, 0, 0.5]},
+            },
+            {
+                "case_id": "c2",
+                "episode_id": "ep_2",
+                "tool_args": {"xyz": [0.05, 0, 0.5]},
+            },
+            {
+                "case_id": "c3",
+                "episode_id": "ep_2",
+                "tool_args": {"xyz": [0, 0.05, 0.5]},
+            },
+        ],
+    )
+    events: list[str] = []
+    attempts = 0
+
+    class _Daemon:
+        def stop(self) -> None:
+            events.append("stop:ep1")
+
+    class _Env(_FakeLiberoEnv):
+        def close(self) -> None:
+            events.append("close:ep1")
+
+    def _fail_second(args, log_dir, sink, components):
+        nonlocal attempts
+        attempts += 1
+        if args.task == 1:
+            raise RuntimeError("gpu oom")
+        return [_Daemon()], {"env": _Env()}
+
+    real_spec = get_robot_spec("libero")
+    monkeypatch.setattr(
+        "rpent.robots.get_robot_spec",
+        lambda name: replace(real_spec, init_runtime=_fail_second),
+    )
+    out_path = tmp_path / "aborted.json"
+    rc = eval_main(["--cases", str(two_ep), "--output", str(out_path), "--no-progress"])
+    captured = capsys.readouterr()
+    assert rc == 1 and attempts == 2
+    assert events == ["close:ep1", "stop:ep1"]
+    assert "failed to start libero env (ep2): gpu oom" in captured.err
+    assert captured.out == "" and not out_path.exists()

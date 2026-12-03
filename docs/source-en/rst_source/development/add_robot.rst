@@ -147,8 +147,13 @@ pull in optional simulator or model packages. Export the factories through
            return getattr(robot_spec, name)
        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
+If your robot adopts shared tools such as ``tool-move_to``, lazily expose
+``get_tool_specs`` from ``tool_spec.py`` in the same ``__getattr__`` hook
+(see ``robots/libero/__init__.py``, ``robots/libero/tool_spec.py``, and
+:doc:`interfaces`).
+
 The registry in ``rpent/robots/base.py`` imports ``robots.<name>`` on demand
-and calls these two functions:
+and calls ``get_robot_spec`` and ``get_toolkit``:
 
 .. code-block:: python
 

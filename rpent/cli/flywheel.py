@@ -41,7 +41,8 @@ def _print_uninstalled_help() -> int:
 
 def main() -> int:
     """Run the flywheel exporter installed in this environment."""
-    if "-h" in sys.argv or "--help" in sys.argv:
+    argv = sys.argv[1:]
+    if "-h" in argv or "--help" in argv:
         # Help parses no arguments and needs no package the environment may be
         # missing, so the component guard must not replace the usage text.
         try:
@@ -53,8 +54,12 @@ def main() -> int:
             return _print_uninstalled_help()
 
         return cli.main()
+    is_tool_cases = bool(argv) and argv[0] == "tool-cases"
     try:
-        require("tool-flywheel", "lerobot")
+        # Tool case export reads trajectory JSON/JSONL with core deps only;
+        # LeRobot is required only for VLA SFT dataset export.
+        if not is_tool_cases:
+            require("tool-flywheel", "lerobot")
         cli = require("tool-flywheel", "components.tools.flywheel.cli")
     except MissingComponentError as exc:
         print(exc, file=sys.stderr)

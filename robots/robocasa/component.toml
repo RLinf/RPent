@@ -3,7 +3,7 @@ name = "robot-robocasa"
 probe = "robots.robocasa"
 planner = true
 python = ">=3.10,<3.11"
-requires = ["sim-robocasa", "model-rldx"]
+requires = ["sim-robocasa", "model-rldx", "tool-move_to"]
 env_conflicts = ["robot-franka", "robot-dual_franka", "robot-robotwin"]
 
 dependencies = []

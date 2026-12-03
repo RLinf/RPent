@@ -222,7 +222,40 @@ def test_move_path_sampling_and_measured_feedback(motion, substeps, indices):
     assert env.plans[0][1][3:] == env.pose[3:]
     assert all(u["gripper"] is None for u in env.updates)
     assert result["completed"] and result["final_dist_m"] == pytest.approx(0.1)
-    assert "reached" not in result
+    assert result["reached"] is False and result["move_status"] == "not_reached"
+
+    # When the arm arrives within tolerance, reached and move_status report arrival.
+    env.pose = [0.1, 0.2, 0.9, 1.0, 0.0, 0.0, 0.0]
+    arrived = primitive.move_to(arm="left", xyz=[0.1, 0.2, 0.9], substeps=substeps).data
+    assert arrived["reached"] is True and arrived["move_status"] == "reached"
+    assert arrived["final_dist_m"] == pytest.approx(0.0)
+    assert arrived["orientation_error_rad"] == pytest.approx(0.0)
+
+
+def test_move_to_cancellation_and_standalone_adapter(motion):
+    from components.tools.move_to import MoveRequest, run_move_to
+    from robots.robodojo.tool_spec import ROBODOJO_MOVE_TO_SPEC
+
+    env, primitive = motion
+
+    # Cancellation during waypoint execution preserves receipt without re-raising.
+    def cancel_after_two():
+        if len(env.updates) >= 2:
+            raise ToolCancelled("stop")
+
+    primitive._check_cancelled = cancel_after_two
+    cancelled = primitive.move_to(arm="left", xyz=[0.1, 0.2, 0.9], substeps=5).data
+    assert cancelled["interrupted"] is True and cancelled["stop_reason"] == "cancelled"
+    assert cancelled["executed_steps"] == 2 and cancelled["reached"] is False
+
+    # Standalone bind_adapter (used by rpent-tool-eval) steps joint updates directly.
+    env.pose = [0.1, 0.2, 0.9, 1.0, 0.0, 0.0, 0.0]
+    sa_ok = run_move_to(
+        ROBODOJO_MOVE_TO_SPEC,
+        ROBODOJO_MOVE_TO_SPEC.bind_adapter(env=env),
+        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", gripper=0.5, substeps=2),
+    )
+    assert sa_ok.reached is True and sa_ok.steps_used == 2
 
 
 def test_planning_failure_does_not_execute_or_change_orientation(motion):
@@ -232,6 +265,7 @@ def test_planning_failure_does_not_execute_or_change_orientation(motion):
     result = primitive.move_to(arm="right", xyz=[0, 0, 1], quat=quat).data
     assert len(env.plans) == 1 and env.plans[0][1][3:] == quat
     assert not env.updates and result["stop_reason"] == "plan_failed"
+    assert result["reached"] is False and result["move_status"] == "plan_failed"
 
 
 def test_rotation_is_world_z_not_local_axis(motion):

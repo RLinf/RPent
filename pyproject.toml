@@ -71,6 +71,7 @@ rpent-install = "rpent.cli.install:main"
 rpent-memory = "rpent.cli.memory:main"
 rpent-check-llm = "rpent.cli.check_llm:main"
 rpent-flywheel = "rpent.cli.flywheel:main"
+rpent-tool-eval = "rpent.cli.tool_eval:main"
 
 [project.urls]
 Homepage = "https://github.com/RLinf/RPent"
