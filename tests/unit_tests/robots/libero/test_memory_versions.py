@@ -151,6 +151,24 @@ def test_only_selected_subtree_and_complete_offline_cache(hub, tmp_path):
         sync_version(version=ASTRA, cache_dir=cache)
 
 
+def test_receipt_write_failure_keeps_previous_offline_ref(hub, tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    previous = sync_version(version=ASTRA, cache_dir=cache)
+    hub.sha = "b" * 40
+    write_json = memory_cli._write_json
+
+    def fail_new_receipt(path, value):
+        if path.name.endswith(".receipt.json"):
+            raise OSError("receipt write failed")
+        write_json(path, value)
+
+    monkeypatch.setattr(memory_cli, "_write_json", fail_new_receipt)
+    with pytest.raises(OSError, match="receipt write failed"):
+        sync_version(version=ASTRA, cache_dir=cache)
+    hub.fail = True
+    assert sync_version(version=ASTRA, cache_dir=cache) == previous
+
+
 def test_pinned_revisions_and_repositories_never_share_fallback(hub, tmp_path):
     cache = tmp_path / "cache"
     first = sync_version(version=ASTRA, revision="a" * 40, cache_dir=cache)
@@ -665,6 +683,66 @@ def test_full_commit_is_normalized_for_hub(hub, tmp_path):
     assert hub.info_calls[-1]["revision"] == hub.sha
 
 
+@pytest.mark.parametrize(
+    "target", ["receipt", "receipt-link", "receipt-dangling", "output-dangling"]
+)
+def test_existing_export_targets_are_preserved_before_copy(
+    hub, tmp_path, monkeypatch, target
+):
+    cache = tmp_path / "cache"
+    sync_version(version=ASTRA, cache_dir=cache)
+    output = tmp_path / "export"
+    receipt = tmp_path / "export.receipt.json"
+    existing = output if target == "output-dangling" else receipt
+    if target == "receipt":
+        existing.write_text("original")
+    else:
+        linked = tmp_path / "linked"
+        if target == "receipt-link":
+            linked.write_text("original")
+        existing.symlink_to(linked)
+    monkeypatch.setattr(
+        memory_cli.shutil,
+        "copytree",
+        lambda *a, **kw: pytest.fail("copied before checking targets"),
+    )
+    with pytest.raises(ValueError, match="already exists"):
+        sync_version(version=ASTRA, cache_dir=cache, output_dir=output)
+    if target == "receipt":
+        assert existing.read_text() == "original"
+    else:
+        assert existing.readlink() == linked
+        if target == "receipt-link":
+            assert linked.read_text() == "original"
+
+
+def test_failed_export_receipt_write_keeps_existing_files(hub, tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    sync_version(version=ASTRA, cache_dir=cache)
+    parent = tmp_path / "export-directory"
+    parent.mkdir()
+    sentinel = parent / "export.receipt.tmp"
+    sentinel.write_text("original")
+    write = Path.write_text
+
+    def fail_receipt(path, text, *args, **kwargs):
+        if parent not in path.parents:
+            return write(path, text, *args, **kwargs)
+        write(path, "partial", *args, **kwargs)
+        raise OSError("receipt write failed")
+
+    monkeypatch.setattr(Path, "write_text", fail_receipt)
+    with pytest.raises(OSError, match="receipt write failed"):
+        sync_version(
+            version=ASTRA,
+            revision=hub.sha,
+            cache_dir=cache,
+            output_dir=parent / "export",
+        )
+    assert list(parent.iterdir()) == [sentinel]
+    assert sentinel.read_text() == "original"
+
+
 def test_changed_export_is_not_published(hub, tmp_path, monkeypatch):
     copytree = memory_cli.shutil.copytree
 
@@ -720,3 +798,41 @@ def test_repo_url_revision_flows_into_libero_verifier(hub, tmp_path, monkeypatch
     assert config.prompt_vars["memory_dir"].parent.name == hub.sha
     assert hub.info_calls[-1]["repo_id"] == "custom/memory"
     assert hub.info_calls[-1]["revision"] == hub.sha
+
+
+def test_exported_corpus_retains_verified_origin_for_exploration(hub, tmp_path):
+    from rpent.robots.robot_spec import RunConfig
+
+    source = sync_version(
+        version=ASTRA,
+        cache_dir=tmp_path / "cache",
+        output_dir=tmp_path / "named-export",
+    )
+    args = Namespace(
+        planner="api",
+        model="gpt",
+        memory_profile="local",
+        memory_workspace="copy",
+        memory_dir=str(source),
+        explore=True,
+    )
+
+    def prepare(tag):
+        config = RunConfig(
+            recipe_tag=tag, output_dir=tmp_path / tag, prompt_vars={}, task_desc={}
+        )
+        loading.prepare_run_memory(args, get_robot_spec(), config)
+        return json.loads((config.output_dir / "memory-source.json").read_text())
+
+    record = prepare("first")
+    assert record["source_receipt"] == {
+        "repo": memory_cli.DEFAULT_REPO,
+        "commit": hub.sha,
+        "version": ASTRA,
+    }
+    assert record["source_kind"] == "published"
+    assert record["memory_root"] == str(tmp_path / "first" / "memory")
+    (source / "MEMORY.md").write_text("local edit")
+    edited = prepare("second")
+    assert edited["source_kind"] == "local"
+    assert edited["source_receipt"] is None

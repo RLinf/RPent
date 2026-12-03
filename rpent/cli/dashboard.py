@@ -69,7 +69,10 @@ def run_dashboard_session(
     """Run one long-lived Dashboard Session with sequential fresh TaskRuns."""
     if robot_spec.resolve_dashboard is None:
         parser.error(f"robot {robot_spec.name!r} does not support Dashboard control")
+    from rpent.memory.workspace import use_memory_copy
+
     try:
+        copy_memory = use_memory_copy(args)
         dashboard_spec = robot_spec.resolve_dashboard(args)
     except ValueError as exc:
         parser.error(str(exc))
@@ -127,6 +130,20 @@ def run_dashboard_session(
         session_root = get_repo_root() / "logs" / f"{timestamp}_dashboard_session"
     else:
         session_root = Path(args.output_dir)
+    if copy_memory:
+        source = (
+            Path(args.memory_dir or get_memory_dir(robot_spec.name))
+            .expanduser()
+            .resolve()
+        )
+        session_root = session_root.expanduser().resolve()
+        tasks = (session_root / "tasks").resolve()
+        if (
+            session_root.is_relative_to(source)
+            or tasks.is_relative_to(source)
+            or source.is_relative_to(tasks)
+        ):
+            parser.error("Exploration output must be outside the source memory corpus")
     session_root = init_output_dir(session_root, verbose=args.verbose)
     logger.info("physical agent cmd: %s", shlex.join([sys.executable, *sys.argv]))
 
@@ -181,6 +198,7 @@ def run_dashboard_session(
             shared_runtime_kwargs=shared,
             unique_components=unique_components,
             session_root=session_root,
+            copy_memory=copy_memory,
         ),
     )
     try:
@@ -206,6 +224,7 @@ def _run_dashboard_task(
     shared_runtime_kwargs: dict[str, Any],
     unique_components: set[str],
     session_root: Path,
+    copy_memory: bool | None = None,
 ) -> str | None:
     """Execute one fresh Dashboard TaskRun against Session-owned services."""
     human_interactive_run = (
@@ -222,8 +241,9 @@ def _run_dashboard_task(
         getattr(task_args, "shared_mcp_servers", ()),
     )
     from rpent.memory.loading import prepare_run_memory
+    from rpent.memory.workspace import merge_run_memory
 
-    prepare_run_memory(task_args, robot_spec, run_config)
+    prepare_run_memory(task_args, robot_spec, run_config, copy_memory=copy_memory)
     output_dir = init_output_dir(run_config.output_dir, verbose=args.verbose)
 
     recipe_tag = run_config.recipe_tag
@@ -551,7 +571,8 @@ def _run_dashboard_task(
         and memory_manager is not None
     ):
         try:
-            merge_result = memory_manager.merge_memory(
+            merge_result = merge_run_memory(
+                memory_manager,
                 cell_tag=run_config.recipe_tag,
                 run_state_dir=run_config.output_dir,
                 solved=solved,

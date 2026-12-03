@@ -70,6 +70,9 @@
    * - ``--memory-dir``
      - ``—``
      - 本地记忆目录；与本地模式或探索一起使用。
+   * - ``--memory-workspace``
+     - ``auto``
+     - 探索时，``auto`` 和 ``in-place`` 直接更新所选记忆目录，``copy`` 更新 ``<output-dir>/memory`` 中的副本。选择 ``in-place`` 或 ``copy`` 时需加上 ``--explore``。见 :doc:`memory`。
    * - ``--memory-repo``
      - ``—``
      - HF 数据集 ID 或 URL，可附加 @revision；仅用于评测。
@@ -219,6 +222,12 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - 环境记录的运行结果。成功判定和评测有效性字段的示例见 :doc:`LIBERO <../simulators/libero>`。
    * - ``transcript_*.json``
      - 规划器对话、工具调用及结束信息。
+   * - ``memory/``
+     - 使用 ``--memory-workspace copy`` 时生成的探索记忆副本。
+   * - ``memory-source.json``
+     - 本次使用的记忆来源。使用副本或经过校验的公开记忆时生成。
+   * - ``memory-merge.json``
+     - 记忆合并结果，包括冲突或失败原因。
    * - ``trajectories/<task_id>/``
      - ``--record-trajectory`` 保存的任务记录及附件。探索模式的记录位于各 ``sessions/session_*/`` 目录下。详见 :doc:`flywheel`。
    * - ``episode.mp4``

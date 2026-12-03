@@ -265,6 +265,12 @@ def _build_argparser() -> argparse.ArgumentParser:
         help="Local memory root (environment default when omitted).",
     )
     ap.add_argument(
+        "--memory-workspace",
+        choices=("auto", "in-place", "copy"),
+        default="auto",
+        help="Where exploration writes memory: the selected corpus or a per-run copy.",
+    )
+    ap.add_argument(
         "--memory-repo",
         default=None,
         help="HF dataset owner/repo or https://huggingface.co/datasets/owner/repo@revision.",
@@ -396,6 +402,7 @@ def _start_continuation_session(
         output_dir=output_dir,
         recipe_tag=recipe_tag,
         robot_name=args.robot_name,
+        memory_dir=prompt_vars.get("memory_dir"),
         base_url=args.base_url,
         model=args.model,
         max_tokens=args.max_tokens,
@@ -571,7 +578,12 @@ def main() -> int:
         parser.error("--memory-dir requires --memory-profile local or --explore")
     if args.memory_repo is not None and args.memory_profile == "local":
         parser.error("--memory-repo requires HF evaluation")
-    from rpent.memory.loading import prepare_run_memory
+    from rpent.memory.loading import memory_source_root, prepare_run_memory
+    from rpent.memory.workspace import (
+        copy_destination,
+        merge_run_memory,
+        use_memory_copy,
+    )
 
     try:
         if args.memory_repo is not None:
@@ -595,9 +607,14 @@ def main() -> int:
     )
 
     try:
+        copy_memory = use_memory_copy(args)
         run_config = _with_shared_mcp_servers(
             robot_spec.parse_config(args), args.shared_mcp_servers
         )
+        if copy_memory:
+            copy_destination(
+                memory_source_root(args, robot_spec, run_config), run_config.output_dir
+            )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     recipe_tag = run_config.recipe_tag
@@ -611,7 +628,7 @@ def main() -> int:
     output_dir = init_output_dir(output_dir, verbose=args.verbose)
     logger.info("physical agent cmd: %s", shlex.join([sys.executable, *sys.argv]))
 
-    prepare_run_memory(args, robot_spec, run_config)
+    prepare_run_memory(args, robot_spec, run_config, copy_memory=copy_memory)
 
     dashboard_events = NullDashboardEventSink()
 
@@ -1043,7 +1060,8 @@ def main() -> int:
         and memory_manager is not None
     ):
         try:
-            merge_result = memory_manager.merge_memory(
+            merge_result = merge_run_memory(
+                memory_manager,
                 cell_tag=run_config.recipe_tag,
                 run_state_dir=run_config.output_dir,
                 solved=solved,
