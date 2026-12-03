@@ -174,7 +174,7 @@ The model implementations and weights are available here:
 
 Install model dependencies separately using the corresponding inference
 environment instructions. RPent starts and stops the model service using its
-current Python environment by default, loading the full model on one GPU.
+current Python environment by default.
 If the model is installed in a separate Python environment, add ``--am-python``
 to the ``rpent`` task command to specify that environment's Python executable,
 and use ``--am-checkpoint`` to specify the model directory. See the complete
@@ -215,7 +215,13 @@ Install the model dependencies using the pinned project's
 <https://github.com/roboterax/video-prediction-policy-2/blob/72c17acf022494ff63617be86079bb92e92f5bf8/docs/robodojo.md#policy-environment>`_.
 Set ``VPP2_MODEL_PATH`` to start this model automatically when running a task.
 
-.. dropdown:: Start a standalone VPP2 service (optional for ``rpent``; required for XPolicyLab)
+VPP2 defaults to ``auto`` and uses CPU offload when the GPU has less than
+60 GiB of total memory. CPU offload requires ``accelerate`` in the VPP2
+environment. Set ``RPENT_VPP2_OFFLOAD`` to ``auto``, ``cpu``, or ``none``
+to select the mode. For a standalone server, ``--offload`` takes the same
+values and overrides the environment variable.
+
+.. dropdown:: Start a standalone VPP2 service (required for :ref:`robodojo-experiment-reproduction`, optional for ``rpent``)
 
    To manage the service yourself, install the policy dependencies and RPent's
    core package in the model environment, then start the service from the RPent
@@ -301,7 +307,7 @@ Alternatively, download the same file from
 `ModelScope <https://modelscope.cn/models/facebook/sam3>`_ and set
 ``SAM3_CHECKPOINT_PATH`` to the local file.
 
-.. dropdown:: Start a standalone SAM3 service (optional for ``rpent``; required for leaderboard reproduction)
+.. dropdown:: Start a standalone SAM3 service (required for :ref:`robodojo-experiment-reproduction`, optional for ``rpent``)
 
    Export ``SAM3_CHECKPOINT_PATH`` in the SAM3 Python environment, then start
    the SAM3 RPC service when running XPolicyLab or sharing one SAM3 process
@@ -830,6 +836,10 @@ an existing batch directory (or from a directory containing
    giving 46 task variants: Gen-Standard and Gen-Random use 25 layouts per
    variant (0–24), and Precision, Memory, and Long-Horizon cover 8, 6, and 8
    tasks, respectively, with 50 layouts per task (0–49 by default).
+
+   The November 2026 leaderboard run used commit ``442aeac5`` from
+   `RPent PR #360 <https://github.com/RLinf/RPent/pull/360>`_. The current
+   XPolicyLab runner is available on ``main``.
 
    The leaderboard reports the success rate from the evaluator's binary
    verdict. The table below reports the mean native task-progress score on a

@@ -106,7 +106,7 @@ verify_test_session_cleanup() {
   fi
 
   # Parent-watch daemons may need a moment to observe EOF after pytest exits.
-  wait_for_session_exit "$session_id" 25 || true
+  wait_for_session_exit "$session_id" "${4:-25}" || true
   residual_before=$(session_processes "$session_id")
   if [[ -n "$residual_before" ]]; then
     terminate_session_processes "$session_id"
@@ -521,6 +521,10 @@ case "${1:-}" in
       portable_flag=1
     fi
     build_component_venv "$2" "$3" "$4" "$portable_flag"
+    ;;
+  verify-cleanup)
+    # XPolicyLab needs time to stop its separately supervised simulator on TERM.
+    verify_test_session_cleanup "$2" "$3" "$4" 225
     ;;
   prepare-cache)
     if [[ $# -ne 4 ]]; then

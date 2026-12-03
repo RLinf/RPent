@@ -111,30 +111,33 @@ PY
 )
 echo "[xpolicylab-e2e] env_gpu=$env_gpu vpp2_gpu=$vpp2_gpu venv=$venv_dir"
 
-# Prepare RPENT_XPOLICYLAB_ROOT (prefer pre-staged checkout if present).
-if [[ -n "${RPENT_XPOLICYLAB_ROOT:-}" && -d "$RPENT_XPOLICYLAB_ROOT/.git" ]]; then
-  runtime_root="$RPENT_XPOLICYLAB_ROOT"
-elif [[ -d "$shared_root/assets/robodojo-xpolicylab/.git" ]]; then
-  runtime_root="$shared_root/assets/robodojo-xpolicylab"
+# Each run owns its source checkouts and results. Reuse only the assets and Git objects.
+runtime_root="$out_dir/robodojo-xpolicylab"
+seed_root=${RPENT_XPOLICYLAB_ROOT:-$shared_root/assets/robodojo-xpolicylab}
+assets_src="$shared_root/assets/robodojo/Assets"
+if [[ -e "$seed_root/.git" && -e "$seed_root/XPolicyLab/.git" ]]; then
+  git clone --no-checkout "$seed_root" "$runtime_root"
+  git -C "$runtime_root" checkout --detach "$ROBODOJO_PR87_SHA"
+  git clone --no-checkout "$seed_root/XPolicyLab" "$runtime_root/XPolicyLab"
+  if [[ -d "$seed_root/Assets" ]]; then
+    assets_src="$seed_root/Assets"
+  fi
 else
-  runtime_root="$out_dir/robodojo-xpolicylab"
-  echo "[xpolicylab-e2e] Cloning RoboDojo PR #87 + XPolicyLab into $runtime_root"
   git -c http.version=HTTP/1.1 clone --no-checkout "$ROBODOJO_BASE_REPO" "$runtime_root"
   git -c http.version=HTTP/1.1 -C "$runtime_root" fetch origin pull/87/head:pr-87
-  git -C "$runtime_root" checkout "$ROBODOJO_PR87_SHA"
+  git -C "$runtime_root" checkout --detach "$ROBODOJO_PR87_SHA"
   git -c http.version=HTTP/1.1 -C "$runtime_root" submodule update --init XPolicyLab
   git -c http.version=HTTP/1.1 -C "$runtime_root/XPolicyLab" fetch origin "$XPOLICYLAB_SHA"
-  git -C "$runtime_root/XPolicyLab" checkout "$XPOLICYLAB_SHA"
+fi
+git -C "$runtime_root/XPolicyLab" checkout --detach "$XPOLICYLAB_SHA"
+if [[ ! -d "$assets_src" ]]; then
+  echo "RoboDojo Assets directory not found at $assets_src" >&2
+  exit 1
+fi
+ln -s "$(realpath "$assets_src")" "$runtime_root/Assets"
 
-  assets_src="$shared_root/assets/robodojo/Assets"
-  if [[ ! -d "$assets_src" ]]; then
-    echo "Shared RoboDojo Assets directory not found at $assets_src" >&2
-    exit 1
-  fi
-  ln -s "$assets_src" "$runtime_root/Assets"
-
-  # Enable depth and camera calibration outputs per docs/simulators/robodojo.rst.
-  python3 - "$runtime_root" <<'PY'
+# Enable depth and camera calibration outputs per docs/simulators/robodojo.rst.
+python3 - "$runtime_root" <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -183,13 +186,22 @@ for line in lines:
     out_lines.append(line)
 cam_path.write_text("".join(out_lines), encoding="utf-8")
 PY
-fi
 
-if [[ ! -f "$runtime_root/Assets/Robots/x5/curobo.yml" ]]; then
-  echo "[xpolicylab-e2e] Generating Assets/Robots/x5/curobo.yml"
-  (cd "$shared_root/assets/robodojo" && \
-    "$venv_python" "$runtime_root/utils/update_embodiment_config_path.py")
-fi
+# The generator embeds its working directory in the shared configuration.
+# Keep the lock in the shared CI cache so pre-generated assets can be read-only.
+(
+  assets_root=$(dirname "$(realpath "$runtime_root/Assets")")
+  if [[ ! "$assets_root/Assets" -ef "$runtime_root/Assets" ]]; then
+    assets_root=$(realpath "$(dirname "$assets_src")")
+  fi
+  flock -x 9
+  if [[ ! -f "$runtime_root/Assets/Robots/x5/curobo.yml" ]]; then
+    echo "[xpolicylab-e2e] Generating Assets/Robots/x5/curobo.yml"
+    cd "$assets_root"
+    "$venv_python" "$runtime_root/utils/update_embodiment_config_path.py"
+    test -f "$runtime_root/Assets/Robots/x5/curobo.yml"
+  fi
+) 9>>"$cache_root/robodojo-curobo.lock"
 
 # Start standalone VPP2 server on vpp2_gpu.
 vpp2_python="$shared_root/venvs/vpp2/bin/python"
@@ -212,8 +224,21 @@ PY
 )
 vpp2_log="$out_dir/vpp2-server.log"
 vpp2_pid=""
+pytest_pid=""
+session_file="$out_dir/xpolicylab-pytest-session.txt"
 
 cleanup() {
+  local status=$?
+  if [[ -n "$pytest_pid" ]]; then
+    if kill -0 "$pytest_pid" 2>/dev/null; then
+      kill -TERM "$pytest_pid" 2>/dev/null || true
+      wait "$pytest_pid" || true
+    fi
+    if ! bash "$repo_root/tests/e2e_tests/run_gpu_suite.sh" verify-cleanup \
+        xpolicylab "$out_dir" "$session_file"; then
+      if ((status == 0)); then status=1; fi
+    fi
+  fi
   if [[ -n "$vpp2_pid" ]] && kill -0 "$vpp2_pid" 2>/dev/null; then
     kill -TERM -- "-$vpp2_pid" 2>/dev/null || kill -TERM "$vpp2_pid" 2>/dev/null || true
     for _ in $(seq 1 20); do
@@ -226,8 +251,12 @@ cleanup() {
       kill -KILL -- "-$vpp2_pid" 2>/dev/null || kill -KILL "$vpp2_pid" 2>/dev/null || true
     fi
   fi
+  exit "$status"
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "[xpolicylab-e2e] Starting VPP2 server on GPU $vpp2_gpu port $vpp2_port"
 CUDA_VISIBLE_DEVICES="$vpp2_gpu" \
@@ -270,7 +299,7 @@ echo "[xpolicylab-e2e] VPP2 server is listening on 127.0.0.1:$vpp2_port"
 
 junit_path="$out_dir/xpolicylab-junit.xml"
 cd "$repo_root"
-timeout --foreground --kill-after=2m "$test_timeout" \
+setsid timeout --kill-after=2m "$test_timeout" \
   env \
     CUDA_VISIBLE_DEVICES="$env_gpu" \
     OMNI_KIT_ACCEPT_EULA=YES \
@@ -283,7 +312,10 @@ timeout --foreground --kill-after=2m "$test_timeout" \
       --timeout="$pytest_timeout" \
       --basetemp="$out_dir/pytest-tmp" \
       --junitxml="$junit_path" \
-      tests/e2e_tests/robodojo/test_xpolicylab.py
+      tests/e2e_tests/robodojo/test_xpolicylab.py &
+pytest_pid=$!
+echo "$pytest_pid" >"$session_file"
+wait "$pytest_pid"
 
 # Fail if pytest skipped all cases instead of running the integration test.
 python3 - "$junit_path" <<'PY'

@@ -3,6 +3,7 @@
 
 import sys
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -587,3 +588,77 @@ def test_vpp2_offload_rejects_unknown_mode():
 
     with pytest.raises(ValueError, match="Unsupported VPP2 offload mode"):
         _should_cpu_offload("disk", cuda_available=True, total_vram_bytes=24 * 1024**3)
+
+
+@pytest.mark.parametrize(
+    "environment,flags,expected",
+    [(None, [], "auto"), ("cpu", [], "cpu"), ("cpu", ["--offload", "none"], "none")],
+)
+def test_vpp2_offload_server_option(
+    monkeypatch, tmp_path, environment, flags, expected
+):
+    from components.models.vpp2 import server
+
+    if environment is None:
+        monkeypatch.delenv("RPENT_VPP2_OFFLOAD", raising=False)
+    else:
+        monkeypatch.setenv("RPENT_VPP2_OFFLOAD", environment)
+    monkeypatch.setattr(
+        sys, "argv", ["server", "--model-path", ".", "--port", "1", *flags]
+    )
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(server, "model_paths", lambda _: {"policy_dir": tmp_path})
+    load = Mock()
+    monkeypatch.setattr(server, "_load_policy", load)
+    monkeypatch.setattr(server, "VPP2Facade", Mock())
+    server.main()
+    load.assert_called_once_with({}, offload=expected)
+
+
+def test_vpp2_offload_releases_block_after_prefill_error(monkeypatch):
+    from components.models.vpp2 import server
+
+    torch = SimpleNamespace(
+        float32="float32", cuda=SimpleNamespace(is_available=lambda: False)
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    hook = Mock()
+    hooks = SimpleNamespace(
+        AlignDevicesHook=lambda **kwargs: hook, add_hook_to_module=Mock()
+    )
+    monkeypatch.setitem(sys.modules, "accelerate.hooks", hooks)
+    block = Mock()
+    video = SimpleNamespace(
+        blocks=[block], named_children=lambda: [], named_buffers=lambda **kw: []
+    )
+    mot = SimpleNamespace(
+        _build_expert_attention_io=Mock(), _apply_post_with_optional_checkpoint=Mock()
+    )
+    model = SimpleNamespace(
+        vae=Mock(),
+        proprio_encoder=None,
+        action_expert=SimpleNamespace(to=Mock()),
+        video_expert=video,
+        text_encoder=None,
+        clip_encoder=None,
+        mot=mot,
+        torch_dtype="float16",
+    )
+
+    def prefill(fail):
+        mot._build_expert_attention_io(video, block)
+        if fail:
+            raise RuntimeError("attention failed")
+        mot._apply_post_with_optional_checkpoint(block)
+
+    mot.prefill_video_cache = prefill
+    server._configure_cpu_offload(model, "cpu")
+    with pytest.raises(RuntimeError, match="attention failed"):
+        mot.prefill_video_cache(True)
+    hook.pre_forward.assert_called_once_with(block)
+    hook.post_forward.assert_called_once_with(block, None)
+
+    hook.reset_mock()
+    mot.prefill_video_cache(False)
+    hook.pre_forward.assert_called_once_with(block)
+    hook.post_forward.assert_called_once_with(block, None)

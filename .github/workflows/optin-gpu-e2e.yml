@@ -93,6 +93,10 @@ jobs:
             ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/manifest.json
             ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/result-check.json
             ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/run.log
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/policy.log
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/environment.log
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/report.json
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/*-daemon-cleanup.txt
           if-no-files-found: ignore
 
       - name: Clean up runner temp

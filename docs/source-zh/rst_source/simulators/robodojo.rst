@@ -147,7 +147,7 @@ VLA 配置
 - VPP2：官方 `VPP2 RoboDojo 实现 <https://github.com/roboterax/video-prediction-policy-2/tree/72c17acf022494ff63617be86079bb92e92f5bf8>`_，以及 `Haodong082399/VPP2 <https://huggingface.co/Haodong082399/VPP2>`_ 发布的配对 100k 权重。
 - Awomo05：`官方实现 <https://github.com/Awomo-WestlakeDI/Awomo-0.5>`_、`XPolicyLab RoboDojo 评测适配器 <https://github.com/XPolicyLab/XPolicyLab/blob/562c14cf08b9e6e411e7d76f192740afced77160/policy/Awomo05/README.md>`__，以及 `Auwomo/Awomo-0.5-Robodojo 权重与配套统计文件 <https://huggingface.co/Auwomo/Awomo-0.5-Robodojo>`_。
 
-模型依赖需按对应的推理环境说明单独安装。默认由 RPent 使用当前 Python 环境自动启动和关闭模型服务，模型在单张 GPU 上完整加载。若模型安装在独立 Python 环境，在 ``rpent`` 任务启动命令中添加 ``--am-python`` 指定该环境的 Python 路径，并通过 ``--am-checkpoint`` 指定模型目录。完整示例见下方“运行一个任务”。
+模型依赖需按对应的推理环境说明单独安装。默认由 RPent 使用当前 Python 环境自动启动和关闭模型服务。若模型安装在独立 Python 环境，在 ``rpent`` 任务启动命令中添加 ``--am-python`` 指定该环境的 Python 路径，并通过 ``--am-checkpoint`` 指定模型目录。完整示例见下方“运行一个任务”。
 
 VPP2 配置
 ~~~~~~~~~
@@ -179,7 +179,9 @@ VPP2 配置
 
 按固定版本的 `推理环境说明 <https://github.com/roboterax/video-prediction-policy-2/blob/72c17acf022494ff63617be86079bb92e92f5bf8/docs/robodojo.md#policy-environment>`_ 安装模型依赖。设置 ``VPP2_MODEL_PATH`` 后，运行任务时会自动启动该模型。
 
-.. dropdown:: 手动启动 VPP2 服务（标准 ``rpent`` 可选，XPolicyLab 复现必需）
+VPP2 默认使用 ``auto`` 模式，GPU 总显存低于 60 GiB 时会启用 CPU 卸载。卸载功能依赖 VPP2 环境中的 ``accelerate``。可通过 ``RPENT_VPP2_OFFLOAD`` 选择 ``auto``、``cpu`` 或 ``none``。独立服务也接受相同取值的 ``--offload`` 参数，优先于环境变量。
+
+.. dropdown:: 手动启动 VPP2 服务（:ref:`robodojo-experiment-reproduction` 必需，标准 ``rpent`` 可选）
 
    需要自行管理模型服务时，在模型环境中安装策略依赖和 RPent 核心包，然后在 RPent 源码目录中启动：
 
@@ -249,7 +251,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 也可以从 `ModelScope <https://modelscope.cn/models/facebook/sam3>`_ 下载同一文件，\
 再将 ``SAM3_CHECKPOINT_PATH`` 指向本地文件。
 
-.. dropdown:: 手动启动 SAM3 服务（标准 ``rpent`` 可选，排行榜复现必需）
+.. dropdown:: 手动启动 SAM3 服务（:ref:`robodojo-experiment-reproduction` 必需，标准 ``rpent`` 可选）
 
    运行 XPolicyLab 或跨任务复用同一 SAM3 进程时，先在 SAM3 所在的 Python 环境中导出 ``SAM3_CHECKPOINT_PATH``，再启动服务：
 
@@ -457,7 +459,9 @@ XPolicyLab 运行器仅支持 VPP2（不支持 Awomo05），且要求 ``RPent``�
       git -C "$ROBODOJO_ROOT/XPolicyLab" checkout 5d0be1499634d3176258c8f2e31f5fe816497b0a
       ln -s "$ROBODOJO_ASSETS_ROOT/Assets" "$ROBODOJO_ROOT/Assets"
 
-2. **激活运行环境、检查前置条件并生成 cuRobo 配置**：在 RPent 仓库根目录的 ``robot-robodojo`` Python 环境中执行下文所有命令，确认 ``ffmpeg`` 已安装且位于 ``PATH`` 中（用于录制官方回合视频）；如尚未配置规划器，按 :doc:`../guides/configure_planner` 配置 Codex 凭据并用 ``rpent-check-llm`` 校验；首次非交互启动 Isaac Sim 前导出 ``OMNI_KIT_ACCEPT_EULA=YES``。
+2. **激活运行环境并生成 cuRobo 配置**。在 RPent 仓库根目录激活 ``robot-robodojo`` 环境，确认 ``PATH`` 中有用于录制视频的 ``ffmpeg``。
+
+   按 :doc:`../guides/configure_planner` 配置 Codex 凭据，并用 ``rpent-check-llm`` 检查连接。首次非交互启动 Isaac Sim 前，导出 ``OMNI_KIT_ACCEPT_EULA=YES``。
 
    在最终挂载路径仍可写时，运行以下命令生成 XPolicyLab 使用的 ``Assets/Robots/x5/curobo.yml``。
 
@@ -610,11 +614,22 @@ XPolicyLab 运行器仅支持 VPP2（不支持 Awomo05），且要求 ``RPent``�
       deposit_coin:
         eval_nums: 53
 
-   替换 ``deposit_coin`` 后如需汇总全部 46 个任务变体，可将各任务的 ``_result.json`` 复制或软链到同一目录（按 ``<summary-dir>/<task>/_result.json`` 组织，且不含 ``batch-plan.json``），再运行 ``python -m robots.robodojo.xpolicylab --runtime-root "$ROBODOJO_ROOT" --summarize --seed 1 --output-dir <summary-dir>`` 生成完整的 ``_summary.md``。
+   汇总全部 46 个任务变体时，在同一目录下按 ``<task>/_result.json`` 组织各任务的结果文件（可复制或软链）。以下命令假定该目录为 ``./runs/combined``，其中不含 ``batch-plan.json``。
+
+   .. code-block:: bash
+
+      python -m robots.robodojo.xpolicylab --runtime-root "$ROBODOJO_ROOT" \
+        --summarize --seed 1 --output-dir ./runs/combined
 
 .. dropdown:: 评测范围与参考进度分
 
-   单回合规划上限为 10,000 轮和 4,800 秒，官方评测器采用各任务的原生动作步数上限。RoboDojo 共 42 个基础任务，本次排除 8 个开放任务（Open），余 34 个；12 个泛化任务各评测标准与随机两个版本，合计 46 个任务变体。标准泛化（Gen-Standard）和随机泛化（Gen-Random）每个变体使用 25 个布局（0–24），精细操作（Precision）、记忆（Memory）和长程任务（Long-Horizon）分别包含 8、6、8 个任务，每个任务使用 50 个布局（默认 0–49）。
+   单回合规划上限为 10,000 轮和 4,800 秒。官方评测器使用各任务的原生动作步数上限。
+
+   RoboDojo 共 42 个基础任务，本次评测涵盖其中 34 个，排除 8 个开放任务。12 个泛化任务各有标准和随机两个版本，合计 46 个任务变体。
+
+   标准泛化和随机泛化每个变体使用 25 个布局（0–24）。精细操作、记忆和长程任务分别有 8、6、8 个任务，每个任务使用 50 个布局（默认 0–49）。
+
+   2026 年 11 月的榜单成绩来自 `RPent PR #360 <https://github.com/RLinf/RPent/pull/360>`_ 的提交 ``442aeac5``。当前 XPolicyLab 运行器位于 ``main`` 分支。
 
    排行榜的成功率来自官方评测器的原生成功判定。下表为同一批回合的平均进度分，范围为 0–100。两项指标的泛化成绩均合并标准和随机回合，总体成绩均对四个维度等权平均。
 

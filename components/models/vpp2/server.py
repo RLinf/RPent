@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import inspect
+import logging
 import os
 import sys
 import time
@@ -30,6 +31,9 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from rpent.components.models.facade import BaseVLAFacade
+from rpent.utils.logging import get_logger
+
+logger = get_logger("vpp2_server")
 
 _FULL_RESIDENT_MIN_VRAM_BYTES = 60 * 1024**3
 _OFFLOAD_MODES = ("auto", "cpu", "none")
@@ -247,7 +251,7 @@ def _configure_cpu_offload(model, exec_dev) -> None:
             hook = block_hooks.get(id(block))
             if expert is model.video_expert and hook is not None:
                 hook.pre_forward(block)
-                active[id(block)] = hook
+                active[block] = hook
             return orig_build(expert, block, *b_args, **b_kwargs)
 
         def _wrapped_post(*post_args, **post_kwargs):
@@ -255,7 +259,7 @@ def _configure_cpu_offload(model, exec_dev) -> None:
             try:
                 return orig_post(*post_args, **post_kwargs)
             finally:
-                hook = active.pop(id(block), None)
+                hook = active.pop(block, None)
                 if hook is not None:
                     hook.post_forward(block, None)
 
@@ -266,6 +270,8 @@ def _configure_cpu_offload(model, exec_dev) -> None:
         finally:
             model.mot._build_expert_attention_io = orig_build
             model.mot._apply_post_with_optional_checkpoint = orig_post
+            for block, hook in active.items():
+                hook.post_forward(block, None)
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
@@ -293,12 +299,11 @@ def _load_policy(paths: dict[str, Path], offload: str = "auto"):
         policy = get_model(model_args)
     if use_offload:
         _configure_cpu_offload(policy.model, torch.device("cuda:0"))
-    print(
-        f"[vpp2-server] loaded policy in {time.monotonic() - t0:.1f}s "
-        f"(offload={'cpu' if use_offload else 'none'}, "
-        f"vram={total_vram / (1024**3):.1f} GiB)",
-        file=sys.stderr,
-        flush=True,
+    logger.info(
+        "loaded policy in %.1fs (offload=%s, vram=%.1f GiB)",
+        time.monotonic() - t0,
+        "cpu" if use_offload else "none",
+        total_vram / (1024**3),
     )
     return policy
 
@@ -316,6 +321,7 @@ def main() -> None:
         help="GPU memory offload policy: auto (<60 GiB -> cpu), cpu, or none.",
     )
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")
     paths = model_paths(args.model_path)
     sys.path.insert(0, str(paths.pop("policy_dir")))
     policy = _load_policy(paths, offload=args.offload)
