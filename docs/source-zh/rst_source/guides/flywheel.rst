@@ -3,11 +3,11 @@
 采集轨迹与数据飞轮
 ========================
 
-RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并将其转化为 VLA 训练数据或工具回放评测用例。
+RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并将其转化为 VLA 训练数据或工具评测用例。
 
 使用 ``api``、``claude_code`` 或 ``codex`` 规划器时，开启 ``--record-trajectory`` 可记录视觉语言模型（VLM）的请求、回复、工具调用及其结果。在支持动作采集的环境中，还会记录视觉语言动作模型（VLA）的子任务指令、实际执行的动作及对应的观测。
 
-``rpent-flywheel`` 支持两类导出：一是将成功轨迹中的 VLA 样本导出为 LeRobot 数据集供 RLinf 微调，二是通过 ``rpent-flywheel tool-cases`` 导出工具失败案例与回归样本，交给 ``rpent-tool-eval`` 回放评测。
+``rpent-flywheel`` 支持两类导出：一是将成功轨迹中的 VLA 样本导出为 LeRobot 数据集供 RLinf 微调，二是通过 ``rpent-flywheel tool-cases`` 导出工具失败案例与回归样本，交给 ``rpent-tool-eval`` 评测。
 
 安装
 ----
@@ -233,11 +233,11 @@ RoboTwin VLA 微调结果
 导出并评测工具用例
 ------------------
 
-针对已采集的轨迹单独调试或回归评测动作原语时，先用 ``rpent-flywheel tool-cases`` 导出回放用例包，再用 ``rpent-tool-eval`` 在仿真环境中回放评测。该流程支持 LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 上的 ``move_to``。
+针对已采集的轨迹评测工具用例时，先用 ``rpent-flywheel tool-cases`` 导出用例包，再用 ``rpent-tool-eval`` 在仿真环境中评测。该流程目前仅支持 LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 上的 ``move_to`` 工具。
 
 ``rpent-flywheel tool-cases`` 仅依赖核心包，无需安装 ``lerobot``；``rpent-tool-eval`` 需在对应机器人的仿真环境中运行。
 
-从一个或多个运行目录导出 ``move_to`` 失败案例（可选抽样成功调用作回归检查）：
+从一个或多个运行目录导出 ``move_to`` 失败用例（可选同时抽样成功用例）：
 
 .. code-block:: bash
 
@@ -249,16 +249,29 @@ RoboTwin VLA 微调结果
 
 - ``--input-root``：轨迹目录或上级目录，可重复指定（配合 ``--pattern`` 过滤子目录）。
 - ``--robot``：只保留指定机器人的轨迹（输入目录包含多个机器人时必填）。
-- ``--good-sample``：从成功到达目标的 ``move_to`` 调用中抽样 ``regression_pass`` 回归用例的数量，默认 ``0``\ （配合 ``--seed`` 固定抽样结果）。
-- ``--output``：导出的回放用例包 JSON 路径。
+- ``--good-sample``：除失败用例外，额外从成功的 ``move_to`` 调用中随机抽样的数量，默认 ``0``\ （用 ``--seed`` 指定随机种子，确保多次导出抽到同一批用例）。
+- ``--output``：指定导出用例包的路径。
 
-导出程序会筛选结果为 ``not_reached``、``plan_failed``、``degenerate_orientation`` 或调用失败的 ``move_to`` 记录，跳过已取消和因环境结束而中止的调用。每条用例会截取最近一次重置到该调用之前实际执行的动作，并记录重建场景所需的环境参数。
+导出程序会筛选失败的 ``move_to`` 调用（包括 ``not_reached``、``plan_failed``、``degenerate_orientation`` 或调用异常），跳过已取消和因环境结束而中止的调用。为了让后续评测还原调用前的机械臂状态，每条用例都会保存对应的场景参数（如任务名和随机种子），以及本次调用前从最近一次环境重置以来执行过的动作序列。
 
-在仿真环境中回放评测导出的用例包：
+在仿真环境中评测导出的用例包：
 
 .. code-block:: bash
 
    rpent-tool-eval --cases /path/to/libero_move_to_cases.json \
      --output /path/to/libero_move_to_report.json
 
-``rpent-tool-eval`` 会从用例包自动识别工具名和机器人类型，按场景启动本地环境、回放前置动作并执行 ``move_to``，最终打印 JSON 摘要（指定 ``--output`` 时同时保存完整报告），包含成功率、失败分布、位置与姿态误差以及前置回放偏差（\ ``replay_before_error_m``\ ）。可在命令行直接附带评测参数（如 ``--no-progress``\ ）或机器人运行参数（如 ``--env-cuda-device``\ ）。多场景用例包需要按场景重启环境，RoboCasa365 需要按用例重启环境，均不支持 ``--env-endpoint``。
+``rpent-tool-eval`` 会从用例包自动识别工具名和机器人类型，按场景启动本地仿真环境，先重放每条用例的前置动作以还原状态，再执行 ``move_to``。运行结束后，终端会打印汇总 JSON（包含成功率、失败分布、位置与姿态误差以及前置动作复现偏差）；指定 ``--output`` 时，还会把包含每条用例明细的完整报告保存到该文件。
+
+.. dropdown:: 附加运行参数与外部环境限制
+
+   在 ``rpent-tool-eval`` 命令行中，除了评测选项（如 ``--no-progress`` 关闭进度条），还可以直接附带目标机器人的环境参数（如 ``--env-cuda-device`` 指定仿真器使用的 GPU，或 RoboTwin 的 ``--robotwin-assets-path``\ ）：
+
+   .. code-block:: bash
+
+      rpent-tool-eval --cases /path/to/libero_move_to_cases.json \
+        --env-cuda-device 0 \
+        --no-progress \
+        --output /path/to/libero_move_to_report.json
+
+   ``rpent-tool-eval`` 默认按需自动启停本地仿真环境。如果用例包包含多个不同场景，每切换一个场景都需要重启环境；RoboCasa365 为保证确定性，每条用例都需要重启环境。这两种情况无法复用固定的外部仿真服务，均不支持传入 ``--env-endpoint``。
