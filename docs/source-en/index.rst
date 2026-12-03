@@ -119,6 +119,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    RoboTwin <rst_source/simulators/robotwin>
    RoboDojo <rst_source/simulators/robodojo>
    RoboLab <rst_source/simulators/robolab>
+   VLABench <rst_source/simulators/vlabench>
    Embodied First Exam <rst_source/simulators/efe>
 
 .. toctree::

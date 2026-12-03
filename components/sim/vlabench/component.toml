@@ -1,0 +1,13 @@
+schema = 2
+name = "sim-vlabench"
+probe = "components.sim.vlabench"
+python = ">=3.10,<3.11"
+# VLABench is installed from its own checkout following the upstream
+# instructions. Its package root and external assets reach the environment
+# server through --vlabench-root and --asset-root, like the resource roots of
+# the XPolicyLab models, so they are not pip dependencies here.
+requires = []
+
+# env_server.py converts poses with scipy.spatial.transform.Rotation, and the
+# core runtime layer omits SciPy so lightweight environments stay small.
+dependencies = ["scipy"]
