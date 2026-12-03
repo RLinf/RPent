@@ -350,6 +350,137 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 
 探索正常结束且无智能体执行错误时，默认自动合并本地经验；使用 ``--no-auto-merge-memory`` 可将草稿和工作笔记保留在 inbox 中供手动审核。合并只更新本地文件，不会上传到 Hugging Face。随后用上面的评测命令指向同一个记忆目录即可。记忆使用方式见 :doc:`../guides/memory`，发布流程及完整目录结构见 :doc:`../development/memory`。
 
+.. _robodojo-experiment-reproduction:
+
+实验复现
+--------
+
+按下列配置运行 :doc:`RPent 排行榜 <../leaderboard/performance>` 上的 RoboDojo 仿真评测。XPolicyLab 记录 seed 1 下 1,700 个回合的原生成功判定和任务进度分。
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 74
+
+   * - 项目
+     - 配置或版本
+   * - 规划器与模型
+     - Codex 规划器，GPT-6.2 Astra，推理强度为 ``high``
+   * - 动作与感知
+     - ARX-X5 上使用 VPP2（冻结的 100k 权重）和 SAM3
+   * - 已发布的记忆库
+     - ``RLinf/RPent-memory``，提交 ``da70381c8b105a191d353acf9f5fcb095f89b5c8``
+   * - RoboDojo 基础提交
+     - ``RoboDojo-Benchmark/RoboDojo`` 的 ``main`` 分支，提交 ``f57e1633ffed59761bc8e568cfe7530c4b33381c``
+   * - RoboDojo 修正版本
+     - 复现使用 `RoboDojo PR #87 <https://github.com/RoboDojo-Benchmark/RoboDojo/pull/87>`_ 的 ``688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5`` 提交，它以上一行所列的提交为基础。
+   * - XPolicyLab 评测框架
+     - ``XPolicyLab`` 子模块来自 ``XPolicyLab/XPolicyLab`` 仓库，提交 ``5d0be1499634d3176258c8f2e31f5fe816497b0a``
+   * - RPent 评测入口
+     - `RPent PR #360 <https://github.com/RLinf/RPent/pull/360>`_ 的 ``442aeac55821f50410de422c3dc1d7e56fa0ba07`` 提交
+
+在本地 RPent 仓库切换到 PR #360 的评测版本：
+
+.. code-block:: bash
+
+   git fetch https://github.com/RLinf/RPent.git 442aeac55821f50410de422c3dc1d7e56fa0ba07
+   git switch --detach FETCH_HEAD
+
+使用表中的 RoboDojo 修正版本。按\ `固定版本的 XPolicyLab 指南 <https://github.com/RLinf/RPent/blob/442aeac55821f50410de422c3dc1d7e56fa0ba07/docs/source-zh/rst_source/simulators/robodojo.rst>`_\ 中的“通过 XPolicyLab 评测”一节安装评测依赖，并启动 VPP2 和 SAM3 服务。
+
+下载固定版本的记忆库。将 ``/path/to/RoboDojo`` 换成本地 RoboDojo 修正版本所在的目录。评测命令将 shell 变量 ``$ROBODOJO_ROOT`` 和 ``$ROBODOJO_MEMORY`` 分别传给 ``--runtime-root`` 和 ``--memory-dir``。
+
+.. code-block:: bash
+
+   hf download RLinf/RPent-memory --repo-type dataset \
+     --revision da70381c8b105a191d353acf9f5fcb095f89b5c8 \
+     --include 'robodojo/**' --local-dir ./robodojo-memory
+   export ROBODOJO_ROOT=/path/to/RoboDojo
+   export ROBODOJO_MEMORY="$PWD/robodojo-memory/robodojo"
+
+.. _robodojo-xpolicylab-depth:
+
+.. dropdown:: 开启深度和相机标定输出
+   :open:
+
+   运行 XPolicyLab 前，在 ``ROBODOJO_ROOT`` 中修改这两个配置文件。
+
+   - 在 ``env_cfg/arx_x5.yml`` 的 ``observation.vision`` 下，将 ``depth``、``intrinsic_matrix`` 和 ``extrinsic_matrix`` 设为 ``true``。保留 ``approximate_depth: false``。
+   - 在 ``env_cfg/camera/camera_config.yml`` 的 ``annotator`` 下，给 ``cam_head``、``cam_left_wrist`` 和 ``cam_right_wrist`` 各自设置 ``enabled: true``，并取消注释各自的 ``distance_to_image_plane_capture`` 配置块。三个配置块均保留 ``type: distance_to_image_plane`` 和 ``device: cpu``。
+
+按实际服务地址设置 ``--am-endpoint`` 和 ``--sam3-endpoint``。命令沿用上文的 VPP2 端口 9201，SAM3 使用 9200 端口。运行一个 ``stack_bowls`` 评测回合，验证配置：
+
+.. code-block:: bash
+
+   python -m robots.robodojo.xpolicylab \
+     --runtime-root "$ROBODOJO_ROOT" --task stack_bowls --seed 1 --layouts 0 \
+     --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
+     --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
+     --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
+
+打开 ``--output-dir`` 下的 ``manifest.json``，根据 ``result_dir`` 找到官方结果目录 ``$ROBODOJO_ROOT/eval_result/RoboDojo/<task>/RPent/arx_x5/<seed>_<output-name>/<run_id>/``。目录中的 ``_result.json`` 记录官方成功判定和任务进度分，三路相机录像也保存在这里。
+
+XPolicyLab 命令将每回合的规划器报告（``episodes/*/report.json``）和 ``result-check.json`` 写到 ``--output-dir``。上文“查看结果”中的标准 ``rpent`` 命令写入 ``result.json``。在 ``$ROBODOJO_ROOT`` 下运行 ``bash scripts/robodojo.sh summarize`` 可刷新官方汇总表。
+
+每个回合的规划上限为 10,000 轮和 4,800 秒。评测器使用各任务的原生动作步数上限。
+
+RoboDojo 共 42 个基础任务，本次排除 8 个开放任务（``Open``），剩 34 个。12 个泛化任务各评测标准和随机两个版本，合计 46 个任务变体。标准泛化（``Gen-Standard``）和随机泛化（``Gen-Random``）每个变体使用 25 个布局（0–24）。精细操作（``Precision``）、记忆（``Memory``）和长程任务（``Long-Horizon``）分别有 8、6、8 个任务，每个任务使用 50 个布局（默认 0–49）。
+
+验证单回合后，用固定版本指南中的批量命令评测泛化、精细操作、记忆和长程任务。沿用单回合的记忆目录、服务地址、模型、推理强度和超时设置，按下文规则选取回合并汇总结果。
+
+排行榜的成功率来自评测器的原生成功判定。下表为同一批回合的平均进度分，范围为 0–100。两项指标的泛化成绩均合并标准和随机回合，总体成绩均对四个维度等权平均。
+
+.. list-table::
+   :header-rows: 1
+
+   * - 评测分项
+     - 回合数
+     - 平均进度分
+   * - 总体
+     - 1,700
+     - 79.83
+   * - 泛化
+     - 600
+     - 73.22
+   * - 标准泛化
+     - 300
+     - 82.88
+   * - 随机泛化
+     - 300
+     - 63.55
+   * - 精细操作
+     - 400
+     - 79.44
+   * - 记忆
+     - 300
+     - 93.05
+   * - 长程任务
+     - 400
+     - 73.61
+
+.. dropdown:: 回合选取规则
+
+   首次运行失败且未产生原生结果时重试一次。每组任务变体、seed 和布局只计入最终采用的一个回合。基础设施错误导致重试后仍无原生结果时，按顺序采用下一个已发布的备用布局。入榜的 1,700 个回合中，1,236 个回合成功，464 个回合失败，规划超时和基础设施错误均为 0。
+
+   本批次 ``deposit_coin`` 的布局 4、10、23 在初始化时未通过 RoboDojo 的布局稳定性检查，触发了 ``UnStableError`` 异常。重试后仍未产生原生结果，采用备用布局 50、51、52 补足 50 个评测布局。固定版本的评测入口默认只接受 0–49。补跑前，在 ``$ROBODOJO_ROOT/task/RoboDojo/config/_task.yml`` 已有的 ``tasks`` 下临时添加以下配置。
+
+   .. code-block:: yaml
+
+      deposit_coin:
+        eval_nums: 53
+
+   沿用单回合示例的服务地址，将 ``layout`` 依次设为 50、51、52，逐个运行 seed 1 的已发布备用布局。每次仅运行指定布局。
+
+   .. code-block:: bash
+
+      layout=50
+      python -m robots.robodojo.xpolicylab \
+        --runtime-root "$ROBODOJO_ROOT" --task deposit_coin --seed 1 --layouts "$layout" \
+        --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
+        --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
+        --reasoning-effort high --timeout 4800 --output-dir "./runs/deposit-coin-s1-l$layout"
+
+   失败的布局编号可能随环境变化。如果某个布局（包括备用布局）重试后仍未产生原生结果，从 seed 1 已发布的布局（0–59）中按编号选用下一个尚未使用的布局。将 ``eval_nums`` 设为至少比所选最大布局编号大 1。补跑结束后恢复原配置。
+
 常用参数
 --------
 
