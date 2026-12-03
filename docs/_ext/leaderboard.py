@@ -16,7 +16,9 @@
 
 import json
 import math
+import re
 import unicodedata
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from docutils import nodes
@@ -27,6 +29,7 @@ from sphinx.util.docutils import SphinxDirective
 from sphinx.util.osutil import relative_uri
 
 ASSETS = Path(__file__).resolve().parents[1] / "_static" / "leaderboard"
+RATE_PATTERN = re.compile(r"\d{1,3}\.\d{2}")
 TEMPLATES = Environment(
     loader=FileSystemLoader(Path(__file__).parent / "templates"), autoescape=True
 )
@@ -142,6 +145,65 @@ def load_data(path: Path = ASSETS / "results.json") -> dict:
                 raise ExtensionError(
                     f"Leaderboard: unknown derived result in {record_id}"
                 )
+            if collection is data["results"]:
+                if "rate" not in record:
+                    raise ExtensionError(f"Leaderboard: missing rate in {record_id}")
+                rate = record["rate"]
+                if rate is not None and (
+                    not isinstance(rate, str) or RATE_PATTERN.fullmatch(rate) is None
+                ):
+                    raise ExtensionError(f"Leaderboard: invalid rate in {record_id}")
+                for count_key in (
+                    "successes",
+                    "episodes",
+                    "task_failures",
+                    "episode_timeouts",
+                ):
+                    count_value = record.get(count_key)
+                    if count_value is not None and (
+                        not isinstance(count_value, int)
+                        or isinstance(count_value, bool)
+                        or count_value < 0
+                    ):
+                        raise ExtensionError(
+                            f"Leaderboard: invalid {count_key} in {record_id}"
+                        )
+                successes = record.get("successes")
+                episodes = record.get("episodes")
+                if successes is not None and episodes is not None:
+                    if successes > episodes:
+                        raise ExtensionError(
+                            f"Leaderboard: successes exceed episodes in {record_id}"
+                        )
+                    task_failures = record.get("task_failures")
+                    episode_timeouts = record.get("episode_timeouts")
+                    if (
+                        task_failures is not None
+                        and episode_timeouts is not None
+                        and successes + task_failures + episode_timeouts != episodes
+                    ):
+                        raise ExtensionError(
+                            "Leaderboard: outcome counts do not sum to episodes "
+                            f"in {record_id}"
+                        )
+                    # RoboCasa Overall is task-weighted, so its rate is not successes / episodes.
+                    if (
+                        rate is not None
+                        and episodes > 0
+                        and not record.get("successes_estimated")
+                        and record.get("status") != "derived"
+                        and record["view_id"] != "robocasa"
+                    ):
+                        expected_rate = str(
+                            (Decimal(successes) * 100 / Decimal(episodes)).quantize(
+                                Decimal("0.01"), rounding=ROUND_HALF_UP
+                            )
+                        )
+                        if rate != expected_rate:
+                            raise ExtensionError(
+                                f"Leaderboard: rate {rate} != expected "
+                                f"{expected_rate} in {record_id}"
+                            )
     return data
 
 
