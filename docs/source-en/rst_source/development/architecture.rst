@@ -68,12 +68,13 @@ order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``com
 
 - Core ``rpent/`` discovers components dynamically and never imports concrete
   robots, simulators, models, or tools statically; the only exceptions are the
-  CLI entry shims in ``CORE_TOOL_ENTRY_POINTS`` (``rpent/cli/flywheel.py`` and
-  ``rpent/cli/tool_eval.py``), which dispatch to ``components/tools/``.
-- ``components/sim/`` imports only ``rpent/``; ``components/models/`` imports
-  only ``rpent/`` and ``components/sim/``; ``components/tools/`` imports only
-  ``rpent/``, model clients under ``components/models/``, and shared tool
-  modules listed in ``SHARED_TOOL_MODULES`` (``components/tools/evaluation.py``).
+  CLI entry shims ``rpent/cli/flywheel.py`` and ``rpent/cli/tool_eval.py``,
+  which dispatch to ``components/tools/``.
+- ``components/sim/`` imports only ``rpent/``.
+- ``components/models/`` imports only ``rpent/`` and ``components/sim/``.
+- ``components/tools/`` imports only ``rpent/``, model clients under
+  ``components/models/``, and the shared evaluation base
+  ``components/tools/evaluation.py``.
 - Other sibling imports across simulators, models, or tools are forbidden;
   cross-robot imports require an explicit ``imports`` entry in
   ``component.toml``.

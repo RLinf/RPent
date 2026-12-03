@@ -261,7 +261,7 @@ RoboTwin VLA 微调结果
    rpent-tool-eval --cases /path/to/libero_move_to_cases.json \
      --output /path/to/libero_move_to_report.json
 
-``rpent-tool-eval`` 会从用例包自动识别工具名和机器人类型，按场景启动本地仿真环境，先重放每条用例的前置动作以还原状态，再执行 ``move_to``。运行结束后，终端会打印汇总 JSON（包含成功率、失败分布、位置与姿态误差以及前置动作复现偏差）；指定 ``--output`` 时，还会把包含每条用例明细的完整报告保存到该文件。
+``rpent-tool-eval`` 会从用例包自动识别工具名和机器人类型，按轨迹启动本地仿真环境，先重放每条用例的前置动作以还原状态，再执行 ``move_to``。运行结束后，终端会打印汇总 JSON（包含成功率、失败分布、位置与姿态误差以及前置动作复现偏差）；指定 ``--output`` 时，还会把包含每条用例明细的完整报告保存到该文件。
 
 .. dropdown:: 附加运行参数与外部环境限制
 
@@ -274,4 +274,4 @@ RoboTwin VLA 微调结果
         --no-progress \
         --output /path/to/libero_move_to_report.json
 
-   ``rpent-tool-eval`` 默认按需自动启停本地仿真环境。如果用例包包含多个不同场景，每切换一个场景都需要重启环境；RoboCasa365 为保证确定性，每条用例都需要重启环境。这两种情况无法复用固定的外部仿真服务，均不支持传入 ``--env-endpoint``。
+   ``rpent-tool-eval`` 默认按需自动启停本地仿真环境。如果用例包包含多条轨迹，每切换一条轨迹都需要重启环境；RoboCasa365 为保证确定性，每条用例都需要重启环境。这两种情况无法复用固定的外部仿真服务，均不支持传入 ``--env-endpoint``。
