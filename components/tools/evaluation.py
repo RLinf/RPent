@@ -34,6 +34,10 @@ CaseT = TypeVar("CaseT", bound="EvalCase")
 OutputT = TypeVar("OutputT")
 
 
+class EvalInfrastructureError(RuntimeError):
+    """Fatal environment or runtime setup error that aborts evaluation."""
+
+
 @dataclass(frozen=True)
 class EvalCase:
     """Base evaluation case shared by tool evaluators."""
@@ -139,6 +143,18 @@ def _format_duration(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+def _failure_summary(result: CaseResult) -> str:
+    """Format a failure reason, appending the error line for exception failures."""
+    reason = result.failure_reason or "unknown"
+    if reason.startswith("exception:"):
+        detail = result.details.get("error")
+        if detail:
+            first_line = str(detail).splitlines()[0].strip()
+            if first_line:
+                return f"{reason}: {first_line}"
+    return reason
+
+
 class _EvalProgress:
     """Zero-dependency progress renderer on ``stderr`` (TTY bar or log lines)."""
 
@@ -201,7 +217,7 @@ class _EvalProgress:
         if self._is_tty:
             if not result.success:
                 clear = " " * self._last_len
-                reason = result.failure_reason or "unknown"
+                reason = _failure_summary(result)
                 self._stream.write(
                     f"\r{clear}\r  FAIL {result.case_id} ({reason}, {result.elapsed_s:.1f}s)\n"
                 )
@@ -211,9 +227,7 @@ class _EvalProgress:
             )
             self._render_bar(suffix)
             return
-        status = (
-            "PASS" if result.success else f"FAIL:{result.failure_reason or 'unknown'}"
-        )
+        status = "PASS" if result.success else f"FAIL:{_failure_summary(result)}"
         elapsed = time.perf_counter() - self._started
         remaining = self._total - self._completed
         eta_part = (
@@ -284,6 +298,8 @@ class ToolEvaluator(ABC, Generic[CaseT, OutputT]):
                         elapsed_s=round(time.perf_counter() - started, 4),
                         tags=result.tags or dict(case.tags),
                     )
+                except EvalInfrastructureError:
+                    raise
                 except Exception as exc:
                     result = CaseResult(
                         case_id=case.case_id,

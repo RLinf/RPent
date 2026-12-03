@@ -96,6 +96,7 @@ def test_tool_evaluator_aggregates_metrics_tags_exceptions_and_saves(
     assert len(json.loads(out.read_text(encoding="utf-8"))["cases"]) == 3
     err_log = capsys.readouterr().err
     assert "ok_1 PASS" in err_log and "fail_1 FAIL:too_large" in err_log
+    assert "boom FAIL:exception:RuntimeError: boom" in err_log
 
     class _FakeTTY(io.StringIO):
         def isatty(self) -> bool:
@@ -608,3 +609,123 @@ def test_eval_cli_replay_bundle_infers_robot_and_manages_daemons(
                 "http://127.0.0.1:9999",
             ]
         )
+
+
+def test_eval_cli_aborts_on_env_startup_failure_and_cleans_up_daemons(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    same_ep = tmp_path / "same_ep.json"
+    same_ep.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "tool_name": "move_to",
+                "robot": "libero",
+                "episodes": {
+                    "ep_1": {
+                        "recipe_tag": "goal_t0",
+                        "env_config": {"suite": "libero_goal", "task": 0, "seed": 0},
+                        "actions": [],
+                    }
+                },
+                "cases": [
+                    {
+                        "case_id": "c1",
+                        "episode_id": "ep_1",
+                        "tool_args": {"xyz": [0.05, 0.0, 0.5]},
+                    },
+                    {
+                        "case_id": "c2",
+                        "episode_id": "ep_1",
+                        "tool_args": {"xyz": [0.0, 0.05, 0.5]},
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    real_spec = get_robot_spec("libero")
+    attempts = 0
+
+    def _always_fail(args, log_dir, sink, components):
+        nonlocal attempts
+        attempts += 1
+        raise RuntimeError("missing simulator assets")
+
+    monkeypatch.setattr(
+        "rpent.robots.get_robot_spec",
+        lambda name: replace(real_spec, init_runtime=_always_fail),
+    )
+    out_path = tmp_path / "aborted.json"
+    rc = eval_main(["--cases", str(same_ep), "--output", str(out_path)])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert attempts == 1
+    assert (
+        "failed to start libero env (goal_t0): missing simulator assets" in captured.err
+    )
+    assert captured.out == ""
+    assert not out_path.exists()
+
+    # Failure on episode 2 must still close/stop episode 1's owned resources.
+    two_ep = tmp_path / "two_ep.json"
+    two_ep.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "tool_name": "move_to",
+                "robot": "libero",
+                "episodes": {
+                    "ep_1": {
+                        "recipe_tag": "ep1",
+                        "env_config": {"suite": "libero_goal", "task": 0, "seed": 0},
+                        "actions": [],
+                    },
+                    "ep_2": {
+                        "recipe_tag": "ep2",
+                        "env_config": {"suite": "libero_goal", "task": 1, "seed": 0},
+                        "actions": [],
+                    },
+                },
+                "cases": [
+                    {
+                        "case_id": "c1",
+                        "episode_id": "ep_1",
+                        "tool_args": {"xyz": [0.05, 0.0, 0.5]},
+                    },
+                    {
+                        "case_id": "c2",
+                        "episode_id": "ep_2",
+                        "tool_args": {"xyz": [0.05, 0.0, 0.5]},
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    events: list[str] = []
+
+    class _Daemon:
+        def stop(self) -> None:
+            events.append("stop:ep1")
+
+    class _Env(_FakeLiberoEnv):
+        def close(self) -> None:
+            events.append("close:ep1")
+
+    def _fail_second(args, log_dir, sink, components):
+        if args.task == 1:
+            raise RuntimeError("gpu oom")
+        return [_Daemon()], {"env": _Env()}
+
+    monkeypatch.setattr(
+        "rpent.robots.get_robot_spec",
+        lambda name: replace(real_spec, init_runtime=_fail_second),
+    )
+    rc2 = eval_main(["--cases", str(two_ep), "--no-progress"])
+    assert rc2 == 1
+    assert events == ["close:ep1", "stop:ep1"]
+    assert "failed to start libero env (ep2): gpu oom" in capsys.readouterr().err

@@ -29,7 +29,12 @@ from typing import Any, cast
 
 import numpy as np
 
-from components.tools.evaluation import CaseResult, EvalCase, ToolEvaluator
+from components.tools.evaluation import (
+    CaseResult,
+    EvalCase,
+    EvalInfrastructureError,
+    ToolEvaluator,
+)
 from components.tools.move_to import (
     MoveOutcome,
     MoveRequest,
@@ -552,12 +557,17 @@ def main(
                 )
                 sys.stderr.flush()
             env_started = time.perf_counter()
-            ep_daemons, runtime_kwargs = robot_spec.init_runtime(
-                ep_args,
-                ep_log_dir,
-                NullDashboardEventSink(),
-                {"env"},
-            )
+            try:
+                ep_daemons, runtime_kwargs = robot_spec.init_runtime(
+                    ep_args,
+                    ep_log_dir,
+                    NullDashboardEventSink(),
+                    {"env"},
+                )
+            except Exception as exc:
+                raise EvalInfrastructureError(
+                    f"failed to start {robot_name} env ({ep_tag}): {exc}"
+                ) from exc
             daemons.extend(ep_daemons)
             if show_progress:
                 sys.stderr.write(
@@ -579,9 +589,13 @@ def main(
             switch_episode_fn=_switch_episode,
             robot_name=robot_name,
         )
-        report = evaluator.evaluate(
-            bundle.cases, output_path=args.output, progress=show_progress
-        )
+        try:
+            report = evaluator.evaluate(
+                bundle.cases, output_path=args.output, progress=show_progress
+            )
+        except EvalInfrastructureError as exc:
+            print(f"rpent-tool-eval: {exc}", file=sys.stderr)
+            return 1
         summary = {
             "tool": report.tool_name,
             "robot": robot_name,

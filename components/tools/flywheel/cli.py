@@ -112,7 +112,11 @@ def _run_tool_cases(argv: Sequence[str]) -> int:
         )
         return 2
     module = importlib.import_module(module_name)
-    return int(module.main(rest, prog=f"rpent-flywheel tool-cases {tool}"))
+    try:
+        return int(module.main(rest, prog=f"rpent-flywheel tool-cases {tool}"))
+    except (OSError, ValueError) as exc:
+        logger.error("%s", exc)
+        return 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
