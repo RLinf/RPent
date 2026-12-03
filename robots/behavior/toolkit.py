@@ -88,41 +88,31 @@ class BehaviorToolkit(Toolkit):
         self, *, command: dict[str, Any], result: dict[str, Any], elapsed_s: float
     ) -> ToolResult:
         """Record the tool receipt and attach only a confirmed observation."""
-        error = result.get("error")
-        if isinstance(error, dict) and error.get("code") in (
-            "episode_ended",
-            "unsupported_state",
-        ):
-            result = {**result, "requested_actions": 0, "executed_actions": 0}
         executed = result.get("executed_actions")
-        unknown = self._env.execution_unknown
-        if executed == 0 or (error is not None and (executed is None or unknown)):
-            previous = self.state.get(-1)
-            known_stop = executed == 0 and not unknown
-            observation_step = (
-                (previous.result or {}).get("observation_step", previous.step_idx)
-                if known_stop
-                else None
-            )
-            data = {
+        if result.get("error") is not None or executed == 0:
+            unknown = self._env.execution_unknown
+            result = {
                 "requested_actions": None,
                 "executed_actions": None,
                 **result,
                 "execution_unknown": unknown,
-                "observation_step": observation_step,
             }
-            with self.state.record_step(
-                state=previous.state if known_stop else {},
-                terminated=self._env.terminated,
-                truncated=self._env.truncated,
-                command=command,
-                result=data,
-                elapsed_s=elapsed_s,
-            ) as step:
-                return ToolResult(data={**data, "step": step})
-        # Even a failed second phase can leave a confirmed new arm observation.
-        if error is not None:
-            result = {**result, "execution_unknown": False}
+            if executed in (0, None) or unknown:
+                previous = self.state.get(-1) if executed == 0 and not unknown else None
+                result["observation_step"] = (
+                    (previous.result or {}).get("observation_step", previous.step_idx)
+                    if previous
+                    else None
+                )
+                with self.state.record_step(
+                    state=previous.state if previous else {},
+                    terminated=self._env.terminated,
+                    truncated=self._env.truncated,
+                    command=command,
+                    result=result,
+                    elapsed_s=elapsed_s,
+                ) as step:
+                    return ToolResult(data={**result, "step": step})
         if command["action"] == "refresh_observation":
             self._env.last_obs, _ = self._env.get_scene_state()
         record = dump_state(

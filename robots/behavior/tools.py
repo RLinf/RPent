@@ -22,8 +22,8 @@ from typing import Any, Literal
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from robots.behavior.env_client import EEF_XYZ, BehaviorEnvClient
-from robots.behavior.primitives import solve_tcp_ik, tcp_pose_world
+from robots.behavior.env_client import EEF_XYZ, FINGER_POS, BehaviorEnvClient
+from robots.behavior.primitives import pose_in_world, solve_tcp_ik, tcp_pose_world
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.mcp_tools import cap_result_text
@@ -42,11 +42,28 @@ class _SceneToolResult(ToolResult):
 
 def _world_pose(pose, base):
     """Compose two xyz/xyzw poses."""
-    frame = Rotation.from_quat(base[3:])
-    xyz = np.asarray(base[:3]) + frame.apply(pose[:3])
-    return (
-        np.r_[xyz, (frame * Rotation.from_quat(pose[3:])).as_quat()].round(7).tolist()
-    )
+    xyz, rotation = pose_in_world(pose, base)
+    return np.r_[xyz, rotation.as_quat()].round(7).tolist()
+
+
+def _hand_observations(state, base):
+    """Report both hands in the same scene frame for capture and live queries."""
+    hands = {}
+    for arm, xyz_slice in EEF_XYZ.items():
+        start = xyz_slice.start
+        hand = {
+            "pose": state[start : start + 7].tolist(),
+            "finger_positions_m": state[FINGER_POS[arm]].tolist(),
+        }
+        if base is not None:
+            xyz, rotation = pose_in_world(hand["pose"], base)
+            hand.update(
+                xyz_world=xyz.tolist(),
+                tcp_world=xyz.tolist() + rotation.as_quat().tolist(),
+                rpy_world_deg=rotation.as_euler("xyz", degrees=True).tolist(),
+            )
+        hands[arm] = hand
+    return hands
 
 
 def _lift_evidence(env, command, name):
@@ -69,33 +86,26 @@ def _lift_evidence(env, command, name):
             return {**evidence, "reason": "unavailable R1Pro hand observation"}
         tcp, rotation = tcp_pose_world(state, arm, base)
         xyz = np.array(_world_pose(obj["pose"], base)[:3])
-        finger = 24 if arm == "left" else 49
-        samples.append(
-            (
-                scene["scene_step"],
-                xyz,
-                tcp,
-                rotation.inv().apply(xyz - tcp),
-                state[finger : finger + 2].tolist(),
-            )
-        )
-    before, after = samples
-    if before[0] >= after[0]:
+        relative = rotation.inv().apply(xyz - tcp)
+        fingers = state[FINGER_POS[arm]].tolist()
+        samples.append((scene["scene_step"], xyz[2], tcp[2], relative, fingers))
+    steps, obj_z, tcp_z, offsets, fingers = zip(*samples, strict=True)
+    if steps[0] >= steps[1]:
         return {**evidence, "reason": "requires two distinct scene steps"}
-    obj_dz = float(after[1][2] - before[1][2])
-    tcp_dz = float(after[2][2] - before[2][2])
-    drift = float(np.linalg.norm(after[3] - before[3]))
+    obj_dz = float(obj_z[1] - obj_z[0])
+    tcp_dz = float(tcp_z[1] - tcp_z[0])
+    drift = float(np.linalg.norm(offsets[1] - offsets[0]))
     evidence.update(
-        scene_steps=[before[0], after[0]],
+        scene_steps=list(steps),
         object_dz_world_m=obj_dz,
         tcp_dz_world_m=tcp_dz,
         tcp_relative_drift_m=drift,
-        finger_positions_before_m=before[4],
-        finger_positions_after_m=after[4],
+        finger_positions_before_m=fingers[0],
+        finger_positions_after_m=fingers[1],
     )
     if tcp_dz < 0.02:
         return {**evidence, "reason": "measured TCP rise below 0.02 m"}
-    close_to_tcp = max(np.linalg.norm(s[3]) for s in samples) <= 0.085
+    close_to_tcp = np.linalg.norm(offsets, axis=1).max() <= 0.085
     if not (close_to_tcp and obj_dz >= 0.015 and drift <= 0.012):
         return {**evidence, "status": "did_not_follow_lift"}
     # Public +1 close maps to native -1; retain the confirmed controls on both
@@ -108,14 +118,12 @@ def _lift_evidence(env, command, name):
     evidence["native_gripper_controls_before_after"] = controls
     if not all(v is not None and np.isfinite(v) and v <= -0.95 for v in controls):
         return {**evidence, "reason": "close command unconfirmed during lift"}
-    apertures = np.asarray([before[4], after[4]])
-    if not np.isfinite(apertures).all() or np.any(apertures.sum(axis=1) >= 0.096):
+    if any(sum(pair) >= 0.096 for pair in fingers):
         return {
             **evidence,
             "reason": "open fingers or unavailable aperture during lift",
         }
-    evidence["status"] = "followed_lift"
-    return evidence
+    return {**evidence, "status": "followed_lift"}
 
 
 def _can_grasps(scene, state, name, arm):
@@ -127,11 +135,7 @@ def _can_grasps(scene, state, name, arm):
         "scene_step": scene["scene_step"],
         "status": "unavailable",
     }
-    if (
-        obj["category"] != "can_of_soda"
-        or obb is None
-        or "base_pose_world" not in scene
-    ):
+    if obb is None or scene.get("base_pose_world") is None:
         return {
             **result,
             "reason": "requires an identified soda can, world OBB and base pose",
@@ -189,33 +193,30 @@ def _can_grasps(scene, state, name, arm):
         for direction in (-up, horizontal, -horizontal):
             approach_distance = float(abs(axes.T @ direction) @ size) / 2 + 0.045
             pre = goal - direction * approach_distance
+            axes_tcp = np.column_stack((np.cross(jaw, direction), jaw, direction))
+            extent = abs(axes_tcp) @ half
+            shift = axes_tcp @ middle
+            low = np.minimum(goal, pre) + shift - extent
+            high = np.maximum(goal, pre) + shift + extent
+            overlap = np.all(low <= highs, axis=1) & np.all(high >= lows, axis=1)
+            if overlap.any():
+                blockers.update(names[i] for i in np.flatnonzero(overlap))
+                rejected["obstacle"] += len(wrists)
+                continue
+            # The two wrist rotations have the same contacts and open-hand envelope.
+            rotations = [
+                Rotation.from_matrix(axes_tcp * flip)
+                for flip in ([1, 1, 1], [-1, -1, 1])
+            ]
             for side, (tcp, wrist_rot) in wrists.items():
-                # Both signs of the jaw axis yield the same opposing contacts.
-                rotations = [
-                    Rotation.from_matrix(
-                        np.column_stack(
-                            (np.cross(sign * jaw, direction), sign * jaw, direction)
-                        )
-                    )
-                    for sign in (1, -1)
-                ]
-                rotations.sort(key=lambda r: (wrist_rot.inv() * r).magnitude())
-                # Open-hand bounds are symmetric in TCP X/Y under a jaw flip.
-                rot = rotations[0]
-                extent = abs(rot.as_matrix()) @ half
-                shift = rot.apply(middle)
-                low = np.minimum(goal, pre) + shift - extent
-                high = np.maximum(goal, pre) + shift + extent
-                overlap = np.all(low <= highs, axis=1) & np.all(high >= lows, axis=1)
-                if overlap.any():
-                    blockers.update(names[i] for i in np.flatnonzero(overlap))
-                    rejected["obstacle"] += 1
-                    continue
+                preferred = sorted(
+                    rotations, key=lambda rot: (wrist_rot.inv() * rot).magnitude()
+                )
                 cost = (
                     np.linalg.norm(pre - tcp)
-                    + 0.035 * (wrist_rot.inv() * rot).magnitude()
+                    + 0.035 * (wrist_rot.inv() * preferred[0]).magnitude()
                 )
-                proposals.append((cost, side, pre, rotations, width, direction))
+                proposals.append((cost, side, pre, preferred, width, direction))
     accepted_directions = set()
     for _, side, pre, rotations, width, direction in sorted(
         proposals, key=lambda row: row[0]
@@ -300,12 +301,9 @@ def dump_state(
         summary["task_objects"] = scene.get("task_objects")
     base = scene.get("base_pose_world")
     if base is not None and scene_obs["states"].shape[-1] == 61:
-        summary["tcp_world"] = {}
-        summary["rpy_world_deg"] = {}
-        for arm in EEF_XYZ:
-            xyz, rot = tcp_pose_world(scene_obs["states"][0], arm, base)
-            summary["tcp_world"][arm] = [*xyz.tolist(), *rot.as_quat().tolist()]
-            summary["rpy_world_deg"][arm] = rot.as_euler("xyz", degrees=True).tolist()
+        hands = _hand_observations(scene_obs["states"][0], base)
+        for key in ("tcp_world", "rpy_world_deg"):
+            summary[key] = {arm: hand[key] for arm, hand in hands.items()}
     if evidence := _lift_evidence(env, command or {}, env.queried_object):
         summary["lift_evidence"] = evidence
     artifacts = (
@@ -339,14 +337,20 @@ def _object_progress(views: list[dict], name: str) -> dict:
         frames = np.asarray(poses)
         return Rotation.from_quat(frames[:, 3:]).inv().apply(xyz - frames[:, :3])
 
-    # A fixed floor removes apparent motion from a translating or turning base.
-    # Without a floor, vertical displacement still supplies evidence on a planar base.
-    floor = next(
-        (k for k, o in views[0]["objects"].items() if o["category"] == "floors"), None
-    )
-    location = xyz[:, 2:3]
-    if floor and all(floor in v["objects"] for v in views):
-        location = offsets([v["objects"][floor]["pose"] for v in views])
+    if all(v.get("base_pose_world") is not None for v in views):
+        bases = np.array([v["base_pose_world"] for v in views])
+        location = Rotation.from_quat(bases[:, 3:]).apply(xyz) + bases[:, :3]
+    else:
+        # Older servers supplied only base-frame objects. A floor anchors that history.
+        floor = next(
+            (k for k, o in views[0]["objects"].items() if o["category"] == "floors"),
+            None,
+        )
+        location = (
+            offsets([v["objects"][floor]["pose"] for v in views])
+            if all(floor in v["objects"] for v in views)
+            else xyz[:, 2:3]
+        )
     moved = np.max(np.linalg.norm(location - location[0], axis=1)) > 0.02
     following = []
     distances = {}
@@ -475,87 +479,82 @@ def view_env_state(
             }
         )
     objects = scene["objects"]
-    matches = {
-        k: v
-        for k, v in objects.items()
+    base = scene.get("base_pose_world")
+    proprio = obs["states"][0]
+    record = state.latest_record() if isinstance(state, EnvState) else None
+    data = {"scene_step": scene["scene_step"]}
+    if object_name is not None:
+        if object_name not in objects:
+            return ToolResult(
+                data={
+                    **data,
+                    "error": "Unknown object_name.",
+                    "object_name": object_name,
+                    "task_objects": scene.get("task_objects"),
+                }
+            )
+        obj = objects[object_name]
+        matches = {object_name: obj}
+        env.queried_object = object_name
+        data["object_name"] = object_name
+        # Keep executable candidate arguments ahead of verbose scene geometry.
+        if obj["category"] == "can_of_soda" and proprio.shape == (61,):
+            data["grasp_candidates"] = _can_grasps(scene, proprio, object_name, arm)
         if (
-            k == object_name
-            if object_name is not None
-            else not category or v["category"] == category
-        )
-    }
-    scene = {**scene, "objects": matches}
-    if object_name is not None and not matches:
-        return ToolResult(
-            data={
-                "error": "Unknown object_name.",
-                "object_name": object_name,
-                "scene_step": scene["scene_step"],
-                "task_objects": scene.get("task_objects"),
-            }
-        )
+            record
+            and record.state.get("scene_step") == data["scene_step"]
+            and ((record.result or {}).get("executed_actions") or 0) > 0
+        ):
+            evidence = record.state.get("lift_evidence")
+            if not evidence or evidence["object_name"] != object_name:
+                evidence = _lift_evidence(env, record.command or {}, object_name)
+            if evidence:
+                data["lift_evidence"] = evidence
+    else:
+        matches = {
+            k: v
+            for k, v in objects.items()
+            if not category or v["category"] == category
+        }
+        if category and not matches:
+            data["available_categories"] = sorted(
+                {v["category"] for v in objects.values()}
+            )
+
+    data.update(
+        scene,
+        objects=matches,
+        task=obs["task_descriptions"][0],
+        last_action_status={"terminated": env.terminated, "truncated": env.truncated},
+    )
     if object_name and "task_objects" in scene:
-        scene["task_objects"] = [
+        data["task_objects"] = [
             item for item in scene["task_objects"] if item["object_name"] == object_name
         ]
-    if category and not matches:
-        scene["available_categories"] = sorted(
-            {v["category"] for v in objects.values()}
-        )
-    base = scene.get("base_pose_world")
     if base is not None:
-        scene["objects"] = {
-            k: {
-                "pose_world": _world_pose(v["pose"], base),
-                **{k: value for k, value in v.items() if k != "collision_aabbs_world"},
-                "parts": {
-                    part: {
-                        "pose_world": _world_pose(part_data["pose"], base),
-                        **part_data,
-                    }
-                    for part, part_data in v.get("parts", {}).items()
-                },
+        data["objects"] = {}
+        for name, obj in matches.items():
+            entry = {"pose_world": _world_pose(obj["pose"], base), **obj}
+            entry.pop("collision_aabbs_world", None)
+            entry["parts"] = {
+                key: {"pose_world": _world_pose(part["pose"], base), **part}
+                for key, part in obj.get("parts", {}).items()
             }
-            for k, v in matches.items()
-        }
-    proprio = obs["states"][0]
-    data = {
-        **scene,
-        "task": obs["task_descriptions"][0],
-        "last_action_status": {
-            "terminated": env.terminated,
-            "truncated": env.truncated,
-        },
-        "pose_format": (
-            "pose_world (objects/parts) and tcp_world (hands): world [x_m,y_m,z_m,qx,qy,qz,qw]. "
-            "move_to uses xyz_world and fixed-axis rpy_world_deg. Legacy pose is in robot-base coordinates."
-            if base is not None
-            else "World frame unavailable; legacy pose is robot-base [x_m,y_m,z_m,qx,qy,qz,qw]."
-        ),
-    }
-    if isinstance(state, EnvState) and (record := state.latest_record()) is not None:
+            data["objects"][name] = entry
+    data["pose_format"] = (
+        "pose_world (objects/parts) and tcp_world (hands): world [x_m,y_m,z_m,qx,qy,qz,qw]. "
+        "move_to uses xyz_world and fixed-axis rpy_world_deg. Legacy pose is in robot-base coordinates."
+        if base is not None
+        else "World frame unavailable; legacy pose is robot-base [x_m,y_m,z_m,qx,qy,qz,qw]."
+    )
+    if record:
         data["recorded_image_step"] = (record.result or {}).get(
             "observation_step", record.step_idx
         )
     if proprio.shape == (61,):
-        data["hands"] = {
-            arm: {
-                "pose": proprio[start : start + 7].tolist(),
-                "finger_positions_m": proprio[start + 7 : start + 9].tolist(),
-            }
-            for arm, start in (("left", 17), ("right", 42))
-        }
-        if base is not None:
-            for side, hand in data["hands"].items():
-                xyz, rot = tcp_pose_world(proprio, side, base)
-                hand["tcp_world"] = [*xyz.tolist(), *rot.as_quat().tolist()]
-                hand["xyz_world"] = xyz.tolist()
-                hand["rpy_world_deg"] = rot.as_euler("xyz", degrees=True).tolist()
-        step = scene["scene_step"]
+        data["hands"] = _hand_observations(proprio, base)
         views = env.scene_views
-        views.setdefault(
-            step, {"scene_step": step, "objects": objects, "hands": data["hands"]}
-        )
+        views.setdefault(scene["scene_step"], {**scene, "hands": data["hands"]})
         for old in sorted(views)[:-3]:
             views.pop(old, None)
         if category or object_name:
@@ -563,21 +562,4 @@ def view_env_state(
             data["progress"] = {
                 name: _object_progress(recent, name) for name in matches
             }
-    if object_name:
-        env.queried_object = object_name
-        if matches[object_name]["category"] == "can_of_soda" and proprio.shape == (61,):
-            data["grasp_candidates"] = _can_grasps(
-                {**scene, "objects": objects}, proprio, object_name, arm
-            )
-        if isinstance(state, EnvState) and (latest := state.latest_record()):
-            if (
-                (latest.result or {}).get("executed_actions") or 0
-            ) > 0 and latest.state.get("scene_step") == scene["scene_step"]:
-                if evidence := _lift_evidence(env, latest.command or {}, object_name):
-                    data["lift_evidence"] = evidence
-        # Put executable args before verbose geometry in the Planner text budget.
-        first = {"scene_step": scene["scene_step"], "object_name": object_name}
-        if "grasp_candidates" in data:
-            first["grasp_candidates"] = data.pop("grasp_candidates")
-        data = {**first, **data}
     return _SceneToolResult(data=data)

@@ -15,7 +15,7 @@
 """Action primitives for BEHAVIOR."""
 
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
@@ -27,7 +27,7 @@ from pydantic import Field, FiniteFloat
 from scipy.spatial.transform import Rotation
 
 from components.models.openpi.client import Pi05VLAClient
-from robots.behavior.env_client import EEF_XYZ, BehaviorEnvClient
+from robots.behavior.env_client import EEF_XYZ, FINGER_POS, BehaviorEnvClient
 from rpent.tools import ToolResult, tool, tool_error
 from rpent.tools.toolkit import ToolCancelled
 
@@ -38,14 +38,21 @@ _GRIP_TO_TCP_POS = np.array([0.0, 0.0, -0.06])
 _GRIP_TO_TCP_ROT = Rotation.from_quat([0.0, 1.0, 0.0, 0.0])
 
 
+def pose_in_world(
+    pose: Sequence[float] | np.ndarray, base_pose_world: Sequence[float] | np.ndarray
+) -> tuple[np.ndarray, Rotation]:
+    """Compose a base-relative XYZ/XYZW pose with the current world base pose."""
+    base = Rotation.from_quat(base_pose_world[3:])
+    xyz = np.asarray(base_pose_world[:3]) + base.apply(pose[:3])
+    return xyz, base * Rotation.from_quat(pose[3:])
+
+
 def tcp_pose_world(
     state: np.ndarray, arm: str, base_pose_world: Sequence[float] | np.ndarray
 ) -> tuple[np.ndarray, Rotation]:
-    """Return the measured USD EEF position and rotation in the world frame."""
-    hand = EEF_XYZ[arm]
-    base = Rotation.from_quat(base_pose_world[3:])
-    wrist = Rotation.from_quat(state[hand.stop : hand.stop + 4])
-    return np.asarray(base_pose_world[:3]) + base.apply(state[hand]), base * wrist
+    """Return the selected R1Pro TCP in the world frame."""
+    start = EEF_XYZ[arm].start
+    return pose_in_world(state[start : start + 7], base_pose_world)
 
 
 @lru_cache(maxsize=2)
@@ -86,10 +93,10 @@ def solve_tcp_ik(
     """Solve the URDF gripper pose corresponding to a world-frame TCP pose."""
     from curobo.types.math import Pose
 
-    base = Rotation.from_quat(base_pose_world[3:])
+    world_to_base = Rotation.from_quat(base_pose_world[3:]).inv()
     tcp = Rotation.from_euler("xyz", rpy_world_deg, degrees=True)
-    grip_rot = base.inv() * tcp * _GRIP_TO_TCP_ROT.inv()
-    tcp_pos = base.inv().apply(np.asarray(xyz_world) - base_pose_world[:3])
+    grip_rot = world_to_base * tcp * _GRIP_TO_TCP_ROT.inv()
+    tcp_pos = world_to_base.apply(np.asarray(xyz_world) - base_pose_world[:3])
     grip_pos = tcp_pos - grip_rot.apply(_GRIP_TO_TCP_POS)
     # The cached solver reuses GPU buffers across read-only candidate queries.
     with _IK_LOCK:
@@ -112,6 +119,29 @@ def solve_tcp_ik(
         return None, residual if np.isfinite(residual) else None
 
 
+def _block_error(
+    code: str, message: str, *, requested: int = 0, executed: int | None = 0
+) -> ToolResult:
+    """Report a rejected or unconfirmed control block using the shared tool error schema."""
+    result = tool_error(code, message)
+    result.data.update(requested_actions=requested, executed_actions=executed)
+    result.execution_uncertain = executed is None
+    return result
+
+
+def _merge_blocks(result: ToolResult, receipts: Collection[dict]) -> int:
+    """Attach the totals for submitted blocks and return the confirmed step count."""
+    counts = [r["executed_actions"] for r in receipts]
+    confirmed = sum(n for n in counts if n is not None)
+    unknown = result.execution_uncertain or None in counts
+    result.data.update(
+        requested_actions=sum(r["requested_actions"] for r in receipts),
+        executed_actions=None if unknown else confirmed,
+        reward=sum(r.get("reward", 0.0) for r in receipts),
+    )
+    return confirmed
+
+
 class BehaviorPrimitives:
     """Generate and submit robot actions using the current environment state."""
 
@@ -126,16 +156,20 @@ class BehaviorPrimitives:
         self._check_cancelled = check_cancelled
 
     def _execute(self, actions: np.ndarray) -> ToolResult:
-        self._check_cancelled()
+        try:
+            self._check_cancelled()
+        except ToolCancelled as exc:
+            result = _block_error("tool_cancelled", str(exc))
+            result.data.update(code="tool_cancelled", interrupted=True)
+            return result
         try:
             _, reward, _, _, info = self.env.chunk_step(actions)
         except Exception as exc:
             if not self.env.execution_unknown:
                 raise
-            result = tool_error("execution_unknown", str(exc))
-            result.execution_uncertain = True
-            result.data.update(requested_actions=len(actions), executed_actions=None)
-            return result
+            return _block_error(
+                "execution_unknown", str(exc), requested=len(actions), executed=None
+            )
         return ToolResult(
             data={
                 "requested_actions": len(actions),
@@ -146,13 +180,17 @@ class BehaviorPrimitives:
 
     def _action_error(self, *, require_proprio: bool = False) -> ToolResult | None:
         if self.env.execution_unknown:
-            return tool_error(
-                "execution_unknown", "The last execution could not be confirmed."
+            result = _block_error(
+                "execution_unknown",
+                "The last execution could not be confirmed.",
+                executed=None,
             )
+            result.data.update(prior_execution_unknown=True, submitted_this_call=False)
+            return result
         if self.env.terminated or self.env.truncated:
-            return tool_error("episode_ended", "The environment episode has ended.")
+            return _block_error("episode_ended", "The environment episode has ended.")
         if require_proprio and self.env.last_obs["states"][0].shape != (61,):
-            return tool_error(
+            return _block_error(
                 "unsupported_state", "Expected the 61-value R1Pro evaluation state."
             )
         return None
@@ -163,9 +201,8 @@ class BehaviorPrimitives:
         grips = self.env.gripper_commands
         if grips is None:
             # Smooth grippers map a symmetric opening of 0..0.05 m per finger to -1..1.
-            grips = np.clip(
-                40 * np.array([state[24:26].mean(), state[49:51].mean()]) - 1, -1, 1
-            )
+            openings = [state[FINGER_POS[arm]].mean() for arm in ("left", "right")]
+            grips = np.clip(40 * np.array(openings) - 1, -1, 1)
         return np.r_[
             np.zeros(3), state[53:57], state[3:10], grips[0], state[28:35], grips[1]
         ].astype(np.float32)
@@ -200,140 +237,106 @@ class BehaviorPrimitives:
             rpy_world_deg: Fixed-axis world [roll,pitch,yaw] in degrees, Rz Ry Rx.
             gripper: -1 open, 0 hold the current command, +1 close.
         """
-        counts = {
-            "arm_executed_steps": 0,
-            "gripper_executed_steps": 0,
-            "requested_actions": 0,
-            "executed_actions": 0,
-            "confirmed_executed_actions": 0,
-            "reward": 0.0,
-        }
-        measured = {}
         phase = "preflight"
+        blocks = {}
+        measured = {}
         desired = Rotation.from_euler("xyz", rpy_world_deg, degrees=True)
-
-        def outcome(error=None):
-            result = error if error is not None else ToolResult()
-            result.data.update(counts, phase=phase, **measured)
-            return result
-
-        def observe():
-            obs, scene = self.env.get_scene_state()
-            state = np.asarray(obs["states"][0])
-            base = np.asarray(scene["base_pose_world"], dtype=float)
-            if (
-                state.shape != (61,)
-                or base.shape != (7,)
-                or not np.isfinite(base).all()
-                or not np.isfinite(state).all()
-            ):
-                raise ValueError("Expected a finite R1Pro state and a world base pose.")
-            xyz, rot = tcp_pose_world(state, arm, base)
-            distance = float(np.linalg.norm(xyz - xyz_world))
-            angle = float(np.degrees((desired.inv() * rot).magnitude()))
-            fingers = state[24:26] if arm == "left" else state[49:51]
-            measured.update(
-                scene_step=int(scene["scene_step"]),
-                reached=distance <= 0.01 and angle <= 5.0,
-                final_tcp_world={
-                    "xyz": xyz.tolist(),
-                    "quat_xyzw": rot.as_quat().tolist(),
-                    "rpy_world_deg": rot.as_euler("xyz", degrees=True).tolist(),
-                },
-                final_dist_m=distance,
-                orientation_error_deg=angle,
-                finger_positions_m=fingers.tolist(),
-            )
-            return state, base
-
-        def submit(actions):
-            # A cancellation raised by _execute occurs before the chunk RPC.
+        result = self._action_error() or ToolResult()
+        while not result.is_error:
+            # Observe at entry and after each confirmed block. Only dispatch the gripper
+            # when the latest measured TCP has reached the requested position and rotation.
             try:
-                response = self._execute(actions)
-            except ToolCancelled as exc:
-                error = tool_error("tool_cancelled", str(exc))
-                error.data.update(code="tool_cancelled", interrupted=True)
-                return error
-            # Measurements before dispatch no longer describe the final pose.
-            measured.clear()
-            applied = response.data.get("executed_actions")
-            counts[phase + "_executed_steps"] = applied
-            counts["requested_actions"] += response.data.get(
-                "requested_actions", len(actions)
-            )
-            counts["executed_actions"] = (
-                None if applied is None else counts["executed_actions"] + applied
-            )
-            counts["confirmed_executed_actions"] += applied or 0
-            counts["reward"] += response.data.get("reward", 0.0)
-            if response.is_error:
-                return response
-            if applied is None:
-                error = tool_error(
-                    "execution_unknown", "The server omitted the applied control count."
-                )
-                error.execution_uncertain = True
-                self.env.execution_unknown = True
-                return error
-            return None
-
-        if error := self._action_error():
-            if self.env.execution_unknown:
-                counts["executed_actions"] = None
-                error.execution_uncertain = True
-                error.data.update(
-                    prior_execution_unknown=True, submitted_this_call=False
-                )
-            return outcome(error)
-        try:
-            state, base = observe()
-        except Exception as exc:
-            return outcome(tool_error("observation_unavailable", str(exc)))
-
-        if not measured["reached"]:
-            try:
-                joints, residual = solve_tcp_ik(
-                    state, arm, base, xyz_world, rpy_world_deg
-                )
+                obs, scene = self.env.get_scene_state()
+                state = np.asarray(obs["states"][0])
+                base = np.asarray(scene["base_pose_world"], dtype=float)
+                if (
+                    state.shape != (61,)
+                    or base.shape != (7,)
+                    or not (np.isfinite(state).all() and np.isfinite(base).all())
+                ):
+                    raise ValueError(
+                        "Expected a finite R1Pro state and a world base pose."
+                    )
+                xyz, rot = tcp_pose_world(state, arm, base)
+                distance = float(np.linalg.norm(xyz - xyz_world))
+                angle = float(np.degrees((desired.inv() * rot).magnitude()))
+                reached = distance <= 0.01 and angle <= 5.0
+                measured = {
+                    "scene_step": int(scene["scene_step"]),
+                    "reached": reached,
+                    "final_tcp_world": {
+                        "xyz": xyz.tolist(),
+                        "quat_xyzw": rot.as_quat().tolist(),
+                        "rpy_world_deg": rot.as_euler("xyz", degrees=True).tolist(),
+                    },
+                    "final_dist_m": distance,
+                    "orientation_error_deg": angle,
+                    "finger_positions_m": state[FINGER_POS[arm]].tolist(),
+                }
             except Exception as exc:
-                return outcome(tool_error("ik_unavailable", str(exc)))
-            if joints is None:
-                return outcome(
-                    tool_error(
+                result = tool_error("observation_unavailable", str(exc))
+                break
+
+            if phase == "preflight" and not reached:
+                try:
+                    joints, residual = solve_tcp_ik(
+                        state, arm, base, xyz_world, rpy_world_deg
+                    )
+                except Exception as exc:
+                    result = tool_error("ik_unavailable", str(exc))
+                    break
+                if joints is None:
+                    result = tool_error(
                         "ik_failed",
                         "No IK solution for this TCP pose with the current torso.",
                         ik_position_error_m=residual,
                     )
-                )
-            phase = "arm"
-            start = state[3:10] if arm == "left" else state[28:35]
-            ramp = max(1, int(np.ceil(np.max(np.abs(joints - start)) / 0.02)))
-            actions = np.tile(self._hold_action(state), (ramp + 20, 1))
-            moving = slice(7, 14) if arm == "left" else slice(15, 22)
-            actions[:ramp, moving] = np.linspace(start, joints, ramp + 1)[1:]
-            actions[ramp:, moving] = joints
-            if error := submit(actions):
-                return outcome(error)
-            try:
-                state, _ = observe()
-            except Exception as exc:
-                return outcome(tool_error("observation_unavailable", str(exc)))
-            if not measured["reached"] or self.env.terminated or self.env.truncated:
-                return outcome()
+                    break
+                phase = "arm"
+                start = state[3:10] if arm == "left" else state[28:35]
+                ramp = max(1, int(np.ceil(np.max(np.abs(joints - start)) / 0.02)))
+                actions = np.tile(self._hold_action(state), (ramp + 20, 1))
+                moving = slice(7, 14) if arm == "left" else slice(15, 22)
+                actions[:ramp, moving] = np.linspace(start, joints, ramp + 1)[1:]
+                actions[ramp:, moving] = joints
+            elif phase == "arm" and (
+                not reached or self.env.terminated or self.env.truncated
+            ):
+                break
+            elif gripper and phase != "gripper":
+                phase = "gripper"
+                hold = self._hold_action(state)
+                # R1Pro uses +1 for open and -1 for closed.
+                hold[14 if arm == "left" else 22] = -gripper
+                actions = np.tile(hold, (24, 1))
+            else:
+                phase = "complete"
+                break
 
-        if gripper:
-            phase = "gripper"
-            hold = self._hold_action(state)
-            # Smooth R1Pro maps +1 to q=0.05 (open) and -1 to q=0 (closed).
-            hold[14 if arm == "left" else 22] = -gripper
-            if error := submit(np.tile(hold, (24, 1))):
-                return outcome(error)
-            try:
-                observe()
-            except Exception as exc:
-                return outcome(tool_error("observation_unavailable", str(exc)))
-        phase = "complete"
-        return outcome()
+            result = self._execute(actions)
+            if result.data["requested_actions"]:
+                blocks[phase] = result.data
+                measured = {}
+            if not result.is_error and result.data["executed_actions"] is None:
+                self.env.execution_unknown = True
+                result = _block_error(
+                    "execution_unknown",
+                    "The server omitted the applied control count.",
+                    requested=len(actions),
+                    executed=None,
+                )
+
+        arm_steps = blocks.get("arm", {}).get("executed_actions", 0)
+        grip_steps = blocks.get("gripper", {}).get("executed_actions", 0)
+        confirmed = _merge_blocks(result, blocks.values())
+        result.data.update(
+            phase=phase,
+            arm_executed_steps=arm_steps,
+            gripper_executed_steps=grip_steps,
+            confirmed_executed_actions=confirmed,
+            **measured,
+        )
+        return result
 
     @tool
     def navigate_to(
@@ -391,19 +394,9 @@ class BehaviorPrimitives:
             # Drive for 20 controls and brake for the last four before measuring again.
             velocity = gap * min(2.5, 0.55 / distance)
             actions[:20, :2] = to_start.inv().apply(np.r_[velocity, 0.0])[:2]
-            try:
-                result = self._execute(actions)
-            except ToolCancelled as exc:
-                result = tool_error("tool_cancelled", str(exc))
-                result.data.update(code="tool_cancelled", interrupted=True)
-                break
+            result = self._execute(actions)
             receipts.append(result.data)
             if result.is_error:
                 break
-        counts = [r["executed_actions"] for r in receipts]
-        result.data.update(
-            requested_actions=len(receipts) * len(actions),
-            executed_actions=sum(counts) if None not in counts else None,
-            reward=sum(r.get("reward", 0.0) for r in receipts),
-        )
+        _merge_blocks(result, receipts)
         return result

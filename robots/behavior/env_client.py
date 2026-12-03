@@ -23,6 +23,7 @@ from rpent.components.env.client import BaseEnvClient
 
 # R1Pro's 61-value evaluation observation expresses both hands in the base frame.
 EEF_XYZ = {"left": slice(17, 20), "right": slice(42, 45)}
+FINGER_POS = {"left": slice(24, 26), "right": slice(49, 51)}
 
 
 class BehaviorEnvClient(BaseEnvClient):
