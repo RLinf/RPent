@@ -14,6 +14,7 @@
 
 """Planner tools and observation capture for BEHAVIOR."""
 
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -21,11 +22,12 @@ from typing import Any
 from components.models.openpi.client import Pi05VLAClient
 from robots.behavior.env_client import BehaviorEnvClient
 from robots.behavior.primitives import BehaviorPrimitives
+from robots.behavior.prompts.evaluate import FINISH
 from robots.behavior.tools import dump_state, view_env_state
 from rpent.dashboard.events import DashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.session import EnvState
-from rpent.tools import Toolkit, ToolResult
+from rpent.tools import Tool, Toolkit, ToolResult
 from rpent.tools.common import CommonTools
 
 
@@ -41,6 +43,7 @@ class BehaviorToolkit(Toolkit):
         dashboard_events: DashboardEventSink,
         memory: MemoryManager,
         enable_move_to: bool = True,
+        enable_navigate_to: bool = False,
     ) -> None:
         super().__init__(
             state=EnvState(output_dir), dashboard_events=dashboard_events, memory=memory
@@ -54,6 +57,8 @@ class BehaviorToolkit(Toolkit):
         self.add_tool(self._primitives.vla_act)
         if enable_move_to:
             self.add_tool(self._primitives.move_to)
+        if enable_navigate_to:
+            self.add_tool(self._primitives.navigate_to)
         self.add_tool(
             view_env_state.with_handler(
                 partial(view_env_state, state=self.state, env=env)
@@ -61,7 +66,23 @@ class BehaviorToolkit(Toolkit):
         )
 
     def _register_common_tools(self) -> None:
-        self.add_tool(CommonTools(memory=self.memory).finish)
+        finish = replace(CommonTools(memory=self.memory).finish, description=FINISH)
+        self.add_tool(finish.with_handler(partial(self._guarded_finish, finish)))
+
+    def _guarded_finish(self, finish: Tool, *, status: str, summary: str) -> ToolResult:
+        if self._env.execution_unknown:
+            return finish(
+                status="error", summary="The last action could not be confirmed."
+            )
+        if self._env.terminated or self._env.truncated:
+            return finish(status=status, summary=summary)
+        return ToolResult(
+            data={
+                "error": "finish refused",
+                "reason": "The episode is active. Continue the approach with vla_act(), "
+                "or inspect the current observation and correct a stalled motion.",
+            }
+        )
 
     def get_env_state(
         self, *, command: dict[str, Any], result: dict[str, Any], elapsed_s: float

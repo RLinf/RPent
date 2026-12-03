@@ -61,6 +61,7 @@ def get_toolkit(
 
     return BehaviorToolkit(
         **runtime_kwargs,
+        enable_navigate_to=config.prompt_vars.get("enable_navigate_to", False),
         output_dir=config.output_dir,
         dashboard_events=dashboard_events,
         memory=MemoryManager(root=config.prompt_vars["memory_dir"]),
@@ -79,6 +80,9 @@ def _add_cli_args(parser: ArgumentParser, use_dashboard: bool) -> None:
     parser.add_argument("--instance-id", type=int, help="Cached instance to reset to.")
     parser.add_argument(
         "--disable-move-to", action="store_true", help="Hide move_to from the planner."
+    )
+    parser.add_argument(
+        "--enable-navigate-to", action="store_true", help="Enable base waypoints."
     )
     add_am_args(parser, platform="behavior")
 
@@ -118,6 +122,7 @@ def _parse_config(args: Namespace) -> RunConfig:
             "task": identity["task"].replace("_", " "),
             "memory_dir": str(Path(memory_dir).expanduser().resolve()),
             "enable_move_to": not args.disable_move_to,
+            "enable_navigate_to": args.enable_navigate_to,
         },
         task_desc=identity,
     )

@@ -105,6 +105,11 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     objects = {"radio_0": {"category": "radio", "pose": [0, 0, 0, 0, 0, 0, 1]}}
     native.get_scene_state.return_value = obs, {"objects": objects, "scene_step": 0}
     previous = toolkit.state.latest_record()
+    finish_args = {"status": "stuck", "summary": "Continuing - not ending run."}
+    for status in ("stuck", "failure", "success"):
+        refused = toolkit.execute_tool("finish", {**finish_args, "status": status})
+        assert refused.is_error and not refused.data.get("_finish")
+    assert toolkit.state.latest_record() == previous
     view = toolkit.execute_tool("view_env_state", {})
     assert not view.is_error and view.data["step"] == 0 and len(view.images) == 3
     assert not toolkit.execute_tool("view_env_state", {}).images
@@ -134,6 +139,9 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     assert result.data["executed_actions"] == 2
     assert result.data["truncated"] and not result.data["terminated"]
     assert len(result.images) == 3 and toolkit.solved()
+    assert toolkit.execute_tool(
+        "finish", {"status": "success", "summary": "Done."}
+    ).data["_finish"]
     wire = model_rpc.call.call_args.kwargs["args"][0]
     assert set(wire) == set(obs)
     for key in obs:
@@ -190,6 +198,8 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     native.chunk_step = Mock(side_effect=TimeoutError("lost acknowledgement"))
     unknown = toolkit.execute_tool("vla_act", {})
     assert unknown.execution_uncertain and unknown.data["executed_actions"] is None
+    stopped = toolkit.execute_tool("finish", finish_args)
+    assert stopped.data["_finish"] and stopped.data["status"] == "error"
     native.chunk_step.assert_called_once()
     previous = toolkit.state.latest_step
     with pytest.raises(RuntimeError, match="unconfirmed"):
@@ -200,8 +210,9 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
 @pytest.mark.parametrize(
     ("task", "enabled"), [("first_task", True), ("second_task", False), ("other", True)]
 )
+@pytest.mark.parametrize("navigate", [False, True])
 def test_prompt_selects_current_task_memory_and_available_tools(
-    tmp_path, task, enabled
+    tmp_path, task, enabled, navigate
 ):
     (tmp_path / "global").mkdir()
     (tmp_path / "global" / "recovery.md").write_text("Shared lesson")
@@ -210,8 +221,10 @@ def test_prompt_selects_current_task_memory_and_available_tools(
     for name in ("first_task", "second_task"):
         (notes / f"{name}.md").write_text(f"Lesson for {name}")
     variables = {"enable_move_to": enabled, "memory_dir": tmp_path, "task_name": task}
+    variables["enable_navigate_to"] = navigate
     prompt = get_robot_spec().prompts.render("system", variables=variables)
     assert "Shared lesson" in prompt and ("move_to" in prompt) == enabled
+    assert ("navigate_to" in prompt) == navigate
     for name in ("first_task", "second_task"):
         assert (f"Lesson for {name}" in prompt) == (name == task)
 
@@ -277,6 +290,19 @@ def test_progress_distinguishes_object_motion_from_base_motion(moves_in_room):
     assert progress["moving_with_hand"] == ("left" if moves_in_room else "unknown")
     assert progress["hand_to_part_m"]["lid"]["right"] == [0.5, 0.4, 0.3]
     assert progress["state_changed"] == ["open"]
+
+    # Both readings see the box move. Only the moving floor confirms base travel.
+    env = Mock(terminated=False, truncated=False, execution_unknown=False)
+    state = np.arange(61, dtype=np.float32)
+    env.last_obs, env.gripper_commands = {"states": [state]}, [-0.75, 0.5]
+    env.get_scene_state.side_effect = [(None, view) for view in views]
+    env.chunk_step.return_value = (None, 0.0, False, False, {"executed_actions": 24})
+    motion = BehaviorPrimitives(env, Mock(), Mock())
+    data = motion.navigate_to(xy_base=[-0.2, 0]).data
+    assert data["reached"] == (not moves_in_room)
+    assert data["final_dist_m"] == pytest.approx(0.2 if moves_in_room else 0.0)
+    hold = np.r_[state[53:57], state[3:10], -0.75, state[28:35], 0.5]
+    assert np.allclose(env.chunk_step.call_args.args[0][:, 3:], hold)
 
 
 def test_unknown_execution_is_never_replayed(tmp_path):

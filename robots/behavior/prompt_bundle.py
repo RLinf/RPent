@@ -24,13 +24,17 @@ from rpent.prompt.utils import PromptNode
 
 def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Describe the available action and how to use its receipt."""
+    navigate = bool(variables and variables.get("enable_navigate_to"))
+    approach = evaluate_parts.NAVIGATION if navigate else evaluate_parts.VLA_APPROACH
     sections = {
-        "CONTROL": evaluate_parts.CONTROL,
+        "CONTROL": evaluate_parts.CONTROL + approach,
         "MOTION": evaluate_parts.MOTION,
         "CONTACT": evaluate_parts.CONTACT,
     }
     if variables and not variables.get("enable_move_to", True):
-        sections["MOTION"] = evaluate_parts.VLA_ONLY
+        sections["MOTION"] = evaluate_parts.VLA_ONLY.format(
+            body="arms" if navigate else "robot"
+        )
     if variables and variables.get("memory_dir"):
         root = Path(str(variables["memory_dir"]))
         notes = sorted((root / "global").glob("*.md"))
