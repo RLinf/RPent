@@ -34,17 +34,27 @@ def convert_depth(*, source: Path, flow_dir: Path, output: Path) -> None:
     import cv2
 
     metadata = json.loads((source / "stereo.json").read_text())
-    names = metadata["frames"]
+    if not isinstance(metadata, dict):
+        raise ValueError("Invalid stereo.json metadata")
+    try:
+        names = metadata["frames"]
+        fx_baseline = float(metadata["fx_baseline"])
+        image_size = tuple(reversed(metadata["image_size"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid stereo.json metadata: {exc}") from exc
     if (
-        not names
+        not isinstance(names, list)
+        or not names
         or len(set(names)) != len(names)
-        or any(Path(name).name != name or name in (".", "..") for name in names)
+        or any(
+            not isinstance(name, str) or Path(name).name != name or name in (".", "..")
+            for name in names
+        )
     ):
         raise ValueError("Invalid frame names in stereo.json")
     flows = {p.stem: p for p in flow_dir.glob("*.npy")}
     if set(names) != flows.keys():
         raise ValueError("Official RAFT output must contain one .npy per prepared pair")
-    fx_baseline = float(metadata["fx_baseline"])
     if not np.isfinite(fx_baseline) or fx_baseline <= 0:
         raise ValueError("Invalid focal length times baseline")
     if output.resolve().is_relative_to(source.resolve()):
@@ -58,9 +68,7 @@ def convert_depth(*, source: Path, flow_dir: Path, output: Path) -> None:
         seconds, _, fraction = name.partition(".")
         filename = f"{seconds}.{fraction.ljust(precision, '0')}.png"
         flow = np.load(flows[name], allow_pickle=False)
-        if flow.shape != tuple(reversed(metadata["image_size"])) or not np.issubdtype(
-            flow.dtype, np.floating
-        ):
+        if flow.shape != image_size or not np.issubdtype(flow.dtype, np.floating):
             raise ValueError(f"Expected floating-point HxW flow: {flows[name]}")
         disparity = -flow
         meters = np.zeros(disparity.shape, dtype=np.float32)
