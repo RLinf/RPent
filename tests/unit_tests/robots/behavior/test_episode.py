@@ -434,16 +434,21 @@ def test_can_candidates_check_clearance_and_both_ik_endpoints(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("target_rise", "status"), [(0.05, "followed_lift"), (0.0, "did_not_follow_lift")]
+    ("target_rise", "root_offset", "status"),
+    [
+        (0.05, 0, "followed_lift"),
+        (0.0, 0, "did_not_follow_lift"),
+        (0.05, 0.104, "unknown"),
+    ],
 )
-def test_trial_lift_tracks_only_the_named_can(target_rise, status):
+def test_trial_lift_tracks_only_the_named_can(target_rise, root_offset, status):
     base = [0, 0, 0, 0, 0, 0, 1]
     samples = []
     for step in (0, 1):
         st = np.zeros((1, 61))
         st[0, [23, 48]] = 1
         st[0, 19] = step * 0.05
-        obj = {"pose": [0, 0, step * target_rise, *base[3:]]}
+        obj = {"pose": [root_offset, 0, step * target_rise, *base[3:]]}
         other = {"pose": [0, 0, step * 0.05, *base[3:]]}
         samples.append(
             (
@@ -466,7 +471,9 @@ def test_trial_lift_tracks_only_the_named_can(target_rise, status):
     assert evidence["object_name"] == "can_113" and evidence["status"] == status
     assert evidence["object_dz_world_m"] == pytest.approx(target_rise)
     assert _lift_evidence(env, command, "missing_can")["status"] == "unknown"
-    if target_rise:
+    if status == "unknown":
+        assert "root" in evidence["reason"]
+    if status == "followed_lift":
         env.gripper_commands = [1, 1]
         assert _lift_evidence(env, command, "can_113")["status"] == "unknown"
 

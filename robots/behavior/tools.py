@@ -105,9 +105,13 @@ def _lift_evidence(env, command, name):
     )
     if tcp_dz < 0.02:
         return {**evidence, "reason": "measured TCP rise below 0.02 m"}
-    close_to_tcp = np.linalg.norm(offsets, axis=1).max() <= 0.085
-    if not (close_to_tcp and obj_dz >= 0.015 and drift <= 0.012):
+    if not (obj_dz >= 0.015 and drift <= 0.012):
         return {**evidence, "status": "did_not_follow_lift"}
+    if np.linalg.norm(offsets, axis=1).max() > 0.085:
+        return {
+            **evidence,
+            "reason": "object rose with TCP but root is too far to verify grasp",
+        }
     # Public +1 close maps to native -1; retain the confirmed controls on both
     # sides of this hold move. The object can keep loaded fingers partly open.
     index = 0 if arm == "left" else 1
