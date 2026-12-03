@@ -83,7 +83,7 @@ finally:
 PY
 fi
 
-# Assign the larger-memory GPU to VPP2 (>= 64 GiB required) and the other to XPolicyLab.
+# Assign the larger-memory GPU to VPP2 (auto CPU-offloads on < 60 GiB GPUs) and the other to XPolicyLab.
 IFS=',' read -r gpu_a gpu_b <<<"$CUDA_VISIBLE_DEVICES"
 read -r env_gpu vpp2_gpu < <(
   python3 - "$gpu_a" "$gpu_b" <<'PY'
@@ -119,11 +119,11 @@ elif [[ -d "$shared_root/assets/robodojo-xpolicylab/.git" ]]; then
 else
   runtime_root="$out_dir/robodojo-xpolicylab"
   echo "[xpolicylab-e2e] Cloning RoboDojo PR #87 + XPolicyLab into $runtime_root"
-  git clone --no-checkout "$ROBODOJO_BASE_REPO" "$runtime_root"
-  git -C "$runtime_root" fetch origin pull/87/head:pr-87
+  git -c http.version=HTTP/1.1 clone --no-checkout "$ROBODOJO_BASE_REPO" "$runtime_root"
+  git -c http.version=HTTP/1.1 -C "$runtime_root" fetch origin pull/87/head:pr-87
   git -C "$runtime_root" checkout "$ROBODOJO_PR87_SHA"
-  git -C "$runtime_root" submodule update --init XPolicyLab
-  git -C "$runtime_root/XPolicyLab" fetch origin "$XPOLICYLAB_SHA"
+  git -c http.version=HTTP/1.1 -C "$runtime_root" submodule update --init XPolicyLab
+  git -c http.version=HTTP/1.1 -C "$runtime_root/XPolicyLab" fetch origin "$XPOLICYLAB_SHA"
   git -C "$runtime_root/XPolicyLab" checkout "$XPOLICYLAB_SHA"
 
   assets_src="$shared_root/assets/robodojo/Assets"
@@ -173,11 +173,11 @@ for line in lines:
         if re.match(r"^\s*enabled:\s*false\b", line):
             line = re.sub(r"false\b", "true", line, count=1)
         elif re.match(r"^\s*#\s*distance_to_image_plane_capture:", line):
-            line = re.sub(r"^(\s*)#\s*", r"\1", line)
+            line = re.sub(r"^(\s*)# ?", r"\1", line, count=1)
             in_depth_block = True
         elif in_depth_block:
             if re.match(r"^\s*#\s*(type|device):", line):
-                line = re.sub(r"^(\s*)#\s*", r"\1", line)
+                line = re.sub(r"^(\s*)# ?", r"\1", line, count=1)
             elif stripped and not stripped.startswith("#"):
                 in_depth_block = False
     out_lines.append(line)

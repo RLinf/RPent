@@ -555,3 +555,35 @@ def test_vpp2_model_resource_layout(tmp_path):
         model_paths(tmp_path)["checkpoint_path"]
         == tmp_path / "checkpoints/joint2b_s100000/action.pt"
     )
+
+
+@pytest.mark.parametrize(
+    "mode,cuda_available,vram_gib,expected",
+    [
+        ("auto", True, 24, True),
+        ("auto", True, 48, True),
+        ("auto", True, 80, False),
+        ("auto", False, 0, False),
+        ("cpu", True, 80, True),
+        ("cpu", False, 0, False),
+        ("none", True, 24, False),
+    ],
+)
+def test_vpp2_offload_decision(mode, cuda_available, vram_gib, expected):
+    from components.models.vpp2.server import _should_cpu_offload
+
+    assert (
+        _should_cpu_offload(
+            mode,
+            cuda_available=cuda_available,
+            total_vram_bytes=vram_gib * 1024**3,
+        )
+        is expected
+    )
+
+
+def test_vpp2_offload_rejects_unknown_mode():
+    from components.models.vpp2.server import _should_cpu_offload
+
+    with pytest.raises(ValueError, match="Unsupported VPP2 offload mode"):
+        _should_cpu_offload("disk", cuda_available=True, total_vram_bytes=24 * 1024**3)
