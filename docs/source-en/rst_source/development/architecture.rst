@@ -69,7 +69,7 @@ order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``com
 - Core ``rpent/`` discovers components dynamically and never imports concrete
   robots, simulators, models, or tools statically; the only exceptions are the
   core tool entry points ``rpent/cli/flywheel.py`` and ``rpent/cli/mapping.py``,
-  which import ``components/tools``.
+  which import ``components/tools/``.
 - ``components/sim/`` imports only ``rpent/``; ``components/models/`` imports
   only ``rpent/`` and ``components/sim/``; ``components/tools/`` imports only
   ``rpent/`` and model clients under ``components/models/``.
