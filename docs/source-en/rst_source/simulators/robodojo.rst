@@ -609,7 +609,8 @@ Generalization and weight the four dimensions equally for Overall.
    1,700 selected episodes contain 1,236 successes, 464 task failures, 0 planner
    timeouts, and 0 infrastructure errors.
 
-   For ``deposit_coin``, layouts 4, 10, and 23 failed to initialize and
+   In this batch, ``deposit_coin`` layouts 4, 10, and 23 failed RoboDojo's
+   layout stability check during initialization (``UnStableError``) and
    produced no native result on retry. The batch used reserve layouts 50,
    51, and 52 to keep 50 evaluated layouts. The pinned runner accepts IDs
    0–49 by default. For the reserve runs only, add the entry below to the
@@ -622,8 +623,7 @@ Generalization and weight the four dimensions equally for Overall.
 
    Run one published seed-1 reserve layout at a time by setting ``layout`` to
    50, 51, and 52 in order. Use the same service endpoints as the single-episode
-   example. The explicit layout selects one episode per run. Restore the
-   original configuration after the reserve runs.
+   example. The explicit layout selects one episode per run.
 
    .. code-block:: bash
 
@@ -633,6 +633,12 @@ Generalization and weight the four dimensions equally for Overall.
         --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
         --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
         --reasoning-effort high --timeout 4800 --output-dir "./runs/deposit-coin-s1-l$layout"
+
+   The layout IDs that fail can vary by environment. If a layout, including a
+   reserve layout, still produces no native result on retry, use the next unused
+   published seed-1 layout in ID order (0–59). Set ``eval_nums`` to at least one
+   more than the largest layout ID you select. Restore the original configuration
+   after the reserve runs.
 
 Common Options
 --------------

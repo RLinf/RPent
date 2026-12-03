@@ -479,14 +479,14 @@ RoboDojo 共 42 个基础任务，本次排除 8 个开放任务（``Open``）�
 
    首次运行失败且未产生原生结果时重试一次。每组任务变体、seed 和布局只计入最终采用的一个回合。基础设施错误导致重试后仍无原生结果时，按顺序采用下一个已发布的备用布局。入榜的 1,700 个回合中，1,236 个回合成功，464 个回合失败，规划超时和基础设施错误均为 0。
 
-   ``deposit_coin`` 的布局 4、10、23 初始化失败，重试后仍未产生原生结果。本批次采用备用布局 50、51、52 补足 50 个评测布局。固定版本的评测入口默认只接受 0–49。补跑前，在 ``$ROBODOJO_ROOT/task/RoboDojo/config/_task.yml`` 已有的 ``tasks`` 下临时添加以下配置。
+   本批次 ``deposit_coin`` 的布局 4、10、23 在初始化时未通过 RoboDojo 的布局稳定性检查，触发了 ``UnStableError`` 异常。重试后仍未产生原生结果，采用备用布局 50、51、52 补足 50 个评测布局。固定版本的评测入口默认只接受 0–49。补跑前，在 ``$ROBODOJO_ROOT/task/RoboDojo/config/_task.yml`` 已有的 ``tasks`` 下临时添加以下配置。
 
    .. code-block:: yaml
 
       deposit_coin:
         eval_nums: 53
 
-   沿用单回合示例的服务地址，将 ``layout`` 依次设为 50、51、52，逐个运行 seed 1 的已发布备用布局。每次仅运行指定布局。补跑结束后恢复原配置。
+   沿用单回合示例的服务地址，将 ``layout`` 依次设为 50、51、52，逐个运行 seed 1 的已发布备用布局。每次仅运行指定布局。
 
    .. code-block:: bash
 
@@ -496,6 +496,8 @@ RoboDojo 共 42 个基础任务，本次排除 8 个开放任务（``Open``）�
         --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
         --memory-dir "$ROBODOJO_MEMORY" --planner codex --model gpt-6.2-astra \
         --reasoning-effort high --timeout 4800 --output-dir "./runs/deposit-coin-s1-l$layout"
+
+   失败的布局编号可能随环境变化。如果某个布局（包括备用布局）重试后仍未产生原生结果，从 seed 1 已发布的布局（0–59）中按编号选用下一个尚未使用的布局。将 ``eval_nums`` 设为至少比所选最大布局编号大 1。补跑结束后恢复原配置。
 
 常用参数
 --------
