@@ -24,14 +24,17 @@ CONTROL = (
 )
 
 VLA_APPROACH = (
-    "Use one vla_act() block for a whole-body approach or contact. The task policy chooses "
+    "When using vla_act(), issue one whole-body block at a time. The task policy chooses "
     "the base, torso and both hands. Check the hand-to-target gap or intended state change "
-    "before repeating a block."
+    "before repeating a block. If the target tips or slides, query it again before contact."
 )
 
 NAVIGATION = (
-    "If the approach stalls outside arm reach, use navigate_to for a short translation to a "
-    "clear floor stance. Check final_dist_m and remeasure the hand-to-target gap."
+    "For a target outside arm reach, call navigate_to with its bound object_name and optional "
+    "part_name. The tool selects a floor stance. On reached, switch to the hand. On partial, "
+    "inspect progress before continuing toward the same instance. On blocked, inspect the "
+    "named obstacle. Stop driving down that corridor until the path changes. Never drive "
+    "closer just to turn."
 )
 
 FINISH = (

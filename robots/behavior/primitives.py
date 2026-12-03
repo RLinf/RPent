@@ -142,6 +142,54 @@ def _merge_blocks(result: ToolResult, receipts: Collection[dict]) -> int:
     return confirmed
 
 
+# The R1Pro base and wheels span a 0.402 m radius about the base pose.
+_BASE_CLEARANCE_M = 0.43
+
+
+def _navigation_boxes(scene, floor_z):
+    """Project collision geometry from wheel height through tabletop height."""
+    names, boxes = [], []
+    for name, obj in scene["objects"].items():
+        for box in obj.get("collision_aabbs_world") or [obj.get("aabb_world")]:
+            if box and box["max"][2] > floor_z + 0.02 and box["min"][2] < floor_z + 1.0:
+                names.append(name)
+                boxes.append([box["min"][:2], box["max"][:2]])
+    return np.asarray(names), np.asarray(boxes).reshape(-1, 2, 2)
+
+
+def _corridor_hits(start, end, boxes):
+    """Intersect a straight base sweep with footprint-expanded world boxes."""
+    delta = end - start
+    # Parallel slabs outside the start coordinate cannot intersect the segment.
+    moving = abs(delta) > 1e-10
+    expanded = boxes + np.array([-_BASE_CLEARANCE_M, _BASE_CLEARANCE_M])[:, None]
+    t = (expanded - start) / np.where(moving, delta, 1)
+    near = np.where(moving, t.min(axis=1), -np.inf).max(axis=1)
+    far = np.where(moving, t.max(axis=1), np.inf).min(axis=1)
+    parallel_ok = moving | ((start >= expanded[:, 0]) & (start <= expanded[:, 1]))
+    return parallel_ok.all(axis=1) & (np.maximum(near, 0) <= np.minimum(far, 1))
+
+
+def _approach_stance(start, target, boxes):
+    """Choose the closest task-object standoff with a clear straight approach."""
+    offset = start - target
+    if np.linalg.norm(offset) <= 0.60 and not _corridor_hits(start, start, boxes).any():
+        return start.copy()
+    angles = np.arctan2(offset[1], offset[0]) + np.arange(24) * (np.pi / 12)
+    directions = np.column_stack((np.cos(angles), np.sin(angles)))
+    fallback = None
+    for radius in (0.50, 0.65, 0.80, 0.95, 1.10, 1.25):
+        for goal in sorted(
+            target + radius * directions, key=lambda p: np.linalg.norm(p - start)
+        ):
+            if not _corridor_hits(start, goal, boxes).any():
+                return goal
+            if fallback is None and not _corridor_hits(goal, goal, boxes).any():
+                fallback = goal
+    # Keep a rejected approach for the receipt when every straight route is blocked.
+    return target + 0.5 * directions[0] if fallback is None else fallback
+
+
 class BehaviorPrimitives:
     """Generate and submit robot actions using the current environment state."""
 
@@ -169,6 +217,15 @@ class BehaviorPrimitives:
                 raise
             return _block_error(
                 "execution_unknown", str(exc), requested=len(actions), executed=None
+            )
+
+        if info.get("executed_actions") is None:
+            self.env.execution_unknown = True
+            return _block_error(
+                "execution_unknown",
+                "The server omitted the applied control count.",
+                requested=len(actions),
+                executed=None,
             )
         return ToolResult(
             data={
@@ -318,14 +375,6 @@ class BehaviorPrimitives:
             if result.data["requested_actions"]:
                 blocks[phase] = result.data
                 measured = {}
-            if not result.is_error and result.data["executed_actions"] is None:
-                self.env.execution_unknown = True
-                result = _block_error(
-                    "execution_unknown",
-                    "The server omitted the applied control count.",
-                    requested=len(actions),
-                    executed=None,
-                )
 
         arm_steps = blocks.get("arm", {}).get("executed_actions", 0)
         grip_steps = blocks.get("gripper", {}).get("executed_actions", 0)
@@ -341,65 +390,105 @@ class BehaviorPrimitives:
 
     @tool
     def navigate_to(
-        self,
-        *,
-        xy_base: Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)],
+        self, *, object_name: str, part_name: str | None = None
     ) -> ToolResult:
-        """Translate the base along a short clear path, holding the arms and grippers.
+        """Approach a bound task instance on a clear straight path, with arms held.
 
-        Read moved_xy_m and final_dist_m even when reached is false.
+        Supply the exact instance from view_env_state and optionally its named part.
+        The tool chooses a world-frame standoff and converts each short drive into
+        the current base frame. Read status, blocking_objects and final_dist_m
+        (remaining metres to the stance). moved_xy_m uses the starting base axes.
+        target_distance_m is horizontal. Reached describes only the base position.
+        A blocked route needs a new observation. Null executed_actions is unknown.
 
         Args:
-            xy_base: Floor point for the base centre in metres from the starting base
-                (+x forward, +y left). Leave clearance around the target object.
+            object_name: Bound task object instance name.
+            part_name: Optional exact part key on this instance, such as toggle_marker.
         """
         if error := self._action_error(require_proprio=True):
             return error
-        actions = np.tile(self._hold_action(), (24, 1))
-        receipts = []
+        receipts, measured = [], {}
         previous_dist = np.inf
         result = ToolResult()
-        for block in range(13):  # Twelve drive blocks plus the final measurement.
+        for block in range(13):
             try:
                 _, scene = self.env.get_scene_state()
-                objects = scene["objects"]
-                if not block:
-                    floor = next(
-                        k for k, obj in objects.items() if obj["category"] == "floors"
+                if not any(
+                    b["object_name"] == object_name and b["status"] == "bound"
+                    for b in scene["task_objects"]
+                ):
+                    raise ValueError(
+                        f"Expected a bound task instance, found {object_name!r}."
                     )
-                    initial = objects[floor]["pose"]
-                    start_rotation = Rotation.from_quat(initial[3:])
-                pose = objects[floor]["pose"]
-                # Transform the current base into the starting frame via the fixed floor.
-                to_start = start_rotation * Rotation.from_quat(pose[3:]).inv()
-                moved = (initial[:3] - to_start.apply(pose[:3]))[:2]
+                obj = scene["objects"][object_name]
+                pose = (
+                    obj["pose"]
+                    if part_name is None
+                    else obj["parts"][part_name]["pose"]
+                )
+                base = np.asarray(scene["base_pose_world"], dtype=float)
+                target, _ = pose_in_world(pose, base)
+                if not np.isfinite(np.r_[target, base]).all():
+                    raise ValueError(
+                        "Expected finite world poses for the base and target."
+                    )
+                names, boxes = _navigation_boxes(scene, base[2])
             except Exception as exc:
-                result = tool_error(
-                    "base_pose_unavailable", str(exc) or "Missing floor."
-                )
+                result = _block_error("navigation_state_unavailable", str(exc))
                 break
-            gap = xy_base - moved
-            distance = float(np.hypot(*gap))
-            if not np.isfinite(distance):
-                result = tool_error("invalid_waypoint", "Non-finite distance.")
-                break
-            reached = distance <= 0.02
-            ended = self.env.terminated or self.env.truncated
-            if reached or ended or previous_dist - distance < 0.003 or block == 12:
-                result.data.update(
-                    reached=reached,
-                    moved_xy_m=moved.tolist(),
-                    moved_m=float(np.hypot(*moved)),
-                    final_dist_m=distance,
-                )
-                break
-            previous_dist = distance
-            # Drive for 20 controls and brake for the last four before measuring again.
-            velocity = gap * min(2.5, 0.55 / distance)
-            actions[:20, :2] = to_start.inv().apply(np.r_[velocity, 0.0])[:2]
-            result = self._execute(actions)
-            receipts.append(result.data)
-            if result.is_error:
-                break
-        _merge_blocks(result, receipts)
+            xy = base[:2]
+            rotation = Rotation.from_quat(base[3:])
+            if block == 0:
+                start = xy.copy()
+                start_rotation = rotation
+                initial_target = target
+                stance = _approach_stance(xy, target[:2], boxes)
+            moved = start_rotation.inv().apply(np.r_[xy - start, 0.0])[:2]
+            distance = float(np.linalg.norm(stance - xy))
+            hits = _corridor_hits(xy, stance, boxes)
+            measured = {
+                "scene_step": scene["scene_step"],
+                "target_xyz_world": target.tolist(),
+                "stance_xy_world": stance.tolist(),
+                "base_xy_world": xy.tolist(),
+                "target_distance_m": float(np.linalg.norm(target[:2] - xy)),
+                "moved_xy_m": moved.tolist(),
+                "moved_m": float(np.linalg.norm(moved)),
+                "final_dist_m": distance,
+                "blocking_objects": sorted(set(names[hits].tolist())),
+                "reached": False,
+            }
+            if self.env.terminated or self.env.truncated:
+                measured.update(status="episode_ended", reason="environment_ended")
+            elif rotation.as_matrix()[2, 2] < np.cos(np.deg2rad(8)):
+                measured.update(status="blocked", reason="base_tilt")
+            elif np.linalg.norm(target - initial_target) > 0.05:
+                measured.update(status="blocked", reason="target_moved")
+            elif hits.any():
+                measured.update(status="blocked", reason="obstructed_corridor")
+            elif distance <= 0.035:
+                measured.update(status="reached", reached=True)
+            elif previous_dist - distance < 0.003:
+                measured.update(status="blocked", reason="no_progress")
+            elif block == 12:
+                measured.update(status="partial", reason="block_limit")
+            else:
+                previous_dist = distance
+                velocity = (stance - xy) * min(2.5, 0.30 / distance)
+                actions = np.tile(self._hold_action(), (12, 1))
+                actions[:8, :2] = rotation.inv().apply(np.r_[velocity, 0.0])[:2]
+                result = self._execute(actions)
+                receipts.append(result.data)
+                if not result.is_error:
+                    continue
+            break
+        if result.is_error:
+            measured.update(status=result.data["error"]["code"], reached=False)
+            if (
+                result.execution_uncertain
+                or measured["status"] == "navigation_state_unavailable"
+            ):
+                measured.update(final_dist_m=None, moved_xy_m=None, moved_m=None)
+        confirmed = _merge_blocks(result, receipts)
+        result.data.update(measured, confirmed_executed_actions=confirmed)
         return result

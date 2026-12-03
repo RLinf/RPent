@@ -32,6 +32,7 @@ from robots.behavior.tools import (
 )
 from rpent.dashboard.events import DashboardEventSink
 from rpent.memory import MemoryManager
+from rpent.tools.toolkit import ToolCancelled
 
 
 @pytest.mark.parametrize(
@@ -55,11 +56,8 @@ def test_only_native_terminal_is_scored(tmp_path, ended, error, expected):
     assert result["agent_error_present"] is bool(error)
 
 
-def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
-    tmp_path, monkeypatch
-):
-    """Use the registered tool with one action route and the shared step store."""
-    monkeypatch.setattr("rpent.utils.logging._output_dir", tmp_path / "run")
+@pytest.fixture
+def radio_frame():
     image = np.zeros((1, 2, 2, 3), np.uint8)
     obs = {
         "main_images": image,
@@ -84,12 +82,21 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
             "status": "unbound",
         },
     ]
-    scene = {
+    return obs, {
         "objects": objects,
         "base_pose_world": pose,
         "task_objects": bindings,
         "scene_step": 0,
     }
+
+
+def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
+    tmp_path, monkeypatch, radio_frame
+):
+    """Use the registered tool with one action route and the shared step store."""
+    monkeypatch.setattr("rpent.utils.logging._output_dir", tmp_path / "run")
+    obs, scene = radio_frame
+    image = obs["main_images"]
     initial = {
         "episode": {"episode_length": np.array([0]), "success_once": np.array([False])}
     }
@@ -139,7 +146,7 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     assert toolkit.state.latest_record() == previous
     view = toolkit.execute_tool("view_env_state", {})
     assert not view.is_error and view.data["step"] == 0 and len(view.images) == 3
-    assert view.data["task_objects"] == bindings
+    assert view.data["task_objects"] == scene["task_objects"]
     assert view.data["scene_step"] == 0
     assert not toolkit.execute_tool("view_env_state", {}).images
     assert toolkit.state.latest_record() == previous
@@ -272,22 +279,24 @@ def test_prompt_selects_current_task_memory_and_available_tools(
         assert (f"Lesson for {name}" in prompt) == (name == task)
 
 
+@pytest.fixture
+def env(radio_frame):
+    obs, scene = radio_frame
+    client = Mock(
+        last_obs=obs, terminated=False, truncated=False, execution_unknown=False
+    )
+    client.gripper_commands = [-0.75, 0.5]
+    client.get_scene_state.return_value = obs, scene
+    return client
+
+
 @pytest.mark.parametrize(
     ("arm", "moving", "still"),
     [("left", slice(7, 14), slice(15, 22)), ("right", slice(15, 22), slice(7, 14))],
 )
 def test_move_to_submits_only_selected_arm_and_reads_actual_pose(
-    monkeypatch, arm, moving, still
+    monkeypatch, env, arm, moving, still
 ):
-    state = np.zeros((1, 61), np.float32)
-    state[0, [23, 48]] = 1  # xyzw wrist orientations
-    env = Mock(
-        last_obs={"states": state},
-        gripper_commands=[-0.75, 0.5],
-        execution_unknown=False,
-        terminated=False,
-        truncated=False,
-    )
     base = [1, 2, 0, 0, 0, 2**-0.5, 2**-0.5]
     scene = {"base_pose_world": base, "scene_step": 9}
     env.get_scene_state.return_value = env.last_obs, scene
@@ -335,20 +344,11 @@ def test_move_to_submits_only_selected_arm_and_reads_actual_pose(
             assert at_pose.data["executed_actions"] == 0
 
 
-def test_lost_closure_receipt_retains_confirmed_arm_motion(monkeypatch):
-    st = np.zeros((1, 61), np.float32)
-    st[0, [23, 48]] = 1
-    obs = {"states": st}
-    env = Mock(
-        last_obs=obs,
-        terminated=False,
-        truncated=False,
-        execution_unknown=False,
-        gripper_commands=[1, 1],
-    )
+def test_lost_closure_receipt_retains_confirmed_arm_motion(monkeypatch, env):
+    env.gripper_commands = [1, 1]
     base = [0, 0, 0, 0, 0, 0, 1]
-    env.get_scene_state.side_effect = lambda: (
-        obs,
+    env.get_scene_state.return_value = (
+        env.last_obs,
         {"base_pose_world": base, "scene_step": 0},
     )
     sent = []
@@ -356,8 +356,8 @@ def test_lost_closure_receipt_retains_confirmed_arm_motion(monkeypatch):
     def step(actions):
         sent.append(len(actions))
         if len(sent) == 1:
-            st[0, 17] = 0.05
-            return obs, 0.0, False, False, {"executed_actions": len(actions)}
+            env.last_obs["states"][0, 17] = 0.05
+            return env.last_obs, 0.0, False, False, {"executed_actions": len(actions)}
         env.execution_unknown = True
         raise TimeoutError("closure acknowledgement lost")
 
@@ -499,18 +499,81 @@ def test_progress_distinguishes_object_motion_from_base_motion(moves_in_room):
     assert progress["hand_to_part_m"]["lid"]["right"] == [0.5, 0.4, 0.3]
     assert progress["state_changed"] == ["open"]
 
-    # Both readings see the box move. Only the moving floor confirms base travel.
-    env = Mock(terminated=False, truncated=False, execution_unknown=False)
-    state = np.arange(61, dtype=np.float32)
-    env.last_obs, env.gripper_commands = {"states": [state]}, [-0.75, 0.5]
-    env.get_scene_state.side_effect = [(None, view) for view in views]
-    env.chunk_step.return_value = (None, 0.0, False, False, {"executed_actions": 24})
-    motion = BehaviorPrimitives(env, Mock(), Mock())
-    data = motion.navigate_to(xy_base=[-0.2, 0]).data
-    assert data["reached"] == (not moves_in_room)
-    assert data["final_dist_m"] == pytest.approx(0.2 if moves_in_room else 0.0)
-    hold = np.r_[state[53:57], state[3:10], -0.75, state[28:35], 0.5]
-    assert np.allclose(env.chunk_step.call_args.args[0][:, 3:], hold)
+
+@pytest.mark.parametrize(
+    ("stop", "blocks"),
+    [("stationary", 1), ("wall", 0), ("new_wall", 1), ("cancel", 1), ("unknown", 2)],
+)
+def test_named_navigation_world_stance_and_receipts(stop, blocks, env):
+    _, scene = env.get_scene_state()
+    xy = np.zeros(2)
+    q = np.sqrt(0.5)
+    state = env.last_obs["states"][0]
+    state[3:10], state[28:35], state[53:57] = 0.1, -0.1, 0.2
+    objects = scene["objects"]
+    radio = objects["radio_0"]
+    radio["aabb_world"] = {"min": [1.85, -1.15, 0.7], "max": [2.15, -0.85, 0.95]}
+    table = {"min": [1.6, -1.4, 0], "max": [2.4, -0.6, 0.7]}
+    objects["table"] = {"category": "coffee_table", "aabb_world": table}
+    wall = {"category": "walls", "aabb_world": {"min": [0.9, -8, 0], "max": [1, 8, 2]}}
+
+    def pose(x, y, z):
+        # With a 90-degree world yaw, world +X is base -Y.
+        return [y - xy[1], xy[0] - x, z, 0, 0, -q, q]
+
+    def observe():
+        scene["base_pose_world"] = [*xy, 0, 0, 0, q, q]
+        scene["scene_step"] = env.chunk_step.call_count
+        radio["pose"] = pose(2, -1, 0.8)
+        marker = {"type": "toggle_region", "pose": pose(1.95, -1, 0.78)}
+        radio["parts"] = {"toggle_marker": marker}
+        objects["table"]["pose"] = pose(2, -1, 0.35)
+        if stop == "wall" or (stop == "new_wall" and env.chunk_step.called):
+            objects["wall"] = wall
+        return env.last_obs, scene
+
+    def step(actions):
+        if stop == "unknown" and env.chunk_step.call_count == 2:
+            env.execution_unknown = True
+            raise TimeoutError("second block acknowledgement lost")
+        if stop != "stationary":
+            xy[:] += np.array([-actions[0, 1], actions[0, 0]]) * 0.1
+        return None, 0, False, False, {"executed_actions": len(actions)}
+
+    cancel = Mock()
+    if stop == "cancel":
+        cancel.side_effect = [None, ToolCancelled("cancelled between blocks")]
+    env.get_scene_state.side_effect, env.chunk_step.side_effect = observe, step
+    move = BehaviorPrimitives(env, Mock(), cancel).navigate_to
+    kwargs = {"object_name": "radio_0", "part_name": "toggle_marker"}
+    result = move(**kwargs)
+    data = result.data
+    sent = [call.args[0] for call in env.chunk_step.call_args_list]
+    assert data["requested_actions"] == sum(map(len, sent))
+    assert len(sent) == blocks
+    if stop == "unknown":
+        assert result.execution_uncertain and data["executed_actions"] is None
+        assert data["confirmed_executed_actions"] == len(sent[0])
+    else:
+        assert data["executed_actions"] == data["requested_actions"]
+    if stop == "cancel":
+        assert data["error"]["code"] == "tool_cancelled"
+    elif stop in {"wall", "new_wall"}:
+        assert "wall" in data["blocking_objects"] and not data["reached"]
+    elif stop == "stationary":
+        assert not data["reached"] and data["target_xyz_world"] == pytest.approx(
+            [1.95, -1, 0.78]
+        )
+        assert np.all(sent[0][0, :2] < 0)
+        hold = np.r_[state[53:57], state[3:10], -0.75, state[28:35], 0.5]
+        assert np.allclose(sent[0][:, 3:], hold)
+        xy[:] = data["stance_xy_world"]
+        nearest = np.clip(xy, table["min"][:2], table["max"][:2])
+        assert np.linalg.norm(xy - nearest) > 0.402  # R1Pro base and wheel radius.
+        env.chunk_step.reset_mock()
+        arrived = move(**kwargs).data
+        assert arrived["reached"] and arrived["executed_actions"] == 0
+        env.chunk_step.assert_not_called()
 
 
 def test_unknown_execution_is_never_replayed(tmp_path):
