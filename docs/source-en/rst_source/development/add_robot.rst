@@ -60,6 +60,7 @@ that tells ``rpent-install`` how to install it. For a new robot named
        robot_spec.py           # RobotSpec, factories, Dashboard spec, runtime hooks
        env_client.py           # MyEnvClient — agent-side RPC stub (§1)
        prompt_bundle.py        # system_prompt()/user_prompt() factories (§2)
+       prompts/                # robot-specific prompt supplements (§2)
        toolkit.py              # MyRobotToolkit + primitives + tool definitions (§3)
 
    components/sim/mysim/       # shared simulator component (when adding a simulator)
@@ -330,43 +331,109 @@ teardown.
 2. ``prompt_bundle.py``
 -----------------------
 
-Define two prompt factories, ``system_prompt()`` and ``user_prompt()``, and
-build a ``PromptBundle(system=system_prompt, user=user_prompt)`` in the
-robot's ``robot_spec.py`` (see the entry point above). Each factory returns an ordered
-``dict[str, PromptNode]`` of titled sections; ``PromptBundle.render`` assembles
-and fills them. One prompt serves every planner (API loop, Claude Code, Codex):
-refer to tools by their bare names (``move_to``, ...) and note once that the
-Claude Code and Codex SDKs show them as ``mcp__rpent__<name>``. Do not
-maintain separate prompt copies for CLI and API planners.
+Define two prompt factories, ``system_prompt(variables)`` and
+``user_prompt(variables)``, and build a
+``PromptBundle(system=system_prompt, user=user_prompt)`` in the robot's
+``robot_spec.py`` (see the entry point above). ``PromptBundle.render`` passes
+the merged render variables (``Mapping[str, object] | None``) to each factory;
+each factory returns an ordered ``dict[str, PromptNode]`` of titled sections,
+which ``PromptBundle.render`` assembles and fills. One prompt serves every
+planner (API loop, Claude Code, Codex): refer to tools by their bare names
+(``move_to``, ...) and note once that the Claude Code and Codex SDKs show them
+as ``mcp__rpent__<name>``. Do not maintain separate prompt copies for CLI and
+API planners.
+
+For manipulation robots that use layered memory and observation-driven action
+loops, reuse the shared workflow in ``rpent/prompt/`` instead of writing a full
+prompt from scratch, and keep only concise robot-specific rules under
+``robots/<robot>/`` (see ``robots/robotwin/``, ``robots/libero/``, and
+``robots/robocasa/``). Evaluation (``evaluate.py``) and exploration
+(``explore.py``) share the seven sections defined in ``workflow.py``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 24 48
+
+   * - Section
+     - Keyword argument
+     - Purpose
+   * - ``ROLE AND TASK``
+     - ``role``
+     - Identify the goal and the evidence needed to establish success.
+   * - ``RUNTIME AND SAFETY``
+     - ``runtime``
+     - Restrict control to registered tools and authorized data.
+   * - ``INITIALIZATION AND MEMORY``
+     - ``initialization``
+     - Specify startup checks and memory read order.
+   * - ``PERCEPTION AND LOCALIZATION``
+     - ``perception``
+     - Explain how to identify and localize targets.
+   * - ``ACTION AND VERIFICATION``
+     - ``action``, ``action_model_guidance``
+     - Choose an action and verify its physical effect.
+   * - ``RECOVERY AND BUDGET``
+     - ``recovery``
+     - Decide when to correct, retry, or stop.
+   * - ``SUCCESS AND REPORTING``
+     - ``success``
+     - Check the environment verdict and record the outcome.
+
+Organize robot-specific additions under ``robots/<robot>/prompts/`` (for
+example ``system.py`` / ``evaluate.py`` for shared robot rules and evaluation
+close-out, ``explore.py`` for pre-reset records and handoff notes,
+``action_models.py`` for prompt format, chunk size, and history rules when
+multiple action-model backends exist, and ``user.py`` for ``TASK`` and
+``BEGIN``).
+
+In ``robots/<robot>/prompt_bundle.py``, select ``evaluate`` or ``explore`` for
+the run mode, append robot-specific ``PromptNode`` values (strings,
+``BulletList``, or ``Numbered``) to the matching keyword arguments, pass
+``None`` to omit any inapplicable section, and pass the active model's guidance
+through ``action_model_guidance``:
 
 .. code-block:: python
 
    # robots/myrobot/prompt_bundle.py
-   from robots.myrobot.prompts import system as system_parts
-   from robots.myrobot.prompts import user as user_parts
+   from collections.abc import Mapping
+
+   from robots.myrobot.prompts import action_models, system, user
+   from robots.myrobot.prompts import explore as exploration
+   from rpent.prompt import evaluate, explore
    from rpent.prompt.utils import PromptNode
 
-   def system_prompt() -> PromptNode:
-       return {
-           "INTRO": system_parts.PREAMBLE,
-           "GOAL": system_parts.GOAL,
-           "RULES": system_parts.RULES,
-           "WORKFLOW": system_parts.WORKFLOW,
-           "ENVIRONMENT": system_parts.ENVIRONMENT,
-           "OUTPUT": system_parts.OUTPUT,
-       }
+   def system_prompt(
+       variables: Mapping[str, object] | None = None,
+   ) -> dict[str, PromptNode]:
+       """Return the system prompt for the selected backend and run mode."""
+       variables = variables or {}
+       exploring = variables.get("mode") == "explore"
+       workflow = explore if exploring else evaluate
+       backend = str(variables.get("policy_backend") or "default")
+       return workflow.system_prompt(
+           role=system.ROLE,
+           perception=system.PERCEPTION,
+           success=exploration.SUCCESS if exploring else system.SUCCESS,
+           action_model_guidance=action_models.GUIDANCE.get(backend, ""),
+       )
 
-   def user_prompt() -> PromptNode:
-       return {
-           "TASK": user_parts.TASK,
-           "BEGIN": user_parts.BEGIN,
-       }
+   def user_prompt(
+       variables: Mapping[str, object] | None = None,
+   ) -> dict[str, PromptNode]:
+       """Return the user prompt sections."""
+       return evaluate.user_prompt(user.TASK, user.BEGIN)
 
-Keep the prompt content under the robot package, for example in
-``robots/myrobot/prompts/system.py`` and ``user.py``. Section bodies are plain
-strings (or ``BulletList`` / ``Numbered``) with ``{{suite}}`` / ``{{task}}`` /
-``{{seed}}`` / ``{{output_dir}}`` / ``{{recipe_tag}}`` placeholders filled at
-render time.
+``PromptBundle.render`` fills placeholders from the merged render variables:
+``RunConfig.prompt_vars`` provides task fields such as ``{{task_name}}``,
+``{{seed}}``, ``{{memory_dir}}``, and ``{{recipe_tag}}``, while the runner
+injects ``{{output_dir}}`` (plus Dashboard session fields and any
+``prepare_prompt_vars`` overrides). An undefined placeholder raises
+``KeyError`` instead of rendering as an empty string.
+
+If a robot does not fit ``rpent/prompt/workflow.py`` (for example, a compact
+WAM-only prompt or a non-manipulation task), return a custom section dictionary
+directly; custom trees can also use ``BulletList`` and ``Numbered`` from
+``rpent.prompt.utils``.
 
 .. _add-robot-toolkit:
 

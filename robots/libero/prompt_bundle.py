@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from robots.libero.prompts import evaluate as evaluate_parts
 from robots.libero.prompts import explore as explore_parts
 from robots.libero.prompts import user as user_parts
+from rpent.prompt import evaluate
 from rpent.prompt.utils import PromptNode
 
 
@@ -41,17 +42,14 @@ def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Assemble the LIBERO user prompt tree."""
     variables = variables or {}
     if variables.get("policy_kind") == "wam":
-        return {
-            "CELL": user_parts.CELL,
-            "MEMORY": user_parts.WAM_MEMORY,
-            "BEGIN": user_parts.WAM_BEGIN,
-        }
-    mode = user_parts.GEOMETRY_MODE if variables.get("geometry") else user_parts.MODE
-    return {
-        "CELL": user_parts.CELL,
-        "MODE": mode,
-        "BEGIN": user_parts.BEGIN,
-    }
+        begin = (
+            user_parts.WAM_GEOMETRY_BEGIN
+            if variables.get("geometry")
+            else user_parts.WAM_BEGIN
+        )
+        return evaluate.user_prompt(user_parts.WAM_TASK, begin)
+    begin = user_parts.GEOMETRY_BEGIN if variables.get("geometry") else user_parts.BEGIN
+    return evaluate.user_prompt(user_parts.TASK, begin)
 
 
 __all__ = ["system_prompt", "user_prompt"]
