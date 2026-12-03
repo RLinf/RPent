@@ -26,5 +26,11 @@ build/
 .venv/
 /.codex-rpent-live/
 
-# Standalone calibration environment.
+# Standalone calibration and optional environments.
 .venv-calibration/
+.venv-molmo/
+.venv-robotwin/
+
+# Offline tool benchmark recordings and generated reports.
+/tool_test/samples/
+/tool_test/reports/
