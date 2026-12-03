@@ -87,7 +87,7 @@ NVIDIA 驱动版本建议参考 `Isaac Sim 5.1 官方系统要求 <https://docs.
    ./rpent-install.sh install robot-robodojo --venv .venv-robodojo
    source .venv-robodojo/bin/activate
 
-该命令会安装 RoboDojo 仿真运行时、SAM3 与动作模型客户端依赖（含 VPP2、Awomo05 客户端与 Pi0.5 VLA 支持）。
+该命令会安装 RoboDojo 仿真运行时、SAM3，以及内置的 VPP2 与 Awomo05 动作模型 worker。
 
 .. dropdown:: Blackwell GPU 安装
 
@@ -135,22 +135,7 @@ NVIDIA 驱动版本建议参考 `Isaac Sim 5.1 官方系统要求 <https://docs.
 
 下载后，目录中应有 ``Assets/Robots``、``Assets/Object``、``Assets/Material`` 和 ``Assets/Eval_Layout``。
 
-生成机器人配置，使其指向本机资源目录：
-
-.. code-block:: bash
-
-   python - <<'PY'
-   import os
-   import runpy
-   from robodojo_runtime import source_root
-
-   script = source_root() / "utils/update_embodiment_config_path.py"
-   os.chdir(os.environ["ROBODOJO_ASSETS_ROOT"])
-   runpy.run_path(str(script), run_name="__main__")
-   PY
-   test -s "$ROBODOJO_ASSETS_ROOT/Assets/Robots/x5/curobo.yml"
-
-首次下载或移动资源目录后执行一次。该命令从 ``*_tmp.yml`` 模板重新生成 ``*.yml``，会覆盖已有配置。
+``ROBODOJO_ASSETS_ROOT`` 可写时，仿真器启动会从 ``Assets/Robots`` 下的 ``curobo_tmp.yml`` 模板生成缺失或路径失效的 ``curobo.yml``，并保留已可用的文件。若资源目录以只读方式挂载，请先在可写状态下于最终挂载路径启动一次仿真器生成这些文件，使 ``${ASSETS_PATH}`` 展开为该路径；否则首次启动会因无法写入而失败。
 
 场景引用的部分 NVIDIA 素材默认在线加载。离线运行或相关资源持续加载失败时，参见文末的 :ref:`robodojo-local-nvidia-assets`。
 
@@ -277,9 +262,6 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 将 ``<planner-model>`` 替换为所选模型名。配置好 VPP2 和 SAM3 后，在 seed 组 0、layout 0 上运行瓶子入桶任务。默认使用 Hugging Face 记忆；使用本地记忆的方法见下方“任务记忆与探索模式”。
 
 .. code-block:: bash
-
-   # 使用当前环境中安装的 RLinf 集成。
-   export RPENT_RLINF_ROOT="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 
    export ROBODOJO_PLACEMENT_SETTLE_STEPS=1000  # 推荐：让物体充分稳定；不设置时默认等待 20 步
    export OMNI_KIT_ACCEPT_EULA=YES  # 推荐用于首次非交互启动，提前接受 Kit 许可；已接受时可省略
