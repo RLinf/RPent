@@ -283,9 +283,9 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
      - ``success``
      - 核对环境判定并记录结果。
 
-在 ``robots/<robot>/prompts/`` 下按职责拆分机器人专用提示词。可用 ``system.py`` / ``evaluate.py`` 维护通用规则与评测收尾，用 ``explore.py`` 维护重置前记录与交接笔记。多动作模型场景可用 ``action_models.py`` 维护提示词格式、动作块长度和历史规则，并用 ``user.py`` 定义本轮 ``TASK`` 与 ``BEGIN``。
+在 ``robots/<robot>/prompts/`` 下按职责拆分机器人专用提示词：可用 ``system.py`` / ``evaluate.py`` 维护通用规则与评测收尾，用 ``explore.py`` 维护重置前记录与交接笔记，用 ``user.py`` 定义本轮 ``TASK`` 与 ``BEGIN``；多动作模型场景可用 ``action_models.py`` 维护提示词格式、动作块长度和历史规则。
 
-在 ``robots/<robot>/prompt_bundle.py`` 中按本轮模式选择共享工作流，将机器人专用 ``PromptNode``（字符串、``BulletList`` 或 ``Numbered``）传入对应关键字参数。不适用的分节可传 ``None`` 省略，当前动作模型的调用约定则通过 ``action_model_guidance`` 追加到 ``ACTION AND VERIFICATION``：
+在 ``robots/<robot>/prompt_bundle.py`` 中按本轮模式选择共享工作流，将机器人专用 ``PromptNode``\ （字符串、``BulletList`` 或 ``Numbered``）传入对应关键字参数。不适用的分节可传 ``None`` 省略，当前动作模型的调用约定则通过 ``action_model_guidance`` 追加到 ``ACTION AND VERIFICATION``：
 
 .. code-block:: python
 
