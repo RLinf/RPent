@@ -45,11 +45,13 @@ from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner.base import (
     REASONING_EFFORTS,
     Planner,
+    PlannerCancellation,
     PlannerResult,
     _wait_for_cleanup,
     add_mcp_prefix,
     cancel_and_wait,
     execute_tool,
+    run_planner_loop,
     strip_mcp_prefix,
 )
 from rpent.planner.check import redact_secrets
@@ -114,6 +116,7 @@ class ClaudeCodePlanner(Planner):
         max_turns: int,
         input_queue: queue.Queue[str | None] | None = None,
         dashboard_interaction: DashboardInteractionPort | None = None,
+        cancellation: PlannerCancellation | None = None,
     ) -> PlannerResult:
         """Run a Claude Agent SDK session for the given prompt."""
         if input_queue is not None and dashboard_interaction is not None:
@@ -122,14 +125,15 @@ class ClaudeCodePlanner(Planner):
             )
         prompt = f"{system_prompt}\n\n{user_message}" if system_prompt else user_message
         try:
-            return asyncio.run(
+            return run_planner_loop(
                 self._solve_async(
                     prompt,
                     toolkit=toolkit,
                     max_turns=max_turns,
                     input_queue=input_queue,
                     dashboard_interaction=dashboard_interaction,
-                )
+                ),
+                cancellation,
             )
         finally:
             toolkit.set_tool_budget(None)

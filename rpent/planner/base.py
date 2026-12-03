@@ -20,10 +20,12 @@ import asyncio
 import os
 import queue
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from threading import Lock
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from rpent.dashboard.events import DashboardEventSink
@@ -205,6 +207,45 @@ def exploration_handoff(result: PlannerResult) -> Literal["next", "recover", "st
     return "next"
 
 
+class PlannerCancellation:
+    """Cancel one planner run from its owning session thread."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._requested = False
+        self._cancel: Callable[[], None] | None = None
+
+    def cancel(self) -> None:
+        """Request cancellation before or during the planner loop."""
+        with self._lock:
+            if not self._requested and self._cancel is not None:
+                self._cancel()
+            self._requested = True
+
+    async def _run(self, solve: Coroutine[Any, Any, PlannerResult]) -> PlannerResult:
+        loop, task = asyncio.get_running_loop(), asyncio.current_task()
+        assert task is not None
+        with self._lock:
+            if self._requested:
+                raise asyncio.CancelledError
+            self._cancel = lambda: loop.call_soon_threadsafe(task.cancel)
+        try:
+            return await solve
+        finally:
+            with self._lock:
+                self._cancel = None
+
+
+def run_planner_loop(
+    solve: Coroutine[Any, Any, PlannerResult], cancellation: PlannerCancellation | None
+) -> PlannerResult:
+    """Run a planner loop with optional cancellation from another thread."""
+    if cancellation is None:
+        return asyncio.run(solve)
+    with closing(solve):
+        return asyncio.run(cancellation._run(solve))
+
+
 class Planner(ABC):
     """A planner selects or supplies the actions used to solve a task.
 
@@ -223,6 +264,7 @@ class Planner(ABC):
         max_turns: int,
         input_queue: queue.Queue[str | None] | None = None,
         dashboard_interaction: DashboardInteractionPort | None = None,
+        cancellation: PlannerCancellation | None = None,
     ) -> PlannerResult:
         """Run the multi-turn agent loop until completion or budget.
 
@@ -236,6 +278,7 @@ class Planner(ABC):
             max_turns: RPent tool-call budget for this task, shared by follow-ups.
             input_queue: Optional queue of user-typed lines for interactive steering.
             dashboard_interaction: Optional Dashboard interaction channel.
+            cancellation: Optional cancellation for the model loop.
 
         Returns:
             ``PlannerResult`` with finish status, conversation transcript,
