@@ -77,16 +77,21 @@ class RoboDojoAgentEnv(RoboDojoEnv):
         self.recorder = _VideoRecorder(video_dir)
         self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
         self._fresh_reset = False
+        self._closed = False
         super().__init__(cfg, 1, 0, 1, None, record_metrics=False)
         try:
             seed_manager = self.env.seed_manager
             seed_manager.config["seed"] = meta.get("seed", 0)
             seed_manager.init_eval()
-            self.venv.reset(env_seeds=[meta["layout"]])
+            self.reset(env_seeds=[meta["layout"]])
             self._fresh_reset = True
         except BaseException:
             self.close()
             raise
+
+    def _init_reset_state_ids(self) -> None:
+        """Agent episodes use the requested official layout ID."""
+        self.update_reset_state_ids()
 
     def update_reset_state_ids(self, env_idx=None) -> None:
         """Agent episodes use the requested official layout ID."""
@@ -176,9 +181,8 @@ class RoboDojoAgentEnv(RoboDojoEnv):
             self._fresh_reset = False
             self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
             return self.get_native_obs()
-        self.venv.reset(env_seeds=[self.meta["layout"]])
+        self.reset(env_seeds=[self.meta["layout"]])
         self._fresh_reset = False
-        self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
         return self.get_native_obs()
 
     def get_motion_state(self) -> dict[str, Any]:
@@ -325,6 +329,7 @@ class RoboDojoAgentEnv(RoboDojoEnv):
             paths = self.recorder.close()
             logger.info("[robodojo-env] videos written: %s", paths)
         finally:
+            self._closed = True
             super().close(clear_cache)
             logger.info("[robodojo-env] shutdown complete")
 
