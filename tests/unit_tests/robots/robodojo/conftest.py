@@ -62,6 +62,13 @@ def agent_module(monkeypatch):
                 )
 
             def _init_reset_state_ids(self):
+                if (
+                    not self.cfg.task_config.get("random", False)
+                    and self.cfg.get("seeds_path") is None
+                ):
+                    raise ValueError(
+                        "env.seeds_path is required when task_config.random=False"
+                    )
                 self.update_reset_state_ids()
 
             def reset(self, env_idx=None, env_seeds=None):
