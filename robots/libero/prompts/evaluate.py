@@ -68,7 +68,7 @@ quantities via `back_project`/`segment`; on `insufficient_evidence`, retry only
 after motion changes the view."""
 
 ACTION = """- Gripper: `gripper=+1` closes/holds, `-1` opens. Hold `+1` during every carry;
-  `move_pose` defaults `gripper=-1` when omitted, so always pass `"gripper": 1` while holding.
+  `move_to` and `move_pose` default `gripper=-1` when omitted, so always pass `"gripper": 1` while holding.
 - Grasp vs carry: use `pi0_pick` only to grasp (short prompt, `max_chunks <= 8-20`,
   `lift_thresh=0.05` or `0.08` for tall bottles). Confirm lift in `wrist_high.png`
   and `robot0_gripper_qpos` (`0.01-0.05` = holding, `~0.0` = air), lock via
@@ -143,10 +143,22 @@ def system_prompt(
     """Build the LIBERO evaluation system prompt."""
     variables = variables or {}
     if variables.get("policy_kind") == "wam":
-        return {
+        action = (
+            f"{WAM_GUIDANCE}\n{DIRECT_ACTION}"
+            if variables.get("enable_direct_action")
+            else WAM_GUIDANCE
+        )
+        sections: dict[str, PromptNode] = {
             "ROLE AND TASK": f"{ROLE}\n\n{WAM_ACCESS}\n\n{WAM_SUCCESS}",
-            "ACTION AND VERIFICATION": WAM_GUIDANCE,
+            "ACTION AND VERIFICATION": action,
         }
+        geometry = bool(variables.get("geometry"))
+        if geometry or variables.get("generic_tools"):
+            loc_parts = [GENERIC_TOOLS]
+            if geometry:
+                loc_parts.append(GEOMETRY_TOOL)
+            sections["PERCEPTION AND LOCALIZATION"] = "\n\n".join(loc_parts)
+        return sections
     return shared_evaluate.system_prompt(
         role=ROLE,
         runtime=RUNTIME,

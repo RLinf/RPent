@@ -40,3 +40,9 @@ WAM_BEGIN = (
     "Call view_env_state at step 0, inspect the task and camera "
     "images, and use wam_act to begin."
 )
+
+WAM_GEOMETRY_BEGIN = (
+    "Call view_env_state at step 0, inspect the task and camera "
+    "images, use accepted `geometry` measurements when localizing, "
+    "and use wam_act to begin."
+)

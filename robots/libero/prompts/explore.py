@@ -27,12 +27,15 @@ INITIALIZATION = """Start with `view_env_state(step=0)` and inspect `task_langua
 `{{memory_dir}}/MEMORY.md`, matching leaves under `{{memory_dir}}/`, and handoff
 notes under `{{memory_inbox}}/wip/` before acting."""
 
+RUNTIME = "Never inspect BDDL, init files, or other paths under `_internal/`."
+
 RECOVERY = (
     evaluate_parts.RECOVERY
     + "\n\n"
     + """Session {{session_number}}/{{session_max}}. Before `reset`, append a concise
 handoff note (observed progress, blocker, and next variable to change) to
-`{{memory_inbox}}/wip/notes.md`."""
+`{{memory_inbox}}/wip/notes.md`. An unsolved `finish` is refused while attempts
+remain."""
 )
 
 SUCCESS = (
@@ -40,6 +43,12 @@ SUCCESS = (
     + " On native `terminated=true`, write task-family or global memory proposals "
     "under `{{memory_inbox}}/` before calling `finish`. If the episode ends "
     "unsolved while session attempts remain, record the handoff note, `reset`, and retry."
+    + "\n\n"
+    + """Proposal fields: suite <suite family from {{suite}}, e.g. libero10>,
+regime <task|swap|lan|object>, task_id {{task}},
+evidence.cells ["{{recipe_tag}}"], evidence.solved_seeds [{{seed}}],
+evidence.failed_seeds [], id task-family_<suite>_<regime>_t{{task}} or
+global_<kind>_<short-name>, related: []."""
 )
 
 
@@ -49,6 +58,7 @@ def system_prompt(
     """Build the LIBERO exploration system prompt."""
     return explore.system_prompt(
         role=evaluate_parts.ROLE,
+        runtime=RUNTIME,
         initialization=INITIALIZATION,
         perception=evaluate_parts.perception_section(variables),
         action=evaluate_parts.action_section(variables),

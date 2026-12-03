@@ -379,30 +379,28 @@ def test_rgbd_menu_preserves_the_planners_task_and_memory_instructions(settings)
 
     rgbd = {**settings, "generic_tools": True}
     assert prompts.user(rgbd) == original_user
+    rgbd_system = prompts.system(rgbd)
     if settings.get("policy_kind") == "wam":
         assert len(baseline) == 2
-        assert prompts.system(rgbd) == baseline
-    else:
-        rgbd_system = prompts.system(rgbd)
-        for key in baseline:
-            if key != "PERCEPTION AND LOCALIZATION":
-                assert rgbd_system[key] == baseline[key]
+        assert "PERCEPTION AND LOCALIZATION" in rgbd_system
+        assert "points_rc" in rgbd_system["PERCEPTION AND LOCALIZATION"]
+    for key in baseline:
+        if key != "PERCEPTION AND LOCALIZATION":
+            assert rgbd_system[key] == baseline[key]
 
     variables = {**rgbd, "geometry": True}
     actual = prompts.system(variables)
     user = prompts.user(variables)
     assert user["TASK"] == original_user["TASK"]
-    if settings.get("policy_kind") == "wam":
-        assert len(actual) == 2
-        assert actual == baseline
-        assert user == original_user
-        return
-
     assert "`geometry`" in user["BEGIN"]
     assert "`geometry`" in actual["PERCEPTION AND LOCALIZATION"]
     for key in baseline:
         if key != "PERCEPTION AND LOCALIZATION":
             assert actual[key] == baseline[key]
+
+    if settings.get("policy_kind") == "wam":
+        direct = prompts.system({**settings, "enable_direct_action": True})
+        assert "execute_action" in direct["ACTION AND VERIFICATION"]
 
 
 def test_toolkit_modes_construct_with_fake_primitives(

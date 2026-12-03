@@ -42,7 +42,12 @@ def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Assemble the LIBERO user prompt tree."""
     variables = variables or {}
     if variables.get("policy_kind") == "wam":
-        return evaluate.user_prompt(user_parts.WAM_TASK, user_parts.WAM_BEGIN)
+        begin = (
+            user_parts.WAM_GEOMETRY_BEGIN
+            if variables.get("geometry")
+            else user_parts.WAM_BEGIN
+        )
+        return evaluate.user_prompt(user_parts.WAM_TASK, begin)
     begin = user_parts.GEOMETRY_BEGIN if variables.get("geometry") else user_parts.BEGIN
     return evaluate.user_prompt(user_parts.TASK, begin)
 
