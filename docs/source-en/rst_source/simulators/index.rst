@@ -19,7 +19,7 @@ Choose a platform for installation and usage instructions.
    * - :doc:`metaworld`
      - Ten task types with RGB-D and bounded Cartesian control.
    * - :doc:`robodojo`
-     - Dual-arm ARX-X5 manipulation with Isaac Sim and the RLinf Pi0.5 policy.
+     - Dual-arm ARX-X5 manipulation in Isaac Sim, with VPP2 and Awomo05 policies.
    * - :doc:`robolab`
      - DROID manipulation tasks with Isaac Lab and Pi0.5.
    * - :doc:`efe`
