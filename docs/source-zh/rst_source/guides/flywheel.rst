@@ -10,7 +10,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 ``rpent-flywheel`` 支持导出 VLA 或 VLM 训练数据：
 
 - ``--vla``\ （默认）：从确认成功的轨迹中导出 VLA 动作片段，保存为 LeRobot 数据集供 RLinf 监督微调（SFT）。
-- ``--vlm``：将 ``api`` 规划器记录的模型调用导出为 ``samples.jsonl`` 与去重后的 ``images/`` 目录，用于 VLM 训练。
+- ``--vlm``：将 ``api`` 规划器（Pydantic AI）记录的模型调用导出为 ``samples.jsonl`` 与去重后的 ``images/`` 目录，用于 VLM 训练。该功能暂不支持 ``claude_code`` 和 ``codex``。
 
 使用导出数据微调 VLA 后，任务成功率在 LIBERO-PRO 上从 70% 升至 73%，在 RoboTwin 上从 48% 升至 72%；微调 VLM 后，RoboTwin 任务成功率从 16% 升至 30%。完整结果见 :ref:`flywheel-sft-results`。
 

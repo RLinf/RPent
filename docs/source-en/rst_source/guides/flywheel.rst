@@ -17,8 +17,9 @@ the robot executes, and the corresponding observations.
 - ``--vla`` (default): Exports executed VLA action segments from confirmed
   successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
   with RLinf.
-- ``--vlm``: Exports recorded ``api`` planner turns to ``samples.jsonl`` and a
-  deduplicated ``images/`` directory for VLM training.
+- ``--vlm``: Exports recorded ``api`` planner (Pydantic AI) turns to
+  ``samples.jsonl`` and a deduplicated ``images/`` directory for VLM
+  training. This mode does not yet support ``claude_code`` or ``codex``.
 
 Fine-tuning on exported trajectories raised VLA task success from 70% to 73% on
 LIBERO-PRO and from 48% to 72% on RoboTwin, and raised VLM task success from
