@@ -4,6 +4,7 @@ host: 127.0.0.1
 port: 19000
 bench_name: RoboDojo
 env_cfg_type: arx_x5
+rgb_only: true
 action_type: joint
 eval_batch: false
 request_timeout_s: 300

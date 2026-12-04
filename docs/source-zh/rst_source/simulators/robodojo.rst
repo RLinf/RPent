@@ -396,13 +396,19 @@ Isaac Sim 5.1.0 和 PyTorch 2.7.0+cu128。完成官方安装后，在启动环�
 ``websockets==15.0.1`` 和 ``msgpack-numpy==0.4.8``。官方安装脚本固定的
 WebSocket 12.0 缺少此 XPolicyLab 服务端使用的 ``websockets.asyncio`` 接口。
 
-默认深度模式需要在 ``env_cfg/arx_x5.yml`` 的 ``observation.vision`` 下开启 ``depth``、
-``intrinsic_matrix`` 和 ``extrinsic_matrix``；同时在
-``env_cfg/camera/camera_config.yml`` 的 ``annotator`` 下，为 ``cam_head``、
-``cam_left_wrist``、``cam_right_wrist`` 启用已有的
-``distance_to_image_plane_capture`` 配置，使用 ``device: cpu``。
-保持 ``approximate_depth: false``，使深度以米为单位。
-这些改动只配置观测，任务成功判定和动作限制仍由官方 evaluator 负责。
+XPolicyLab 单任务和批量评测默认使用三路 RGB、机器人本体状态和相机标定。
+在评测运行时的 ``env_cfg/arx_x5.yml`` 中，将 ``observation.vision`` 配置为：
+
+.. code-block:: yaml
+
+   depth: false
+   approximate_depth: false
+   intrinsic_matrix: true
+   extrinsic_matrix: true
+
+在 ``env_cfg/camera/camera_config.yml`` 中保持 ``cam_head``、``cam_left_wrist``
+和 ``cam_right_wrist`` 的 RGB 采集开启。这三路相机的 ``distance_to_image_plane``
+采集项应保持关闭，包括从 ``annotator.common`` 继承的采集项。启动器会在评测前检查运行时配置。
 
 安装 ``ffmpeg`` 可执行程序并加入 ``PATH``；官方 evaluator 从第一帧观测
 就开始录制视频。
@@ -419,7 +425,7 @@ WebSocket 12.0 缺少此 XPolicyLab 服务端使用的 ``websockets.asyncio`` �
      --env-cuda-device 0 --policy-cuda-device 1 \
      --output-dir /path/to/results/stack-bowls-seed1
 
-命令将适配器注册到 ``XPolicyLab/policy/RPent``，运行 layout 0 和 1。
+命令将适配器注册到 ``XPolicyLab/policy/RPent``，从官方队列运行两个回合。
 省略 ``--episodes`` 时使用官方任务回合数。每次运行使用新的 ``--output-dir``；
 并行运行时分配独立 GPU 和输出目录，每条命令会启动独立策略服务器。
 
@@ -430,47 +436,32 @@ RPent 在 ``--output-dir`` 保存配置、代码版本与补丁、prompt／guide
 在 RoboDojo 仓库中运行 ``bash scripts/robodojo.sh summarize`` 可更新汇总表。
 少量试跑会保存逐回合结果，但未达到官方要求回合数时，汇总表中的对应单元格仍为空。
 
-规划器通过 ``view_env_state`` 读取环境原生任务指令，沿用 RoboDojo 的评测
-prompt 和 memory 规则，不额外加入官网详细说明或评分规则。
-每个回合的 ``task-instruction.json`` 保存原生指令及来源。
+规划器通过 ``view_env_state`` 读取原生指令。旧规复测模式使用单任务启动配置选取冻结的
+只读任务 memory 和公开步数上限表 ``xpolicylab/task_step_limits.py``，prompt 使用固定参考路径。
+剩余步数等于上限减去已收到后续官方观测确认的动作数。最后一个动作触发终局时，官方可以直接结束回合。
+终局和计分由官方处理。如果规划器调用 ``finish`` 后官方仍请求动作，策略会保持该次观测中的双臂关节位置和夹爪开度，直到官方结束回合。
+每回合的 ``task-instruction.json`` 记录原生指令。
 
-仅 RGB 定位（实验功能）
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+仅 RGB 定位
+~~~~~~~~~~~~
 
-增加 ``--rgb-only``，即可通过 RGB 多视角和相机标定估计稀疏世界坐标，替代仿真深度。
-运动工具、VPP2 和原生结果记录仍可使用，无需新增模型权重。
-请准备独立的 RoboDojo 运行时副本，保留原有深度模式的观测配置。
-
-在该副本的 ``env_cfg/arx_x5.yml`` 中，将 ``observation.vision`` 下的以下字段
-设置为这些值，其余配置保留：
-
-.. code-block:: yaml
-
-   depth: false
-   approximate_depth: false
-   intrinsic_matrix: true
-   extrinsic_matrix: true
-
-在 ``env_cfg/camera/camera_config.yml`` 中，保持 ``cam_head``、``cam_left_wrist``
-和 ``cam_right_wrist`` 的 RGB 采集开启。从它们的 annotator 配置中移除
-``type`` 为 ``distance_to_image_plane`` 的采集条目；若 ``annotator.common``
-也有该条目，一并移除。不要关闭相机本身。沿用前面的模型服务和 memory 启动：
+规划器通过多视角 RGB 和相机标定估计稀疏世界坐标。运动工具和 VPP2 沿用现有配置及权重。
+以下命令运行一个回合：
 
 .. code-block:: bash
 
    python -m robots.robodojo.xpolicylab \
      --runtime-root /path/to/RoboDojo-rgb \
-     --task push_T --seed 1 --layouts 0 --rgb-only \
+     --task push_T --seed 1 --episodes 1 \
      --am-endpoint socket://127.0.0.1:9100 \
      --sam3-endpoint socket://127.0.0.1:9200 \
      --memory-dir /path/to/memory/robodojo \
      --planner codex --reasoning-effort high --timeout 4800 \
      --env-cuda-device 0 --policy-cuda-device 1 \
-     --output-dir /path/to/results/push-T-rgb-seed1-layout0
+     --output-dir /path/to/results/push-T-rgb-run
 
-批量入口也支持该参数。启动时会拒绝开启深度观测或缺少标定的配置，参数本身不会
-改写运行时文件。规划器使用 RGB 感知说明，沿用原来的 memory 读取和控制器选择
-规则。无需转换 memory，但实际动作和成功率可能与深度模式不同。
+已有命令显式传入 ``--rgb-only`` 与默认行为一致。正式复测使用默认 RGB 模式。
+仅在本地对照旧版深度结果时，显式传入 ``--no-rgb-only``，并使用单独配置了深度的运行时。
 
 ``estimate_rgb_xyz`` 返回候选坐标、匹配叠加图；无法确定的点不返回坐标。
 它支持自动匹配，也支持明确指定两个视角中的对应像素。
@@ -493,7 +484,7 @@ GPU 0 上串行运行。分配资源时也需为这些服务预留 GPU。
 
    python -m robots.robodojo.xpolicylab \
      --runtime-root /path/to/RoboDojo \
-     --dimensions generalization memory long-horizon precision --seed 1 --layouts all \
+     --dimensions generalization memory long-horizon precision --seed 1 \
      --worker 0:0 --worker 1:1 --worker 2:2 --worker 3:3 \
      --am-endpoint socket://127.0.0.1:9100 \
      --sam3-endpoint socket://127.0.0.1:9200 \
@@ -504,13 +495,10 @@ GPU 0 上串行运行。分配资源时也需为这些服务预留 GPU。
 ``--dry-run`` 只写出 ``batch-plan.json``，不启动仿真器或模型。
 上述版本的四类共 46 个任务版本，在 seed 1 上共 1,700 回合：泛化 600 回合
 （每个基础任务普通版与 Random 版各 25 回合）、Memory 300 回合、长程 400 回合、
-精确操作 400 回合。``--layouts all`` 选择上述完整范围；不选择 Open 类任务。
+精确操作 400 回合。此范围不含 Open 类任务。
 
-可用 ``--tasks stack_blocks swap_T`` 限定所选类别中的任务。
-``--layouts 0-9`` 选择包含两端的连续范围，``--layouts 2,7,9`` 选择指定场景，
-保留原始编号。泛化的每个任务版本使用 0–24，其他三类使用 0–49。
-补跑时只选择受影响的 layout，并使用新的输出目录，保留原结果。
-仍可用 ``--episodes N`` 选择前 N 个 layout，但不能与 ``--layouts`` 同时使用。
+可用 ``--tasks stack_blocks swap_T`` 限定任务，用 ``--episodes N`` 限制每个任务的回合数。
+布局由官方评测器选择；配对比较时，以官方 ``_result.json`` 中实际记录的 ``layout_id`` 为准。
 
 检查清单后，将命令中的 ``--dry-run`` 换成 ``--resume`` 执行。
 续跑会拒绝代码、配置或 memory 已变化的批次，核验已完成任务的结果及录像，

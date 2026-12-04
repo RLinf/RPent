@@ -41,7 +41,7 @@ CAMERA_ARTIFACTS: tuple[tuple[str, str], ...] = tuple(
 
 @tool(readonly=True, exclude=("state",))
 def view_env_state(step: int = -1, *, state: Any) -> ToolResult:
-    """Read one recorded RoboDojo state: robot joint/ee state, camera shapes and available calibration, the task instruction, action budget and available camera RGB images (cam_head, cam_left_wrist, cam_right_wrist). Step -1 selects the latest record. episode_status contains native step, step_limit and remaining_steps at capture time; the top-level step is the observation index.
+    """Read one recorded RoboDojo state: robot joint/ee state, camera shapes and available calibration, the task instruction, action budget and available camera RGB images (cam_head, cam_left_wrist, cam_right_wrist). Step -1 selects the latest record. episode_status.step counts confirmed actions; step_limit and remaining_steps report the total and remaining budget at capture time; the top-level step is the observation index.
 
     Args:
         step: Recorded step to read (-1 = latest)"""

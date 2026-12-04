@@ -34,9 +34,9 @@ end-effector positions and orientations. Bind objects, destinations and arm
 roles from current observations."""
 
 TOOL_ACCESS = """Use view_env_state to inspect recorded head and wrist images.
-render captures a new synchronized observation without commanding robot motion.
-Each non-readonly tool also captures a new observation after execution.
-Observations and motion feedback include episode_status: step is the native
+render records the latest available observation without commanding robot motion.
+Each non-readonly tool also records the latest observation after execution.
+Observations and motion feedback include episode_status: step is the confirmed
 action count, step_limit is the task's total action budget, and remaining_steps
 is the budget left at capture time. The top-level step is an observation index,
 not an action count. Historical observations retain their historical budget."""
@@ -175,8 +175,7 @@ analytic target, re-observe and change the plan.
 RoboDojo placement and arrangement tasks commonly require both
 arms to return to their initial end-effector positions and orientations. When
 the object goals appear satisfied, check remaining relations and required
-terminal actions before disturbing correct objects. If native success is
-reported, stop motion immediately, including any planned return."""
+terminal actions before disturbing correct objects."""
 
 SAFETY = """Native planning includes a simplified table and self-collision
 checks, not a complete obstacle model of objects or the opposite arm.
@@ -187,19 +186,24 @@ REWARD = """The environment judges task success; a tool completing its
 commands does not establish success. Do not request hidden reward details."""
 
 OUTPUT_DISCIPLINE = """Record the observed outcome and uncertainties in
-{{output_dir}}/{{recipe_tag}}.json, including the native instruction, task, seed,
-layout, native_success, memory_files_read, missing references and material
+{{output_dir}}/{{recipe_tag}}.json, including the native instruction, {{audit_fields}}memory_files_read, missing references and material
 deviations from the reference strategy. Then call finish(status, summary).
 Do not claim success from a successful tool call alone. Evaluation permits one
 episode without reset. Recover in place using fresh observations and supported
-strategies; do not run an exploration sweep. Stop motion on native success."""
+strategies; do not run an exploration sweep. {{completion_guidance}}"""
 
+
+TASK_REFERENCES = """1. {{memory_dir}}/task-specific/{{reference_tag}}.json
+2. {{memory_dir}}/task-specific/{{reference_tag}}_recipe.jsonl
+3. {{memory_dir}}/task-family/task-family_robodojo_{{env_cfg_type}}_t{{task}}.md"""
+
+XPL_TASK_REFERENCES = """1. {{memory_dir}}/current/audit.json
+2. {{memory_dir}}/current/recipe.jsonl
+3. {{memory_dir}}/current/family.md"""
 
 MEMORY = """After inspecting the current instruction and scene, read these
 published references before choosing an approach, when present:
-1. {{memory_dir}}/task-specific/{{reference_tag}}.json
-2. {{memory_dir}}/task-specific/{{reference_tag}}_recipe.jsonl
-3. {{memory_dir}}/task-family/task-family_robodojo_{{env_cfg_type}}_t{{task}}.md
+{{task_references}}
 4. {{memory_dir}}/MEMORY.md, then the global leaves relevant to this scene's
    manipulation or failure mode. Usually one to three relevant leaves suffice.
 
@@ -289,4 +293,19 @@ def system_prompt(
                 "current images and RGB coordinate estimates",
             )
     backend = (variables or {}).get("vla_backend") or "vpp2"
-    return substitute(sections, POLICY_PROMPTS[backend])
+    xpolicylab = (variables or {}).get("mode") == "xpolicylab"
+    return substitute(
+        sections,
+        {
+            **POLICY_PROMPTS[backend],
+            "task_references": XPL_TASK_REFERENCES if xpolicylab else TASK_REFERENCES,
+            "audit_fields": ""
+            if xpolicylab
+            else "task, seed,\nlayout, native_success, ",
+            "completion_guidance": (
+                "The official evaluator determines the verdict."
+                if xpolicylab
+                else "Stop motion on native success."
+            ),
+        },
+    )

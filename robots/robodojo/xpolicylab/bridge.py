@@ -16,10 +16,12 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 from queue import Queue
-from threading import Condition, Event, Lock
+from threading import Condition, Event
 from typing import Any, Literal
 
 import numpy as np
@@ -33,44 +35,68 @@ from rpent.tools.toolkit import ToolCancelled
 class Bridge:
     """Serialize tool actions until the official environment acknowledges them."""
 
-    def __init__(self, planner: Any = None) -> None:
+    def __init__(self, step_limit: int, planner: Any = None) -> None:
         self.condition = Condition()
         self.cancelled = Event()
+        self.feedback_error: str | None = None
         self.actions = Queue()
         self.obs = None
         self.status = None
-        self.ended = False
         self.pending = False
+        self.delivered = False
+        self.step_limit = step_limit
         self.held = None
+        self.finish_targets = None
         self.planner = planner
-        self.capture_lock = Lock()
-        self.revision = 0
         self.attached = False
+        self.turn = None
 
     def check(self) -> None:
+        if self.feedback_error is not None:
+            raise TimeoutError(self.feedback_error)
         if self.cancelled.is_set():
             raise ToolCancelled("Official episode closed")
 
     def stop(self) -> None:
-        self.cancelled.set()
         with self.condition:
+            if self.cancelled.is_set():
+                return
+            self.cancelled.set()
+            if self.turn is not None:
+                self.turn.get_loop().call_soon_threadsafe(self.turn.cancel)
             self.condition.notify_all()
 
-    def observe(self, obs: dict, step: int, step_limit: int, ended: bool) -> None:
+    @contextmanager
+    def planner_turn(self):
+        """Let reset interrupt inference even if no tool is waiting for feedback."""
         with self.condition:
-            expected = (
-                0 if self.status is None else self.status["step"] + int(self.pending)
-            )
-            if step != expected:
-                self.stop()
-                raise RuntimeError(f"Observation step mismatch: {step} != {expected}")
+            if self.cancelled.is_set():
+                raise asyncio.CancelledError
+            self.turn = asyncio.current_task()
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.turn = None
+
+    def next_action(self, timeout: float) -> dict | None:
+        action = self.actions.get(timeout=timeout)
+        with self.condition:
+            self.check()
+            if action is not None:
+                self.delivered = True
+        return action
+
+    def observe(self, obs: dict) -> None:
+        with self.condition:
+            self.check()
+            step = self.status["step"] if self.status is not None else 0
+            if self.delivered:
+                step += 1
+                self.delivered = False
+                self.pending = False
             self.obs = obs
-            self.status = {"step": step, "step_limit": step_limit}
-            if ended:
-                self.status["success"] = obs["episode_status"]["success"]
-            self.revision += 1
-            self.ended = ended
-            self.pending = False
+            self.status = {"step": step, "step_limit": self.step_limit}
             self.condition.notify_all()
 
     def targets(self) -> dict[str, list[float]]:
@@ -80,10 +106,19 @@ class Bridge:
             for field in ("arm_joint_state", "ee_joint_state")
         }
 
+    def hold_position(self) -> dict:
+        """Hold the joint targets observed on the first request after finish."""
+        with self.condition:
+            self.check()
+            if self.finish_targets is None:
+                self.finish_targets = self.targets()
+            self.delivered = True
+            return deepcopy(self.finish_targets)
+
     def send(self, action: dict, expected_step: int) -> dict:
         with self.condition:
             self.check()
-            if self.pending or expected_step != self.status["step"] or self.ended:
+            if self.pending or expected_step != self.status["step"]:
                 raise RuntimeError("Action is out of sequence or episode ended")
             before = self.status["step"]
             self.pending = True
@@ -91,8 +126,8 @@ class Bridge:
             if not self.condition.wait_for(
                 lambda: not self.pending or self.cancelled.is_set(), timeout=120
             ):
+                self.feedback_error = "Official action feedback did not arrive"
                 self.stop()
-                raise TimeoutError("Official action feedback did not arrive")
             self.check()
             return {
                 "step_before": before,
@@ -100,7 +135,7 @@ class Bridge:
                 "executed_actions": 1,
                 "episode_status": dict(self.status),
                 "observation": self.obs,
-                "terminated": self.ended,
+                "terminated": False,
                 "truncated": self.status["step"] >= self.status["step_limit"],
             }
 
@@ -140,6 +175,8 @@ class Bridge:
     def call(
         self, method: str, *, kwargs: dict | None = None, timeout_s: float | None = None
     ) -> Any:
+        if method == "env.close":
+            return None
         self.check()
         kw = kwargs or {}
         if method == "env.get_env_meta":
@@ -153,19 +190,7 @@ class Bridge:
         if method == "env.get_task_language":
             return self.obs["instruction"]
         if method == "env.get_obs":
-            with self.capture_lock, self.condition:
-                self.check()
-                revision = self.revision
-                self.actions.put({"_rpent_capture": True})
-                if not self.condition.wait_for(
-                    lambda: self.revision > revision or self.cancelled.is_set(),
-                    timeout=120,
-                ):
-                    self.stop()
-                    raise TimeoutError(
-                        "Official observation refresh was not acknowledged"
-                    )
-                self.check()
+            with self.condition:
                 return self.obs
         if method == "env.get_status":
             return dict(self.status)
@@ -198,11 +223,9 @@ class Bridge:
             return (
                 self.obs,
                 None,
-                self.ended,
+                False,
                 {**result, "status": result["episode_status"]},
             )
-        if method == "env.close":
-            return None
         raise NotImplementedError(method)
 
 

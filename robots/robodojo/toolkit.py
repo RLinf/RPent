@@ -232,7 +232,7 @@ class RoboDojoToolkit(Toolkit):
 
     @tool
     def render(self) -> ToolResult:
-        """Capture fresh RGB and robot state, plus available geometry for enabled tools."""
+        """Record the latest available RGB and robot state, plus geometry for enabled tools."""
         self.raise_if_cancelled()
         return ToolResult(data={"success": True})
 

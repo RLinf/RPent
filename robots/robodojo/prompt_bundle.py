@@ -38,8 +38,13 @@ def user_prompt(
     variables: Mapping[str, object] | None = None,
 ) -> PromptNode:
     backend = (variables or {}).get("vla_backend") or "vpp2"
+    task = (
+        user_parts.XPL_TASK
+        if (variables or {}).get("mode") == "xpolicylab"
+        else user_parts.TASK
+    )
     sections = {
-        "TASK": user_parts.TASK.replace(
+        "TASK": task.replace(
             "{{policy_control}}",
             POLICY_PROMPTS[backend]["policy_control"],
         ),
