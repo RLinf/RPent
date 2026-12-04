@@ -290,8 +290,11 @@ class LeKiwiEnvBackend:
         while True:
             velocity = self._read_velocity()
             now = time.monotonic()
-            if motion is not None:
-                motion.sample(velocity, now)
+            if motion is not None and motion.feedback_valid:
+                try:
+                    motion.sample(velocity, now)
+                except RuntimeError:
+                    motion.feedback_valid = False
             if stopped(velocity):
                 return
             if now >= deadline:
@@ -354,15 +357,19 @@ class LeKiwiEnvBackend:
                     status = "failed"
                     error = f"{error + '; ' if error else ''}stop failed: {exc}"
                     self._control_error = error
-        if (
-            status == "succeeded"
-            and motion.angle_deg is not None
-            and abs(motion.angle_deg - motion.estimated_angle_deg) > ANGLE_TOLERANCE_DEG
-        ):
-            status, error = (
-                "failed",
-                "rotation drifted outside tolerance while stopping",
-            )
+        if status == "succeeded" and motion.angle_deg is not None:
+            if not motion.feedback_valid:
+                status, error = (
+                    "failed",
+                    "wheel feedback timed out while stopping",
+                )
+            elif (
+                abs(motion.angle_deg - motion.estimated_angle_deg) > ANGLE_TOLERANCE_DEG
+            ):
+                status, error = (
+                    "failed",
+                    "rotation drifted outside tolerance while stopping",
+                )
         return {
             **motion.result(time.monotonic()),
             "status": status,

@@ -231,6 +231,49 @@ def test_stop_allows_bounded_deceleration(robot_parts, monkeypatch):
     assert result["stop_confirmed"]
 
 
+def test_inter_sample_stall_faults_and_stops_rotation(robot_parts, monkeypatch):
+    backend, robot = robot_parts.build()
+    original_send = robot.base.send_action
+    stalled = False
+
+    def send_with_stall(action):
+        nonlocal stalled
+        original_send(action)
+        if not stalled:
+            stalled = True
+            time.sleep(backend.step_period_s + 0.55)
+
+    monkeypatch.setattr(robot.base, "send_action", send_with_stall)
+    result = backend.rotate(90)
+    assert result["status"] == "failed", result
+    assert "timed out between samples" in result["error"]
+    assert not result["feedback_valid"]
+    assert result["stop_confirmed"]
+    assert not robot.base.velocity.any()
+
+
+def test_slow_stop_reset_still_confirms_stop_without_latching_fault(
+    robot_parts, monkeypatch
+):
+    backend, robot = robot_parts.build()
+    original_reset = robot.base.reset
+    delayed = False
+
+    def slow_reset():
+        nonlocal delayed
+        if not delayed:
+            delayed = True
+            time.sleep(backend.step_period_s + 0.55)
+        original_reset()
+
+    monkeypatch.setattr(robot.base, "reset", slow_reset)
+    result = backend.drive([0.1, 0, 0], 0.05)
+    assert result["status"] == "succeeded", result
+    assert result["stop_confirmed"]
+    assert not result["feedback_valid"]
+    assert backend.drive([0.0, 0.0, 0.0], 0.02)["status"] == "succeeded"
+
+
 def test_unconfirmed_stop_requires_reset(robot_parts, monkeypatch):
     backend, robot = robot_parts.build()
     with monkeypatch.context() as patch:
