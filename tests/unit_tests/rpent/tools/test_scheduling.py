@@ -20,8 +20,9 @@ import pytest
 
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import EnvState
-from rpent.tools import SubagentToolkit, Toolkit, ToolResult, tool
+from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.toolkit import ToolCancelled
+from rpent.utils.mcp_servers import McpServerSpec
 
 
 class ScheduledToolkit(Toolkit):
@@ -32,24 +33,19 @@ class ScheduledToolkit(Toolkit):
             state=EnvState(tmp_path),
         )
         self.entered = {
-            name: threading.Event()
-            for name in ("read1", "read2", "write1", "write2", "speak1", "speak2")
+            name: threading.Event() for name in ("read1", "read2", "write1", "write2")
         }
         self.release = {name: threading.Event() for name in self.entered}
         self.captured = threading.Event()
         self.release_capture = threading.Event()
         self.order = []
-        self.add_tools((self.read, self.write, self.speak))
+        self.add_tools((self.read, self.write))
 
     def _register_common_tools(self):
         pass
 
     @tool(readonly=True)
     def read(self, label: str) -> ToolResult:
-        return self.block(label)
-
-    @tool(readonly=True, synchronized=False)
-    def speak(self, label: str) -> ToolResult:
         return self.block(label)
 
     @tool
@@ -107,6 +103,57 @@ def test_readonly_calls_overlap(scheduled):
     toolkit.release_all()
     assert not first.result(timeout=3).is_error
     assert not second.result(timeout=3).is_error
+
+
+def test_independent_tool_must_be_readonly():
+    with pytest.raises(ValueError, match="non-readonly tools must be synchronized"):
+
+        @tool(synchronized=False)
+        def write() -> ToolResult:
+            return ToolResult()
+
+
+@pytest.mark.parametrize("order", [("meter__read", "write"), ("write", "meter__read")])
+def test_external_mcp_overlaps_actions_and_drains_on_cancel(
+    scheduled, monkeypatch, order
+):
+    from mcp import types
+
+    from rpent.tools import mcp_tools
+
+    toolkit, pool = scheduled
+    remote = types.Tool(name="read", inputSchema={"type": "object"})
+    monkeypatch.setattr(mcp_tools, "list_remote_tools", lambda spec: [remote])
+
+    def call_remote(spec, name, arguments):
+        toolkit.block("read1")
+        return types.CallToolResult(content=[])
+
+    monkeypatch.setattr(mcp_tools, "_call_remote_tool", call_remote)
+    toolkit.add_mcp_servers((McpServerSpec(name="meter", url="http://localhost"),))
+    toolkit.set_tool_budget(2)
+    calls = {}
+    for name in order:
+        label, arguments = (
+            ("write1", {"label": "write1"}) if name == "write" else ("read1", {})
+        )
+        calls[name] = pool.submit(toolkit.execute_tool, name, arguments)
+        assert toolkit.entered[label].wait(3)
+
+    assert toolkit.tool_calls_used == 2
+    assert toolkit.execute_tool("meter__read", {}).data["code"] == "tool_limit"
+    cancel = pool.submit(toolkit.cancel_active_and_wait)
+    with toolkit._scheduler.condition:
+        assert toolkit._scheduler.condition.wait_for(
+            lambda: toolkit._scheduler.paused, timeout=3
+        )
+    toolkit.release["write1"].set()
+    toolkit.release_capture.set()
+    assert calls["write"].result(timeout=3).data["code"] == "tool_cancelled"
+    assert not cancel.done()
+    toolkit.release["read1"].set()
+    assert calls["meter__read"].result(timeout=3).data["code"] == "tool_cancelled"
+    cancel.result(timeout=3)
 
 
 def test_exclusive_calls_keep_order_and_block_new_readers_through_capture(scheduled):
@@ -196,99 +243,3 @@ def test_overlapping_cancellations_wait_for_the_same_call(scheduled):
         future.result(timeout=3)
     toolkit.resume_calls()
     assert not toolkit.execute_tool("read", {"label": "read1"}).is_error
-
-
-def test_unsynchronized_tool_rejects_stateful_declaration():
-    with pytest.raises(ValueError, match="synchronized"):
-
-        @tool(readonly=False, synchronized=False)
-        def invalid() -> ToolResult:
-            return ToolResult()
-
-
-def test_subagent_toolkit_runs_unsynchronized_calls_alongside_exclusive_actions(
-    scheduled,
-):
-    toolkit, pool = scheduled
-    subagent = SubagentToolkit(toolkit)
-    try:
-        # 1. Slow unsynchronized subagent call never blocks a parent robot action.
-        speaking = pool.submit(subagent.execute_tool, "speak", {"label": "speak1"})
-        assert toolkit.entered["speak1"].wait(3)
-        toolkit.release_capture.set()
-        toolkit.release["write1"].set()
-        action = submit(pool, toolkit, "write1")
-        assert not action.result(timeout=3).is_error
-        assert not speaking.done()
-        toolkit.release["speak1"].set()
-        assert not speaking.result(timeout=3).is_error
-
-        # 2. Active exclusive robot action never blocks an unsynchronized subagent call.
-        toolkit.release_capture.clear()
-        blocking_action = submit(pool, toolkit, "write2")
-        assert toolkit.entered["write2"].wait(3)
-        toolkit.release["speak2"].set()
-        concurrent_speak = pool.submit(
-            subagent.execute_tool, "speak", {"label": "speak2"}
-        )
-        assert not concurrent_speak.result(timeout=3).is_error
-        assert not blocking_action.done()
-        toolkit.release["write2"].set()
-        toolkit.release_capture.set()
-        assert not blocking_action.result(timeout=3).is_error
-    finally:
-        subagent.close()
-
-
-def test_subagent_toolkit_cancel_preserves_active_parent_actions(scheduled):
-    toolkit, pool = scheduled
-    subagent = SubagentToolkit(toolkit)
-    try:
-        toolkit.release_capture.set()
-        action = submit(pool, toolkit, "write1")
-        assert toolkit.entered["write1"].wait(3)
-
-        speaking = pool.submit(subagent.execute_tool, "speak", {"label": "speak1"})
-        assert toolkit.entered["speak1"].wait(3)
-        queued_read = pool.submit(subagent.execute_tool, "read", {"label": "read1"})
-        wait_pending(toolkit, 1)
-
-        cancel_subagent = pool.submit(subagent.cancel_active_and_wait)
-        assert queued_read.result(timeout=3).data["code"] == "tool_cancelled"
-        assert not action.done()
-        toolkit.release["speak1"].set()
-        assert speaking.result(timeout=3).data["code"] == "tool_cancelled"
-        cancel_subagent.result(timeout=3)
-
-        # Parent action was neither interrupted nor paused by subagent cancellation.
-        assert not toolkit._scheduler.paused
-        toolkit.release["write1"].set()
-        assert not action.result(timeout=3).is_error
-        toolkit.release["read2"].set()
-        assert not toolkit.execute_tool("read", {"label": "read2"}).is_error
-    finally:
-        subagent.close()
-
-
-def test_parent_cancel_and_resume_propagate_to_subagent_toolkit(scheduled):
-    toolkit, pool = scheduled
-    subagent = SubagentToolkit(toolkit)
-    try:
-        speaking = pool.submit(subagent.execute_tool, "speak", {"label": "speak1"})
-        assert toolkit.entered["speak1"].wait(3)
-        cancel_parent = pool.submit(toolkit.cancel_active_and_wait)
-        with subagent._scheduler.condition:
-            assert subagent._scheduler.condition.wait_for(
-                lambda: subagent._scheduler.paused, timeout=3
-            )
-        assert not cancel_parent.done()
-        toolkit.release["speak1"].set()
-        assert speaking.result(timeout=3).data["code"] == "tool_cancelled"
-        cancel_parent.result(timeout=3)
-
-        assert subagent.execute_tool("speak", {"label": "speak2"}).is_error
-        toolkit.resume_calls()
-        toolkit.release["speak2"].set()
-        assert not subagent.execute_tool("speak", {"label": "speak2"}).is_error
-    finally:
-        subagent.close()

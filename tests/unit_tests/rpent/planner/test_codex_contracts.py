@@ -39,7 +39,7 @@ from rpent.planner.codex import (
 )
 from rpent.planner.utils.http_mcp_server import HttpMcpServer
 from rpent.session import EnvState, MissingInfo, Payload, codex_capture
-from rpent.tools import SubagentToolkit, Toolkit, ToolResult
+from rpent.tools import Toolkit, ToolResult
 from rpent.tools.common import CommonTools
 
 
@@ -695,9 +695,7 @@ def test_session_registers_narrator_on_the_filtered_rpent_bridge(
     assert 'fork_turns="none"' in role["description"]
     assert FakeCodex.instances[0].closed
     child_bridge, main_bridge = FakeMcpServer.instances
-    assert isinstance(child_bridge.toolkit, SubagentToolkit)
-    assert child_bridge.toolkit.parent is main_bridge.toolkit
-    assert child_bridge.toolkit._scheduler.closed
+    assert child_bridge.toolkit is main_bridge.toolkit
     assert child_bridge.allowed_tools == ("view_env_state", "voice__synthesize")
     assert not child_bridge.charge_tool_budget and main_bridge.charge_tool_budget
     assert child_bridge.stopped and main_bridge.stopped
@@ -2060,7 +2058,7 @@ def test_narrator_bridge_keeps_main_budget_with_real_mcp(tmp_path, monkeypatch):
     def view_env_state() -> ToolResult:
         return ToolResult(data={"scene": "robot at table"})
 
-    @tool(name="voice__synthesize", readonly=True, synchronized=False)
+    @tool(name="voice__synthesize", readonly=True)
     def synthesize(text: str) -> ToolResult:
         return ToolResult(data={"text": text})
 
@@ -2135,104 +2133,4 @@ def test_narrator_bridge_keeps_main_budget_with_real_mcp(tmp_path, monkeypatch):
     )
     assert result.error is None and result.finish_result is not None
     assert counts == [0, 1]
-    assert result.stats["turns_used"] == 2
-
-
-def test_slow_narrator_synthesis_does_not_block_main_robot_actions(
-    tmp_path, monkeypatch
-):
-    import threading
-
-    import httpx
-    from mcp import ClientSession
-    from mcp.client.streamable_http import streamable_http_client
-
-    from rpent.tools import tool
-    from rpent.utils.logging import init_output_dir
-
-    try:
-        import tomllib
-    except ImportError:
-        import tomli as tomllib
-
-    init_output_dir(tmp_path)
-    install_fake_backend(monkeypatch)
-    monkeypatch.setattr(interactive_module, "HttpMcpServer", HttpMcpServer)
-    monkeypatch.setattr(codex_module, "HttpMcpServer", HttpMcpServer)
-    toolkit = FakeToolkit(state=EnvState(tmp_path / "state"))
-    toolkit.get_env_state = lambda **kwargs: ToolResult(data={"step": 1})
-    tts_started = threading.Event()
-    release_tts = threading.Event()
-    moved = []
-
-    @tool(readonly=True)
-    def view_env_state() -> ToolResult:
-        return ToolResult(data={"scene": "robot at table"})
-
-    @tool(name="voice__synthesize", readonly=True, synchronized=False)
-    def synthesize(text: str) -> ToolResult:
-        tts_started.set()
-        assert release_tts.wait(3)
-        return ToolResult(data={"text": text})
-
-    @tool
-    def move_arm() -> ToolResult:
-        moved.append("moved")
-        return ToolResult(data={"moved": True})
-
-    toolkit.add_tools((view_env_state, synthesize, move_arm))
-
-    class Session:
-        def __init__(self, *, config, **kwargs):
-            self.config = tomllib.loads("\n".join(config["config_overrides"]))
-            self.stop_reason = "completed"
-            self.diagnostics = []
-            self.cleanup_complete = None
-
-        async def run(self, prompt):
-            role_path = Path(self.config["agents"]["scene_narrator"]["config_file"])
-            role = tomllib.loads(role_path.read_text())
-            child_url = role["mcp_servers"]["rpent"]["url"]
-            main_url = self.config["mcp_servers"]["rpent"]["url"]
-            async with (
-                httpx.AsyncClient(trust_env=False) as client,
-                streamable_http_client(child_url, http_client=client) as child_streams,
-                ClientSession(child_streams[0], child_streams[1]) as child,
-                streamable_http_client(main_url, http_client=client) as main_streams,
-                ClientSession(main_streams[0], main_streams[1]) as main,
-            ):
-                await child.initialize()
-                await main.initialize()
-                speaking = asyncio.create_task(
-                    child.call_tool("voice__synthesize", {"text": "机械臂正在移动"})
-                )
-                try:
-                    assert await asyncio.to_thread(tts_started.wait, 2)
-                    reply = await main.call_tool("move_arm", {})
-                    assert not reply.isError
-                    assert moved == ["moved"]
-                    assert not speaking.done()
-                finally:
-                    release_tts.set()
-                    assert not (await speaking).isError
-                await main.call_tool("finish", {"status": "success", "summary": "done"})
-
-        async def close(self):
-            pass
-
-    monkeypatch.setattr(codex_module, "_CodexSession", Session)
-    planner = CodexPlanner(
-        output_dir=str(tmp_path),
-        output_path=tmp_path / "codex.out",
-        dashboard_events=RecordingSink(),
-        subagent_name="narrator",
-    )
-    result = planner.solve(
-        system_prompt="",
-        user_message="Move and narrate.",
-        toolkit=toolkit,
-        max_turns=3,
-    )
-    assert result.error is None and result.finish_result is not None
-    assert moved == ["moved"]
     assert result.stats["turns_used"] == 2

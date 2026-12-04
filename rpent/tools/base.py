@@ -136,12 +136,12 @@ class Tool(Generic[ParamsT]):
     handler: Callable[ParamsT, ToolResult]
     _input_schema: dict[str, Any]
     readonly: bool = False
-    synchronized: bool = True
     preserve_result: bool = False
     _unbound_method: bool = False
     action_source: Literal["tool_computed", "direct"] = "tool_computed"
 
     uncertain_on_error: bool | None = None
+    synchronized: bool = True
 
     def __post_init__(self) -> None:
         if not self.readonly and not self.synchronized:

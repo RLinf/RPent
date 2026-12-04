@@ -95,7 +95,6 @@ def build_api_narrator(planner: ApiAgentLoop, recorder: _HarnessToolkit) -> ApiS
         _build_model_settings,
         _HarnessToolkit,
     )
-    from rpent.tools.toolkit import SubagentToolkit
 
     # Define backend subclasses here so importing another role factory does not
     # load this backend's SDK or its planner adapter.
@@ -109,7 +108,6 @@ def build_api_narrator(planner: ApiAgentLoop, recorder: _HarnessToolkit) -> ApiS
         )
 
     allowed = select_narrator_tools(recorder.toolkit, include_read_image=True)
-    subagent_toolkit = SubagentToolkit(recorder.toolkit)
     agent = Agent(
         planner.subagent_model,
         name=NARRATOR_NAME,
@@ -132,7 +130,7 @@ def build_api_narrator(planner: ApiAgentLoop, recorder: _HarnessToolkit) -> ApiS
     @agent.toolset(per_run_step=False)
     def narration_tools(_ctx: RunContext) -> AbstractToolset:
         adapter = _HarnessToolkit(
-            subagent_toolkit,
+            recorder.toolkit,
             dashboard_events=planner.dashboard_events,
             no_images=False,
             sequential=True,
@@ -143,7 +141,6 @@ def build_api_narrator(planner: ApiAgentLoop, recorder: _HarnessToolkit) -> ApiS
         agent,
         recorder,
         planner.dashboard_events,
-        toolkit=subagent_toolkit,
         prompt="Start narrating the scene.",
         request_limit=_NARRATOR_MAX_REQUESTS,
     )

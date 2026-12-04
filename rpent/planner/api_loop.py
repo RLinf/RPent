@@ -81,7 +81,7 @@ from rpent.prompt.api import API_PLANNER_INSTRUCTIONS, render_environment_contex
 from rpent.session import Payload
 from rpent.session.env_capture import current_tool_call
 from rpent.session.planner_capture import CapturingModel, sdk_payload
-from rpent.tools.toolkit import SubagentToolkit, Toolkit, ToolLimitExceeded, ToolResult
+from rpent.tools.toolkit import Toolkit, ToolLimitExceeded, ToolResult
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
 
@@ -251,8 +251,6 @@ class ApiAgentLoop(Planner):
                 run_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await _wait_for_cleanup(run_task)
-            if session.subagent is not None:
-                await _wait_for_cleanup(asyncio.create_task(session.subagent.close()))
             session.emit_usage()
         return PlannerResult(
             finish_result=adapter.finish_result,
@@ -556,12 +554,10 @@ class ApiSubAgent(AbstractCapability):
         *,
         prompt: str,
         request_limit: int,
-        toolkit: SubagentToolkit | None = None,
     ) -> None:
         self._agent = agent
         self._recorder = recorder
         self._events = dashboard_events
-        self._toolkit = toolkit
         self._task: asyncio.Task[None] | None = None
         self._prompt = prompt
         self._request_limit = request_limit
@@ -614,36 +610,21 @@ class ApiSubAgent(AbstractCapability):
     async def stop(self) -> None:
         """Cancel and wait for the background agent, if it is running."""
         task = self._task
+        if task is None or task.done():
+            return
+        task.cancel()
         cancelled = False
-        if task is not None and not task.done():
-            task.cancel()
-            while not task.done():
-                try:
-                    await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    if not task.done():
-                        cancelled = True
-                except Exception:
-                    logger.exception("%s cleanup failed", self._agent.name)
-                    break
-        if self._toolkit is not None and not self._recorder.stopping.is_set():
+        while not task.done():
             try:
-                await cancel_and_wait(self._toolkit.cancel_active_and_wait)
-                self._toolkit.resume_calls()
+                await asyncio.shield(task)
             except asyncio.CancelledError:
-                cancelled = True
+                if not task.done():
+                    cancelled = True
             except Exception:
-                logger.exception("%s toolkit cleanup failed", self._agent.name)
+                logger.exception("%s cleanup failed", self._agent.name)
+                break
         if cancelled:
             raise asyncio.CancelledError
-
-    async def close(self) -> None:
-        """Stop the background agent and close its dedicated toolkit."""
-        try:
-            await self.stop()
-        finally:
-            if self._toolkit is not None:
-                await cancel_and_wait(self._toolkit.close)
 
     async def before_node_run(self, ctx: RunContext, *, node: AgentNode) -> AgentNode:
         if self._recorder.stopping.is_set():
@@ -787,12 +768,9 @@ class _Session(AbstractCapability):
             try:
                 if self.subagent is not None:
                     await self.subagent.stop()
-                    if (
-                        self.subagent._toolkit is None
-                        and not self.toolkit.stopping.is_set()
-                    ):
-                        # Cancelling a child tool on a shared Toolkit drains it.
-                        # Reopen it for manual actions while this conversation is idle.
+                    if not self.toolkit.stopping.is_set():
+                        # Cancelling a child tool drains the shared Toolkit. Reopen
+                        # it for manual actions while this conversation is idle.
                         self.toolkit.toolkit.resume_calls()
             finally:
                 # clai keeps its own per-run usage for /usage. Account for failed
@@ -990,7 +968,7 @@ class _Session(AbstractCapability):
             self.record_failure(exc, cleanup=True)
         try:
             if self.subagent is not None:
-                await self.subagent.close()
+                await self.subagent.stop()
         except Exception as exc:
             self.record_failure(exc, cleanup=True)
         if self.cancellation is not None:
