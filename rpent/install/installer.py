@@ -383,120 +383,6 @@ def probe_command(
     return [str(python), "-I", "-c", "\n".join(lines) + "\n"]
 
 
-def batch_probe_command(python: Path, components: Iterable[Component]) -> list[str]:
-    """Return one isolated Python command that probes every component in order."""
-    ordered: list[str] = []
-    seen: set[str] = set()
-    for component in components:
-        for module in probe_modules(
-            component.probe, component.kind, source=component.path
-        ):
-            if module not in seen:
-                seen.add(module)
-                ordered.append(module)
-    lines = ["import importlib"]
-    lines.extend(f"importlib.import_module({module!r})" for module in ordered)
-    return [str(python), "-I", "-c", "\n".join(lines) + "\n"]
-
-
-def _probe_installed_components(
-    python: Path,
-    destination: Path,
-    components: dict[str, Component],
-    *,
-    verbose: bool,
-) -> None:
-    if not components:
-        return
-    if verbose:
-        for name, component in components.items():
-            print(f"probe {name}: import {component.probe}")
-    if len(components) > 1:
-        try:
-            run_command(
-                batch_probe_command(python, components.values()),
-                capture=True,
-            )
-            return
-        except InstallError as batch_exc:
-            # Fall back to per-component probes to report the exact failing component.
-            for name, component in components.items():
-                try:
-                    run_command(
-                        probe_command(
-                            python,
-                            component.probe,
-                            component.kind,
-                            source=component.path,
-                        ),
-                        capture=True,
-                    )
-                except InstallError as exc:
-                    raise InstallError(
-                        f"component {name!r} is not importable in {destination}\n"
-                        f"  probe: import {component.probe}\n{exc}"
-                    ) from exc
-            raise InstallError(
-                f"batched component probe failed in {destination}\n{batch_exc}"
-            ) from batch_exc
-
-    for name, component in components.items():
-        try:
-            run_command(
-                probe_command(
-                    python, component.probe, component.kind, source=component.path
-                ),
-                capture=True,
-            )
-        except InstallError as exc:
-            raise InstallError(
-                f"component {name!r} is not importable in {destination}\n"
-                f"  probe: import {component.probe}\n{exc}"
-            ) from exc
-
-
-def _diagnose_component_probes(
-    python: Path, components: dict[str, Component]
-) -> list[Check]:
-    if not components:
-        return []
-    batch_error: str | None = None
-    if len(components) > 1:
-        batch = _run_diag(batch_probe_command(python, components.values()))
-        if batch.returncode == 0:
-            return [
-                Check(OK, f"probe {name}: import {component.probe}")
-                for name, component in components.items()
-            ]
-        batch_error = (
-            batch.stderr.strip().splitlines()[-1]
-            if batch.stderr.strip()
-            else "batched probe returned non-zero"
-        )
-
-    checks: list[Check] = []
-    any_failed = False
-    for name, component in components.items():
-        result = _run_diag(
-            probe_command(
-                python, component.probe, component.kind, source=component.path
-            )
-        )
-        if result.returncode != 0:
-            any_failed = True
-            last = (
-                result.stderr.strip().splitlines()[-1]
-                if result.stderr.strip()
-                else component.probe
-            )
-            checks.append(Check(FAIL, f"component {name!r} is not importable: {last}"))
-        else:
-            checks.append(Check(OK, f"probe {name}: import {component.probe}"))
-    if batch_error is not None and not any_failed:
-        checks.append(Check(FAIL, f"batched component probe failed: {batch_error}"))
-    return checks
-
-
 def repair_command(resolution: Resolution, *, force: bool = False) -> str:
     """Return the command that reinstalls ``resolution``."""
     command = f"rpent-install install {' '.join(resolution.targets)}"
@@ -640,9 +526,24 @@ def install(
         run_command(editable_cmd, env=cmd_env, cwd=repo_root)
 
         if probe:
-            _probe_installed_components(
-                python, destination, resolution.components, verbose=verbose
-            )
+            for name, component in resolution.components.items():
+                if verbose:
+                    print(f"probe {name}: import {component.probe}")
+                try:
+                    run_command(
+                        probe_command(
+                            python,
+                            component.probe,
+                            component.kind,
+                            source=component.path,
+                        ),
+                        capture=True,
+                    )
+                except InstallError as exc:
+                    raise InstallError(
+                        f"component {name!r} is not importable in {destination}\n"
+                        f"  probe: import {component.probe}\n{exc}"
+                    ) from exc
 
         has_overrides = any(comp.overrides for comp in resolution.components.values())
         if not has_overrides:
@@ -840,7 +741,21 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
         else:
             checks.append(Check(OK, "uv pip check"))
 
-    checks.extend(_diagnose_component_probes(python, resolution.components))
+    for name, component in resolution.components.items():
+        result = _run_diag(
+            probe_command(
+                python, component.probe, component.kind, source=component.path
+            )
+        )
+        if result.returncode != 0:
+            last = (
+                result.stderr.strip().splitlines()[-1]
+                if result.stderr.strip()
+                else component.probe
+            )
+            checks.append(Check(FAIL, f"component {name!r} is not importable: {last}"))
+        else:
+            checks.append(Check(OK, f"probe {name}: import {component.probe}"))
     return checks
 
 

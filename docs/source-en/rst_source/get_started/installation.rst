@@ -34,6 +34,9 @@ Once activated, ``rpent-install`` is available directly inside the environment:
   specific supported Python version.
 - **Preview requirements:** Pass ``--dry-run`` to inspect the generated
   requirements without installing.
+- **Skip post-install probes:** Pass ``--no-probe`` to skip the import probes at
+  the end of ``install`` (useful in CI or scripts that immediately follow with
+  ``rpent-install doctor``).
 
 PyPI Mirrors and CUDA PyTorch Backends
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

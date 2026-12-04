@@ -25,6 +25,7 @@
 - **组合安装**：一次传入多个组件名即可共用同一环境（例如 ``model-openpi infra-rlinf`` 用于独立 VLA 主机，``robot-libero infra-dev`` 用于开发测试）。
 - **指定 Python 版本**：传入 ``--python <版本>``\ （如 ``3.11``）选择目标组件支持的 Python 版本。
 - **预览依赖**：加上 ``--dry-run`` 只输出解析后的依赖清单，不执行安装。
+- **跳过安装后导入检查**：加上 ``--no-probe`` 跳过 ``install`` 末尾的组件导入探测（适合紧接着运行 ``rpent-install doctor`` 的 CI 或自动化脚本）。
 
 PyPI 镜像与 CUDA PyTorch 后端
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
