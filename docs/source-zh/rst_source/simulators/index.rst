@@ -17,7 +17,7 @@
    * - :doc:`robotwin`
      - 双臂操作；RoboTwin C2R 实验。
    * - :doc:`robodojo`
-     - Isaac Sim 双臂 ARX-X5 操作与 RLinf Pi0.5 策略。
+     - Isaac Sim 双臂 ARX-X5 操作，支持 VPP2 与 Awomo05 策略。
    * - :doc:`robolab`
      - 基于 Isaac Lab 的 DROID 操作任务与 Pi0.5 策略。
    * - :doc:`efe`
