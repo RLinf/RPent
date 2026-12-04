@@ -2,9 +2,9 @@ Testing and CI
 ==============
 
 RPent separates verification into offline CPU unit tests, repository layout checks,
-and declarative GPU end-to-end suites. Offline unit tests and layout checks run
-on any CPU development machine; GPU end-to-end suites require a dedicated NVIDIA
-GPU host with EGL and target assets.
+and declarative GPU end-to-end suites. Offline unit tests and layout checks run on Linux without a GPU (the full
+offline suite requires ``nono`` for PyRUA tests); GPU end-to-end suites
+require a dedicated NVIDIA GPU host with EGL and target assets.
 
 Run Tests Locally
 -----------------
@@ -13,9 +13,8 @@ Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Set up the :ref:`PyRUA sandbox <pyrua-sandbox>` before running the full
-offline suite. PyRUA runs its worker under ``nono`` (Linux-only), so these
-tests fail if ``nono`` is missing or on macOS and Windows regardless of
-setup; run them on Linux or in a Linux container.
+offline suite; PyRUA unit tests require Linux with ``nono`` and fail if
+``nono`` is missing.
 
 Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
 

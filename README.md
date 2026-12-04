@@ -84,7 +84,10 @@ RPent is built for four kinds of users:
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-gemini-cli">Gemini CLI</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-opencode">OpenCode</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/development/add_planner.html">Custom Planner</a> ✅</li>
-          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html">PyRUA Mode (<code>--policy-mode code</code>)</a> ✅</li>
+          <li><b>Policy Mode</b></li>
+          <ul>
+            <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html">PyRUA Mode (<code>--policy-mode code</code>)</a> (composable with the planners above) ✅</li>
+          </ul>
         </ul>
       </td>
       <td>

@@ -48,7 +48,7 @@ RPent 面向以下四类用户：
 ## 最新动态
 
 - [2026/12] 🔥 [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html) 新增 RoboDojo 仿真成绩。Codex 搭配 GPT-6.2 Astra 在 46 个任务变体上取得 **74.44% 的总体成功率**（四个维度等权平均）。1,700 个评测回合中有 1,236 个成功。详见 [RoboDojo 复现指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html#robodojo-experiment-reproduction)。
-- [2026/11] 🔥 新增 PyRUA 模式（`--policy-mode code`）：规划器可用 Python 根据工具返回结果动态编排后续动作，并支持在支持的机器人上用 `--no-am` 跳过动作模型直接控制；在 LIBERO-PRO 上达到 **83.50%（668/800）** 成功率。详见 [PyRUA 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html)。
+- [2026/11] 🔥 新增 PyRUA 模式（`--policy-mode code`）：规划器可用 Python 根据工具返回结果动态编排后续动作，也可在支持的机器人上用 `--no-am` 跳过动作模型直接控制；在 LIBERO-PRO 上达到 **83.50%（668/800）** 成功率。详见 [PyRUA 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html)。
 - [2026/11] 🔥 新增按组件隔离的环境安装与诊断工具 `./rpent-install.sh`（`rpent-install`），替代原有的 `pyproject.toml` extras。详见 [安装与迁移指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
 - [2026/11] 🔥 修复 API 规划器性能较差的问题。搭配 DeepSeek V4.1 Flash，API 规划器在 RoboTwin C2R 上的成功率达到 **65.6%（164/250）**。详见 [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)。
 - [2026/11] 🔥 RPent 支持通过 Harbor 运行 Embodied First Exam（EFE）任务，可使用 Skills 或任务原生动作。详见 [EFE 使用指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/efe.html)。
@@ -84,7 +84,10 @@ RPent 面向以下四类用户：
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-gemini-cli">Gemini CLI</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-opencode">OpenCode</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_planner.html">Custom Planner</a> ✅</li>
-          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html">PyRUA 模式（<code>--policy-mode code</code>）</a> ✅</li>
+          <li><b>策略模式</b></li>
+          <ul>
+            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html">PyRUA 模式（<code>--policy-mode code</code>）</a>（可与上述规划器组合）✅</li>
+          </ul>
         </ul>
       </td>
       <td>

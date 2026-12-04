@@ -1,7 +1,7 @@
 测试与 CI
 =========
 
-RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明式 GPU 端到端套件三层。离线单元测试与布局检查可在普通 CPU 开发机上直接运行；GPU 端到端套件需要具备独立 NVIDIA GPU、EGL 及对应资产的主机。
+RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明式 GPU 端到端套件三层。离线单元测试与布局检查可在 Linux 上无 GPU 运行（运行全部离线测试需配置 ``nono`` 以执行 PyRUA 测试）；GPU 端到端套件需要具备独立 NVIDIA GPU、EGL 及对应资产的主机。
 
 本地运行测试
 ------------
@@ -9,7 +9,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 本地运行离线测试
 ~~~~~~~~~~~~~~~~
 
-运行全部离线测试前，先配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>`\ 。PyRUA 通过仅支持 Linux 的 ``nono`` 启动沙箱，缺少 ``nono`` 或在 macOS / Windows 上运行时这些测试都会失败；请在 Linux 或 Linux 容器中运行。
+运行全部离线测试前，先配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>`\ ；PyRUA 相关单元测试需要 Linux 与 ``nono``\ ，缺少 ``nono`` 时会失败。
 
 安装 ``infra-unit_cpu``\ （包含模型服务单元测试所需的 CPU 版 PyTorch），再运行 pytest：
 

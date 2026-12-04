@@ -3,11 +3,11 @@
 使用 PyRUA 模式
 ================
 
-默认 ``tools`` 模式下，规划器根据上一轮工具返回结果决定下一轮调用；一轮可以包含多个工具调用，但无法保留 Python 状态，也不能在同一轮内根据某个调用的结果做判断后再发起下一次调用。加上 ``--policy-mode code`` 启用 PyRUA 模式后，规划器可提交一段 Python 代码片段（cell），在同一轮内连续调用多个机器人工具，并根据返回结果做条件判断或循环；变量会在代码片段之间保留，直到超时或取消时清空。方法详见 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+加上 ``--policy-mode code`` 可启用 PyRUA 模式。规划器在同一轮内提交一段 Python 代码片段（cell），连续调用多个机器人工具，并根据返回结果做条件判断或循环；变量会在代码片段之间保留，直到超时或取消时清空。相比之下，默认 ``tools`` 模式虽可在一轮内发起多个调用，但无法保留 Python 状态，也不能在同一轮内按前一个调用的结果决定下一步。方法详见 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
-命令行和 :doc:`Dashboard <dashboard>` 均可使用 PyRUA，支持 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。代码片段回复默认附带工具返回的图像，传 ``--no-images`` 可省略。
+命令行和 :doc:`Dashboard <dashboard>` 均可使用 PyRUA，支持 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。
 
-需要任务记忆、动作序列导出、``--explore`` 或 ``--planner flash`` 时，使用默认的 ``tools`` 模式。完整选项见 :doc:`命令行参考 <cli>`\ 。
+PyRUA 模式不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ；需要这些功能时，请使用默认的 ``tools`` 模式。代码片段回复默认附带工具返回的图像，传 ``--no-images`` 可省略；完整选项见 :doc:`命令行参考 <cli>`\ 。
 
 .. _pyrua-sandbox:
 
@@ -16,7 +16,7 @@
 
 PyRUA 在 RPent 主机上通过 ``nono`` 沙箱限制 Python 代码访问主机文件和网络，需要启用了 Landlock 和 seccomp 的 Linux 主机。
 
-在 x86-64 Ubuntu 上，用以下命令将 nono 安装到用户目录并检查版本：
+在 x86-64 Ubuntu 上，用以下命令将 ``nono`` 安装到用户目录并检查版本：
 
 .. code-block:: bash
 
@@ -35,7 +35,7 @@ PyRUA 在 RPent 主机上通过 ``nono`` 沙箱限制 Python 代码访问主机�
 运行 LIBERO-PRO 任务
 --------------------
 
-先查阅 :doc:`../get_started/quickstart` 中的 GPU 要求，再按前两步安装 LIBERO-PRO、下载仿真资源和模型权重。沿用这个环境，配置 :ref:`Codex <planner-codex>` 并运行 ``rpent-check-llm --planner codex`` 检查连接。
+先查阅 :doc:`../get_started/quickstart` 中的 GPU 要求，再按前两步安装 LIBERO-PRO、下载仿真资源和模型权重。在同一个虚拟环境中，配置 :ref:`Codex <planner-codex>` 并运行 ``rpent-check-llm --planner codex`` 检查连接。
 
 下面运行 Object Swap 套件的任务 2，随机种子设为 0。RPent 会自动拉起 LIBERO-PRO、Pi0.5 和 SAM3 服务，并将提交的代码片段与工具调用写入 ``./runs/pyrua/code_policy/``\ 。每次运行用 ``--output-dir`` 指定新目录。
 
@@ -51,7 +51,7 @@ PyRUA 在 RPent 主机上通过 ``nono`` 沙箱限制 Python 代码访问主机�
 查看运行记录
 ------------
 
-打开输出目录中的 ``transcript_*.json``\ 。如果 ``environment_success`` 为 ``true``\ ，LIBERO 判定任务成功。
+打开输出目录中的 ``transcript_*.json``\ ；若其中的 ``environment_success`` 为 ``true``\ ，表示 LIBERO 判定任务成功。
 
 Python 执行记录保存在 ``code_policy/`` 下。
 
@@ -59,14 +59,24 @@ Python 执行记录保存在 ``code_policy/`` 下。
 - ``calls.jsonl`` 记录机器人工具调用、结果和耗时。
 - ``scratch/`` 保存 Python 代码写入的文件。
 
+.. dropdown:: 保存的代码片段示例（\ ``code_policy/cell_000001.py``\ ）
+
+   .. code-block:: python
+
+      state = robo.view_env_state(step=-1)
+      pos = robo.segment(prompt="alphabet soup", camera="agentview")["world_xyz"]
+      result = robo.move_to(xyz=[pos[0], pos[1], pos[2] + 0.08])
+      if result.get("terminated"):
+          robo.finish(status="success", summary="Task completed.")
+
 .. _pyrua-no-am:
 
 跳过动作模型运行任务
 --------------------
 
-加上 ``--no-am`` 后，RPent 不再启动动作模型服务，并隐藏依赖动作模型的工具（在 LIBERO 中包括 ``pi0_pick`` 和 ``pi0_doubled`` 等），同时保留感知和原生控制工具。在 LIBERO 中，``--no-am`` 仅适用于标准 LIBERO（显式传 ``--libero-type standard``\ ，或省略该参数并配合标准套件由程序自动推断；``pro`` 和 ``plus`` 会报错）。
+同时指定 ``--policy-mode code --no-am`` 后，RPent 不再启动动作模型服务，并隐藏依赖动作模型的工具（在 LIBERO 中包括 ``pi0_pick`` 和 ``pi0_doubled`` 等），同时保留感知和原生控制工具。在 LIBERO 中，``--no-am`` 仅适用于标准 LIBERO（显式传 ``--libero-type standard``\ ，或省略该参数并配合标准套件由程序自动推断；``pro`` 和 ``plus`` 会报错）。
 
-如果已按上文为 LIBERO-PRO 安装 ``robot-libero``\ ，直接沿用该环境即可。首次运行时，按 :doc:`../get_started/quickstart` 的第一步安装 ``robot-libero``\ ，再配置 :ref:`沙箱 <pyrua-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>`\ 。
+如果已按上文为 LIBERO-PRO 安装 ``robot-libero``\ ，直接沿用该环境即可。若尚未安装环境，按 :doc:`../get_started/quickstart` 的第一步安装 ``robot-libero``\ ，再配置 :ref:`沙箱 <pyrua-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>`\ 。
 
 下载标准 LIBERO 的仿真资源，再运行 Object 套件的任务 0，随机种子设为 0。
 
@@ -86,7 +96,7 @@ Python 执行记录保存在 ``code_policy/`` 下。
    环境、感知和操作员配置见对应指南。
 
    - 仿真环境包括 :doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。
-   - :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均用任务 0 验证直接控制。单臂 Franka 任务 1 和双臂 Franka 任务 1 会在启动时拒绝 ``--no-am``\ ；双臂 Franka 任务 2 不会被拒绝，其任务说明允许直接控制。YAM 任务 1–2 在实践中依赖动作模型。
+   - :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均用任务 0 验证直接控制。单臂 Franka 任务 1 和双臂 Franka 任务 1 会在启动时拒绝 ``--no-am``\ ；双臂 Franka 任务 2 的指令允许直接控制，可以跳过动作模型。YAM 任务 1–2 实际仍依赖动作模型。
 
    .. warning::
 

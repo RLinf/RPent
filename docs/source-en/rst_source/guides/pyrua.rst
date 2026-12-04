@@ -3,21 +3,22 @@
 PyRUA Mode
 ==========
 
-In the default ``tools`` mode, the planner chooses the next tool calls from
-the previous turn's results; a turn can contain several calls, but cannot
-keep Python state or branch on one call's result before issuing the next.
 Add ``--policy-mode code`` to enable PyRUA Mode so the planner can submit
 a Python cell that calls multiple robot tools, inspects each result, and
 branches or loops before returning. Variables persist across cells until a
-timeout or cancellation clears them. For the method, see the
+timeout or cancellation clears them. In contrast, the default ``tools`` mode
+can issue multiple calls in one turn, but cannot keep Python state or branch
+on one call's result before issuing the next. For the method, see the
 `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
 The CLI and :doc:`Dashboard <dashboard>` support PyRUA with ``api``,
-``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``. Tool images
-are returned in cell replies by default; pass ``--no-images`` to omit them.
+``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``.
 
-Use the default ``tools`` mode for task memory, action sequence export, ``--explore``, or
-``--planner flash``. See the :doc:`CLI reference <cli>` for all options.
+PyRUA Mode does not support task memory, action sequence export,
+``--explore``, or ``--planner flash``; use the default ``tools`` mode when
+you need those features. Tool images are returned in cell replies by
+default; pass ``--no-images`` to omit them. See the :doc:`CLI reference <cli>`
+for all options.
 
 .. _pyrua-sandbox:
 
@@ -28,7 +29,7 @@ PyRUA uses ``nono`` on the RPent host to restrict Python cells' access to
 host files and the network. This requires Linux with Landlock and seccomp
 enabled.
 
-On x86-64 Ubuntu, install nono in your user directory and check its version:
+On x86-64 Ubuntu, install ``nono`` in your user directory and check its version:
 
 .. code-block:: bash
 
@@ -74,7 +75,7 @@ Inspect a Run
 -------------
 
 Open ``transcript_*.json`` in the output directory. LIBERO marks the task
-as successful when ``environment_success`` is ``true``.
+as successful when ``environment_success`` in that file is ``true``.
 
 The ``code_policy/`` directory contains the Python execution records.
 
@@ -83,14 +84,24 @@ The ``code_policy/`` directory contains the Python execution records.
 - ``calls.jsonl`` lists robot calls, results, and durations.
 - ``scratch/`` holds files written by Python cells.
 
+.. dropdown:: Example saved cell (``code_policy/cell_000001.py``)
+
+   .. code-block:: python
+
+      state = robo.view_env_state(step=-1)
+      pos = robo.segment(prompt="alphabet soup", camera="agentview")["world_xyz"]
+      result = robo.move_to(xyz=[pos[0], pos[1], pos[2] + 0.08])
+      if result.get("terminated"):
+          robo.finish(status="success", summary="Task completed.")
+
 .. _pyrua-no-am:
 
 Run Without an Action Model
 ---------------------------
 
-Pass ``--no-am`` to skip starting the action model and hide action-model
-tools (such as ``pi0_pick`` and ``pi0_doubled`` on LIBERO) while keeping
-perception and native controls available. On LIBERO, ``--no-am`` works
+Pass ``--policy-mode code --no-am`` to skip starting the action model and
+hide action-model tools (such as ``pi0_pick`` and ``pi0_doubled`` on LIBERO)
+while keeping perception and native controls available. On LIBERO, ``--no-am`` works
 only with standard LIBERO (pass ``--libero-type standard`` or omit
 ``--libero-type`` with a standard suite; ``pro`` and ``plus`` raise an error).
 
