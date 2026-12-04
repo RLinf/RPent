@@ -159,7 +159,7 @@ LeKiwi 是一个三轮全向移动底盘：三个 Feetech STS3215 轮电机挂�
 查看结果
 --------
 
-默认情况下，RPent 会将每次运行的结果写入 ``logs/<timestamp>_lekiwi_t<task_id>/``\ （可通过 ``--output-dir`` 指定目录），包含各步摄像头图像、环境状态快照以及规划器日志，便于事后复查。
+默认情况下，RPent 会将每次运行的结果写入 ``logs/<timestamp>_lekiwi_t<task_id>/``\ （可通过 ``--output-dir`` 指定目录），其中包含 ``states.json``、按步保存在 ``front.png/`` 下的摄像头图像、``camera_meta.json/`` 下的相机元数据以及规划器日志。由于底盘本身不上报任务成功信号，规划器调用 ``finish`` 或进程正常退出并不代表物理任务已完成，请结合现场观察或保存的图像与状态快照确认结果。
 
 停止与退出
 ----------
@@ -180,15 +180,19 @@ RLinf 键盘遥操脚本需要从 RLinf 源码目录运行，请切换到与 ``r
 
 请先停止普通环境服务端，确保电机串口仅由 RLinf 接收端占用。如需同时录像，使用 ``--camera-only`` 启动环境服务端；该模式只打开 YAML 中标记为 ``main: true`` 的摄像头，不会驱动底盘。
 
-在机器人板载计算机的两个终端中分别运行：
+在机器人板载计算机的两个终端中分别运行以下命令。
+
+终端 1（在 RLinf 源码目录运行，负责电机串口控制）：
 
 .. code-block:: bash
 
-   # 终端 1，在 RLinf 源码目录运行，负责电机串口控制。
    python -m toolkits.realworld_check.test_lekiwi_env teleop \
      --listen --port /dev/ttyACM0
 
-   # 终端 2，在 RPent 源码目录运行，仅打开主摄像头。
+终端 2（在 RPent 源码目录运行，仅打开主摄像头）：
+
+.. code-block:: bash
+
    python -m robots.lekiwi.env_server --camera-only \
      --robot-config /path/to/lekiwi.yaml \
      --transport http --host 0.0.0.0 --port 8120

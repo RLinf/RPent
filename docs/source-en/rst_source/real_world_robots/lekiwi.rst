@@ -199,8 +199,11 @@ View Results
 ------------
 
 By default, RPent writes each run under ``logs/<timestamp>_lekiwi_t<task_id>/``
-(override with ``--output-dir``). The directory contains saved step images,
-environment state snapshots, and planner logs for post-run inspection.
+(override with ``--output-dir``), saving ``states.json``, per-step images under
+``front.png/``, camera metadata under ``camera_meta.json/``, and planner logs.
+Because the base reports no native task-success signal, a planner ``finish``
+call or clean exit does not certify physical completion; confirm the outcome on
+site or from the saved images and state snapshots.
 
 Stop and Shutdown
 -----------------
@@ -230,15 +233,19 @@ the motor port. To record video at the same time, start the environment server
 with ``--camera-only``; this mode opens only the YAML's ``main: true`` camera
 and cannot move the base.
 
-On the robot computer, run these commands in separate terminals:
+On the robot computer, run these commands in separate terminals.
+
+Terminal 1 (from the RLinf checkout, owning the motor bus):
 
 .. code-block:: bash
 
-   # Terminal 1, from the RLinf checkout: own the motor bus.
    python -m toolkits.realworld_check.test_lekiwi_env teleop \
      --listen --port /dev/ttyACM0
 
-   # Terminal 2, from the RPent checkout: own only the main camera.
+Terminal 2 (from the RPent checkout, owning only the main camera):
+
+.. code-block:: bash
+
    python -m robots.lekiwi.env_server --camera-only \
      --robot-config /path/to/lekiwi.yaml \
      --transport http --host 0.0.0.0 --port 8120
