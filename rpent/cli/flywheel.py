@@ -54,7 +54,8 @@ def main() -> int:
 
         return cli.main()
     try:
-        require("tool-flywheel", "lerobot")
+        # Mode-specific dependencies (lerobot for --vla, pydantic_ai for --vlm)
+        # are checked inside components.tools.flywheel.cli after parsing flags.
         cli = require("tool-flywheel", "components.tools.flywheel.cli")
     except MissingComponentError as exc:
         print(exc, file=sys.stderr)
