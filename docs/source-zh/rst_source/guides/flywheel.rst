@@ -12,7 +12,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 - ``--vla``\ （默认）：从确认成功的轨迹中导出 VLA 动作片段，保存为 LeRobot 数据集供 RLinf 监督微调（SFT）。
 - ``--vlm``：将 ``api`` 规划器记录的模型调用导出为 ``samples.jsonl`` 与去重后的 ``images/`` 目录，用于 VLM 训练。
 
-使用导出数据微调后，VLA 在 LIBERO-PRO 与 RoboTwin 上、VLM 在 RoboTwin 上的任务成功率均有提升，完整结果见 :ref:`flywheel-sft-results`。
+使用导出数据微调 VLA 后，任务成功率在 LIBERO-PRO 上从 70% 升至 73%，在 RoboTwin 上从 48% 升至 72%；微调 VLM 后，RoboTwin 任务成功率从 16% 升至 30%。完整结果见 :ref:`flywheel-sft-results`。
 
 安装
 ----
@@ -26,7 +26,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
    ./rpent-install.sh install tool-flywheel --venv .venv-flywheel
    source .venv-flywheel/bin/activate
 
-使用 ``--vlm`` 导出 VLM 样本不依赖 LeRobot，在任意从源码检出安装的 ``robot-*`` 环境（已包含规划器依赖）中也可直接运行；使用 ``--vla`` 导出 VLA 数据集则需要带 LeRobot 的 ``tool-flywheel`` 组件。
+``--vlm`` 不依赖 LeRobot，通过 ``./rpent-install.sh`` 安装的任意 ``robot-*`` 环境都可直接运行。``--vla`` 依赖 LeRobot，需要在包含 ``tool-flywheel`` 的环境中运行。
 
 采集轨迹
 --------

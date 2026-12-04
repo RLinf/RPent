@@ -20,9 +20,9 @@ the robot executes, and the corresponding observations.
 - ``--vlm``: Exports recorded ``api`` planner turns to ``samples.jsonl`` and a
   deduplicated ``images/`` directory for VLM training.
 
-Fine-tuning on exported trajectories raised task success rates in both VLA
-(LIBERO-PRO, RoboTwin) and VLM (RoboTwin) experiments (see
-:ref:`flywheel-sft-results`).
+Fine-tuning on exported trajectories raised VLA task success from 70% to 73% on
+LIBERO-PRO and from 48% to 72% on RoboTwin, and raised VLM task success from
+16% to 30% on RoboTwin (see :ref:`flywheel-sft-results`).
 
 Installation
 ------------
@@ -42,10 +42,9 @@ standalone ``tool-flywheel`` environment that supports both ``--vla`` and
    ./rpent-install.sh install tool-flywheel --venv .venv-flywheel
    source .venv-flywheel/bin/activate
 
-Exporting VLM samples (``--vlm``) does not require LeRobot and also works in any
-``robot-*`` environment installed from a source checkout, since those
-environments include the planner dependencies. Exporting VLA datasets
-(``--vla``) requires ``tool-flywheel`` with LeRobot.
+``--vlm`` does not require LeRobot and works directly in any ``robot-*``
+environment installed with ``./rpent-install.sh``. ``--vla`` requires LeRobot
+and needs an environment that includes ``tool-flywheel``.
 
 Record a Trajectory
 -------------------
