@@ -44,8 +44,8 @@ EXPECTED_ROBOTS = (
     "yam",
 )
 
-# BEHAVIOR and EFE each run one CLI-configured episode.
-ROBOTS_WITHOUT_DASHBOARD = ("behavior", "efe")
+# EFE runs one CLI-configured episode.
+ROBOTS_WITHOUT_DASHBOARD = ("efe",)
 
 PROMPT_VARIABLES = {
     "behavior": {"task": "turn on the radio", "instance": 301},

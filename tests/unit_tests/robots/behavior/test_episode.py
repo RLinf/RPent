@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+from argparse import ArgumentParser
 from unittest.mock import Mock
 
 import numpy as np
@@ -31,6 +32,7 @@ from robots.behavior.tools import (
     view_env_state,
 )
 from rpent.dashboard.events import DashboardEventSink
+from rpent.dashboard.state import DashboardState
 from rpent.memory import MemoryManager
 from rpent.tools.toolkit import ToolCancelled
 
@@ -54,6 +56,58 @@ def test_only_native_terminal_is_scored(tmp_path, ended, error, expected):
     assert result["success"] is expected
     assert result["environment_result_available"] is ended
     assert result["agent_error_present"] is bool(error)
+
+
+@pytest.mark.parametrize(
+    ("alias", "activity", "instance"),
+    [
+        ("radio", "turning_on_radio", 303),
+        ("popcorn", "make_microwave_popcorn", 309),
+        ("trash", "picking_up_trash", 303),
+    ],
+)
+def test_dashboard_command_selects_yaml_and_resets_instance(
+    tmp_path, monkeypatch, alias, activity, instance
+):
+    spec = get_robot_spec()
+    parser = ArgumentParser()
+    spec.add_cli_args(parser, use_dashboard=True)
+    args = parser.parse_args(["--env-config-dir", str(tmp_path)])
+    args.memory_dir = tmp_path
+    state = DashboardState(
+        output_dir=tmp_path, dashboard_spec=spec.resolve_dashboard(args)
+    )
+    rpc = Mock(spec=["call"])
+    monkeypatch.setattr(
+        "robots.behavior.robot_spec._spawn_vla_server", lambda *_: (None, rpc)
+    )
+    spec.init_runtime(args, tmp_path, state, {"vla"})
+    state.shared_services_ready()
+    state.submit_input(f"/rpent-task {alias} {instance}")
+    claimed = state.wait_for_task(timeout=0)
+    vars(args).update(claimed.request, output_dir=claimed.output_dir)
+    path = tmp_path / f"{activity}.yaml"
+    path.write_text(
+        f"env_type: behavior\ntotal_num_envs: 1\nseed: 0\nomni_config:\n"
+        f"  task: {{activity_name: {activity}, activity_definition_id: 0, activity_instance_id: 1}}\n"
+    )
+    config = spec.parse_config(args)
+    assert (config.task_desc["task"], config.task_desc["instance"]) == (
+        activity,
+        instance,
+    )
+    assert config.output_dir.name == f"0001_{alias}_i{instance}"
+    native = Mock()
+    native.reset.return_value = {}, {}
+    facade = BehaviorEnvFacade([native], env_config=path)
+    rpc.call.side_effect = lambda method, args=(), kwargs=None, **opts: (
+        facade._dispatch(method, args, kwargs or {})
+    )
+    spawn = Mock(return_value=(None, rpc))
+    monkeypatch.setattr("robots.behavior.robot_spec._spawn_env_server", spawn)
+    spec.init_runtime(args, config.output_dir, state, {"env"})
+    spawn.assert_called_once_with(args, path, config.output_dir)
+    native.reset.assert_called_once_with(instance_ids=[instance])
 
 
 @pytest.fixture

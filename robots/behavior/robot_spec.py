@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from robots.behavior.prompt_bundle import system_prompt, user_prompt
 from rpent.components.models.backends import add_am_args, select_am
 from rpent.dashboard.events import DashboardEventSink
+from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
@@ -38,6 +39,31 @@ if TYPE_CHECKING:
     from robots.behavior.toolkit import BehaviorToolkit
 
 
+_DASHBOARD_TASKS = {
+    "radio": "turning_on_radio",
+    "popcorn": "make_microwave_popcorn",
+    "trash": "picking_up_trash",
+}
+
+BEHAVIOR_DASHBOARD_SPEC: DashboardSpec = {
+    "task": {
+        "command": "/rpent-task",
+        "usage": "/rpent-task <task> <instance_id>",
+        "fields": (
+            {"name": "task", "choices": tuple(_DASHBOARD_TASKS)},
+            {"name": "instance_id", "kind": "integer", "minimum": 0},
+        ),
+        "display": "{task} / instance {instance_id}",
+        "output_slug": "{task}_i{instance_id}",
+    },
+    "runtime_components": (
+        {"name": "env", "label": "ENV", "scope": "unique"},
+        {"name": "vla", "label": "VLA", "scope": "shared"},
+    ),
+    "primitives": ("view_env_state", "navigate_to", "move_to", "vla_act"),
+}
+
+
 def get_robot_spec() -> RobotSpec:
     """Expose BEHAVIOR through the shared RPent runner."""
     return RobotSpec(
@@ -46,6 +72,7 @@ def get_robot_spec() -> RobotSpec:
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,
+        resolve_dashboard=lambda args: BEHAVIOR_DASHBOARD_SPEC,
         finalize_run=finalize_run,
     )
 
@@ -69,15 +96,26 @@ def get_toolkit(
 
 
 def _add_cli_args(parser: ArgumentParser, use_dashboard: bool) -> None:
-    parser.add_argument(
-        "--env-config", type=Path, required=True, help="RLinf BEHAVIOR YAML."
-    )
+    if use_dashboard:
+        parser.set_defaults(env_config=None)
+        parser.add_argument(
+            "--env-config-dir",
+            type=Path,
+            default=Path("."),
+            help="Directory with BEHAVIOR task YAMLs named after the RLinf activities.",
+        )
+    else:
+        parser.add_argument(
+            "--env-config", type=Path, required=True, help="RLinf BEHAVIOR YAML."
+        )
+        parser.add_argument(
+            "--instance-id", type=int, help="Cached instance to reset to."
+        )
     parser.add_argument(
         "--sim-python", type=Path, default=Path(sys.executable), help="Env interpreter."
     )
     parser.add_argument("--env-endpoint", help="Connect to a running BEHAVIOR Env RPC.")
     parser.add_argument("--env-slot", type=int, default=0, help="Shared Env RPC slot.")
-    parser.add_argument("--instance-id", type=int, help="Cached instance to reset to.")
     parser.add_argument(
         "--disable-move-to", action="store_true", help="Hide move_to from the planner."
     )
@@ -87,15 +125,27 @@ def _add_cli_args(parser: ArgumentParser, use_dashboard: bool) -> None:
     add_am_args(parser, platform="behavior")
 
 
+def _env_config_path(args: Namespace) -> Path:
+    path = args.env_config
+    if path is None:
+        path = args.env_config_dir / f"{_DASHBOARD_TASKS[args.task]}.yaml"
+    return path.expanduser().resolve()
+
+
 def _parse_config(args: Namespace) -> RunConfig:
     from components.sim.behavior.env_server import build_config
 
-    cfg = build_config(args.env_config.expanduser().resolve())
+    cfg = build_config(_env_config_path(args))
     if not 0 <= args.env_slot < cfg.total_num_envs:
         raise ValueError("--env-slot must index an environment in the RLinf YAML.")
     if cfg.total_num_envs > 1 and not args.env_endpoint:
         raise ValueError("Shared BEHAVIOR evaluation requires --env-endpoint.")
     task = cfg.omni_config.task
+    if args.env_config is None and task.activity_name != _DASHBOARD_TASKS[args.task]:
+        raise ValueError(
+            f"Expected {_DASHBOARD_TASKS[args.task]!r} for {args.task!r}, "
+            f"found {task.activity_name!r} in the task YAML."
+        )
     identity = {
         "task": task.activity_name,
         "task_id": int(task.activity_definition_id),
@@ -195,17 +245,16 @@ def _init_runtime(
     from components.models.openpi.client import Pi05VLAClient
     from robots.behavior.env_client import BehaviorEnvClient
 
-    config_path = args.env_config.expanduser().resolve()
     starters = {
         "vla": lambda: _spawn_vla_server(args, output_dir),
-        "env": lambda: _spawn_env_server(args, config_path, output_dir),
+        "env": lambda: _spawn_env_server(args, _env_config_path(args), output_dir),
     }
     connectors = {
         "vla": lambda rpc: {"model": Pi05VLAClient(rpc, embodiment="behavior")},
         "env": lambda rpc: {
             "env": BehaviorEnvClient(
                 rpc,
-                expected_meta={"env_config": str(config_path)},
+                expected_meta={"env_config": str(_env_config_path(args))},
                 slot=args.env_slot,
                 instance_id=args.instance_id,
             )
