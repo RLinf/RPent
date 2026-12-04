@@ -105,7 +105,10 @@ jobs:
           out_dir="$RUNNER_TEMP/rpent-install-$E2E_RUN_ID-${{ matrix.job.component }}"
           run_venvs="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID"
           venv_dir="$run_venvs/${{ matrix.job.component }}"
-          rm -f "$run_venvs/.failed"
+          if [[ -d "$run_venvs" ]]; then
+            rm -f "$run_venvs/.failed"
+            touch "$run_venvs"
+          fi
           if [[ "$JOB_HAS_EVAL" != "true" ]]; then
             cleanup_standalone() {
               rm -rf "$venv_dir"
