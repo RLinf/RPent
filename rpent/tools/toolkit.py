@@ -54,6 +54,7 @@ class _ToolOperation:
     readonly: bool
     count_tool_call: bool
     _condition: threading.Condition
+    synchronized: bool = True
     cancel_event: threading.Event = field(default_factory=threading.Event)
     _cancel_callbacks: list[Callable[[], None]] = field(default_factory=list)
     done: bool = False
@@ -89,7 +90,7 @@ def current_tool_operation() -> _ToolOperation | None:
 
 
 class _Scheduler:
-    """Share readonly calls; run queued exclusive calls in arrival order.
+    """Share robot reads, admit writers in order, and track independent calls.
 
     A plain RWLock only provides mutual exclusion. Tool calls also need ordered
     writers, cancellation of queued and active calls, and pause/close with drain.
@@ -106,7 +107,11 @@ class _Scheduler:
         self.calls = 0
 
     def acquire(
-        self, *, readonly: bool, count_tool_call: bool = True
+        self,
+        *,
+        readonly: bool,
+        synchronized: bool = True,
+        count_tool_call: bool = True,
     ) -> _ToolOperation:
         with self.condition:
             if self.closed:
@@ -115,6 +120,7 @@ class _Scheduler:
                 raise ToolCancelled("Tool calls are paused.")
             call = _ToolOperation(
                 readonly=readonly,
+                synchronized=synchronized,
                 count_tool_call=count_tool_call,
                 _condition=self.condition,
             )
@@ -134,10 +140,17 @@ class _Scheduler:
                         (item for item in self.pending if not item.readonly), None
                     )
                     if (
-                        readonly
-                        and exclusive is None
-                        and all(item.readonly for item in self.active)
-                    ) or (not readonly and not self.active and call is exclusive):
+                        not synchronized
+                        or (
+                            readonly
+                            and exclusive is None
+                            and all(item.readonly for item in self.active)
+                        )
+                        or (
+                            call is exclusive
+                            and not any(item.synchronized for item in self.active)
+                        )
+                    ):
                         self.pending.remove(call)
                         self.active.add(call)
                         if count_tool_call:
@@ -428,7 +441,9 @@ class Toolkit:
 
         try:
             operation = self._scheduler.acquire(
-                readonly=tool.readonly, count_tool_call=self._charge_tool_budget.get()
+                readonly=tool.readonly,
+                synchronized=tool.synchronized,
+                count_tool_call=self._charge_tool_budget.get(),
             )
         except ToolLimitExceeded as exc:
             return ToolResult(data={"error": str(exc), "code": "tool_limit"})

@@ -22,6 +22,7 @@ from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.toolkit import ToolCancelled
+from rpent.utils.mcp_servers import McpServerSpec
 
 
 class ScheduledToolkit(Toolkit):
@@ -102,6 +103,57 @@ def test_readonly_calls_overlap(scheduled):
     toolkit.release_all()
     assert not first.result(timeout=3).is_error
     assert not second.result(timeout=3).is_error
+
+
+def test_independent_tool_must_be_readonly():
+    with pytest.raises(ValueError, match="non-readonly tools must be synchronized"):
+
+        @tool(synchronized=False)
+        def write() -> ToolResult:
+            return ToolResult()
+
+
+@pytest.mark.parametrize("order", [("meter__read", "write"), ("write", "meter__read")])
+def test_external_mcp_overlaps_actions_and_drains_on_cancel(
+    scheduled, monkeypatch, order
+):
+    from mcp import types
+
+    from rpent.tools import mcp_tools
+
+    toolkit, pool = scheduled
+    remote = types.Tool(name="read", inputSchema={"type": "object"})
+    monkeypatch.setattr(mcp_tools, "list_remote_tools", lambda spec: [remote])
+
+    def call_remote(spec, name, arguments):
+        toolkit.block("read1")
+        return types.CallToolResult(content=[])
+
+    monkeypatch.setattr(mcp_tools, "_call_remote_tool", call_remote)
+    toolkit.add_mcp_servers((McpServerSpec(name="meter", url="http://localhost"),))
+    toolkit.set_tool_budget(2)
+    calls = {}
+    for name in order:
+        label, arguments = (
+            ("write1", {"label": "write1"}) if name == "write" else ("read1", {})
+        )
+        calls[name] = pool.submit(toolkit.execute_tool, name, arguments)
+        assert toolkit.entered[label].wait(3)
+
+    assert toolkit.tool_calls_used == 2
+    assert toolkit.execute_tool("meter__read", {}).data["code"] == "tool_limit"
+    cancel = pool.submit(toolkit.cancel_active_and_wait)
+    with toolkit._scheduler.condition:
+        assert toolkit._scheduler.condition.wait_for(
+            lambda: toolkit._scheduler.paused, timeout=3
+        )
+    toolkit.release["write1"].set()
+    toolkit.release_capture.set()
+    assert calls["write"].result(timeout=3).data["code"] == "tool_cancelled"
+    assert not cancel.done()
+    toolkit.release["read1"].set()
+    assert calls["meter__read"].result(timeout=3).data["code"] == "tool_cancelled"
+    cancel.result(timeout=3)
 
 
 def test_exclusive_calls_keep_order_and_block_new_readers_through_capture(scheduled):

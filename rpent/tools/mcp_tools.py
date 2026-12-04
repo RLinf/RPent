@@ -20,12 +20,12 @@ Every external MCP tool is registered on the robot's :class:`Toolkit` under
 filtering, and capture path.
 
 By default (``sync_with_robot=False``), remote tools register with
-``readonly=True``: they run without locking out other read-only tools and return
-their remote text, structured data, and PNG images directly to the model.
-Setting ``sync_with_robot=True`` registers them with ``readonly=False`` and
-``preserve_result=True`` so they serialize against robot actions, trigger
-``get_env_state`` observation capture, and keep their remote payload under
-``tool_result``.
+``readonly=True`` and ``synchronized=False``: they run without blocking robot
+actions or other read-only tools and return their remote text, structured data,
+and PNG images directly to the model. Setting ``sync_with_robot=True`` registers
+them with ``readonly=False``, ``synchronized=True``, and ``preserve_result=True``
+so they serialize against robot actions, trigger ``get_env_state`` observation
+capture, and keep their remote payload under ``tool_result``.
 """
 
 from __future__ import annotations
@@ -240,6 +240,7 @@ def _registered_tool(
         # The server's advisory readOnlyHint is ignored; callers control robot
         # serialization explicitly through sync_with_robot.
         readonly=not sync_with_robot,
+        synchronized=sync_with_robot,
         preserve_result=sync_with_robot,
     )
 

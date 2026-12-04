@@ -458,7 +458,6 @@ background subagents and their cleanup when the SDK session closes.
 Narrator observations and speech synthesis do not count toward the main agent's
 ``--max-turns`` limit.
 
-The example uses the default ``sync_with_robot: false``, so speech synthesis
-does not trigger another robot observation. Robot actions still wait for any
-in-flight synthesis call on the same toolkit. See :ref:`external-mcp-servers`
+With the default ``sync_with_robot: false``, speech synthesis can overlap robot
+actions without triggering another robot observation. See :ref:`external-mcp-servers`
 for scheduling and timeout settings.
