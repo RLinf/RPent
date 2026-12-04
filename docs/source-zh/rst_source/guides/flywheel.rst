@@ -190,13 +190,13 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``no_confirmed_environment_success``
         - 轨迹未确认 ``environment_success: true``。未传 ``--include-unsuccessful`` 时，未选中轨迹中的每条调用都会记为此原因。
       * - ``unsupported_backend``
-        - 调用来自非 ``api`` 规划器后端（附带 ``backend``）。
+        - 调用来自非 ``api`` 规划器后端。
       * - ``incomplete_response``
         - 调用未正常完成（状态不是 ``completed``、请求或回复不完整、结束原因异常，或回复不含可见文本和工具调用）。
       * - ``invalid_tool_arguments``
         - 工具调用参数不是合法 JSON 对象。
       * - ``missing_images``
-        - 引用的一个或多个图像附件文件缺失（附带 ``paths``）。
+        - 引用的一个或多个图像附件文件缺失。
       * - ``invalid_turn``
         - 调用记录结构或内容格式不受支持或损坏。
 

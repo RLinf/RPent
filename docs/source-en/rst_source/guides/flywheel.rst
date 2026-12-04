@@ -256,8 +256,7 @@ Output layout:
           ``--include-unsuccessful``, every turn from an unselected episode is
           recorded under this reason.
       * - ``unsupported_backend``
-        - Turn was recorded by a non-``api`` planner backend (includes
-          ``backend``).
+        - Turn was recorded by a non-``api`` planner backend.
       * - ``incomplete_response``
         - Turn did not finish cleanly (not ``completed``, missing or incomplete
           request/response, abnormal finish reason, or no visible text or tool
@@ -265,8 +264,7 @@ Output layout:
       * - ``invalid_tool_arguments``
         - A tool call contains arguments that are not a valid JSON object.
       * - ``missing_images``
-        - One or more referenced image artifact files are missing (includes
-          ``paths``).
+        - One or more referenced image artifact files are missing.
       * - ``invalid_turn``
         - Turn structure or content format is unsupported or malformed.
 
