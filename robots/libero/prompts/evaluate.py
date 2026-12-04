@@ -42,11 +42,23 @@ must localize objects yourself from the camera image + depth + calibration.
 def proven_levers(geometry: bool) -> str:
     """Keep the grasp advice tied to the selected localization method."""
     if geometry:
-        refine = "use its accepted measurement from `geometry` or refine the position manually."
+        target = (
+            "choose the target from `agentview_high.png` by its appearance and spatial relation, "
+            "then use `geometry` if you need the center of a circular rim."
+        )
         grasp_target = "identified target"
-        plate_center = "use the plate's accepted `rim_center` or estimate its center from the visible rim."
+        plate_center = (
+            "use the plate's accepted `ring_center` for x,y. "
+            "Use `back_project` on the plate's supporting surface for its height."
+        )
     else:
-        refine = """compute its agentview
+        target = """identify the target SEMANTICALLY in the
+  global agentview, then use the wrist only for geometry. The wrist camera is a
+  near-vertical close-up: it is excellent for precise depth/xy refinement, but
+  weak at reading side labels or distinguishing similar grocery items
+  (ketchup/BBQ/tomato sauce, soup cans, cream cheese/butter). Do NOT let the
+  wrist freely re-identify a non-basket target; it often locks onto a look-alike.
+  Instead: choose the target from `agentview_high.png`, compute its agentview
   xyz, move over that candidate, project/track that SAME candidate in wrist, and
   refine only its surface/center coordinates."""
         grasp_target = "agentview-identified\n  + wrist-refined target"
@@ -100,13 +112,7 @@ DISAMBIGUATION / TARGETING:
   WRONG-OBJECT FIRST GRAB. You cannot reset. Use the s0 ref ONLY for: WHAT the
   targets are (task_language nouns), what they LOOK like, and which Pi0 prompt
   finally worked — never for positions, never replay its command list.
-  IDENTIFY-then-GRASP: before ANY pick, identify the target SEMANTICALLY in the
-  global agentview, then use the wrist only for geometry. The wrist camera is a
-  near-vertical close-up: it is excellent for precise depth/xy refinement, but
-  weak at reading side labels or distinguishing similar grocery items
-  (ketchup/BBQ/tomato sauce, soup cans, cream cheese/butter). Do NOT let the
-  wrist freely re-identify a non-basket target; it often locks onto a look-alike.
-  Instead: choose the target from `agentview_high.png`, {{refine}} SAM3 scores ~0.02-0.06 on brand
+  IDENTIFY-then-GRASP: before ANY pick, {{target}} SAM3 scores ~0.02-0.06 on brand
   nouns ("alphabet soup", "tomato sauce") — prompt by colour+shape ("the short
   red-label can") or pick pixels manually in the agentview hi-res. Pi0's own
   prompt grounding is ALSO unreliable on brand nouns (s0's first grab took a milk
@@ -162,7 +168,7 @@ PER-TASK RECIPES THAT WORKED AT SEED 0 (adapt coords to your seed):
   walls ~3cm short of the In() threshold (deep narrow cavity). Try every lever
   (`pi0_doubled`, `move_pose`, push) and if it still walls, write an honest
   `terminated:false` with the max eef-y reached.""",
-        {"refine": refine, "grasp_target": grasp_target, "plate_center": plate_center},
+        {"target": target, "grasp_target": grasp_target, "plate_center": plate_center},
     )
 
 
@@ -436,17 +442,23 @@ same pixel, include the shape of the image you inspected:
 With both inputs the text mask must cover the point. Check the overlay before
 using the mask's world_xyz."""
 
-NAMED_GEOMETRY = """For geometry, give query (appearance and distinguishing relation), camera and step.
-The tool selects its own pixels and checks identity using the available calibrated views of that step.
-Use measurement="surface_point" or "visible_region". Request parts and dimensions
-of the same object together in required_geometry, for example
-    geometry({"query":"blue cup left of the plate","camera":"agentview","step":0,"required_geometry":["rim_center","height"]})
-For a usable surface or region, use its world_xyz. For fitted quantities use only
-values with fit_accepted=true, including individual fields in a partial or warning
-result. Check warnings and views_checked. Record accepted measurements directly in
-the localization table. Sample pixels or refine with the recorded wrist view only
-for quantities that still lack evidence. Leave unsupported fields unknown. On
-insufficient_evidence, retry geometry only after a normal task action changes the evidence."""
+NAMED_GEOMETRY = """For geometry, use query to describe the whole object,
+including distinguishing appearance or spatial relations. Give SAM3 a short object_prompt
+with a common object name and useful shape or color. Omit "black" from object_prompt.
+Use camera="agentview" and the recorded step. Geometry fits use only that frame.
+Request ring_center for the center of the upper circular rim at lip height.
+The fit can use a partial rim with enough measured depth.
+    geometry({"query":"blue cup left of the plate","object_prompt":"blue cup","camera":"agentview","step":0,"required_geometry":["ring_center"]})
+In the returned overlay, check that the highlighted object matches the full query,
+including its appearance and spatial relations. If the match is wrong or unclear,
+discard the coordinates and locate the target again. For a confirmed object, use
+geometry.ring_center.value in world coordinates (metres) when fit_accepted=true.
+For visible surface positions, use back_project for selected pixels or segment
+for the median position of a mask's valid depth samples.
+An object-selection warning means SAM3's highest-scoring mask was used without a
+unique point match.
+On insufficient_evidence, leave the rim center unresolved. Retry only if a later
+agentview frame shows new evidence."""
 
 SURFACE_SAMPLING = """When sampling pixels manually, each valid point lies on a visible surface.
 For a grasp/place target use its x,y. For z use the object's resting height
@@ -458,74 +470,23 @@ ALWAYS apply the manipulation offsets from memory to the PERCEIVED position
 (e.g. BOWL: eef_y = plate_y + 0.045). Verify visually in `agentview_high.png`
 after moving."""
 
-GEOMETRY_PERCEPTION_ALGORITHM = """Use agentview to identify the target. A wrist view can refine where
-that same candidate is. Do NOT invert those roles.
+GEOMETRY_PERCEPTION_ALGORITHM = """Before manipulating, build a localization table
+from the recorded agentview image and its depth.
 
-CORE RULE:
-  • Non-basket objects/surfaces: agentview hi-res is the semantic AUTHORITY.
-    The wrist is ONLY a geometry/depth refinement camera for the SAME agentview
-    candidate. NEVER let the wrist freely re-identify a non-basket target — in
-    failed probes the wrist locked onto a look-alike hundreds of pixels away
-    while agentview had the right one.
-  • Basket / basket_cavity: wrist MAY also confirm/refine, because a basket is a
-    geometric container and the close view finds the true interior center (not
-    the rim). Basket failures are rim/edge bias, not semantic confusion.
-
-ALGORITHM (run this BEFORE manipulating):
-
-1. From the initial `task_language` + `agentview_high.png` +
-   object_names, infer the task-relevant TARGETS and DESTINATIONS (language only;
-   never BDDL/poses).
-
-2. GLOBAL SEMANTIC PASS (agentview hi-res): in `agentview_high.png` choose each
-   target/destination candidate by RGB, label/shape, and global spatial relation.
-   For duplicates (two bowls/plates/mugs) pick by RELATION (on stove, on cookie
-   box, left/right/front/back), not `_1/_2`. For sauce/can/box groceries use the
-   front/side label + package shape + colour + layout — top-down wrist label
-   reading is NOT trustworthy. Classify destination surfaces (plate vs stove
-   burner vs cabinet/drawer vs basket) semantically in RGB here.
-
-3. Use an accepted `geometry` result for the requested quantity on the identified
-   candidate. For a missing position, pick 3-8 agentview pixels firmly on the
-   candidate, call `back_project` on the SAME pixels and take the median.
-   Avoid edges/holes/shadows/table-gaps. This median is the IDENTITY ANCHOR for
-   that entity.
-
-4. For manual wrist refinement of a non-basket target, use the recorded wrist
-   view of the same step when the candidate is visible.
-   Refine only the SAME candidate's surface/center from the wrist:
-     - accept a wrist xy ONLY if it is within ~3-5cm of the agentview anchor;
-     - if the wrist xy jumps >5cm, REJECT it (it hit a look-alike/background) and
-       keep the agentview evidence and mark unresolved quantities as uncertain;
-     - the wrist may NOT override the agentview semantic choice — it only sharpens
-       coordinates when geometry is consistent.
-
-5. BASKET SPECIAL CASE: for `basket`/cavity, identify the open interior in
-   agentview. For manual refinement, use wrist evidence of that same interior.
-   Place inside the cavity and re-localize it if the basket moved.
-
-6. MANDATORY PRE-TASK PERCEPTION PASS — DO NOT START MANIPULATION UNTIL THIS
-   TABLE EXISTS in your reasoning. One row per task-relevant entity (every movable
-   target, every destination/support/fixture, every relation landmark), each with:
-     - name_or_role (e.g. target_1, basket_cavity, plate_surface, stove_region)
-     - agentview_evidence (why this is the right semantic candidate/relation)
-     - measurement source and step (for manual sampling: agentview_pixels_rc + agentview_xyz)
-     - wrist refinement when used: accepted | rejected | basket_confirmed (+ wrist_xyz if kept)
-     - final_xyz (what you will plan with)
-     - uncertainty (indistinguishable can, duplicate class, basket rim bias, …)
-   If an entity is too ambiguous to identify, SAY SO before acting — do not let
-   Pi0 or the wrist make a free semantic choice for you.
-
-7. FINAL READY CHECK before the first pick/place: every target+destination has a
-   final_xyz for a coordinate-based pick/place; non-basket wrist refinements are
-   spatially consistent with agentview; basket/cavity points are interior-centered;
-   manipulation offsets are planned from the perceived final_xyz. If the check
-   fails, gather evidence before issuing a coordinate-based motion. Re-verify with
-   the newest image after every command and update the table if anything moves.
-
-(xyz from agentview and wrist `back_project` are in the SAME world frame,
-directly comparable. Do NOT blindly average them — accept wrist coords only when
-consistent with the agentview anchor, or for basket/cavity geometry.)"""
+1. Use task_language, object_names and agentview RGB to identify every target,
+   destination and relation landmark. Use visible labels, shape, color and spatial
+   relations to distinguish similar objects. For a basket, identify the open interior.
+2. For an upper circular rim, request ring_center from `geometry` at
+   the same step. Confirm the highlighted object before recording an accepted center.
+   For a visible surface position, sample 3–8 agentview pixels on the material
+   with `back_project` and record their median, or use the mask median from `segment`.
+3. For each entity, record its role, visual evidence, measurement source and step,
+   measured coordinates and any uncertainty. Include the pixels for manual sampling.
+   Flag ambiguous identities before acting.
+4. Before a coordinate-based pick or place, check that the required positions are
+   available and apply the manipulation offsets. For a basket, check that the
+   placement lies inside the cavity. Recheck the agentview image after each command
+   and update measurements if anything moves."""
 
 #: The primitives step before the SAM3 aid. The aid itself names the registered
 #: ``segment`` arguments, so it is appended by :func:`workflow_steps`.
@@ -584,8 +545,8 @@ LOOKS LIKE + where it is. Always inspect the returned overlay image to confirm
 the mask landed on the right object before moving.
 If segmentation reports an error or finds no usable mask, walk
 the prompt (drop the brand word, add the relation) or just pick a pixel in the
-high-resolution image and call `back_project` yourself. It does NOT replace the
-two-camera relation protocol for disambiguating identical objects.
+high-resolution image and call `back_project` yourself. Record the result as a
+visible surface position.
 """
 
 EXECUTE_PRIMITIVE = """EXECUTE one primitive at a time by calling its structured tool:
@@ -802,7 +763,7 @@ def localization(variables: Mapping[str, object]) -> str:
 
 
 def perception_algorithm(variables: Mapping[str, object]) -> str:
-    """Use recorded wrist views for refinement when the geometry tool is enabled."""
+    """Select the localization procedure for the active tools."""
     if variables.get("geometry"):
         return GEOMETRY_PERCEPTION_ALGORITHM
     return PERCEPTION_ALGORITHM
@@ -886,9 +847,7 @@ def system_prompt(
         "LOCALIZATION — how to get an object's world xyz WITHOUT GT coords": (
             localization(variables)
         ),
-        "FIRST-STEP ALGORITHM — agentview = IDENTITY, wrist = GEOMETRY": (
-            perception_algorithm(variables)
-        ),
+        "FIRST-STEP ALGORITHM": perception_algorithm(variables),
         "WORKFLOW": Numbered(workflow_steps(WORKFLOW_STEPS, variables)),
         "KEY HYPERPARAMETERS": KEY_HYPERPARAMETERS,
         "OUTPUT DISCIPLINE": OUTPUT_DISCIPLINE,

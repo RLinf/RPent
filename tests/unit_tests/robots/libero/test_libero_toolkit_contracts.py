@@ -19,17 +19,19 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
-from components.models.sam3.client import Sam3Result
+from components.models.sam3.client import Sam3Client, Sam3Result
 from robots.libero import robot_spec, toolkit
 from robots.libero.observations import LiberoGeometryObservations
 from robots.libero.prompts import evaluate
@@ -41,6 +43,7 @@ from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult
 from rpent.tools.common import CommonTools
 from rpent.utils import templates
+from rpent.utils.rpc import RpcFacade
 
 COMMON_TOOLS = {"read_text_file", "write_text_file", "list_dir", "finish"}
 
@@ -186,9 +189,16 @@ def test_generic_localization_is_registered_with_libero_observations(
     monkeypatch.setattr(
         templates, "default_variables", lambda: {"output_dir": str(tmp_path)}
     )
-    mask = np.ones((4, 4), dtype=bool)
+    rows, cols = np.indices((40, 40))
+    mask = np.hypot(rows - 20, cols - 22) <= 14
+    points = np.stack((cols * 0.002, rows * 0.002, 0.4 + mask * 0.04), axis=-1)
+    pose = np.diag([1.0, -1.0, -1.0, 1.0])
+    pose[2, 3] = 1.0
     sam = SimpleNamespace(
-        segment=lambda *a, **kw: Sam3Result(found=True, mask=mask, score=0.9)
+        segment=lambda *a, **kw: Sam3Result(found=True, mask=mask, score=0.9),
+        segment_candidates=lambda *a, **kw: [
+            Sam3Result(found=True, mask=mask, score=0.9)
+        ],
     )
     tk = toolkit.LiberoToolkit(
         runtime_kwargs={"env": object(), "sam3_client": sam},
@@ -202,31 +212,63 @@ def test_generic_localization_is_registered_with_libero_observations(
     assert {"back_project", "segment"} <= _readonly_names(tk)
     if enabled:
         assert "geometry" in _readonly_names(tk)
-        schema = tk._tools["geometry"].input_schema["properties"]
-        assert set(schema) == {
-            "query",
-            "camera",
-            "step",
-            "measurement",
-            "required_geometry",
-        }
+        schema = tk._tools["geometry"].input_schema
+        required = {"query", "camera", "object_prompt", "required_geometry"}
+        assert set(schema["required"]) == required
+        assert set(schema["properties"]) == required | {"step"}
+        quantities = schema["properties"]["required_geometry"]
+        assert quantities["items"]["const"] == "ring_center"
+        assert quantities["minItems"] == quantities["maxItems"] == 1
 
     with tk.state.record_step(state={}) as step:
         tk.state.save("agentview_policy.png", np.ones((4, 4, 3), np.uint8), step=step)
-        tk.state.save("agentview_high.png", np.zeros((4, 4, 3), np.uint8), step=step)
+        tk.state.save(
+            "agentview_high.png", np.zeros((*mask.shape, 3), np.uint8), step=step
+        )
         tk.state.save("wrist_high.png", np.zeros((600, 800, 3), np.uint8), step=step)
-        points = np.ones((4, 4, 3))
-        points[3, 1] = [0.25, 0.5, 0.75]
         tk.state.save("agentview_world_high.npz", points, step=step)
         tk.state.save(
             "agentview_metadata.json",
             {
-                "height": 4,
-                "width": 4,
+                "height": mask.shape[0],
+                "width": mask.shape[1],
                 "intrinsic_K": np.eye(3).tolist(),
-                "extrinsic_cam2world": np.eye(4).tolist(),
+                "extrinsic_cam2world": pose.tolist(),
             },
             step=step,
+        )
+    if enabled:
+        target = {
+            "camera": "agentview",
+            "query": "plate",
+            "object_prompt": "plate",
+            "step": step,
+        }
+        request = {**target, "required_geometry": ["ring_center"]}
+        for args, invalid_fields in (
+            (target, {"required_geometry"}),
+            ({**request, "measurement": "surface_point"}, {"measurement"}),
+            ({**request, "feature": "upper_face"}, {"feature"}),
+            ({**request, "required_geometry": []}, {"required_geometry"}),
+            ({**request, "required_geometry": ["disk_center"]}, {"required_geometry"}),
+            (
+                {**request, "required_geometry": ["ring_center", "ring_center"]},
+                {"required_geometry"},
+            ),
+        ):
+            errors = tk.execute_tool("geometry", args).data["errors"]
+            assert {error["loc"][0] for error in errors} == invalid_fields
+        measured = tk.execute_tool("geometry", request).data
+        assert measured["status"] == "usable" and measured["camera"] == "agentview"
+        np.testing.assert_allclose(
+            measured["geometry"]["ring_center"]["value"],
+            points[20, 22],
+            atol=0.002,
+        )
+        rejected = tk.execute_tool("geometry", {**request, "camera": "wrist"}).data
+        assert (
+            rejected["code"] == "unsupported_camera"
+            and "agentview" in rejected["error"]
         )
     expected_view = toolkit.libero_tools.view_env_state(step, state=tk.state)
     assert tk.execute_tool("view_env_state", {"step": step}) == expected_view
@@ -245,9 +287,9 @@ def test_generic_localization_is_registered_with_libero_observations(
             "selection": {"image_shape": [2, 2], "points_rc": [[1, 0]]},
         },
     )
-    assert selected.data["samples_xyz"] == [[0.25, 0.5, 0.75]]
+    assert selected.data["samples_xyz"] == [points[30, 10].tolist()]
     segmented = tk.execute_tool(
-        "segment", {"camera": "agentview", "step": step, "prompt": "cup"}
+        "segment", {"camera": "agentview", "step": step, "prompt": "box"}
     )
     assert (
         segmented.data["found"]
@@ -286,11 +328,100 @@ def test_pinned_wrist_sample_uses_its_own_calibration(tmp_path):
         obs.get_observation(camera="agentview", step=0)
 
 
+@pytest.mark.parametrize(
+    "mode_args",
+    [("--suite", "libero_object_task", "--task", "0"), ("--dashboard",)],
+    ids=["cli", "dashboard"],
+)
+def test_text_only_api_planner_rejects_geometry_before_startup(
+    mode_args, monkeypatch, capsys
+):
+    from rpent.cli import dashboard
+    from rpent.cli import main as run_cli
+
+    startup = Mock(side_effect=AssertionError("Invalid arguments reached startup"))
+    monkeypatch.setattr(run_cli, "init_output_dir", startup)
+    monkeypatch.setattr(dashboard, "run_dashboard_session", startup)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--planner",
+            "api",
+            "--no-images",
+            "--geometry",
+            "--molmo-endpoint",
+            "http://localhost:8118",
+            *mode_args,
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        run_cli.main()
+    assert exc.value.code == 2
+    error = capsys.readouterr().err.splitlines()[-1]
+    assert "target overlay" in error
+    assert "Remove --no-images" in error
+    assert "remove --geometry" in error
+
+
+def test_only_external_geometry_requires_sam3_candidate_discovery(
+    tmp_path, monkeypatch, make_server_and_client
+):
+    spec = robot_spec.get_robot_spec()
+    parser = argparse.ArgumentParser()
+    spec.add_cli_args(parser, True)
+
+    def start(*flags):
+        args = parser.parse_args(flags)
+        return spec.init_runtime(args, tmp_path, NullDashboardEventSink(), {"sam3"})
+
+    facade = RpcFacade()
+    facade._rpc["sam3.segment"] = lambda **_: {"found": False}
+    facade._rpc["sam3.segment_candidates"] = lambda **_: {"candidates": []}
+    facade._dispatch = Mock(wraps=facade._dispatch)
+    with make_server_and_client(facade, "http") as rpc:
+        endpoint = ("--sam3-endpoint", rpc._base_url)
+        geometry = ("--geometry", "--molmo-endpoint", rpc._base_url)
+        _, clients = start("--rgbd-tools", *endpoint)
+        assert [call.args[0] for call in facade._dispatch.call_args_list] == ["healthz"]
+        assert not clients["sam3_client"].segment(b"image", text_prompt="cup").found
+
+        facade._dispatch.reset_mock()
+        with pytest.raises(
+            RuntimeError,
+            match=(
+                r"--geometry requires sam3\.capabilities to list "
+                r"sam3\.segment_candidates.*Restart the external SAM3 service"
+            ),
+        ):
+            start(*geometry, *endpoint)
+        assert [call.args[0] for call in facade._dispatch.call_args_list] == [
+            "healthz",
+            "sam3.capabilities",
+        ]
+
+        facade._rpc["sam3.capabilities"] = lambda: list(facade._rpc)
+        _, clients = start(*geometry, *endpoint)
+        assert (
+            clients["sam3_client"].segment_candidates(b"image", text_prompt="cup") == []
+        )
+
+        daemon = Mock(poll=Mock(return_value=None))
+        monkeypatch.setattr(robot_spec, "_spawn_sam3_server", lambda *_: (daemon, rpc))
+        facade._dispatch.reset_mock()
+        start(*geometry)
+        assert [call.args[0] for call in facade._dispatch.call_args_list] == ["healthz"]
+
+
 def test_generic_tools_and_geometry_are_opt_in(
     tmp_path, monkeypatch, fake_single_arm_primitives
 ):
     parser = argparse.ArgumentParser()
     parser.add_argument("--planner", default="api")
+    parser.add_argument("--no-images", action="store_true")
     parser.add_argument("--memory-profile")
     parser.add_argument("--memory-dir")
     parser.add_argument("--output-dir")
@@ -314,10 +445,11 @@ def test_generic_tools_and_geometry_are_opt_in(
     for flags, generic, geometry in [
         ([], False, False),
         (["--no-rgbd-tools", "--no-geometry"], False, False),
-        (["--rgbd-tools"], True, False),
+        (["--rgbd-tools", "--no-images"], True, False),
         (["--geometry", "--molmo-endpoint", "http://localhost:8118"], True, True),
     ]:
         args = parser.parse_args(arguments + flags)
+        spec.validate_args(args)
         config = spec.parse_config(args)
         assert config.prompt_vars["generic_tools"] is generic
         assert config.prompt_vars["geometry"] is geometry
@@ -327,15 +459,15 @@ def test_generic_tools_and_geometry_are_opt_in(
         assert ("points_rc" in prompt and "box_rc" in prompt) is generic
         assert ('back_project({"row":' in prompt) is not generic
         assert ("mutually exclusive" in prompt) is not generic
-        assert ("For geometry, give query" in prompt) is geometry
         assert ("insufficient_evidence" in prompt) is geometry
+        assert ("highlighted object matches the full query" in prompt) is geometry
         assert ("nudge and re-observe" in prompt) is not geometry
 
         tk = robot_spec.get_toolkit(
             config=config,
             runtime_kwargs={
                 "env": object(),
-                "sam3_client": object(),
+                "sam3_client": Mock(spec=Sam3Client),
                 "geometry_grounder": object() if geometry else None,
             },
             dashboard_events=NullDashboardEventSink(),
@@ -407,7 +539,10 @@ def test_rgbd_menu_preserves_the_planners_task_and_memory_instructions(settings)
         assert actual["OUTCOME"] == baseline["OUTCOME"]
         return
 
+    algorithm = actual["FIRST-STEP ALGORITHM"]
+    assert "agentview" in algorithm and "wrist" not in algorithm
     assert "`geometry`" in user["MODE"]
+    assert "ring_center" in user["MODE"]
     rules = actual["RULES (NON-NEGOTIABLE)"]
     assert "`geometry`, `back_project` or `segment`" in rules
     assert "you get object positions ONLY by camera images, depth, and" not in rules
