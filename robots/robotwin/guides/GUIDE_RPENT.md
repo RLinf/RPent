@@ -8,6 +8,8 @@ geometry, and compact execution rules needed to apply it.
 
 - Resources: `list_dir`, `read_text_file`
 - Observation: `view_env_state`, `render`, `sample_world_xyz`, `query_world_map`
+- With `--rgbd-tools`, `back_project` reads selected pixels or a box and
+  `segment` returns a candidate mask on the recorded head or wrist image.
 - Control: the selected model's tool (`lingbot_act` for LingBot, `wam_act` for
   UniWAM), `move_to`, `rotate_wrist`, `set_gripper`, `release`
 - Terminal: `finish`

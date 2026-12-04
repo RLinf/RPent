@@ -145,6 +145,12 @@ class GeometryObservation:
         Image.fromarray(self.rgb).save(buffer, format="PNG")
         return buffer.getvalue()
 
+    def mask_overlay(self, mask: np.ndarray) -> np.ndarray:
+        """Tint the selected pixels red on a copy of the RGB frame."""
+        overlay = self.rgb.copy()
+        overlay[mask] = 0.55 * self.rgb[mask] + 0.45 * np.array([255, 0, 0])
+        return overlay
+
 
 class ObservationProvider(Protocol):
     """Resolve camera names and steps without exposing environment file conventions."""

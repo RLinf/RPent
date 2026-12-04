@@ -84,7 +84,9 @@ def test_back_project_measures_declared_raster_without_claiming_identity():
     assert empty["status"] == "need_observation" and "surface_xyz" not in empty
 
 
-def test_text_segmentation_checks_the_positive_point_on_the_native_mask(tmp_path):
+def test_segment_routes_text_and_scaled_point_prompts(tmp_path):
+    from jsonschema import Draft202012Validator
+
     from components.tools.rgbd.segment import SegmentTool
 
     xyz = np.ones((6, 8, 3))
@@ -101,42 +103,69 @@ def test_text_segmentation_checks_the_positive_point_on_the_native_mask(tmp_path
 
     def infer(image, *, text_prompt, point, min_score):
         prompts.append((text_prompt, point))
-        return Sam3Result(found=text_prompt == "cup", score=0.9, mask=mask)
+        return Sam3Result(
+            found=text_prompt == "cup" or point == [3, 5], score=0.9, mask=mask
+        )
 
     tool = SegmentTool(
         observations=source, state=state, segmenter=SimpleNamespace(segment=infer)
     )
     args = {"camera": frame.camera, "image_shape": [3, 4]}
-    text_only = tool.segment(**args, prompt="cup").data
-    accepted = tool.segment(**args, prompt="cup", point=[1, 2]).data
-    assert accepted["mode"] == "text_with_point_check" and accepted["point"] == [3, 5]
-    assert accepted["segment_artifact"].startswith("segment_")
-    unscaled = tool.segment(camera=frame.camera, prompt="cup", point=[1, 2]).data
-    assert unscaled["status"] == "error" and "image_shape" in unscaled["error"]
-    assert accepted["world_xyz"] == text_only["world_xyz"] == [1.0, 1.0, 1.0]
-    assert state.load(accepted["mask_artifact"], step=0)[3, 5]
-    for prompt, point, reason in (
-        ("cup", [0, 2], "text_mask_misses_positive_point"),
-        ("unseen object", [1, 2], "segmenter found no mask"),
+    for schema in (
+        tool.segment.input_schema,
+        tool.segment.args_schema.model_json_schema(),
     ):
-        rejected = tool.segment(**args, prompt=prompt, point=point)
-        assert rejected.data["status"] == "need_observation"
-        assert not rejected.data["found"] and rejected.data["reason"] == reason
-        assert (
-            rejected.data["mask_artifact"] is None
-            and rejected.data["world_xyz"] is None
-        )
-        assert not rejected.images
+        assert {"if", "then", "else"}.isdisjoint(schema)
+        validator = Draft202012Validator(schema)
+        for valid in (
+            {"prompt": "cup"},
+            {"prompt": "cup", "point": None},
+            {"point": [1, 2], "image_shape": [3, 4]},
+            {"point": [1, 2], "image_shape": [3, 4], "prompt": " "},
+        ):
+            validator.validate({"camera": frame.camera, **valid})
+    text_only = tool.segment(camera=frame.camera, prompt="cup").data
+    point_only = tool.segment(**args, point=[1, 2]).data
+    assert text_only["mode"] == "text" and text_only["point"] is None
+    assert point_only["mode"] == "point" and point_only["point"] == [3, 5]
+    assert point_only["segment_artifact"].startswith("segment_")
+    for shape in ({}, {"image_shape": None}):
+        unscaled = tool.segment(camera=frame.camera, point=[1, 2], **shape).data
+        assert unscaled["status"] == "error" and "image_shape" in unscaled["error"]
+    assert point_only["world_xyz"] == text_only["world_xyz"] == [1.0, 1.0, 1.0]
+    assert state.load(point_only["mask_artifact"], step=0)[3, 5]
+    missing = tool.segment(camera=frame.camera, prompt="unseen object")
+    assert not missing.data["found"]
+    assert missing.data["reason"] == "segmenter found no mask"
+    assert missing.data["mask_artifact"] is None and missing.data["world_xyz"] is None
+    assert not missing.images
     invalid = tool.segment(**args, point=[3, 2]).data
     assert invalid["status"] == "error" and "rows 0..2" in invalid["error"]
-    with pytest.raises(ValueError):
-        tool.segment_observation(frame, b"", tag="invalid", prompt="cup", point=[-1, 5])
-    assert prompts == [
-        ("cup", None),
-        ("cup", None),
-        ("cup", None),
-        ("unseen object", None),
-    ]
+    assert prompts == [("cup", None), (None, [3, 5]), ("unseen object", None)]
+
+
+@pytest.mark.parametrize(
+    "prompts",
+    [{}, {"prompt": " "}, {"prompt": "cup", "point": [1, 2], "image_shape": [6, 8]}],
+)
+def test_segment_rejects_combined_or_empty_prompts_before_observation(
+    tmp_path, prompts
+):
+    from components.tools.rgbd.segment import SegmentTool
+
+    def unexpected_observation(**kwargs):
+        pytest.fail("Invalid prompts should be rejected before loading an observation.")
+
+    tool = SegmentTool(
+        observations=SimpleNamespace(get_observation=unexpected_observation),
+        state=EnvState(tmp_path),
+        segmenter=None,
+    )
+    result = tool.segment(camera="overhead", **prompts).data
+    assert result["status"] == "error" and "exactly one" in result["error"]
+    frame = _obs("overhead")
+    with pytest.raises(ValueError, match="Supply exactly one of prompt or point"):
+        tool.segment_observation(frame, frame.png_bytes(), tag="test", **prompts)
 
 
 @pytest.mark.parametrize(
