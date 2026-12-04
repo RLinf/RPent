@@ -59,7 +59,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Path to an external MCP YAML file whose ``mcp_servers`` section is registered on the robot's toolkit for every run; supported by online planners (rejected by ``flash``). See :ref:`external-mcp-servers`.
    * - ``--subagent``
      - ``—``
-     - Set to ``narrator`` to register the :ref:`scene narrator <scene-narration>` for ``api``, ``claude_code``, or ``codex``. Requires an attached speech synthesis tool.
+     - Use ``narrator`` with ``api``, ``claude_code``, or ``codex`` to register the :ref:`scene narrator <scene-narration>`. Attach a speech synthesis tool with ``--mcp-config``. ``gemini_cli``, ``opencode``, and ``flash`` reject this option.
    * - ``--no-images``
      - ``false``
      - ``api`` only: omit images from main-model requests. The narrator still receives images.

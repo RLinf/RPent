@@ -111,6 +111,8 @@ Synchronizing with Robot Actions
 
 With the default ``sync_with_robot: false``, external MCP calls can overlap robot actions and read-only tools. They skip robot state capture and return text, structured data, and PNG images directly to the planner.
 
+For a working example, see :ref:`scene-narration`. The speech server can synthesize a clip while the robot moves. The narrator waits for exclusive robot actions to finish before reading the next image.
+
 Set ``sync_with_robot: true`` when an external device interacts with the physical cell (such as a charging dock, safety interlock, or lighting controller):
 
 .. code-block:: yaml

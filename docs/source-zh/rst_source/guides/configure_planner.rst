@@ -35,6 +35,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
 
 - ``--base-url`` 仅适用于 ``api``，传给其他在线规划器会报错。
 - 使用 CLI 后端时，RPent 会自动启动并管理对应的 CLI，因此无需手动启动后台进程。
+- 如需在任务期间录制机器人相机画面的语音解说，见 :ref:`scene-narration`。
 
 .. _planner-interaction:
 
@@ -83,7 +84,7 @@ API 规划器（直接调用模型 API）
 
 使用自定义服务时，设置表中的地址变量，或在检查和运行命令中都添加 ``--base-url``。两者同时设置时，以 ``--base-url`` 为准。
 
-如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。启用解说子智能体后，它仍会接收图像，因此所用模型必须支持图像输入。
+使用纯文本模型时，加上 ``--no-images``。主规划器只能根据文本判断环境状态，可能影响任务表现。这个参数仅对主规划器生效。若启用 :ref:`解说子智能体 <scene-narration>`，共用的模型仍需支持图像输入。
 
 .. _planner-claude-code:
 
@@ -342,28 +343,23 @@ Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提
 
 达到上限后，RPent 等待已获准的调用执行完毕，再结束规划，不报错。额度用完不代表任务成功。每次规划会话使用独立额度；``flash`` 不使用此额度。
 
-.. _planner-custom:
-
-添加规划器
----------------
-
-接入其他规划器的开发接口见 :doc:`../development/add_planner`。
-
 .. _scene-narration:
 
 解说机器人画面
 --------------
 
-使用 ``api``、``claude_code`` 或 ``codex`` 时，可以让子智能体在后台解说机器人画面。它与主规划器共用模型、凭据和服务地址。以下示例假设已配置 LIBERO 环境和 Claude 认证，且所用模型支持图像输入。请在 RPent 仓库根目录运行以下命令。
+录制机器人演示时，可以把画面解说保存为音频，供演示后收听。解说子智能体在后台读取最新的相机画面，每次写一句不超过 20 字的中文解说词，交给语音工具合成。机器人由主规划器控制。
 
-1. 在独立环境中安装语音组件，再启动服务并保持运行。默认的 Edge TTS 语音需要联网合成。
+选择 ``api``、``claude_code`` 或 ``codex``，并使用支持图像输入的模型。解说子智能体与主规划器共用模型、服务地址和凭据。若 CLI 规划器已用订阅账号登录，解说也沿用这次登录。
+
+1. 在运行任务的终端按 :doc:`LIBERO-PRO 快速入门 <../get_started/quickstart>` 准备环境，并配置好 :ref:`Claude Code 规划器 <planner-claude-code>`。在 RPent 仓库根目录另开一个终端，安装语音组件并启动服务，保持服务运行。默认的 Edge TTS 后端需要联网。
 
    .. code-block:: bash
 
       ./rpent-install.sh install tool-narration --venv .venv-narration
       .venv-narration/bin/python -m components.tools.narration.server
 
-2. 另开一个终端，激活 LIBERO 环境，再注册语音合成工具和解说子智能体：
+2. 回到运行任务的终端，启用解说子智能体，用示例 MCP 配置连接语音服务。
 
    .. code-block:: bash
 
@@ -372,10 +368,48 @@ Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提
         --planner claude_code --tui --subagent narrator \
         --mcp-config components/tools/narration/mcp.example.yaml
 
-   在输入框的任务指令末尾添加“执行任务时请用中文解说机器人画面”并提交。主智能体收到请求后启动解说。子智能体每轮读取最新画面，将一句简短的中文描述交给 ``tts__synthesize``。服务把 MP3 文件写入服务所在机器的 ``logs/narration/`` 目录，不会自动播放。
+3. 在预填的任务指令末尾加上“执行任务时请用中文解说相机画面”，按回车提交，让主规划器启动解说。语音服务默认把每句解说存为 MP3，保存在服务启动目录下的 ``logs/narration/`` 中。需手动播放，可用播放器打开服务日志里对应的文件。
 
-使用 ``api`` 时，RPent 会在主智能体本轮运行结束或被取消后停止解说；后续交互中若仍需解说，可再次要求主智能体启动。使用 ``claude_code`` 和 ``codex`` 时，RPent 依赖各自的 SDK 管理后台子智能体，并在 SDK 会话关闭后清理。
+.. dropdown:: 交互模式、语音选项与排障
 
-解说子智能体的观测和语音合成调用不占用主智能体的 ``--max-turns`` 额度。
+   **交互模式。** 使用 ``--dashboard`` 时，在任务对话中要求解说。使用 ``--planner api --tui`` 时，预设任务会直接运行，可在终端下次接受输入时追加解说指令。见 :doc:`dashboard`。
 
-示例使用默认设置 ``sync_with_robot: false``，语音合成可与机器人动作并发执行，且不触发额外的机器人观测。调度和超时设置见 :ref:`external-mcp-servers`。
+   **停止与重启。** 使用 ``api`` 时，本轮回复结束或用户中断本轮运行，解说就会停止。任务尚未结束时，可以在同一对话中再次请求解说。RPent 接受 ``finish`` 后任务结束，需要新开任务才能再次解说。Claude Code 和 Codex 各自管理后台解说子智能体，关闭规划器会话后解说随之停止。
+
+   **调用额度。** 即使画面没有变化，解说子智能体也会继续读图、请求语音合成，消耗模型额度。解说子智能体的工具调用不计入主规划器的 ``--max-turns``。每次启动解说，``api`` 最多发送 200 次模型请求，``claude_code`` 最多运行 200 轮。
+
+   **动作与解说。** 使用默认设置 ``sync_with_robot: false`` 时，解说子智能体和主规划器都可以在机器人执行动作期间调用语音工具，不会触发额外观测。读取最新画面仍需等当前动作结束。见 :ref:`external-mcp-servers`。
+
+   **语音服务参数。** 启动语音服务时可设置以下参数。切换音色或合成语言后，解说子智能体仍用中文撰写解说词。
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 26 74
+
+      * - 参数
+        - 用途和默认值
+      * - ``--tts-backend``
+        - 默认用 ``edge`` 生成 MP3。若已在本地启动 OpenVoiceOS MCP 语音服务并配置离线音色，可选 ``ovos`` 生成 WAV。
+      * - ``--voice``
+        - 音色 ID。Edge 默认用 ``zh-CN-XiaoxiaoNeural``，OVOS 默认用上游服务配置的音色。
+      * - ``--tts-url`` / ``--lang``
+        - OVOS 服务地址和合成语言，默认分别为 ``http://127.0.0.1:9666/mcp/`` 和 ``zh-CN``。
+      * - ``--output-dir``
+        - 音频保存目录，默认为 ``logs/narration``。
+      * - ``--host`` / ``--port``
+        - 监听地址和端口，默认分别为 ``127.0.0.1`` 和 ``8766``。
+      * - ``--timeout``
+        - 单次语音合成的超时时间，默认为 180 秒。示例 YAML 用 ``timeout_s: 180`` 单独设置 RPent 客户端的超时。延长等待时间时，需同时调整两处。
+
+   **找不到音频文件时**
+
+   - 如果提示缺少语音合成工具，检查 ``--mcp-config`` 指向的文件。示例在服务名 ``tts`` 下列出 ``tools: [synthesize]``，对应的工具名为 ``tts__synthesize``。
+   - 如果 RPent 连不上语音服务，确认服务正在监听 ``http://127.0.0.1:8766/mcp``。修改地址或端口后，需复制示例 YAML 文件，更新副本中的 ``url``，再用 ``--mcp-config`` 指定副本。
+   - 如果 Edge TTS 合成超时，请检查语音服务能否访问外网。如需离线合成，可先启动本地 OVOS 语音服务，再加 ``--tts-backend ovos`` 重启解说服务。
+
+.. _planner-custom:
+
+添加规划器
+---------------
+
+接入其他规划器的开发接口见 :doc:`../development/add_planner`。
