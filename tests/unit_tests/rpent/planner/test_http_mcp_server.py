@@ -19,6 +19,7 @@ import base64
 import json
 import threading
 import time
+from contextlib import AsyncExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -112,6 +113,66 @@ def test_http_mcp_server_schedules_mixed_concurrent_tool_calls(tmp_path: Path) -
 
     assert rejected == 0
     assert toolkit.overlap_errors == []
+
+
+@pytest.mark.parametrize("capture_enabled", [False, True])
+def test_filtered_http_bridge_keeps_child_calls_outside_parent_budget(
+    tmp_path, capture_enabled
+):
+    init_output_dir(tmp_path / "log")
+    toolkit = FakeToolkit(tmp_path)
+    if capture_enabled:
+        toolkit.state.start_task(instruction="Sense.", config=Payload("test", {}))
+    toolkit.set_tool_budget(1)
+    parent = HttpMcpServer(toolkit)
+    child = HttpMcpServer(
+        toolkit, allowed_tools=("read_text_file",), charge_tool_budget=False
+    )
+
+    async def scenario(parent_url, child_url):
+        async with AsyncExitStack() as stack:
+            client = await stack.enter_async_context(httpx.AsyncClient(trust_env=False))
+            sessions = []
+            for url in (parent_url, child_url):
+                read, write, _ = await stack.enter_async_context(
+                    streamable_http_client(url, http_client=client)
+                )
+                session = await stack.enter_async_context(ClientSession(read, write))
+                await session.initialize()
+                sessions.append(session)
+            main_session, child_session = sessions
+            exposed = await child_session.list_tools()
+            assert [declaration.name for declaration in exposed.tools] == [
+                "read_text_file"
+            ]
+            assert not (
+                await child_session.call_tool("read_text_file", {"path": "first"})
+            ).isError
+            assert toolkit.tool_calls_used == 0
+            assert not (await main_session.call_tool("list_dir", {})).isError
+            exhausted = await main_session.call_tool("list_dir", {})
+            assert json.loads(exhausted.content[0].text)["code"] == "tool_limit"
+            assert not (
+                await child_session.call_tool("read_text_file", {"path": "last"})
+            ).isError
+            rejected = await child_session.call_tool("list_dir", {})
+            assert rejected.isError
+            assert "not exposed" in rejected.content[0].text
+            assert toolkit.tool_calls_used == 1
+
+    try:
+        asyncio.run(scenario(parent.start(), child.start()))
+    finally:
+        child.stop()
+        parent.stop()
+        toolkit.close()
+    if capture_enabled:
+        completed_reads = [
+            call
+            for call in toolkit.state.tool_call_records()
+            if call.name == "read_text_file" and call.status == "completed"
+        ]
+        assert len(completed_reads) == 2
 
 
 async def _fire_concurrent(url: str) -> int:

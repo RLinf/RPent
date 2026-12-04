@@ -87,11 +87,18 @@ def _strip_mcp_prefix(name: str) -> str:
 def build_mcp_server(
     toolkit: Toolkit,
     on_tool_result: Callable[[str, dict[str, Any], ToolResult], None] | None = None,
+    *,
+    allowed_tools: tuple[str, ...] | None = None,
+    charge_tool_budget: bool = True,
+    capture_source_ids: Callable[[dict[str, Any]], dict[str, str]] | None = None,
 ) -> Server:
     """Expose native declarations through MCP, with Toolkit owning validation.
 
     The optional observer receives actual tool results on the server event loop;
     consumers must marshal updates to their own loop without blocking this one.
+    Filtered bridges share scheduling and cancellation with the parent toolkit,
+    and can keep their calls outside its task budget.
+    The capture callback maps request metadata to native trace identifiers.
     """
     mcp_app: Server = Server(SERVER_NAME, version="0.1.0")
     finished = False
@@ -104,6 +111,8 @@ def build_mcp_server(
     async def _list_tools() -> list[types.Tool]:
         tools: list[types.Tool] = []
         for declaration in toolkit.list_tools():
+            if allowed_tools is not None and declaration.name not in allowed_tools:
+                continue
             tools.append(
                 types.Tool(
                     name=declaration.name,
@@ -118,27 +127,35 @@ def build_mcp_server(
         nonlocal finished
         lookup = _strip_mcp_prefix(name)
         arguments = arguments or {}
-        if finished:
+        if allowed_tools is not None and lookup not in allowed_tools:
+            tr = ToolResult(
+                data={"error": f"Tool is not exposed by this bridge: {lookup}"}
+            )
+            result = types.CallToolResult(**mcp_result(tr))
+        elif finished:
             tr = ToolResult(data={"error": "The agent session has already finished."})
             result = types.CallToolResult(**mcp_result(tr))
         elif state is None or state.get_task() is None:
-            tr = await execute_tool(toolkit, lookup, arguments)
+            with toolkit.tool_budget_scope(charge=charge_tool_budget):
+                tr = await execute_tool(toolkit, lookup, arguments)
             result = types.CallToolResult(**mcp_result(tr))
         else:
             meta = mcp_app.request_context.meta
-            bridge_id = (
-                meta.model_dump().get("codex_bridge_mcp_call_id")
-                if meta is not None
-                else None
+            metadata = meta.model_dump() if meta is not None else {}
+            bridge_id = metadata.get("codex_bridge_mcp_call_id")
+            source_ids = (
+                {"codex_bridge_mcp_call_id": bridge_id}
+                if isinstance(bridge_id, str)
+                else {}
             )
+            if capture_source_ids is not None:
+                source_ids = capture_source_ids(metadata)
             tool_id = state.register_tool_call(
                 planner_id=None,
                 origin="unknown",
                 name=lookup,
                 arguments=Payload("mcp.tool_args", arguments, completeness="complete"),
-                source_ids={"codex_bridge_mcp_call_id": bridge_id}
-                if isinstance(bridge_id, str)
-                else {},
+                source_ids=source_ids,
                 missing={
                     "planner_id": MissingInfo(
                         "pending", "Waiting for native trace association."
@@ -148,7 +165,7 @@ def build_mcp_server(
                 },
             )
             capture = ToolCallCapture(state, tool_id)
-            with capture.bind():
+            with capture.bind(), toolkit.tool_budget_scope(charge=charge_tool_budget):
                 try:
                     tr = await execute_tool(toolkit, lookup, arguments)
                     result = types.CallToolResult(**mcp_result(tr))
@@ -201,10 +218,20 @@ def build_mcp_server(
 def _build_asgi_app(
     toolkit: Toolkit,
     on_tool_result: Callable[[str, dict[str, Any], ToolResult], None] | None = None,
+    *,
+    allowed_tools: tuple[str, ...] | None = None,
+    charge_tool_budget: bool = True,
+    capture_source_ids: Callable[[dict[str, Any]], dict[str, str]] | None = None,
 ) -> Any:
     """Build a raw ASGI3 app wrapping an MCP ``Server`` + streamable HTTP."""
     session_manager = StreamableHTTPSessionManager(
-        app=build_mcp_server(toolkit, on_tool_result),
+        app=build_mcp_server(
+            toolkit,
+            on_tool_result,
+            allowed_tools=allowed_tools,
+            charge_tool_budget=charge_tool_budget,
+            capture_source_ids=capture_source_ids,
+        ),
         stateless=True,
         json_response=True,
     )
@@ -283,9 +310,15 @@ class HttpMcpServer:
         port: int = 0,
         path: str = "/mcp",
         on_tool_result: Callable[[str, dict[str, Any], ToolResult], None] | None = None,
+        allowed_tools: tuple[str, ...] | None = None,
+        charge_tool_budget: bool = True,
+        capture_source_ids: Callable[[dict[str, Any]], dict[str, str]] | None = None,
     ) -> None:
         self._toolkit = toolkit
         self._on_tool_result = on_tool_result
+        self._allowed_tools = allowed_tools
+        self._charge_tool_budget = charge_tool_budget
+        self._capture_source_ids = capture_source_ids
         self._host = host
         self._port = port or _pick_free_port(host)
         self._path = path if path.startswith("/") else f"/{path}"
@@ -301,7 +334,13 @@ class HttpMcpServer:
         if self._thread is not None:
             return self.url
 
-        app = _build_asgi_app(self._toolkit, self._on_tool_result)
+        app = _build_asgi_app(
+            self._toolkit,
+            self._on_tool_result,
+            allowed_tools=self._allowed_tools,
+            charge_tool_budget=self._charge_tool_budget,
+            capture_source_ids=self._capture_source_ids,
+        )
 
         config = uvicorn.Config(
             app,

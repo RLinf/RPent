@@ -42,6 +42,8 @@ Configuration depends on the backend:
 - ``--base-url`` is only for ``api``; passing it to another online planner is an error.
 - RPent starts and manages CLI backends automatically, so you do not need to
   start a background process yourself.
+- To record spoken descriptions of the camera view during a task, see
+  :ref:`scene-narration`.
 
 .. _planner-interaction:
 
@@ -96,8 +98,9 @@ For example, set an Anthropic key, check the connection, and run a task:
 For a custom service, set the endpoint variable above or add ``--base-url`` to
 both the check and task commands. If both are set, ``--base-url`` takes precedence.
 
-If the model supports only text, add ``--no-images``. The planner must then rely
-on textual state, which may reduce task performance.
+For a text-only model, add ``--no-images``. The main planner must then rely on
+textual state, which can reduce task performance. The :ref:`scene narrator
+<scene-narration>` still receives images and needs a model that accepts them.
 
 .. _planner-claude-code:
 
@@ -406,6 +409,101 @@ tools do not count. ``turns_used`` records this count for every online planner.
 At the limit, RPent waits for accepted calls to finish and ends planning without
 an error. Reaching the limit does not mean the task succeeded. Each planner session
 starts a fresh budget; ``flash`` does not use this budget.
+
+.. _scene-narration:
+
+Narrate the Robot Camera View
+-----------------------------
+
+Record spoken commentary to play back after a robot demonstration. The
+background narrator reads the latest camera image and sends one Chinese
+sentence of up to 20 characters for speech synthesis. The main planner
+controls the robot.
+
+Use ``api``, ``claude_code``, or ``codex`` with a model that accepts images.
+The narrator shares the main planner's model, endpoint, and credentials. If
+your CLI planner uses a subscription login, the narrator uses that login too.
+
+1. Set up :doc:`LIBERO-PRO <../get_started/quickstart>` and the
+   :ref:`Claude Code planner <planner-claude-code>` in your task terminal. Open
+   a second terminal at the RPent checkout, install the speech component, and
+   leave the server running. The default Edge TTS backend needs internet access.
+
+   .. code-block:: bash
+
+      ./rpent-install.sh install tool-narration --venv .venv-narration
+      .venv-narration/bin/python -m components.tools.narration.server
+
+2. Back in the task terminal, register the scene narrator and connect the
+   speech server using the sample MCP configuration.
+
+   .. code-block:: bash
+
+      source .venv-libero/bin/activate
+      rpent --robot libero --suite libero_goal_task --task 1 --seed 0 \
+        --planner claude_code --tui --subagent narrator \
+        --mcp-config components/tools/narration/mcp.example.yaml
+
+3. Append "Narrate the camera view in Chinese while you work" to the prefilled
+   task and press Enter to ask the main planner to start narration. The speech
+   server saves each MP3 under ``logs/narration/`` in its working directory.
+   For manual playback, open the path from the server log in an audio player.
+
+.. dropdown:: Interactive Modes, Speech Options, and Troubleshooting
+
+   **Interactive modes.** With ``--dashboard``, request narration in the task
+   conversation. With ``--planner api --tui``, the preset task starts immediately.
+   Request narration when the terminal next accepts input. See :doc:`dashboard`.
+
+   **When narration stops.** With ``api``, narration stops when the main planner
+   completes a turn or you interrupt it. If the task is still open, ask again
+   in the same conversation. Once RPent accepts ``finish``, start a new task
+   to request narration again.
+   Claude Code and Codex manage their background narrator and stop it when the
+   planner session closes.
+
+   **Usage.** The narrator keeps reading images and requesting speech even if
+   the view stays the same. This uses model quota. Narrator tool calls are
+   exempt from the main planner's ``--max-turns``. Each launch allows up to
+   200 model requests with ``api`` or 200 turns with ``claude_code``.
+
+   **During a robot action.** With the default ``sync_with_robot: false``,
+   both the narrator and the main planner can call the speech tool during a
+   robot action without triggering another observation. To read the latest
+   camera image, the narrator waits for the action to finish. See :ref:`external-mcp-servers`.
+
+   **Speech server options.** Set these when starting the server. The narrator
+   writes in Chinese regardless of the voice or synthesis language.
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 26 74
+
+      * - Option
+        - Effect and default
+      * - ``--tts-backend``
+        - ``edge`` (default) saves MP3. Choose ``ovos`` to save WAV using a running local OpenVoiceOS MCP speech server with an offline voice.
+      * - ``--voice``
+        - Voice ID. Edge defaults to ``zh-CN-XiaoxiaoNeural``. OVOS uses its server's default voice unless you select one.
+      * - ``--tts-url`` / ``--lang``
+        - OVOS endpoint and synthesis language. Defaults are ``http://127.0.0.1:9666/mcp/`` and ``zh-CN``.
+      * - ``--output-dir``
+        - Audio directory. Defaults to ``logs/narration``.
+      * - ``--host`` / ``--port``
+        - Listen address and port. Defaults are ``127.0.0.1`` and ``8766``.
+      * - ``--timeout``
+        - Synthesis deadline, in seconds. Defaults to 180. The sample YAML sets the RPent client deadline separately with ``timeout_s: 180``. Adjust both for longer requests.
+
+   **If no clips appear**
+
+   - **Missing synthesis tool.** Check the file passed to ``--mcp-config``. The
+     sample lists ``tools: [synthesize]`` under ``tts``, exposing ``tts__synthesize``.
+   - **Connection failed.** Check that the speech server is listening at
+     ``http://127.0.0.1:8766/mcp``. If you change the host or port, copy the
+     sample YAML, update its ``url``, and pass the copy to ``--mcp-config``.
+   - **Edge TTS timed out.** Check the speech server's internet connection.
+     For offline synthesis, start your local OVOS speech server and restart
+     the narration server with ``--tts-backend ovos``.
 
 .. _add-a-custom-planner:
 

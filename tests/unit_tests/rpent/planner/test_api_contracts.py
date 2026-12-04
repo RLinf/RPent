@@ -121,6 +121,8 @@ def solve(tmp_path, model, toolkit=None, events=None, **kwargs):
             "no_images",
             "reasoning_effort",
             "interactive",
+            "subagent_name",
+            "subagent_model",
         )
         if key in kwargs
     }
@@ -1870,3 +1872,729 @@ def test_interrupted_tool_arguments_are_retained_without_execution(
     assert call.arguments.data == '{ "position":'
     assert call.arguments.completeness == "partial"
     assert call.status == "not_executed" and toolkit.calls == []
+
+
+def test_background_narrator_isolated_idempotent_and_cancelled(tmp_path):
+    events = Events()
+    toolkit = capturing_toolkit(tmp_path, events)
+    toolkit.register("speaker__synthesize", lambda: ToolResult())
+    toolkit.register("speaker__preview_synthesize", lambda: ToolResult())
+    toolkit.register("view_env_state", lambda: ToolResult())
+    child_ready = asyncio.Event()
+    child_stopped = asyncio.Event()
+    starts = []
+    child_prompts = []
+
+    async def stream(messages, info):
+        names = {tool_def.name for tool_def in info.function_tools}
+        if "start_scene_narrator" not in names:
+            assert info.model_request_parameters.thinking is False
+            assert names == {"view_env_state", "read_image", "speaker__synthesize"}
+            child_prompts.extend(
+                part.content
+                for message in messages
+                for part in message.parts
+                if isinstance(part, UserPromptPart)
+            )
+            child_ready.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                child_stopped.set()
+        assert info.model_request_parameters.thinking == "high"
+        returned = [
+            part.content
+            for message in messages
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+            and part.tool_name == "start_scene_narrator"
+        ]
+        if len(returned) < 2:
+            yield tool("start_scene_narrator")
+        else:
+            starts.extend(returned)
+            await asyncio.wait_for(child_ready.wait(), timeout=2)
+            yield finish()
+
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=stream, profile={"supports_thinking": True}),
+        toolkit,
+        events,
+        subagent_name="narrator",
+        reasoning_effort="high",
+        max_turns=3,
+    )
+
+    assert result.error is None
+    assert starts == ["scene_narrator started.", "scene_narrator is already running."]
+    assert child_prompts == ["Start narrating the scene."]
+    assert child_stopped.is_set()
+    # Launching the SDK child does not execute an RPent tool; only finish counts.
+    assert result.stats["turns_used"] == 1
+    calls = [
+        call for record in toolkit.state.planner_records() for call in record.tool_calls
+    ]
+    assert [(call.name, call.status) for call in calls] == [
+        ("start_scene_narrator", "completed"),
+        ("start_scene_narrator", "completed"),
+        ("finish", "completed"),
+    ]
+    assert calls[0].feedback.data["return_value"] == starts[0]
+
+
+def test_narrator_does_not_consume_main_tool_budget(tmp_path):
+    stopped = asyncio.Event()
+
+    class NarrationEvents(Events):
+        def emit(self, event):
+            super().emit(event)
+            if isinstance(event, TranscriptEvent) and event.payload.get("text") == (
+                "[scene_narrator] stopped"
+            ):
+                stopped.set()
+
+    events = NarrationEvents()
+    toolkit = RobotToolkit(events)
+    executed = []
+    toolkit.register(
+        "view_env_state", lambda: executed.append("view_env_state") or ToolResult()
+    )
+    toolkit.register(
+        "tts__synthesize", lambda: executed.append("tts__synthesize") or ToolResult()
+    )
+    child_requests = 0
+    main_requests = 0
+
+    async def narrator_stream(messages, info):
+        nonlocal child_requests
+        child_requests += 1
+        if child_requests <= 4:
+            yield tool("view_env_state" if child_requests % 2 else "tts__synthesize")
+        else:
+            yield "Done narrating."
+
+    async def main_stream(messages, info):
+        nonlocal main_requests
+        main_requests += 1
+        if main_requests == 1:
+            yield tool("start_scene_narrator")
+        else:
+            await asyncio.wait_for(stopped.wait(), timeout=2)
+            yield finish()
+
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=main_stream),
+        toolkit,
+        events,
+        subagent_name="narrator",
+        subagent_model=FunctionModel(stream_function=narrator_stream),
+        max_turns=2,
+    )
+    assert result.error is None and result.finish_result is not None
+    assert result.stats["turns_used"] == 1
+    assert stopped.is_set() and child_requests == 5
+    assert executed == ["view_env_state", "tts__synthesize"] * 2
+
+
+def test_narrator_stop_finishes_child_cleanup_before_reraising_outer_cancel():
+    from rpent.planner.api_loop import ApiSubAgent
+
+    async def scenario():
+        child_cancelled = asyncio.Event()
+        release_cleanup = asyncio.Event()
+
+        async def child():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                child_cancelled.set()
+                await release_cleanup.wait()
+                raise
+
+        subagent = ApiSubAgent(
+            SimpleNamespace(name="scene_narrator"),
+            SimpleNamespace(),
+            SimpleNamespace(emit=lambda _event: None),
+            prompt="Start narrating the scene.",
+            request_limit=1,
+        )
+        child_task = asyncio.create_task(child())
+        subagent._task = child_task
+        stop_task = asyncio.create_task(subagent.stop())
+
+        await asyncio.wait_for(child_cancelled.wait(), timeout=1)
+        stop_task.cancel()
+        await asyncio.sleep(0)
+        assert not child_task.done()
+
+        release_cleanup.set()
+        with pytest.raises(asyncio.CancelledError):
+            await stop_task
+        assert child_task.done() and child_task.cancelled()
+
+    asyncio.run(scenario())
+
+
+def test_run_cleanup_keeps_usage_and_capture_when_narrator_stop_is_cancelled(
+    tmp_path,
+):
+    from pydantic_ai import Agent, ModelResponse, RunContext, RunUsage, ToolCallPart
+    from pydantic_ai.models import ModelRequestParameters
+
+    from rpent.planner.api_loop import ApiSubAgent, _HarnessToolkit, _Session
+    from rpent.planner.base import cancel_and_wait
+    from rpent.session.planner_capture import CapturingModel
+
+    events = Events()
+    toolkit = capturing_toolkit(tmp_path, events)
+    model = FunctionModel(
+        lambda messages, info: ModelResponse(parts=[ToolCallPart("observe", {})])
+    )
+    capture = CapturingModel(model, toolkit.state, "conversation")
+    adapter = _HarnessToolkit(
+        toolkit, dashboard_events=events, no_images=False, capture=capture
+    )
+    session = _Session(adapter, "conversation")
+    session.subagent = ApiSubAgent(
+        Agent(TestModel(), name="scene_narrator"),
+        adapter,
+        events,
+        prompt="Narrate.",
+        request_limit=1,
+    )
+    ctx = RunContext(
+        deps=None,
+        model=model,
+        usage=RunUsage(input_tokens=17, output_tokens=5),
+        run_id="run",
+    )
+
+    async def scenario():
+        cleanup_started = asyncio.Event()
+        release_cleanup = asyncio.Event()
+
+        async def child():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await cancel_and_wait(adapter.cancel_active_and_wait)
+                cleanup_started.set()
+                await release_cleanup.wait()
+
+        async def handler():
+            capture.before_request(ctx)
+            await capture.request(
+                [ModelRequest(parts=[UserPromptPart("Inspect.")])],
+                None,
+                ModelRequestParameters(),
+            )
+            raise RuntimeError("SDK exited before dispatch.")
+
+        child_task = asyncio.create_task(child())
+        session.subagent._task = child_task
+        run_task = asyncio.create_task(session.wrap_run(ctx, handler=handler))
+        await asyncio.wait_for(cleanup_started.wait(), timeout=1)
+        run_task.cancel()
+        await asyncio.sleep(0)
+        assert not run_task.done() and not child_task.done()
+        release_cleanup.set()
+        with pytest.raises(asyncio.CancelledError):
+            await run_task
+        assert child_task.done()
+        assert toolkit._scheduler.paused
+
+    asyncio.run(scenario())
+    assert session.usage == ctx.usage
+    usage = [event for event in events.events if isinstance(event, UsageEvent)][-1]
+    assert (usage.inp, usage.out) == (17, 5)
+    call = toolkit.state.planner_records()[0].tool_calls[0]
+    assert call.name == "observe" and call.status == "not_executed"
+    assert call.started_at is None
+    assert call.missing["feedback"].reason == "not_applicable"
+    assert capture.calls == {}
+    assert toolkit.calls == []
+
+
+@pytest.mark.parametrize("cancel_during_tool_drain", [False, True])
+def test_session_cleanup_drains_tools_and_tasks_when_narrator_stop_is_cancelled(
+    tmp_path, cancel_during_tool_drain
+):
+    from pydantic_ai import Agent, ModelResponse, ToolCallPart
+
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+    from rpent.planner.api_loop import (
+        ApiSubAgent,
+        _ConversationAgent,
+        _HarnessToolkit,
+        _Session,
+    )
+    from rpent.tools.toolkit import current_tool_operation
+
+    state = dashboard(tmp_path)
+    toolkit = RobotToolkit(state)
+    release_tool = threading.Event()
+    tool_finished = threading.Event()
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        tool_started = asyncio.Event()
+        tool_cleanup_started = asyncio.Event()
+        child_cleanup_started = asyncio.Event()
+        release_child = asyncio.Event()
+
+        def move():
+            cancelled = threading.Event()
+            operation = current_tool_operation()
+            unregister = operation.on_cancel(cancelled.set)
+            loop.call_soon_threadsafe(tool_started.set)
+            try:
+                assert cancelled.wait(timeout=2)
+                loop.call_soon_threadsafe(tool_cleanup_started.set)
+                assert release_tool.wait(timeout=2)
+                toolkit.raise_if_cancelled()
+            finally:
+                unregister()
+                tool_finished.set()
+
+        toolkit.register("move", move)
+        adapter = _HarnessToolkit(toolkit, dashboard_events=state, no_images=False)
+        session = _Session(adapter, "conversation")
+        session.control = PlannerInteractionControl(
+            interaction=state,
+            cancel_active_and_wait=adapter.cancel_active_and_wait,
+            resume_calls=toolkit.resume_calls,
+            emit_user=session.emit_user,
+            emit_initial_user=lambda: session.emit_user("Move."),
+        )
+        session.subagent = ApiSubAgent(
+            Agent(TestModel(), name="scene_narrator"),
+            adapter,
+            state,
+            prompt="Narrate.",
+            request_limit=1,
+        )
+
+        async def child():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                child_cleanup_started.set()
+                await release_child.wait()
+
+        child_task = asyncio.create_task(child())
+        session.subagent._task = child_task
+        agent = Agent(
+            FunctionModel(
+                lambda messages, info: ModelResponse(parts=[ToolCallPart("move", {})])
+            ),
+            toolsets=[adapter],
+        )
+        run_task = asyncio.create_task(session.run(_ConversationAgent(agent), "Move."))
+        try:
+            await asyncio.wait_for(tool_started.wait(), timeout=1)
+            state.seal_interaction()
+            await asyncio.wait_for(tool_cleanup_started.wait(), timeout=1)
+            if cancel_during_tool_drain:
+                run_task.cancel()
+                await asyncio.sleep(0)
+                assert not run_task.done() and not tool_finished.is_set()
+            release_tool.set()
+            await asyncio.wait_for(child_cleanup_started.wait(), timeout=1)
+            run_task.cancel()
+            await asyncio.sleep(0)
+            assert not run_task.done() and not child_task.done()
+            release_child.set()
+            with pytest.raises(asyncio.CancelledError):
+                await run_task
+            assert child_task.done() and tool_finished.is_set()
+            assert session.run_done.is_set() and session.cancellation is None
+            assert asyncio.all_tasks() == {asyncio.current_task()}
+            toolkit.resume_calls()
+        finally:
+            release_child.set()
+            release_tool.set()
+            run_task.cancel()
+            await asyncio.gather(run_task, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert state.planner_activity == "ended"
+
+
+@pytest.mark.parametrize("shutdown", ["close", "timeout"])
+def test_dashboard_shutdown_drains_action_with_narrator_image_queued(
+    tmp_path, image_state, shutdown
+):
+    from rpent.tools.toolkit import current_tool_operation
+
+    state = dashboard(tmp_path)
+    toolkit = RobotToolkit(state, state=image_state)
+    toolkit.get_env_state = lambda **kwargs: ToolResult(data=kwargs["result"])
+    toolkit.register("tts__synthesize", lambda: ToolResult())
+    moving = threading.Event()
+    reader_queued = threading.Event()
+    action_cancelled = threading.Event()
+
+    @declare_tool
+    def move() -> ToolResult:
+        moving.set()
+        with toolkit._scheduler.condition:
+            assert toolkit._scheduler.condition.wait_for(
+                lambda: bool(toolkit._scheduler.pending), timeout=2
+            )
+        reader_queued.set()
+        if shutdown == "close":
+            state.seal_interaction()
+        # Bound the simulated action so a deadlock fails the assertion after solve.
+        if current_tool_operation().cancel_event.wait(timeout=3):
+            action_cancelled.set()
+            toolkit.raise_if_cancelled()
+        return ToolResult()
+
+    toolkit.add_tool(move)
+
+    async def narrator_stream(messages, info):
+        assert await asyncio.to_thread(moving.wait, 2)
+        yield tool("read_image", {"name": "camera.png"})
+
+    async def main_stream(messages, info):
+        if len(messages) == 1:
+            yield tool("start_scene_narrator")
+        else:
+            yield tool("move")
+
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=main_stream),
+        toolkit,
+        state,
+        dashboard_interaction=state,
+        subagent_name="narrator",
+        subagent_model=FunctionModel(stream_function=narrator_stream),
+        timeout_s=1 if shutdown == "timeout" else 5,
+    )
+    assert reader_queued.is_set()
+    assert action_cancelled.is_set()
+    if shutdown == "timeout":
+        assert result.stop_reason == "timeout"
+    else:
+        assert result.error is None
+
+
+def test_narrator_requires_registered_synthesis_tool(tmp_path):
+    with pytest.raises(ValueError, match="synthesize"):
+        solve(tmp_path, TestModel(), subagent_name="narrator")
+
+
+@pytest.mark.parametrize("outcome", ["finish", "text", "cancel"])
+def test_terminal_stops_narrator_before_waiting_for_input(
+    tmp_path, monkeypatch, outcome
+):
+    import pydantic_ai._cli as cli
+    from pydantic_ai.exceptions import RunCancelled
+
+    events = Events()
+    toolkit = RobotToolkit(events)
+    toolkit.register("tts__synthesize", lambda: ToolResult())
+    toolkit.register("view_env_state", lambda: ToolResult())
+    child_running = asyncio.Event()
+    child_stopped = asyncio.Event()
+    requests = 0
+    prompts = 0
+
+    async def narrator_stream(messages, info):
+        child_running.set()
+        try:
+            yield "Inspecting."
+            await asyncio.Event().wait()
+        finally:
+            child_stopped.set()
+
+    async def main_stream(messages, info):
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            yield "Ready."
+        elif requests == 2:
+            yield tool("start_scene_narrator")
+        else:
+            await asyncio.wait_for(child_running.wait(), timeout=2)
+            if outcome == "cancel":
+                raise RunCancelled("User interrupted the turn.")
+            yield finish() if outcome == "finish" else "Waiting."
+
+    async def read_prompt(*args, **kwargs):
+        nonlocal prompts
+        prompts += 1
+        if prompts == 1:
+            return "Narrate the scene."
+        assert child_stopped.is_set()
+        return "/exit"
+
+    monkeypatch.setattr(cli, "PYDANTIC_AI_HOME", tmp_path / "cli")
+    monkeypatch.setattr(
+        cli, "PromptSession", lambda **kwargs: SimpleNamespace(prompt_async=read_prompt)
+    )
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=main_stream),
+        toolkit,
+        events,
+        interactive=True,
+        subagent_name="narrator",
+        subagent_model=FunctionModel(stream_function=narrator_stream),
+    )
+    assert result.error is None
+    assert prompts == 2
+    assert child_stopped.is_set()
+
+
+@pytest.mark.parametrize("child_wait", ["model", "tool"])
+def test_dashboard_idle_stops_narrator_and_allows_manual_tools(
+    tmp_path, monkeypatch, child_wait
+):
+    state = dashboard(tmp_path)
+    toolkit = RobotToolkit(state)
+    toolkit.register("view_env_state", lambda: ToolResult())
+    child_running = threading.Event()
+    child_stopped = False
+    requests = 0
+    child_requests = 0
+    idle_checks = []
+    emit = state.emit
+    set_activity = state.set_planner_activity
+
+    def emit_with_narration(event):
+        nonlocal child_stopped
+        if isinstance(event, TranscriptEvent) and event.payload.get("text") == (
+            "[scene_narrator] stopped"
+        ):
+            child_stopped = True
+        emit(event)
+
+    def set_activity_and_check(activity, **kwargs):
+        set_activity(activity, **kwargs)
+        if activity == "idle":
+            assert child_stopped
+            manual = toolkit.execute_tool("observe", {})
+            assert manual.data == {"position": 1}
+            idle_checks.append(True)
+            state.submit_input("Finish without narration.")
+
+    def synthesize():
+        child_running.set()
+        while True:
+            toolkit.raise_if_cancelled()
+            time.sleep(0.005)
+
+    toolkit.register("tts__synthesize", synthesize)
+    monkeypatch.setattr(state, "emit", emit_with_narration)
+    monkeypatch.setattr(state, "set_planner_activity", set_activity_and_check)
+
+    async def narrator_stream(messages, info):
+        nonlocal child_requests
+        child_requests += 1
+        if child_wait == "tool":
+            yield tool("tts__synthesize")
+        else:
+            child_running.set()
+            yield "Inspecting."
+            await asyncio.Event().wait()
+
+    async def main_stream(messages, info):
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            yield tool("start_scene_narrator")
+        elif requests == 2:
+            assert await asyncio.to_thread(child_running.wait, 2)
+            yield "Waiting for the next instruction."
+        else:
+            yield finish()
+
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=main_stream),
+        toolkit,
+        state,
+        dashboard_interaction=state,
+        subagent_name="narrator",
+        subagent_model=FunctionModel(stream_function=narrator_stream),
+        timeout_s=4,
+    )
+    assert result.error is None
+    assert result.finish_result["status"] == "success"
+    assert idle_checks == [True]
+    assert child_requests == 1
+
+
+def test_narrator_does_not_request_model_during_dashboard_interrupt_drain(
+    tmp_path, monkeypatch
+):
+    from rpent.planner.api_loop import _Session
+
+    state = dashboard(tmp_path)
+    toolkit = RobotToolkit(state)
+    toolkit.register("view_env_state", lambda: ToolResult())
+    parent_waiting = threading.Event()
+    child_stopped = asyncio.Event()
+    child_requests = 0
+    requests = 0
+    emit = state.emit
+    interrupt = _Session.interrupt
+
+    def emit_with_narration(event):
+        if isinstance(event, TranscriptEvent) and event.payload.get("text") == (
+            "[scene_narrator] stopped"
+        ):
+            child_stopped.set()
+        emit(event)
+
+    async def interrupt_after_child_drain(self):
+        # Let the child process the cancelled tool before the SDK interrupt.
+        await asyncio.wait_for(child_stopped.wait(), timeout=2)
+        return await interrupt(self)
+
+    def synthesize():
+        assert parent_waiting.wait(2)
+        state.request_interrupt()
+        state.submit_input("Finish after cancellation.")
+        while True:
+            toolkit.raise_if_cancelled()
+            time.sleep(0.005)
+
+    toolkit.register("tts__synthesize", synthesize)
+    monkeypatch.setattr(state, "emit", emit_with_narration)
+    monkeypatch.setattr(_Session, "interrupt", interrupt_after_child_drain)
+
+    async def narrator_stream(messages, info):
+        nonlocal child_requests
+        child_requests += 1
+        yield tool("tts__synthesize")
+
+    async def main_stream(messages, info):
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            yield tool("start_scene_narrator")
+        elif requests == 2:
+            parent_waiting.set()
+            yield "Working."
+            await asyncio.Event().wait()
+        else:
+            yield finish()
+
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=main_stream),
+        toolkit,
+        state,
+        dashboard_interaction=state,
+        subagent_name="narrator",
+        subagent_model=FunctionModel(stream_function=narrator_stream),
+        timeout_s=4,
+    )
+    assert result.error is None
+    assert result.finish_result["status"] == "success"
+    assert child_requests == 1
+
+
+def test_dashboard_interrupt_stops_narrator_before_followup(tmp_path):
+    state = dashboard(tmp_path)
+    toolkit = RobotToolkit(state)
+    toolkit.register("tts__synthesize", lambda: ToolResult())
+    child_running = asyncio.Event()
+    child_cancelled = asyncio.Event()
+    requests = 0
+
+    async def narrator_stream(messages, info):
+        child_running.set()
+        try:
+            yield "Inspecting."
+            await asyncio.Event().wait()
+        finally:
+            child_cancelled.set()
+
+    async def main_stream(messages, info):
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            yield tool("start_scene_narrator")
+        elif requests == 2:
+            await asyncio.wait_for(child_running.wait(), timeout=2)
+            yield "Inspecting."
+            state.request_interrupt()
+            state.submit_input("Finish without narration.")
+            await asyncio.Event().wait()
+        else:
+            assert child_cancelled.is_set()
+            yield finish()
+
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=main_stream),
+        toolkit,
+        state,
+        dashboard_interaction=state,
+        subagent_name="narrator",
+        subagent_model=FunctionModel(stream_function=narrator_stream),
+        timeout_s=4,
+    )
+    assert result.error is None
+    assert result.finish_result["status"] == "success"
+
+
+def test_narrator_restart_after_its_request_limit_starts_fresh(tmp_path, monkeypatch):
+    from rpent.planner.subagents import scene_narrator
+
+    monkeypatch.setattr(scene_narrator, "_NARRATOR_MAX_REQUESTS", 1)
+    stopped = asyncio.Queue()
+
+    class NarrationEvents(Events):
+        def emit(self, event):
+            super().emit(event)
+            if isinstance(event, TranscriptEvent) and event.payload.get("text") == (
+                "[scene_narrator] stopped"
+            ):
+                stopped.put_nowait(None)
+
+    events = NarrationEvents()
+    toolkit = RobotToolkit(events)
+    toolkit.register("tts__synthesize", lambda: ToolResult())
+    toolkit.register("view_env_state", lambda: ToolResult())
+    child_histories = []
+    main_requests = 0
+
+    async def narrator_stream(messages, info):
+        child_histories.append(copy.deepcopy(messages))
+        yield tool("view_env_state")
+
+    async def main_stream(messages, info):
+        nonlocal main_requests
+        main_requests += 1
+        if main_requests > 1:
+            await asyncio.wait_for(stopped.get(), timeout=2)
+        yield tool("start_scene_narrator") if main_requests < 3 else finish()
+
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=main_stream),
+        toolkit,
+        events,
+        subagent_name="narrator",
+        subagent_model=FunctionModel(stream_function=narrator_stream),
+        max_turns=3,
+    )
+    assert result.error is None
+    assert len(child_histories) == 2
+    for history in child_histories:
+        assert user_texts(history) == ["Start narrating the scene."]
+        assert not any(
+            isinstance(part, ToolReturnPart) for m in history for part in m.parts
+        )
+    assert toolkit.calls == [
+        ("view_env_state", {}),
+        ("view_env_state", {}),
+        ("finish", FINISH_ARGS),
+    ]

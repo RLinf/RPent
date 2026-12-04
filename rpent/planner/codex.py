@@ -26,6 +26,8 @@ import contextlib
 import json
 import os
 import queue
+from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +47,7 @@ from rpent.planner.base import (
     REASONING_EFFORTS,
     Planner,
     PlannerResult,
+    _wait_for_cleanup,
     strip_mcp_prefix,
 )
 from rpent.planner.utils.agent_runtime import (
@@ -53,6 +56,7 @@ from rpent.planner.utils.agent_runtime import (
     short_json,
 )
 from rpent.planner.utils.agent_session import run_agent
+from rpent.planner.utils.http_mcp_server import HttpMcpServer
 from rpent.planner.utils.sdk import get_field, int_field, json_object, jsonable, unwrap
 from rpent.session.codex_capture import finalize_codex_capture
 from rpent.tools.toolkit import Toolkit
@@ -92,6 +96,8 @@ class CodexPlanner(Planner):
         model: str | None = None,
         reasoning_effort: str = "none",
         sandbox: str = "full-access",
+        subagent_name: str | None = None,
+        subagent_model: str | None = None,
     ):
         """Initialize the Codex SDK backend."""
         self._output_dir = str(output_dir)
@@ -100,6 +106,8 @@ class CodexPlanner(Planner):
         self._extra_dirs = extra_dirs or []
         self._output_path = Path(output_path) if output_path else None
         self._model = model or os.environ.get("CODEX_MODEL", None)
+        self._subagent_name = subagent_name
+        self._subagent_model = subagent_model or self._model
         self._base_url = os.environ.get("CODEX_BASE_URL", None)
         self._api_key = os.environ.get("CODEX_API_KEY", None)
         self._service_tier = os.environ.get("CODEX_SERVICE_TIER", None)
@@ -184,29 +192,63 @@ class CodexPlanner(Planner):
         artifacts = AgentArtifacts("codex_sdk", self._output_path)
         recorder = _Recorder(dashboard_events=self._dashboard_events)
 
-        def create_session(url, control, emit):
-            return _CodexSession(
-                config=self._build_config(url, trace_root=trace_root),
-                thread_options=self._thread_options,
-                turn_options=self._turn_options,
-                recorder=recorder,
-                emit_event=lambda event: emit(_message_to_json(event)),
-                control=control,
+        subagent = None
+        if self._subagent_name is not None:
+            from rpent.planner.subagents import build_codex_subagent
+
+            subagent = build_codex_subagent(
+                self._subagent_name, toolkit=toolkit, model=self._subagent_model
             )
 
-        error, stop_reason, cleanup_complete = await run_agent(
-            prompt=prompt,
-            toolkit=toolkit,
-            max_turns=max_turns,
-            artifacts=artifacts,
-            recorder=recorder,
-            events=self._dashboard_events,
-            create_session=create_session,
-            timeout_s=self._timeout_s,
-            label="Codex SDK",
-            input_queue=input_queue,
-            interaction=interaction,
-        )
+        with contextlib.ExitStack() as session_resources:
+            subagent_url = None
+            if subagent is not None:
+                server = HttpMcpServer(
+                    toolkit,
+                    allowed_tools=subagent.tools,
+                    charge_tool_budget=False,
+                )
+                session_resources.callback(server.stop)
+                startup = asyncio.create_task(asyncio.to_thread(server.start))
+                await _wait_for_cleanup(startup)
+                subagent_url = startup.result()
+
+            def create_session(url, control, emit):
+                overrides = (
+                    session_resources.enter_context(
+                        subagent.register(
+                            artifacts.output_path,
+                            subagent_url,
+                            model_provider=PROVIDER_ID if self._base_url else None,
+                        )
+                    )
+                    if subagent is not None
+                    else ()
+                )
+                return _CodexSession(
+                    config=self._build_config(
+                        url, trace_root=trace_root, agent_overrides=overrides
+                    ),
+                    thread_options=self._thread_options,
+                    turn_options=self._turn_options,
+                    recorder=recorder,
+                    emit_event=lambda event: emit(_message_to_json(event)),
+                    control=control,
+                )
+
+            error, stop_reason, cleanup_complete = await run_agent(
+                prompt=prompt,
+                toolkit=toolkit,
+                max_turns=max_turns,
+                artifacts=artifacts,
+                recorder=recorder,
+                events=self._dashboard_events,
+                create_session=create_session,
+                timeout_s=self._timeout_s,
+                label="Codex SDK",
+                input_queue=input_queue,
+                interaction=interaction,
+            )
         last_message_path = artifacts.sidecar(".last")
         if recorder.final_response is not None:
             last_message_path.write_text(recorder.final_response)
@@ -222,7 +264,13 @@ class CodexPlanner(Planner):
 
     # -- config builder ----------------------------------------------------
 
-    def _build_config(self, mcp_url: str, *, trace_root: Path | None = None) -> Any:
+    def _build_config(
+        self,
+        mcp_url: str,
+        *,
+        trace_root: Path | None = None,
+        agent_overrides: tuple[str, ...] = (),
+    ) -> Any:
         return build_codex_config(
             mcp_url=mcp_url,
             base_url=self._base_url,
@@ -230,6 +278,7 @@ class CodexPlanner(Planner):
             cwd=self._repo_root,
             sandbox=self._sandbox,
             trace_root=trace_root,
+            agent_overrides=agent_overrides,
         )
 
 
@@ -274,6 +323,7 @@ class _CodexSession:
     async def run(self, prompt: str) -> None:
         self._codex = openai_codex.AsyncCodex(self._config)
         self._thread = await self._codex.thread_start(**self._thread_options)
+        self._recorder.main_thread_id = getattr(self._thread, "id", None)
         await self._submit_text(prompt)
         if self._control is None:
             await asyncio.shield(self._turn_task)
@@ -446,6 +496,7 @@ class _Recorder:
     final_response: str | None = None
     finish_result: dict[str, Any] | None = None
     error: str | None = None
+    main_thread_id: str | None = None
     interruption_diagnostics: list[str] = field(default_factory=list)
 
     def stats(self) -> dict[str, object]:
@@ -472,6 +523,11 @@ class _Recorder:
         if method == "item/completed":
             return self._render_item(get_field(payload, "item"))
         if method == "thread/tokenUsage/updated":
+            thread_id = get_field(payload, "thread_id") or get_field(
+                payload, "threadId"
+            )
+            if self.main_thread_id and thread_id and thread_id != self.main_thread_id:
+                return ""
             if self._set_usage(get_field(payload, "token_usage")):
                 return f"\n[agent] === model response {self.turns} ===\n"
             return ""
@@ -524,6 +580,11 @@ class _Recorder:
                 )
             return f"[codex-reasoning] {text}\n" if text else ""
 
+        if item_type == "collabAgentToolCall":
+            return self._render_collab_agent(item)
+        if item_type == "subAgentActivity":
+            return self._render_subagent_activity(item)
+
         if _is_tool_item(item):
             self.tool_calls += 1
             if item_type in {"mcpToolCall", "dynamicToolCall"}:
@@ -551,6 +612,32 @@ class _Recorder:
             return f"[tool<-] {name}: {json.dumps(payload, ensure_ascii=False)}\n"
 
         return ""
+
+    def _render_collab_agent(self, item: Any) -> str:
+        self.tool_calls += 1
+        tool = _enum_value(get_field(item, "tool", "collab"))
+        name = f"agent:{tool}"
+        payload = _collab_summary(item)
+        args: dict[str, Any] = {"tool": tool}
+        agents = get_field(item, "receiverThreadIds") or get_field(
+            item, "receiver_thread_ids"
+        )
+        if agents:
+            args["agents"] = list(agents)
+        self.dashboard_events.emit(
+            TranscriptEvent({"type": "tool_call", "tool": name, "args": args})
+        )
+        self.dashboard_events.emit(
+            TranscriptEvent({"type": "tool_result", "tool": name, "result": payload})
+        )
+        return f"[tool<-] {name}: {json.dumps(payload, ensure_ascii=False)}\n"
+
+    def _render_subagent_activity(self, item: Any) -> str:
+        kind = _enum_value(get_field(item, "kind", ""))
+        agent_path = get_field(item, "agentPath") or get_field(item, "agent_path") or ""
+        text = f"[subagent] {kind}: {agent_path}"
+        self.dashboard_events.emit(TranscriptEvent({"type": "text", "text": text}))
+        return text + "\n"
 
     def _render_turn_completed(self, turn: Any) -> str:
         status = str(
@@ -649,6 +736,40 @@ class _Recorder:
 # ---------------------------------------------------------------------------
 
 
+class CodexSubAgent(ABC):
+    """Define and register a native Codex role for one session."""
+
+    name: str
+    description: str
+    tools: tuple[str, ...]
+
+    @abstractmethod
+    def render_config(self, mcp_url: str, *, model_provider: str | None = None) -> str:
+        """Return the role's TOML configuration for this session."""
+
+    @contextlib.contextmanager
+    def register(
+        self, output_path: Path, mcp_url: str, *, model_provider: str | None = None
+    ) -> Iterator[tuple[str, ...]]:
+        """Keep a private role file until the enclosing SDK session has closed."""
+        role_path = output_path.with_name(
+            f"{output_path.stem}.{self.name}.toml"
+        ).resolve()
+        try:
+            role_path.write_text(
+                self.render_config(mcp_url, model_provider=model_provider),
+                encoding="utf-8",
+            )
+            role_path.chmod(0o600)
+            yield (
+                f"agents.{self.name}.description={json.dumps(self.description)}",
+                f"agents.{self.name}.config_file={json.dumps(str(role_path))}",
+                "features.multi_agent=true",
+            )
+        finally:
+            role_path.unlink(missing_ok=True)
+
+
 def build_codex_config(
     *,
     mcp_url: str | None,
@@ -657,6 +778,7 @@ def build_codex_config(
     cwd: str,
     sandbox: str = "full-access",
     trace_root: Path | None = None,
+    agent_overrides: tuple[str, ...] = (),
 ) -> Any:
     """Build the Codex child config with optional native rollout tracing.
 
@@ -670,6 +792,7 @@ def build_codex_config(
             override to reach RPent tools under ``deny_all``.
         trace_root: Directory where Codex writes native rollout traces. If ``None``,
             the child inherits the parent's ``CODEX_ROLLOUT_TRACE_ROOT`` setting.
+        agent_overrides: Optional settings registering this session's subagent role.
 
     Returns:
         The ``openai_codex.CodexConfig`` to open a session with.
@@ -682,6 +805,7 @@ def build_codex_config(
     config_overrides = _codex_mcp_config_overrides(
         mcp_url=mcp_url, base_url=base_url, sandbox=sandbox
     )
+    config_overrides.extend(agent_overrides)
     # Project development instructions and skills are excluded from planner context.
     config_overrides.append("project_doc_max_bytes=0")
     disabled_skills = [
@@ -868,9 +992,31 @@ def _is_tool_item(item: Any) -> bool:
     }
 
 
-def _status(item: Any) -> str:
-    value = get_field(item, "status", "")
+def _enum_value(value: Any) -> str:
+    """Return the wire value of an enum-like SDK field."""
     return str(getattr(value, "value", value))
+
+
+def _status(item: Any) -> str:
+    return _enum_value(get_field(item, "status", ""))
+
+
+def _collab_summary(item: Any) -> dict[str, Any]:
+    """Summarise one subagent tool call without its full prompt."""
+    summary: dict[str, Any] = {"tool": _enum_value(get_field(item, "tool", ""))}
+    status = _status(item)
+    if status:
+        summary["status"] = status
+    agents = get_field(item, "receiverThreadIds") or get_field(
+        item, "receiver_thread_ids"
+    )
+    if agents:
+        summary["agents"] = list(agents)
+    if prompt := get_field(item, "prompt"):
+        summary["prompt_size"] = len(str(prompt))
+    if model := get_field(item, "model"):
+        summary["model"] = model
+    return summary
 
 
 def _summarise_item(item: Any) -> dict[str, Any]:

@@ -55,7 +55,7 @@ from rpent.planner.base import (
 from rpent.planner.check import redact_secrets
 from rpent.planner.utils.agent_runtime import AgentArtifacts, short_json, write_jsonl
 from rpent.planner.utils.agent_session import TerminalInteraction
-from rpent.planner.utils.http_mcp_server import mcp_result
+from rpent.planner.utils.http_mcp_server import HttpMcpServer, mcp_result
 from rpent.planner.utils.sdk import get_field, jsonable
 from rpent.session import MissingInfo, Payload
 from rpent.session.claude_capture import ClaudeTraceCapture
@@ -68,6 +68,7 @@ from rpent.utils.templates import substitute
 logger = get_logger("claude")
 
 _MAX_STREAM_BUFFER_BYTES = 8 * 1024 * 1024
+_SUBAGENT_TOOL_PREFIX = "mcp__rpent_subagent__"
 
 # ---------------------------------------------------------------------------
 # Public backend
@@ -90,11 +91,15 @@ class ClaudeCodePlanner(Planner):
         extra_dirs: list[str] | None = None,
         output_path: str | Path | None = None,
         reasoning_effort: str = "none",
+        subagent_name: str | None = None,
+        subagent_model: str | None = None,
     ):
-        """Initialize the Claude Agent SDK backend."""
+        """Initialize the backend with an optional role sharing the main model by default."""
         self._output_dir = str(output_dir)
         self._repo_root = str(repo_root) if repo_root else str(get_repo_root())
         self._model = model
+        self._subagent_name = subagent_name
+        self._subagent_model = subagent_model or model
         self._allowed_tools = allowed_tools
         self._timeout_s = timeout_s
         self._max_budget_usd = max_budget_usd
@@ -165,6 +170,7 @@ class ClaudeCodePlanner(Planner):
         driver = None
         run_task = None
         with (
+            contextlib.ExitStack() as servers,
             artifacts.output_path.open("w") as output,
             artifacts.raw_stream_path.open("w") as raw,
         ):
@@ -190,6 +196,22 @@ class ClaudeCodePlanner(Planner):
                     )
                 )
 
+            options = self._build_options(
+                claude_agent_sdk,
+                toolkit=toolkit,
+                on_tool_result=lambda name, result: driver.observe_tool_result(
+                    name, result
+                ),
+                run_id=run_id,
+            )
+
+            def capture_source_ids(meta: dict[str, Any]) -> dict[str, str]:
+                source_ids = {"claude.run_id": run_id} if run_id is not None else {}
+                tool_use_id = meta.get("claudecode/toolUseId")
+                if isinstance(tool_use_id, str) and tool_use_id:
+                    source_ids["claude.tool_use_id"] = tool_use_id
+                return source_ids
+
             control = (
                 PlannerInteractionControl(
                     interaction=interaction,
@@ -203,14 +225,25 @@ class ClaudeCodePlanner(Planner):
                 else None
             )
             try:
-                options = self._build_options(
-                    claude_agent_sdk,
-                    toolkit=toolkit,
-                    on_tool_result=lambda name, result: driver.observe_tool_result(
-                        name, result
-                    ),
-                    run_id=run_id,
-                )
+                if self._subagent_name is not None:
+                    for definition in options.agents.values():
+                        server = HttpMcpServer(
+                            toolkit,
+                            allowed_tools=tuple(
+                                name.removeprefix(_SUBAGENT_TOOL_PREFIX)
+                                for name in definition.tools
+                                if name.startswith(_SUBAGENT_TOOL_PREFIX)
+                            ),
+                            charge_tool_budget=False,
+                            capture_source_ids=capture_source_ids,
+                        )
+                        servers.callback(server.stop)
+                        await _wait_for_cleanup(
+                            asyncio.create_task(asyncio.to_thread(server.start))
+                        )
+                        definition.mcpServers = [
+                            {"rpent_subagent": {"type": "http", "url": server.url}}
+                        ]
                 if run_id is not None:
                     capture = ClaudeTraceCapture(toolkit.state, run_id, prompt, options)
                 driver = _ClaudeSessionDriver(
@@ -301,10 +334,29 @@ class ClaudeCodePlanner(Planner):
         allowed.extend(
             add_mcp_prefix(declaration.name) for declaration in toolkit.list_tools()
         )
+        agents = None
+        if self._subagent_name is not None:
+            from rpent.planner.subagents import build_claude_subagent
+
+            name, definition = build_claude_subagent(
+                self._subagent_name, sdk, toolkit=toolkit, model=self._subagent_model
+            )
+            definition.tools = [
+                f"{_SUBAGENT_TOOL_PREFIX}{strip_mcp_prefix(tool_name)}"
+                if tool_name.startswith("mcp__rpent__")
+                else tool_name
+                for tool_name in definition.tools
+            ]
+            allowed.extend(definition.tools)
+            agents = {name: definition}
+            if "Agent" not in builtins:
+                builtins.append("Agent")
+                allowed.append("Agent")
 
         thinking = {"type": "disabled"} if self._reasoning_effort == "none" else None
         effort = None if self._reasoning_effort == "none" else self._reasoning_effort
         return sdk.ClaudeAgentOptions(
+            agents=agents,
             cwd=self._repo_root,
             model=self._model,
             max_budget_usd=self._max_budget_usd,
@@ -396,7 +448,9 @@ class _ClaudeSessionDriver:
                 for task in done:
                     await task
                 if self._finished.is_set():
-                    await asyncio.to_thread(self._toolkit.wait_for_calls)
+                    await asyncio.to_thread(
+                        self._toolkit.wait_for_calls, budgeted_only=True
+                    )
             finally:
                 if self._control is not None:
                     self._control.end()

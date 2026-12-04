@@ -1,13 +1,14 @@
 # Tools
 
-Installable tool components live in `components/tools/<name>/`. Each one has its
-own `component.toml` and owns the implementation, the input contract, the
-internal primitives, and the tools it exposes to the planner. Two shapes exist:
+Each installable tool has a `component.toml` under `components/tools/<name>/`.
 
-- a process tool (for example `flywheel/`) with a `cli.py` that runs outside a
-  robot or model environment;
-- a tool capability (for example `rgbd/`) that a robot slice registers, so it
-  runs in the RPent process family beside the planner.
+- A process tool such as `flywheel/` provides a CLI that runs outside the
+  robot or model environment.
+- A robot registers a capability such as `rgbd/` to run beside the planner.
+- A standalone MCP server such as [narration](narration/) runs in its own
+  environment. Its [example configuration](narration/mcp.example.yaml)
+  registers `tts__synthesize`, which turns text into an audio file on the
+  server host.
 
 A capability may depend on core contracts and on the model components' client
 modules, but must not import `robots.*`, `components/sim`, or another tool; the

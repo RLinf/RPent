@@ -105,10 +105,12 @@ The base class registers common file tools when a memory manager is provided; ca
 ``add_tool`` for robot tools. Per-step state and ``view_env_state`` are in
 :doc:`add_primitive`.
 
-Tools without ``readonly=True`` run exclusively, in admission order. Waiting
-exclusive calls take priority over new readonly calls. Exclusive execution
-includes observation capture and Dashboard publication. A readonly handler that
-updates shared caches must synchronize those updates itself. ``EnvState.save``
+Tools without ``readonly=True`` take exclusive robot access in queue order, through
+observation capture and Dashboard publication. A queued writer takes priority
+over new synchronized reads. For a read-only tool that works independently of
+robot state, ``@tool(readonly=True, synchronized=False)`` allows calls to overlap
+robot actions while still participating in cancellation and budgeting. A readonly
+handler that updates shared caches must synchronize those updates itself. ``EnvState.save``
 serializes artifact writes.
 
 ``cancel_active_and_wait()`` pauses new calls, signals queued and active calls,

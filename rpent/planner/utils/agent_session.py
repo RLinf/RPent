@@ -272,8 +272,10 @@ async def run_agent(
             if session_task in done:
                 await session_task
             if done and toolkit.tool_limit_reached:
-                # An admitted parallel call can still be running at the limit.
-                drain = asyncio.create_task(asyncio.to_thread(toolkit.wait_for_calls))
+                # Let budgeted calls finish before cancelling background work.
+                drain = asyncio.create_task(
+                    asyncio.to_thread(toolkit.wait_for_calls, budgeted_only=True)
+                )
                 done, _ = await asyncio.wait(
                     (drain,), timeout=max(0, deadline - loop.time())
                 )

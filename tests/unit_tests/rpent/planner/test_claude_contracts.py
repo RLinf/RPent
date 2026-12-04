@@ -19,13 +19,17 @@ import base64
 import json
 import queue
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
 import claude_agent_sdk
+import httpx
 import pytest
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from rpent.dashboard.events import TranscriptEvent, UsageEvent
@@ -37,9 +41,12 @@ from rpent.planner.claude_code import (
     _ClaudeSessionDriver,
     _Recorder,
 )
+from rpent.planner.utils.http_mcp_server import HttpMcpServer
 from rpent.session import EnvState, Payload
+from rpent.session.claude_capture import import_claude_trace
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.common import CommonTools
+from rpent.tools.toolkit import current_tool_operation
 from rpent.utils.logging import init_output_dir
 
 
@@ -216,6 +223,7 @@ def test_options_construct_with_the_installed_claude_sdk(tmp_path: Path) -> None
     )
 
     assert isinstance(options, claude_agent_sdk.ClaudeAgentOptions)
+    assert options.agents is None
     assert options.cwd == str(tmp_path)
     assert options.model == "fake-claude"
     assert options.max_turns is None
@@ -223,6 +231,271 @@ def test_options_construct_with_the_installed_claude_sdk(tmp_path: Path) -> None
         "mcp__rpent__inspect_scene",
         "mcp__rpent__finish",
     ]
+
+
+@pytest.mark.parametrize("override", [None, "haiku"])
+def test_narrator_uses_the_rpent_bridge_and_selected_model(tmp_path, override):
+    planner = ClaudeCodePlanner(
+        output_dir=str(tmp_path),
+        dashboard_events=RecordingSink(),
+        model="sonnet",
+        subagent_name="narrator",
+        subagent_model=override,
+    )
+    toolkit = FakeToolkit()
+    for name in ("read_image", "tts__synthesize", "tts__preview_synthesize"):
+        toolkit.add_tool(replace(toolkit.inspect_scene, name=name))
+    options = planner._build_options(claude_agent_sdk, toolkit=toolkit)
+
+    assert set(options.mcp_servers) == {"rpent"}
+    assert "Agent" in options.tools and "Agent" in options.allowed_tools
+    role = options.agents["scene_narrator"]
+    assert role.model == (override or options.model)
+    assert role.background and role.maxTurns == 200
+    assert set(role.tools) == {
+        "mcp__rpent_subagent__read_image",
+        "mcp__rpent_subagent__tts__synthesize",
+    }
+    assert "view_env_state" not in role.prompt
+    assert set(role.tools).issubset(options.allowed_tools)
+
+
+def test_narrator_mcp_calls_preserve_the_main_tool_budget(tmp_path, monkeypatch):
+    toolkit = FakeToolkit()
+    for name in ("read_image", "tts__synthesize", "move"):
+        toolkit.add_tool(replace(toolkit.inspect_scene, name=name))
+    planner = ClaudeCodePlanner(
+        output_dir=str(tmp_path),
+        dashboard_events=RecordingSink(),
+        subagent_name="narrator",
+    )
+    child_urls = []
+
+    async def query(*, prompt, options):
+        role = options.agents["scene_narrator"]
+        assert set(options.mcp_servers) == {"rpent"}
+        config = role.mcpServers[0]["rpent_subagent"]
+        assert config["type"] == "http"
+        child_urls.append(config["url"])
+        async with (
+            httpx.AsyncClient(trust_env=False) as client,
+            streamable_http_client(config["url"], http_client=client) as streams,
+            ClientSession(streams[0], streams[1]) as session,
+        ):
+            await session.initialize()
+            listed = await session.list_tools()
+            assert {entry.name for entry in listed.tools} == {
+                "read_image",
+                "tts__synthesize",
+            }
+            rejected = await session.call_tool("move", {})
+            assert rejected.isError
+            assert toolkit.calls == []
+            for name in ("read_image", "tts__synthesize", "read_image"):
+                reply = await session.call_tool(name, {})
+                assert not reply.isError
+            assert toolkit.tool_calls_used == 0
+
+        async with create_connected_server_and_client_session(
+            options.mcp_servers["rpent"]["instance"]
+        ) as session:
+            reply = await session.call_tool("read_image", {})
+            assert not reply.isError
+            assert toolkit.tool_calls_used == 1
+        yield {"type": "ResultMessage"}
+
+    patch_client_stream(monkeypatch, query)
+    result = planner.solve(
+        system_prompt="",
+        user_message="Narrate the scene.",
+        toolkit=toolkit,
+        max_turns=1,
+    )
+
+    assert result.error is None
+    assert result.stats["turns_used"] == 1
+    assert toolkit.calls == [
+        ("read_image", {}),
+        ("tts__synthesize", {}),
+        ("read_image", {}),
+        ("read_image", {}),
+    ]
+    with httpx.Client(trust_env=False) as client, pytest.raises(httpx.ConnectError):
+        client.get(child_urls[0])
+
+
+def test_main_tool_limit_cancels_an_active_narrator_call(tmp_path, monkeypatch):
+    toolkit = FakeToolkit()
+    toolkit.add_tool(replace(toolkit.inspect_scene, name="read_image"))
+    started = threading.Event()
+    stopped = threading.Event()
+
+    @tool(readonly=True)
+    def wait_for_cancel() -> ToolResult:
+        operation = current_tool_operation()
+        started.set()
+        try:
+            assert operation.cancel_event.wait(3)
+            toolkit.raise_if_cancelled()
+            raise AssertionError("Expected the child tool to be cancelled")
+        finally:
+            stopped.set()
+
+    toolkit.add_tool(replace(wait_for_cancel, name="tts__synthesize"))
+
+    async def query(*, prompt, options):
+        role = options.agents["scene_narrator"]
+        child_url = role.mcpServers[0]["rpent_subagent"]["url"]
+        async with (
+            httpx.AsyncClient(trust_env=False) as client,
+            streamable_http_client(child_url, http_client=client) as streams,
+            ClientSession(streams[0], streams[1]) as session,
+        ):
+            await session.initialize()
+            child = asyncio.create_task(session.call_tool("tts__synthesize", {}))
+            try:
+                assert await asyncio.to_thread(started.wait, 2)
+                async with create_connected_server_and_client_session(
+                    options.mcp_servers["rpent"]["instance"]
+                ) as main_session:
+                    reply = await main_session.call_tool("read_image", {})
+                    assert not reply.isError
+                await asyncio.Event().wait()
+                yield  # pragma: no cover
+            finally:
+                child.cancel()
+                await asyncio.gather(child, return_exceptions=True)
+
+    patch_client_stream(monkeypatch, query)
+    result = ClaudeCodePlanner(
+        output_dir=str(tmp_path),
+        dashboard_events=RecordingSink(),
+        subagent_name="narrator",
+        timeout_s=1,
+    ).solve(
+        system_prompt="",
+        user_message="Narrate.",
+        toolkit=toolkit,
+        max_turns=1,
+    )
+    assert result.error is None
+    assert result.stop_reason == "tool_limit"
+    assert result.stats["turns_used"] == 1
+    assert stopped.is_set()
+
+
+@pytest.mark.parametrize("failure", ["startup", "sdk", "timeout"])
+def test_narrator_mcp_server_closes_after_failures(tmp_path, monkeypatch, failure):
+    toolkit = FakeToolkit()
+    for name in ("read_image", "tts__synthesize"):
+        toolkit.add_tool(replace(toolkit.inspect_scene, name=name))
+    child_urls = []
+    start = HttpMcpServer.start
+
+    def start_server(self):
+        url = start(self)
+        child_urls.append(url)
+        if failure == "startup":
+            raise RuntimeError("server startup failed")
+        return url
+
+    monkeypatch.setattr(HttpMcpServer, "start", start_server)
+
+    async def query(*, prompt, options):
+        if failure == "sdk":
+            raise RuntimeError("sdk unavailable")
+        await asyncio.Event().wait()
+        yield  # pragma: no cover
+
+    patch_client_stream(monkeypatch, query)
+    result = ClaudeCodePlanner(
+        output_dir=str(tmp_path),
+        dashboard_events=RecordingSink(),
+        subagent_name="narrator",
+        timeout_s=0.01,
+    ).solve(
+        system_prompt="",
+        user_message="Narrate the scene.",
+        toolkit=toolkit,
+        max_turns=1,
+    )
+
+    expected = {
+        "startup": "RuntimeError: server startup failed",
+        "sdk": "RuntimeError: sdk unavailable",
+        "timeout": "Claude Agent SDK timed out after 0.01s",
+    }
+    assert result.error == expected[failure]
+    assert len(child_urls) == 1
+    with httpx.Client(trust_env=False) as client, pytest.raises(httpx.ConnectError):
+        client.get(child_urls[0])
+
+
+def test_narrator_mcp_startup_finishes_before_cancelled_session_closes(
+    tmp_path, monkeypatch
+):
+    toolkit = FakeToolkit()
+    for name in ("read_image", "tts__synthesize"):
+        toolkit.add_tool(replace(toolkit.inspect_scene, name=name))
+    started = threading.Event()
+    release = threading.Event()
+    child_urls = []
+    start = HttpMcpServer.start
+
+    def start_server(self):
+        url = start(self)
+        child_urls.append(url)
+        started.set()
+        assert release.wait(timeout=3)
+        return url
+
+    monkeypatch.setattr(HttpMcpServer, "start", start_server)
+    planner = ClaudeCodePlanner(
+        output_dir=str(tmp_path),
+        dashboard_events=RecordingSink(),
+        subagent_name="narrator",
+    )
+
+    async def scenario():
+        running = asyncio.create_task(
+            planner._solve_async("Narrate.", toolkit=toolkit, max_turns=1)
+        )
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            running.cancel()
+            await asyncio.sleep(0)
+            assert not running.done()
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await running
+
+    asyncio.run(scenario())
+    with httpx.Client(trust_env=False) as client, pytest.raises(httpx.ConnectError):
+        client.get(child_urls[0])
+
+
+@pytest.mark.parametrize(
+    ("available", "missing"),
+    [("read_image", "synthesize"), ("tts__synthesize", "view_env_state|read_image")],
+)
+def test_narrator_requires_registered_observation_and_speech_tools(
+    tmp_path, available, missing
+):
+    planner = ClaudeCodePlanner(
+        output_dir=str(tmp_path),
+        dashboard_events=RecordingSink(),
+        subagent_name="narrator",
+    )
+    toolkit = FakeToolkit()
+    toolkit.add_tool(replace(toolkit.inspect_scene, name=available))
+    with pytest.raises(ValueError, match=missing):
+        planner.solve(
+            system_prompt="",
+            user_message="Narrate the scene.",
+            toolkit=toolkit,
+            max_turns=4,
+        )
 
 
 def test_in_process_mcp_bridge_maps_schema_dispatch_and_errors() -> None:
@@ -352,16 +625,18 @@ def test_rejected_finish_result_is_not_promoted(tmp_path: Path) -> None:
     assert str(tmp_path) not in rendered
 
 
+@pytest.mark.parametrize("error_type", [RuntimeError, ValueError])
 def test_fake_sdk_failure_and_timeout_are_returned(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    error_type: type[Exception],
 ) -> None:
     fake_sdk = FakeSdkTools()
     patch_sdk_surface(monkeypatch, fake_sdk)
 
     async def failed_query(*, prompt: str, options: Any):
         del prompt, options
-        raise RuntimeError("sdk unavailable")
+        raise error_type("sdk unavailable")
         yield  # pragma: no cover
 
     patch_client_stream(monkeypatch, failed_query)
@@ -395,7 +670,7 @@ def test_fake_sdk_failure_and_timeout_are_returned(
         max_turns=1,
     )
 
-    assert failure.error == "RuntimeError: sdk unavailable"
+    assert failure.error == f"{error_type.__name__}: sdk unavailable"
     assert timeout.error == "Claude Agent SDK timed out after 0.01s"
     assert timeout.stop_reason == "timeout"
     assert exploration_handoff(timeout) == "recover"
@@ -607,6 +882,115 @@ def capture_cli(monkeypatch):
     version = Mock(return_value="2.1.274 (Claude Code)")
     monkeypatch.setattr("rpent.session.claude_capture.subprocess.check_output", version)
     return version
+
+
+@pytest.mark.parametrize("child_has_tool_id", [False, True])
+def test_narrator_http_execution_links_to_its_native_trace_once(
+    tmp_path, monkeypatch, runtime_toolkit, capture_cli, child_has_tool_id
+):
+    state = runtime_toolkit.state
+    state.start_task(instruction="Narrate.", config=Payload("test", {}))
+
+    @tool(readonly=True)
+    def speak(text: str) -> ToolResult:
+        return ToolResult(data={"spoken": text})
+
+    for name in ("read_image", "tts__synthesize"):
+        runtime_toolkit.add_tool(replace(speak, name=name))
+    run_dirs = []
+
+    async def query(*, prompt, options):
+        role = options.agents["scene_narrator"]
+        child_url = role.mcpServers[0]["rpent_subagent"]["url"]
+        async with (
+            httpx.AsyncClient(trust_env=False) as client,
+            streamable_http_client(child_url, http_client=client) as streams,
+            ClientSession(streams[0], streams[1]) as session,
+        ):
+            await session.initialize()
+            reply = await session.call_tool(
+                "tts__synthesize",
+                {"text": "child"},
+                meta={"claudecode/toolUseId": "child-use"} if child_has_tool_id else {},
+            )
+            assert not reply.isError
+        async with create_connected_server_and_client_session(
+            options.mcp_servers["rpent"]["instance"]
+        ) as session:
+            reply = await session.call_tool(
+                "tts__synthesize",
+                {"text": "main"},
+                meta={"claudecode/toolUseId": "main-use"},
+            )
+            assert not reply.isError
+
+        run_dir = Path(options.env["OTEL_LOG_RAW_API_BODIES"].removeprefix("file:"))
+        run_dirs.append(run_dir)
+        (run_dir / "one.request.json").write_text(json.dumps({"messages": []}))
+        (run_dir / "one.response.json").write_text(
+            json.dumps(
+                {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": f"{speaker}-use",
+                            "name": f"mcp__{server}__tts__synthesize",
+                            "input": {"text": speaker},
+                        }
+                        for speaker, server in (
+                            ("child", "rpent_subagent"),
+                            ("main", "rpent"),
+                        )
+                    ]
+                }
+            )
+        )
+        (run_dir / "index.jsonl").write_text(
+            json.dumps(
+                {
+                    "request_file": "one.request.json",
+                    "response_file": "one.response.json",
+                }
+            )
+            + "\n"
+        )
+        yield {"type": "ResultMessage"}
+
+    patch_client_stream(monkeypatch, query)
+    result = ClaudeCodePlanner(
+        output_dir=str(tmp_path),
+        dashboard_events=RecordingSink(),
+        subagent_name="narrator",
+    ).solve(
+        system_prompt="",
+        user_message="Narrate.",
+        toolkit=runtime_toolkit,
+        max_turns=2,
+    )
+
+    assert result.error is None
+    assert result.stats["claude_trace"]["errors"] == []
+    assert result.stats["turns_used"] == 1
+    child, main = state.tool_call_records()
+    (planner,) = state.planner_records()
+    assert main.planner_id == planner.planner_id
+    assert child.raw_result.data["data"] == {"spoken": "child"}
+    assert main.raw_result.data["data"] == {"spoken": "main"}
+    assert child.source_ids["claude.run_id"] == main.source_ids["claude.run_id"]
+    if child_has_tool_id:
+        assert child.source_ids["claude.tool_use_id"] == "child-use"
+        assert child.planner_id == planner.planner_id and child.origin == "model"
+        assert [call.tool_call_id for call in planner.tool_calls] == [
+            child.tool_call_id,
+            main.tool_call_id,
+        ]
+    else:
+        assert "claude.tool_use_id" not in child.source_ids
+        assert child.planner_id is None and child.origin == "unknown"
+        assert child.missing["planner_id"].reason == "not_exposed"
+        assert len(planner.tool_calls) == 1
+    assert import_claude_trace(state, run_dirs[0]) == {"planners": 0, "errors": []}
+    assert len(state.tool_call_records()) == 2
 
 
 @pytest.mark.parametrize("capture_enabled", [False, True])
