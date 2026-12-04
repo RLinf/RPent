@@ -306,7 +306,8 @@ class LeKiwiEnvBackend:
             with self._bus_lock:
                 self._check_available()
                 self._cancel.clear()
-            return self._run_motion(Motion(velocity, **target))
+            max_dt_s = self.step_period_s + FEEDBACK_TIMEOUT_S + 0.25
+            return self._run_motion(Motion(velocity, max_dt_s=max_dt_s, **target))
         finally:
             self._motion_lock.release()
 

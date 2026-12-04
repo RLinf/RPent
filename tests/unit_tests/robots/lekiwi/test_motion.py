@@ -58,8 +58,17 @@ def test_out_of_order_feedback_is_not_integrated(stamp):
 
 
 def test_rotation_integrates_the_full_sampling_interval():
-    motion = Motion(np.array([0.0, 0.0, 30.0]), angle_deg=90)
+    motion = Motion(np.array([0.0, 0.0, 30.0]), angle_deg=90, max_dt_s=0.7)
     motion.sample(np.array([0, 0, 10]), 0)
     motion.sample(np.array([0, 0, 20]), 0.3)
     assert motion.estimated_angle_deg == pytest.approx(4.5)
     assert motion.feedback_valid
+
+
+def test_stale_inter_sample_gap_faults_without_integrating():
+    motion = Motion(np.array([0.0, 0.0, 30.0]), angle_deg=90, max_dt_s=0.7)
+    motion.sample(np.array([0, 0, 10]), 0.0)
+    with pytest.raises(RuntimeError, match="timed out"):
+        motion.sample(np.array([0, 0, 20]), 1.5)
+    assert not motion.feedback_valid
+    assert motion.estimated_angle_deg == 0.0

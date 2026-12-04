@@ -47,6 +47,7 @@ RPent is built for four kinds of users:
 
 ## What's NEW!
 
+- [2026/12] 🔥 RPent supports the LeKiwi mobile base with bounded driving, rotation, and independent camera recording. See the [LeKiwi guide](https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/lekiwi.html).
 - [2026/12] 🔥 Added RoboDojo simulation results to the [Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html). Codex with GPT-6.2 Astra achieved a **74.44% overall success rate** (equal-weight mean across four capability dimensions) and succeeded in 1,236 of 1,700 episodes across 46 task variants. See the [RoboDojo reproduction guide](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robodojo.html#robodojo-experiment-reproduction).
 - [2026/11] 🔥 Replaced per-robot `pyproject.toml` extras with per-component environment installation and diagnostics via `./rpent-install.sh` (`rpent-install`). See the [installation & migration guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html).
 - [2026/11] 🔥 Fixed an issue that caused the API planner to underperform. With DeepSeek V4.1 Flash, the API planner achieved a success rate of **65.6% (164/250)** on RoboTwin C2R. See the [Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html).
@@ -120,6 +121,7 @@ RPent is built for four kinds of users:
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/dual_franka.html">Dual Franka</a> ✅</li>
           <li>SO-101 (planned)</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/yam.html">YAM</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/lekiwi.html">LeKiwi</a> ✅</li>
         </ul>
       </td>
     </tr>

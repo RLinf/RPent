@@ -45,10 +45,12 @@ class Motion:
         *,
         duration_s: float | None = None,
         angle_deg: float | None = None,
+        max_dt_s: float | None = None,
     ) -> None:
         self.velocity = velocity.copy()
         self.duration_s = duration_s
         self.angle_deg = angle_deg
+        self.max_dt_s = max_dt_s
         self.started_at: float | None = None
         self.estimated_angle_deg = 0.0
         self.sampled_at: float | None = None
@@ -62,6 +64,9 @@ class Motion:
             if dt <= 0:
                 self.feedback_valid = False
                 raise RuntimeError("wheel feedback is out of order")
+            if self.max_dt_s is not None and dt > self.max_dt_s:
+                self.feedback_valid = False
+                raise RuntimeError("wheel feedback timed out between samples")
             if self.angle_deg is not None:
                 self.estimated_angle_deg += (self.measured[2] + measured[2]) * dt / 2
         self.measured = measured

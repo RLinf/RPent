@@ -31,7 +31,7 @@ import yaml
 @pytest.fixture
 def rlinf_devices(monkeypatch, tmp_path):
     if os.environ.get("RPENT_RUN_LEKIWI_INTEGRATION") != "1":
-        pytest.skip("set RPENT_RUN_LEKIWI_INTEGRATION=1 with RLinf main installed")
+        pytest.skip("set RPENT_RUN_LEKIWI_INTEGRATION=1 in a robot-lekiwi environment")
 
     from rlinf.robotics.parts.cameras.uvc import UVCCamera
     from rlinf.robotics.parts.mobility import lekiwi
