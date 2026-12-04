@@ -50,7 +50,7 @@ from rpent.tools.mcp_tools import (
     list_remote_tools,
     mcp_tool_name,
 )
-from rpent.tools.toolkit import Toolkit
+from rpent.tools.toolkit import SubagentToolkit, Toolkit
 from rpent.utils.logging import init_output_dir
 from rpent.utils.mcp_servers import McpServerSpec
 
@@ -839,3 +839,98 @@ def test_non_primitive_json_schema_enum_does_not_crash_registration(
             "scale": 1.5,
             "tags": ["a"],
         }
+
+
+@pytest.mark.timeout(10)
+def test_unsynced_mcp_call_does_not_block_exclusive_robot_step(
+    tmp_path: Path,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+
+    tts_started = threading.Event()
+    release_tts = threading.Event()
+    dock_started = threading.Event()
+    release_dock = threading.Event()
+    tools = [
+        types.Tool(
+            name="synthesize",
+            description="Synthesize speech.",
+            inputSchema={
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+            },
+        ),
+        types.Tool(
+            name="set_dock",
+            description="Control physical dock.",
+            inputSchema={"type": "object", "properties": {}},
+        ),
+    ]
+
+    async def handle(
+        name: str, arguments: dict[str, Any], headers: dict[str, str]
+    ) -> types.CallToolResult:
+        del arguments, headers
+        if name == "synthesize":
+            tts_started.set()
+            await asyncio.to_thread(release_tts.wait, 5.0)
+        else:
+            dock_started.set()
+            await asyncio.to_thread(release_dock.wait, 5.0)
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=f"ok:{name}")]
+        )
+
+    with _running_mcp_server(tools, handle) as (url, _):
+        toolkit = _RecordingToolkit(tmp_path)
+        toolkit.add_mcp_servers(
+            (
+                McpServerSpec(
+                    name="tts",
+                    url=url,
+                    tools=("synthesize",),
+                    sync_with_robot=False,
+                ),
+                McpServerSpec(
+                    name="dock",
+                    url=url,
+                    tools=("set_dock",),
+                    sync_with_robot=True,
+                ),
+            )
+        )
+        subagent = SubagentToolkit(toolkit)
+        try:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                speaking = pool.submit(
+                    subagent.execute_tool, "tts__synthesize", {"text": "桌上有杯子"}
+                )
+                try:
+                    assert tts_started.wait(3.0)
+                    step = pool.submit(
+                        toolkit.execute_tool, "robot_step", {"label": "grasp"}
+                    )
+                    step_res = step.result(timeout=3.0)
+                    assert not step_res.is_error
+                    assert step_res.data == {"step": 1, "arm": "idle"}
+                    assert not speaking.done()
+                finally:
+                    release_tts.set()
+                assert not speaking.result(timeout=3.0).is_error
+
+                # Synchronized MCP tools still serialize against robot actions.
+                docking = pool.submit(toolkit.execute_tool, "dock__set_dock", {})
+                try:
+                    assert dock_started.wait(3.0)
+                    blocked_step = pool.submit(
+                        toolkit.execute_tool, "robot_step", {"label": "retreat"}
+                    )
+                    with pytest.raises(TimeoutError):
+                        blocked_step.result(timeout=0.1)
+                finally:
+                    release_dock.set()
+                assert not docking.result(timeout=3.0).is_error
+                assert not blocked_step.result(timeout=3.0).is_error
+        finally:
+            subagent.close()

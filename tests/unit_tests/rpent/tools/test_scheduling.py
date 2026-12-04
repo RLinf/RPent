@@ -20,7 +20,7 @@ import pytest
 
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import EnvState
-from rpent.tools import Toolkit, ToolResult, tool
+from rpent.tools import SubagentToolkit, Toolkit, ToolResult, tool
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -32,19 +32,24 @@ class ScheduledToolkit(Toolkit):
             state=EnvState(tmp_path),
         )
         self.entered = {
-            name: threading.Event() for name in ("read1", "read2", "write1", "write2")
+            name: threading.Event()
+            for name in ("read1", "read2", "write1", "write2", "speak1", "speak2")
         }
         self.release = {name: threading.Event() for name in self.entered}
         self.captured = threading.Event()
         self.release_capture = threading.Event()
         self.order = []
-        self.add_tools((self.read, self.write))
+        self.add_tools((self.read, self.write, self.speak))
 
     def _register_common_tools(self):
         pass
 
     @tool(readonly=True)
     def read(self, label: str) -> ToolResult:
+        return self.block(label)
+
+    @tool(readonly=True, synchronized=False)
+    def speak(self, label: str) -> ToolResult:
         return self.block(label)
 
     @tool
@@ -191,3 +196,99 @@ def test_overlapping_cancellations_wait_for_the_same_call(scheduled):
         future.result(timeout=3)
     toolkit.resume_calls()
     assert not toolkit.execute_tool("read", {"label": "read1"}).is_error
+
+
+def test_unsynchronized_tool_rejects_stateful_declaration():
+    with pytest.raises(ValueError, match="synchronized"):
+
+        @tool(readonly=False, synchronized=False)
+        def invalid() -> ToolResult:
+            return ToolResult()
+
+
+def test_subagent_toolkit_runs_unsynchronized_calls_alongside_exclusive_actions(
+    scheduled,
+):
+    toolkit, pool = scheduled
+    subagent = SubagentToolkit(toolkit)
+    try:
+        # 1. Slow unsynchronized subagent call never blocks a parent robot action.
+        speaking = pool.submit(subagent.execute_tool, "speak", {"label": "speak1"})
+        assert toolkit.entered["speak1"].wait(3)
+        toolkit.release_capture.set()
+        toolkit.release["write1"].set()
+        action = submit(pool, toolkit, "write1")
+        assert not action.result(timeout=3).is_error
+        assert not speaking.done()
+        toolkit.release["speak1"].set()
+        assert not speaking.result(timeout=3).is_error
+
+        # 2. Active exclusive robot action never blocks an unsynchronized subagent call.
+        toolkit.release_capture.clear()
+        blocking_action = submit(pool, toolkit, "write2")
+        assert toolkit.entered["write2"].wait(3)
+        toolkit.release["speak2"].set()
+        concurrent_speak = pool.submit(
+            subagent.execute_tool, "speak", {"label": "speak2"}
+        )
+        assert not concurrent_speak.result(timeout=3).is_error
+        assert not blocking_action.done()
+        toolkit.release["write2"].set()
+        toolkit.release_capture.set()
+        assert not blocking_action.result(timeout=3).is_error
+    finally:
+        subagent.close()
+
+
+def test_subagent_toolkit_cancel_preserves_active_parent_actions(scheduled):
+    toolkit, pool = scheduled
+    subagent = SubagentToolkit(toolkit)
+    try:
+        toolkit.release_capture.set()
+        action = submit(pool, toolkit, "write1")
+        assert toolkit.entered["write1"].wait(3)
+
+        speaking = pool.submit(subagent.execute_tool, "speak", {"label": "speak1"})
+        assert toolkit.entered["speak1"].wait(3)
+        queued_read = pool.submit(subagent.execute_tool, "read", {"label": "read1"})
+        wait_pending(toolkit, 1)
+
+        cancel_subagent = pool.submit(subagent.cancel_active_and_wait)
+        assert queued_read.result(timeout=3).data["code"] == "tool_cancelled"
+        assert not action.done()
+        toolkit.release["speak1"].set()
+        assert speaking.result(timeout=3).data["code"] == "tool_cancelled"
+        cancel_subagent.result(timeout=3)
+
+        # Parent action was neither interrupted nor paused by subagent cancellation.
+        assert not toolkit._scheduler.paused
+        toolkit.release["write1"].set()
+        assert not action.result(timeout=3).is_error
+        toolkit.release["read2"].set()
+        assert not toolkit.execute_tool("read", {"label": "read2"}).is_error
+    finally:
+        subagent.close()
+
+
+def test_parent_cancel_and_resume_propagate_to_subagent_toolkit(scheduled):
+    toolkit, pool = scheduled
+    subagent = SubagentToolkit(toolkit)
+    try:
+        speaking = pool.submit(subagent.execute_tool, "speak", {"label": "speak1"})
+        assert toolkit.entered["speak1"].wait(3)
+        cancel_parent = pool.submit(toolkit.cancel_active_and_wait)
+        with subagent._scheduler.condition:
+            assert subagent._scheduler.condition.wait_for(
+                lambda: subagent._scheduler.paused, timeout=3
+            )
+        assert not cancel_parent.done()
+        toolkit.release["speak1"].set()
+        assert speaking.result(timeout=3).data["code"] == "tool_cancelled"
+        cancel_parent.result(timeout=3)
+
+        assert subagent.execute_tool("speak", {"label": "speak2"}).is_error
+        toolkit.resume_calls()
+        toolkit.release["speak2"].set()
+        assert not subagent.execute_tool("speak", {"label": "speak2"}).is_error
+    finally:
+        subagent.close()

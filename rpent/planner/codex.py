@@ -59,7 +59,7 @@ from rpent.planner.utils.agent_session import run_agent
 from rpent.planner.utils.http_mcp_server import HttpMcpServer
 from rpent.planner.utils.sdk import get_field, int_field, json_object, jsonable, unwrap
 from rpent.session.codex_capture import finalize_codex_capture
-from rpent.tools.toolkit import Toolkit
+from rpent.tools.toolkit import SubagentToolkit, Toolkit
 from rpent.utils.config import get_repo_root
 
 PROVIDER_ID = "rpent_proxy"
@@ -203,12 +203,21 @@ class CodexPlanner(Planner):
         with contextlib.ExitStack() as session_resources:
             subagent_url = None
             if subagent is not None:
+                subagent_toolkit = SubagentToolkit(toolkit)
+                session_resources.callback(subagent_toolkit.close)
                 server = HttpMcpServer(
-                    toolkit,
+                    subagent_toolkit,
                     allowed_tools=subagent.tools,
                     charge_tool_budget=False,
                 )
-                session_resources.callback(server.stop)
+
+                def close_subagent_bridge() -> None:
+                    try:
+                        subagent_toolkit.close()
+                    finally:
+                        server.stop()
+
+                session_resources.callback(close_subagent_bridge)
                 startup = asyncio.create_task(asyncio.to_thread(server.start))
                 await _wait_for_cleanup(startup)
                 subagent_url = startup.result()

@@ -378,4 +378,4 @@ Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提
 
 解说子智能体的观测和语音合成调用不占用主智能体的 ``--max-turns`` 额度。
 
-示例使用默认设置 ``sync_with_robot: false``，因此语音合成不会触发额外的机器人观测。如果合成尚未完成，同一工具包上的机器人动作仍需等待。调度和超时设置见 :ref:`external-mcp-servers`。
+示例使用默认设置 ``sync_with_robot: false``，语音合成可与机器人动作并发执行，且不触发额外的机器人观测。调度和超时设置见 :ref:`external-mcp-servers`。

@@ -60,7 +60,7 @@ from rpent.planner.utils.sdk import get_field, jsonable
 from rpent.session import MissingInfo, Payload
 from rpent.session.claude_capture import ClaudeTraceCapture
 from rpent.session.env_capture import ToolCallCapture
-from rpent.tools import Toolkit, ToolResult
+from rpent.tools import SubagentToolkit, Toolkit, ToolResult
 from rpent.utils.config import get_repo_root
 from rpent.utils.logging import get_logger, init_output_dir
 from rpent.utils.templates import substitute
@@ -227,8 +227,10 @@ class ClaudeCodePlanner(Planner):
             try:
                 if self._subagent_name is not None:
                     for definition in options.agents.values():
+                        subagent_toolkit = SubagentToolkit(toolkit)
+                        servers.callback(subagent_toolkit.close)
                         server = HttpMcpServer(
-                            toolkit,
+                            subagent_toolkit,
                             allowed_tools=tuple(
                                 name.removeprefix(_SUBAGENT_TOOL_PREFIX)
                                 for name in definition.tools
@@ -237,7 +239,17 @@ class ClaudeCodePlanner(Planner):
                             charge_tool_budget=False,
                             capture_source_ids=capture_source_ids,
                         )
-                        servers.callback(server.stop)
+
+                        def close_subagent_bridge(
+                            bridge: HttpMcpServer = server,
+                            child_toolkit: SubagentToolkit = subagent_toolkit,
+                        ) -> None:
+                            try:
+                                child_toolkit.close()
+                            finally:
+                                bridge.stop()
+
+                        servers.callback(close_subagent_bridge)
                         await _wait_for_cleanup(
                             asyncio.create_task(asyncio.to_thread(server.start))
                         )

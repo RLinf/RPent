@@ -54,8 +54,10 @@ class _ToolOperation:
     readonly: bool
     count_tool_call: bool
     _condition: threading.Condition
+    synchronized: bool = True
     cancel_event: threading.Event = field(default_factory=threading.Event)
     _cancel_callbacks: list[Callable[[], None]] = field(default_factory=list)
+    _cleanup_callbacks: list[Callable[[], None]] = field(default_factory=list)
     done: bool = False
 
     def on_cancel(self, callback: Callable[[], None]) -> Callable[[], None]:
@@ -104,10 +106,45 @@ class _Scheduler:
         self.closed = False
         self.limit: int | None = None
         self.calls = 0
+        self._children: list[_Scheduler] = []
+
+    def add_child(self, child: _Scheduler) -> None:
+        with self.condition:
+            paused = self.paused
+            closed = self.closed
+            if child not in self._children:
+                self._children.append(child)
+        if paused or closed:
+            child.cancel(close=closed)
+
+    def remove_child(self, child: _Scheduler) -> None:
+        with self.condition:
+            try:
+                self._children.remove(child)
+            except ValueError:
+                pass
+
+    def cancel_operation(self, call: _ToolOperation) -> None:
+        callbacks: list[Callable[[], None]] = []
+        with self.condition:
+            if call.done:
+                return
+            call.cancel_event.set()
+            callbacks.extend(call._cancel_callbacks)
+            call._cancel_callbacks.clear()
+            self.condition.notify_all()
+        for callback in callbacks:
+            callback()
 
     def acquire(
-        self, *, readonly: bool, count_tool_call: bool = True
+        self,
+        *,
+        readonly: bool,
+        synchronized: bool = True,
+        count_tool_call: bool = True,
     ) -> _ToolOperation:
+        outer = current_tool_operation()
+        unregister_outer: Callable[[], None] | None = None
         with self.condition:
             if self.closed:
                 raise ToolCancelled("Toolkit is closed.")
@@ -115,12 +152,16 @@ class _Scheduler:
                 raise ToolCancelled("Tool calls are paused.")
             call = _ToolOperation(
                 readonly=readonly,
+                synchronized=synchronized,
                 count_tool_call=count_tool_call,
                 _condition=self.condition,
             )
             self.pending.append(call)
             self.condition.notify_all()
-            try:
+        if outer is not None and outer._condition is not self.condition:
+            unregister_outer = outer.on_cancel(lambda: self.cancel_operation(call))
+        try:
+            with self.condition:
                 while True:
                     if call.cancel_event.is_set():
                         raise ToolCancelled("tool operation interrupted")
@@ -133,28 +174,43 @@ class _Scheduler:
                     exclusive = next(
                         (item for item in self.pending if not item.readonly), None
                     )
+                    coordinated = [item for item in self.active if item.synchronized]
                     if (
-                        readonly
-                        and exclusive is None
-                        and all(item.readonly for item in self.active)
-                    ) or (not readonly and not self.active and call is exclusive):
+                        not synchronized
+                        or (
+                            readonly
+                            and exclusive is None
+                            and all(item.readonly for item in coordinated)
+                        )
+                        or (not readonly and not coordinated and call is exclusive)
+                    ):
                         self.pending.remove(call)
                         self.active.add(call)
                         if count_tool_call:
                             self.calls += 1
+                        if unregister_outer is not None:
+                            call._cleanup_callbacks.append(unregister_outer)
                         return call
                     self.condition.wait()
-            except BaseException:
-                self.pending.remove(call)
+        except BaseException:
+            if unregister_outer is not None:
+                unregister_outer()
+            with self.condition:
+                if call in self.pending:
+                    self.pending.remove(call)
                 call.done = True
                 self.condition.notify_all()
-                raise
+            raise
 
     def release(self, call: _ToolOperation) -> None:
         with self.condition:
             self.active.remove(call)
             call.done = True
+            cleanups = list(call._cleanup_callbacks)
+            call._cleanup_callbacks.clear()
             self.condition.notify_all()
+        for cleanup in cleanups:
+            cleanup()
 
     def cancel(self, *, close: bool = False) -> list[_ToolOperation]:
         callbacks: list[Callable[[], None]] = []
@@ -166,14 +222,18 @@ class _Scheduler:
                 call.cancel_event.set()
                 callbacks.extend(call._cancel_callbacks)
                 call._cancel_callbacks.clear()
+            children = list(self._children)
             self.condition.notify_all()
         for callback in callbacks:
             callback()
+        for child in children:
+            calls.extend(child.cancel(close=close))
         return calls
 
     def wait(self, calls: list[_ToolOperation]) -> None:
-        with self.condition:
-            self.condition.wait_for(lambda: all(call.done for call in calls))
+        for call in calls:
+            with call._condition:
+                call._condition.wait_for(lambda c=call: c.done)
 
     def resume(self) -> None:
         with self.condition:
@@ -181,6 +241,9 @@ class _Scheduler:
                 raise RuntimeError("Wait for tool cleanup before resuming.")
             if not self.closed:
                 self.paused = False
+            children = list(self._children)
+        for child in children:
+            child.resume()
 
 
 class ToolCancelled(Exception):
@@ -322,6 +385,9 @@ class Toolkit:
             raise RuntimeError("toolkit has no environment state")
         return self._state
 
+    def _get_tool(self, name: str) -> Tool | None:
+        return self._tools.get(name)
+
     def list_tools(self) -> tuple[Tool, ...]:
         """Return the native declarations with run-specific descriptions resolved."""
         return tuple(
@@ -333,13 +399,18 @@ class Toolkit:
         """Start a task's budget, or clear its limit with None after cleanup."""
         if limit is not None and limit < 1:
             raise ValueError("max_turns must be positive")
+        children: list[_Scheduler] = []
         with self._scheduler.condition:
             if self._scheduler.active or self._scheduler.pending:
                 raise RuntimeError("Wait for tool cleanup before starting a task.")
             self._scheduler.limit = limit
             if limit is not None:
                 self._scheduler.calls = 0
-                self._scheduler.resume()
+                if not self._scheduler.closed:
+                    self._scheduler.paused = False
+                children = list(self._scheduler._children)
+        for child in children:
+            child.resume()
 
     @property
     def tool_calls_used(self) -> int:
@@ -402,7 +473,7 @@ class Toolkit:
 
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
         """Validate one call, execute it, and capture state for advancing tools."""
-        tool = self._tools.get(name)
+        tool = self._get_tool(name)
         if tool is None:
             return ToolResult(data={"error": f"unknown tool: {name}"})
         try:
@@ -428,7 +499,9 @@ class Toolkit:
 
         try:
             operation = self._scheduler.acquire(
-                readonly=tool.readonly, count_tool_call=self._charge_tool_budget.get()
+                readonly=tool.readonly,
+                synchronized=tool.synchronized,
+                count_tool_call=self._charge_tool_budget.get(),
             )
         except ToolLimitExceeded as exc:
             return ToolResult(data={"error": str(exc), "code": "tool_limit"})
@@ -565,6 +638,7 @@ class Toolkit:
             The fresh native observation, including its images.
         """
         operation = self._scheduler.acquire(readonly=False, count_tool_call=False)
+        token = _current_operation.set(operation)
         try:
             self.raise_if_cancelled()
             previous = self.state.latest_record()
@@ -581,6 +655,7 @@ class Toolkit:
             self.raise_if_cancelled()
             return observed
         finally:
+            _current_operation.reset(token)
             self._scheduler.release(operation)
 
     def _publish_step(self, record: StepRecord) -> None:
@@ -616,8 +691,15 @@ class Toolkit:
 
     def raise_if_cancelled(self) -> None:
         """Raise at an environment-defined safe cancellation boundary."""
+        operation = current_tool_operation()
+        if operation is not None:
+            if operation.cancel_event.is_set():
+                raise ToolCancelled("tool operation interrupted")
+            return
         with self._scheduler.condition:
-            if any(call.cancel_event.is_set() for call in self._scheduler.active):
+            if self._scheduler.paused and any(
+                call.cancel_event.is_set() for call in self._scheduler.active
+            ):
                 raise ToolCancelled("tool operation interrupted")
 
     def close(self) -> None:
@@ -652,3 +734,92 @@ class Toolkit:
     def write_recipe(self, recipe_tag: str) -> str | None:
         """Write a replay recipe for this robot, if supported."""
         return None
+
+
+class SubagentToolkit(Toolkit):
+    """Run independent subagent tools on a dedicated scheduler.
+
+    Unsynchronized tools (``tool.synchronized=False``, such as external MCP
+    services configured with ``sync_with_robot=False``) execute on this
+    toolkit's own scheduler so slow remote calls never block exclusive robot
+    actions on the parent toolkit, and stopping this toolkit never pauses or
+    cancels parent actions. Synchronized observation tools delegate to the
+    parent toolkit outside its tool-call budget while forwarding local
+    cancellation to that delegated operation alone.
+    """
+
+    def __init__(self, parent: Toolkit) -> None:
+        self._parent = parent
+        super().__init__(
+            dashboard_events=parent._dashboard_events,
+            state=parent._state,
+            memory=parent._memory,
+        )
+        self._charge_tool_budget = ContextVar("charge_tool_budget", default=False)
+        parent._scheduler.add_child(self._scheduler)
+
+    @property
+    def parent(self) -> Toolkit:
+        """Return the robot toolkit owning environment state and locks."""
+        return self._parent
+
+    def _register_common_tools(self) -> None:
+        pass
+
+    def _get_tool(self, name: str) -> Tool | None:
+        return self._parent._get_tool(name)
+
+    def list_tools(self) -> tuple[Tool, ...]:
+        """Return the parent toolkit's resolved declarations."""
+        return self._parent.list_tools()
+
+    @contextmanager
+    def tool_operation(self, *, readonly: bool) -> Iterator[None]:
+        """Schedule an adapter-owned observation across both schedulers."""
+        operation = self._scheduler.acquire(
+            readonly=readonly,
+            synchronized=False,
+            count_tool_call=False,
+        )
+        token = _current_operation.set(operation)
+        try:
+            with (
+                self._parent.tool_budget_scope(charge=False),
+                self._parent.tool_operation(readonly=readonly),
+            ):
+                yield
+        finally:
+            _current_operation.reset(token)
+            self._scheduler.release(operation)
+
+    def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
+        """Run unsynchronized tools locally; delegate synchronized ones to parent."""
+        tool = self._get_tool(name)
+        if tool is not None and tool.synchronized:
+            try:
+                operation = self._scheduler.acquire(
+                    readonly=tool.readonly,
+                    synchronized=False,
+                    count_tool_call=False,
+                )
+            except ToolCancelled as exc:
+                return ToolResult(
+                    data={
+                        "error": str(exc),
+                        "code": "tool_cancelled",
+                        "interrupted": True,
+                    }
+                )
+            token = _current_operation.set(operation)
+            try:
+                with self._parent.tool_budget_scope(charge=False):
+                    return self._parent.execute_tool(name, input_dict)
+            finally:
+                _current_operation.reset(token)
+                self._scheduler.release(operation)
+        return super().execute_tool(name, input_dict)
+
+    def close(self) -> None:
+        """Close this subagent scheduler and detach it from the parent toolkit."""
+        super().close()
+        self._parent._scheduler.remove_child(self._scheduler)
