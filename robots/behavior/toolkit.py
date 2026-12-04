@@ -34,6 +34,8 @@ from rpent.tools.common import CommonTools
 class BehaviorToolkit(Toolkit):
     """Bind BEHAVIOR tools to one runtime and capture their observations."""
 
+    one_per_response = frozenset({"move_to", "navigate_to", "vla_act"})
+
     def __init__(
         self,
         *,

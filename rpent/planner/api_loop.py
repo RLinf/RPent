@@ -82,6 +82,7 @@ from rpent.planner.base import (
 from rpent.prompt.api import API_PLANNER_INSTRUCTIONS, render_environment_context
 from rpent.session.env_capture import current_tool_call
 from rpent.session.planner_capture import CapturingModel, sdk_payload
+from rpent.tools import tool_error
 from rpent.tools.toolkit import Toolkit, ToolLimitExceeded, ToolResult
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
@@ -516,6 +517,21 @@ class _HarnessToolkit(FunctionToolset):
         if error is not None:
             raise ModelRetry(f"Invalid arguments for {name}: {error.message}")
         self._record_call(name, arguments, ctx)
+        limited = self.toolkit.one_per_response
+        if name in limited:
+            first = next(
+                part
+                for part in ctx.messages[-1].parts
+                if isinstance(part, ToolCallPart) and part.tool_name in limited
+            )
+            if ctx.tool_call_id != first.tool_call_id:
+                detail = "Read the first action receipt before choosing another action."
+                result = tool_error("await_action_receipt", detail)
+                result.data.update(executed_actions=0, submitted_this_call=False)
+                if (capture := current_tool_call.get()) is not None:
+                    capture.finish("cancelled", detail)
+                self._record_result(name, ctx, result.to_text())
+                return result
         try:
             result = await execute_tool(self.toolkit, name, arguments)
         except asyncio.CancelledError:

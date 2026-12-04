@@ -280,13 +280,15 @@ class BehaviorPrimitives:
         rpy_world_deg: Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)],
         gripper: Literal[-1, 0, 1],
     ) -> ToolResult:
-        """Move the TCP between the fingers to a world pose, then apply the gripper command.
+        """Move the nominal TCP to a world pose, then apply the gripper command.
 
         Use a clear, short path. The base, torso and other hand hold their commands.
-        TCP +Z points toward the fingertips and Y spans the jaws. For a can candidate,
+        The fingertips extend along TCP +Z and the jaws span Y. For a can candidate,
         open at pregrasp with -1. Once open, approach grasp with 0, then close at the
-        same pose with +1. Read reached and final_tcp_world at scene_step.
-        arm_executed_steps and gripper_executed_steps count the two stages separately.
+        same pose with +1. Within 1 cm and 5 degrees the arm stays put. reached
+        describes the final TCP pose. gripper_start_scene_step records measured
+        arrival before gripper dispatch. Compare gripper_executed_steps to
+        gripper_requested_steps for completion and arm_executed_steps for arm motion.
         ik_failed executes zero steps. Null executed_actions means execution is unknown.
 
         Args:
@@ -296,6 +298,7 @@ class BehaviorPrimitives:
             gripper: -1 open, 0 hold the current command, +1 close.
         """
         phase = "preflight"
+        gripper_start_scene_step = None
         blocks = {}
         measured = {}
         desired = Rotation.from_euler("xyz", rpy_world_deg, degrees=True)
@@ -335,6 +338,12 @@ class BehaviorPrimitives:
                 result = tool_error("observation_unavailable", str(exc))
                 break
 
+            if (
+                blocks
+                and result.data["executed_actions"] < result.data["requested_actions"]
+            ):
+                phase = f"{phase}_partial"
+                break
             if phase == "preflight" and not reached:
                 try:
                     joints, residual = solve_tcp_ik(
@@ -374,17 +383,21 @@ class BehaviorPrimitives:
             result = self._execute(actions)
             if result.data["requested_actions"]:
                 blocks[phase] = result.data
+                if phase == "gripper":
+                    gripper_start_scene_step = measured["scene_step"]
                 measured = {}
 
-        arm_steps = blocks.get("arm", {}).get("executed_actions", 0)
-        grip_steps = blocks.get("gripper", {}).get("executed_actions", 0)
-        confirmed = _merge_blocks(result, blocks.values())
+        grip = blocks.get("gripper", {})
         result.data.update(
             phase=phase,
-            arm_executed_steps=arm_steps,
-            gripper_executed_steps=grip_steps,
-            confirmed_executed_actions=confirmed,
+            arm_executed_steps=blocks.get("arm", {}).get("executed_actions", 0),
+            gripper_start_scene_step=gripper_start_scene_step,
+            gripper_requested_steps=grip.get("requested_actions", 0),
+            gripper_executed_steps=grip.get("executed_actions", 0),
             **measured,
+        )
+        result.data["confirmed_executed_actions"] = _merge_blocks(
+            result, blocks.values()
         )
         return result
 

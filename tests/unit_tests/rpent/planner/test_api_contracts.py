@@ -282,6 +282,69 @@ def test_anthropic_request_retains_all_prompt_cache_controls(tmp_path, monkeypat
     assert request["tool_choice"]["disable_parallel_tool_use"] is False
 
 
+@pytest.mark.parametrize("ik_failed", [True, False])
+def test_motion_requires_next_model_response(tmp_path, ik_failed):
+    kit = capturing_toolkit(tmp_path)
+    kit.one_per_response = frozenset({"move"})
+    positions = []
+
+    @declare_tool
+    def move(position: int) -> ToolResult:
+        positions.append(position)
+        if position == 1 and ik_failed:
+            return ToolResult(
+                data={"executed_actions": 0, "error": {"code": "ik_failed"}}
+            )
+        return ToolResult(data={"executed_actions": 1})
+
+    recorded = []
+
+    def get_env_state(*, command, result, elapsed_s):
+        recorded.append(command["position"])
+        return ToolResult(data=result)
+
+    kit.get_env_state = get_env_state
+    kit.add_tool(move)
+    turns = 0
+
+    async def stream(messages, info):
+        nonlocal turns
+        turns += 1
+        if turns == 1:
+            yield (
+                tool("move", {"position": 1})
+                | tool("observe", index=1)
+                | tool("move", {"position": 2}, index=2)
+            )
+        elif turns == 2:
+            receipts = [p for p in messages[-1].parts if isinstance(p, ToolReturnPart)]
+            skipped = json.loads(receipts[-1].content[0])
+            assert (
+                skipped["executed_actions"] == 0 and not skipped["submitted_this_call"]
+            )
+            assert skipped["error"]["code"] == "await_action_receipt"
+            yield tool("move", {"position": 3})
+        else:
+            yield finish()
+
+    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), kit)
+    assert result.error is None and positions == [1, 3]
+    calls = kit.state.planner_records()[0].tool_calls
+    first, observation, withheld = calls
+    assert recorded == [1, 3]
+    assert first.status == ("failed" if ik_failed else "completed")
+    assert first.raw_result.data["data"]["executed_actions"] == (0 if ik_failed else 1)
+    assert observation.name == "observe" and observation.status == "completed"
+    assert withheld.status == "not_executed"
+    assert withheld.started_at is None and withheld.raw_result is None
+    skipped = next(
+        m
+        for m in result.messages
+        if m.get("role") == "tool" and "await_action_receipt" in m["content"]
+    )
+    assert skipped["tool_call_id"] == calls[-1].source_ids["pydantic_ai.tool_call_id"]
+
+
 @pytest.mark.parametrize("no_images", [False, True])
 def test_multimodal_tool_results_and_dashboard_events(tmp_path, no_images):
     histories = []

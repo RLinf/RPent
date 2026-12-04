@@ -16,6 +16,7 @@
 
 CONTROL = (
     "Choose the next unfinished task condition and its bound instance from reset task_objects. "
+    "Issue at most one motion call per reply. Read its receipt before choosing the next motion. "
     "Use view_env_state(object_name=...) for measurements and state, including a switch or "
     "handle's world pose. For camera images, use view_env_state() for new views or "
     "view_env_state(step=recorded_image_step) to replay a saved frame. "
@@ -24,16 +25,17 @@ CONTROL = (
 )
 
 VLA_APPROACH = (
-    "When using vla_act(), issue one whole-body block at a time. The task policy chooses "
-    "the base, torso and both hands. Check the hand-to-target gap or intended state change "
+    "vla_act() gives the task policy control of the base, torso and both hands for one block. "
+    "Check the hand-to-target gap or intended state change "
     "before repeating a block. If the target tips or slides, query it again before contact."
 )
 
 NAVIGATION = (
     "For a target outside arm reach, call navigate_to with its bound object_name and optional "
-    "part_name. The tool selects a floor stance. On reached, switch to the hand. On partial, "
-    "inspect progress before continuing toward the same instance. On blocked, inspect the "
-    "named obstacle. Stop driving down that corridor until the path changes. Never drive "
+    "part_name. Reached confirms the base XY. Query the same instance again. Check the "
+    "target or part against the measured hand pose, clearance and any grasp candidates "
+    "before choosing an arm motion. On partial, inspect progress. On blocked, inspect the "
+    "named obstacle and wait for a clear path before using that corridor again. Never drive "
     "closer just to turn."
 )
 

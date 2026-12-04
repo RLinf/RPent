@@ -330,8 +330,8 @@ def test_move_to_submits_only_selected_arm_and_reads_actual_pose(
     assert np.allclose(actions[-1, moving], 0.1) and np.all(actions[:, still] == 0)
     assert np.all(actions[:, [14, 22]] == env.gripper_commands)
 
-    for request in (-1, 0, 1):
-        at_pose = motion.move_to(**{**goal, "xyz_world": [1, 2, 0], "gripper": request})
+    for request, y in ((-1, 2), (0, 2), (1, 2.007)):
+        at_pose = motion.move_to(**{**goal, "xyz_world": [1, y, 0], "gripper": request})
         assert at_pose.data["reached"] and at_pose.data["arm_executed_steps"] == 0
         assert at_pose.data["scene_step"] == 9
         if request:
@@ -344,37 +344,53 @@ def test_move_to_submits_only_selected_arm_and_reads_actual_pose(
             assert at_pose.data["executed_actions"] == 0
 
 
-def test_lost_closure_receipt_retains_confirmed_arm_motion(monkeypatch, env):
+@pytest.mark.parametrize("gripper_steps", [None, 12])
+def test_interrupted_closure_retains_confirmed_arm_motion(
+    monkeypatch, env, gripper_steps
+):
     env.gripper_commands = [1, 1]
     base = [0, 0, 0, 0, 0, 0, 1]
-    env.get_scene_state.return_value = (
-        env.last_obs,
-        {"base_pose_world": base, "scene_step": 0},
-    )
+    scene = {"base_pose_world": base, "scene_step": 3138}
+    env.get_scene_state.return_value = env.last_obs, scene
     sent = []
 
     def step(actions):
         sent.append(len(actions))
         if len(sent) == 1:
+            scene["scene_step"] += len(actions)
             env.last_obs["states"][0, 17] = 0.05
             return env.last_obs, 0.0, False, False, {"executed_actions": len(actions)}
+        if gripper_steps is not None:
+            env.truncated = True
+            scene["scene_step"] += gripper_steps
+            env.last_obs["states"][0, 17] = 0.0656
+            return env.last_obs, 0.0, False, True, {"executed_actions": gripper_steps}
         env.execution_unknown = True
         raise TimeoutError("closure acknowledgement lost")
 
     env.chunk_step.side_effect = step
     monkeypatch.setattr(
-        "robots.behavior.primitives.solve_tcp_ik", lambda *args: (np.full(7, 0.1), None)
+        "robots.behavior.primitives.solve_tcp_ik", lambda *args: (np.full(7, 1.1), None)
     )
     result = BehaviorPrimitives(env, Mock(), Mock()).move_to(
         arm="left", xyz_world=[0.05, 0, 0], rpy_world_deg=[0, 0, 0], gripper=1
     )
-    assert result.execution_uncertain and result.data["executed_actions"] is None
-    assert (
-        result.data["confirmed_executed_actions"]
-        == result.data["arm_executed_steps"]
-        == sent[0]
-    )
-    assert result.data["gripper_executed_steps"] is None and len(sent) == 2
+    assert sent == [75, 24]
+    assert result.data["arm_executed_steps"] == 75
+    assert result.data["gripper_start_scene_step"] == 3213
+    assert result.data["gripper_requested_steps"] == 24
+    assert result.data["gripper_executed_steps"] == gripper_steps
+    if gripper_steps is None:
+        assert result.execution_uncertain and result.data["executed_actions"] is None
+        assert result.data["confirmed_executed_actions"] == 75
+    else:
+        assert (
+            result.data["executed_actions"]
+            == result.data["confirmed_executed_actions"]
+            == 87
+        )
+        assert result.data["phase"] == "gripper_partial" and not result.data["reached"]
+        assert result.data["scene_step"] == 3225
 
 
 def test_can_candidates_check_clearance_and_both_ik_endpoints(monkeypatch):
