@@ -81,6 +81,9 @@ PyPI 镜像与 CUDA PyTorch 后端
    * - YAM（控制机）
      - ``./rpent-install.sh install robot-yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`
+   * - LeKiwi
+     - ``./rpent-install.sh install robot-lekiwi --venv .venv-lekiwi --torch-backend cpu``
+     - 3.12 · :doc:`../real_world_robots/lekiwi`
 
 .. dropdown:: 独立模型服务与开发环境
 

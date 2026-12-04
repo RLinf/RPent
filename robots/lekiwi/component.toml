@@ -1,0 +1,34 @@
+schema = 2
+name = "robot-lekiwi"
+probe = "robots.lekiwi"
+planner = true
+python = ">=3.10,<3.13"
+# LeKiwi pins a post-v0.4 upstream RLinf commit (rlinf.robotics.robots.lekiwi
+# and rlinf.envs.real.lekiwi), so it cannot share an environment with
+# infra-rlinf or the other robot stacks.
+env_conflicts = [
+  "infra-rlinf",
+  "robot-libero",
+  "robot-libero_plus",
+  "robot-franka",
+  "robot-dual_franka",
+  "robot-robocasa",
+  "robot-robotwin",
+  "robot-robodojo",
+  "robot-robolab",
+  "tool-flywheel",
+]
+
+dependencies = [
+  "rlinf @ git+https://github.com/RLinf/RLinf.git@8b6902c45aaf5f806508dc4ef1d1fd77850671c3",
+  "omegaconf>=2.3,<3",
+  "pyyaml",
+  "gymnasium",
+  "lerobot[feetech]>=0.4.1,<0.7",
+  # Headless: lerobot[feetech] installs opencv-python-headless, and mixing
+  # the GUI and headless distributions corrupts cv2/ (both unpack into it),
+  # so keep this component on the headless build — the robot computer has no
+  # display, and the GUI build needs a system libGL.so.1.
+  "opencv-python-headless",
+  "imageio[ffmpeg]",
+]

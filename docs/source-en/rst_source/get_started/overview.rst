@@ -67,6 +67,8 @@ Choose a Platform
      - Two-node deployment, operation, and exploration with an operator.
    * - :doc:`YAM <../real_world_robots/yam>`
      - Dual-arm two-machine deployment, manual skill checks, and task execution.
+   * - :doc:`LeKiwi <../real_world_robots/lekiwi>`
+     - Mobile-base deployment, driving tools, and safety.
    * - :doc:`SO-101 <../real_world_robots/so101>`
      - Planned (not yet supported).
 

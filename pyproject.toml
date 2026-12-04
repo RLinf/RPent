@@ -103,6 +103,7 @@ include-package-data = true
 "robots.robotwin" = ["guides/*.md"]
 "rpent.dashboard" = ["*.html", "static/*.css", "static/*.js"]
 "robots.yam" = ["config/*.yaml", "config/*.json", "guides/*.md"]
+"robots.lekiwi" = ["config/*.yaml"]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]

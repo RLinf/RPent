@@ -95,6 +95,9 @@ platform's guide for extra system prerequisites or asset downloads.
    * - YAM (control machine)
      - ``./rpent-install.sh install robot-yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`
+   * - LeKiwi
+     - ``./rpent-install.sh install robot-lekiwi --venv .venv-lekiwi --torch-backend cpu``
+     - 3.12 · :doc:`../real_world_robots/lekiwi`
 
 .. dropdown:: Standalone Model and Developer Environments
 
