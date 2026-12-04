@@ -238,12 +238,7 @@ class Model:
         if self.bridge is None:
             return []
         if self.report["status"] == "completed":
-            self.report = dict(
-                self.report,
-                status="failed",
-                error="Planner finished before the official episode ended",
-            )
-            write_json_atomic(self.output / "report.json", self.report)
+            return [self.bridge.hold_position()]
         if self.report["status"] == "failed":
             raise RuntimeError(self.report.get("error") or "Planner failed")
         self.bridge.check()

@@ -46,6 +46,7 @@ class Bridge:
         self.delivered = False
         self.step_limit = step_limit
         self.held = None
+        self.finish_targets = None
         self.planner = planner
         self.attached = False
         self.turn = None
@@ -104,6 +105,15 @@ class Bridge:
             for arm in ("left", "right")
             for field in ("arm_joint_state", "ee_joint_state")
         }
+
+    def hold_position(self) -> dict:
+        """Hold the joint targets observed on the first request after finish."""
+        with self.condition:
+            self.check()
+            if self.finish_targets is None:
+                self.finish_targets = self.targets()
+            self.delivered = True
+            return deepcopy(self.finish_targets)
 
     def send(self, action: dict, expected_step: int) -> dict:
         with self.condition:

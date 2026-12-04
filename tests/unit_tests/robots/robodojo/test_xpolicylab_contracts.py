@@ -329,7 +329,7 @@ def test_terminal_status_waits_for_cleanup(tmp_path, monkeypatch):
     class Planner:
         def solve(self, **kwargs):
             return PlannerResult(
-                finish_result={"status": "partial"}, messages=[], stats={}
+                finish_result={"status": "failure"}, messages=[], stats={}
             )
 
     monkeypatch.setattr(module, "ExternalToolkit", Toolkit)
@@ -353,14 +353,20 @@ def test_terminal_status_waits_for_cleanup(tmp_path, monkeypatch):
         model.worker.join(5)
     assert model.episode_report()["status"] == "completed"
     assert (model.output / "report.json").is_file()
-    for _ in range(2):
+    obs = observed()
+    obs["state"]["left_arm_joint_state"] = [0.25] * 6
+    obs["state"]["right_ee_joint_state"] = [0.4]
+    model.update_obs(obs)
+    hold = model.get_action()
+    assert hold == [model.bridge.targets()]
+    assert model.bridge.status["step"] == 0
+    for step in (1, 2):
         model.update_obs(observed())
-        with pytest.raises(RuntimeError, match="Planner finished before"):
-            model.get_action()
-    assert model.bridge.status["step"] == 0 and not model.bridge.delivered
+        assert model.bridge.status["step"] == step
+        assert model.get_action() == hold
     report = json.loads((model.output / "report.json").read_text())
-    assert report["status"] == model.episode_report()["status"] == "failed"
-    assert report["finish"] == {"status": "partial"}
+    assert report["status"] == model.episode_report()["status"] == "completed"
+    assert report["finish"] == {"status": "failure"}
 
 
 @pytest.mark.parametrize(

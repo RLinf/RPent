@@ -600,8 +600,8 @@ read-only task memory and a published action limit from
 Remaining actions equal that limit minus actions acknowledged by a subsequent
 official observation. The native loop may end before acknowledging its final
 action. The evaluator owns termination and scoring. If it requests another
-action after the planner finishes, the policy reports an early finish as a
-failed attempt and sends no further actions. Each episode's
+action after the planner finishes, the policy holds the observed arm and
+gripper positions until the episode ends. Each episode's
 ``task-instruction.json`` records the native instruction.
 
 RGB-Only Localization
