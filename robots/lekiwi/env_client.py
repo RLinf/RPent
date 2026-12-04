@@ -21,7 +21,7 @@ from typing import Any
 import numpy as np
 
 from robots.lekiwi.motion import MAX_DURATION_S, MOTION_TIMEOUT_S, STOP_TIMEOUT_S
-from rpent.robots.components.env_client_base import BaseEnvClient
+from rpent.components.env.client import BaseEnvClient
 from rpent.utils.rpc import RpcClient
 
 

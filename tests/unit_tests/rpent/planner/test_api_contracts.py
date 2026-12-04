@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 import math
 import queue
 import threading
@@ -46,6 +47,7 @@ from pydantic_core import to_jsonable_python
 from rpent.dashboard.events import RunStartedEvent, TranscriptEvent, UsageEvent
 from rpent.dashboard.state import DashboardState
 from rpent.planner.api_loop import ApiAgentLoop
+from rpent.planner.base import exploration_handoff
 from rpent.prompt.api import API_PLANNER_INSTRUCTIONS, render_environment_context
 from rpent.session import EnvState, Payload
 from rpent.tools import Toolkit, ToolResult, common
@@ -548,14 +550,25 @@ def test_finish_skips_sibling_actions_using_native_end_strategy(tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["normal", "terminal", "dashboard"])
-def test_request_budget_stops_normally_without_claiming_success(tmp_path, mode):
+@pytest.mark.parametrize("batch_size", [1, 3])
+def test_tool_budget_stops_normally_without_claiming_success(
+    tmp_path, mode, batch_size
+):
     async def stream(messages, info):
-        yield tool("observe")
+        yield {
+            i: DeltaToolCall(name="observe", json_args="{}") for i in range(batch_size)
+        }
 
     state = dashboard(tmp_path) if mode == "dashboard" else None
+    executed = []
+    toolkit = RobotToolkit(state or Events())
+    toolkit.register(
+        "observe", lambda: executed.append("observe") or {"observed": True}
+    )
     result, toolkit, _ = solve(
         tmp_path,
         FunctionModel(stream_function=stream),
+        toolkit,
         events=state,
         max_turns=2,
         interactive=mode == "terminal",
@@ -563,9 +576,31 @@ def test_request_budget_stops_normally_without_claiming_success(tmp_path, mode):
     )
     assert result.error is None
     assert result.finish_result is None
+    assert result.stop_reason == "tool_limit"
     assert result.stats["turns_used"] == 2
-    assert len(toolkit.calls) == 2
-    assert len([m for m in result.messages if m["role"] == "tool"]) == 2
+    assert len(executed) == 2
+    assert len(toolkit.calls) == max(2, batch_size)
+    assert len([m for m in result.messages if m["role"] == "tool"]) == max(
+        2, batch_size
+    )
+
+
+def test_read_image_consumes_shared_tool_budget(tmp_path, image_state):
+    toolkit = RobotToolkit(Events(), state=image_state)
+    requests = []
+
+    async def stream(messages, info):
+        requests.append(messages)
+        yield tool("read_image", {"name": "camera.png"})
+
+    result, _, _ = solve(
+        tmp_path, FunctionModel(stream_function=stream), toolkit, max_turns=1
+    )
+    assert result.error is None
+    assert result.stop_reason == "tool_limit"
+    assert result.stats["turns_used"] == 1
+    assert len(requests) == 1
+    assert result.messages[-1]["name"] == "read_image"
 
 
 @pytest.mark.parametrize(
@@ -583,6 +618,40 @@ def test_other_model_failures_remain_errors(tmp_path, error):
     result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), max_turns=1)
     assert result.error == f"{type(error).__name__}: {error}"
     assert result.finish_result is None
+
+
+@pytest.mark.parametrize(
+    "error,expected_level",
+    [
+        (
+            UnexpectedModelBehavior(
+                "Model token limit exceeded before any response was generated"
+            ),
+            logging.WARNING,
+        ),
+        (RuntimeError("provider unavailable"), logging.ERROR),
+    ],
+)
+def test_api_failure_log_matches_stop_reason(
+    tmp_path, monkeypatch, caplog, error, expected_level
+):
+    api_logger = logging.getLogger("rpent.api")
+    caplog.set_level(logging.WARNING, logger=api_logger.name)
+    monkeypatch.setattr(api_logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(api_logger, "propagate", False)
+
+    async def stream(messages, info):
+        raise error
+        yield  # pragma: no cover
+
+    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream))
+    (entry,) = (record for record in caplog.records if record.name == api_logger.name)
+    assert entry.levelno == expected_level
+    if expected_level == logging.WARNING:
+        assert entry.getMessage() == result.error
+        assert entry.exc_info is None
+    else:
+        assert entry.exc_info[1] is error
 
 
 @pytest.mark.parametrize("interactive", [False, True])
@@ -628,7 +697,9 @@ def test_token_limit_truncation_is_marked_for_recovery(
     )
     assert requests == (2 if interactive else 1)
     assert result.error is not None
+    assert result.stop_reason == "response_truncated"
     assert result.error.startswith("planner response truncated (length): ")
+    assert exploration_handoff(result) == "recover"
     assert (
         "Model token limit (8192) exceeded before any response was generated"
         in result.error
@@ -919,8 +990,20 @@ def test_task_replacement_cancels_and_drains_physical_work(
     assert result.finish_result is None
 
 
-def test_timeout_drains_physical_work_and_records_partial_history(tmp_path):
-    events = Events()
+@pytest.mark.parametrize("interactive", [False, True], ids=["cli", "dashboard"])
+@pytest.mark.parametrize("translate_cancel", [False, True], ids=["runtime", "sdk310"])
+def test_timeout_drains_physical_work_and_records_partial_history(
+    tmp_path, monkeypatch, interactive, translate_cancel
+):
+    if translate_cancel:
+        from pydantic_ai._cancel import RunCancellation
+
+        # Python 3.10 cannot distinguish token cancellation from a simultaneous
+        # external Task.cancel(), so the SDK translates both to RunCancelled.
+        monkeypatch.setattr(
+            RunCancellation, "resolve", lambda self: self.cancel_requested
+        )
+    events = dashboard(tmp_path) if interactive else Events()
     toolkit = capturing_toolkit(tmp_path, events)
     stopped = threading.Event()
 
@@ -938,10 +1021,16 @@ def test_timeout_drains_physical_work_and_records_partial_history(tmp_path):
         yield tool("move")
 
     result, _, _ = solve(
-        tmp_path, FunctionModel(stream_function=stream), toolkit, events, timeout_s=0.15
+        tmp_path,
+        FunctionModel(stream_function=stream),
+        toolkit,
+        events,
+        timeout_s=0.15,
+        dashboard_interaction=events if interactive else None,
     )
     assert "timed out" in result.error
     assert result.stop_reason == "timeout"
+    assert exploration_handoff(result) == "recover"
     call = toolkit.state.planner_records()[0].tool_calls[0]
     assert call.status == "cancelled" and call.ended_at is not None
     assert call.raw_result.data["data"]["code"] == "tool_cancelled"
@@ -950,6 +1039,111 @@ def test_timeout_drains_physical_work_and_records_partial_history(tmp_path):
     assert result.messages[0] == {"role": "user", "content": "Do the task."}
     assert result.messages[1]["content"][0]["name"] == "move"
     json.dumps(result.messages)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [TimeoutError("provider TIMEOUT"), RuntimeError("fetch failed / TRANSPORT")],
+)
+def test_provider_failures_are_not_planner_deadlines(tmp_path, failure):
+    async def stream(messages, info):
+        raise failure
+        yield  # pragma: no cover
+
+    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), timeout_s=10)
+    assert result.stop_reason == "planner_error"
+    assert exploration_handoff(result) == "stop"
+    assert str(failure) in result.error
+    assert "planner timed out" not in result.error
+
+
+def test_deadline_cleanup_failure_preserves_both_causes(tmp_path, monkeypatch):
+    toolkit = RobotToolkit(Events())
+
+    def fail_cleanup():
+        raise RuntimeError("toolkit cleanup failed")
+
+    monkeypatch.setattr(toolkit, "cancel_active_and_wait", fail_cleanup)
+
+    async def stream(messages, info):
+        await asyncio.Event().wait()
+        yield  # pragma: no cover
+
+    result, _, _ = solve(
+        tmp_path, FunctionModel(stream_function=stream), toolkit, timeout_s=0.05
+    )
+    assert result.stop_reason == "planner_error"
+    assert exploration_handoff(result) == "stop"
+    assert "planner timed out after 0.05s" in result.error
+    assert "toolkit cleanup failed" in result.error
+
+
+@pytest.mark.parametrize(
+    "drain_fails,consumer_fails", [(False, False), (False, True), (True, True)]
+)
+def test_dashboard_shutdown_joins_consumer_and_reports_failures(
+    tmp_path, monkeypatch, drain_fails, consumer_fails
+):
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+    from rpent.planner.api_loop import _ConversationAgent
+
+    state = dashboard(tmp_path)
+    toolkit = RobotToolkit(state)
+    started = asyncio.Event()
+    consumers = []
+
+    async def consume(self, *args, **kwargs):
+        consumers.append(asyncio.current_task())
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if consumer_fails:
+                raise RuntimeError("consumer shutdown failed") from None
+            raise
+
+    async def end_control(self, driver):
+        await started.wait()
+
+    def fail_drain():
+        raise RuntimeError("toolkit drain failed")
+
+    monkeypatch.setattr(_ConversationAgent, "run", consume)
+    monkeypatch.setattr(PlannerInteractionControl, "run", end_control)
+    if drain_fails:
+        monkeypatch.setattr(toolkit, "cancel_active_and_wait", fail_drain)
+
+    async def run():
+        planner = ApiAgentLoop(model=TestModel(), dashboard_events=state)
+        result = await planner._solve("system", "task", toolkit, 5, state)
+        assert len(consumers) == 1 and consumers[0].done()
+        return result
+
+    result = asyncio.run(run())
+    if not consumer_fails:
+        assert result.error is None
+        assert result.stop_reason == "stopped"
+        return
+    assert "consumer shutdown failed" in result.error
+    assert ("toolkit drain failed" in result.error) is drain_fails
+    assert result.stop_reason == "planner_error"
+    assert result.stop_info["cleanup_complete"] is False
+    assert exploration_handoff(result) == "stop"
+
+
+def test_provider_failure_during_deadline_keeps_timeout_diagnostic(tmp_path):
+    async def stream(messages, info):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise RuntimeError("provider shutdown failed") from None
+        yield  # pragma: no cover
+
+    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), timeout_s=0.1)
+    assert result.stop_reason == "planner_error"
+    assert "planner timed out after 0.1s" in result.error
+    assert result.error.count("provider shutdown failed") == 1
+    assert exploration_handoff(result) == "stop"
 
 
 def test_native_terminal_preserves_completed_actions_after_model_failure(
@@ -1043,8 +1237,9 @@ def test_native_terminal_followups_share_budget_and_clear_recovered_error(
     result, toolkit, _ = solve(
         tmp_path, FunctionModel(stream_function=stream), interactive=True, max_turns=3
     )
-    assert len(requests) == result.stats["turns_used"] == 3
-    assert toolkit.calls == [("observe", {})]
+    assert len(requests) == 5  # Text and provider failures do not consume tool budget.
+    assert result.stats["turns_used"] == 3
+    assert toolkit.calls == [("observe", {})] * 3
     assert result.error is None
     assert result.finish_result is None
     assert any(m.get("name") == "observe" for m in result.messages)
@@ -1108,7 +1303,7 @@ def test_offline_http_planner_executes_action_and_finish(tmp_path, no_images):
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.providers.openai import OpenAIProvider
 
-    from tests.e2e_tests.offline_planner_server import (
+    from tests.unit_tests.rpent.planner.offline_planner_server import (
         OFFLINE_MODEL_NAME,
         OfflinePlannerServer,
         ScriptedToolCall,
@@ -1156,7 +1351,7 @@ def test_offline_http_planner_preserves_non_streaming_responses(include_image):
 
     from openai import OpenAI
 
-    from tests.e2e_tests.offline_planner_server import (
+    from tests.unit_tests.rpent.planner.offline_planner_server import (
         OFFLINE_MODEL_NAME,
         OfflinePlannerServer,
         ScriptedToolCall,
@@ -1329,13 +1524,18 @@ def test_api_executes_readonly_calls_concurrently(tmp_path):
                 "sense", {"label": "right"}, 1
             )
         else:
-            assert all(capture() is None for capture in captures)
+            assert current_tool_call.get() is None
+            assert [
+                call.status for call in toolkit.state.planner_records()[0].tool_calls
+            ] == ["completed", "completed"]
             yield finish()
 
     result, _, _ = solve(
         tmp_path, FunctionModel(stream_function=stream), toolkit, events
     )
     assert result.error is None
+    # Worker completion can precede context release; solve() joins the executor.
+    assert all(capture() is None for capture in captures)
     assert sorted(completed) == ["left", "right"]
     calls = toolkit.state.planner_records()[0].tool_calls
     assert [c.raw_result.data["data"]["label"] for c in calls] == ["left", "right"]
@@ -1520,7 +1720,12 @@ def test_capture_non_streaming_model_request(tmp_path):
         ModelRequest(
             parts=[
                 UserPromptPart(
-                    ["hello", image, ImageUrl("https://example.com/image.png"), literal]
+                    [
+                        "hello",
+                        image,
+                        ImageUrl("https://example.com/image.png"),
+                        literal,
+                    ]
                 )
             ],
             metadata={"kind": "binary", "data": literal, "media_type": "image/png"},
@@ -1640,17 +1845,25 @@ def test_image_reader_drains_before_capture_finishes_on_timeout(
     assert call.missing["feedback"].reason == "not_recorded"
 
 
-def test_interrupted_tool_arguments_are_retained_without_execution(tmp_path):
+def test_interrupted_tool_arguments_are_retained_without_execution(
+    tmp_path, monkeypatch
+):
     toolkit = capturing_toolkit(tmp_path)
+    timeout_s = 60
 
     async def stream(messages, info):
         yield {0: DeltaToolCall(name="observe", json_args='{ "position":')}
+        # Expire the real event-loop deadline after the partial call was read.
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+        monkeypatch.setattr(loop, "time", lambda: clock() + timeout_s + 1)
         await asyncio.sleep(5)
 
     result, _, _ = solve(
-        tmp_path, FunctionModel(stream_function=stream), toolkit, timeout_s=0.1
+        tmp_path, FunctionModel(stream_function=stream), toolkit, timeout_s=timeout_s
     )
     assert result.stop_reason == "timeout"
+    assert exploration_handoff(result) == "recover"
     (record,) = toolkit.state.planner_records()
     assert record.status == "cancelled"
     (call,) = record.tool_calls

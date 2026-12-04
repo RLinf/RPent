@@ -16,15 +16,40 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 from omegaconf import DictConfig, OmegaConf
 
-from robots.franka.runtime_config import load_mapping, strict_mapping
-
 DEFAULT_CONFIG = Path(__file__).with_name("config") / "example.yaml"
+
+
+def _strict_mapping(
+    config_cls: type,
+    mapping: dict[str, Any],
+    *,
+    where: str,
+) -> dict[str, Any]:
+    """Return ``mapping`` as a plain dict, rejecting keys not on ``config_cls``."""
+    valid = frozenset(f.name for f in dataclasses.fields(config_cls))
+    unknown = sorted(set(mapping) - valid)
+    if unknown:
+        raise ValueError(
+            f"{where}: unknown key(s) {unknown}. Valid keys: {sorted(valid)}."
+        )
+    return dict(mapping)
+
+
+def _load_mapping(path: str | Path) -> dict[str, Any]:
+    """Load a robot YAML config as a plain dict."""
+    config_path = Path(path).expanduser().resolve()
+    raw = OmegaConf.to_container(OmegaConf.load(config_path), resolve=True)
+    if not isinstance(raw, dict):
+        raise ValueError(f"robot config must be a mapping: {config_path}")
+    return raw
 
 
 @dataclass
@@ -50,11 +75,11 @@ class DriveConfig:
 
 def load_runtime_config(path: str | Path | None) -> DictConfig:
     """Validate robot YAML without constructing a Gym environment or hardware."""
-    raw = load_mapping(path or DEFAULT_CONFIG)
+    raw = _load_mapping(path or DEFAULT_CONFIG)
     robot = raw.get("robot")
     if not isinstance(robot, dict) or not robot.get("serial_port"):
         raise ValueError("robot.serial_port is required")
-    hardware = strict_mapping(
+    hardware = _strict_mapping(
         BaseConfig,
         {**asdict(BaseConfig()), **robot},
         where="robot",
@@ -81,7 +106,7 @@ def load_runtime_config(path: str | Path | None) -> DictConfig:
             main.append(name)
     if len(main) != 1:
         raise ValueError("exactly one camera device must set main: true")
-    drive = strict_mapping(
+    drive = _strict_mapping(
         DriveConfig, {**asdict(DriveConfig()), **raw.get("drive", {})}, where="drive"
     )
     for name in ("step_frequency", "max_linear_velocity", "max_angular_velocity"):

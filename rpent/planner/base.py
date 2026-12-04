@@ -20,16 +20,16 @@ import asyncio
 import os
 import queue
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.interaction import DashboardInteractionPort
-from rpent.tools.base import ToolResult
-from rpent.tools.toolkit import Toolkit
+from rpent.planner.stop import STOP_CATEGORIES as STOP_CATEGORIES
+from rpent.planner.stop import normalize_stop_info as normalize_stop_info
 from rpent.utils.config import (
     get_memory_dir,
     get_repo_root,
@@ -37,6 +37,12 @@ from rpent.utils.config import (
 
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
+
+    # These are contracts for the planner's own interfaces, not imports it
+    # executes; keeping them here lets the CLI read this module's constants
+    # without the planner packages installed.
+    from rpent.tools.base import ToolResult
+    from rpent.tools.toolkit import Toolkit
 
 #: MCP namespace prefix for RPent tools (``mcp__<server>__<tool>``).
 #: Toolkits expose plain tool names; planners add/strip this prefix.
@@ -129,11 +135,18 @@ class PlannerResult:
     """Result returned by a planner invocation.
 
     ``stop_reason`` optionally describes why planning ended, independently
-    of environment success. For example, reaching a request limit can stop
+    of environment success. For example, reaching a tool limit can stop
     planning without setting ``error``.
     """
 
-    __slots__ = ("finish_result", "messages", "stats", "error", "stop_reason")
+    __slots__ = (
+        "finish_result",
+        "messages",
+        "stats",
+        "error",
+        "stop_reason",
+        "stop_info",
+    )
 
     def __init__(
         self,
@@ -143,6 +156,7 @@ class PlannerResult:
         stats: dict | None = None,
         error: str | None = None,
         stop_reason: str | None = None,
+        stop_info: dict | None = None,
     ):
         """Initialize a serializable planner result."""
         self.finish_result = (
@@ -154,12 +168,41 @@ class PlannerResult:
         )  # {"total_input_tokens", "total_output_tokens", "turns_used", "tool_calls"}
         self.error = error  # str | None  — set when the planner raises
         self.stop_reason = stop_reason
+        self.stop_info = stop_info
 
 
 def is_recoverable_agent_error(agent_error: str | None) -> bool:
     """Whether the error allows a fresh exploration session."""
     lowered = (agent_error or "").lower()
     return "timed out" in lowered or "planner response truncated" in lowered
+
+
+def exploration_handoff(result: PlannerResult) -> Literal["next", "recover", "stop"]:
+    """Return next for a normal handoff, recover for an allowed retry, or stop."""
+    stop_info = getattr(result, "stop_info", None)
+    if stop_info is None:
+        stop_info = result.stats.get("stop_info")
+    if stop_info is not None:
+        if isinstance(stop_info, Mapping) and all(
+            stop_info.get(key) is True
+            for key in (
+                "execution_certain",
+                "result_delivery_complete",
+                "cleanup_complete",
+                "allow_new_session",
+            )
+        ):
+            return "recover"
+        return "stop"
+
+    reason = getattr(result, "stop_reason", None) or result.stats.get("stop_reason")
+    if reason == "response_truncated":
+        return "recover"
+    if normalize_stop_info(None, reason=reason)["category"] in {"cancelled", "error"}:
+        return "stop"
+    if result.error:
+        return "recover" if is_recoverable_agent_error(result.error) else "stop"
+    return "next"
 
 
 class Planner(ABC):
@@ -190,7 +233,7 @@ class Planner(ABC):
                 (common + robot tools). Backends derive ``tools_spec`` via
                 ``toolkit.list_tools()`` and dispatch calls via
                 ``toolkit.execute_tool()``.
-            max_turns: Maximum LLM turns before giving up.
+            max_turns: RPent tool-call budget for this task, shared by follow-ups.
             input_queue: Optional queue of user-typed lines for interactive steering.
             dashboard_interaction: Optional Dashboard interaction channel.
 
@@ -279,7 +322,8 @@ def build_planner(
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
     # Imports are deferred to avoid a circular import: api_loop / claude_code /
-    # codex / gemini_cli all import from this module (PlannerResult).
+    # codex / gemini_cli / opencode all import from this module (PlannerResult).
+    from rpent.planner.check import ACP_PLANNERS
 
     if planner_type == "api":
         from rpent.planner.api_loop import ApiAgentLoop
@@ -339,22 +383,29 @@ def build_planner(
             reasoning_effort=reasoning_effort,
             sandbox=codex_sandbox,
         )
-    if planner_type == "gemini_cli":
+    if planner_type in ACP_PLANNERS:
         from rpent.planner.gemini_cli import GeminiCliPlanner
+        from rpent.planner.opencode import OpenCodePlanner
 
-        gemini_timeout_s = planner_timeout_s
-        if gemini_timeout_s is None:
-            gemini_timeout_s = int(
+        timeout_s = planner_timeout_s
+        if timeout_s is None:
+            timeout_s = int(
                 os.environ.get(
-                    "GEMINI_CLI_TIMEOUT_S",
+                    "GEMINI_CLI_TIMEOUT_S"
+                    if planner_type == "gemini_cli"
+                    else "CELL_TIMEOUT_S",
                     os.environ.get("CELL_TIMEOUT_S", "1200"),
                 )
             )
-        return GeminiCliPlanner(
+        planner_class = (
+            GeminiCliPlanner if planner_type == "gemini_cli" else OpenCodePlanner
+        )
+        prefix = "gemini" if planner_type == "gemini_cli" else "opencode"
+        return planner_class(
             output_dir=str(output_dir),
             model=model,
-            timeout_s=gemini_timeout_s,
-            output_path=Path(output_dir) / f"gemini_{recipe_tag}.txt",
+            timeout_s=timeout_s,
+            output_path=Path(output_dir) / f"{prefix}_{recipe_tag}.txt",
             dashboard_events=dashboard_events,
             reasoning_effort=reasoning_effort,
         )

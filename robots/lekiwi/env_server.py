@@ -33,7 +33,7 @@ from robots.lekiwi.motion import (
     stopped,
 )
 from robots.lekiwi.runtime_config import load_runtime_config
-from rpent.robots.components.env_facade_base import BaseEnvFacade
+from rpent.components.env.facade import BaseEnvFacade
 
 
 class LeKiwiEnvFacade(BaseEnvFacade):

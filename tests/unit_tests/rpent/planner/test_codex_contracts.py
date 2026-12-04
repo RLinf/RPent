@@ -29,6 +29,8 @@ from openai_codex import JsonRpcError, TransportClosedError
 import rpent.planner.codex as codex_module
 import rpent.planner.utils.agent_session as interactive_module
 from rpent.dashboard.events import TranscriptEvent, UsageEvent
+from rpent.dashboard.state import DashboardState
+from rpent.planner.base import exploration_handoff
 from rpent.planner.codex import (
     PROVIDER_ENV_KEY,
     PROVIDER_ID,
@@ -37,7 +39,7 @@ from rpent.planner.codex import (
 )
 from rpent.planner.utils.http_mcp_server import HttpMcpServer
 from rpent.session import EnvState, MissingInfo, Payload, codex_capture
-from rpent.tools import ToolResult
+from rpent.tools import Toolkit, ToolResult
 from rpent.tools.common import CommonTools
 
 
@@ -53,37 +55,29 @@ class RecordingSink:
         self.events.append(event)
 
 
-class FakeToolkit:
+class FakeToolkit(Toolkit):
     def __init__(self, state: EnvState | None = None) -> None:
-        self._state = state
+        super().__init__(dashboard_events=RecordingSink(), memory=Mock(), state=state)
         self.cancel_calls = 0
 
-    @property
-    def state(self) -> EnvState:
-        if self._state is None:
-            raise RuntimeError("toolkit has no environment state")
-        return self._state
-
-    def list_tools(self):
-        return (
-            CommonTools.finish.with_handler(lambda **kwargs: ToolResult(data=kwargs)),
+    def _register_common_tools(self):
+        self.add_tool(
+            CommonTools.finish.with_handler(
+                lambda **kwargs: ToolResult(data={"_finish": True, **kwargs})
+            )
         )
-
-    def execute_tool(self, name: str, args: dict[str, Any]) -> ToolResult:
-        return ToolResult(data={"name": name, "args": args})
 
     def cancel_active_and_wait(self) -> None:
         self.cancel_calls += 1
-
-    def resume_calls(self) -> None:
-        pass
+        super().cancel_active_and_wait()
 
 
 class FakeMcpServer:
     instances: list[FakeMcpServer] = []
 
-    def __init__(self, toolkit: FakeToolkit) -> None:
+    def __init__(self, toolkit: FakeToolkit, *, on_tool_result=None) -> None:
         self.toolkit = toolkit
+        self.on_tool_result = on_tool_result
         self.started = False
         self.stopped = False
         self.instances.append(self)
@@ -204,7 +198,9 @@ def test_trace_root_is_scoped_to_each_captured_solve(
         return_value=SimpleNamespace(
             run=AsyncMock(return_value=None),
             close=AsyncMock(return_value=None),
-            error=None,
+            stop_reason="completed",
+            diagnostics=[],
+            cleanup_complete=None,
         )
     )
     if dashboard:
@@ -276,7 +272,11 @@ def test_exit_closes_session_before_trace_import(
         "cancelled": asyncio.CancelledError(),
     }[outcome]
     session = SimpleNamespace(
-        run=AsyncMock(side_effect=failure), close=AsyncMock(), error=None
+        run=AsyncMock(side_effect=failure),
+        close=AsyncMock(),
+        diagnostics=[],
+        cleanup_complete=None,
+        stop_reason=None,
     )
     monkeypatch.setattr(codex_module, "_CodexSession", Mock(return_value=session))
     import_trace = codex_capture.import_codex_trace
@@ -309,11 +309,10 @@ def test_exit_closes_session_before_trace_import(
     else:
         result = planner.solve(**kwargs)
         assert result.error == (
-            "RuntimeError: backend failed"
-            if outcome == "error"
-            else "Codex SDK timed out after 1s"
+            "RuntimeError: backend failed" if outcome == "error" else "TimeoutError: "
         )
-        assert result.stop_reason == ("timeout" if outcome == "timeout" else None)
+        assert result.stop_reason == "planner_error"
+        assert exploration_handoff(result) == "stop"
         assert result.stats["codex_trace"]["bundles"] == 0
     importer.assert_called_once()
     assert cleanup == [(1, 1, True, "running")]
@@ -684,7 +683,7 @@ def test_successful_fake_codex_lifecycle_uses_fake_mcp_and_accounts_events(
     }
     assert result.error is None
     assert result.stats["backend"] == "codex_sdk"
-    assert result.stats["turns_used"] == 1
+    assert result.stats["turns_used"] == 0  # Recorded SDK events did not execute tools.
     assert result.stats["tool_calls"] == 1
     assert result.stats["total_input_tokens"] == 11
     assert result.stats["total_output_tokens"] == 6
@@ -733,229 +732,377 @@ def _model_response_events(index: int, *, text: bool = False, finish: bool = Fal
     yield usage  # A repeated SDK notification is not another model response.
 
 
-def test_cli_interrupts_once_at_tool_only_response_budget(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "status,expected_reason",
+    [("interrupted", "planner_error"), ("completed", "completed")],
+)
+def test_codex_terminal_without_local_interrupt(
+    tmp_path, monkeypatch, status, expected_reason
+):
     install_fake_backend(monkeypatch)
-
-    async def stream(self):
-        for index in range(1, 6):
-            if self.interrupt_calls:
-                break
-            for event in _model_response_events(index):
-                yield event
-        yield {
-            "method": "turn/completed",
-            "payload": {"turn": {"status": "interrupted"}},
-        }
-
-    monkeypatch.setattr(FakeTurn, "stream", stream)
+    terminal = {"status": status}
+    if status == "interrupted":
+        terminal["error"] = {"message": "interrupted model"}
+    FakeCodex.events = [{"method": "turn/completed", "payload": {"turn": terminal}}]
     result = make_planner(tmp_path, RecordingSink()).solve(
-        system_prompt="system",
+        system_prompt="",
         user_message="task",
         toolkit=FakeToolkit(),
         max_turns=2,
     )
-    assert result.stats["turns_used"] == 2
-    assert result.stats["tool_calls"] == 4
-    assert result.stats["total_input_tokens"] == 20
-    assert FakeCodex.instances[0].thread.fake_turn.interrupt_calls == 1
-    assert FakeCodex.instances[0].closed
-    assert FakeMcpServer.instances[0].stopped
-    assert result.error is None
+    assert result.stop_reason == expected_reason
+    assert result.error == ("interrupted model" if status == "interrupted" else None)
+    assert "interruption_diagnostics" not in result.stats
 
 
-def test_cli_keeps_finish_at_the_response_budget(tmp_path, monkeypatch):
-    install_fake_backend(monkeypatch)
-    FakeCodex.events = [
-        *_model_response_events(1, finish=True),
-        {"method": "turn/completed", "payload": {"turn": {"status": "completed"}}},
-    ]
-    result = make_planner(tmp_path, RecordingSink()).solve(
-        system_prompt="system",
-        user_message="task",
-        toolkit=FakeToolkit(),
-        max_turns=1,
-    )
-    assert result.stats["turns_used"] == 1
-    assert result.finish_result["status"] == "stuck"
-    assert FakeCodex.instances[0].thread.fake_turn.interrupt_calls == 0
-    assert FakeCodex.instances[0].closed
-    assert FakeMcpServer.instances[0].stopped
-    assert result.error is None
-
-
+@pytest.mark.parametrize("dashboard", [False, True], ids=["cli", "dashboard"])
+@pytest.mark.parametrize("finish_on_last", [False, True])
 @pytest.mark.parametrize(
-    ("interrupt_error", "completed_status", "expected_error"),
+    "rpc_error,status,detail,expected_error",
     [
-        pytest.param(
-            JsonRpcError(-32600, "no active turn to interrupt"),
-            "completed",
-            None,
-            id="already-completed",
-        ),
-        pytest.param(
+        (None, "completed", None, None),
+        (None, "failed", "provider failed", "provider failed"),
+        (None, "interrupted", "interrupted model", None),
+        (JsonRpcError(-32600, "no active turn to interrupt"), "completed", None, None),
+        (
             JsonRpcError(-32600, "no active turn to interrupt"),
             "failed",
             "provider failed",
-            id="failed-terminal-status",
+            "provider failed",
         ),
-        pytest.param(
+        (
             JsonRpcError(-32600, "thread not found"),
+            "completed",
             None,
-            "JsonRpcError: JSON-RPC error -32600: thread not found",
-            id="other-rpc-error",
+            "Codex interrupt failed: JSON-RPC error -32600: thread not found",
         ),
-        pytest.param(
-            RuntimeError("no active turn to interrupt"),
+        (
+            TransportClosedError("transport closed"),
+            "completed",
             None,
-            "RuntimeError: no active turn to interrupt",
-            id="non-sdk-error",
+            "Codex interrupt failed: transport closed",
+        ),
+        (
+            RuntimeError("no active turn to interrupt"),
+            "completed",
+            None,
+            "Codex interrupt failed: no active turn to interrupt",
         ),
     ],
 )
-def test_cli_budget_interrupt_preserves_terminal_status(
-    tmp_path, monkeypatch, interrupt_error, completed_status, expected_error
+def test_tool_budget_drains_and_preserves_verdict(
+    tmp_path,
+    monkeypatch,
+    active_codex_dashboard,
+    dashboard,
+    finish_on_last,
+    rpc_error,
+    status,
+    detail,
+    expected_error,
 ):
-    install_fake_backend(monkeypatch)
-    terminal = {
-        "method": "turn/completed",
-        "payload": {"turn": {"status": completed_status or "completed"}},
-    }
-    if completed_status == "failed":
-        terminal["payload"]["turn"]["error"] = {"message": "provider failed"}
-    FakeCodex.events = [*_model_response_events(1, text=True), terminal]
+    from rpent.planner.base import execute_tool
+    from rpent.tools import tool
+
+    toolkit = FakeToolkit()
+    executed = []
+
+    @tool(readonly=True)
+    def inspect_scene() -> ToolResult:
+        executed.append("inspect")
+        return ToolResult(data={"observed": True})
+
+    toolkit.add_tool(inspect_scene)
+
+    async def stream(self):
+        # Model responses alone must not exhaust the tool budget.
+        for index in range(1, 4):
+            for event in _model_response_events(index, text=True):
+                if event["method"] == "thread/tokenUsage/updated" or (
+                    event["method"] == "item/completed"
+                    and event["payload"]["item"]["type"] == "agentMessage"
+                ):
+                    yield event
+        server = FakeMcpServer.instances[0]
+        for name in ("inspect_scene", "finish" if finish_on_last else "inspect_scene"):
+            args = {"status": "success", "summary": "done"} if name == "finish" else {}
+            result = await execute_tool(toolkit, name, args)
+            server.on_tool_result(name, args, result)
+        while not self.interrupt_calls:
+            await asyncio.sleep(0)
+        yield _terminal_event(status, detail)
 
     async def interrupt(self):
         self.interrupt_calls += 1
-        raise interrupt_error
+        if rpc_error is not None:
+            raise rpc_error
 
+    monkeypatch.setattr(FakeTurn, "stream", stream)
     monkeypatch.setattr(FakeTurn, "interrupt", interrupt)
     result = make_planner(tmp_path, RecordingSink()).solve(
-        system_prompt="system",
+        system_prompt="",
         user_message="task",
-        toolkit=FakeToolkit(),
-        max_turns=1,
+        toolkit=toolkit,
+        max_turns=2,
+        dashboard_interaction=active_codex_dashboard if dashboard else None,
     )
+    assert result.stats["turns_used"] == 2
+    assert executed == ["inspect"] * (1 if finish_on_last else 2)
+    assert (result.finish_result is not None) == finish_on_last
     assert result.error == expected_error
-    assert result.stats["turns_used"] == 1
-    assert FakeCodex.instances[0].thread.fake_turn.interrupt_calls == 1
-    assert FakeCodex.instances[0].closed
-    assert FakeMcpServer.instances[0].stopped
-    events = [
+    if (
+        rpc_error is not None
+        and expected_error
+        and expected_error.startswith("Codex interrupt failed")
+    ):
+        assert result.stop_info["cleanup_complete"] is False
+    assert result.stats.get("interruption_diagnostics", []) == (
+        ["interrupted model"] if status == "interrupted" else []
+    )
+    assert result.stats["total_input_tokens"] == 30
+    assert (tmp_path / "codex.out.last").read_text() == "still working"
+    assert _terminal_event(status, detail) in [
         json.loads(line)
         for line in (tmp_path / "codex.out.stream.jsonl").read_text().splitlines()
     ]
-    assert (terminal in events) is (completed_status is not None)
-    if completed_status is not None:
-        assert (tmp_path / "codex.out.last").read_text() == "still working"
+    assert result.stop_reason == (
+        "planner_error"
+        if result.error
+        else "finish"
+        if finish_on_last
+        else "tool_limit"
+    )
+    assert FakeCodex.instances[0].thread.fake_turn.interrupt_calls == 1
+    assert FakeCodex.instances[0].closed
+    assert FakeMcpServer.instances[0].stopped
+
+
+def _terminal_event(status, detail=None):
+    turn = {"status": status}
+    if detail:
+        turn["error"] = {"message": detail}
+    return {"method": "turn/completed", "payload": {"turn": turn}}
+
+
+@pytest.fixture
+def active_codex_dashboard(tmp_path, monkeypatch):
+    install_fake_backend(monkeypatch)
+    dashboard = DashboardState(
+        output_dir=tmp_path,
+        dashboard_spec={
+            "task": {"display": "test", "output_slug": "test"},
+            "runtime_components": (),
+            "primitives": (),
+        },
+    )
+    dashboard.shared_services_ready()
+    dashboard.request_task({})
+    assert dashboard.wait_for_task(timeout=0) is not None
+    return dashboard
 
 
 @pytest.mark.parametrize(
-    ("interrupt_error", "completed_status", "expected_error"),
+    "terminal_first", [True, False], ids=["terminal-first", "rpc-first"]
+)
+@pytest.mark.parametrize(
+    "rpc_error,status,detail,expected_error",
     [
-        pytest.param(None, "interrupted", None, id="active-turn"),
-        pytest.param(
+        (JsonRpcError(-32600, "no active turn to interrupt"), "completed", None, None),
+        (
             JsonRpcError(-32600, "no active turn to interrupt"),
+            "interrupted",
+            "remote stop",
+            "remote stop",
+        ),
+        (None, "interrupted", "local stop", None),
+        (None, "failed", "provider failure", "provider failure"),
+        (
+            TransportClosedError("lost connection"),
             "completed",
             None,
-            id="already-completed",
+            "TransportClosedError: lost connection",
         ),
-        pytest.param(
-            JsonRpcError(-32600, "no active turn to interrupt"),
-            "failed",
-            "provider failed",
-            id="failed-terminal-status",
-        ),
-        pytest.param(
-            TransportClosedError("transport closed"),
+        (
+            RuntimeError("no active turn to interrupt"),
+            "completed",
             None,
-            "TransportClosedError: transport closed",
-            id="transport-error",
+            "RuntimeError: no active turn to interrupt",
         ),
     ],
 )
-def test_dashboard_interrupts_at_response_budget_and_closes(
-    interrupt_error, completed_status, expected_error
+def test_dashboard_replacement_drains_the_codex_turn(
+    tmp_path,
+    monkeypatch,
+    active_codex_dashboard,
+    terminal_first,
+    rpc_error,
+    status,
+    detail,
+    expected_error,
 ):
-    from rpent.planner.codex import _CodexSession, _Recorder
+    dashboard = active_codex_dashboard
+    rpc_started, rpc_returned, terminal_arrived = (asyncio.Event() for _ in range(3))
+    observe = codex_module._Recorder.observe
+    request_interrupt = codex_module._CodexSession._request_interrupt
 
-    async def run():
-        class Turn:
-            interrupt_calls = 0
+    def record(recorder, event):
+        rendered = observe(recorder, event)
+        if event["method"] == "turn/completed":
+            terminal_arrived.set()
+        return rendered
 
-            async def stream(self):
-                for index in range(1, 6):
-                    if self.interrupt_calls:
-                        break
-                    for event in _model_response_events(index, text=True):
-                        yield event
-                terminal = {
-                    "method": "turn/completed",
-                    "payload": {"turn": {"status": completed_status or "completed"}},
-                }
-                if completed_status == "failed":
-                    terminal["payload"]["turn"]["error"] = {
-                        "message": "provider failed"
-                    }
-                yield terminal
+    async def request(session, turn):
+        try:
+            await request_interrupt(session, turn)
+        finally:
+            rpc_returned.set()
 
-            async def interrupt(self):
-                self.interrupt_calls += 1
-                if interrupt_error is not None:
-                    raise interrupt_error
+    async def stream(self):
+        dashboard.request_task({})
+        await rpc_started.wait()
+        if not terminal_first:
+            await rpc_returned.wait()
+        yield _terminal_event(status, detail)
 
-        class Control:
-            ended = False
-            closed = False
+    async def interrupt(self):
+        self.interrupt_calls += 1
+        rpc_started.set()
+        if terminal_first:
+            await terminal_arrived.wait()
+        if rpc_error:
+            raise rpc_error
 
-            async def complete(self, session):
-                raise AssertionError("a budget-limited session must end")
+    monkeypatch.setattr(codex_module._Recorder, "observe", record)
+    monkeypatch.setattr(codex_module._CodexSession, "_request_interrupt", request)
+    monkeypatch.setattr(FakeTurn, "stream", stream)
+    monkeypatch.setattr(FakeTurn, "interrupt", interrupt)
+    result = make_planner(tmp_path, RecordingSink()).solve(
+        system_prompt="",
+        user_message="task",
+        toolkit=FakeToolkit(),
+        max_turns=2,
+        dashboard_interaction=dashboard,
+    )
+    assert result.error == expected_error
+    assert result.stop_reason == ("planner_error" if expected_error else status)
+    assert result.stats.get("interruption_diagnostics", []) == (
+        ["local stop"] if detail == "local stop" else []
+    )
+    assert terminal_arrived.is_set() and rpc_returned.is_set()
+    assert FakeCodex.instances[0].thread.fake_turn.interrupt_calls == 1
+    assert FakeCodex.instances[0].closed and FakeMcpServer.instances[0].stopped
 
-            def end(self):
-                self.ended = True
 
-            async def close(self):
-                self.closed = True
+def test_no_active_rpc_without_a_terminal_fails_task_replacement(
+    tmp_path, monkeypatch, active_codex_dashboard
+):
 
-        recorder = _Recorder(max_turns=1, dashboard_events=RecordingSink())
-        control = Control()
-        events = []
+    async def stream(self):
+        active_codex_dashboard.request_task({})
+        await asyncio.Event().wait()
+        yield
 
-        def emit_event(event):
-            events.append(event)
-            recorder.observe(event)
+    interrupt = AsyncMock(
+        side_effect=JsonRpcError(-32600, "no active turn to interrupt")
+    )
+    monkeypatch.setattr(FakeTurn, "interrupt", interrupt)
+    monkeypatch.setattr(FakeTurn, "stream", stream)
+    monkeypatch.setattr(codex_module, "_INTERRUPT_TIMEOUT_S", 0.03)
+    result = make_planner(tmp_path, RecordingSink()).solve(
+        system_prompt="",
+        user_message="task",
+        toolkit=FakeToolkit(),
+        max_turns=2,
+        dashboard_interaction=active_codex_dashboard,
+    )
+    assert result.stop_reason == "planner_error"
+    assert "Codex did not finish the interrupted turn" in result.error
+    assert result.stop_info["cleanup_complete"] is False
+    assert exploration_handoff(result) == "stop"
+    interrupt.assert_awaited_once()
+    assert len(FakeCodex.instances[0].thread.turn_prompts) == 1
+    assert FakeCodex.instances[0].closed and FakeMcpServer.instances[0].stopped
 
-        session = _CodexSession(
-            config=None,
-            thread_options={},
-            turn_options={},
-            recorder=recorder,
-            emit_event=emit_event,
-            control=control,
+
+async def _start_fake_turn(stream, interrupt, emit_event):
+    session = codex_module._CodexSession(
+        config=None,
+        thread_options={},
+        turn_options={},
+        recorder=codex_module._Recorder(dashboard_events=RecordingSink()),
+        emit_event=emit_event,
+        control=None,
+    )
+    session._thread = FakeThread(SimpleNamespace(stream=stream, interrupt=interrupt))
+    await session._submit_text("task")
+    return session
+
+
+def test_cancelling_interrupt_joins_rpc_and_drains_terminal():
+    async def scenario():
+        rpc_started, terminal_arrived, rpc_finished = (
+            asyncio.Event() for _ in range(3)
         )
-        turn = Turn()
-        done = asyncio.Event()
-        session._codex = control
-        session._turn = turn
-        session._turn_done = done
-        await session._consume_turn(turn, done)
+
+        async def interrupt():
+            rpc_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                rpc_finished.set()
+
+        async def stream():
+            await rpc_started.wait()
+            yield _terminal_event("completed")
+
+        session = await _start_fake_turn(
+            stream, interrupt, lambda event: terminal_arrived.set()
+        )
+        requesting = asyncio.create_task(session.interrupt())
+        await terminal_arrived.wait()
+        requesting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await requesting
+        assert rpc_finished.is_set()
         await session.close()
-        assert done.is_set() and control.ended and control.closed
-        assert session.error == expected_error
-        assert turn.interrupt_calls == 1
-        assert recorder.turns == 1
-        assert recorder.finish_result is None
-        assert recorder.final_response == "still working"
-        assert any(event["method"] == "turn/completed" for event in events) is (
-            completed_status is not None
-        )
+        assert session.error is None
+        assert session.stop_reason == "completed"
 
-    asyncio.run(run())
+    asyncio.run(asyncio.wait_for(scenario(), timeout=1))
+
+
+def test_operator_can_retry_interrupt_after_rpc_failure():
+    async def scenario():
+        accepted = asyncio.Event()
+        failure = TransportClosedError("disconnected")
+
+        async def stream():
+            await accepted.wait()
+            yield _terminal_event("interrupted", "local stop")
+
+        async def interrupt():
+            if rpc.await_count == 1:
+                raise failure
+            accepted.set()
+
+        rpc = AsyncMock(side_effect=interrupt)
+        session = await _start_fake_turn(stream, rpc, lambda event: None)
+        with pytest.raises(TransportClosedError, match="disconnected"):
+            await session.interrupt()
+        await session.interrupt()
+        await session.close()
+        assert rpc.await_count == 2
+        assert session.error is None
+        assert session.stop_reason == "interrupted"
+        assert session._recorder.stats()["interruption_diagnostics"] == ["local stop"]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=1))
 
 
 def test_response_count_ignores_items_and_duplicate_usage():
     from rpent.planner.codex import _Recorder
 
-    recorder = _Recorder(max_turns=10, dashboard_events=RecordingSink())
+    recorder = _Recorder(dashboard_events=RecordingSink())
     usage_events = []
     for index, text in [(1, False), (2, True)]:
         events = list(_model_response_events(index, text=text))
@@ -985,7 +1132,7 @@ def test_response_count_ignores_items_and_duplicate_usage():
 def test_stats_distinguish_unobserved_usage_from_zero_tokens():
     from rpent.planner.codex import _Recorder
 
-    recorder = _Recorder(max_turns=10, dashboard_events=RecordingSink())
+    recorder = _Recorder(dashboard_events=RecordingSink())
 
     assert recorder.stats()["usage_observed"] is False
     assert recorder.stats()["total_input_tokens"] == 0
@@ -1000,7 +1147,7 @@ def test_stats_distinguish_unobserved_usage_from_zero_tokens():
 def test_rejected_finish_item_is_not_promoted() -> None:
     from rpent.planner.codex import _Recorder
 
-    recorder = _Recorder(max_turns=2, dashboard_events=RecordingSink())
+    recorder = _Recorder(dashboard_events=RecordingSink())
 
     rendered = recorder.observe(
         {
@@ -1036,7 +1183,7 @@ def test_rejected_finish_item_is_not_promoted() -> None:
 def test_finish_uses_accepted_tool_result_over_requested_success(
     wrapped, payload, is_error, accepted
 ):
-    recorder = codex_module._Recorder(max_turns=2, dashboard_events=RecordingSink())
+    recorder = codex_module._Recorder(dashboard_events=RecordingSink())
     result = (
         {
             "isError": is_error,
@@ -1095,10 +1242,11 @@ def test_fake_codex_backend_failure_stops_mcp_server(
     assert state.get_task().status == "running"
 
 
+@pytest.mark.parametrize("sdk_close_fails", [False, True])
 @pytest.mark.parametrize("interactive", [False, True])
 @pytest.mark.parametrize("initializing", [False, True])
 def test_timeout_interrupts_and_drains_turn_before_closing(
-    tmp_path, monkeypatch, interactive, initializing
+    tmp_path, monkeypatch, interactive, initializing, sdk_close_fails
 ):
     install_fake_backend(monkeypatch)
     stopped = asyncio.Event()
@@ -1120,6 +1268,8 @@ def test_timeout_interrupts_and_drains_turn_before_closing(
     async def close(self):
         events.append("close")
         self.closed = True
+        if sdk_close_fails:
+            raise RuntimeError("SDK close failed")
 
     async def thread_start(self, **options):
         await asyncio.Event().wait()
@@ -1149,8 +1299,14 @@ def test_timeout_interrupts_and_drains_turn_before_closing(
         max_turns=1,
         input_queue=queue.Queue() if interactive else None,
     )
-    assert result.error == "Codex SDK timed out after 0.05s"
-    assert result.stop_reason == "timeout"
+    assert result.error == "Codex SDK timed out after 0.05s" + (
+        "; Session cleanup failed: SDK close failed" if sdk_close_fails else ""
+    )
+    assert result.stop_reason == ("planner_error" if sdk_close_fails else "timeout")
+    assert (result.stop_info or {}).get("cleanup_complete") is (
+        False if sdk_close_fails else None
+    )
+    assert exploration_handoff(result) == ("stop" if sdk_close_fails else "recover")
     assert events == (
         ["close", "import"]
         if initializing
@@ -1158,6 +1314,149 @@ def test_timeout_interrupts_and_drains_turn_before_closing(
     )
     assert FakeMcpServer.instances[0].stopped is True
     assert toolkit.cancel_calls == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [TimeoutError("provider TIMEOUT"), RuntimeError("fetch failed / TRANSPORT")],
+)
+def test_provider_failures_are_not_planner_deadlines(tmp_path, monkeypatch, failure):
+    install_fake_backend(monkeypatch)
+    monkeypatch.setattr(FakeCodex, "thread_start", AsyncMock(side_effect=failure))
+    result = make_planner(tmp_path, RecordingSink()).solve(
+        system_prompt="", user_message="task", toolkit=FakeToolkit(), max_turns=1
+    )
+    assert result.stop_reason == "planner_error"
+    assert exploration_handoff(result) == "stop"
+    assert result.stop_info.get("cleanup_complete") is None
+    assert result.error == f"{type(failure).__name__}: {failure}"
+    assert FakeCodex.instances[0].closed
+    assert FakeMcpServer.instances[0].stopped
+
+
+@pytest.mark.parametrize("stage", ["toolkit", "session", "mcp", "cancelled_task"])
+def test_deadline_cleanup_failure_preserves_both_causes(tmp_path, monkeypatch, stage):
+    install_fake_backend(monkeypatch)
+
+    async def run(prompt):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if stage == "cancelled_task":
+                raise RuntimeError("cleanup failed: drain failed")
+
+    session = SimpleNamespace(
+        run=run,
+        close=AsyncMock(),
+        diagnostics=[],
+        cleanup_complete=None,
+        stop_reason=None,
+    )
+    monkeypatch.setattr(codex_module, "_CodexSession", Mock(return_value=session))
+    toolkit = FakeToolkit()
+    failure = RuntimeError("drain failed")
+    if stage == "toolkit":
+        monkeypatch.setattr(
+            toolkit, "cancel_active_and_wait", Mock(side_effect=failure)
+        )
+    elif stage == "session":
+        session.close.side_effect = failure
+    elif stage == "mcp":
+        monkeypatch.setattr(FakeMcpServer, "stop", Mock(side_effect=failure))
+    result = make_planner(tmp_path, RecordingSink(), timeout_s=0.01).solve(
+        system_prompt="", user_message="task", toolkit=toolkit, max_turns=1
+    )
+    assert result.stop_reason == "planner_error"
+    assert exploration_handoff(result) == "stop"
+    assert "Codex SDK timed out after 0.01s" in result.error
+    assert "cleanup failed: drain failed" in result.error
+    assert result.stop_info["cleanup_complete"] is False
+    session.close.assert_awaited_once()
+
+
+def test_provider_error_before_deadline_is_not_lost(tmp_path, monkeypatch):
+    install_fake_backend(monkeypatch)
+    stopped = asyncio.Event()
+
+    async def stream(self):
+        yield {
+            "method": "error",
+            "payload": {"message": "TRANSPORT", "will_retry": False},
+        }
+        await stopped.wait()
+        yield {
+            "method": "turn/completed",
+            "payload": {
+                "turn": {
+                    "status": "interrupted",
+                    "error": {"message": "interrupted model"},
+                }
+            },
+        }
+
+    async def interrupt(self):
+        stopped.set()
+
+    monkeypatch.setattr(FakeTurn, "stream", stream)
+    monkeypatch.setattr(FakeTurn, "interrupt", interrupt)
+    result = make_planner(tmp_path, RecordingSink(), timeout_s=0.05).solve(
+        system_prompt="", user_message="task", toolkit=FakeToolkit(), max_turns=2
+    )
+    assert result.stop_reason == "planner_error"
+    assert exploration_handoff(result) == "stop"
+    assert result.stats["interruption_diagnostics"] == ["interrupted model"]
+    assert "TRANSPORT" in result.error
+    assert "Codex SDK timed out after 0.05s" in result.error
+
+
+@pytest.mark.parametrize(
+    "outcome,last_error",
+    [
+        ("stream", "RuntimeError: TRANSPORT"),
+        ("terminal", "TRANSPORT"),
+        ("missing", "Codex did not finish the interrupted turn"),
+    ],
+)
+def test_deadline_preserves_each_provider_stream_and_cleanup_error_once(
+    tmp_path, monkeypatch, outcome, last_error
+):
+    install_fake_backend(monkeypatch)
+    interrupt_failed = asyncio.Event()
+    payload = {"message": "RuntimeError: TRANSPORT; exhausted"}
+
+    async def stream(self):
+        for _ in range(2):
+            yield {"method": "error", "payload": payload}
+        await interrupt_failed.wait()
+        if outcome == "missing":
+            await asyncio.Event().wait()
+        if outcome == "stream":
+            raise RuntimeError("TRANSPORT")
+        yield _terminal_event("failed", last_error)
+
+    async def interrupt(self):
+        interrupt_failed.set()
+        raise TransportClosedError("connection closed")
+
+    monkeypatch.setattr(codex_module, "_INTERRUPT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(FakeTurn, "interrupt", interrupt)
+    monkeypatch.setattr(FakeTurn, "stream", stream)
+    result = make_planner(tmp_path, RecordingSink(), timeout_s=0.05).solve(
+        system_prompt="",
+        user_message="task",
+        toolkit=FakeToolkit(),
+        max_turns=2,
+    )
+    provider_error = f"Codex SDK timed out after 0.05s; {json.dumps(payload)}"
+    cleanup_error = "Codex interrupt failed: connection closed"
+    assert result.error in {
+        f"{provider_error}; {cleanup_error}; {last_error}",
+        f"{provider_error}; {last_error}; {cleanup_error}",
+    }
+    assert result.stop_reason == "planner_error"
+    assert result.stop_info["cleanup_complete"] is False
+    assert exploration_handoff(result) == "stop"
+    assert FakeCodex.instances[0].closed and FakeMcpServer.instances[0].stopped
 
 
 def test_queue_and_dashboard_are_rejected_before_mcp_construction(
@@ -1464,7 +1763,7 @@ def test_retry_error_is_visible_without_poisoning_successful_turn():
     from rpent.planner.codex import _Recorder
 
     sink = RecordingSink()
-    recorder = _Recorder(max_turns=2, dashboard_events=sink)
+    recorder = _Recorder(dashboard_events=sink)
     recorder.observe(
         {
             "method": "error",

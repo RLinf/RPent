@@ -31,22 +31,20 @@ LeKiwi 是一个三轮全向移动底盘：三个 Feetech STS3215 轮电机挂�
 .. code-block:: bash
 
    cd /path/to/RPent
-   uv venv --python 3.11
-   source .venv/bin/activate
-   uv pip install --torch-backend cpu -e '.[lekiwi]'
+   ./rpent-install.sh install robot-lekiwi --venv .venv-lekiwi --torch-backend cpu
+   source .venv-lekiwi/bin/activate
    uv pip check
 
 准备控制端
 ----------
 
-在控制端运行 Agent 或录制命令，需要安装 ``lekiwi`` extra：
+在控制端运行 Agent 或录制命令，需要安装 ``robot-lekiwi`` 组件：
 
 .. code-block:: bash
 
    cd /path/to/RPent
-   uv venv --python 3.11
-   source .venv/bin/activate
-   uv pip install --torch-backend cpu -e '.[lekiwi]'
+   ./rpent-install.sh install robot-lekiwi --venv .venv-lekiwi --torch-backend cpu
+   source .venv-lekiwi/bin/activate
    uv pip check
 
 控制端需要能通过网络访问机器人端。

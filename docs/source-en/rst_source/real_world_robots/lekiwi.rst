@@ -44,22 +44,20 @@ Prepare the robot computer
 .. code-block:: bash
 
    cd /path/to/RPent
-   uv venv --python 3.11
-   source .venv/bin/activate
-   uv pip install --torch-backend cpu -e '.[lekiwi]'
+   ./rpent-install.sh install robot-lekiwi --venv .venv-lekiwi --torch-backend cpu
+   source .venv-lekiwi/bin/activate
    uv pip check
 
 Prepare the agent machine
 -------------------------
 
-To run the agent or recording command, install the ``lekiwi`` extra:
+To run the agent or recording command, install the ``robot-lekiwi`` component:
 
 .. code-block:: bash
 
    cd /path/to/RPent
-   uv venv --python 3.11
-   source .venv/bin/activate
-   uv pip install --torch-backend cpu -e '.[lekiwi]'
+   ./rpent-install.sh install robot-lekiwi --venv .venv-lekiwi --torch-backend cpu
+   source .venv-lekiwi/bin/activate
    uv pip check
 
 The agent machine must be able to reach the robot computer over the network.

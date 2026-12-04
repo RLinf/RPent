@@ -17,8 +17,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import asdict
 from datetime import datetime, timezone
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Any
@@ -31,12 +32,15 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_core import to_jsonable_python
 
+from rpent.planner.stop import resolve_stop_info
 from rpent.session import EnvState, MissingInfo, Payload
 from rpent.session.env_capture import ToolCallCapture
 from rpent.utils.logging import get_logger
+from rpent.utils.mcp_servers import public_spec
 
 if TYPE_CHECKING:
     from rpent.planner.base import PlannerResult
+    from rpent.robots.robot_spec import RunConfig
 
 logger = get_logger("task_capture")
 
@@ -61,6 +65,33 @@ def start_planner_task(
     return state
 
 
+def task_config_snapshot(
+    arguments: Mapping[str, Any], run_config: "RunConfig"
+) -> dict[str, Any]:
+    """Build the task record's config payload for one run.
+
+    The payload is written to ``task.json`` and the Dashboard task record, so
+    MCP header values and URL queries/fragments are replaced with a
+    placeholder. Server names, sanitized URLs, ``tools``, and
+    ``sync_with_robot`` are kept. Empty server lists are omitted, so a run
+    without external MCP servers records no server fields.
+    """
+    config = dict(arguments)
+    shared_servers = [
+        public_spec(spec) for spec in config.get("shared_mcp_servers", ())
+    ]
+    if shared_servers:
+        config["shared_mcp_servers"] = shared_servers
+    else:
+        config.pop("shared_mcp_servers", None)
+    run = asdict(run_config)
+    if run_config.mcp_servers:
+        run["mcp_servers"] = [public_spec(spec) for spec in run_config.mcp_servers]
+    else:
+        run.pop("mcp_servers", None)
+    return {"arguments": config, "run": run}
+
+
 def end_planner_task(
     state: EnvState | None,
     result: PlannerResult | None,
@@ -74,31 +105,34 @@ def end_planner_task(
     if state is None:
         return
     error = result.error if result is not None else None
-    reason = getattr(result, "stop_reason", None)
-    if exception is not None:
-        error = f"{type(exception).__name__}: {exception}"
-        status = (
-            "cancelled"
-            if isinstance(exception, (KeyboardInterrupt, asyncio.CancelledError))
-            else "failed"
-        )
-        reason = "operator" if status == "cancelled" else "execution_error"
-    elif cancelled_reason is not None:
-        status, reason = "cancelled", cancelled_reason
-    elif (finish_result or {}).get("operator_aborted"):
-        status, reason = "cancelled", "operator"
-    elif (finish_result or {}).get("operator_finished"):
-        status, reason = "completed", "operator_finished"
-    elif reason == "cancelled":
-        status = "cancelled"
-    elif error is not None or result is None:
-        status, reason = "failed", reason or "planner_error"
-    else:
-        status = "completed"
-        reason = reason or ("finish" if finish_result is not None else "model_output")
+    stats = result.stats if result is not None else {}
+    boundary = getattr(result, "stop_info", None)
+    if boundary is None:
+        boundary = stats.get("stop_info")
+    boundary = boundary if isinstance(boundary, Mapping) else None
+    reason = getattr(result, "stop_reason", None) or stats.get("stop_reason")
+    if isinstance(exception, (KeyboardInterrupt, asyncio.CancelledError)):
+        cancelled_reason = cancelled_reason or "operator"
+    elif exception is not None:
+        diagnostic = f"{type(exception).__name__}: {exception}"
+        if error is None or diagnostic not in error:
+            error = f"{error}; {diagnostic}" if error is not None else diagnostic
+        boundary = {**(boundary or {}), "category": "error"}
+    elif result is None and cancelled_reason is None:
+        error = "Planner returned no result"
+    normalized = resolve_stop_info(
+        boundary,
+        reason=reason,
+        error=error,
+        finish_result=finish_result,
+        cancelled_reason=cancelled_reason,
+    )
+    status = {"error": "failed", "cancelled": "cancelled"}.get(
+        normalized["category"], "completed"
+    )
     state.end_task(
         status=status,
-        stop_reason=reason,
+        stop_reason=normalized["reason"],
         result=Payload(
             format="rpent.task_result",
             format_version="1",
@@ -107,6 +141,7 @@ def end_planner_task(
                 "environment_success": environment_success,
                 "stats": result.stats if result is not None else {},
                 "error": error,
+                "stop_info": normalized,
             },
             completeness="complete",
         ),

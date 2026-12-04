@@ -23,7 +23,7 @@ import asyncio
 import json
 import threading
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext, suppress
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -57,7 +57,6 @@ from pydantic_ai.capabilities import AbstractCapability, Thinking, on_event
 from pydantic_ai.capabilities.abstract import AgentNode, NodeResult, WrapRunHandler
 from pydantic_ai.exceptions import (
     UnexpectedModelBehavior,
-    UsageLimitExceeded,
     UserError,
 )
 from pydantic_ai.messages import ModelMessage, UserContent, UserPromptPart
@@ -79,15 +78,11 @@ from rpent.planner.base import (
 from rpent.prompt.api import API_PLANNER_INSTRUCTIONS, render_environment_context
 from rpent.session.env_capture import current_tool_call
 from rpent.session.planner_capture import CapturingModel, sdk_payload
-from rpent.tools.toolkit import Toolkit, ToolResult
+from rpent.tools.toolkit import Toolkit, ToolLimitExceeded, ToolResult
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
 
 logger = get_logger("api")
-
-
-class _RequestBudgetExhausted(Exception):
-    """The conversation has used its configured model-request budget."""
 
 
 def _is_response_truncation(exc: UnexpectedModelBehavior) -> bool:
@@ -139,15 +134,18 @@ class ApiAgentLoop(Planner):
             raise ValueError("api does not use RPent's terminal input queue")
         if self.interactive and dashboard_interaction is not None:
             raise ValueError("clai and Dashboard cannot run together")
-        return asyncio.run(
-            self._solve(
-                system_prompt,
-                user_message,
-                toolkit,
-                max_turns,
-                dashboard_interaction,
+        try:
+            return asyncio.run(
+                self._solve(
+                    system_prompt,
+                    user_message,
+                    toolkit,
+                    max_turns,
+                    dashboard_interaction,
+                )
             )
-        )
+        finally:
+            toolkit.set_tool_budget(None)
 
     async def _solve(
         self,
@@ -157,6 +155,7 @@ class ApiAgentLoop(Planner):
         max_turns: int,
         interaction: DashboardInteractionPort | None,
     ) -> PlannerResult:
+        toolkit.set_tool_budget(max_turns)
         conversation_id = uuid4().hex
         try:
             state = toolkit.state
@@ -173,9 +172,7 @@ class ApiAgentLoop(Planner):
             no_images=self.no_images,
             capture=capture,
         )
-        session = _Session(
-            adapter, conversation_id, max_turns, interactive=self.interactive
-        )
+        session = _Session(adapter, conversation_id, interactive=self.interactive)
         agent = Agent(
             capture if capture is not None else self.model,
             name="rpent_api",
@@ -184,7 +181,7 @@ class ApiAgentLoop(Planner):
             toolsets=[adapter],
             # Accepted finish skips sibling tool calls in the same response.
             end_strategy="early",
-            # Finish refusals may span attempts; the request budget still applies.
+            # Finish refusals consume tool budget too.
             retries={"output": max_turns},
             model_settings=_build_model_settings(
                 self.model, self.max_tokens, self.reasoning_effort
@@ -209,29 +206,39 @@ class ApiAgentLoop(Planner):
                 defer_message_ack=True,
                 submit_while_busy=True,
             )
+        run_task = asyncio.create_task(
+            session.run(_ConversationAgent(agent), user_message)
+        )
         try:
-            await asyncio.wait_for(
-                session.run(_ConversationAgent(agent), user_message),
-                timeout=None if self.interactive else self.timeout_s,
+            done, _ = await asyncio.wait(
+                (run_task,), timeout=None if self.interactive else self.timeout_s
             )
-        except asyncio.TimeoutError:
-            session.stop_reason = "timeout"
-            session.error = f"planner timed out after {self.timeout_s:g}s"
-        except _RequestBudgetExhausted as exc:
-            session.stop_reason = "request_limit"
-            session.error = None
+            if not done:
+                session.stop_reason = "timeout"
+                session.diagnostics.append(
+                    f"planner timed out after {self.timeout_s:g}s"
+                )
+                session._closing = True
+                run_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await run_task
+            else:
+                await run_task
+        except ToolLimitExceeded as exc:
+            if not session.diagnostics:
+                session.stop_reason = "tool_limit"
             logger.info("%s", exc)
         except Exception as exc:
-            session.stop_reason = "planner_error"
-            if isinstance(exc, UnexpectedModelBehavior) and _is_response_truncation(
-                exc
-            ):
-                session.error = f"planner response truncated (length): {exc}"
-                logger.warning("%s", session.error)
+            session.record_failure(exc)
+            if session.stop_reason == "response_truncated":
+                logger.warning("%s", session.diagnostics[-1])
             else:
-                session.error = f"{type(exc).__name__}: {exc}"
                 logger.exception("Harness planner failed")
         finally:
+            if not run_task.done():
+                run_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await _wait_for_cleanup(run_task)
             session.emit_usage()
         return PlannerResult(
             finish_result=adapter.finish_result,
@@ -240,11 +247,12 @@ class ApiAgentLoop(Planner):
                 "total_input_tokens": session.usage.input_tokens,
                 "total_output_tokens": session.usage.output_tokens,
                 "total_cached_input_tokens": session.usage.cache_read_tokens,
-                "turns_used": session.usage.requests,
+                "turns_used": toolkit.tool_calls_used,
                 "tool_calls": adapter.tool_calls,
             },
-            error=session.error,
+            error="; ".join(session.diagnostics) or None,
             stop_reason=session.stop_reason,
+            stop_info=session.stop_info,
         )
 
 
@@ -404,36 +412,37 @@ class _HarnessToolkit(FunctionToolset):
     def _read_image(self, name: str, step: int) -> ToolReturn:
         """Resolve an image in the step store, returning artifact errors to the model."""
         capture = current_tool_call.get()
-        if capture is not None:
-            capture.start()
         try:
-            state = self.toolkit.state
-            record = state.get(step)
-            path = state.artifact_path(name, step=record.step_idx)
-            if name not in record.artifacts or not path.is_file():
-                raise FileNotFoundError(
-                    f"image artifact {name!r} is not available at step {step}"
-                )
-            if path.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
-                raise ValueError(f"artifact {name!r} is not an image")
-            metadata = {"artifact": name, "step": record.step_idx}
-            if self.no_images:
-                result = ToolReturn(
-                    return_value={
-                        **metadata,
-                        "notice": "Image omitted: --no-images is enabled.",
-                    }
-                )
-            else:
-                image = BinaryContent(
-                    data=state.load_bytes(name, step=record.step_idx),
-                    media_type=(
-                        "image/jpeg"
-                        if path.suffix.lower() in {".jpg", ".jpeg"}
-                        else "image/png"
-                    ),
-                )
-                result = ToolReturn(return_value=metadata, content=[image])
+            with self.toolkit.tool_operation(readonly=True):
+                if capture is not None:
+                    capture.start()
+                state = self.toolkit.state
+                record = state.get(step)
+                path = state.artifact_path(name, step=record.step_idx)
+                if name not in record.artifacts or not path.is_file():
+                    raise FileNotFoundError(
+                        f"image artifact {name!r} is not available at step {step}"
+                    )
+                if path.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+                    raise ValueError(f"artifact {name!r} is not an image")
+                metadata = {"artifact": name, "step": record.step_idx}
+                if self.no_images:
+                    result = ToolReturn(
+                        return_value={
+                            **metadata,
+                            "notice": "Image omitted: --no-images is enabled.",
+                        }
+                    )
+                else:
+                    image = BinaryContent(
+                        data=state.load_bytes(name, step=record.step_idx),
+                        media_type=(
+                            "image/jpeg"
+                            if path.suffix.lower() in {".jpg", ".jpeg"}
+                            else "image/png"
+                        ),
+                    )
+                    result = ToolReturn(return_value=metadata, content=[image])
         except Exception as exc:
             result = ToolReturn(return_value={"error": str(exc)})
         if capture is not None:
@@ -526,17 +535,18 @@ class _Session(AbstractCapability):
         self,
         toolkit: _HarnessToolkit,
         conversation_id: str,
-        max_turns: int,
         *,
         interactive: bool = False,
     ) -> None:
         self.toolkit = toolkit
         self.conversation_id = conversation_id
-        self.limits = UsageLimits(request_limit=max_turns)
+        self.limits = UsageLimits(request_limit=None)
         self.usage = RunUsage()
         self.interactive = interactive
-        self.error: str | None = None
-        self.stop_reason = "model_output"
+        self.diagnostics: list[str] = []
+        self.stop_info: dict[str, Any] | None = None
+        self.stop_reason = "stopped"
+        self._closing = False
         self.control: PlannerInteractionControl | None = None
         self.inbox: asyncio.Queue[DashboardMessage] = asyncio.Queue()
         self.enqueued: dict[str, DashboardMessage] = {}
@@ -545,39 +555,63 @@ class _Session(AbstractCapability):
         self.cancellation: CancellationToken | None = None
         self.completions = 0
 
+    def record_failure(self, exc: Exception, *, cleanup: bool = False) -> None:
+        """Keep independent diagnostics, including errors raised while stopping."""
+        if (
+            not cleanup
+            and isinstance(exc, UnexpectedModelBehavior)
+            and _is_response_truncation(exc)
+        ):
+            if self.stop_info is None:
+                self.stop_reason = "response_truncated"
+            diagnostic = f"planner response truncated (length): {exc}"
+        else:
+            self.stop_reason = "planner_error"
+            diagnostic = f"{type(exc).__name__}: {exc}"
+            self.stop_info = {
+                **(self.stop_info or {}),
+                "reason": "planner_error",
+                "category": "error",
+                "allow_new_session": False,
+            }
+            if cleanup:
+                self.stop_info["cleanup_complete"] = False
+        if diagnostic not in self.diagnostics:
+            self.diagnostics.append(diagnostic)
+
     async def wrap_run(
         self, ctx: RunContext, *, handler: WrapRunHandler
     ) -> AgentRunResult:
+        if self._closing:
+            raise asyncio.CancelledError
         if self.toolkit.finish_result is not None:
             raise UserError("The task has finished. Use /exit to close the session.")
         self.toolkit.toolkit.resume_calls()
         self.toolkit.stopping.clear()
+        self.stop_info = None
+        self.diagnostics.clear()
         if self.interactive and ctx.prompt:
             self.emit_user(ctx.prompt)
         try:
             result = await handler()
-            self.error = None
-            self.stop_reason = (
-                "finish" if self.toolkit.finish_result is not None else "model_output"
-            )
+            if not self._closing:
+                self.stop_reason = (
+                    "finish"
+                    if self.toolkit.finish_result is not None
+                    else "model_output"
+                )
             return result
-        except _RequestBudgetExhausted:
+        except ToolLimitExceeded:
             # The native CLI catches run exceptions before _solve can see them.
-            self.stop_reason = "request_limit"
-            self.error = None
+            if not self._closing:
+                self.stop_reason = "tool_limit"
             raise
         except RunCancelled:
-            self.stop_reason = "cancelled"
-            self.error = None
+            if not self._closing:
+                self.stop_reason = "cancelled"
             raise
         except Exception as exc:
-            self.stop_reason = "planner_error"
-            if isinstance(exc, UnexpectedModelBehavior) and _is_response_truncation(
-                exc
-            ):
-                self.error = f"planner response truncated (length): {exc}"
-            else:
-                self.error = f"{type(exc).__name__}: {exc}"
+            self.record_failure(exc, cleanup=self._closing)
             raise
         finally:
             # clai also keeps its own per-run usage for /usage. Observe it without
@@ -592,14 +626,11 @@ class _Session(AbstractCapability):
     async def before_model_request(
         self, ctx: RunContext, request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        try:
-            self.limits.check_before_request(self.usage + ctx.usage)
-        except UsageLimitExceeded:
-            # This limit only caps requests. Preserve other SDK/provider failures.
-            message = f"Request budget of {self.limits.request_limit} reached."
+        if self.toolkit.toolkit.tool_limit_reached:
+            message = "RPent tool-call budget exhausted."
             if self.interactive:
                 message += " Use /exit to close the session."
-            raise _RequestBudgetExhausted(message) from None
+            raise ToolLimitExceeded(message)
         if self.toolkit.capture is not None:
             self.toolkit.capture.before_request(ctx)
         return request_context
@@ -755,19 +786,29 @@ class _Session(AbstractCapability):
             ]
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
+                tasks.remove(task)
                 await task
         finally:
-            if self.control is not None:
-                self.control.end()
-            # Stop new physical work before cancelling the SDK task. Toolkit
-            # cancellation is cooperative, and must finish before solve returns.
+            self._closing = True
             self.toolkit.stopping.set()
             if self.cancellation is not None:
                 self.cancellation.cancel()
-            await cancel_and_wait(self.toolkit.cancel_active_and_wait)
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                if self.control is not None:
+                    self.control.end()
+            except Exception as exc:
+                self.record_failure(exc, cleanup=True)
+            try:
+                await cancel_and_wait(self.toolkit.cancel_active_and_wait)
+            except Exception as exc:
+                self.record_failure(exc, cleanup=True)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+                for outcome in outcomes:
+                    if isinstance(outcome, Exception):
+                        self.record_failure(outcome, cleanup=True)
 
     async def _run_conversation(self, agent: _ConversationAgent, prompt: str) -> None:
         """Run the SDK, then wait for Dashboard follow-ups in the same conversation."""
@@ -783,8 +824,8 @@ class _Session(AbstractCapability):
                     cancellation_token=self.cancellation,
                 )
             except RunCancelled:
-                self.stop_reason = "cancelled"
-                self.error = None
+                if not self._closing:
+                    self.stop_reason = "cancelled"
             finally:
                 self.cancellation = None
                 self.run_done.set()
@@ -792,9 +833,14 @@ class _Session(AbstractCapability):
                     for pending in self.enqueued.values():
                         self.control.message_discarded(pending.message_id)
                 self.enqueued.clear()
-            if self.toolkit.finish_result is not None or self.control is None:
+            if (
+                self._closing
+                or self.toolkit.finish_result is not None
+                or self.control is None
+            ):
                 return
-            if self.usage.requests >= self.limits.request_limit:
+            if self.toolkit.toolkit.tool_limit_reached:
+                self.stop_reason = "tool_limit"
                 return
             for _ in range(self.completions):
                 # run_done already released interrupt(); wait for its input

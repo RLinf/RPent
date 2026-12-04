@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from robots.robodojo import agent_support, robot_spec, tools
+from components.sim.robodojo import agent_support
+from robots.robodojo import robot_spec, tools
 from robots.robodojo.env_client import ExecutionSyncError
 from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
@@ -172,7 +173,14 @@ def test_cancellation_retains_acknowledged_progress(motion):
     assert result["episode_status"]["remaining_steps"] == 96
 
 
-def test_ambiguous_mutation_timeout_is_not_retried(motion):
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("release", {"arm": "right"}),
+        ("move_to", {"arm": "right", "xyz": [0.1, 0.2, 0.9]}),
+    ],
+)
+def test_ambiguous_mutation_timeout_is_not_retried(motion, name, arguments):
     env, primitive = motion
 
     def fail(**kwargs):
@@ -180,7 +188,9 @@ def test_ambiguous_mutation_timeout_is_not_retried(motion):
         raise TimeoutError("reply lost")
 
     env.step_joint_update = fail
-    result = primitive.release(arm="right").data
+    native = getattr(primitive, name)(**arguments)
+    result = native.data
+    assert native.execution_uncertain
     assert len(env.updates) == 1
     assert result["execution_uncertain"] and not result["completed"]
     assert result["executed_steps"] == 0 and result["error"] == "reply lost"
@@ -315,6 +325,34 @@ def toolkit_factory(tmp_path, monkeypatch):
     return create
 
 
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("release", {"arm": "right"}),
+        ("move_to", {"arm": "right", "xyz": [0.1, 0.2, 0.9]}),
+    ],
+)
+def test_ambiguous_mutation_preserves_toolkit_execution_provenance(
+    toolkit_factory, name, arguments
+):
+    env, toolkit = toolkit_factory()
+
+    def fail(**kwargs):
+        env.updates.append(kwargs)
+        raise TimeoutError("reply lost")
+
+    env.step_joint_update = fail
+    try:
+        result = toolkit.execute_tool(name, arguments)
+        assert result.execution_uncertain and result.is_error
+        native = result.data["log"]["result"]
+        assert native["execution_uncertain"] and not native["completed"]
+        assert native["executed_steps"] == 0 and native["error"] == "reply lost"
+        assert len(env.updates) == 1
+    finally:
+        toolkit.close()
+
+
 @pytest.mark.parametrize("mode", ["evaluation", "exploration"])
 def test_observations_and_motion_report_budget_at_capture_time(toolkit_factory, mode):
     env, toolkit = toolkit_factory(mode=mode)
@@ -417,7 +455,7 @@ def test_segmentation_failure_keeps_manual_localization_available(toolkit_factor
 
 
 def test_segmentation_no_mask_explains_manual_fallback(toolkit_factory):
-    from rpent.robots.components.sam3_client import Sam3Result
+    from components.models.sam3.client import Sam3Result
 
     _, toolkit = toolkit_factory(
         sam3=SimpleNamespace(
@@ -436,7 +474,7 @@ def test_segmentation_no_mask_explains_manual_fallback(toolkit_factory):
 
 
 def test_segmentation_reports_artifact_write_failure(toolkit_factory, monkeypatch):
-    from rpent.robots.components.sam3_client import Sam3Result
+    from components.models.sam3.client import Sam3Result
 
     _, toolkit = toolkit_factory(
         sam3=SimpleNamespace(
@@ -792,8 +830,8 @@ def test_exploration_memory_can_be_published_and_read_by_evaluation(
 def test_score_uses_native_cache_without_advancing_reward_state(
     make_agent, success, partial, expected
 ):
+    from components.sim.robodojo.env_facade import RoboDojoEnvFacade
     from robots.robodojo.env_client import RoboDojoEnvClient
-    from robots.robodojo.env_facade import RoboDojoEnvFacade
 
     checks = []
 

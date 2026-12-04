@@ -14,7 +14,7 @@
 
 """Generate a LeKiwi YAML by probing the serial bus and the cameras.
 
-Run on the robot's computer, with the ``lekiwi`` extra installed:
+Run on the robot's computer, with the ``robot-lekiwi`` component installed:
 
     python -m robots.lekiwi.detect --output /path/to/robot.yaml
 
