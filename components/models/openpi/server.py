@@ -192,9 +192,7 @@ def build_model_cfg(model_path: str, emb_cfg: dict) -> Any:
     # component guard keeps the failure actionable when the model starts
     # outside its profile, and leaves the module importable in an environment
     # that only holds Torch.
-    OmegaConf = require(
-        "infra-rlinf", "omegaconf", alternatives=("sim-robodojo",)
-    ).OmegaConf
+    OmegaConf = require("infra-rlinf", "omegaconf").OmegaConf
     return OmegaConf.create(cfg)
 
 
@@ -235,7 +233,6 @@ class Pi05VLAFacade(BaseVLAFacade):
         get_model = require(
             "infra-rlinf",
             "rlinf.models.embodiment.openpi",
-            alternatives=("sim-robodojo",),
         ).get_model
 
         self._torch = require("model-openpi", "torch")
