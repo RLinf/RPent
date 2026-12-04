@@ -26,7 +26,7 @@
      - ``read_text_file``、``write_text_file``、``list_dir``、``finish``
    * - **外部 MCP 工具**
      - 通过 ``--mcp-config`` 将第三方 Streamable HTTP MCP 服务接入 RPent。
-     - 功率计、充电底座、外部传感器等（见 :doc:`mcp`\ ）
+     - :ref:`画面解说的语音合成服务 <scene-narration>`、功率计、充电底座、外部传感器等（见 :doc:`mcp`\ ）
 
 动作原语会驱动机器人执行动作，并在执行后采集新的观测。感知工具、记忆工具以及默认模式下的外部 MCP 工具直接返回自身结果，不触发环境状态采集。``finish`` 用于结束规划器循环，任务是否成功仍以环境原生的成功判定或真机操作员判定为准。
 

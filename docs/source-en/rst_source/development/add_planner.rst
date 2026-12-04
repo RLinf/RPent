@@ -77,6 +77,40 @@ servers. See :doc:`architecture` for the interface, and
 :doc:`add_primitive` if you want to expose new tools to
 your custom planner.
 
+Background Narration
+--------------------
+
+With ``--subagent narrator``, the main planner can start a narrator on request.
+The API planner runs it in the background and stops it when the current run
+ends or is interrupted. It can launch the narrator in a later turn if the
+session can continue and ``finish`` has not ended the task. API trajectory
+recording captures the launch call and omits the narrator's own model requests
+and ``read_image`` calls.
+
+Claude Code and Codex each register a native role and import their SDK's session
+trace. The SDK handles cleanup when the session closes. Exit details follow each
+SDK's event format. During a run, the narrator is instructed to stop when an
+observation shows the episode has ended or a tool reports a closed session.
+
+The narrator reads the latest saved camera view, describes it, and waits for
+speech synthesis to finish before reading again. Model and synthesis latency
+determine the pace. A slow-changing scene can yield repeated descriptions,
+while several robot steps can pass between reads. To process each published
+step, handle ``StepRecordEvent`` in a Dashboard event sink and use the event's
+step index to load the matching images from its environment state.
+
+The main planner and narrator share one toolkit scheduler. Image reads can
+overlap other robot reads and must wait for active or queued exclusive actions.
+By default, external MCP tools such as speech synthesis run outside the robot
+read/write lock and skip observation capture. Setting ``sync_with_robot: true``
+makes the call exclusive and captures a new observation afterward.
+
+Both roles use the same cancellation and shutdown path for pending and active
+tool calls. The narrator has access only to observation and synthesis tools.
+Calls through that role are exempt from the main planner's RPent tool-call
+budget. The main planner can also call the registered synthesis tool directly,
+at a cost of one tool call. See :ref:`scene-narration` for setup and run limits.
+
 ACP CLI Adapters
 ----------------
 
