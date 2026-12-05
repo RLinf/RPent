@@ -14,7 +14,7 @@ PyRUA 模式不支持任务记忆、动作序列导出、``--explore`` 和 ``--p
 配置沙箱
 --------
 
-PyRUA 在运行 RPent 的机器上用 ``nono`` 沙箱隔离 Python 代码，禁止其访问宿主机文件和网络；宿主机需启用了 Landlock 和 seccomp。
+PyRUA 在运行 RPent 的机器上用 ``nono`` 沙箱隔离 Python 代码，禁止其访问宿主机文件和网络；宿主机需启用 Landlock 和 seccomp。
 
 在 x86-64 Ubuntu 上，按以下命令将 ``nono`` 安装到用户目录并验证版本：
 
