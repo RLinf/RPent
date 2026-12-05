@@ -18,6 +18,8 @@ Choose a platform for installation and usage instructions.
      - Bimanual manipulation and RoboTwin C2R experiments.
    * - :doc:`robodojo`
      - Dual-arm ARX-X5 manipulation in Isaac Sim, with VPP2 and Awomo05 policies.
+   * - BEHAVIOR-1K
+     - R1Pro household tasks. The BEHAVIOR integration uses a fork of `RLinf <https://github.com/RLinf/RLinf>`_ that supports resets by instance ID and scene queries.
    * - :doc:`robolab`
      - DROID manipulation tasks with Isaac Lab and Pi0.5.
    * - :doc:`efe`
