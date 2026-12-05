@@ -11,8 +11,8 @@ Integration Guidelines
 - **Reuse RPent abstractions.** Prefer existing Env, VLA, runtime, and memory
   components such as ``BaseEnvClient``, ``BaseEnvFacade``,
   ``BaseVLAClient``, ``BaseVLAFacade``, and ``MemoryManager``.
-- **Prefer RLinf Env or VLA implementations.** If RLinf already supports the
-  required Env or VLA, keep RPent as a thin adapter where possible.
+- **Prefer RLinf Env, VLA, or WAM implementations.** If RLinf already supports
+  the required component, keep RPent as a thin adapter where possible.
 - **Stay consistent with existing robot integrations where possible.**
   Follow the existing ``RobotSpec``, Prompt, Toolkit, and runtime patterns
   instead of introducing a new shared mechanism for one robot.
@@ -179,12 +179,15 @@ and calls these two functions:
        config: RunConfig,
    ):
        from robots.myrobot.toolkit import MyRobotToolkit
+       memory = None
+       if config.use_memory:
+           memory = MemoryManager(
+               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
+           )
        return MyRobotToolkit(
            runtime_kwargs=runtime_kwargs,
            dashboard_events=dashboard_events,
-           memory=MemoryManager(
-               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
-           ),
+           memory=memory,
        )
 
    def _add_cli_args(parser, use_dashboard) -> None:
@@ -402,10 +405,10 @@ filenames rather than maintaining a parallel observation index.
 
 **Toolkit class** — subclass ``rpent.tools.toolkit.Toolkit``:
 
-- forward the required ``memory`` (a :class:`~rpent.memory.MemoryManager`) and ``state`` to
-  ``super().__init__(...)``. Configure ``memory_access`` and
-  ``inbox_cell_tag`` on the ``MemoryManager``; eval uses read-only access by
-  default.
+- Pass ``memory`` (``MemoryManager | None``) and ``state`` to
+  ``super().__init__(...)``. Construct the manager when ``config.use_memory``
+  is true. Configure ``memory_access`` and ``inbox_cell_tag`` on the manager.
+  Eval uses read-only memory by default.
 - build the primitives in ``__init__`` through a custom initialization
   helper (named ``init_primitives`` in LIBERO; it calls
   ``EnvState.reset()``, constructs the primitives, and dumps step 0),
@@ -431,12 +434,15 @@ restrict a server to specific tools or force ``sync_with_robot=True``, call
 .. code-block:: python
 
    def get_toolkit(*, runtime_kwargs, dashboard_events, config):
+       memory = None
+       if config.use_memory:
+           memory = MemoryManager(
+               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
+           )
        toolkit = MyRobotToolkit(
            runtime_kwargs=runtime_kwargs,
            dashboard_events=dashboard_events,
-           memory=MemoryManager(
-               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
-           ),
+           memory=memory,
        )
        if any(server.name == "dock" for server in config.mcp_servers):
            toolkit.add_mcp_tools(
@@ -600,6 +606,30 @@ and operator decisions, see :doc:`../simulators/libero`.
 Register the callback as ``RobotSpec(..., finalize_run=_finalize_run)``. Keep
 benchmark manifests, robot-specific runtime fields, and aggregation logic in
 the robot package.
+
+Add PyRUA Support (Optional)
+----------------------------
+
+The robot's existing tools work with ``--policy-mode code``. Set
+``PromptBundle.code_system`` to give the planner robot-specific instructions
+in PyRUA Mode.
+
+Separately, add support for ``--no-am`` if the robot can execute control
+commands and return observations without an action model.
+
+1. Set ``RobotSpec.supports_no_am=True``.
+2. Use ``rpent.components.models.backends.select_optional_am`` to resolve
+   the model configuration. Add ``"role": "action_model"`` to the model entry in
+   ``runtime_components`` in ``resolve_dashboard``. In the runtime hook, call
+   ``rpent.robots.runtime.select_runtime_components`` to select services.
+3. When constructing the robot's ``Toolkit`` (via ``super().__init__``), pass
+   ``action_model_available`` to indicate whether the run connected to an action
+   model. Mark tools that require the model with ``@tool(requires_action_model=True)``
+   so ``Toolkit`` hides them automatically when no action model is connected.
+
+Follow :doc:`../guides/pyrua` to run with ``--policy-mode code --no-am``.
+Verify that RPent skips model startup and that native controls and
+observations work. See ``robots/libero/`` and ``robots/robodojo/`` for examples.
 
 .. _add-robot-testing:
 

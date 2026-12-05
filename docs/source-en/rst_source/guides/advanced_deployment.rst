@@ -15,6 +15,8 @@ Dashboard Sessions do not support ``--env-endpoint`` because every TaskRun
 uses a fresh environment service. ``--am-endpoint`` and ``--sam3-endpoint``
 remain available in Dashboard mode.
 
+.. _remote-libero-environment:
+
 LIBERO Environment Service
 --------------------------
 
@@ -220,3 +222,36 @@ In a local terminal, forward the port, replacing ``USER@HOST`` with the server l
    ssh -N -L 8000:127.0.0.1:8000 USER@HOST
 
 Open ``http://127.0.0.1:8000`` in your local browser. Keep the SSH connection and server-side RPent process running; see :doc:`dashboard` for task controls.
+
+Run PyRUA with Remote Services
+------------------------------
+
+PyRUA runs Python cells on the RPent host. Set up the
+:ref:`PyRUA sandbox <pyrua-sandbox>` on that host and add
+``--policy-mode code`` to the client command in *Connect RPent* or to the
+Dashboard launch command above. In Dashboard mode, PyRUA still uses a local
+environment service (only ``--am-endpoint`` and ``--sam3-endpoint`` can be
+remote); use the CLI for a remote ``--env-endpoint``.
+
+To skip the action model, download the standard assets on the environment
+host with ``libero-download-assets --skip-existing``. Start the
+:ref:`remote-libero-environment` with ``LIBERO_TYPE=standard`` and
+``--suite libero_object --task 0 --seed 0 --max-episode-steps 10000``. On
+the client, match the suite, task, seed, and max episode steps, set
+``--libero-type standard``, pass ``--policy-mode code --no-am``, and omit
+``--am-endpoint``.
+
+Perception still uses SAM3. Keep ``--sam3-endpoint`` to reuse the remote
+service, or :ref:`configure SAM3 <libero-sam3>` on the RPent host.
+
+Example client command using remote environment and SAM3 services:
+
+.. code-block:: bash
+
+   rpent --robot libero --libero-type standard \
+     --suite libero_object --task 0 --seed 0 \
+     --max-episode-steps 10000 \
+     --env-endpoint http://ENV_HOST:ENV_PORT \
+     --sam3-endpoint http://SAM3_HOST:SAM3_PORT \
+     --planner codex --reasoning-effort low \
+     --policy-mode code --no-am

@@ -447,14 +447,14 @@ def test_dashboard_checks_each_task_before_starting_its_env(
 ):
     from robots.robocasa import robot_spec
     from rpent.cli import dashboard as dashboard_cli
+    from rpent.cli.main import _build_argparser
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.dashboard.state import ClaimedTask
 
     root = make_corpus(tmp_path / "robocasa")
-    args = _args(tmp_path, memory_dir=root)
+    args = _build_argparser().parse_args([])
+    vars(args).update(vars(_args(tmp_path, memory_dir=root)))
     args.task_name = None  # The shared VLA starts before /rpent-task.
-    args.verbose = False
-    args.explore = False
     spec = robot_spec.get_robot_spec()
     spawn = Mock(return_value=(None, object()))
     shared = {"vla_client": object()}

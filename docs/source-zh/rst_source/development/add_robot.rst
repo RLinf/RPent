@@ -7,7 +7,7 @@
 --------
 
 - **复用 RPent 公共抽象。** Env、VLA、运行时和 Memory 优先复用已有组件，例如 ``BaseEnvClient``、``BaseEnvFacade``、``BaseVLAClient``、 ``BaseVLAFacade`` 和 ``MemoryManager``。
-- **优先复用 RLinf 的 Env 或 VLA。** 如果 RLinf 已有对应实现，RPent 尽量只增加必要的适配层。
+- **优先复用 RLinf 的 Env、VLA 或 WAM。** 如果 RLinf 已有对应实现，RPent 尽量只增加必要的适配层。
 - **尽量和现有机器人接入方式保持一致。** ``RobotSpec``、Prompt、Toolkit 和运行时尽量参考已有实现，不为单个机器人引入新的公共机制。
 - **无法复用时说明原因。** 如果 RPent 或 RLinf 已有相关 Env / VLA 但无法复用，请在 PR 描述中说明或提交 issue，帮助改进现有抽象。
 
@@ -137,12 +137,15 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
        config: RunConfig,
    ):
        from robots.myrobot.toolkit import MyRobotToolkit
+       memory = None
+       if config.use_memory:
+           memory = MemoryManager(
+               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
+           )
        return MyRobotToolkit(
            runtime_kwargs=runtime_kwargs,
            dashboard_events=dashboard_events,
-           memory=MemoryManager(
-               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
-           ),
+           memory=memory,
        )
 
    def _add_cli_args(parser, use_dashboard) -> None:
@@ -293,9 +296,7 @@ toolkit 模块通常包含四部分：
 
 **Toolkit 类** 继承 ``rpent.tools.toolkit.Toolkit``：
 
-- 在 ``super().__init__(...)`` 中传入 ``memory`` （一个
-  必需的 :class:`~rpent.memory.MemoryManager`）和 ``state``。``memory_access`` 和
-  ``inbox_cell_tag`` 在构造 ``MemoryManager`` 时配置；eval 默认只读。
+- 在 ``super().__init__(...)`` 中传入 ``memory``\ （``MemoryManager | None``）和 ``state``。仅在 ``config.use_memory`` 为真时构造 ``MemoryManager``，构造时设置 ``memory_access`` 和 ``inbox_cell_tag``。评测默认以只读方式访问记忆。
 - 在 ``__init__`` 中通过自定义的初始化辅助方法构建 primitives（LIBERO 中的方法名为 ``init_primitives``；它会调用 ``EnvState.reset()``、构造原语并 dump 第 0 步）,
 - 用 ``self.add_tools(iter_tools(self._primitives))`` 或 ``self.add_tool(definition)`` 注册绑定后的工具；通过 ``definition.with_handler(...)`` 绑定内部资源或执行检查，由 Toolkit 采集动作后的状态；
 - 重写 ``close()``，通过 ``EnvState`` 保存 agent 侧剩余工件（例如 ``state.save("episode.mp4", frames, step=None)``）。
@@ -310,12 +311,15 @@ toolkit 模块通常包含四部分：
 .. code-block:: python
 
    def get_toolkit(*, runtime_kwargs, dashboard_events, config):
+       memory = None
+       if config.use_memory:
+           memory = MemoryManager(
+               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
+           )
        toolkit = MyRobotToolkit(
            runtime_kwargs=runtime_kwargs,
            dashboard_events=dashboard_events,
-           memory=MemoryManager(
-               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
-           ),
+           memory=memory,
        )
        if any(server.name == "dock" for server in config.mcp_servers):
            toolkit.add_mcp_tools(
@@ -414,6 +418,19 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
        )
 
 用 ``RobotSpec(..., finalize_run=_finalize_run)`` 注册回调。评测清单、机器人专用字段和汇总逻辑都放在机器人的包里。
+
+接入 PyRUA（可选）
+-------------------
+
+用 ``--policy-mode code`` 即可在 PyRUA 中调用机器人已有的工具。设置 ``PromptBundle.code_system`` 可为规划器提供机器人专用提示词。
+
+机器人无需动作模型也能执行控制指令并返回观测时，可单独添加 ``--no-am`` 支持。
+
+1. 设置 ``RobotSpec.supports_no_am=True``。
+2. 用 ``rpent.components.models.backends.select_optional_am`` 解析动作模型配置。在 ``resolve_dashboard`` 返回的 ``runtime_components`` 中为模型条目添加 ``"role": "action_model"``\ 。在运行时钩子中调用 ``rpent.robots.runtime.select_runtime_components`` 筛选服务。
+3. 构造机器人的 ``Toolkit``\ （调用 ``super().__init__``\ ）时，传入 ``action_model_available`` 指明本次运行是否连接了动作模型。用 ``@tool(requires_action_model=True)`` 标记依赖动作模型的工具，未连接动作模型时 ``Toolkit`` 会自动隐藏这些工具。
+
+参照 :doc:`../guides/pyrua`\ ，用 ``--policy-mode code --no-am`` 运行任务。确认 RPent 跳过动作模型启动，原生控制和观测仍可用。参考实现见 ``robots/libero/`` 和 ``robots/robodojo/``\ 。
 
 .. _add-robot-testing:
 

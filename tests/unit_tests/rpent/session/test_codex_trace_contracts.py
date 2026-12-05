@@ -36,7 +36,7 @@ def native_trace(tmp_path):
     return make_trace(tmp_path / "native" / "bundle")
 
 
-def make_trace(root):
+def make_trace(root, *, schema_version=1):
     payload_ids = count(1)
     (root / "payloads").mkdir(parents=True)
     sequence = 0
@@ -73,7 +73,7 @@ def make_trace(root):
                 **data,
             }
         row = {
-            "schema_version": 1,
+            "schema_version": schema_version,
             "seq": sequence,
             "wall_time_unix_ms": 1000 * sequence,
             "rollout_id": "rollout-1",
@@ -108,7 +108,13 @@ def record_inference(
     )
 
 
-def test_import_links_executed_mcp_calls_in_model_order(state, native_trace):
+@pytest.mark.parametrize("schema_version", [1, 3])
+def test_import_links_executed_mcp_calls_in_model_order(
+    state, tmp_path, schema_version
+):
+    native_trace = make_trace(
+        tmp_path / "native" / "bundle", schema_version=schema_version
+    )
     root, _, event = native_trace
     tools = {}
     for name in ("right", "left"):
