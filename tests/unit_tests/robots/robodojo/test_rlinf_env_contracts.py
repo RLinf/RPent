@@ -14,8 +14,9 @@
 
 """Agent-only observation, policy shape and CLI configuration contracts."""
 
+import sys
 from copy import deepcopy
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
@@ -74,6 +75,105 @@ def test_server_arguments_reach_runtime_config():
         env_server.build_config(
             env_server.build_parser().parse_args(["--num-envs", "2"])
         )
+
+
+def _install_fake_bridge(monkeypatch, *, fail_on: str | None = None):
+    events: list[tuple] = []
+    instances: list[object] = []
+
+    class FakeSeedManager:
+        def __init__(self) -> None:
+            self.config: dict[str, object] = {}
+
+        def init_eval(self) -> None:
+            events.append(("init_eval", dict(self.config)))
+            if fail_on == "init_eval":
+                raise RuntimeError("init_eval boom")
+
+    class FakeVectorEnv:
+        def __init__(self, *, task_config, n_envs, env_seeds) -> None:
+            self.task_config = task_config
+            self.n_envs = n_envs
+            self.env_seeds = env_seeds
+            self.seed_manager = FakeSeedManager()
+            self.envs = [
+                SimpleNamespace(env=SimpleNamespace(seed_manager=self.seed_manager))
+            ]
+            self.closed_calls: list[bool] = []
+            events.append(("init", dict(task_config), n_envs, list(env_seeds)))
+            instances.append(self)
+
+        def reset(self, env_idx=None, *, env_seeds) -> None:
+            events.append(("reset", env_idx, list(env_seeds)))
+            if fail_on == "reset":
+                raise RuntimeError("reset boom")
+
+        def get_obs(self) -> list[dict]:
+            return [
+                {
+                    "full_image": np.zeros((2, 2, 3), dtype=np.uint8),
+                    "state": np.zeros(14, dtype=np.float32),
+                    "instruction": "test",
+                }
+            ]
+
+        def close(self, clear_cache: bool = True) -> None:
+            self.closed_calls.append(clear_cache)
+            events.append(("close", clear_cache))
+
+    pkg = ModuleType("robodojo_runtime")
+    bridge = ModuleType("robodojo_runtime.bridge")
+    bridge.VectorEnv = FakeVectorEnv
+    pkg.bridge = bridge
+    monkeypatch.delenv("ROBODOJO_ASSETS_ROOT", raising=False)
+    monkeypatch.setitem(sys.modules, "robodojo_runtime", pkg)
+    monkeypatch.setitem(sys.modules, "robodojo_runtime.bridge", bridge)
+    return events, instances
+
+
+def test_agent_env_init_wires_vector_env_and_seed_manager(agent_module, monkeypatch):
+    events, instances = _install_fake_bridge(monkeypatch)
+    args = env_server.build_parser().parse_args(
+        ["--task", "fill_pen_holder", "--layout", "8", "--seed", "3"]
+    )
+    cfg = env_server.build_config(args)
+
+    env = agent_module.RoboDojoAgentEnv(
+        cfg,
+        meta={"task": args.task, "layout": args.layout, "seed": args.seed},
+    )
+
+    assert len(instances) == 1
+    venv = instances[0]
+    expected_task_config = dict(cfg.task_config)
+    assert venv.task_config == expected_task_config
+    assert events == [
+        ("init", expected_task_config, 1, [8]),
+        ("init_eval", {"seed": 3}),
+        ("reset", None, [8]),
+    ]
+    assert env._fresh_reset is True
+    assert env._closed is False
+
+    env.close()
+    assert env._closed is True
+    assert venv.closed_calls == [True]
+
+
+@pytest.mark.parametrize("fail_on", ["init_eval", "reset"])
+def test_agent_env_init_closes_on_setup_failure(agent_module, monkeypatch, fail_on):
+    events, instances = _install_fake_bridge(monkeypatch, fail_on=fail_on)
+    cfg = env_server.build_config(env_server.build_parser().parse_args([]))
+
+    with pytest.raises(RuntimeError, match=f"{fail_on} boom"):
+        agent_module.RoboDojoAgentEnv(
+            cfg,
+            meta={"task": "put_bottles_into_dustbin", "layout": 2, "seed": 5},
+        )
+
+    assert len(instances) == 1
+    assert instances[0].closed_calls == [True]
+    assert events[-1] == ("close", True)
 
 
 def test_policy_vectors_map_to_native_keys(agent_module):
@@ -577,7 +677,7 @@ def test_reset_episode_elides_only_initial_constructor_reset(make_agent, make_na
         fresh_reset=True,
     )
     resets: list[list[int]] = []
-    agent.venv.reset = lambda *, env_seeds: resets.append(list(env_seeds))
+    agent.venv.reset = lambda env_idx=None, *, env_seeds: resets.append(list(env_seeds))
     agent.get_native_obs = lambda: {"step": native.take_action_cnt[0]}
 
     # First step-0 reset after __init__ elides the redundant simulator reset.

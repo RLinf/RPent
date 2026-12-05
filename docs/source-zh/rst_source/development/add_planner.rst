@@ -36,6 +36,8 @@
                messages=messages,
                stats=stats,
                error=error,
+               stop_reason=stop_reason,
+               stop_info=stop_info,
            )
 
 任何规划器都必须：
@@ -44,7 +46,16 @@
 2. 从 ``toolkit.list_tools()`` 取得工具的 ``name``、``description`` 和 ``input_schema``，并通过 ``toolkit.execute_tool(name, arguments)`` 执行工具。
 3. 将 ``ToolResult.to_text()`` 的文本和 ``ToolResult.images`` 中的 PNG 字节转换成模型 SDK 所需的格式。
 4. 识别 ``ToolResult.data.get("_finish")``，并按 ``max_turns`` 等限制终止循环。
-5. 返回包含结束状态、消息、统计信息和可选错误的 ``PlannerResult``。
+5. 用 ``PlannerResult`` 返回结束状态、消息、用量统计和错误信息。
+
+规划器用 ``finish`` 请求结束运行。用 ``stop_reason`` 说明规划器为何停下，任务成败由环境判定。
+
+探索模式（``--explore``）会沿用同一个环境。如果上一个会话的动作还在执行，新会话可能重复同一个动作，也可能根据过时的观测做决定。取消或出错后，只有 ``stop_info`` 中以下四项均为 ``True``，才能开启下一次会话。
+
+- 每个动作的结果都已确认（``execution_certain``）。
+- 所有工具结果都已送达（``result_delivery_complete``）。
+- 上一个会话已完成清理（``cleanup_complete``）。
+- 规划器允许开启新会话（``allow_new_session``）。
 
 由于 RPent 的工具定义和提示词渲染流程保持不变，新增规划器无需修改工具或环境服务。接口参见 :doc:`architecture`；添加工具见 :doc:`add_primitive`。
 
