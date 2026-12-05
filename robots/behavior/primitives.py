@@ -352,11 +352,27 @@ class BehaviorPrimitives:
         ].astype(np.float32)
 
     @tool
-    def vla_act(self) -> ToolResult:
-        """Run one whole-body block of the original task policy. Either hand can move. Inspect both wrists before resuming."""
+    def vla_act(
+        self, instruction: Annotated[str, Field(pattern=r"\S")] | None = None
+    ) -> ToolResult:
+        """Predict and execute one whole-body block. Either hand can move.
+
+        Args:
+            instruction: Subtask for this block. Omit or pass null for the environment task.
+        """
         if error := self._action_error():
             return error
-        return self._execute(self.model.predict(self.env.last_obs))
+        obs = self.env.last_obs
+        if instruction is not None:
+            obs = {**obs, "task_descriptions": [instruction]}
+        try:
+            actions = self.model.predict(obs)
+        except Exception as exc:
+            result = _block_error("vla_prediction_failed", str(exc))
+        else:
+            result = self._execute(actions)
+        result.data["instruction"] = obs["task_descriptions"][0]
+        return result
 
     @tool
     def move_to(

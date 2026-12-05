@@ -144,8 +144,9 @@ def radio_frame():
     }
 
 
+@pytest.mark.parametrize("vla_args", [{}, {"instruction": "Pick up the radio."}])
 def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
-    tmp_path, monkeypatch, radio_frame
+    tmp_path, monkeypatch, radio_frame, vla_args
 ):
     """Use the registered tool with one action route and the shared step store."""
     monkeypatch.setattr("rpent.utils.logging._output_dir", tmp_path / "run")
@@ -243,7 +244,13 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
         {**obs, "main_images": image + 1},
         {**scene, "scene_step": 1},
     )
-    result = toolkit.execute_tool("vla_act", {})
+    assert toolkit.execute_tool("vla_act", {"instruction": "   "}).is_error
+    model_rpc.call.assert_not_called()
+    native_language = env.last_obs["task_descriptions"][0]
+    instruction = vla_args.get("instruction", native_language)
+    result = toolkit.execute_tool("vla_act", vla_args)
+    assert result.data["instruction"] == instruction
+    assert result.data["task_language"] == native_language
     assert not result.is_error and result.data["episode_length"] == 1
     assert result.data["requested_actions"] == 3
     assert result.data["executed_actions"] == 2
@@ -255,12 +262,15 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     wire = model_rpc.call.call_args.kwargs["args"][0]
     assert set(wire) == set(obs)
     for key in obs:
-        np.testing.assert_array_equal(wire[key], obs[key])
+        np.testing.assert_array_equal(
+            wire[key], [instruction] if key == "task_descriptions" else obs[key]
+        )
     np.testing.assert_array_equal(
         native.chunk_step.call_args.args[0], model_rpc.call.return_value
     )
     record = toolkit.state.get(3)
-    assert record.command == {"action": "vla_act"}
+    assert record.command == {"action": "vla_act", **vla_args}
+    assert record.result["instruction"] == instruction
     assert result.data["log"] == {
         "command": record.command,
         "result": record.result,
@@ -307,6 +317,7 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     env.reset()
     native.chunk_step = Mock(side_effect=TimeoutError("lost acknowledgement"))
     unknown = toolkit.execute_tool("vla_act", {})
+    assert unknown.data["instruction"] == native_language
     assert unknown.execution_uncertain and unknown.data["executed_actions"] is None
     stopped = toolkit.execute_tool("finish", finish_args)
     assert stopped.data["_finish"] and stopped.data["status"] == "error"

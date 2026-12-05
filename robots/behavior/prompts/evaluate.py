@@ -25,7 +25,9 @@ CONTROL = (
 )
 
 VLA_APPROACH = (
-    "vla_act() gives the task policy control of the base, torso and both hands for one block. "
+    "vla_act controls the base, torso and both hands for one block. Pass instruction for the "
+    "current unfinished skill using the target and action in task memory. Omit it for the original task. "
+    "Keep the same objective until the latest observation confirms the intended change. "
     "Check the hand-to-target gap or intended state change "
     "before repeating a block. If the target tips or slides, query it again before contact."
 )
