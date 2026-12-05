@@ -32,7 +32,9 @@ VLA_APPROACH = (
 
 NAVIGATION = (
     "For a target outside arm reach, call navigate_to with its bound object_name and optional "
-    "part_name. Reached confirms the base XY. Query the same instance again. Check the "
+    "part_name. To face the target first, set face_target=true to turn in place. Check the latest "
+    "head image after turning; geometric in-frame alone cannot confirm visibility. With face_target=false, "
+    "reached confirms the base XY. Query the same instance again. Check the "
     "target or part against the measured hand pose, clearance and any grasp candidates "
     "before choosing an arm motion. On partial, inspect progress. On blocked, inspect the "
     "named obstacle and wait for a clear path before using that corridor again. Never drive "

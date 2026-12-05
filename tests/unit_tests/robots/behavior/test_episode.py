@@ -691,6 +691,67 @@ def test_named_navigation_world_stance_and_receipts(stop, blocks, env):
         env.chunk_step.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("direction", "outcome"),
+    [(1, "aligned"), (-1, "aligned"), (1, "stalled"), (-1, "truncated")],
+)
+def test_navigate_turns_in_place_to_face_target(env, direction, outcome):
+    obs, scene = env.get_scene_state()
+    torso_yaw = 0.38
+    obs["states"][0, 56] = torso_yaw
+    aligned_yaw = 0.8
+    yaw = aligned_yaw - direction * 0.64
+
+    def observe():
+        bearing = aligned_yaw + torso_yaw - yaw
+        scene["objects"]["radio_0"]["pose"] = [
+            3 * np.cos(bearing),
+            3 * np.sin(bearing),
+            0.7,
+            0,
+            0,
+            0,
+            1,
+        ]
+        scene["base_pose_world"] = [1, 2, 0, 0, 0, np.sin(yaw / 2), np.cos(yaw / 2)]
+        scene["scene_step"] = env.chunk_step.call_count
+        return obs, scene
+
+    def step(actions):
+        nonlocal yaw
+        assert np.all(actions[:, :2] == 0)
+        turns = actions[:, 2]
+        assert np.any(direction * turns > 0) and np.all(direction * turns >= 0)
+        assert np.allclose(
+            actions[:, 3:],
+            np.r_[obs["states"][0, 53:57], np.zeros(7), -0.75, np.zeros(7), 0.5],
+        )
+        if outcome == "aligned":
+            yaw = aligned_yaw
+        env.truncated = outcome == "truncated"
+        return (
+            obs,
+            0,
+            False,
+            env.truncated,
+            {"executed_actions": 1 if env.truncated else len(actions)},
+        )
+
+    env.get_scene_state.side_effect, env.chunk_step.side_effect = observe, step
+    face = BehaviorPrimitives(env, Mock(), Mock()).navigate_to
+    data = face(object_name="radio_0", face_target=True).data
+    env.chunk_step.assert_called_once()
+    requested = len(env.chunk_step.call_args.args[0])
+    assert data["requested_actions"] == requested
+    assert data["executed_actions"] == (1 if outcome == "truncated" else requested)
+    assert data["reached"] is (outcome == "aligned")
+    if outcome == "aligned":
+        assert abs(data["heading_error_deg"]) <= 6
+        again = face(object_name="radio_0", face_target=True).data
+        assert again["reached"] and again["executed_actions"] == 0
+        env.chunk_step.assert_called_once()
+
+
 def test_unknown_execution_is_never_replayed(tmp_path):
     env = Mock()
     env.reset.return_value = ({}, {})

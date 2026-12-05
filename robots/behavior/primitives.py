@@ -119,22 +119,54 @@ def solve_tcp_ik(
         return None, residual if np.isfinite(residual) else None
 
 
-def _ik_recovery(state, arm, base, target, desired, current):
-    """Diagnose a failed R1Pro pose at the same measured base and torso state."""
+def _torso_pose_world(state, base):
+    """World pose of torso_link4, shared by the shoulders and head camera."""
     # The R1Pro URDF torso pitches about +Y, +Y, -Y, then yaws about +Z.
     q1, q2, q3, yaw = state[53:57]
     pitch = q1 + q2 - q3
-    shoulder = np.array([-0.079032, 0.00000035, 0.34265])
+    origin = np.array([-0.079032, 0.00000035, 0.34265])
     for angle, length in ((q1, 0.4), (q1 + q2, 0.3), (pitch, 0.09962)):
-        shoulder += length * np.array([np.sin(angle), 0.0, np.cos(angle)])
+        origin += length * np.array([np.sin(angle), 0.0, np.cos(angle)])
+    rotation = Rotation.from_quat(base[3:])
+    return base[:3] + rotation.apply(origin), rotation * Rotation.from_euler(
+        "YZ", [pitch, yaw]
+    )
+
+
+def _head_target_view(state, base, target):
+    """Return signed horizontal bearing and frustum membership for the R1Pro head RGB."""
+    origin, torso = _torso_pose_world(state, base)
+    # URDF zed_link mount, then the USD head sensor's offset and optical frame.
+    zed = Rotation.from_euler("xyz", [-1.9199, 0.0, -1.5708])
+    origin += torso.apply(
+        np.array([0.065511, 0.060003, 0.47598]) + zed.apply([0.06, 0, 0.01])
+    )
+    camera = torso * zed * Rotation.from_euler("x", np.pi)
+    delta = target - origin
+    forward = camera.apply([0.0, 0.0, -1.0])
+    if (
+        not np.isfinite(delta).all()
+        or min(np.linalg.norm(delta[:2]), np.linalg.norm(forward[:2])) < 1e-6
+    ):
+        raise ValueError("Head or target has no finite horizontal bearing.")
+    error = np.arctan2(
+        forward[0] * delta[1] - forward[1] * delta[0], forward[:2] @ delta[:2]
+    )
+    x, y, z = camera.inv().apply(delta)
+    # The 720 x 720 head RGB has focal length 306 px on both axes.
+    return error, bool(z < 0 and 306 * max(abs(x), abs(y)) <= -360 * z)
+
+
+def _ik_recovery(state, arm, base, target, desired, current):
+    """Diagnose a failed R1Pro pose at the same measured base and torso state."""
+    origin, torso = _torso_pose_world(state, base)
     # Offset to the intersection of the three shoulder axes in torso_link4.
     mount = (
         (-0.00048618, 0.251999, 0.30302)
         if arm == "left"
         else (-0.00048706, -0.252001, 0.30302)
     )
-    shoulder += Rotation.from_euler("YZ", [pitch, yaw]).apply(mount)
-    shoulder_world = base[:3] + Rotation.from_quat(base[3:]).apply(shoulder)
+    shoulder_world = origin + torso.apply(mount)
     delta = np.asarray(target) - shoulder_world
     distance = np.linalg.norm(delta)
     # Shoulder-elbow and elbow-wrist lengths; the TCP extends along local +Z.
@@ -466,29 +498,36 @@ class BehaviorPrimitives:
 
     @tool
     def navigate_to(
-        self, *, object_name: str, part_name: str | None = None
+        self,
+        *,
+        object_name: str,
+        part_name: str | None = None,
+        face_target: bool = False,
     ) -> ToolResult:
-        """Approach a bound task instance on a clear straight path, with arms held.
+        """Approach a bound instance, or turn in place to face it with the head camera.
 
         Supply the exact instance from view_env_state and optionally its named part.
         The tool chooses a world-frame standoff and converts each short drive into
         the current base frame. Read status, blocking_objects and final_dist_m
         (remaining metres to the stance). moved_xy_m uses the starting base axes.
-        target_distance_m is horizontal. Reached describes only the base position.
+        In approach mode reached confirms base XY. In face mode heading_error_deg
+        is positive to the left and reached means within 6 degrees horizontally.
+        head_target_in_frame is geometric. Check the head RGB for occlusion.
         A blocked route needs a new observation. Null executed_actions is unknown.
 
         Args:
             object_name: Bound task object instance name.
             part_name: Optional exact part key on this instance, such as toggle_marker.
+            face_target: Turn in place with arms and torso held, without approaching.
         """
         if error := self._action_error(require_proprio=True):
             return error
         receipts, measured = [], {}
-        previous_dist = np.inf
+        previous_remaining = np.inf
         result = ToolResult()
         for block in range(13):
             try:
-                _, scene = self.env.get_scene_state()
+                obs, scene = self.env.get_scene_state()
                 if not any(
                     b["object_name"] == object_name and b["status"] == "bound"
                     for b in scene["task_objects"]
@@ -509,6 +548,10 @@ class BehaviorPrimitives:
                         "Expected finite world poses for the base and target."
                     )
                 names, boxes = _navigation_boxes(scene, base[2])
+                if face_target:
+                    heading, in_frame = _head_target_view(
+                        obs["states"][0], base, target
+                    )
             except Exception as exc:
                 result = _block_error("navigation_state_unavailable", str(exc))
                 break
@@ -518,10 +561,22 @@ class BehaviorPrimitives:
                 start = xy.copy()
                 start_rotation = rotation
                 initial_target = target
-                stance = _approach_stance(xy, target[:2], boxes)
+                stance = (
+                    start if face_target else _approach_stance(xy, target[:2], boxes)
+                )
             moved = start_rotation.inv().apply(np.r_[xy - start, 0.0])[:2]
             distance = float(np.linalg.norm(stance - xy))
-            hits = _corridor_hits(xy, stance, boxes)
+            if face_target:
+                nearest = np.clip(xy, boxes[:, 0], boxes[:, 1])
+                hits = np.linalg.norm(nearest - xy, axis=1) <= _BASE_CLEARANCE_M
+                remaining, tolerance, min_progress = (
+                    abs(heading),
+                    np.deg2rad(6),
+                    np.deg2rad(0.5),
+                )
+            else:
+                hits = _corridor_hits(xy, stance, boxes)
+                remaining, tolerance, min_progress = distance, 0.035, 0.003
             measured = {
                 "scene_step": scene["scene_step"],
                 "target_xyz_world": target.tolist(),
@@ -534,25 +589,43 @@ class BehaviorPrimitives:
                 "blocking_objects": sorted(set(names[hits].tolist())),
                 "reached": False,
             }
+            if face_target:
+                measured.update(
+                    heading_error_deg=float(np.rad2deg(heading)),
+                    head_target_in_frame=in_frame,
+                )
             if self.env.terminated or self.env.truncated:
                 measured.update(status="episode_ended", reason="environment_ended")
             elif rotation.as_matrix()[2, 2] < np.cos(np.deg2rad(8)):
                 measured.update(status="blocked", reason="base_tilt")
             elif np.linalg.norm(target - initial_target) > 0.05:
                 measured.update(status="blocked", reason="target_moved")
-            elif hits.any():
-                measured.update(status="blocked", reason="obstructed_corridor")
-            elif distance <= 0.035:
+            elif hits.any() and not (face_target and remaining <= tolerance):
+                measured.update(
+                    status="blocked",
+                    reason="obstructed_footprint"
+                    if face_target
+                    else "obstructed_corridor",
+                )
+            elif remaining <= tolerance:
                 measured.update(status="reached", reached=True)
-            elif previous_dist - distance < 0.003:
+            elif (
+                receipts
+                and receipts[-1]["executed_actions"] < receipts[-1]["requested_actions"]
+            ):
+                measured.update(status="partial", reason="partial_execution")
+            elif previous_remaining - remaining < min_progress:
                 measured.update(status="blocked", reason="no_progress")
             elif block == 12:
                 measured.update(status="partial", reason="block_limit")
             else:
-                previous_dist = distance
-                velocity = (stance - xy) * min(2.5, 0.30 / distance)
-                actions = np.tile(self._hold_action(), (12, 1))
-                actions[:8, :2] = rotation.inv().apply(np.r_[velocity, 0.0])[:2]
+                previous_remaining = remaining
+                actions = np.tile(self._hold_action(), (30 if face_target else 12, 1))
+                if face_target:
+                    actions[:24, 2] = np.clip(2.5 * heading, -0.85, 0.85)
+                else:
+                    velocity = (stance - xy) * min(2.5, 0.30 / distance)
+                    actions[:8, :2] = rotation.inv().apply(np.r_[velocity, 0.0])[:2]
                 result = self._execute(actions)
                 receipts.append(result.data)
                 if not result.is_error:
@@ -565,6 +638,8 @@ class BehaviorPrimitives:
                 or measured["status"] == "navigation_state_unavailable"
             ):
                 measured.update(final_dist_m=None, moved_xy_m=None, moved_m=None)
+                if face_target:
+                    measured.update(heading_error_deg=None, head_target_in_frame=None)
         confirmed = _merge_blocks(result, receipts)
         result.data.update(measured, confirmed_executed_actions=confirmed)
         return result
