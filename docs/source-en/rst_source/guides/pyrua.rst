@@ -49,8 +49,11 @@ For other Linux setups, install the package that provides
 archive from the
 `nono v0.82.0 release <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_.
 
-Run a LIBERO-PRO Task
----------------------
+Run a Task (LIBERO-PRO Example)
+-------------------------------
+
+PyRUA works with any RPent robot or simulator—add ``--policy-mode code`` to
+its usual command. The walkthrough below uses LIBERO-PRO as an example.
 
 Check the GPU requirements in :doc:`../get_started/quickstart` and follow
 steps 1 and 2 to install LIBERO-PRO and download assets and checkpoints.
@@ -101,16 +104,37 @@ Run Without an Action Model
 
 Pass ``--policy-mode code --no-am`` to skip starting the action model and
 hide action-model tools (such as ``pi0_pick`` and ``pi0_doubled`` on LIBERO)
-while keeping perception and native controls available. On LIBERO, ``--no-am`` works
-only with standard LIBERO (pass ``--libero-type standard`` or omit
-``--libero-type`` with a standard suite; ``pro`` and ``plus`` raise an error).
+while keeping perception and native controls available.
 
-If you already installed ``robot-libero`` for LIBERO-PRO above, reuse that
-environment. For a fresh setup, install ``robot-libero`` in step 1 of
+``--no-am`` works across RPent simulators and real robots—follow each
+backend's guide for environment, perception, and operator setup:
+
+- **Simulators**: standard LIBERO, :doc:`RoboDojo <../simulators/robodojo>`,
+  :doc:`RoboCasa365 <../simulators/robocasa>`, :doc:`RoboTwin <../simulators/robotwin>`,
+  :doc:`RoboLab <../simulators/robolab>`, and :doc:`EFE <../simulators/efe>`.
+  On LIBERO, ``--no-am`` supports standard LIBERO only (pass
+  ``--libero-type standard`` or omit ``--libero-type`` with a standard suite;
+  ``pro`` and ``plus`` raise an error).
+- **Real robots**: :doc:`Franka <../real_world_robots/franka>`,
+  :doc:`Dual Franka <../real_world_robots/dual_franka>`, and
+  :doc:`YAM <../real_world_robots/yam>` all support task 0 for verifying direct
+  control. Franka task 1 and Dual Franka task 1 reject ``--no-am`` at startup;
+  Dual Franka task 2 remains available without an action model because its task
+  instructions allow direct control; YAM tasks 1–2 depend on an action model in
+  practice.
+
+.. warning::
+
+   Read the linked robot guide's safety instructions before running hardware.
+   Use the hardware emergency stop when motion must stop immediately.
+
+The walkthrough below uses standard LIBERO as an example. If you already
+installed ``robot-libero`` for LIBERO-PRO above, reuse that environment. For a
+fresh setup, install ``robot-libero`` in step 1 of
 :doc:`../get_started/quickstart` and configure the :ref:`sandbox <pyrua-sandbox>`,
 :ref:`SAM3 <libero-sam3>`, and :ref:`Codex <planner-codex>`.
 
-Download the standard LIBERO assets, then run Object task 0 with seed 0.
+Download the standard LIBERO assets, then run Object task 0 with seed 0:
 
 .. code-block:: bash
 
@@ -123,26 +147,6 @@ Download the standard LIBERO assets, then run Object task 0 with seed 0.
 
 With ``--no-am``, standard LIBERO actions return state without images.
 The planner calls ``view_env_state`` when it needs an image after a move.
-
-.. dropdown:: Other Robots and Simulators Supporting ``--no-am``
-
-   Follow each guide for environment, perception, and operator setup.
-
-   - Simulators include :doc:`RoboDojo <../simulators/robodojo>`,
-     :doc:`RoboCasa365 <../simulators/robocasa>`, :doc:`RoboTwin <../simulators/robotwin>`,
-     :doc:`RoboLab <../simulators/robolab>`, and :doc:`EFE <../simulators/efe>`.
-   - On :doc:`Franka <../real_world_robots/franka>`,
-     :doc:`Dual Franka <../real_world_robots/dual_franka>`, and
-     :doc:`YAM <../real_world_robots/yam>`, use task 0 to verify direct control.
-     Franka task 1 and Dual Franka task 1 reject ``--no-am`` at startup.
-     Dual Franka task 2 remains available without an action model because its
-     task instructions allow direct control. YAM tasks 1–2 depend on an action
-     model in practice.
-
-   .. warning::
-
-      Read the linked robot guide's safety instructions before running hardware.
-      Use the hardware emergency stop when motion must stop immediately.
 
 .. _pyrua-troubleshooting:
 
