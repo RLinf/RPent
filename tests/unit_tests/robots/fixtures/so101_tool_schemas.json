@@ -1,0 +1,282 @@
+{
+  "aim_pan": {
+    "name": "aim_pan",
+    "description": "Aim the arm at one heading, starting from the rest pose.\n\nIn the wrist image, increasing pan slides the scene left, so an object\nthat sits left of centre needs a smaller (more negative) angle and one\nright of centre a larger one. The external camera looks along the\ntable, so pan barely moves the gripper across its image; judge which\nway to turn from the wrist image, not from the external view. The pan\nrange is the arm's; a policy that only starts from certain headings\nsays so in ``vla.start_pans_rad`` and vla_grasp warns when it matters.",
+    "input_schema": {
+      "properties": {
+        "pan_rad": {
+          "description": "Absolute shoulder_pan angle in radians; about 0 is the rest heading.",
+          "maximum": 1.5,
+          "minimum": -1.5,
+          "type": "number"
+        },
+        "elbow_drop_rad": {
+          "description": "Lower the elbow below the reset pose by this much, which tilts the wrist camera forward over the workspace. Add about 0.15 only while the object is not visible at all, and stop at the first value that shows it anywhere in the image.",
+          "maximum": 0.8,
+          "minimum": 0.0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "pan_rad"
+      ],
+      "type": "object"
+    }
+  },
+  "approach": {
+    "name": "approach",
+    "description": "Put the gripper straight above a table point with the jaws pointing down.\n\nUse it to look closely at one table point from a known pose. It leaves\nthe arm far from rest, which the policy cannot start from, so inspect\nand then return with go_to_rest or aim_pan before vla_grasp. pan_rad is\nthe heading (take it from the scan cell that showed the object) and\nreach_m the horizontal distance from the base; height_m is how high the\nfingertips stop above the table. The jaws point straight down where the\narm can manage it and as steeply as it can otherwise; the result\nreports the pitch actually reached. When the exact point is outside the\nworkspace the nearest reachable one is used instead and ``stage_moved_m``\nreports the offset, so the call stages the arm rather than failing.\n\nCalled while the jaws hold something, it rises where the arm stands,\ncrosses the table as high as the arm can (about 0.26 m) and only then\ndescends over the opening, so a held object is not dragged through the\nrim of a container on the way; ``carried_at_m`` reports the height it\ncrossed at.",
+    "input_schema": {
+      "properties": {
+        "pan_rad": {
+          "description": "Heading in radians, up to +-1.5, from locate_pixel or the\nscan cell that shows the object. Omit it, and reach_m, when\nnaming a container instead.",
+          "maximum": 1.5,
+          "minimum": -1.5,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "reach_m": {
+          "description": "Horizontal distance of the fingertips from the base,\n0.12-0.55 m. Past about 0.35 m the hand cannot stay vertical and\nthe result reports the pitch it settled for; a point past the\narm's real reach settles at the nearest one and reports\nstage_moved_m.",
+          "maximum": 0.55,
+          "minimum": 0.12,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "height_m": {
+          "description": "Fingertip height above the table, 0.04-0.28 m. Carrying\nsomething that hangs below the jaws needs the high end.",
+          "maximum": 0.28,
+          "minimum": 0.04,
+          "type": "number"
+        },
+        "pitch_deg": {
+          "description": "Hand pitch to arrive at, -90 straight down to 0 level.\nOmit for the default ladder, which starts at -90. A held object\nhangs square to the hand, so a flat hand carries it level with\nthe table: about -10 for a staged hand-off to the policy.",
+          "maximum": 0.0,
+          "minimum": -90.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "container": {
+          "description": "Name a container that remember_container recorded, and\nthe call aims at its middle and reports\n``container.distance_m``, how far the tip ended from that\nmiddle, with ``centred`` true within 3 cm. Prefer this to\npassing pan_rad and reach_m by hand.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "go_to_rest": {
+    "name": "go_to_rest",
+    "description": "Return the arm and gripper to the configured rest pose.\n\nRefused while the jaws hold an object, because rest would drag it to\nthe fixed pose and press it against the table.",
+    "input_schema": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "goto_joints": {
+    "name": "goto_joints",
+    "description": "Move the five arm joints to absolute positions; the gripper holds.\n\nThe fingertip is checked against the table margin, so a joint-space\ntarget cannot drive the jaws into the surface.",
+    "input_schema": {
+      "properties": {
+        "qpos_rad": {
+          "description": "Radians for shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll. Targets outside the joint limits are rejected.",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 5,
+          "minItems": 5,
+          "type": "array"
+        }
+      },
+      "required": [
+        "qpos_rad"
+      ],
+      "type": "object"
+    }
+  },
+  "move_delta": {
+    "name": "move_delta",
+    "description": "Move the gripper tip by a small xyz delta in metres, keeping its pitch and roll.\n\nframe=\"gripper\" (default) follows the wrist image: +x is forward along\nthe arm's current heading (toward the top of the image), +y is to the\nimage's left, +z is up. Use it to correct what you see in the wrist\nimage at any pan angle. frame=\"base\" uses the fixed base frame (+x\nforward from the base, +y to the base's left, +z up). The result\nreports the planned and reached tip and how far the tip now is from\nthe rest pose.",
+    "input_schema": {
+      "properties": {
+        "delta_xyz": {
+          "description": "Metres along x, y, z; each within 0.05.",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "frame": {
+          "description": "\"gripper\" to follow the wrist image, or \"base\".",
+          "enum": [
+            "gripper",
+            "base"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "delta_xyz"
+      ],
+      "type": "object"
+    }
+  },
+  "move_joint_delta": {
+    "name": "move_joint_delta",
+    "description": "Move the five arm joints by a small relative amount; the gripper holds.\n\nThe fingertip is checked against the table margin, so a joint-space\nnudge cannot drive the jaws into the surface.",
+    "input_schema": {
+      "properties": {
+        "delta_rad": {
+          "description": "Radians for shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll; each within 0.1. Targets are clipped to the joint limits.",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 5,
+          "minItems": 5,
+          "type": "array"
+        }
+      },
+      "required": [
+        "delta_rad"
+      ],
+      "type": "object"
+    }
+  },
+  "request_operator": {
+    "name": "request_operator",
+    "description": "Ask the human to fix the scene by hand, then wait for them to confirm.\n\nUse it when something you cannot fix with the tools has happened: an\nobject was pushed or dropped outside the arm's reach, fell behind or\nunder something, or a container moved. The arm first returns to rest\nso the human can reach in safely. The human puts the object back,\npresses Enter in the terminal, and the call returns. Say exactly what\nto do (\"put the red marker back on the table in front of the arm\"),\nbecause they read only this text. Look at the images again afterwards:\nthe scene has changed, so earlier positions are stale.",
+    "input_schema": {
+      "properties": {
+        "reason": {
+          "description": "What happened and what the human should do, in one or two sentences.",
+          "type": "string"
+        },
+        "wait_s": {
+          "description": "How long to wait for the human, 10-600 s.",
+          "maximum": 600,
+          "minimum": 10,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  "rotate_delta": {
+    "name": "rotate_delta",
+    "description": "Tilt or spin the gripper about its tip while the tip stays in place.\n\nThe arm has no independent yaw; turn the base with move_delta along y\ninstead. Positive pitch tilts the gripper upward. Roll turns the hand\nabout its own axis: it swings a held object's heading round, which is\nwhat lines a long object up with a container's long side, but it does\nnot change how far the object hangs below the tip. Pitch does that.",
+    "input_schema": {
+      "properties": {
+        "delta_pitch": {
+          "description": "Radians, within 0.3.",
+          "maximum": 0.3,
+          "minimum": -0.3,
+          "type": "number"
+        },
+        "delta_roll": {
+          "description": "Radians about the hand axis, within 1.6, so a quarter\nturn fits in one call.",
+          "maximum": 1.6,
+          "minimum": -1.6,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "scan_table": {
+    "name": "scan_table",
+    "description": "Look at the table across the pan range and return one labelled strip.\n\nCall it when the wrist camera must find objects or confirm the table is\nempty. Cells are the pan headings the arm can look at, from left to\nright, and each is the image the planner sees there; a magenta square\nmarks the crop the policy receives. The arm stays at the last cell when\nthe call returns. To work from a cell, call aim_pan with its pan_rad\nand the same elbow_drop_rad. Passing one side halves the sweep when the\nexternal view already shows which side the object is on. A larger\nelbow_drop_rad looks farther out but pushes the table near the jaws out\nof the bottom of the image.",
+    "input_schema": {
+      "properties": {
+        "side": {
+          "description": "\"negative\" for cells at or left of straight ahead, \"positive\" for those at or right of it, \"both\" when the direction is unclear.",
+          "pattern": "^(negative|positive|both)$",
+          "type": "string"
+        },
+        "elbow_drop_rad": {
+          "description": "How far to lower the elbow below the reset pose, 0 to 0.8.",
+          "maximum": 0.8,
+          "minimum": 0.0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "set_gripper": {
+    "name": "set_gripper",
+    "description": "Set the gripper opening while the joints hold still.\n\nIn a task that hands the placement to the policy, opening the jaws\nafter a staging move is refused until ``vla_grasp`` has tried the\nrelease: the policy places better than a blind drop, and\n``set_gripper`` is only its fallback.",
+    "input_schema": {
+      "properties": {
+        "position": {
+          "description": "Opening from 0 (closed) to 1 (open). There is no force sensing; confirm a grasp in the image.",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "position"
+      ],
+      "type": "object"
+    }
+  },
+  "view_env_state": {
+    "name": "view_env_state",
+    "description": "Read an SO-101 joint-state snapshot and its camera images.\n\nThe first image is the wrist camera at native resolution; judge positions\nin it. When a second image follows it is the policy crop exactly as the\nVLA policy sees it, so an object outside that crop is invisible to the\npolicy. Any later images are external views of the workspace, in\n``image_views`` order.",
+    "input_schema": {
+      "properties": {
+        "step": {
+          "default": -1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "vla_grasp": {
+    "name": "vla_grasp",
+    "description": "Run bounded VLA action chunks; the policy continues from the current pose.\n\nA checkpoint that declares ``vla.start_pans_rad`` emits absolute joint\ntargets trained from the rest pose, so a new attempt starts at rest or\nan aim_pan look pose, with at most one of shoulder_lift, elbow_flex and\nwrist_flex moved from rest (shoulder_pan may also turn). Any other\nstart is refused, because from a staged Cartesian pose the policy\nreplays its trained motion and can drive the arm into the scene. A\npolicy without declared headings starts wherever the arm stands. A\ncall that continues the current attempt resumes from wherever the\npolicy stopped.\n\nThe result's stop_reason is max_chunks, episode_end, empty_grasp, or\nstuck. empty_grasp means the fingers opened and then closed fully on\nnothing; confirm it in the images, because releasing an object in the\nbox can end the same way. stuck means the joints stopped moving for\nfour chunks while the policy kept commanding, which happens when the\narm is blocked or the object is out of reach; recover the arm rather\nthan calling again unchanged.",
+    "input_schema": {
+      "properties": {
+        "max_chunks": {
+          "description": "Number of policy action chunks to execute; each is 20 actions, about 1.3 s.",
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "prompt": {
+          "description": "Policy instruction; omit to use the instruction the policy was trained with.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stop_on_empty_grasp": {
+          "description": "Stop after the chunk in which a grasp closed on nothing.",
+          "type": "boolean"
+        },
+        "stop_when_holding": {
+          "description": "Stop once the jaws hold something and the tip has\nrisen LIFT_RISE_M above where the hold began, so the object is\nclear of the table and the arm can be taken over.",
+          "type": "boolean"
+        },
+        "from_staged_pose": {
+          "description": "Start from wherever the arm is, outside the poses\nthe policy was trained from. Only for finishing a placement the\nplanner already staged above a container; the policy may carry\nthe object back toward its trained place instead of releasing.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  }
+}

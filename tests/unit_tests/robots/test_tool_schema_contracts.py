@@ -32,6 +32,7 @@ from robots.robodojo.toolkit import RoboDojoToolkit
 from robots.robotwin import tools as robotwin_tools
 from robots.robotwin.primitives import RoboTwinPrimitives
 from robots.robotwin.toolkit import RoboTwinToolkit
+from robots.so101 import tools as so101_tools
 from robots.yam import tools as yam_tools
 from robots.yam.toolkit import YamToolkit
 from rpent.tools import iter_tools
@@ -50,6 +51,7 @@ TOOL_DECLARATIONS = {
     "robocasa": list(iter_tools(robocasa_tools, RoboCasaPrimitives)),
     "robodojo": list(iter_tools(robodojo_tools, RoboDojoPrimitives, RoboDojoToolkit)),
     "robotwin": list(iter_tools(robotwin_tools, RoboTwinPrimitives, RoboTwinToolkit)),
+    "so101": list(iter_tools(so101_tools.SO101Primitives, so101_tools)),
 }
 
 
@@ -60,7 +62,7 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
         (Path(__file__).parent / "fixtures" / "tool_schemas.json").read_text()
     )
     path = "rpent/tools/common.py" if group == "common" else f"robots/{group}/tools.py"
-    expected = {item["name"]: item for item in baseline["tools"][path]}
+    expected = {item["name"]: item for item in baseline["tools"].get(path, [])}
     if group == "robodojo":
         # Full-pose motion and saved-frame queries intentionally replace the
         # older tool API; keep a separate fixed snapshot of the new contract.
@@ -68,6 +70,12 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             (
                 Path(__file__).parent / "fixtures" / "robodojo_tool_schemas.json"
             ).read_text()
+        )
+    if group == "so101":
+        # New robot: there is no pre-refactor baseline, so its declarations are
+        # pinned in their own snapshot.
+        expected = json.loads(
+            (Path(__file__).parent / "fixtures" / "so101_tool_schemas.json").read_text()
         )
     if group == "libero":
         # The yaw fix deliberately extends the native declaration while all

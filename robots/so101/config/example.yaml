@@ -1,0 +1,75 @@
+# SO-101 robot configuration for RPent.
+# This file is a template: every value containing <...> must be measured or
+# copied from your own setup, and RPent rejects the file until they are filled.
+# Pass it with --robot-config robots/so101/config/example.yaml.
+robot:
+  # Prefer the stable /dev/serial/by-id/ path over /dev/ttyACM*.
+  serial_port: /dev/serial/by-id/<your-so101-arm>
+  # The --robot.id used with lerobot-calibrate for this follower arm.
+  calibration_id: "<your-lerobot-calibration-id>"
+  # Largest joint change one control step may make, in degrees, or null for
+  # none. Keep null for the VLA: a positive clip makes the arm and gripper lag
+  # the policy, and the arm keeps following a grasp it already committed to.
+  # Use 20-30 only if noisy chunks shake the arm.
+  max_relative_target: null
+  # RLinf's UVC discovery lists only each camera's video-index0 node, so any
+  # other node fails its startup check. A wrong path still fails when the
+  # camera opens.
+  disable_validate: true
+cameras:
+  # Any backend the installed RLinf registers, such as uvc, v4l2, realsense,
+  # or bridge. Used for every camera unless ``types`` overrides it per camera.
+  type: uvc
+  # The first entry is the policy camera (wrist_1); it must match the camera
+  # used for data collection. Later entries are external views: the planner
+  # sees them, and the openpi client forwards them to the policy as
+  # extra_view_images. The checkpoint's RLinf input transform must map them to
+  # model slots; the stock pi05_so101_joint transform reads only the main
+  # image, so a two-camera checkpoint needs a two-camera transform.
+  serials:
+    - "<your-wrist-camera>"
+  # One backend per serial when they differ, for example a RealSense external
+  # view; its entry is the RealSense serial, not a /dev path.
+  # types: [uvc, realsense]
+  #   - "<your-external-camera>"
+workspace:
+  # Rest pose in radians, ordered shoulder_pan, shoulder_lift, elbow_flex,
+  # wrist_flex, wrist_roll. Measure it on your arm before the first run; the
+  # arm moves to it whenever a run starts.
+  reset_joint_qpos: []
+  # Gripper opening at reset: 0 closed, 1 open.
+  reset_gripper_position: 0.02
+control:
+  # Control rate in Hz. Keep it equal to the rate used for data collection;
+  # RLinf's SO-101 collection and evaluation configs use 15.
+  step_frequency: 15.0
+vla:
+  # The exact instruction string your policy was trained with.
+  instruction: "<the instruction from your SFT dataset>"
+  # Optional. The shoulder_pan headings this checkpoint was trained to start
+  # from. With it, vla_grasp refuses a first grasp far from rest and warns
+  # when one starts between headings, and scan_table returns exactly these
+  # cells. Leave it out for a policy that generalises from any pose: no start
+  # pose is enforced and scan_table covers the arm's whole pan range.
+  # start_pans_rad: [-0.9, -0.45, 0.0, 0.45, 0.9]
+# Optional. A wrist-camera calibration written by
+# `python -m robots.so101.calibration` adds locate_pixel, which turns a
+# wrist-image pixel into a point on the table, and remember_container, which a
+# task that measures containers needs. It works with the RGB wrist camera
+# alone; no depth camera is needed. The calibration belongs to one arm and one
+# camera mounting, so generate your own. A relative path resolves against this
+# file's directory.
+perception:
+  # wrist_calibration: <your-calibration.yaml>
+  # Optional. SAM3 masks the objects the planner lists in set_policy_target's
+  # hide, painting them over with the table colour in the policy's input image;
+  # the table, its shadows and the target stay as they are. gripper_points are
+  # [row, col] pixels on the gripper jaws in the native wrist frame; the jaws
+  # are rigid to the camera, so they stay fixed.
+  # policy_mask:
+  #   sam3_endpoint: http://127.0.0.1:18202
+  #   gripper_points: [[<row>, <col>], [<row>, <col>]]
+  #   # Depth of the containers, in metres. remember_container finds the edge
+  #   # of a bin that faces the arm and steps half of this further in, so
+  #   # approach aims at the middle of the opening instead of its near rim.
+  #   container_depth_m: 0.14

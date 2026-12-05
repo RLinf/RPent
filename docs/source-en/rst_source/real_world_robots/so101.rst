@@ -1,6 +1,531 @@
 SO-101
 ======
 
-**Status: Planned (not yet supported).**
+.. Image source: https://github.com/TheRobotStudio/SO-ARM100 (Apache-2.0)
 
-RPent does not yet include a ``robot-so101`` component or deployment guide for the SO-101 arm. For supported real-world robots, see :doc:`franka`, :doc:`dual_franka`, and :doc:`yam`.
+.. figure:: https://raw.githubusercontent.com/TheRobotStudio/SO-ARM100/main/media/SO101_Follower.webp
+   :alt: SO-101 follower arm with its parallel gripper
+   :figclass: rpent-robot-figure
+   :align: center
+
+   SO-101 follower arm. Image: TheRobotStudio SO-ARM100.
+
+RPent drives one SO-101 follower arm through RLinf's ``SO101ReachEnv-v1``
+environment. The planner moves the arm in joint space and sets the gripper; a
+Pi0.5 policy trained with RLinf does the grasping.
+
+The arm must already work with RLinf. Motor setup, demonstration collection,
+and Pi0.5 fine-tuning are covered in the `RLinf SO-101 guide
+<https://rlinf.readthedocs.io/en/latest/rst_source/examples/embodied/so101.html>`_.
+
+The SO-101 reports five joint angles and a gripper opening. It has no
+end-effector pose, force sensing, or depth, so every tool works with joints,
+the camera images, and an optional table calibration.
+
+Read `Safety`_ and `Stop the Run`_ before the first powered test. The arm has
+no hardware emergency stop, and someone must stay with it while it runs.
+
+What RPent Provides
+-------------------
+
+* Joint-space and Cartesian tools, with the joint state and camera images
+  returned after every call.
+* ``vla_grasp``, which runs a bounded number of policy chunks. A checkpoint can
+  use the wrist camera alone or add external views, provided its RLinf input
+  transform maps them to model slots.
+* Optional SAM3 masking (``set_policy_target``) and wrist-camera calibration
+  (``locate_pixel``, ``remember_container``). Both appear only when configured.
+* ``vla.start_pans_rad`` for a policy that starts only from certain headings.
+  Without it, no start pose is assumed and ``scan_table`` covers the whole pan
+  range.
+* A recorded step for every action: joints, camera images, command, and result.
+
+Depth-based back-projection and Flash plans are not available for SO-101.
+Installation
+------------
+
+You need:
+
+* An SO-101 follower arm with its power supply and USB servo controller,
+  already calibrated with LeRobot (see `Calibration`_).
+* One wrist camera, either an Intel RealSense or a UVC camera. It is the policy
+  camera and the image the planner judges. More cameras can follow it as
+  external views; `Robot Configuration`_ explains how the policy receives them.
+* A Linux control machine connected to the arm and camera. It runs Ray, the
+  environment server, and RPent.
+* An NVIDIA GPU machine for the Pi0.5 service. It can be the same machine.
+
+Use Linux, Python 3.11, and `uv <https://docs.astral.sh/uv/getting-started/installation/>`_
+(see :doc:`../get_started/installation` for mirror and backend flags). SO-101
+needs RLinf with SO-101 support: reuse an existing RLinf checkout that already
+includes it, or clone it at the fixed commit below. Use the same RPent code and
+RLinf commit on every machine:
+
+.. code-block:: bash
+
+   git clone https://github.com/RLinf/RPent.git /path/to/RPent
+   git clone --branch main https://github.com/RLinf/RLinf.git /path/to/RLinf
+   git -C /path/to/RLinf checkout --detach 5c415fa28bb25074fab68f0d09baa73d1b67c608
+
+Install RLinf with its OpenPI and SO-101 dependencies first, then add the
+``robot-so101`` component to the same environment. RLinf's installer runs
+``uv sync``, which removes packages outside its lockfile, so a component
+installed before it would lose the planner dependencies:
+
+.. code-block:: bash
+
+   cd /path/to/RLinf
+   bash requirements/install.sh embodied --model openpi --env so101 \
+     --venv /path/to/RPent/.venv-so101 --install-rlinf
+   cd /path/to/RPent
+   ./rpent-install.sh install robot-so101 --venv .venv-so101
+   source .venv-so101/bin/activate
+   uv pip install --python .venv-so101/bin/python -e /path/to/RPent
+   uv pip check
+   python -c "import pydantic_ai"  # the planner layer survived the RLinf sync
+
+The RLinf installer adds OpenPI, LeRobot, the Feetech servo SDK, and the
+RealSense and OpenCV camera libraries. If system dependencies are already
+installed, append ``--no-root`` to the installer command.
+
+.. note::
+
+   The installer downloads PyTorch and model libraries. It needs several
+   gigabytes of disk space and can keep a workstation busy for a while.
+
+Every command below runs from the RPent repository root with ``.venv-so101``
+activated. In a new terminal, change into the repository before activating;
+replace ``/path/to/RPent`` and ``/path/to/RLinf`` with your own clone locations.
+
+.. _so101-calibration:
+
+.. _so101-safety:
+
+Safety
+------
+
+* Keep an operator next to the arm with the power switch in reach. The SO-101
+  has no hardware emergency stop, and cutting power lets the arm fall (see
+  `Stop the Run`_).
+* Run task ``0`` before the first grasp.
+* Set ``robot.max_relative_target`` to ``null`` for the VLA. Policy actions
+  do not use the speed-limited trajectory and must not be clipped per step.
+* The gripper has no force sensing. Do not hold it closed against a rigid
+  object: the servo overload protection can latch, and only a power cycle
+  clears it.
+* Stop when the wrist image and the joint state disagree, or when a motion
+  reports ``ok: false``.
+
+Calibration
+-----------
+
+RPent uses the follower calibration that LeRobot stores. A wrist-camera
+calibration is optional; see `Optional Wrist-Camera Calibration`_. If you
+already ran the arm with RLinf, reuse its follower calibration and skip to
+`Robot Configuration`_.
+
+Otherwise, calibrate the follower once from a terminal, as described in the
+RLinf guide:
+
+.. code-block:: bash
+
+   lerobot-calibrate \
+     --robot.type=so101_follower \
+     --robot.port=/dev/ttyACM0 \
+     --robot.id=rlinf_follower
+
+``/dev/ttyACM0`` is only an example: find the arm's port with
+``lerobot-find-port``. The name ``rlinf_follower`` is this calibration's ID;
+enter it as ``robot.calibration_id`` later.
+
+Move each joint to the middle of its range when prompted, confirm, then move
+every joint through its full travel. LeRobot saves the result to
+``~/.cache/huggingface/lerobot/calibration/robots/so_follower/rlinf_follower.json``.
+
+Keep these points in mind:
+
+* The calibration belongs to one physical arm. Recalibrate after replacing a
+  servo or switching arms; do not copy a file from another arm.
+* Run RPent under the account that owns the calibration file. To keep the file
+  elsewhere, set ``HF_LEROBOT_CALIBRATION`` before starting Ray.
+* RPent never calibrates interactively. If the file is missing or does not
+  match the servos, the environment server stops with an error that names the
+  calibration ID.
+
+.. _so101-wrist-calibration:
+
+Optional Wrist-Camera Calibration
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A calibrated wrist camera lets the planner turn a pixel into a point on the
+table with the ``locate_pixel`` tool, instead of estimating distances from the
+image. It needs only the RGB wrist camera; a depth camera is not required.
+Points are found where a pixel's viewing ray meets the table, so they must lie
+on the table: an object's height is not measured.
+
+Do this after `Start Ray`_. Print a chessboard, measure its square size, and
+lay it flat on the table in front of the arm. Start the environment server in
+one terminal; on connecting, the calibration tool resets the arm along the
+speed-limited trajectory described in `Run a Smoke Test`_:
+
+.. code-block:: bash
+
+   python -m robots.so101.env_server \
+     --robot-config robots/so101/config/example.yaml \
+     --task-description calibration --host 127.0.0.1 --port 18200
+
+In a second terminal, run the calibration:
+
+.. code-block:: bash
+
+   python -m robots.so101.calibration \
+     --env-endpoint http://127.0.0.1:18200 \
+     --board-columns 7 --board-rows 5 --square-m 0.02 \
+     --save-samples ./so101_calib_views \
+     --destination robots/so101/config/so101_wrist_calibration.yaml
+
+``--board-columns`` and ``--board-rows`` count the board's inner corners. The
+arm first moves to the overview pose about 20 cm above the table; place the
+board so that it is fully visible in the wrist view, keep the arm's path
+clear, and press Enter. The arm then visits about a dozen nearby poses that
+turn ``shoulder_pan``, ``wrist_flex``, and ``wrist_roll``, keeping the
+fingertips at least 8 cm above the table, and returns to rest. Pass
+``--start-joints`` with five joint values to start from another pose.
+
+The tool refuses to write the file when the views disagree by more than 3 cm
+or 10 degrees. Some spread is normal: the proportional servos flex under load.
+The file records the measured error (``consistency_mm``, about 8 mm here). A
+large spread means the board moved, the LeRobot calibration no longer matches
+the arm, or the board was seen in too few views. ``--samples-dir`` re-solves
+saved views without moving the arm; ``--board-thickness-m`` lowers the table
+plane by the board's thickness.
+
+Add the file to the robot configuration; a relative path resolves against the
+configuration file's directory:
+
+.. code-block:: yaml
+
+   perception:
+     wrist_calibration: so101_wrist_calibration.yaml
+
+Recalibrate after running ``lerobot-calibrate`` again, remounting or replacing
+the wrist camera, or changing its resolution. ``locate_pixel`` refuses images
+whose resolution differs from the calibration. Expect about 1 cm of error at
+20 cm; error grows with distance and with flatter views.
+
+Masking the Policy Image
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+The policy takes whichever object sits nearest the jaws, and with two
+containers it carries the object to the one it knows. When neighbours could be
+taken by mistake, SAM3 can paint them out of the policy's input image.
+
+Install ``model-sam3`` on the GPU machine, start
+``components.models.sam3.server`` there, and add:
+
+.. code-block:: yaml
+
+   perception:
+     policy_mask:
+       sam3_endpoint: http://127.0.0.1:18202
+       gripper_points: [[430, 240], [420, 400]]
+       container_depth_m: 0.14
+
+``container_depth_m`` is the depth of your containers in metres; a task that
+measures containers uses it to aim at the middle of an opening instead of its
+near edge.
+
+The planner decides what to hide before each grasp with
+``set_policy_target``; its tool entry has the arguments. Two things are worth
+knowing before you enable it:
+
+* Two containers of the same kind cannot be told apart by a colour word. Record
+  each one with ``remember_container`` (needs the wrist calibration) or give a
+  pixel.
+* When SAM3 misses an object, use a short description of what it looks like.
+
+.. _so101-robot-config:
+
+Robot Configuration
+-------------------
+
+Edit the fields below in ``robots/so101/config/example.yaml`` for your arm.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 68
+
+   * - Field
+     - Meaning
+   * - ``robot.serial_port``
+     - Serial device of the follower, found with ``lerobot-find-port``
+       (usually ``/dev/ttyACM*``). That number can change when the arm is
+       replugged or another device is attached; if ``/dev/serial/by-id/``
+       lists the arm, use that path instead because it does not change.
+   * - ``robot.calibration_id``
+     - The ``--robot.id`` used with ``lerobot-calibrate``.
+   * - ``robot.max_relative_target``
+     - Largest joint change per control step, in degrees, or ``null`` for no
+       per-step limit. Keep ``null`` for the VLA: a clip makes the arm and
+       gripper lag the policy's chunk.
+   * - ``cameras.type``
+     - A camera backend the installed RLinf registers, for example ``uvc``,
+       ``v4l2``, ``realsense``, or ``bridge``.
+   * - ``cameras.serials``
+     - Camera serial numbers or device paths. The first entry is the main
+       camera ``wrist_1``; it must match the camera used for SFT. Later entries
+       are external views for the planner and, when the checkpoint's transform
+       uses them, for the policy.
+   * - ``cameras.types``
+     - One backend per serial when the cameras differ, for example a UVC wrist
+       camera and a RealSense external view. Requires an RLinf SO-101 build
+       that declares ``camera_types``; older checkouts reject the key.
+   * - ``robot.disable_validate``
+     - Skip RLinf's UVC discovery check for cameras whose node path it does not
+       list.
+   * - ``workspace.joint_limit_low``, ``workspace.joint_limit_high``
+     - Optional narrower joint limits; ``reset_joint_qpos`` must sit inside
+       them.
+   * - ``workspace.reset_joint_qpos``
+     - Rest pose in radians, ordered ``shoulder_pan``, ``shoulder_lift``,
+       ``elbow_flex``, ``wrist_flex``, ``wrist_roll``. Measure it on your arm;
+       you can reuse the value from your RLinf collection configuration.
+   * - ``workspace.reset_gripper_position``
+     - Gripper opening at reset, from ``0`` (closed) to ``1`` (open).
+   * - ``control.step_frequency``
+     - Control rate in Hz for policy actions. Keep it equal to the rate of
+       your demonstration data; RLinf's SO-101 collection uses ``15``, which
+       is also the default.
+   * - ``vla.instruction``
+     - The exact instruction string used in the SFT dataset. ``vla_grasp``
+       sends it to the policy unless the planner passes another prompt.
+   * - ``vla.start_pans_rad``
+     - Optional. The ``shoulder_pan`` headings the checkpoint was trained to
+       start from, in radians. With it, a first ``vla_grasp`` far from the rest
+       pose is refused, a start between headings is reported, and
+       ``scan_table`` returns exactly these cells. Leave it out for a policy
+       that generalises from any pose: then no start pose is enforced and
+       ``scan_table`` covers the arm's whole pan range.
+
+Pass the edited file to every command below with
+``--robot-config robots/so101/config/example.yaml``. Values left as ``<...>``
+placeholders are rejected.
+
+Before connecting any hardware, check the generated RLinf configuration:
+
+.. code-block:: bash
+
+   python -m robots.so101.env_server --print-config \
+     --robot-config robots/so101/config/example.yaml --task-description "check"
+
+The output should contain ``type: SO101``, ``id: SO101ReachEnv-v1``,
+``main_image_key: wrist_1``, and your serial port and camera. This step checks
+field names, placeholders, and value ranges but opens no device, so serial-port,
+calibration, and camera problems appear only when the environment server starts.
+
+.. _so101-ray:
+
+Start Ray
+---------
+
+RLinf runs the arm inside a Ray worker. Set the node rank before starting Ray,
+because Ray captures the environment at startup:
+
+.. code-block:: bash
+
+   export RLINF_NODE_RANK=0
+   ray start --head
+
+If ``ray status`` shows a cluster that another user started, do not run
+``ray stop``; it stops every Ray process on the machine. RLinf
+stops running ROS core processes (``roscore``, ``rosmaster``, ``rosout``) on
+this machine when the real-world environment starts.
+
+.. _so101-vla:
+
+Start the Pi0.5 Service
+-----------------------
+
+Use the checkpoint and normalization statistics from your SO-101 SFT run. On
+the inference machine, start the service with the ``so101`` embodiment:
+
+.. code-block:: bash
+
+   python -m components.models.openpi.server \
+     --embodiment so101 \
+     --model-path /path/to/so101_sft_checkpoint \
+     --norm-stats-path /path/to/norm_stats.json \
+     --transport http --host 0.0.0.0 --port 18201
+
+``--embodiment so101`` selects RLinf's ``pi05_so101_joint`` configuration. Pass
+the same ``norm_stats.json`` used for SFT so the normalization matches training.
+
+If the inference machine is not reachable directly, forward the port over SSH
+from the control machine and use ``http://127.0.0.1:18201`` below:
+
+.. code-block:: bash
+
+   ssh -N -L 18201:127.0.0.1:18201 INFERENCE_USER@INFERENCE_HOST
+
+.. _so101-tasks:
+
+Task Selection
+--------------
+
+Two smoke tests ship with the integration. They assume nothing about the table,
+the object set, or the container layout: write your own task in the SO-101 task
+module for a real scenario.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 26 64
+
+   * - ID
+     - Name
+     - What the planner does
+   * - 0
+     - ``primitive_smoke_test``
+     - Small joint motion, gripper open and partial close, return to rest.
+       No VLA.
+   * - 1
+     - ``vla_grasp``
+     - Finds one object with ``scan_table``, aims at its cell, and runs one
+       bounded ``vla_grasp``. It ends with the object held, not carried
+       anywhere. Requires ``--am-endpoint``.
+
+A task carries a name, an instruction, success criteria, and constraints;
+optional flags switch on masking, container measurement, a carry-height floor,
+or a policy release. A task that carries also sets the lowest height for the
+held object, both where it stages and where it crosses the table; a shallow
+container can use a lower crossing. See the task definitions for the fields.
+
+Configure the planner and its model service with
+:doc:`../guides/configure_planner`, then confirm authentication and network
+access with ``rpent-check-llm --planner claude_code``; that check recognizes
+only ``ANTHROPIC_API_KEY`` and a Claude Code login. Replace ``MODEL_ID`` below
+with the model you configured.
+
+Run a Smoke Test
+----------------
+
+.. warning::
+
+   When RPent connects to the environment, the arm moves to
+   ``workspace.reset_joint_qpos`` along a speed-limited trajectory. Clear that
+   path before starting and keep a hand on the arm's power switch.
+
+Run task ``0`` first:
+
+.. code-block:: bash
+
+   rpent --robot so101 --task-id 0 \
+     --planner claude_code --model MODEL_ID \
+     --robot-config robots/so101/config/example.yaml \
+     --memory-profile local --memory-dir ./memory/so101
+
+The example uses local memory, so startup does not sync memory over the
+network. RPent starts the environment service, resets the arm, and records the
+initial state as step ``0``.
+
+The run passes when the planner calls ``move_joint_delta``, ``set_gripper``,
+and ``go_to_rest``, the recorded joint state and wrist image agree with each
+command, and the run ends with ``finish``.
+
+VLA Grasp
+---------
+
+With the Pi0.5 service running, run task ``1``. Replace ``VLA_HOST``
+with the inference machine's address; use ``127.0.0.1`` after port forwarding:
+
+.. code-block:: bash
+
+   rpent --robot so101 --task-id 1 \
+     --am-endpoint http://VLA_HOST:18201 \
+     --planner claude_code --model MODEL_ID \
+     --robot-config robots/so101/config/example.yaml \
+     --memory-profile local --memory-dir ./memory/so101
+
+Place the object where it was during data collection: the policy sees the
+wrist camera and expects the same viewpoint and scene layout. A checkpoint
+trained with external views receives them too, as ``extra_view_images``, once
+its RLinf input transform maps them to model slots; keep every camera where it
+was during collection. Without ``--am-endpoint``, the
+joint and gripper tools remain available but ``vla_grasp`` reports that it
+requires ``--am-endpoint``.
+
+View Results
+------------
+
+Each run writes to ``logs/<timestamp>_so101_t<task-id>/`` unless ``--output-dir``
+is given. ``states.json`` holds one record per step: joints, gripper opening,
+command, result, and artifacts. The wrist image of each step is under
+``wrist.png/``, and the environment server log is ``so101_env_server.log``.
+Every tool result is in the same directory, so a failed step can be replayed
+from its images and joint values.
+Tools and Artifacts
+-------------------
+
+The planner gets these tools:
+
+* ``view_env_state`` reads a recorded step: joints, gripper opening, wrist
+  image, and any external views.
+* ``move_joint_delta``, ``goto_joints``, ``move_delta``, ``rotate_delta`` and
+  ``approach`` move the arm in joint or Cartesian space. Cartesian moves keep
+  the hand angle where the five joints allow it.
+* ``set_gripper`` opens or closes the jaws; ``go_to_rest`` parks the arm.
+* ``aim_pan`` and ``scan_table`` turn the shoulder and return a labelled look
+  strip; ``vla_grasp`` runs the policy for a bounded number of chunks.
+* ``request_operator`` asks the person at the terminal to fix the scene.
+* ``set_policy_target``, ``locate_pixel`` and ``remember_container`` appear
+  only when masking or the wrist calibration is configured.
+
+The joint and gripper tools follow the same speed-limited trajectory as the
+reset, 30 degrees per second by default. A joint under load settles slightly
+short of its target; ``joint_error_rad`` reports the gap.
+
+Troubleshooting
+---------------
+
+``ray status`` fails with ``InvalidAuthToken``
+   When ``~/.ray/auth_token`` exists, Ray enables token authentication for the
+   cluster, but ``ray status`` does not load it automatically. Run
+   ``export RAY_AUTH_MODE=token`` first; ``rpent`` loads the token itself when
+   it connects to the local cluster.
+
+``... is not calibrated ... Run lerobot's calibration for id=...``
+   The calibration file is missing for this account, or the servos changed.
+   Check ``robot.calibration_id`` and ``HF_LEROBOT_CALIBRATION``, or
+   recalibrate.
+
+``... report a latched fault``
+   A servo tripped its overload protection, usually the gripper. Power-cycle
+   the arm's supply.
+
+``env_meta mismatch``
+   The environment server at ``--env-endpoint`` was started from different
+   code. Stop it and start it again from the current checkout.
+
+``Camera wrist_1 did not produce a fresh frame``
+   Check the camera serial or device path in ``cameras.serials`` and the
+   ``cameras.type`` value.
+
+``ok: false`` after a joint motion
+   Compare ``joint_error_rad`` with the wrist image. Errors of a few
+   hundredths of a radian on ``shoulder_lift`` or ``elbow_flex`` come from
+   gravity load; a large error means the motion was blocked.
+
+Stop the Run
+------------
+
+Press Ctrl+C in the RPent terminal. RPent stops the environment server it
+started. The server first moves the arm to the rest pose along the
+speed-limited reset trajectory, then releases the servos, the serial port, and
+the camera. Keep the reset path clear when you stop a run.
+
+.. warning::
+
+   Releasing the servos disables their torque: the gripper goes slack, then the
+   arm goes limp. Parking first means the arm is released in its folded rest
+   pose rather than wherever it stopped. If parking fails (the server log
+   reports ``could not park before release``) or you cut the power, the arm
+   falls from its current pose; support it by hand.

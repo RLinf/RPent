@@ -70,7 +70,7 @@ Each simulator and real-robot guide lists its own action models, checkpoint path
       * - :doc:`../real_world_robots/yam`
         - Pi0.5
       * - :doc:`../real_world_robots/so101`
-        - Coming soon
+        - Pi0.5 / openpi
 
 - **Standalone services:** VLA and WAM services expose action prediction through ``predict`` and health checks through ``healthz`` over HTTP or socket transports. See :doc:`../guides/advanced_deployment`.
 - **Custom Python primitives:** Define arguments, execution, and state handling in :doc:`../development/add_primitive`.

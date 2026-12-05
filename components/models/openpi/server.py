@@ -125,6 +125,23 @@ PI05_EMBODIMENTS: dict[str, dict] = {
             "add_value_head": False,
         },
     },
+    # Matches RLinf's examples/embodiment/config/model/so101_pi05.yaml.
+    "so101": {
+        "num_action_chunks": 20,
+        "action_dim": 6,
+        "use_proprio": True,
+        "num_steps": 5,
+        "add_value_head": False,
+        "openpi": {
+            "task": "eval",
+            "config_name": "pi05_so101_joint",
+            "action_chunk": 20,
+            "num_steps": 5,
+            "action_env_dim": 6,
+            "discrete_state_input": True,
+            "add_value_head": False,
+        },
+    },
     "yam": {
         "num_action_chunks": 30,
         "action_dim": 14,

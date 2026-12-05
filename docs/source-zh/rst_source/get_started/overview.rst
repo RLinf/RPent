@@ -52,7 +52,7 @@ RPent 的三条核心设计原则是服务化、标准化和可组合（service-
    * - :doc:`YAM <../real_world_robots/yam>`
      - 双臂双机部署、手动技能测试与任务运行。
    * - :doc:`SO-101 <../real_world_robots/so101>`
-     - 规划中（暂未支持）。
+     - 关节空间工具、冒烟测试与 Pi0.5 抓取。
 
 在线规划器可选择 ``api``、``claude_code``、``codex``、``gemini_cli`` 或 ``opencode``；LIBERO 还提供用于执行已有计划的 :doc:`Flash Mode <../guides/flash>`。模型服务配置见 :doc:`../guides/configure_planner`。
 

@@ -1,0 +1,199 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Offline tests for the SO-101 RPC client and server facade."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from robots.so101.contracts import env_meta
+from robots.so101.env_client import SO101EnvClient
+from robots.so101.env_server import SO101EnvFacade
+
+
+def _observation(value: float) -> dict:
+    return {
+        "states": np.full(6, value, dtype=np.float32),
+        "main_images": np.zeros((4, 4, 3), dtype=np.uint8),
+        "task_descriptions": "pick",
+    }
+
+
+class FakeRpcClient:
+    """Record calls and answer like the SO-101 env server."""
+
+    def __init__(self, meta: dict | None = None) -> None:
+        self.meta = env_meta() if meta is None else meta
+        self.calls: list[tuple[str, tuple, dict, float | None]] = []
+
+    def call(self, method, args=(), kwargs=None, *, timeout_s=None):
+        self.calls.append((method, args, kwargs or {}, timeout_s))
+        if method == "env.get_env_meta":
+            return self.meta
+        if method in {"env.reset", "env.get_observation"}:
+            return _observation(0.0)
+        if method == "env.chunk_step":
+            return {"observation": [_observation(1.0), _observation(2.0)]}
+        if method == "env.get_camera_meta":
+            return {
+                "main_camera": "wrist_1",
+                "depth": False,
+                "cameras": {"wrist_1": {"height": 480, "width": 640}},
+            }
+        return {"ok": True, "observation": _observation(3.0)}
+
+
+def test_client_checks_meta_resets_and_forwards_typed_arguments():
+    rpc = FakeRpcClient()
+    client = SO101EnvClient(rpc)
+
+    client.move_joint_delta([0.05, 0, 0, 0, 0])
+    client.goto_joints([0.0] * 5, gripper=1)
+    client.set_gripper(0.25)
+    client.chunk_step(np.zeros((2, 6)), return_all_frames=True)
+
+    calls = {
+        method: (args, kwargs, timeout) for method, args, kwargs, timeout in rpc.calls
+    }
+    assert list(calls) == [
+        "env.get_env_meta",
+        "env.reset",
+        "env.move_joint_delta",
+        "env.goto_joints",
+        "env.set_gripper",
+        "env.chunk_step",
+    ]
+    assert calls["env.goto_joints"][1] == {"gripper": 1.0}
+    assert calls["env.set_gripper"][0] == (0.25,)
+    assert calls["env.chunk_step"][1] == {"return_all_frames": True}
+    assert calls["env.chunk_step"][2] == SO101EnvClient._TIMEOUT_S["env.chunk_step"]
+    # The cache follows the last frame of the most recent motion.
+    np.testing.assert_array_equal(client.last_obs["states"], np.full(6, 2.0))
+
+
+def test_client_rejects_a_server_launched_for_another_contract():
+    meta = {**env_meta(), "main_camera": "wrist_2"}
+    with pytest.raises(AssertionError, match="env_meta mismatch"):
+        SO101EnvClient(FakeRpcClient(meta))
+
+
+def test_camera_meta_follows_the_base_client_signature():
+    client = SO101EnvClient(FakeRpcClient())
+    assert client.get_camera_meta()["main_camera"] == "wrist_1"
+    assert client.get_camera_meta("wrist_1") == {"height": 480, "width": 640}
+    with pytest.raises(ValueError, match="wrist_2"):
+        client.get_camera_meta("wrist_2")
+
+
+class FakeBackend:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple, dict]] = []
+
+    def __getattr__(self, name):
+        def record(*args, **kwargs):
+            self.calls.append((name, args, kwargs))
+            return {"ok": True}
+
+        return record
+
+
+@pytest.fixture
+def facade():
+    backend = FakeBackend()
+    facade = SO101EnvFacade(backend)
+    yield facade, backend
+    facade.close()
+
+
+def test_facade_registers_the_so101_protocol(facade):
+    server, _backend = facade
+    assert set(server._rpc) == {
+        "env.get_env_meta",
+        "env.reset",
+        "env.get_robot_state",
+        "env.get_observation",
+        "env.get_camera_meta",
+        "env.get_raw_frames",
+        "env.go_to_rest",
+        "env.move_joint_delta",
+        "env.goto_joints",
+        "env.set_gripper",
+        "env.chunk_step",
+    }
+    # Reads that use the servo bus must not overlap with motion.
+    assert "env.get_observation" not in server._readonly_methods
+    assert "env.get_robot_state" not in server._readonly_methods
+    # Camera previews read cached frames only, so they may run during motion.
+    assert "env.get_raw_frames" in server._readonly_methods
+
+
+@pytest.mark.parametrize(
+    ("method", "args", "kwargs"),
+    [
+        ("env.move_joint_delta", ([0.5, 0, 0, 0, 0],), {}),
+        ("env.goto_joints", ([0.0] * 4,), {}),
+        ("env.goto_joints", ([0.0] * 5,), {"gripper": 2.0}),
+        ("env.set_gripper", (-0.1,), {}),
+        ("env.chunk_step", (np.zeros((3, 5)),), {}),
+    ],
+)
+def test_facade_rejects_invalid_motion_before_the_robot(facade, method, args, kwargs):
+    server, backend = facade
+    with pytest.raises(ValueError, match="SO-101"):
+        server._dispatch(method, args, kwargs)
+    assert backend.calls == []
+
+
+def test_facade_forwards_validated_motion(facade):
+    server, backend = facade
+    server._dispatch("env.move_joint_delta", ([0.05, 0, 0, 0, -0.05],), {})
+    server._dispatch("env.goto_joints", ([0.0] * 5,), {"gripper": None})
+    server._dispatch("env.chunk_step", (np.zeros((2, 6)),), {"return_all_frames": 1})
+    assert [name for name, _, _ in backend.calls] == [
+        "move_joint_delta",
+        "goto_joints",
+        "chunk_step",
+    ]
+    assert backend.calls[1][2] == {"gripper": None}
+    assert backend.calls[2][2] == {"return_all_frames": True}
+
+
+class FacadeRpc:
+    """Deliver client calls to a real facade, as the RPC transport would."""
+
+    def __init__(self, facade: SO101EnvFacade) -> None:
+        self.facade = facade
+
+    def call(self, method, args=(), kwargs=None, *, timeout_s=None):
+        if method == "env.get_env_meta":
+            return env_meta()
+        if method == "env.reset":
+            return _observation(0.0)
+        return self.facade._dispatch(method, tuple(args), dict(kwargs or {}))
+
+
+def test_values_exactly_at_the_documented_bounds_reach_the_robot(facade):
+    server, backend = facade
+    client = SO101EnvClient(FacadeRpc(server))
+
+    client.move_joint_delta([0.1, -0.1, 0.0, 0.0, 0.0])
+    client.goto_joints([1.91, -1.75, 1.69, -1.66, 2.79])
+
+    assert [name for name, _, _ in backend.calls] == ["move_joint_delta", "goto_joints"]
+    np.testing.assert_array_equal(backend.calls[0][1][0], [0.1, -0.1, 0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(
+        backend.calls[1][1][0], [1.91, -1.75, 1.69, -1.66, 2.79]
+    )
