@@ -23,6 +23,7 @@ import pytest
 
 from robots.so101.runtime_config import (
     DEFAULT_CONFIG,
+    get_gripper_openings,
     get_policy_mask_config,
     get_policy_start_pans,
     get_reset_joint_qpos,
@@ -321,3 +322,33 @@ def test_policy_mask_config_is_read_and_validated(write_robot_config):
 
     with pytest.raises(ValueError, match="prompts"):
         get_policy_mask_config(write_robot_config(typo))
+
+
+def test_gripper_openings_default_and_override(write_robot_config):
+    assert get_gripper_openings(write_robot_config()) == (0.045, 0.09)
+
+    path = write_robot_config(
+        lambda c: c["robot"].update(
+            gripper_empty_opening=0.12, gripper_certain_opening=0.2
+        )
+    )
+    assert get_gripper_openings(path) == (0.12, 0.2)
+
+    reversed_openings = write_robot_config(
+        lambda c: c["robot"].update(
+            gripper_empty_opening=0.2, gripper_certain_opening=0.1
+        )
+    )
+    with pytest.raises(ValueError, match="below"):
+        get_gripper_openings(reversed_openings)
+
+
+def test_policy_start_pans_use_the_pan_joint_range(write_robot_config):
+    accepted = write_robot_config(
+        lambda c: c["vla"].update(start_pans_rad=[-1.9, 0.0, 1.9])
+    )
+    assert get_policy_start_pans(accepted) == [-1.9, 0.0, 1.9]
+
+    rejected = write_robot_config(lambda c: c["vla"].update(start_pans_rad=[2.0]))
+    with pytest.raises(ValueError, match="1.9"):
+        get_policy_start_pans(rejected)

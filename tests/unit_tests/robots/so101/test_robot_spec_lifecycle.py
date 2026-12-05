@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 
+import numpy as np
 import pytest
 
 from robots.so101 import env_client as so101_env_client
@@ -211,3 +212,84 @@ def test_a_task_that_measures_containers_refuses_to_start_without_a_calibration(
         robot_spec.get_toolkit(
             runtime_kwargs={}, dashboard_events=NullDashboardEventSink(), config=config
         )
+
+
+def test_am_endpoint_starts_and_owns_the_vla(monkeypatch, tmp_path):
+    env_daemon, vla_daemon = FakeDaemon(), FakeDaemon()
+    monkeypatch.setattr(
+        robot_spec, "_spawn_env_server", lambda a, o: (env_daemon, "env-rpc")
+    )
+    monkeypatch.setattr(
+        robot_spec, "_spawn_vla_server", lambda a, o: (vla_daemon, "vla-rpc")
+    )
+    monkeypatch.setattr(robot_runtime, "wait_for_ready", lambda *a, **k: None)
+    monkeypatch.setattr(so101_env_client, "SO101EnvClient", lambda rpc: ("env", rpc))
+    import components.models.openpi.client as openpi_client
+
+    monkeypatch.setattr(
+        openpi_client,
+        "Pi05VLAClient",
+        lambda rpc, **kwargs: ("vla", rpc, kwargs.get("embodiment")),
+    )
+    monkeypatch.setattr(robot_spec, "get_vla_instruction", lambda: "trained")
+    monkeypatch.setattr(robot_spec, "get_policy_start_pans", lambda: None)
+    monkeypatch.setattr(robot_spec, "get_reset_joint_qpos", lambda: [0.0] * 5)
+
+    daemons, kwargs = robot_spec._init_runtime(
+        _args("--am-endpoint", "http://vla:1"),
+        tmp_path,
+        NullDashboardEventSink(),
+        None,
+    )
+
+    assert daemons == [env_daemon, vla_daemon]
+    assert kwargs["model"] == ("vla", "vla-rpc", "so101")
+
+
+def test_get_toolkit_offers_locate_pixel_with_a_calibration(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    class _Env:
+        def get_observation(self):
+            return {
+                "states": np.zeros(6, np.float32),
+                "main_images": np.zeros((8, 8, 3), np.uint8),
+                "task_descriptions": "pick",
+            }
+
+        def get_raw_frames(self):
+            return {"wrist_1": np.zeros((8, 8, 3), np.uint8)}
+
+        def get_robot_state(self):
+            return {"joint_position": [0.0] * 5, "gripper_position": 0.0}
+
+    monkeypatch.setattr(
+        robot_spec, "get_wrist_calibration_path", lambda: tmp_path / "calib.yaml"
+    )
+    monkeypatch.setattr(robot_spec, "get_gripper_openings", lambda: (0.045, 0.09))
+    monkeypatch.setattr(
+        "robots.so101.calibration.load_calibration",
+        lambda path: SimpleNamespace(table_height_m=0.0),
+    )
+    monkeypatch.setattr("robots.so101.toolkit.get_output_dir", lambda: tmp_path)
+    from rpent.utils import logging as rpent_logging
+
+    monkeypatch.setattr(rpent_logging, "_output_dir", tmp_path)
+    config = robot_spec.RunConfig(
+        recipe_tag="so101_t0",
+        output_dir=None,
+        prompt_vars={"memory_dir": str(tmp_path / "memory")},
+        task_desc={"task_id": 0, "task_name": "primitive_smoke_test"},
+    )
+
+    toolkit = robot_spec.get_toolkit(
+        runtime_kwargs={"env": _Env(), "model": None, "vla_instruction": "x"},
+        dashboard_events=NullDashboardEventSink(),
+        config=config,
+    )
+    try:
+        names = {tool.name for tool in toolkit.list_tools()}
+    finally:
+        toolkit.close()
+
+    assert "locate_pixel" in names

@@ -25,10 +25,13 @@ import numpy as np
 from pydantic import Field
 
 from robots.so101.contracts import (
+    DEFAULT_GRIPPER_CERTAIN,
+    DEFAULT_GRIPPER_EMPTY,
     JOINT_NAMES,
     MAIN_CAMERA,
     MAX_JOINT_DELTA_RAD,
     MAX_LOOK_PAN_RAD,
+    MAX_POLICY_PAN_RAD,
     robot_state,
 )
 from robots.so101.kinematics import SO101Kinematics
@@ -47,7 +50,7 @@ GRIPPER_OPENED = 0.15
 #: Opening at which the jaws count as closed on nothing. Measured on this arm:
 #: an empty close settles between 0.014 and 0.05, while the thinnest object it
 #: picks (a screwdriver handle) holds them near 0.16.
-GRIPPER_EMPTY = 0.045
+GRIPPER_EMPTY = DEFAULT_GRIPPER_EMPTY
 #: Height the tip must gain while holding before a grasp counts as lifted.
 #: Holding alone proves the jaws closed on something, not that it came off the
 #: table; a low rise is also what a retry nudge looks like. Six centimetres
@@ -58,7 +61,7 @@ LIFT_RISE_M = 0.06
 #: GRIPPER_EMPTY and this the close is ambiguous: an empty close and a thin
 #: object such as a tape roll both stop here, so the verdict says so and the
 #: planner decides from the image.
-GRIPPER_CERTAIN = 0.09
+GRIPPER_CERTAIN = DEFAULT_GRIPPER_CERTAIN
 GRIPPER_HISTORY_MAX = 60
 #: Smallest drop from the widest opening that counts as the jaws having closed.
 #: Below this the trace shows one opening held steady, not a grasp cycle.
@@ -250,7 +253,13 @@ def _agent_frame(env: Any, observation: dict[str, Any]) -> np.ndarray:
     return np.asarray(observation["main_images"], np.uint8)
 
 
-def _grip_state(trace: list[float], *, from_grasp: bool = False) -> dict[str, Any]:
+def _grip_state(
+    trace: list[float],
+    *,
+    from_grasp: bool = False,
+    empty: float = GRIPPER_EMPTY,
+    certain: float = GRIPPER_CERTAIN,
+) -> dict[str, Any]:
     """Say whether the jaws hold something now, and whether they held at all.
 
     Only the part after the widest opening counts: before that the jaws are
@@ -283,7 +292,7 @@ def _grip_state(trace: list[float], *, from_grasp: bool = False) -> dict[str, An
     peak_after = max(after)
     lowest_after = min(after)
     final = float(trace[-1])
-    held_ever = lowest_after > GRIPPER_EMPTY
+    held_ever = lowest_after > empty
     # A release needs a closure first. Without one, a steady trace is the
     # opening the jaws already had (for example a one-chunk grasp whose trace
     # holds a single mid-width reading); treating it as "final == peak" made
@@ -318,7 +327,7 @@ def _grip_state(trace: list[float], *, from_grasp: bool = False) -> dict[str, An
             "grip_reason": "jaws closed on nothing",
             "held_ever": False,
         }
-    if final < GRIPPER_CERTAIN:
+    if final < certain:
         # A tape roll holds one finger inside its ring and one outside, so the
         # jaws stop barely wider than a close on nothing, and the opening alone
         # cannot tell the two apart. Say so rather than guess.
@@ -397,18 +406,18 @@ def _grasp_diagnosis(
             ),
         }
     return {
-        "what": "the policy finished without lifting",
-        "next": "look before retrying",
+        "what": "the policy finished with the object held and lifted",
+        "next": "carry it to the destination; do not run the policy again",
     }
 
 
-def _closed_on_nothing(trace: list[float]) -> bool:
+def _closed_on_nothing(trace: list[float], *, empty: float = GRIPPER_EMPTY) -> bool:
     """Whether the jaws have opened and then run to the bottom: a missed grasp."""
     if len(trace) < 3:
         return False
     peak = max(trace)
     after = trace[trace.index(peak) :]
-    return peak >= GRIPPER_OPENED and min(after) <= GRIPPER_EMPTY
+    return peak >= GRIPPER_OPENED and min(after) <= empty
 
 
 def _measured_opening(data: dict[str, Any]) -> float | None:
@@ -506,6 +515,9 @@ class SO101Primitives:
         require_policy_release: bool = False,
         carry_height_floor_m: float | None = None,
         carry_cross_min_m: float | None = None,
+        table_height_m: float = 0.0,
+        gripper_empty_opening: float = DEFAULT_GRIPPER_EMPTY,
+        gripper_certain_opening: float = DEFAULT_GRIPPER_CERTAIN,
     ) -> None:
         self.env = env
         self._configured_rest = (
@@ -532,6 +544,15 @@ class SO101Primitives:
         self._carry_height_floor_m = (
             None if carry_height_floor_m is None else float(carry_height_floor_m)
         )
+        #: Table plane in the base frame, from the wrist calibration. Every
+        #: planner-facing height is above this plane, while the joint and IK
+        #: code works in absolute base-frame z.
+        self._table_z = float(table_height_m)
+        #: Per-arm openings that separate an empty close from a held object.
+        #: The defaults were measured on the reference arm; the robot config can
+        #: override them for another gripper or LeRobot calibration.
+        self._gripper_empty = float(gripper_empty_opening)
+        self._gripper_certain = float(gripper_certain_opening)
         #: Lowest crossing height while holding; a shallow plate may go lower
         #: than the tall-bin default.
         self._carry_cross_min_m = (
@@ -618,11 +639,11 @@ class SO101Primitives:
         """Refuse a joint-space target whose fingertip is under the table margin."""
         pose = self.kinematics.forward(np.asarray(target, dtype=np.float64))
         height = float(pose["position"][2])
-        if height < MIN_TOOL_HEIGHT_M:
+        if height < self._table_z + MIN_TOOL_HEIGHT_M:
             raise ValueError(
-                f"{action} would put the fingertip at {height:.3f} m, below the "
-                f"{MIN_TOOL_HEIGHT_M} m table margin. Use the Cartesian tools, "
-                "which stop at the margin."
+                f"{action} would put the fingertip at {height - self._table_z:.3f} m "
+                f"above the table, below the {MIN_TOOL_HEIGHT_M} m table margin. "
+                "Use the Cartesian tools, which stop at the margin."
             )
 
     @tool
@@ -667,11 +688,12 @@ class SO101Primitives:
         target = np.asarray(pose["position"]) + delta
         floor = self._carry_height_floor_m
         holding = self._is_holding()
-        if holding and floor is not None and float(target[2]) < floor:
+        if holding and floor is not None and float(target[2]) < self._table_z + floor:
             # Same reason as in approach: over a shallow container a lower tip
             # means the object pressed into the table.
             raise ValueError(
-                f"that move would take the tip to {float(target[2]):.2f} m, "
+                f"that move would take the tip to "
+                f"{float(target[2]) - self._table_z:.2f} m above the table, "
                 f"below the {floor:.2f} m this task allows while the jaws hold "
                 "an object. Use a smaller downward step."
             )
@@ -874,8 +896,17 @@ class SO101Primitives:
         )
 
     def _current_grip(self) -> dict[str, Any]:
-        """The current hold verdict, preferring the one a grasp established."""
-        state = _grip_state(self._gripper_history) or {}
+        """The current hold verdict, preferring a definite trace reading."""
+        state = (
+            _grip_state(
+                self._gripper_history,
+                empty=self._gripper_empty,
+                certain=self._gripper_certain,
+            )
+            or {}
+        )
+        if state.get("holding") is not None:
+            return state
         if self._holding_verdict is not None:
             return {**state, "holding": self._holding_verdict}
         return state
@@ -962,10 +993,15 @@ class SO101Primitives:
         pushes the servos past that offset: the elbow typically sits 0.08 rad low
         and the second pass lands within a millimetre.
         """
-        if target[2] < MIN_TOOL_HEIGHT_M:
+        floor = self._table_z + (
+            MIN_TOOL_HEIGHT_M
+            if floor_m is None
+            else max(MIN_TOOL_HEIGHT_M, float(floor_m))
+        )
+        if target[2] < floor:
             raise ValueError(
-                f"target tip height {target[2]:.3f} m is below the "
-                f"{MIN_TOOL_HEIGHT_M} m table margin"
+                f"target tip height {target[2] - self._table_z:.3f} m above the "
+                f"table is below the {floor - self._table_z:.3f} m carry floor"
             )
         current = self._current_joints()
         solved = self.kinematics.solve(
@@ -979,10 +1015,12 @@ class SO101Primitives:
         requested = target
         if solved.position_shift_m > 0.0:
             target = np.asarray(solved.position, dtype=np.float64)
-            if target[2] < MIN_TOOL_HEIGHT_M:
+            if target[2] < floor:
                 raise ValueError(
-                    f"the nearest reachable point {_round3(target)} m is below "
-                    f"the {MIN_TOOL_HEIGHT_M} m table margin; aim higher"
+                    f"the nearest reachable point "
+                    f"{_round3(target - np.array([0.0, 0.0, self._table_z]))} m "
+                    f"above the table is below the "
+                    f"{floor - self._table_z:.3f} m carry floor; aim higher"
                 )
         solution = solved.joints
         pitch = solved.pitch
@@ -1031,6 +1069,11 @@ class SO101Primitives:
                     break
         reached = self.kinematics.forward(current)
         error = float(np.linalg.norm(np.asarray(reached["position"]) - target))
+        if float(reached["position"][2]) < floor:
+            raise ValueError(
+                f"the move ended at {float(reached['position'][2]):.3f} m, "
+                f"below the {floor:.3f} m carry floor; lift before carrying"
+            )
         data["tool"] = {
             "start_xyz_m": _round3(start_pose["position"]),
             "target_xyz_m": _round3(target),
@@ -1168,7 +1211,14 @@ class SO101Primitives:
             self._require_policy_release
             and not self._policy_release_tried
             and float(position) > 0.05
-            and (_grip_state(self._gripper_history) or {}).get("held_ever")
+            and (
+                _grip_state(
+                    self._gripper_history,
+                    empty=self._gripper_empty,
+                    certain=self._gripper_certain,
+                )
+                or {}
+            ).get("held_ever")
         ):
             raise ValueError(
                 "the arm is holding an object over the container and the policy "
@@ -1186,11 +1236,21 @@ class SO101Primitives:
             *self._gripper_history,
             opening,
         ][-GRIPPER_HISTORY_MAX:]
-        if opening >= GRIPPER_WIDE_OPEN or opening < GRIPPER_EMPTY:
+        if opening >= GRIPPER_WIDE_OPEN or opening < self._gripper_empty:
             self._holding_verdict = False
         elif not data.get("gripper_reached", True):
             # The jaws stopped short of the command: something is in the way.
             self._holding_verdict = True
+        else:
+            # A normal drop width such as 0.6 is a release: derive the verdict
+            # from the trace instead of leaving the previous grasp stuck true.
+            state = _grip_state(
+                self._gripper_history,
+                empty=self._gripper_empty,
+                certain=self._gripper_certain,
+            )
+            if state.get("holding") is not None:
+                self._holding_verdict = bool(state["holding"])
         return ToolResult(data=_motion_summary(data))
 
     @tool
@@ -1288,7 +1348,7 @@ class SO101Primitives:
     @tool
     def aim_pan(
         self,
-        pan_rad: Annotated[float, Field(ge=-MAX_LOOK_PAN_RAD, le=MAX_LOOK_PAN_RAD)],
+        pan_rad: Annotated[float, Field(ge=-MAX_POLICY_PAN_RAD, le=MAX_POLICY_PAN_RAD)],
         elbow_drop_rad: Annotated[
             float, Field(ge=0.0, le=MAX_LOOK_ELBOW_DROP_RAD)
         ] = 0.0,
@@ -1530,7 +1590,7 @@ class SO101Primitives:
         # the mirrored side of the object.
         yaw = float(self.kinematics.forward(seed)["yaw"])
         direction = np.array([math.cos(yaw), math.sin(yaw)])
-        requested = np.array([*direction * reach_m, height_m])
+        requested = np.array([*direction * reach_m, self._table_z + height_m])
         start = self.kinematics.forward(joints)
         # The pitch ladder decides how upright the hand arrives. A carry wants
         # the flattest pose that still solves, or the object hangs at the
@@ -1545,7 +1605,12 @@ class SO101Primitives:
             rest = sorted(APPROACH_PITCH_DEG, key=lambda value: abs(value - pitch_deg))
             pitches = (float(pitch_deg), *(v for v in rest if v != pitch_deg))
         candidates = self._approach_candidates(
-            direction, reach_m, height_m, float(joints[4]), seed, pitches
+            direction,
+            reach_m,
+            self._table_z + height_m,
+            float(joints[4]),
+            seed,
+            pitches,
         )
         if not candidates:
             raise ValueError(
@@ -1639,7 +1704,7 @@ class SO101Primitives:
                 *self._gripper_history,
                 float(measured),
             ][-GRIPPER_HISTORY_MAX:]
-            if measured >= GRIPPER_WIDE_OPEN or measured < GRIPPER_EMPTY:
+            if measured >= GRIPPER_WIDE_OPEN or measured < self._gripper_empty:
                 # Wide open or fully closed: nothing can be between the jaws,
                 # whatever the previous grasp said.
                 self._holding_verdict = False
@@ -1680,11 +1745,11 @@ class SO101Primitives:
             pitch,
             roll,
             joints,
-            CARRY_CLEARANCE_M,
+            self._table_z + CARRY_CLEARANCE_M,
         )
         cross_z = None if cross is None else cross[0]
         cross_pitch = pitch if cross is None else cross[1]
-        if cross_z is None or cross_z < self._carry_cross_min_m:
+        if cross_z is None or cross_z < self._table_z + self._carry_cross_min_m:
             held = "at all" if cross_z is None else f"{cross_z:.2f} m high"
             raise ValueError(
                 f"the arm can only carry the tip {held} at that point, below "
@@ -1763,7 +1828,9 @@ class SO101Primitives:
         result.data["tool"]["carried_at_m"] = (
             round(carried_at, 3) if carried_at is not None else None
         )
-        if carried_at is not None and carried_at < CARRY_CLEARANCE_M - 0.10:
+        if carried_at is not None and carried_at < (
+            self._table_z + CARRY_CLEARANCE_M - 0.10
+        ):
             # Past about 0.42 m the arm cannot hold a load as high as the carry
             # needs, so the crossing dropped to about the rim: the object was
             # dragged across the container instead of over it.
@@ -1800,7 +1867,7 @@ class SO101Primitives:
         # carry the arm could make.
         deadline = time.monotonic() + HEIGHT_SEARCH_BUDGET_S
         seed = self._seed_toward(x, y, reference)
-        height = min(float(top), CARRY_CLEARANCE_M)
+        height = min(float(top), self._table_z + CARRY_CLEARANCE_M)
         # A steeper hand needs a shorter arm, so the height a point can be
         # crossed at depends on the hand angle; near the edge only a flat hand
         # fits, and refusing those would drop the crossing to rim height. Try
@@ -1813,7 +1880,9 @@ class SO101Primitives:
             )
         ]
         angles = (float(pitch), *ladder)
-        while height >= MIN_TOOL_HEIGHT_M and time.monotonic() < deadline:
+        while (
+            height >= self._table_z + MIN_TOOL_HEIGHT_M and time.monotonic() < deadline
+        ):
             point = np.array([x, y, height])
             solved = self._first_solvable(point, angles, roll, seed, deadline)
             if solved is not None:
@@ -1825,7 +1894,7 @@ class SO101Primitives:
         self,
         direction: np.ndarray,
         reach_m: float,
-        height_m: float,
+        height_z: float,
         roll: float,
         seed: np.ndarray,
         pitches_deg: Sequence[float] = APPROACH_PITCH_DEG,
@@ -1836,10 +1905,10 @@ class SO101Primitives:
         point keeps its position and gives up hand angle instead. Only when no
         pitch reaches it does one solve find the nearest reachable point, which
         the caller reports as ``stage_moved_m``. The search is bounded by
-        ``APPROACH_SEARCH_BUDGET_S``.
+        ``APPROACH_SEARCH_BUDGET_S``. ``height_z`` is an absolute base-frame z.
         """
         deadline = time.monotonic() + APPROACH_SEARCH_BUDGET_S
-        requested = np.array([*(direction * reach_m), height_m])
+        requested = np.array([*(direction * reach_m), height_z])
         angles = [math.radians(value) for value in pitches_deg]
         found = self._first_solvable(requested, angles, roll, seed, deadline)
         if found is not None:
@@ -1855,7 +1924,7 @@ class SO101Primitives:
         except ValueError:
             return []
         point = np.asarray(nearest.position, dtype=np.float64)
-        if point[2] < MIN_TOOL_HEIGHT_M:
+        if point[2] < self._table_z + MIN_TOOL_HEIGHT_M:
             return []
         return [(point, math.degrees(nearest.pitch))]
 
@@ -2006,6 +2075,10 @@ class SO101Primitives:
             )
             actions = self.model.predict(policy_input, options={"mode": "eval"})
             self._refuse_diverged_actions(actions)
+            # The policy can grasp and lift inside one chunk; keep the height at
+            # the chunk boundary so that rise is not measured from the already
+            # lifted height at the next boundary.
+            chunk_start_z = float(self.kinematics.forward(joints)["position"][2])
             result = self.env.chunk_step(actions)
             chunk_results.append(result)
             if result.get("terminated") or result.get("truncated"):
@@ -2018,7 +2091,7 @@ class SO101Primitives:
             if (
                 stop_on_empty_grasp
                 and gripper_peak > GRIPPER_OPENED
-                and gripper < GRIPPER_EMPTY
+                and gripper < self._gripper_empty
             ):
                 stop_reason = "empty_grasp"
                 break
@@ -2036,14 +2109,24 @@ class SO101Primitives:
                 # An attempt that opened, closed fully and opened again has
                 # missed: letting it run on carries an empty hand to wherever
                 # the policy liked to place things.
-                if _closed_on_nothing(gripper_trace[len(self._gripper_history) :]):
+                if _closed_on_nothing(
+                    gripper_trace[len(self._gripper_history) :],
+                    empty=self._gripper_empty,
+                ):
                     stop_reason = "empty_grasp"
                     break
                 tip = self.kinematics.forward(moved)["position"]
-                if _grip_state(gripper_trace, from_grasp=True)["holding"]:
+                if _grip_state(
+                    gripper_trace,
+                    from_grasp=True,
+                    empty=self._gripper_empty,
+                    certain=self._gripper_certain,
+                )["holding"]:
                     if held_at is None:
-                        # The hold just began: this is the height to rise from.
-                        held_at = float(tip[2])
+                        # The hold may have started and lifted inside this
+                        # chunk, so measure from the chunk boundary, not from
+                        # the height at the boundary where the hold is seen.
+                        held_at = min(float(tip[2]), chunk_start_z)
                     lifted = float(tip[2]) - held_at
                     if lifted >= LIFT_RISE_M:
                         stop_reason = "lifted"
@@ -2064,7 +2147,12 @@ class SO101Primitives:
                 }
             }
         )
-        grip = _grip_state(gripper_trace, from_grasp=True)
+        grip = _grip_state(
+            gripper_trace,
+            from_grasp=True,
+            empty=self._gripper_empty,
+            certain=self._gripper_certain,
+        )
         if grip.get("holding") is not None:
             self._holding_verdict = bool(grip["holding"])
         lifted = float(self.kinematics.forward(joints)["position"][2]) - (
@@ -2184,21 +2272,14 @@ def _draw_crop_box(raw: np.ndarray, crop: Any) -> np.ndarray:
     return marked
 
 
-def _raw_frames(env: Any) -> dict[str, np.ndarray] | None:
-    """Every camera at native resolution, or ``None`` without the RPC.
+def _raw_frames(env: Any) -> dict[str, np.ndarray]:
+    """Every camera at native resolution, from the client's cached frames.
 
     ``get_raw_frames`` reads the capture thread's cached frames, so it costs no
     extra capture and never moves the arm, but the frames are large: read them
     once per step and pass the result to both helpers below.
     """
-    get_raw_frames = getattr(env, "get_raw_frames", None)
-    if get_raw_frames is None:
-        return None
-    try:
-        return {name: np.asarray(frame) for name, frame in get_raw_frames().items()}
-    except Exception as exc:  # noqa: BLE001 - the cropped views still work
-        logger.warning("SO-101 raw camera frames unavailable: %r", exc)
-        return None
+    return {name: np.asarray(frame) for name, frame in env.get_raw_frames().items()}
 
 
 def _raw_main_frame(
@@ -2207,8 +2288,6 @@ def _raw_main_frame(
     """Return the wrist camera at native resolution, or ``None``."""
     if frames is None:
         frames = _raw_frames(env)
-    if frames is None:
-        return None
     frame = frames.get(MAIN_CAMERA)
     return None if frame is None else np.asarray(frame)
 
@@ -2226,8 +2305,6 @@ def _native_external_views(
     """
     if frames is None:
         frames = _raw_frames(env)
-    if frames is None:
-        return None
     names = sorted(name for name in frames if name != MAIN_CAMERA)
     if len(names) != count:
         logger.warning(

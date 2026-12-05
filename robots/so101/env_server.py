@@ -60,7 +60,23 @@ class SO101EnvFacade(BaseEnvFacade):
 
     def __init__(self, backend: Any) -> None:
         self._backend = backend
+        self._joint_limits: tuple[np.ndarray, np.ndarray] | None = None
         super().__init__()
+
+    def _limits(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """The model limits, cached once; a read failure leaves them unknown."""
+        if self._joint_limits is None:
+            try:
+                state = self._backend.get_robot_state()
+            except Exception:  # noqa: BLE001 - the worker validates as a fallback
+                return None
+            limits = state.get("joint_limits") if isinstance(state, dict) else None
+            if isinstance(limits, dict):
+                self._joint_limits = (
+                    np.asarray(limits["low"], dtype=np.float64),
+                    np.asarray(limits["high"], dtype=np.float64),
+                )
+        return self._joint_limits
 
     def _register_rpc(self) -> None:
         for name in self._PASSTHROUGH:
@@ -82,6 +98,20 @@ class SO101EnvFacade(BaseEnvFacade):
     def goto_joints(self, qpos: Any, *, gripper: Any = None) -> dict[str, Any]:
         """Move to absolute joint targets, keeping the gripper unless given."""
         target = validate_joint_target(qpos)
+        limits = self._limits()
+        if limits is not None:
+            low, high = limits
+            outside = (target < low) | (target > high)
+            if outside.any():
+                names = [JOINT_NAMES[index] for index in np.flatnonzero(outside)]
+                return {
+                    "ok": False,
+                    "refused": (
+                        f"SO-101 joint target {target.tolist()} is outside the "
+                        f"model limits [{low.tolist()}, {high.tolist()}] for {names}"
+                    ),
+                    "robot_state": self._backend.get_robot_state(),
+                }
         opening = None if gripper is None else validate_gripper(gripper)
         return self._backend.goto_joints(target, gripper=opening)
 
@@ -170,6 +200,10 @@ def _create_worker_class() -> type:
             # Relative moves and holds start from the last commanded target, not
             # the measured position, which settles short under gravity load.
             self._commanded: np.ndarray | None = None
+            # Last good observation, returned with an error flag when a camera
+            # read fails so the worker survives instead of taking the server
+            # down through RLinf's fatal worker-exception path.
+            self._last_observation: dict[str, Any] | None = None
 
         def get_env_meta(self) -> dict[str, Any]:
             return env_meta()
@@ -266,7 +300,18 @@ def _create_worker_class() -> type:
             )
 
         def get_observation(self) -> dict[str, Any]:
-            return self._read_observation()
+            try:
+                observation = self._read_observation()
+            except Exception as exc:
+                if self._last_observation is None:
+                    raise
+                self.log_warning(f"SO-101 observation failed: {exc!r}")
+                return {
+                    **self._last_observation,
+                    "error": f"camera/observation failure: {exc}",
+                }
+            self._last_observation = observation
+            return observation
 
         def get_robot_state(self) -> dict[str, Any]:
             # The limits this worker enforces come from the RLinf model, and
@@ -317,7 +362,11 @@ def _create_worker_class() -> type:
 
         def go_to_rest(self) -> dict[str, Any]:
             self._commanded = None
-            self._raw_env().go_to_rest()
+            try:
+                self._raw_env().go_to_rest()
+            except Exception as exc:
+                self.log_warning(f"SO-101 go_to_rest failed: {exc!r}")
+                return {"ok": False, "refused": f"SO-101 go_to_rest failed: {exc}"}
             self._commanded = self.rest_joints.copy()
             return {"ok": True, "robot_state": robot_state(self._bus_states())}
 
@@ -340,11 +389,23 @@ def _create_worker_class() -> type:
             # A failed trajectory leaves the arm somewhere between the old and
             # new targets, so later holds start from the measured joints.
             self._commanded = None
-            self._arm().move_to_pose(
-                np.append(joints, gripper),
-                duration=duration,
-                max_velocity=self.max_velocity,
-            )
+            try:
+                self._arm().move_to_pose(
+                    np.append(joints, gripper),
+                    duration=duration,
+                    max_velocity=self.max_velocity,
+                )
+            except Exception as exc:
+                # A servo failure is a refused move, not a reason to kill the
+                # server before it can park and release the arm.
+                self._commanded = None
+                self.log_warning(f"SO-101 servo move failed: {exc!r}")
+                return {
+                    "ok": False,
+                    "refused": f"SO-101 servo move failed: {exc}",
+                    "target_joint_position": np.asarray(joints).tolist(),
+                    "target_gripper_position": float(gripper),
+                }
             self._commanded = np.asarray(joints, dtype=np.float64).copy()
             states = self._bus_states()
             joint_error = float(np.max(np.abs(states[:ARM_DOF] - joints)))
@@ -416,6 +477,19 @@ def _create_worker_class() -> type:
                     observation, _reward, term, trunc, _info = self.env.step(
                         action[None, :], auto_reset=False
                     )
+                except Exception as exc:
+                    # A camera or step failure must not kill the worker: RLinf
+                    # treats a worker exception as fatal and skips close_env,
+                    # leaving the arm unparked. Return the last frame with an
+                    # error the client turns into a tool refusal.
+                    self.log_warning(f"SO-101 chunk step failed: {exc!r}")
+                    return {
+                        "observation": observations[-1] if observations else {},
+                        "steps_executed": len(observations),
+                        "terminated": False,
+                        "truncated": False,
+                        "error": f"SO-101 step failed: {exc}",
+                    }
                 observations.append(self._strip_observation(observation))
                 last = np.asarray(action[:ARM_DOF], dtype=np.float64)
                 terminated = bool(np.asarray(to_numpy_tree(term)).any())

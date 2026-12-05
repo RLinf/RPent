@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from robots.so101.contracts import env_meta
+from robots.so101.contracts import JOINT_NAMES, env_meta
 from rpent.components.env.client import BaseEnvClient
 from rpent.utils.rpc import RpcClient
 
@@ -40,6 +40,7 @@ class SO101EnvClient(BaseEnvClient):
     }
 
     def __init__(self, client: RpcClient, *, reset_on_connect: bool = True) -> None:
+        self._joint_limits: tuple[np.ndarray, np.ndarray] | None = None
         super().__init__(
             client, expected_meta=env_meta(), reset_on_connect=reset_on_connect
         )
@@ -54,16 +55,28 @@ class SO101EnvClient(BaseEnvClient):
 
     def get_observation(self) -> dict[str, Any]:
         """Read the current joints and main camera without moving the arm."""
-        self.last_obs = self._client.call(
+        observation = self._client.call(
             "env.get_observation", timeout_s=self._TIMEOUT_S["default"]
         )
+        if isinstance(observation, dict) and observation.get("error"):
+            # A camera/observation failure is a tool refusal, not a transport
+            # failure: surface it without killing the env server.
+            raise ValueError(str(observation["error"]))
+        self.last_obs = observation
         return self.last_obs
 
     def get_robot_state(self) -> dict[str, Any]:
         """Return joint names, joint positions, and the gripper opening."""
-        return self._client.call(
+        state = self._client.call(
             "env.get_robot_state", timeout_s=self._TIMEOUT_S["default"]
         )
+        limits = state.get("joint_limits") if isinstance(state, dict) else None
+        if isinstance(limits, dict):
+            low = np.asarray(limits["low"], dtype=np.float64)
+            high = np.asarray(limits["high"], dtype=np.float64)
+            if low.shape == high.shape == (len(JOINT_NAMES),):
+                self._joint_limits = (low, high)
+        return state
 
     def get_camera_meta(self, camera_name: str | None = None) -> dict[str, Any]:
         """Return the camera names and output resolutions.
@@ -106,10 +119,24 @@ class SO101EnvClient(BaseEnvClient):
         self, qpos_rad: np.ndarray | list[float], *, gripper: float | None = None
     ) -> dict[str, Any]:
         """Servo the five arm joints to absolute targets in radians."""
+        target = np.asarray(qpos_rad, dtype=np.float64)
+        if self._joint_limits is None:
+            # The worker raises for an out-of-limit target, and RLinf treats a
+            # worker exception as fatal; learn the limits first and refuse here.
+            self.get_robot_state()
+        if self._joint_limits is not None:
+            low, high = self._joint_limits
+            outside = (target < low) | (target > high)
+            if outside.any():
+                names = [JOINT_NAMES[index] for index in np.flatnonzero(outside)]
+                raise ValueError(
+                    f"SO-101 joint target {target.tolist()} is outside the "
+                    f"model limits [{low.tolist()}, {high.tolist()}] for {names}"
+                )
         return self._remember(
             self._client.call(
                 "env.goto_joints",
-                args=(np.asarray(qpos_rad, dtype=np.float64),),
+                args=(target,),
                 kwargs={"gripper": None if gripper is None else float(gripper)},
                 timeout_s=self._TIMEOUT_S["env.goto_joints"],
             )
@@ -137,11 +164,12 @@ class SO101EnvClient(BaseEnvClient):
         self, actions: np.ndarray, *, return_all_frames: bool = False
     ) -> dict[str, Any]:
         """Execute an absolute ``[N, 6]`` action chunk."""
-        return self._remember(
-            self._client.call(
-                "env.chunk_step",
-                args=(np.asarray(actions, dtype=np.float32),),
-                kwargs={"return_all_frames": bool(return_all_frames)},
-                timeout_s=self._TIMEOUT_S["env.chunk_step"],
-            )
+        result = self._client.call(
+            "env.chunk_step",
+            args=(np.asarray(actions, dtype=np.float32),),
+            kwargs={"return_all_frames": bool(return_all_frames)},
+            timeout_s=self._TIMEOUT_S["env.chunk_step"],
         )
+        if isinstance(result, dict) and result.get("error"):
+            raise ValueError(str(result["error"]))
+        return self._remember(result)

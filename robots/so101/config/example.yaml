@@ -16,6 +16,12 @@ robot:
   # other node fails its startup check. A wrong path still fails when the
   # camera opens.
   disable_validate: true
+  # Optional. Gripper openings that separate an empty close from a held object,
+  # measured on your arm. The defaults were measured on the reference arm: a
+  # clean empty close settles near 0.045, and the thinnest object holds the
+  # jaws near 0.09-0.16. Override only if a clean close settles elsewhere.
+  # gripper_empty_opening: 0.045
+  # gripper_certain_opening: 0.09
 cameras:
   # Any backend the installed RLinf registers, such as uvc, v4l2, realsense,
   # or bridge. Used for every camera unless ``types`` overrides it per camera.

@@ -47,6 +47,16 @@ class FakeRpcClient:
             return _observation(0.0)
         if method == "env.chunk_step":
             return {"observation": [_observation(1.0), _observation(2.0)]}
+        if method == "env.get_robot_state":
+            return {
+                "joint_position": [0.0] * 5,
+                "joint_limits": {
+                    "low": [-1.91, -1.75, -1.69, -1.66, -2.79],
+                    "high": [1.91, 1.75, 1.69, 1.66, 2.79],
+                },
+            }
+        if method == "env.get_raw_frames":
+            return {"wrist_1": np.zeros((4, 4, 3), dtype=np.uint8)}
         if method == "env.get_camera_meta":
             return {
                 "main_camera": "wrist_1",
@@ -54,6 +64,25 @@ class FakeRpcClient:
                 "cameras": {"wrist_1": {"height": 480, "width": 640}},
             }
         return {"ok": True, "observation": _observation(3.0)}
+
+
+def test_client_forwards_raw_frames():
+    client = SO101EnvClient(FakeRpcClient())
+
+    frames = client.get_raw_frames()
+
+    assert frames["wrist_1"].shape == (4, 4, 3)
+
+
+def test_client_refuses_an_out_of_limit_target_without_calling_the_worker():
+    """A worker exception is fatal in RLinf; refuse the target in the client."""
+    rpc = FakeRpcClient()
+    client = SO101EnvClient(rpc)
+
+    with pytest.raises(ValueError, match="outside the model limits"):
+        client.goto_joints([1.92, 0.0, 0.0, 0.0, 0.0])
+
+    assert "env.goto_joints" not in [method for method, _, _, _ in rpc.calls]
 
 
 def test_client_checks_meta_resets_and_forwards_typed_arguments():
@@ -72,6 +101,7 @@ def test_client_checks_meta_resets_and_forwards_typed_arguments():
         "env.get_env_meta",
         "env.reset",
         "env.move_joint_delta",
+        "env.get_robot_state",
         "env.goto_joints",
         "env.set_gripper",
         "env.chunk_step",
@@ -101,6 +131,16 @@ def test_camera_meta_follows_the_base_client_signature():
 class FakeBackend:
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple, dict]] = []
+
+    def get_robot_state(self):
+        self.calls.append(("get_robot_state", (), {}))
+        return {
+            "joint_position": [0.0] * 5,
+            "joint_limits": {
+                "low": [-1.91, -1.75, -1.69, -1.66, -2.79],
+                "high": [1.91, 1.75, 1.69, 1.66, 2.79],
+            },
+        }
 
     def __getattr__(self, name):
         def record(*args, **kwargs):
@@ -154,7 +194,13 @@ def test_facade_rejects_invalid_motion_before_the_robot(facade, method, args, kw
     server, backend = facade
     with pytest.raises(ValueError, match="SO-101"):
         server._dispatch(method, args, kwargs)
-    assert backend.calls == []
+    motion = {
+        "move_joint_delta",
+        "goto_joints",
+        "set_gripper",
+        "chunk_step",
+    }
+    assert not any(name in motion for name, _, _ in backend.calls)
 
 
 def test_facade_forwards_validated_motion(facade):
@@ -162,13 +208,18 @@ def test_facade_forwards_validated_motion(facade):
     server._dispatch("env.move_joint_delta", ([0.05, 0, 0, 0, -0.05],), {})
     server._dispatch("env.goto_joints", ([0.0] * 5,), {"gripper": None})
     server._dispatch("env.chunk_step", (np.zeros((2, 6)),), {"return_all_frames": 1})
-    assert [name for name, _, _ in backend.calls] == [
+    motion = {
         "move_joint_delta",
         "goto_joints",
+        "set_gripper",
         "chunk_step",
-    ]
-    assert backend.calls[1][2] == {"gripper": None}
-    assert backend.calls[2][2] == {"return_all_frames": True}
+    }
+    by_name = {
+        name: (args, kwargs) for name, args, kwargs in backend.calls if name in motion
+    }
+    assert list(by_name) == ["move_joint_delta", "goto_joints", "chunk_step"]
+    assert by_name["goto_joints"][1] == {"gripper": None}
+    assert by_name["chunk_step"][1] == {"return_all_frames": True}
 
 
 class FacadeRpc:
@@ -192,8 +243,14 @@ def test_values_exactly_at_the_documented_bounds_reach_the_robot(facade):
     client.move_joint_delta([0.1, -0.1, 0.0, 0.0, 0.0])
     client.goto_joints([1.91, -1.75, 1.69, -1.66, 2.79])
 
-    assert [name for name, _, _ in backend.calls] == ["move_joint_delta", "goto_joints"]
-    np.testing.assert_array_equal(backend.calls[0][1][0], [0.1, -0.1, 0.0, 0.0, 0.0])
+    motion = {"move_joint_delta", "goto_joints", "set_gripper", "chunk_step"}
+    by_name = {
+        name: (args, kwargs) for name, args, kwargs in backend.calls if name in motion
+    }
+    assert list(by_name) == ["move_joint_delta", "goto_joints"]
     np.testing.assert_array_equal(
-        backend.calls[1][1][0], [1.91, -1.75, 1.69, -1.66, 2.79]
+        by_name["move_joint_delta"][0][0], [0.1, -0.1, 0, 0, 0]
+    )
+    np.testing.assert_array_equal(
+        by_name["goto_joints"][0][0], [1.91, -1.75, 1.69, -1.66, 2.79]
     )

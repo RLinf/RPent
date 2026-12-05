@@ -191,6 +191,31 @@ def test_primitive_moves_read_only_the_servo_bus(worker):
     assert result["robot_state"]["joint_position"][0] == pytest.approx(REST[0] + 0.05)
 
 
+def test_a_camera_failure_returns_the_last_observation(worker):
+    """A stale frame plus an error keeps the worker alive for the client."""
+    first = worker.get_observation()
+
+    def fail():
+        raise RuntimeError("no fresh frame")
+
+    _raw(worker)._get_observation = fail
+    second = worker.get_observation()
+
+    assert "no fresh frame" in second["error"]
+    np.testing.assert_array_equal(second["states"], first["states"])
+
+
+def test_a_step_failure_returns_an_error_instead_of_killing_the_worker(worker):
+    def fail(*args, **kwargs):
+        raise RuntimeError("camera stalled")
+
+    worker.env.step = fail
+    result = worker.chunk_step(np.zeros((1, 6), dtype=np.float32))
+
+    assert "camera stalled" in result["error"]
+    assert result["steps_executed"] == 0
+
+
 def test_a_failed_trajectory_makes_the_next_hold_use_measured_joints(worker):
     arm = _raw(worker)._arm
     worker.move_joint_delta(np.array([0.05, 0.0, 0.0, 0.0, 0.0]))
@@ -201,8 +226,9 @@ def test_a_failed_trajectory_makes_the_next_hold_use_measured_joints(worker):
         raise RuntimeError("servo overload")
 
     arm.move_to_pose = fault
-    with pytest.raises(RuntimeError, match="overload"):
-        worker.move_joint_delta(np.array([0.05, 0.0, 0.0, 0.0, 0.0]))
+    result = worker.move_joint_delta(np.array([0.05, 0.0, 0.0, 0.0, 0.0]))
+    assert result["ok"] is False
+    assert "overload" in result["refused"]
     del arm.move_to_pose
 
     worker.set_gripper(0.2)
@@ -363,3 +389,45 @@ def test_preview_frames_come_from_the_cache_only():
 
 def test_preview_frames_skip_a_camera_that_never_produced_one():
     assert env_server._cached_frames([_FakeCamera("wrist_1", 0.0)], max_age=0.5) == {}
+
+
+def test_main_print_config_does_not_launch_a_worker(monkeypatch, capsys):
+    from omegaconf import OmegaConf
+
+    runtime = SimpleNamespace(rlinf=OmegaConf.create({"env": {"eval": {"seed": 7}}}))
+    monkeypatch.setattr(
+        sys, "argv", ["env_server", "--task-description", "pick", "--print-config"]
+    )
+    monkeypatch.setattr(env_server, "select_ray_cluster", lambda address: None)
+
+    def load(_path, *, task_description):
+        assert task_description == "pick"
+        return runtime
+
+    assert (
+        env_server.main(
+            create_worker_class=lambda: pytest.fail("must not launch"),
+            load_runtime_config=load,
+        )
+        == 0
+    )
+    assert "seed: 7" in capsys.readouterr().out
+
+
+def test_main_requires_a_task_description(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["env_server", "--print-config"])
+    monkeypatch.setattr(env_server, "select_ray_cluster", lambda address: None)
+    with pytest.raises(SystemExit) as exc:
+        env_server.main(
+            create_worker_class=lambda: pytest.fail("must not launch"),
+            load_runtime_config=lambda *_a, **_k: pytest.fail("no config"),
+        )
+    assert exc.value.code == 2
+
+
+def test_select_ray_cluster_pins_a_local_cluster(monkeypatch):
+    monkeypatch.delenv("RAY_ADDRESS", raising=False)
+    env_server.select_ray_cluster(None)
+    assert env_server.os.environ["RAY_ADDRESS"] == "local"
+    env_server.select_ray_cluster("head:6380")
+    assert env_server.os.environ["RAY_ADDRESS"] == "head:6380"

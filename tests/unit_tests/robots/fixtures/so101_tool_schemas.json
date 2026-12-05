@@ -6,8 +6,8 @@
       "properties": {
         "pan_rad": {
           "description": "Absolute shoulder_pan angle in radians; about 0 is the rest heading.",
-          "maximum": 1.5,
-          "minimum": -1.5,
+          "maximum": 1.9,
+          "minimum": -1.9,
           "type": "number"
         },
         "elbow_drop_rad": {

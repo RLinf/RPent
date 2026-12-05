@@ -37,9 +37,11 @@ from omegaconf import DictConfig, OmegaConf
 
 from robots.so101.contracts import (
     ARM_DOF,
+    DEFAULT_GRIPPER_CERTAIN,
+    DEFAULT_GRIPPER_EMPTY,
     JOINT_NAMES,
     MAIN_CAMERA,
-    MAX_LOOK_PAN_RAD,
+    MAX_POLICY_PAN_RAD,
     RLINF_TASK_ID,
 )
 
@@ -63,6 +65,8 @@ _ALLOWED_KEYS = {
         "calibration_id",
         "max_relative_target",
         "disable_validate",
+        "gripper_empty_opening",
+        "gripper_certain_opening",
     },
     "cameras": {"type", "serials", "types"},
     "workspace": {
@@ -287,6 +291,36 @@ def get_vla_instruction(path: str | Path | None = None) -> str | None:
     )
 
 
+def get_gripper_openings(
+    path: str | Path | None = None,
+) -> tuple[float, float]:
+    """Return ``(empty, certain)`` openings that separate a miss from a hold.
+
+    The defaults were measured on the reference arm. Another gripper or
+    LeRobot calibration can settle a clean close at a different opening, so
+    ``robot.gripper_empty_opening`` and ``robot.gripper_certain_opening``
+    override them. ``empty`` must be below ``certain`` and both inside 0..1.
+    """
+    raw = load_mapping(path or get_robot_config_path())
+    robot = _require_mapping(raw.get("robot"), "robot")
+    empty = robot.get("gripper_empty_opening", DEFAULT_GRIPPER_EMPTY)
+    certain = robot.get("gripper_certain_opening", DEFAULT_GRIPPER_CERTAIN)
+    for name, value in (
+        ("gripper_empty_opening", empty),
+        ("gripper_certain_opening", certain),
+    ):
+        if not _is_number(value) or not 0.0 < float(value) < 1.0:
+            raise ValueError(
+                f"robot.{name} must be an opening in (0, 1), got {value!r}"
+            )
+    if float(empty) >= float(certain):
+        raise ValueError(
+            "robot.gripper_empty_opening must be below "
+            f"robot.gripper_certain_opening, got {empty!r} and {certain!r}"
+        )
+    return float(empty), float(certain)
+
+
 def get_policy_start_pans(path: str | Path | None = None) -> list[float] | None:
     """Return ``vla.start_pans_rad``, the headings the checkpoint was trained on.
 
@@ -306,10 +340,10 @@ def get_policy_start_pans(path: str | Path | None = None) -> list[float] | None:
         )
     values = [float(pan) for pan in pans]
     for value in values:
-        if not math.isfinite(value) or abs(value) > MAX_LOOK_PAN_RAD:
+        if not math.isfinite(value) or abs(value) > MAX_POLICY_PAN_RAD:
             raise ValueError(
                 f"vla.start_pans_rad entry {value!r} is outside "
-                f"+-{MAX_LOOK_PAN_RAD} rad"
+                f"+-{MAX_POLICY_PAN_RAD} rad"
             )
     return values
 
@@ -436,6 +470,7 @@ def load_runtime_config(
     # a misspelled perception section before the hardware starts.
     get_wrist_calibration_path(path)
     get_policy_mask_config(path)
+    get_gripper_openings(path)
 
     # Required so that turning the limit off is an explicit choice. RLinf's
     # SO-101 policy evaluation runs with null: a per-step clip makes the arm

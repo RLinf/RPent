@@ -78,6 +78,9 @@ class FakeEnv:
         # vla_grasp only starts from the rest configuration the policy trained on.
         return {"joint_position": list(REST), "gripper_position": 0.5}
 
+    def get_raw_frames(self):
+        return {"wrist_1": np.zeros((48, 64, 3), dtype=np.uint8)}
+
     def chunk_step(self, actions):
         self.chunks.append(np.asarray(actions))
         return {"observation": _obs(), "steps_executed": len(actions)}
@@ -104,6 +107,7 @@ def _primitives(
     cancel=None,
     rest_joints=None,
     policy_start_pans=None,
+    table_height_m=0.0,
 ):
     return SO101Primitives(
         env=env,
@@ -112,6 +116,7 @@ def _primitives(
         check_cancelled=cancel or (lambda: None),
         rest_joints=rest_joints,
         policy_start_pans=policy_start_pans,
+        table_height_m=table_height_m,
     )
 
 
@@ -512,8 +517,9 @@ def test_dump_state_takes_state_and_image_from_one_observation(tmp_path: Path):
     assert record.state["gripper_position"] == 5.0
     assert state.exists("wrist.png", step=record.step_idx)
     view = view_env_state(record.step_idx, state=state)
-    assert view.images == [state.load_bytes("wrist.png", step=record.step_idx)]
-    assert view.data["image_views"] == ["wrist"]
+    assert view.data["image_views"] == ["wrist", "vla"]
+    assert view.images[0] == state.load_bytes("wrist_raw.png", step=record.step_idx)
+    assert view.images[1] == state.load_bytes("wrist.png", step=record.step_idx)
 
 
 def test_planner_gets_the_raw_wrist_frame_before_the_policy_crop(tmp_path: Path):
@@ -563,6 +569,9 @@ def test_external_views_reach_the_planner_as_rgb(tmp_path: Path):
                 "extra_view_images": red_bgr[None],
             }
 
+        def get_raw_frames(self):
+            return {"wrist_1": blue_bgr, "wrist_2": red_bgr}
+
     state = EnvState(tmp_path)
     state.reset()
     record = dump_state(
@@ -574,8 +583,8 @@ def test_external_views_reach_the_planner_as_rgb(tmp_path: Path):
     )
 
     view = view_env_state(record.step_idx, state=state)
-    assert view.data["image_views"] == ["wrist", "external_1"]
-    assert len(view.images) == 2
+    assert view.data["image_views"] == ["wrist", "vla", "external_1"]
+    assert len(view.images) == 3
     wrist = imageio.imread(state.artifact_path("wrist.png", step=record.step_idx))
     external = imageio.imread(state.artifact_path("view_1.png", step=record.step_idx))
     assert wrist[0, 0].tolist() == [0, 0, 200]
@@ -948,6 +957,59 @@ def test_a_short_continuation_still_knows_the_object_is_held():
     assert second["grip_reason"] == "jaws stopped on something"
 
 
+def test_a_lift_inside_the_first_holding_chunk_still_stops():
+    """The policy can close and lift in one chunk; measure from the boundary."""
+
+    class HeightKinematics:
+        limits = np.array([[-3.0, 3.0]] * 5)
+
+        def __init__(self):
+            self.height = 0.10
+
+        def forward(self, joints):
+            return {
+                "position": np.array([0.0, 0.0, self.height]),
+                "pitch": 0.0,
+                "yaw": 0.0,
+                "roll": 0.0,
+            }
+
+    def scene(gripper):
+        return {
+            "states": np.array([0.0, 0.0, 0.0, 0.0, 0.0, gripper], dtype=np.float32),
+            "main_images": np.full((8, 8, 3), 7, dtype=np.uint8),
+            "task_descriptions": "rest",
+        }
+
+    class LiftingEnv(FakeEnv):
+        def __init__(self, kinematics):
+            super().__init__()
+            self.kinematics = kinematics
+
+        def get_observation(self):
+            self.observation_calls += 1
+            return scene(0.02)
+
+        def chunk_step(self, actions):
+            self.chunks.append(np.asarray(actions))
+            self.kinematics.height = 0.20
+            return {
+                "observation": scene(0.26),
+                "steps_executed": 20,
+                "terminated": False,
+                "truncated": False,
+            }
+
+    kinematics = HeightKinematics()
+    primitives = _primitives(LiftingEnv(kinematics), model=FakeModel())
+    primitives.kinematics = kinematics
+
+    data = primitives.vla_grasp(max_chunks=3, stop_when_holding=True).data
+
+    assert data["stop_reason"] == "lifted"
+    assert data["chunks_executed"] == 1
+
+
 def test_the_policy_gets_the_release_before_the_jaws_are_opened():
     """Task 5 refuses a blind drop; set_gripper is only the fallback."""
 
@@ -1032,6 +1094,86 @@ def test_a_thin_object_release_uses_the_absolute_floor():
     state = so101_tools._grip_state([0.02, 0.16, 0.05, 0.1], from_grasp=True)
     assert state["holding"] is False
     assert state["grip_reason"] == "released after holding"
+
+
+def test_gripper_openings_can_be_overridden():
+    trace = [0.02, 0.30, 0.10]
+
+    assert so101_tools._grip_state(trace, from_grasp=True)["held_ever"] is True
+    assert (
+        so101_tools._grip_state(trace, from_grasp=True, empty=0.12)["held_ever"]
+        is False
+    )
+    assert "grip_uncertain" not in so101_tools._grip_state(trace, from_grasp=True)
+    assert so101_tools._grip_state(trace, from_grasp=True, certain=0.2)[
+        "grip_uncertain"
+    ]
+
+
+def test_a_normal_release_clears_the_stale_hold_verdict():
+    class ReleasingEnv(FakeEnv):
+        def set_gripper(self, value):
+            self.calls.append(("set_gripper", value))
+            return {"ok": True, "gripper_reached": True}
+
+        def get_robot_state(self):
+            return {"joint_position": list(REST), "gripper_position": 0.6}
+
+    primitives = _primitives(ReleasingEnv())
+    primitives._gripper_history = [0.02, 0.35, 0.26]
+    primitives._holding_verdict = True
+
+    primitives.set_gripper(0.6)
+
+    assert primitives._holding_verdict is False
+    primitives.go_to_rest()
+
+
+def test_an_rpc_failure_is_not_softened_into_a_refusal():
+    from robots.so101.toolkit import _soften
+    from rpent.utils.rpc import RpcError
+
+    class Definition:
+        def __init__(self, handler):
+            self.handler = handler
+
+        def with_handler(self, handler):
+            return Definition(handler)
+
+    def boom():
+        raise RpcError("env.goto_joints", "timeout")
+
+    with pytest.raises(RpcError):
+        _soften(Definition(boom)).handler()
+
+
+def test_a_move_below_the_carry_floor_is_refused_before_moving():
+    primitives = _primitives(FakeEnv())
+
+    with pytest.raises(ValueError, match="carry floor"):
+        primitives._move_tool(
+            np.zeros(5),
+            np.array([0.3, 0.0, 0.12]),
+            0.0,
+            {"position": np.zeros(3)},
+            0.0,
+            floor_m=0.15,
+        )
+
+
+def test_cartesian_heights_are_measured_from_the_table_plane():
+    """A nonzero table plane is the reference the planner's heights use."""
+    primitives = _primitives(FakeEnv(), table_height_m=-0.03)
+
+    assert primitives._table_z == pytest.approx(-0.03)
+    with pytest.raises(ValueError, match="above the table"):
+        primitives._move_tool(
+            np.zeros(5),
+            np.array([0.3, 0.0, -0.025]),
+            0.0,
+            {"position": np.zeros(3)},
+            0.0,
+        )
 
 
 def test_the_release_permission_is_only_reset_by_a_new_pick():
@@ -1165,6 +1307,15 @@ def test_a_grasp_that_held_and_released_is_not_called_an_empty_close():
     said = _grasp_diagnosis("max_chunks", grip, lifted_m=-0.091)
     assert "released" in said["what"]
     assert "never entered" not in said["what"]
+
+
+def test_a_lifted_grasp_is_not_diagnosed_as_never_lifting():
+    from robots.so101.tools import _grasp_diagnosis, _grip_state
+
+    grip = _grip_state([0.02, 0.35, 0.26], from_grasp=True)
+    said = _grasp_diagnosis("max_chunks", grip, lifted_m=0.12)
+
+    assert "held and lifted" in said["what"]
 
 
 def test_a_grasp_that_closed_on_nothing_says_to_change_the_start_pose():

@@ -28,6 +28,7 @@ from rpent.session import EnvState
 from rpent.tools import ToolResult, iter_tools
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger, get_output_dir
+from rpent.utils.rpc import RpcError
 
 if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
@@ -53,6 +54,8 @@ class SO101Toolkit(Toolkit):
         carry_height_floor_m: float | None = None,
         carry_cross_min_m: float | None = None,
         mask_policy_image: bool = False,
+        gripper_empty_opening: float = 0.045,
+        gripper_certain_opening: float = 0.09,
     ) -> None:
         """Register the SO-101 tools and record step 0.
 
@@ -70,6 +73,13 @@ class SO101Toolkit(Toolkit):
             carry_height_floor_m=carry_height_floor_m,
             carry_cross_min_m=carry_cross_min_m,
             mask_policy_image=mask_policy_image,
+            gripper_empty_opening=gripper_empty_opening,
+            gripper_certain_opening=gripper_certain_opening,
+            table_height_m=(
+                0.0
+                if wrist_calibration is None
+                else float(wrist_calibration.table_height_m)
+            ),
             **runtime_kwargs,
         )
         self.add_tools(_softened(iter_tools(self._primitives)))
@@ -155,6 +165,11 @@ def _soften(definition: Any) -> Any:
     def refusing(*args: Any, **kwargs: Any) -> ToolResult:
         try:
             return handler(*args, **kwargs)
+        except RpcError:
+            # A transport or server failure is not a refusal: the command may
+            # have been applied. Let the toolkit record it as an error with
+            # execution_uncertain so the planner does not retry a relative move.
+            raise
         except (ValueError, RuntimeError) as exc:
             # The masker raises RuntimeError for "no fresh frame" and "gripper
             # point not segmented"; both are refusals the planner can act on.

@@ -45,6 +45,19 @@ MAX_JOINT_DELTA_RAD = 0.1
 #: own business and is declared separately by ``vla.start_pans_rad``.
 MAX_LOOK_PAN_RAD = 1.5
 
+#: Largest shoulder_pan a trained policy may declare as a start heading. The
+#: joint itself reaches about 1.91 rad; the look bound stays lower so the
+#: forearm clears the table edge, but a checkpoint trained nearer the edge
+#: must still be able to declare its headings and have them reached.
+MAX_POLICY_PAN_RAD = 1.9
+
+#: Default gripper openings for the hold classifier, measured on the reference
+#: arm: an empty close settles near 0.02-0.05, and the thinnest object it picks
+#: holds the jaws near 0.16. Per-arm calibration can override them in the robot
+#: config as ``robot.gripper_empty_opening`` and ``robot.gripper_certain_opening``.
+DEFAULT_GRIPPER_EMPTY = 0.045
+DEFAULT_GRIPPER_CERTAIN = 0.09
+
 
 def env_meta() -> dict[str, Any]:
     """Return the launch contract the client checks against the server."""

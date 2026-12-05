@@ -41,6 +41,7 @@ What RPent Provides
 * A recorded step for every action: joints, camera images, command, and result.
 
 Depth-based back-projection and Flash plans are not available for SO-101.
+
 Installation
 ------------
 
@@ -283,6 +284,10 @@ Edit the fields below in ``robots/so101/config/example.yaml`` for your arm.
    * - ``robot.disable_validate``
      - Skip RLinf's UVC discovery check for cameras whose node path it does not
        list.
+   * - ``robot.gripper_empty_opening``, ``robot.gripper_certain_opening``
+     - Openings that separate an empty close from a held object. The defaults
+       ``0.045`` and ``0.09`` were measured on the reference arm; override them
+       if a clean close on your arm settles elsewhere.
    * - ``workspace.joint_limit_low``, ``workspace.joint_limit_high``
      - Optional narrower joint limits; ``reset_joint_qpos`` must sit inside
        them.
@@ -428,8 +433,10 @@ network. RPent starts the environment service, resets the arm, and records the
 initial state as step ``0``.
 
 The run passes when the planner calls ``move_joint_delta``, ``set_gripper``,
-and ``go_to_rest``, the recorded joint state and wrist image agree with each
-command, and the run ends with ``finish``.
+and ``go_to_rest``, and the recorded joint state and wrist image agree with
+each command. ``finish`` only ends the planner loop; it is not a success
+signal. Task ``0`` has no native environment verdict, so the operator confirms
+the recorded state and images before treating the run as passed.
 
 VLA Grasp
 ---------
@@ -453,6 +460,10 @@ was during collection. Without ``--am-endpoint``, the
 joint and gripper tools remain available but ``vla_grasp`` reports that it
 requires ``--am-endpoint``.
 
+Task ``1`` also has no native success signal: the operator confirms from the
+wrist image that the object is held and follows the jaws. ``finish`` only ends
+planning.
+
 View Results
 ------------
 
@@ -462,6 +473,7 @@ command, result, and artifacts. The wrist image of each step is under
 ``wrist.png/``, and the environment server log is ``so101_env_server.log``.
 Every tool result is in the same directory, so a failed step can be replayed
 from its images and joint values.
+
 Tools and Artifacts
 -------------------
 

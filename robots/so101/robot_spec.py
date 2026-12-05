@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from robots.so101.prompt_bundle import system_prompt, user_prompt
 from robots.so101.runtime_config import (
+    get_gripper_openings,
     get_policy_mask_config,
     get_policy_start_pans,
     get_reset_joint_qpos,
@@ -120,6 +121,7 @@ def get_toolkit(
             "calibration: set perception.wrist_calibration in the robot config"
         )
     runtime_kwargs = _with_policy_mask(runtime_kwargs, task)
+    empty_opening, certain_opening = get_gripper_openings()
     return SO101Toolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
@@ -127,6 +129,8 @@ def get_toolkit(
         carry_height_floor_m=task.carry_height_floor_m,
         carry_cross_min_m=task.carry_cross_min_m,
         mask_policy_image=task.mask_policy_image,
+        gripper_empty_opening=empty_opening,
+        gripper_certain_opening=certain_opening,
         wrist_calibration=(
             None if calibration_path is None else load_calibration(calibration_path)
         ),

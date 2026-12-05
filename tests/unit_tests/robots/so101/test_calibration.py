@@ -382,6 +382,9 @@ class _ToolkitEnv:
             "task_descriptions": "pick",
         }
 
+    def get_raw_frames(self):
+        return {"wrist_1": np.zeros((8, 8, 3), np.uint8)}
+
 
 def _toolkit_tool_names(tmp_path: Path, wrist_calibration) -> set[str]:
     from robots.so101.toolkit import SO101Toolkit

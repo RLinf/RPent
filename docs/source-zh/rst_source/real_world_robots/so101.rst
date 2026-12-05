@@ -191,6 +191,8 @@ RPent 直接使用 LeRobot 保存的从臂标定。腕部相机标定是可选�
      - 相机后端不同时逐相机给出，例如 UVC 腕部相机加 RealSense 外部视角。需要声明 ``camera_types`` 字段的 RLinf SO-101 版本；旧版本会拒绝这个键。
    * - ``robot.disable_validate``
      - 跳过 RLinf 的 UVC 枚举检查，用于它没有列出的相机节点路径。
+   * - ``robot.gripper_empty_opening``、``robot.gripper_certain_opening``
+     - 区分空夹闭合和夹住物体的开度。默认值 ``0.045`` 和 ``0.09`` 是在参考机械臂上测的；如果你的空夹停在别的开度，按实测覆盖。
    * - ``workspace.joint_limit_low``、``workspace.joint_limit_high``
      - 可选的更窄关节限位；``reset_joint_qpos`` 必须落在其中。
    * - ``workspace.reset_joint_qpos``
@@ -295,7 +297,7 @@ RLinf 在 Ray worker 中控制机械臂。Ray 启动时会捕获环境变量，�
 
 示例使用本地 memory，启动时不会联网同步 memory。RPent 会自动启动环境服务、让机械臂复位，并把初始状态记为第 ``0`` 步。
 
-规划器调用了 ``move_joint_delta``、``set_gripper`` 和 ``go_to_rest``，记录的关节状态和腕部图像与每条命令相符，并以 ``finish`` 结束，即为通过。
+规划器调用了 ``move_joint_delta``、``set_gripper`` 和 ``go_to_rest``，且记录的关节状态和腕部图像与每条命令相符。``finish`` 只结束规划循环，不是成功信号。任务 ``0`` 没有环境原生判定，需要操作员确认记录的状态和图像后，才算通过。
 
 VLA 抓取
 --------
@@ -311,6 +313,8 @@ Pi0.5 服务运行后，运行任务 ``1``。把 ``VLA_HOST`` 换成推理机地
      --memory-profile local --memory-dir ./memory/so101
 
 把物体放在数据采集时的位置：策略看腕部相机，需要相同的视角和场景布局。用外部视角训练的权重会额外收到 ``extra_view_images``，前提是它的 RLinf 输入变换把这些图映射到模型槽位；每路相机都要保持采集时的位置。未设置 ``--am-endpoint`` 时，关节和夹爪工具仍然可用，但 ``vla_grasp`` 会提示需要 ``--am-endpoint``。
+
+任务 ``1`` 同样没有环境原生判定：由操作员根据腕部图像确认物体已被夹住并跟随夹爪移动。``finish`` 只结束规划。
 
 查看结果
 --------
