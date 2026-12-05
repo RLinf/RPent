@@ -88,8 +88,20 @@ def _lift_evidence(env, command, name):
         xyz = np.array(_world_pose(obj["pose"], base)[:3])
         relative = rotation.inv().apply(xyz - tcp)
         fingers = state[FINGER_POS[arm]].tolist()
-        samples.append((scene["scene_step"], xyz[2], tcp[2], relative, fingers))
-    steps, obj_z, tcp_z, offsets, fingers = zip(*samples, strict=True)
+        obb = obj.get("obb_world")
+        if obb is None:
+            # Older snapshots only locate the root.
+            near = np.linalg.norm(relative) <= 0.085
+        else:
+            local = (
+                Rotation.from_quat(obb["orientation"]).inv().apply(tcp - obb["center"])
+            )
+            gap = abs(local) - np.asarray(obb["extents"]) / 2
+            # Distance to the nearest box surface, including points inside a hollow envelope.
+            surface_dist = np.linalg.norm(np.maximum(gap, 0)) + min(gap.max(), 0)
+            near = abs(surface_dist) <= max(fingers) + 0.01
+        samples.append((scene["scene_step"], xyz[2], tcp[2], relative, fingers, near))
+    steps, obj_z, tcp_z, offsets, fingers, near = zip(*samples, strict=True)
     if steps[0] >= steps[1]:
         return {**evidence, "reason": "requires two distinct scene steps"}
     obj_dz = float(obj_z[1] - obj_z[0])
@@ -107,10 +119,10 @@ def _lift_evidence(env, command, name):
         return {**evidence, "reason": "measured TCP rise below 0.02 m"}
     if not (obj_dz >= 0.015 and drift <= 0.012):
         return {**evidence, "status": "did_not_follow_lift"}
-    if np.linalg.norm(offsets, axis=1).max() > 0.085:
+    if not all(near):
         return {
             **evidence,
-            "reason": "object rose with TCP but root is too far to verify grasp",
+            "reason": "object rose with TCP but proximity to the named object is unconfirmed",
         }
     # Public +1 close maps to native -1; retain the confirmed controls on both
     # sides of this hold move. The object can keep loaded fingers partly open.
@@ -122,16 +134,16 @@ def _lift_evidence(env, command, name):
     evidence["native_gripper_controls_before_after"] = controls
     if not all(v is not None and np.isfinite(v) and v <= -0.95 for v in controls):
         return {**evidence, "reason": "close command unconfirmed during lift"}
-    if any(sum(pair) >= 0.096 for pair in fingers):
+    if any(not 0.0001 < sum(pair) < 0.096 for pair in fingers):
         return {
             **evidence,
-            "reason": "open fingers or unavailable aperture during lift",
+            "reason": "finger aperture does not provide evidence of a loaded grip",
         }
     return {**evidence, "status": "followed_lift"}
 
 
-def _can_grasps(scene, state, name, arm):
-    """Check R1Pro open-hand approach envelopes and endpoint IK for an upright can."""
+def _grasp_candidates(scene, state, name, arm):
+    """Screen whole-object pinch poses using the oriented bounds and endpoint IK."""
     obj = scene["objects"][name]
     obb = obj.get("obb_world")
     result = {
@@ -139,16 +151,13 @@ def _can_grasps(scene, state, name, arm):
         "scene_step": scene["scene_step"],
         "status": "unavailable",
     }
-    if obb is None or scene.get("base_pose_world") is None:
+    if obb is None or scene.get("base_pose_world") is None or state.shape != (61,):
         return {
             **result,
-            "reason": "requires an identified soda can, world OBB and base pose",
+            "reason": "requires world oriented bounds, a base pose and 61-value R1Pro state",
         }
     size = np.asarray(obb["extents"])
     axes = Rotation.from_quat(obb["orientation"]).as_matrix()
-    long_axis = int(np.argmax(size))
-    if abs(axes[2, long_axis]) < 0.94:
-        return {**result, "reason": "can long axis is tilted"}
     # The TCP +Z points from the palm to the fingertips; the jaws close along Y.
     # Round the open R1Pro palm/finger mesh bounds outward in this local frame.
     hand_min = np.array([-0.031, -0.069, -0.138])
@@ -158,9 +167,7 @@ def _can_grasps(scene, state, name, arm):
     base = scene["base_pose_world"]
     arms = [arm] if arm else ["left", "right"]
     wrists = {side: tcp_pose_world(state, side, base) for side in arms}
-    center = np.asarray(obb["center"])
-    goal = center + np.array([0.0, 0.0, 0.08 * size[long_axis]])
-    up = np.array([0.0, 0.0, 1.0])
+    goal = np.asarray(obb["center"])
     # Compound meshes can occupy disjoint areas inside one building-sized box.
     # The worker only supplies component bounds when it covered every collider.
     bounds = []
@@ -175,7 +182,7 @@ def _can_grasps(scene, state, name, arm):
             bounds.extend((key, box["min"], box["max"]) for box in boxes)
     result["approach_check"] = (
         "Open palm/finger swept AABB against collision-mesh bounds where available, "
-        "otherwise object AABBs. Arm trajectory and camera visibility unchecked."
+        "otherwise object AABBs. Whole-object candidates; local contacts, arm path and visibility unchecked."
     )
     result["missing_obstacle_bounds"] = missing
     if not bounds:
@@ -185,16 +192,15 @@ def _can_grasps(scene, state, name, arm):
     blockers = set()
     proposals = []
     rejected = {"opening": 0, "obstacle": 0, "ik": 0}
-    for axis in (i for i in range(3) if i != long_axis):
-        jaw = axes[:, axis].copy()
-        jaw[2] = 0
-        jaw /= np.linalg.norm(jaw)
-        width = float(abs(axes.T @ jaw) @ size)
+    for axis, width in enumerate(size):
+        jaw = axes[:, axis]
         if width >= 0.095:
             rejected["opening"] += 1
             continue
-        horizontal = np.cross(jaw, up)
-        for direction in (-up, horizontal, -horizontal):
+        # Every other box axis is perpendicular to the closing axis.
+        for direction in (
+            sign * axes[:, i] for i in range(3) if i != axis for sign in (-1, 1)
+        ):
             approach_distance = float(abs(axes.T @ direction) @ size) / 2 + 0.045
             pre = goal - direction * approach_distance
             axes_tcp = np.column_stack((np.cross(jaw, direction), jaw, direction))
@@ -223,7 +229,7 @@ def _can_grasps(scene, state, name, arm):
                 proposals.append((cost, side, pre, preferred, width, direction))
     accepted_directions = set()
     for _, side, pre, rotations, width, direction in sorted(
-        proposals, key=lambda row: row[0]
+        proposals, key=lambda row: (row[-1][2] > -0.95, row[0])
     ):
         direction_key = tuple(direction)
         if direction_key in accepted_directions:
@@ -254,7 +260,7 @@ def _can_grasps(scene, state, name, arm):
             {
                 "arm": side,
                 "object_name": name,
-                "projected_width_m": width,
+                "projected_width_m": float(width),
                 "approach_axis_world": direction.tolist(),
                 "closing_axis_world": rot.as_matrix()[:, 1].tolist(),
                 "pregrasp": {**pose, "xyz_world": pre.tolist(), "gripper": -1},
@@ -268,7 +274,9 @@ def _can_grasps(scene, state, name, arm):
     result["status"] = "available" if result["candidates"] else "filtered"
     if not result["candidates"]:
         result["reason"] = (
-            "no sampled approach passed the width, obstacle and both endpoint IK checks"
+            "whole object exceeds the jaw opening on every sampled axis; local features unverified"
+            if rejected["opening"] == 3
+            else "no whole-object approach passed clearance and both IK checks; local features unverified"
         )
     return result
 
@@ -385,6 +393,7 @@ def view_env_state(
     *,
     object_name: str | None = None,
     arm: Literal["left", "right"] | None = None,
+    include_grasps: bool = False,
     step: int | None = None,
     state: EnvState | Path,
     env: BehaviorEnvClient | None = None,
@@ -397,7 +406,7 @@ def view_env_state(
     simulator clock. Replay images at recorded_image_step. Each hand_to_part_m
     list ends with the latest distance.
 
-    For an upright soda can, grasp_candidates.status is available when candidates
+    For an explicit grasp query, grasp_candidates.status is available when candidates
     pass screening. For filtered or unavailable, inspect reason, rejected and
     blocking_objects when present. lift_evidence.status=unknown means the
     observations cannot verify a lift. execution_unknown means the action outcome
@@ -406,12 +415,17 @@ def view_env_state(
     Args:
         category: Query a live category. Use alone.
         object_name: Query an exact live instance name. May be combined with arm.
-        arm: Restrict soda-can candidates to this hand. Requires object_name.
+        arm: Request grasp candidates for this hand. Requires object_name.
+        include_grasps: Request whole-object candidates for either hand unless arm is set.
         step: Replay saved images. Use alone (0 = reset, -1 = latest).
     """
-    if (category is not None and object_name is not None) or (arm and not object_name):
+    if (category is not None and object_name is not None) or (
+        (include_grasps or arm) and not object_name
+    ):
         return ToolResult(
-            data={"error": "Choose category or object_name. arm requires object_name."}
+            data={
+                "error": "Choose category or object_name. Grasp requests require object_name."
+            }
         )
     if category is None and object_name is None:
         replay = step is not None or env is None
@@ -504,8 +518,10 @@ def view_env_state(
         env.queried_object = object_name
         data["object_name"] = object_name
         # Keep executable candidate arguments ahead of verbose scene geometry.
-        if obj["category"] == "can_of_soda" and proprio.shape == (61,):
-            data["grasp_candidates"] = _can_grasps(scene, proprio, object_name, arm)
+        if include_grasps or arm:
+            data["grasp_candidates"] = _grasp_candidates(
+                scene, proprio, object_name, arm
+            )
         if (
             record
             and record.state.get("scene_step") == data["scene_step"]

@@ -26,7 +26,7 @@ from robots.behavior.primitives import BehaviorPrimitives
 from robots.behavior.robot_spec import finalize_run, get_robot_spec
 from robots.behavior.toolkit import BehaviorToolkit
 from robots.behavior.tools import (
-    _can_grasps,
+    _grasp_candidates,
     _lift_evidence,
     _object_progress,
     view_env_state,
@@ -208,6 +208,12 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     assert set(filtered.data["objects"]) == {"radio_0"} and not filtered.images
     selected = toolkit.execute_tool("view_env_state", {"object_name": "radio_0"})
     assert set(selected.data["objects"]) == {"radio_0"}
+    assert "grasp_candidates" not in selected.data
+    for request in ({"arm": "left"}, {"include_grasps": True}):
+        candidates = toolkit.execute_tool(
+            "view_env_state", {"object_name": "radio_0", **request}
+        )
+        assert candidates.data["grasp_candidates"]["status"] == "unavailable"
     assert filtered.data["scene_step"] == filtered.data["recorded_image_step"] == 0
     assert list(env.scene_views) == [0]
     monkeypatch.setattr(
@@ -485,16 +491,21 @@ def test_interrupted_closure_retains_confirmed_arm_motion(
         assert result.data["scene_step"] == 3225
 
 
-def test_can_candidates_check_clearance_and_both_ik_endpoints(monkeypatch):
+@pytest.mark.parametrize(
+    "category, quat", [("can_of_soda", [0, 0, 0, 1]), ("carton", [0.5, 0.5, 0.5, 0.5])]
+)
+def test_grasp_candidates_check_clearance_and_both_ik_endpoints(
+    monkeypatch, category, quat
+):
     state = np.zeros(61)
     state[[23, 48]] = 1
     pose = [0, 0, 0, 0, 0, 0, 1]
     can = {
-        "category": "can_of_soda",
+        "category": category,
         "obb_world": {
             "center": [0.3, 0.3, 0.07],
             "extents": [0.065, 0.065, 0.14],
-            "orientation": pose[3:],
+            "orientation": quat,
         },
     }
     support = {"aabb_world": {"min": [-1, -1, -0.05], "max": [1, 1, 0]}}
@@ -505,13 +516,29 @@ def test_can_candidates_check_clearance_and_both_ik_endpoints(monkeypatch):
     }
     solve = Mock(return_value=(np.zeros(7), None))
     monkeypatch.setattr("robots.behavior.tools.solve_tcp_ik", solve)
-    candidates = _can_grasps(scene, state, "can", "left")["candidates"]
+    candidates = _grasp_candidates(scene, state, "can", "left")["candidates"]
     assert candidates and all(c["arm"] == "left" for c in candidates)
     assert solve.call_count == 2 * len(candidates)
     assert all(
         c["pregrasp"]["gripper"] == -1 and c["grasp"]["gripper"] == 1
         for c in candidates
     )
+    # Ordinary queries, including a soda can, must not invoke IK.
+    can["pose"] = pose
+    live = Mock(scene_views={})
+    live.get_scene_state.return_value = (
+        {"states": state[None], "task_descriptions": ["pick up the object"]},
+        scene,
+    )
+    solve.reset_mock()
+    assert (
+        "grasp_candidates"
+        not in view_env_state(object_name="can", state=Mock(), env=live).data
+    )
+    solve.assert_not_called()
+    can["category"] = "different_category"
+    query = view_env_state(object_name="can", arm="left", state=Mock(), env=live)
+    assert query.data["grasp_candidates"]["candidates"] == candidates
     # A wrist flip can reach the same opposing contacts when the closest pose fails.
     chain = []
 
@@ -520,14 +547,14 @@ def test_can_candidates_check_clearance_and_both_ik_endpoints(monkeypatch):
         return (None, 0.02) if len(chain) == 1 else (np.full(7, 0.25), None)
 
     solve.side_effect = solve_after_flip
-    flipped = _can_grasps(scene, state, "can", "left")["candidates"]
+    flipped = _grasp_candidates(scene, state, "can", "left")["candidates"]
     assert flipped and np.allclose(chain[0][1], chain[1][1])
     assert not np.allclose(chain[0][2], chain[1][2])
     assert np.allclose(chain[2][0][3:10], 0.25) and np.all(state[3:10] == 0)
     solve.side_effect = None
     solve.reset_mock()
     support["aabb_world"]["max"][2] = 1
-    blocked = _can_grasps(scene, state, "can", "left")
+    blocked = _grasp_candidates(scene, state, "can", "left")
     assert not blocked["candidates"] and blocked["rejected"]["obstacle"] > 0
     solve.assert_not_called()
     # A compound support can enclose an empty corridor in its whole-object AABB.
@@ -536,9 +563,9 @@ def test_can_candidates_check_clearance_and_both_ik_endpoints(monkeypatch):
         clear,
         {"min": [-1, -1, 0], "max": [-0.8, 1, 1]},
     ]
-    assert _can_grasps(scene, state, "can", "left")["candidates"]
+    assert _grasp_candidates(scene, state, "can", "left")["candidates"]
     support["collision_aabbs_world"].append(support["aabb_world"])
-    assert not _can_grasps(scene, state, "can", "left")["candidates"]
+    assert not _grasp_candidates(scene, state, "can", "left")["candidates"]
 
 
 @pytest.mark.parametrize(
@@ -556,6 +583,7 @@ def test_trial_lift_tracks_only_the_named_can(target_rise, root_offset, status):
         st = np.zeros((1, 61))
         st[0, [23, 48]] = 1
         st[0, 19] = step * 0.05
+        st[0, 24:26] = 0.015
         obj = {"pose": [root_offset, 0, step * target_rise, *base[3:]]}
         other = {"pose": [0, 0, step * 0.05, *base[3:]]}
         samples.append(
@@ -580,8 +608,20 @@ def test_trial_lift_tracks_only_the_named_can(target_rise, root_offset, status):
     assert evidence["object_dz_world_m"] == pytest.approx(target_rise)
     assert _lift_evidence(env, command, "missing_can")["status"] == "unknown"
     if status == "unknown":
-        assert "root" in evidence["reason"]
+        assert "proximity" in evidence["reason"]
+        for step, (_, scene) in enumerate(samples):
+            scene["objects"]["can_113"]["obb_world"] = {
+                "center": [root_offset, 0, step * target_rise],
+                "extents": [2 * root_offset, 0.2, 0.3],
+                "orientation": base[3:],
+            }
+        assert _lift_evidence(env, command, "can_113")["status"] == "followed_lift"
+        samples[1][1]["objects"]["can_113"]["obb_world"]["center"][0] += 0.2
+        assert _lift_evidence(env, command, "can_113")["status"] == "unknown"
     if status == "followed_lift":
+        samples[1][0]["states"][0, 24:26] = 0.0
+        assert _lift_evidence(env, command, "can_113")["status"] == "unknown"
+        samples[1][0]["states"][0, 24:26] = 0.015
         env.gripper_commands = [1, 1]
         assert _lift_evidence(env, command, "can_113")["status"] == "unknown"
 
