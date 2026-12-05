@@ -25,22 +25,31 @@ CONTROL = (
 )
 
 VLA_APPROACH = (
-    "vla_act controls the base, torso and both hands for one block. Pass instruction for the "
-    "current unfinished skill using the target and action in task memory. Omit it for the original task. "
-    "Keep the same objective until the latest observation confirms the intended change. "
-    "Check the hand-to-target gap or intended state change "
-    "before repeating a block. If the target tips or slides, query it again before contact."
+    "Use vla_act(instruction=...) for each motion. Give one current skill, bound target and "
+    "active hand. Mention any supporting hand. Let VLA walk, lean, reach and manipulate even "
+    "if progress is slow. Track consecutive VLA chunks for the same skill, target and active "
+    "hand using confirmed action receipts and distinct scene steps. Start with zero stalled "
+    "chunks. Count each executed VLA block once. Observation calls and zero-step actions add "
+    "nothing. "
+    "Review an assist only after 8 consecutive VLA chunks without progress. For an approach, "
+    "compare the median hand-to-target distance in the first four and last four chunks when "
+    "measured. A dip followed by a rebound to the same gap can count toward a stall. Check "
+    "the recent trend and views. A gradually closing gap, better alignment, or "
+    "the task-specific state change counts as progress and restarts the count. Use the "
+    "phase-specific measure in memory for lifting, pressing or placement. If the evidence is "
+    "incomplete, gather a fresh observation and continue VLA. "
+    "At eight, inspect the head and active wrist. If a specific obstruction or contact error "
+    "remains, name the evidence and one observable improvement before selecting one available "
+    "auxiliary motion. Otherwise continue VLA. After that single call, including partial or "
+    "zero-step execution, check its effect. The next motion must be vla_act. Start a fresh "
+    "count after any assist or a change of skill, target or active hand."
 )
 
 NAVIGATION = (
-    "For a target outside arm reach, call navigate_to with its bound object_name and optional "
-    "part_name. To face the target first, set face_target=true to turn in place. Check the latest "
-    "head image after turning; geometric in-frame alone cannot confirm visibility. With face_target=false, "
-    "reached confirms the base XY. Query the same instance again. Check the "
-    "target or part against the measured hand pose, clearance and any grasp candidates "
-    "before choosing an arm motion. On partial, inspect progress. On blocked, inspect the "
-    "named obstacle and wait for a clear path before using that corridor again. Never drive "
-    "closer just to turn."
+    "After the 8-chunk stall check, use navigate_to once for a clear approach to a named "
+    "instance or part, or face_target=true for a stalled visual search. Check the new view or "
+    "hand reach from the new stance. Use the receipt to direct the next VLA block, including "
+    "when the route is blocked."
 )
 
 FINISH = (
@@ -50,20 +59,11 @@ FINISH = (
 )
 
 MOTION = (
-    "Use move_to for a short, clear TCP motion in world coordinates. For translation alone, "
-    "reuse the selected hand's measured world RPY. A static world target stays fixed after "
-    "a base turn. On ik_failed read error.recovery. For change_stance, reposition the "
-    "base or torso, or select a reachable hand. For change_grasp, use ik_rpy_world_deg "
-    "only if it suits the contact and path. For change_orientation_or_stance, query a new "
-    "grasp or reposition if orientation is required. For reobserve, refresh the target "
-    "and choose a new approach. If the arm stops short, inspect final_tcp_world and "
-    "clearance. If arm_executed_steps is zero, "
-    "gripper_executed_steps counts only finger commands. Compare the measured TCP before "
-    "and after the action to see whether the hand advanced. "
-    "When a grasp candidate is available, open at pregrasp and hold open on approach. Close "
-    "at the grasp pose, query the same instance, then lift briefly with gripper=0 and query "
-    "it again. Use lift_evidence.status to decide. Carry on followed_lift, reacquire on "
-    "did_not_follow_lift, and inspect the reason and gather evidence on unknown."
+    "After the 8-chunk stall check, use move_to once for a short correction to a stable, "
+    "measured contact on a clear path. Use world TCP XYZ and a suitable world RPY and preserve "
+    "the supporting hand. Check executed steps and the effect on the hand and object. Give "
+    "any IK recovery advice to VLA for its next block. A reached waypoint alone does not "
+    "confirm contact or task progress."
 )
 
 CONTACT = (
