@@ -398,6 +398,44 @@ def test_move_to_submits_only_selected_arm_and_reads_actual_pose(
             assert at_pose.data["executed_actions"] == 0
 
 
+@pytest.mark.parametrize(
+    ("forward_m", "alternative", "expected"),
+    [
+        (0.90, False, "change_stance"),
+        (0.70, False, "change_orientation_or_stance"),
+        (0.70, True, "change_grasp"),
+        (0.30, False, "reobserve"),
+    ],
+)
+def test_ik_failure_guides_recovery_without_moving(
+    env, monkeypatch, forward_m, alternative, expected
+):
+    base = [1, 2, 0, 0, 0, 2**-0.5, 2**-0.5]
+    obs = env.last_obs
+    obs["states"][0, 20:24] = [0, np.sin(np.deg2rad(40)), 0, np.cos(np.deg2rad(40))]
+    env.get_scene_state.return_value = obs, {"base_pose_world": base, "scene_step": 11}
+    # Neutral left shoulder in base coordinates, then rotate the base by 90 degrees.
+    target = [1 - 0.25199935, 2 - 0.07951818 + forward_m, 1.44529]
+
+    def solve(state, arm, measured_base, xyz, rpy):
+        assert np.allclose(xyz, target)
+        if alternative and not np.allclose(rpy, [0, 0, 0]):
+            return np.zeros(7), None
+        return None, 0.08
+
+    monkeypatch.setattr("robots.behavior.primitives.solve_tcp_ik", solve)
+    receipt = (
+        BehaviorPrimitives(env, Mock(), Mock())
+        .move_to(arm="left", xyz_world=target, rpy_world_deg=[0, 0, 0], gripper=1)
+        .data
+    )
+    assert receipt["error"]["code"] == "ik_failed"
+    assert receipt["error"]["recovery"] == expected
+    assert ("ik_rpy_world_deg" in receipt["error"]) == alternative
+    assert receipt["executed_actions"] == receipt["gripper_executed_steps"] == 0
+    env.chunk_step.assert_not_called()
+
+
 @pytest.mark.parametrize("gripper_steps", [None, 12])
 def test_interrupted_closure_retains_confirmed_arm_motion(
     monkeypatch, env, gripper_steps

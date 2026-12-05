@@ -119,6 +119,61 @@ def solve_tcp_ik(
         return None, residual if np.isfinite(residual) else None
 
 
+def _ik_recovery(state, arm, base, target, desired, current):
+    """Diagnose a failed R1Pro pose at the same measured base and torso state."""
+    # The R1Pro URDF torso pitches about +Y, +Y, -Y, then yaws about +Z.
+    q1, q2, q3, yaw = state[53:57]
+    pitch = q1 + q2 - q3
+    shoulder = np.array([-0.079032, 0.00000035, 0.34265])
+    for angle, length in ((q1, 0.4), (q1 + q2, 0.3), (pitch, 0.09962)):
+        shoulder += length * np.array([np.sin(angle), 0.0, np.cos(angle)])
+    # Offset to the intersection of the three shoulder axes in torso_link4.
+    mount = (
+        (-0.00048618, 0.251999, 0.30302)
+        if arm == "left"
+        else (-0.00048706, -0.252001, 0.30302)
+    )
+    shoulder += Rotation.from_euler("YZ", [pitch, yaw]).apply(mount)
+    shoulder_world = base[:3] + Rotation.from_quat(base[3:]).apply(shoulder)
+    delta = np.asarray(target) - shoulder_world
+    distance = np.linalg.norm(delta)
+    # Shoulder-elbow and elbow-wrist lengths; the TCP extends along local +Z.
+    wrist_reach = 0.31 + 0.25805
+    wrist_to_tcp = 0.22065
+    position_tol = 0.01
+    wrist_tol = position_tol + 2 * wrist_to_tcp * np.sin(np.deg2rad(5.0 / 2))
+    tcp_gap = distance - (wrist_reach + wrist_to_tcp)
+    if tcp_gap > position_tol:
+        return {"recovery": "change_stance", "tcp_beyond_reach_m": float(tcp_gap)}
+
+    wrist_offset = [0.0, 0.0, wrist_to_tcp]
+    wrist_gap = np.linalg.norm(delta - desired.apply(wrist_offset)) - wrist_reach
+    details = {"recovery": "reobserve"}
+    if wrist_gap > wrist_tol:
+        details = {
+            "recovery": "change_orientation_or_stance",
+            "wrist_beyond_reach_m": float(wrist_gap),
+        }
+    # Probe alternative endpoint IK without moving. The planner owns contact geometry.
+    candidates = [current, Rotation.from_euler("x", 180, degrees=True)]
+    if distance > position_tol:
+        align, _ = Rotation.align_vectors(delta / distance, desired.apply([0, 0, 1]))
+        candidates.append(align * desired)
+    for rotation in candidates:
+        if (
+            np.linalg.norm(delta - rotation.apply(wrist_offset))
+            > wrist_reach + wrist_tol
+        ):
+            continue
+        if (rotation.inv() * desired).magnitude() < 1e-5:
+            continue
+        rpy = rotation.as_euler("xyz", degrees=True).tolist()
+        joints, _ = solve_tcp_ik(state, arm, base, target, rpy)
+        if joints is not None:
+            return {**details, "recovery": "change_grasp", "ik_rpy_world_deg": rpy}
+    return details
+
+
 def _block_error(
     code: str, message: str, *, requested: int = 0, executed: int | None = 0
 ) -> ToolResult:
@@ -289,7 +344,9 @@ class BehaviorPrimitives:
         describes the final TCP pose. gripper_start_scene_step records measured
         arrival before gripper dispatch. Compare gripper_executed_steps to
         gripper_requested_steps for completion and arm_executed_steps for arm motion.
-        ik_failed executes zero steps. Null executed_actions means execution is unknown.
+        ik_failed executes zero steps. Read error.recovery. ik_rpy_world_deg is an
+        IK-tested orientation at the same XYZ. Check contact and path clearance.
+        Null executed_actions means execution is unknown.
 
         Args:
             arm: Selected hand, left or right.
@@ -358,6 +415,12 @@ class BehaviorPrimitives:
                         "No IK solution for this TCP pose with the current torso.",
                         ik_position_error_m=residual,
                     )
+                    try:
+                        result.data["error"].update(
+                            _ik_recovery(state, arm, base, xyz_world, desired, rot)
+                        )
+                    except (RuntimeError, ValueError, OSError, ImportError):
+                        result.data["error"]["recovery"] = "reobserve"
                     break
                 phase = "arm"
                 start = state[3:10] if arm == "left" else state[28:35]
