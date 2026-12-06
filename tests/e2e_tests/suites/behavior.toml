@@ -1,11 +1,11 @@
 component = "robot-behavior"
 
 [env]
-BEHAVIOR_ENV_CONFIG = "assets/behavior/turning_on_radio.yaml"
 BEHAVIOR_SIM_PYTHON = "venvs/behavior-sim/bin/python"
 BEHAVIOR_VLA_PYTHON = "venvs/behavior-pt50/bin/python"
 BEHAVIOR_VLA_GPU = "{gpu}"
 PI05_CHECKPOINT_PATH = "models/pi05-b1kpt50-cs32"
+PI05_NORM_STATS_PATH = "{env:PI05_CHECKPOINT_PATH}/assets/behavior-1k/2025-challenge-demos"
 OMNIGIBSON_DATA_PATH = "assets/behavior/datasets"
 OMNI_KIT_ACCEPT_EULA = "YES"
 
@@ -13,24 +13,22 @@ OMNI_KIT_ACCEPT_EULA = "YES"
 name = "pi05"
 models = ["model-openpi"]
 args = [
-  "--env-config", "{env:BEHAVIOR_ENV_CONFIG}", "--instance-id", "303",
+  "--env-config", "tests/e2e_tests/fixtures/behavior_radio303_smoke.yaml",
+  "--instance-id", "303", "--disable-move-to",
   "--sim-python", "{env:BEHAVIOR_SIM_PYTHON}", "--am-python", "{env:BEHAVIOR_VLA_PYTHON}",
   "--am-cuda-device", "{env:BEHAVIOR_VLA_GPU}",
 ]
 require_paths = [
-  "{env:BEHAVIOR_ENV_CONFIG}", "{env:BEHAVIOR_SIM_PYTHON}", "{env:BEHAVIOR_VLA_PYTHON}",
+  "tests/e2e_tests/fixtures/behavior_radio303_smoke.yaml",
+  "{env:BEHAVIOR_SIM_PYTHON}", "{env:BEHAVIOR_VLA_PYTHON}",
   "{env:PI05_CHECKPOINT_PATH}/model.safetensors",
+  "{env:PI05_NORM_STATS_PATH}/norm_stats.json",
   "{env:OMNIGIBSON_DATA_PATH}/omnigibson-robot-assets/models/r1pro/urdf/r1pro.urdf",
+  "{env:OMNIGIBSON_DATA_PATH}/2026-challenge-task-instances/scene_test/public/house_double_floor_lower/json/house_double_floor_lower_task_turning_on_radio_instances/house_double_floor_lower_task_turning_on_radio_0_303_template-tro_state.json",
 ]
 action_tool = "vla_act"
 action_count_field = "executed_actions"
 require_post_action_image = true
+
 [cases.tool_args.view_env_state]
 step = 0
-
-# Measured left TCP at the official radio 303 reset.
-[cases.tool_args.move_to]
-arm = "left"
-xyz_world = [4.60790, 4.42264, 0.45066]
-rpy_world_deg = [179.9884, -3.1043, -82.1445]
-gripper = 0

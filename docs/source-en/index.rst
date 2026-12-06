@@ -118,6 +118,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    RoboCasa365 <rst_source/simulators/robocasa>
    RoboTwin <rst_source/simulators/robotwin>
    RoboDojo <rst_source/simulators/robodojo>
+   BEHAVIOR-1K <rst_source/simulators/behavior>
    RoboLab <rst_source/simulators/robolab>
    Embodied First Exam <rst_source/simulators/efe>
 

@@ -18,8 +18,8 @@
      - 双臂操作；RoboTwin C2R 实验。
    * - :doc:`robodojo`
      - Isaac Sim 双臂 ARX-X5 操作，支持 VPP2 与 Awomo05 策略。
-   * - BEHAVIOR-1K
-     - R1Pro 家务任务。BEHAVIOR 接入使用 `RLinf <https://github.com/RLinf/RLinf>`_ 的兼容分支，支持按实例 ID 重置环境和查询场景状态。
+   * - :doc:`behavior`
+     - R1Pro 家务任务与收音机首跑指南。
    * - :doc:`robolab`
      - 基于 Isaac Lab 的 DROID 操作任务与 Pi0.5 策略。
    * - :doc:`efe`
