@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from datetime import datetime
 from functools import partial
@@ -43,8 +44,11 @@ from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import try_spawn_server, try_wait_server
 from rpent.utils.config import get_memory_dir, get_repo_root
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
+from rpent.utils.logging import get_logger
 from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.http_rpc import HttpRpcClient
+
+logger = get_logger(__name__)
 
 if TYPE_CHECKING:
     from robots.so101.toolkit import SO101Toolkit
@@ -182,6 +186,11 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     parser.add_argument("--env-endpoint", default=None)
     add_am_args(parser, platform="so101")
     parser.add_argument("--robot-config", default=None)
+    parser.add_argument(
+        "--no-preview",
+        action="store_true",
+        help="do not open the live camera window for this run",
+    )
 
 
 def _parse_config(args: argparse.Namespace) -> RunConfig:
@@ -332,4 +341,45 @@ def _init_runtime(
     if "vla" in selected and not needs_vla:
         dashboard_events.emit(RuntimeStatusEvent("vla", "ready"))
         runtime_kwargs["model"] = None
+    env_pending = pending.get("env")
+    if env_pending is not None and _preview_enabled(args, selected):
+        env_url = getattr(env_pending[1], "base_url", None)
+        if env_url is not None:
+            _start_preview(env_url, output_dir, owned_daemons)
     return list(owned_daemons.values()), runtime_kwargs
+
+
+def _preview_enabled(args: argparse.Namespace, selected: set[str]) -> bool:
+    """Whether this run should open the live camera window."""
+    if getattr(args, "no_preview", False) or "env" not in selected:
+        return False
+    return bool(os.environ.get("DISPLAY"))
+
+
+def _start_preview(
+    env_url: str,
+    output_dir: Path,
+    owned_daemons: dict[str, ProcessDaemon],
+) -> ProcessDaemon | None:
+    """Start the preview as an owned side process; a failure never aborts the run."""
+    command = [
+        sys.executable,
+        "-m",
+        "robots.so101.preview",
+        "--env",
+        env_url,
+        "--mask-dir",
+        str(Path(output_dir) / "policy_mask"),
+    ]
+    daemon = ProcessDaemon(
+        name="so101_preview",
+        cmd=command,
+        log_path=str(Path(output_dir) / "so101_preview.log"),
+    )
+    try:
+        daemon.start()
+    except Exception as exc:  # noqa: BLE001 - the run is still usable without a window
+        logger.warning("SO-101 preview failed to start: %s", exc)
+        return None
+    owned_daemons["preview"] = daemon
+    return daemon

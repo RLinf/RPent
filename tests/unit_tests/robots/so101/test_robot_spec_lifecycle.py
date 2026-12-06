@@ -293,3 +293,39 @@ def test_get_toolkit_offers_locate_pixel_with_a_calibration(monkeypatch, tmp_pat
         toolkit.close()
 
     assert "locate_pixel" in names
+
+
+def test_preview_starts_for_an_http_env_with_a_display(monkeypatch, tmp_path):
+    class Rpc:
+        base_url = "http://127.0.0.1:9000"
+
+    daemon = FakeDaemon()
+    monkeypatch.setattr(robot_spec, "_spawn_env_server", lambda a, o: (daemon, Rpc()))
+    monkeypatch.setattr(robot_runtime, "wait_for_ready", lambda *a, **k: None)
+    monkeypatch.setattr(so101_env_client, "SO101EnvClient", lambda rpc: ("env", rpc))
+    monkeypatch.setattr(robot_spec, "get_vla_instruction", lambda: "trained")
+    monkeypatch.setattr(robot_spec, "get_policy_start_pans", lambda: None)
+    monkeypatch.setattr(robot_spec, "get_reset_joint_qpos", lambda: [0.0] * 5)
+    monkeypatch.setenv("DISPLAY", ":0")
+    started = {}
+
+    def start(url, output_dir, daemons):
+        started["url"] = url
+        return None
+
+    monkeypatch.setattr(robot_spec, "_start_preview", start)
+
+    robot_spec._init_runtime(_args(), tmp_path, NullDashboardEventSink(), None)
+
+    assert started["url"] == "http://127.0.0.1:9000"
+
+
+def test_no_preview_flag_and_headless_skip_the_window(monkeypatch):
+    assert not robot_spec._preview_enabled(_args("--no-preview"), {"env"})
+
+    monkeypatch.delenv("DISPLAY", raising=False)
+    assert not robot_spec._preview_enabled(_args(), {"env"})
+
+    monkeypatch.setenv("DISPLAY", ":0")
+    assert robot_spec._preview_enabled(_args(), {"env"})
+    assert not robot_spec._preview_enabled(_args(), {"vla"})

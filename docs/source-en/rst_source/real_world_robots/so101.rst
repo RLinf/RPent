@@ -438,6 +438,18 @@ each command. ``finish`` only ends the planner loop; it is not a success
 signal. Task ``0`` has no native environment verdict, so the operator confirms
 the recorded state and images before treating the run as passed.
 
+Live Preview
+------------
+
+With ``DISPLAY`` set and an HTTP environment endpoint, a task opens the live
+camera window automatically. It reads the same env server as the planner, so it
+needs no extra camera handle: the first pane is the wrist camera at native
+resolution, the next is the 128x128 crop the policy receives, later panes are
+external views, and a mask pane appears while the task uses SAM3 masking.
+``q`` or Esc closes it; the window is an owned child and closes with the run.
+Pass ``--no-preview`` to run without it. A headless machine has no window; use
+``view_env_state`` and the per-step images instead.
+
 VLA Grasp
 ---------
 
