@@ -25,12 +25,7 @@ from robots.behavior.env_client import BehaviorEnvClient
 from robots.behavior.primitives import BehaviorPrimitives
 from robots.behavior.robot_spec import finalize_run, get_robot_spec
 from robots.behavior.toolkit import BehaviorToolkit
-from robots.behavior.tools import (
-    _grasp_candidates,
-    _lift_evidence,
-    _object_progress,
-    view_env_state,
-)
+from robots.behavior.tools import _grasp_candidates, _object_progress, view_env_state
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.state import DashboardState
 from rpent.memory import MemoryManager
@@ -579,64 +574,6 @@ def test_grasp_candidates_check_clearance_and_both_ik_endpoints(
     assert not _grasp_candidates(scene, state, "can", "left")["candidates"]
 
 
-@pytest.mark.parametrize(
-    ("target_rise", "root_offset", "status"),
-    [
-        (0.05, 0, "followed_lift"),
-        (0.0, 0, "did_not_follow_lift"),
-        (0.05, 0.104, "unknown"),
-    ],
-)
-def test_trial_lift_tracks_only_the_named_can(target_rise, root_offset, status):
-    base = [0, 0, 0, 0, 0, 0, 1]
-    samples = []
-    for step in (0, 1):
-        st = np.zeros((1, 61))
-        st[0, [23, 48]] = 1
-        st[0, 19] = step * 0.05
-        st[0, 24:26] = 0.015
-        obj = {"pose": [root_offset, 0, step * target_rise, *base[3:]]}
-        other = {"pose": [0, 0, step * 0.05, *base[3:]]}
-        samples.append(
-            (
-                {"states": st},
-                {
-                    "base_pose_world": base,
-                    "scene_step": step,
-                    "objects": {"can_113": obj, "can_114": other},
-                },
-            )
-        )
-    env = Mock(
-        before_chunk_grippers=[-1, 1],
-        gripper_commands=[-1, 1],
-        before_chunk_scene=samples[0],
-        scene_snapshot=samples[1],
-    )
-    command = {"action": "move_to", "arm": "left", "gripper": 0}
-    evidence = _lift_evidence(env, command, "can_113")
-    assert evidence["object_name"] == "can_113" and evidence["status"] == status
-    assert evidence["object_dz_world_m"] == pytest.approx(target_rise)
-    assert _lift_evidence(env, command, "missing_can")["status"] == "unknown"
-    if status == "unknown":
-        assert "proximity" in evidence["reason"]
-        for step, (_, scene) in enumerate(samples):
-            scene["objects"]["can_113"]["obb_world"] = {
-                "center": [root_offset, 0, step * target_rise],
-                "extents": [2 * root_offset, 0.2, 0.3],
-                "orientation": base[3:],
-            }
-        assert _lift_evidence(env, command, "can_113")["status"] == "followed_lift"
-        samples[1][1]["objects"]["can_113"]["obb_world"]["center"][0] += 0.2
-        assert _lift_evidence(env, command, "can_113")["status"] == "unknown"
-    if status == "followed_lift":
-        samples[1][0]["states"][0, 24:26] = 0.0
-        assert _lift_evidence(env, command, "can_113")["status"] == "unknown"
-        samples[1][0]["states"][0, 24:26] = 0.015
-        env.gripper_commands = [1, 1]
-        assert _lift_evidence(env, command, "can_113")["status"] == "unknown"
-
-
 @pytest.mark.parametrize("moves_in_room", [False, True])
 def test_progress_distinguishes_object_motion_from_base_motion(moves_in_room):
     views = []
@@ -740,6 +677,34 @@ def test_named_navigation_world_stance_and_receipts(stop, blocks, env):
         arrived = move(**kwargs).data
         assert arrived["reached"] and arrived["executed_actions"] == 0
         env.chunk_step.assert_not_called()
+
+
+def test_navigate_around_obstacle_to_reach_stance(env):
+    _, scene = env.get_scene_state()
+    xy = np.zeros(2)
+    barrier = {"min": [1.2, -1.3, 0], "max": [1.6, 1.3, 1.8]}
+    scene["objects"]["barrier"] = {"aabb_world": barrier}
+    target = np.array([3.4, 0.0])
+
+    def observe():
+        scene["base_pose_world"] = [*xy, 0, 0, 0, 0, 1]
+        scene["objects"]["radio_0"]["pose"] = [*(target - xy), 1, 0, 0, 0, 1]
+        return env.last_obs, scene
+
+    def drive(actions):
+        for velocity in actions[:, :2]:
+            xy[:] += velocity / 30
+            if barrier["min"][0] - 0.43 <= xy[0] <= barrier["max"][0] + 0.43:
+                assert abs(xy[1]) > 1.3 + 0.43
+        return None, 0, False, False, {"executed_actions": len(actions)}
+
+    env.get_scene_state.side_effect = observe
+    env.chunk_step.side_effect = drive
+    move = BehaviorPrimitives(env, Mock(), Mock()).navigate_to
+    result = move(object_name="radio_0").data
+    assert result["confirmed_executed_actions"] == env.chunk_step.call_count * 12
+    assert result["reached"] and xy[0] > barrier["max"][0] + 0.43
+    assert np.linalg.norm(xy - result["stance_xy_world"]) <= 0.035
 
 
 @pytest.mark.parametrize(

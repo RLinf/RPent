@@ -66,82 +66,6 @@ def _hand_observations(state, base):
     return hands
 
 
-def _lift_evidence(env, command, name):
-    """Measure a named object and the selected TCP on both sides of a hold move."""
-    if not name or command.get("action") != "move_to" or command.get("gripper") != 0:
-        return None
-    arm = command["arm"]
-    evidence = {"object_name": name, "arm": arm, "status": "unknown"}
-    samples = []
-    for snapshot in (env.before_chunk_scene, env.scene_snapshot):
-        if snapshot is None:
-            return {**evidence, "reason": "missing pre- or post-lift scene"}
-        obs, scene = snapshot
-        obj = scene["objects"].get(name)
-        base = scene.get("base_pose_world")
-        if obj is None or base is None:
-            return {**evidence, "reason": "missing named object or world frame"}
-        state = np.asarray(obs["states"][0])
-        if state.shape != (61,) or not np.isfinite(state).all():
-            return {**evidence, "reason": "unavailable R1Pro hand observation"}
-        tcp, rotation = tcp_pose_world(state, arm, base)
-        xyz = np.array(_world_pose(obj["pose"], base)[:3])
-        relative = rotation.inv().apply(xyz - tcp)
-        fingers = state[FINGER_POS[arm]].tolist()
-        obb = obj.get("obb_world")
-        if obb is None:
-            # Older snapshots only locate the root.
-            near = np.linalg.norm(relative) <= 0.085
-        else:
-            local = (
-                Rotation.from_quat(obb["orientation"]).inv().apply(tcp - obb["center"])
-            )
-            gap = abs(local) - np.asarray(obb["extents"]) / 2
-            # Distance to the nearest box surface, including points inside a hollow envelope.
-            surface_dist = np.linalg.norm(np.maximum(gap, 0)) + min(gap.max(), 0)
-            near = abs(surface_dist) <= max(fingers) + 0.01
-        samples.append((scene["scene_step"], xyz[2], tcp[2], relative, fingers, near))
-    steps, obj_z, tcp_z, offsets, fingers, near = zip(*samples, strict=True)
-    if steps[0] >= steps[1]:
-        return {**evidence, "reason": "requires two distinct scene steps"}
-    obj_dz = float(obj_z[1] - obj_z[0])
-    tcp_dz = float(tcp_z[1] - tcp_z[0])
-    drift = float(np.linalg.norm(offsets[1] - offsets[0]))
-    evidence.update(
-        scene_steps=list(steps),
-        object_dz_world_m=obj_dz,
-        tcp_dz_world_m=tcp_dz,
-        tcp_relative_drift_m=drift,
-        finger_positions_before_m=fingers[0],
-        finger_positions_after_m=fingers[1],
-    )
-    if tcp_dz < 0.02:
-        return {**evidence, "reason": "measured TCP rise below 0.02 m"}
-    if not (obj_dz >= 0.015 and drift <= 0.012):
-        return {**evidence, "status": "did_not_follow_lift"}
-    if not all(near):
-        return {
-            **evidence,
-            "reason": "object rose with TCP but proximity to the named object is unconfirmed",
-        }
-    # Public +1 close maps to native -1; retain the confirmed controls on both
-    # sides of this hold move. The object can keep loaded fingers partly open.
-    index = 0 if arm == "left" else 1
-    controls = [
-        None if grips is None else float(grips[index])
-        for grips in (env.before_chunk_grippers, env.gripper_commands)
-    ]
-    evidence["native_gripper_controls_before_after"] = controls
-    if not all(v is not None and np.isfinite(v) and v <= -0.95 for v in controls):
-        return {**evidence, "reason": "close command unconfirmed during lift"}
-    if any(not 0.0001 < sum(pair) < 0.096 for pair in fingers):
-        return {
-            **evidence,
-            "reason": "finger aperture does not provide evidence of a loaded grip",
-        }
-    return {**evidence, "status": "followed_lift"}
-
-
 def _grasp_candidates(scene, state, name, arm):
     """Screen whole-object pinch poses using the oriented bounds and endpoint IK."""
     obj = scene["objects"][name]
@@ -316,8 +240,6 @@ def dump_state(
         hands = _hand_observations(scene_obs["states"][0], base)
         for key in ("tcp_world", "rpy_world_deg"):
             summary[key] = {arm: hand[key] for arm, hand in hands.items()}
-    if evidence := _lift_evidence(env, command or {}, env.queried_object):
-        summary["lift_evidence"] = evidence
     artifacts = (
         ("head.png", obs["main_images"][0]),
         ("left_wrist.png", obs["wrist_images"][0, 0]),
@@ -408,8 +330,7 @@ def view_env_state(
 
     For an explicit grasp query, grasp_candidates.status is available when candidates
     pass screening. For filtered or unavailable, inspect reason, rejected and
-    blocking_objects when present. lift_evidence.status=unknown means the
-    observations cannot verify a lift. execution_unknown means the action outcome
+    blocking_objects when present. execution_unknown means the action outcome
     is unconfirmed.
 
     Args:
@@ -515,23 +436,12 @@ def view_env_state(
             )
         obj = objects[object_name]
         matches = {object_name: obj}
-        env.queried_object = object_name
         data["object_name"] = object_name
         # Keep executable candidate arguments ahead of verbose scene geometry.
         if include_grasps or arm:
             data["grasp_candidates"] = _grasp_candidates(
                 scene, proprio, object_name, arm
             )
-        if (
-            record
-            and record.state.get("scene_step") == data["scene_step"]
-            and ((record.result or {}).get("executed_actions") or 0) > 0
-        ):
-            evidence = record.state.get("lift_evidence")
-            if not evidence or evidence["object_name"] != object_name:
-                evidence = _lift_evidence(env, record.command or {}, object_name)
-            if evidence:
-                data["lift_evidence"] = evidence
     else:
         matches = {
             k: v

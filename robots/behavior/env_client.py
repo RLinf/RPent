@@ -45,12 +45,10 @@ class BehaviorEnvClient(BaseEnvClient):
         self._instance_id = instance_id
         self.scene_views: dict[int, dict] = {}
         self.scene_lock = Lock()
-        self.scene_snapshot = self.before_chunk_scene = None
-        self.queried_object: str | None = None
+        self.scene_snapshot = None
         self.image_lock = Lock()
         self.last_image_step = -1
         self.gripper_commands: np.ndarray | None = None
-        self.before_chunk_grippers: np.ndarray | None = None
         super().__init__(
             client, expected_meta=expected_meta, reset_on_connect=reset_on_connect
         )
@@ -63,9 +61,9 @@ class BehaviorEnvClient(BaseEnvClient):
             kwargs={"slot": self._slot, "instance_id": self._instance_id},
             timeout_s=self._TIMEOUT_S["env.reset"],
         )
-        self.gripper_commands = self.before_chunk_grippers = None
+        self.gripper_commands = None
         self.scene_views.clear()
-        self.scene_snapshot = self.before_chunk_scene = self.queried_object = None
+        self.scene_snapshot = None
         with self.image_lock:
             self.last_image_step = -1
         self.terminated = self.truncated = self.execution_unknown = False
@@ -95,8 +93,7 @@ class BehaviorEnvClient(BaseEnvClient):
 
         self.execution_unknown = True
         with self.scene_lock:
-            self.before_chunk_scene, self.scene_snapshot = self.scene_snapshot, None
-            self.before_chunk_grippers = self.gripper_commands
+            self.scene_snapshot = None
         result = self._client.call(
             "env.chunk_step",
             args=(flat_actions,),
