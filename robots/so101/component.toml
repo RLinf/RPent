@@ -1,0 +1,16 @@
+schema = 2
+name = "robot-so101"
+probe = "robots.so101"
+planner = true
+python = ">=3.11,<3.12"
+# Control-machine component for SO-101. RLinf and the SO-101 stack come from
+# RLinf's own installer (`--env so101`), which adds the embodied extra, LeRobot,
+# the Feetech servo SDK, OpenCV, and the camera libraries; infra-rlinf installs
+# RLinf's base dependencies only, so requiring it would produce an incomplete
+# environment and replace the guide's pinned checkout. The VLA and SAM3 servers
+# run on the GPU machine, so this environment pins no conflicting numpy or torch
+# version and declares no env_conflicts.
+
+dependencies = [
+  "omegaconf>=2.3,<3",
+]

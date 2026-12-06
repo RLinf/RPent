@@ -118,7 +118,7 @@ RPent 面向以下四类用户：
         <ul style="margin-left: 0; padding-left: 16px;">
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/real_world_robots/franka.html">Franka</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/real_world_robots/dual_franka.html">Dual Franka</a> ✅</li>
-          <li>SO-101（规划中）</li>
+          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/so101.html">SO-101</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/real_world_robots/yam.html">YAM</a> ✅</li>
         </ul>
       </td>

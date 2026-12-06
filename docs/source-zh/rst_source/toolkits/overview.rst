@@ -70,7 +70,7 @@
       * - :doc:`../real_world_robots/yam`
         - Pi0.5
       * - :doc:`../real_world_robots/so101`
-        - 即将支持
+        - Pi0.5 / openpi
 
 - **独立服务部署：** VLA 与 WAM 服务通过 ``predict`` 提供动作预测，通过 ``healthz`` 提供健康检查，支持 HTTP 和 socket 传输，详见 :doc:`../guides/advanced_deployment`。
 - **自定义 Python 原语：** 定义工具参数、执行逻辑和状态采集，见 :doc:`../development/add_primitive`。
