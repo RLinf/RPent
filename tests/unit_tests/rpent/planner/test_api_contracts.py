@@ -33,7 +33,6 @@ import numpy as np
 import pytest
 from pydantic_ai import (
     BinaryContent,
-    ModelHTTPError,
     ModelRequest,
     TextPart,
     ToolReturnPart,
@@ -284,69 +283,6 @@ def test_anthropic_request_retains_all_prompt_cache_controls(tmp_path, monkeypat
     assert request["tool_choice"]["disable_parallel_tool_use"] is False
 
 
-@pytest.mark.parametrize("ik_failed", [True, False])
-def test_motion_requires_next_model_response(tmp_path, ik_failed):
-    kit = capturing_toolkit(tmp_path)
-    kit.one_per_response = frozenset({"move"})
-    positions = []
-
-    @declare_tool
-    def move(position: int) -> ToolResult:
-        positions.append(position)
-        if position == 1 and ik_failed:
-            return ToolResult(
-                data={"executed_actions": 0, "error": {"code": "ik_failed"}}
-            )
-        return ToolResult(data={"executed_actions": 1})
-
-    recorded = []
-
-    def get_env_state(*, command, result, elapsed_s):
-        recorded.append(command["position"])
-        return ToolResult(data=result)
-
-    kit.get_env_state = get_env_state
-    kit.add_tool(move)
-    turns = 0
-
-    async def stream(messages, info):
-        nonlocal turns
-        turns += 1
-        if turns == 1:
-            yield (
-                tool("move", {"position": 1})
-                | tool("observe", index=1)
-                | tool("move", {"position": 2}, index=2)
-            )
-        elif turns == 2:
-            receipts = [p for p in messages[-1].parts if isinstance(p, ToolReturnPart)]
-            skipped = json.loads(receipts[-1].content[0])
-            assert (
-                skipped["executed_actions"] == 0 and not skipped["submitted_this_call"]
-            )
-            assert skipped["error"]["code"] == "await_action_receipt"
-            yield tool("move", {"position": 3})
-        else:
-            yield finish()
-
-    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), kit)
-    assert result.error is None and positions == [1, 3]
-    calls = kit.state.planner_records()[0].tool_calls
-    first, observation, withheld = calls
-    assert recorded == [1, 3]
-    assert first.status == ("failed" if ik_failed else "completed")
-    assert first.raw_result.data["data"]["executed_actions"] == (0 if ik_failed else 1)
-    assert observation.name == "observe" and observation.status == "completed"
-    assert withheld.status == "not_executed"
-    assert withheld.started_at is None and withheld.raw_result is None
-    skipped = next(
-        m
-        for m in result.messages
-        if m.get("role") == "tool" and "await_action_receipt" in m["content"]
-    )
-    assert skipped["tool_call_id"] == calls[-1].source_ids["pydantic_ai.tool_call_id"]
-
-
 @pytest.mark.parametrize("no_images", [False, True])
 def test_multimodal_tool_results_and_dashboard_events(tmp_path, no_images):
     histories = []
@@ -401,60 +337,6 @@ def test_multimodal_tool_results_and_dashboard_events(tmp_path, no_images):
     assert "Ready." in serialized
     assert "aW1hZ2U=" not in serialized
     assert any(m.get("name") == "observe" for m in result.messages)
-
-
-@pytest.mark.parametrize(
-    ("status", "again", "no_images"),
-    [(413, False, False), (413, True, False), (401, False, False), (413, False, True)],
-)
-def test_api_oversized_request_retries_images_without_replaying_actions(
-    tmp_path, status, again, no_images
-):
-    toolkit = capturing_toolkit(tmp_path / "captures")
-    toolkit.get_env_state = lambda **kwargs: ToolResult(data=kwargs["result"])
-
-    positions = []
-
-    def camera_pair(position):
-        return [bytes([position, camera]) * 64 for camera in (1, 2)]
-
-    @declare_tool
-    def move(position: int) -> ToolResult:
-        positions.append(position)
-        return ToolResult(data={"position": position}, images=camera_pair(position))
-
-    toolkit.add_tool(move)
-    requests = []
-
-    async def stream(messages, info):
-        frames = []
-        for message in messages:
-            for part in message.parts:
-                if isinstance(part, ToolReturnPart):
-                    frames.append(
-                        [x.data for x in part.content if isinstance(x, BinaryContent)]
-                    )
-                    assert json.loads(part.content[0])["position"] == len(frames)
-        requests.append(frames)
-        if len(requests) <= 2:
-            yield tool("move", {"position": len(requests)})
-        elif len(requests) == 3 or again:
-            raise ModelHTTPError(status, "offline")
-        else:
-            yield finish()
-
-    result, _, _ = solve(
-        tmp_path, FunctionModel(stream_function=stream), toolkit, no_images=no_images
-    )
-    assert positions == [1, 2]
-    if not no_images:
-        assert requests[2] == [camera_pair(1), camera_pair(2)]
-    if status == 413 and not no_images:
-        assert len(requests) == 4
-        assert requests[3] == [[], camera_pair(2)]
-    else:
-        assert len(requests) == 3
-    assert bool(result.error) == (again or status != 413 or no_images)
 
 
 @pytest.fixture

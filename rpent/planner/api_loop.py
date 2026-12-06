@@ -23,8 +23,7 @@ import asyncio
 import json
 import threading
 from collections.abc import AsyncIterator, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
-from dataclasses import replace
+from contextlib import asynccontextmanager, nullcontext, suppress
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -51,20 +50,17 @@ from pydantic_ai import (
     ToolCallPart,
     ToolOutput,
     ToolReturn,
-    ToolReturnPart,
     UsageLimits,
 )
 from pydantic_ai.agent import WrapperAgent
 from pydantic_ai.capabilities import AbstractCapability, Thinking, on_event
 from pydantic_ai.capabilities.abstract import AgentNode, NodeResult, WrapRunHandler
 from pydantic_ai.exceptions import (
-    ModelHTTPError,
     UnexpectedModelBehavior,
     UserError,
 )
 from pydantic_ai.messages import ModelMessage, UserContent, UserPromptPart
-from pydantic_ai.models import Model, ModelRequestContext, StreamedResponse
-from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.models import Model, ModelRequestContext
 from pydantic_ai.run import AgentRun, AgentRunResult
 from pydantic_ai_harness.compaction import SlidingWindowCompaction
 
@@ -82,7 +78,6 @@ from rpent.planner.base import (
 from rpent.prompt.api import API_PLANNER_INSTRUCTIONS, render_environment_context
 from rpent.session.env_capture import current_tool_call
 from rpent.session.planner_capture import CapturingModel, sdk_payload
-from rpent.tools import tool_error
 from rpent.tools.toolkit import Toolkit, ToolLimitExceeded, ToolResult
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
@@ -179,7 +174,7 @@ class ApiAgentLoop(Planner):
         )
         session = _Session(adapter, conversation_id, interactive=self.interactive)
         agent = Agent(
-            _ImageRetryModel(capture if capture is not None else self.model),
+            capture if capture is not None else self.model,
             name="rpent_api",
             system_prompt=(API_PLANNER_INSTRUCTIONS, system_prompt),
             output_type=adapter.output_types,
@@ -329,71 +324,6 @@ class _ToolReturnImage(BinaryContent):
         return f"See file {self.identifier}."
 
 
-def _trim_tool_images(
-    messages: list[ModelMessage], *, after_rejection: bool = False
-) -> list[ModelMessage]:
-    """Keep the newest tool image group unless that group alone was rejected."""
-    groups = []
-    for i, message in enumerate(messages):
-        for j, part in enumerate(message.parts):
-            if not isinstance(part, (ToolReturnPart, UserPromptPart)) or not isinstance(
-                part.content, list
-            ):
-                continue
-            image_type = (
-                BinaryContent if isinstance(part, ToolReturnPart) else _ToolReturnImage
-            )
-            retained = [
-                item
-                for item in part.content
-                if not (isinstance(item, image_type) and item.is_image)
-            ]
-            if len(retained) < len(part.content):
-                groups.append((i, j, retained))
-    discard = groups if after_rejection and len(groups) == 1 else groups[:-1]
-    if not discard:
-        return messages
-    messages = messages.copy()
-    for i, j, retained in discard:
-        message = messages[i]
-        parts = list(message.parts)
-        parts[j] = replace(
-            parts[j], content=[*retained, "[Tool images omitted after HTTP 413.]"]
-        )
-        messages[i] = replace(message, parts=parts)
-    return messages
-
-
-class _ImageRetryModel(WrapperModel):
-    """Retry oversized requests when the Planner opens its response stream."""
-
-    _limit_image_history = False
-
-    @asynccontextmanager
-    async def request_stream(
-        self, messages: list[ModelMessage], *args: Any, **kwargs: Any
-    ) -> AsyncIterator[StreamedResponse]:
-        if self._limit_image_history:
-            messages = _trim_tool_images(messages)
-        async with AsyncExitStack() as stack:
-            try:
-                stream = await stack.enter_async_context(
-                    self.wrapped.request_stream(messages, *args, **kwargs)
-                )
-            except ModelHTTPError as exc:
-                if exc.status_code != 413:
-                    raise
-                reduced = _trim_tool_images(messages, after_rejection=True)
-                if reduced is messages:
-                    raise
-                self._limit_image_history = True
-                logger.info("Retrying HTTP 413 with fewer tool images")
-                stream = await stack.enter_async_context(
-                    self.wrapped.request_stream(reduced, *args, **kwargs)
-                )
-            yield stream
-
-
 class _HarnessToolkit(FunctionToolset):
     """Expose Toolkit tools and a read-only image artifact reader."""
 
@@ -504,7 +434,7 @@ class _HarnessToolkit(FunctionToolset):
                         }
                     )
                 else:
-                    image = _ToolReturnImage(
+                    image = BinaryContent(
                         data=state.load_bytes(name, step=record.step_idx),
                         media_type=(
                             "image/jpeg"
@@ -528,21 +458,6 @@ class _HarnessToolkit(FunctionToolset):
         if error is not None:
             raise ModelRetry(f"Invalid arguments for {name}: {error.message}")
         self._record_call(name, arguments, ctx)
-        limited = self.toolkit.one_per_response
-        if name in limited:
-            first = next(
-                part
-                for part in ctx.messages[-1].parts
-                if isinstance(part, ToolCallPart) and part.tool_name in limited
-            )
-            if ctx.tool_call_id != first.tool_call_id:
-                detail = "Read the first action receipt before choosing another action."
-                result = tool_error("await_action_receipt", detail)
-                result.data.update(executed_actions=0, submitted_this_call=False)
-                if (capture := current_tool_call.get()) is not None:
-                    capture.finish("cancelled", detail)
-                self._record_result(name, ctx, result.to_text())
-                return result
         try:
             result = await execute_tool(self.toolkit, name, arguments)
         except asyncio.CancelledError:
