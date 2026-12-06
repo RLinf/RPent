@@ -18,6 +18,8 @@ Choose a platform for installation and usage instructions.
      - Bimanual manipulation and RoboTwin C2R experiments.
    * - :doc:`robodojo`
      - Dual-arm ARX-X5 manipulation in Isaac Sim, with VPP2 and Awomo05 policies.
+   * - :doc:`behavior`
+     - R1Pro household tasks and the first radio run.
    * - :doc:`robolab`
      - DROID manipulation tasks with Isaac Lab and Pi0.5.
    * - :doc:`efe`

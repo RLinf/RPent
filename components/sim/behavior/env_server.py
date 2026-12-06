@@ -1,0 +1,175 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Serve RLinf BEHAVIOR environment slices over RPent RPC."""
+
+from __future__ import annotations
+
+from argparse import ArgumentParser
+from contextlib import ExitStack
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from rpent.components.env.facade import BaseEnvFacade
+from rpent.utils.serialization import to_numpy_tree
+
+if TYPE_CHECKING:
+    from omegaconf import DictConfig
+    from rlinf.envs.sim.behavior.behavior_env import BehaviorEnv
+
+
+class BehaviorEnvFacade(BaseEnvFacade):
+    """Expose shared RLinf environment slots through the RPent Env RPC contract."""
+
+    def __init__(self, envs: list[BehaviorEnv], *, env_config: Path) -> None:
+        self._envs = envs
+        self._ended = [True] * len(envs)
+        self._env_config = env_config
+        super().__init__()
+
+    def get_env_meta(self) -> dict[str, str]:
+        """Return the configuration identity used by the client."""
+        return {"env_config": str(self._env_config)}
+
+    def _register_rpc(self) -> None:
+        super()._register_rpc()
+        self._rpc["env.get_scene_state"] = self.get_scene_state
+
+    def get_scene_state(self, *, slot: int = 0):
+        """Return a snapshot from the actor that owns this slot."""
+        return to_numpy_tree(self._get_env(slot).get_scene_state(0))
+
+    def _get_env(self, slot: int) -> BehaviorEnv:
+        if not 0 <= slot < len(self._envs):
+            raise ValueError(f"Unknown BEHAVIOR slot {slot}.")
+        return self._envs[slot]
+
+    def reset(
+        self, *, slot: int = 0, instance_id: int | None = None
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Return RLinf's batched observation and native info as NumPy data."""
+        env = self._get_env(slot)
+        self._ended[slot] = True
+        kwargs = {} if instance_id is None else {"instance_ids": [instance_id]}
+        obs, info = to_numpy_tree(env.reset(**kwargs))
+        self._ended[slot] = False
+        return obs, info
+
+    def chunk_step(
+        self, actions: list, *, return_all_frames: bool = False, slot: int = 0
+    ) -> tuple[dict[str, Any], float, bool, bool, dict[str, Any]]:
+        """Submit the action block once and return its final observation."""
+        if return_all_frames:
+            raise ValueError(
+                "BEHAVIOR RPC returns the final frame of each action block."
+            )
+        env = self._get_env(slot)
+        if self._ended[slot]:
+            raise RuntimeError("Reset before submitting an action block.")
+        actions = np.asarray(actions)
+        if (
+            actions.ndim != 2
+            or not actions.shape[0]
+            or actions.shape[1] != 23
+            or actions.dtype.kind not in "fiu"
+            or not np.isfinite(actions).all()
+        ):
+            raise ValueError("BEHAVIOR requires finite T x 23 actions.")
+
+        # Require reset if the simulator call or response processing fails.
+        self._ended[slot] = True
+        frames, rewards, terms, truncs, infos = env.chunk_step(actions[None])
+        if not frames or frames[-1] is None:
+            raise RuntimeError("RLinf returned no final observation.")
+        # RLinf returns one reward per applied control, including a clipped final block.
+        info = {**infos[-1], "executed_actions": np.array([rewards.shape[1]])}
+        obs, info = to_numpy_tree((frames[-1], info))
+        terminated, truncated = bool(terms.any()), bool(truncs.any())
+        reward = float(rewards.sum())
+        self._ended[slot] = terminated or truncated
+        return obs, reward, terminated, truncated, info
+
+    def get_task_language(self) -> str:
+        """Read the current task instruction from RLinf."""
+        return self._envs[0].task_description
+
+
+def build_config(path: Path) -> DictConfig:
+    """Load the BEHAVIOR configuration and its shared-process slot count."""
+    from omegaconf import OmegaConf
+
+    cfg = OmegaConf.load(path)
+    if cfg.get("env_type") != "behavior" or cfg.get("total_num_envs", 0) < 1:
+        raise ValueError("Expected env_type: behavior and a positive total_num_envs.")
+    processes = cfg.get("num_env_subprocess", 1)
+    if processes < 1 or cfg.total_num_envs % processes:
+        raise ValueError("total_num_envs must be divisible by num_env_subprocess.")
+    if (
+        cfg.total_num_envs > 1
+        and cfg.get("enable_offload")
+        and not cfg.get("enable_init_offload", True)
+    ):
+        raise ValueError(
+            "Shared BEHAVIOR slots must allocate the simulator at startup."
+        )
+    return cfg
+
+
+def main() -> None:
+    """Run the Env RPC service and release the simulator on shutdown."""
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--env-config", type=Path, required=True)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--transport", choices=("http", "socket"), default="http")
+    parser.add_argument("--parent-watch", action="store_true")
+    args = parser.parse_args()
+    path = args.env_config.expanduser().resolve()
+    cfg = build_config(path)
+
+    import ray
+    from rlinf.envs import get_env_cls
+
+    env_cls = get_env_cls(cfg.env_type, cfg)
+    ray.init(
+        address="local",
+        num_cpus=max(2, cfg.get("num_env_subprocess", 1)),
+        include_dashboard=False,
+    )
+    with ExitStack() as cleanup:
+        cleanup.callback(ray.shutdown)
+        envs = []
+        for _ in range(cfg.total_num_envs):
+            env = env_cls(
+                cfg=cfg,
+                num_envs=1,
+                seed_offset=0,
+                total_num_processes=1,
+                worker_info=SimpleNamespace(group_world_size=1),
+            )
+            cleanup.callback(env.close)
+            envs.append(env)
+        BehaviorEnvFacade(envs, env_config=path).serve(
+            transport=args.transport,
+            host=args.host,
+            port=args.port,
+            parent_watch=args.parent_watch,
+        )
+
+
+if __name__ == "__main__":
+    main()

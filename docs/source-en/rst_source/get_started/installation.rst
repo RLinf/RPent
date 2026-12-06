@@ -54,9 +54,9 @@ You can also set ``UV_INDEX_URL``, ``UV_DEFAULT_INDEX``, or
 Common Environments
 -------------------
 
-Installing a ``robot-*`` component pulls in the planner layer, tools,
-simulator, and required model services into one virtual environment. Check each
-platform's guide for extra system prerequisites or asset downloads.
+Installing a ``robot-*`` component sets up the RPent environment for that
+platform. Check the platform guide for extra prerequisites, separate runtimes,
+and asset downloads.
 
 .. list-table::
    :header-rows: 1
@@ -83,6 +83,9 @@ platform's guide for extra system prerequisites or asset downloads.
    * - RoboDojo
      - ``./rpent-install.sh install robot-robodojo --venv .venv-robodojo``
      - 3.11 · :doc:`../simulators/robodojo`
+   * - BEHAVIOR-1K
+     - ``./rpent-install.sh install robot-behavior --venv .venv-behavior``
+     - 3.11 · :doc:`../simulators/behavior`
    * - EFE (host debug)
      - ``./rpent-install.sh install robot-efe --venv .venv-efe``
      - 3.12 · :doc:`../simulators/efe` (Harbor trials use ``$EFE_ROOT/.venv``)
