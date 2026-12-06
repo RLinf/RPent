@@ -29,15 +29,48 @@ Overview
 Tasks
 ~~~~~
 
+The 2026 BEHAVIOR Challenge covers 100 household tasks across seven scenes.
+It includes 50 tasks from 2025 and 50 added in 2026. The
+`official task catalog <https://behavior.stanford.edu/challenge/tasks/index.html>`_
+lists the task descriptions, rooms, and demonstration videos.
+
 .. list-table::
    :header-rows: 1
 
-   * - Task
+   * - Scene model
+     - Task count
+   * - ``house_single_floor``
+     - 34
+   * - ``house_double_floor_lower``
+     - 32
+   * - ``house_double_floor_upper``
+     - 10
+   * - ``restaurant_diner``
+     - 8
+   * - ``Rs_int``
+     - 6
+   * - ``hotel_suite_large``
+     - 5
+   * - ``office_cubicles_right``
+     - 5
+
+These examples use the lower floor of the two-story house.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Official task
+     - Activity name
      - Goal
-   * - Turn on the radio
-     - Turn on the radio in the living room. The steps below use instance 303.
-   * - Other evaluation tasks
-     - Make microwave popcorn or collect soda cans into a trash bin using the corresponding task YAML and cached instances.
+   * - `0 · Turn on the radio <https://behavior.stanford.edu/challenge/tasks/00_turning_on_radio.html>`_
+     - ``turning_on_radio``
+     - Switch on the radio on the living-room table.
+   * - `1 · Pick up trash <https://behavior.stanford.edu/challenge/tasks/01_picking_up_trash.html>`_
+     - ``picking_up_trash``
+     - Collect three soda cans from the living room and put them in the kitchen trash can.
+   * - `40 · Make microwave popcorn <https://behavior.stanford.edu/challenge/tasks/40_make_microwave_popcorn.html>`_
+     - ``make_microwave_popcorn``
+     - Move the bag from the kitchen counter into the microwave and heat it until the bag contains cooked popcorn.
 
 Observation and Action
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -81,8 +114,9 @@ The dataset download can prompt for license acceptance.
 Run a Task
 ----------
 
-Create a single-environment radio YAML from the RLinf preset and select the
-official cached instance.
+Create a single-environment YAML from the RLinf preset and select cached
+radio instance 303. For another activity, use its task YAML and a cached
+instance for that task.
 
 .. include:: ../../../_behavior_first_run.rst
    :start-after: .. behavior-config

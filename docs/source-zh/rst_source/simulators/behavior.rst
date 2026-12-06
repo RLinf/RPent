@@ -28,15 +28,45 @@ BEHAVIOR-1K
 任务
 ~~~~
 
+2026 年 BEHAVIOR 挑战赛共有 100 项家务任务，分布在 7 个场景。其中 50 项沿用 2025 年的任务，另有 50 项为本届新增。各任务的目标、涉及的房间和演示视频见 `官方任务目录 <https://behavior.stanford.edu/challenge/tasks/index.html>`_\ 。
+
 .. list-table::
    :header-rows: 1
 
-   * - 任务
+   * - 场景模型
+     - 任务数
+   * - ``house_single_floor``
+     - 34
+   * - ``house_double_floor_lower``
+     - 32
+   * - ``house_double_floor_upper``
+     - 10
+   * - ``restaurant_diner``
+     - 8
+   * - ``Rs_int``
+     - 6
+   * - ``hotel_suite_large``
+     - 5
+   * - ``office_cubicles_right``
+     - 5
+
+以下是双层住宅下层的三个任务示例。
+
+.. list-table::
+   :header-rows: 1
+
+   * - 官方任务
+     - 活动名称
      - 目标
-   * - 打开收音机
-     - 打开客厅的收音机。本指南使用实例 303。
-   * - 其他评测任务
-     - 用对应的任务 YAML 和缓存实例制作微波炉爆米花，或将易拉罐收进垃圾桶。
+   * - `0 · 打开收音机 <https://behavior.stanford.edu/challenge/tasks/00_turning_on_radio.html>`_
+     - ``turning_on_radio``
+     - 打开客厅桌上的收音机。
+   * - `1 · 捡垃圾 <https://behavior.stanford.edu/challenge/tasks/01_picking_up_trash.html>`_
+     - ``picking_up_trash``
+     - 把客厅里的三个汽水罐收进厨房的垃圾桶。
+   * - `40 · 制作微波炉爆米花 <https://behavior.stanford.edu/challenge/tasks/40_make_microwave_popcorn.html>`_
+     - ``make_microwave_popcorn``
+     - 把厨房台面上的爆米花袋放进微波炉，加热至袋内的爆米花熟了。
 
 观测与动作
 ~~~~~~~~~~
@@ -75,7 +105,7 @@ cuRobo 安装需要 CUDA 工具链和 C++ 编译器。RPent 环境运行规划�
 运行一个任务
 ------------
 
-用 RLinf 的 R1Pro 预设生成单环境 YAML，并指向当前任务的官方缓存实例。
+用 RLinf 的 R1Pro 预设生成单环境 YAML，选择收音机任务的缓存实例 303。运行其他任务时，使用对应的任务 YAML 和该任务的缓存实例。
 
 .. include:: ../../../_behavior_first_run.rst
    :start-after: .. behavior-config
