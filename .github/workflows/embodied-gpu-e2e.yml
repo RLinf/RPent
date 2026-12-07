@@ -107,12 +107,11 @@ jobs:
           venv_dir="$run_venvs/${{ matrix.job.component }}"
           if [[ -d "$run_venvs" ]]; then
             rm -f "$run_venvs/.failed"
-            touch "$run_venvs"
+            touch -c "$run_venvs"
           fi
           if [[ "$JOB_HAS_EVAL" != "true" ]]; then
             cleanup_standalone() {
               rm -rf "$venv_dir"
-              rmdir "$run_venvs" 2>/dev/null || true
             }
             trap cleanup_standalone EXIT
             trap 'trap - EXIT; cleanup_standalone; exit 143' HUP INT TERM
@@ -171,7 +170,7 @@ jobs:
             venv_arg="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID/${{ matrix.job.component }}"
             if [[ -d "$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID" ]]; then
               rm -f "$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID/.failed"
-              touch "$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID"
+              touch -c "$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID"
             fi
           fi
           python3 tests/tooling/gpu_slots.py --kind gpu --slots "${{ matrix.job.gpus }}" -- \

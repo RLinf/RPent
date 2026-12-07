@@ -25,7 +25,6 @@
 - **组合安装**：一次传入多个组件名即可共用同一环境（例如 ``model-openpi infra-rlinf`` 用于独立 VLA 主机，``robot-libero infra-dev`` 用于开发测试）。
 - **指定 Python 版本**：传入 ``--python <版本>``\ （如 ``3.11``）选择目标组件支持的 Python 版本。
 - **预览依赖**：加上 ``--dry-run`` 只输出解析后的依赖清单，不执行安装。
-- **跳过安装后导入检查**：加上 ``--no-probe`` 跳过 ``install`` 末尾的组件导入检查（适合紧接着运行 ``rpent-install doctor`` 的 CI 或自动化脚本）。
 
 PyPI 镜像与 CUDA PyTorch 后端
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -139,6 +138,8 @@ PyPI 镜像与 CUDA PyTorch 后端
       ok   probe robot-libero: import robots.libero
 
    如果在环境中额外安装了其他包（例如 ``modelscope`` 或自定义 CUDA 版本的 PyTorch），只要 ``uv pip check`` 与全部组件导入检查均通过，``doctor`` 只输出 ``warn`` 提示，不会判定失败。
+
+   如果 CI 或脚本在 ``install`` 后直接运行 ``rpent-install doctor``，可在 ``install`` 时加上 ``--no-probe`` 跳过末尾的组件导入检查，避免重复检查。
 
 .. dropdown:: 从旧版 ``pyproject.toml`` Extras 迁移
 
