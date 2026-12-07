@@ -106,10 +106,11 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
 
       This writes ``pairs/<timestamp>/im0.png``, ``im1.png``, ``camera.yaml``, and ``stereo.json`` (including the rectification-adjusted ``local_transform``) under ``prepared/``.
 
-   3. **Run RAFT-Stereo:** Download the weights with ``download_models.sh`` (or save `raftstereo-middlebury.pth <https://drive.google.com/file/d/1m3KoukUmKDoMv-ySOO6vBzYfWLyj9yqd/view>`_ directly into ``models/``), then run inference in the ``raftstereo`` environment:
+   3. **Run RAFT-Stereo:** Deactivate ``.venv-mapping`` first (if still in the same shell), download the weights with ``download_models.sh`` (or save `raftstereo-middlebury.pth <https://drive.google.com/file/d/1m3KoukUmKDoMv-ySOO6vBzYfWLyj9yqd/view>`_ directly into ``models/``), then run inference in the ``raftstereo`` environment:
 
       .. code-block:: bash
 
+         deactivate  # if still in the .venv-mapping shell
          cd /path/to/RAFT-Stereo
          bash download_models.sh
          conda activate raftstereo

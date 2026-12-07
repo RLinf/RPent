@@ -104,10 +104,11 @@
 
       命令在 ``prepared/`` 下生成 ``pairs/<timestamp>/im0.png``、``im1.png``、``camera.yaml`` 和 ``stereo.json``\ （其中已保存经校正补偿后的 ``local_transform``）。
 
-   3. **运行 RAFT-Stereo**：运行 ``download_models.sh`` 下载权重（也可直接下载 `raftstereo-middlebury.pth <https://drive.google.com/file/d/1m3KoukUmKDoMv-ySOO6vBzYfWLyj9yqd/view>`_ 放入 ``models/``），然后在 ``raftstereo`` 环境中运行推理：
+   3. **运行 RAFT-Stereo**：先退出 ``.venv-mapping``\ （若仍在同一终端中），运行 ``download_models.sh`` 下载权重（也可直接下载 `raftstereo-middlebury.pth <https://drive.google.com/file/d/1m3KoukUmKDoMv-ySOO6vBzYfWLyj9yqd/view>`_ 放入 ``models/``），然后在 ``raftstereo`` 环境中运行推理：
 
       .. code-block:: bash
 
+         deactivate  # 若仍在 .venv-mapping 终端中
          cd /path/to/RAFT-Stereo
          bash download_models.sh
          conda activate raftstereo
