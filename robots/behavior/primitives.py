@@ -42,6 +42,8 @@ class BehaviorPrimitives:
     ) -> ToolResult:
         """Predict and execute one whole-body block. Either hand can move.
 
+        Give one short instruction for the current skill. Include any supporting grip.
+
         Args:
             instruction: Subtask for this block. Omit or pass null for the environment task.
         """
@@ -72,14 +74,15 @@ class BehaviorPrimitives:
         """Move the nominal TCP to a world pose, then apply the gripper command.
 
         Use a clear, short path. The base, torso and other hand hold their commands.
-        The fingertips extend along TCP +Z and the jaws span Y. For a can candidate,
-        open at pregrasp with -1. Once open, approach grasp with 0, then close at the
-        same pose with +1. Within 1 cm and 5 degrees the arm stays put. reached
-        describes the final TCP pose. gripper_start_scene_step records measured
-        arrival before gripper dispatch. Compare gripper_executed_steps to
+        The fingertips extend along TCP +Z and the jaws span Y. Use gripper=0 for
+        alignment. Follow the current task rules for opening or closing. Within 1 cm
+        and 5 degrees the arm stays put. reached describes the final TCP pose.
+        gripper_start_scene_step records measured arrival before gripper dispatch.
+        Compare gripper_executed_steps to
         gripper_requested_steps for completion and arm_executed_steps for arm motion.
-        ik_failed executes zero steps. Read error.recovery. ik_rpy_world_deg is an
-        IK-tested orientation at the same XYZ. Check contact and path clearance.
+        ik_failed executes zero steps. Use error.recovery to inform the next VLA
+        block. ik_rpy_world_deg is an IK-tested orientation at the same XYZ.
+        Check contact and path clearance.
         Null executed_actions means execution is unknown.
 
         Args:
