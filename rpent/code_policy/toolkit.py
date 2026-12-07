@@ -20,16 +20,17 @@ import json
 import math
 import time
 from dataclasses import replace
-from functools import partial
 from pathlib import Path
 from typing import Any, Literal
+
+from pydantic import ValidationError
 
 from rpent.code_policy.runtime import CodeSession
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import Payload
 from rpent.session.env_capture import ToolCallCapture, current_tool_call
 from rpent.tools.base import Tool, ToolResult, finish_payload, tool
-from rpent.tools.toolkit import Toolkit
+from rpent.tools.toolkit import ToolCancelled, Toolkit, ToolLimitExceeded
 
 MEMORY_TOOLS = frozenset({"read_text_file", "write_text_file", "list_dir"})
 # Operator requests wait for a person, which can outlast a cell's time limit.
@@ -99,13 +100,7 @@ class CodePolicyTools(Toolkit):
         self.add_tool(self.python)
         for declaration in self._declarations.values():
             if declaration.name in OPERATOR_TOOLS:
-                self.add_tool(
-                    replace(
-                        declaration,
-                        handler=partial(self._request_operator, declaration.name),
-                        readonly=False,
-                    )
-                )
+                self.add_tool(replace(declaration, readonly=False))
 
     def robot_tools(self) -> tuple[Tool, ...]:
         """Return the original declarations available through the Python proxy."""
@@ -144,14 +139,35 @@ class CodePolicyTools(Toolkit):
 
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
         """Use Toolkit dispatch, then recover an interrupted Python session."""
+        if name in OPERATOR_TOOLS and name in self._tools:
+            return self._execute_operator_tool(name, input_dict)
         result = super().execute_tool(name, input_dict)
         if name == "python" and result.data.get("namespace_reset"):
             # Resume only after Toolkit has released the active cell.
             self._resume(external=False)
         return result
 
-    def _request_operator(self, name: str, **arguments: Any) -> ToolResult:
-        result = self._toolkit.execute_tool(name, arguments)
+    def _execute_operator_tool(
+        self, name: str, input_dict: dict[str, Any]
+    ) -> ToolResult:
+        try:
+            self._tools[name].args_schema.model_validate(input_dict, strict=True)
+        except ValidationError:
+            return self._toolkit.execute_tool(name, input_dict)
+        try:
+            with self.tool_operation(readonly=False):
+                self.raise_if_cancelled()
+                result = self._toolkit.execute_tool(name, input_dict)
+        except ToolLimitExceeded as exc:
+            return ToolResult(data={"error": str(exc), "code": "tool_limit"})
+        except ToolCancelled as exc:
+            return ToolResult(
+                data={
+                    "error": str(exc),
+                    "code": "tool_cancelled",
+                    "interrupted": True,
+                }
+            )
         return result if self._include_images else replace(result, images=[])
 
     def _dispatch(self, name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:

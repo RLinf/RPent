@@ -471,3 +471,57 @@ def test_operator_requests_are_only_available_as_top_level_tools(
     finally:
         provider.close()
         robot.close()
+
+
+@pytest.mark.parametrize("name", ["request_scene_reset", "request_operator_verdict"])
+def test_operator_requests_do_not_double_capture_with_trajectory_recording(
+    tmp_path, monkeypatch, name
+):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _BlockingToolkit(tmp_path / "robot")
+
+    @tool(name=name, readonly=True)
+    def request(message: str) -> ToolResult:
+        return ToolResult(data={"status": "confirmed"}, images=[b"img"])
+
+    robot.add_tool(request)
+    provider = CodePolicyTools(robot, output_dir=tmp_path, include_images=False)
+    try:
+        state = robot.state
+        state.start_task(
+            instruction="Verify operator capture.", config=Payload("test", {})
+        )
+        call_id = state.register_tool_call(
+            planner_id=None,
+            name=name,
+            arguments=Payload("test", {"message": "top level"}),
+        )
+        provider.set_tool_budget(1)
+        with ToolCallCapture(state, call_id).bind():
+            result = provider.execute_tool(name, {"message": "top level"})
+        assert result.data == {"status": "confirmed"}
+        assert result.images == []
+        records = state.tool_call_records()
+        assert len(records) == 1
+        assert records[0].status == "completed"
+        assert records[0].raw_result.data == {
+            "data": {"status": "confirmed"},
+            "images": [b"img"],
+        }
+        assert provider.tool_calls_used == 1
+
+        bad_args = provider.execute_tool(name, {})
+        assert bad_args.is_error
+        assert provider.tool_calls_used == 1
+
+        limited = provider.execute_tool(name, {"message": "over budget"})
+        assert limited.data["code"] == "tool_limit"
+
+        provider.set_tool_budget(None)
+        provider.cancel_active_and_wait()
+        cancelled = provider.execute_tool(name, {"message": "while paused"})
+        assert cancelled.data["code"] == "tool_cancelled"
+        assert cancelled.data["interrupted"] is True
+    finally:
+        provider.close()
+        robot.close()
