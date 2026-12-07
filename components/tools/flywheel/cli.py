@@ -106,7 +106,6 @@ def main() -> int:
         from components.tools.flywheel.export import export_dataset, export_vlm_samples
 
         if args.vlm:
-            require("tool-flywheel", "pydantic_ai")
             report = export_vlm_samples(
                 args.input_root,
                 args.output_dir,

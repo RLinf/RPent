@@ -104,7 +104,6 @@ def test_flywheel_entry_reports_a_missing_component(
     [
         ([], "lerobot"),
         (["--vla"], "lerobot"),
-        (["--vlm"], "pydantic_ai"),
     ],
 )
 def test_flywheel_entry_reports_missing_mode_dependency(

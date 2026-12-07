@@ -41,7 +41,7 @@ from pydantic_ai.tools import ToolDefinition
 
 from components.tools.flywheel.export import export_vlm_samples
 from components.tools.flywheel.vlm import VLMMessage
-from components.tools.flywheel.vlm_api import api_turn_to_sample
+from components.tools.flywheel.vlm_api import TurnConversionError, api_turn_to_sample
 from rpent.session import EnvState, Payload
 from rpent.session.planner_capture import CapturingModel
 
@@ -173,12 +173,24 @@ def test_convert_api_text_answer_after_thinking_only_response(api_opening):
     )
 
 
-@pytest.mark.parametrize("args", ["{", "[]"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        "{",
+        "[]",
+        '{"x": NaN}',
+        '{"x": Infinity}',
+        '{"x": -Infinity}',
+        '{"x": 1e500}',
+        {"x": float("nan")},
+    ],
+)
 def test_convert_api_turn_rejects_invalid_tool_arguments(api_opening, args):
-    """Check that invalid tool arguments raise an error identifying the call."""
+    """Check that invalid or non-finite tool arguments raise invalid_tool_arguments."""
     api_opening["response"]["data"]["parts"][-1]["args"] = args
-    with pytest.raises(ValueError, match="call-2"):
+    with pytest.raises(TurnConversionError, match="call-2") as exc:
         api_turn_to_sample({"task_id": "episode"}, api_opening)
+    assert exc.value.reason == "invalid_tool_arguments"
 
 
 @pytest.mark.parametrize("data", [{"$type": "artifact_ref"}, "aW1hZ2U="])
@@ -287,6 +299,24 @@ def test_convert_two_saved_api_turns_with_observations_and_coordinates(tmp_path)
 
 def test_convert_api_retry_preserves_call_id_and_sdk_feedback(api_opening):
     """Check that retry and failure messages retain their call IDs and feedback."""
+    from pydantic_ai.messages import RetryPromptPart
+
+    validation_errors = [
+        {
+            "type": "missing",
+            "loc": ["row"],
+            "msg": "Field required",
+            "input": {},
+            "ctx": {"internal": "ignored"},
+        },
+        {
+            "type": "int_parsing",
+            "loc": ["nested", "col"],
+            "msg": "Input should be a valid integer",
+            "input": "bad",
+        },
+    ]
+    sdk_errors = [{**err, "loc": tuple(err["loc"])} for err in validation_errors]
     history = api_opening["request"]["data"]["messages"]
     history.extend(
         [
@@ -299,6 +329,22 @@ def test_convert_api_retry_preserves_call_id_and_sdk_feedback(api_opening):
                         "tool_name": "back_project",
                         "tool_call_id": "call-2",
                         "content": "Pixel outside the image.",
+                    },
+                    {
+                        "part_kind": "retry-prompt",
+                        "tool_name": None,
+                        "content": "Return structured output.",
+                    },
+                    {
+                        "part_kind": "retry-prompt",
+                        "tool_name": "back_project",
+                        "tool_call_id": "call-1",
+                        "content": validation_errors,
+                    },
+                    {
+                        "part_kind": "retry-prompt",
+                        "tool_name": None,
+                        "content": validation_errors,
                     },
                     {
                         "part_kind": "tool-return",
@@ -315,13 +361,30 @@ def test_convert_api_retry_preserves_call_id_and_sdk_feedback(api_opening):
     api_opening["response"]["data"] = {
         "parts": [{"part_kind": "text", "content": "Checking the camera."}]
     }
-    retry, failure = api_turn_to_sample({"task_id": "episode"}, api_opening).messages[
-        -2:
-    ]
+    retry, user_retry, tool_errors, output_errors, failure = api_turn_to_sample(
+        {"task_id": "episode"}, api_opening
+    ).messages[-5:]
     assert (retry.role, retry.tool_call_id) == ("tool", "call-2")
     assert (
         retry.content[0]["text"]
         == "Pixel outside the image.\n\nFix the errors and try again."
+    )
+    assert (user_retry.role, user_retry.tool_call_id) == ("user", None)
+    assert (
+        user_retry.content[0]["text"]
+        == "Validation feedback:\nReturn structured output.\n\nFix the errors and try again."
+    )
+    assert (tool_errors.role, tool_errors.tool_call_id) == ("tool", "call-1")
+    assert (
+        tool_errors.content[0]["text"]
+        == RetryPromptPart(
+            content=sdk_errors, tool_name="back_project"
+        ).model_response()
+    )
+    assert (output_errors.role, output_errors.tool_call_id) == ("user", None)
+    assert (
+        output_errors.content[0]["text"]
+        == RetryPromptPart(content=sdk_errors, tool_name=None).model_response()
     )
     assert (failure.role, failure.tool_call_id) == ("tool", "call-1")
     assert json.loads(failure.content[0]["text"]) == {"error": "Missing camera."}
@@ -342,8 +405,8 @@ def _write_vlm_episode(root, result, planners):
     )
 
 
-def test_vlm_cli_exports_without_lerobot(api_opening, tmp_path):
-    """Exercise CLI startup and sample export with the optional VLA dependency absent."""
+def test_vlm_cli_exports_without_lerobot_or_pydantic_ai(api_opening, tmp_path):
+    """Exercise CLI startup and VLM export with lerobot and pydantic_ai absent."""
     root, output = tmp_path / "source", tmp_path / "dataset"
     _write_vlm_episode(root, {"data": {"environment_success": True}}, [api_opening])
     subprocess.run(
@@ -352,6 +415,7 @@ def test_vlm_cli_exports_without_lerobot(api_opening, tmp_path):
             "-c",
             "import sys\n"
             "sys.modules['lerobot'] = None\n"
+            "sys.modules['pydantic_ai'] = None\n"
             "from rpent.cli.flywheel import main\n"
             "sys.exit(main())",
             "--vlm",
@@ -364,6 +428,44 @@ def test_vlm_cli_exports_without_lerobot(api_opening, tmp_path):
     )
     sample = json.loads((output / "samples.jsonl").read_text())
     assert sample == asdict(api_turn_to_sample({"task_id": root.name}, api_opening))
+
+
+def test_vlm_export_excludes_nan_tool_arguments_instead_of_crashing(
+    api_opening, tmp_path
+):
+    """Record invalid_tool_arguments when a turn or its history has non-finite JSON."""
+    nan_turn = deepcopy(api_opening)
+    nan_turn["planner_id"] = "P2"
+    nan_turn["response"]["data"]["parts"][-1]["args"] = '{"x": NaN}'
+    later_turn = deepcopy(nan_turn)
+    later_turn["planner_id"] = "P3"
+    later_turn["request"]["data"]["messages"].append(nan_turn["response"]["data"])
+    later_turn["response"]["data"] = {
+        "parts": [{"part_kind": "text", "content": "Recovered."}]
+    }
+    root, output = tmp_path / "source", tmp_path / "dataset"
+    _write_vlm_episode(
+        root,
+        {"data": {"environment_success": True}},
+        [api_opening, nan_turn, later_turn],
+    )
+    report = export_vlm_samples(root, output)
+    assert report["sample_count"] == 1
+    assert report["excluded_turn_counts"]["invalid_tool_arguments"] == 2
+    assert report["excluded"] == [
+        {
+            "episode_id": "source",
+            "turn_id": "P2",
+            "reason": "invalid_tool_arguments",
+            "detail": "Invalid tool arguments for call-2",
+        },
+        {
+            "episode_id": "source",
+            "turn_id": "P3",
+            "reason": "invalid_tool_arguments",
+            "detail": "Invalid tool arguments for call-2",
+        },
+    ]
 
 
 @pytest.mark.parametrize(

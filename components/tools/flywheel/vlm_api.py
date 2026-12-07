@@ -14,10 +14,9 @@
 
 """Convert recorded API planner turns to VLM training samples."""
 
+import json
 from pathlib import PurePosixPath
 from typing import Any
-
-from pydantic_ai.messages import RetryPromptPart, ToolReturnPart
 
 from components.tools.flywheel.vlm import (
     VLMImage,
@@ -56,6 +55,13 @@ def _assistant_message(parts: list[dict[str, Any]]) -> VLMMessage:
                     "invalid_tool_arguments",
                     f"Invalid tool arguments for {part['tool_call_id']}",
                 )
+            try:
+                json.dumps(arguments, allow_nan=False)
+            except (TypeError, ValueError) as exc:
+                raise TurnConversionError(
+                    "invalid_tool_arguments",
+                    f"Invalid tool arguments for {part['tool_call_id']}",
+                ) from exc
             message.tool_calls.append(
                 {
                     "id": part["tool_call_id"],
@@ -91,15 +97,31 @@ def _image(item: dict[str, Any]) -> VLMImage:
     )
 
 
+def _compact_json(value: Any) -> str:
+    """Serialize a JSON-compatible value using Pydantic AI's compact format."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _tool_response_str(content: Any, *, outcome: str) -> str:
+    """Format non-multimodal tool-return data to match Pydantic AI."""
+    if content is None or content == []:
+        response = ""
+    elif isinstance(content, str):
+        response = content
+    else:
+        response = _compact_json(content)
+    if outcome == "failed":
+        return _compact_json({"error": response})
+    return response
+
+
 def _tool_content(part: dict[str, Any]) -> list[VLMText | VLMImage]:
     """Convert a tool result into text and image blocks."""
-    result = ToolReturnPart(
-        part["tool_name"],
-        part["content"],
-        part["tool_call_id"],
-        outcome=part.get("outcome", "success"),
-    )
-    items = result.content if isinstance(result.content, list) else [result.content]
+    content = part["content"]
+    outcome = part.get("outcome", "success")
+    if not isinstance(outcome, str):
+        raise ValueError("Tool return outcome must be a string")
+    items = content if isinstance(content, list) else [content]
     images = {
         index: _image(item)
         for index, item in enumerate(items)
@@ -114,15 +136,50 @@ def _tool_content(part: dict[str, Any]) -> list[VLMText | VLMImage]:
             "uploaded-file",
         )
     }
-    if not images or result.outcome == "failed":
+    if not images or outcome == "failed":
         if images:
             values = [item for index, item in enumerate(items) if index not in images]
-            result.content = values[0] if len(values) == 1 else values
-        return [{"type": "text", "text": result.model_response_str()}, *images.values()]
+            data: Any = values[0] if len(values) == 1 else values
+        else:
+            data = content
+        return [
+            {"type": "text", "text": _tool_response_str(data, outcome=outcome)},
+            *images.values(),
+        ]
     return [
-        images[index] if index in images else VLMText(type="text", text=text)
-        for index, text in enumerate(result.content_items(mode="str"))
+        images[index]
+        if index in images
+        else VLMText(
+            type="text",
+            text=item if isinstance(item, str) else _compact_json(item),
+        )
+        for index, item in enumerate(items)
     ]
+
+
+def _retry_prompt_text(content: Any, *, tool_name: str | None) -> str:
+    """Format a recorded retry-prompt part to match Pydantic AI."""
+    if isinstance(content, str):
+        description = (
+            f"Validation feedback:\n{content}" if tool_name is None else content
+        )
+    elif isinstance(content, list) and all(isinstance(err, dict) for err in content):
+        errors = []
+        for err in content:
+            loc = err.get("loc")
+            drop_input = tool_name is None and (
+                not isinstance(loc, (list, tuple)) or len(loc) <= 1
+            )
+            excluded = {"ctx", "input"} if drop_input else {"ctx"}
+            errors.append({k: v for k, v in err.items() if k not in excluded})
+        json_errors = json.dumps(errors, ensure_ascii=False, indent=2, allow_nan=False)
+        plural = "s" if len(errors) != 1 else ""
+        description = (
+            f"{len(errors)} validation error{plural}:\n```json\n{json_errors}\n```"
+        )
+    else:
+        raise ValueError("Unsupported retry-prompt content")
+    return f"{description}\n\nFix the errors and try again."
 
 
 def _request_message(part: dict[str, Any]) -> VLMMessage:
@@ -138,13 +195,15 @@ def _request_message(part: dict[str, Any]) -> VLMMessage:
             "tool", content=_tool_content(part), tool_call_id=part["tool_call_id"]
         )
     elif kind == "retry-prompt":
-        retry = RetryPromptPart(content=content, tool_name=part.get("tool_name"))
+        tool_name = part.get("tool_name")
+        if tool_name is not None and not isinstance(tool_name, str):
+            raise ValueError("Retry prompt tool_name must be a string or null")
         message = (
             VLMMessage("tool", tool_call_id=part["tool_call_id"])
-            if retry.tool_name is not None
+            if tool_name is not None
             else VLMMessage("user")
         )
-        content = retry.model_response()
+        content = _retry_prompt_text(content, tool_name=tool_name)
     else:
         raise ValueError(f"Unsupported API request part: {kind}")
 
