@@ -131,6 +131,12 @@ def run_evaluator(
     command: list[str], root: Path, env: dict, output: Path, policy: ProcessDaemon
 ) -> int:
     """Run the official shell and stop it if the local policy exits."""
+    # CI finds leftover processes by session ID.
+    group_options = (
+        {"process_group": 0}
+        if sys.version_info >= (3, 11)
+        else {"preexec_fn": os.setpgrp}
+    )
     with (output / "environment.log").open("w") as log:
         process = subprocess.Popen(
             command,
@@ -138,7 +144,7 @@ def run_evaluator(
             env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            **group_options,
         )
         try:
             while True:

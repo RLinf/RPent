@@ -100,7 +100,19 @@ def test_official_episode(layouts, tmp_path):
             "--timeout",
             "600",
         ]
-        subprocess.run(command, env=env, check=True)
+        process = subprocess.Popen(command, env=env)
+        try:
+            returncode = process.wait()
+        except BaseException:
+            process.terminate()
+            try:
+                process.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            raise
+        if returncode:
+            raise subprocess.CalledProcessError(returncode, command)
         server.assert_complete()
     result = json.loads((output / "result-check.json").read_text())
     manifest = json.loads((output / "manifest.json").read_text())

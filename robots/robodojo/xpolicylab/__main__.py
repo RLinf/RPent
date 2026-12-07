@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import signal
@@ -273,6 +274,7 @@ def main() -> None:
 
         print(summarize_batch(args.runtime_root, args.output_dir, seed=args.seed))
         return
+    logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")
     if args.am_endpoint is None:
         parser.error("--am-endpoint is required for evaluation")
     args.seed = 1 if args.seed is None else args.seed
