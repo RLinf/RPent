@@ -210,7 +210,7 @@ def add_am_args(parser: argparse.ArgumentParser, *, platform: str) -> None:
     _show_model_options(parser, backends[0])
     parser.epilog = (parser.epilog or "") + (
         "\n\nAction-model deployment and task examples:\n"
-        "https://rpent.readthedocs.io/en/latest/rst_source/development/add_action_model.html#action-model-deployment"
+        "https://rpent.readthedocs.io/en/latest/rst_source/guides/advanced_deployment.html#action-model-deployment"
     )
 
 

@@ -1,7 +1,7 @@
 RoboLab
 =======
 
-通过 RPent 的观测和动作工具，调用 RLinf 的 RoboLab 环境运行 Isaac Lab 任务，每次运行连接一个 DROID 关节位置控制环境。任务成功由 RoboLab 原生评估器判定。
+通过 RPent 的观测和动作工具，调用 RLinf 的 RoboLab 环境运行 Isaac Lab 任务，每次运行连接一个 DROID 关节位置控制环境。任务成功由 RoboLab 原生评测器判定。
 
 概览
 ----
@@ -36,7 +36,7 @@ RoboLab
    * - ``--task BananaInBowlTask``
      - 从已安装的 RoboLab 中选择一个基准任务，创建一个仿真环境。
    * - ``--seed 0``
-     - 将种子传入原生环境配置。
+     - 将 seed 传入原生环境配置。
 
 任务类由已安装的 RoboLab 版本提供。RPent 不包含其任务定义或场景资产。
 
@@ -147,7 +147,7 @@ RoboLab
 任务记忆
 --------
 
-目前没有公开提供的 RoboLab 任务记忆库。RPent 会创建本地 RoboLab 记忆目录，全新安装时该目录为空，默认不下载记忆库。传入 ``--memory-profile local --memory-dir /path/to/memory`` 可复用自己的任务笔记。也可通过 ``--memory-repo owner/repo@revision``，将指定 Hugging Face 数据集的 ``robolab/`` 子目录下载到 RPent 记忆缓存；不要与 ``--memory-profile local`` 或 ``--memory-dir`` 同时使用。RoboLab 暂不支持 RPent 探索模式。
+尚无公开的 RoboLab 任务记忆库。RPent 会创建本地 RoboLab 记忆目录，首次安装时该目录为空，默认不下载记忆库。传入 ``--memory-profile local --memory-dir /path/to/memory`` 可复用自己的任务笔记。也可通过 ``--memory-repo owner/repo@revision``，将指定 Hugging Face 数据集的 ``robolab/`` 子目录下载到 RPent 记忆缓存；不要与 ``--memory-profile local`` 或 ``--memory-dir`` 同时使用。RoboLab 不支持 RPent 探索模式。
 
 问题排查
 --------

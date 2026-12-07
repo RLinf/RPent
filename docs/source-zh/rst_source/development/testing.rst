@@ -59,7 +59,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
 1. **离线 CPU 单元测试**\ （位于 ``tests/unit_tests/robots/<name>/``）：
 
-   - 验证机器人注册、CLI 参数、配置解析、Prompt 组装与工具定义。
+   - 验证机器人注册、CLI 参数、配置解析、提示词组装与工具定义。
    - 使用轻量级本地测试服务替代真实仿真环境与模型，验证 CLI 执行、本地 RPC 通信与子进程正常退出。
    - 运行 ``./tests/tooling/run.sh layout`` 与 ``tests/unit_tests/installs/``，确认 ``component.toml`` 与导入边界通过校验。
 
@@ -69,7 +69,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
    - 填写 ``component`` 指定安装组件，并在 ``[[cases]]`` 中为每个动作模型后端写一条用例（共用参数和环境变量放 ``base_args`` / ``env``）。
    - 资产、权重和解释器直接写 ``assets/...``、``models/...``、``venvs/...`` 相对路径，卡号用 ``{gpu}`` 占位；路径缺失时自动跳过该用例。
-   - 可选填 ``action_tool`` 与 ``action_count_field`` 验证动作真正执行；有特殊安装收尾或独立服务需求时，再按需补充 ``[setup]`` 或 ``[cases.sidecar]``。
+   - 可选填 ``action_tool`` 与 ``action_count_field`` 验证动作真正执行；有特殊安装后置步骤或独立服务需求时，再按需补充 ``[setup]`` 或 ``[cases.sidecar]``。
 
 完整的机器人接入步骤见 :doc:`add_robot`。
 
@@ -81,7 +81,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 1. **离线 CPU 单元测试**\ （位于 ``tests/unit_tests/components/models/``，特定机器人的适配逻辑位于 ``tests/unit_tests/robots/<robot>/``）：
 
    - 验证配置校验、启动参数检查，以及 RPent 物理量与模型输入输出之间的格式转换。
-   - 使用轻量级测试后端验证本地 HTTP/socket 通信，包括多会话隔离、reset、错误处理与 worker 正常退出。
+   - 使用轻量级测试后端验证本地 HTTP/socket 通信，包括多会话隔离、重置、错误处理与 worker 正常退出。
 
 2. **GPU 端到端用例**\ （加入对应机器人的 ``tests/e2e_tests/suites/<robot>.toml``）：
 
@@ -159,4 +159,4 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
    - **缓存环境复用**：改动涉及安装器、打包或 ``component.toml`` 依赖清单时，先执行干净环境的 ``install``。纯运行时代码改动会跳过 ``install``，直接复用按依赖哈希缓存的虚拟环境执行 ``eval``。
    - **按路径精准筛选**：贴上 ``run-ci`` 后，修改 RLDX 运行时代码只触发 ``robocasa:rldx``，修改共享运行时代码触发全部 ``eval`` 用例，只改文档则跳过 GPU 测试并直接通过。
 
-   每个 GPU 套件执行的都是有限步数的工具覆盖检查，不等同于环境原生 ``terminated`` 或评估器判定任务成功。套件通过公开 CLI 依次调用当前环境暴露的全部工具，并最终调用 ``finish``。
+   每个 GPU 套件执行的都是有限步数的工具覆盖检查，不等同于环境原生 ``terminated`` 或评测任务成功。套件通过公开 CLI 依次调用当前环境暴露的全部工具，并最终调用 ``finish``。

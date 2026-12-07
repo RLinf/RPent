@@ -41,14 +41,15 @@ Download the LIBERO-PRO scene assets. ``--skip-existing`` reuses files already d
 
    liberopro-download-assets --skip-existing
 
-Download Pi0.5 and SAM3, then set their paths:
+Download Pi0.5 and SAM3, then set their paths (``hf download`` requires ``huggingface_hub>=0.34``; install it with ``uv pip install "huggingface_hub>=0.34,<1.0"`` if ``hf`` is unavailable):
 
 .. code-block:: bash
 
-   uv pip install "huggingface_hub>=0.34,<1.0" modelscope
    hf download RLinf/RLinf-Pi05-LIBERO-130-fullshot-SFT \
      --exclude optimizer.pt \
      --local-dir ./checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT
+
+   uv pip install modelscope
    modelscope download --model facebook/sam3 sam3.pt \
      --local_dir ./checkpoints/sam3
 

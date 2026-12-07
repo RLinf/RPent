@@ -12,7 +12,6 @@ YAM
 
 RPent 通过 RLinf 的机器人接口控制 YAM 双臂系统。任务视频见 :doc:`YAM 演示 <../real_world_demos/yam>`。
 
-.. _id1:
 .. _yam-installation:
 
 安装
@@ -44,7 +43,6 @@ RPent 通过 RLinf 的机器人接口控制 YAM 双臂系统。任务视频见 :
      --build-constraints /path/to/RLinf/requirements/embodied/envs/yam-build-constraints.txt \
      -e /path/to/RLinf \
      -r /path/to/RLinf/requirements/embodied/envs/yam.txt
-   uv pip check
 
 **推理机安装**
 
@@ -58,7 +56,6 @@ RPent 通过 RLinf 的机器人接口控制 YAM 双臂系统。任务视频见 :
    cd /path/to/RPent
    source .venv-yam-real/bin/activate
    uv pip install --python .venv-yam-real/bin/python -e /path/to/RPent
-   uv pip check
 
 已安装系统依赖时，可在安装命令末尾加上 ``--no-root``。
 
@@ -79,7 +76,6 @@ RPent 通过 RLinf 的机器人接口控制 YAM 双臂系统。任务视频见 :
 
 坐标系使用左臂基座 ``left_base``。调整双臂间距或相机安装位置后，需更新对应外参。
 
-.. _id2:
 .. _yam-robot-config:
 
 机器人配置
@@ -143,21 +139,14 @@ VLA 配置
 
 部署到不同真机时，建议单独采集数据并重新训练模型。
 
-VLA 服务使用 ``pi05_yam_joint`` 配置，相机顺序为 ``top/left/right``，每次调用执行前 5 步动作。
+VLA 服务使用 ``pi05_yam_joint`` 配置并每次执行前 5 步动作，输入相机顺序固定为 ``top/left/right``；配置相机或替换自定义模型时需保持一致。
 
 .. _yam-training:
 
 数据采集与训练
 --------------
 
-示教数据采集见\ `RLinf YAM 数据采集 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/yam.html>`_，模型训练与评估见\ `YAM Pi0.5 训练与评估 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/yam_openpi.html>`_。
-
-.. _yam-codex-isolation:
-
-Codex 配置
-----------------
-
-使用 Codex 时，先按\ :ref:`planner-codex-isolation`\ 配置独立的运行目录并登录。
+示教数据采集见 `RLinf YAM 数据采集 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/yam.html>`_，模型训练与评测见 `YAM Pi0.5 训练与评估 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/yam_openpi.html>`_。
 
 安全要求
 --------
@@ -166,7 +155,6 @@ Codex 配置
 
    执行 ``reset_pose``、手动技能测试或 ``rpent --robot yam`` 前，操作员必须值守在硬件急停（E-stop）旁。确认双臂工作空间与复位路径净空、先取下夹爪中的物体再执行复位，并在运行 VLA 前先验证基础动作。若执行状态不确定或出现异常运动，立即触发硬件急停，检查现场并恢复机械臂状态，重启服务后再继续运行。
 
-.. _id3:
 .. _yam-services:
 
 启动双机服务
@@ -246,13 +234,12 @@ Codex 配置
      --endpoint socket://127.0.0.1:8110 --episode-id CURRENT_ID \
      --event start --note '场景已恢复，可以开始本回合'
 
-.. _id5:
 .. _yam-diagnostics:
 
 手动技能测试
 ------------
 
-测试前停止 Agent，确认现场后，用当前回合 ID 执行上面的 ``start`` 命令。
+测试前停止智能体，确认现场后，用当前回合 ID 执行上面的 ``start`` 命令。
 
 **基础动作检查**
 
@@ -277,7 +264,6 @@ Codex 配置
 
 退出测试后，确认现场并读取当前回合 ID，再执行一次 :ref:`start 命令 <yam-start-episode>`，然后启动 RPent。
 
-.. _dashboard:
 .. _yam-run:
 
 运行一个任务
@@ -309,7 +295,6 @@ Codex 配置
 
 切换任务前，按退出流程关闭当前 ENV，再用新任务设置启动 ENV；VLA 可以继续使用。网页操作见\ :doc:`../guides/dashboard`。
 
-.. _id4:
 .. _yam-results:
 
 查看结果

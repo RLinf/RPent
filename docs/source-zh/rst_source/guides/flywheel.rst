@@ -7,7 +7,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 使用 ``api``、``claude_code`` 或 ``codex`` 规划器时，开启 ``--record-trajectory`` 可记录视觉语言模型（VLM）的请求、回复、工具调用及其结果。在支持动作采集的环境中，还会记录视觉语言动作模型（VLA）的子任务指令、实际执行的动作及对应的观测。
 
-``rpent-flywheel`` 目前仅支持导出 VLA 训练数据，可将成功轨迹中的 VLA 样本导出为 LeRobot 数据集，供 RLinf 进行监督微调。在本次对照评测中，微调后 RPent 在 LIBERO-PRO 上的任务成功率从 70% 升至 73%，在 RoboTwin 上从 48% 升至 72%。
+``rpent-flywheel`` 仅支持导出 VLA 训练数据，可将成功轨迹中的 VLA 样本导出为 LeRobot 数据集，供 RLinf 监督微调。在本次对照评测中，微调后 RPent 在 LIBERO-PRO 上的任务成功率从 70% 升至 73%，在 RoboTwin 上从 48% 升至 72%。
 
 安装
 ----
@@ -19,7 +19,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 采集轨迹
 --------
 
-采集默认关闭。用 ``--planner claude_code`` 采集轨迹时，需要 ``claude-agent-sdk 0.2.154+`` 和 ``Claude Code 2.1.274+``。LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仅在评测模式下采集实际执行的动作及观测。
+轨迹采集默认关闭，需通过 ``--record-trajectory`` 按次开启。开始前注意两条限制：使用 ``--planner claude_code`` 采集时，需要 ``claude-agent-sdk 0.2.154+`` 和 ``Claude Code 2.1.274+``；LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仅在评测模式下记录实际执行的动作与观测。
 
 开启采集并指定运行目录：
 
@@ -39,7 +39,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 轨迹数据格式
 ------------
 
-以下是轨迹的目录结构及相关文件的数据格式
+以下是轨迹目录结构与各文件的数据格式：
 
 .. code-block:: text
 
@@ -62,7 +62,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
    * - ``task.config``
      - 本次运行的配置，具体内容保存在 ``task.config.data`` 中。
    * - ``task.result``
-     - 任务运行的结果。 ``task.result.data.environment_success`` 表示任务是否成功。
+     - 任务运行的结果。``task.result.data.environment_success`` 表示任务是否成功。
 
 .. list-table:: ``planners.jsonl`` 每行记录一次模型调用
    :header-rows: 1
@@ -157,7 +157,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 使用 RLinf 训练
 ---------------
 
-对于上述 LIBERO 示例，可使用导出的 LeRobot 数据集，在独立的 RLinf 环境中进行 Pi0.5 监督微调。RPent 负责采集和导出；模型训练、日志和权重保存由 RLinf 管理。
+对于上述 LIBERO 示例，可使用导出的 LeRobot 数据集，在独立的 RLinf 环境中对 Pi0.5 做监督微调。RPent 负责采集和导出；模型训练、日志和权重保存由 RLinf 管理。
 
 环境安装和训练配置请参考 `RLinf OpenPI 监督微调指南 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/sft_openpi.html>`_。将 ``data.train_data_paths`` 设为导出目录下的 ``train/`` 子目录，其中包含 ``meta/info.json``。
 
@@ -185,9 +185,9 @@ SFT 实验结果
 LIBERO-PRO VLA 微调结果
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-使用 RPent 采集的成功轨迹，对 ``RLinf-Pi05-LIBERO-130-fullshot-SFT`` 进行微调，并在 RPent 中替换 VLA 模型进行对比评测。
+使用 RPent 采集的成功轨迹微调 ``RLinf-Pi05-LIBERO-130-fullshot-SFT``，并在 RPent 中替换 VLA 模型做对照评测。
 
-评测使用 ``libero_goal_swap`` 的 task 0–9、seed 25–34，每组共 100 场。两组使用相同的 DeepSeek-V4.1-Flash-1017 规划器（reasoning effort 为 ``none``）并加载 Hugging Face 数据集 ``RLinf/RPent-memory`` 中的 ``libero/GPT_5.5_xhigh`` 任务记忆。
+评测使用 ``libero_goal_swap`` 的任务 0–9、seed 25–34，每组共 100 场。两组均使用 DeepSeek-V4.1-Flash-1017 规划器（推理强度为 ``none``），并加载 Hugging Face 数据集 ``RLinf/RPent-memory`` 中的 ``libero/GPT_5.5_xhigh`` 任务记忆。
 
 成功率如下：
 
@@ -209,9 +209,9 @@ LIBERO-PRO VLA 微调结果
 RoboTwin VLA 微调结果
 ~~~~~~~~~~~~~~~~~~~~~
 
-使用 RPent 采集的成功轨迹，对 ``LingBot-VLA-RoboTwin-EEF-ckpt1500`` 进行微调，并在 RPent 中替换 VLA 模型进行对比评测。
+使用 RPent 采集的成功轨迹微调 ``LingBot-VLA-RoboTwin-EEF-ckpt1500``，并在 RPent 中替换 VLA 模型做对照评测。
 
-评测覆盖 RoboTwin ``demo_randomized`` 中与训练相同的 10 个任务，每任务 5 个固定测试场景，每组共 50 场。两组使用相同的 DeepSeek-V4.1-Flash-1017 规划器（reasoning effort 为 ``none``）并加载 Hugging Face 数据集 ``RLinf/RPent-memory`` 中的 ``robotwin/`` 任务记忆（GPT-5.5 生成，推理强度为 ``xhigh``）。
+评测覆盖 RoboTwin ``demo_randomized`` 中与训练相同的 10 个任务，每任务 5 个固定测试场景，每组共 50 场。两组均使用 DeepSeek-V4.1-Flash-1017 规划器（推理强度为 ``none``），并加载 Hugging Face 数据集 ``RLinf/RPent-memory`` 中的 ``robotwin/`` 任务记忆（GPT-5.5 生成，推理强度为 ``xhigh``）。
 
 成功率如下：
 

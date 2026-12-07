@@ -23,14 +23,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
      --venv .venv-dual-franka-real
    source .venv-dual-franka-real/bin/activate
 
-
-下载 Python 依赖较慢时，可在执行该安装命令前设置 `清华 PyPI 镜像 <https://mirrors.tuna.tsinghua.edu.cn/help/pypi/>`_\ （其他镜像与 CUDA 后端选项见 :doc:`../get_started/installation`）：
-
-.. code-block:: bash
-
-   export UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-
-镜像只替换 Python 包索引，不代理 Git 仓库、直接下载链接或模型权重。
+PyPI 镜像与 CUDA 后端选项见 :doc:`../get_started/installation`。
 
 连接机械臂前，请核对 libfranka 与机器人固件的兼容性。标定状态读取程序还需要 libfranka 开发库，见下文的标定步骤。
 
@@ -57,7 +50,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
 标定
 ----
 
-``base_camera`` 和 ``d455_camera`` 都需要标定到 **右臂基座**。可使用 ``robots/dual_franka/calibration/`` 或 ROS `easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_，最终加载格式均为 YAML。腕部相机默认仅用于观测；若用腕部 RGBD 相机投影，需要配置手眼标定和投影视图。
+``base_camera`` 和 ``d455_camera`` 都需要标定到 **右臂基座**。可使用下方的内置标定工具或 ROS `easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_，最终加载格式均为 YAML。腕部相机默认仅用于观测；若使用腕部 RGBD 相机投影，需要配置手眼标定和投影视图。
 
 采集器使用 RealSense RGB 图像，支持零畸变系数或非零的 ``distortion.brown_conrady`` 系数；其他非零畸变模型会拒绝采样。
 
@@ -79,7 +72,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
      -DCMAKE_PREFIX_PATH=/absolute/path/to/libfranka/install
    cmake --build robots/dual_franka/calibration/build --parallel
 
-编译后得到 ``robots/dual_franka/calibration/build/read_franka_state``。标定时用它读取机械臂状态，不会移动机械臂。
+编译后会在构建目录生成 ``read_franka_state`` 可执行文件。标定时用它读取机械臂状态，不会移动机械臂。
 
 * 本机读取：读取程序与采集器在同一节点，不传 ``--ssh-host``。
 * 远程读取：用 ``--ssh-host`` 指定读取程序所在节点，并提前配置 SSH 免密登录。
@@ -95,11 +88,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
    python robots/dual_franka/calibration/raw_camera_service.py \
      --base-serial BASE_SERIAL --d455-serial D455_SERIAL
 
-将 ChArUco 板固定在右臂末端，相机保持不动。默认板为 6×8 格、格边长 25 mm、
-标记边长 18 mm、DICT_4X4_100、非 legacy 布局。其他板可通过
-``--squares-x``、``--squares-y``、``--square-m``、``--marker-m`` 和
-``--dictionary`` 配置，长度单位为米。
-请实测打印后的格边长，确保与配置一致。
+将 ChArUco 板固定在右臂末端，相机保持不动。默认板为 6×8 格、格边长 25 mm、标记边长 18 mm、DICT_4X4_100、非 legacy 布局。其他板可通过 ``--squares-x``、``--squares-y``、``--square-m``、``--marker-m`` 和 ``--dictionary`` 配置，长度单位为米。请实测打印后的格边长，确保与配置一致。
 
 在同一相机节点另开终端，激活上一步选用的环境后运行：
 
@@ -125,7 +114,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
 
    ssh -L 8767:127.0.0.1:8767 CAMERA_HOST
 
-标定 D455 时复用采集命令，将序列号改为 ``D455_SERIAL``、URL 改为 ``http://127.0.0.1:8765/raw/d455``、输出目录改为 ``robots/dual_franka/calibration/sessions/d455-to-right``。
+标定 D455 时复用采集命令，将序列号改为 ``D455_SERIAL``、URL 改为 ``http://127.0.0.1:8765/raw/d455``，并将 ``--output`` 中的会话目录改为 ``d455-to-right``。
 
 **3. 求解并导出**
 
@@ -137,15 +126,11 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
      robots/dual_franka/calibration/sessions/base-to-right/base_camera_extrinsic_candidate.json \
      --output robots/dual_franka/calibration/exports/base_to_right.yaml
 
-D455 使用同样步骤，将会话目录和输出文件改为 ``d455-to-right`` 和
-``d455_to_right.yaml``。检查会话中的 ``quality_report.json``，并通过独立实物
-测量验证候选外参；求解成功或导出 YAML 不代表精度已验证。导出不会覆盖已有文件。
-重新求解后，导出时使用新文件名，例如 ``robots/dual_franka/calibration/exports/base_to_right_v2.yaml``。
-验证新结果后，再更新 ``perception.calibration`` 中的文件路径。
+D455 使用同样步骤，将会话目录和输出文件改为 ``d455-to-right`` 和 ``d455_to_right.yaml``。检查会话中的 ``quality_report.json``，并通过独立实物测量验证候选外参；求解成功或导出 YAML 不代表精度已验证。导出不会覆盖已有文件。重新求解后，导出时使用新文件名，例如 ``robots/dual_franka/calibration/exports/base_to_right_v2.yaml``。验证新结果后，再更新 ``perception.calibration`` 中的文件路径。
 
 **4. 配置 RPent**
 
-在自己的 robot config 中填写经过验证的 YAML 路径：
+在你的机器人配置文件中填写经过验证的 YAML 路径：
 
 .. code-block:: yaml
 
@@ -154,19 +139,13 @@ D455 使用同样步骤，将会话目录和输出文件改为 ``d455-to-right``
        base_camera: /absolute/path/to/base_to_right.yaml
        d455_camera: /absolute/path/to/d455_to_right.yaml
 
-通过下文的 ``--robot-config`` 加载配置。
-保留并核对 ``perception.base_frames`` 和定位边界；本工具不会自动标定左右基座关系。
+通过下文的 ``--robot-config`` 加载配置。保留并核对 ``perception.base_frames`` 和定位边界；本工具不会自动标定左右基座关系。
 
-腕部投影为可选功能。在示例配置中取消 ``perception.calibration`` 和
-``perception.projection_views`` 下腕部条目的注释，并配置具有对齐深度和 RGB
-内参的 RGBD 相机。每份腕部标定 YAML 顶层需包含 ``arm: left`` 或 ``arm: right``，
-设置 ``parameters.eye_on_hand: true``，并将
-``parameters.robot_effector_frame`` 设置为 ``left_ee_O_T_EE`` 或
-``right_ee_O_T_EE``。``transformation`` 将相机坐标转换到对应末端坐标系。
-RPent 将其与所选快照中的末端位姿组合；若位姿使用 ``left_base``，还会应用
-配置的基座变换，最终输出 ``right_base`` 坐标。快照 TCP 位姿必须对应 O_T_EE，
-并声明基座坐标系。默认的 Lumos 观测相机不会自动启用 RGBD 投影；选择腕部锚点前
-必须完成这些配置。
+腕部投影为可选功能。默认的 Lumos 观测相机不会自动启用 RGBD 投影，选择腕部锚点前须先完成以下配置：
+
+- **启用配置与相机**：在示例配置中取消 ``perception.calibration`` 和 ``perception.projection_views`` 下的腕部条目注释，并配置具备对齐深度与 RGB 内参的 RGBD 相机。
+- **标定 YAML 字段**：每份腕部标定 YAML 顶层须包含 ``arm: left`` 或 ``arm: right``，并设置 ``parameters.eye_on_hand: true`` 与 ``parameters.robot_effector_frame``\ （``left_ee_O_T_EE`` 或 ``right_ee_O_T_EE``），其中 ``transformation`` 将相机坐标转换到对应末端坐标系。
+- **坐标转换要求**：快照 TCP 位姿须对应 ``O_T_EE`` 并声明基座坐标系。RPent 将其与腕部外参组合（若位姿使用 ``left_base``，还会叠加已配置的基座变换），最终统一输出 ``right_base`` 坐标。
 
 标定结束后，停止本次标定启动的全部相机服务、采集器和机器人状态读取程序，再启动 RPent。
 
@@ -213,7 +192,7 @@ RPent 会将该机器人配置转换成内部双节点 RLinf cluster 和环境�
 
 .. note::
 
-   任务编号用于启动命令，分类任务使用任务名称生成 recipe 和记忆标识。修改任务时，请保持编号、名称与任务内容的对应关系，不要随意重排编号或将已有名称用于不同任务。
+   任务编号用于启动命令，分类任务使用任务名称生成动作序列和记忆标识。修改任务时，请保持编号、名称与任务内容的对应关系，不要随意重排编号或将已有名称用于不同任务。
 
 任务 ``1`` 中，碗盘内的蛋挞或蛋挞锡盘标记脏污：脏碗盘放入金属筐，干净碗盘和杯子放入纸盒；筷勺插入杯中。
 
@@ -238,11 +217,10 @@ VLA 配置
 
 **预训练 checkpoint**
 
-从 Hugging Face 下载 `双臂 Franka clean-desk checkpoint <https://huggingface.co/RLinf/RLinf-Pi05-RealWorld-DualFranka-Clean_Desk>`_。它用于执行 VLA 技能，物体的脏污分类由 RPent 规划器判断。
+从 Hugging Face 下载 `双臂 Franka clean-desk checkpoint <https://huggingface.co/RLinf/RLinf-Pi05-RealWorld-DualFranka-Clean_Desk>`_\ （``hf download`` 要求 ``huggingface_hub>=0.34``，若缺少 ``hf`` 命令可先执行 ``uv pip install "huggingface_hub>=0.34,<1.0"``）。它用于执行 VLA 技能，物体的脏污分类由 RPent 规划器判断。
 
 .. code-block:: bash
 
-   uv pip install huggingface_hub
    hf download RLinf/RLinf-Pi05-RealWorld-DualFranka-Clean_Desk \
      --revision 4f43adc723dfe98fae806a131ad61999e1f95e4f \
      --local-dir ./models/pi05-dualfranka-clean-desk
@@ -254,19 +232,12 @@ VLA 配置
 
 .. warning::
 
-	该 checkpoint 仅在我们的内部测试环境（机器人位姿、相机、工作空间布局和物体）上训练，切换到不同的环境时预计表现会较差。若要部署到你自己的机器上，请使用 RLinf 采集示教数据并微调你自己的 checkpoint，参见 `RLinf 双臂 Franka 指南 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/dual_franka.html>`_ （采集 GELLO 示教数据、转换为 tcp_rot6d、运行 SFT，然后部署）。
-
-.. _dual-franka-codex-isolation:
-
-Codex 配置
-----------------
-
-使用 Codex 时，先按\ :ref:`planner-codex-isolation`\ 配置独立的运行目录并登录。
+	该 checkpoint 仅在我们的内部测试环境（机器人位姿、相机、工作空间布局和物体）上训练，切换到不同的环境时预计表现会较差。若要部署到你自己的机器上，请使用 RLinf 采集示教数据并微调你自己的 checkpoint，参见 `RLinf 双臂 Franka 指南 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/examples/embodied/dual_franka.html>`_\ （采集 GELLO 示教数据、转换为 tcp_rot6d、运行 SFT，然后部署）。
 
 启动双节点 Ray 集群
 --------------------
 
-启动 Ray 前，在两个节点分别激活安装好的 ``.venv-dual-franka-real``。``robots/dual_franka/runtime_config.py`` 的默认部署为：
+启动 Ray 前，在两个节点分别激活安装好的 ``.venv-dual-franka-real``。默认的双节点部署为：
 
 * 节点 ``0`` 是 Ray head：运行 RPent、环境 worker、左臂及夹爪控制器、base 相机和左腕相机。额外的 D455 由 RPent 在此本地打开；按需启动的本地 VLA、SAM3 服务也运行在这里。
 * 节点 ``1`` 是 Ray worker：运行右臂及夹爪控制器和右腕相机，需要安装环境并启动 Ray，但不需要另起 RPent runner。
@@ -303,7 +274,11 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
    python robots/dual_franka/dual_franka_manual_call.py --list-primitives
    python robots/dual_franka/dual_franka_manual_call.py --schema vla_right_grasp
 
-未指定服务地址时，脚本自动启动并连接所需服务，无需手动填写端口；退出时只关闭本次启动的服务。传入 ``--env-endpoint``、``--am-endpoint`` 或 ``--sam3-endpoint`` 可复用已有服务。连接已有 Env 不会复位。若新启动 Env，手动动作前先请求场景确认并执行一次复位；显式调用手动 ``reset`` 也会等待确认。列出技能和查看参数不启动服务。
+服务生命周期与复位规则：
+
+- **自动启停与复用**：未指定服务地址时，脚本自动启动并连接所需服务，无需手动填写端口，退出时只关闭本次启动的服务；传入 ``--env-endpoint``、``--am-endpoint`` 或 ``--sam3-endpoint`` 可复用已有服务。
+- **复位条件**：连接已有 Env 不会复位；新启动 Env 执行手动动作前会先请求场景确认并复位一次，显式调用手动 ``reset`` 同样需要确认。
+- **只读查询**：列出技能和查看参数不会启动服务。
 
 例如，先看 schema，再执行左臂小幅平移：
 
@@ -341,8 +316,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 * ``reset``：等待操作员回复 ``done`` 后，在同一环境中复位双臂；回复 ``abort`` 则不执行复位。
 * ``quit``：退出控制台。
 
-启动时不会自动回位。运行中按 ``Ctrl+C`` 或创建日志目录下的 ``STOP`` 文件可停止；正在执行的 RPC 仍可能完成，这不是硬件急停。
-输入和预测保存为 JSON/NPZ。如果提示执行状态不确定，请检查现场后重启会话。
+启动时不会自动回位。运行中按 ``Ctrl+C`` 或创建日志目录下的 ``STOP`` 文件可停止；正在执行的 RPC 仍可能完成，这不是硬件急停。输入和预测保存为 JSON/NPZ。如果提示执行状态不确定，请检查现场后重启会话。
 
 每块动作步数自动从 VLA 服务读取，也可用 ``--expected-action-steps`` 显式指定。
 
@@ -385,7 +359,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 工具与状态产物
 --------------
 
-双臂 Franka 扩展提供 ``view_env_state``、``view_camera_meta``、 ``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``。每次解析式运动只会作用于一条臂（``left`` 或 ``right``）。所有会改变环境状态的工具都会在 RPent 统一的 ``EnvState`` 中保存每条臂的状态以及同步的 left-wrist、base 和 right-wrist 图像。
+双臂 Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``。每次解析式运动只会作用于一条臂（``left`` 或 ``right``）。所有会改变环境状态的工具都会将每条臂的状态以及同步的 left-wrist、base 和 right-wrist 图像保存到本次运行的步骤记录（``states.json``）中。
 
 探索模式（人工复位与判定）
 --------------------------
@@ -403,7 +377,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 
 ``sessions/session_<NNN>/`` 保存相机和机器人状态，``exploration.json`` 记录尝试边界，``operator_events.json`` 记录人工反馈。失败尝试的记录会保留，工作笔记位于 ``<memory-dir>/_internal/inbox/<recipe_tag>/wip/``。
 
-默认启用 memory 合并。正常结束后合并合法的 ``global`` / ``task-family`` 草稿，包括失败尝试的经验；成功时还将完整的 audit/recipe 文件对保存到 ``task-specific``。使用 ``--no-auto-merge-memory`` 可保留记录而不合并。运行错误、中止、切换任务或关闭 Dashboard 会话时不合并。记忆目录说明见 :doc:`../guides/memory`。
+默认启用记忆合并。正常结束后合并合法的 ``global`` / ``task-family`` 草稿，包括失败尝试的经验；成功时还将完整的运行记录与动作序列文件对（``audit`` / ``recipe``）保存到 ``task-specific``。使用 ``--no-auto-merge-memory`` 可保留记录而不合并。运行错误、中止、切换任务或关闭 Dashboard 会话时不合并。记忆目录说明见 :doc:`../guides/memory`。
 
 探索命令
 ~~~~~~~~
@@ -420,9 +394,4 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 Flash 回放
 ----------
 
-双臂使用共享的 :ref:`Franka Flash 流程 <franka-flash>`。以下以任务 ``0`` 为例；其他任务应同时替换生成和回放参数中的任务编号。生成任务卡时使用
-``--robot dual_franka --task dual_franka_t0``，回放时使用
-``--robot dual_franka --planner flash --task-id 0``，并提供双臂任务卡及配置。
-平移标注使用具有深度和有效标定的 ``base``、``d455``、``left_wrist`` 或
-``right_wrist`` 相机。移动原语通过 ``arm: left`` 或 ``arm: right`` 指定机械臂；
-左臂工作空间检查会把共享的右基座目标坐标转换到左基座坐标系。
+双臂使用共享的 :ref:`Franka Flash 流程 <franka-flash>`。以下以任务 ``0`` 为例；其他任务应同时替换生成和回放参数中的任务编号。生成任务卡时使用 ``--robot dual_franka --task dual_franka_t0``，回放时使用 ``--robot dual_franka --planner flash --task-id 0``，并提供双臂任务卡及配置。平移标注使用具有深度和有效标定的 ``base``、``d455``、``left_wrist`` 或 ``right_wrist`` 相机。移动原语通过 ``arm: left`` 或 ``arm: right`` 指定机械臂；左臂工作空间检查会把共享的右基座目标坐标转换到左基座坐标系。

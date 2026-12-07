@@ -13,7 +13,6 @@ YAM
 RPent controls the dual-arm YAM system through RLinf's robot interface. For the task
 video, see :doc:`YAM demo <../real_world_demos/yam>`.
 
-.. _id1:
 .. _yam-installation:
 
 Installation
@@ -50,7 +49,6 @@ i2rt SDK and the required build dependencies:
      --build-constraints /path/to/RLinf/requirements/embodied/envs/yam-build-constraints.txt \
      -e /path/to/RLinf \
      -r /path/to/RLinf/requirements/embodied/envs/yam.txt
-   uv pip check
 
 **Inference machine installation**
 
@@ -65,7 +63,6 @@ dependencies into ``.venv-yam-real``, then install RPent into that environment:
    cd /path/to/RPent
    source .venv-yam-real/bin/activate
    uv pip install --python .venv-yam-real/bin/python -e /path/to/RPent
-   uv pip check
 
 If system dependencies are already installed, append ``--no-root`` to the installer
 command.
@@ -92,7 +89,6 @@ Set the extrinsics path in the robot configuration:
 The coordinate frame is the left arm base, ``left_base``. Update the corresponding
 extrinsics if the arm spacing or camera mounting positions change.
 
-.. _id2:
 .. _yam-robot-config:
 
 Robot Configuration
@@ -174,8 +170,9 @@ own model, you can also provide an RLinf checkpoint directory containing
 When deploying to a different physical robot, we recommend collecting new data and
 retraining the model.
 
-The VLA service uses ``pi05_yam_joint`` with camera order ``top/left/right``. Each call
-executes the first five action steps.
+The VLA service runs ``pi05_yam_joint`` with cameras ordered ``top/left/right``
+and executes the first five action steps per call; match this camera ordering
+when configuring your cameras or deploying a custom checkpoint.
 
 .. _yam-training:
 
@@ -186,14 +183,6 @@ For demonstration collection, see the `RLinf YAM data collection guide
 <https://rlinf.readthedocs.io/en/latest/rst_source/examples/embodied/yam.html>`_.
 For model training and evaluation, see `Pi0.5 Training and Evaluation on YAM
 <https://rlinf.readthedocs.io/en/latest/rst_source/examples/embodied/yam_openpi.html>`_.
-
-.. _yam-codex-isolation:
-
-Codex Configuration
--------------------
-
-Before using Codex, configure separate runtime directories and log in by following
-:ref:`planner-codex-isolation`.
 
 Safety
 ------
@@ -208,7 +197,6 @@ Safety
    trigger the hardware E-stop, inspect the physical scene, recover the arms,
    and restart the services before resuming.
 
-.. _id3:
 .. _yam-services:
 
 Start the Two-Machine Services
@@ -297,7 +285,6 @@ Restore the scene and confirm it is ready. Replace ``CURRENT_ID`` below with the
      --endpoint socket://127.0.0.1:8110 --episode-id CURRENT_ID \
      --event start --note 'Scene restored; ready to start this episode'
 
-.. _id5:
 .. _yam-diagnostics:
 
 Manual Skill Tests
@@ -337,7 +324,6 @@ stop request.
 After leaving the test, confirm the physical setup, read the current episode ID and run
 the :ref:`start command <yam-start-episode>` again before starting RPent.
 
-.. _dashboard:
 .. _yam-run:
 
 Run a Task
@@ -379,7 +365,6 @@ Before switching tasks, close the current ENV using the shutdown procedure, then
 ENV with the new task settings. VLA can keep running. See :doc:`../guides/dashboard` for
 browser usage.
 
-.. _id4:
 .. _yam-results:
 
 View Results

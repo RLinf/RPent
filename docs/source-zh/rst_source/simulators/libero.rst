@@ -8,7 +8,7 @@ LIBERO
 
    LIBERO 基准概览。图片来源：`LIBERO 项目 <https://libero-project.github.io/>`_。
 
-使用 RPent 在 `LIBERO <https://libero-project.github.io/>`_ 中运行桌面操作任务，并复现 LIBERO-PRO 实验。仿真器基于 MuJoCo/robosuite，RPent 支持 ``standard``、``pro`` 和 ``plus`` 三种版本，默认动作模型为 Pi0.5。
+使用 RPent 在 `LIBERO <https://libero-project.github.io/>`_ 中运行桌面操作任务，并复现 LIBERO-PRO 实验。仿真环境基于 MuJoCo/robosuite，RPent 支持 ``standard``、``pro`` 和 ``plus`` 三种版本，默认动作模型为 Pi0.5。
 
 .. _libero-overview:
 
@@ -86,7 +86,7 @@ LIBERO
    * - 动作
      - 规划器调用 Pi0.5 工具，或 ``move_to``、``set_gripper`` 等动作原语，由工具执行环境动作。
    * - 奖励与成功判定
-     - 任务成功以最终状态的顶层 ``terminated`` 为准。达到步数上限或规划器调用 ``finish`` 均不代表成功。
+     - 以最终环境状态的顶层 ``terminated`` 判定成功。达到步数上限或规划器调用 ``finish`` 均不代表成功。
    * - 任务指令
      - 任务指令来自所选套件、任务及当前环境。
 
@@ -131,7 +131,7 @@ VLA 配置
 SAM3 配置
 ---------
 
-每次 LIBERO 运行都默认启用 SAM 3.0 分割。从 `Hugging Face: facebook/sam3 <https://huggingface.co/facebook/sam3>`_ 或 `ModelScope: facebook/sam3 <https://modelscope.cn/models/facebook/sam3>`_ 下载 ``sam3.pt``，再通过 ``SAM3_CHECKPOINT_PATH`` 指定本地 checkpoint：
+每次 LIBERO 运行都默认启用 SAM3 分割。从 `Hugging Face: facebook/sam3 <https://huggingface.co/facebook/sam3>`_ 或 `ModelScope: facebook/sam3 <https://modelscope.cn/models/facebook/sam3>`_ 下载 ``sam3.pt``，再通过 ``SAM3_CHECKPOINT_PATH`` 指定本地 checkpoint：
 
 .. code-block:: bash
 
@@ -140,6 +140,7 @@ SAM3 配置
    hf download facebook/sam3 sam3.pt --local-dir /path/to/sam3
 
    # ModelScope（与上面的 Hugging Face 命令二选一）
+   uv pip install modelscope
    modelscope download --model facebook/sam3 sam3.pt --local_dir /path/to/sam3
 
    export SAM3_CHECKPOINT_PATH=/path/to/sam3/sam3.pt
@@ -159,7 +160,7 @@ SAM3 配置
    * - ``--task``
      - 任务索引从 0 开始。环境会拒绝越界索引和没有初始状态的任务，不会将无效选择替换成另一项任务。
    * - ``--seed``
-     - 环境随机种子，默认为 ``0``。
+     - 环境随机种子（seed），默认为 ``0``。
    * - ``--libero-type``
      - 已安装的 LIBERO 版本：``standard`` | ``pro`` | ``plus``。
 
@@ -176,12 +177,12 @@ SAM3 配置
      --suite libero_object_swap --task 2 --seed 0 \
      --planner claude_code --model claude-opus-4-8
 
-如需切换 planner，请参阅 :doc:`../guides/configure_planner`。
+如需切换规划器，请参阅 :doc:`../guides/configure_planner`。
 
 WAM 评测
 ~~~~~~~~
 
-按 :doc:`../development/add_action_model` 准备 worker，保留上面的仿真器和 SAM3 配置。WAM 不需要 Pi0.5 权重。Cosmos 在端口 8116 启动后：
+按 :ref:`action-model-deployment` 准备 worker，保留上面的仿真环境和 SAM3 配置。WAM 不需要 Pi0.5 权重。Cosmos 在端口 8116 启动后：
 
 .. code-block:: bash
 
@@ -190,7 +191,11 @@ WAM 评测
      --am-endpoint http://127.0.0.1:8116 --memory-profile local \
      --planner api --model <planner-model>
 
-Fast-WAM 使用 ``--am-backend fast-wam`` 及其 worker 地址。LIBERO-Pro 需在 ``robot-libero`` 环境中选择 Pro suite 并指定 ``--libero-type pro``。WAM 不支持 LIBERO-Plus、Flash 和探索。WAM 必须启用本地记忆管理器和文件工具，默认目录按后端区分，语料允许为空；可通过 ``--memory-dir`` 指定兼容的本地语料，目前不支持 HF 记忆。``wam_act(prompt=None, max_chunks=1)`` 替换 Pi0.5 工具，每次执行 1 至 4 个 chunk，每个 chunk 前重新获取观测。每个 chunk 的动作数由 worker 的 ``chunk_size`` 元数据声明。prompt 仅覆盖本次调用，chunk 预算不指定在 chunk 内的哪一步停止。
+Fast-WAM 使用 ``--am-backend fast-wam`` 及其 worker 地址。LIBERO-PRO 需在 ``robot-libero`` 环境中选择 PRO 套件并指定 ``--libero-type pro``。WAM 不支持 LIBERO-Plus、Flash 和探索模式。
+
+WAM 必须启用本地记忆管理器和文件工具，默认目录按后端区分，语料允许为空。可通过 ``--memory-dir`` 指定兼容的本地语料，不支持 HF 记忆。
+
+``wam_act(prompt=None, max_chunks=1)`` 替换 Pi0.5 工具，每次执行 1 至 4 个动作块，每个动作块前重新获取观测。每个动作块的动作数由 worker 的 ``chunk_size`` 元数据声明；提示词仅覆盖本次调用，动作块预算不指定在动作块内的哪一步停止。
 
 查看结果
 ------------
@@ -257,7 +262,7 @@ Long 结果使用 `reproduce/libero <https://github.com/RLinf/RPent/tree/reprodu
 
 结合 Spatial/Object/Goal 六项论文成绩（81%、69%、94%、91%、75%、66%）和这两项 Long 复现结果，八项评测的 **Overall 为 75.13%**。:doc:`排行榜 <../leaderboard/performance>` 使用这一汇总口径。
 
-先使用上述复现分支，并完成本页资源配置。下面以任务 0、seed 0 为例；完整成绩需要覆盖该任务集中的全部任务和约定的 seed。示例服务端口需按 :doc:`../guides/advanced_deployment` 预先启动。
+先使用上述复现分支，并完成本页资源配置。下面以任务 0、seed 0 为例；完整成绩需要覆盖该套件中的全部任务和约定的 seed。示例服务端口需按 :doc:`../guides/advanced_deployment` 预先启动。
 
 复现命令如下：
 
@@ -277,12 +282,12 @@ Long 结果使用 `reproduce/libero <https://github.com/RLinf/RPent/tree/reprodu
 进程分工
 --------
 
-LIBERO 将仿真和模型推理分别放在独立服务器中运行，工具集通过对应客户端执行规划器的请求。
+LIBERO 将仿真和模型推理分别放在独立服务端中运行，工具包通过对应客户端执行规划器的请求。
 
-- **env_server**\ （``components/sim/libero/env_server.py``）—— 负责运行 LIBERO 的 MuJoCo 环境并通过 EGL 渲染。它通过 RPC 传输（默认使用 HTTP；添加 ``--transport socket`` 后使用 pickle-framed socket）对外暴露 ``reset``、``step``、``chunk_step``、``render_camera``、``get_camera_meta`` 等接口。
-- **vla_server**\ （``components/models/openpi/server.py``）—— 持有 Pi0.5 权重，通过同一套 RPC 传输（HTTP 或 socket）暴露 ``predict``。
-- **sam3_server**\ （``components/models/sam3/server.py``）—— 加载 SAM 3.0，根据文字描述或目标物体上的一个像素点，分割出目标区域。如果模型给出多个候选结果，只保留评分最高的一个，并通过同一套 RPC 传输（HTTP 或 socket）返回压缩 PNG 格式的分割掩码（mask）。
-- **toolkit（工具集）**\ （``robots/libero/toolkit.py``）—— 定义 LLM 能调用的工具：``pi0_pick``\ （交给 Pi0.5）、``move_to``、``rotate_wrist``、``back_project``、``view_env_state``、``finish``…
+- **env_server** —— 负责运行 LIBERO 的 MuJoCo 环境并通过 EGL 渲染，通过 RPC 传输（默认使用 HTTP；添加 ``--transport socket`` 后使用 socket）提供环境复位、动作步进、相机渲染与相机参数查询。
+- **vla_server** —— 持有 Pi0.5 权重，通过同一套 RPC 传输（HTTP 或 socket）提供动作预测服务。
+- **sam3_server** —— 加载 SAM3，根据文字描述或目标物体上的一个像素点，分割出目标区域。如果模型给出多个候选结果，只保留评分最高的一个，并通过同一套 RPC 传输（HTTP 或 socket）返回压缩 PNG 格式的分割掩码（mask）。
+- **工具包** —— 定义规划器可调用的工具：``pi0_pick``\ （交给 Pi0.5）、``move_to``、``rotate_wrist``、``back_project``、``view_env_state``、``finish`` 等。
 
 规划器可调用的工具
 --------------------
@@ -305,25 +310,20 @@ LIBERO 工具分为物理动作工具和只读工具。
 **只读工具：**
 
 - ``back_project(row, col, ...)`` —— 将图像像素反投影到世界坐标。
-- ``segment(prompt=... / point=..., ...)`` —— 通过 SAM3 对已有图像进行文本或点提示分割。
+- ``segment(prompt=... / point=..., ...)`` —— 使用 SAM3 按文本或点提示分割已有图像。
 - ``view_env_state(step=-1)`` —— 读取已记录的状态和内嵌观测图像；第 0 步为初始状态，``-1`` 表示最新状态。
-- ``view_camera_meta(camera=..., step=-1)`` —— 读取指定步骤的相机元数据； ``-1`` 表示最新状态。
+- ``view_camera_meta(camera=..., step=-1)`` —— 读取指定步骤的相机元数据；``-1`` 表示最新状态。
 - ``finish(status, summary)`` —— 结束当前运行。
 
 这些工具不会推进环境。
 
-Dashboard
----------
-
-实时监控、提交任务和停止会话的方法见 :doc:`../guides/dashboard`。
-
 接入自定义 VLA
 ----------------
 
-如果你有一个与 LIBERO 兼容、但并非 Pi0.5 的 VLA，可以在不修改机器人实现的情况下替换 model client：
+如果要接入其他兼容 LIBERO 的 VLA，无需修改机器人实现，直接替换模型客户端：
 
-1. 写一个新的 ``vla_server.py``，暴露相同的 ``predict`` RPC 契约（HTTP 或 socket 均可）。
+1. 写一个新的模型服务，暴露相同的 ``predict`` RPC 契约（HTTP 或 socket 均可）。
 2. 用 ``--am-endpoint [protocol://]host:port`` 指向它。
-3. 如果可用工具需要调整（比如将 ``pi0_pick`` 改成 ``mymodel_pick``），相应更新 ``robots/libero/toolkit.py``。
+3. 若需调整可用工具（例如将 ``pi0_pick`` 改为 ``mymodel_pick``），相应更新 LIBERO 工具包。
 
-完整流程见 :doc:`../development/add_primitive`。
+完整流程见 :doc:`../development/add_action_model`。
