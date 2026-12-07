@@ -328,27 +328,20 @@ teardown.
 1.3 Integrate an External Evaluator
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Some simulators use a separate evaluation client to run tasks and determine
-when each episode ends and whether it succeeds. To evaluate RPent with that
-simulator's official procedure, connect it to the client as a policy.
+Some simulators run the episode loop in their official evaluation client. In
+that case, connect RPent as the evaluator’s policy instead of driving the loop
+through ``env_server.py``. The RoboDojo adapter in
+``robots/robodojo/xpolicylab/`` shows how to reuse RPent tools when the
+evaluator drives the simulation.
 
-RPent tools normally advance the simulation by submitting actions to the
-environment client. In this setup, the evaluator advances the simulation.
-An adapter preserves the existing tool interface by forwarding each action to
-the evaluator and using the resulting observation to confirm execution before
-returning the step result to the tool. When the episode ends, cancel any
-outstanding planner work so it cannot affect the next episode.
+RoboDojo sends observations and requests actions through the
+`XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ WebSocket interface.
+The adapter returns an action and waits for the observed step counter to advance
+before reporting execution to the tool. When the client ends an episode, cancel
+pending planner work so it cannot send actions into the next episode.
 
-For example, RoboDojo's official evaluation client controls the episode loop
-and scores each episode. It sends observations and requests actions through
-the `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ WebSocket policy
-interface. After forwarding an action, the adapter waits for an observation
-with an incremented step counter before confirming execution to the tool.
-
-The RoboDojo policy process uses cuRobo to plan joint paths locally to target
-poses and calls a separate VPP2 service for action predictions. Preserve the
-evaluation environment's import order when starting the process so the host's
-RLinf checkout does not take precedence.
+RoboDojo’s policy process uses cuRobo in the evaluation environment to plan
+motions and requests action predictions from a separate VPP2 service.
 
 .. _add-robot-prompts:
 
