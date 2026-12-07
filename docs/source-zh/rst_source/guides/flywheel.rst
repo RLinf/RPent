@@ -12,21 +12,24 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 - ``--vla``\ （默认）：从确认成功的轨迹中导出 VLA 动作片段，保存为 LeRobot 数据集供 RLinf 监督微调（SFT）。
 - ``--vlm``：将 ``api`` 规划器（Pydantic AI）记录的模型调用导出为 ``samples.jsonl`` 与去重后的 ``images/`` 目录，用于 VLM 训练。该功能暂不支持 ``claude_code`` 和 ``codex``。
 
-使用导出数据微调 VLA 后，任务成功率在 LIBERO-PRO 上从 70% 升至 73%，在 RoboTwin 上从 48% 升至 72%；微调 VLM 后，RoboTwin 任务成功率从 16% 升至 30%。完整结果见 :ref:`flywheel-sft-results`。
+在对照评测中，固定 DeepSeek-V4.1-Flash-1017 规划器并微调 VLA 后，任务成功率在 LIBERO-PRO 上从 70% 升至 73%（Pi0.5），在 RoboTwin 上从 48% 升至 72%（LingBot-VLA）；固定原版 LingBot-VLA 并微调 Qwen3.8-27B 规划器后，RoboTwin 任务成功率从 16% 升至 30%。完整实验配置与结果见 :ref:`flywheel-sft-results`。
 
 安装
 ----
 
-下文以 LIBERO-PRO 为例演示采集与导出流程。``robot-libero`` 已包含 ``tool-flywheel``，按 :doc:`../get_started/installation` 安装好 LIBERO 环境后即可同时使用 ``--vla`` 和 ``--vlm``。仿真资源下载见 :doc:`../get_started/quickstart`，API 认证配置见 :doc:`configure_planner`。
+两种导出模式的环境要求如下：
 
-若只需在无仿真环境的机器上导出已有轨迹，可创建同时支持 ``--vla`` 和 ``--vlm`` 的独立 ``tool-flywheel`` 环境：
+- ``--vla``：依赖 LeRobot，需在包含 ``tool-flywheel`` 的环境中运行（如 ``robot-libero``，或下方独立安装的导出环境）。
+- ``--vlm``：仅依赖 RPent 核心包，在任意从源码安装的 RPent 环境中都可直接运行。
+
+下文以 LIBERO-PRO 为例演示采集与导出流程。按 :doc:`../get_started/installation` 安装好 ``robot-libero`` 后即可同时运行采集与两种导出；仿真资源下载见 :doc:`../get_started/quickstart`，API 认证配置见 :doc:`configure_planner`。
+
+若只需在无仿真环境的机器上导出已有轨迹，可创建独立的 ``tool-flywheel`` 环境：
 
 .. code-block:: bash
 
    ./rpent-install.sh install tool-flywheel --venv .venv-flywheel
    source .venv-flywheel/bin/activate
-
-``--vlm`` 不依赖 LeRobot，通过 ``./rpent-install.sh`` 安装的任意 ``robot-*`` 环境都可直接运行。``--vla`` 依赖 LeRobot，需要在包含 ``tool-flywheel`` 的环境中运行。
 
 采集轨迹
 --------
@@ -34,8 +37,11 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 轨迹采集默认关闭，使用时传入 ``--record-trajectory``。不同场景的限制如下：
 
 - **VLA 训练数据**：LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仅在评测模式下采集实际执行的动作及观测。
-- **VLM 训练样本**：需使用 ``--planner api`` 采集轨迹，``rpent-flywheel --vlm`` 仅支持该后端。
-- **Claude Code 规划器**：仅在使用 ``--planner claude_code`` 采集轨迹时适用，要求 ``claude-agent-sdk 0.2.154+`` 和 ``Claude Code 2.1.274+``。
+- **VLM 训练样本**：需使用 ``--planner api`` 采集轨迹。
+
+.. note::
+
+   使用 ``--planner claude_code`` 采集轨迹时，需要 ``claude-agent-sdk 0.2.154+`` 和 ``Claude Code 2.1.274+``。
 
 开启采集并指定运行目录：
 
@@ -105,7 +111,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 导出 VLM 训练数据
 ~~~~~~~~~~~~~~~~~
 
-将 ``api`` 规划器记录的模型调用导出为 ``samples.jsonl`` 与去重图像：
+将轨迹导出为 ``samples.jsonl`` 与去重图像：
 
 .. code-block:: bash
 
@@ -117,7 +123,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 导出 VLM 样本时按以下规则筛选和整理：
 
 - 轨迹筛选：默认要求任务结果中的 ``environment_success`` 明确为 ``true``；传入 ``--include-unsuccessful`` 后，失败或缺少环境成功判定的轨迹也会纳入导出。
-- 后端与有效性：仅导出 ``api`` 规划器已完成的模型调用，跳过其他后端（如 ``claude_code`` 和 ``codex``）。每条调用的请求与回复必须完整，且正常结束（未因长度截断、内容过滤或报错中止）。工具参数须为合法 JSON 对象，回复中至少包含可见文本或工具调用之一。
+- 有效性：仅保留已完成的 ``api`` 规划器调用（其他后端记录会被跳过）。每条调用的请求与回复必须完整，且正常结束（未因长度截断、内容过滤或报错中止）。工具参数须为合法 JSON 对象，回复中至少包含可见文本或工具调用之一。
 - 样本组织与思考过程过滤：每条样本对应一次模型调用，输入为发给模型的对话历史和可用工具定义，监督目标为单条助手回复。导出器会移除思考过程（thinking），使对话历史和监督目标都只保留可见文本与工具调用。
 - 图像去重：引用到的不同图像按内容哈希各复制一份到 ``images/``，并将 ``samples.jsonl`` 中的图像路径改写为相对路径，使输出目录可独立迁移。若引用的图像文件缺失，导出器会跳过这条调用。
 

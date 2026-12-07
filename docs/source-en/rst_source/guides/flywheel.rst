@@ -21,31 +21,36 @@ the robot executes, and the corresponding observations.
   ``samples.jsonl`` and a deduplicated ``images/`` directory for VLM
   training. This mode does not yet support ``claude_code`` or ``codex``.
 
-Fine-tuning on exported trajectories raised VLA task success from 70% to 73% on
-LIBERO-PRO and from 48% to 72% on RoboTwin, and raised VLM task success from
-16% to 30% on RoboTwin (see :ref:`flywheel-sft-results`).
+In controlled evaluations, fine-tuning the VLA with a fixed
+DeepSeek-V4.1-Flash-1017 planner raised task success from 70% to 73% on
+LIBERO-PRO (Pi0.5) and from 48% to 72% on RoboTwin (LingBot-VLA). Fine-tuning
+Qwen3.8-27B as the VLM planner with the base LingBot-VLA raised RoboTwin task
+success from 16% to 30%. See :ref:`flywheel-sft-results` for full experimental
+setups and results.
 
 Installation
 ------------
 
-The walkthrough below uses LIBERO-PRO for both recording and export.
-``robot-libero`` already requires ``tool-flywheel``, so the LIBERO environment
-from :doc:`../get_started/installation` supports both ``--vla`` and ``--vlm``;
-follow :doc:`../get_started/quickstart` for simulator assets and
-:doc:`configure_planner` for API credentials.
+Environment requirements by export mode:
+
+- ``--vla``: Requires LeRobot and an environment that includes
+  ``tool-flywheel`` (such as ``robot-libero`` or the standalone environment
+  below).
+- ``--vlm``: Uses only core RPent dependencies and runs directly in any
+  RPent source checkout environment.
+
+The walkthrough below uses LIBERO-PRO for recording and export. Installing
+``robot-libero`` from :doc:`../get_started/installation` covers recording and
+both export modes; follow :doc:`../get_started/quickstart` for simulator assets
+and :doc:`configure_planner` for API credentials.
 
 To export existing trajectories without installing a simulator, create a
-standalone ``tool-flywheel`` environment that supports both ``--vla`` and
-``--vlm``:
+standalone ``tool-flywheel`` environment:
 
 .. code-block:: bash
 
    ./rpent-install.sh install tool-flywheel --venv .venv-flywheel
    source .venv-flywheel/bin/activate
-
-``--vlm`` does not require LeRobot and works directly in any ``robot-*``
-environment installed with ``./rpent-install.sh``. ``--vla`` requires LeRobot
-and needs an environment that includes ``tool-flywheel``.
 
 Record a Trajectory
 -------------------
@@ -55,11 +60,12 @@ it. Mode-specific requirements:
 
 - **VLA training data**: LIBERO, RoboCasa365, RoboTwin, and RoboDojo record
   executed actions and observations only in evaluation mode.
-- **VLM training samples**: Record with ``--planner api``;
-  ``rpent-flywheel --vlm`` supports only this backend.
-- **Claude Code planner**: Applies only when recording with
-  ``--planner claude_code``, which requires ``claude-agent-sdk 0.2.154+`` and
-  ``Claude Code 2.1.274+``.
+- **VLM training samples**: Record with ``--planner api``.
+
+.. note::
+
+   Recording with ``--planner claude_code`` requires
+   ``claude-agent-sdk 0.2.154+`` and ``Claude Code 2.1.274+``.
 
 Enable recording and choose a run directory:
 
@@ -148,8 +154,7 @@ only ``report.json`` is written.
 Export VLM Training Data
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Export recorded ``api`` planner turns to ``samples.jsonl`` and deduplicated
-images:
+Export recorded trajectories to ``samples.jsonl`` and deduplicated images:
 
 .. code-block:: bash
 
@@ -163,11 +168,11 @@ VLM export rules:
 - Trajectory selection: By default, ``environment_success`` in the task result
   must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
   runs or runs without an environment success verdict.
-- Backend and turn validity: Export includes only completed ``api`` planner
-  turns and skips all other backends (such as ``claude_code`` and ``codex``).
-  Each turn must have complete request and response payloads, a normal finish
-  reason (not truncated, content-filtered, or errored), valid JSON-object tool
-  arguments, and at least one visible text reply or tool call.
+- Turn validity: Only completed ``api`` turns are exported (turns from other
+  backends are skipped). Each turn must have complete request and response
+  payloads, a normal finish reason (not truncated, content-filtered, or
+  errored), valid JSON-object tool arguments, and at least one visible text
+  reply or tool call.
 - Sample layout and thinking removal: Each row pairs the recorded conversation
   history and tool definitions sent to the model with one assistant response to
   supervise. Internal thinking content is removed from both earlier assistant
