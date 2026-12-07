@@ -197,9 +197,6 @@ class Toolkit:
     :meth:`close` to release robot-side primitives / servers at the end of the run.
     """
 
-    # The API planner dispatches at most one of these tools per model response.
-    one_per_response: frozenset[str] = frozenset()
-
     def __init__(
         self,
         *,
