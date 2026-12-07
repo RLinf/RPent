@@ -325,26 +325,30 @@ other reads. The inherited ``RpcFacade.serve`` handles transport binding (HTTP
 or socket), ``healthz`` / ``shutdown``, parent-death detection, and clean
 teardown.
 
-RoboDojo's Official Evaluator
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1.3 Integrate an External Evaluator
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-XPolicyLab owns the episode loop. Its WebSocket client sends observations,
-requests actions, and decides when the episode ends. The policy-side ``Model``
-starts the RPent planner on the first observation. ``ExternalEnvironment``
-supplies the transport for ``RoboDojoEnvClient`` so existing tools can read
-observations and send actions during evaluation. ``Bridge`` acknowledges an action only after the evaluator
-reports the next step.
+Some simulators use a separate evaluation client to run tasks and determine
+when each episode ends and whether it succeeds. To evaluate RPent with that
+simulator's official procedure, connect it to the client as a policy.
 
-The policy process runs cuRobo locally to compute joint paths for geometric
-motion commands. Learned actions come from the separate VPP2 inference server.
-When the evaluator closes an episode, ``PlannerCancellation`` lets the policy
-thread cancel the planner's async work before the next episode starts.
-Launching children with ``ProcessDaemon`` and ``prepend_rlinf=False`` keeps the
-host's RLinf checkout from taking precedence over the evaluation environment.
+RPent tools normally advance the simulation by submitting actions to the
+environment client. In this setup, the evaluator advances the simulation.
+An adapter preserves the existing tool interface by forwarding each action to
+the evaluator and using the resulting observation to confirm execution before
+returning the step result to the tool. When the episode ends, cancel any
+outstanding planner work so it cannot affect the next episode.
 
-To reproduce a run, the manifest identifies the RPent, RoboDojo, and XPolicyLab
-commits and records checksums for local changes. The run also saves the patches,
-including changes to camera settings, alongside the manifest.
+For example, RoboDojo's official evaluation client controls the episode loop
+and scores each episode. It sends observations and requests actions through
+the `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ WebSocket policy
+interface. After forwarding an action, the adapter waits for an observation
+with an incremented step counter before confirming execution to the tool.
+
+The RoboDojo policy process uses cuRobo to plan joint paths locally to target
+poses and calls a separate VPP2 service for action predictions. Preserve the
+evaluation environment's import order when starting the process so the host's
+RLinf checkout does not take precedence.
 
 .. _add-robot-prompts:
 

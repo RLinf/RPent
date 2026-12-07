@@ -561,69 +561,108 @@ covers coordinate frames, grasp geometry, and motion constraints.
 Experiment Reproduction
 -----------------------
 
-The :doc:`RPent leaderboard <../leaderboard/performance>` uses RoboDojo's
-official XPolicyLab evaluator to score each episode from the actions executed in
-simulation. Reproduction uses VPP2 and SAM3 and fetches the pinned Hugging Face
-task memory automatically (Awomo05 is unsupported). Across 1,700 seed-1 episodes,
-the published run achieved 74.44% overall success and a mean progress score of 79.83.
+The RoboDojo run on the :doc:`RPent leaderboard <../leaderboard/performance>`
+achieved 74.44% overall success and a mean progress score of 79.83 across
+1,700 episodes with seed 1.
+When debugging a policy on a specific task and layout, you can usually run
+``rpent --robot robodojo`` directly. The leaderboard run used the official
+RoboDojo evaluation client for scoring. To reproduce the results, connect RPent
+to that client through the unified `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_
+policy interface, then use the official summary script to aggregate scores
+across the four dimensions.
+
+Reproduction uses VPP2 and SAM3 (Awomo05 is unsupported) and fetches the
+pinned task memory from Hugging Face by default.
 
 Single-Episode Verification
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-From the RPent Git checkout, activate the ``robot-robodojo`` environment.
-Install ``ffmpeg`` on ``PATH`` for recording and verify the Codex credentials with
-``rpent-check-llm`` (:doc:`../guides/configure_planner`). Before the first
-unattended Isaac Sim launch, export ``OMNI_KIT_ACCEPT_EULA=YES``.
+1. **Prepare the environment and planner.** In the RPent checkout, follow
+   `Installation and Resources`_ to activate the ``robot-robodojo`` environment.
+   Make sure ``ffmpeg`` is on ``PATH`` for recording. Follow
+   :doc:`../guides/configure_planner` to set up Codex, then run
+   ``rpent-check-llm --planner codex --model gpt-6.2-astra``. Before the first
+   unattended Isaac Sim launch, run ``export OMNI_KIT_ACCEPT_EULA=YES``.
+2. **Prepare the simulator assets and evaluation client.** Follow
+   `Download Simulator Resources`_ to download the assets and set ``ROBODOJO_ASSETS_ROOT``. Complete
+   the one-time checkout, cuRobo configuration, and camera setup below.
 
-Follow `Download Simulator Resources`_ and complete the one-time setup below.
-Start the standalone services from `VPP2 Setup`_ (port 9201) and
-`SAM3 Configuration`_ (port 9200).
+   .. dropdown:: Set up the RoboDojo evaluation client
 
-.. dropdown:: First-time setup for the official evaluator
+      Set ``ROBODOJO_ROOT`` to a new source directory. The following commands check out
+      RoboDojo and its XPolicyLab submodule and link the assets you downloaded.
 
-   Set ``ROBODOJO_ROOT`` to a new source directory. The following commands check out
-   RoboDojo and its XPolicyLab submodule and link the assets you downloaded.
+      .. code-block:: bash
+
+         export ROBODOJO_ROOT=/path/to/RoboDojo
+         git clone https://github.com/RoboDojo-Benchmark/RoboDojo.git "$ROBODOJO_ROOT"
+         git -C "$ROBODOJO_ROOT" fetch origin pull/87/head:pr-87
+         git -C "$ROBODOJO_ROOT" checkout 688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5
+         git -C "$ROBODOJO_ROOT" submodule update --init XPolicyLab
+         git -C "$ROBODOJO_ROOT/XPolicyLab" fetch origin 5d0be1499634d3176258c8f2e31f5fe816497b0a
+         git -C "$ROBODOJO_ROOT/XPolicyLab" checkout 5d0be1499634d3176258c8f2e31f5fe816497b0a
+         ln -s "$ROBODOJO_ASSETS_ROOT/Assets" "$ROBODOJO_ROOT/Assets"
+
+      While the assets are writable at their final mount path, generate
+      ``Assets/Robots/x5/curobo.yml`` for local motion planning.
+
+      .. code-block:: bash
+
+         (cd "$ROBODOJO_ASSETS_ROOT" && \
+           python "$ROBODOJO_ROOT/utils/update_embodiment_config_path.py")
+
+      Enable depth and calibration outputs in the RoboDojo checkout.
+
+      - In ``env_cfg/arx_x5.yml``, set ``depth``, ``intrinsic_matrix``, and
+        ``extrinsic_matrix`` to ``true`` under ``observation.vision``. Keep
+        ``approximate_depth: false``.
+      - In ``env_cfg/camera/camera_config.yml``, find ``cam_head``,
+        ``cam_left_wrist``, and ``cam_right_wrist`` under ``annotator``. Set
+        ``enabled: true`` for each camera and uncomment its
+        ``distance_to_image_plane_capture`` block. Keep
+        ``type: distance_to_image_plane`` and ``device: cpu`` in all three blocks.
+
+3. **Start VPP2 and SAM3.** In separate terminals, follow `VPP2 Setup`_ to
+   start the action model on port 9201 and `SAM3 Configuration`_ to start the
+   perception service on port 9200. Leave both services running.
+4. **Run one episode.** Return to the terminal from step 1 and run
+   ``stack_bowls`` with a new output directory.
 
    .. code-block:: bash
 
-      export ROBODOJO_ROOT=/path/to/RoboDojo
-      git clone https://github.com/RoboDojo-Benchmark/RoboDojo.git "$ROBODOJO_ROOT"
-      git -C "$ROBODOJO_ROOT" fetch origin pull/87/head:pr-87
-      git -C "$ROBODOJO_ROOT" checkout 688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5
-      git -C "$ROBODOJO_ROOT" submodule update --init XPolicyLab
-      git -C "$ROBODOJO_ROOT/XPolicyLab" fetch origin 5d0be1499634d3176258c8f2e31f5fe816497b0a
-      git -C "$ROBODOJO_ROOT/XPolicyLab" checkout 5d0be1499634d3176258c8f2e31f5fe816497b0a
-      ln -s "$ROBODOJO_ASSETS_ROOT/Assets" "$ROBODOJO_ROOT/Assets"
+      python -m robots.robodojo.xpolicylab \
+        --runtime-root "$ROBODOJO_ROOT" --task stack_bowls --seed 1 --layouts 0 \
+        --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
+        --planner codex --model gpt-6.2-astra \
+        --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
 
-   While the assets are writable at their final mount path, generate
-   ``Assets/Robots/x5/curobo.yml`` for XPolicyLab.
+Before starting a batch, open ``result-check.json`` in the output directory.
+A ``videos_complete`` value of ``true`` confirms that the single-episode check
+found all three camera recordings.
 
-   .. code-block:: bash
+Full Batch Run
+~~~~~~~~~~~~~~
 
-      (cd "$ROBODOJO_ASSETS_ROOT" && \
-        python "$ROBODOJO_ROOT/utils/update_embodiment_config_path.py")
-
-   Enable depth and calibration outputs in the RoboDojo checkout.
-
-   - In ``env_cfg/arx_x5.yml``, set ``depth``, ``intrinsic_matrix``, and
-     ``extrinsic_matrix`` to ``true`` under ``observation.vision``. Keep
-     ``approximate_depth: false``.
-   - In ``env_cfg/camera/camera_config.yml``, find ``cam_head``,
-     ``cam_left_wrist``, and ``cam_right_wrist`` under ``annotator``. Set
-     ``enabled: true`` for each camera and uncomment its
-     ``distance_to_image_plane_capture`` block. Keep
-     ``type: distance_to_image_plane`` and ``device: cpu`` in all three blocks.
-
-Run one ``stack_bowls`` episode with a new ``--output-dir``. To reuse an existing
-task memory, add ``--memory-dir`` with the path to its ``robodojo/`` directory.
+After the single-episode check passes, run all four dimensions. In this
+example, ``--worker 0:0`` assigns both the evaluation client and local motion
+planning to GPU 0.
 
 .. code-block:: bash
 
    python -m robots.robodojo.xpolicylab \
-     --runtime-root "$ROBODOJO_ROOT" --task stack_bowls --seed 1 --layouts 0 \
-     --am-endpoint socket://127.0.0.1:9201 --sam3-endpoint socket://127.0.0.1:9200 \
-     --planner codex --model gpt-6.2-astra \
-     --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
+     --runtime-root "$ROBODOJO_ROOT" \
+     --dimensions generalization precision memory long-horizon --seed 1 \
+     --worker 0:0 --am-endpoint socket://127.0.0.1:9201 \
+     --sam3-endpoint socket://127.0.0.1:9200 \
+     --planner codex --model gpt-6.2-astra --reasoning-effort high \
+     --timeout 4800 --output-dir ./runs/robodojo-s1
+
+Summarize Results
+~~~~~~~~~~~~~~~~~
+
+A completed batch writes ``official-results/_summary.md`` under its output
+directory. Use the following files to check individual episodes and the batch
+result.
 
 .. code-block:: text
 
@@ -655,104 +694,20 @@ task memory, add ``--memory-dir`` with the path to its ``robodojo/`` directory.
    * - ``_summary.md``
      - Official table for a completed batch.
 
-Full Batch Run
-~~~~~~~~~~~~~~
-
-After the single-episode check passes, run all four benchmark dimensions in
-batch mode:
-
-.. code-block:: bash
-
-   python -m robots.robodojo.xpolicylab \
-     --runtime-root "$ROBODOJO_ROOT" \
-     --dimensions generalization precision memory long-horizon --seed 1 \
-     --worker 0:0 --am-endpoint socket://127.0.0.1:9201 \
-     --sam3-endpoint socket://127.0.0.1:9200 \
-     --planner codex --model gpt-6.2-astra --reasoning-effort high \
-     --timeout 4800 --output-dir ./runs/robodojo-s1
-
-.. note::
-
-   In the published run, ``deposit_coin`` (in ``precision``) failed to
-   initialize on layouts 4, 10, and 23. If any task fails, the batch does
-   not generate ``_summary.md`` automatically.
-   See the ``deposit_coin`` reserve-layout dropdown in `Summarize Results`_
-   below to run its 50 valid layouts and build the combined summary.
-
-- In ``--worker ENV_GPU:POLICY_GPU``, the value before the colon selects the GPU
-  for the official evaluator and the value after it selects the GPU for local
-  cuRobo motion planning. The example uses ``0:0`` to run both on GPU 0.
-  VPP2 uses the GPU assigned when starting its server. Repeat ``--worker`` for
-  parallel workers.
-- ``--dry-run`` checks the batch without launching episodes or creating the output
-  directory. It still fetches task memory if you omit ``--memory-dir``.
-- ``--resume`` verifies completed tasks and runs pending tasks. Rerun failed
-  or interrupted tasks in a new output directory.
-
-.. dropdown:: XPolicyLab Runner Options
-
-   .. list-table::
-      :header-rows: 1
-      :widths: 28 18 54
-
-      * - Option
-        - Default
-        - Description and modes
-      * - ``--runtime-root PATH``
-        - Required
-        - Path to the patched RoboDojo checkout containing ``XPolicyLab/`` and ``Assets/`` (all modes).
-      * - ``--task TASK`` / ``--dimensions ...`` / ``--summarize``
-        - Required (one)
-        - Mutually exclusive mode selector: single task, batch across one or more dimensions (``generalization``, ``memory``, ``long-horizon``, ``precision``), or summary recomputation.
-      * - ``--tasks TASK [...]``
-        - All in dimensions
-        - Restrict the tasks selected by ``--dimensions`` (batch mode only).
-      * - ``--seed N``
-        - ``1``
-        - Layout seed group (defaults to ``1``, or the saved batch seed in ``--summarize`` mode).
-      * - ``--layouts SPEC`` / ``--episodes N``
-        - Official default
-        - Mutually exclusive layout selectors: explicit IDs/ranges (``all``, ``0-9``, ``2,7``) or the first ``N`` official layouts.
-      * - ``--am-endpoint URI``
-        - Required for eval
-        - Running VPP2 RPC endpoint (required for ``--task`` and ``--dimensions``; VPP2 only).
-      * - ``--sam3-endpoint URI``
-        - Unset
-        - Running SAM3 RPC endpoint (optional for the runner; required for object segmentation and leaderboard reproduction).
-      * - ``--memory-dir PATH`` / ``--memory-revision SHA``
-        - Pinned HF snapshot
-        - Use a local memory directory, or override the 40-character ``RLinf/RPent-memory`` commit SHA when auto-fetching.
-      * - ``--output-dir PATH``
-        - Required
-        - Output directory for planner artifacts, manifests, and summaries (must not exist for a fresh run).
-      * - ``--planner`` / ``--model`` / ``--reasoning-effort``
-        - ``codex`` / ``gpt-6.2-astra`` / ``high``
-        - Planner backend (``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``), model name, and reasoning effort. Effort defaults to ``high`` for ``codex`` and ``api`` and ``none`` for the other three backends.
-      * - ``--timeout N`` / ``--max-turns N``
-        - ``4800`` / ``10000``
-        - Per-episode planner time limit (seconds) and tool-call turn limit.
-      * - ``--record-trajectory``
-        - ``false``
-        - Record planner capture artifacts alongside episode reports.
-      * - ``--env-cuda-device`` / ``--policy-cuda-device``
-        - First GPU in ``CUDA_VISIBLE_DEVICES`` (or ``0``)
-        - GPUs for the official evaluator and local cuRobo motion planning in single-task or single-worker runs.
-      * - ``--worker ENV_GPU:POLICY_GPU`` / ``--dry-run`` / ``--resume``
-        - Single worker / ``false``
-        - Batch-only scheduling, preflight validation, and pending-task resumption flags.
-
-Summarize Results
-~~~~~~~~~~~~~~~~~
-
-Use this command to regenerate the official table from a completed batch.
+To regenerate the summary for a completed batch, run this command.
 
 .. code-block:: bash
 
    python -m robots.robodojo.xpolicylab \
      --runtime-root "$ROBODOJO_ROOT" --summarize --output-dir ./runs/robodojo-s1
 
+The batch skips the summary if a task stops early or its episode records are
+incomplete or inconsistent. See the example below to rerun the task and combine
+its results.
+
 .. dropdown:: Episode Selection and ``deposit_coin`` Reserve Layouts
 
+   An episode scored as unsuccessful still counts toward the leaderboard.
    The XPolicyLab runner does not auto-retry failed runs. If a run fails
    without producing a native result, retry it once manually in a new
    ``--output-dir`` and count one final episode per task variant, seed, and
@@ -852,7 +807,71 @@ four dimensions.
      - 60.00%
      - 73.61
 
+.. dropdown:: XPolicyLab Runner Options
+
+   - In ``--worker ENV_GPU:POLICY_GPU``, the value before the colon selects the GPU
+     for the official evaluator and the value after it selects the GPU for local
+     cuRobo motion planning.
+     VPP2 uses the GPU assigned when starting its server. Repeat ``--worker`` for
+     parallel workers.
+   - ``--dry-run`` checks the batch without launching episodes or creating the output
+     directory. It still fetches task memory if you omit ``--memory-dir``.
+   - ``--resume`` verifies completed tasks and runs pending tasks. Rerun failed
+     or interrupted tasks in a new output directory.
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 28 18 54
+
+      * - Option
+        - Default
+        - Description and modes
+      * - ``--runtime-root PATH``
+        - Required
+        - Path to the patched RoboDojo checkout containing ``XPolicyLab/`` and ``Assets/`` (all modes).
+      * - ``--task TASK`` / ``--dimensions ...`` / ``--summarize``
+        - Required (one)
+        - Mutually exclusive mode selector: single task, batch across one or more dimensions (``generalization``, ``memory``, ``long-horizon``, ``precision``), or summary recomputation.
+      * - ``--tasks TASK [...]``
+        - All in dimensions
+        - Restrict the tasks selected by ``--dimensions`` (batch mode only).
+      * - ``--seed N``
+        - ``1``
+        - Layout seed group (defaults to ``1``, or the saved batch seed in ``--summarize`` mode).
+      * - ``--layouts SPEC`` / ``--episodes N``
+        - Official default
+        - Mutually exclusive layout selectors: explicit IDs/ranges (``all``, ``0-9``, ``2,7``) or the first ``N`` official layouts.
+      * - ``--am-endpoint URI``
+        - Required for eval
+        - Running VPP2 RPC endpoint (required for ``--task`` and ``--dimensions``; VPP2 only).
+      * - ``--sam3-endpoint URI``
+        - Unset
+        - Running SAM3 RPC endpoint (optional for the runner; required for object segmentation and leaderboard reproduction).
+      * - ``--memory-dir PATH`` / ``--memory-revision SHA``
+        - Pinned HF snapshot
+        - Use the ``robodojo/`` directory from a local memory checkout, or override the 40-character ``RLinf/RPent-memory`` commit SHA when auto-fetching.
+      * - ``--output-dir PATH``
+        - Required
+        - Output directory for planner artifacts, manifests, and summaries (must not exist for a fresh run).
+      * - ``--planner`` / ``--model`` / ``--reasoning-effort``
+        - ``codex`` / ``gpt-6.2-astra`` / ``high``
+        - Planner backend (``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``), model name, and reasoning effort. Effort defaults to ``high`` for ``codex`` and ``api`` and ``none`` for the other three backends.
+      * - ``--timeout N`` / ``--max-turns N``
+        - ``4800`` / ``10000``
+        - Per-episode planner time limit (seconds) and tool-call turn limit.
+      * - ``--record-trajectory``
+        - ``false``
+        - Record planner capture artifacts alongside episode reports.
+      * - ``--env-cuda-device`` / ``--policy-cuda-device``
+        - First GPU in ``CUDA_VISIBLE_DEVICES`` (or ``0``)
+        - GPUs for the official evaluator and local cuRobo motion planning in single-task or single-worker runs.
+      * - ``--worker ENV_GPU:POLICY_GPU`` / ``--dry-run`` / ``--resume``
+        - Single worker / ``false``
+        - Batch-only scheduling, preflight validation, and pending-task resumption flags.
+
 .. dropdown:: Published configuration and revisions
+
+   Each task's ``manifest.json`` records the RPent, RoboDojo, and XPolicyLab commits used for that run. Patch files in the same directory capture local changes such as camera settings.
 
    .. list-table::
       :header-rows: 1
@@ -870,7 +889,7 @@ four dimensions.
         - ``RoboDojo-Benchmark/RoboDojo`` ``main`` at ``f57e1633ffed59761bc8e568cfe7530c4b33381c``
       * - RoboDojo patched checkout
         - ``688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5`` from `RoboDojo PR #87 <https://github.com/RoboDojo-Benchmark/RoboDojo/pull/87>`_, built on the base commit above
-      * - Official evaluator (XPolicyLab)
+      * - Policy interface (XPolicyLab)
         - ``XPolicyLab`` submodule from ``XPolicyLab/XPolicyLab`` at ``5d0be1499634d3176258c8f2e31f5fe816497b0a``
       * - XPolicyLab runner
         - ``python -m robots.robodojo.xpolicylab`` on ``main``
