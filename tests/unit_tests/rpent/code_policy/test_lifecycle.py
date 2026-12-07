@@ -525,3 +525,155 @@ def test_operator_requests_do_not_double_capture_with_trajectory_recording(
     finally:
         provider.close()
         robot.close()
+
+
+@pytest.mark.parametrize("fail_drain", [False, True])
+def test_concurrent_cancels_wait_on_same_drain_and_report_error(
+    tmp_path, monkeypatch, fail_drain
+):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _BlockingToolkit(tmp_path / "robot")
+    if fail_drain:
+        orig_cancel = robot.cancel_active_and_wait
+
+        def failing_cancel():
+            orig_cancel()
+            raise RuntimeError("robot stop failed")
+
+        robot.cancel_active_and_wait = failing_cancel
+    provider = CodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            op = pool.submit(robot.execute_tool, "block", {})
+            try:
+                assert robot.entered.wait(3)
+                cancel1 = pool.submit(provider.cancel_active_and_wait)
+                assert robot.stopping.wait(3)
+                cancel2 = pool.submit(provider.cancel_active_and_wait)
+                time.sleep(0.05)
+                assert not cancel1.done()
+                assert not cancel2.done()
+                assert robot.cancel_count == 1
+            finally:
+                robot.release.set()
+            op.result(timeout=3)
+            if fail_drain:
+                with pytest.raises(
+                    RuntimeError, match="Code-policy robot cancellation failed"
+                ) as exc1:
+                    cancel1.result(timeout=3)
+                with pytest.raises(
+                    RuntimeError, match="Code-policy robot cancellation failed"
+                ) as exc2:
+                    cancel2.result(timeout=3)
+                assert isinstance(exc1.value.__cause__, RuntimeError)
+                assert "robot stop failed" in str(exc1.value.__cause__)
+                assert isinstance(exc2.value.__cause__, RuntimeError)
+                assert "robot stop failed" in str(exc2.value.__cause__)
+            else:
+                cancel1.result(timeout=3)
+                cancel2.result(timeout=3)
+            assert robot.cancel_count == 1
+    finally:
+        try:
+            if fail_drain:
+                with pytest.raises(
+                    RuntimeError, match="Code-policy robot cancellation failed"
+                ):
+                    provider.close()
+            else:
+                provider.close()
+        finally:
+            if fail_drain:
+                robot.cancel_active_and_wait = orig_cancel
+            robot.close()
+
+
+def test_code_session_concurrent_cancels_wait_and_propagate_drain_error(tmp_path):
+    entered = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    def on_interrupt() -> None:
+        nonlocal calls
+        calls += 1
+        entered.set()
+        assert release.wait(3)
+        raise RuntimeError("drain boom")
+
+    session = CodeSession(
+        tools=[], dispatch=lambda *_: {}, workspace=tmp_path, on_interrupt=on_interrupt
+    )
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            c1 = pool.submit(session.cancel)
+            assert entered.wait(3)
+            c2 = pool.submit(session.cancel)
+            time.sleep(0.05)
+            assert not c1.done()
+            assert not c2.done()
+            release.set()
+            with pytest.raises(RuntimeError, match="drain boom"):
+                c1.result(timeout=3)
+            with pytest.raises(RuntimeError, match="drain boom"):
+                c2.result(timeout=3)
+        assert calls == 1
+    finally:
+        release.set()
+        with pytest.raises(RuntimeError, match="drain boom"):
+            session.close()
+        assert session._state.value == "closed"
+
+
+def test_timeout_during_finish_keeps_cell_record_and_planner_result_consistent(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _BlockingToolkit(tmp_path / "robot")
+    finish_entered = threading.Event()
+    finish_release = threading.Event()
+
+    @tool(name="finish")
+    def slow_finish() -> ToolResult:
+        finish_entered.set()
+        if not finish_release.wait(5):
+            raise RuntimeError("Test did not release finish")
+        return ToolResult(data={"_finish": True})
+
+    robot.add_tool(slow_finish, replace=True)
+    provider = CodePolicyTools(robot, output_dir=tmp_path, timeout_s=0.2)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            running = pool.submit(
+                provider.execute_tool, "python", {"code": "robo.finish()"}
+            )
+            try:
+                assert finish_entered.wait(3)
+                assert robot.stopping.wait(3)
+            finally:
+                finish_release.set()
+            result = running.result(timeout=3)
+
+        assert "_finish" not in result.data
+        assert result.data["interrupted"] is True
+        assert result.data["timed_out"] is True
+        assert result.data["namespace_reset"] is True
+        assert result.data["finished"] is False
+        assert result.data["exception"]["type"] == "TimeoutError"
+
+        cell = json.loads(
+            (tmp_path / "code_policy" / "cell_000001.json").read_text(encoding="utf-8")
+        )
+        assert cell["finished"] is False
+        assert cell["interrupted"] is True
+        assert cell["timed_out"] is True
+        assert cell["exception"]["type"] == "TimeoutError"
+
+        follow_up = provider.execute_tool("python", {"code": "print(42)"})
+        assert follow_up.data["stdout"] == "42\n"
+        assert follow_up.data["finished"] is False
+        assert "_finish" not in follow_up.data
+    finally:
+        finish_release.set()
+        provider.close()
+        robot.close()

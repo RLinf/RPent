@@ -120,21 +120,24 @@ class CodePolicyTools(Toolkit):
         self._calls = 0
         self._images = []
         self._last_result = None
+        self._finish_result = None
         result = self._session.execute(code, timeout_s=self._timeout_s)
+        verdict = None if result["interrupted"] else self._finish_result
+        self._finish_result = verdict
         result.update(
             primitive_call_count=self._calls,
             last_tool_result=self._last_result,
-            finished=self._finish_result is not None,
+            finished=verdict is not None,
         )
         result_path = self._output_dir / f"cell_{result['cell']:06d}.json"
         result_path.write_text(
             json.dumps(result, indent=2, ensure_ascii=False, default=str) + "\n",
             encoding="utf-8",
         )
-        if self._finish_result is not None:
+        if verdict is not None:
             # Planners end on the finish payload; later cells are rejected.
             self._scheduler.cancel(close=True)
-            return ToolResult(data=self._finish_result, images=self._images)
+            return ToolResult(data=verdict, images=self._images)
         return ToolResult(data=result, images=self._images)
 
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:

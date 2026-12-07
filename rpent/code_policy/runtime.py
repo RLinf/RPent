@@ -70,6 +70,9 @@ class CodeSession:
         self._interruption: str | None = None
         self._timed_out = False
         self._cell = 0
+        self._draining = False
+        self._drain_thread: int | None = None
+        self._drain_error: BaseException | None = None
 
     @property
     def cell(self) -> int:
@@ -96,7 +99,12 @@ class CodeSession:
         return process, offset
 
     def _interrupt(
-        self, reason: str, *, timeout: bool = False, cell: int | None = None
+        self,
+        reason: str,
+        *,
+        timeout: bool = False,
+        cell: int | None = None,
+        raise_error: bool = False,
     ) -> None:
         with self._condition:
             if timeout and (self._state is not _State.RUNNING or cell != self._cell):
@@ -106,13 +114,33 @@ class CodeSession:
             elif self._state is _State.IDLE:
                 self._state = _State.STOPPED
             else:
+                if not timeout and self._drain_thread != threading.get_ident():
+                    self._condition.wait_for(lambda: not self._draining)
+                    if raise_error and self._drain_error is not None:
+                        raise self._drain_error
                 return
             self._interruption = reason
             self._timed_out = timeout
             if self._process is not None and self._process.poll() is None:
                 self._process.kill()
-        if self._on_interrupt is not None:
+            if self._on_interrupt is None:
+                return
+            self._draining = True
+            self._drain_thread = threading.get_ident()
+            self._drain_error = None
+        error: BaseException | None = None
+        try:
             self._on_interrupt()
+        except BaseException as exc:
+            error = exc
+            if raise_error:
+                raise
+        finally:
+            with self._condition:
+                self._drain_error = error
+                self._draining = False
+                self._drain_thread = None
+                self._condition.notify_all()
 
     def _raise_if_interrupted(self) -> None:
         with self._condition:
@@ -273,7 +301,10 @@ class CodeSession:
 
     def cancel(self) -> None:
         """Kill Python, invalidating the persistent namespace."""
-        self._interrupt("Python execution cancelled; namespace was discarded")
+        self._interrupt(
+            "Python execution cancelled; namespace was discarded",
+            raise_error=True,
+        )
 
     def _reap(self, process: subprocess.Popen[bytes]) -> None:
         process.wait()
@@ -291,7 +322,11 @@ class CodeSession:
     def resume(self) -> None:
         """Start a fresh namespace after a drained interruption."""
         with self._condition:
-            if self._state in (_State.RUNNING, _State.STOPPING, _State.CLOSED):
+            if self._draining or self._state in (
+                _State.RUNNING,
+                _State.STOPPING,
+                _State.CLOSED,
+            ):
                 raise RuntimeError("Cannot resume a closed or active code session")
             if self._state is _State.IDLE:
                 return
@@ -303,15 +338,21 @@ class CodeSession:
                 self._state = _State.IDLE
                 self._interruption = None
                 self._timed_out = False
+                self._drain_error = None
 
     def close(self) -> None:
         """Stop and reap the Python process; this session cannot be reused."""
-        self.cancel()
-        with self._condition:
-            self._condition.wait_for(
-                lambda: self._state not in (_State.RUNNING, _State.STOPPING)
-            )
-            self._state = _State.CLOSED
-            process = self._process
-        if process is not None:
-            self._reap(process)
+        try:
+            self.cancel()
+        finally:
+            with self._condition:
+                self._condition.wait_for(
+                    lambda: (
+                        not self._draining
+                        and self._state not in (_State.RUNNING, _State.STOPPING)
+                    )
+                )
+                self._state = _State.CLOSED
+                process = self._process
+            if process is not None:
+                self._reap(process)
