@@ -100,18 +100,22 @@ class BehaviorEnvClient(BaseEnvClient):
             kwargs={"slot": self._slot},
             timeout_s=self._TIMEOUT_S["env.chunk_step"],
         )
-        self.last_obs, _, self.terminated, self.truncated, self.last_info = result
-        executed = self.last_info.get("executed_actions")
+        info = result[-1]
+        executed = info.get("executed_actions")
         if executed is None:  # Older servers omit the applied block length.
             self.gripper_commands = None
-        else:
-            count = int(executed[0])
-            if not 0 <= count <= len(flat_actions):
-                raise ValueError(f"Invalid executed action count: {count}")
-            self.last_info["executed_actions"] = count
-            if count:
-                self.gripper_commands = np.asarray(flat_actions)[
-                    count - 1, [14, 22]
-                ].copy()
+            return tuple(result)
+        reported = np.asarray(executed)
+        if reported.shape != (1,) or reported.dtype.kind not in "iu":
+            raise ValueError(
+                f"Expected one integer executed action count, got {executed!r}."
+            )
+        count = int(reported[0])
+        if not 0 <= count <= len(flat_actions):
+            raise ValueError(f"Invalid executed action count: {count}")
+        info["executed_actions"] = count
+        if count:
+            self.gripper_commands = np.asarray(flat_actions)[count - 1, [14, 22]].copy()
+        self.last_obs, _, self.terminated, self.truncated, self.last_info = result
         self.execution_unknown = False
         return tuple(result)

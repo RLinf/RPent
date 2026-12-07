@@ -363,6 +363,37 @@ def env(radio_frame):
     return client
 
 
+@pytest.mark.parametrize("actions", [np.empty((1, 0, 23)), np.full((1, 1, 23), np.nan)])
+def test_invalid_vla_prediction_executes_zero_steps(env, actions):
+    rpc = Mock()
+    rpc.call.return_value = actions
+    model = Pi05VLAClient(rpc, embodiment="behavior")
+    result = BehaviorPrimitives(env, model, lambda: None).vla_act()
+    assert result.data["error"]["code"] == "vla_prediction_failed"
+    assert result.data["executed_actions"] == 0 and not result.execution_uncertain
+    env.chunk_step.assert_not_called()
+
+
+@pytest.mark.parametrize("count", [[1.9], [True], [-0.2], [0, 1], [3], None])
+def test_invalid_action_count_leaves_execution_unknown(radio_frame, count):
+    obs, _ = radio_frame
+    rpc = Mock()
+    rpc.call.side_effect = [
+        {},
+        (obs, {}),
+        ({}, 0, True, False, {"executed_actions": count}),
+    ]
+    env = BehaviorEnvClient(rpc, expected_meta={})
+    model = Mock()
+    model.predict.return_value = np.zeros((2, 23))
+    act = BehaviorPrimitives(env, model, lambda: None).vla_act
+    result = act()
+    assert result.execution_uncertain and result.data["executed_actions"] is None
+    assert env.last_obs is obs and not env.terminated
+    assert act().data["submitted_this_call"] is False
+    model.predict.assert_called_once()
+
+
 @pytest.mark.parametrize(
     ("arm", "moving", "still"),
     [("left", slice(7, 14), slice(15, 22)), ("right", slice(15, 22), slice(7, 14))],

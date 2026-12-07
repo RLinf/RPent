@@ -96,7 +96,7 @@ Run the steps in one Bash session from the RPent checkout. The example clones
 RLinf under ``$HOME/rpent-behavior``. Use a dedicated RTX GPU and check the `Isaac Sim 5.1 requirements <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_
 before installing. Install the CUDA toolkit and a C++ compiler for cuRobo.
 The RPent environment runs the planner. The
-`pinned RLinf checkout <https://github.com/Forging-ahead/RLinf/tree/4895b9f4aa770db516ed48f741d07e57894d9d0b>`_
+`RLinf main revision <https://github.com/RLinf/RLinf/tree/c554a1a7e8616b5070a3133a5823ea1713d607d9>`_
 provides the Python runtime for OmniGibson and the OpenPI worker.
 
 .. code-block:: bash
@@ -105,8 +105,8 @@ provides the Python runtime for OmniGibson and the OpenPI worker.
    mkdir -p "$RPENT_BEHAVIOR_WORK"
    ./rpent-install.sh install robot-behavior --venv .venv-behavior
 
-   git clone --filter=blob:none --no-checkout https://github.com/Forging-ahead/RLinf.git "$RPENT_BEHAVIOR_WORK/RLinf"
-   git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach 4895b9f4aa770db516ed48f741d07e57894d9d0b
+   git clone --filter=blob:none --no-checkout https://github.com/RLinf/RLinf.git "$RPENT_BEHAVIOR_WORK/RLinf"
+   git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach c554a1a7e8616b5070a3133a5823ea1713d607d9
    unset ISAAC_PATH EXP_PATH CARB_APP_PATH
    (
      cd "$RPENT_BEHAVIOR_WORK/RLinf"

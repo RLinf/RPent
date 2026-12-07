@@ -7,5 +7,5 @@ env_conflicts = ["infra-rlinf", "sim-robodojo"]
 # Use --sim-python with a BEHAVIOR runtime that provides reset(instance_ids=...)
 # and get_scene_state(), or use --env-endpoint with its Env RPC service.
 dependencies = [
-  "rlinf @ git+https://github.com/Forging-ahead/RLinf.git@4895b9f4aa770db516ed48f741d07e57894d9d0b",
+  "rlinf @ git+https://github.com/RLinf/RLinf.git@c554a1a7e8616b5070a3133a5823ea1713d607d9",
 ]

@@ -90,7 +90,7 @@ BEHAVIOR-1K
 
 在同一个 Bash 终端中从 RPent 仓库根目录执行以下步骤。示例会把 RLinf 克隆到 ``$HOME/rpent-behavior`` 下。启动前预留一张独占的 RTX GPU，并查看 `Isaac Sim 5.1 硬件和驱动要求 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_\ 。
 
-cuRobo 安装需要 CUDA 工具链和 C++ 编译器。RPent 环境运行规划器，`锁定版本的 RLinf <https://github.com/Forging-ahead/RLinf/tree/4895b9f4aa770db516ed48f741d07e57894d9d0b>`_ 提供 OmniGibson 和 OpenPI 的 Python 运行环境。
+cuRobo 安装需要 CUDA 工具链和 C++ 编译器。RPent 环境运行规划器，`RLinf 官方 main 版本 <https://github.com/RLinf/RLinf/tree/c554a1a7e8616b5070a3133a5823ea1713d607d9>`_ 提供 OmniGibson 和 OpenPI 的 Python 运行环境。
 
 .. code-block:: bash
 
@@ -98,8 +98,8 @@ cuRobo 安装需要 CUDA 工具链和 C++ 编译器。RPent 环境运行规划�
    mkdir -p "$RPENT_BEHAVIOR_WORK"
    ./rpent-install.sh install robot-behavior --venv .venv-behavior
 
-   git clone --filter=blob:none --no-checkout https://github.com/Forging-ahead/RLinf.git "$RPENT_BEHAVIOR_WORK/RLinf"
-   git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach 4895b9f4aa770db516ed48f741d07e57894d9d0b
+   git clone --filter=blob:none --no-checkout https://github.com/RLinf/RLinf.git "$RPENT_BEHAVIOR_WORK/RLinf"
+   git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach c554a1a7e8616b5070a3133a5823ea1713d607d9
    unset ISAAC_PATH EXP_PATH CARB_APP_PATH
    (
      cd "$RPENT_BEHAVIOR_WORK/RLinf"
