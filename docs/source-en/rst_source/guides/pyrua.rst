@@ -41,8 +41,9 @@ On x86-64 Ubuntu, install ``nono`` in your user directory and check its version:
    export PATH="$HOME/.local/bin:$PATH" &&
    nono --version
 
-``export PATH`` applies only to the current shell; add ``$HOME/.local/bin``
-to ``~/.bashrc`` (or your shell profile) so new terminals find ``nono``.
+``export PATH`` applies only to the current shell; add
+``export PATH="$HOME/.local/bin:$PATH"`` to ``~/.bashrc`` (or your shell
+profile) so new terminals find ``nono``.
 
 For other Linux setups, install the package that provides
 ``libseccomp.so.2`` on your distribution and choose the matching CPU
@@ -107,7 +108,7 @@ hide action-model tools (such as ``pi0_pick`` and ``pi0_doubled`` on LIBERO)
 while keeping perception and native controls available.
 
 ``--no-am`` works across RPent simulators and real robots—follow each
-backend's guide for environment, perception, and operator setup:
+backend's guide for environment, perception, operator, and safety setup:
 
 - **Simulators**: standard LIBERO, :doc:`RoboDojo <../simulators/robodojo>`,
   :doc:`RoboCasa365 <../simulators/robocasa>`, :doc:`RoboTwin <../simulators/robotwin>`,
@@ -122,11 +123,6 @@ backend's guide for environment, perception, and operator setup:
   Dual Franka task 2 remains available without an action model because its task
   instructions allow direct control; YAM tasks 1–2 depend on an action model in
   practice.
-
-.. warning::
-
-   Read the linked robot guide's safety instructions before running hardware.
-   Use the hardware emergency stop when motion must stop immediately.
 
 The walkthrough below uses standard LIBERO as an example. If you already
 installed ``robot-libero`` for LIBERO-PRO above, reuse that environment. For a

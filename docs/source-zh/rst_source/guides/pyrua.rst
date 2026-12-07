@@ -14,7 +14,7 @@ PyRUA 模式不支持任务记忆、动作序列导出、``--explore`` 和 ``--p
 配置沙箱
 --------
 
-PyRUA 在运行 RPent 的机器上用 ``nono`` 沙箱隔离 Python 代码，禁止其访问宿主机文件和网络；宿主机需启用 Landlock 和 seccomp。
+PyRUA 在 RPent 主机上使用 ``nono`` 沙箱，限制 Python 代码访问宿主机文件和网络；宿主机需启用 Linux Landlock 和 seccomp。
 
 在 x86-64 Ubuntu 上，按以下命令将 ``nono`` 安装到用户目录并验证版本：
 
@@ -28,7 +28,7 @@ PyRUA 在运行 RPent 的机器上用 ``nono`` 沙箱隔离 Python 代码，禁�
    export PATH="$HOME/.local/bin:$PATH" &&
    nono --version
 
-``export PATH`` 只对当前终端生效；若要长期生效，将 ``$HOME/.local/bin`` 写入 ``~/.bashrc``\ （或对应 shell 配置文件）。
+``export PATH`` 只对当前终端生效；若要长期生效，将 ``export PATH="$HOME/.local/bin:$PATH"`` 加入 ``~/.bashrc``\ （或对应 shell 配置文件）。
 
 其他 Linux 发行版请先安装包含 ``libseccomp.so.2`` 的系统包，再按 CPU 架构从 `nono v0.82.0 发布页 <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_ 下载对应压缩包。
 
@@ -57,9 +57,9 @@ PyRUA 适用于 RPent 支持的任意仿真环境或真实机器人，在原有�
 
 Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
-- ``cell_*.py`` 保存规划器提交的源码；``cell_*.json`` 记录对应的标准输出、异常信息与耗时。
+- ``cell_*.py`` 保存规划器提交的源码；``cell_*.json`` 记录对应的输出、异常信息与耗时。
 - ``calls.jsonl`` 记录每次机器人工具调用、返回结果和耗时。
-- ``scratch/`` 存放代码执行期间写入的临时文件。
+- ``scratch/`` 存放 Python 代码执行期间写入的文件。
 
 .. dropdown:: 代码示例（\ ``code_policy/cell_000001.py``\ ）
 
@@ -78,14 +78,10 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 加上 ``--policy-mode code --no-am`` 后，RPent 不会启动动作模型服务，也会自动隐藏依赖动作模型的工具（例如 LIBERO 中的 ``pi0_pick`` 和 ``pi0_doubled``），只保留感知和原生控制工具。
 
-``--no-am`` 适用于 RPent 支持的多个仿真环境和真实机器人（各后端的环境、感知与操作员配置请见对应指南）：
+``--no-am`` 适用于 RPent 支持的多个仿真环境和真实机器人（各后端的环境、感知、操作员与安全说明请见对应指南）：
 
 - **仿真环境：** 标准 LIBERO、:doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。其中 LIBERO 仅标准版支持 ``--no-am``\ （可显式指定 ``--libero-type standard``\ ，或省略该参数并配合标准套件自动识别；``pro`` 和 ``plus`` 会报错）。
 - **真实机器人：** :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均可用任务 0 验证直接控制。单臂 Franka 和双臂 Franka 的任务 1 在启动时会拦截 ``--no-am``\ ；双臂 Franka 任务 2 允许直接控制，可不加载动作模型；YAM 任务 1–2 实际仍需依赖动作模型。
-
-.. warning::
-
-   操作实体机器人前，请先阅读对应指南中的安全说明；需要立即停止运动时，请按下硬件急停。
 
 下面以标准 LIBERO 为例演示无动作模型运行。如果已按上文为 LIBERO-PRO 安装了 ``robot-libero``\ ，直接沿用该环境即可；如果尚未配置环境，先按 :doc:`../get_started/quickstart` 第一步安装 ``robot-libero``\ ，再完成 :ref:`沙箱 <pyrua-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>` 配置。
 
@@ -109,10 +105,10 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 常见问题排查如下：
 
-- **Python 沙箱启动失败。** 查看 ``code_policy/worker.stderr.log`` 中的报错，并在运行 RPent 的机器上执行 ``nono --version``\ ，确认 ``nono`` 已正确安装且在 ``PATH`` 中。
+- **Python 沙箱启动失败。** 查看 ``code_policy/worker.stderr.log`` 中的报错，并在 RPent 主机上执行 ``nono --version``\ ，确认 ``nono`` 已正确安装且在 ``PATH`` 中。
 - **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json``\ 。每段代码默认限时 120 秒（包含工具调用耗时），最多调用 100 次机器人工具，可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
 
-代码执行超时或被取消后，RPent 会终止 Python 进程、清空所有变量，并等待正在执行中的机器人工具调用返回。已经执行的物理动作不会回滚，继续操作前请先检查机器人当前状态。
+代码执行超时或被取消后，RPent 会终止 Python 进程、清空所有变量，并等待正在执行中的机器人工具调用返回。已完成的动作仍然生效，继续操作前请先检查机器人当前状态。
 
 .. warning::
 
