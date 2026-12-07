@@ -13,13 +13,12 @@ OMNI_KIT_ACCEPT_EULA = "YES"
 name = "pi05"
 models = ["model-openpi"]
 args = [
-  "--env-config", "tests/e2e_tests/fixtures/behavior_radio303_smoke.yaml",
+  "--env-config", "{output_dir}/behavior_radio303_smoke.yaml",
   "--instance-id", "303", "--disable-move-to",
   "--sim-python", "{env:BEHAVIOR_SIM_PYTHON}", "--am-python", "{env:BEHAVIOR_VLA_PYTHON}",
   "--am-cuda-device", "{env:BEHAVIOR_VLA_GPU}",
 ]
 require_paths = [
-  "tests/e2e_tests/fixtures/behavior_radio303_smoke.yaml",
   "{env:BEHAVIOR_SIM_PYTHON}", "{env:BEHAVIOR_VLA_PYTHON}",
   "{env:PI05_CHECKPOINT_PATH}/model.safetensors",
   "{env:PI05_NORM_STATS_PATH}/norm_stats.json",
@@ -32,3 +31,70 @@ require_post_action_image = true
 
 [cases.tool_args.view_env_state]
 step = 0
+
+[cases.files]
+"behavior_radio303_smoke.yaml" = '''
+# GPU smoke fixture for the official BEHAVIOR radio instance 303.
+env_type: behavior
+total_num_envs: 1
+num_env_subprocess: 1
+auto_reset: false
+ignore_terminations: false
+is_eval: true
+use_2026_eval_proprio_and_rooms: true
+use_fixed_reset_state_ids: false
+use_rel_reward: true
+skip_intermediate_renders: true
+seed: 0
+group_size: 1
+base_config_name: r1pro_behavior
+policy_wrapper: null
+# A Pi0.5 block contains 32 actions. The environment truncates after 16.
+max_episode_steps: 16
+max_steps_per_rollout_epoch: 32
+video_cfg:
+  save_video: false
+  info_on_video: true
+  video_base_dir: ./video
+
+omni_config:
+  env:
+    env_wrapper: rgb
+    action_frequency: 60
+    physics_frequency: 60
+    rendering_frequency: 60
+    use_external_obs: false
+    external_sensors: null
+  camera:
+    head_resolution: [720, 720]
+    wrist_resolution: [480, 480]
+  macro:
+    use_gpu_dynamics: false
+    headless: true
+    enable_object_states: true
+    enable_transition_rules: true
+    render_viewer_camera: false
+    use_numpy_controller_backend: true
+  robots:
+    - type: R1Pro
+      name: robot_r1
+      action_normalize: false
+      grasping_mode: assisted
+      obs_modalities: [rgb, proprio]
+      controller_config:
+        base:
+          command_input_limits: [[-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]]
+          command_output_limits: [[-0.75, -0.75, -1.0], [0.75, 0.75, 1.0]]
+  task:
+    activity_name: turning_on_radio
+    activity_definition_id: 0
+    activity_instance_id: 303
+    activity_instance_dir: ${oc.env:OMNIGIBSON_DATA_PATH}/2026-challenge-task-instances/scene_test/public/house_double_floor_lower/json/house_double_floor_lower_task_turning_on_radio_instances
+    instance_file_format: tro_state
+    instance_resample_mode: disabled
+  scene:
+    scene_model: house_double_floor_lower
+    scene_instance: house_double_floor_lower_task_turning_on_radio_0_0_template
+    load_room_types: null
+    partial_scene_load: true
+'''
