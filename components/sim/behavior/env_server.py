@@ -115,6 +115,8 @@ def build_config(path: Path) -> DictConfig:
     cfg = OmegaConf.load(path)
     if cfg.get("env_type") != "behavior" or cfg.get("total_num_envs", 0) < 1:
         raise ValueError("Expected env_type: behavior and a positive total_num_envs.")
+    if cfg.get("auto_reset", False):
+        raise ValueError("BEHAVIOR evaluation requires auto_reset: false.")
     processes = cfg.get("num_env_subprocess", 1)
     if processes < 1 or cfg.total_num_envs % processes:
         raise ValueError("total_num_envs must be divisible by num_env_subprocess.")

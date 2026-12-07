@@ -130,7 +130,7 @@ cuRobo 安装需要 CUDA 工具链和 C++ 编译器。RPent 环境运行规划�
 运行一个任务
 ------------
 
-用 RLinf 的 R1Pro 预设生成单环境 YAML，选择收音机任务的缓存实例 303。运行其他任务时，使用对应的任务 YAML 和该任务的缓存实例。
+生成收音机任务的单环境 YAML，选择公开实例 303。切换到爆米花或捡垃圾任务时，按缓存实例填写 ``task``、``scene`` 和 ``instance_id``。将 ``max_episode_steps`` 设为该任务的动作步数上限，向上取 32 的倍数后填入 ``max_steps_per_rollout_epoch``。启动时，用 ``--env-config`` 指定生成的 YAML，用 ``--instance-id`` 传入同一个实例编号，并用 ``--output-dir`` 指定单独的结果目录。
 
 .. code-block:: bash
 
@@ -152,18 +152,21 @@ cuRobo 安装需要 CUDA 工具链和 C++ 编译器。RPent 环境运行规划�
    cfg.video_cfg.video_base_dir = str(work / "video")
    scene = "house_double_floor_lower"
    task = "turning_on_radio"
+   instance_id = 303
+   cfg.omni_config.task.activity_name = task
+   cfg.omni_config.scene.scene_model = scene
    cfg.omni_config.scene.scene_instance = f"{scene}_task_{task}_0_0_template"
    instances = (
        Path(environ["OMNIGIBSON_DATA_PATH"])
        / f"2026-challenge-task-instances/scene_test/public/{scene}/json"
        / f"{scene}_task_{task}_instances"
    )
-   instance = instances / f"{scene}_task_{task}_0_303_template-tro_state.json"
+   instance = instances / f"{scene}_task_{task}_0_{instance_id}_template-tro_state.json"
    if not instance.is_file():
        raise FileNotFoundError(instance)
    cfg.omni_config.task.activity_instance_dir = str(instances)
-   cfg.omni_config.task.activity_instance_id = 303
-   OmegaConf.save(cfg, work / "turning_on_radio.yaml")
+   cfg.omni_config.task.activity_instance_id = instance_id
+   OmegaConf.save(cfg, work / f"{task}.yaml")
    PY
 
 按 :doc:`../guides/configure_planner` 配置 API 凭据，将 ``RPENT_BEHAVIOR_PLANNER_MODEL`` 导出为支持图像输入、带供应商前缀的模型名。继续在 RPent 仓库根目录运行。示例使用 GPU 0，使用其他独占显卡时调整 ``CUDA_VISIBLE_DEVICES``。

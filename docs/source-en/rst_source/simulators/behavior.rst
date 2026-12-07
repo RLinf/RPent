@@ -139,9 +139,11 @@ The dataset download can prompt for license acceptance.
 Run a Task
 ----------
 
-Create a single-environment YAML from the RLinf preset and select cached
-radio instance 303. For another activity, use its task YAML and a cached
-instance for that task.
+Generate a single-environment YAML for public radio instance 303.
+For popcorn or trash, match ``task``, ``scene``, and ``instance_id`` to the cached instance.
+Set ``max_episode_steps`` to the task's action limit and round it up to a multiple of 32 for
+``max_steps_per_rollout_epoch``. In the launch command, use the generated YAML for
+``--env-config``, pass the same ``--instance-id``, and choose a separate ``--output-dir``.
 
 .. code-block:: bash
 
@@ -163,18 +165,21 @@ instance for that task.
    cfg.video_cfg.video_base_dir = str(work / "video")
    scene = "house_double_floor_lower"
    task = "turning_on_radio"
+   instance_id = 303
+   cfg.omni_config.task.activity_name = task
+   cfg.omni_config.scene.scene_model = scene
    cfg.omni_config.scene.scene_instance = f"{scene}_task_{task}_0_0_template"
    instances = (
        Path(environ["OMNIGIBSON_DATA_PATH"])
        / f"2026-challenge-task-instances/scene_test/public/{scene}/json"
        / f"{scene}_task_{task}_instances"
    )
-   instance = instances / f"{scene}_task_{task}_0_303_template-tro_state.json"
+   instance = instances / f"{scene}_task_{task}_0_{instance_id}_template-tro_state.json"
    if not instance.is_file():
        raise FileNotFoundError(instance)
    cfg.omni_config.task.activity_instance_dir = str(instances)
-   cfg.omni_config.task.activity_instance_id = 303
-   OmegaConf.save(cfg, work / "turning_on_radio.yaml")
+   cfg.omni_config.task.activity_instance_id = instance_id
+   OmegaConf.save(cfg, work / f"{task}.yaml")
    PY
 
 Set your API credentials and export ``RPENT_BEHAVIOR_PLANNER_MODEL`` to the

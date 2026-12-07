@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 from components.models.openpi.client import Pi05VLAClient
-from components.sim.behavior.env_server import BehaviorEnvFacade
+from components.sim.behavior.env_server import BehaviorEnvFacade, build_config
 from robots.behavior.env_client import BehaviorEnvClient
 from robots.behavior.primitives import BehaviorPrimitives
 from robots.behavior.robot_spec import finalize_run, get_robot_spec
@@ -30,6 +30,13 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.state import DashboardState
 from rpent.memory import MemoryManager
 from rpent.tools.toolkit import ToolCancelled
+
+
+def test_build_config_rejects_auto_reset(tmp_path):
+    config = tmp_path / "behavior.yaml"
+    config.write_text("env_type: behavior\ntotal_num_envs: 1\nauto_reset: true\n")
+    with pytest.raises(ValueError, match="auto_reset: false"):
+        build_config(config)
 
 
 @pytest.mark.parametrize(
