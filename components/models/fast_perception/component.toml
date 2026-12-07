@@ -1,0 +1,9 @@
+schema = 2
+name = "model-fast_perception"
+probe = "components.models.fast_perception"
+python = ">=3.10,<3.13"
+
+dependencies = [
+  "pillow>=10",
+  "numpy",
+]

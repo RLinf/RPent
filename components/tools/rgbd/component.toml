@@ -1,0 +1,8 @@
+schema = 2
+name = "tool-rgbd"
+probe = "components.tools.rgbd"
+python = ">=3.10,<3.13"
+# Uses the planner layer for the geometry agent and Pillow for image I/O; talks to Molmo/SAM3 over RPC.
+planner = true
+
+dependencies = ["pillow>=10"]

@@ -1,0 +1,673 @@
+Add a Robot or Simulator
+========================
+
+This guide walks through what you need to write to plug a new physical /
+simulated robot into RPent's LLM-in-the-loop runner. Use
+``robots/libero/`` as the worked reference.
+
+Integration Guidelines
+----------------------
+
+- **Reuse RPent abstractions.** Prefer existing Env, VLA, runtime, and memory
+  components such as ``BaseEnvClient``, ``BaseEnvFacade``,
+  ``BaseVLAClient``, ``BaseVLAFacade``, and ``MemoryManager``.
+- **Prefer RLinf Env, VLA, or WAM implementations.** If RLinf already supports
+  the required component, keep RPent as a thin adapter where possible.
+- **Stay consistent with existing robot integrations where possible.**
+  Follow the existing ``RobotSpec``, Prompt, Toolkit, and runtime patterns
+  instead of introducing a new shared mechanism for one robot.
+- **Explain when reuse is not possible.** If an existing RPent or RLinf
+  Env / VLA cannot be reused, explain why in the PR description or open an
+  issue so the existing abstraction can be improved.
+
+Integration Steps
+-----------------
+
+For the overall process layout, service responsibilities, and communication
+model, see :doc:`System Design <architecture>`. This guide focuses on the
+extension points required to add a robot. Complete them in the following
+order:
+
+1. Register the ``RobotSpec`` and toolkit factory in the
+   :ref:`entry point <add-robot-entry>` and declare ``component.toml``.
+2. Implement :ref:`env_client and env_server <add-robot-env-rpc>`. To
+   integrate a VLA service and model client, see :ref:`Add a VLA (or other
+   model-based primitive) <add-primitive-model-based>`.
+3. :ref:`Define the prompts <add-robot-prompts>`.
+4. :ref:`Implement the toolkit and primitives <add-robot-toolkit>`.
+5. :ref:`Register robot arguments and build RunConfig
+   <add-robot-config>`.
+6. Implement the :ref:`runtime hook <add-robot-runtime>`. The same hook starts
+   the complete runtime for normal CLI runs or a selected component subset for
+   the Dashboard.
+7. Add :ref:`offline CPU unit tests and a declarative GPU end-to-end suite
+   <add-robot-testing>` (``tests/e2e_tests/suites/<name>.toml``).
+
+.. _add-robot-entry:
+
+Entry Point and Component Manifest
+----------------------------------
+
+A robot is a component: a directory under ``robots/`` plus a ``component.toml``
+that tells ``rpent-install`` how to install it. For a new robot named
+``myrobot``, use this directory layout:
+
+.. code-block:: text
+
+   robots/myrobot/
+       component.toml          # name, probe, python, requires, dependencies
+       __init__.py             # lazy package entry point
+       robot_spec.py           # RobotSpec, factories, Dashboard spec, runtime hooks
+       env_client.py           # MyEnvClient — agent-side RPC stub (§1)
+       prompt_bundle.py        # system_prompt()/user_prompt() factories (§2)
+       toolkit.py              # MyRobotToolkit + primitives + tool definitions (§3)
+
+   components/sim/mysim/       # shared simulator component (when adding a simulator)
+       component.toml          # name = "sim-mysim", simulator dependencies
+       env_server.py           # server-side facade + RPC server (§1)
+
+``robots/myrobot/component.toml`` declares what ``rpent-install`` reads:
+
+.. code-block:: toml
+
+   schema = 2
+   name = "robot-myrobot"
+   probe = "robots.myrobot"
+   planner = true
+   python = ">=3.10,<3.13"
+   requires = ["sim-mysim", "model-mymodel"]
+
+   dependencies = []
+
+Simulator packages (such as ``dependencies = ["my-simulator==1.2"]``) and
+``env_server.py`` belong in ``components/sim/<name>/`` so the simulator can be
+shared across robots; place ``env_server.py`` and hardware-specific
+``dependencies`` directly in ``robots/<name>/`` only for real-robot drivers
+that have no shared simulator component.
+
+Every environment targets Linux ``x86_64``, so manifests omit any platform
+field. The supported manifest fields are listed below:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 82
+
+   * - Field
+     - Purpose
+   * - ``schema``
+     - Manifest format version (``2``).
+   * - ``name``
+     - Must be ``robot-<dir>`` so the prefix identifies the component kind and
+       its directory location.
+   * - ``probe``
+     - Importable package checked by ``rpent-install install`` and ``doctor``
+       along with ``robot_spec`` and ``env_client`` to verify that runtime
+       dependencies are present.
+   * - ``planner``
+     - Set ``planner = true`` when the robot imports the planner layer so the
+       environment installs ``rpent[planner]`` on top of ``rpent``; omit it for
+       simulator or model services that run without the planner stack.
+   * - ``python``
+     - Supported Python version range (for example ``">=3.10,<3.13"``);
+       ``rpent-install`` selects the newest minor accepted by all components in
+       the environment.
+   * - ``requires``
+     - Other components installed into the same environment (typically the
+       robot's simulator, model services, and tools).
+   * - ``dependencies``
+     - Python requirements specific to this robot. Dependencies shared by
+       multiple components belong in ``components/infra/``.
+   * - ``imports``
+     - Optional list of sibling robots whose code this robot imports directly.
+       One of the two must declare the other in ``requires`` so both are
+       installed together. Toolkits and model services share a contract rather
+       than importing each other.
+
+``__init__.py`` is the package entry point and must stay lazy. Importing
+``robots.<name>`` during CLI argument parsing (``rpent --robot <name> --help``),
+component probing (``rpent-install doctor``), or layout checks must not eagerly
+pull in optional simulator or model packages. Export the factories through
+``__getattr__``:
+
+.. code-block:: python
+
+   # robots/myrobot/__init__.py
+   from typing import TYPE_CHECKING, Any
+
+   if TYPE_CHECKING:
+       from robots.myrobot.robot_spec import get_robot_spec, get_toolkit
+
+   __all__ = ["get_robot_spec", "get_toolkit"]
+
+
+   def __getattr__(name: str) -> Any:
+       if name in __all__:
+           from robots.myrobot import robot_spec
+
+           return getattr(robot_spec, name)
+       raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+The registry in ``rpent/robots/base.py`` imports ``robots.<name>`` on demand
+and calls these two functions:
+
+.. code-block:: python
+
+   # robots/myrobot/robot_spec.py
+   from rpent.dashboard.events import DashboardEventSink
+   from rpent.memory import MemoryManager
+   from rpent.robots.robot_spec import RobotSpec, RunConfig
+   from rpent.robots.prompt_bundle import PromptBundle
+   from rpent.utils.config import get_memory_dir
+   from robots.myrobot.prompt_bundle import system_prompt, user_prompt
+
+   MYROBOT_DASHBOARD_SPEC = {...}
+
+   def get_robot_spec() -> RobotSpec:
+       return RobotSpec(
+           name="myrobot",
+           prompts=PromptBundle(system=system_prompt, user=user_prompt),
+           add_cli_args=_add_cli_args,
+           parse_config=_parse_config,
+           init_runtime=_init_runtime,
+           resolve_dashboard=lambda args: MYROBOT_DASHBOARD_SPEC,
+       )
+
+   def get_toolkit(
+       *,
+       runtime_kwargs,
+       dashboard_events: DashboardEventSink,
+       config: RunConfig,
+   ):
+       from robots.myrobot.toolkit import MyRobotToolkit
+       memory = None
+       if config.use_memory:
+           memory = MemoryManager(
+               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
+           )
+       return MyRobotToolkit(
+           runtime_kwargs=runtime_kwargs,
+           dashboard_events=dashboard_events,
+           memory=memory,
+       )
+
+   def _add_cli_args(parser, use_dashboard) -> None:
+       """Register robot flags on the shared parser. See §4."""
+       ...
+
+   def _parse_config(args) -> RunConfig:
+       """Validate final `args`, return a RunConfig. See §4."""
+       ...
+
+   def _init_runtime(
+       args,
+       output_dir,
+       dashboard_events: DashboardEventSink,
+       components: set[str] | None,
+   ):
+       """Initialize all runtime components, or only the selected subset.
+
+       Returns (daemons, runtime_kwargs). See §5.
+       """
+       ...
+
+``resolve_dashboard`` is an optional callback. Leave it as ``None`` if the
+environment does not support Dashboard control. Otherwise, return a spec defined
+in the robot package: its ``task`` section describes the command, validated fields, display
+template, and output slug; robot-specific Session settings remain normal CLI
+arguments; ``runtime_components`` describes service rows;
+and ``primitives`` is the ordered allowlist of Toolkit actions displayed and
+executable as Dashboard controls. Camera tabs are discovered from the PNG
+artifacts in each recorded step. Keep task suggestions in the spec so
+importing the robot does not require simulator packages. See
+``robots/libero/robot_spec.py`` for the reference shape.
+
+The callback receives the parsed session arguments, so it can select components
+based on options such as ``--am-backend``. For a fixed layout, return the static
+spec as in the example above. Physical environment checks and Dashboard startup
+both call ``resolve_dashboard(args)``.
+
+``prepare_prompt_vars`` is an optional hook that refines prompt variables after
+``init_runtime`` has connected to the task, for example to list the tools the
+connected service actually registers. The returned mapping is merged over
+``RunConfig.prompt_vars`` for both the user- and system-prompt renders; the
+interactive CLI keeps its earlier user render as the editable default of the
+first prompt. If ``get_toolkit`` reads one of these values, derive it from the
+same runtime source so the prompt and the toolkit describe one tool set.
+
+That's the entire registration step — ``_resolve_robot(name)`` does an
+``importlib.import_module(f"robots.{name}")``, so dropping the package under
+``robots/`` on disk is enough. No central list to update.
+
+The sections below describe what each referenced module must contain.
+``_add_cli_args`` / ``_parse_config`` are covered in §4 and the runtime hook
+in §5.
+
+.. _add-robot-env-rpc:
+
+1. ``env_client.py`` + ``env_server.py``
+-----------------------------------------
+
+These files connect the agent process to ``env_server``. The client converts
+method calls into RPC requests, and ``env_server`` handles those requests.
+
+1.1 Env Client (agent Side)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Subclass :class:`rpent.components.env.client.BaseEnvClient`. It already
+validates ``env.get_env_meta`` at startup, performs the initial reset, caches
+``last_obs``, and implements the common ``reset``, ``step``, ``chunk_step``,
+``render_camera``, ``get_camera_meta``, and ``get_task_language`` RPCs.
+Add only environment-specific methods, and extend the timeout table when an
+extension needs its own timeout. Keep RPC names stable — the server-side
+facade registers each name explicitly.
+
+.. code-block:: python
+
+   from rpent.components.env.client import BaseEnvClient
+
+   class MyEnvClient(BaseEnvClient):
+       _TIMEOUT_S = {
+           **BaseEnvClient._TIMEOUT_S,
+           "env.custom_method": 30.0,
+       }
+
+       def custom_method(self, arg):
+           return self._client.call(
+               "env.custom_method",
+               args=(arg,),
+               timeout_s=self._TIMEOUT_S["env.custom_method"],
+           )
+
+   env = MyEnvClient(rpc_client, expected_meta=expected_meta)
+
+1.2 Env Server (server Side)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Mirror the client's API in a facade class on the server side (e.g.
+``MyEnvFacade``). Subclass
+:class:`rpent.components.env.facade.BaseEnvFacade`; it provides the common RPC
+routes and read/write dispatch locking. Implement the common environment
+methods and extend ``_register_rpc`` for environment-specific routes. Methods
+take the same positional / keyword arguments the client sends and return
+transport-supported Python / NumPy values (not torch — the agent side does not
+import torch).
+
+.. code-block:: python
+
+   from rpent.components.env.facade import BaseEnvFacade
+
+   class MyEnvFacade(BaseEnvFacade):
+       def __init__(self, env, meta):
+           self._env = env
+           self._meta = meta
+           super().__init__()
+
+       def _register_rpc(self):
+           super()._register_rpc()
+           # Custom methods must be registered explicitly
+           self._rpc["env.custom_method"] = self.custom_method
+
+       # Abstract methods required by BaseEnvFacade
+       def get_env_meta(self): ...
+       def reset(self): ...
+       def step(self, action): ...
+       def chunk_step(self, actions, **kwargs): ...
+       def get_camera_meta(self, camera_name, **kwargs): ...
+       def render_camera(self, camera_name, **kwargs): ...
+       def get_task_language(self): ...
+
+       def custom_method(self, arg): ...
+
+   facade = MyEnvFacade(env, meta)
+   facade.serve(transport="http", host=host, port=port)
+
+``BaseEnvFacade`` registers common routes through ``_register_rpc`` and
+serializes state-changing calls with its read/write lock. Add a route to
+``_readonly_methods`` only when it is genuinely safe to run concurrently with
+other reads. The inherited ``RpcFacade.serve`` handles transport binding (HTTP
+or socket), ``healthz`` / ``shutdown``, parent-death detection, and clean
+teardown.
+
+.. _add-robot-prompts:
+
+2. ``prompt_bundle.py``
+-----------------------
+
+Define two prompt factories, ``system_prompt()`` and ``user_prompt()``, and
+build a ``PromptBundle(system=system_prompt, user=user_prompt)`` in the
+robot's ``robot_spec.py`` (see the entry point above). Each factory returns an ordered
+``dict[str, PromptNode]`` of titled sections; ``PromptBundle.render`` assembles
+and fills them. One prompt serves every planner (API loop, Claude Code, Codex):
+refer to tools by their bare names (``move_to``, ...) and note once that the
+Claude Code and Codex SDKs show them as ``mcp__rpent__<name>``. Do not
+maintain separate prompt copies for CLI and API planners.
+
+.. code-block:: python
+
+   # robots/myrobot/prompt_bundle.py
+   from robots.myrobot.prompts import system as system_parts
+   from robots.myrobot.prompts import user as user_parts
+   from rpent.prompt.utils import PromptNode
+
+   def system_prompt() -> PromptNode:
+       return {
+           "INTRO": system_parts.PREAMBLE,
+           "GOAL": system_parts.GOAL,
+           "RULES": system_parts.RULES,
+           "WORKFLOW": system_parts.WORKFLOW,
+           "ENVIRONMENT": system_parts.ENVIRONMENT,
+           "OUTPUT": system_parts.OUTPUT,
+       }
+
+   def user_prompt() -> PromptNode:
+       return {
+           "TASK": user_parts.TASK,
+           "BEGIN": user_parts.BEGIN,
+       }
+
+Keep the prompt content under the robot package, for example in
+``robots/myrobot/prompts/system.py`` and ``user.py``. Section bodies are plain
+strings (or ``BulletList`` / ``Numbered``) with ``{{suite}}`` / ``{{task}}`` /
+``{{seed}}`` / ``{{output_dir}}`` / ``{{recipe_tag}}`` placeholders filled at
+render time.
+
+.. _add-robot-toolkit:
+
+3. ``toolkit.py``
+------------------
+
+This module owns the tool schemas, primitives, per-step state records, and
+the list of tools available through MCP. LIBERO splits these between
+``tools.py`` and ``toolkit.py``; a new robot may keep them in one
+``toolkit.py`` module.
+
+A toolkit module typically contains four pieces:
+
+**Primitives class** (e.g. ``MyRobotPrimitives``) — a Python object owned
+by the toolkit. It holds the ``EnvClient``, the VLA ``model`` client, and any
+state needed for the current run. It exposes one method per primitive tool
+(``move_to``, ``pi0_pick``, ``release``, …), with each method returning a
+``ToolResult`` with log data and optional PNG images.
+
+**Tool definitions and handlers** — functions and methods decorated with
+``@tool``. Type annotations and Google-style docstrings define their schemas and
+descriptions, including readers such as ``view_env_state`` and ``back_project``.
+
+**Per-step state dump** — ``dump_state(driver, env_state, log)`` opens
+``env_state.record_step(...)`` and receives the allocated step index; the
+``StepRecord`` is appended and committed immediately. Save large observations
+through ``env_state.save(...)`` — inside a ``record_step`` block the ``step``
+argument may be omitted (it defaults to the new step), pass an explicit
+``step=<int>`` to target a different step, and ``step=None`` for run-level
+artifacts. ``EnvState`` adds every successfully saved base name to the step's
+flat ``artifacts`` set automatically. Readers use the canonical artifact
+filenames rather than maintaining a parallel observation index.
+
+**Toolkit class** — subclass ``rpent.tools.toolkit.Toolkit``:
+
+- Pass ``memory`` (``MemoryManager | None``) and ``state`` to
+  ``super().__init__(...)``. Construct the manager when ``config.use_memory``
+  is true. Configure ``memory_access`` and ``inbox_cell_tag`` on the manager.
+  Eval uses read-only memory by default.
+- build the primitives in ``__init__`` through a custom initialization
+  helper (named ``init_primitives`` in LIBERO; it calls
+  ``EnvState.reset()``, constructs the primitives, and dumps step 0),
+- register bound tools with ``self.add_tools(iter_tools(self._primitives))``
+  or ``self.add_tool(definition)``. Use ``definition.with_handler(...)`` to
+  bind internal resources or execution guards; Toolkit captures post-action state,
+- override ``close()`` to save remaining agent-side artifacts through
+  ``EnvState`` (for example ``state.save("episode.mp4", frames, step=None)``).
+
+``runtime_kwargs`` (forwarded from ``robot_spec.py:get_toolkit``) is the dict
+the toolkit passes verbatim to your primitives' ``__init__`` — typically
+``{"env": MyEnvClient(...), "model": VLAClient(...), ...}``.
+
+Customizing External MCP Registration
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default, RPent registers every server from ``--mcp-config`` (a YAML file
+path) and ``RunConfig.mcp_servers`` automatically after ``get_toolkit`` returns,
+so most robots need no extra code (see :ref:`external-mcp-servers`). To
+restrict a server to specific tools or force ``sync_with_robot=True``, call
+``Toolkit.add_mcp_tools`` before returning from ``get_toolkit``:
+
+.. code-block:: python
+
+   def get_toolkit(*, runtime_kwargs, dashboard_events, config):
+       memory = None
+       if config.use_memory:
+           memory = MemoryManager(
+               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
+           )
+       toolkit = MyRobotToolkit(
+           runtime_kwargs=runtime_kwargs,
+           dashboard_events=dashboard_events,
+           memory=memory,
+       )
+       if any(server.name == "dock" for server in config.mcp_servers):
+           toolkit.add_mcp_tools(
+               config.mcp_servers,
+               tools={"dock": ["set_charging_dock", "read_battery"]},
+               sync_with_robot=True,
+           )
+       return toolkit
+
+Automatic attachment skips any server already registered through
+``add_mcp_tools`` so tools are never duplicated. Calling ``add_mcp_tools`` for
+an undeclared server or a tool excluded by the server's YAML ``tools`` list
+raises ``ValueError``. Setting ``sync_with_robot=True`` runs those tools
+mutually exclusively with robot actions, triggers ``get_env_state``, and
+preserves the remote response under ``tool_result``.
+
+Conventions Worth Keeping
+-------------------------
+
+- ``output_dir`` is the working directory that the runner creates for each
+  run. Environment observations are owned by ``EnvState``; callers use logical
+  base names and never construct storage paths. Transcripts and other
+  run-management outputs share the same run directory.
+- Tools expose ``name``, ``description``, and ``input_schema``. Each planner
+  adapts registered tools to its model interface.
+- Server-side return values must be picklable and torch-free.
+- Each primitive tool dumps a fresh state snapshot after running so the next
+  ``view_env_state`` call reflects the post-action world.
+- Treat ``dump_state`` as the source of truth for what the agent sees — any new
+  modality (e.g. tactile, force) goes through it.
+
+.. _add-robot-config:
+
+4. ``_add_cli_args`` + ``_parse_config`` (runner Hooks)
+-------------------------------------------------------
+
+Robot-specific CLI arguments enter ``rpent/cli/main.py`` through two
+hooks and participate in the final argparse pass:
+
+**``_add_cli_args(parser, use_dashboard) -> None``.** Register the
+robot's arguments on the shared parser created by main.py.
+``use_dashboard`` determines whether normally required arguments remain
+optional. For each Dashboard TaskRun, the robot's Dashboard task command
+supplies the fields declared by its spec before ``parse_config`` runs. main.py
+calls this hook before ``parser.parse_args()``, so argparse's usage and error
+output includes the robot arguments.
+
+**``_parse_config(args) -> RunConfig``.** In normal CLI mode, this is called
+after ``parser.parse_args()``. In Dashboard mode, it is called for each
+TaskRun after the requested fields have been copied to the task arguments. It
+validates those fields and returns a
+:class:`~rpent.robots.RunConfig`:
+
+- ``recipe_tag`` — robot's per-run tag, used in the recipe path, planner CLI
+  output files, and the transcript's ``recipe_tag`` field (LIBERO:
+  ``f"{suite.replace('libero_', '')}_t{task}_s{seed}"``).
+- ``output_dir`` — path to the working directory for this run (main.py then
+  calls ``init_output_dir`` to create it and configure logging).
+- ``prompt_vars`` — dict passed to ``PromptBundle.render`` (typically the run
+  identifiers plus anything else the prompts reference).
+- ``task_desc`` — robot-specific dict of task-identifying fields, written into
+  the transcript JSON record verbatim (LIBERO:
+  ``{"suite": ..., "task": ..., "seed": ...}``).
+- ``mcp_servers`` — optional tuple of robot-owned MCP servers (parsed with
+  ``parse_mcp_servers``), merged at runtime with
+  the servers loaded from the ``--mcp-config`` YAML file; see
+  :ref:`external-mcp-servers`.
+
+.. code-block:: python
+
+   def _add_cli_args(parser, use_dashboard) -> None:
+       required = not use_dashboard
+       parser.add_argument("--suite", default=None, required=required)
+       parser.add_argument("--task", type=int, default=None, required=required)
+       # ... other robot-specific flags ...
+
+   def _parse_config(args) -> RunConfig:
+       if not args.suite: raise ValueError("--suite is required")
+       # ... derive recipe_tag, output_dir, and prompt_vars ...
+       return RunConfig(
+           recipe_tag=recipe_tag,
+           output_dir=output_dir,
+           prompt_vars=prompt_vars,
+           task_desc={"suite": args.suite, "task": args.task, "seed": args.seed},
+       )
+
+.. _add-robot-runtime:
+
+5. Runtime Initialization Hook
+------------------------------
+
+``init_runtime`` returns ``(owned_daemons, runtime_kwargs)``:
+
+- ``owned_daemons: list[ProcessDaemon]`` contains only subprocesses started
+  by this process. The active runner stops them during cleanup. A client for an
+  external endpoint must not add that external service to this list.
+- ``runtime_kwargs: dict`` is passed to the toolkit constructor, which
+  forwards it to the primitives' ``__init__``. A complete set commonly
+  contains ``{"env": MyEnvClient(...), "model": VLAClient(...)}`` plus any
+  supporting clients.
+
+The fourth argument, ``components``, selects which named services to
+initialize. ``None`` means all services and is what the normal CLI passes.
+The Dashboard derives two subsets from ``dashboard.runtime_components``. Every
+component declares either ``scope: "shared"`` or ``scope: "unique"`` explicitly.
+The Dashboard initializes shared components once, then initializes unique
+components for every fresh environment instance. It calls this same hook for
+both subsets and merges the returned ``runtime_kwargs`` dictionaries. For
+LIBERO, the subsets are ``{"vla", "sam3"}`` and ``{"env"}``.
+
+An implementation should reject unknown component names before starting
+anything. When several selected local services are expensive to initialize,
+start them all before waiting for readiness so their initialization can
+overlap. See ``robots/libero/robot_spec.py`` for the ordered component registry
+used by the reference implementation.
+
+Endpoint parsing (``--env-endpoint``, ``--am-endpoint``, and LIBERO's
+``--sam3-endpoint``) and robot-specific server commands belong in the
+hook that owns the corresponding service. Wrap those spawners with
+``rpent.robots.runtime.try_spawn_server`` and ``try_wait_server`` so status
+events, readiness failures, and owned-daemon cleanup stay consistent across
+robots. The runners do not handle these environment details. See
+``robots/libero/robot_spec.py`` and ``robots/robocasa/robot_spec.py`` for the
+reference pattern.
+
+Save a Run Result (Optional)
+----------------------------
+
+If your benchmark needs a result file for each run, register a callback with
+``RobotSpec.finalize_run``. The CLI and Dashboard runners call it after
+cleanup. Its ``RunFinalizationContext`` contains the environment verdict
+captured before the toolkit closed and the reasons the run stopped.
+
+Choose which fields to write. Read the environment verdict from
+``context.environment_success``, the planner's reason from ``context.stop_reason``,
+and the runner's cancellation reason, if any, from ``context.cancelled_reason``.
+For cleanup failures, ``context.agent_error`` carries the diagnostic and
+``context.stop_info`` gives the ``error`` category. If your file includes that
+category, keep it alongside the planner's original stop reason.
+
+This callback writes the task, its outcome and the reasons it stopped to
+``result.json``. For a benchmark that also records accepted ``finish`` requests
+and operator decisions, see :doc:`../simulators/libero`.
+
+.. code-block:: python
+
+   from rpent.evaluation import RunFinalizationContext, write_json_atomic
+
+   def _finalize_run(context: RunFinalizationContext):
+       return write_json_atomic(
+           context.output_dir / "result.json",
+           {
+               "robot": context.robot_name,
+               "task": dict(context.task_desc),
+               "success": context.environment_success,
+               "stop_reason": context.stop_reason,
+               "cancelled_reason": context.cancelled_reason,
+           },
+       )
+
+Register the callback as ``RobotSpec(..., finalize_run=_finalize_run)``. Keep
+benchmark manifests, robot-specific runtime fields, and aggregation logic in
+the robot package.
+
+Add PyRUA Support
+-----------------
+
+To give the planner robot-specific instructions in PyRUA Mode, set
+``PromptBundle.code_system``.
+
+Support ``--no-am`` if the robot can execute control commands and return
+observations without an action model.
+
+1. Set ``RobotSpec.supports_no_am=True``.
+2. Use ``rpent.components.models.backends.select_optional_am`` to resolve
+   the model configuration. Add ``"role": "action_model"`` to the model entry in
+   ``runtime_components``. In the runtime hook, call
+   ``rpent.robots.runtime.select_runtime_components`` to select services.
+3. Pass whether the run connected to an action model to ``Toolkit`` as
+   ``action_model_available``. Mark tools that require the model with
+   ``@tool(requires_action_model=True)``.
+
+Follow :doc:`../guides/pyrua` to run with ``--policy-mode code --no-am``.
+Verify that RPent skips model startup and that native controls and
+observations work. See ``robots/libero/`` and ``robots/robodojo/`` for examples.
+
+.. _add-robot-testing:
+
+6. Tests to Add
+---------------
+
+When adding a robot, provide offline CPU unit tests and a declarative GPU
+end-to-end suite that exercises every advertised tool through the public CLI.
+
+Test Locations
+~~~~~~~~~~~~~~
+
+Use ``myrobot`` below for the new robot's package name:
+
+- ``tests/unit_tests/robots/myrobot/``: offline tests for configuration,
+  client argument handling, tool dispatch, and runtime startup/cleanup logic.
+  Use fakes for simulators and models so these tests run on CPU.
+- ``tests/e2e_tests/suites/myrobot.toml``: declarative GPU E2E suite listing
+  the install component, shared asset/model paths, sample tool arguments, and
+  one or more ``[[cases]]`` entries (one per action-model backend). See
+  ``tests/e2e_tests/suites/libero.toml`` for an example.
+
+What the GPU Suite Checks
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The shared E2E runner (``tests/e2e_tests/runner.py`` and
+``tests/e2e_tests/test_suites.py``) drives the public CLI with an offline
+tool-traversing ``FunctionModel`` against the real simulator and model
+services:
+
+- Every advertised tool is called at least once without error, followed by
+  ``finish``; ``tool-coverage.json`` records executed, missing, and failed
+  calls.
+- At least one real environment action is executed and recorded in
+  ``states.json`` without errors, expected observation artifacts exist, and
+  owned daemons exit cleanly after the test.
+- Task success is not required for this bounded integration check. Missing
+  optional model checkpoints, interpreters, or endpoints automatically skip
+  only the affected case.
+
+Run offline tests with ``pytest tests/unit_tests/robots/myrobot -v``. See
+:doc:`testing` and ``tests/e2e_tests/run_gpu_suite.sh`` for running GPU suites
+in clean environments.

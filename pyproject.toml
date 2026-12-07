@@ -1,0 +1,141 @@
+[build-system]
+requires = ["setuptools", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rpent"
+version = "0.1.0"
+authors = [{ name = "RPent Contributors" }]
+description = "Embodied agent framework for coordinating high-level reasoning and robot skills"
+readme = {file = "README.md", content-type = "text/markdown"}
+requires-python = ">=3.10,<3.13"
+license = {file = "LICENSE"}
+keywords = [
+    "embodied-intelligence",
+    "large-language-models",
+    "agent-framework",
+]
+classifiers = [
+    #   2 - Pre-Alpha
+    #   3 - Alpha
+    #   4 - Beta
+    #   5 - Production/Stable
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: GPU :: NVIDIA CUDA :: 12 :: 12.4",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+]
+
+# Core runtime only (contracts, RPC, model clients, installer); keeps sim/model
+# environments free of planner dependencies.
+dependencies = [
+    "numpy",
+    "typing-extensions>=4",
+    "packaging",
+    "tomli>=2; python_version < '3.11'",
+    "imageio>=2.0",
+    "pydantic>=2",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+# Planner layer (agents, sessions, tools, prompts, dashboard); enabled via `planner = true`.
+planner = [
+    # Upgrade together after validating request budgets and failed-request accounting.
+    # Avoid pydantic-ai[mcp]: fastmcp requires beartype>=0.20, conflicting with rpent-openpi's beartype==0.19.0.
+    "pydantic-ai-slim[anthropic,google,openai,cli]==2.53.0",
+    "pydantic-ai-harness==0.53.0",
+    # Google GenAI 3.x changes the default API path from v1beta to v1.
+    "google-genai<3",
+    # Anthropic 2.x turns BetaMessageParam into a non-callable Union
+    # (https://github.com/pydantic/pydantic-ai/issues/10923).
+    "anthropic<2",
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+    "httpx>=0.27",
+    "jsonschema>=4.18",
+    "claude-agent-sdk>=0.2.154",
+    "openai-codex>=0.163.0",
+    "agent-client-protocol>=0.12.1,<0.13",
+    "mcp>=1.23.0,<2.0.0",
+    "huggingface_hub>=0.24",
+    "prompt-toolkit>=3.0.48",
+    "scipy",
+    # Required by core `--mcp-config` `${oc.env:...}` interpolation.
+    "omegaconf>=2.3,<3",
+]
+
+[project.scripts]
+rpent = "rpent.cli.main:main"
+rpent-install = "rpent.cli.install:main"
+rpent-memory = "rpent.cli.memory:main"
+rpent-check-llm = "rpent.cli.check_llm:main"
+rpent-flywheel = "rpent.cli.flywheel:main"
+
+[project.urls]
+Homepage = "https://github.com/RLinf/RPent"
+Repository = "https://github.com/RLinf/RPent"
+Documentation = "https://rpent.readthedocs.io/en/latest/"
+"Bug Report" = "https://github.com/RLinf/RPent/issues"
+
+[tool.uv]
+prerelease = "allow"
+
+[tool.uv.extra-build-dependencies]
+# Build RoboTwin's Torch extensions against its runtime Torch version.
+# RoboDojo's fork skips Torch extension builds by default (CUROBO_USE_PYBIND=0).
+nvidia-curobo = ["torch==2.8.0"]
+
+[tool.setuptools]
+include-package-data = true
+# Package discovery lives in setup.py (wheel ships only rpent/; editable/sdist include robots/ and components/).
+
+[tool.setuptools.package-data]
+# Ship component manifests, dashboard assets, robot configs/guides, eval manifests, and overrides.
+"*" = ["component.toml"]
+"components.sim.robodojo" = ["requirements/*.txt"]
+"components.sim.robotwin" = ["eval/*.json"]
+"robots.dual_franka" = ["config/*.yaml"]
+"robots.franka" = ["config/*.yaml"]
+"robots.libero" = ["guides/*.md"]
+"robots.robocasa" = ["eval/*.json"]
+"robots.robodojo" = ["guides/*.md"]
+"robots.robotwin" = ["guides/*.md"]
+"rpent.dashboard" = ["*.html", "static/*.css", "static/*.js"]
+"robots.yam" = ["config/*.yaml", "config/*.json", "guides/*.md"]
+
+[tool.pytest.ini_options]
+addopts = ["--import-mode=importlib"]
+pythonpath = ["."]
+timeout = 60
+
+[tool.ruff]
+line-length = 88
+indent-width = 4
+target-version = "py311"
+
+[tool.ruff.lint]
+isort = {known-first-party = ["rpent"]}
+select = ["C", "E", "F", "I", "W", "CPY001", "RUF013", "UP006", "PERF102", "PLC1802", "PLC0208", "DOC102", "DOC202", "DOC403", "DOC502"]
+ignore = [
+    "C901", # "complex-structure"
+    "E501", # "line-too-long"
+    "E741", # "ambiguous-variable-name"
+    "D100", # "Missing docstring in public module"
+    "D104", # "Missing docstring in public package"
+    "D203", # "incorrect-blank-line-before-class", conflict with D211,
+    "D213", # "multi-line-summary-second-line", conflict with D212
+]
+fixable = ["ALL"]
+unfixable = []
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"
+docstring-code-format = true
+docstring-code-line-length = "dynamic"

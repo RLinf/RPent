@@ -1,0 +1,12 @@
+schema = 2
+name = "model-molmo"
+probe = "components.models.molmo"
+python = ">=3.10,<3.13"
+# Preserved conflict metadata for standalone package-catalog compatibility tests.
+env_conflicts = ["model-openpi", "robot-robotwin", "sim-robotwin", "model-lingbot"]
+
+dependencies = [
+  "pydantic>=2",
+  "pillow>=10",
+  "numpy",
+]
