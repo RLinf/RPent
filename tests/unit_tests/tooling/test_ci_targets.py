@@ -197,3 +197,32 @@ def test_non_e2e_workflow_edit_does_not_trigger_full_simulator_ci() -> None:
     )
     assert plan["install_jobs"] == []
     assert plan["eval_jobs"] == []
+
+
+def test_install_jobs_has_eval_flag() -> None:
+    plan = plan_ci(
+        ["rpent/install/installer.py"],
+        REPO_ROOT,
+        environ={},
+    )
+    by_comp = {j["component"]: j["has_eval"] for j in plan["install_jobs"]}
+    for eval_comp in (
+        "robot-libero",
+        "robot-libero_plus",
+        "robot-robocasa",
+        "robot-robodojo",
+        "robot-robolab",
+        "robot-robotwin",
+    ):
+        assert by_comp[eval_comp] is True
+
+    for standalone_comp in ("robot-franka", "infra-dev"):
+        assert by_comp[standalone_comp] is False
+
+    model_plan = plan_ci(
+        ["components/models/rldx/component.toml"],
+        REPO_ROOT,
+        environ={},
+    )
+    model_by_comp = {j["component"]: j["has_eval"] for j in model_plan["install_jobs"]}
+    assert model_by_comp == {"robot-robocasa": True, "model-rldx": False}
