@@ -340,13 +340,15 @@ Code, Codex) shares one prompt: refer to tools by their bare names
 copies.
 
 For manipulation robots that use layered memory and observation-driven action
-loops, reuse the shared workflow in ``rpent/prompt/`` (``rpent/prompt/evaluate.py``
-for evaluation, ``rpent/prompt/explore.py`` for exploration, and
-``rpent/prompt/workflow.py`` for ``user_prompt``; see ``robots/libero/``,
-``robots/robocasa/``, and ``robots/robotwin/``). Omitting a section keyword
-argument keeps the shared default, passing a robot-specific ``PromptNode``
-(a string, ``BulletList``, or ``Numbered``) appends it after the shared text,
-and passing ``None`` omits that section:
+loops, reuse the shared workflow in ``rpent/prompt/``: call
+``rpent/prompt/evaluate.py`` for evaluation, ``rpent/prompt/explore.py`` for
+exploration, and ``user_prompt`` from ``rpent/prompt/workflow.py`` for the user
+prompt (see ``robots/libero/``, ``robots/robocasa/``, and ``robots/robotwin/``).
+Omitting a section keyword argument keeps the shared default, passing a
+robot-specific ``PromptNode`` (a string, ``BulletList``, or ``Numbered``)
+appends it after the shared text, and passing ``None`` omits that section. The
+illustrative sketch below assumes the ``robots/<robot>/prompts/`` split
+described in the module-layout dropdown:
 
 .. code-block:: python
 
@@ -384,17 +386,23 @@ and passing ``None`` omits that section:
        begin = explore_parts.BEGIN if exploring else user_parts.BEGIN
        return workflow.user_prompt(user_parts.TASK, begin)
 
-``PromptBundle.render`` passes the merged render variables
+``PromptBundle.render`` passes merged render variables
 (``Mapping[str, object] | None``) to each factory, assembles the returned
 ``dict[str, PromptNode]`` sections, and fills ``{{placeholder}}`` fields.
-``RunConfig.prompt_vars`` supplies the robot-defined fields populated in
-``parse_config`` (such as ``mode`` set to ``"eval"`` or ``"explore"``,
-``policy_backend`` naming the selected action-model backend, and task fields
-like ``{{task_name}}``, ``{{seed}}``, ``{{memory_dir}}``, and
-``{{recipe_tag}}``). Before rendering, the runner injects ``{{output_dir}}``
-(plus ``session_number`` and ``session_max`` in exploration mode across both
-CLI and Dashboard) and merges any ``prepare_prompt_vars`` overrides. An
-undefined placeholder raises ``KeyError`` instead of rendering an empty string.
+Variables merge in three steps (later keys override earlier ones):
+
+- ``RunConfig.prompt_vars`` from ``parse_config``: robot-defined fields such as
+  ``mode`` (``"eval"`` or ``"explore"``), ``policy_backend``, ``task_name``,
+  ``seed``, ``memory_dir``, and ``recipe_tag``. In exploration mode, seed
+  initial ``session_number`` and ``session_max`` values here if templates
+  reference them: the CLI only injects updated values on continuation sessions
+  (``session_number > 1``), whereas the Dashboard injects them on every
+  ``system`` render.
+- Runner-injected fields: ``output_dir`` before rendering, plus the exploration
+  ``session_number`` and ``session_max`` updates above.
+- ``prepare_prompt_vars`` overrides returned by the robot's hook, if any.
+
+Undefined placeholders raise ``KeyError`` instead of rendering an empty string.
 
 .. dropdown:: Shared Workflow Sections and Keyword Arguments
 
@@ -425,7 +433,7 @@ undefined placeholder raises ``KeyError`` instead of rendering an empty string.
         - Choose an action and verify its physical effect.
       * - ``RECOVERY AND BUDGET``
         - ``recovery``
-        - Decide when to correct, retry, or stop.
+        - Decide when to correct, retry, or stop within the remaining budget.
       * - ``SUCCESS AND REPORTING``
         - ``success``
         - Check the environment verdict and record the outcome.
@@ -439,7 +447,7 @@ undefined placeholder raises ``KeyError`` instead of rendering an empty string.
      evaluation close-out rules (plus per-backend action helpers when the robot
      supports multiple action models).
    - ``explore.py``: pre-reset handoff notes, exploration close-out, and
-     ``proposal_frontmatter`` parameters for memory proposals.
+     arguments passed to ``proposal_frontmatter`` for memory proposals.
    - ``user.py``: per-run ``TASK`` metadata and ``BEGIN`` startup instructions.
 
    If a robot does not fit ``rpent/prompt/workflow.py`` (for example, a compact

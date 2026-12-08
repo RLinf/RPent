@@ -110,7 +110,7 @@ def test_explore_yaml_evidence_fields_and_memory_manager_schema(
 
     memory = MemoryManager(
         tmp_path / "memory",
-        memory_access="explore",
+        memory_access="inbox_write",
         inbox_cell_tag="OpenDrawer_target_s1",
     )
     inbox = tmp_path / "memory" / "_internal" / "inbox" / "OpenDrawer_target_s1"

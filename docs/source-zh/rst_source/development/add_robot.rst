@@ -252,7 +252,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
 
 该模块负责为机器人的不同运行模式和规划器生成系统与用户提示词。在其中定义 ``system_prompt(variables)`` 和 ``user_prompt(variables)`` 两个工厂函数，并在 ``robot_spec.py`` 中通过 ``PromptBundle(system=system_prompt, user=user_prompt)`` 注册（见上文“入口与组件清单”）。所有规划器（API loop、Claude Code、Codex）共用同一套提示词，正文直接使用工具裸名（如 ``move_to``、``view_env_state``），无需分别维护 CLI 与 API 副本。
 
-接入带分层记忆和观测闭环的操作类机器人时，建议在 ``prompt_bundle.py`` 中复用 ``rpent/prompt/`` 的共享工作流（评测模式调用 ``rpent/prompt/evaluate.py``，探索模式调用 ``rpent/prompt/explore.py``，用户提示词调用 ``rpent/prompt/workflow.py`` 的 ``user_prompt``；参考 ``robots/libero/``、``robots/robocasa/`` 和 ``robots/robotwin/``）。省略某个分节参数时保留共享默认内容；传入机器人专用 ``PromptNode``\ （字符串、``BulletList`` 或 ``Numbered``）会在共享内容后追加；传入 ``None`` 则整节省略：
+接入带分层记忆和观测闭环的操作类机器人时，建议在 ``prompt_bundle.py`` 中复用 ``rpent/prompt/`` 的共享工作流：评测模式调用 ``rpent/prompt/evaluate.py``，探索模式调用 ``rpent/prompt/explore.py``，用户提示词调用 ``rpent/prompt/workflow.py`` 的 ``user_prompt``\ （参考 ``robots/libero/``、``robots/robocasa/`` 和 ``robots/robotwin/``）。省略分节参数时保留共享默认内容；传入机器人专用 ``PromptNode``\ （字符串、``BulletList`` 或 ``Numbered``）会在共享内容后追加；传入 ``None`` 则整节省略。下面的示意代码展示了 ``prompt_bundle.py`` 的常见写法，其中 ``robots/<robot>/prompts/`` 的拆分方式见下方折叠块：
 
 .. code-block:: python
 
@@ -290,7 +290,13 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
        begin = explore_parts.BEGIN if exploring else user_parts.BEGIN
        return workflow.user_prompt(user_parts.TASK, begin)
 
-``PromptBundle.render`` 将合并后的渲染变量（``Mapping[str, object] | None``）传入两个工厂函数，组装返回的 ``dict[str, PromptNode]`` 分节并填充 ``{{placeholder}}`` 占位符。``RunConfig.prompt_vars`` 提供机器人在 ``parse_config`` 中填充的字段（如区分 ``"eval"`` 与 ``"explore"`` 的 ``mode``、标识所选动作模型后端的 ``policy_backend``，以及 ``{{task_name}}``、``{{seed}}``、``{{memory_dir}}``、``{{recipe_tag}}`` 等任务字段）；渲染前，runner 会注入 ``{{output_dir}}``\ （探索模式下 CLI 与 Dashboard 均会注入 ``session_number`` 和 ``session_max``），再合并 ``prepare_prompt_vars`` 的覆盖值。模板中引用未定义的占位符会直接抛出 ``KeyError``，不会渲染为空字符串。
+``PromptBundle.render`` 将合并后的渲染变量（``Mapping[str, object] | None``）传入两个工厂函数，组装返回的 ``dict[str, PromptNode]`` 分节，并填充 ``{{placeholder}}`` 占位符。变量按以下顺序合并（后者覆盖前者）：
+
+- ``parse_config`` 填充的 ``RunConfig.prompt_vars``：机器人自定义字段，如 ``mode``\ （``"eval"`` 或 ``"explore"``）、``policy_backend``、``task_name``、``seed``、``memory_dir`` 和 ``recipe_tag``。探索模式下若模板引用 ``session_number`` 或 ``session_max``，需在此填入初值：CLI 仅在续接会话（``session_number > 1``）更新这两个字段，Dashboard 会在每次 ``system`` 渲染时注入。
+- runner 注入字段：渲染前注入 ``output_dir``，以及上述探索模式的 ``session_number`` 和 ``session_max`` 更新值。
+- ``prepare_prompt_vars`` 钩子返回的覆盖值（若已注册）。
+
+模板中引用未定义的占位符会直接抛出 ``KeyError``，不会渲染为空字符串。
 
 .. dropdown:: 共享工作流分节与关键字参数对照
 
