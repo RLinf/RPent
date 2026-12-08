@@ -483,14 +483,16 @@ class RoboCasaPrimitives:
         bp, _ = self._base_pose()
         self._pos_jac = None
         moved = float(np.linalg.norm(bp[:2] - start))
+        final_dist = float(np.linalg.norm(target - bp[:2]))
+        ok = final_dist < tol
         # stuck = ran out of steps having barely moved (rammed a fixture, no path-planning)
         return ToolResult(
             data={
-                "ok": False,
+                "ok": ok,
                 "steps": max_steps,
-                "final_dist": float(np.linalg.norm(target - bp[:2])),
+                "final_dist": final_dist,
                 "moved": moved,
-                "stuck": moved < 0.12,
+                "stuck": not ok and moved < 0.12,
                 "start_pos": start.tolist(),
                 "base_pos": bp.tolist(),
             }
