@@ -234,6 +234,13 @@ def test_servo_converges_and_reports_unfinished_outcomes() -> None:
             _FakeServoAdapter(),
             MoveRequest(xyz=[0.0, 0.0, 0.0], quat_wxyz=[1.0, 0.0, 0.0, 0.0]),
         )
+    for bad_yaw in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="target_yaw must be finite"):
+            run_move_to(
+                spec,
+                _FakeServoAdapter(),
+                MoveRequest(xyz=[0.0, 0.0, 0.0], target_yaw=bad_yaw),
+            )
 
 
 def test_planned_executes_downsampled_path_and_handles_failures() -> None:

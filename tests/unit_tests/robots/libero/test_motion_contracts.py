@@ -119,6 +119,14 @@ def test_invalid_yaw_tolerance_fails_before_actions(yaw_tol):
     assert not env.actions
 
 
+@pytest.mark.parametrize("gripper", [float("nan"), float("inf")])
+def test_non_finite_gripper_fails_before_actions(gripper):
+    env = MotionEnv()
+    with pytest.raises(ValueError, match="gripper must be finite"):
+        primitives(env).move_to([0.05, 0, 0], gripper=gripper)
+    assert not env.actions
+
+
 class TiltingMotionEnv(MotionEnv):
     def __init__(self, horizontal_projection, *, tilt_after=0, terminal=None):
         super().__init__(terminal=terminal)

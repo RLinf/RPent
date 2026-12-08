@@ -26,12 +26,18 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from components.tools.evaluation import CaseResult, EvalCase, ToolEvaluator
+from components.tools.move_to import ExecutionFeedback, PlanResult, Pose
 from components.tools.move_to.eval import (
+    MoveToEvalCase,
     MoveToEvaluator,
     load_replay_bundle,
 )
 from components.tools.move_to.eval import (
     main as eval_main,
+)
+from components.tools.move_to.orientation import (
+    rotate_quat_z_wxyz,
+    yaw_from_quat_wxyz,
 )
 from robots.libero.tool_spec import replay_libero_actions
 from rpent.robots import get_robot_spec, get_tool_specs
@@ -135,6 +141,63 @@ class _FakeLiberoEnv:
         assert return_all_frames is False
         for row in actions:
             self.step(row)
+
+
+def test_move_to_evaluator_planned_mode_resolves_absolute_yaw() -> None:
+    class _PlannedAdapter:
+        def __init__(self, quat_wxyz: np.ndarray | None) -> None:
+            self.pose = Pose(xyz=np.zeros(3), quat_wxyz=quat_wxyz)
+            self.planned: list[np.ndarray] = []
+
+        def get_pose(self, arm: str) -> Pose:
+            del arm
+            return self.pose
+
+        def plan_path(self, arm: str, target_pose_wxyz: np.ndarray) -> PlanResult:
+            del arm
+            self.planned.append(target_pose_wxyz.copy())
+            return PlanResult(status="Success", path=np.zeros((2, 6)))
+
+        def execute_path(
+            self, arm: str, waypoints: np.ndarray, *, gripper: float | str | None
+        ) -> ExecutionFeedback:
+            del arm, gripper
+            target = self.planned[-1]
+            self.pose = Pose(xyz=target[:3].copy(), quat_wxyz=target[3:].copy())
+            return ExecutionFeedback(len(waypoints), len(waypoints))
+
+        def check_cancelled(self) -> None:
+            pass
+
+    spec = get_tool_specs("robotwin")["move_to"]
+    adapter = _PlannedAdapter(rotate_quat_z_wxyz(np.array([1.0, 0.0, 0.0, 0.0]), 0.5))
+    outcome = MoveToEvaluator(
+        spec=spec, adapter=adapter, robot_name="robotwin"
+    ).run_case(
+        MoveToEvalCase(case_id="abs", xyz=(0.0, 0.0, 0.0), arm="left", target_yaw=0.3)
+    )
+    assert outcome.reached is True
+    assert yaw_from_quat_wxyz(adapter.planned[0][3:]) == pytest.approx(0.3)
+
+    with pytest.raises(ValueError, match="current orientation"):
+        MoveToEvaluator(
+            spec=spec, adapter=_PlannedAdapter(None), robot_name="robotwin"
+        ).run_case(
+            MoveToEvalCase(
+                case_id="missing_quat", xyz=(0.0, 0.0, 0.0), arm="left", target_yaw=0.3
+            )
+        )
+
+    # 90-deg pitch about Y makes local X vertical (degenerate yaw).
+    singular = _PlannedAdapter(
+        np.array([np.cos(np.pi / 4), 0.0, np.sin(np.pi / 4), 0.0])
+    )
+    with pytest.raises(ValueError, match="vertical singularity"):
+        MoveToEvaluator(spec=spec, adapter=singular, robot_name="robotwin").run_case(
+            MoveToEvalCase(
+                case_id="singular", xyz=(0.0, 0.0, 0.0), arm="left", target_yaw=0.3
+            )
+        )
 
 
 def test_replay_bundle_prefix_replay_episode_switch_and_respawn(tmp_path: Path) -> None:

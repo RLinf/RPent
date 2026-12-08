@@ -24,7 +24,7 @@ from scipy.spatial.transform import Rotation
 
 from components.tools.move_to import MoveRequest, run_move_to
 from robots.robocasa.primitives import RoboCasaPrimitives
-from robots.robocasa.tool_spec import ROBOCASA_MOVE_TO_SPEC
+from robots.robocasa.tool_spec import ROBOCASA_MOVE_TO_SPEC, replay_robocasa_actions
 
 
 class _FakeRoboCasaEnv:
@@ -93,9 +93,46 @@ def test_robocasa_move_to_tracks_live_base_orientation_without_probing(
 
     # Standalone bind_adapter (used by rpent-tool-eval) uses the same analytic transform.
     sa_env = _FakeRoboCasaEnv(base_yaw=2.3)
+    sa_adapter = ROBOCASA_MOVE_TO_SPEC.bind_adapter(env=sa_env)
     sa_out = run_move_to(
         ROBOCASA_MOVE_TO_SPEC,
-        ROBOCASA_MOVE_TO_SPEC.bind_adapter(env=sa_env),
+        sa_adapter,
         MoveRequest(xyz=[0.08, -0.06, 0.84], gripper="hold", max_steps=40),
     )
     assert sa_out.reached is True and len(sa_env.actions) == sa_out.steps_used
+
+    # Reusing the adapter for gripper="hold" refreshes target_q to the current opening.
+    sa_env.gripper_qpos[0] = 0.036
+    sa_out2 = run_move_to(
+        ROBOCASA_MOVE_TO_SPEC,
+        sa_adapter,
+        MoveRequest(xyz=[0.14, -0.06, 0.84], gripper="hold", max_steps=20),
+    )
+    assert sa_out2.reached is True
+    assert sa_out2.diagnostics["gripper_qpos"] == pytest.approx(0.036, abs=0.002)
+
+    for bad_gripper in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="gripper must be finite"):
+            run_move_to(
+                ROBOCASA_MOVE_TO_SPEC,
+                sa_adapter,
+                MoveRequest(xyz=[0.20, -0.06, 0.84], gripper=bad_gripper, max_steps=2),
+            )
+
+
+def test_replay_robocasa_actions_steps_and_validates_format() -> None:
+    env = _FakeRoboCasaEnv(base_yaw=0.0)
+    replay_robocasa_actions(
+        env,
+        [
+            {"format": "robocasa.action", "data": [1.0, 0.0, 0.0] + [0.0] * 8 + [-1.0]},
+            {
+                "format": "robocasa.action",
+                "data": [0.0, -0.5, 0.0] + [0.0] * 8 + [-1.0],
+            },
+        ],
+    )
+    assert len(env.actions) == 2
+    np.testing.assert_allclose(env.eef_pos, [0.015, -0.0075, 0.8], atol=1e-9)
+    with pytest.raises(ValueError, match="expected 'robocasa.action'"):
+        replay_robocasa_actions(env, [{"format": "libero.action", "data": [0.0] * 7}])
