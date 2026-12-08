@@ -20,7 +20,12 @@ from collections.abc import Mapping
 
 from robots.robocasa.prompts import evaluate as evaluate_parts
 from robots.robocasa.prompts import explore as explore_parts
+from rpent.prompt import workflow
 from rpent.prompt.utils import PromptNode
+
+TASK = """- task:  {{task_name}}
+- split: {{split}}
+- seed:  {{seed}}"""
 
 
 def system_prompt(
@@ -36,18 +41,9 @@ def user_prompt(
     variables: Mapping[str, object] | None = None,
 ) -> dict[str, PromptNode]:
     """Return the first user message tree."""
-    mode = (
+    begin = (
         explore_parts.USER_MODE
         if (variables or {}).get("mode", "eval") == "explore"
         else evaluate_parts.USER_MODE
     )
-    return {
-        "Task": """
-        - task:    {{task_name}} / {{split}}
-        - seed:    {{seed}}
-        - output_dir: {{output_dir}}
-        - output:  {{output_dir}}/
-          - audit filename:  {{recipe_tag}}.json
-        """,
-        "Mode": mode,
-    }
+    return workflow.user_prompt(TASK, begin)

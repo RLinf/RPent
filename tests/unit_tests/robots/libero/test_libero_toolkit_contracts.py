@@ -32,10 +32,8 @@ import pytest
 from components.models.sam3.client import Sam3Result
 from robots.libero import robot_spec, toolkit
 from robots.libero.observations import LiberoGeometryObservations
-from robots.libero.prompts import evaluate
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
-from rpent.prompt.utils import Numbered
 from rpent.robots import RunConfig
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult
@@ -327,9 +325,12 @@ def test_generic_tools_and_geometry_are_opt_in(
         assert ("points_rc" in prompt and "box_rc" in prompt) is generic
         assert ('back_project({"row":' in prompt) is not generic
         assert ("mutually exclusive" in prompt) is not generic
-        assert ("For geometry, give query" in prompt) is geometry
+        assert ("accepted `geometry` measurements" in prompt) is geometry
         assert ("insufficient_evidence" in prompt) is geometry
-        assert ("nudge and re-observe" in prompt) is not geometry
+        assert "pro_hybrid_guide.md" not in prompt
+        assert "strict_hybrid_guide.md" not in prompt
+        assert "env_calibration.md" not in prompt
+        assert "{{" not in prompt
 
         tk = robot_spec.get_toolkit(
             config=config,
@@ -348,20 +349,18 @@ def test_generic_tools_and_geometry_are_opt_in(
         expected = {"back_project", "segment"} | ({"geometry"} if geometry else set())
         assert {name for name, _ in examples} == expected
         for name, example in examples:
-            # The default prompt uses ROW, COL and NN for the selected pixel and step.
             payload = json.loads(re.sub(r"\b(?:ROW|COL|NN)\b", "0", example))
             schemas[name].model_validate(payload, strict=True)
             if generic and name == "segment" and "point" in payload:
                 assert "image_shape" in payload
 
 
-@pytest.mark.parametrize("guide", ["strict_hybrid_guide.md", "pro_hybrid_guide.md"])
-def test_shared_guides_leave_localization_call_formats_to_the_prompt(guide):
-    text = (Path(robot_spec.__file__).with_name("guides") / guide).read_text()
-    assert not re.search(
-        r'\b(?:back_project|segment|geometry)\(|"row"\s*:|resolution["`]?[=:]|\brow_range\b',
-        text,
-    )
+def test_no_external_markdown_guides_in_libero_or_robotwin():
+    from robots.robotwin import robot_spec as robotwin_spec
+
+    for spec_mod in (robot_spec, robotwin_spec):
+        guides_dir = Path(spec_mod.__file__).with_name("guides")
+        assert not list(guides_dir.glob("*.md")) if guides_dir.exists() else True
 
 
 @pytest.mark.parametrize(
@@ -378,48 +377,30 @@ def test_rgbd_menu_preserves_the_planners_task_and_memory_instructions(settings)
     baseline = prompts.system(settings)
     original_user = prompts.user(settings)
 
-    def task_sections(prompt):
-        # Only localization and the workflow's segment aid name tool arguments.
-        return {
-            key: (
-                tuple(
-                    item.replace(evaluate.GENERIC_SEGMENT_AID, evaluate.SEGMENT_AID)
-                    for item in value.items
-                )
-                if isinstance(value, Numbered)
-                else value
-            )
-            for key, value in prompt.items()
-            if not key.startswith(("LOCALIZATION", "FIRST-STEP ALGORITHM"))
-        }
-
     rgbd = {**settings, "generic_tools": True}
-    assert task_sections(prompts.system(rgbd)) == task_sections(baseline)
     assert prompts.user(rgbd) == original_user
+    rgbd_system = prompts.system(rgbd)
+    if settings.get("policy_kind") == "wam":
+        assert len(baseline) == 2
+        assert "PERCEPTION AND LOCALIZATION" in rgbd_system
+        assert "points_rc" in rgbd_system["PERCEPTION AND LOCALIZATION"]
+    for key in baseline:
+        if key != "PERCEPTION AND LOCALIZATION":
+            assert rgbd_system[key] == baseline[key]
 
     variables = {**rgbd, "geometry": True}
     actual = prompts.system(variables)
     user = prompts.user(variables)
-    for key in original_user.keys() - {"MODE"}:
-        assert user[key] == original_user[key]
-    if settings.get("policy_kind") == "wam":
-        assert "geometry" in actual["WORKFLOW"]
-        assert actual["OUTCOME"] == baseline["OUTCOME"]
-        return
-
-    assert "`geometry`" in user["MODE"]
-    rules = actual["RULES (NON-NEGOTIABLE)"]
-    assert "`geometry`, `back_project` or `segment`" in rules
-    assert "you get object positions ONLY by camera images, depth, and" not in rules
-    workflow = " ".join(" ".join(actual["WORKFLOW"].items).split())
-    assert "`back_project` for median xyz" not in workflow
-    assert "localization table" in workflow
-    assert "wrist-refined target before pi0_pick" not in next(
-        value for key, value in actual.items() if key.startswith("PROVEN LEVERS")
-    )
+    assert user["TASK"] == original_user["TASK"]
+    assert "`geometry`" in user["BEGIN"]
+    assert "`geometry`" in actual["PERCEPTION AND LOCALIZATION"]
     for key in baseline:
-        if key.startswith(("ROLE", "MEMORY", "YOUR GOAL", "OUTPUT DISCIPLINE")):
+        if key != "PERCEPTION AND LOCALIZATION":
             assert actual[key] == baseline[key]
+
+    if settings.get("policy_kind") == "wam":
+        direct = prompts.system({**settings, "enable_direct_action": True})
+        assert "execute_action" in direct["ACTION AND VERIFICATION"]
 
 
 def test_toolkit_modes_construct_with_fake_primitives(

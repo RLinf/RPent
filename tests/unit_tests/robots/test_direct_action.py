@@ -373,11 +373,13 @@ def test_libero_prompt_matches_direct_action_enablement(
 
     variables = {**config.prompt_vars, "output_dir": tmp_path}
     prompt = format_prompt(system_prompt(variables), variables=variables)
-    allowed = prompt.split("ALLOWED PRIMITIVES", 1)[1].split(".", 1)[0]
-    assert ("`execute_action`" in allowed) is enabled
+    action = prompt.split("ACTION AND VERIFICATION", 1)[1].split(
+        "RECOVERY AND BUDGET", 1
+    )[0]
+    assert ("`execute_action`" in action) is enabled
     assert ("`execute_action`" in prompt) is enabled
-    assert ("SINGLE-ATTEMPT MODE" in prompt) is not explore
-    assert ("Also allowed: `reset`" in prompt) is explore
+    assert ("without restarting" in prompt) is not explore
+    assert ("Before `reset`" in prompt) is explore
 
 
 @pytest.mark.parametrize("legacy", [False, True])

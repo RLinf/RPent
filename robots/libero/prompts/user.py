@@ -12,33 +12,37 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""User prompt section bodies for a concrete LIBERO evaluation cell."""
+"""User prompt section bodies for a concrete LIBERO run."""
 
 from __future__ import annotations
 
-CELL = """- suite:      {{suite}}
-- task:       {{task}}
-- seed:       {{seed}}
-- output_dir: {{output_dir}}
-- audit:      {{output_dir}}/{{recipe_tag}}.json
-- recipe:     {{output_dir}}/{{recipe_tag}}_recipe.jsonl"""
+TASK = """- suite: {{suite}}
+- task:  {{task}}
+- seed:  {{seed}}"""
 
+BEGIN = (
+    "Inspect `view_env_state(step=0)` for `task_language`, consult matching "
+    "memory, localize, and solve."
+)
 
-MODE = """Inspect `agentview_high.png` returned by `view_env_state`, then use
-`back_project` or `segment` to localize objects before motion."""
+GEOMETRY_BEGIN = (
+    "Inspect `view_env_state(step=0)` for `task_language`, consult matching "
+    "memory, use accepted `geometry` measurements, and fill missing quantities "
+    "via `back_project`/`segment`."
+)
 
-GEOMETRY_MODE = """Identify the target in the recorded agentview image. Use accepted
-`geometry` measurements for motion and localize missing quantities with
-`back_project` or `segment`."""
-
-
-BEGIN = """Read the guides, then call `view_env_state({"step": 0})` and inspect
-`task_language` and `agentview_high.png`. Read matching memory and available
-seed-0 references for the current task and scene, then localize, plan, and execute."""
-
-WAM_MEMORY = "Local memory directory: {{memory_dir}}."
+WAM_TASK = """- suite: {{suite}}
+- task:  {{task}}
+- seed:  {{seed}}
+- memory_dir: {{memory_dir}}"""
 
 WAM_BEGIN = (
     "Call view_env_state at step 0, inspect the task and camera "
     "images, and use wam_act to begin."
+)
+
+WAM_GEOMETRY_BEGIN = (
+    "Call view_env_state at step 0, inspect the task and camera "
+    "images, use accepted `geometry` measurements when localizing, "
+    "and use wam_act to begin."
 )
