@@ -39,9 +39,9 @@ from rpent.utils.logging import init_output_dir
 
 CONCURRENT_CALLS = [
     ("list_dir", {"path": "resources/libero/memory"}),
-    ("read_text_file", {"path": "robots/libero/guides/strict_hybrid_guide.md"}),
-    ("read_text_file", {"path": "robots/libero/guides/pro_hybrid_guide.md"}),
-    ("read_text_file", {"path": "robots/libero/guides/env_calibration.md"}),
+    ("read_text_file", {"path": "memory/libero/MEMORY.md"}),
+    ("read_text_file", {"path": "memory/libero/global/frame_calibration.md"}),
+    ("read_text_file", {"path": "memory/libero/task-specific/cell_s0.json"}),
     ("view_env_state", {"step": 0}),
 ]
 
