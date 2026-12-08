@@ -66,6 +66,7 @@ planner = [
 ]
 
 [project.scripts]
+rpent-dsh-login = "rpent.cli.dsh_login:main"
 rpent = "rpent.cli.main:main"
 rpent-install = "rpent.cli.install:main"
 rpent-memory = "rpent.cli.memory:main"
@@ -101,6 +102,7 @@ include-package-data = true
 "robots.robocasa" = ["eval/*.json"]
 "robots.robodojo" = ["guides/*.md"]
 "robots.robotwin" = ["guides/*.md"]
+"rpent.planner" = ["*.mjs"]
 "rpent.dashboard" = ["*.html", "static/*.css", "static/*.js"]
 "robots.yam" = ["config/*.yaml", "config/*.json", "guides/*.md"]
 

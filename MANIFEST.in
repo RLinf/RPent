@@ -2,7 +2,7 @@ include README.md README.zh-CN.md LICENSE CONTRIBUTING.md CONTRIBUTING_zh.md
 include pyproject.toml setup.py
 # The dashboard reads these files from the installed package, and the sdist is
 # the supported source install as well as the input of the core wheel.
-recursive-include rpent *.py *.toml *.html *.css *.js
+recursive-include rpent *.py *.toml *.html *.css *.js *.mjs
 recursive-include robots *.py *.toml *.md *.yaml *.yml *.json *.txt *.cpp *.html
 recursive-include components *.py *.toml *.md *.yaml *.yml *.json *.txt
 # The test suite stays out: it reads repository files outside the packages

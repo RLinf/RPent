@@ -1,0 +1,9 @@
+schema = 2
+name = "infra-dsh"
+probe = "deepseek_harness"
+planner = true
+
+dependencies = [
+  "deepseek-harness-sdk==0.2.1rc2",
+  "deepseek-harness-runtime-bin==0.2.1rc2",
+]
