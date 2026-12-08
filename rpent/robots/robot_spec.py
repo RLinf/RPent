@@ -38,6 +38,7 @@ from rpent.evaluation import RunFinalizer
 from rpent.robots.prompt_bundle import PromptBundle
 
 if TYPE_CHECKING:
+    from rpent.memory.source import VerifiedMemorySource
     from rpent.utils.daemon import ProcessDaemon
     from rpent.utils.mcp_servers import McpServerSpec
 
@@ -101,7 +102,9 @@ class RobotSpec:
     #: The hook owns synchronization and sets prompt_vars['memory_dir']; robots
     #: without a hook use the shared HF sync. Dashboard defers hooked sync until
     #: the task's model and configuration are known.
-    prepare_memory: Callable[[argparse.Namespace, RunConfig], None] | None = None
+    prepare_memory: (
+        Callable[[argparse.Namespace, RunConfig], VerifiedMemorySource | None] | None
+    ) = None
     finalize_run: RunFinalizer | None = None
     #: Replay this robot's recorded plan for one cell, in place of a planner.
     #: Takes the toolkit, the cell tag, and a note sink; returns at least

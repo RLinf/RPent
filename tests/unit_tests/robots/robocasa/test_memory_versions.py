@@ -147,7 +147,9 @@ def test_local_and_exploration_do_not_download(tmp_path, monkeypatch, explore):
     config = (
         get_robot_spec().parse_config(args)
         if not explore
-        else SimpleNamespace(prompt_vars={"memory_dir": str(tmp_path)})
+        else SimpleNamespace(
+            output_dir=tmp_path / "run", prompt_vars={"memory_dir": str(tmp_path)}
+        )
     )
     sync = Mock()
     monkeypatch.setattr(memory, "sync_version", sync)

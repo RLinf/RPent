@@ -21,10 +21,22 @@ import hashlib
 import re
 import shutil
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from rpent.utils.config import get_memory_dir
+
+
+@dataclass(frozen=True)
+class VerifiedMemorySource:
+    """A robot-verified published corpus and the files covered by its receipt."""
+
+    root: Path
+    repo: str
+    commit: str
+    version: str
+    files: dict[str, str]
 
 
 def parse_repo(value: str) -> tuple[str, str]:

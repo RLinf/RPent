@@ -75,6 +75,9 @@ These options control the planner, memory, output directory, and Dashboard.
    * - ``--memory-dir``
      - ``—``
      - Local memory directory; use with the local profile or exploration.
+   * - ``--memory-workspace``
+     - ``auto``
+     - During exploration, ``auto`` and ``in-place`` update the selected memory directory, and ``copy`` updates a copy in ``<output-dir>/memory``. To select ``in-place`` or ``copy``, pass ``--explore``. See :doc:`memory`.
    * - ``--memory-repo``
      - ``—``
      - HF dataset ID or URL with optional @revision; evaluation only.
@@ -260,6 +263,12 @@ environment, recording settings, and run outcome.
      - The environment's run result. For LIBERO's success and validity fields, see :doc:`../simulators/libero`.
    * - ``transcript_*.json``
      - Planner conversation, tool calls, and completion information.
+   * - ``memory/``
+     - Working copy used for exploration with ``--memory-workspace copy``.
+   * - ``memory-source.json``
+     - Memory source for a working copy or a verified published corpus.
+   * - ``memory-merge.json``
+     - Memory merge result, including conflicts or the reason for failure.
    * - ``trajectories/<task_id>/``
      - Task records and attachments saved by ``--record-trajectory``. Exploration records are under each ``sessions/session_*/`` directory. See :doc:`flywheel`.
    * - ``episode.mp4``
