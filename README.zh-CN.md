@@ -47,7 +47,9 @@ RPent 面向以下四类用户：
 
 ## 最新动态
 
+- [2026/12] 🔥 数据飞轮新增 VLM 训练样本导出（`rpent-flywheel --vlm`）。用导出轨迹微调 Qwen3.8-27B 后，RoboTwin 50 个任务与 seed 组合的成功率从 16%（8/50）提升至 30%（15/50），其中 40 个未出现在训练中的组合从 7.5%（3/40）提升至 17.5%（7/40）。详见 [使用指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/flywheel.html)。
 - [2026/12] 🔥 [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html) 新增 RoboDojo 仿真成绩。Codex 搭配 GPT-6.2 Astra 在 46 个任务变体上取得 **74.44% 的总体成功率**（四个维度等权平均）。1,700 个评测回合中有 1,236 个成功。详见 [RoboDojo 复现指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html#robodojo-experiment-reproduction)。
+- [2026/11] 🔥 RPent 支持 MetaWorld 任务，提供 RGB-D 观测和笛卡尔运动工具，无需 VLA 模型权重。详见 [MetaWorld 使用指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/metaworld.html)。
 - [2026/11] 🔥 新增按组件隔离的环境安装与诊断工具 `./rpent-install.sh`（`rpent-install`），替代原有的 `pyproject.toml` extras。详见 [安装与迁移指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
 - [2026/11] 🔥 修复 API 规划器性能较差的问题。搭配 DeepSeek V4.1 Flash，API 规划器在 RoboTwin C2R 上的成功率达到 **65.6%（164/250）**。详见 [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)。
 - [2026/11] 🔥 RPent 支持通过 Harbor 运行 Embodied First Exam（EFE）任务，可使用 Skills 或任务原生动作。详见 [EFE 使用指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/efe.html)。
@@ -109,6 +111,7 @@ RPent 面向以下四类用户：
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/libero.html">LIBERO-PRO</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robocasa.html">RoboCasa</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robotwin.html">RoboTwin</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/metaworld.html">MetaWorld</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html">RoboDojo</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robolab.html">RoboLab</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/efe.html">EFE</a> ✅</li>
@@ -140,6 +143,7 @@ source .venv-libero/bin/activate
 # ./rpent-install.sh install robot-robocasa --venv .venv-robocasa
 # ./rpent-install.sh install robot-robotwin --venv .venv-robotwin
 # ./rpent-install.sh install robot-robolab --venv .venv-robolab-policy
+# ./rpent-install.sh install robot-metaworld --venv .venv-metaworld
 # ./rpent-install.sh install robot-franka --venv .venv-franka-real
 ```
 

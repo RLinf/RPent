@@ -1,0 +1,13 @@
+schema = 2
+name = "robot-metaworld"
+probe = "robots.metaworld"
+planner = true
+# MetaWorld 3.0.0 requires Python >=3.11.
+python = ">=3.11,<3.13"
+requires = ["sim-metaworld", "tool-rgbd"]
+# sim-metaworld already conflicts with the other simulators. These robots pin
+# gymnasium==0.29.1 / numpy<2 in their own runtime stack, which sim-metaworld's
+# gymnasium>=1.1 requirement cannot satisfy.
+env_conflicts = ["robot-franka", "robot-dual_franka", "robot-robotwin"]
+
+dependencies = []

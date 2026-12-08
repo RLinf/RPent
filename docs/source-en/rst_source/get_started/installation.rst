@@ -77,6 +77,9 @@ platform's guide for extra system prerequisites or asset downloads.
    * - RoboTwin
      - ``./rpent-install.sh install robot-robotwin --venv .venv-robotwin``
      - 3.11 · :doc:`../simulators/robotwin`
+   * - MetaWorld
+     - ``./rpent-install.sh install robot-metaworld --venv .venv-metaworld``
+     - 3.12 · :doc:`../simulators/metaworld`
    * - RoboLab
      - ``./rpent-install.sh install robot-robolab --venv .venv-robolab-policy``
      - 3.11 · :doc:`../simulators/robolab`
