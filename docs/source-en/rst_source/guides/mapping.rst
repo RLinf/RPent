@@ -104,7 +104,7 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
               --step 3 \
               --output /path/to/prepared
 
-      This writes ``pairs/<timestamp>/im0.png``, ``im1.png``, ``camera.yaml``, and ``stereo.json`` (including the rectification-adjusted ``local_transform``) under ``prepared/``.
+      This writes ``camera.yaml`` and ``stereo.json`` (including the rectification-adjusted ``local_transform``) under ``prepared/``, and ``im0.png`` and ``im1.png`` under ``prepared/pairs/<timestamp>/``.
 
    3. **Run RAFT-Stereo:** Deactivate ``.venv-mapping`` first (if still in the same shell), download the weights with ``download_models.sh`` (or save `raftstereo-middlebury.pth <https://drive.google.com/file/d/1m3KoukUmKDoMv-ySOO6vBzYfWLyj9yqd/view>`_ directly into ``models/``), then run inference in the ``raftstereo`` environment:
 
