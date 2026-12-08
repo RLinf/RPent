@@ -335,9 +335,9 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
 
    机器人专用提示词建议在 ``robots/<robot>/prompts/`` 下按职责拆分：
 
-   - ``evaluate.py``：机器人专用的感知、动作、纠偏与评测收尾规则（支持多种动作模型时可在此按后端组织动作说明）。
-   - ``explore.py``：重置前交接笔记、探索收尾与传入 ``proposal_frontmatter`` 的记忆提案参数。
-   - ``user.py``：单次运行的 ``TASK`` 元信息与 ``BEGIN`` 启动指令。
+   - ``evaluate.py``：机器人专用的角色目标（``ROLE``）、感知、动作、纠偏与评测收尾规则（支持多种动作模型时可在此按后端组织动作说明）。
+   - ``explore.py``：探索模式的纠偏（``RECOVERY``）、收尾（``SUCCESS``）、启动指令（``BEGIN``）、重置前交接笔记，以及传入 ``proposal_frontmatter`` 的记忆提案参数。
+   - ``user.py``：单次运行的 ``TASK`` 元信息与评测模式 ``BEGIN`` 启动指令。
 
    若机器人不适用 ``rpent/prompt/workflow.py``\ （如紧凑 WAM 提示词或非操作类任务），可直接返回自定义 ``dict[str, PromptNode]`` 分节字典，并按需使用 ``rpent.prompt.utils`` 中的 ``BulletList`` 和 ``Numbered`` 组织列表。
 

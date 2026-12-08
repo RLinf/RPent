@@ -443,12 +443,14 @@ Undefined placeholders raise ``KeyError`` instead of rendering an empty string.
    Split robot-specific prompt text under ``robots/<robot>/prompts/`` by
    responsibility:
 
-   - ``evaluate.py``: robot-specific perception, action, recovery, and
-     evaluation close-out rules (plus per-backend action helpers when the robot
-     supports multiple action models).
-   - ``explore.py``: pre-reset handoff notes, exploration close-out, and
-     arguments passed to ``proposal_frontmatter`` for memory proposals.
-   - ``user.py``: per-run ``TASK`` metadata and ``BEGIN`` startup instructions.
+   - ``evaluate.py``: robot-specific role (``ROLE``), perception, action,
+     recovery, and evaluation close-out rules (plus per-backend action helpers
+     when the robot supports multiple action models).
+   - ``explore.py``: exploration recovery (``RECOVERY``), close-out
+     (``SUCCESS``), startup instructions (``BEGIN``), pre-reset handoff notes,
+     and arguments passed to ``proposal_frontmatter`` for memory proposals.
+   - ``user.py``: per-run ``TASK`` metadata and evaluation ``BEGIN`` startup
+     instructions.
 
    If a robot does not fit ``rpent/prompt/workflow.py`` (for example, a compact
    WAM prompt or a non-manipulation task), return a custom
