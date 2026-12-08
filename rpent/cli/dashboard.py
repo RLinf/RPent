@@ -408,7 +408,9 @@ def _run_dashboard_task(
                                 toolkit.state,
                                 instruction=session_message,
                                 system_prompt=system_prompt,
-                                config=task_config_snapshot(vars(task_args), run_config),
+                                config=task_config_snapshot(
+                                    vars(task_args), run_config
+                                ),
                                 tools=planner_tools.list_tools(),
                             )
                         result = planner.solve(
