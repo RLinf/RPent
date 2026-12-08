@@ -172,6 +172,7 @@ def command_install(args: argparse.Namespace) -> int:
         force=args.force,
         index_url=args.index_url,
         torch_backend=args.torch_backend,
+        probe=not args.no_probe,
         verbose=True,
     )
     return 0
@@ -261,6 +262,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--torch-backend",
         default=None,
         help="set UV_TORCH_BACKEND (e.g. auto, cpu, cu124, cu126, cu128)",
+    )
+    installer.add_argument(
+        "--no-probe",
+        action="store_true",
+        help="skip post-install import probes (e.g. when followed immediately by doctor)",
     )
     installer.set_defaults(handler=command_install)
 
