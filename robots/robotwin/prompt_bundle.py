@@ -17,6 +17,7 @@
 from collections.abc import Mapping
 
 from robots.robotwin.prompts import action_models, system, user
+from robots.robotwin.prompts import code_policy as code_parts
 from robots.robotwin.prompts import explore as exploration
 from rpent.prompt import evaluate, explore, workflow
 from rpent.prompt.utils import PromptNode
@@ -69,11 +70,24 @@ def system_prompt(
     )
 
 
+def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
+    """Return operating guidance for Python cells."""
+    return code_parts.system_prompt(
+        policy_kind=(variables or {}).get("policy_kind", "vla")
+    )
+
+
 def user_prompt(
     variables: Mapping[str, object] | None = None,
 ) -> dict[str, PromptNode]:
     """Return the RoboTwin user prompt for the selected backend."""
-    backend = _backend(variables or {})
+    variables = variables or {}
+    if variables.get("policy_mode") == "code":
+        return {"CELL": user.TASK}
+    backend = _backend(variables)
     if backend not in {"lingbot", "uniwam"}:
         return workflow.user_prompt(user.WAM_TASK, user.WAM_BEGIN)
     return workflow.user_prompt(user.TASK, user.BEGIN)
+
+
+__all__ = ["code_system_prompt", "system_prompt", "user_prompt"]

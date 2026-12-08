@@ -32,6 +32,21 @@ from pydantic_core import core_schema
 
 ParamsT = ParamSpec("ParamsT")
 MAX_TOOL_TEXT_BYTES = 60000
+FINISH_TOOLS = frozenset({"finish", "python"})
+
+
+def finish_payload(
+    name: str, data: dict[str, Any], *, is_error: bool = False
+) -> dict[str, Any] | None:
+    """Return the authoritative verdict from a finish tool or Python cell."""
+    if (
+        name in FINISH_TOOLS
+        and not is_error
+        and data.get("error") is None
+        and data.get("_finish") is True
+    ):
+        return dict(data)
+    return None
 
 
 @dataclass
@@ -139,7 +154,7 @@ class Tool(Generic[ParamsT]):
     preserve_result: bool = False
     _unbound_method: bool = False
     action_source: Literal["tool_computed", "direct"] = "tool_computed"
-
+    requires_action_model: bool = False
     uncertain_on_error: bool | None = None
 
     @property
@@ -170,6 +185,7 @@ def tool(
     *,
     name: str | None = None,
     readonly: bool = False,
+    requires_action_model: bool = False,
     uncertain_on_error: bool | None = None,
     exclude: tuple[str, ...] = (),
     json_schema_extra: dict[str, Any] | None = None,
@@ -189,7 +205,8 @@ def tool(
 
     name overrides the published tool name. exclude names internal resources
     supplied by the caller. Parameters without defaults are required.
-    json_schema_extra supplies root-level schema metadata.
+    json_schema_extra supplies root-level schema metadata. requires_action_model
+    gates registration when the toolkit has no action model.
     """
     namespace = dict(sys._getframe(1).f_locals)
     if function is None:
@@ -199,6 +216,7 @@ def tool(
             namespace,
             tool_name=name,
             readonly=readonly,
+            requires_action_model=requires_action_model,
             uncertain_on_error=uncertain_on_error,
             json_schema_extra=json_schema_extra,
         )
@@ -208,6 +226,7 @@ def tool(
         namespace,
         tool_name=name,
         readonly=readonly,
+        requires_action_model=requires_action_model,
         uncertain_on_error=uncertain_on_error,
         json_schema_extra=json_schema_extra,
     )
@@ -220,6 +239,7 @@ def _declare_tool(
     *,
     tool_name: str | None,
     readonly: bool,
+    requires_action_model: bool,
     uncertain_on_error: bool | None,
     json_schema_extra: dict[str, Any] | None,
 ) -> Tool:
@@ -300,6 +320,7 @@ def _declare_tool(
         handler=function,
         _input_schema=input_schema,
         readonly=readonly,
+        requires_action_model=requires_action_model,
         uncertain_on_error=uncertain_on_error,
         _unbound_method=unbound_method,
     )

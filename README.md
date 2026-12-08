@@ -47,6 +47,7 @@ RPent is built for four kinds of users:
 
 ## What's NEW!
 
+- [2026/12] 🔥 In PyRUA Mode (`--policy-mode code`), the planner writes Python to choose the next robot action from tool results, and `--no-am` enables direct control without an action model on supported robots. With DeepSeek V4.1 Flash, the API planner reached **83.50% (668/800)** on LIBERO-PRO. See the [PyRUA guide](https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html).
 - [2026/12] 🔥 Unified RoboTwin 2.0, LIBERO / LIBERO-PRO, and RoboCasa365 onto a shared planner prompt workflow, cutting combined prompt length by **82.5%** and mean solved-episode runtime by **18.5%** while maintaining task success (38/60 vs. 37/60 across 20 cells per benchmark with the API planner and DeepSeek V4.1 Flash). See the [developer prompt guide](https://rpent.readthedocs.io/en/latest/rst_source/development/add_robot.html#add-robot-prompts).
 - [2026/12] 🔥 Added VLM training data export (`rpent-flywheel --vlm`) to the data flywheel. Fine-tuning Qwen3.8-27B on exported RoboTwin trajectories raised task success from 16% (8/50) to 30% (15/50) overall, and from 7.5% (3/40) to 17.5% (7/40) on the 40 unseen task-seeds. See the [user guide](https://rpent.readthedocs.io/en/latest/rst_source/guides/flywheel.html).
 - [2026/12] 🔥 Added RoboDojo simulation results to the [Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html). Codex with GPT-6.2 Astra achieved a **74.44% overall success rate** (equal-weight mean across four capability dimensions) and succeeded in 1,236 of 1,700 episodes across 46 task variants. See the [RoboDojo reproduction guide](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robodojo.html#robodojo-experiment-reproduction).
@@ -86,6 +87,11 @@ RPent is built for four kinds of users:
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-gemini-cli">Gemini CLI</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-opencode">OpenCode</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/development/add_planner.html">Custom Planner</a> ✅</li>
+          <li><b>Policy Mode</b>
+            <ul>
+              <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html">PyRUA Mode (<code>--policy-mode code</code>)</a> (composable with the planners above) ✅</li>
+            </ul>
+          </li>
         </ul>
       </td>
       <td>
@@ -243,6 +249,23 @@ If you find **RPent** or **Harness VLA** helpful, please cite the paper:
   journal={arXiv preprint arXiv:2607.08448},
   year={2026},
   url={https://arxiv.org/abs/2607.08448}
+}
+```
+
+If you use PyRUA Mode in your research, cite the PyRUA-Lean paper [*Fewer Tokens, Better Action*](https://arxiv.org/abs/2610.01939).
+
+```bibtex
+@misc{si2026fewertokensbetteraction,
+  title={{Fewer Tokens, Better Action: GPT-6 Astra Robot Agents with 14\% Higher Success Rate but 65\% Fewer Tokens}},
+  author={Ruiyang Si and Jianxin Bi and Shunyu Yang and Rui Ni and Wenbo Huang and
+          Qiang Wang and Shulong Jiang and Yintianrun Zhang and Feixiang Ruan and
+          Kewei Zhang and Duomin Wang and Xiuyu Li and Haiwen Feng and Zhen Dong and
+          Daquan Zhou},
+  year={2026},
+  eprint={2610.01939},
+  archivePrefix={arXiv},
+  primaryClass={cs.CV},
+  url={https://arxiv.org/abs/2610.01939}
 }
 ```
 
