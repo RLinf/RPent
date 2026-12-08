@@ -12,10 +12,10 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 - ``--vla``\ （默认）：从确认成功的轨迹中导出 VLA 动作片段，保存为 LeRobot 数据集供 RLinf 监督微调（SFT）。
 - ``--vlm``：将 ``api`` 规划器（Pydantic AI）记录的模型调用导出为 ``samples.jsonl`` 与去重后的 ``images/`` 目录，用于 VLM 训练。该功能暂不支持 ``claude_code`` 和 ``codex``。
 
-在对照评测中，使用导出数据微调后的结果如下（完整配置与数据见 :ref:`flywheel-sft-results`）：
+在对照评测中，使用导出数据微调后的任务成功率提升如下（完整配置与结果见 :ref:`flywheel-sft-results`）：
 
-- **VLA 微调**：固定 DeepSeek-V4.1-Flash-1017 规划器，LIBERO-PRO 上 Pi0.5 从 70% 升至 73%，RoboTwin 上 LingBot-VLA 从 48% 升至 72%。
-- **VLM 微调**：固定原版 LingBot-VLA，RoboTwin 上 Qwen3.8-27B 规划器从 16% 升至 30%。
+- **VLA 微调**：固定 DeepSeek-V4.1-Flash-1017 规划器，微调 Pi0.5 后在 LIBERO-PRO 中的成功率从 70% 升至 73%，微调 LingBot-VLA 后在 RoboTwin 中的成功率从 48% 升至 72%。
+- **VLM 微调**：固定原版 LingBot-VLA，微调 Qwen3.8-27B 规划器后在 RoboTwin 中的成功率从 16% 升至 30%。
 
 安装
 ----
