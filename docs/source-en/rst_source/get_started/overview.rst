@@ -55,6 +55,8 @@ Choose a Platform
      - RLDX-1, kitchen tasks, and Target50 reproduction.
    * - :doc:`RoboTwin <../simulators/robotwin>`
      - LingBot-VLA, dual-arm simulation tasks, and C2R reproduction.
+   * - :doc:`MetaWorld <../simulators/metaworld>`
+     - RGB-D tabletop tasks with scripted Cartesian motion and no VLA checkpoint.
    * - :doc:`RoboDojo <../simulators/robodojo>`
      - Dual-arm ARX-X5 manipulation in Isaac Sim, with VPP2 and Awomo05 policies. See the :ref:`leaderboard reproduction guide <robodojo-experiment-reproduction>`.
    * - :doc:`RoboLab <../simulators/robolab>`
