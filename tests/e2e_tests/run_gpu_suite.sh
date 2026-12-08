@@ -309,7 +309,7 @@ build_component_venv() {
   mkdir -p "$output_dir" "$(dirname "$venv_dir")"
   rm -rf "$venv_dir"
 
-  run_rpent_install install "$INSTALL_COMPONENT" --venv "$venv_dir"
+  run_rpent_install install "$INSTALL_COMPONENT" --venv "$venv_dir" --no-probe
   cp "$venv_dir/rpent-install.json" "$output_dir/"
   run_rpent_install doctor --venv "$venv_dir"
   if [[ -x "$venv_dir/bin/rpent" ]]; then
