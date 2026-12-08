@@ -54,12 +54,10 @@ def main() -> int:
             return _print_uninstalled_help()
 
         return cli.main()
-    is_tool_cases = bool(argv) and argv[0] == "tool-cases"
     try:
-        # Tool case export reads trajectory JSON/JSONL with core deps only;
-        # LeRobot is required only for VLA SFT dataset export.
-        if not is_tool_cases:
-            require("tool-flywheel", "lerobot")
+        # VLA export checks its optional lerobot dependency inside
+        # components.tools.flywheel.cli after parsing flags; --vlm and
+        # tool-cases need only core.
         cli = require("tool-flywheel", "components.tools.flywheel.cli")
     except MissingComponentError as exc:
         print(exc, file=sys.stderr)
