@@ -28,9 +28,10 @@ is not only deployed, but continuously built, expanded, and evolved.
 Leaderboard
 -----------
 
-Compare success rates on LIBERO, LIBERO-PRO, RoboCasa365 Target50, and RoboTwin
-C2R. Rankings apply to the methods and evaluation coverage shown; see
-:doc:`../leaderboard/index` for detailed results, configurations, and sources.
+Compare success rates on LIBERO, LIBERO-PRO, RoboCasa365 Target50, and RoboTwin C2R.
+The leaderboard also reports RPent's RoboDojo simulation results. Rankings apply
+to the methods and evaluation coverage shown. See :doc:`../leaderboard/index`
+for detailed results, configurations, and sources.
 
 .. raw:: html
 
@@ -54,8 +55,10 @@ Choose a Platform
      - RLDX-1, kitchen tasks, and Target50 reproduction.
    * - :doc:`RoboTwin <../simulators/robotwin>`
      - LingBot-VLA, dual-arm simulation tasks, and C2R reproduction.
+   * - :doc:`MetaWorld <../simulators/metaworld>`
+     - RGB-D tabletop tasks with scripted Cartesian motion and no VLA checkpoint.
    * - :doc:`RoboDojo <../simulators/robodojo>`
-     - Dual-arm ARX-X5 manipulation in Isaac Sim, with VPP2 and Awomo05 policies.
+     - Dual-arm ARX-X5 manipulation in Isaac Sim, with VPP2 and Awomo05 policies. See the :ref:`leaderboard reproduction guide <robodojo-experiment-reproduction>`.
    * - :doc:`RoboLab <../simulators/robolab>`
      - RLinf RoboLab Isaac Sim environment and policy deployment.
    * - :doc:`EFE <../simulators/efe>`
