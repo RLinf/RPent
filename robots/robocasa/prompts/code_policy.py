@@ -14,8 +14,51 @@
 
 """RoboCasa operating knowledge for code policies."""
 
-from robots.robocasa.prompts.evaluate import GRIPPER_RULES, LOCALIZATION, NAVIGATION
 from rpent.prompt.utils import PromptNode
+
+LOCALIZATION = """
+PRIMARY TOOL — back_project_batch: Pass a list of [row, col] pixels from the
+calibration-frame agentview image. Always sample 3-8 pixels firmly on the object's
+top surface and use the returned summary.median_xyz as the object's world coordinate.
+Avoid thin rims, edges, and table-gaps.
+
+FINDING OBJECTS — query_world_map: Use z_min/z_max to find objects at specific
+heights. Typical: z_min=0.85, z_max=0.95 finds countertop objects.
+Use camera='navview' with z_min=0.0, z_max=0.12 to find walkable floor.
+
+CAMERA IMAGE ROLES:
+- calibration_frame agentview: USE THIS IMAGE for back_project_batch pixel picking.
+  The pixel coordinates map directly to the world map.
+- nav_view: Base-mounted forward-down camera. Floor pixels (z≈0) are walkable.
+- wrist: Eye-in-hand camera. MOVES with gripper. Good for close-range refinement.
+
+TIP: Sample several pixels on the object and median their xy for robustness.
+A single pixel may hit a background gap or edge.
+"""
+
+NAVIGATION = """
+Use navigate_to for long-range base movement. The base drives toward the target
+(x,y) and stops facing it. Use tol = desired approach distance + object half-depth:
+navigate_to with tol=0.6m stops about 0.6m in front of the target, facing it.
+
+Use move_base for fine adjustments (small turns, short forward/backward nudges).
+Keep each move_base modest: forward ≤ 0.4, turn ≤ 0.3, steps ≤ 20.
+
+Use the navview camera to check if the path ahead is clear. The navview world map
+shows floor pixels at z≈0; query_world_map(z_min=0.0, z_max=0.12, camera='navview')
+finds walkable floor.
+"""
+
+GRIPPER_RULES = """
+GRIPPER RULES:
+- For CARRYING a grasped object: OMIT the gripper parameter (it defaults to 'hold',
+  which maintains the current finger width without crushing the object).
+- +1 = actively close the gripper.
+- -1 = actively open the gripper.
+- 'hold' = maintain current finger width (safe for carrying).
+- release(steps) is the safe way to drop an object.
+- Carrying with -1 silently drops the object.
+"""
 
 
 def system_prompt(*, action_model: bool = True) -> dict[str, PromptNode]:

@@ -14,8 +14,50 @@
 
 """RoboTwin operating knowledge for code policies."""
 
-from robots.robotwin.prompts.evaluate import PERCEPTION, TASK_FAMILIES, WAM_WORKFLOW
 from rpent.prompt.utils import PromptNode
+
+PERCEPTION = """Use the head view as semantic authority for identity,
+distractors, destinations, language relations, and global progress. Use the
+matching current wrist view to refine geometry for that same chosen candidate;
+do not let it silently switch to a look-alike. Pair RGB and world maps from the
+same step, view, and resolution. World maps are [row,col] -> [x,y,z] metres and
+may contain NaN; visible surface points are not automatically object centers.
+Relocalize after occlusion, contact, or substantial arm/object motion."""
+
+TASK_FAMILIES = """Apply a playbook only when the current task_language and
+observed goal match it:
+
+- Pick/place or spatial relation: bind manipulated object, reference or
+  destination, requested relation, and arm separately. Require a verified hold
+  before transport. Release only when the object is supported at the correct
+  destination/relation; then verify separation, stability, and arm clearance.
+- Button or short contact: distinguish the physical control from nearby visual
+  markings, make one guarded contact, and immediately check for the intended
+  change.
+- Articulated object: establish affordance contact, retain contact while moving
+  in the mechanism's direction, and verify lid/door/hinge state change before
+  releasing. Do not apply long actuation rules to a momentary button press.
+- Ranking or stacking: follow the language-specified order. Mark each correct
+  relation protected and keep later paths and actions away from it. Ranking
+  does not imply vertical stacking or analytic per-object control.
+- Bimanual or multi-object: track each hand's content and ownership. Preserve
+  useful continuous VLA coordination; for a true handover, verify receiver hold
+  before giver release. A task name alone does not prove that handover is
+  required.
+- Orientation or hold: verify the requested orientation while the object stays
+  controlled. Do not release when the language requires holding, lifting,
+  shaking, or maintaining a pose.
+- Container: distinguish an interior from a rim or nearby support. Release only
+  after the object body crosses the opening and is internally supported. Do not
+  apply containment rules to a pad, plate, scale, skillet, or stand."""
+
+WAM_WORKFLOW = (
+    "Inspect view_env_state at step 0. Call wam_act for one chunk, "
+    "then inspect the new state and images before continuing. Omit prompt to use "
+    "the native task; supply a grounded subtask only when needed. "
+    "Stop acting when the episode ends. Use native eval_success to judge full-task "
+    "success, and call finish with the observed outcome."
+)
 
 LINGBOT_WORKFLOW = """
 `lingbot_act` uses the original instruction and current images in chunks of
