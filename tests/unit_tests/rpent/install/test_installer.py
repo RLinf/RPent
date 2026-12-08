@@ -802,3 +802,44 @@ def test_install_rejects_broken_venv_with_same_closure_fingerprint_without_delet
         installer.install(["infra-a"], root=repo, venv=venv, verbose=False)
     assert venv.is_dir()
     assert marker.read_text(encoding="utf-8") == "do-not-delete"
+
+
+def test_install_no_probe_skips_import_probes_but_writes_fingerprint(
+    tmp_path, monkeypatch
+):
+    repo = _write_repo(tmp_path / "repo")
+    venv = tmp_path / ".venv-no-probe"
+    commands: list[list[str]] = []
+
+    def fake_run(cmd, *, env=None, capture=False, cwd=None, timeout=3600.0):
+        commands.append(list(cmd))
+        if cmd[:2] == ["uv", "venv"]:
+            _fake_venv(Path(cmd[-1]))
+        elif "platform.python_version()" in " ".join(cmd):
+            return "3.11.9\n"
+        elif cmd[:3] == ["uv", "pip", "freeze"]:
+            return "numpy==1.26.4\n"
+        return ""
+
+    monkeypatch.setattr(installer, "find_uv", lambda: "uv")
+    monkeypatch.setattr(installer, "run_command", fake_run)
+
+    assert (
+        install_cli.main(
+            [
+                "--root",
+                str(repo),
+                "install",
+                "infra-a",
+                "--venv",
+                str(venv),
+                "--no-probe",
+            ]
+        )
+        == 0
+    )
+    probe_cmds = [c for c in commands if "-I" in c and "-c" in c]
+    assert probe_cmds == []
+    assert any(c[:3] == ["uv", "pip", "check"] for c in commands)
+    fp = installer.read_fingerprint(venv)
+    assert fp is not None and fp["targets"] == ["infra-a"]

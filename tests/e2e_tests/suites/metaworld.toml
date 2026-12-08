@@ -1,0 +1,14 @@
+component = "robot-metaworld"
+env = { MUJOCO_GL = "egl" }
+base_args = ["--task", "reach-v3", "--seed", "0", "--max-episode-steps", "500"]
+
+[tool_args]
+move_to = { target_xyz = [0.15, 0.55, 0.25], gripper = 1.0, max_steps = 5 }
+set_gripper = { gripper = 1.0, steps = 2 }
+back_project = { camera = "primary", selection = { image_shape = [480, 480], points_rc = [[240, 240]] } }
+
+[[cases]]
+name = "native"
+args = ["--env-cuda-device", "{gpu}"]
+action_tool = "move_to"
+action_count_field = "steps"
