@@ -21,12 +21,13 @@ the robot executes, and the corresponding observations.
   ``samples.jsonl`` and a deduplicated ``images/`` directory for VLM
   training. This mode does not yet support ``claude_code`` or ``codex``.
 
-In controlled evaluations, fine-tuning the VLA with a fixed
-DeepSeek-V4.1-Flash-1017 planner raised task success from 70% to 73% on
-LIBERO-PRO (Pi0.5) and from 48% to 72% on RoboTwin (LingBot-VLA). Fine-tuning
-Qwen3.8-27B as the VLM planner with the base LingBot-VLA raised RoboTwin task
-success from 16% to 30%. See :ref:`flywheel-sft-results` for full experimental
-setups and results.
+In controlled evaluations, fine-tuning on exported trajectories improved task
+success (see :ref:`flywheel-sft-results` for full setups and results):
+
+- **VLA SFT** (fixed DeepSeek-V4.1-Flash-1017 planner): Pi0.5 rose from 70% to
+  73% on LIBERO-PRO, and LingBot-VLA rose from 48% to 72% on RoboTwin.
+- **VLM SFT** (original LingBot-VLA fixed): Qwen3.8-27B rose from 16% to 30% on
+  RoboTwin.
 
 Installation
 ------------
@@ -37,7 +38,7 @@ Environment requirements by export mode:
   ``tool-flywheel`` (such as ``robot-libero`` or the standalone environment
   below).
 - ``--vlm``: Uses only core RPent dependencies and runs directly in any
-  RPent source checkout environment.
+  RPent environment installed from source.
 
 The walkthrough below uses LIBERO-PRO for recording and export. Installing
 ``robot-libero`` from :doc:`../get_started/installation` covers recording and
@@ -59,13 +60,9 @@ Trajectory recording is off by default; pass ``--record-trajectory`` to enable
 it. Mode-specific requirements:
 
 - **VLA training data**: LIBERO, RoboCasa365, RoboTwin, and RoboDojo record
-  executed actions and observations only in evaluation mode.
-- **VLM training samples**: Record with ``--planner api``.
-
-.. note::
-
-   Recording with ``--planner claude_code`` requires
-   ``claude-agent-sdk 0.2.154+`` and ``Claude Code 2.1.274+``.
+  executed actions and observations only in evaluation mode (the default,
+  without ``--explore``).
+- **VLM training data**: Record with ``--planner api``.
 
 Enable recording and choose a run directory:
 
@@ -85,6 +82,11 @@ The evaluation example saves its trajectory under
 ``/path/to/run/trajectories/<task_id>/`` and attachments in the ``artifacts/``
 subdirectory. See :ref:`trajectory-data-format` for the file layout and fields.
 
+.. note::
+
+   Recording with ``--planner claude_code`` requires
+   ``claude-agent-sdk 0.2.154+`` and ``Claude Code 2.1.274+``.
+
 Export Training Data
 --------------------
 
@@ -92,9 +94,10 @@ Export Training Data
 these input and output rules:
 
 - ``--input-root`` accepts a single trajectory directory containing
-  ``task.json`` or a parent directory containing multiple runs. When runs live
-  in separate subdirectories, pass their parent directory and filter with
-  ``--pattern`` (quote shell wildcards, for example ``--pattern 'run_*'``):
+  ``task.json``, a single run directory (such as ``/path/to/run``), or a parent
+  directory containing multiple runs. When runs live in separate subdirectories,
+  pass their parent directory and filter with ``--pattern`` (quote shell
+  wildcards, for example ``--pattern 'run_*'``):
 
   .. code-block:: text
 
@@ -132,8 +135,8 @@ To aggregate run directories whose names start with ``run_``:
      --pattern 'run_*' \
      --output-dir /path/to/lerobot/combined
 
-This searches matching run directories and their subdirectories, applies the
-rules below, and writes the dataset to ``/path/to/lerobot/combined/train/``.
+This searches matching run directories and their subdirectories and writes the
+dataset to ``/path/to/lerobot/combined/train/``.
 
 VLA export rules:
 
@@ -168,11 +171,10 @@ VLM export rules:
 - Trajectory selection: By default, ``environment_success`` in the task result
   must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
   runs or runs without an environment success verdict.
-- Turn validity: Only completed ``api`` turns are exported (turns from other
-  backends are skipped). Each turn must have complete request and response
-  payloads, a normal finish reason (not truncated, content-filtered, or
-  errored), valid JSON-object tool arguments, and at least one visible text
-  reply or tool call.
+- Turn validity: Only completed ``api`` turns are exported. Each turn must have
+  complete request and response payloads, a normal finish reason (not truncated,
+  content-filtered, or errored), valid JSON-object tool arguments, and at least
+  one visible text reply or tool call.
 - Sample layout and thinking removal: Each row pairs the recorded conversation
   history and tool definitions sent to the model with one assistant response to
   supervise. Internal thinking content is removed from both earlier assistant
@@ -191,7 +193,11 @@ Output layout:
    ├── images/
    └── report.json
 
-.. dropdown:: ``samples.jsonl`` main fields (one supervised planner turn per line)
+``--vlm`` can combine trajectories across multiple robots in one export, and it
+still creates an empty ``samples.jsonl`` and ``images/`` directory when zero
+turns qualify.
+
+.. dropdown:: ``samples.jsonl`` main fields
 
    .. list-table::
       :header-rows: 1
@@ -214,6 +220,41 @@ Output layout:
       * - ``metadata``
         - Source metadata for the turn, containing ``backend`` (``api``) and
           ``model``.
+
+   Example record (stored on a single line in ``samples.jsonl``):
+
+   .. code-block:: json
+
+      {
+        "episode_id": "3f8c2a1b4e5d4a6b9c0d1e2f3a4b5c6d",
+        "turn_id": "P1",
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "You control a robot arm."}], "tool_calls": [], "tool_call_id": null},
+          {
+            "role": "user",
+            "content": [
+              {"type": "text", "text": "Put the bowl on the plate."},
+              {"type": "image", "path": "images/<sha256>.png", "media_type": "image/png"}
+            ],
+            "tool_calls": [],
+            "tool_call_id": null
+          }
+        ],
+        "tools": [
+          {
+            "name": "pi0_pick",
+            "description": "Execute a VLA subtask instruction.",
+            "input_schema": {"type": "object", "properties": {"prompt": {"type": "string"}}, "required": ["prompt"]}
+          }
+        ],
+        "target": {
+          "role": "assistant",
+          "content": [{"type": "text", "text": "Picking up the bowl."}],
+          "tool_calls": [{"id": "call_1", "name": "pi0_pick", "arguments": {"prompt": "pick up the bowl"}}],
+          "tool_call_id": null
+        },
+        "metadata": {"backend": "api", "model": {"provider": "anthropic", "name": "claude-opus-4-8"}}
+      }
 
 .. dropdown:: ``report.json`` summary fields and exclusion reasons (``--vlm``)
 
@@ -258,8 +299,8 @@ Output layout:
         - Meaning
       * - ``no_confirmed_environment_success``
         - Trajectory lacks confirmed ``environment_success: true``. Without
-          ``--include-unsuccessful``, every turn from an unselected episode is
-          recorded under this reason.
+          ``--include-unsuccessful``, every turn from an unselected trajectory
+          is recorded under this reason.
       * - ``unsupported_backend``
         - Turn was recorded by a non-``api`` planner backend.
       * - ``incomplete_response``
@@ -273,8 +314,7 @@ Output layout:
       * - ``invalid_turn``
         - Turn structure or content format is unsupported or malformed.
 
-Load ``samples.jsonl`` and ``images/`` into any VLM fine-tuning framework that
-supports multimodal conversations and tool calls.
+Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 
 .. _train-with-rlinf:
 

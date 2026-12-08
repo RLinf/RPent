@@ -12,7 +12,10 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 - ``--vla``\ （默认）：从确认成功的轨迹中导出 VLA 动作片段，保存为 LeRobot 数据集供 RLinf 监督微调（SFT）。
 - ``--vlm``：将 ``api`` 规划器（Pydantic AI）记录的模型调用导出为 ``samples.jsonl`` 与去重后的 ``images/`` 目录，用于 VLM 训练。该功能暂不支持 ``claude_code`` 和 ``codex``。
 
-在对照评测中，固定 DeepSeek-V4.1-Flash-1017 规划器并微调 VLA 后，任务成功率在 LIBERO-PRO 上从 70% 升至 73%（Pi0.5），在 RoboTwin 上从 48% 升至 72%（LingBot-VLA）；固定原版 LingBot-VLA 并微调 Qwen3.8-27B 规划器后，RoboTwin 任务成功率从 16% 升至 30%。完整实验配置与结果见 :ref:`flywheel-sft-results`。
+在对照评测中，使用导出数据微调后的结果如下（完整配置与数据见 :ref:`flywheel-sft-results`）：
+
+- **VLA 微调**：固定 DeepSeek-V4.1-Flash-1017 规划器，LIBERO-PRO 上 Pi0.5 从 70% 升至 73%，RoboTwin 上 LingBot-VLA 从 48% 升至 72%。
+- **VLM 微调**：固定原版 LingBot-VLA，RoboTwin 上 Qwen3.8-27B 规划器从 16% 升至 30%。
 
 安装
 ----
@@ -34,14 +37,10 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 采集轨迹
 --------
 
-轨迹采集默认关闭，使用时传入 ``--record-trajectory``。不同场景的限制如下：
+轨迹采集默认关闭，使用时传入 ``--record-trajectory``。不同训练数据的采集要求如下：
 
-- **VLA 训练数据**：LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仅在评测模式下采集实际执行的动作及观测。
-- **VLM 训练样本**：需使用 ``--planner api`` 采集轨迹。
-
-.. note::
-
-   使用 ``--planner claude_code`` 采集轨迹时，需要 ``claude-agent-sdk 0.2.154+`` 和 ``Claude Code 2.1.274+``。
+- **VLA 训练数据**：LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仅在默认的评测模式下（不传 ``--explore``）采集实际执行的动作及观测。
+- **VLM 训练数据**：需使用 ``--planner api`` 采集轨迹。
 
 开启采集并指定运行目录：
 
@@ -58,12 +57,16 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 上述评测示例的轨迹保存在 ``/path/to/run/trajectories/<task_id>/`` 下，附件存放在轨迹目录中的 ``artifacts/`` 子目录。目录内各文件的字段格式见 :ref:`trajectory-data-format`。
 
+.. note::
+
+   使用 ``--planner claude_code`` 采集轨迹时，需要 ``claude-agent-sdk 0.2.154+`` 和 ``Claude Code 2.1.274+``。
+
 导出训练数据
 ------------
 
 ``rpent-flywheel`` 支持 ``--vla`` 和 ``--vlm`` 两种互斥模式，共用以下输入输出约定：
 
-- ``--input-root`` 可指向包含 ``task.json`` 的单条轨迹目录，也可指向存放多次运行的上级目录；多目录汇总时，用 ``--pattern`` 筛选匹配的运行目录（通配符需加引号，例如 ``--pattern 'run_*'``）：
+- ``--input-root`` 可指向包含 ``task.json`` 的单条轨迹目录、单次运行目录（如 ``/path/to/run``），或存放多次运行的上级目录。多目录汇总时，用 ``--pattern`` 筛选匹配的运行目录（通配符需加引号，例如 ``--pattern 'run_*'``）：
 
   .. code-block:: text
 
@@ -98,7 +101,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
      --pattern 'run_*' \
      --output-dir /path/to/lerobot/combined
 
-命令会递归查找匹配目录中的轨迹，按以下规则筛选后统一导出到 ``/path/to/lerobot/combined/train/``。
+命令会递归查找匹配目录中的轨迹，统一导出到 ``/path/to/lerobot/combined/train/``。
 
 导出 VLA 数据时按以下规则筛选和组织：
 
@@ -123,9 +126,9 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 导出 VLM 样本时按以下规则筛选和整理：
 
 - 轨迹筛选：默认要求任务结果中的 ``environment_success`` 明确为 ``true``；传入 ``--include-unsuccessful`` 后，失败或缺少环境成功判定的轨迹也会纳入导出。
-- 有效性：仅保留已完成的 ``api`` 规划器调用（其他后端记录会被跳过）。每条调用的请求与回复必须完整，且正常结束（未因长度截断、内容过滤或报错中止）。工具参数须为合法 JSON 对象，回复中至少包含可见文本或工具调用之一。
+- 有效性：仅保留已完成的 ``api`` 规划器调用。每条调用的请求与回复必须完整，且正常结束（未因长度截断、内容过滤或报错中止）。工具参数须为合法 JSON 对象，回复中至少包含可见文本或工具调用之一。
 - 样本组织与思考过程过滤：每条样本对应一次模型调用，输入为发给模型的对话历史和可用工具定义，监督目标为单条助手回复。导出器会移除思考过程（thinking），使对话历史和监督目标都只保留可见文本与工具调用。
-- 图像去重：引用到的不同图像按内容哈希各复制一份到 ``images/``，并将 ``samples.jsonl`` 中的图像路径改写为相对路径，使输出目录可独立迁移。若引用的图像文件缺失，导出器会跳过这条调用。
+- 图像去重：引用到的不同图像按内容哈希各复制一份到 ``images/``，并将 ``samples.jsonl`` 中的图像路径改写为相对路径，使输出目录可独立迁移。若引用的图像文件缺失，导出器会排除这条调用。
 
 输出目录结构如下：
 
@@ -136,7 +139,9 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
    ├── images/
    └── report.json
 
-.. dropdown:: ``samples.jsonl`` 主要字段（每行记录一次待监督的模型调用）
+``--vlm`` 支持合并多个机器人的轨迹一起导出；即使没有符合条件的调用，仍会创建空的 ``samples.jsonl`` 和 ``images/`` 目录。
+
+.. dropdown:: ``samples.jsonl`` 主要字段
 
    .. list-table::
       :header-rows: 1
@@ -148,13 +153,48 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``turn_id``
         - 本次模型调用在轨迹内的唯一标识（``planner_id``）。
       * - ``messages``
-        - 发给模型的对话历史，按顺序包含 ``system``、``user``、``assistant`` 和 ``tool`` 消息，包含文本、``images/`` 下的图像引用以及历史工具调用。
+        - 发给模型的对话历史，按顺序排列 ``system``、``user``、``assistant`` 和 ``tool`` 消息，内含文本、``images/`` 下的图像引用以及历史工具调用。
       * - ``tools``
         - 本次调用提供给模型的工具定义列表。
       * - ``target``
         - 用于监督训练的单条 ``assistant`` 回复，包含可见文本或工具调用。
       * - ``metadata``
         - 本次调用的来源元信息，包含 ``backend``\ （``api``）和 ``model``。
+
+   单条样本示例（``samples.jsonl`` 中每条记录占一行）：
+
+   .. code-block:: json
+
+      {
+        "episode_id": "3f8c2a1b4e5d4a6b9c0d1e2f3a4b5c6d",
+        "turn_id": "P1",
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "You control a robot arm."}], "tool_calls": [], "tool_call_id": null},
+          {
+            "role": "user",
+            "content": [
+              {"type": "text", "text": "Put the bowl on the plate."},
+              {"type": "image", "path": "images/<sha256>.png", "media_type": "image/png"}
+            ],
+            "tool_calls": [],
+            "tool_call_id": null
+          }
+        ],
+        "tools": [
+          {
+            "name": "pi0_pick",
+            "description": "Execute a VLA subtask instruction.",
+            "input_schema": {"type": "object", "properties": {"prompt": {"type": "string"}}, "required": ["prompt"]}
+          }
+        ],
+        "target": {
+          "role": "assistant",
+          "content": [{"type": "text", "text": "Picking up the bowl."}],
+          "tool_calls": [{"id": "call_1", "name": "pi0_pick", "arguments": {"prompt": "pick up the bowl"}}],
+          "tool_call_id": null
+        },
+        "metadata": {"backend": "api", "model": {"provider": "anthropic", "name": "claude-opus-4-8"}}
+      }
 
 .. dropdown:: ``report.json`` 汇总字段与排除原因（``--vlm``）
 
@@ -178,7 +218,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``image_count``
         - 去重后复制到 ``images/`` 的图像文件数。
       * - ``skipped_backend_counts``
-        - 选中轨迹中按非 ``api`` 后端名称统计的跳过调用数。
+        - 选中轨迹中跳过的非 ``api`` 后端调用数，按后端名称分别统计。
       * - ``excluded_episode_counts``
         - 未选中轨迹的计数（键为 ``no_confirmed_environment_success``）。
       * - ``excluded_turn_counts``
@@ -206,7 +246,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``invalid_turn``
         - 调用记录结构或内容格式不受支持或损坏。
 
-导出的 ``samples.jsonl`` 和 ``images/`` 可直接接入支持多模态对话与工具调用的 VLM 微调框架。
+导出的 ``samples.jsonl`` 和 ``images/`` 可直接用于 RLinf 的 VLM SFT 流程。
 
 .. _train-with-rlinf:
 
