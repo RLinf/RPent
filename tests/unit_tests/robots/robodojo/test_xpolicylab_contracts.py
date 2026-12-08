@@ -969,7 +969,7 @@ def test_model_clean_stop_after_native_end_and_capture_close_order(
 ):
     from robots.robodojo.xpolicylab import model as model_mod
     from rpent.planner.base import PlannerResult
-    from rpent.session import planner_capture
+    from rpent.session import EnvState, planner_capture
 
     events = []
 
@@ -984,13 +984,24 @@ def test_model_clean_stop_after_native_end_and_capture_close_order(
             events.append("env.close")
 
     class FakeToolkit:
-        state = SimpleNamespace()
+        state = EnvState(tmp_path)
+
+        def list_tools(self):
+            return ()
 
         def close(self):
             events.append("toolkit.close")
 
     def fake_build_session(*, config, episode, output, env, cancellation):
+        (output / "system_prompt.txt").write_text("Use the RoboDojo tools.")
+        toolkit = FakeToolkit()
+
         def solve():
+            task = toolkit.state.get_task()
+            assert task.instruction == "stack the bowls"
+            assert task.config.data["system_prompt"] == "Use the RoboDojo tools."
+            assert task.config.data["tools"] == []
+            events.append("solve")
             model.bridge.terminated = True
             return PlannerResult(
                 finish_result=None,
@@ -998,20 +1009,13 @@ def test_model_clean_stop_after_native_end_and_capture_close_order(
                 stats={"turns": 1},
             )
 
-        return FakeToolkit(), solve
+        return toolkit, solve
 
     monkeypatch.setattr(
         model_mod, "MotionPlanner", lambda _root: SimpleNamespace(plan_arm_path=None)
     )
     monkeypatch.setattr(model_mod, "RoboDojoEnvClient", FakeEnvClient)
     monkeypatch.setattr(model_mod, "build_xpolicylab_session", fake_build_session)
-    monkeypatch.setattr(
-        planner_capture,
-        "start_planner_task",
-        lambda state, *, instruction, config: (
-            events.append("capture.start") or {"handle": 1}
-        ),
-    )
     monkeypatch.setattr(
         planner_capture,
         "end_planner_task",
@@ -1048,7 +1052,7 @@ def test_model_clean_stop_after_native_end_and_capture_close_order(
     assert model.report["status"] == "completed"
     assert model.report["history_steps"] == 3
     assert model.report["inference_count"] == 1
-    assert events == ["capture.start", "toolkit.close", "env.close", "capture.end"]
+    assert events == ["solve", "toolkit.close", "env.close", "capture.end"]
 
 
 def test_run_batch_checks_runtime_before_creating_output_dir(tmp_path, monkeypatch):

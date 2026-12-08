@@ -162,6 +162,8 @@ class Model:
                 capture = start_planner_task(
                     toolkit.state,
                     instruction=instruction,
+                    system_prompt=(self.output / "system_prompt.txt").read_text(),
+                    tools=toolkit.list_tools(),
                     config={
                         **self.context,
                         "planner": self.cfg["planner"],

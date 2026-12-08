@@ -170,8 +170,6 @@ VPP2’s default ``auto`` mode keeps some weights in CPU memory on GPUs below 60
 
    Add ``--am-endpoint socket://127.0.0.1:9201`` to the task command.
 
-.. _awomo05-backend:
-
 Awomo05 Backend (Optional)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
