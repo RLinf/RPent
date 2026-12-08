@@ -97,3 +97,35 @@ def test_flywheel_entry_reports_a_missing_component(
 
     assert flywheel_cli.main() == 1
     assert "component 'tool-flywheel' requires" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("mode_args", "missing_module"),
+    [
+        ([], "lerobot"),
+        (["--vla"], "lerobot"),
+    ],
+)
+def test_flywheel_entry_reports_missing_mode_dependency(
+    mode_args: list[str],
+    missing_module: str,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    monkeypatch.setitem(sys.modules, missing_module, None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent-flywheel",
+            *mode_args,
+            "--input-root",
+            str(tmp_path / "in"),
+            "--output-dir",
+            str(tmp_path / "out"),
+        ],
+    )
+
+    assert flywheel_cli.main() == 1
+    assert f"component 'tool-flywheel' requires {missing_module!r}" in caplog.text
