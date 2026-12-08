@@ -161,6 +161,10 @@ passes dependency checks, and can import every installed component:
    custom CUDA PyTorch wheel) and both ``uv pip check`` and all component
    probes succeed, ``doctor`` reports a ``warn`` line instead of failing.
 
+   In CI or scripts that run ``rpent-install doctor`` right after ``install``,
+   pass ``--no-probe`` to ``install`` to skip redundant post-install component
+   import probes.
+
 .. dropdown:: Migrating from Legacy ``pyproject.toml`` Extras
 
    Per-robot ``pyproject.toml`` extras (``uv pip install -e ".[...]"``) are
