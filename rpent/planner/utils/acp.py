@@ -33,7 +33,11 @@ from rpent.dashboard.events import (
     TranscriptEvent,
     UsageEvent,
 )
-from rpent.dashboard.interaction import DashboardInteractionPort, DashboardMessage
+from rpent.dashboard.interaction import (
+    DashboardInteractionPort,
+    DashboardMessage,
+    MessageSubmissionRejected,
+)
 from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner.base import REASONING_EFFORTS, Planner, PlannerResult
 from rpent.planner.utils.agent_runtime import AgentArtifacts, short_json
@@ -381,9 +385,11 @@ class AcpSession:
 
     async def submit(self, message: DashboardMessage) -> int:
         if self._closing or self._session_id is None:
-            raise RuntimeError("ACP conversation is closed")
+            raise MessageSubmissionRejected("ACP conversation is closed")
         if not self._done.is_set():
-            raise RuntimeError("Cannot submit while an ACP prompt is active")
+            raise MessageSubmissionRejected(
+                "Cannot submit while an ACP prompt is active"
+            )
         self._done = asyncio.Event()
         self.stop_reason = None
         self._emit({"type": "acp_prompt"})

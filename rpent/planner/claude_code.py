@@ -40,7 +40,11 @@ from rpent.dashboard.events import (
     TranscriptEvent,
     UsageEvent,
 )
-from rpent.dashboard.interaction import DashboardInteractionPort, DashboardMessage
+from rpent.dashboard.interaction import (
+    DashboardInteractionPort,
+    DashboardMessage,
+    MessageSubmissionRejected,
+)
 from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner.base import (
     REASONING_EFFORTS,
@@ -422,7 +426,9 @@ class _ClaudeSessionDriver:
     async def query(self, text: str) -> None:
         """Submit one user turn after the previous turn has drained."""
         if not self._turn_done.is_set():
-            raise RuntimeError("Cannot submit while a Claude turn is active")
+            raise MessageSubmissionRejected(
+                "Cannot submit while a Claude turn is active"
+            )
         self._turn_done.clear()
         self._recorder.stop_reason = None
         try:

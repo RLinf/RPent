@@ -27,7 +27,11 @@ from typing import Any
 
 from rpent.cli.tui import next_user_line
 from rpent.dashboard.events import DashboardEventSink, TranscriptEvent
-from rpent.dashboard.interaction import DashboardInteractionPort, DashboardMessage
+from rpent.dashboard.interaction import (
+    DashboardInteractionPort,
+    DashboardMessage,
+    MessageConsumption,
+)
 from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner.base import cancel_and_wait
 from rpent.planner.utils.agent_runtime import AgentArtifacts, write_jsonl
@@ -55,6 +59,25 @@ class TerminalInteraction:
         self.interaction_version = 0
         self.task_replacement_requested = False
         self._interrupt_requested = False
+
+    @property
+    def cancellation_requested(self) -> bool:
+        return (
+            self.task_replacement_requested
+            or self._interrupt_requested
+            or self.planner_activity == "ended"
+        )
+
+    def configure_planner_control(
+        self, *, refresh_manual_observations: bool, withdraw_queued: bool
+    ) -> None:
+        """Terminal input has no manual observation or withdrawal controls."""
+
+    def claim_message_withdrawals(self) -> list[str]:
+        return []
+
+    def complete_message_withdrawal(self, message_id: str, *, withdrawn: bool) -> None:
+        """The terminal never requests queued message withdrawal."""
 
     def _changed(self) -> None:
         with self._condition:
@@ -116,20 +139,32 @@ class TerminalInteraction:
         message.status = "sending"
         return message
 
-    def mark_message_sent(self, message_id: str) -> DashboardMessage:
-        message = self._messages[message_id]
-        message.status = "sent"
-        return message
+    def reconcile_consumed_message(
+        self, message_id: str, *, turn_active: bool = True
+    ) -> MessageConsumption | None:
+        message = self._messages.get(message_id)
+        if message is None or (receipt := message.confirm_consumption()) is None:
+            return None
+        if self.planner_activity not in {"busy", "ended"} and turn_active:
+            self.set_planner_activity("busy")
+        return receipt
 
-    def mark_message_failed(self, message_id: str, error: str) -> DashboardMessage:
+    def mark_message_failed(
+        self, message_id: str, error: str, *, delivery_unknown: bool = False
+    ) -> DashboardMessage:
         message = self._messages[message_id]
-        message.status, message.error = "failed", error
-        logger.error("Message was not sent: %s", error)
+        if message.status not in {"failed", "sent", "unsent", "withdrawn"}:
+            message.status, message.error = "failed", error
+            logger.error("%s", error)
+        if delivery_unknown and message.status != "withdrawn":
+            self.seal_interaction()
         return message
 
     def mark_message_unsent(self, message_id: str) -> DashboardMessage:
         message = self._messages[message_id]
-        message.status = "unsent"
+        if message.status in {"failed", "sent", "unsent", "withdrawn"}:
+            return message
+        message.status, message.error = "unsent", None
         return message
 
     def claim_interrupt_request(self) -> bool:

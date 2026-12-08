@@ -29,6 +29,7 @@ from openai_codex import JsonRpcError, TransportClosedError
 import rpent.planner.codex as codex_module
 import rpent.planner.utils.agent_session as interactive_module
 from rpent.dashboard.events import TranscriptEvent, UsageEvent
+from rpent.dashboard.interaction import DashboardMessage, MessageSubmissionRejected
 from rpent.dashboard.state import DashboardState
 from rpent.planner.base import exploration_handoff
 from rpent.planner.codex import (
@@ -1022,6 +1023,35 @@ def test_no_active_rpc_without_a_terminal_fails_task_replacement(
     interrupt.assert_awaited_once()
     assert len(FakeCodex.instances[0].thread.turn_prompts) == 1
     assert FakeCodex.instances[0].closed and FakeMcpServer.instances[0].stopped
+
+
+@pytest.mark.parametrize(
+    "rejection",
+    [
+        codex_module.openai_codex.InvalidParamsError(
+            -32602, "invalid test-key-not-for-logs"
+        ),
+        codex_module.openai_codex.InvalidRequestError(-32600, "invalid request"),
+        codex_module.openai_codex.MethodNotFoundError(-32601, "unknown method"),
+    ],
+)
+def test_codex_reports_a_confirmed_turn_start_rejection(rejection, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-for-logs")
+    session = codex_module._CodexSession(
+        config=None,
+        thread_options={},
+        turn_options={},
+        recorder=Mock(),
+        emit_event=Mock(),
+        control=None,
+    )
+    session._thread = Mock(turn=AsyncMock(side_effect=rejection))
+    with pytest.raises(MessageSubmissionRejected) as error:
+        asyncio.run(
+            session.submit(DashboardMessage("input", "check the cup", "sending"))
+        )
+    assert "test-key-not-for-logs" not in str(error.value)
+    assert session._turn is None
 
 
 async def _start_fake_turn(stream, interrupt, emit_event):

@@ -24,6 +24,8 @@ from rpent.dashboard.interaction import (
     DashboardMessage,
     DashboardMessageConflictError,
     InteractionUnavailableError,
+    MessageConsumption,
+    MessageSubmissionRejected,
     UnknownDashboardMessageError,
 )
 from rpent.dashboard.planner_control import PlannerInteractionControl
@@ -94,6 +96,25 @@ class FakeInteraction:
         self.version += 1
         return replace(message)
 
+    @property
+    def cancellation_requested(self) -> bool:
+        return (
+            self.replacement_requested
+            or self.interrupt_requested
+            or self.activity == "ended"
+        )
+
+    def configure_planner_control(
+        self, *, refresh_manual_observations: bool, withdraw_queued: bool
+    ) -> None:
+        pass
+
+    def claim_message_withdrawals(self) -> list[str]:
+        return []
+
+    def complete_message_withdrawal(self, message_id: str, *, withdrawn: bool) -> None:
+        pass
+
     def claim_next_pending_message(self) -> DashboardMessage | None:
         if self.interrupt_requested or self.replacement_requested:
             return None
@@ -104,18 +125,26 @@ class FakeInteraction:
                 return replace(message)
         return None
 
-    def mark_message_sent(self, message_id: str) -> DashboardMessage:
-        return self._transition(message_id, "sent")
-
     def mark_message_failed(
-        self,
-        message_id: str,
-        error: str,
+        self, message_id: str, error: str, *, delivery_unknown: bool = False
     ) -> DashboardMessage:
-        return self._transition(message_id, "failed", error)
+        message = self._transition(message_id, "failed", error)
+        if delivery_unknown:
+            self.seal_interaction()
+        return message
 
     def mark_message_unsent(self, message_id: str) -> DashboardMessage:
         return self._transition(message_id, "unsent")
+
+    def reconcile_consumed_message(
+        self, message_id: str, *, turn_active: bool = True
+    ) -> MessageConsumption | None:
+        message = next((m for m in self.messages if m.message_id == message_id), None)
+        if message is None or (receipt := message.confirm_consumption()) is None:
+            return None
+        if self.activity != "ended" and turn_active:
+            self.activity = "busy"
+        return receipt
 
     def _transition(
         self,
@@ -226,6 +255,102 @@ def make_control(
     )
 
 
+def test_terminal_consumption_is_confirmed_once_despite_late_delivery_errors():
+    import queue
+
+    from rpent.planner.utils.agent_session import TerminalInteraction
+
+    lines = queue.Queue()
+    terminal = TerminalInteraction(lines)
+    shown = []
+    control = PlannerInteractionControl(
+        interaction=terminal,
+        cancel_active_and_wait=lambda: None,
+        resume_calls=lambda: None,
+        emit_user=shown.append,
+        emit_initial_user=lambda: None,
+        defer_message_ack=True,
+        queue_until_complete=True,
+        submit_while_busy=True,
+    )
+    queued = []
+
+    class Driver:
+        async def submit(self, message):
+            queued.append(message)
+            if len(queued) == 1:
+                raise OSError("submit acknowledgement lost")
+            return 1
+
+    async def queue_line(text):
+        version = terminal.interaction_version
+        lines.put(text)
+        assert (
+            await asyncio.to_thread(terminal.wait_for_interaction_change, version, 2)
+            > version
+        )
+
+    async def scenario():
+        driver = Driver()
+        await control.start()
+        reader = asyncio.create_task(terminal.read_input())
+        try:
+            await queue_line("inspect the scene")
+            with pytest.raises(RuntimeError, match="submit acknowledgement lost"):
+                await control.complete(driver)
+            (message,) = queued
+            assert terminal.planner_activity == "ended"
+            assert message.status == "failed"
+            original_error = message.error
+            control.message_discarded(message.message_id)
+            terminal.mark_message_failed(message.message_id, "duplicate error")
+            assert message.error == original_error
+            assert shown == []
+            control.message_started(message.message_id, message.text)
+            control.message_started(message.message_id, message.text)
+            assert (message.status, message.error) == ("sent", None)
+            assert terminal.planner_activity == "ended"
+            assert shown == ["inspect the scene"]
+        finally:
+            control.end()
+            await reader
+
+    asyncio.run(scenario())
+
+
+def test_terminal_supports_optional_controller_features():
+    import queue
+
+    from rpent.planner.utils.agent_session import TerminalInteraction
+
+    terminal = TerminalInteraction(queue.Queue())
+    events = []
+    driver = FakeDriver(events)
+
+    async def withdraw(message_id):
+        pytest.fail(f"Unexpected terminal withdrawal for {message_id}")
+
+    async def scenario():
+        control = PlannerInteractionControl(
+            interaction=terminal,
+            cancel_active_and_wait=lambda: None,
+            resume_calls=lambda: None,
+            emit_user=lambda text: None,
+            emit_initial_user=lambda: None,
+            withdraw=withdraw,
+            refresh_manual_observations=True,
+        )
+        await control.start()
+        assert not terminal.cancellation_requested
+        await control.complete(driver)
+        await control._process(driver)
+        assert terminal.planner_activity == "idle"
+        control.end()
+        assert terminal.cancellation_requested
+
+    asyncio.run(scenario())
+
+
 def test_start_and_completion_move_between_busy_and_idle() -> None:
     interaction = FakeInteraction()
     events: list[str] = []
@@ -273,22 +398,30 @@ def test_completion_flushes_pending_messages_and_acknowledges_each() -> None:
     ]
 
 
-def test_failed_submission_is_recorded_and_control_recovers_to_idle() -> None:
+def test_confirmed_rejection_is_recorded_and_the_next_submission_can_run() -> None:
     interaction = FakeInteraction()
     interaction.submit("bad", "cannot send")
     events: list[str] = []
     control = make_control(interaction, events)
-    driver = FakeDriver(events, submit_error=RuntimeError("backend unavailable"))
+    driver = FakeDriver(
+        events, submit_error=MessageSubmissionRejected("backend unavailable")
+    )
 
     async def scenario() -> None:
         await control.start()
         await control.complete(driver)
+        assert interaction.activity == "idle"
+        interaction.submit("next", "send this one")
+        driver.submit_error = None
+        await control._process(driver)
+        assert interaction.activity == "busy"
+        await control.complete(driver)
 
     asyncio.run(scenario())
-
+    assert [message.text for message in driver.submissions] == ["send this one"]
     assert interaction.activity == "idle"
     assert interaction.messages[0].status == "failed"
-    assert interaction.messages[0].error == "RuntimeError: backend unavailable"
+    assert interaction.messages[0].error == "backend unavailable"
     assert "user:cannot send" not in events
 
 
@@ -328,6 +461,21 @@ def test_deferred_ack_emits_only_when_backend_execution_starts() -> None:
 
     assert interaction.messages[0].status == "sent"
     assert events == ["initial-user", "submit:queued for API", "user:queued for API"]
+
+
+def test_late_consumption_ack_cannot_reopen_an_ended_interaction() -> None:
+    interaction = FakeInteraction()
+    interaction.submit("later", "queued before shutdown")
+    interaction.claim_next_pending_message()
+    events: list[str] = []
+    control = make_control(interaction, events, defer_message_ack=True)
+    interaction.seal_interaction()
+    control.message_started("later", "queued before shutdown")
+    control.message_started("later", "duplicate notification")
+    control.message_started("foreign", "obsolete task message")
+    assert interaction.activity == "ended"
+    assert interaction.messages[0].status == "sent"
+    assert events == ["user:queued before shutdown"]
 
 
 def test_interrupt_cancels_toolkit_before_backend_and_then_flushes() -> None:

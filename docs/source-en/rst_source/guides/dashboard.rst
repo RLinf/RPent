@@ -107,9 +107,32 @@ position during a task:
    backend turn. Once it has stopped, RPent automatically sends the first
    queued message and continues in the same conversation.
 
-Esc does not reorder the queue; any earlier queued messages are sent first.
-If interruption fails, no new message is sent until a successful interrupt
-retry. A successful ``finish`` ends the task without sending pending messages.
+Queued messages are sent in order. If the interrupt fails, your message stays
+in the queue. Press Esc in the input box to retry. A successful ``finish`` ends
+the task without sending pending messages.
+
+With Claude Code, Codex, Gemini CLI, and OpenCode, click **Withdraw** beside
+a queued message to cancel it. With ``api``, the Dashboard sends messages
+directly to the planner, even while the planner is busy.
+
+With any Dashboard planner, open the **Primitive controls** panel to operate
+the robot when the planner is idle. If it is busy, withdraw any queued messages so
+interrupting does not send the next one. Then press Esc in the input box
+and wait for the controls to become available.
+
+For example, move the arm, then send "Check the cup's position again."
+The planner receives your instruction together with a record of the move.
+
+If exploration (``--explore``) starts a new planner session before you send
+your next message, RPent sends the new session a record of any manual actions
+the planner has yet to see. See :doc:`memory` for exploration settings.
+
+.. warning::
+
+   The Dashboard shows an error and stops accepting new tasks if it cannot
+   confirm message delivery or the outcome of a robot action, or if task cleanup
+   fails. To restart, press Ctrl+C in the launch terminal and rerun the same
+   command.
 
 ``--dashboard`` cannot be combined with ``--tui`` or
 ``--env-endpoint``. External ``--am-endpoint`` and ``--sam3-endpoint``

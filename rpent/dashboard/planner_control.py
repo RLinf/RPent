@@ -17,10 +17,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
-from rpent.dashboard.interaction import DashboardInteractionPort, PlannerSessionDriver
-from rpent.planner.base import cancel_and_wait
+from rpent.dashboard.interaction import (
+    DashboardInteractionPort,
+    DashboardMessage,
+    MessageSubmissionRejected,
+    PlannerSessionDriver,
+)
+from rpent.planner.base import _wait_for_cleanup, cancel_and_wait
 
 
 class PlannerInteractionControl:
@@ -37,6 +42,8 @@ class PlannerInteractionControl:
         defer_message_ack: bool = False,
         submit_while_busy: bool = False,
         queue_until_complete: bool = False,
+        withdraw: Callable[[str], Awaitable[bool]] | None = None,
+        refresh_manual_observations: bool = False,
     ) -> None:
         self._interaction = interaction
         self._cancel_active_and_wait = cancel_active_and_wait
@@ -47,12 +54,21 @@ class PlannerInteractionControl:
         self._submit_while_busy = submit_while_busy
         self._queue_until_complete = queue_until_complete
         self._submission_paused = False
+        self._withdraw = withdraw
+        self._refresh_manual_observations = refresh_manual_observations
+        self._queued_completions: dict[str, int] = {}
         self._lock = asyncio.Lock()
         self._outstanding_completions = 0
+        self._submitting_id: str | None = None
         self._interrupting = False
 
     async def start(self) -> None:
         """Open input after the initial backend submission succeeds."""
+        if self._withdraw or self._refresh_manual_observations:
+            self._interaction.configure_planner_control(
+                refresh_manual_observations=self._refresh_manual_observations,
+                withdraw_queued=self._withdraw is not None,
+            )
         self._outstanding_completions = 1
         self._interaction.set_planner_activity(
             "busy",
@@ -81,11 +97,13 @@ class PlannerInteractionControl:
             if self._interaction.planner_activity == "ended":
                 return
             self._outstanding_completions = max(0, self._outstanding_completions - 1)
-            self._interaction.set_planner_activity(
+            activity = (
                 "busy"
                 if self._outstanding_completions or self._submission_paused
                 else "idle"
             )
+            if self._interaction.planner_activity != activity:
+                self._interaction.set_planner_activity(activity)
             await self._flush(driver)
             if not self._outstanding_completions and not self._submission_paused:
                 continuation = getattr(self._interaction, "continue_exploration", None)
@@ -99,11 +117,19 @@ class PlannerInteractionControl:
 
     def message_started(self, message_id: str, text: str) -> None:
         """Acknowledge one deferred submission when execution starts."""
-        self._interaction.mark_message_sent(message_id)
-        self._emit_user(text)
+        self._queued_completions.pop(message_id, None)
+        receipt = self._interaction.reconcile_consumed_message(
+            message_id,
+            turn_active=(
+                self._outstanding_completions > 0 or self._submitting_id == message_id
+            ),
+        )
+        if receipt is not None:
+            self._emit_user(receipt.text)
 
     def message_discarded(self, message_id: str) -> None:
         """Restore one deferred submission that never started."""
+        self._queued_completions.pop(message_id, None)
         if self._interaction.planner_activity != "ended":
             self._interaction.mark_message_unsent(message_id)
 
@@ -145,42 +171,107 @@ class PlannerInteractionControl:
                         0, self._outstanding_completions - completed
                     )
                 except Exception as exc:
+                    if self._interaction.planner_activity == "ended":
+                        return
                     if self._queue_until_complete:
                         self._submission_paused = True
                     self._interaction.complete_interrupt(error=_exception_text(exc))
                 else:
                     self._submission_paused = False
-                    self._interaction.complete_interrupt()
                     self._interaction.set_planner_activity(
                         "busy" if self._outstanding_completions else "idle"
                     )
+                    self._interaction.complete_interrupt()
                     await self._flush(driver)
                 return
+            if self._withdraw is not None:
+                for message_id in self._interaction.claim_message_withdrawals():
+                    withdrawn = await self._withdraw(message_id)
+                    self._interaction.complete_message_withdrawal(
+                        message_id, withdrawn=withdrawn
+                    )
+                    if self._interaction.planner_activity == "ended":
+                        return
+                    if withdrawn:
+                        self._outstanding_completions = max(
+                            0,
+                            self._outstanding_completions
+                            - self._queued_completions.pop(message_id, 0),
+                        )
+                        if (
+                            not self._outstanding_completions
+                            and not self._submission_paused
+                        ):
+                            self._interaction.set_planner_activity("idle")
             if self._interaction.planner_activity == "idle" or self._submit_while_busy:
                 await self._flush(driver)
+
+    async def _claim_message(self) -> DashboardMessage | None:
+        if not self._refresh_manual_observations:
+            return self._interaction.claim_next_pending_message()
+        worker = asyncio.create_task(
+            asyncio.to_thread(self._interaction.claim_next_pending_message)
+        )
+        try:
+            while not worker.done():
+                await asyncio.wait((worker,), timeout=0.05)
+                if not worker.done() and self._interaction.cancellation_requested:
+                    await self.cancel_active_toolkit()
+                    break
+            return await asyncio.shield(worker)
+        finally:
+            if not worker.done():
+                try:
+                    await self.cancel_active_toolkit()
+                finally:
+                    await _wait_for_cleanup(worker)
 
     async def _flush(self, driver: PlannerSessionDriver) -> None:
         if self._queue_until_complete and (
             self._outstanding_completions or self._submission_paused
         ):
             return
-        message = self._interaction.claim_next_pending_message()
-        while message is not None and not self._interaction.task_replacement_requested:
+        message = await self._claim_message()
+        while message is not None:
+            if self._interaction.cancellation_requested:
+                self.message_discarded(message.message_id)
+                return
+            if self._withdraw:
+                self._queued_completions[message.message_id] = 0
+            self._submitting_id = message.message_id
             try:
                 added_completions = await driver.submit(message)
             except Exception as exc:
-                self._interaction.mark_message_failed(
-                    message.message_id,
-                    _exception_text(exc),
+                self._queued_completions.pop(message.message_id, None)
+                if self._interaction.planner_activity == "ended":
+                    return
+                rejected = isinstance(exc, MessageSubmissionRejected)
+                reason = (
+                    str(exc)
+                    if rejected
+                    else "RPent could not confirm whether the planner started a turn. This session has stopped."
                 )
+                self._interaction.mark_message_failed(
+                    message.message_id, reason, delivery_unknown=not rejected
+                )
+                if not rejected and self._interaction.planner_activity == "ended":
+                    raise RuntimeError(f"{reason} {_exception_text(exc)}") from exc
             else:
                 if not self._defer_message_ack:
                     self.message_started(message.message_id, message.text)
-                self._outstanding_completions += added_completions
-                self._interaction.set_planner_activity("busy")
-                if self._queue_until_complete and added_completions:
+                if message.message_id in self._queued_completions:
+                    self._queued_completions[message.message_id] = added_completions
+                if self._interaction.planner_activity == "ended":
                     return
-            message = self._interaction.claim_next_pending_message()
+                self._outstanding_completions += added_completions
+                self._interaction.set_planner_activity(
+                    "busy" if self._outstanding_completions else "idle"
+                )
+            finally:
+                self._submitting_id = None
+            if self._queue_until_complete and self._outstanding_completions:
+                return
+            message = await self._claim_message()
 
 
 def _exception_text(exc: BaseException) -> str:

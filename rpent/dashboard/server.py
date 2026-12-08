@@ -85,23 +85,62 @@ class DashboardServer:
         self._static_dir = dashboard_dir / "static"
         self._app = self._build_app()
         self._server: uvicorn.Server | None = None
+        self._thread: threading.Thread | None = None
+        self._lifecycle_lock = threading.RLock()
 
     def start(self) -> str:
         """Launch uvicorn in a daemon thread; return the base URL once serving."""
-        port = self.port or pick_free_port(self.host)
-        config = uvicorn.Config(
-            self._app, host=self.host, port=port, log_level="warning"
-        )
-        self._server = uvicorn.Server(config)
-        threading.Thread(target=self._server.run, daemon=True).start()
+        with self._lifecycle_lock:
+            if self._thread is not None:
+                raise RuntimeError("Dashboard server is already running")
+            if self._state.shutdown_requested:
+                raise RuntimeError("Dashboard Session has shut down")
+            port = self.port or pick_free_port(self.host)
+            config = uvicorn.Config(
+                self._app, host=self.host, port=port, log_level="warning"
+            )
+            server = uvicorn.Server(config)
+            startup_error = None
 
-        t0 = time.time()
-        while not self._server.started and time.time() - t0 < 10:
-            time.sleep(0.05)
-        if not self._server.started:
-            raise RuntimeError(f"dashboard server did not start on {self.host}:{port}")
-        self.port = port
-        return f"http://{self.host}:{port}"
+            def serve():
+                nonlocal startup_error
+                try:
+                    server.run()
+                except (Exception, SystemExit) as exc:
+                    # Uvicorn raises SystemExit when it cannot bind the port.
+                    startup_error = exc
+                    if server.started:
+                        logger.exception("Dashboard server stopped unexpectedly")
+
+            thread = threading.Thread(target=serve, name="dashboard-http", daemon=True)
+            thread.start()
+            self._server, self._thread = server, thread
+            deadline = time.monotonic() + 10
+            while (
+                thread.is_alive() and not server.started and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
+            if not server.started or not thread.is_alive():
+                self.stop()
+                raise RuntimeError(
+                    f"dashboard server did not start on {self.host}:{port}"
+                ) from startup_error
+            self.port = port
+            return f"http://{self.host}:{port}"
+
+    def stop(self, *, timeout_s: float = 5.0) -> None:
+        """End the Session and wait for its HTTP server to finish."""
+        with self._lifecycle_lock:
+            server, thread = self._server, self._thread
+            if server is None or thread is None:
+                return
+            server.should_exit = True
+            if server.started and not self._state.shutdown_requested:
+                self._state.request_shutdown()
+            thread.join(timeout=timeout_s)
+            if thread.is_alive():
+                raise TimeoutError("Dashboard server did not stop before the timeout")
+            self._server = self._thread = None
 
     # -- routes ------------------------------------------------------------
 
@@ -212,9 +251,11 @@ class DashboardServer:
             return JSONResponse({"ok": True})
 
         @app.post("/api/session/interrupt")
-        def api_interrupt() -> JSONResponse:
+        def api_interrupt(payload: dict[str, Any] = Body(default={})) -> JSONResponse:
             try:
-                result = self._state.request_interrupt()
+                result = self._state.request_interrupt(
+                    generation=payload.get("generation")
+                )
             except InteractionUnavailableError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=409)
             if result == "noop":
@@ -269,7 +310,9 @@ class DashboardServer:
                     status_code=422,
                 )
             try:
-                tool_result = self._state.execute_primitive(name, arguments)
+                tool_result = self._state.execute_primitive(
+                    name, arguments, generation=payload.get("generation")
+                )
             except InteractionUnavailableError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=409)
             except PrimitiveArgumentError as exc:
@@ -285,6 +328,10 @@ class DashboardServer:
                 return JSONResponse(
                     {"error": error or "primitive execution failed"},
                     status_code=422,
+                )
+            if tool_result.execution_uncertain:
+                return JSONResponse(
+                    {"error": "Manual action outcome is uncertain."}, status_code=422
                 )
             return JSONResponse({"ok": True})
 
@@ -324,7 +371,7 @@ class DashboardServer:
         def api_stream() -> StreamingResponse:
             async def gen():
                 version = -1
-                while True:
+                while not self._state.shutdown_requested:
                     version, snapshot = await asyncio.to_thread(
                         self._state.wait_for_snapshot,
                         version,
