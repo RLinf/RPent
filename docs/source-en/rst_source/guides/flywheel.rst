@@ -12,7 +12,8 @@ and their results. Environments that support action recording also capture the
 subtask instructions given to the vision-language-action (VLA) model, the actions
 the robot executes, and the corresponding observations.
 
-``rpent-flywheel`` supports three export modes:
+``rpent-flywheel`` supports two training-data modes (``--vla`` and ``--vlm``)
+and the ``tool-cases`` subcommand:
 
 - ``--vla`` (default): Exports executed VLA action segments from confirmed
   successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
@@ -20,8 +21,9 @@ the robot executes, and the corresponding observations.
 - ``--vlm``: Exports recorded ``api`` planner (Pydantic AI) turns to
   ``samples.jsonl`` and a deduplicated ``images/`` directory for VLM
   training. This mode does not yet support ``claude_code`` or ``codex``.
-- ``tool-cases``: Exports tool bad cases and successful samples for replay
-  evaluation with ``rpent-tool-eval`` (see :ref:`flywheel-tool-cases`).
+- ``rpent-flywheel tool-cases`` subcommand: Exports tool bad cases and
+  successful samples for replay evaluation with ``rpent-tool-eval`` (see
+  :ref:`flywheel-tool-cases`).
 
 In controlled evaluations, fine-tuning on exported trajectories improved task
 success (see :ref:`flywheel-sft-results` for full setups and results):
@@ -36,17 +38,17 @@ success (see :ref:`flywheel-sft-results` for full setups and results):
 Installation
 ------------
 
-Environment requirements by export mode:
+Environment requirements by export type:
 
 - ``--vla``: Requires LeRobot and an environment that includes
   ``tool-flywheel`` (such as ``robot-libero`` or the standalone environment
   below).
-- ``--vlm`` and ``tool-cases``: Use only core RPent dependencies and run
-  directly in any RPent environment installed from source.
+- ``--vlm`` and ``rpent-flywheel tool-cases``: Use only core RPent
+  dependencies and run directly in any RPent environment installed from source.
 
 The walkthrough below uses LIBERO-PRO for recording and export. Installing
 ``robot-libero`` from :doc:`../get_started/installation` covers recording and
-all three export modes; follow :doc:`../get_started/quickstart` for simulator
+all export commands; follow :doc:`../get_started/quickstart` for simulator
 assets and :doc:`configure_planner` for API credentials.
 
 To export existing trajectories without installing a simulator, create a
@@ -61,7 +63,7 @@ Record a Trajectory
 -------------------
 
 Trajectory recording is off by default; pass ``--record-trajectory`` to enable
-it. Mode-specific requirements:
+it. Export-specific requirements:
 
 - **VLA training data**: LIBERO, RoboCasa365, RoboTwin, and RoboDojo record
   executed actions and observations only in evaluation mode (the default,
@@ -96,8 +98,8 @@ subdirectory. See :ref:`trajectory-data-format` for the file layout and fields.
 Export Training Data
 --------------------
 
-``rpent-flywheel`` runs in either ``--vla`` or ``--vlm`` mode. Both modes share
-these input and output rules:
+For training data, ``rpent-flywheel`` runs in either ``--vla`` or ``--vlm``
+mode. Both modes share these input and output rules:
 
 - ``--input-root`` accepts a single trajectory directory containing
   ``task.json``, a single run directory (such as ``/path/to/run``), or a parent
@@ -497,9 +499,9 @@ replays the case's *prefix actions*—the executed actions recorded between the
 most recent environment reset and that call—to restore the robot state.
 
 ``rpent-tool-eval`` prints a JSON summary to the terminal and writes the full
-per-case report when ``--output`` is set. The summary reports success rate,
-failure breakdown, position and orientation errors, and prefix replay drift.
-Key fields:
+per-case report when ``--output`` is set. The summary reports tool-level
+arrival success rate, failure breakdown, position and orientation errors, and
+prefix replay drift. Illustrative summary output:
 
 .. code-block:: json
 
@@ -537,6 +539,11 @@ Key fields:
      }
    }
 
+- ``succeeded`` and ``success_rate``: Tool-level arrival counts and rate
+  judged against the robot's ``move_to`` position and orientation tolerances
+  (distinct from end-to-end task completion). After updating ``move_to``,
+  previously exported ``bad_case`` entries can pass during replay evaluation
+  (for example, ``"succeeded": 1`` under ``bad_case`` above).
 - ``replay_before_error_m``: Prefix replay drift in meters before ``move_to``
   starts (expected near 0).
 - ``regression_pass``: Results on the successful calls sampled with
@@ -571,10 +578,10 @@ Key fields:
         --output /path/to/libero_move_to_report.json
 
    Pass ``--env-endpoint`` to reuse an external simulator service only when all
-   cases come from the same trajectory and the robot is not RoboCasa365.
-   Multi-trajectory bundles and RoboCasa365 (which restarts the environment
-   before evaluating each case for determinism) manage local simulator
-   environments automatically.
+   cases come from the same trajectory and the robot is not RoboCasa365. For
+   multi-trajectory bundles and RoboCasa365 (which requires restarting the
+   simulator before each case for determinism), ``rpent-tool-eval`` starts and
+   stops local simulator environments automatically.
 
 .. _trajectory-data-format:
 

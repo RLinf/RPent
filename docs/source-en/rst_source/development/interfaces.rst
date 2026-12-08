@@ -131,7 +131,7 @@ subclasses call ``super().close()`` before saving recordings or releasing resour
 Tool Evaluation
 ---------------
 
-To make a shared tool evaluatable with ``rpent-tool-eval``, add
+To register a shared tool for evaluation with ``rpent-tool-eval``, add
 ``components/tools/<tool>/eval_spec.py`` exposing a ``get_eval_spec()`` factory
 that returns a ``ToolEvalSpec`` (defined in ``rpent/evaluation/tool.py``):
 
@@ -152,18 +152,25 @@ that returns a ``ToolEvalSpec`` (defined in ``rpent/evaluation/tool.py``):
      - Tool identifier matched against ``tool_name`` in replay bundles and CLI
        help text.
    * - ``parse_case``
-     - Converts a ``ReplayCaseRecord`` into your tool's typed case object.
+     - Converts a ``ReplayCaseRecord`` into your tool's case object.
    * - ``create_evaluator``
-     - Factory ``(robot_spec, switch_episode, args) -> ToolEvaluator`` returning
-       a ``ToolEvaluator`` (or ``ReplayToolEvaluator`` for prefix-action replay)
-       that implements ``run_case`` and ``judge_case``.
+     - Factory ``(robot_spec, switch_episode, args) -> ToolEvaluator`` (where
+       ``switch_episode`` starts or switches the per-episode simulator
+       environment) returning a ``ToolEvaluator`` (or ``ReplayToolEvaluator``
+       for prefix-action replay) that implements ``run_case`` and
+       ``judge_case``.
    * - ``validate_robot``
      - Optional check run before spawning simulator environments to reject
        robots missing required ``tool_specs`` or ``replay`` hooks.
    * - ``add_cli_args``
      - Optional hook to register tool-specific flags on ``rpent-tool-eval``.
 
-Reference: ``components/tools/move_to/eval_spec.py``.
+For trajectory case export, ``rpent-flywheel tool-cases`` discovers
+``components/tools/flywheel/<tool>_cases.py`` modules exposing a
+``main(argv, prog=...)`` entry point.
+
+References: ``components/tools/move_to/eval_spec.py`` and
+``components/tools/flywheel/move_to_cases.py``.
 
 Inter-process Communication
 ---------------------------

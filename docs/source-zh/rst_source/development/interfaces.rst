@@ -111,15 +111,17 @@ Planner
    * - ``tool_name``、``description``
      - 工具标识（与回放用例集中的 ``tool_name`` 匹配）及 CLI 帮助说明。
    * - ``parse_case``
-     - 将 ``ReplayCaseRecord`` 解析为该工具的强类型用例对象。
+     - 将 ``ReplayCaseRecord`` 解析为该工具的用例对象。
    * - ``create_evaluator``
-     - 工厂函数 ``(robot_spec, switch_episode, args) -> ToolEvaluator``，返回实现 ``run_case`` 与 ``judge_case`` 的 ``ToolEvaluator``\ （需要前置动作重放时继承 ``ReplayToolEvaluator``）。
+     - 工厂函数 ``(robot_spec, switch_episode, args) -> ToolEvaluator``\ （其中 ``switch_episode`` 按 episode 启动或切换仿真环境），返回实现 ``run_case`` 与 ``judge_case`` 的 ``ToolEvaluator``\ （需要前置动作重放时继承 ``ReplayToolEvaluator``）。
    * - ``validate_robot``
      - 可选，在启动仿真环境前校验机器人是否提供了所需的 ``tool_specs`` 或 ``replay`` 钩子。
    * - ``add_cli_args``
      - 可选，为 ``rpent-tool-eval`` 注册工具专属 CLI 参数。
 
-参考实现：``components/tools/move_to/eval_spec.py``。
+如需支持从轨迹导出回放用例，在 ``components/tools/flywheel/<tool>_cases.py`` 中提供 ``main(argv, prog=...)`` 入口，``rpent-flywheel tool-cases`` 会自动发现并分发。
+
+参考实现：``components/tools/move_to/eval_spec.py`` 与 ``components/tools/flywheel/move_to_cases.py``。
 
 进程间通信
 ----------

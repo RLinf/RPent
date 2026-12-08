@@ -7,11 +7,11 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并将�
 
 使用 ``api``、``claude_code`` 或 ``codex`` 规划器时，开启 ``--record-trajectory`` 可记录视觉语言模型（VLM）的请求、回复、工具调用及其结果。在支持动作采集的环境中，还会记录视觉语言动作模型（VLA）的子任务指令、实际执行的动作及对应的观测。
 
-``rpent-flywheel`` 支持三类导出：
+``rpent-flywheel`` 支持两种训练数据导出模式（``--vla`` 与 ``--vlm``）以及 ``tool-cases`` 子命令：
 
 - ``--vla``\ （默认）：从确认成功的轨迹中导出 VLA 动作片段，保存为 LeRobot 数据集供 RLinf 监督微调（SFT）。
 - ``--vlm``：将 ``api`` 规划器（Pydantic AI）记录的模型调用导出为 ``samples.jsonl`` 与去重后的 ``images/`` 目录，用于 VLM 训练。该功能暂不支持 ``claude_code`` 和 ``codex``。
-- ``tool-cases``：导出工具失败用例与成功样本，交给 ``rpent-tool-eval`` 在仿真环境中复现评测（见 :ref:`flywheel-tool-cases`）。
+- ``rpent-flywheel tool-cases`` 子命令：导出工具失败用例与成功样本，交给 ``rpent-tool-eval`` 在仿真环境中回放评测（见 :ref:`flywheel-tool-cases`）。
 
 在对照评测中，使用导出数据微调后的任务成功率提升如下（完整配置与结果见 :ref:`flywheel-sft-results`）：
 
@@ -23,10 +23,10 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并将�
 安装
 ----
 
-各导出模式的环境要求如下：
+各类导出的环境要求如下：
 
 - ``--vla``：依赖 LeRobot，需在包含 ``tool-flywheel`` 的环境中运行（如 ``robot-libero``，或下方独立安装的导出环境）。
-- ``--vlm`` 与 ``tool-cases``：仅依赖 RPent 核心包，在任意从源码安装的 RPent 环境中都可直接运行。
+- ``--vlm`` 与 ``rpent-flywheel tool-cases``：仅依赖 RPent 核心包，在任意从源码安装的 RPent 环境中都可直接运行。
 
 下文以 LIBERO-PRO 为例演示采集与导出流程。按 :doc:`../get_started/installation` 安装好 ``robot-libero`` 后即可同时运行采集与各类导出；仿真资源下载见 :doc:`../get_started/quickstart`，API 认证配置见 :doc:`configure_planner`。
 
@@ -40,7 +40,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并将�
 采集轨迹
 --------
 
-轨迹采集默认关闭，使用时传入 ``--record-trajectory``。各导出模式的采集要求如下：
+轨迹采集默认关闭，使用时传入 ``--record-trajectory``。各类导出的采集要求如下：
 
 - **VLA 训练数据**：LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仅在默认的评测模式下（不传 ``--explore``）采集实际执行的动作及观测。
 - **VLM 训练数据**：需使用 ``--planner api`` 采集轨迹。
@@ -68,7 +68,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并将�
 导出训练数据
 ------------
 
-``rpent-flywheel`` 支持 ``--vla`` 和 ``--vlm`` 两种互斥模式，共用以下输入输出约定：
+导出训练数据时，``rpent-flywheel`` 支持 ``--vla`` 和 ``--vlm`` 两种互斥模式，共用以下输入输出约定：
 
 - ``--input-root`` 可指向包含 ``task.json`` 的单条轨迹目录、单次运行目录（如 ``/path/to/run``），或存放多次运行的上级目录。多目录汇总时，用 ``--pattern`` 筛选匹配的运行目录（通配符需加引号，例如 ``--pattern 'run_*'``）：
 
@@ -358,9 +358,9 @@ RoboTwin VLM 微调结果
 导出并评测工具用例
 ------------------
 
-本流程基于 ``--record-trajectory`` 采集的轨迹，在 LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仿真环境中直接复现并评测失败的 ``move_to`` 调用，无需重跑规划器或 VLA。
+任务中 ``move_to`` 执行失败时，可从 ``--record-trajectory`` 记录的轨迹导出失败用例，在 LIBERO、RoboCasa365、RoboTwin 或 RoboDojo 仿真环境中直接回放评测，无需重跑规划器或 VLA。
 
-导出环境要求见 :ref:`flywheel-installation`；运行 ``rpent-tool-eval`` 前，先按 :doc:`../simulators/index` 准备好目标机器人的仿真环境和资源。
+导出只需源码安装的 RPent 核心环境（见 :ref:`flywheel-installation`）；后续运行 ``rpent-tool-eval`` 回放评测时，需先按 :doc:`../simulators/index` 准备好目标机器人的仿真环境和资源。
 
 从一个或多个运行目录导出 ``move_to`` 失败用例，按需抽取成功样本：
 
@@ -386,7 +386,7 @@ RoboTwin VLM 微调结果
 
 ``rpent-tool-eval`` 从用例集读取工具名和机器人类型，自动启停本地仿真环境。每条用例执行前，先重放前置动作（最近一次环境重置到本次调用前的动作序列），还原状态后再调用 ``move_to``。
 
-评测结束后会在终端输出汇总 JSON；指定 ``--output`` 时，还会将包含每条用例明细的完整报告写入目标文件。汇总结果包含成功率、失败分布、位置与姿态误差，以及前置动作复现偏差。以下为关键字段示例：
+评测结束后会在终端输出汇总 JSON；指定 ``--output`` 时，还会将包含每条用例明细的完整报告写入目标文件。汇总结果包含工具到达成功率、失败分布、位置与姿态误差，以及前置动作重放偏差。以下为示意输出（数值仅作说明）：
 
 .. code-block:: json
 
@@ -424,14 +424,15 @@ RoboTwin VLM 微调结果
      }
    }
 
-- ``replay_before_error_m``：前置动作复现偏差（单位为米，预期接近 0）。
-- ``regression_pass``：由 ``--good-sample`` 抽取的回归样本结果，与 ``bad_case`` 分别统计。
+- ``succeeded`` 与 ``success_rate``：按目标机器人 ``move_to`` 的位置与姿态误差容限判定的工具级到达数量与成功率（区别于完整任务是否成功）。修改 ``move_to`` 后，原先导出的 ``bad_case`` 用例回放时也可能通过（例如上例 ``bad_case`` 中的 ``"succeeded": 1``）。
+- ``replay_before_error_m``：前置动作重放偏差（单位为米，预期接近 0）。
+- ``regression_pass``：由 ``--good-sample`` 抽取的成功样本结果（用于回归检查），与 ``bad_case`` 分别统计。
 
 .. dropdown:: 用例筛选规则与用例集内容
 
    ``rpent-flywheel tool-cases move_to`` 会把以下几类调用归为失败用例（``bad_case``）：未在误差范围内到达目标（``not_reached``）、运动规划失败（``plan_failed``）、偏航控制时末端姿态处于奇异状态（``degenerate_orientation``），以及调用异常。
 
-   导出程序会跳过已取消或因轨迹结束而中止的调用，也会跳过 ``move_to`` 结果缺少 ``move_status`` 字段的历史轨迹。
+   导出器会跳过已取消或因轨迹结束而中止的调用，也会跳过历史轨迹中缺少 ``move_status`` 字段的 ``move_to`` 调用。
 
    每条用例都会保存场景参数（如任务名和随机种子）与前置动作，用于还原 ``move_to`` 调用前的机械臂状态。
 
@@ -446,7 +447,7 @@ RoboTwin VLM 微调结果
         --no-progress \
         --output /path/to/libero_move_to_report.json
 
-   只有所有用例都来自同一条轨迹且目标不是 RoboCasa365 时，才支持传入 ``--env-endpoint`` 复用外部服务；多轨迹切换和 RoboCasa365（评测每条用例前需重启 env 以保证确定性）均由本地环境自动启停。
+   只有所有用例都来自同一条轨迹且目标不是 RoboCasa365 时，才支持传入 ``--env-endpoint`` 复用外部服务；其他情况（包括跨多条轨迹的用例集，以及每条用例前都需重启仿真环境以保证确定性的 RoboCasa365）均由 ``rpent-tool-eval`` 自动启停本地仿真环境。
 
 .. _trajectory-data-format:
 

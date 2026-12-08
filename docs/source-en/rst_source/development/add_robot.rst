@@ -231,14 +231,14 @@ interactive CLI keeps its earlier user render as the editable default of the
 first prompt. If ``get_toolkit`` reads one of these values, derive it from the
 same runtime source so the prompt and the toolkit describe one tool set.
 
+That's the entire registration step — ``_resolve_robot(name)`` does an
+``importlib.import_module(f"robots.{name}")``, so dropping the package under
+``robots/`` on disk is enough. No central list to update.
+
 If the robot adopts shared tools such as ``tool-move_to``, put their specs
 and adapters in ``robots/<name>/tool_spec.py`` and attach the specs to
 ``RobotSpec.tool_specs`` in ``get_robot_spec`` (see
 :ref:`add-robot-move-to` and ``robots/libero/tool_spec.py``).
-
-That's the entire registration step — ``_resolve_robot(name)`` does an
-``importlib.import_module(f"robots.{name}")``, so dropping the package under
-``robots/`` on disk is enough. No central list to update.
 
 The sections below describe what each referenced module must contain.
 ``_add_cli_args`` / ``_parse_config`` are covered in §4 and the runtime hook
@@ -611,98 +611,109 @@ the robot package.
 Adopt Shared ``move_to`` and Replay Evaluation (Optional)
 ---------------------------------------------------------
 
-To reuse the shared ``move_to`` controller under ``components/tools/move_to/``
-and enable offline case export and replay evaluation via
-``rpent-flywheel tool-cases`` and ``rpent-tool-eval``, wire four pieces inside
-your robot package:
+Skip this section and continue to :ref:`add-robot-testing` if your robot does
+not adopt the shared ``move_to`` controller under ``components/tools/move_to/``
+or offline replay evaluation via ``rpent-flywheel tool-cases`` and
+``rpent-tool-eval``.
 
-1. **Declare component requirements** in ``robots/<name>/component.toml`` by
-   adding ``"tool-move_to"`` to ``requires``.
+.. dropdown:: Wiring shared ``move_to`` and replay evaluation
 
-2. **Define the move spec and motion adapter** in
-   ``robots/<name>/tool_spec.py``. Implement the protocol matching your robot's
-   control mode:
+   To wire the shared ``move_to`` controller and offline replay evaluation,
+   connect four pieces inside your robot package:
 
-   - **Closed-loop servo** (``mode="servo"``): implement
-     ``ServoMotionAdapter`` (``prepare``, ``get_position``,
-     ``get_orientation``, ``is_done``, ``step_towards``, ``check_cancelled``,
-     ``diagnostics``). Reference: ``robots/libero/tool_spec.py`` and
-     ``robots/robocasa/tool_spec.py``.
-   - **Plan and execute** (``mode="planned"``): implement
-     ``PlannedMotionAdapter`` (``get_pose``, ``plan_path``, ``execute_path``,
-     ``check_cancelled``). Reference: ``robots/robotwin/tool_spec.py``.
+   1. **Declare component requirements** in ``robots/<name>/component.toml`` by
+      adding ``"tool-move_to"`` to ``requires``.
 
-   Construct a ``MoveToSpec`` with ``bind_adapter`` pointing to an adapter
-   factory that ``rpent-tool-eval`` can call as ``bind_adapter(env=env)``
-   (live tool calls may pass additional optional keyword arguments such as
-   ``check_cancelled``), and return ``{"move_to": ...}`` from
-   ``get_tool_specs()``:
+   2. **Define the move spec and motion adapter** in
+      ``robots/<name>/tool_spec.py``. Implement the protocol matching your
+      robot's control mode:
 
-   .. code-block:: python
+      - **Closed-loop servo** (``mode="servo"``): implement
+        ``ServoMotionAdapter`` (``prepare``, ``get_position``,
+        ``get_orientation``, ``is_done``, ``step_towards``,
+        ``check_cancelled``, ``diagnostics``). Reference:
+        ``robots/libero/tool_spec.py`` and ``robots/robocasa/tool_spec.py``.
+      - **Plan and execute** (``mode="planned"``): implement
+        ``PlannedMotionAdapter`` (``get_pose``, ``plan_path``,
+        ``execute_path``, ``check_cancelled``). Reference:
+        ``robots/robotwin/tool_spec.py``.
 
-      # Illustrative skeleton for robots/myrobot/tool_spec.py
-      from components.tools.move_to import MoveToSpec
+      Construct a ``MoveToSpec`` with ``bind_adapter`` pointing to an adapter
+      factory that ``rpent-tool-eval`` can call as ``bind_adapter(env=env)``
+      (live tool calls may pass additional optional keyword arguments such as
+      ``check_cancelled``), and return ``{"move_to": ...}`` from
+      ``get_tool_specs()``:
 
-      MYROBOT_MOVE_TO_SPEC = MoveToSpec(
-          mode="servo",
-          frame_id="world",
-          quat_order="xyzw",
-          orientation_mode="yaw",
-          bind_adapter=MyRobotServoAdapter,
-      )
+      .. code-block:: python
 
-      def get_tool_specs() -> dict[str, object]:
-          return {"move_to": MYROBOT_MOVE_TO_SPEC}
+         # Illustrative skeleton for robots/myrobot/tool_spec.py
+         from components.tools.move_to import MoveToSpec
 
-3. **Wire the tool handler** in ``robots/<name>/tools.py`` or ``toolkit.py``
-   (reference: ``robots/libero/tools.py``). Inside the ``move_to`` tool method,
-   import ``MoveRequest`` and ``run_move_to`` from ``components.tools.move_to``,
-   call ``spec.bind_adapter(env=...)``, and run
-   ``run_move_to(spec, adapter, request)`` to obtain a ``MoveOutcome``. Return
-   ``"reached": outcome.reached`` and ``"move_status": outcome.status`` in
-   ``ToolResult.data`` so ``rpent-flywheel tool-cases`` can classify each
-   recorded call (calls missing ``move_status`` are skipped during export).
+         MYROBOT_MOVE_TO_SPEC = MoveToSpec(
+             mode="servo",
+             frame_id="world",
+             quat_order="xyzw",
+             orientation_mode="yaw",
+             bind_adapter=MyRobotServoAdapter,
+         )
 
-4. **Attach specs and replay hooks** in ``robots/<name>/robot_spec.py``. Import
-   ``get_tool_specs`` lazily inside ``get_robot_spec()`` so package import
-   stays lightweight, and populate ``ReplaySpec`` if the robot supports
-   trajectory replay evaluation (reference: ``robots/libero/robot_spec.py``):
+         def get_tool_specs() -> dict[str, object]:
+             return {"move_to": MYROBOT_MOVE_TO_SPEC}
 
-   .. code-block:: python
+   3. **Wire the tool handler** in ``robots/<name>/tools.py`` or
+      ``toolkit.py`` (reference: ``robots/libero/tools.py``). Inside the
+      ``move_to`` tool method, import ``MoveRequest`` and ``run_move_to`` from
+      ``components.tools.move_to``, call ``spec.bind_adapter(env=...)``, and
+      run ``run_move_to(spec, adapter, request)`` to obtain a ``MoveOutcome``.
+      Return ``"reached": outcome.reached`` and
+      ``"move_status": outcome.status`` in ``ToolResult.data`` so
+      ``rpent-flywheel tool-cases`` can classify each recorded call (calls
+      missing ``move_status`` are skipped during export).
 
-      # Inside get_robot_spec() in robots/myrobot/robot_spec.py
-      from robots.myrobot.tool_spec import get_tool_specs
-      from rpent.robots.robot_spec import ReplaySpec
+   4. **Attach specs and replay hooks** in ``robots/<name>/robot_spec.py``.
+      Import ``get_tool_specs`` lazily inside ``get_robot_spec()`` so package
+      import stays lightweight, and populate ``ReplaySpec`` if the robot
+      supports trajectory replay evaluation (reference:
+      ``robots/libero/robot_spec.py``):
 
-      return RobotSpec(
-          ...,
-          tool_specs=get_tool_specs(),
-          replay=ReplaySpec(
-              replay_actions=replay_myrobot_actions,
-              scene_arg_keys=("suite", "task", "seed"),
-              obs_eef_xyz_path=("states",),
-              respawn_env_per_case=False,
-          ),
-      )
+      .. code-block:: python
 
-   - ``replay_actions(env, actions)``: replays a sequence of decoded
-     ``{"format": ..., "data": ...}`` action records onto ``env`` and returns
-     ``None``.
-   - ``scene_arg_keys``: parsed ``argparse`` attribute names (underscores, no
-     leading ``--``) copied from recorded runs to reconstruct the same scene.
-   - ``obs_eef_xyz_path``: optional key path into recorded observations whose
-     leading 3 floats give the pre-call end-effector ``[x, y, z]`` (``{arm}``
-     expands from the recorded call's ``arm`` argument) for computing
-     ``replay_before_error_m``.
-   - ``respawn_env_per_case``: set to ``True`` when repeated ``env.reset()``
-     cannot restore the same initial state (as in RoboCasa365), so the
-     evaluator spawns a fresh environment process before each case.
+         # Inside get_robot_spec() in robots/myrobot/robot_spec.py
+         from robots.myrobot.tool_spec import get_tool_specs
+         from rpent.robots.robot_spec import ReplaySpec
 
-Verify the contract with offline unit tests under
-``tests/unit_tests/robots/<name>/`` covering ``MoveToSpec``, ``bind_adapter``,
-and ``replay_actions``. To verify end-to-end replay, record a trajectory with
-``--record-trajectory`` and run ``rpent-flywheel tool-cases move_to`` followed
-by ``rpent-tool-eval`` (see :ref:`flywheel-tool-cases`).
+         return RobotSpec(
+             ...,
+             tool_specs=get_tool_specs(),
+             replay=ReplaySpec(
+                 replay_actions=replay_myrobot_actions,
+                 scene_arg_keys=("suite", "task", "seed"),
+                 obs_eef_xyz_path=("states",),
+                 respawn_env_per_case=False,
+             ),
+         )
+
+      - ``replay_actions(env, actions)``: replays a sequence of decoded
+        ``{"format": ..., "data": ...}`` action records onto ``env`` and
+        returns ``None``.
+      - ``scene_arg_keys``: parsed ``argparse`` attribute names (underscores,
+        no leading ``--``) copied from recorded runs to reconstruct the same
+        scene.
+      - ``obs_eef_xyz_path``: optional key path into recorded observations
+        whose leading 3 floats give the pre-call end-effector ``[x, y, z]``
+        (``{arm}`` expands from the recorded call's ``arm`` argument) for
+        computing ``replay_before_error_m``.
+      - ``respawn_env_per_case``: set to ``True`` when repeated
+        ``env.reset()`` cannot restore the same initial state (as in
+        RoboCasa365), so the evaluator spawns a fresh environment process
+        before each case.
+
+   Verify the contract with offline unit tests under
+   ``tests/unit_tests/robots/<name>/`` covering ``MoveToSpec``,
+   ``bind_adapter``, and ``replay_actions``. To verify end-to-end replay,
+   record a trajectory with ``--record-trajectory`` and run
+   ``rpent-flywheel tool-cases move_to`` followed by ``rpent-tool-eval`` (see
+   :ref:`flywheel-tool-cases`).
 
 .. _add-robot-testing:
 
