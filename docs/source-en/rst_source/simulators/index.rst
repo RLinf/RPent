@@ -22,5 +22,7 @@ Choose a platform for installation and usage instructions.
      - Dual-arm ARX-X5 manipulation in Isaac Sim, with VPP2 and Awomo05 policies.
    * - :doc:`robolab`
      - DROID manipulation tasks with Isaac Lab and Pi0.5.
+   * - :doc:`vlabench`
+     - Franka tabletop manipulation with VLABench; planner-driven pose and gripper tools.
    * - :doc:`efe`
      - EFE robot task benchmark; runs through Harbor and spans task simulators.

@@ -1,0 +1,9 @@
+schema = 2
+name = "robot-vlabench"
+probe = "robots.vlabench"
+planner = true
+# The simulator pins the interpreter: VLABench runs on Python 3.10.
+python = ">=3.10,<3.11"
+requires = ["sim-vlabench", "tool-rgbd"]
+
+dependencies = []
