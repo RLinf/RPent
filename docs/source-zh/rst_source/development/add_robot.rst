@@ -173,7 +173,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
 
 ``prepare_prompt_vars`` 是可选钩子：在 ``init_runtime`` 连接任务后细化 Prompt 变量，例如列出服务实际注册的工具。返回的映射会合并到 ``RunConfig.prompt_vars``，供用户 Prompt 与系统 Prompt 渲染；交互式 CLI 的首条消息仍采用合并前的结果作为可编辑默认值。若 ``get_toolkit`` 也需要这些运行时信息，应让它和 Prompt 根据同一份信息生成工具列表，确保 Prompt 列出的工具与 Toolkit 实际注册的工具一致。
 
-若机器人接入 ``tool-move_to`` 等共享工具，可将对应规格与适配器放在 ``robots/<name>/tool_spec.py``，并在 ``get_robot_spec`` 中挂载到 ``RobotSpec.tool_specs``\ （参考 ``robots/libero/tool_spec.py`` 与 :doc:`interfaces`）。
+若机器人接入 ``tool-move_to`` 等共享工具，把规格与适配器放在 ``robots/<name>/tool_spec.py``，并在 ``get_robot_spec`` 中将规格挂载到 ``RobotSpec.tool_specs``\ （见 :ref:`add-robot-move-to` 和 ``robots/libero/tool_spec.py``）。
 
 下文依次说明这些模块需要实现的内容。``_add_cli_args`` 和 ``_parse_config`` 见第 4 节，runtime 钩子见第 5 节。
 
@@ -416,6 +416,65 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
        )
 
 用 ``RobotSpec(..., finalize_run=_finalize_run)`` 注册回调。评测清单、机器人专用字段和汇总逻辑都放在机器人的包里。
+
+.. _add-robot-move-to:
+
+接入共享 ``move_to`` 与回放评测（可选）
+---------------------------------------
+
+要复用 ``components/tools/move_to/`` 中的共享 ``move_to`` 控制器，并用 ``rpent-flywheel tool-cases`` 导出用例、用 ``rpent-tool-eval`` 回放评测，在机器人包中完成以下四步：
+
+1. **声明组件依赖**：在 ``robots/<name>/component.toml`` 的 ``requires`` 中加入 ``"tool-move_to"``\ （若需在同一环境中导出用例，一并加入 ``"tool-flywheel"``）。
+
+2. **定义规格与运动适配器**：在 ``robots/<name>/tool_spec.py`` 中，按机器人的控制模式二选一实现适配器协议：
+
+   - **闭环伺服**\ （``mode="servo"``）：实现 ``ServoMotionAdapter``\ （``prepare``、``get_position``、``get_orientation``、``is_done``、``step_towards``、``check_cancelled``、``diagnostics``），参考 ``robots/libero/tool_spec.py`` 与 ``robots/robocasa/tool_spec.py``。
+   - **规划执行**\ （``mode="planned"``）：实现 ``PlannedMotionAdapter``\ （``get_pose``、``plan_path``、``execute_path``、``check_cancelled``），参考 ``robots/robotwin/tool_spec.py``。
+
+   构造 ``MoveToSpec``，将 ``bind_adapter`` 指向 ``rpent-tool-eval`` 可按 ``bind_adapter(env=env)`` 调用的适配器工厂（在线工具调用可额外传入 ``check_cancelled`` 等可选关键字参数），并由 ``get_tool_specs()`` 返回 ``{"move_to": ...}``：
+
+   .. code-block:: python
+
+      # robots/myrobot/tool_spec.py 示意骨架
+      from components.tools.move_to import MoveToSpec
+
+      MYROBOT_MOVE_TO_SPEC = MoveToSpec(
+          mode="servo",
+          frame_id="world",
+          quat_order="xyzw",
+          orientation_mode="yaw",
+          bind_adapter=MyRobotServoAdapter,
+      )
+
+      def get_tool_specs() -> dict[str, object]:
+          return {"move_to": MYROBOT_MOVE_TO_SPEC}
+
+3. **在工具层接入控制器**：在 ``robots/<name>/tools.py`` 或 ``toolkit.py`` 的 ``move_to`` 工具方法中（参考 ``robots/libero/tools.py``），从 ``components.tools.move_to`` 导入 ``MoveRequest`` 与 ``run_move_to``，调用 ``spec.bind_adapter(env=...)`` 绑定环境后执行 ``run_move_to(spec, adapter, request)`` 获取 ``MoveOutcome``。返回的 ``ToolResult.data`` 需包含 ``"reached": outcome.reached`` 和 ``"move_status": outcome.status``，供 ``rpent-flywheel tool-cases`` 对调用分类（缺少 ``move_status`` 的记录会在导出时跳过）。
+
+4. **在机器人规格上挂载配置**：在 ``robots/<name>/robot_spec.py`` 的 ``get_robot_spec()`` 内惰性导入 ``get_tool_specs``\ （保持包顶层导入轻量），支持回放评测时再配置 ``ReplaySpec``\ （参考 ``robots/libero/robot_spec.py``）：
+
+   .. code-block:: python
+
+      # robots/myrobot/robot_spec.py 的 get_robot_spec() 内
+      from robots.myrobot.tool_spec import get_tool_specs
+
+      return RobotSpec(
+          ...,
+          tool_specs=get_tool_specs(),
+          replay=ReplaySpec(
+              replay_actions=replay_myrobot_actions,
+              scene_arg_keys=("suite", "task", "seed"),
+              obs_eef_xyz_path=("states",),
+              respawn_env_per_case=False,
+          ),
+      )
+
+   - ``replay_actions(env, actions)``：将解码后的 ``{"format": ..., "data": ...}`` 动作记录序列重放到 ``env``，返回 ``None``。
+   - ``scene_arg_keys``：``argparse`` 解析后的参数属性名（下划线形式，不带前导 ``--``），用于从历史运行参数中重建同一场景。
+   - ``obs_eef_xyz_path``：可选，从记录的观测中取值、以前 3 个浮点数表示调用前末端 ``[x, y, z]`` 的键路径（``{arm}`` 会按调用记录的 ``arm`` 参数展开），用于计算 ``replay_before_error_m``。
+   - ``respawn_env_per_case``：若重复调用 ``env.reset()`` 无法还原同一初始状态（如 RoboCasa365），设为 ``True``，让评测器在每条用例前重启仿真环境进程。
+
+在 ``tests/unit_tests/robots/<name>/`` 中补充离线单元测试，覆盖 ``MoveToSpec``、``bind_adapter`` 和 ``replay_actions``。端到端验证时，先使用 ``--record-trajectory`` 采集轨迹，再依次运行 ``rpent-flywheel tool-cases move_to`` 与 ``rpent-tool-eval``\ （见 :ref:`flywheel-tool-cases`）。
 
 .. _add-robot-testing:
 

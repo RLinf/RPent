@@ -42,14 +42,16 @@
    * - ``init_runtime``
      - 启动或连接全部 runtime components，或只处理指定名称的子集，并构造对应的
        ``runtime_kwargs``。普通 CLI 传 ``None``；Dashboard 从 spec 得到显式声明的 shared 和 unique 子集后分别传入。``DashboardEventSink`` 用于上报运行时状态。
+   * - ``tool_specs``
+     - 可选的共享工具规格映射，按工具名索引（如 ``{"move_to": MoveToSpec(...)}``），通常由 ``robots/<robot>/tool_spec.py`` 提供。
+   * - ``replay``
+     - 可选的 ``ReplaySpec``，用于轨迹回放与场景还原（``replay_actions``、``scene_arg_keys``、``obs_eef_xyz_path``、``respawn_env_per_case``），供 ``rpent-flywheel tool-cases`` 与 ``rpent-tool-eval`` 使用。
 
 ``get_toolkit`` 一般只需把 ``runtime_kwargs`` 传给机器人子类； ``dashboard_events`` 和 ``config`` 由当前 runner 传入。启用记忆时，需要构造一个
 :class:`~rpent.memory.MemoryManager`（root 取自
 ``config.prompt_vars["memory_dir"]``，未设置时回退到 ``get_memory_dir(robot_name)``）并传给 toolkit。Memory 访问权限在 ``MemoryManager`` 上配置。如果某个机器人还需要额外参数，可以继续声明 keyword-only 参数；例如 LIBERO 还使用 ``mode``、``attempts_per_session`` 和 ``state_output_dir``。
 
-参考实现：``robots/libero/robot_spec.py``。
-
-接入共享工具的机器人可在 ``RobotSpec.tool_specs``\ （通常由 ``robots/<robot>/tool_spec.py`` 提供）中声明 ``MoveToSpec`` 等共享工具规格，并在 ``RobotSpec.replay``\ （``ReplaySpec``）中提供轨迹回放与场景还原配置，供 ``rpent-tool-eval`` 与 ``rpent-flywheel tool-cases`` 使用（参考实现：``robots/libero/robot_spec.py`` 与 ``robots/libero/tool_spec.py``）。
+参考实现：``robots/libero/robot_spec.py``\ （共享工具见 ``robots/libero/tool_spec.py``）。接入 ``tool-move_to`` 和回放评测的步骤见 :ref:`add-robot-move-to`。
 
 Planner
 -------

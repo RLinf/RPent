@@ -48,6 +48,15 @@ functions implemented in ``robot_spec.py`` for ``main.py`` to call:
        normal CLI passes ``None``; the Dashboard passes explicit shared and
        unique subsets derived from its spec. A ``DashboardEventSink``
        reports status.
+   * - ``tool_specs``
+     - Optional mapping from tool name to shared tool spec (for example
+       ``{"move_to": MoveToSpec(...)}``), typically built in
+       ``robots/<robot>/tool_spec.py``.
+   * - ``replay``
+     - Optional ``ReplaySpec`` for trajectory replay and scene reconstruction
+       (``replay_actions``, ``scene_arg_keys``, ``obs_eef_xyz_path``,
+       ``respawn_env_per_case``), used by ``rpent-flywheel tool-cases`` and
+       ``rpent-tool-eval``.
 
 ``get_toolkit`` usually passes ``runtime_kwargs`` into your robot subclass;
 ``dashboard_events`` and ``config`` are supplied by the active runner. It must
@@ -59,13 +68,9 @@ Memory access permissions are configured on the manager. Robots that need
 extra toolkit arguments may declare them as keyword-only parameters; LIBERO
 additionally uses ``mode``, ``attempts_per_session``, and ``state_output_dir``.
 
-Reference: ``robots/libero/robot_spec.py``.
-
-Robots that adopt shared tools populate ``RobotSpec.tool_specs`` (typically from
-``robots/<robot>/tool_spec.py``) for tool contracts such as ``MoveToSpec``, and
-``RobotSpec.replay`` (``ReplaySpec``) for trajectory replay and scene
-reconstruction used by ``rpent-tool-eval`` and ``rpent-flywheel tool-cases``
-(reference: ``robots/libero/robot_spec.py`` and ``robots/libero/tool_spec.py``).
+Reference: ``robots/libero/robot_spec.py`` (and ``robots/libero/tool_spec.py``
+for shared tools). For wiring ``tool-move_to`` and replay evaluation, see
+:ref:`add-robot-move-to`.
 
 Planner
 -------

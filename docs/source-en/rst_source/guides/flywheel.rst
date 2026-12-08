@@ -4,7 +4,7 @@ Data Flywheel
 =============
 
 The RPent data flywheel records trajectories from task planning through action
-execution and turns them into VLA training data and tool evaluation bundles.
+execution and turns them into VLA training data and tool cases.
 
 With the ``api``, ``claude_code``, or ``codex`` planner, ``--record-trajectory``
 records vision-language model (VLM) requests and responses, along with tool calls
@@ -14,8 +14,9 @@ the robot executes, and the corresponding observations.
 
 ``rpent-flywheel`` supports two export paths: it writes VLA samples from
 successful trajectories to a LeRobot dataset for supervised fine-tuning with
-RLinf, and exports tool bad cases and regression samples through
-``rpent-flywheel tool-cases`` for evaluation with ``rpent-tool-eval``.
+RLinf, and exports tool bad cases and successful samples through
+``rpent-flywheel tool-cases`` for evaluation with ``rpent-tool-eval`` (see
+:ref:`flywheel-tool-cases`).
 
 Installation
 ------------
@@ -297,20 +298,21 @@ Success rates:
 In this evaluation, the SFT model succeeded in 12 more runs, increasing the
 task success rate from 48% to 72%, a gain of 24 percentage points.
 
-Evaluate Tool Cases
--------------------
+.. _flywheel-tool-cases:
 
-To evaluate tool cases from recorded trajectories, export a case bundle with
-``rpent-flywheel tool-cases`` and evaluate it in the simulator with
-``rpent-tool-eval``. This workflow supports ``move_to`` on LIBERO,
-RoboCasa365, RoboTwin, and RoboDojo.
+Export and Evaluate Tool Cases
+------------------------------
 
-``rpent-flywheel tool-cases`` uses core RPent dependencies and does not require
-``lerobot``. ``rpent-tool-eval`` runs inside the target robot's installed
-simulator environment.
+Reproduce and test failed ``move_to`` calls on LIBERO, RoboCasa365,
+RoboTwin, and RoboDojo directly in the simulator without re-running a planner
+or VLA.
 
-Export ``move_to`` bad cases (and optionally sample successful calls) from one
-or more run directories:
+Run ``rpent-flywheel tool-cases`` in any virtual environment installed from an
+RPent source checkout. Run ``rpent-tool-eval`` in the target robot's simulator
+environment with its assets ready.
+
+Export ``move_to`` bad cases and optional successful samples from one or more
+run directories:
 
 .. code-block:: bash
 
@@ -320,42 +322,87 @@ or more run directories:
      --good-sample 20 \
      --output /path/to/libero_move_to_cases.json
 
-- ``--input-root``: Trajectory directory or parent directory (repeatable; filter
-  child directories with ``--pattern``).
-- ``--robot``: Keep trajectories from one robot (required when multiple robots
-  exist under the input roots).
-- ``--good-sample``: Number of successful ``move_to`` calls to sample alongside
-  failed calls, default ``0`` (pass ``--seed`` to sample the same subset across
-  repeated exports).
+- ``--input-root``: Trajectory directory or parent directory. Repeat to scan
+  multiple roots, and add ``--pattern`` to filter subdirectories.
+- ``--robot``: Robot to include (required when multiple robots appear under
+  ``--input-root``).
+- ``--good-sample``: Number of successful ``move_to`` calls to sample
+  (default: ``0``). Pass ``--seed`` for reproducible sampling.
 - ``--output``: Destination path for the exported case bundle.
 
-The exporter selects failed ``move_to`` calls (``not_reached``, ``plan_failed``,
-``degenerate_orientation``, or tool errors) and skips cancelled calls and calls
-that stopped when the episode ended. So that evaluation can restore the robot's
-state before the call, each case stores the scene arguments (such as task name
-and seed) and the actions executed between the most recent environment reset and
-that call.
-
-Evaluate the exported bundle in the simulator:
+Evaluate the exported case bundle in the simulator:
 
 .. code-block:: bash
 
    rpent-tool-eval --cases /path/to/libero_move_to_cases.json \
      --output /path/to/libero_move_to_report.json
 
-``rpent-tool-eval`` reads the tool name and robot from the bundle, starts a
-local simulator per episode, replays each case's prefix actions to restore
-state, and runs ``move_to``. When finished, it prints a JSON summary to the
-terminal with success rate, failure breakdown, position and orientation errors,
-and prefix replay drift. Passing ``--output`` also saves the full per-case
-report to that file.
+``rpent-tool-eval`` reads the tool name and robot from the bundle and starts
+and stops local simulators automatically. Before running ``move_to``, it
+replays the case's *prefix actions*—the executed actions recorded between the
+most recent environment reset and that call—to restore the robot state.
 
-.. dropdown:: Extra Runtime Flags and External Environment Limits
+``rpent-tool-eval`` prints a JSON summary to the terminal and writes the full
+per-case report when ``--output`` is set. The summary reports success rate,
+failure breakdown, position and orientation errors, and prefix replay drift.
+Key fields:
 
-   Alongside evaluator flags (such as ``--no-progress`` to disable the progress
-   bar), ``rpent-tool-eval`` accepts the target robot's environment flags (such
-   as ``--env-cuda-device`` to pick the simulator GPU or
-   ``--robotwin-assets-path`` for RoboTwin):
+.. code-block:: json
+
+   {
+     "tool": "move_to",
+     "robot": "libero",
+     "total": 25,
+     "succeeded": 21,
+     "failed": 4,
+     "success_rate": 0.84,
+     "failure_breakdown": {
+       "not_reached": 4
+     },
+     "metrics_summary": {
+       "position_error_m": {
+         "count": 25,
+         "mean": 0.0112,
+         "median": 0.0085,
+         "p95": 0.0314,
+         "max": 0.0421
+       },
+       "replay_before_error_m": {
+         "count": 25,
+         "mean": 0.0004,
+         "median": 0.0002,
+         "p95": 0.0011,
+         "max": 0.0018
+       }
+     },
+     "by_tag": {
+       "bucket": {
+         "bad_case": {"total": 5, "succeeded": 1, "success_rate": 0.2},
+         "regression_pass": {"total": 20, "succeeded": 20, "success_rate": 1.0}
+       }
+     }
+   }
+
+.. dropdown:: Case Selection and Bundle Contents
+
+   ``rpent-flywheel tool-cases move_to`` exports a call as a bad case
+   (``bad_case``) when it does not reach the target within tolerance
+   (``not_reached``), fails motion planning (``plan_failed``), receives an
+   invalid or degenerate target orientation (``degenerate_orientation``), or
+   raises a tool error.
+
+   The exporter skips cancelled calls, calls cut short when the trajectory
+   ends, and calls from older trajectories whose ``move_to`` results lack
+   ``move_status``.
+
+   Each exported case stores the scene arguments (such as task name and seed)
+   and prefix actions needed to restore the robot state before ``move_to``.
+
+.. dropdown:: Runtime Flags and External Simulators
+
+   Pass evaluator flags and the target robot's environment flags directly to
+   ``rpent-tool-eval``—for example, ``--no-progress`` to disable the progress
+   bar or ``--env-cuda-device`` to pick the simulator GPU:
 
    .. code-block:: bash
 
@@ -365,6 +412,9 @@ report to that file.
         --output /path/to/libero_move_to_report.json
 
    ``rpent-tool-eval`` starts and stops local simulator environments as needed.
-   Multi-episode bundles restart the environment between episodes, and
-   RoboCasa365 restarts it before each case for determinism, so neither mode
-   supports reusing an external ``--env-endpoint``.
+   Multi-trajectory bundles restart the environment between trajectories, and
+   RoboCasa365 restarts it before each case for determinism. Because neither
+   mode can reuse a fixed external simulator service, neither accepts
+   ``--env-endpoint``. You can pass ``--env-endpoint`` to reuse an external
+   service only when all cases in the bundle come from the same trajectory and
+   the robot is not RoboCasa365.
