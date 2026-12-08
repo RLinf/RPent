@@ -54,7 +54,7 @@ python3 .agents/skills/route.py list    # touched areas, the SKILL.md to read, a
 python3 .agents/skills/route.py check   # run each touched area's check
 ```
 
-Both take `--base REF`. Files no area owns, such as agent instructions, are listed as unrouted. The skills come from the checkout that holds `route.py`, and the repository under check is the one the current directory is in, so a review can run the current skills inside the worktree of an older PR.
+Both take `--base REF`. Files no area owns, such as agent instructions, are listed as unrouted. The skills come from the checkout that holds `route.py`, and the repository under check is the one the current directory is in, so a review can run the current skills inside the worktree of an older PR. Self-tests for skill scripts live in `.agents/skills/tests/` and run via `pytest .agents/skills/tests`.
 
 ## Add a skill
 

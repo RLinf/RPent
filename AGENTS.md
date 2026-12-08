@@ -85,7 +85,7 @@ Plug into an existing contract instead of adding robot- or planner-name branches
 ## Tests
 
 - Mirror production layout under `tests/unit_tests/rpent/`, `tests/unit_tests/robots/<robot>/`, `tests/unit_tests/components/`, and `tests/unit_tests/tooling/` (for `tests/tooling/` logic such as `layout.py`, `ci_targets.py`, and `gpu_slots.py`; see [Testing and CI](https://rpent.readthedocs.io/en/latest/rst_source/development/testing.html)).
-- Test observable contracts and concrete regressions offline on CPU with zero silent skips in CI; use real local loopback transports or fakes at external edges (LLM APIs, simulators, hardware SDKs), and do not stub upstream packages in `sys.modules` to forge contract tests against hand-copied upstream schemas (extract pure logic or inject dependencies in new code instead of adding `sys.modules` import shims).
+- Test observable contracts and concrete regressions offline on CPU with zero silent skips in CI. Use real local loopback transports or fakes only at external edges (LLM APIs, simulators, hardware SDKs). Do not stub upstream packages in `sys.modules` to forge contract tests against hand-copied upstream schemas; extract pure logic or inject dependencies in new code instead of adding `sys.modules` import shims.
 - Never weaken product code (for example replacing direct member access with `getattr`/`hasattr` or adding guard branches) so an incomplete mock or stub test passes; construct the real object or satisfy its contract in the test.
 - Never weaken or delete a failing test to make CI pass. Delete a test when you cannot name the change that would make it fail.
 

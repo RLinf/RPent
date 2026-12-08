@@ -105,10 +105,10 @@ Follow these conventions while developing:
 - **Write tests with the change.** New behavior and bug fixes should include
   tests. Refactors should keep existing tests passing; if behavior changes,
   update the tests and explain why. Unit tests must run offline on an ordinary
-  CPU machine without silent skips in CI; use fakes only at external boundaries. Installer and
-  checked-in manifest tests belong under `tests/unit_tests/rpent/install/`.
-  Repository layout and import-boundary checks live in `tests/tooling/` (tested
-  under `tests/unit_tests/tooling/`) and run directly in the `static` CI job.
+  CPU machine without silent skips in CI; use fakes only at external boundaries.
+  See [Testing and CI](docs/source-en/rst_source/development/testing.rst) for
+  test layers, directory layout (`tests/unit_tests/rpent/install/`,
+  `tests/unit_tests/tooling/`), and `static` CI checks.
 - **Follow the project style.** Pre-commit handles Ruff formatting and linting.
   Public Python APIs should have type hints and Google-style docstrings, and
   runtime messages should use the project logger rather than `print`.
