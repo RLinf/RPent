@@ -25,7 +25,6 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from components.tools.evaluation import CaseResult, EvalCase, ToolEvaluator
 from components.tools.move_to import ExecutionFeedback, PlanResult, Pose
 from components.tools.move_to.eval import (
     MoveToEvalCase,
@@ -39,8 +38,9 @@ from components.tools.move_to.orientation import (
     rotate_quat_z_wxyz,
     yaw_from_quat_wxyz,
 )
-from robots.libero.tool_spec import replay_libero_actions
-from rpent.robots import get_robot_spec, get_tool_specs
+from robots.libero.robot_spec import replay_libero_actions
+from rpent.evaluation.tool import CaseResult, EvalCase, ToolEvaluator
+from rpent.robots import get_robot_spec
 
 
 def _write_bundle(
@@ -169,7 +169,7 @@ def test_move_to_evaluator_planned_mode_resolves_absolute_yaw() -> None:
         def check_cancelled(self) -> None:
             pass
 
-    spec = get_tool_specs("robotwin")["move_to"]
+    spec = get_robot_spec("robotwin").tool_specs["move_to"]
     adapter = _PlannedAdapter(rotate_quat_z_wxyz(np.array([1.0, 0.0, 0.0, 0.0]), 0.5))
     outcome = MoveToEvaluator(
         spec=spec, adapter=adapter, robot_name="robotwin"
@@ -244,7 +244,7 @@ def test_replay_bundle_prefix_replay_episode_switch_and_respawn(tmp_path: Path) 
     )
 
     bundle = load_replay_bundle(bundle_path)
-    libero_spec = get_tool_specs("libero")["move_to"]
+    libero_spec = get_robot_spec("libero").tool_specs["move_to"]
     switched: list[str] = []
 
     def _switch(ep_id: str):
@@ -267,8 +267,9 @@ def test_replay_bundle_prefix_replay_episode_switch_and_respawn(tmp_path: Path) 
 
     respawns: list[str] = []
     MoveToEvaluator(
-        spec=replace(libero_spec, respawn_env_per_case=True),
+        spec=libero_spec,
         switch_episode_fn=lambda ep_id: respawns.append(ep_id) or _switch(ep_id),
+        respawn_env_per_case=True,
         robot_name="libero",
     ).evaluate(bundle.cases[:2])
     assert respawns == ["ep_1", "ep_1"]

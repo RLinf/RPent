@@ -20,6 +20,7 @@ import argparse
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from contextlib import suppress
 from datetime import datetime
 from functools import partial
@@ -36,7 +37,7 @@ from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
-from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.robot_spec import ReplaySpec, RobotSpec, RunConfig
 from rpent.robots.runtime import stop_owned_daemons, try_spawn_server, try_wait_server
 from rpent.utils.config import (
     add_cuda_device_arg,
@@ -187,8 +188,22 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def replay_robodojo_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
+    """Replay recorded ``robodojo.action.*`` entries via ``env.step``."""
+    prefix = "robodojo.action."
+    for item in actions:
+        if env.episode_ended:
+            break
+        fmt = str(item.get("format") or "")
+        if not fmt.startswith(prefix):
+            raise ValueError(f"expected '{prefix}*', got {fmt!r}")
+        env.step(item["data"])
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the RoboDojo robot identity, prompt bundle, and runner hooks."""
+    from robots.robodojo.tool_spec import get_tool_specs
+
     return RobotSpec(
         name="robodojo",
         prompts=PromptBundle(system=system_prompt, user=user_prompt),
@@ -197,6 +212,19 @@ def get_robot_spec() -> RobotSpec:
         init_runtime=_init_runtime,
         resolve_dashboard=lambda args: ROBODOJO_DASHBOARD_SPEC,
         flywheel=FLYWHEEL_CONFIG,
+        tool_specs=get_tool_specs(),
+        replay=ReplaySpec(
+            replay_actions=replay_robodojo_actions,
+            scene_arg_keys=(
+                "task",
+                "layout",
+                "seed",
+                "env_cfg_type",
+                "max_episode_steps",
+                "random",
+            ),
+            obs_eef_xyz_path=("state", "{arm}_ee_pose"),
+        ),
         validate_args=_validate_args,
         finalize_run=finalize_run,
         supports_exploration=True,

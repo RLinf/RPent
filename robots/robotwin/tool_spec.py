@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -112,33 +112,6 @@ class RoboTwinPlannedAdapter:
             self._check_cancelled()
 
 
-def replay_robotwin_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
-    """Replay recorded RoboTwin ``ee``/``qpos`` entries via grouped ``chunk_step``."""
-    if not actions:
-        return
-    prefix = "robotwin.action."
-    batch_size = 64
-    idx = 0
-    while idx < len(actions) and not (env.terminated or env.truncated):
-        fmt = str(actions[idx].get("format") or "")
-        if not fmt.startswith(prefix):
-            raise ValueError(f"expected '{prefix}*', got {fmt!r}")
-        action_type = fmt[len(prefix) :]
-        batch: list[np.ndarray] = []
-        while (
-            idx < len(actions)
-            and len(batch) < batch_size
-            and actions[idx].get("format") == fmt
-        ):
-            batch.append(np.asarray(actions[idx]["data"], dtype=np.float64))
-            idx += 1
-        env.chunk_step(
-            np.stack(batch, axis=0),
-            action_type=action_type,
-            return_all_frames=False,
-        )
-
-
 ROBOTWIN_MOVE_TO_SPEC = MoveToSpec(
     mode="planned",
     arms=("left", "right"),
@@ -149,9 +122,6 @@ ROBOTWIN_MOVE_TO_SPEC = MoveToSpec(
     rot_tol_rad=0.1,
     substeps=25,
     bind_adapter=RoboTwinPlannedAdapter,
-    replay_actions=replay_robotwin_actions,
-    scene_arg_keys=("task_name", "task_config", "seed", "max_episode_steps"),
-    obs_eef_xyz_path=("robot_state", "{arm}_eef_pose"),
 )
 
 

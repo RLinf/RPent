@@ -72,10 +72,9 @@ order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``com
   which dispatch to ``components/tools/``.
 - ``components/sim/`` imports only ``rpent/``.
 - ``components/models/`` imports only ``rpent/`` and ``components/sim/``.
-- ``components/tools/`` imports only ``rpent/``, model clients under
-  ``components/models/``, and the shared evaluation base
-  ``components/tools/evaluation.py``.
-- Other sibling imports across simulators, models, or tools are forbidden;
+- ``components/tools/`` imports only ``rpent/`` and model clients under
+  ``components/models/``.
+- Sibling imports across simulators, models, or tools are forbidden;
   cross-robot imports require an explicit ``imports`` entry in
   ``component.toml``.
 
@@ -132,7 +131,7 @@ Environment Discovery
 
    def get_toolkit(*, runtime_kwargs, dashboard_events, config): ...
 
-``RobotSpec`` declares prompts, CLI arguments, run configuration, service startup, and optional Dashboard and exploration capabilities. ``get_toolkit`` receives the run configuration and constructs tools; some environments accept additional mode or state-directory arguments. Robot packages that adopt shared tools such as ``tool-move_to`` can also expose an optional ``get_tool_specs`` factory (used by ``rpent-tool-eval`` and ``rpent-flywheel tool-cases``). See :doc:`interfaces` for contracts and :doc:`add_robot` for integration steps.
+``RobotSpec`` declares prompts, CLI arguments, run configuration, service startup, optional Dashboard and exploration capabilities, and optional ``tool_specs`` for shared tools such as ``tool-move_to`` (used by ``rpent-tool-eval`` and ``rpent-flywheel tool-cases``). ``get_toolkit`` receives the run configuration and constructs tools; some environments accept additional mode or state-directory arguments. See :doc:`interfaces` for contracts and :doc:`add_robot` for integration steps.
 
 Dashboard Sessions
 ------------------

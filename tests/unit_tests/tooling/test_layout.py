@@ -192,6 +192,11 @@ def test_check_imports_enforces_model_tool_and_core_layer_boundaries(tmp_path):
         "rpent/cli/flywheel.py",
         "import components.tools.flywheel\n",
     )
+    _write(
+        tmp_path,
+        "rpent/cli/tool_eval.py",
+        "import components.tools.t1.eval\n",
+    )
 
     messages = {f.message for f in layout.check_imports(tmp_path)}
     assert {
@@ -257,47 +262,3 @@ def test_layout_main_returns_nonzero_on_violation(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "core must not import concrete robot 'alpha'" in captured.out
     assert "1 layout violation(s)" in captured.err
-
-
-def test_shared_tool_evaluation_module_boundaries(tmp_path):
-    _write(
-        tmp_path,
-        "components/tools/t1/eval.py",
-        "import components.tools.evaluation\nimport components.tools.t2\n",
-    )
-    _write(
-        tmp_path,
-        "robots/alpha/eval.py",
-        "import components.tools.evaluation\n",
-    )
-    _write(
-        tmp_path,
-        "components/tools/evaluation.py",
-        "import rpent.evaluation\n"
-        "import components.tools.t1\n"
-        "import components.models.m1\n"
-        "import components.sim.s1\n"
-        "import robots.alpha\n",
-    )
-    _write(tmp_path, "rpent/other.py", "import components.tools.evaluation\n")
-    _write(tmp_path, "rpent/cli/tool_eval.py", "import components.tools.t1.eval\n")
-    _write(
-        tmp_path,
-        "components/models/m1/server.py",
-        "import components.tools.evaluation\n",
-    )
-    _write(
-        tmp_path, "components/sim/s1/server.py", "import components.tools.evaluation\n"
-    )
-
-    messages = {f.message for f in layout.check_imports(tmp_path)}
-    assert {
-        "tool 't1' must not import tool 't2'",
-        "tool_shared 'evaluation' must not import tool 't1'",
-        "tool_shared 'evaluation' must not import model 'm1'",
-        "tool_shared 'evaluation' must not import sim 's1'",
-        "tool_shared 'evaluation' must not import robot 'alpha'",
-        "core must not import components.tools",
-        "model 'm1' must not import tool_shared 'evaluation'",
-        "sim 's1' must not import tool_shared 'evaluation'",
-    } == messages

@@ -92,15 +92,6 @@ def get_robot_spec(name: str) -> RobotSpec:
     return _resolve_robot(name).get_robot_spec()
 
 
-def get_tool_specs(name: str) -> dict[str, Any]:
-    """Return tool-specific specs declared by ``robots.<name>``, or ``{}``."""
-    module = _resolve_robot(name)
-    factory = getattr(module, "get_tool_specs", None)
-    if factory is None:
-        return {}
-    return dict(factory())
-
-
 def get_toolkit(name: str, **kwargs) -> Toolkit:
     """Build the robot toolkit and attach configured external MCP servers."""
     toolkit = _resolve_robot(name).get_toolkit(**kwargs)

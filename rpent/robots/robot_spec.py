@@ -27,8 +27,8 @@ that keep CLI orchestration independent of concrete robot implementations.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -56,6 +56,22 @@ class RunConfig:
     #: ``--mcp-config``, and ``get_toolkit`` registers them on the robot's
     #: :class:`~rpent.tools.toolkit.Toolkit`. Empty when no server is declared.
     mcp_servers: tuple["McpServerSpec", ...] = ()
+
+
+@dataclass(frozen=True)
+class ReplaySpec:
+    """Robot-level trajectory replay and scene-reconstruction specification."""
+
+    replay_actions: Callable[[Any, Sequence[dict[str, Any]]], None]
+    #: Scene-identifying CLI arg keys extracted from recorded task arguments.
+    scene_arg_keys: tuple[str, ...] = ()
+    #: True when repeated ``env.reset()`` advances scene RNG instead of
+    #: restoring the initial seed, so replay evaluation respawns per case.
+    respawn_env_per_case: bool = False
+    #: Key path into recorded ``observation.payload.data`` whose leading 3
+    #: floats give the end-effector ``[x, y, z]`` (``{arm}`` expands to the
+    #: active arm) for replay-alignment checks.
+    obs_eef_xyz_path: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -112,3 +128,7 @@ class RobotSpec:
     #: Fields are ordered, with key paths relative to payload data. raw_dtype applies
     #: to native values; dtype_from selects an earlier field's dtype by index.
     flywheel: dict[str, Any] | None = None
+    #: Declarative shared tool specifications keyed by tool name (e.g. ``"move_to"``).
+    tool_specs: dict[str, Any] = field(default_factory=dict)
+    #: Robot-level trajectory replay and scene-reconstruction spec; None if unsupported.
+    replay: ReplaySpec | None = None

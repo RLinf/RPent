@@ -190,13 +190,5 @@ class MoveToSpec:
     yaw_action_scale: float = 0.10
     # Planned defaults
     substeps: int = 25
-    # Runtime hooks bound by each robot's ``tool_spec.py``.
+    # Runtime adapter factory bound by each robot's ``tool_spec.py``.
     bind_adapter: Callable[..., ServoMotionAdapter | PlannedMotionAdapter] | None = None
-    replay_actions: Callable[[Any, Sequence[dict[str, Any]]], None] | None = None
-    # True when repeated env.reset() advances scene RNG instead of restoring the
-    # initial seed, so replay evaluation respawns the env per case.
-    respawn_env_per_case: bool = False
-    # Scene-identifying CLI arg keys and observation.payload.data path (leading
-    # 3 floats in ``frame_id``; ``{arm}`` expands to the active arm) for replay export.
-    scene_arg_keys: tuple[str, ...] = ()
-    obs_eef_xyz_path: tuple[str, ...] = ()

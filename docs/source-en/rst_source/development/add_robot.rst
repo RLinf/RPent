@@ -147,11 +147,6 @@ pull in optional simulator or model packages. Export the factories through
            return getattr(robot_spec, name)
        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-If your robot adopts shared tools such as ``tool-move_to``, lazily expose
-``get_tool_specs`` from ``tool_spec.py`` in the same ``__getattr__`` hook
-(see ``robots/libero/__init__.py``, ``robots/libero/tool_spec.py``, and
-:doc:`interfaces`).
-
 The registry in ``rpent/robots/base.py`` imports ``robots.<name>`` on demand
 and calls ``get_robot_spec`` and ``get_toolkit``:
 
@@ -235,6 +230,11 @@ connected service actually registers. The returned mapping is merged over
 interactive CLI keeps its earlier user render as the editable default of the
 first prompt. If ``get_toolkit`` reads one of these values, derive it from the
 same runtime source so the prompt and the toolkit describe one tool set.
+
+If the robot adopts shared tools such as ``tool-move_to``, put their specs
+and adapters in ``robots/<name>/tool_spec.py`` and attach them to
+``RobotSpec.tool_specs`` inside ``get_robot_spec`` (see
+``robots/libero/tool_spec.py`` and :doc:`interfaces`).
 
 That's the entire registration step — ``_resolve_robot(name)`` does an
 ``importlib.import_module(f"robots.{name}")``, so dropping the package under

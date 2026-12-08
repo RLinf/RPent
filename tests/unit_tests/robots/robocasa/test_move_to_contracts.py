@@ -24,7 +24,8 @@ from scipy.spatial.transform import Rotation
 
 from components.tools.move_to import MoveRequest, run_move_to
 from robots.robocasa.primitives import RoboCasaPrimitives
-from robots.robocasa.tool_spec import ROBOCASA_MOVE_TO_SPEC, replay_robocasa_actions
+from robots.robocasa.robot_spec import replay_robocasa_actions
+from robots.robocasa.tool_spec import ROBOCASA_MOVE_TO_SPEC
 
 
 class _FakeRoboCasaEnv:

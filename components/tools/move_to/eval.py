@@ -29,12 +29,6 @@ from typing import Any, cast
 
 import numpy as np
 
-from components.tools.evaluation import (
-    CaseResult,
-    EvalCase,
-    EvalInfrastructureError,
-    ToolEvaluator,
-)
 from components.tools.move_to import (
     MoveOutcome,
     MoveRequest,
@@ -48,6 +42,12 @@ from components.tools.move_to.orientation import (
     to_wxyz,
     wrap_angle_rad,
     yaw_from_quat_wxyz,
+)
+from rpent.evaluation.tool import (
+    CaseResult,
+    EvalCase,
+    EvalInfrastructureError,
+    ToolEvaluator,
 )
 
 
@@ -107,6 +107,7 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
         reset_fn: Callable[[], Any] | None = None,
         replay_fn: Callable[[Sequence[dict[str, Any]]], None] | None = None,
         switch_episode_fn: EpisodeSwitchFn | None = None,
+        respawn_env_per_case: bool = False,
         robot_name: str | None = None,
     ) -> None:
         """Configure the evaluator with a ``MoveToSpec`` and environment hooks."""
@@ -116,6 +117,7 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
         self._reset_fn = reset_fn
         self._replay_fn = replay_fn
         self._switch_episode_fn = switch_episode_fn
+        self._respawn_env_per_case = respawn_env_per_case
         self._active_episode_id: str | None = None
         self._last_replay_error_m: float | None = None
         self.robot_name = robot_name
@@ -139,8 +141,7 @@ class MoveToEvaluator(ToolEvaluator[MoveToEvalCase, MoveOutcome]):
             self._switch_episode_fn is not None
             and case.episode_id is not None
             and (
-                self.spec.respawn_env_per_case
-                or case.episode_id != self._active_episode_id
+                self._respawn_env_per_case or case.episode_id != self._active_episode_id
             )
         ):
             self.adapter = None
@@ -427,7 +428,7 @@ def main(
 ) -> int:
     """Spawn or connect to a robot's ``env`` service and evaluate ``move_to``."""
     from rpent.dashboard.events import NullDashboardEventSink
-    from rpent.robots import get_robot_spec, get_tool_specs
+    from rpent.robots import get_robot_spec
 
     argv_list = list(sys.argv[1:] if argv is None else argv)
     probe = argparse.ArgumentParser(add_help=False)
@@ -474,7 +475,7 @@ def main(
         return 2
 
     robot_spec = get_robot_spec(robot_name)
-    move_to_spec = get_tool_specs(robot_name).get("move_to")
+    move_to_spec = robot_spec.tool_specs.get("move_to")
     if not isinstance(move_to_spec, MoveToSpec) or move_to_spec.bind_adapter is None:
         raise ValueError(f"robot {robot_name!r} does not declare a move_to tool spec")
 
@@ -482,15 +483,16 @@ def main(
     args = parser.parse_args(argv_list)
 
     assert bundle is not None, "--cases must supply a replay bundle"
-    if (
-        any(case.prefix_actions for case in bundle.cases)
-        and move_to_spec.replay_actions is None
-    ):
+    replay_spec = robot_spec.replay
+    respawn_env_per_case = (
+        replay_spec.respawn_env_per_case if replay_spec is not None else False
+    )
+    if any(case.prefix_actions for case in bundle.cases) and replay_spec is None:
         raise ValueError(
-            f"robot {robot_name!r} move_to spec does not declare replay_actions"
+            f"robot {robot_name!r} does not declare a replay spec for prefix actions"
         )
     if vars(args).get("env_endpoint") is not None:
-        if move_to_spec.respawn_env_per_case:
+        if respawn_env_per_case:
             raise ValueError(
                 f"--env-endpoint is not supported for {robot_name!r} replay evaluation "
                 "because each case requires respawning a fresh environment process"
@@ -546,7 +548,7 @@ def main(
             ep_args = _overlay_env_config(args, episode.get("env_config") or {})
             ep_tag = str(episode.get("recipe_tag") or episode_id[:12])
             safe_name = f"{ep_tag}_{episode_id[:8]}".replace("/", "_")
-            if move_to_spec.respawn_env_per_case:
+            if respawn_env_per_case:
                 safe_name = f"{safe_name}_c{spawn_index:03d}"
             ep_log_dir = log_dir / "episodes" / safe_name
             ep_log_dir.mkdir(parents=True, exist_ok=True)
@@ -578,8 +580,8 @@ def main(
             active_env = env if ep_daemons else None
             adapter_factory = partial(move_to_spec.bind_adapter, env=env)
             replay_fn = (
-                partial(move_to_spec.replay_actions, env)
-                if move_to_spec.replay_actions is not None
+                partial(replay_spec.replay_actions, env)
+                if replay_spec is not None
                 else None
             )
             return adapter_factory, env.reset, replay_fn
@@ -587,6 +589,7 @@ def main(
         evaluator = MoveToEvaluator(
             spec=move_to_spec,
             switch_episode_fn=_switch_episode,
+            respawn_env_per_case=respawn_env_per_case,
             robot_name=robot_name,
         )
         try:

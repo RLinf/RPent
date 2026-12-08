@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -114,15 +114,6 @@ class RoboCasaServoAdapter:
         return {"gripper_qpos": round(float(self._env.gripper_qpos[0]), 4)}
 
 
-def replay_robocasa_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
-    """Replay recorded 12-D ``robocasa.action`` entries via ``env.step``."""
-    for item in actions:
-        fmt = item.get("format")
-        if fmt != "robocasa.action":
-            raise ValueError(f"expected 'robocasa.action', got {fmt!r}")
-        env.step(np.asarray(item["data"], dtype=np.float64))
-
-
 ROBOCASA_MOVE_TO_SPEC = MoveToSpec(
     mode="servo",
     arms=(),
@@ -138,10 +129,6 @@ ROBOCASA_MOVE_TO_SPEC = MoveToSpec(
     # in achieved-goal mode (kp=150, damping_ratio=1, 20 Hz, output_max=0.05 -> ~0.0153 m).
     action_scale=0.015,
     bind_adapter=RoboCasaServoAdapter,
-    replay_actions=replay_robocasa_actions,
-    respawn_env_per_case=True,
-    scene_arg_keys=("task_name", "split", "seed"),
-    obs_eef_xyz_path=("robot0_eef_pos",),
 )
 
 

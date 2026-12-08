@@ -30,7 +30,7 @@ from components.tools.flywheel.reader import (
     read_tool_calls,
 )
 from rpent.evaluation import write_json_atomic
-from rpent.robots import get_tool_specs
+from rpent.robots import get_robot_spec
 
 CASE_SCHEMA_VERSION = 1
 
@@ -281,10 +281,12 @@ def export_move_to_cases(
                 "export each robot separately or pass --robot to filter"
             )
         if not spec_loaded:
-            move_to_spec = get_tool_specs(detected_robot).get("move_to")
+            robot_spec = get_robot_spec(detected_robot)
+            if robot_spec.replay is not None:
+                scene_arg_keys = tuple(robot_spec.replay.scene_arg_keys)
+                obs_eef_xyz_path = tuple(robot_spec.replay.obs_eef_xyz_path)
+            move_to_spec = robot_spec.tool_specs.get("move_to")
             if move_to_spec is not None:
-                scene_arg_keys = tuple(move_to_spec.scene_arg_keys)
-                obs_eef_xyz_path = tuple(move_to_spec.obs_eef_xyz_path)
                 default_arm = move_to_spec.arms[0] if move_to_spec.arms else None
             spec_loaded = True
 

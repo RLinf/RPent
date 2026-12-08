@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared base classes for tool-level evaluation under ``components/tools/``."""
+"""Shared base classes for tool-level evaluation."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from typing import Any, Generic, TextIO, TypeVar
 
 import numpy as np
 
-from rpent.evaluation import write_json_atomic
+from rpent.evaluation.result import write_json_atomic
 
 CaseT = TypeVar("CaseT", bound="EvalCase")
 OutputT = TypeVar("OutputT")

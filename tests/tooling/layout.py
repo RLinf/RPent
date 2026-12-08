@@ -21,10 +21,9 @@ Rules enforced against the current tree:
 - Layer import direction is ``rpent`` ← ``components/sim`` ← ``components/models``
   ← ``robots``. Core ``rpent/`` never imports concrete robots, simulators, models,
   or tools (except CLI entry shims in ``CORE_TOOL_ENTRY_POINTS``). Tools depend
-  only on ``rpent``, model clients, and shared tool modules in
-  ``SHARED_TOOL_MODULES`` (``components/tools/evaluation.py``). Sibling imports
-  across robots require an explicit ``imports`` declaration in ``component.toml``;
-  sibling model/sim/tool imports are forbidden.
+  only on ``rpent`` and model clients. Sibling imports across robots require an
+  explicit ``imports`` declaration in ``component.toml``; sibling model/sim/tool
+  imports are forbidden.
 - ``robots/<name>/__init__.py`` stays lazy so robot discovery works without
   optional robot dependencies; ``components/models/<name>/__init__.py`` avoids
   eager runtime imports.
@@ -52,7 +51,6 @@ GROUP_PACKAGES = (
 )
 COMPONENT_MODULE_KINDS = {"sim": "sim", "models": "model", "tools": "tool"}
 CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py", "rpent/cli/tool_eval.py"})
-SHARED_TOOL_MODULES = frozenset({"evaluation"})
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
 
 ERROR = "error"
@@ -174,13 +172,6 @@ def _owner(path: Path, root: Path) -> tuple[str, str] | None:
     if relative[0] == "robots" and len(relative) > 1:
         return "robot", relative[1]
     if relative[0] == "components" and len(relative) > 2:
-        if (
-            relative[1] == "tools"
-            and len(relative) == 3
-            and relative[2].endswith(".py")
-            and relative[2].removesuffix(".py") in SHARED_TOOL_MODULES
-        ):
-            return "tool_shared", relative[2].removesuffix(".py")
         kind = COMPONENT_MODULE_KINDS.get(relative[1])
         if kind is not None:
             return kind, relative[2]
@@ -192,8 +183,6 @@ def _owner(path: Path, root: Path) -> tuple[str, str] | None:
 def _component_target(module: str) -> tuple[str, str] | None:
     parts = module.split(".")
     if len(parts) >= 3 and parts[0] == "components":
-        if parts[1] == "tools" and parts[2] in SHARED_TOOL_MODULES:
-            return "tool_shared", parts[2]
         kind = COMPONENT_MODULE_KINDS.get(parts[1])
         if kind is not None:
             return kind, parts[2]
@@ -302,7 +291,7 @@ def check_imports(root: Path) -> list[Finding]:
                         )
                     )
             elif kind == "model":
-                if target_kind in {"robot", "model", "tool", "tool_shared"}:
+                if target_kind in {"robot", "model", "tool"}:
                     findings.append(
                         Finding(
                             path,
@@ -311,7 +300,7 @@ def check_imports(root: Path) -> list[Finding]:
                         )
                     )
             elif kind == "tool":
-                if target_kind not in {"model", "tool_shared"}:
+                if target_kind != "model":
                     findings.append(
                         Finding(
                             path,

@@ -790,7 +790,7 @@ def test_robotwin_move_to_via_primitives():
 
 
 def test_replay_robotwin_actions_groups_action_types_and_validates() -> None:
-    from robots.robotwin.tool_spec import replay_robotwin_actions
+    from robots.robotwin.robot_spec import replay_robotwin_actions
 
     class _ChunkRoboTwinEnv:
         def __init__(self) -> None:

@@ -17,18 +17,17 @@
 from rpent.robots.base import (
     enumerate_robots,
     get_robot_spec,
-    get_tool_specs,
     get_toolkit,
 )
 from rpent.robots.prompt_bundle import PromptBundle
-from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.robot_spec import ReplaySpec, RobotSpec, RunConfig
 
 __all__ = [
+    "ReplaySpec",
     "RobotSpec",
     "PromptBundle",
     "RunConfig",
     "enumerate_robots",
     "get_robot_spec",
-    "get_tool_specs",
     "get_toolkit",
 ]

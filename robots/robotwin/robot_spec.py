@@ -21,6 +21,7 @@ import os
 import socket
 import sys
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -42,7 +43,7 @@ from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import DashboardSpec
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
-from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.robot_spec import ReplaySpec, RobotSpec, RunConfig
 from rpent.robots.runtime import (
     stop_owned_daemons,
     try_spawn_server,
@@ -156,7 +157,38 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     }
 
 
+def replay_robotwin_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
+    """Replay recorded RoboTwin ``ee``/``qpos`` entries via grouped ``chunk_step``."""
+    if not actions:
+        return
+    import numpy as np
+
+    prefix = "robotwin.action."
+    batch_size = 64
+    idx = 0
+    while idx < len(actions) and not (env.terminated or env.truncated):
+        fmt = str(actions[idx].get("format") or "")
+        if not fmt.startswith(prefix):
+            raise ValueError(f"expected '{prefix}*', got {fmt!r}")
+        action_type = fmt[len(prefix) :]
+        batch: list[np.ndarray] = []
+        while (
+            idx < len(actions)
+            and len(batch) < batch_size
+            and actions[idx].get("format") == fmt
+        ):
+            batch.append(np.asarray(actions[idx]["data"], dtype=np.float64))
+            idx += 1
+        env.chunk_step(
+            np.stack(batch, axis=0),
+            action_type=action_type,
+            return_all_frames=False,
+        )
+
+
 def get_robot_spec() -> RobotSpec:
+    from robots.robotwin.tool_spec import get_tool_specs
+
     return RobotSpec(
         name="robotwin",
         prompts=PromptBundle(system=system_prompt, user=user_prompt),
@@ -165,6 +197,12 @@ def get_robot_spec() -> RobotSpec:
         init_runtime=_init_runtime,
         resolve_dashboard=_resolve_dashboard,
         flywheel=FLYWHEEL_CONFIG,
+        tool_specs=get_tool_specs(),
+        replay=ReplaySpec(
+            replay_actions=replay_robotwin_actions,
+            scene_arg_keys=("task_name", "task_config", "seed", "max_episode_steps"),
+            obs_eef_xyz_path=("robot_state", "{arm}_eef_pose"),
+        ),
         supports_exploration=True,
         validate_args=validate_options,
         prepare_memory=prepare_memory,

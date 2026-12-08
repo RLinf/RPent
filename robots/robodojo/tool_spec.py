@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -157,18 +157,6 @@ class RoboDojoPlannedAdapter:
             self._check_cancelled()
 
 
-def replay_robodojo_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
-    """Replay recorded ``robodojo.action.*`` entries via ``env.step``."""
-    prefix = "robodojo.action."
-    for item in actions:
-        if env.episode_ended:
-            break
-        fmt = str(item.get("format") or "")
-        if not fmt.startswith(prefix):
-            raise ValueError(f"expected '{prefix}*', got {fmt!r}")
-        env.step(item["data"])
-
-
 ROBODOJO_MOVE_TO_SPEC = MoveToSpec(
     mode="planned",
     arms=("left", "right"),
@@ -179,16 +167,6 @@ ROBODOJO_MOVE_TO_SPEC = MoveToSpec(
     rot_tol_rad=0.1,
     substeps=25,
     bind_adapter=RoboDojoPlannedAdapter,
-    replay_actions=replay_robodojo_actions,
-    scene_arg_keys=(
-        "task",
-        "layout",
-        "seed",
-        "env_cfg_type",
-        "max_episode_steps",
-        "random",
-    ),
-    obs_eef_xyz_path=("state", "{arm}_ee_pose"),
 )
 
 

@@ -61,10 +61,11 @@ additionally uses ``mode``, ``attempts_per_session``, and ``state_output_dir``.
 
 Reference: ``robots/libero/robot_spec.py``.
 
-A robot package can also export an optional ``get_tool_specs() -> dict[str, Any]``
-factory (implemented in ``robots/<robot>/tool_spec.py``) to declare shared tool
-contracts such as ``MoveToSpec`` for ``rpent-tool-eval`` and
-``rpent-flywheel tool-cases`` (reference: ``robots/libero/tool_spec.py``).
+Robots that adopt shared tools populate ``RobotSpec.tool_specs`` (typically from
+``robots/<robot>/tool_spec.py``) for tool contracts such as ``MoveToSpec``, and
+``RobotSpec.replay`` (``ReplaySpec``) for trajectory replay and scene
+reconstruction used by ``rpent-tool-eval`` and ``rpent-flywheel tool-cases``
+(reference: ``robots/libero/robot_spec.py`` and ``robots/libero/tool_spec.py``).
 
 Planner
 -------

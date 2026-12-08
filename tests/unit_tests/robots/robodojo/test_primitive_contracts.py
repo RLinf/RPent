@@ -344,7 +344,7 @@ def test_move_to_cancellation_and_standalone_adapter(motion):
 
 
 def test_replay_robodojo_actions_stops_at_episode_end_and_validates() -> None:
-    from robots.robodojo.tool_spec import replay_robodojo_actions
+    from robots.robodojo.robot_spec import replay_robodojo_actions
 
     stepped: list[dict] = []
 
