@@ -307,9 +307,10 @@ Reproduce and test failed ``move_to`` calls on LIBERO, RoboCasa365,
 RoboTwin, and RoboDojo directly in the simulator without re-running a planner
 or VLA.
 
-Run ``rpent-flywheel tool-cases`` in any virtual environment installed from an
-RPent source checkout. Run ``rpent-tool-eval`` in the target robot's simulator
-environment with its assets ready.
+``rpent-flywheel tool-cases`` does not depend on LeRobot or require
+``tool-flywheel``, and runs directly in any RPent virtual environment created
+from a source checkout. Run ``rpent-tool-eval`` in the target robot's
+simulator environment with its assets ready.
 
 Export ``move_to`` bad cases and optional successful samples from one or more
 run directories:

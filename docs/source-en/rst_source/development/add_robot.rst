@@ -617,8 +617,7 @@ and enable offline case export and replay evaluation via
 your robot package:
 
 1. **Declare component requirements** in ``robots/<name>/component.toml`` by
-   adding ``"tool-move_to"`` to ``requires`` (also add ``"tool-flywheel"`` if
-   you export cases from the same environment).
+   adding ``"tool-move_to"`` to ``requires``.
 
 2. **Define the move spec and motion adapter** in
    ``robots/<name>/tool_spec.py``. Implement the protocol matching your robot's
@@ -673,6 +672,7 @@ your robot package:
 
       # Inside get_robot_spec() in robots/myrobot/robot_spec.py
       from robots.myrobot.tool_spec import get_tool_specs
+      from rpent.robots.robot_spec import ReplaySpec
 
       return RobotSpec(
           ...,

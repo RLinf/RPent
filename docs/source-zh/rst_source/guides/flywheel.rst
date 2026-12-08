@@ -237,7 +237,7 @@ RoboTwin VLA 微调结果
 
 在仿真环境中直接复现并测试失败的 ``move_to`` 调用，无需重跑规划器或 VLA，支持 LIBERO、RoboCasa365、RoboTwin 和 RoboDojo。
 
-``rpent-flywheel tool-cases`` 可在任意从源码安装的 RPent 虚拟环境中运行；``rpent-tool-eval`` 需要目标机器人的仿真环境及对应资源。
+``rpent-flywheel tool-cases`` 不依赖 LeRobot，无需安装 ``tool-flywheel``，在从源码创建的任意 RPent 虚拟环境中均可直接运行；``rpent-tool-eval`` 需要目标机器人的仿真环境及对应资源。
 
 从一个或多个运行目录导出 ``move_to`` 失败用例，按需抽取成功样本：
 
@@ -252,16 +252,16 @@ RoboTwin VLA 微调结果
 - ``--input-root``：轨迹目录或上级目录。可重复指定，也可配合 ``--pattern`` 过滤子目录。
 - ``--robot``：只保留指定机器人的轨迹；输入目录包含多个机器人时必填。
 - ``--good-sample``：从成功的 ``move_to`` 调用中随机抽取的样本数量，默认 ``0``。传入 ``--seed`` 可固定抽样结果。
-- ``--output``：导出用例包的保存路径。
+- ``--output``：导出用例集的保存路径。
 
-在仿真环境中评测导出的用例包：
+在仿真环境中评测导出的用例集：
 
 .. code-block:: bash
 
    rpent-tool-eval --cases /path/to/libero_move_to_cases.json \
      --output /path/to/libero_move_to_report.json
 
-``rpent-tool-eval`` 从用例包读取工具名和机器人类型，自动启停本地仿真环境。每条用例执行前，先重放前置动作（最近一次环境重置到本次调用前的动作序列），还原状态后再调用 ``move_to``。
+``rpent-tool-eval`` 从用例集读取工具名和机器人类型，自动启停本地仿真环境。每条用例执行前，先重放前置动作（最近一次环境重置到本次调用前的动作序列），还原状态后再调用 ``move_to``。
 
 评测结束后会在终端输出汇总 JSON；指定 ``--output`` 时，还会将包含每条用例明细的完整报告写入目标文件。汇总结果包含成功率、失败分布、位置与姿态误差，以及前置动作复现偏差。以下为关键字段示例：
 
@@ -301,7 +301,7 @@ RoboTwin VLA 微调结果
      }
    }
 
-.. dropdown:: 用例筛选规则与用例包内容
+.. dropdown:: 用例筛选规则与用例集内容
 
    ``rpent-flywheel tool-cases move_to`` 会把以下几类调用归为失败用例（``bad_case``）：未在误差范围内到达目标（``not_reached``）、运动规划失败（``plan_failed``）、目标姿态无效或退化（``degenerate_orientation``），以及调用异常。
 
@@ -320,4 +320,4 @@ RoboTwin VLA 微调结果
         --no-progress \
         --output /path/to/libero_move_to_report.json
 
-   ``rpent-tool-eval`` 默认按需自动启停本地仿真环境。如果用例包包含多条轨迹，每切换一条轨迹都需要重启环境；RoboCasa365 为保证确定性，每条用例都需要重启环境。这两种情况无法复用固定的外部仿真服务，均不支持传入 ``--env-endpoint``；只有用例包中的所有用例都来自同一条轨迹、且不是 RoboCasa365 时，才支持传入 ``--env-endpoint`` 复用外部服务。
+   ``rpent-tool-eval`` 默认按需自动启停本地仿真环境。如果用例集包含多条轨迹，每切换一条轨迹都需要重启环境；RoboCasa365 为保证确定性，每条用例都需要重启环境。这两种情况无法复用固定的外部仿真服务，均不支持传入 ``--env-endpoint``；只有用例集中的所有用例都来自同一条轨迹、且不是 RoboCasa365 时，才支持传入 ``--env-endpoint`` 复用外部服务。
