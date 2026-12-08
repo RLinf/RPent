@@ -283,7 +283,7 @@ environment, recording settings, and run outcome.
    * - ``env_server.log`` / ``vla_server.log`` / ``wam_server.log`` / ``sam3_server.log``
      - Logs from environment and model servers started by this run.
    * - ``*_recipe.jsonl``
-     - Action sequence exported by supported robots after a successful tools-mode run.
+     - Action sequence exported by supported robots after a successful run in ``tools`` mode (``--policy-mode tools``).
    * - ``states.json``
      - Internal ``EnvState`` manifest. Inspect states through the Dashboard or ``view_env_state``; callers should not parse this file directly.
    * - ``agentview_depth.npz/00.npz``

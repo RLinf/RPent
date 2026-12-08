@@ -2,9 +2,9 @@ Testing and CI
 ==============
 
 RPent separates verification into offline CPU unit tests, repository layout checks,
-and declarative GPU end-to-end suites. Offline unit tests and layout checks run on Linux without a GPU (the full
-offline suite requires ``nono`` for PyRUA tests); GPU end-to-end suites
-require a dedicated NVIDIA GPU host with EGL and target assets.
+and declarative GPU end-to-end suites. Offline unit tests and layout checks
+run on Linux without a GPU; GPU end-to-end suites require a dedicated NVIDIA
+GPU host with EGL and target assets.
 
 Run Tests Locally
 -----------------

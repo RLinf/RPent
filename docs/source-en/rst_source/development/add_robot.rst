@@ -627,9 +627,23 @@ commands and return observations without an action model.
    model. Mark tools that require the model with ``@tool(requires_action_model=True)``
    so ``Toolkit`` hides them automatically when no action model is connected.
 
+.. code-block:: python
+
+   # robot_spec.py
+   am_config = select_optional_am(args, "myrobot")
+   selected = select_runtime_components(args, dashboard_spec["runtime_components"])
+
+   # toolkit.py
+   super().__init__(..., action_model_available=am_client is not None)
+
+   @tool(requires_action_model=True)
+   def vla_act(self, instruction: str) -> ToolResult:
+       ...
+
 Follow :doc:`../guides/pyrua` to run with ``--policy-mode code --no-am``.
 Verify that RPent skips model startup and that native controls and
-observations work. See ``robots/libero/`` and ``robots/robodojo/`` for examples.
+observations work. See ``robots/libero/robot_spec.py``,
+``robots/libero/toolkit.py``, and ``robots/robodojo/robot_spec.py`` for examples.
 
 .. _add-robot-testing:
 

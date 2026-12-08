@@ -3,11 +3,13 @@
 使用 PyRUA 模式
 ================
 
-**PyRUA 模式**\ （``--policy-mode code``）让规划器通过编写 Python 代码来控制机器人。每一轮中，规划器可以提交一段 Python 代码（cell），连续调用多个机器人工具，并直接根据返回结果做判断或循环；Python 变量会跨轮保留，直到超时或任务取消时才清空。默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但没有持久化状态，也无法在同一轮里根据前一步结果动态调整后续动作。方法原理详见 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+**PyRUA 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码（cell），连续调用多个机器人工具，并直接根据返回结果做判断或循环；Python 变量会跨轮保留，直到超时或任务取消时才清空。默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但没有持久化状态，也无法在同一轮里根据前一步结果动态调整后续动作。方法原理详见 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
 命令行和 :doc:`Dashboard <dashboard>` 均支持 PyRUA 模式，适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode`` 规划器。
 
-PyRUA 模式不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。代码执行结果默认附带工具返回的图像，传入 ``--no-images`` 可关闭图像返回。完整参数见 :doc:`命令行参考 <cli>`\ 。
+PyRUA 模式不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
+
+代码执行结果默认附带工具返回的图像，传入 ``--no-images`` 可关闭；完整参数见 :doc:`命令行参考 <cli>`\ 。
 
 .. _pyrua-sandbox:
 
@@ -39,7 +41,7 @@ PyRUA 适用于 RPent 支持的任意仿真环境或真实机器人，在原有�
 
 先查看 :doc:`../get_started/quickstart` 中的 GPU 要求，按前两步安装 LIBERO-PRO 并下载仿真资源和模型权重；接着在同一个虚拟环境中配置 :ref:`Codex <planner-codex>`\ ，运行 ``rpent-check-llm --planner codex`` 确认连通。
 
-下面以 Object Swap 套件的任务 2（seed 0）为例：运行后，RPent 会自动启动 LIBERO-PRO、Pi0.5 和 SAM3 服务，并把规划器提交的代码与工具调用记录保存到 ``./runs/pyrua/code_policy/``\ 。每次运行请用 ``--output-dir`` 指定新的输出目录。
+以下命令运行 Object Swap 套件的任务 2（seed 0）：运行后，RPent 会自动启动 LIBERO-PRO、Pi0.5 和 SAM3 服务，并把规划器提交的代码与工具调用记录保存到 ``./runs/pyrua/code_policy/``\ 。每次运行请用 ``--output-dir`` 指定新的输出目录。
 
 .. code-block:: bash
 
@@ -80,7 +82,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 ``--no-am`` 适用于 RPent 支持的多个仿真环境和真实机器人（各后端的环境、感知、操作员与安全说明请见对应指南）：
 
-- **仿真环境：** 标准 LIBERO、:doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。其中 LIBERO 仅标准版支持 ``--no-am``\ （可显式指定 ``--libero-type standard``\ ，或省略该参数并配合标准套件自动识别；``pro`` 和 ``plus`` 会报错）。
+- **仿真环境：** :doc:`标准 LIBERO <../simulators/libero>`\ 、:doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。其中 LIBERO 仅标准版支持 ``--no-am``\ （可显式指定 ``--libero-type standard``\ ，或省略该参数并配合标准套件自动识别；``pro`` 和 ``plus`` 会报错）。
 - **真实机器人：** :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均可用任务 0 验证直接控制。单臂 Franka 和双臂 Franka 的任务 1 在启动时会拦截 ``--no-am``\ ；双臂 Franka 任务 2 允许直接控制，可不加载动作模型；YAM 任务 1–2 实际仍需依赖动作模型。
 
 下面以标准 LIBERO 为例演示无动作模型运行。如果已按上文为 LIBERO-PRO 安装了 ``robot-libero``\ ，直接沿用该环境即可；如果尚未配置环境，先按 :doc:`../get_started/quickstart` 第一步安装 ``robot-libero``\ ，再完成 :ref:`沙箱 <pyrua-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>` 配置。

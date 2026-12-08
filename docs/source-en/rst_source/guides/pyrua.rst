@@ -16,9 +16,10 @@ The CLI and :doc:`Dashboard <dashboard>` support PyRUA with ``api``,
 
 PyRUA Mode does not support task memory, action sequence export,
 ``--explore``, or ``--planner flash``; use the default ``tools`` mode when
-you need those features. Tool images are returned in cell replies by
-default; pass ``--no-images`` to omit them. See the :doc:`CLI reference <cli>`
-for all options.
+you need those features.
+
+Tool images are returned in cell replies by default; pass ``--no-images`` to
+omit them. See the :doc:`CLI reference <cli>` for all options.
 
 .. _pyrua-sandbox:
 
@@ -110,7 +111,7 @@ while keeping perception and native controls available.
 ``--no-am`` works across RPent simulators and real robots—follow each
 backend's guide for environment, perception, operator, and safety setup:
 
-- **Simulators**: standard LIBERO, :doc:`RoboDojo <../simulators/robodojo>`,
+- **Simulators**: :doc:`standard LIBERO <../simulators/libero>`, :doc:`RoboDojo <../simulators/robodojo>`,
   :doc:`RoboCasa365 <../simulators/robocasa>`, :doc:`RoboTwin <../simulators/robotwin>`,
   :doc:`RoboLab <../simulators/robolab>`, and :doc:`EFE <../simulators/efe>`.
   On LIBERO, ``--no-am`` supports standard LIBERO only (pass

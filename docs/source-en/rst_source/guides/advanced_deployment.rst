@@ -121,6 +121,8 @@ checkpoint path, and start the HTTP service:
 
 The SAM3 service loads the model once and can be reused by multiple RPent runs.
 
+.. _remote-connect-rpent:
+
 Connect RPent
 -------------
 
@@ -228,21 +230,21 @@ Run PyRUA with Remote Services
 
 PyRUA runs Python cells on the RPent host. Set up the
 :ref:`PyRUA sandbox <pyrua-sandbox>` on that host and add
-``--policy-mode code`` to the client command in *Connect RPent* or to the
-Dashboard launch command above. In Dashboard mode, PyRUA still uses a local
-environment service (only ``--am-endpoint`` and ``--sam3-endpoint`` can be
-remote); use the CLI for a remote ``--env-endpoint``.
+``--policy-mode code`` to the client command in :ref:`remote-connect-rpent` or
+to the Dashboard launch command above. In Dashboard mode, PyRUA still uses a
+local environment service (only ``--am-endpoint`` and ``--sam3-endpoint`` can
+be remote); use the CLI for a remote ``--env-endpoint``.
 
-To skip the action model, download the standard assets on the environment
-host with ``libero-download-assets --skip-existing``. Start the
-:ref:`remote-libero-environment` with ``LIBERO_TYPE=standard`` and
-``--suite libero_object --task 0 --seed 0 --max-episode-steps 10000``. On
-the client, match the suite, task, seed, and max episode steps, set
-``--libero-type standard``, pass ``--policy-mode code --no-am``, and omit
-``--am-endpoint``.
+To skip the action model:
 
-Perception still uses SAM3. Keep ``--sam3-endpoint`` to reuse the remote
-service, or :ref:`configure SAM3 <libero-sam3>` on the RPent host.
+1. On the environment host, run ``libero-download-assets --skip-existing`` and
+   start :ref:`remote-libero-environment` with ``LIBERO_TYPE=standard`` and
+   ``--suite libero_object --task 0 --seed 0 --max-episode-steps 10000``.
+2. Keep ``--sam3-endpoint`` to reuse the remote SAM3 service, or
+   :ref:`configure SAM3 <libero-sam3>` on the RPent host.
+3. On the client, match the suite, task, seed, and max episode steps, pass
+   ``--libero-type standard --policy-mode code --no-am``, and omit
+   ``--am-endpoint``.
 
 Example client command using remote environment and SAM3 services:
 
