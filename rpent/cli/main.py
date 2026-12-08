@@ -890,12 +890,6 @@ def main() -> int:
             finish_result = None
             environment_success = None
             try:
-                if args.record_trajectory and args.planner != "flash":
-                    task_state = start_planner_task(
-                        toolkit.state,
-                        instruction=session_msg,
-                        config=task_config_snapshot(vars(args), run_config),
-                    )
                 with planner_policy(
                     toolkit, args, Path(state_output_dir), session_prompt_vars
                 ) as (planner_tools, policy_prompt_vars):
@@ -903,6 +897,14 @@ def main() -> int:
                         "system",
                         variables=policy_prompt_vars,
                     )
+                    if args.record_trajectory and args.planner != "flash":
+                        task_state = start_planner_task(
+                            toolkit.state,
+                            instruction=session_msg,
+                            system_prompt=system_prompt,
+                            config=task_config_snapshot(vars(args), run_config),
+                            tools=planner_tools.list_tools(),
+                        )
 
                     result = planner.solve(
                         system_prompt=system_prompt,

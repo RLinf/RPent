@@ -375,12 +375,6 @@ def _run_dashboard_task(
                 finish_result = None
                 environment_success = None
                 try:
-                    if task_args.record_trajectory and task_args.planner != "flash":
-                        task_state = start_planner_task(
-                            toolkit.state,
-                            instruction=session_message,
-                            config=task_config_snapshot(vars(task_args), run_config),
-                        )
                     planner = build_planner(
                         task_args.planner,
                         output_dir=output_dir,
@@ -409,6 +403,14 @@ def _run_dashboard_task(
                         system_prompt = robot_spec.prompts.render(
                             "system", variables=policy_prompt_vars
                         )
+                        if task_args.record_trajectory and task_args.planner != "flash":
+                            task_state = start_planner_task(
+                                toolkit.state,
+                                instruction=session_message,
+                                system_prompt=system_prompt,
+                                config=task_config_snapshot(vars(task_args), run_config),
+                                tools=planner_tools.list_tools(),
+                            )
                         result = planner.solve(
                             system_prompt=system_prompt,
                             user_message=session_message,
