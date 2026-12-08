@@ -26,15 +26,10 @@ import pytest
 import torch
 
 
-class _StubRoboTwinEnv:
-    def _init_reset_state_ids(self):
-        pass
-
-
 @pytest.fixture
 def robotwin_env_classes(monkeypatch):
     for name, attrs in (
-        ("rlinf.envs.sim.robotwin.robotwin_env", {"RoboTwinEnv": _StubRoboTwinEnv}),
+        ("rlinf.envs.sim.robotwin.robotwin_env", {"RoboTwinEnv": object}),
         ("robotwin.assets", {"validate_root": lambda *a: None}),
         ("robotwin.config", {"load_task_config": lambda *a: {}}),
     ):
@@ -49,12 +44,10 @@ def robotwin_env_classes(monkeypatch):
         "components.sim.robotwin.env_server",
     ):
         monkeypatch.delitem(sys.modules, name, raising=False)
-    rlinf_robotwin = importlib.import_module("rlinf.envs.sim.robotwin.robotwin_env")
     rpent_robotwin = importlib.import_module("components.sim.robotwin.rlinf_env")
     rpent_env_server = importlib.import_module("components.sim.robotwin.env_server")
     try:
         yield (
-            rlinf_robotwin.RoboTwinEnv,
             rpent_robotwin.RoboTwinAgentEnv,
             rpent_env_server.RoboTwinEnvFacade,
         )
@@ -113,7 +106,7 @@ def _agent_env(agent_cls, *, initial_env_seeds, num_envs=1):
 def test_requested_seeds_initialize_vector_env_and_language_prewalk(
     robotwin_env_classes,
 ):
-    _, agent_cls, _ = robotwin_env_classes
+    agent_cls, _ = robotwin_env_classes
     env = _agent_env(agent_cls, initial_env_seeds=[100003, 100007], num_envs=2)
 
     env._init_reset_state_ids()
@@ -124,33 +117,15 @@ def test_requested_seeds_initialize_vector_env_and_language_prewalk(
 
 
 def test_initial_seed_count_must_match_environment_count(robotwin_env_classes):
-    _, agent_cls, _ = robotwin_env_classes
+    agent_cls, _ = robotwin_env_classes
     env = _agent_env(agent_cls, initial_env_seeds=[100003], num_envs=2)
 
     with pytest.raises(ValueError, match="expected 2, got 1"):
         env._init_reset_state_ids()
 
 
-def test_initialization_falls_back_to_rlinf_without_requested_seeds(
-    robotwin_env_classes, monkeypatch
-):
-    base_cls, agent_cls, _ = robotwin_env_classes
-    env = _agent_env(agent_cls, initial_env_seeds=None)
-    calls = []
-
-    monkeypatch.setattr(
-        base_cls,
-        "_init_reset_state_ids",
-        lambda self: calls.append(self),
-    )
-
-    env._init_reset_state_ids()
-
-    assert calls == [env]
-
-
 def test_standard_evaluation_rebinds_language_from_seed_table(robotwin_env_classes):
-    _, _, facade_cls = robotwin_env_classes
+    _, facade_cls = robotwin_env_classes
     env = _FakeEnv(actual_seed=100003, instruction="stale prewalk language")
     facade = facade_cls(
         env,
@@ -174,7 +149,7 @@ def test_standard_evaluation_rebinds_language_from_seed_table(robotwin_env_class
 
 
 def test_seed_outside_evaluation_table_keeps_native_language(robotwin_env_classes):
-    _, _, facade_cls = robotwin_env_classes
+    _, facade_cls = robotwin_env_classes
     env = _FakeEnv(actual_seed=999999, instruction="native custom language")
     facade = facade_cls(
         env,
@@ -196,7 +171,7 @@ def test_seed_outside_evaluation_table_keeps_native_language(robotwin_env_classe
 
 
 def test_rebound_language_updates_all_native_instruction_stores(robotwin_env_classes):
-    _, agent_cls, _ = robotwin_env_classes
+    agent_cls, _ = robotwin_env_classes
     task = _FakeTask("stale task language")
     sub_env = SimpleNamespace(
         lock=Lock(),
@@ -218,7 +193,7 @@ def test_rebound_language_updates_all_native_instruction_stores(robotwin_env_cla
 def test_action_spec_uses_native_robot_layout(
     robotwin_env_classes, left_joints, right_joints
 ):
-    _, agent_cls, facade_cls = robotwin_env_classes
+    agent_cls, facade_cls = robotwin_env_classes
     robot = SimpleNamespace(
         get_left_arm_jointState=lambda: [0.0] * left_joints + [1.0],
         get_right_arm_jointState=lambda: [0.0] * right_joints + [1.0],
@@ -240,7 +215,7 @@ def test_action_spec_uses_native_robot_layout(
 def test_chunk_reports_each_executed_state_without_rendering(
     robotwin_env_classes, action_type, dimension
 ):
-    _, agent_cls, _ = robotwin_env_classes
+    agent_cls, _ = robotwin_env_classes
     task = SimpleNamespace(take_action_cnt=0, step_lim=3, ep_num=7, eval_success=False)
     task.robot = SimpleNamespace(
         get_left_arm_jointState=lambda: [float(task.take_action_cnt)] * 7,

@@ -21,6 +21,7 @@ from robots.franka import perception as franka_perception
 from robots.franka import tools as franka_tools
 from robots.libero import tools as libero_tools
 from robots.libero.toolkit import LiberoToolkit
+from robots.metaworld.toolkit import MetaWorldToolkit
 from robots.robocasa import tools as robocasa_tools
 from robots.robocasa.primitives import RoboCasaPrimitives
 from robots.robodojo import tools as robodojo_tools
@@ -44,6 +45,7 @@ TOOL_DECLARATIONS = {
     "libero": list(
         iter_tools(libero_tools, libero_tools.LiberoPrimitives, LiberoToolkit)
     ),
+    "metaworld": list(iter_tools(MetaWorldToolkit)),
     "robocasa": list(iter_tools(robocasa_tools, RoboCasaPrimitives)),
     "robodojo": list(iter_tools(robodojo_tools, RoboDojoPrimitives, RoboDojoToolkit)),
     "robotwin": list(iter_tools(robotwin_tools, RoboTwinPrimitives, RoboTwinToolkit)),

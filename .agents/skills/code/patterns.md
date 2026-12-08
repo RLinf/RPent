@@ -119,5 +119,5 @@ Prompts and tool descriptions are model inputs, not developer prose:
 - Unit tests run offline on CPU with zero silent skips in CI: do not use `pytest.importorskip` for packages absent from `infra-unit_cpu` (`rlinf`, `harbor`, `i2rt`), and do not call conditional `pytest.skip` inside parametrized tests.
 - Mock only external edges (LLM APIs via `TestModel`/`FunctionModel`, simulators, hardware SDKs, or local loopback HTTP/socket/MCP transports). Do not stub upstream packages in `sys.modules` to forge contract tests against hand-copied field lists.
 - Test observable contracts through public boundaries: flag `cls.__new__(cls)` + manual `._private` patching, constant/dict mirror assertions, bulk substring assertions over prompt prose, tests with > 3 `monkeypatch.setattr` calls, and tests that still pass without the change.
-- Share cross-robot contracts once under `tests/unit_tests/robots/` via parametrization; keep `tests/unit_tests/robots/<robot>/` focused on robot-specific logic and target <= 300–400 lines per test file.
+- Share cross-robot contracts once under `tests/unit_tests/robots/` via parametrization; keep `tests/unit_tests/robots/<robot>/` focused on robot-specific logic and target under 400 lines per test file.
 - Never weaken or delete a failing test to make CI pass.

@@ -149,7 +149,7 @@ def test_dashboard_lists_wam_component_only_with_endpoint(endpoint, tmp_path):
 def test_toolkit_releases_worker_when_construction_fails(tmp_path):
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.memory import MemoryManager
-    from tests.unit_tests.robots.metaworld.test_contracts import toolkit
+    from tests.unit_tests.robots.metaworld.test_toolkit import toolkit
 
     env = toolkit().env
     env.last_obs = {**observation(), "steps": 0, "camera": {}}
