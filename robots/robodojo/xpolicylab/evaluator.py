@@ -142,6 +142,7 @@ def run_evaluator(
             command,
             cwd=root,
             env=env,
+            stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
             **group_options,

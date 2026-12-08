@@ -86,7 +86,7 @@ For tool coordinates, grasp poses and motion constraints, see the `robot operati
 Installation and Resources
 --------------------------
 
-RoboDojo requires Python 3.11, an NVIDIA driver compatible with `Isaac Sim 5.1 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_, the CUDA toolkit (including NVCC), and a compiler for cuRobo. Install the simulator and model workers in one environment.
+RoboDojo requires Python 3.11, an NVIDIA driver compatible with `Isaac Sim 5.1 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_, the CUDA toolkit (including NVCC), and a compiler for cuRobo. Install the simulator and model workers:
 
 .. code-block:: bash
 
@@ -151,6 +151,10 @@ Install the model dependencies using the pinned project's
 `inference environment instructions
 <https://github.com/roboterax/video-prediction-policy-2/blob/72c17acf022494ff63617be86079bb92e92f5bf8/docs/robodojo.md#policy-environment>`_.
 
+For a separate VPP2 environment, add ``--am-python /path/to/vpp2-env/bin/python``
+and ``--am-checkpoint /path/to/vpp2`` to the RPent task command. Use the model
+environment’s Python executable and the VPP2 resource root, respectively.
+
 VPP2’s default ``auto`` mode keeps some weights in CPU memory on GPUs below 60 GiB. This requires ``accelerate`` in the VPP2 environment. Set ``RPENT_VPP2_OFFLOAD`` to ``cpu`` or ``none`` to force or disable offload. A standalone server’s ``--offload {auto,cpu,none}`` takes precedence.
 
 .. dropdown:: Start a standalone VPP2 service (required for :ref:`robodojo-experiment-reproduction`, optional for ``rpent``)
@@ -166,8 +170,10 @@ VPP2’s default ``auto`` mode keeps some weights in CPU memory on GPUs below 60
 
    Add ``--am-endpoint socket://127.0.0.1:9201`` to the task command.
 
-Awomo05 Backend
----------------
+.. _awomo05-backend:
+
+Awomo05 Backend (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Select Awomo05 with ``--am-backend awomo05``. Download the adapter and its matching `RoboDojo weights <https://huggingface.co/Auwomo/Awomo-0.5-Robodojo>`_.
 
@@ -232,7 +238,7 @@ Alternatively, download the same file from
 Run a Task
 ----------
 
-Complete the model setup above and configure Codex with :doc:`../guides/configure_planner`. From the active environment, check the connection and run the bottle-disposal task at seed 0, layout 0.
+Set up VPP2 and SAM3 and configure Codex with :doc:`../guides/configure_planner`. From the active environment, check the connection and run the bottle-disposal task at seed 0, layout 0.
 
 .. code-block:: bash
 
@@ -245,18 +251,12 @@ Complete the model setup above and configure Codex with :doc:`../guides/configur
      --max-turns 10000 --planner-timeout-s 1500 \
      --output-dir ./runs/bottle-disposal
 
-If VPP2 is installed in a separate Python environment, add
-``--am-python /path/to/vpp2-env/bin/python`` and ``--am-checkpoint /path/to/vpp2``
-to the command above. Use the model environment’s Python executable and the VPP2
-resource root, respectively.
-
 View Results
 ------------
 
 Open ``runs/bottle-disposal/result.json`` for this example. Check that
 ``environment_result_available=true`` and ``agent_error_present=false``, then read
-``success`` for RoboDojo's verdict. A planner call to ``finish`` ends the planning
-loop. Open ``videos/`` to replay the head and wrist camera recordings.
+``success`` for RoboDojo's verdict. A planner call to ``finish`` only ends the planning loop; it does not mark the task successful. Open ``videos/`` to replay the head and wrist camera recordings.
 
 ``score`` reports task progress on a 0–100 scale. Successful episodes score 100.
 Failed episodes receive partial credit for completed stages, or 0 for tasks
@@ -335,8 +335,8 @@ The run covers 34 base tasks at their native action limits and excludes the eigh
 Single-Episode Verification
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-1. **Prepare the environment and planner.** From an RPent Git checkout containing the XPolicyLab runner, follow
-   `Installation and Resources`_ to activate the ``robot-robodojo`` environment.
+1. **Prepare the environment and planner.** From your RPent ``main`` checkout, follow
+   `Installation and Resources`_ to activate the ``.venv-robodojo`` environment.
    Make sure ``ffmpeg`` is on ``PATH`` for recording. Follow
    :doc:`../guides/configure_planner` to set up Codex, then run
    ``rpent-check-llm --planner codex --model gpt-6.2-astra``. Before the first
@@ -346,6 +346,7 @@ Single-Episode Verification
    the one-time checkout, cuRobo configuration, and camera setup below.
 
    .. dropdown:: Required on first use: prepare the RoboDojo evaluation client
+      :open:
 
       Set ``ROBODOJO_ROOT`` to a new source directory. The following commands check out
       RoboDojo and its XPolicyLab submodule and link the assets you downloaded.
@@ -394,7 +395,7 @@ Single-Episode Verification
         --planner codex --model gpt-6.2-astra \
         --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
 
-   Check ``videos_complete`` in ``result-check.json`` to confirm all three cameras recorded the episode.
+   Open ``./runs/stack-bowls-s1-l0/result-check.json`` and check that ``videos_complete`` is ``true`` for the three camera recordings.
 
 Full Evaluation and Results
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -507,10 +508,6 @@ Full Evaluation and Results
 
 .. dropdown:: XPolicyLab Runner Options
 
-   - ``--worker ENV_GPU:POLICY_GPU`` assigns GPUs to the evaluator and local cuRobo planner, respectively. Repeat it for parallel workers.
-   - ``--dry-run`` checks the environment and batch configuration and still fetches memory if you omit ``--memory-dir``.
-   - ``--resume`` runs pending tasks only. Rerun failed or interrupted tasks in a new output directory.
-
    .. list-table::
       :header-rows: 1
       :widths: 28 18 54
@@ -557,9 +554,15 @@ Full Evaluation and Results
       * - ``--env-cuda-device`` / ``--policy-cuda-device``
         - First GPU in ``CUDA_VISIBLE_DEVICES`` (or ``0``)
         - GPUs for the official evaluator and local cuRobo motion planning in single-task or single-worker runs.
-      * - ``--worker ENV_GPU:POLICY_GPU`` / ``--dry-run`` / ``--resume``
-        - Single worker / ``false``
-        - Batch-only scheduling, preflight validation, and pending-task resumption flags.
+      * - ``--worker ENV_GPU:POLICY_GPU``
+        - Single worker
+        - Batch only. Assign GPUs to the evaluator and local cuRobo planner, respectively. Repeat for parallel workers.
+      * - ``--dry-run``
+        - ``false``
+        - Batch only. Check the environment and batch configuration without creating an output directory. Omitting ``--memory-dir`` still fetches task memory.
+      * - ``--resume``
+        - ``false``
+        - Batch only. Verify completed tasks and run pending ones. Rerun failed or interrupted tasks in a new output directory.
 
 .. dropdown:: Published configuration and revisions
 
@@ -596,7 +599,7 @@ If ``robodojo_env_server.log`` reports an NVIDIA scene asset download failure, c
 .. dropdown:: Prepare offline assets
    :name: robodojo-local-nvidia-assets
 
-   On a connected machine, download all three parts of the Isaac 5.0 asset pack (about 150 GB total). Allow extra space for extraction. Copy the extracted ``Assets/`` directory into the asset root on the offline machine.
+   On a connected machine, download all three parts of the Isaac 5.0 asset pack (about 150 GB total). Allow extra space for extraction. Copy the extracted ``Assets/`` directory to the offline machine so its final path is ``/path/to/nvidia-assets/Assets/``.
 
    .. code-block:: bash
 

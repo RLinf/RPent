@@ -3,7 +3,7 @@
 
 import sys
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import numpy as np
 import pytest
@@ -662,3 +662,69 @@ def test_vpp2_offload_releases_block_after_prefill_error(monkeypatch):
     mot.prefill_video_cache(False)
     hook.pre_forward.assert_called_once_with(block)
     hook.post_forward.assert_called_once_with(block, None)
+
+
+@pytest.mark.parametrize(
+    ("mode", "vram_gib", "hooks_available", "offloads"),
+    [
+        ("auto", 24, False, True),
+        ("auto", 24, True, True),
+        ("auto", 80, False, False),
+        ("none", 24, False, False),
+    ],
+)
+def test_load_policy_selects_loader_before_loading_weights(
+    monkeypatch, tmp_path, mode, vram_gib, hooks_available, offloads
+):
+    from components.models.vpp2 import server
+
+    cuda = SimpleNamespace(
+        is_available=lambda: True,
+        get_device_properties=lambda _: SimpleNamespace(
+            total_memory=vram_gib * 1024**3
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda, device=str))
+    monkeypatch.setitem(sys.modules, "accelerate", ModuleType("accelerate"))
+    monkeypatch.setitem(
+        sys.modules,
+        "accelerate.hooks",
+        ModuleType("accelerate.hooks") if hooks_available else None,
+    )
+    loader = MagicMock()
+    configure = Mock()
+    monkeypatch.setattr(server, "_meta_init_vpp2_loader", loader)
+    monkeypatch.setattr(server, "_configure_cpu_offload", configure)
+    policy = Mock()
+
+    def load(args):
+        assert args == (
+            {"path": str(tmp_path), "device": "cpu"}
+            if offloads
+            else {"path": str(tmp_path)}
+        )
+        if offloads:
+            loader.return_value.__enter__.assert_called_once()
+            loader.return_value.__exit__.assert_not_called()
+        return policy
+
+    get_model = Mock(side_effect=load)
+    monkeypatch.setitem(
+        sys.modules, "vpp2.policy", SimpleNamespace(get_model=get_model)
+    )
+    if offloads and not hooks_available:
+        with pytest.raises(RuntimeError, match="requires 'accelerate'"):
+            server._load_policy({"path": tmp_path}, mode)
+        get_model.assert_not_called()
+        loader.assert_not_called()
+        configure.assert_not_called()
+        return
+
+    assert server._load_policy({"path": tmp_path}, mode) is policy
+    get_model.assert_called_once()
+    if offloads:
+        loader.return_value.__exit__.assert_called_once()
+        configure.assert_called_once_with(policy.model, "cuda:0")
+    else:
+        loader.assert_not_called()
+        configure.assert_not_called()

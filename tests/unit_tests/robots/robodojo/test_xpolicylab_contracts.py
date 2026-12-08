@@ -15,18 +15,23 @@
 import asyncio
 import fcntl
 import json
+import os
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
 from robots.robodojo.env_client import RoboDojoEnvClient
 from robots.robodojo.primitives import RoboDojoPrimitives
+from robots.robodojo.xpolicylab import evaluator
 from robots.robodojo.xpolicylab.bridge import Bridge, ExternalEnvironment
+from robots.robodojo.xpolicylab.motion import MotionPlanner
 from robots.robodojo.xpolicylab.toolkit import set_gripper_target
 
 
@@ -1134,3 +1139,111 @@ def test_build_parser_rejects_empty_path_arguments(tmp_path, flag, value):
     with pytest.raises(SystemExit) as exc_info:
         build_parser().parse_args(args_list)
     assert exc_info.value.code == 2
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["native", "python310"])
+def test_evaluator_inherits_session_with_own_group_and_devnull(
+    tmp_path, monkeypatch, legacy
+):
+    if legacy:
+        monkeypatch.setattr(evaluator, "sys", SimpleNamespace(version_info=(3, 10)))
+    popen = Mock(wraps=evaluator.subprocess.Popen)
+    monkeypatch.setattr(evaluator.subprocess, "Popen", popen)
+    probe = (
+        "import json, os; print(json.dumps([os.getsid(0), os.getpgrp(), os.getpid(), "
+        "os.path.samestat(os.fstat(0), os.stat(os.devnull))]))"
+    )
+    assert (
+        evaluator.run_evaluator(
+            [sys.executable, "-c", probe], tmp_path, {}, tmp_path, Mock()
+        )
+        == 0
+    )
+    if legacy or sys.version_info < (3, 11):
+        assert popen.call_args.kwargs["preexec_fn"] is os.setpgrp
+    else:
+        assert popen.call_args.kwargs["process_group"] == 0
+    session, group, pid, devnull = json.loads(
+        (tmp_path / "environment.log").read_text()
+    )
+    assert session == os.getsid(0)
+    assert group == pid
+    assert group != os.getpgrp()
+    assert devnull
+
+
+def test_evaluator_interrupt_cleans_up_grandchild(tmp_path):
+    ready = tmp_path / "child.pid"
+    # The evaluator reaps its child after the group receives SIGTERM.
+    parent = """
+import os, signal, subprocess, sys, time
+from pathlib import Path
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(8)"])
+def stop(signum, frame):
+    child.wait(timeout=3)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+Path("child.pid").write_text(f"{os.getpid()} {child.pid}")
+time.sleep(10)
+"""
+
+    def interrupt():
+        if ready.exists():
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        evaluator.run_evaluator(
+            [sys.executable, "-c", parent], tmp_path, {}, tmp_path, Mock(poll=interrupt)
+        )
+    for pid in ready.read_text().split():
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid), 0)
+
+
+def test_motion_planner_loads_configuration_once_and_uses_each_arm_pose(
+    tmp_path, monkeypatch
+):
+    robots = [
+        {"default_root_pos": [x, 0, 0.1], "default_root_rot": [1, 0, 0, 0]}
+        for x in [-1, 1]
+    ]
+    for name, config in {
+        "env_cfg/robot/dual_x5.yml": {"robots": robots},
+        "env_cfg/sim/sim_config.yml": {"dt": 0.02},
+        "Assets/Robots/x5/robot_config.yml": {
+            "arm_joints_name": ["joint"],
+            "gripper_joints_name": ["grip"],
+        },
+    }.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(config))
+    factory = Mock()
+    monkeypatch.setitem(
+        sys.modules,
+        "env.planner_manager.curobo_planner",
+        SimpleNamespace(CuroboPlanner=factory),
+    )
+    motion = MotionPlanner(tmp_path)
+    factory.assert_not_called()
+    plan = factory.return_value.plan_path
+    for arm, robot in zip(("left", "right"), robots, strict=True):
+        assert (
+            motion.plan_arm_path(arm, [1, 2, 3, 0, 2, 0, 0], [0.5]) is plan.return_value
+        )
+        plan.assert_called_with(
+            curr_joint_pos=[0.5],
+            target_ee_pose=[1, 2, 3, 0, 1, 0, 0],
+            real_robot_pose=robot["default_root_pos"] + robot["default_root_rot"],
+        )
+    factory.assert_called_once_with(
+        robot_origin_pose=[0, 0, 0, 1, 0, 0, 0],
+        active_joints_name=["joint"],
+        all_joints=["joint", "grip"],
+        dt=0.02,
+        yml_path=str(tmp_path / "Assets/Robots/x5/curobo.yml"),
+        table_height=pytest.approx(0.64),
+    )
+    with pytest.raises(ValueError, match="nonzero"):
+        motion.plan_arm_path("left", [0] * 7, [0.5])
+    assert plan.call_count == 2

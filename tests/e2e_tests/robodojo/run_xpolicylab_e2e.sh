@@ -56,33 +56,6 @@ if [[ ! -f "$venv_dir/.rpent-ci-ready" ]]; then
 fi
 venv_python="$venv_dir/bin/python"
 
-# Ensure editable IsaacLab packages from shared assets are wired into the venv.
-SUITE_COMPONENT=""
-SUITE_CACHE_HASH=""
-SUITE_POST_INSTALL_CMD=()
-eval "$(python3 "$repo_root/tests/e2e_tests/suite.py" eval-meta robodojo "$out_dir" "$venv_python")"
-if ((${#SUITE_POST_INSTALL_CMD[@]} > 0)); then
-  cmd_bin="${SUITE_POST_INSTALL_CMD[0]}"
-  if [[ -x "$venv_dir/bin/$cmd_bin" ]]; then
-    SUITE_POST_INSTALL_CMD[0]="$venv_dir/bin/$cmd_bin"
-  fi
-  python3 - "$venv_dir/.rpent-post-install.lock" "${SUITE_POST_INSTALL_CMD[@]}" <<'PY'
-import fcntl
-import os
-import subprocess
-import sys
-
-lock_path, *cmd = sys.argv[1:]
-fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o666)
-try:
-    fcntl.flock(fd, fcntl.LOCK_EX)
-    subprocess.run(cmd, check=True)
-finally:
-    fcntl.flock(fd, fcntl.LOCK_UN)
-    os.close(fd)
-PY
-fi
-
 # Assign the larger-memory GPU to VPP2 (auto CPU-offloads on < 60 GiB GPUs) and the other to XPolicyLab.
 IFS=',' read -r gpu_a gpu_b <<<"$CUDA_VISIBLE_DEVICES"
 read -r env_gpu vpp2_gpu < <(
@@ -115,7 +88,9 @@ echo "[xpolicylab-e2e] env_gpu=$env_gpu vpp2_gpu=$vpp2_gpu venv=$venv_dir"
 runtime_root="$out_dir/robodojo-xpolicylab"
 seed_root=${RPENT_XPOLICYLAB_ROOT:-$shared_root/assets/robodojo-xpolicylab}
 assets_src="$shared_root/assets/robodojo/Assets"
-if [[ -e "$seed_root/.git" && -e "$seed_root/XPolicyLab/.git" ]]; then
+if [[ -e "$seed_root/.git" && -e "$seed_root/XPolicyLab/.git" ]] &&
+    git -C "$seed_root" cat-file -e "${ROBODOJO_PR87_SHA}^{commit}" 2>/dev/null &&
+    git -C "$seed_root/XPolicyLab" cat-file -e "${XPOLICYLAB_SHA}^{commit}" 2>/dev/null; then
   git clone --no-checkout "$seed_root" "$runtime_root"
   git -C "$runtime_root" checkout --detach "$ROBODOJO_PR87_SHA"
   git clone --no-checkout "$seed_root/XPolicyLab" "$runtime_root/XPolicyLab"
@@ -229,26 +204,29 @@ session_file="$out_dir/xpolicylab-pytest-session.txt"
 
 cleanup() {
   local status=$?
-  if [[ -n "$pytest_pid" ]]; then
-    if kill -0 "$pytest_pid" 2>/dev/null; then
-      kill -TERM "$pytest_pid" 2>/dev/null || true
-      wait "$pytest_pid" || true
-    fi
-    if ! bash "$repo_root/tests/e2e_tests/run_gpu_suite.sh" verify-cleanup \
-        xpolicylab "$out_dir" "$session_file"; then
-      if ((status == 0)); then status=1; fi
-    fi
-  fi
-  if [[ -n "$vpp2_pid" ]] && kill -0 "$vpp2_pid" 2>/dev/null; then
+  trap '' HUP INT TERM
+  if [[ -n "$vpp2_pid" ]]; then
     kill -TERM -- "-$vpp2_pid" 2>/dev/null || kill -TERM "$vpp2_pid" 2>/dev/null || true
-    for _ in $(seq 1 20); do
-      if ! kill -0 "$vpp2_pid" 2>/dev/null; then
-        break
-      fi
-      sleep 0.5
+  fi
+  if [[ -n "$pytest_pid" ]]; then
+    kill -TERM "$pytest_pid" 2>/dev/null || true
+  fi
+  if [[ -n "$vpp2_pid" ]]; then
+    # Finish before the runner escalates cancellation to SIGKILL.
+    for _ in {1..10}; do
+      kill -0 -- "-$vpp2_pid" 2>/dev/null || break
+      sleep 0.1
     done
-    if kill -0 "$vpp2_pid" 2>/dev/null; then
-      kill -KILL -- "-$vpp2_pid" 2>/dev/null || kill -KILL "$vpp2_pid" 2>/dev/null || true
+    if kill -0 -- "-$vpp2_pid" 2>/dev/null; then
+      kill -KILL -- "-$vpp2_pid" 2>/dev/null || true
+    fi
+    wait "$vpp2_pid" || true
+  fi
+  if [[ -n "$pytest_pid" ]]; then
+    wait "$pytest_pid" || true
+    if ! bash "$repo_root/tests/e2e_tests/run_gpu_suite.sh" verify-cleanup \
+        xpolicylab "$out_dir" "$session_file" 225; then
+      if ((status == 0)); then status=1; fi
     fi
   fi
   exit "$status"

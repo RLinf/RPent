@@ -292,10 +292,18 @@ def _load_policy(paths: dict[str, Path], offload: str = "auto"):
     )
     model_args = {key: str(value) for key, value in paths.items()}
     if use_offload:
+        try:
+            import accelerate.hooks  # noqa: F401
+        except ImportError as exc:
+            raise RuntimeError(
+                "VPP2 CPU offload requires 'accelerate' in the VPP2 environment; "
+                "install accelerate or pass --offload none"
+            ) from exc
         model_args["device"] = "cpu"
 
     t0 = time.monotonic()
-    with _meta_init_vpp2_loader():
+    loader_ctx = _meta_init_vpp2_loader() if use_offload else contextlib.nullcontext()
+    with loader_ctx:
         policy = get_model(model_args)
     if use_offload:
         _configure_cpu_offload(policy.model, torch.device("cuda:0"))

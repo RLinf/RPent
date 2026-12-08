@@ -247,7 +247,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
 1.3 接入外部评测器
 ~~~~~~~~~~~~~~~~~~~~
 
-当需要接入外部评测器时，部分仿真平台使用自有的运行任务机制，无法使用 RPent 的 ``env_server.py`` 执行环境交互的循环。此时可参考 ``robots/robodojo/xpolicylab/`` 的适配方式，将 RPent 作为外部评测器的策略组件接入。
+部分仿真平台由官方评测客户端主导回合循环，无法通过 RPent 的 ``env_server.py`` 驱动仿真。此时可将 RPent 作为策略组件接入评测器，复用现有工具，具体适配方式见 ``robots/robodojo/xpolicylab/``。
 
 RoboDojo 评测客户端通过 `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ 的 WebSocket 接口发送观测、请求动作。适配器返回动作后，等观测中的步数增加，再向工具确认动作已执行。客户端结束回合时，取消尚未完成的规划任务，以免动作落入下一回合。
 

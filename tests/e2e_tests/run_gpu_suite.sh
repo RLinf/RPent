@@ -523,8 +523,11 @@ case "${1:-}" in
     build_component_venv "$2" "$3" "$4" "$portable_flag"
     ;;
   verify-cleanup)
-    # XPolicyLab needs time to stop its separately supervised simulator on TERM.
-    verify_test_session_cleanup "$2" "$3" "$4" 225
+    if [[ $# -lt 4 || $# -gt 5 ]]; then
+      echo "Usage: $0 verify-cleanup <run-tag> <output-dir> <session-file> [poll-attempts]" >&2
+      exit 2
+    fi
+    verify_test_session_cleanup "$2" "$3" "$4" "${5:-25}"
     ;;
   prepare-cache)
     if [[ $# -ne 4 ]]; then

@@ -143,7 +143,7 @@ RPent 默认在当前环境中启动 VPP2。下载官方 `VPP2 RoboDojo 实现 <
      --include 'checkpoints/joint2b_s100000/**' \
      --include 'checkpoints/Wan2.1-I2V-14B-480P/**'
 
-按固定版本的 `推理环境说明 <https://github.com/roboterax/video-prediction-policy-2/blob/72c17acf022494ff63617be86079bb92e92f5bf8/docs/robodojo.md#policy-environment>`_ 安装模型依赖。
+按固定版本的 `推理环境说明 <https://github.com/roboterax/video-prediction-policy-2/blob/72c17acf022494ff63617be86079bb92e92f5bf8/docs/robodojo.md#policy-environment>`_ 安装模型依赖。若单独安装 VPP2，在 RPent 任务命令中加上 ``--am-python /path/to/vpp2-env/bin/python`` 和 ``--am-checkpoint /path/to/vpp2``，分别指定模型环境的 Python 和资源目录。
 
 默认模式 ``auto`` 会在显存低于 60 GiB 的 GPU 上将部分权重卸载到主机内存，VPP2 环境需安装 ``accelerate``。将 ``RPENT_VPP2_OFFLOAD`` 设为 ``cpu`` 或 ``none`` 可强制启用或关闭卸载。独立服务优先使用 ``--offload {auto,cpu,none}`` 的设置。
 
@@ -158,8 +158,8 @@ RPent 默认在当前环境中启动 VPP2。下载官方 `VPP2 RoboDojo 实现 <
 
    在任务命令中加上 ``--am-endpoint socket://127.0.0.1:9201``。
 
-Awomo05 后端
-------------
+Awomo05 后端（可选）
+~~~~~~~~~~~~~~~~~~~~
 
 在任务命令中加上 ``--am-backend awomo05``，并下载适配器和配套的 `RoboDojo 权重 <https://huggingface.co/Auwomo/Awomo-0.5-Robodojo>`_。
 
@@ -216,7 +216,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 运行一个任务
 ------------
 
-完成上面的模型配置，并按 :doc:`../guides/configure_planner` 配置 Codex。在已激活的环境中检查连接，然后运行瓶子入桶任务，seed 和布局均为 0。
+完成 VPP2 和 SAM3 配置，并按 :doc:`../guides/configure_planner` 配置 Codex。在已激活的环境中检查连接，然后运行瓶子入桶任务，seed 和布局均为 0。
 
 .. code-block:: bash
 
@@ -228,8 +228,6 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
      --planner codex --model gpt-6.2-astra --reasoning-effort medium \
      --max-turns 10000 --planner-timeout-s 1500 \
      --output-dir ./runs/bottle-disposal
-
-如果 VPP2 安装在独立的 Python 环境，在上述命令中加上 ``--am-python /path/to/vpp2-env/bin/python`` 和 ``--am-checkpoint /path/to/vpp2``，分别指定模型环境的 Python 和 VPP2 资源目录。
 
 查看结果
 --------
@@ -312,10 +310,11 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 单回合验证
 ~~~~~~~~~~
 
-1. **准备运行环境和规划器。** 在包含 XPolicyLab 运行器的 RPent Git 仓库中按 `安装与资源准备`_ 激活 ``robot-robodojo`` 环境，确认命令行能运行录制视频所需的 ``ffmpeg``。按 :doc:`../guides/configure_planner` 配置 Codex 凭据，再用 ``rpent-check-llm --planner codex --model gpt-6.2-astra`` 检查连接。首次以非交互方式启动 Isaac Sim 前，运行 ``export OMNI_KIT_ACCEPT_EULA=YES``。
+1. **准备运行环境和规划器。** 在 RPent 的 ``main`` 分支源码目录中按 `安装与资源准备`_ 激活 ``.venv-robodojo`` 环境，确认命令行能运行录制视频所需的 ``ffmpeg``。按 :doc:`../guides/configure_planner` 配置 Codex 凭据，再用 ``rpent-check-llm --planner codex --model gpt-6.2-astra`` 检查连接。首次以非交互方式启动 Isaac Sim 前，运行 ``export OMNI_KIT_ACCEPT_EULA=YES``。
 2. **准备仿真资源和评测客户端。** 按 `下载仿真资源`_ 下载资源并设置 ``ROBODOJO_ASSETS_ROOT``，然后按下面的说明检出源码、生成 cuRobo 配置并开启相机输出。这些配置只需做一次。
 
    .. dropdown:: 首次运行必做：配置 RoboDojo 官方评测客户端
+      :open:
 
       将 ``ROBODOJO_ROOT`` 设为新建源码目录的路径。以下命令检出 RoboDojo 和 XPolicyLab 子模块，并链接已下载的资源。
 
@@ -353,7 +352,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
         --planner codex --model gpt-6.2-astra \
         --reasoning-effort high --timeout 4800 --output-dir ./runs/stack-bowls-s1-l0
 
-   在 ``result-check.json`` 中确认 ``videos_complete`` 为 ``true``，即三路录像齐全。
+   在 ``./runs/stack-bowls-s1-l0/result-check.json`` 中确认 ``videos_complete`` 为 ``true``，即三路录像齐全。
 
 全量评测与结果汇总
 ~~~~~~~~~~~~~~~~~~
@@ -444,10 +443,6 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 
 .. dropdown:: XPolicyLab 运行器参数
 
-   - ``--worker ENV_GPU:POLICY_GPU`` 分别指定评测客户端和本地 cuRobo 的 GPU，可重复传入以并行评测。
-   - ``--dry-run`` 检查环境和批次配置，省略 ``--memory-dir`` 时仍会下载记忆。
-   - ``--resume`` 只继续尚未开始的任务。失败或中断的任务需换目录重跑。
-
    .. list-table::
       :header-rows: 1
       :widths: 28 18 54
@@ -494,9 +489,15 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
       * - ``--env-cuda-device`` / ``--policy-cuda-device``
         - ``CUDA_VISIBLE_DEVICES`` 首卡（默认 ``0``）
         - 单任务或单 worker 批次中，分别指定官方评测器和本地 cuRobo 运动规划使用的 GPU。
-      * - ``--worker ENV_GPU:POLICY_GPU`` / ``--dry-run`` / ``--resume``
-        - 单 worker / ``false``
-        - 仅用于批量评测。三个参数分别指定 worker 使用的 GPU、检查配置和继续运行尚未开始的任务。
+      * - ``--worker ENV_GPU:POLICY_GPU``
+        - 单 worker
+        - 批量评测时分别指定评测客户端和本地 cuRobo 的 GPU。可多次传入以并行运行多个 worker。
+      * - ``--dry-run``
+        - ``false``
+        - 批量评测前检查运行环境和批次配置，不创建输出目录。省略 ``--memory-dir`` 时仍会下载记忆。
+      * - ``--resume``
+        - ``false``
+        - 续跑批次时校验已完成的任务，继续尚未开始的任务。失败或中断的任务需换目录重跑。
 
 .. dropdown:: 实验配置与版本
 
@@ -533,7 +534,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 .. dropdown:: 离线素材准备
    :name: robodojo-local-nvidia-assets
 
-   在可联网的机器上下载 Isaac 5.0 资源包的三个分卷（合计约 150 GB），预留合并和解压空间。将解压得到的 ``Assets/`` 目录复制到离线机器的资源根目录。
+   在可联网的机器上下载 Isaac 5.0 资源包的三个分卷（合计约 150 GB），预留合并和解压空间。将解压得到的 ``Assets/`` 目录复制到离线机器上，最终路径为 ``/path/to/nvidia-assets/Assets/``。
 
    .. code-block:: bash
 
