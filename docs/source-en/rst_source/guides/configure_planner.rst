@@ -98,7 +98,7 @@ both the check and task commands. If both are set, ``--base-url`` takes preceden
 
 For long conversations, Pydantic AI automatically compacts the context. By
 default, it detects the model's context length and falls back to 200K tokens
-when unavailable; pass ``--context-window`` with an exact token count if your
+when unavailable; pass ``--context-window`` with an integer token count if your
 endpoint has a different limit.
 
 If the model supports only text, add ``--no-images``. The planner must then rely
