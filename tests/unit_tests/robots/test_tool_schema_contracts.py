@@ -99,8 +99,9 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             "Stop the base and cancel its current goal, keeping navigation running.\n\n"
             "Wait for the navigation operation to leave running before another goal."
         )
-        # The historical snapshot predates navigation; its tools stay unchanged.
+        # The historical snapshot predates navigation and task odometry; its tools stay unchanged.
         added = {
+            "get_odometry",
             "navigate_to",
             "get_navigation_state",
             "list_map_nodes",

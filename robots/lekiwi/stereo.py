@@ -1,4 +1,4 @@
-# Copyright 2025 The RLinf Authors.
+# Copyright 2026 The RPent Authors.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -21,6 +21,7 @@ from typing import Any
 
 import cv2
 import numpy as np
+import yaml
 
 from robots.lekiwi.runtime_config import (
     _number,
@@ -87,6 +88,9 @@ class StereoCalibration:
         )
         k1, d1 = cameras[0]
         k2, d2 = cameras[1]
+        self.cameras = cameras
+        self.rotation = rotation
+        self.translation = translation
         r1, r2, p1, p2, _, _, _ = cv2.stereoRectify(
             k1,
             d1,
@@ -119,6 +123,36 @@ class StereoCalibration:
             "calibrated": True,
             "pixel_convention": "opencv_center",
         }
+
+    def to_mapping_calibration(self) -> dict[str, Any]:
+        """Export OpenCV stereo calibration matching ``rpent-mapping`` ``stereo.yaml``."""
+        (k1, d1), (k2, d2) = self.cameras
+        return {
+            "image_size": [int(self.size[0]), int(self.size[1])],
+            "left": {
+                "K": [float(v) for v in k1.ravel()],
+                "D": [float(v) for v in d1.ravel()],
+            },
+            "right": {
+                "K": [float(v) for v in k2.ravel()],
+                "D": [float(v) for v in d2.ravel()],
+            },
+            "R": [float(v) for v in self.rotation.ravel()],
+            "T_m": [float(v) for v in self.translation.ravel()],
+        }
+
+    def write_mapping_calibration(self, path: str | Path) -> Path:
+        """Write ``stereo.yaml`` for offline mapping with ``rpent-mapping``."""
+        target = Path(path)
+        target.write_text(
+            yaml.safe_dump(
+                self.to_mapping_calibration(),
+                sort_keys=False,
+                default_flow_style=None,
+            ),
+            encoding="utf-8",
+        )
+        return target
 
 
 def load_geometry(path=None, *, raw=None) -> dict:

@@ -19,8 +19,8 @@ Prepare the hardware using the `RLinf LeKiwi guide <https://rlinf.readthedocs.io
      - Env owns the camera and base; Nav2 plans and avoids obstacles.
      - RPent, companion RLinf; ROS 2 Jazzy for navigation. No GPU or ZED SDK required.
    * - Mapping machine
-     - Generate depth and maps offline.
-     - RPent, CUDA, RAFT-Stereo, RTAB-Map.
+     - Generate depth and maps offline with ``tool-mapping``.
+     - ``rpent-mapping`` (:doc:`../guides/mapping`), CUDA, RAFT-Stereo, RTAB-Map.
    * - Operator computer
      - Keyboard capture, Dashboard and Agent.
      - RPent and network access to the robot.
@@ -35,14 +35,13 @@ Use Python 3.10–3.12 and run commands from the RPent checkout. Replace example
 Robot
 ~~~~~
 
-Install RPent and companion RLinf source; its camera interface must support ``get_frame(return_timestamp=True)``:
+Install the ``robot-lekiwi`` component (see :doc:`../get_started/installation`) and companion RLinf source; its camera interface must support ``get_frame(return_timestamp=True)``:
 
 .. code-block:: bash
 
    cd /path/to/RPent
-   uv venv --python 3.12
-   source .venv/bin/activate
-   uv pip install --torch-backend cpu -e ".[lekiwi]"
+   ./rpent-install.sh install robot-lekiwi --venv .venv-lekiwi
+   source .venv-lekiwi/bin/activate
    uv pip install --no-deps -e /path/to/RLinf
 
 Navigation also needs `ROS 2 Jazzy <https://docs.ros.org/en/jazzy/Installation.html>`_ with ``nav2_bringup``, ``nav2_mppi_controller``, ``launch_ros``, ``robot_localization``, ``rtabmap_util``, ``sensor_msgs_py`` and ``rmw_cyclonedds_cpp``. Install bridge dependencies in a separate ROS Python environment:
@@ -55,35 +54,27 @@ Navigation also needs `ROS 2 Jazzy <https://docs.ros.org/en/jazzy/Installation.h
 Operator Computer
 ~~~~~~~~~~~~~~~~~
 
-Install RPent with keyboard capture and preview dependencies:
+Install RPent with planner, keyboard capture, and preview dependencies:
 
 .. code-block:: bash
 
    cd /path/to/RPent
    uv venv --python 3.12
    source .venv/bin/activate
-   uv pip install -e ".[lekiwi-teleop]"
+   uv pip install -e ".[planner]" "lerobot>=0.4.4,<0.5"
 
 The operator computer does not need RLinf, ROS or a motor driver.
 
 Mapping and Localization
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Install RPent on the mapping machine and prepare these resources using the upstream instructions:
-
-- `RTAB-Map <https://github.com/introlab/rtabmap/wiki/Installation>`_: enable Qt image import tools and GTSAM, and add the commands to ``PATH``.
-- `RAFT-Stereo <https://github.com/princeton-vl/RAFT-Stereo>`_: prepare a CUDA PyTorch environment and ``raftstereo-middlebury.pth``; install RPent in that environment.
-
-.. code-block:: bash
-
-   git clone https://github.com/introlab/rtabmap.git /path/to/rtabmap
-   git clone https://github.com/princeton-vl/RAFT-Stereo.git /path/to/RAFT-Stereo
+Set up the offline mapping machine following :doc:`../guides/mapping` (``./rpent-install.sh install tool-mapping --venv .venv-mapping``, standalone RTAB-Map, and RAFT-Stereo).
 
 The localization host only needs RPent, RTAB-Map, OpenCV and the localization extension. With a C++17 compiler, Python headers, and RTAB-Map and OpenCV development libraries installed, run in the service's Python environment:
 
 .. code-block:: bash
 
-   python -m pip install -e ".[lekiwi-localization]"
+   uv pip install -e . "cmake>=3.20" pybind11
    cmake -S robots/lekiwi/rtabmap_extension -B /path/to/lekiwi-extension-build \
      -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')" \
      -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" \
@@ -136,39 +127,67 @@ Each recording defaults to a maximum of 600 seconds at up to 5 image pairs per s
 
 Capture saves stereo PNGs and calibration, without a separate MP4 or action log.
 
-Copy the complete robot-side ``capture-*`` directory and robot YAML to the offline mapping machine. The directory contains ``left/``, ``right/``, ``stereo.json`` and ``calibration.conf``. Matched filenames contain the source-frame timestamps. Offline processing reads files and needs no connection to the robot.
+Copy the complete robot-side ``capture-*`` directory to the offline mapping machine. The directory contains ``left/``, ``right/``, ``stereo.yaml``, ``stereo.json`` and ``calibration.conf``. Matched filenames contain the source-frame timestamps. Offline processing reads files and needs no connection to the robot.
 
 Offline Mapping
 ---------------
 
-In the mapping machine's RAFT-Stereo environment, export rectified images, depth and RTAB-Map configuration:
+Build the map using RPent's shared offline mapping workflow (:doc:`../guides/mapping`). Because capture already exports ``stereo.yaml`` and timestamped ``left/`` / ``right/`` pairs, run ``prepare-stereo`` directly with the measured ``geometry.camera_mount`` pose from ``robot.yaml`` (``forward_m left_m height_above_ground_m roll_deg pitch_deg yaw_deg``):
 
 .. code-block:: bash
 
-   python -m robots.lekiwi.mapping \
-     --input /path/to/capture --output /path/to/map-output/rgbd \
-     --robot-config /path/to/robot.yaml --raft-repo /path/to/RAFT-Stereo \
-     --checkpoint /path/to/raftstereo-middlebury.pth
+   source .venv-mapping/bin/activate
+   rpent-mapping prepare-stereo \
+     --input /path/to/capture \
+     --calibration /path/to/capture/stereo.yaml \
+     --camera-pose 0.12 0.0 0.11 0 0 0 \
+     --timestamps-from-names \
+     --output /path/to/prepared
 
-Build and export the navigation grid with the `RTAB-Map tools <https://github.com/introlab/rtabmap/wiki/Tools>`_:
+Follow :ref:`Option B: Estimate depth from stereo with RAFT-Stereo <mapping-raft-depth>` to run RAFT-Stereo and ``rpent-mapping raft-to-rgbd`` into ``/path/to/rgbd``, then initialize ``rtabmap.ini`` from ``/path/to/prepared`` so the rectification-adjusted ``localTransform`` is populated automatically:
+
+.. code-block:: bash
+
+   rpent-mapping init-template \
+     --kind rtabmap \
+     --rgbd /path/to/rgbd \
+     --prepared /path/to/prepared \
+     --output /path/to/map-output/rtabmap.ini
+
+Before running RTAB-Map, append LeKiwi's CPU-friendly feature and 2D obstacle-grid settings to the ``[Core]`` section of ``/path/to/map-output/rtabmap.ini`` (set ``Grid\MaxObstacleHeight`` to ``geometry.body.height_m`` from ``robot.yaml``):
+
+.. code-block:: ini
+
+   Kp\DetectorStrategy=6
+   Vis\FeatureType=6
+   Rtabmap\DetectionRate=2
+   Odom\ResetCountdown=5
+   Optimizer\Strategy=2
+   Rtabmap\StartNewMapOnLoopClosure=true
+   Grid\3D=false
+   Grid\CellSize=0.05
+   Grid\RangeMin=0.1
+   Grid\RangeMax=4.0
+   Grid\NormalsSegmentation=true
+   Grid\NoiseFilteringRadius=0.10
+   Grid\NoiseFilteringMinNeighbors=5
+   Grid\MinGroundHeight=-0.03
+   Grid\MaxGroundHeight=0.05
+   Grid\MaxObstacleHeight=0.35
+   Grid\RayTracing=true
+   Grid\MapFrameProjection=false
+
+Run the RTAB-Map import, SLAM, planar 3DoF constraint pass, and map export described in :ref:`mapping-build`:
 
 .. code-block:: bash
 
    cd /path/to/map-output
    export QT_QPA_PLATFORM=offscreen
-
-   # Import color images and depth
-   rtabmap-dataRecorder -hide rgbd/rtabmap.ini raw.db
-
-   # Estimate camera motion and build the map
-   rtabmap-reprocess -default -odom -c rgbd/rtabmap.ini raw.db slam.db
-
-   # Apply planar ground-motion constraints
-   rtabmap-reprocess -c rgbd/rtabmap.ini -noimu \
+   rtabmap-dataRecorder -hide rtabmap.ini raw.db
+   rtabmap-reprocess -default -odom -c rtabmap.ini raw.db slam.db
+   rtabmap-reprocess -c rtabmap.ini -noimu \
      --Reg/Force3DoF true --RGBD/ForceOdom3DoF true \
      slam.db rtabmap.db
-
-   # Export the navigation occupancy grid
    rtabmap-export --map --opt 2 --output map rtabmap.db
 
 Copy ``map.yaml`` and its referenced image to the robot, and ``rtabmap.db`` from the same run to the localization host. Inspect nodes and reference images with the database viewer:

@@ -19,8 +19,8 @@ LeKiwi
      - Env 连接相机和底盘；Nav2 规划与避障。
      - RPent、配套 RLinf；导航需 ROS 2 Jazzy，无需 GPU 或 ZED SDK。
    * - 建图机器
-     - 离线生成深度和地图。
-     - RPent、CUDA、RAFT-Stereo、RTAB-Map。
+     - 使用 ``tool-mapping`` 离线生成深度和地图。
+     - ``rpent-mapping``\ （:doc:`../guides/mapping`）、CUDA、RAFT-Stereo、RTAB-Map。
    * - 操作电脑
      - 键盘采集、Dashboard 与 Agent。
      - RPent，网络可达机器人端。
@@ -35,14 +35,13 @@ LeKiwi
 机器人端
 ~~~~~~~~
 
-安装 RPent 和配套 RLinf 源码；RLinf 相机接口需支持 ``get_frame(return_timestamp=True)``：
+安装 ``robot-lekiwi`` 组件（见 :doc:`../get_started/installation`）和配套 RLinf 源码；RLinf 相机接口需支持 ``get_frame(return_timestamp=True)``：
 
 .. code-block:: bash
 
    cd /path/to/RPent
-   uv venv --python 3.12
-   source .venv/bin/activate
-   uv pip install --torch-backend cpu -e ".[lekiwi]"
+   ./rpent-install.sh install robot-lekiwi --venv .venv-lekiwi
+   source .venv-lekiwi/bin/activate
    uv pip install --no-deps -e /path/to/RLinf
 
 导航还需安装 `ROS 2 Jazzy <https://docs.ros.org/en/jazzy/Installation.html>`_ 及 ``nav2_bringup``、``nav2_mppi_controller``、``launch_ros``、``robot_localization``、``rtabmap_util``、``sensor_msgs_py``、``rmw_cyclonedds_cpp``。在独立的 ROS Python 环境安装桥接依赖：
@@ -55,35 +54,27 @@ LeKiwi
 操作电脑
 ~~~~~~~~
 
-安装 RPent 及键盘采集、预览依赖：
+安装 RPent 及规划器、键盘采集与预览依赖：
 
 .. code-block:: bash
 
    cd /path/to/RPent
    uv venv --python 3.12
    source .venv/bin/activate
-   uv pip install -e ".[lekiwi-teleop]"
+   uv pip install -e ".[planner]" "lerobot>=0.4.4,<0.5"
 
 操作电脑无需安装 RLinf、ROS 或电机驱动。
 
 建图与定位
 ~~~~~~~~~~
 
-在建图机器安装 RPent，并按上游文档准备以下资源：
-
-- `RTAB-Map <https://github.com/introlab/rtabmap/wiki/Installation>`_：启用 Qt 图像导入工具和 GTSAM，将命令加入 ``PATH``。
-- `RAFT-Stereo <https://github.com/princeton-vl/RAFT-Stereo>`_：准备 CUDA PyTorch 环境及 ``raftstereo-middlebury.pth``，在该环境安装 RPent。
-
-.. code-block:: bash
-
-   git clone https://github.com/introlab/rtabmap.git /path/to/rtabmap
-   git clone https://github.com/princeton-vl/RAFT-Stereo.git /path/to/RAFT-Stereo
+建图机器按 :doc:`../guides/mapping` 准备环境（``./rpent-install.sh install tool-mapping --venv .venv-mapping``、独立版 RTAB-Map 与 RAFT-Stereo）。
 
 定位机器只需 RPent、RTAB-Map、OpenCV 及定位扩展。准备 C++17 编译器、Python 头文件、RTAB-Map 和 OpenCV 开发库后，在定位服务的 Python 环境执行：
 
 .. code-block:: bash
 
-   python -m pip install -e ".[lekiwi-localization]"
+   uv pip install -e . "cmake>=3.20" pybind11
    cmake -S robots/lekiwi/rtabmap_extension -B /path/to/lekiwi-extension-build \
      -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')" \
      -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" \
@@ -136,39 +127,67 @@ LeKiwi
 
 采集只保存双目 PNG 和标定信息，不另存 MP4 或动作日志。
 
-把机器人端生成的整个 ``capture-*`` 目录和机器人 YAML 复制到离线建图机器。目录包含 ``left/``、``right/``、``stereo.json`` 和 ``calibration.conf``，左右目以包含源帧时间戳的同名文件配对。之后的离线处理只读文件，不需要连接机器人。
+把机器人端生成的整个 ``capture-*`` 目录复制到离线建图机器。目录包含 ``left/``、``right/``、``stereo.yaml``、``stereo.json`` 和 ``calibration.conf``，左右目以包含源帧时间戳的同名文件配对。之后的离线处理只读文件，不需要连接机器人。
 
 离线建图
 --------
 
-在建图机器的 RAFT-Stereo 环境导出校正图像、深度与 RTAB-Map 配置：
+使用 RPent 统一的离线建图流程（:doc:`../guides/mapping`）构建地图。采集目录已自动导出 ``stereo.yaml`` 与时间戳命名的 ``left/``、``right/`` 图像对，直接填入 ``robot.yaml`` 中实测的 ``geometry.camera_mount`` 位姿（``forward_m left_m height_above_ground_m roll_deg pitch_deg yaw_deg``）执行 ``prepare-stereo``：
 
 .. code-block:: bash
 
-   python -m robots.lekiwi.mapping \
-     --input /path/to/capture --output /path/to/map-output/rgbd \
-     --robot-config /path/to/robot.yaml --raft-repo /path/to/RAFT-Stereo \
-     --checkpoint /path/to/raftstereo-middlebury.pth
+   source .venv-mapping/bin/activate
+   rpent-mapping prepare-stereo \
+     --input /path/to/capture \
+     --calibration /path/to/capture/stereo.yaml \
+     --camera-pose 0.12 0.0 0.11 0 0 0 \
+     --timestamps-from-names \
+     --output /path/to/prepared
 
-使用 `RTAB-Map 工具 <https://github.com/introlab/rtabmap/wiki/Tools>`_ 建图并导出导航栅格：
+按 :ref:`方式 B：使用 RAFT-Stereo 从双目估计深度 <mapping-raft-depth>` 运行 RAFT-Stereo 和 ``rpent-mapping raft-to-rgbd`` 生成 ``/path/to/rgbd``，随后通过 ``--prepared`` 初始化 ``rtabmap.ini``，自动填入经双目校正补偿后的 ``localTransform``：
+
+.. code-block:: bash
+
+   rpent-mapping init-template \
+     --kind rtabmap \
+     --rgbd /path/to/rgbd \
+     --prepared /path/to/prepared \
+     --output /path/to/map-output/rtabmap.ini
+
+运行 RTAB-Map 前，在 ``/path/to/map-output/rtabmap.ini`` 的 ``[Core]`` 段追加适用于 LeKiwi CPU 定位与二维导航栅格的参数（将 ``Grid\MaxObstacleHeight`` 设为 ``robot.yaml`` 中的 ``geometry.body.height_m``）：
+
+.. code-block:: ini
+
+   Kp\DetectorStrategy=6
+   Vis\FeatureType=6
+   Rtabmap\DetectionRate=2
+   Odom\ResetCountdown=5
+   Optimizer\Strategy=2
+   Rtabmap\StartNewMapOnLoopClosure=true
+   Grid\3D=false
+   Grid\CellSize=0.05
+   Grid\RangeMin=0.1
+   Grid\RangeMax=4.0
+   Grid\NormalsSegmentation=true
+   Grid\NoiseFilteringRadius=0.10
+   Grid\NoiseFilteringMinNeighbors=5
+   Grid\MinGroundHeight=-0.03
+   Grid\MaxGroundHeight=0.05
+   Grid\MaxObstacleHeight=0.35
+   Grid\RayTracing=true
+   Grid\MapFrameProjection=false
+
+按 :ref:`mapping-build` 执行数据导入、SLAM、平面三自由度约束与栅格导出：
 
 .. code-block:: bash
 
    cd /path/to/map-output
    export QT_QPA_PLATFORM=offscreen
-
-   # 导入彩色图和深度
-   rtabmap-dataRecorder -hide rgbd/rtabmap.ini raw.db
-
-   # 估计相机运动并建图
-   rtabmap-reprocess -default -odom -c rgbd/rtabmap.ini raw.db slam.db
-
-   # 应用地面运动的平面约束
-   rtabmap-reprocess -c rgbd/rtabmap.ini -noimu \
+   rtabmap-dataRecorder -hide rtabmap.ini raw.db
+   rtabmap-reprocess -default -odom -c rtabmap.ini raw.db slam.db
+   rtabmap-reprocess -c rtabmap.ini -noimu \
      --Reg/Force3DoF true --RGBD/ForceOdom3DoF true \
      slam.db rtabmap.db
-
-   # 导出导航栅格地图
    rtabmap-export --map --opt 2 --output map rtabmap.db
 
 将 ``map.yaml`` 和引用的地图图片复制到机器人端，将同次生成的 ``rtabmap.db`` 放到定位机器。可用数据库查看器查看节点及参考图像：

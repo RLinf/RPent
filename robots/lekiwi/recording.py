@@ -62,11 +62,18 @@ class StereoRecording:
                 (directory / side).mkdir()
             shutil.copyfile(self.config["calibration"], directory / "calibration.conf")
             width, height = self.camera.camera_info.resolution
+            eye_size = (width // 2, height)
+            from robots.lekiwi.stereo import StereoCalibration
+
+            StereoCalibration(
+                self.config["calibration"], size=eye_size
+            ).write_mapping_calibration(directory / "stereo.yaml")
             offset_ns = time.time_ns() - time.monotonic_ns()
             metadata = {
-                "eye_size": [width // 2, height],
+                "eye_size": list(eye_size),
                 "serial": self.config["serial"],
                 "calibration": "calibration.conf",
+                "mapping_calibration": "stereo.yaml",
                 "timestamp_kind": "env_read_complete",
             }
             (directory / "stereo.json").write_text(json.dumps(metadata, indent=2))
