@@ -45,7 +45,10 @@ def system_prompt(
     if backend not in {"lingbot", "uniwam"}:
         # Preserve a compact 2-section prompt for non-UniWAM WAM adapters.
         return {
-            "ROLE AND TASK": f"{system.ROLE}\n\n{system.WAM_ACCESS}\n\n{system.SUCCESS}",
+            "ROLE AND TASK": (
+                f"{system.ROLE}\n\n{workflow.RUNTIME}\n\n"
+                f"{system.WAM_ACCESS}\n\n{system.SUCCESS}"
+            ),
             "ACTION AND VERIFICATION": guidance,
         }
 
@@ -53,6 +56,7 @@ def system_prompt(
     mode_workflow = explore if exploring else evaluate
     read_order = exploration.READ_ORDER if exploring else system.READ_ORDER
     action = f"{system.CONTROL}\n\n{guidance}" if guidance else system.CONTROL
+    extra = {"proposal": exploration.PROPOSAL} if exploring else {}
     return mode_workflow.system_prompt(
         role=system.ROLE,
         runtime="" if exploring else system.EVAL_ACCESS,
@@ -61,6 +65,7 @@ def system_prompt(
         action=action,
         recovery=exploration.RECOVERY if exploring else system.BUDGET,
         success=exploration.SUCCESS if exploring else system.SUCCESS,
+        **extra,
     )
 
 

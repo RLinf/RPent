@@ -16,8 +16,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import MappingProxyType
 
+from rpent.memory import MemoryManager
 from rpent.prompt import Workflow as PackageWorkflow
 from rpent.prompt import evaluate, explore
 from rpent.prompt import user_prompt as package_user_prompt
@@ -78,14 +80,66 @@ def test_runtime_guardrails_present() -> None:
     assert "previous episode" in runtime
 
 
-def test_explore_yaml_evidence_fields_nested() -> None:
-    sections = explore.system_prompt()
-    success = str(sections["SUCCESS AND REPORTING"])
-    assert "evidence:" in success
-    assert "  cells:" in success
-    assert "  # attempts:" in success
-    assert "  # solved_seeds:" in success
-    assert "  # failed_seeds:" in success
+def test_explore_yaml_evidence_fields_and_memory_manager_schema(
+    tmp_path: Path,
+) -> None:
+    sections = explore.system_prompt(
+        proposal=explore.proposal_frontmatter(
+            suite="robocasa",
+            regime="target",
+            task_id="OpenDrawer",
+            cell="OpenDrawer_target_s1",
+            seed="1",
+        )
+    )
+    success = sections["SUCCESS AND REPORTING"]
+    assert "suite: robocasa" in success
+    assert '  cells: ["OpenDrawer_target_s1"]' in success
+    assert "  attempts: <attempt count>" in success
+    assert "  solved_seeds: [1]" in success
+    assert "  failed_seeds: []" in success
+
+    blocks = [block.strip() for block in success.split("---") if "scope:" in block]
+    assert len(blocks) == 2
+    task_yaml = blocks[0].replace("<attempt count>", "2")
+    global_yaml = (
+        blocks[1]
+        .replace("<primitive|perception|strategy|failure|infra>", "strategy")
+        .replace("<attempt count>", "2")
+    )
+
+    memory = MemoryManager(
+        tmp_path / "memory",
+        memory_access="explore",
+        inbox_cell_tag="OpenDrawer_target_s1",
+    )
+    inbox = tmp_path / "memory" / "_internal" / "inbox" / "OpenDrawer_target_s1"
+    inbox.mkdir(parents=True)
+    (inbox / "task-family_draft.md").write_text(
+        f"---\n{task_yaml}\n---\nWinning procedure.\n"
+    )
+    (inbox / "global_strategy_drawer_draft.md").write_text(
+        f"---\n{global_yaml}\n---\nDrawer lesson.\n"
+    )
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "OpenDrawer_target_s1.json").write_text("{}")
+    (run_dir / "OpenDrawer_target_s1_recipe.jsonl").write_text("{}\n")
+
+    result = memory.merge_memory(
+        cell_tag="OpenDrawer_target_s1",
+        run_state_dir=run_dir,
+        solved=True,
+    )
+    assert result["task-family"] == 1
+    assert result["global"] == 1
+    assert result["skipped"] == []
+    assert (
+        tmp_path
+        / "memory"
+        / "task-family"
+        / "task-family_robocasa_target_tOpenDrawer.md"
+    ).is_file()
 
 
 def test_explore_post_reset_guidance_uses_fresh_observation() -> None:

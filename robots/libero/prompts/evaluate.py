@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from rpent.prompt import evaluate as shared_evaluate
+from rpent.prompt import workflow
 from rpent.prompt.utils import PromptNode
 
 ROLE = (
@@ -151,7 +152,9 @@ def system_prompt(
             else WAM_GUIDANCE
         )
         sections: dict[str, PromptNode] = {
-            "ROLE AND TASK": f"{ROLE}\n\n{WAM_ACCESS}\n\n{WAM_SUCCESS}",
+            "ROLE AND TASK": (
+                f"{ROLE}\n\n{workflow.RUNTIME}\n\n{WAM_ACCESS}\n\n{WAM_SUCCESS}"
+            ),
             "ACTION AND VERIFICATION": action,
         }
         geometry = bool(variables.get("geometry"))

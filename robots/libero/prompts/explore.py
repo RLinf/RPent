@@ -20,7 +20,6 @@ from collections.abc import Mapping
 
 from robots.libero.prompts import evaluate as evaluate_parts
 from rpent.prompt import explore
-from rpent.prompt.utils import PromptNode
 
 INITIALIZATION = """Start with `view_env_state(step=0)` and inspect `task_language`,
 `state.robot0_eef_pos[2]`, and `agentview_high.png`. Read
@@ -46,18 +45,20 @@ SUCCESS = (
     "proposals under `{{memory_inbox}}/` before calling `finish`. If the episode "
     "ends unsolved while session attempts remain, record the handoff note, "
     "`reset`, and retry."
-    + "\n\n"
-    + """Proposal fields: suite <suite family from {{suite}}, e.g. libero10>,
-regime <task|swap|lan|object>, task_id {{task}},
-evidence.cells ["{{recipe_tag}}"], evidence.solved_seeds [{{seed}}],
-evidence.failed_seeds [], id task-family_<suite>_<regime>_t{{task}} or
-global_<kind>_<short-name>, related: []."""
+)
+
+PROPOSAL = explore.proposal_frontmatter(
+    suite="<suite family from {{suite}}, e.g. libero10>",
+    regime="<task|swap|lan|object>",
+    task_id="{{task}}",
+    cell="{{recipe_tag}}",
+    seed="{{seed}}",
 )
 
 
 def system_prompt(
     variables: Mapping[str, object] | None = None,
-) -> dict[str, PromptNode]:
+) -> dict[str, str]:
     """Build the LIBERO exploration system prompt."""
     return explore.system_prompt(
         role=evaluate_parts.ROLE,
@@ -67,4 +68,5 @@ def system_prompt(
         action=evaluate_parts.action_section(variables),
         recovery=RECOVERY,
         success=SUCCESS,
+        proposal=PROPOSAL,
     )

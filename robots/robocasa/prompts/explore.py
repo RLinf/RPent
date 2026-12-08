@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from robots.robocasa.prompts import evaluate as evaluate_parts
 from rpent.prompt import explore
-from rpent.prompt.utils import PromptNode
 
 INITIALIZATION = """Start with `view_env_state(step=0)` and inspect `task_language`,
 `task_progress`, and the three camera views. Use `list_dir` on
@@ -41,12 +40,16 @@ SUCCESS = (
     evaluate_parts.SUCCESS_SIGNAL
     + " On native `state.success == true`, write the solved audit to "
     "`{{output_dir}}/{{recipe_tag}}.json` and task-family or global memory "
-    "proposals under `{{memory_inbox}}/` "
-    "(suite: robocasa, regime: {{split}}, task_id: {{task_name}}, "
-    'evidence.cells: ["{{recipe_tag}}"], evidence.attempts: <count>, '
-    "evidence.solved_seeds: [{{seed}}], evidence.failed_seeds: []) "
-    "before calling `finish`. If the episode ends unsolved while attempts remain, "
-    "record the handoff note, `reset`, and retry."
+    "proposals under `{{memory_inbox}}/` before calling `finish`. If the episode "
+    "ends unsolved while attempts remain, record the handoff note, `reset`, and retry."
+)
+
+PROPOSAL = explore.proposal_frontmatter(
+    suite="robocasa",
+    regime="{{split}}",
+    task_id="{{task_name}}",
+    cell="{{recipe_tag}}",
+    seed="{{seed}}",
 )
 
 USER_MODE = (
@@ -56,7 +59,7 @@ USER_MODE = (
 )
 
 
-def system_prompt() -> dict[str, PromptNode]:
+def system_prompt() -> dict[str, str]:
     """Build the RoboCasa exploration system prompt."""
     return explore.system_prompt(
         role=evaluate_parts.ROLE,
@@ -65,4 +68,5 @@ def system_prompt() -> dict[str, PromptNode]:
         action=evaluate_parts.ACTION,
         recovery=RECOVERY,
         success=SUCCESS,
+        proposal=PROPOSAL,
     )

@@ -700,7 +700,7 @@ def test_exploration_can_start_empty_and_keeps_inbox_access(
         )
     assert "scope: task-family" in prompt
     assert "suite: robocasa" in prompt
-    assert f'evidence.cells: ["{config.recipe_tag}"]' in prompt
+    assert f'  cells: ["{config.recipe_tag}"]' in prompt
     assert f"{config.output_dir}/{config.recipe_tag}.json" in prompt
     assert "scope: suite" not in prompt
     assert "Session 1/3" in prompt

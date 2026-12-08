@@ -438,8 +438,8 @@ undefined placeholder raises ``KeyError`` instead of rendering an empty string.
    - ``evaluate.py``: robot-specific perception, action, recovery, and
      evaluation close-out rules (plus per-backend action helpers when the robot
      supports multiple action models).
-   - ``explore.py``: pre-reset handoff notes, exploration close-out, and memory
-     proposal field conventions.
+   - ``explore.py``: pre-reset handoff notes, exploration close-out, and
+     ``proposal_frontmatter`` parameters for memory proposals.
    - ``user.py``: per-run ``TASK`` metadata and ``BEGIN`` startup instructions.
 
    If a robot does not fit ``rpent/prompt/workflow.py`` (for example, a compact

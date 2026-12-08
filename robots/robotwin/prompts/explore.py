@@ -15,6 +15,7 @@
 """RoboTwin session budgets and file contract for exploration."""
 
 from robots.robotwin.prompts import system
+from rpent.prompt import explore
 
 READ_ORDER = """Start with view_env_state(step=0) and its head image, then read
 relevant published memory and {{memory_inbox}}/wip/ notes before acting."""
@@ -34,9 +35,12 @@ SUCCESS = (
     "`{{output_dir}}/{{recipe_tag}}.json` and task-family or global memory "
     "proposals under `{{memory_inbox}}/`, then call `finish` once. If step_lim "
     "is exhausted while attempts remain, record the handoff note, `reset`, and retry."
-    + "\n\n"
-    + """Proposal fields: suite robotwin, regime {{task_config}}, task_id {{task_name}},
-evidence.cells ["{{recipe_tag}}"], evidence.attempts <count>,
-evidence.solved_seeds [{{seed}}], evidence.failed_seeds [],
-id task-family_robotwin_{{task_name}} or global_<kind>_<short-name>, related: []."""
+)
+
+PROPOSAL = explore.proposal_frontmatter(
+    suite="robotwin",
+    regime="{{task_config}}",
+    task_id="{{task_name}}",
+    cell="{{recipe_tag}}",
+    seed="{{seed}}",
 )
