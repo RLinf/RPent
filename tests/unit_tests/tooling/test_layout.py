@@ -195,7 +195,7 @@ def test_check_imports_enforces_model_tool_and_core_layer_boundaries(tmp_path):
     _write(
         tmp_path,
         "rpent/cli/tool_eval.py",
-        "import components.tools.t1.eval\n",
+        "import components.tools.t1.eval_spec\n",
     )
 
     messages = {f.message for f in layout.check_imports(tmp_path)}

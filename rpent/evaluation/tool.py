@@ -21,17 +21,32 @@ import sys
 import time
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Generic, TextIO, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TextIO, TypeVar
 
 import numpy as np
 
 from rpent.evaluation.result import write_json_atomic
 
+if TYPE_CHECKING:
+    import argparse
+
+    from rpent.robots.robot_spec import RobotSpec
+
 CaseT = TypeVar("CaseT", bound="EvalCase")
+ReplayCaseT = TypeVar("ReplayCaseT", bound="ReplayEvalCase")
 OutputT = TypeVar("OutputT")
+
+
+def parse_case_int(value: Any, field_name: str, *, case_id: Any) -> int:
+    """Require a non-bool integer for replay bundle or tool-case fields."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(
+            f"case {case_id!r} field {field_name!r} must be an integer, got {value!r}"
+        )
+    return value
 
 
 class EvalInfrastructureError(RuntimeError):
@@ -44,6 +59,18 @@ class EvalCase:
 
     case_id: str
     tags: dict[str, str] = field(default_factory=dict, kw_only=True)
+
+
+@dataclass(frozen=True)
+class ReplayEvalCase(EvalCase):
+    """Evaluation case carrying trajectory replay metadata."""
+
+    episode_id: str | None = field(default=None, kw_only=True)
+    prefix_actions: tuple[dict[str, Any], ...] = field(default=(), kw_only=True)
+    expected_before_xyz: tuple[float, float, float] | None = field(
+        default=None, kw_only=True
+    )
+    source: dict[str, Any] = field(default_factory=dict, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -272,6 +299,11 @@ class ToolEvaluator(ABC, Generic[CaseT, OutputT]):
     def judge_case(self, case: CaseT, output: OutputT) -> CaseResult:
         """Grade ``output`` against the tool's success contract."""
 
+    def finalize_case_result(self, case: CaseT, result: CaseResult) -> CaseResult:
+        """Enrich a graded ``CaseResult`` before timing and aggregation."""
+        del case
+        return result
+
     def evaluate(
         self,
         cases: Sequence[CaseT],
@@ -293,6 +325,7 @@ class ToolEvaluator(ABC, Generic[CaseT, OutputT]):
                     self.setup_case(case)
                     output = self.run_case(case)
                     result = self.judge_case(case, output)
+                    result = self.finalize_case_result(case, result)
                     result = replace(
                         result,
                         elapsed_s=round(time.perf_counter() - started, 4),
@@ -339,3 +372,138 @@ class ToolEvaluator(ABC, Generic[CaseT, OutputT]):
         if output_path is not None:
             report.save(output_path)
         return report
+
+
+@dataclass(frozen=True)
+class ReplayCaseRecord:
+    """Validated replay case payload handed from ``ToolEvalRunner`` to a tool spec."""
+
+    case_id: str
+    episode_id: str
+    prefix_actions: tuple[dict[str, Any], ...]
+    tool_args: dict[str, Any]
+    expected_before_xyz: tuple[float, float, float] | None = None
+    source: dict[str, Any] = field(default_factory=dict)
+    tags: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ReplayBundle(Generic[CaseT]):
+    """Validated trajectory replay bundle parsed for one tool evaluator."""
+
+    tool_name: str
+    robot: str
+    episodes: dict[str, dict[str, Any]]
+    cases: list[CaseT]
+    records: tuple[ReplayCaseRecord, ...] = ()
+
+
+@dataclass(frozen=True)
+class EpisodeRuntime:
+    """Live environment hooks returned when ``ToolEvalRunner`` switches episodes."""
+
+    env: Any
+    reset_fn: Callable[[], Any]
+    replay_fn: Callable[[Sequence[dict[str, Any]]], None] | None = None
+
+
+EpisodeSwitchFn = Callable[[str], EpisodeRuntime]
+
+
+class ReplayToolEvaluator(ToolEvaluator[ReplayCaseT, OutputT], ABC):
+    """Base evaluator that manages episode switching, reset, and prefix replay."""
+
+    def __init__(
+        self,
+        *,
+        env: Any = None,
+        reset_fn: Callable[[], Any] | None = None,
+        replay_fn: Callable[[Sequence[dict[str, Any]]], None] | None = None,
+        switch_episode_fn: EpisodeSwitchFn | None = None,
+        respawn_env_per_case: bool = False,
+        robot_name: str | None = None,
+    ) -> None:
+        """Configure environment lifecycle hooks for trajectory replay evaluation."""
+        self.env = env
+        self._reset_fn = reset_fn
+        self._replay_fn = replay_fn
+        self._switch_episode_fn = switch_episode_fn
+        self._respawn_env_per_case = respawn_env_per_case
+        self._active_episode_id: str | None = None
+        self._last_replay_error_m: float | None = None
+        self.robot_name = robot_name
+
+    def on_episode_clear(self) -> None:
+        """Release tool-bound handles before switching to another episode env."""
+
+    def on_env_ready(self, env: Any, case: ReplayCaseT) -> None:
+        """Bind tool adapters to ``env`` after reset and prefix replay."""
+        del env, case
+
+    def current_eef_xyz(self, case: ReplayCaseT) -> np.ndarray | Sequence[float] | None:
+        """Return the post-replay end-effector position ``[x, y, z]``, or ``None``."""
+        del case
+        return None
+
+    def setup_case(self, case: ReplayCaseT) -> None:
+        """Switch episodes if needed, reset, replay prefix actions, and check alignment."""
+        self._last_replay_error_m = None
+        if (
+            self._switch_episode_fn is not None
+            and case.episode_id is not None
+            and (
+                self._respawn_env_per_case or case.episode_id != self._active_episode_id
+            )
+        ):
+            self.on_episode_clear()
+            self.env = None
+            self._reset_fn = None
+            self._replay_fn = None
+            self._active_episode_id = None
+            runtime = self._switch_episode_fn(case.episode_id)
+            self.env = runtime.env
+            self._reset_fn = runtime.reset_fn
+            self._replay_fn = runtime.replay_fn
+            self._active_episode_id = case.episode_id
+        if self._reset_fn is not None:
+            self._reset_fn()
+        if case.prefix_actions:
+            if self._replay_fn is None:
+                raise RuntimeError("replay_fn is required to replay prefix actions")
+            self._replay_fn(case.prefix_actions)
+        if self.env is not None:
+            self.on_env_ready(self.env, case)
+        if case.expected_before_xyz is not None:
+            actual = self.current_eef_xyz(case)
+            if actual is not None:
+                actual_arr = np.asarray(actual, dtype=np.float64)
+                expected = np.asarray(case.expected_before_xyz, dtype=np.float64)
+                self._last_replay_error_m = float(np.linalg.norm(actual_arr - expected))
+
+    def finalize_case_result(self, case: ReplayCaseT, result: CaseResult) -> CaseResult:
+        """Attach replay alignment error and source metadata to ``result``."""
+        if self._last_replay_error_m is None and not case.source:
+            return result
+        metrics = dict(result.metrics)
+        details = dict(result.details)
+        if self._last_replay_error_m is not None:
+            metrics.setdefault("replay_before_error_m", self._last_replay_error_m)
+            details.setdefault("replay_before_error_m", self._last_replay_error_m)
+        if case.source:
+            details.setdefault("source", dict(case.source))
+        return replace(result, metrics=metrics, details=details)
+
+
+@dataclass(frozen=True)
+class ToolEvalSpec(Generic[CaseT]):
+    """Declarative specification for evaluating a shared tool via ``ToolEvalRunner``."""
+
+    tool_name: str
+    description: str
+    parse_case: Callable[[ReplayCaseRecord], CaseT]
+    create_evaluator: Callable[
+        [RobotSpec, EpisodeSwitchFn, argparse.Namespace],
+        ToolEvaluator[CaseT, Any],
+    ]
+    validate_robot: Callable[[RobotSpec], None] | None = None
+    add_cli_args: Callable[[argparse.ArgumentParser], None] | None = None

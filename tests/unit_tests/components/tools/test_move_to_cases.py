@@ -23,7 +23,8 @@ from typing import Any
 import pytest
 
 from components.tools.flywheel.move_to_cases import export_move_to_cases, main
-from components.tools.move_to.eval import load_replay_bundle
+from components.tools.move_to.eval_spec import get_eval_spec
+from rpent.evaluation.runner import load_replay_bundle
 
 
 def _arr(values: list[float], dtype: str = "float64") -> dict[str, Any]:
@@ -269,7 +270,7 @@ def test_export_move_to_cases_filters_samples_and_loads_bundle(
         "task": 1,
     }
 
-    bundle = load_replay_bundle(out)
+    bundle = load_replay_bundle(out, get_eval_spec())
     assert bundle.robot == "libero" and len(bundle.cases) == 3
 
 

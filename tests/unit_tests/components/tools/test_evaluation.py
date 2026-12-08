@@ -26,20 +26,24 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from components.tools.move_to import ExecutionFeedback, PlanResult, Pose
-from components.tools.move_to.eval import (
+from components.tools.move_to.eval_spec import (
     MoveToEvalCase,
     MoveToEvaluator,
-    load_replay_bundle,
-)
-from components.tools.move_to.eval import (
-    main as eval_main,
+    get_eval_spec,
 )
 from components.tools.move_to.orientation import (
     rotate_quat_z_wxyz,
     yaw_from_quat_wxyz,
 )
 from robots.libero.robot_spec import replay_libero_actions
-from rpent.evaluation.tool import CaseResult, EvalCase, ToolEvaluator
+from rpent.evaluation.runner import ToolEvalRunner, load_replay_bundle
+from rpent.evaluation.tool import (
+    CaseResult,
+    EpisodeRuntime,
+    EvalCase,
+    ToolEvalSpec,
+    ToolEvaluator,
+)
 from rpent.robots import get_robot_spec
 
 
@@ -243,17 +247,18 @@ def test_replay_bundle_prefix_replay_episode_switch_and_respawn(tmp_path: Path) 
         ],
     )
 
-    bundle = load_replay_bundle(bundle_path)
+    move_to_eval_spec = get_eval_spec()
+    bundle = load_replay_bundle(bundle_path, move_to_eval_spec)
     libero_spec = get_robot_spec("libero").tool_specs["move_to"]
     switched: list[str] = []
 
-    def _switch(ep_id: str):
+    def _switch(ep_id: str) -> EpisodeRuntime:
         switched.append(ep_id)
         env = _FakeLiberoEnv()
-        return (
-            lambda: libero_spec.bind_adapter(env=env),
-            env.reset,
-            lambda actions: replay_libero_actions(env, actions),
+        return EpisodeRuntime(
+            env=env,
+            reset_fn=env.reset,
+            replay_fn=lambda actions: replay_libero_actions(env, actions),
         )
 
     report = MoveToEvaluator(
@@ -287,7 +292,7 @@ def test_replay_bundle_prefix_replay_episode_switch_and_respawn(tmp_path: Path) 
         ],
     )
     with pytest.raises(ValueError, match="out of bounds"):
-        load_replay_bundle(bad_slice)
+        load_replay_bundle(bad_slice, move_to_eval_spec)
 
 
 def test_eval_cli_manages_daemons_and_protects_borrowed_endpoints(
@@ -361,8 +366,9 @@ def test_eval_cli_manages_daemons_and_protects_borrowed_endpoints(
         lambda name: replace(real_spec, init_runtime=_fake_init_runtime),
     )
 
+    runner = ToolEvalRunner(get_eval_spec())
     out_path = tmp_path / "report.json"
-    rc = eval_main(
+    rc = runner.run(
         [
             "--cases",
             str(bundle_path),
@@ -411,7 +417,7 @@ def test_eval_cli_manages_daemons_and_protects_borrowed_endpoints(
         ),
     )
     assert (
-        eval_main(
+        runner.run(
             [
                 "--cases",
                 str(single_ep),
@@ -426,9 +432,9 @@ def test_eval_cli_manages_daemons_and_protects_borrowed_endpoints(
 
     monkeypatch.setattr("rpent.robots.get_robot_spec", get_robot_spec)
     with pytest.raises(ValueError, match="does not match replay bundle robot"):
-        eval_main(["--robot", "robotwin", "--cases", str(bundle_path)])
+        runner.run(["--robot", "robotwin", "--cases", str(bundle_path)])
     with pytest.raises(ValueError, match="multi-episode"):
-        eval_main(
+        runner.run(
             ["--cases", str(bundle_path), "--env-endpoint", "http://127.0.0.1:9999"]
         )
     rc_bundle = _write_bundle(
@@ -449,7 +455,7 @@ def test_eval_cli_manages_daemons_and_protects_borrowed_endpoints(
         ],
     )
     with pytest.raises(ValueError, match="respawning a fresh environment"):
-        eval_main(
+        runner.run(
             ["--cases", str(rc_bundle), "--env-endpoint", "http://127.0.0.1:9999"]
         )
 
@@ -515,9 +521,103 @@ def test_eval_cli_aborts_on_env_startup_failure_and_cleans_up_daemons(
         lambda name: replace(real_spec, init_runtime=_fail_second),
     )
     out_path = tmp_path / "aborted.json"
-    rc = eval_main(["--cases", str(two_ep), "--output", str(out_path), "--no-progress"])
+    rc = ToolEvalRunner(get_eval_spec()).run(
+        ["--cases", str(two_ep), "--output", str(out_path), "--no-progress"]
+    )
     captured = capsys.readouterr()
     assert rc == 1 and attempts == 2
     assert events == ["close:ep1", "stop:ep1"]
     assert "failed to start libero env (ep2): gpu oom" in captured.err
     assert captured.out == "" and not out_path.exists()
+
+
+def test_tool_eval_runner_supports_custom_eval_spec_with_extra_cli_args(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    bundle_path = tmp_path / "custom_bundle.json"
+    bundle_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "tool_name": "dummy_tool",
+                "robot": "libero",
+                "episodes": {
+                    "ep_1": {
+                        "env_config": {"suite": "libero_goal", "task": 0, "seed": 0},
+                        "actions": [],
+                    }
+                },
+                "cases": [
+                    {
+                        "case_id": "d1",
+                        "episode_id": "ep_1",
+                        "tool_args": {"gain": 2.0},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    @dataclass(frozen=True)
+    class _CustomCase(EvalCase):
+        episode_id: str
+        gain: float
+
+    class _CustomEvaluator(ToolEvaluator[_CustomCase, float]):
+        tool_name = "dummy_tool"
+
+        def __init__(self, switch_episode, *, scale: float) -> None:
+            self._switch_episode = switch_episode
+            self._scale = scale
+
+        def run_case(self, case: _CustomCase) -> float:
+            runtime = self._switch_episode(case.episode_id)
+            runtime.reset_fn()
+            return case.gain * self._scale
+
+        def judge_case(self, case: _CustomCase, output: float) -> CaseResult:
+            return CaseResult(
+                case_id=case.case_id,
+                success=output == pytest.approx(6.0),
+                metrics={"score": output},
+            )
+
+    validated: list[str] = []
+    spec = ToolEvalSpec(
+        tool_name="dummy_tool",
+        description="Evaluate dummy_tool.",
+        parse_case=lambda record: _CustomCase(
+            case_id=record.case_id,
+            episode_id=record.episode_id,
+            gain=float(record.tool_args["gain"]),
+            tags=dict(record.tags),
+        ),
+        create_evaluator=lambda robot_spec, switch_episode, args: _CustomEvaluator(
+            switch_episode, scale=args.scale
+        ),
+        validate_robot=lambda robot_spec: validated.append(robot_spec.name),
+        add_cli_args=lambda parser: parser.add_argument(
+            "--scale", type=float, default=1.0
+        ),
+    )
+
+    real_spec = get_robot_spec("libero")
+    monkeypatch.setattr(
+        "rpent.robots.get_robot_spec",
+        lambda name: replace(
+            real_spec,
+            init_runtime=lambda a, d, s, c: ([], {"env": _FakeLiberoEnv()}),
+        ),
+    )
+
+    rc = ToolEvalRunner(spec).run(
+        ["--cases", str(bundle_path), "--scale", "3.0", "--no-progress"]
+    )
+    assert rc == 0
+    assert validated == ["libero"]
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["tool"] == "dummy_tool" and summary["succeeded"] == 1
+    assert summary["metrics_summary"]["score"]["mean"] == pytest.approx(6.0)

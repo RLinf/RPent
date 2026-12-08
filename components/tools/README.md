@@ -21,10 +21,11 @@ camera views, over the `GeometryObservation` contract that each robot adapts.
 
 `move_to/` is the shared end-effector positioning capability: it implements
 closed-loop servo and plan-and-execute controllers over `MoveToSpec` and the
-`ServoMotionAdapter` / `PlannedMotionAdapter` protocols, plus the `eval.py`
-replay evaluator behind `rpent-tool-eval`. A robot adopts it by defining a
-`MoveToSpec` and adapter in `robots/<robot>/tool_spec.py`, attaching the spec
-to `RobotSpec.tool_specs`, and adding `tool-move_to` to `requires`.
+`ServoMotionAdapter` / `PlannedMotionAdapter` protocols, plus the `eval_spec.py`
+evaluation spec executed by `rpent/evaluation/runner.py` behind
+`rpent-tool-eval`. A robot adopts it by defining a `MoveToSpec` and adapter in
+`robots/<robot>/tool_spec.py`, attaching the spec to `RobotSpec.tool_specs`, and
+adding `tool-move_to` to `requires`.
 
 Add another tool here only when it has an independent consumer; a capability one
 robot needs stays in that slice.

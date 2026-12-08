@@ -25,11 +25,12 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from rpent.evaluation.runner import ToolEvalRunner
 from rpent.install.require import MissingComponentError, require
 
 
 def _available_eval_tools() -> tuple[str, ...] | None:
-    """Return tool names under ``components/tools/`` with ``eval.py``, or ``None`` if absent."""
+    """Return tool names under ``components/tools/`` with ``eval_spec.py``, or ``None`` if absent."""
     try:
         import components.tools as tools_pkg
     except ModuleNotFoundError as exc:
@@ -40,7 +41,10 @@ def _available_eval_tools() -> tuple[str, ...] | None:
     for info in pkgutil.iter_modules(tools_pkg.__path__):
         if not info.ispkg or info.name.startswith("_"):
             continue
-        if importlib.util.find_spec(f"components.tools.{info.name}.eval") is not None:
+        if (
+            importlib.util.find_spec(f"components.tools.{info.name}.eval_spec")
+            is not None
+        ):
             found.append(info.name)
     return tuple(sorted(found))
 
@@ -52,7 +56,7 @@ def _print_uninstalled_help() -> int:
         "       rpent-tool-eval --cases <bundle.json> [options ...]\n"
         "\n"
         "Evaluate a generic RPent tool against exported trajectory replay bundles.\n"
-        "Tool evaluators live in `components/tools/<tool>/eval.py`, which this\n"
+        "Tool evaluation specs live in `components/tools/<tool>/eval_spec.py`, which this\n"
         "core-only wheel does not ship; install a tool component from an RPent\n"
         "checkout with `./rpent-install.sh install tool-<name>`."
     )
@@ -92,7 +96,7 @@ def _infer_tool_from_cases(argv: Sequence[str]) -> tuple[str | None, Path | None
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Dispatch ``rpent-tool-eval`` to ``components.tools.<tool>.eval:main``."""
+    """Resolve ``components.tools.<tool>.eval_spec:get_eval_spec`` and run ``ToolEvalRunner``."""
     args = list(sys.argv[1:] if argv is None else argv)
     available = _available_eval_tools()
 
@@ -134,7 +138,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
-    module_name = f"components.tools.{tool}.eval"
+    module_name = f"components.tools.{tool}.eval_spec"
     component_name = f"tool-{tool}"
     prog = f"rpent-tool-eval {tool}"
 
@@ -145,14 +149,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             if (exc.name or "").split(".")[0] != "components":
                 raise
             return _print_uninstalled_help()
-        return int(module.main(rest, prog=prog))
+        return ToolEvalRunner(module.get_eval_spec()).run(rest, prog=prog)
 
     try:
         module = require(component_name, module_name)
     except MissingComponentError as exc:
         print(exc, file=sys.stderr)
         return 1
-    return int(module.main(rest, prog=prog))
+    return ToolEvalRunner(module.get_eval_spec()).run(rest, prog=prog)
 
 
 if __name__ == "__main__":
