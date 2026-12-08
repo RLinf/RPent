@@ -677,3 +677,31 @@ def test_timeout_during_finish_keeps_cell_record_and_planner_result_consistent(
         finish_release.set()
         provider.close()
         robot.close()
+
+
+def test_resume_during_active_drain_keeps_inner_toolkit_paused(tmp_path, monkeypatch):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _BlockingToolkit(tmp_path / "robot")
+    provider = CodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            op = pool.submit(robot.execute_tool, "block", {})
+            try:
+                assert robot.entered.wait(3)
+                cancel = pool.submit(provider.cancel_active_and_wait)
+                assert robot.stopping.wait(3)
+                with pytest.raises(RuntimeError, match="Cannot resume"):
+                    provider.resume_calls()
+                assert (
+                    robot.execute_tool("move", {"distance": 1}).data["code"]
+                    == "tool_cancelled"
+                )
+            finally:
+                robot.release.set()
+            cancel.result(timeout=3)
+            op.result(timeout=3)
+        provider.resume_calls()
+        assert robot.execute_tool("move", {"distance": 1}).data == {"distance": 1}
+    finally:
+        provider.close()
+        robot.close()

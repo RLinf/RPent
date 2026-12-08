@@ -333,6 +333,7 @@ class RoboDojoToolkit(Toolkit):
         name = definition.name
         result = definition(**kwargs)
         if name == "finish" and result.data.get("_finish"):
+            self.raise_if_cancelled()
             try:
                 self._primitives.env.end_execution()
             except ExecutionSyncError as exc:

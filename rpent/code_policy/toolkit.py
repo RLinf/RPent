@@ -290,8 +290,10 @@ class CodePolicyTools(Toolkit):
                 return
             if self._cancel_error is not None:
                 raise RuntimeError("Robot cancellation failed") from self._cancel_error
-            self._toolkit.resume_calls()
             self._session.resume()
+            if self._cancel_error is not None:
+                raise RuntimeError("Robot cancellation failed") from self._cancel_error
+            self._toolkit.resume_calls()
             super().resume_calls()
             self._stop = None
 
