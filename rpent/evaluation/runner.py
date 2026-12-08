@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Generic
 
 from rpent.evaluation.tool import (
+    REPLAY_BUNDLE_SCHEMA_VERSION,
     CaseT,
     EpisodeRuntime,
     EvalInfrastructureError,
@@ -42,6 +43,15 @@ def _parse_replay_bundle(
     spec: ToolEvalSpec[CaseT],
 ) -> ReplayBundle[CaseT]:
     """Validate a trajectory replay JSON bundle and parse each case with ``spec``."""
+    schema_version = raw.get("schema_version")
+    if (
+        isinstance(schema_version, bool)
+        or schema_version != REPLAY_BUNDLE_SCHEMA_VERSION
+    ):
+        raise ValueError(
+            f"replay bundle schema_version must be {REPLAY_BUNDLE_SCHEMA_VERSION}, "
+            f"got {schema_version!r}"
+        )
     if raw.get("tool_name") != spec.tool_name:
         raise ValueError(
             f"replay bundle tool_name must be {spec.tool_name!r}, "

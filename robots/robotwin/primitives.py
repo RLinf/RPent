@@ -142,72 +142,24 @@ class RoboTwinPrimitives:
             "task_language": self.env.get_task_language(),
         }
 
-    @staticmethod
-    def _validate_qpos_updates_request(updates: Any) -> list[dict[str, Any]]:
-        if not isinstance(updates, list) or not updates:
-            raise ValueError("qpos updates must contain at least one update")
-        normalized = []
-        for update in updates:
-            if not isinstance(update, dict):
-                raise TypeError("qpos update must be a mapping")
-            arm = update.get("arm")
-            if arm not in ("left", "right"):
-                raise ValueError("arm must be 'left' or 'right'")
-            if update.get("arm_qpos") is None and update.get("gripper") is None:
-                raise ValueError("qpos update must set arm_qpos and/or gripper")
-            item: dict[str, Any] = {"arm": arm}
-            if update.get("arm_qpos") is not None:
-                arm_qpos = np.asarray(update["arm_qpos"], dtype=np.float64)
-                if arm_qpos.shape != (6,) or not np.isfinite(arm_qpos).all():
-                    raise ValueError("arm_qpos must be finite and have shape (6,)")
-                item["arm_qpos"] = arm_qpos
-            if update.get("gripper") is not None:
-                gripper = float(update["gripper"])
-                if not np.isfinite(gripper):
-                    raise ValueError("gripper must be finite")
-                item["gripper"] = gripper
-            normalized.append(item)
-        return normalized
+    def _record_qpos_step(self, obs: Any, info: dict[str, Any]) -> None:
+        del info
+        if self._recording and isinstance(obs, dict) and "main_images" in obs:
+            self.record_frame(obs["main_images"])
 
     def apply_qpos_updates(
         self,
         updates: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """Compose qpos waypoint actions from the latest robot state."""
-        if self.env.terminated or self.env.truncated:
-            raise RuntimeError("RoboTwin common episode is terminal; reset is required")
-        updates = self._validate_qpos_updates_request(updates)
-        executed = 0
-        episode_status: dict[str, Any] | None = None
-        for update in updates:
-            state = self.env.last_info["robot_state"]
-            qpos_target14 = np.asarray(state.get("qpos_target14"), dtype=np.float64)
-            if qpos_target14.shape != (14,) or not np.isfinite(qpos_target14).all():
-                raise ValueError(
-                    "RoboTwin robot_state.qpos_target14 must be finite and have "
-                    "shape (14,)"
-                )
-            action = qpos_target14.copy()
-            offset = 0 if update["arm"] == "left" else 7
-            if "arm_qpos" in update:
-                action[offset : offset + 6] = update["arm_qpos"]
-            if "gripper" in update:
-                action[offset + 6] = update["gripper"]
-            obs, _, _, _, info = self.env.step(action, action_type="qpos")
-            if self._recording and isinstance(obs, dict) and "main_images" in obs:
-                self.record_frame(obs["main_images"])
-            executed += int(info.get("executed_actions", 0))
-            episode_status = info["episode_status"]
-            if self.env.terminated or self.env.truncated:
-                break
-        if episode_status is None:
-            raise RuntimeError("RoboTwin qpos composition executed no updates")
-        return {
-            "action_type": "qpos",
-            "requested_actions": len(updates),
-            "executed_actions": executed,
-            "episode_status": episode_status,
-        }
+        from robots.robotwin.tool_spec import step_qpos_updates
+
+        return step_qpos_updates(
+            self.env,
+            updates,
+            check_cancelled=self._check_cancelled,
+            on_step=self._record_qpos_step,
+        )
 
     def execute_action(
         self, values: list[float], action_type: str | None = None
@@ -368,15 +320,14 @@ class RoboTwinPrimitives:
         from components.tools.move_to import MoveRequest, run_move_to
         from robots.robotwin.tool_spec import ROBOTWIN_MOVE_TO_SPEC
 
-        def _apply_and_count(updates: list[dict[str, Any]]) -> dict[str, Any]:
-            execution = self.apply_qpos_updates(updates)
-            self.native_actions += int(execution.get("executed_actions", 0))
-            return execution
+        def _on_step(obs: Any, info: dict[str, Any]) -> None:
+            self._record_qpos_step(obs, info)
+            self.native_actions += int(info.get("executed_actions", 0))
 
         adapter = ROBOTWIN_MOVE_TO_SPEC.bind_adapter(
             env=self.env,
             check_cancelled=self._check_cancelled,
-            apply_updates=_apply_and_count,
+            on_step=_on_step,
         )
         outcome = run_move_to(
             ROBOTWIN_MOVE_TO_SPEC,

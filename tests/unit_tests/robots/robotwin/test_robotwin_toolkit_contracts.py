@@ -775,18 +775,46 @@ def test_robotwin_move_to_via_primitives():
     assert failed["success"] is False and failed["move_status"] == "plan_failed"
     assert failed_actions == []
 
-    # Standalone bind_adapter (used by rpent-tool-eval) steps qpos directly.
+    # Standalone bind_adapter (used by rpent-tool-eval) shares qpos validation and terminal guards.
     from components.tools.move_to import MoveRequest, run_move_to
     from robots.robotwin.tool_spec import ROBOTWIN_MOVE_TO_SPEC
 
     sa_env, sa_actions = _env()
+    sa_adapter = ROBOTWIN_MOVE_TO_SPEC.bind_adapter(env=sa_env)
     sa_ok = run_move_to(
         ROBOTWIN_MOVE_TO_SPEC,
-        ROBOTWIN_MOVE_TO_SPEC.bind_adapter(env=sa_env),
+        sa_adapter,
         MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", gripper=0.3, substeps=3),
     )
     assert sa_ok.reached is True and len(sa_actions) == 3
     assert all(a[6] == pytest.approx(0.3) for a in sa_actions)
+
+    with pytest.raises(ValueError, match="gripper must be finite"):
+        run_move_to(
+            ROBOTWIN_MOVE_TO_SPEC,
+            sa_adapter,
+            MoveRequest(
+                xyz=[0.2, -0.1, 0.6], arm="left", gripper=float("nan"), substeps=2
+            ),
+        )
+
+    bad_state_env, _ = _env()
+    bad_state_env.last_info["robot_state"]["qpos_target14"] = np.zeros(10)
+    with pytest.raises(ValueError, match="qpos_target14"):
+        run_move_to(
+            ROBOTWIN_MOVE_TO_SPEC,
+            ROBOTWIN_MOVE_TO_SPEC.bind_adapter(env=bad_state_env),
+            MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", substeps=2),
+        )
+
+    terminal_env, _ = _env()
+    terminal_env.terminated = True
+    with pytest.raises(RuntimeError, match="terminal"):
+        run_move_to(
+            ROBOTWIN_MOVE_TO_SPEC,
+            ROBOTWIN_MOVE_TO_SPEC.bind_adapter(env=terminal_env),
+            MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", substeps=2),
+        )
 
 
 def test_replay_robotwin_actions_groups_action_types_and_validates() -> None:

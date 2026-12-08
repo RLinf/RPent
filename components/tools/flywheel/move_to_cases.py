@@ -30,13 +30,17 @@ from components.tools.flywheel.reader import (
     read_tool_calls,
 )
 from rpent.evaluation import write_json_atomic
+from rpent.evaluation.tool import (
+    build_replay_bundle_document,
+    build_replay_case_entry,
+)
 from rpent.robots import get_robot_spec
-
-CASE_SCHEMA_VERSION = 1
 
 _IGNORED_CALL_STATUSES = frozenset(
     {"cancelled", "not_executed", "requested", "running"}
 )
+# Mirrors components.tools.move_to.spec.BAD_MOVE_STATUSES (sibling tool imports
+# are forbidden by layout boundaries; parity is enforced in unit tests).
 _BAD_MOVE_STATUSES = frozenset({"not_reached", "plan_failed", "degenerate_orientation"})
 _RESET_TOOL_NAMES = frozenset({"reset", "reset_episode"})
 
@@ -125,7 +129,6 @@ def _extract_before_xyz(
     tool_call_id: str,
     arm: str | None,
     obs_eef_xyz_path: Sequence[str],
-    default_arm: str | None,
 ) -> list[float] | None:
     """Extract inline EEF ``[x, y, z]`` right before ``tool_call_id`` when available."""
     if not obs_eef_xyz_path:
@@ -140,14 +143,13 @@ def _extract_before_xyz(
                 break
     payload = (observation or {}).get("payload") or {}
     cursor: Any = payload.get("data")
-    resolved_arm = arm or default_arm
     for segment in obs_eef_xyz_path:
         if not isinstance(cursor, dict):
             return None
         if "{arm}" in segment:
-            if not resolved_arm:
+            if not arm:
                 return None
-            key = segment.format(arm=resolved_arm)
+            key = segment.format(arm=arm)
         else:
             key = segment
         if key not in cursor:
@@ -259,7 +261,6 @@ def export_move_to_cases(
     spec_loaded = False
     scene_arg_keys: tuple[str, ...] = ()
     obs_eef_xyz_path: tuple[str, ...] = ()
-    default_arm: str | None = None
 
     for trajectory in trajectories:
         traj_root = Path(trajectory["root"]).resolve()
@@ -285,9 +286,6 @@ def export_move_to_cases(
             if robot_spec.replay is not None:
                 scene_arg_keys = tuple(robot_spec.replay.scene_arg_keys)
                 obs_eef_xyz_path = tuple(robot_spec.replay.obs_eef_xyz_path)
-            move_to_spec = robot_spec.tool_specs.get("move_to")
-            if move_to_spec is not None:
-                default_arm = move_to_spec.arms[0] if move_to_spec.arms else None
             spec_loaded = True
 
         matched_trajectories += 1
@@ -350,7 +348,6 @@ def export_move_to_cases(
                 tool_call_id=tool_call_id,
                 arm=arm,
                 obs_eef_xyz_path=obs_eef_xyz_path,
-                default_arm=default_arm,
             )
             raw = ((call.get("raw_result") or {}).get("data") or {}).get("data")
             raw_dict = raw if isinstance(raw, dict) else {}
@@ -374,14 +371,14 @@ def export_move_to_cases(
             if task_label:
                 tags["task"] = task_label
 
-            case_entry: dict[str, Any] = {
-                "case_id": case_id,
-                "episode_id": task_id,
-                "prefix_start": prefix_start,
-                "prefix_len": prefix_len,
-                "tool_args": tool_args,
-                "expected_before_xyz": before_xyz,
-                "source": {
+            case_entry = build_replay_case_entry(
+                case_id=case_id,
+                episode_id=task_id,
+                prefix_start=prefix_start,
+                prefix_len=prefix_len,
+                tool_args=tool_args,
+                expected_before_xyz=before_xyz,
+                source={
                     "tool_call_id": tool_call_id,
                     "call_status": call.get("status"),
                     "orig_status": reason,
@@ -393,8 +390,8 @@ def export_move_to_cases(
                     ),
                     "orig_error": raw_dict.get("error"),
                 },
-                "tags": tags,
-            }
+                tags=tags,
+            )
             if bucket == "bad_case":
                 bad_breakdown[reason] += 1
                 bad_cases.append(case_entry)
@@ -445,11 +442,10 @@ def export_move_to_cases(
             "actions": decoded_actions,
         }
 
-    document: dict[str, Any] = {
-        "schema_version": CASE_SCHEMA_VERSION,
-        "tool_name": "move_to",
-        "robot": detected_robot,
-        "summary": {
+    document = build_replay_bundle_document(
+        tool_name="move_to",
+        robot=detected_robot,
+        summary={
             "trajectories": matched_trajectories,
             "exported_episodes": len(episodes),
             "total_calls": total_calls,
@@ -460,9 +456,9 @@ def export_move_to_cases(
             "bad_breakdown": dict(sorted(bad_breakdown.items())),
             "ignored_breakdown": dict(sorted(ignored_breakdown.items())),
         },
-        "episodes": episodes,
-        "cases": exported_cases,
-    }
+        episodes=episodes,
+        cases=exported_cases,
+    )
 
     destination = Path(output_path).expanduser().resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)

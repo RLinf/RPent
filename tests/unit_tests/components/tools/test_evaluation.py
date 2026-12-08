@@ -294,6 +294,20 @@ def test_replay_bundle_prefix_replay_episode_switch_and_respawn(tmp_path: Path) 
     with pytest.raises(ValueError, match="out of bounds"):
         load_replay_bundle(bad_slice, move_to_eval_spec)
 
+    for bad_version in (99, True, None):
+        bad_schema = tmp_path / f"bad_schema_{bad_version}.json"
+        payload: dict[str, Any] = {
+            "tool_name": "move_to",
+            "robot": "libero",
+            "episodes": {},
+            "cases": [],
+        }
+        if bad_version is not None:
+            payload["schema_version"] = bad_version
+        bad_schema.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(ValueError, match="schema_version"):
+            load_replay_bundle(bad_schema, move_to_eval_spec)
+
 
 def test_eval_cli_manages_daemons_and_protects_borrowed_endpoints(
     tmp_path: Path,

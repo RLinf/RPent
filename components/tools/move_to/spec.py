@@ -33,6 +33,9 @@ MoveStatus = Literal[
     "episode_ended",
     "degenerate_orientation",
 ]
+BAD_MOVE_STATUSES: frozenset[str] = frozenset(
+    {"not_reached", "plan_failed", "degenerate_orientation"}
+)
 
 
 @dataclass(frozen=True)

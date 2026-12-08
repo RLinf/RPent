@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import pkgutil
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -27,9 +28,19 @@ from rpent.utils.logging import get_logger
 
 logger = get_logger("flywheel")
 
-_TOOL_CASE_EXPORTERS: dict[str, str] = {
-    "move_to": "components.tools.flywheel.move_to_cases",
-}
+
+def _discover_tool_case_exporters() -> dict[str, str]:
+    """Discover ``<tool>_cases.py`` exporter modules shipped alongside flywheel."""
+    import components.tools.flywheel as flywheel_pkg
+
+    exporters: dict[str, str] = {}
+    for info in pkgutil.iter_modules(flywheel_pkg.__path__):
+        if info.ispkg or info.name.startswith("_") or not info.name.endswith("_cases"):
+            continue
+        tool_name = info.name.removesuffix("_cases")
+        if tool_name:
+            exporters[tool_name] = f"components.tools.flywheel.{info.name}"
+    return exporters
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -100,7 +111,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def _run_tool_cases(argv: Sequence[str]) -> int:
     """Dispatch ``rpent-flywheel tool-cases <tool>`` to the tool's exporter."""
-    available = ", ".join(sorted(_TOOL_CASE_EXPORTERS))
+    exporters = _discover_tool_case_exporters()
+    available = ", ".join(sorted(exporters))
     if not argv or argv[0] in {"-h", "--help"}:
         print(
             "usage: rpent-flywheel tool-cases <tool> [options ...]\n"
@@ -113,7 +125,7 @@ def _run_tool_cases(argv: Sequence[str]) -> int:
         return 0 if argv else 2
 
     tool, rest = argv[0], argv[1:]
-    module_name = _TOOL_CASE_EXPORTERS.get(tool)
+    module_name = exporters.get(tool)
     if module_name is None:
         print(
             f"rpent-flywheel tool-cases: unknown tool {tool!r}; available tools: {available}",

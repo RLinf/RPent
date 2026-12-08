@@ -39,6 +39,57 @@ CaseT = TypeVar("CaseT", bound="EvalCase")
 ReplayCaseT = TypeVar("ReplayCaseT", bound="ReplayEvalCase")
 OutputT = TypeVar("OutputT")
 
+REPLAY_BUNDLE_SCHEMA_VERSION = 1
+
+
+def build_replay_case_entry(
+    *,
+    case_id: str,
+    episode_id: str,
+    prefix_start: int,
+    prefix_len: int,
+    tool_args: dict[str, Any],
+    expected_before_xyz: Sequence[float] | None = None,
+    source: dict[str, Any] | None = None,
+    tags: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Build one JSON-serializable case entry for a trajectory replay bundle."""
+    return {
+        "case_id": case_id,
+        "episode_id": episode_id,
+        "prefix_start": int(prefix_start),
+        "prefix_len": int(prefix_len),
+        "tool_args": dict(tool_args),
+        "expected_before_xyz": (
+            [float(expected_before_xyz[i]) for i in range(3)]
+            if expected_before_xyz is not None
+            else None
+        ),
+        "source": dict(source) if source is not None else {},
+        "tags": dict(tags) if tags is not None else {},
+    }
+
+
+def build_replay_bundle_document(
+    *,
+    tool_name: str,
+    robot: str | None,
+    episodes: dict[str, dict[str, Any]],
+    cases: Sequence[dict[str, Any]],
+    summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a top-level trajectory replay bundle JSON document."""
+    document: dict[str, Any] = {
+        "schema_version": REPLAY_BUNDLE_SCHEMA_VERSION,
+        "tool_name": tool_name,
+        "robot": robot,
+    }
+    if summary is not None:
+        document["summary"] = summary
+    document["episodes"] = episodes
+    document["cases"] = list(cases)
+    return document
+
 
 def parse_case_int(value: Any, field_name: str, *, case_id: Any) -> int:
     """Require a non-bool integer for replay bundle or tool-case fields."""

@@ -305,42 +305,54 @@ def test_move_to_cancellation_and_standalone_adapter(motion):
         and sa_sync.diagnostics["execution"]["stop_reason"] == "execution_unknown"
     )
 
-    # Reusing a RoboDojoPlannedAdapter resets _cancel_handled on subsequent calls.
-    env.step_joint_update = orig_step_joint
-    cancel_checks = 0
-    exec_calls = 0
+    def _rpc_timeout(**kw):
+        raise TimeoutError("rpc timed out")
 
-    def _count_cancel():
+    env.step_joint_update = _rpc_timeout
+    sa_timeout = run_move_to(
+        ROBODOJO_MOVE_TO_SPEC,
+        sa_adapter,
+        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=2),
+    )
+    assert (
+        sa_timeout.status == "not_reached"
+        and sa_timeout.error == "rpc timed out"
+        and sa_timeout.diagnostics["execution"]["stop_reason"] == "execution_unknown"
+        and sa_timeout.diagnostics["execution"]["execution_uncertain"] is True
+    )
+
+    # Standalone adapter pauses on ToolCancelled and resets _cancel_handled on reuse.
+    env.step_joint_update = orig_step_joint
+    env.paused = False
+    cancel_checks = 0
+
+    def _cancel_on_third():
         nonlocal cancel_checks
         cancel_checks += 1
-
-    def _exec_cancel_once(updates):
-        nonlocal exec_calls
-        exec_calls += 1
-        return {
-            "executed_steps": 0,
-            "episode_ended": False,
-            "interrupted": exec_calls == 1,
-            "stop_reason": "cancelled" if exec_calls == 1 else "completed",
-        }
+        if cancel_checks == 3:
+            raise ToolCancelled("stop standalone")
 
     reusable = ROBODOJO_MOVE_TO_SPEC.bind_adapter(
         env=env,
-        check_cancelled=_count_cancel,
-        execute_updates=_exec_cancel_once,
+        check_cancelled=_cancel_on_third,
     )
+    cancelled_sa = run_move_to(
+        ROBODOJO_MOVE_TO_SPEC,
+        reusable,
+        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=1),
+    )
+    assert env.paused is True
+    assert cancelled_sa.diagnostics["execution"]["stop_reason"] == "cancelled"
+    assert cancelled_sa.diagnostics["execution"]["interrupted"] is True
+    assert cancel_checks == 3  # post-execute check suppressed once on cancelled call
+
+    env.resume_execution()
     run_move_to(
         ROBODOJO_MOVE_TO_SPEC,
         reusable,
         MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=1),
     )
-    assert cancel_checks == 2  # post-execute check suppressed once on cancelled call
-    run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        reusable,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=1),
-    )
-    assert cancel_checks == 5  # pre-plan, post-plan, and post-exec all ran on call 2
+    assert cancel_checks == 7  # pre-plan, post-plan, step-0, and post-exec all ran
 
 
 def test_replay_robodojo_actions_stops_at_episode_end_and_validates() -> None:

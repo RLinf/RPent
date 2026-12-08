@@ -403,3 +403,13 @@ def test_export_move_to_cases_post_reset_zero_step_and_multi_robot(
             },
         }
     ]
+
+
+def test_bad_move_statuses_and_exporter_discovery_stay_in_sync() -> None:
+    from components.tools.flywheel import cli as flywheel_cli
+    from components.tools.flywheel import move_to_cases
+    from components.tools.move_to.spec import BAD_MOVE_STATUSES
+
+    assert move_to_cases._BAD_MOVE_STATUSES == BAD_MOVE_STATUSES
+    exporters = flywheel_cli._discover_tool_case_exporters()
+    assert exporters["move_to"] == "components.tools.flywheel.move_to_cases"
