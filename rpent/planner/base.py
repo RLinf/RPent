@@ -20,15 +20,16 @@ import asyncio
 import os
 import queue
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.interaction import DashboardInteractionPort
-from rpent.tools.base import ToolResult
-from rpent.tools.toolkit import Toolkit
+from rpent.planner.stop import STOP_CATEGORIES as STOP_CATEGORIES
+from rpent.planner.stop import normalize_stop_info as normalize_stop_info
 from rpent.utils.config import (
     get_memory_dir,
     get_repo_root,
@@ -37,10 +38,17 @@ from rpent.utils.config import (
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
+    # These are contracts for the planner's own interfaces, not imports it
+    # executes; keeping them here lets the CLI read this module's constants
+    # without the planner packages installed.
+    from rpent.tools.base import ToolResult
+    from rpent.tools.toolkit import Toolkit
+
 #: MCP namespace prefix for RPent tools (``mcp__<server>__<tool>``).
 #: Toolkits expose plain tool names; planners add/strip this prefix.
 MCP_TOOL_PREFIX = "mcp__rpent__"
 REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh")
+CODEX_SANDBOX_CHOICES = ("read-only", "workspace-write", "full-access")
 
 
 def resolve_model(planner: str, model: str | None) -> str | None:
@@ -58,6 +66,34 @@ def add_mcp_prefix(name: str) -> str:
 def strip_mcp_prefix(name: str) -> str:
     """Return the bare tool name, dropping the MCP namespace if present."""
     return name.removeprefix(MCP_TOOL_PREFIX)
+
+
+def _normalize_google_endpoint(
+    model: str, base_url: str | None
+) -> tuple[str, str | None]:
+    """Split a complete Gemini generateContent URL for the Google SDK."""
+    if not base_url or not model.startswith("google:"):
+        return model, base_url
+
+    parsed = urlsplit(base_url)
+    root_path, marker, endpoint = parsed.path.rpartition("/models/")
+    if (
+        not marker
+        or not root_path.endswith("/v1beta")
+        or not endpoint.endswith(":generateContent")
+    ):
+        return model, base_url
+
+    endpoint_model = endpoint.removesuffix(":generateContent")
+    if not endpoint_model or "/" in endpoint_model:
+        return model, base_url
+
+    if model.removeprefix("google:") != unquote(endpoint_model):
+        raise ValueError("--model does not match the model in the Gemini endpoint URL")
+
+    provider_path = root_path.removesuffix("/v1beta")
+    provider_base_url = urlunsplit(parsed._replace(path=provider_path))
+    return model, provider_base_url
 
 
 async def _wait_for_cleanup(worker: asyncio.Future) -> None:
@@ -96,9 +132,21 @@ async def execute_tool(toolkit: Toolkit, name: str, arguments: dict) -> ToolResu
 
 
 class PlannerResult:
-    """Result returned by a planner invocation."""
+    """Result returned by a planner invocation.
 
-    __slots__ = ("finish_result", "messages", "stats", "error")
+    ``stop_reason`` optionally describes why planning ended, independently
+    of environment success. For example, reaching a tool limit can stop
+    planning without setting ``error``.
+    """
+
+    __slots__ = (
+        "finish_result",
+        "messages",
+        "stats",
+        "error",
+        "stop_reason",
+        "stop_info",
+    )
 
     def __init__(
         self,
@@ -107,6 +155,8 @@ class PlannerResult:
         messages: list[dict] | None = None,
         stats: dict | None = None,
         error: str | None = None,
+        stop_reason: str | None = None,
+        stop_info: dict | None = None,
     ):
         """Initialize a serializable planner result."""
         self.finish_result = (
@@ -117,12 +167,42 @@ class PlannerResult:
             stats or {}
         )  # {"total_input_tokens", "total_output_tokens", "turns_used", "tool_calls"}
         self.error = error  # str | None  — set when the planner raises
+        self.stop_reason = stop_reason
+        self.stop_info = stop_info
 
 
 def is_recoverable_agent_error(agent_error: str | None) -> bool:
     """Whether the error allows a fresh exploration session."""
     lowered = (agent_error or "").lower()
     return "timed out" in lowered or "planner response truncated" in lowered
+
+
+def exploration_handoff(result: PlannerResult) -> Literal["next", "recover", "stop"]:
+    """Return next for a normal handoff, recover for an allowed retry, or stop."""
+    stop_info = getattr(result, "stop_info", None)
+    if stop_info is None:
+        stop_info = result.stats.get("stop_info")
+    if stop_info is not None:
+        if isinstance(stop_info, Mapping) and all(
+            stop_info.get(key) is True
+            for key in (
+                "execution_certain",
+                "result_delivery_complete",
+                "cleanup_complete",
+                "allow_new_session",
+            )
+        ):
+            return "recover"
+        return "stop"
+
+    reason = getattr(result, "stop_reason", None) or result.stats.get("stop_reason")
+    if reason == "response_truncated":
+        return "recover"
+    if normalize_stop_info(None, reason=reason)["category"] in {"cancelled", "error"}:
+        return "stop"
+    if result.error:
+        return "recover" if is_recoverable_agent_error(result.error) else "stop"
+    return "next"
 
 
 class Planner(ABC):
@@ -153,7 +233,7 @@ class Planner(ABC):
                 (common + robot tools). Backends derive ``tools_spec`` via
                 ``toolkit.list_tools()`` and dispatch calls via
                 ``toolkit.execute_tool()``.
-            max_turns: Maximum LLM turns before giving up.
+            max_turns: RPent tool-call budget for this task, shared by follow-ups.
             input_queue: Optional queue of user-typed lines for interactive steering.
             dashboard_interaction: Optional Dashboard interaction channel.
 
@@ -177,9 +257,9 @@ def build_api_model(model: str | None, base_url: str | None = None) -> "Model":
     passing check constructs the same model a real run will.
 
     The API key is always read from the provider's own env vars (e.g.
-    ``ANTHROPIC_API_KEY``, ``OPENAI_API_KEY``). When ``base_url`` is given it
-    overrides the provider's base URL env var (e.g. ``ANTHROPIC_BASE_URL`` /
-    ``OPENAI_BASE_URL``).
+    ``ANTHROPIC_API_KEY``, ``GEMINI_API_KEY``, ``OPENAI_API_KEY``). When
+    ``base_url`` is given it overrides the provider's default endpoint or base
+    URL environment variable.
 
     Args:
         model: Provider-prefixed model id, e.g. ``anthropic:claude-opus-4-8``.
@@ -189,14 +269,19 @@ def build_api_model(model: str | None, base_url: str | None = None) -> "Model":
         The resolved pydantic-ai ``Model``.
 
     Raises:
-        ValueError: If ``model`` is empty.
+        ValueError: If ``model`` is empty or conflicts with the endpoint model.
     """
     if not model:
         raise ValueError(
             "the 'api' planner requires a model id; pass --model with a "
             "provider prefix (e.g. 'anthropic:claude-opus-4-8', "
-            "'openai:gpt-5.5', 'openai-chat:glm-5.2')."
+            "'google:Argon', 'openai:gpt-5.5', "
+            "'openai-chat:glm-5.2')."
         )
+
+    if model.startswith("google:"):
+        base_url = base_url or os.environ.get("GEMINI_BASE_URL")
+    model, base_url = _normalize_google_endpoint(model, base_url)
 
     import inspect
 
@@ -229,6 +314,7 @@ def build_planner(
     max_tokens: int = 8192,
     planner_timeout_s: int | None = None,
     reasoning_effort: str = "none",
+    codex_sandbox: str = "full-access",
     claude_code_max_budget_usd: float | None = None,
     dashboard_events: DashboardEventSink,
     no_images: bool = False,
@@ -236,7 +322,8 @@ def build_planner(
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
     # Imports are deferred to avoid a circular import: api_loop / claude_code /
-    # codex all import from this module (PlannerResult).
+    # codex / gemini_cli / opencode all import from this module (PlannerResult).
+    from rpent.planner.check import ACP_PLANNERS
 
     if planner_type == "api":
         from rpent.planner.api_loop import ApiAgentLoop
@@ -292,6 +379,33 @@ def build_planner(
             timeout_s=cx_timeout_s,
             extra_dirs=[str(memory_dir or get_memory_dir(robot_name))],
             output_path=Path(output_dir) / f"codex_{recipe_tag}.txt",
+            dashboard_events=dashboard_events,
+            reasoning_effort=reasoning_effort,
+            sandbox=codex_sandbox,
+        )
+    if planner_type in ACP_PLANNERS:
+        from rpent.planner.gemini_cli import GeminiCliPlanner
+        from rpent.planner.opencode import OpenCodePlanner
+
+        timeout_s = planner_timeout_s
+        if timeout_s is None:
+            timeout_s = int(
+                os.environ.get(
+                    "GEMINI_CLI_TIMEOUT_S"
+                    if planner_type == "gemini_cli"
+                    else "CELL_TIMEOUT_S",
+                    os.environ.get("CELL_TIMEOUT_S", "1200"),
+                )
+            )
+        planner_class = (
+            GeminiCliPlanner if planner_type == "gemini_cli" else OpenCodePlanner
+        )
+        prefix = "gemini" if planner_type == "gemini_cli" else "opencode"
+        return planner_class(
+            output_dir=str(output_dir),
+            model=model,
+            timeout_s=timeout_s,
+            output_path=Path(output_dir) / f"{prefix}_{recipe_tag}.txt",
             dashboard_events=dashboard_events,
             reasoning_effort=reasoning_effort,
         )

@@ -16,9 +16,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from robots.robodojo import agent_support, tools
-from robots.robodojo.access import public_observation
-from robots.robodojo.tasks import resolve_instruction, validate_instruction
+from components.sim.robodojo import agent_support
+from components.sim.robodojo.access import public_observation
+from components.sim.robodojo.tasks import resolve_instruction, validate_instruction
+from robots.robodojo import tools
 
 
 def environment(description=None):
@@ -30,9 +31,8 @@ def environment(description=None):
     )
 
 
-def test_official_manager_is_shared_by_rpc_observation_and_eval(monkeypatch):
+def test_official_manager_is_shared_by_rpc_observation_and_eval():
     env = environment("Pick up the mint green scissors by 10 cm.")
-    monkeypatch.setattr(agent_support, "_record_obs_frame", lambda *args: None)
     rpc = resolve_instruction(env)
     obs = agent_support._obs_dict(env, None)
     assert rpc == obs["instruction"] == public_observation(obs)["instruction"]

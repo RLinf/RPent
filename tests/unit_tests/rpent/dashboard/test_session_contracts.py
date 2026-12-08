@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -33,6 +35,7 @@ class ScriptedState:
         self.failed_session: Exception | None = None
         self.completed: list[dict[str, Any]] = []
         self.task_replacement_requested = False
+        self.task_finalization_cancelled = False
 
     def shared_services_ready(self) -> None:
         self.ready_calls += 1
@@ -108,7 +111,9 @@ def test_dashboard_session_shared_start_failure_marks_session_fatal(
         ("success", "succeeded", None),
         ("returned-error", "failed", "task failed"),
         ("raised-error", "failed", RuntimeError),
-        ("replacement", "cancelled", "ignored after replacement"),
+        ("replacement", "cancelled", None),
+        ("shutdown", "cancelled", None),
+        ("shutdown-error", "failed", "cleanup failed"),
     ],
 )
 def test_dashboard_session_maps_task_outcomes(
@@ -130,7 +135,10 @@ def test_dashboard_session_maps_task_outcomes(
             raise RuntimeError("task exploded")
         if outcome == "replacement":
             state.task_replacement_requested = True
-            return "ignored after replacement"
+        if outcome.startswith("shutdown"):
+            state.task_finalization_cancelled = True
+            if outcome == "shutdown-error":
+                return "cleanup failed"
         return None
 
     controller = DashboardSessionController(
@@ -174,18 +182,37 @@ def test_dashboard_session_stops_shared_daemons_in_reverse_after_cleanup_error(
 
 
 @pytest.mark.parametrize("collect_metrics", [False, True])
-@pytest.mark.parametrize("merge_fails", [False, True])
-@pytest.mark.parametrize("sessions", [1, 2])
+@pytest.mark.parametrize(
+    ("sessions", "merge_fails", "record_trajectory", "planner_name"),
+    [
+        (1, False, True, "api"),
+        (1, True, True, "api"),
+        (2, False, True, "api"),
+        (2, True, True, "api"),
+        (2, False, False, "api"),
+        (1, False, False, "claude_code"),
+        (2, False, True, "claude_code"),
+        (1, False, True, "codex"),
+        (1, False, False, "codex"),
+        (2, False, True, "codex"),
+    ],
+)
 def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     merge_fails: bool,
     sessions: int,
+    record_trajectory: bool,
+    planner_name: str,
     collect_metrics: bool,
 ) -> None:
     from rpent.cli import dashboard as dashboard_cli
+    from rpent.cli.main import _build_argparser
+    from rpent.session import EnvState
+    from rpent.tools.common import CommonTools
 
     merge_calls: list[dict[str, Any]] = []
+    stores = []
     planner_runs = []
     finalized = []
 
@@ -201,6 +228,20 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         drained = False
         closed = False
 
+        def __init__(self):
+            self.state = EnvState(tmp_path / f"state-{len(stores)}")
+            stores.append(self.state)
+            self.tools = (
+                replace(
+                    CommonTools.finish, description=f"Finish session {len(stores)}"
+                ),
+            )
+
+        def list_tools(self):
+            """Return the tools declared for the current dashboard test session."""
+            assert record_trajectory
+            return self.tools
+
         def cancel_active_and_wait(self) -> None:
             self.drained = True
 
@@ -215,11 +256,18 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
             return str(tmp_path / f"{recipe_tag}_recipe.jsonl")
 
         def close(self) -> None:
+            task = self.state.get_task()
+            if record_trajectory:
+                assert task.status == "running"
+            else:
+                assert task is None
             self.closed = True
 
     class FakeState:
         task_replacement_requested = False
         task_finalization_cancelled = False
+        session_state = "running"
+        operator_verdict = None
 
         def __init__(self) -> None:
             self.warnings: list[str] = []
@@ -236,7 +284,7 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
             self.toolkit_lifecycle.append("bound")
 
         def unbind_toolkit(self, toolkit: Any) -> None:
-            del toolkit
+            toolkit.cancel_active_and_wait()
             self.toolkit_lifecycle.append("unbound")
 
         def report_task_warning(self, warning: str) -> None:
@@ -244,7 +292,16 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
 
     class FakePlanner:
         def solve(self, **kwargs: Any) -> PlannerResult:
-            del kwargs
+            task = kwargs["toolkit"].state.get_task()
+            if record_trajectory:
+                assert task.status == "running"
+                assert task.config.data["system_prompt"] == kwargs["system_prompt"]
+                assert task.instruction == kwargs["user_message"]
+                assert task.config.data["tools"][0]["description"] == (
+                    kwargs["toolkit"].tools[0].description
+                )
+            else:
+                assert task is None
             planner_runs.append(True)
             return PlannerResult(
                 finish_result={"status": "success"},
@@ -263,33 +320,32 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         name="custom_exploration_env",
         finalize_run=finalized.append if collect_metrics else None,
         prepare_memory=None,
+        prepare_prompt_vars=None,
         supports_exploration=True,
         is_real_robot=False,
         parse_config=lambda args: run_config,
         init_runtime=lambda *args: ([], {}),
         prompts=PromptBundle(
-            system=lambda variables: "system",
+            system=lambda variables: (
+                f"System for session {variables['session_number']}"
+            ),
             user=lambda variables: "user",
         ),
     )
-    args = SimpleNamespace(
-        verbose=False,
-        robot_name="custom_exploration_env",
-        explore=True,
-        auto_merge_memory=True,
-        explore_sessions=sessions,
-        explore_attempts_per_session=2,
-        planner="api",
-        base_url=None,
-        model="offline",
-        max_tokens=128,
-        planner_timeout_s=10,
-        reasoning_effort=None,
-        claude_code_max_budget_usd=None,
-        no_images=False,
-        max_turns=2,
+    args = _build_argparser().parse_args(
+        [
+            "--dashboard",
+            "--explore",
+            *(["--record-trajectory"] if record_trajectory else []),
+        ]
     )
-    claimed = ClaimedTask(number=1, request={}, output_dir=output_dir)
+    args.robot_name = "custom_exploration_env"
+    args.auto_merge_memory = True
+    args.explore_sessions = sessions
+    args.explore_attempts_per_session = 2
+    claimed = ClaimedTask(
+        number=1, request={"planner": planner_name}, output_dir=output_dir
+    )
     state = FakeState()
     from rpent.cli import main as main_cli
 
@@ -316,6 +372,34 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         assert finalized[0].environment_metrics == {"score": 10 * sessions}
     assert error is None
     assert state.toolkit_lifecycle == ["bound", "unbound"] * sessions
+    assert len(stores) == sessions
+    if record_trajectory:
+        saved_tasks = [
+            json.loads(path.read_text())["task"]
+            for path in tmp_path.glob("**/trajectories/*/task.json")
+        ]
+        assert {task["task_id"] for task in saved_tasks} == {
+            store.get_task().task_id for store in stores
+        }
+        assert all(task["status"] == "completed" for task in saved_tasks)
+        assert {task["config"]["data"]["system_prompt"] for task in saved_tasks} == {
+            f"System for session {i}\n" for i in range(1, sessions + 1)
+        }
+        assert {
+            task["config"]["data"]["tools"][0]["description"] for task in saved_tasks
+        } == {f"Finish session {i}" for i in range(1, sessions + 1)}
+        for task in saved_tasks:
+            assert task["config"]["data"]["arguments"]["planner"] == planner_name
+            assert task["config"]["data"]["arguments"]["record_trajectory"] is True
+            assert task["config"]["data"]["run"]["output_dir"] == str(output_dir)
+            assert task["config"]["data"]["tools"][0]["name"] == "finish"
+            assert (
+                task["config"]["data"]["tools"][0]["input_schema"]
+                == CommonTools.finish.input_schema
+            )
+    else:
+        assert all(store.get_task() is None for store in stores)
+        assert not list(tmp_path.glob("**/trajectories"))
     assert merge_calls == [
         {
             "cell_tag": "libero_s0",

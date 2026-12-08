@@ -19,4 +19,4 @@ Choose a platform for installation and usage instructions.
    * - :doc:`lekiwi`
      - Mobile-base deployment, driving tools, and safety.
    * - :doc:`so101`
-     - Content coming soon.
+     - Planned (not yet supported).

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from datetime import datetime
 from functools import partial
@@ -36,13 +37,13 @@ from robots.robocasa.prompt_bundle import (
     system_prompt,
     user_prompt,
 )
-from rpent.dashboard.events import DashboardEventSink
-from rpent.dashboard.spec import DashboardSpec
-from rpent.memory import MemoryManager
-from rpent.robots.components.am_runtime import (
+from rpent.components.models.backends import (
     add_am_args,
     select_am,
 )
+from rpent.dashboard.events import DashboardEventSink
+from rpent.dashboard.spec import DashboardSpec
+from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import try_spawn_server, try_wait_server
@@ -150,6 +151,57 @@ ROBOCASA_DASHBOARD_SPEC: DashboardSpec = {
 }
 
 
+FLYWHEEL_CONFIG = {
+    "observation_format": "robocasa.observation",
+    "layouts": {
+        "robocasa.action": {
+            "state": {
+                "dataset_key": "observation.state",
+                "fields": tuple(
+                    {"name": name, "path": (source,), "shape": (size,)}
+                    for name, source, size in (
+                        ("end_effector_position_relative", "robot0_base_to_eef_pos", 3),
+                        (
+                            "end_effector_rotation_relative",
+                            "robot0_base_to_eef_quat",
+                            4,
+                        ),
+                        ("gripper_qpos", "robot0_gripper_qpos", 2),
+                        ("base_position", "robot0_base_pos", 3),
+                        ("base_rotation", "robot0_base_quat", 4),
+                    )
+                ),
+            },
+            "action": {
+                "dataset_key": "action",
+                "fields": ({"path": (), "shape": (12,)},),
+                "value_maps": {6: {-1: 0, 1: 1}, 11: {-1: 0, 1: 1}},
+                "groups": {
+                    "end_effector_position": 3,
+                    "end_effector_rotation": 3,
+                    "gripper_close": 1,
+                    "base_motion": 4,
+                    "control_mode": 1,
+                },
+            },
+        },
+    },
+    "images": {
+        f"observation.images.{camera}": {"path": ("images", camera)}
+        for camera in (
+            "robot0_agentview_left",
+            "robot0_agentview_right",
+            "robot0_eye_in_hand",
+        )
+    },
+    "result_format": "robocasa.step_result",
+    "success": None,
+    "fps": 20,
+    "use_videos": True,
+    "metadata": "rldx",
+}
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the RoboCasa robot identity, prompt bundle, and runner hooks.
 
@@ -166,6 +218,7 @@ def get_robot_spec() -> RobotSpec:
         parse_config=_parse_config,
         init_runtime=_init_runtime,
         resolve_dashboard=lambda args: ROBOCASA_DASHBOARD_SPEC,
+        flywheel=FLYWHEEL_CONFIG,
         supports_exploration=True,
         finalize_run=finalize_cell_result,
         prepare_memory=prepare_memory,
@@ -354,7 +407,13 @@ def _spawn_env_server(
             name="env_server",
             cmd=[
                 sys.executable,
-                str(get_repo_root() / "robots" / "robocasa" / "env_server.py"),
+                str(
+                    get_repo_root()
+                    / "components"
+                    / "sim"
+                    / "robocasa"
+                    / "env_server.py"
+                ),
                 "--task-name",
                 args.task_name,
                 "--split",
@@ -371,7 +430,7 @@ def _spawn_env_server(
                 *(["--cuda-device", str(device)] if device is not None else []),
             ],
             env_overrides={
-                "MUJOCO_GL": "egl",
+                "MUJOCO_GL": os.environ.get("MUJOCO_GL", "egl"),
                 "ROBOT_PLATFORM": "ROBOCASA",
                 # Standard RPent evaluation uses --seed directly. Do not let a
                 # stale variable from legacy paired-scene runs change the reset.
@@ -402,7 +461,7 @@ def _spawn_vla_server(
         host, port = "127.0.0.1", pick_free_port()
         daemon = am.spawn_worker(
             [
-                str(get_repo_root() / "robots" / "robocasa" / "vla_server.py"),
+                str(get_repo_root() / "components" / "models" / "rldx" / "server.py"),
                 "--model-path",
                 am.checkpoint,
                 "--transport",
@@ -432,8 +491,8 @@ def _init_runtime(
     endpoint to attach, or leave it unset to spawn a local subprocess.
     """
     select_am(args, "robocasa")
+    from components.models.rldx.client import RoboCasaVLAClient
     from robots.robocasa.env_client import RoboCasaEnvClient
-    from robots.robocasa.vla_client import RoboCasaVLAClient
 
     starters = {
         "env": lambda: _spawn_env_server(args, output_dir),

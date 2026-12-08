@@ -15,24 +15,71 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import queue
+import threading
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import claude_agent_sdk
 import pytest
+from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+from mcp.shared.memory import create_connected_server_and_client_session
 
 from rpent.dashboard.events import TranscriptEvent, UsageEvent
+from rpent.memory import MemoryManager
+from rpent.planner.base import exploration_handoff
 from rpent.planner.claude_code import (
     ClaudeCodePlanner,
     _build_rpent_server,
     _ClaudeSessionDriver,
     _Recorder,
-    _tool_result_to_mcp,
 )
-from rpent.tools import ToolResult, tool
+from rpent.session import EnvState, Payload
+from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.common import CommonTools
+from rpent.utils.logging import init_output_dir
+
+
+@pytest.fixture(autouse=True)
+def logging_directory(tmp_path):
+    init_output_dir(tmp_path / "logs")
+
+
+def patch_client_stream(monkeypatch, stream_factory, *, close_error=None):
+    """Exercise the persistent-client surface without starting a real CLI."""
+
+    class Client:
+        def __init__(self, *, options):
+            self.options = options
+            self.stream = None
+
+        async def __aenter__(self):
+            self.owner = asyncio.current_task()
+            return self
+
+        async def __aexit__(self, *args):
+            assert asyncio.current_task() is self.owner
+            if self.stream is not None:
+                await self.stream.aclose()
+            if close_error is not None:
+                raise close_error
+
+        async def query(self, prompt):
+            self.stream = stream_factory(prompt=prompt, options=self.options)
+
+        async def receive_messages(self):
+            async for message in self.stream:
+                yield message
+
+    monkeypatch.setattr(claude_agent_sdk, "ClaudeSDKClient", Client)
+
+    def forbidden_query(**kwargs):
+        pytest.fail("Planner tasks must use ClaudeSDKClient in every mode")
+
+    monkeypatch.setattr(claude_agent_sdk, "query", forbidden_query)
 
 
 class RecordingSink:
@@ -47,15 +94,20 @@ class RecordingSink:
         self.events.append(event)
 
 
-class FakeToolkit:
+class FakeToolkit(Toolkit):
     def __init__(self, result: dict[str, Any] | None = None, *, images=None) -> None:
         self.result = result or {"value": "ok"}
         self.images = images or []
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.cancel_calls = 0
-        self._tools = (
-            self.inspect_scene,
-            CommonTools.finish.with_handler(lambda **kwargs: ToolResult(data=kwargs)),
+        super().__init__(dashboard_events=RecordingSink(), memory=Mock())
+
+    def _register_common_tools(self):
+        self.add_tool(self.inspect_scene)
+        self.add_tool(
+            CommonTools.finish.with_handler(
+                lambda **kwargs: ToolResult(data=dict(self.result), images=self.images)
+            )
         )
 
     @tool(readonly=True)
@@ -63,18 +115,13 @@ class FakeToolkit:
         """Inspect the current scene."""
         return ToolResult(data=dict(self.result), images=list(self.images))
 
-    def list_tools(self):
-        return self._tools
-
     def execute_tool(self, name: str, args: dict[str, Any]) -> ToolResult:
         self.calls.append((name, args))
-        return ToolResult(data=dict(self.result), images=list(self.images))
+        return super().execute_tool(name, args)
 
     def cancel_active_and_wait(self) -> None:
         self.cancel_calls += 1
-
-    def resume_calls(self) -> None:
-        pass
+        super().cancel_active_and_wait()
 
 
 class FakeSdkTools:
@@ -140,12 +187,12 @@ def test_options_translate_builtin_and_rpent_tools_without_mutating_specs(
     original_specs = toolkit.list_tools()
     fake_sdk = FakeSdkTools()
 
-    options = planner._build_options(fake_sdk, toolkit=toolkit, max_turns=4)
+    options = planner._build_options(fake_sdk, toolkit=toolkit)
 
     assert options is fake_sdk.options
     assert options["cwd"] == str(tmp_path)
     assert options["model"] == "fake-claude"
-    assert options["max_turns"] == 4
+    assert "max_turns" not in options
     assert options["max_budget_usd"] == 2.5
     assert options["tools"] == ["Read", "Grep"]
     assert options["allowed_tools"] == [
@@ -166,13 +213,12 @@ def test_options_construct_with_the_installed_claude_sdk(tmp_path: Path) -> None
     options = planner._build_options(
         claude_agent_sdk,
         toolkit=FakeToolkit(),
-        max_turns=4,
     )
 
     assert isinstance(options, claude_agent_sdk.ClaudeAgentOptions)
     assert options.cwd == str(tmp_path)
     assert options.model == "fake-claude"
-    assert options.max_turns == 4
+    assert options.max_turns is None
     assert options.allowed_tools[-2:] == [
         "mcp__rpent__inspect_scene",
         "mcp__rpent__finish",
@@ -197,24 +243,6 @@ def test_in_process_mcp_bridge_maps_schema_dispatch_and_errors() -> None:
     assert response["is_error"] is True
     assert [block["type"] for block in response["content"]] == ["text", "image"]
     assert response["content"][1]["mimeType"] == "image/png"
-
-
-def test_tool_result_conversion_preserves_data_and_images() -> None:
-    plain = _tool_result_to_mcp(ToolResult(data={"value": "plain"}))
-    assert json.loads(plain["content"][0]["text"]) == {"value": "plain"}
-
-    result = ToolResult(
-        data={"value": "visible"},
-        images=[b"pixels"],
-    )
-    converted = _tool_result_to_mcp(result)
-
-    assert converted["content"][0] == {
-        "type": "text",
-        "text": '{\n  "value": "visible"\n}',
-    }
-    assert converted["content"][1]["type"] == "image"
-    assert "is_error" not in converted
 
 
 def test_successful_fake_sdk_stream_accounts_for_finish_and_hides_image_payload(
@@ -243,6 +271,12 @@ def test_successful_fake_sdk_stream_accounts_for_finish_and_hides_image_payload(
                 },
             ],
         }
+        handler = next(
+            tool
+            for tool in options["mcp_servers"]["rpent"]["tools"]
+            if tool.sdk_name == "finish"
+        )
+        await handler({"status": "success", "summary": "done"})
         yield {
             "type": "UserMessage",
             "parent_tool_use_id": "finish-1",
@@ -251,12 +285,12 @@ def test_successful_fake_sdk_stream_accounts_for_finish_and_hides_image_payload(
             ],
         }
 
-    monkeypatch.setattr(claude_agent_sdk, "query", query)
+    patch_client_stream(monkeypatch, query)
     sink = RecordingSink()
     result = make_planner(tmp_path, sink).solve(
         system_prompt="system rules",
         user_message="user task",
-        toolkit=FakeToolkit(),
+        toolkit=FakeToolkit({"_finish": True, "status": "success", "summary": "done"}),
         max_turns=3,
     )
 
@@ -280,7 +314,7 @@ def test_successful_fake_sdk_stream_accounts_for_finish_and_hides_image_payload(
 
 
 def test_rejected_finish_result_is_not_promoted(tmp_path: Path) -> None:
-    recorder = _Recorder(max_turns=2, dashboard_events=RecordingSink())
+    recorder = _Recorder(dashboard_events=RecordingSink())
     recorder.observe(
         {
             "type": "AssistantMessage",
@@ -330,7 +364,7 @@ def test_fake_sdk_failure_and_timeout_are_returned(
         raise RuntimeError("sdk unavailable")
         yield  # pragma: no cover
 
-    monkeypatch.setattr(claude_agent_sdk, "query", failed_query)
+    patch_client_stream(monkeypatch, failed_query)
     failure = make_planner(tmp_path / "failure", RecordingSink()).solve(
         system_prompt="",
         user_message="task",
@@ -349,7 +383,7 @@ def test_fake_sdk_failure_and_timeout_are_returned(
         finally:
             slow_stream_closed = True
 
-    monkeypatch.setattr(claude_agent_sdk, "query", slow_query)
+    patch_client_stream(monkeypatch, slow_query)
     timeout = make_planner(
         tmp_path / "timeout",
         RecordingSink(),
@@ -363,10 +397,13 @@ def test_fake_sdk_failure_and_timeout_are_returned(
 
     assert failure.error == "RuntimeError: sdk unavailable"
     assert timeout.error == "Claude Agent SDK timed out after 0.01s"
+    assert timeout.stop_reason == "timeout"
+    assert exploration_handoff(timeout) == "recover"
+    assert failure.stop_reason == "planner_error"
     assert slow_stream_closed is True
 
 
-def test_terminal_timeout_cancels_active_toolkit_work(
+def test_noninteractive_timeout_cancels_active_toolkit_work(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -383,7 +420,7 @@ def test_terminal_timeout_cancels_active_toolkit_work(
         finally:
             stream_closed = True
 
-    monkeypatch.setattr(claude_agent_sdk, "query", slow_query)
+    patch_client_stream(monkeypatch, slow_query)
     toolkit = FakeToolkit()
     result = make_planner(
         tmp_path,
@@ -401,65 +438,137 @@ def test_terminal_timeout_cancels_active_toolkit_work(
     assert toolkit.cancel_calls == 1
 
 
-def test_stateful_sdk_driver_closes_adapter_tasks_and_client() -> None:
-    events: list[str] = []
+@pytest.mark.parametrize(
+    "failure",
+    [TimeoutError("provider TIMEOUT"), RuntimeError("fetch failed / TRANSPORT")],
+)
+def test_provider_failures_are_not_planner_deadlines(tmp_path, monkeypatch, failure):
+    patch_sdk_surface(monkeypatch, FakeSdkTools())
+
+    async def stream(**kwargs):
+        raise failure
+        yield  # pragma: no cover
+
+    patch_client_stream(monkeypatch, stream)
+    result = make_planner(tmp_path, RecordingSink()).solve(
+        system_prompt="", user_message="task", toolkit=FakeToolkit(), max_turns=1
+    )
+    assert result.stop_reason == "planner_error"
+    assert result.stop_info.get("cleanup_complete") is None
+    assert exploration_handoff(result) == "stop"
+    assert result.error == f"{type(failure).__name__}: {failure}"
+
+
+@pytest.mark.parametrize("provider_error", [False, True])
+def test_sdk_exit_failure_records_incomplete_cleanup(
+    tmp_path, monkeypatch, provider_error
+):
+    patch_sdk_surface(monkeypatch, FakeSdkTools())
+
+    async def stream(**kwargs):
+        if provider_error:
+            raise RuntimeError("provider unavailable")
+        yield {"type": "ResultMessage", "subtype": "success"}
+
+    patch_client_stream(monkeypatch, stream, close_error=RuntimeError("close failed"))
+    result = make_planner(tmp_path, RecordingSink()).solve(
+        system_prompt="", user_message="task", toolkit=FakeToolkit(), max_turns=1
+    )
+    assert result.stop_reason == "planner_error"
+    assert result.stop_info["cleanup_complete"] is False
+    assert exploration_handoff(result) == "stop"
+    assert "SDK cleanup failed: close failed" in result.error
+    assert ("RuntimeError: provider unavailable" in result.error) is provider_error
+
+
+@pytest.mark.parametrize("stage", ["toolkit", "stream"])
+def test_deadline_cleanup_failure_preserves_both_causes(tmp_path, monkeypatch, stage):
+    patch_sdk_surface(monkeypatch, FakeSdkTools())
+
+    async def stream(**kwargs):
+        try:
+            await asyncio.Event().wait()
+            yield  # pragma: no cover
+        finally:
+            if stage == "stream":
+                raise RuntimeError("stream cleanup failed: drain failed")
+
+    patch_client_stream(monkeypatch, stream)
+    toolkit = FakeToolkit()
+    if stage == "toolkit":
+        monkeypatch.setattr(
+            toolkit,
+            "cancel_active_and_wait",
+            Mock(side_effect=RuntimeError("drain failed")),
+        )
+    result = make_planner(tmp_path, RecordingSink(), timeout_s=0.01).solve(
+        system_prompt="", user_message="task", toolkit=toolkit, max_turns=1
+    )
+    assert result.stop_reason == "planner_error"
+    assert exploration_handoff(result) == "stop"
+    assert "Claude Agent SDK timed out after 0.01s" in result.error
+    assert "cleanup failed: drain failed" in result.error
+    assert result.stop_info["cleanup_complete"] is False
+
+
+def test_stateful_sdk_driver_drains_tools_before_closing_tasks_and_client():
+    events = []
 
     class Client:
         async def __aenter__(self):
+            self.owner = asyncio.current_task()
             events.append("client-enter")
             return self
 
-        async def __aexit__(self, *args: Any) -> None:
+        async def __aexit__(self, *args):
+            assert asyncio.current_task() is self.owner
             events.append("client-exit")
 
-        async def query(self, text: str) -> None:
-            events.append(f"query:{text}")
+        async def query(self, text):
+            message = await anext(text)
+            events.append(f"query:{message['message']['content']}")
 
         async def receive_messages(self):
             events.append("consumer-started")
-            await asyncio.Event().wait()
-            yield  # pragma: no cover
-
-    client = Client()
+            try:
+                await asyncio.Event().wait()
+                yield  # pragma: no cover
+            finally:
+                events.append("consumer-closed")
 
     class Sdk:
         @staticmethod
-        def ClaudeSDKClient(*, options: Any) -> Client:
-            assert options == {"fake": "options"}
-            return client
+        def ClaudeSDKClient(*, options):
+            return Client()
 
-    class Adapter:
-        async def initial_query_succeeded(self, driver: Any) -> None:
-            del driver
+    class Control:
+        async def start(self):
             events.append("initial-succeeded")
 
-        async def run(self, driver: Any) -> None:
-            del driver
+        async def run(self, driver):
             events.append("command-pump-complete")
 
-        async def on_message(self, driver: Any, message: Any) -> None:
-            del driver, message
+        def end(self):
+            events.append("control-end")
 
-        async def close(self) -> None:
-            events.append("adapter-close")
+    class Toolkit(FakeToolkit):
+        def cancel_active_and_wait(self):
+            events.append("tools-drained")
 
     driver = _ClaudeSessionDriver(
         sdk=Sdk(),
-        options={"fake": "options"},
-        recorder=_Recorder(max_turns=1, dashboard_events=RecordingSink()),
-        emit=lambda message: events.append(f"message:{message}"),
+        options={},
+        recorder=_Recorder(dashboard_events=RecordingSink()),
+        emit=lambda message: None,
+        toolkit=Toolkit(),
+        control=Control(),
     )
+    asyncio.run(driver.run("initial prompt"))
 
-    asyncio.run(driver.run("initial prompt", Adapter()))
-
-    assert events[:3] == [
-        "client-enter",
-        "query:initial prompt",
-        "initial-succeeded",
-    ]
+    assert events[:3] == ["client-enter", "query:initial prompt", "initial-succeeded"]
     assert "consumer-started" in events
     assert "command-pump-complete" in events
-    assert events[-2:] == ["adapter-close", "client-exit"]
+    assert events[-3:] == ["tools-drained", "consumer-closed", "client-exit"]
 
 
 def test_queue_and_dashboard_are_mutually_exclusive_before_sdk_use(
@@ -478,43 +587,261 @@ def test_queue_and_dashboard_are_mutually_exclusive_before_sdk_use(
         )
 
 
-def test_claude_bridge_readonly_calls_execute_concurrently(tmp_path):
-    import threading
-
-    from rpent.dashboard.events import NullDashboardEventSink
-    from rpent.memory import MemoryManager
-    from rpent.tools import Toolkit
-    from rpent.utils.logging import init_output_dir
-
-    init_output_dir(tmp_path / "log")
+@pytest.fixture
+def runtime_toolkit(tmp_path):
     toolkit = Toolkit(
-        dashboard_events=NullDashboardEventSink(),
+        dashboard_events=RecordingSink(),
+        state=EnvState(tmp_path / "state"),
         memory=MemoryManager(tmp_path / "memory"),
     )
-    rendezvous = threading.Barrier(2)
+    try:
+        yield toolkit
+    finally:
+        toolkit.close()
+
+
+@pytest.fixture
+def capture_cli(monkeypatch):
+    monkeypatch.setattr(claude_agent_sdk, "__version__", "0.2.154")
+    monkeypatch.setattr(SubprocessCLITransport, "_find_cli", lambda self: "claude")
+    version = Mock(return_value="2.1.274 (Claude Code)")
+    monkeypatch.setattr("rpent.session.claude_capture.subprocess.check_output", version)
+    return version
+
+
+@pytest.mark.parametrize("capture_enabled", [False, True])
+def test_claude_bridge_readonly_calls_execute_concurrently(
+    tmp_path, monkeypatch, runtime_toolkit, capture_cli, capture_enabled
+):
+    state = runtime_toolkit.state
+    if capture_enabled:
+        state.start_task(instruction="Sense.", config=Payload("test", {}))
+    first_started = threading.Event()
+    release_first = threading.Event()
+    images = iter((b"first", b"second"))
 
     @tool(readonly=True)
     def sense(label: str) -> ToolResult:
-        rendezvous.wait(timeout=5)
-        return ToolResult(data={"label": label})
+        image = next(images)
+        if image == b"first":
+            first_started.set()
+            assert release_first.wait(5)
+        return ToolResult(data={"label": label}, images=[image])
 
-    toolkit.add_tool(sense)
-    server = _build_rpent_server(FakeSdkTools(), toolkit=toolkit)
-    handler = next(item for item in server["tools"] if item.sdk_name == "sense")
+    runtime_toolkit.add_tool(sense)
+    args = {"label": "front"}
+    replies = {}
+
+    async def query(*, prompt, options):
+        assert ("OTEL_LOG_RAW_API_BODIES" in options.env) == capture_enabled
+        app = options.mcp_servers["rpent"]["instance"]
+        async with create_connected_server_and_client_session(app) as session:
+            first = asyncio.create_task(
+                session.call_tool("sense", args, meta={"claudecode/toolUseId": "first"})
+            )
+            try:
+                assert await asyncio.to_thread(first_started.wait, 5)
+                replies["second"] = await session.call_tool(
+                    "sense", args, meta={"claudecode/toolUseId": "second"}
+                )
+            finally:
+                release_first.set()
+            replies["first"] = await first
+        yield {"type": "ResultMessage"}
+
+    patch_client_stream(monkeypatch, query)
+    result = make_planner(tmp_path, RecordingSink(), timeout_s=10).solve(
+        system_prompt="", user_message="Sense.", toolkit=runtime_toolkit, max_turns=3
+    )
+    assert result.error is None
+    assert list(replies) == ["second", "first"]
+    for call_id, reply in replies.items():
+        assert not reply.isError
+        assert json.loads(reply.content[0].text) == args
+        assert base64.b64decode(reply.content[1].data) == call_id.encode()
+
+    calls = state.tool_call_records()
+    if capture_enabled:
+        assert result.stats["claude_trace"]["planners"] == 0
+        assert (
+            "No Claude request recordings" in result.stats["claude_trace"]["errors"][0]
+        )
+        assert len(calls) == 2
+        assert len({call.source_ids["claude.run_id"] for call in calls}) == 1
+        assert {
+            call.source_ids["claude.tool_use_id"] for call in calls
+        } == replies.keys()
+        for call in calls:
+            call_id = call.source_ids["claude.tool_use_id"]
+            assert call.name == "sense" and call.arguments.data == args
+            assert call.status == "completed" and call.planner_id is None
+            assert call.missing["planner_id"].reason == "not_recorded"
+            assert call.raw_result.data == {"data": args, "images": [call_id.encode()]}
+            assert call.feedback.data == {
+                "content": [
+                    block.model_dump(by_alias=True, exclude_none=True)
+                    for block in replies[call_id].content
+                ]
+            }
+            assert call.feedback.base64_paths == {"/content/1/data": ""}
+    else:
+        assert calls == []
+        assert "claude_trace" not in result.stats
+        capture_cli.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("sdk_version", "cli_version", "required"),
+    [
+        ("0.2.153", "2.1.274", "claude-agent-sdk >= 0.2.154, found 0.2.153"),
+        ("0.2.154", "2.1.273", "Claude Code >= 2.1.274, found 2.1.273"),
+    ],
+)
+def test_capture_checks_versions_before_query(
+    tmp_path,
+    monkeypatch,
+    runtime_toolkit,
+    capture_cli,
+    sdk_version,
+    cli_version,
+    required,
+):
+    monkeypatch.setattr(claude_agent_sdk, "__version__", sdk_version)
+    capture_cli.return_value = f"{cli_version} (Claude Code)"
+    monkeypatch.setattr(
+        claude_agent_sdk,
+        "ClaudeSDKClient",
+        lambda **kw: pytest.fail("unexpected client"),
+    )
+    state = runtime_toolkit.state
+    state.start_task(instruction="Inspect.", config=Payload("test", {}))
+
+    result = make_planner(tmp_path, RecordingSink()).solve(
+        system_prompt="", user_message="Inspect.", toolkit=runtime_toolkit, max_turns=1
+    )
+
+    assert required in result.error
+    assert not (state.trajectory_dir / "claude").exists()
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_capture_imports_last_write_after_finish_or_cancel(
+    tmp_path, monkeypatch, runtime_toolkit, capture_cli, cancelled
+):
+    state = runtime_toolkit.state
+    state.start_task(instruction="Finish.", config=Payload("test", {}))
+
+    async def query(*, prompt, options):
+        location = options.env["OTEL_LOG_RAW_API_BODIES"]
+        run_dir = Path(location.removeprefix("file:"))
+        assert location.startswith("file:") and run_dir.is_absolute()
+        assert run_dir.parent == state.trajectory_dir / "claude"
+        try:
+            if cancelled:
+                raise asyncio.CancelledError
+            async with create_connected_server_and_client_session(
+                options.mcp_servers["rpent"]["instance"]
+            ) as session:
+                result = await session.call_tool(
+                    "finish", {"status": "success", "summary": "Done."}
+                )
+                assert not result.isError
+            yield {"type": "ResultMessage"}
+            pytest.fail("finish requested another SDK message")
+        finally:
+            (run_dir / "last.request.json").write_text('{"messages": []}')
+
+    patch_client_stream(monkeypatch, query)
+    planner = make_planner(tmp_path, RecordingSink())
+    args = {
+        "system_prompt": "",
+        "user_message": "Finish.",
+        "toolkit": runtime_toolkit,
+        "max_turns": 1,
+    }
+    if cancelled:
+        with pytest.raises(asyncio.CancelledError):
+            planner.solve(**args)
+    else:
+        result = planner.solve(**args)
+        assert result.error is None and result.finish_result["status"] == "success"
+        assert result.stats["claude_trace"] == {
+            "sdk_version": "0.2.154",
+            "cli_version": "2.1.274",
+            "planners": 1,
+            "errors": [],
+        }
+    (record,) = state.planner_records()
+    assert record.request.data == {"messages": []}
+    assert record.response is None
+    assert state.get_task().status == "running"
+
+
+def test_capture_import_error_preserves_sdk_error(
+    tmp_path, monkeypatch, runtime_toolkit, capture_cli
+):
+    runtime_toolkit.state.start_task(instruction="Inspect.", config=Payload("test", {}))
+
+    async def query(**kwargs):
+        raise RuntimeError("model unavailable")
+        yield  # pragma: no cover
+
+    def fail_import(state, run_dir):
+        raise OSError("unreadable trace")
+
+    patch_client_stream(monkeypatch, query)
+    monkeypatch.setattr("rpent.session.claude_capture.import_claude_trace", fail_import)
+    result = make_planner(tmp_path, RecordingSink()).solve(
+        system_prompt="", user_message="Inspect.", toolkit=runtime_toolkit, max_turns=1
+    )
+    assert result.error == "RuntimeError: model unavailable"
+    assert result.stats["claude_trace"]["errors"] == ["OSError: unreadable trace"]
+
+
+def test_claude_tool_errors_preserve_execution_boundary(runtime_toolkit):
+    state = runtime_toolkit.state
+    state.start_task(instruction="Sense.", config=Payload("test", {}))
+
+    @tool(readonly=True)
+    def sense(label: str) -> ToolResult:
+        return ToolResult(data={"error": label})
+
+    runtime_toolkit.add_tool(sense)
+    server = _build_rpent_server(
+        claude_agent_sdk, toolkit=runtime_toolkit, run_id="run-1"
+    )
 
     async def scenario():
-        results = await asyncio.gather(
-            handler({"label": "left"}), handler({"label": "right"})
-        )
-        assert all(not result.get("is_error") for result in results)
-        assert [
-            json.loads(result["content"][0]["text"])["label"] for result in results
-        ] == ["left", "right"]
+        async with create_connected_server_and_client_session(
+            server["instance"]
+        ) as session:
+            rejected = await session.call_tool("sense", {"label": []})
+            assert rejected.isError and state.tool_call_records() == []
+            failed = await session.call_tool("sense", {"label": "offline"})
+            runtime_toolkit.cancel_active_and_wait()
+            paused = await session.call_tool("sense", {"label": "paused"})
+            return failed, paused
 
-    try:
-        asyncio.run(scenario())
-    finally:
-        toolkit.close()
+    replies = asyncio.run(scenario())
+    failed, paused = state.tool_call_records()
+    assert failed.status == "failed" and failed.raw_result.data["data"] == {
+        "error": "offline"
+    }
+    assert (
+        paused.status == "not_executed"
+        and paused.started_at is None
+        and paused.raw_result is None
+    )
+    assert paused.missing["raw_result"].reason == "not_applicable"
+    for call, reply in zip((failed, paused), replies, strict=True):
+        assert reply.isError
+        assert call.feedback.data == {
+            "is_error": True,
+            "content": [{"type": "text", "text": reply.content[0].text}],
+        }
+        assert call.source_ids == {"claude.run_id": "run-1"}
+        assert call.missing["planner_id"].reason == "not_exposed"
+    assert state.action_records() == []
 
 
 def test_claude_interrupt_waits_for_old_results_before_next_query():
@@ -532,7 +859,9 @@ def test_claude_interrupt_waits_for_old_results_before_next_query():
                 pass
 
             async def query(self, text):
-                queries.append(text)
+                message = await anext(text)
+                self.query_id = message["uuid"]
+                queries.append(message["message"]["content"])
 
             async def interrupt(self):
                 acknowledged.set()
@@ -548,8 +877,8 @@ def test_claude_interrupt_waits_for_old_results_before_next_query():
             def ClaudeSDKClient(**kwargs):
                 return client
 
-        class Adapter:
-            async def initial_query_succeeded(self, driver):
+        class Control:
+            async def start(self):
                 pass
 
             async def run(self, driver):
@@ -557,29 +886,271 @@ def test_claude_interrupt_waits_for_old_results_before_next_query():
                 interrupted.set()
                 await driver.query("follow-up")
 
-            async def on_message(self, driver, message):
+            async def complete(self, driver):
                 raise AssertionError("Interrupted results must not flush new input")
 
-            async def close(self):
+            def end(self):
                 pass
 
+        recorder = _Recorder(dashboard_events=RecordingSink())
         driver = _ClaudeSessionDriver(
             sdk=Sdk(),
             options={},
-            recorder=_Recorder(max_turns=3, dashboard_events=RecordingSink()),
-            emit=lambda message: None,
+            recorder=recorder,
+            emit=recorder.observe,
+            toolkit=FakeToolkit(),
+            control=Control(),
         )
-        running = asyncio.create_task(driver.run("initial", Adapter()))
+        running = asyncio.create_task(driver.run("initial"))
         try:
             await asyncio.wait_for(acknowledged.wait(), timeout=2)
             assert not interrupted.is_set()
             assert queries == ["initial"]
-            await messages.put({"type": "ResultMessage"})
+            await messages.put(
+                {
+                    "type": "ResultMessage",
+                    "subtype": "success",
+                    "is_error": True,
+                    "terminal_reason": "aborted_streaming",
+                    "user_message_uuid": client.query_id,
+                    "result": "interrupted model",
+                }
+            )
             await asyncio.wait_for(running, timeout=2)
             assert interrupted.is_set()
+            assert recorder.error is None
+            assert recorder.stats()["interruption_diagnostics"] == ["aborted_streaming"]
             assert queries == ["initial", "follow-up"]
         finally:
             running.cancel()
             await asyncio.gather(running, return_exceptions=True)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"terminal_reason": None},
+        {"api_error_status": 429},
+        {"errors": ["provider failed"]},
+        {"user_message_uuid": "previous-query"},
+        {"user_message_uuid": None, "origin": {"kind": "task-notification"}},
+        {"user_message_uuid": None},
+    ],
+)
+def test_interrupt_does_not_hide_unconfirmed_or_provider_errors(change):
+    recorder = _Recorder(dashboard_events=RecordingSink())
+    recorder.query_id = "active"
+    recorder.interrupt_requested = True
+    recorder.observe(
+        {
+            "type": "ResultMessage",
+            "subtype": "error_during_execution",
+            "is_error": True,
+            "terminal_reason": "aborted_streaming",
+            "user_message_uuid": "active",
+            **change,
+        }
+    )
+    assert recorder.error
+    assert "interruption_diagnostics" not in recorder.stats()
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        {"_finish": True, "status": "success", "summary": "verified"},
+        {"_finish": True, "status": "failure", "summary": "operator aborted"},
+        {"status": "pending", "awaiting_operator": True},
+        {"error": "finish refused", "_finish": True, "status": "success"},
+    ],
+)
+def test_finish_uses_actual_tool_verdict(tmp_path, monkeypatch, verdict):
+    fake_sdk = FakeSdkTools()
+    patch_sdk_surface(monkeypatch, fake_sdk)
+    toolkit = FakeToolkit(verdict)
+    continued = []
+
+    async def stream(*, prompt, options):
+        yield {
+            "type": "AssistantMessage",
+            "content": [
+                {
+                    "type": "ToolUseBlock",
+                    "id": "finish-1",
+                    "name": "mcp__rpent__finish",
+                    "input": {"status": "success", "summary": "model claim"},
+                }
+            ],
+        }
+        handler = next(
+            tool
+            for tool in options["mcp_servers"]["rpent"]["tools"]
+            if tool.sdk_name == "finish"
+        )
+        response = await handler({"status": "success", "summary": "model claim"})
+        yield {
+            "type": "UserMessage",
+            "content": [
+                {
+                    "type": "ToolResultBlock",
+                    "tool_use_id": "finish-1",
+                    **response,
+                }
+            ],
+        }
+        continued.append(True)
+        yield {"type": "ResultMessage", "subtype": "success"}
+
+    patch_client_stream(monkeypatch, stream)
+    result = make_planner(tmp_path, RecordingSink()).solve(
+        system_prompt="",
+        user_message="task",
+        toolkit=toolkit,
+        max_turns=3,
+    )
+    accepted = verdict.get("_finish") is True and "error" not in verdict
+    assert result.finish_result == (verdict if accepted else None)
+    assert continued == ([] if accepted else [True])
+    assert result.error is None
+    assert toolkit.cancel_calls == 1
+
+
+@pytest.mark.parametrize(
+    "subtype,errors,expected_reason",
+    [
+        ("success", [], "completed"),
+        ("error_max_turns", ["Reached maximum number of turns (3)"], "budget"),
+        ("error_max_budget_usd", ["Reached maximum budget ($2.5)"], "budget"),
+        (
+            "error_max_turns",
+            ["Reached maximum number of turns (3)", "provider failed"],
+            "planner_error",
+        ),
+        ("error_max_budget_usd", ["Session cost is not a number"], "planner_error"),
+        ("error_during_execution", ["provider failed"], "planner_error"),
+    ],
+)
+def test_noninteractive_client_stops_at_first_result(
+    tmp_path, monkeypatch, subtype, errors, expected_reason
+):
+    fake_sdk = FakeSdkTools()
+    patch_sdk_surface(monkeypatch, fake_sdk)
+
+    async def stream(**kwargs):
+        yield {
+            "type": "ResultMessage",
+            "subtype": subtype,
+            "is_error": subtype != "success",
+            "errors": errors,
+        }
+        pytest.fail("A non-interactive task must not wait for another user turn")
+
+    patch_client_stream(monkeypatch, stream)
+    result = make_planner(tmp_path, RecordingSink()).solve(
+        system_prompt="",
+        user_message="task",
+        toolkit=FakeToolkit(),
+        max_turns=3,
+    )
+    assert result.stop_reason == expected_reason
+    assert bool(result.error) is (expected_reason == "planner_error")
+    assert result.finish_result is None
+
+
+def test_sdk_result_preserves_provider_status_and_redacted_cause(tmp_path, monkeypatch):
+    patch_sdk_surface(monkeypatch, FakeSdkTools())
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "secret-provider-key")
+
+    async def stream(**kwargs):
+        yield claude_agent_sdk.ResultMessage(
+            subtype="success",
+            is_error=True,
+            api_error_status=429,
+            result="rate limit for secret-provider-key",
+            num_turns=1,
+            session_id="session",
+            duration_ms=0,
+            duration_api_ms=0,
+        )
+
+    patch_client_stream(monkeypatch, stream)
+    result = make_planner(tmp_path, RecordingSink()).solve(
+        system_prompt="", user_message="task", toolkit=FakeToolkit(), max_turns=1
+    )
+    assert result.stop_reason == "planner_error"
+    assert "API error (HTTP 429): rate limit for " in result.error
+    assert "secret-provider-key" not in result.error
+    assert exploration_handoff(result) == "stop"
+
+
+@pytest.mark.parametrize("stage", ["connect", "query", None])
+@pytest.mark.parametrize("cleanup_error", [False, True])
+def test_terminal_startup_failure_closes_input_and_drains_tools(
+    tmp_path, monkeypatch, stage, cleanup_error, caplog
+):
+    fake_sdk = FakeSdkTools()
+    patch_sdk_surface(monkeypatch, fake_sdk)
+    closed = []
+    secret = "private-cleanup-key"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+
+    class Toolkit(FakeToolkit):
+        def cancel_active_and_wait(self):
+            super().cancel_active_and_wait()
+            if cleanup_error:
+                raise RuntimeError(f"toolkit boom with {secret}")
+
+    toolkit = Toolkit()
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            if stage == "connect":
+                raise RuntimeError("connect failed")
+            return self
+
+        async def __aexit__(self, *args):
+            assert toolkit.cancel_calls == 1
+            closed.append(True)
+
+        async def query(self, prompt):
+            if stage == "query":
+                raise RuntimeError("query failed")
+
+        async def receive_messages(self):
+            yield {"type": "ResultMessage", "subtype": "success"}
+
+    monkeypatch.setattr(claude_agent_sdk, "ClaudeSDKClient", Client)
+    result = make_planner(tmp_path, RecordingSink()).solve(
+        system_prompt="",
+        user_message="task",
+        toolkit=toolkit,
+        max_turns=3,
+        input_queue=queue.Queue() if stage else None,
+    )
+    expected = (
+        f"RuntimeError: {stage} failed"
+        if stage
+        else "Toolkit cleanup failed: toolkit boom with <ANTHROPIC_API_KEY>"
+        if cleanup_error
+        else None
+    )
+    if stage and cleanup_error:
+        expected += "; Toolkit cleanup failed: toolkit boom with <ANTHROPIC_API_KEY>"
+    assert result.error == expected
+    assert result.stop_reason == ("planner_error" if expected else "completed")
+    assert (result.stop_info or {}).get("cleanup_complete") is (
+        False if cleanup_error else None
+    )
+    assert toolkit.cancel_calls == 1
+    assert closed == ([] if stage == "connect" else [True])
+    assert secret not in caplog.text
+    for name in ("output_path", "raw_stream_path"):
+        text = Path(result.stats[name]).read_text()
+        assert secret not in text
+        if expected:
+            assert expected in text

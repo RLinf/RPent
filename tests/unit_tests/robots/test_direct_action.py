@@ -22,8 +22,8 @@ import numpy as np
 import pytest
 
 from rpent.cli.main import _build_argparser
+from rpent.components.env.action_spec import box_action_spec
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.robots.components.action_spec import box_action_spec
 from rpent.tools import ToolResult
 from rpent.tools.direct_action import direct_action_tool
 from rpent.utils import templates
@@ -70,9 +70,16 @@ def make_primitive(robot, action_size=None):
         }
 
     def call(method, **kwargs):
+        if robot == "robotwin":
+            if method == "env.get_env_meta":
+                return {"seed": 0}
+            if method == "env.reset":
+                return obs, {**info, "instruction": "test task"}
         return specs if method == "env.get_action_spec" else step_result
 
     env._client = SimpleNamespace(call=Mock(side_effect=call))
+    if robot == "robotwin":
+        env = client_cls(env._client, expected_meta={"seed": 0})
     env.last_obs = obs
     env.last_reset_info = {}
     if robot != "robocasa":
@@ -159,7 +166,9 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
         args.append("--enable-direct-action")
     config = spec._parse_config(parser.parse_args(args))
     toolkit = spec.get_toolkit(
-        runtime_kwargs={}, dashboard_events=NullDashboardEventSink(), config=config
+        runtime_kwargs={"env": primitive.env} if robot == "robotwin" else {},
+        dashboard_events=NullDashboardEventSink(),
+        config=config,
     )
     names = {definition.name for definition in toolkit.list_tools()}
     assert ("execute_action" in names) == enabled
@@ -374,7 +383,7 @@ def test_libero_prompt_matches_direct_action_enablement(
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("mode", ["delta", "absolute"])
 def test_libero_rpc_describes_active_controller(legacy, mode):
-    from robots.libero.env_server import LiberoEnvFacade
+    from components.sim.libero.env_server import LiberoEnvFacade
     from rpent.tools.direct_action import direct_action_tool
 
     low, high = np.array([-2.0] * 6 + [-1.0]), np.array([2.0] * 6 + [1.0])
@@ -419,7 +428,7 @@ def test_libero_rpc_describes_active_controller(legacy, mode):
 
 @pytest.mark.parametrize("base_first", [False, True])
 def test_robocasa_rpc_describes_active_layout(base_first):
-    from robots.robocasa.env_server import RoboCasaEnvFacade
+    from components.sim.robocasa.env_server import RoboCasaEnvFacade
     from rpent.tools.direct_action import direct_action_tool
 
     low, high = np.full(12, -1.0), np.full(12, 1.0)

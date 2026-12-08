@@ -19,10 +19,15 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
+import math
 import queue
 import threading
 import time
+from datetime import datetime
 from types import SimpleNamespace
+from xml.etree import ElementTree
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
@@ -36,15 +41,20 @@ from pydantic_ai import (
 from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.models.function import DeltaThinkingPart, DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
+from pydantic_ai_harness.compaction._shared import estimate_text_tokens
+from pydantic_core import to_jsonable_python
 
 from rpent.dashboard.events import RunStartedEvent, TranscriptEvent, UsageEvent
 from rpent.dashboard.state import DashboardState
 from rpent.planner.api_loop import ApiAgentLoop
-from rpent.session import EnvState
+from rpent.planner.base import exploration_handoff
+from rpent.prompt.api import API_PLANNER_INSTRUCTIONS, render_environment_context
+from rpent.session import EnvState, Payload
 from rpent.tools import Toolkit, ToolResult, common
 from rpent.tools import tool as declare_tool
 
 FINISH_ARGS = {"status": "success", "summary": "done"}
+ROBOT_PROMPT = "Use the robot toolkit. Finish when done."
 
 
 class Events:
@@ -116,7 +126,7 @@ def solve(tmp_path, model, toolkit=None, events=None, **kwargs):
     }
     planner = ApiAgentLoop(model=model, dashboard_events=events, **config)
     result = planner.solve(
-        system_prompt="Use the robot toolkit. Finish when done.",
+        system_prompt=ROBOT_PROMPT,
         user_message="Do the task.",
         toolkit=toolkit,
         max_turns=kwargs.pop("max_turns", 10),
@@ -179,6 +189,18 @@ def test_finish_returns_transcript_for_rpent_without_step_files(tmp_path, monkey
     assert "finish" not in [
         t.name for t in model.last_model_request_parameters.function_tools
     ]
+
+
+def test_environment_context_uses_the_repository_and_local_date(tmp_path, monkeypatch):
+    root = tmp_path / "arm & <camera>"
+    zone = ZoneInfo("Asia/Shanghai")
+    monkeypatch.setenv("RPENT_REPO_ROOT", str(root))
+    monkeypatch.setenv("TZ", zone.key)
+    context = ElementTree.fromstring(render_environment_context())
+    assert context.tag == "environment_context"
+    assert context.findtext("cwd") == str(root)
+    assert context.findtext("timezone") == zone.key
+    assert context.findtext("current_date") == datetime.now(zone).date().isoformat()
 
 
 def test_refused_finish_retries_without_claiming_success(tmp_path):
@@ -250,7 +272,9 @@ def test_anthropic_request_retains_all_prompt_cache_controls(tmp_path, monkeypat
     assert len(requests) == 1
     request = requests[0]
     assert request["max_tokens"] == 321
-    assert request["system"][0]["text"] == "Use the robot toolkit. Finish when done."
+    assert (
+        request["system"][0]["text"] == f"{API_PLANNER_INSTRUCTIONS}\n\n{ROBOT_PROMPT}"
+    )
     assert request["system"][-1]["cache_control"]["type"] == "ephemeral"
     assert request["tools"][-1]["cache_control"]["type"] == "ephemeral"
     assert (
@@ -292,6 +316,7 @@ def test_multimodal_tool_results_and_dashboard_events(tmp_path, no_images):
     assert bool(images) is not no_images
     if images:
         assert images[0].data == b"image"
+        assert estimate_text_tokens(str(images)) <= 5
     else:
         assert "Image omitted" in repr(returns)
     transcript = [e.payload for e in events.events if isinstance(e, TranscriptEvent)]
@@ -340,6 +365,7 @@ def test_read_image_returns_saved_artifact_and_records_call(
 ):
     events = Events()
     toolkit = RobotToolkit(events, state=image_state)
+    image_state.start_task(instruction="Read the image.", config=Payload("test", {}))
     arguments = {"name": name}
     if step is not None:
         arguments["step"] = step
@@ -373,6 +399,10 @@ def test_read_image_returns_saved_artifact_and_records_call(
         for part in message.parts
         if isinstance(part, ToolReturnPart) and part.tool_name == "read_image"
     )
+    call = image_state.planner_records()[0].tool_calls[0]
+    assert call.name == "read_image" and call.status == "completed"
+    assert call.feedback.data["return_value"] == returned.content
+    assert call.raw_result.data == call.feedback.data
     assert returned.content["artifact"] == name
     assert returned.content["step"] == resolved_step
     images = [
@@ -400,6 +430,18 @@ def test_read_image_returns_saved_artifact_and_records_call(
         "tool_call",
         "tool_result",
     ]
+    toolkit.close()
+    image_state.end_task(status="completed", stop_reason=result.stop_reason)
+    root = image_state.save_planner_trajectory()
+    saved = [
+        json.loads(line) for line in (root / "planners.jsonl").read_text().splitlines()
+    ]
+    restored = restore_byte_artifacts(saved, root)
+    assert restored[0]["tool_calls"][0]["raw_result"]["data"] == call.raw_result.data
+    assert restored[0]["tool_calls"][0]["feedback"]["data"] == call.feedback.data
+    assert len(list((root / "artifacts").iterdir())) == (0 if no_images else 1)
+    if not no_images:
+        assert call.feedback.data["content"][0]["data"] == expected_bytes
 
 
 @pytest.mark.parametrize(
@@ -448,6 +490,7 @@ def test_read_image_errors_reach_model_without_ending_run(
 def test_schema_validation_and_sequential_physical_tools(tmp_path):
     events = Events()
     toolkit = RobotToolkit(events, state=EnvState(tmp_path))
+    toolkit.state.start_task(instruction="Do the task.", config=Payload("test", {}))
     toolkit.get_env_state = lambda **kwargs: ToolResult(data=kwargs["result"])
     positions = []
 
@@ -474,6 +517,13 @@ def test_schema_validation_and_sequential_physical_tools(tmp_path):
     )
     assert result.error is None
     assert positions == [1, 2]
+    planners = toolkit.state.planner_records()
+    assert [len(record.tool_calls) for record in planners] == [1, 2, 1]
+    refused = planners[0].tool_calls[0]
+    assert json.loads(refused.arguments.data) == {"position": "bad"}
+    assert refused.status == "not_executed" and refused.started_at is None
+    assert refused.feedback.format == "pydantic_ai.model_retry"
+    assert all(call.status == "completed" for call in planners[1].tool_calls)
     assert len(toolkit.calls) == 3  # Only validated calls reach the Toolkit.
     assert [m["name"] for m in result.messages if m["role"] == "tool"] == [
         "move",
@@ -483,24 +533,42 @@ def test_schema_validation_and_sequential_physical_tools(tmp_path):
 
 
 def test_finish_skips_sibling_actions_using_native_end_strategy(tmp_path):
+    toolkit = capturing_toolkit(tmp_path)
+
     async def stream(messages, info):
         yield finish() | tool("observe", index=1)
 
-    result, toolkit, _ = solve(tmp_path, FunctionModel(stream_function=stream))
+    result, toolkit, _ = solve(tmp_path, FunctionModel(stream_function=stream), toolkit)
     assert result.error is None
+    calls = toolkit.state.planner_records()[0].tool_calls
+    assert [call.name for call in calls] == ["finish", "observe"]
+    assert [call.status for call in calls] == ["completed", "not_executed"]
+    assert calls[1].started_at is None and calls[1].raw_result is None
+    assert calls[1].missing["raw_result"].reason == "not_applicable"
     assert [name for name, _ in toolkit.calls] == ["finish"]
     assert [m["name"] for m in result.messages if m["role"] == "tool"] == ["finish"]
 
 
 @pytest.mark.parametrize("mode", ["normal", "terminal", "dashboard"])
-def test_request_budget_stops_normally_without_claiming_success(tmp_path, mode):
+@pytest.mark.parametrize("batch_size", [1, 3])
+def test_tool_budget_stops_normally_without_claiming_success(
+    tmp_path, mode, batch_size
+):
     async def stream(messages, info):
-        yield tool("observe")
+        yield {
+            i: DeltaToolCall(name="observe", json_args="{}") for i in range(batch_size)
+        }
 
     state = dashboard(tmp_path) if mode == "dashboard" else None
+    executed = []
+    toolkit = RobotToolkit(state or Events())
+    toolkit.register(
+        "observe", lambda: executed.append("observe") or {"observed": True}
+    )
     result, toolkit, _ = solve(
         tmp_path,
         FunctionModel(stream_function=stream),
+        toolkit,
         events=state,
         max_turns=2,
         interactive=mode == "terminal",
@@ -508,9 +576,31 @@ def test_request_budget_stops_normally_without_claiming_success(tmp_path, mode):
     )
     assert result.error is None
     assert result.finish_result is None
+    assert result.stop_reason == "tool_limit"
     assert result.stats["turns_used"] == 2
-    assert len(toolkit.calls) == 2
-    assert len([m for m in result.messages if m["role"] == "tool"]) == 2
+    assert len(executed) == 2
+    assert len(toolkit.calls) == max(2, batch_size)
+    assert len([m for m in result.messages if m["role"] == "tool"]) == max(
+        2, batch_size
+    )
+
+
+def test_read_image_consumes_shared_tool_budget(tmp_path, image_state):
+    toolkit = RobotToolkit(Events(), state=image_state)
+    requests = []
+
+    async def stream(messages, info):
+        requests.append(messages)
+        yield tool("read_image", {"name": "camera.png"})
+
+    result, _, _ = solve(
+        tmp_path, FunctionModel(stream_function=stream), toolkit, max_turns=1
+    )
+    assert result.error is None
+    assert result.stop_reason == "tool_limit"
+    assert result.stats["turns_used"] == 1
+    assert len(requests) == 1
+    assert result.messages[-1]["name"] == "read_image"
 
 
 @pytest.mark.parametrize(
@@ -528,6 +618,40 @@ def test_other_model_failures_remain_errors(tmp_path, error):
     result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), max_turns=1)
     assert result.error == f"{type(error).__name__}: {error}"
     assert result.finish_result is None
+
+
+@pytest.mark.parametrize(
+    "error,expected_level",
+    [
+        (
+            UnexpectedModelBehavior(
+                "Model token limit exceeded before any response was generated"
+            ),
+            logging.WARNING,
+        ),
+        (RuntimeError("provider unavailable"), logging.ERROR),
+    ],
+)
+def test_api_failure_log_matches_stop_reason(
+    tmp_path, monkeypatch, caplog, error, expected_level
+):
+    api_logger = logging.getLogger("rpent.api")
+    caplog.set_level(logging.WARNING, logger=api_logger.name)
+    monkeypatch.setattr(api_logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(api_logger, "propagate", False)
+
+    async def stream(messages, info):
+        raise error
+        yield  # pragma: no cover
+
+    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream))
+    (entry,) = (record for record in caplog.records if record.name == api_logger.name)
+    assert entry.levelno == expected_level
+    if expected_level == logging.WARNING:
+        assert entry.getMessage() == result.error
+        assert entry.exc_info is None
+    else:
+        assert entry.exc_info[1] is error
 
 
 @pytest.mark.parametrize("interactive", [False, True])
@@ -573,7 +697,9 @@ def test_token_limit_truncation_is_marked_for_recovery(
     )
     assert requests == (2 if interactive else 1)
     assert result.error is not None
+    assert result.stop_reason == "response_truncated"
     assert result.error.startswith("planner response truncated (length): ")
+    assert exploration_handoff(result) == "recover"
     assert (
         "Model token limit (8192) exceeded before any response was generated"
         in result.error
@@ -596,15 +722,35 @@ def test_agent_error_recovery_decisions():
 
 
 def test_harness_compacts_long_history(tmp_path):
+    toolkit = capturing_toolkit(tmp_path)
     lengths = []
+    requests = []
 
     async def stream(messages, info):
         lengths.append(len(messages))
+        from pydantic_ai.messages import ModelMessagesTypeAdapter
+
+        requests.append(ModelMessagesTypeAdapter.dump_python(messages, mode="json"))
         yield tool("observe") if len(lengths) < 45 else finish()
 
-    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), max_turns=50)
+    result, _, _ = solve(
+        tmp_path, FunctionModel(stream_function=stream), toolkit, max_turns=50
+    )
     assert result.error is None
+    assert (
+        to_jsonable_python(
+            [p.request.data["messages"] for p in toolkit.state.planner_records()],
+            bytes_mode="base64",
+        )
+        == requests
+    )
     assert any(after < before for before, after in zip(lengths, lengths[1:]))
+    assert [part["content"] for part in requests[-1][0]["parts"]] == [
+        API_PLANNER_INSTRUCTIONS,
+        ROBOT_PROMPT,
+        render_environment_context(),
+        "Do the task.",
+    ]
     assert result.messages[0] == {"role": "user", "content": "Do the task."}
     assert len([m for m in result.messages if m["role"] == "assistant"]) == 45
     assert len([m for m in result.messages if m.get("name") == "observe"]) == 44
@@ -666,6 +812,7 @@ def test_dashboard_message_during_finish_is_unsent(tmp_path):
 
 def test_dashboard_interrupt_then_followup_preserves_history(tmp_path):
     state = dashboard(tmp_path)
+    toolkit = capturing_toolkit(tmp_path / "captures", state)
     calls = 0
 
     async def stream(messages, info):
@@ -684,11 +831,21 @@ def test_dashboard_interrupt_then_followup_preserves_history(tmp_path):
     result, _, _ = solve(
         tmp_path,
         FunctionModel(stream_function=stream),
+        toolkit=toolkit,
         events=state,
         dashboard_interaction=state,
         timeout_s=3,
     )
     assert result.error is None
+    assert result.stop_reason == "finish"
+    records = toolkit.state.planner_records()
+    assert [p.status for p in records] == ["cancelled", "completed"]
+    assert records[0].response.completeness == "partial"
+    assert (
+        records[0].source_ids["pydantic_ai.run_id"]
+        != records[1].source_ids["pydantic_ai.run_id"]
+    )
+    assert toolkit.state.get_task().status == "running"
     assert result.finish_result["status"] == "success"
     assert [m["content"] for m in result.messages if m["role"] == "user"] == [
         "Do the task.",
@@ -719,6 +876,7 @@ def test_dashboard_interrupt_drains_tool_before_followup(
 ):
     state = dashboard(tmp_path)
     toolkit = RobotToolkit(state, state=EnvState(tmp_path / "observations"))
+    toolkit.state.start_task(instruction="Do the task.", config=Payload("test", {}))
     toolkit.get_env_state = lambda **kwargs: ToolResult(data=kwargs["result"])
     observations = []
     toolkit.register("observe", lambda: observations.append("ran") or ToolResult())
@@ -759,6 +917,7 @@ def test_dashboard_interrupt_drains_tool_before_followup(
         else:
             assert stopped.is_set()
             assert user_texts(messages) == [
+                render_environment_context(),
                 "Do the task.",
                 "Continue after stopping the move.",
             ]
@@ -788,6 +947,7 @@ def test_task_replacement_cancels_and_drains_physical_work(
 ):
     state = dashboard(tmp_path)
     toolkit = RobotToolkit(state, state=EnvState(tmp_path / "observations"))
+    toolkit.state.start_task(instruction="Do the task.", config=Payload("test", {}))
     toolkit.get_env_state = lambda **kwargs: ToolResult(data=kwargs["result"])
     observations = []
     toolkit.register("observe", lambda: observations.append("ran") or ToolResult())
@@ -821,14 +981,30 @@ def test_task_replacement_cancels_and_drains_physical_work(
     )
     assert result.error is None
     assert stopped.is_set()
+    calls = toolkit.state.planner_records()[0].tool_calls
+    assert [call.status for call in calls] == ["cancelled", "not_executed"]
+    assert calls[0].raw_result.data["data"]["code"] == "tool_cancelled"
+    assert calls[1].started_at is None
     assert observations == []
     assert state.planner_activity == "ended"
     assert result.finish_result is None
 
 
-def test_timeout_drains_physical_work_and_records_partial_history(tmp_path):
-    events = Events()
-    toolkit = RobotToolkit(events)
+@pytest.mark.parametrize("interactive", [False, True], ids=["cli", "dashboard"])
+@pytest.mark.parametrize("translate_cancel", [False, True], ids=["runtime", "sdk310"])
+def test_timeout_drains_physical_work_and_records_partial_history(
+    tmp_path, monkeypatch, interactive, translate_cancel
+):
+    if translate_cancel:
+        from pydantic_ai._cancel import RunCancellation
+
+        # Python 3.10 cannot distinguish token cancellation from a simultaneous
+        # external Task.cancel(), so the SDK translates both to RunCancelled.
+        monkeypatch.setattr(
+            RunCancellation, "resolve", lambda self: self.cancel_requested
+        )
+    events = dashboard(tmp_path) if interactive else Events()
+    toolkit = capturing_toolkit(tmp_path, events)
     stopped = threading.Event()
 
     def move():
@@ -845,13 +1021,129 @@ def test_timeout_drains_physical_work_and_records_partial_history(tmp_path):
         yield tool("move")
 
     result, _, _ = solve(
-        tmp_path, FunctionModel(stream_function=stream), toolkit, events, timeout_s=0.15
+        tmp_path,
+        FunctionModel(stream_function=stream),
+        toolkit,
+        events,
+        timeout_s=0.15,
+        dashboard_interaction=events if interactive else None,
     )
     assert "timed out" in result.error
+    assert result.stop_reason == "timeout"
+    assert exploration_handoff(result) == "recover"
+    call = toolkit.state.planner_records()[0].tool_calls[0]
+    assert call.status == "cancelled" and call.ended_at is not None
+    assert call.raw_result.data["data"]["code"] == "tool_cancelled"
+    assert call.feedback is None and call.missing["feedback"].reason == "not_recorded"
     assert stopped.is_set()
     assert result.messages[0] == {"role": "user", "content": "Do the task."}
     assert result.messages[1]["content"][0]["name"] == "move"
     json.dumps(result.messages)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [TimeoutError("provider TIMEOUT"), RuntimeError("fetch failed / TRANSPORT")],
+)
+def test_provider_failures_are_not_planner_deadlines(tmp_path, failure):
+    async def stream(messages, info):
+        raise failure
+        yield  # pragma: no cover
+
+    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), timeout_s=10)
+    assert result.stop_reason == "planner_error"
+    assert exploration_handoff(result) == "stop"
+    assert str(failure) in result.error
+    assert "planner timed out" not in result.error
+
+
+def test_deadline_cleanup_failure_preserves_both_causes(tmp_path, monkeypatch):
+    toolkit = RobotToolkit(Events())
+
+    def fail_cleanup():
+        raise RuntimeError("toolkit cleanup failed")
+
+    monkeypatch.setattr(toolkit, "cancel_active_and_wait", fail_cleanup)
+
+    async def stream(messages, info):
+        await asyncio.Event().wait()
+        yield  # pragma: no cover
+
+    result, _, _ = solve(
+        tmp_path, FunctionModel(stream_function=stream), toolkit, timeout_s=0.05
+    )
+    assert result.stop_reason == "planner_error"
+    assert exploration_handoff(result) == "stop"
+    assert "planner timed out after 0.05s" in result.error
+    assert "toolkit cleanup failed" in result.error
+
+
+@pytest.mark.parametrize(
+    "drain_fails,consumer_fails", [(False, False), (False, True), (True, True)]
+)
+def test_dashboard_shutdown_joins_consumer_and_reports_failures(
+    tmp_path, monkeypatch, drain_fails, consumer_fails
+):
+    from rpent.dashboard.planner_control import PlannerInteractionControl
+    from rpent.planner.api_loop import _ConversationAgent
+
+    state = dashboard(tmp_path)
+    toolkit = RobotToolkit(state)
+    started = asyncio.Event()
+    consumers = []
+
+    async def consume(self, *args, **kwargs):
+        consumers.append(asyncio.current_task())
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if consumer_fails:
+                raise RuntimeError("consumer shutdown failed") from None
+            raise
+
+    async def end_control(self, driver):
+        await started.wait()
+
+    def fail_drain():
+        raise RuntimeError("toolkit drain failed")
+
+    monkeypatch.setattr(_ConversationAgent, "run", consume)
+    monkeypatch.setattr(PlannerInteractionControl, "run", end_control)
+    if drain_fails:
+        monkeypatch.setattr(toolkit, "cancel_active_and_wait", fail_drain)
+
+    async def run():
+        planner = ApiAgentLoop(model=TestModel(), dashboard_events=state)
+        result = await planner._solve("system", "task", toolkit, 5, state)
+        assert len(consumers) == 1 and consumers[0].done()
+        return result
+
+    result = asyncio.run(run())
+    if not consumer_fails:
+        assert result.error is None
+        assert result.stop_reason == "stopped"
+        return
+    assert "consumer shutdown failed" in result.error
+    assert ("toolkit drain failed" in result.error) is drain_fails
+    assert result.stop_reason == "planner_error"
+    assert result.stop_info["cleanup_complete"] is False
+    assert exploration_handoff(result) == "stop"
+
+
+def test_provider_failure_during_deadline_keeps_timeout_diagnostic(tmp_path):
+    async def stream(messages, info):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise RuntimeError("provider shutdown failed") from None
+        yield  # pragma: no cover
+
+    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), timeout_s=0.1)
+    assert result.stop_reason == "planner_error"
+    assert "planner timed out after 0.1s" in result.error
+    assert result.error.count("provider shutdown failed") == 1
+    assert exploration_handoff(result) == "stop"
 
 
 def test_native_terminal_preserves_completed_actions_after_model_failure(
@@ -859,6 +1151,7 @@ def test_native_terminal_preserves_completed_actions_after_model_failure(
 ):
     import pydantic_ai._cli as cli
 
+    toolkit = capturing_toolkit(tmp_path / "captures")
     requests = []
     replies = iter(["Inspect the scene.", "Continue after the error.", "/exit"])
 
@@ -880,19 +1173,28 @@ def test_native_terminal_preserves_completed_actions_after_model_failure(
         cli, "PromptSession", lambda **kwargs: SimpleNamespace(prompt_async=read_prompt)
     )
     result, toolkit, _ = solve(
-        tmp_path, FunctionModel(stream_function=stream), interactive=True
+        tmp_path, FunctionModel(stream_function=stream), toolkit, interactive=True
     )
     assert result.error is None
+    records = toolkit.state.planner_records()
+    assert [p.status for p in records] == [
+        "completed",
+        "completed",
+        "failed",
+        "completed",
+    ]
+    assert records[1].tool_calls[0].status == "completed"
     assert any(
         isinstance(part, TextPart) and part.content == "Ready."
         for message in requests[-1]
         for part in message.parts
     )
-    assert user_texts(requests[-1]) == [
+    followup_texts = [
         "Do the task.",
         "Inspect the scene.",
         "Continue after the error.",
     ]
+    assert user_texts(requests[-1]) == [render_environment_context(), *followup_texts]
     returns = [
         part
         for message in requests[-1]
@@ -903,9 +1205,9 @@ def test_native_terminal_preserves_completed_actions_after_model_failure(
     assert "position" in str(returns[0].content)
     assert any(isinstance(item, BinaryContent) for item in returns[0].content)
     assert toolkit.calls == [("observe", {})]
-    assert [m["content"] for m in result.messages if m["role"] == "user"] == user_texts(
-        requests[-1]
-    )
+    assert [
+        m["content"] for m in result.messages if m["role"] == "user"
+    ] == followup_texts
 
 
 def test_native_terminal_followups_share_budget_and_clear_recovered_error(
@@ -935,8 +1237,9 @@ def test_native_terminal_followups_share_budget_and_clear_recovered_error(
     result, toolkit, _ = solve(
         tmp_path, FunctionModel(stream_function=stream), interactive=True, max_turns=3
     )
-    assert len(requests) == result.stats["turns_used"] == 3
-    assert toolkit.calls == [("observe", {})]
+    assert len(requests) == 5  # Text and provider failures do not consume tool budget.
+    assert result.stats["turns_used"] == 3
+    assert toolkit.calls == [("observe", {})] * 3
     assert result.error is None
     assert result.finish_result is None
     assert any(m.get("name") == "observe" for m in result.messages)
@@ -1000,14 +1303,14 @@ def test_offline_http_planner_executes_action_and_finish(tmp_path, no_images):
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.providers.openai import OpenAIProvider
 
-    from tests.e2e_tests.offline_planner_server import (
+    from tests.unit_tests.rpent.planner.offline_planner_server import (
         OFFLINE_MODEL_NAME,
         OfflinePlannerServer,
         ScriptedToolCall,
     )
 
     events = Events()
-    toolkit = RobotToolkit(events)
+    toolkit = capturing_toolkit(tmp_path, events)
     toolkit.register(
         "move", lambda: ToolResult(data={"steps": 1}, images=[b"post-action-image"])
     )
@@ -1031,6 +1334,11 @@ def test_offline_http_planner_executes_action_and_finish(tmp_path, no_images):
         assert result.error is None
         assert toolkit.calls == [("move", {}), ("finish", FINISH_ARGS)]
         assert result.finish_result == {"_finish": True, **FINISH_ARGS}
+        assert len(toolkit.state.planner_records()) == 2
+        assert all(
+            p.source_ids.get("provider.response_id")
+            for p in toolkit.state.planner_records()
+        )
         server.assert_complete()
         assert len(server.image_digests) == 2
         assert not server.image_digests[0]
@@ -1043,7 +1351,7 @@ def test_offline_http_planner_preserves_non_streaming_responses(include_image):
 
     from openai import OpenAI
 
-    from tests.e2e_tests.offline_planner_server import (
+    from tests.unit_tests.rpent.planner.offline_planner_server import (
         OFFLINE_MODEL_NAME,
         OfflinePlannerServer,
         ScriptedToolCall,
@@ -1179,16 +1487,28 @@ def test_reasoning_effort_reaches_openai_chat_request_body(tmp_path, effort):
     assert toolkit.calls == [("finish", FINISH_ARGS)]
     assert len(bodies) == 1
     assert bodies[0]["reasoning_effort"] == effort
+    assert [(m["role"], m["content"]) for m in bodies[0]["messages"]] == [
+        ("system", API_PLANNER_INSTRUCTIONS),
+        ("system", ROBOT_PROMPT),
+        ("user", render_environment_context()),
+        ("user", "Do the task."),
+    ]
 
 
 def test_api_executes_readonly_calls_concurrently(tmp_path):
+    from weakref import ref
+
+    from rpent.session.env_capture import current_tool_call
+
     events = Events()
-    toolkit = RobotToolkit(events)
+    toolkit = capturing_toolkit(tmp_path, events)
     rendezvous = threading.Barrier(2)
     completed = []
+    captures = []
 
     @declare_tool(readonly=True)
     def sense(label: str) -> ToolResult:
+        captures.append(ref(current_tool_call.get()))
         rendezvous.wait(timeout=5)
         completed.append(label)
         return ToolResult(data={"label": label})
@@ -1204,12 +1524,349 @@ def test_api_executes_readonly_calls_concurrently(tmp_path):
                 "sense", {"label": "right"}, 1
             )
         else:
+            assert current_tool_call.get() is None
+            assert [
+                call.status for call in toolkit.state.planner_records()[0].tool_calls
+            ] == ["completed", "completed"]
             yield finish()
 
     result, _, _ = solve(
         tmp_path, FunctionModel(stream_function=stream), toolkit, events
     )
     assert result.error is None
+    # Worker completion can precede context release; solve() joins the executor.
+    assert all(capture() is None for capture in captures)
     assert sorted(completed) == ["left", "right"]
+    calls = toolkit.state.planner_records()[0].tool_calls
+    assert [c.raw_result.data["data"]["label"] for c in calls] == ["left", "right"]
+    assert all(c.status == "completed" for c in calls)
     assert result.finish_result == {"_finish": True, **FINISH_ARGS}
     assert result.stats["tool_calls"] == 3
+
+
+def capturing_toolkit(tmp_path, events=None):
+    state = EnvState(tmp_path)
+    state.start_task(instruction="Do the task.", config=Payload("test", {}))
+    return RobotToolkit(events or Events(), state=state)
+
+
+def restore_byte_artifacts(value, root):
+    if isinstance(value, list):
+        return [restore_byte_artifacts(item, root) for item in value]
+    if isinstance(value, dict):
+        if value.get("$type") == "artifact_ref":
+            assert value["kind"] == "bytes"
+            return (root / value["path"]).read_bytes()
+        return {key: restore_byte_artifacts(item, root) for key, item in value.items()}
+    return value
+
+
+@pytest.mark.parametrize("no_images", [False, True])
+def test_capture_keeps_original_tool_result_and_actual_multimodal_feedback(
+    tmp_path, no_images
+):
+    from pydantic_ai.messages import ModelMessagesTypeAdapter
+
+    toolkit = capturing_toolkit(tmp_path)
+    original = {"executed_steps": 2, "text": "a" * 61000}
+    original_image = b"\x00\xfforiginal image"
+    observation_image = b"\x00\xffobservation image"
+
+    @declare_tool
+    def move() -> ToolResult:
+        return ToolResult(data=original, images=[original_image])
+
+    toolkit.add_tool(move)
+    toolkit.get_env_state = lambda **kwargs: ToolResult(
+        data={"position": 5}, images=[observation_image]
+    )
+    seen = []
+
+    async def stream(messages, info):
+        seen.append(ModelMessagesTypeAdapter.dump_python(messages, mode="json"))
+        yield tool("move") if len(seen) < 3 else finish()
+
+    result, _, _ = solve(
+        tmp_path, FunctionModel(stream_function=stream), toolkit, no_images=no_images
+    )
+    assert result.error is None
+    planners = toolkit.state.planner_records()
+    assert [p.status for p in planners] == ["completed"] * 3
+    assert (
+        to_jsonable_python(
+            [p.request.data["messages"] for p in planners], bytes_mode="base64"
+        )
+        == seen
+    )
+    assert planners[0].request.data["model_request_parameters"]["function_tools"]
+    assert planners[0].request.data["model_request_parameters"]["output_tools"]
+    call = planners[0].tool_calls[0]
+    assert call.raw_result.data == {"data": original, "images": [original_image]}
+    assert json.loads(call.feedback.data["return_value"][0]) == {"position": 5}
+    image_content = call.feedback.data["return_value"][1:]
+    assert len(image_content) == 2
+    assert all(
+        isinstance(item, str) if no_images else item["kind"] == "binary"
+        for item in image_content
+    )
+    if not no_images:
+        assert [item["data"] for item in image_content] == [
+            original_image,
+            observation_image,
+        ]
+    assert call.before_observation_id is None
+    assert call.missing["before_observation_id"].reason == "not_recorded"
+    assert call.started_at <= call.ended_at
+    assert "raw_result" not in call.missing and "feedback" not in call.missing
+    assert toolkit.state.action_records() == []
+
+    toolkit.close()
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_capture_saves_nonfinite_raw_results_and_serializable_feedback(tmp_path, value):
+    toolkit = capturing_toolkit(tmp_path)
+
+    @declare_tool(readonly=True)
+    def measure() -> ToolResult:
+        return ToolResult(data={"samples": [value, np.float32(value)], "count": 2})
+
+    toolkit.add_tool(measure)
+    requests = 0
+
+    async def stream(messages, info):
+        nonlocal requests
+        requests += 1
+        yield tool("measure") if requests == 1 else finish()
+
+    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), toolkit)
+    assert result.error is None
+    toolkit.close()
+    toolkit.state.end_task(
+        status="completed",
+        stop_reason=result.stop_reason,
+        result=Payload("test.result", {"score": value}),
+    )
+
+    root = toolkit.state.save_planner_trajectory()
+
+    def reject_constant(token):
+        pytest.fail(f"Nonstandard JSON constant: {token}")
+
+    planners = [
+        json.loads(line, parse_constant=reject_constant)
+        for line in (root / "planners.jsonl").read_text().splitlines()
+    ]
+    saved_call = planners[0]["tool_calls"][0]
+    raw = saved_call["raw_result"]["data"]["data"]
+    assert raw["count"] == 2
+    for sample in raw["samples"]:
+        assert sample["$type"] == "float"
+        restored = float(sample["value"])
+        assert math.isnan(restored) if math.isnan(value) else restored == value
+    call = toolkit.state.planner_records()[0].tool_calls[0]
+    assert saved_call["status"] == "failed"
+    assert saved_call["feedback"]["data"] == call.feedback.data
+    assert "serialization failed" in saved_call["feedback"]["data"]["return_value"][0]
+    assert not math.isfinite(call.raw_result.data["data"]["samples"][0])
+    task = json.loads((root / "task.json").read_text(), parse_constant=reject_constant)
+    assert task["task"]["result"]["data"]["score"] == raw["samples"][0]
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_capture_keeps_model_failure_and_partial_response(tmp_path, partial):
+    toolkit = capturing_toolkit(tmp_path)
+
+    async def stream(messages, info):
+        if partial:
+            yield "Received part."
+        raise RuntimeError("provider connection lost")
+        yield "unreachable"
+
+    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), toolkit)
+    assert "provider connection lost" in result.error
+    (record,) = toolkit.state.planner_records()
+    assert record.status == "failed" and record.ended_at is not None
+    assert record.request is not None
+    if partial:
+        assert record.response.completeness == "partial"
+        assert record.response.data["parts"][0]["content"] == "Received part."
+    else:
+        assert record.response is None
+        assert record.missing["response"].reason == "capture_failed"
+
+
+def test_capture_non_streaming_model_request(tmp_path):
+    from pydantic_ai import ModelResponse, TextPart
+    from pydantic_ai.messages import (
+        AgentInstructionSource,
+        FilePart,
+        ImageUrl,
+        InstructionId,
+        InstructionPart,
+        ModelMessagesTypeAdapter,
+        ThinkingPart,
+    )
+    from pydantic_ai.models import ModelRequestParameters
+
+    from rpent.session.planner_capture import CapturingModel
+
+    toolkit = capturing_toolkit(tmp_path)
+    image = BinaryContent(
+        b"\x00\xff\xfb\xef", media_type="image/png", vendor_metadata={"detail": "high"}
+    )
+    literal = "AP_77w=="
+    messages = [
+        ModelRequest(
+            parts=[
+                UserPromptPart(
+                    [
+                        "hello",
+                        image,
+                        ImageUrl("https://example.com/image.png"),
+                        literal,
+                    ]
+                )
+            ],
+            metadata={"kind": "binary", "data": literal, "media_type": "image/png"},
+        )
+    ]
+    response = ModelResponse(
+        parts=[
+            TextPart("done"),
+            FilePart(image),
+            ThinkingPart("reasoning", signature=literal),
+        ],
+        provider_response_id="response-1",
+    )
+    parameters = ModelRequestParameters(
+        instruction_parts=[
+            InstructionPart("Look.", id=InstructionId(AgentInstructionSource()))
+        ]
+    )
+    model = CapturingModel(
+        FunctionModel(lambda messages, info: response),
+        toolkit.state,
+        "conversation-1",
+    )
+    asyncio.run(
+        model.request(
+            messages,
+            {"max_tokens": 10},
+            parameters,
+        )
+    )
+    (record,) = toolkit.state.planner_records()
+    assert record.status == "completed"
+    assert record.request.data["model_settings"] == {"max_tokens": 10}
+    assert (
+        record.request.data["model_request_parameters"]["instruction_parts"][0]["id"]
+        == "agent"
+    )
+    assert record.response.data["parts"][0]["content"] == "done"
+    assert record.source_ids == {
+        "pydantic_ai.conversation_id": "conversation-1",
+        "provider.response_id": "response-1",
+    }
+    toolkit.state.end_task(status="completed", stop_reason="model_output")
+    root = toolkit.state.save_planner_trajectory()
+    saved = json.loads((root / "planners.jsonl").read_text())
+    restored = restore_byte_artifacts(saved, root)
+    restored_messages = ModelMessagesTypeAdapter.validate_python(
+        restored["request"]["data"]["messages"]
+    )
+    restored_response = ModelMessagesTypeAdapter.validate_python(
+        [restored["response"]["data"]]
+    )
+    assert ModelMessagesTypeAdapter.dump_python(
+        restored_messages, mode="json"
+    ) == ModelMessagesTypeAdapter.dump_python(messages, mode="json")
+    assert ModelMessagesTypeAdapter.dump_python(
+        restored_response, mode="json"
+    ) == ModelMessagesTypeAdapter.dump_python([response], mode="json")
+    assert len(list((root / "artifacts").iterdir())) == 1
+    assert toolkit.state.planner_records() == [record]
+
+
+@pytest.mark.parametrize("name,arguments", [("observe", "{"), ("missing_tool", "{}")])
+def test_capture_keeps_calls_rejected_by_sdk(tmp_path, name, arguments):
+    toolkit = capturing_toolkit(tmp_path)
+    requests = 0
+
+    async def stream(messages, info):
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            yield {0: DeltaToolCall(name=name, json_args=arguments)}
+        else:
+            yield finish()
+
+    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), toolkit)
+    assert result.error is None
+    call = toolkit.state.planner_records()[0].tool_calls[0]
+    assert call.name == name and call.arguments.data == arguments
+    assert call.status == "not_executed" and call.started_at is None
+    assert call.raw_result is None and call.feedback is None
+    assert call.missing["feedback"].reason == "not_applicable"
+    retry_request = toolkit.state.planner_records()[1].request.data
+    assert any(
+        part["part_kind"] == "retry-prompt"
+        for message in retry_request["messages"]
+        for part in message["parts"]
+    )
+
+
+def test_image_reader_drains_before_capture_finishes_on_timeout(
+    tmp_path, image_state, monkeypatch
+):
+    image_state.start_task(instruction="Read image.", config=Payload("test", {}))
+    toolkit = RobotToolkit(Events(), state=image_state)
+    load = image_state.load_bytes
+    done = threading.Event()
+
+    def slow_load(*args, **kwargs):
+        time.sleep(0.2)
+        result = load(*args, **kwargs)
+        done.set()
+        return result
+
+    monkeypatch.setattr(image_state, "load_bytes", slow_load)
+
+    async def stream(messages, info):
+        yield tool("read_image", {"name": "camera.png"})
+
+    result, _, _ = solve(
+        tmp_path, FunctionModel(stream_function=stream), toolkit, timeout_s=0.1
+    )
+    assert result.stop_reason == "timeout" and done.is_set()
+    call = image_state.planner_records()[0].tool_calls[0]
+    assert call.status == "completed" and call.raw_result is not None
+    assert call.feedback is None
+    assert call.missing["feedback"].reason == "not_recorded"
+
+
+def test_interrupted_tool_arguments_are_retained_without_execution(
+    tmp_path, monkeypatch
+):
+    toolkit = capturing_toolkit(tmp_path)
+    timeout_s = 60
+
+    async def stream(messages, info):
+        yield {0: DeltaToolCall(name="observe", json_args='{ "position":')}
+        # Expire the real event-loop deadline after the partial call was read.
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+        monkeypatch.setattr(loop, "time", lambda: clock() + timeout_s + 1)
+        await asyncio.sleep(5)
+
+    result, _, _ = solve(
+        tmp_path, FunctionModel(stream_function=stream), toolkit, timeout_s=timeout_s
+    )
+    assert result.stop_reason == "timeout"
+    assert exploration_handoff(result) == "recover"
+    (record,) = toolkit.state.planner_records()
+    assert record.status == "cancelled"
+    (call,) = record.tool_calls
+    assert call.arguments.data == '{ "position":'
+    assert call.arguments.completeness == "partial"
+    assert call.status == "not_executed" and toolkit.calls == []
