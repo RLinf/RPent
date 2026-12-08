@@ -128,6 +128,43 @@ at safe boundaries. After the planner has also drained its old requests,
 ``resume_calls()`` accepts new calls. ``close()`` permanently closes admission;
 subclasses call ``super().close()`` before saving recordings or releasing resources.
 
+Tool Evaluation
+---------------
+
+To make a shared tool evaluatable with ``rpent-tool-eval``, add
+``components/tools/<tool>/eval_spec.py`` exposing a ``get_eval_spec()`` factory
+that returns a ``ToolEvalSpec`` (defined in ``rpent/evaluation/tool.py``):
+
+.. code-block:: python
+
+   def get_eval_spec() -> ToolEvalSpec: ...
+
+``rpent-tool-eval`` discovers ``eval_spec.py`` modules under
+``components/tools/`` and passes the spec to ``ToolEvalRunner``. You provide:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 78
+
+   * - Field
+     - What you provide
+   * - ``tool_name``, ``description``
+     - Tool identifier matched against ``tool_name`` in replay bundles and CLI
+       help text.
+   * - ``parse_case``
+     - Converts a ``ReplayCaseRecord`` into your tool's typed case object.
+   * - ``create_evaluator``
+     - Factory ``(robot_spec, switch_episode, args) -> ToolEvaluator`` returning
+       a ``ToolEvaluator`` (or ``ReplayToolEvaluator`` for prefix-action replay)
+       that implements ``run_case`` and ``judge_case``.
+   * - ``validate_robot``
+     - Optional check run before spawning simulator environments to reject
+       robots missing required ``tool_specs`` or ``replay`` hooks.
+   * - ``add_cli_args``
+     - Optional hook to register tool-specific flags on ``rpent-tool-eval``.
+
+Reference: ``components/tools/move_to/eval_spec.py``.
+
 Inter-process Communication
 ---------------------------
 

@@ -91,6 +91,36 @@ Planner
 
 ``cancel_active_and_wait()`` 暂停接收新调用，向排队中和运行中的调用发送取消信号，并等待清理完成。长时间运行的处理函数在安全边界检查 ``raise_if_cancelled()``。规划器也排空旧请求后，通过 ``resume_calls()`` 恢复接收调用。``close()`` 永久关闭调用入口；子类应先调用 ``super().close()``，再保存录像或释放资源。
 
+工具回放评测
+------------
+
+若要让共享工具接入 ``rpent-tool-eval`` 回放评测，在 ``components/tools/<tool>/eval_spec.py`` 中提供 ``get_eval_spec()`` 工厂并返回 ``ToolEvalSpec``\ （定义于 ``rpent/evaluation/tool.py``）：
+
+.. code-block:: python
+
+   def get_eval_spec() -> ToolEvalSpec: ...
+
+``rpent-tool-eval`` 会自动发现 ``components/tools/`` 下的 ``eval_spec.py``，并将返回的规格交给 ``ToolEvalRunner`` 执行。规格字段如下：
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 78
+
+   * - 字段
+     - 说明
+   * - ``tool_name``、``description``
+     - 工具标识（与回放用例集中的 ``tool_name`` 匹配）及 CLI 帮助说明。
+   * - ``parse_case``
+     - 将 ``ReplayCaseRecord`` 解析为该工具的强类型用例对象。
+   * - ``create_evaluator``
+     - 工厂函数 ``(robot_spec, switch_episode, args) -> ToolEvaluator``，返回实现 ``run_case`` 与 ``judge_case`` 的 ``ToolEvaluator``\ （需要前置动作重放时继承 ``ReplayToolEvaluator``）。
+   * - ``validate_robot``
+     - 可选，在启动仿真环境前校验机器人是否提供了所需的 ``tool_specs`` 或 ``replay`` 钩子。
+   * - ``add_cli_args``
+     - 可选，为 ``rpent-tool-eval`` 注册工具专属 CLI 参数。
+
+参考实现：``components/tools/move_to/eval_spec.py``。
+
 进程间通信
 ----------
 

@@ -77,7 +77,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
      robots/         # 发现、描述符、运行时组件
      tools/          # Toolkit 与共享工具行为
      memory/         # 记忆权限、合并与索引
-     evaluation/     # 评测结果支持
+     evaluation/     # 运行结果收尾与工具回放评测
      utils/          # 日志、配置、RPC 传输与共享工具
      install/        # 清单、解析与指纹
    robots/<name>/    # 机器人包：原生接口适配与差异化功能
@@ -111,7 +111,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 
    def get_toolkit(*, runtime_kwargs, dashboard_events, config): ...
 
-``RobotSpec`` 声明提示词、CLI 参数、运行配置、服务启动逻辑、可选的 Dashboard 与探索能力，以及 ``tool-move_to`` 等共享工具的 ``tool_specs`` 与 ``replay``\ （供 ``rpent-tool-eval`` 与 ``rpent-flywheel tool-cases`` 读取）。``get_toolkit`` 接收运行配置，创建对应工具集；部分环境还接收模式或状态目录参数。完整契约见 :doc:`interfaces`，接入步骤见 :doc:`add_robot`。
+``RobotSpec`` 声明提示词、CLI 参数、运行配置、服务启动逻辑，以及可选的 Dashboard 与探索能力；按需还可提供 ``tool-move_to`` 等共享工具的 ``tool_specs``，以及供 ``rpent-flywheel tool-cases`` 与 ``rpent-tool-eval`` 使用的机器人级回放配置 ``replay``\ （``ReplaySpec``）。``get_toolkit`` 接收运行配置，创建对应工具集；部分环境还接收模式或状态目录参数。完整契约见 :doc:`interfaces`，接入步骤见 :doc:`add_robot`。
 
 Dashboard 会话
 ----------------

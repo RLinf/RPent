@@ -3,7 +3,7 @@
 采集轨迹与数据飞轮
 ========================
 
-RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并将其转化为 VLA/VLM 训练数据或工具用例。
+RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并将其转化为 VLA/VLM 训练数据与工具用例。
 
 使用 ``api``、``claude_code`` 或 ``codex`` 规划器时，开启 ``--record-trajectory`` 可记录视觉语言模型（VLM）的请求、回复、工具调用及其结果。在支持动作采集的环境中，还会记录视觉语言动作模型（VLA）的子任务指令、实际执行的动作及对应的观测。
 
@@ -17,6 +17,8 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并将�
 
 - **VLA 微调**：固定 DeepSeek-V4.1-Flash-1017 规划器，微调 Pi0.5 后在 LIBERO-PRO 中的成功率从 70% 升至 73%，微调 LingBot-VLA 后在 RoboTwin 中的成功率从 48% 升至 72%。
 - **VLM 微调**：固定原版 LingBot-VLA，微调 Qwen3.8-27B 规划器后在 RoboTwin 中的成功率从 16% 升至 30%。
+
+.. _flywheel-installation:
 
 安装
 ----
@@ -38,10 +40,11 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并将�
 采集轨迹
 --------
 
-轨迹采集默认关闭，使用时传入 ``--record-trajectory``。不同训练数据的采集要求如下：
+轨迹采集默认关闭，使用时传入 ``--record-trajectory``。各导出模式的采集要求如下：
 
 - **VLA 训练数据**：LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仅在默认的评测模式下（不传 ``--explore``）采集实际执行的动作及观测。
 - **VLM 训练数据**：需使用 ``--planner api`` 采集轨迹。
+- **工具用例**：需在评测模式下采集，才能记录实际执行的动作用于前置动作重放。
 
 开启采集并指定运行目录：
 
@@ -355,9 +358,9 @@ RoboTwin VLM 微调结果
 导出并评测工具用例
 ------------------
 
-在仿真环境中直接复现并测试失败的 ``move_to`` 调用，无需重跑规划器或 VLA，支持 LIBERO、RoboCasa365、RoboTwin 和 RoboDojo。
+本流程基于 ``--record-trajectory`` 采集的轨迹，在 LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仿真环境中直接复现并评测失败的 ``move_to`` 调用，无需重跑规划器或 VLA。
 
-``rpent-flywheel tool-cases`` 不依赖 LeRobot，无需安装 ``tool-flywheel``，在从源码创建的任意 RPent 虚拟环境中均可直接运行；``rpent-tool-eval`` 需要目标机器人的仿真环境及对应资源。
+导出环境要求见 :ref:`flywheel-installation`；运行 ``rpent-tool-eval`` 前，先按 :doc:`../simulators/index` 准备好目标机器人的仿真环境和资源。
 
 从一个或多个运行目录导出 ``move_to`` 失败用例，按需抽取成功样本：
 
@@ -421,9 +424,12 @@ RoboTwin VLM 微调结果
      }
    }
 
+- ``replay_before_error_m``：前置动作复现偏差（单位为米，预期接近 0）。
+- ``regression_pass``：由 ``--good-sample`` 抽取的回归样本结果，与 ``bad_case`` 分别统计。
+
 .. dropdown:: 用例筛选规则与用例集内容
 
-   ``rpent-flywheel tool-cases move_to`` 会把以下几类调用归为失败用例（``bad_case``）：未在误差范围内到达目标（``not_reached``）、运动规划失败（``plan_failed``）、目标姿态无效或退化（``degenerate_orientation``），以及调用异常。
+   ``rpent-flywheel tool-cases move_to`` 会把以下几类调用归为失败用例（``bad_case``）：未在误差范围内到达目标（``not_reached``）、运动规划失败（``plan_failed``）、偏航控制时末端姿态处于奇异状态（``degenerate_orientation``），以及调用异常。
 
    导出程序会跳过已取消或因轨迹结束而中止的调用，也会跳过 ``move_to`` 结果缺少 ``move_status`` 字段的历史轨迹。
 
@@ -440,7 +446,7 @@ RoboTwin VLM 微调结果
         --no-progress \
         --output /path/to/libero_move_to_report.json
 
-   ``rpent-tool-eval`` 默认按需自动启停本地仿真环境。如果用例集包含多条轨迹，每切换一条轨迹都需要重启环境；RoboCasa365 为保证确定性，每条用例都需要重启环境。这两种情况无法复用固定的外部仿真服务，均不支持传入 ``--env-endpoint``；只有用例集中的所有用例都来自同一条轨迹、且不是 RoboCasa365 时，才支持传入 ``--env-endpoint`` 复用外部服务。
+   只有所有用例都来自同一条轨迹且目标不是 RoboCasa365 时，才支持传入 ``--env-endpoint`` 复用外部服务；多轨迹切换和 RoboCasa365（评测每条用例前需重启 env 以保证确定性）均由本地环境自动启停。
 
 .. _trajectory-data-format:
 

@@ -97,7 +97,7 @@ a source checkout builds isolated environments for ``robots/`` and
      robots/         # Discovery, descriptors, runtime components
      tools/          # Toolkit and shared tool behavior
      memory/         # Memory permissions, merge, and indexing
-     evaluation/     # Evaluation result support
+     evaluation/     # Run finalization and tool replay evaluation
      utils/          # Logging, config, RPC transport, and shared helpers
      install/        # Manifests, resolution, fingerprints
    robots/<name>/    # Robot package: native adapters and robot-specific features
@@ -131,7 +131,7 @@ Environment Discovery
 
    def get_toolkit(*, runtime_kwargs, dashboard_events, config): ...
 
-``RobotSpec`` declares prompts, CLI arguments, run configuration, service startup, optional Dashboard and exploration capabilities, and optional ``tool_specs`` and ``replay`` hooks for shared tools such as ``tool-move_to`` (used by ``rpent-tool-eval`` and ``rpent-flywheel tool-cases``). ``get_toolkit`` receives the run configuration and constructs tools; some environments accept additional mode or state-directory arguments. See :doc:`interfaces` for contracts and :doc:`add_robot` for integration steps.
+``RobotSpec`` declares prompts, CLI arguments, run configuration, service startup, and optional Dashboard and exploration capabilities. It can also provide ``tool_specs`` for shared tools such as ``tool-move_to`` and a robot-level ``replay`` spec (``ReplaySpec``) used by ``rpent-flywheel tool-cases`` and ``rpent-tool-eval``. ``get_toolkit`` receives the run configuration and constructs tools; some environments accept additional mode or state-directory arguments. See :doc:`interfaces` for contracts and :doc:`add_robot` for integration steps.
 
 Dashboard Sessions
 ------------------

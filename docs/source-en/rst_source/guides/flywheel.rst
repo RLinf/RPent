@@ -31,6 +31,8 @@ success (see :ref:`flywheel-sft-results` for full setups and results):
 - **VLM SFT** (original LingBot-VLA fixed): Qwen3.8-27B rose from 16% to 30% on
   RoboTwin.
 
+.. _flywheel-installation:
+
 Installation
 ------------
 
@@ -44,8 +46,8 @@ Environment requirements by export mode:
 
 The walkthrough below uses LIBERO-PRO for recording and export. Installing
 ``robot-libero`` from :doc:`../get_started/installation` covers recording and
-both export modes; follow :doc:`../get_started/quickstart` for simulator assets
-and :doc:`configure_planner` for API credentials.
+all three export modes; follow :doc:`../get_started/quickstart` for simulator
+assets and :doc:`configure_planner` for API credentials.
 
 To export existing trajectories without installing a simulator, create a
 standalone ``tool-flywheel`` environment:
@@ -65,6 +67,8 @@ it. Mode-specific requirements:
   executed actions and observations only in evaluation mode (the default,
   without ``--explore``).
 - **VLM training data**: Record with ``--planner api``.
+- **Tool cases**: Record in evaluation mode so executed actions are captured for
+  prefix replay.
 
 Enable recording and choose a run directory:
 
@@ -453,14 +457,13 @@ Success rates:
 Export and Evaluate Tool Cases
 ------------------------------
 
-Reproduce and test failed ``move_to`` calls on LIBERO, RoboCasa365,
-RoboTwin, and RoboDojo directly in the simulator without re-running a planner
-or VLA.
+Reproduce and evaluate failed ``move_to`` calls from ``--record-trajectory``
+recordings on LIBERO, RoboCasa365, RoboTwin, and RoboDojo directly in the
+simulator without re-running a planner or VLA.
 
-``rpent-flywheel tool-cases`` does not depend on LeRobot or require
-``tool-flywheel``, and runs directly in any RPent virtual environment created
-from a source checkout. Run ``rpent-tool-eval`` in the target robot's
-simulator environment with its assets ready.
+See :ref:`flywheel-installation` for ``tool-cases`` export requirements, and
+prepare the target simulator environment and assets from
+:doc:`../simulators/index` before running ``rpent-tool-eval``.
 
 Export ``move_to`` bad cases and optional successful samples from one or more
 run directories:
@@ -534,13 +537,18 @@ Key fields:
      }
    }
 
+- ``replay_before_error_m``: Prefix replay drift in meters before ``move_to``
+  starts (expected near 0).
+- ``regression_pass``: Results on the successful calls sampled with
+  ``--good-sample`` for regression checks, reported alongside ``bad_case``.
+
 .. dropdown:: Case Selection and Bundle Contents
 
    ``rpent-flywheel tool-cases move_to`` exports a call as a bad case
    (``bad_case``) when it does not reach the target within tolerance
-   (``not_reached``), fails motion planning (``plan_failed``), receives an
-   invalid or degenerate target orientation (``degenerate_orientation``), or
-   raises a tool error.
+   (``not_reached``), fails motion planning (``plan_failed``), encounters a
+   singular end-effector orientation during yaw control
+   (``degenerate_orientation``), or raises a tool error.
 
    The exporter skips cancelled calls, calls cut short when the trajectory
    ends, and calls from older trajectories whose ``move_to`` results lack
@@ -562,13 +570,11 @@ Key fields:
         --no-progress \
         --output /path/to/libero_move_to_report.json
 
-   ``rpent-tool-eval`` starts and stops local simulator environments as needed.
-   Multi-trajectory bundles restart the environment between trajectories, and
-   RoboCasa365 restarts it before each case for determinism. Because neither
-   mode can reuse a fixed external simulator service, neither accepts
-   ``--env-endpoint``. You can pass ``--env-endpoint`` to reuse an external
-   service only when all cases in the bundle come from the same trajectory and
-   the robot is not RoboCasa365.
+   Pass ``--env-endpoint`` to reuse an external simulator service only when all
+   cases come from the same trajectory and the robot is not RoboCasa365.
+   Multi-trajectory bundles and RoboCasa365 (which restarts the environment
+   before evaluating each case for determinism) manage local simulator
+   environments automatically.
 
 .. _trajectory-data-format:
 

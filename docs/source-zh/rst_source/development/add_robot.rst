@@ -431,7 +431,7 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
    - **闭环伺服**\ （``mode="servo"``）：实现 ``ServoMotionAdapter``\ （``prepare``、``get_position``、``get_orientation``、``is_done``、``step_towards``、``check_cancelled``、``diagnostics``），参考 ``robots/libero/tool_spec.py`` 与 ``robots/robocasa/tool_spec.py``。
    - **规划执行**\ （``mode="planned"``）：实现 ``PlannedMotionAdapter``\ （``get_pose``、``plan_path``、``execute_path``、``check_cancelled``），参考 ``robots/robotwin/tool_spec.py``。
 
-   构造 ``MoveToSpec``，将 ``bind_adapter`` 指向 ``rpent-tool-eval`` 可按 ``bind_adapter(env=env)`` 调用的适配器工厂（在线工具调用可额外传入 ``check_cancelled`` 等可选关键字参数），并由 ``get_tool_specs()`` 返回 ``{"move_to": ...}``：
+   构造 ``MoveToSpec``，并将 ``bind_adapter`` 设为 ``rpent-tool-eval`` 可按 ``bind_adapter(env=env)`` 调用的工厂；在线调用时可额外传入 ``check_cancelled`` 等可选关键字参数。最后在 ``get_tool_specs()`` 中返回 ``{"move_to": ...}``：
 
    .. code-block:: python
 
@@ -449,9 +449,9 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
       def get_tool_specs() -> dict[str, object]:
           return {"move_to": MYROBOT_MOVE_TO_SPEC}
 
-3. **在工具层接入控制器**：在 ``robots/<name>/tools.py`` 或 ``toolkit.py`` 的 ``move_to`` 工具方法中（参考 ``robots/libero/tools.py``），从 ``components.tools.move_to`` 导入 ``MoveRequest`` 与 ``run_move_to``，调用 ``spec.bind_adapter(env=...)`` 绑定环境后执行 ``run_move_to(spec, adapter, request)`` 获取 ``MoveOutcome``。返回的 ``ToolResult.data`` 需包含 ``"reached": outcome.reached`` 和 ``"move_status": outcome.status``，供 ``rpent-flywheel tool-cases`` 对调用分类（缺少 ``move_status`` 的记录会在导出时跳过）。
+3. **在工具层接入控制器**：在 ``robots/<name>/tools.py`` 或 ``toolkit.py`` 的 ``move_to`` 方法中接入共享控制器（参考 ``robots/libero/tools.py``）：从 ``components.tools.move_to`` 导入 ``MoveRequest`` 与 ``run_move_to``，先用 ``spec.bind_adapter(env=...)`` 绑定环境，再执行 ``run_move_to(spec, adapter, request)`` 得到 ``MoveOutcome``。返回的 ``ToolResult.data`` 须包含 ``"reached": outcome.reached`` 和 ``"move_status": outcome.status``，供 ``rpent-flywheel tool-cases`` 筛选失败用例；缺少 ``move_status`` 的历史记录会在导出时跳过。
 
-4. **在机器人规格上挂载配置**：在 ``robots/<name>/robot_spec.py`` 的 ``get_robot_spec()`` 内惰性导入 ``get_tool_specs``\ （保持包顶层导入轻量），支持回放评测时再配置 ``ReplaySpec``\ （参考 ``robots/libero/robot_spec.py``）：
+4. **在机器人规格上挂载配置**：在 ``robots/<name>/robot_spec.py`` 的 ``get_robot_spec()`` 内惰性导入 ``get_tool_specs``，避免包顶层加载重依赖；如需支持回放评测，再配置 ``ReplaySpec``\ （参考 ``robots/libero/robot_spec.py``）：
 
    .. code-block:: python
 
