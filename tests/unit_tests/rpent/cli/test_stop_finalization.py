@@ -402,6 +402,9 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
         def __init__(self):
             self.state = EnvState(tmp_path / "trajectory")
 
+        def list_tools(self):
+            return ()
+
         def cancel_active_and_wait(self):
             if event == "drain":
                 raise RuntimeError("drain failed")
