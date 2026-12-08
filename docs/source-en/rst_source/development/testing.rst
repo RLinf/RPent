@@ -14,7 +14,8 @@ Run Offline Tests Locally
 
 Set up the :ref:`PyRUA sandbox <pyrua-sandbox>` before running the full
 offline suite; PyRUA unit tests require Linux with ``nono`` and fail if
-``nono`` is missing.
+``nono`` is missing. Single-robot offline subsets (such as
+``tests/unit_tests/robots/<name>``) run without ``nono``.
 
 Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
 

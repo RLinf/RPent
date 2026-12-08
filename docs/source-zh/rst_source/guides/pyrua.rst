@@ -41,7 +41,7 @@ PyRUA 适用于 RPent 支持的任意仿真环境或真实机器人，在原有�
 
 先查看 :doc:`../get_started/quickstart` 中的 GPU 要求，按前两步安装 LIBERO-PRO 并下载仿真资源和模型权重；接着在同一个虚拟环境中配置 :ref:`Codex <planner-codex>`\ ，运行 ``rpent-check-llm --planner codex`` 确认连通。
 
-以下命令运行 Object Swap 套件的任务 2（seed 0）：运行后，RPent 会自动启动 LIBERO-PRO、Pi0.5 和 SAM3 服务，并把规划器提交的代码与工具调用记录保存到 ``./runs/pyrua/code_policy/``\ 。每次运行请用 ``--output-dir`` 指定新的输出目录。
+以下命令运行 Object Swap 套件的任务 2（seed 0）。运行后，RPent 会自动启动 LIBERO-PRO、Pi0.5 和 SAM3 服务，并把规划器提交的代码与工具调用记录保存到 ``./runs/pyrua/code_policy/``\ 。每次运行请用 ``--output-dir`` 指定新的输出目录。
 
 .. code-block:: bash
 
@@ -83,7 +83,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 ``--no-am`` 适用于 RPent 支持的多个仿真环境和真实机器人（各后端的环境、感知、操作员与安全说明请见对应指南）：
 
 - **仿真环境：** :doc:`标准 LIBERO <../simulators/libero>`\ 、:doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。其中 LIBERO 仅标准版支持 ``--no-am``\ （可显式指定 ``--libero-type standard``\ ，或省略该参数并配合标准套件自动识别；``pro`` 和 ``plus`` 会报错）。
-- **真实机器人：** :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均可用任务 0 验证直接控制。单臂 Franka 和双臂 Franka 的任务 1 在启动时会拦截 ``--no-am``\ ；双臂 Franka 任务 2 允许直接控制，可不加载动作模型；YAM 任务 1–2 实际仍需依赖动作模型。
+- **真实机器人：** :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均可用任务 0 验证直接控制。单臂 Franka 和双臂 Franka 的任务 1 在启动时会拦截 ``--no-am``\ ；双臂 Franka 任务 2 允许直接控制，可不加载动作模型；YAM 任务 1–2 在 ``--no-am`` 下启动不报错，但实际完成任务仍需依赖动作模型。
 
 下面以标准 LIBERO 为例演示无动作模型运行。如果已按上文为 LIBERO-PRO 安装了 ``robot-libero``\ ，直接沿用该环境即可；如果尚未配置环境，先按 :doc:`../get_started/quickstart` 第一步安装 ``robot-libero``\ ，再完成 :ref:`沙箱 <pyrua-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>` 配置。
 

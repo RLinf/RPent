@@ -422,7 +422,7 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
 接入 PyRUA（可选）
 -------------------
 
-用 ``--policy-mode code`` 即可在 PyRUA 中调用机器人已有的工具。设置 ``PromptBundle.code_system`` 可为规划器提供机器人专用提示词。
+在原有运行命令中加上 ``--policy-mode code`` 即可通过 PyRUA 调用机器人已有的工具。设置 ``PromptBundle.code_system`` 可为规划器提供机器人专用提示词。
 
 机器人无需动作模型也能执行控制指令并返回观测时，可单独添加 ``--no-am`` 支持。
 
@@ -433,15 +433,19 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
 .. code-block:: python
 
    # robot_spec.py
-   am_config = select_optional_am(args, "myrobot")
-   selected = select_runtime_components(args, dashboard_spec["runtime_components"])
+   def resolve_runtime(args, dashboard_spec):
+       am_config = select_optional_am(args, "myrobot")
+       selected = select_runtime_components(args, dashboard_spec["runtime_components"])
+       ...
 
    # toolkit.py
-   super().__init__(..., action_model_available=am_client is not None)
+   class MyRobotToolkit(Toolkit):
+       def __init__(self, ..., am_client=None):
+           super().__init__(..., action_model_available=am_client is not None)
 
-   @tool(requires_action_model=True)
-   def vla_act(self, instruction: str) -> ToolResult:
-       ...
+       @tool(requires_action_model=True)
+       def vla_act(self, instruction: str) -> ToolResult:
+           ...
 
 参照 :doc:`../guides/pyrua`\ ，用 ``--policy-mode code --no-am`` 运行任务。确认 RPent 跳过动作模型启动，原生控制和观测仍可用。参考实现见 ``robots/libero/robot_spec.py``\ 、``robots/libero/toolkit.py`` 和 ``robots/robodojo/robot_spec.py``\ 。
 

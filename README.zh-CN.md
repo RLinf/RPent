@@ -86,10 +86,11 @@ RPent 面向以下四类用户：
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-gemini-cli">Gemini CLI</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-opencode">OpenCode</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_planner.html">Custom Planner</a> ✅</li>
-          <li><b>策略模式</b></li>
-          <ul>
-            <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html">PyRUA 模式（<code>--policy-mode code</code>）</a>（可与上述规划器组合）✅</li>
-          </ul>
+          <li><b>策略模式</b>
+            <ul>
+              <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html">PyRUA 模式（<code>--policy-mode code</code>）</a>（可与上述规划器组合）✅</li>
+            </ul>
+          </li>
         </ul>
       </td>
       <td>

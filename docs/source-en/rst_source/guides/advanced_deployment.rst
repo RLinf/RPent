@@ -231,14 +231,17 @@ Run PyRUA with Remote Services
 PyRUA runs Python cells on the RPent host. Set up the
 :ref:`PyRUA sandbox <pyrua-sandbox>` on that host and add
 ``--policy-mode code`` to the client command in :ref:`remote-connect-rpent` or
-to the Dashboard launch command above. In Dashboard mode, PyRUA still uses a
-local environment service (only ``--am-endpoint`` and ``--sam3-endpoint`` can
-be remote); use the CLI for a remote ``--env-endpoint``.
+to the Dashboard launch command above.
+
+In Dashboard mode, PyRUA still uses a local environment service (only
+``--am-endpoint`` and ``--sam3-endpoint`` can be remote); use the CLI for a
+remote ``--env-endpoint``.
 
 To skip the action model:
 
 1. On the environment host, run ``libero-download-assets --skip-existing`` and
-   start :ref:`remote-libero-environment` with ``LIBERO_TYPE=standard`` and
+   start :ref:`remote-libero-environment` with the server environment variable
+   ``LIBERO_TYPE=standard`` (matching client ``--libero-type standard``) and
    ``--suite libero_object --task 0 --seed 0 --max-episode-steps 10000``.
 2. Keep ``--sam3-endpoint`` to reuse the remote SAM3 service, or
    :ref:`configure SAM3 <libero-sam3>` on the RPent host.

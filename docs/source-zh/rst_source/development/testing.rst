@@ -9,7 +9,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 本地运行离线测试
 ~~~~~~~~~~~~~~~~
 
-运行全部离线测试前，先配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>`\ ；PyRUA 相关单元测试需要 Linux 与 ``nono``\ ，缺少 ``nono`` 时会失败。
+运行全部离线测试前，先配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>`\ ；PyRUA 相关单元测试需要 Linux 与 ``nono``\ ，缺少 ``nono`` 时会失败。仅运行单机器人离线测试子集（如 ``tests/unit_tests/robots/<name>``\ ）无需安装 ``nono``\ 。
 
 安装 ``infra-unit_cpu``\ （包含模型服务单元测试所需的 CPU 版 PyTorch），再运行 pytest：
 

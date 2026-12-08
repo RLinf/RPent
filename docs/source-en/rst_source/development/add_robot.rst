@@ -630,15 +630,19 @@ commands and return observations without an action model.
 .. code-block:: python
 
    # robot_spec.py
-   am_config = select_optional_am(args, "myrobot")
-   selected = select_runtime_components(args, dashboard_spec["runtime_components"])
+   def resolve_runtime(args, dashboard_spec):
+       am_config = select_optional_am(args, "myrobot")
+       selected = select_runtime_components(args, dashboard_spec["runtime_components"])
+       ...
 
    # toolkit.py
-   super().__init__(..., action_model_available=am_client is not None)
+   class MyRobotToolkit(Toolkit):
+       def __init__(self, ..., am_client=None):
+           super().__init__(..., action_model_available=am_client is not None)
 
-   @tool(requires_action_model=True)
-   def vla_act(self, instruction: str) -> ToolResult:
-       ...
+       @tool(requires_action_model=True)
+       def vla_act(self, instruction: str) -> ToolResult:
+           ...
 
 Follow :doc:`../guides/pyrua` to run with ``--policy-mode code --no-am``.
 Verify that RPent skips model startup and that native controls and

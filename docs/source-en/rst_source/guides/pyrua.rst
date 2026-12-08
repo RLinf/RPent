@@ -122,8 +122,8 @@ backend's guide for environment, perception, operator, and safety setup:
   :doc:`YAM <../real_world_robots/yam>` all support task 0 for verifying direct
   control. Franka task 1 and Dual Franka task 1 reject ``--no-am`` at startup;
   Dual Franka task 2 remains available without an action model because its task
-  instructions allow direct control; YAM tasks 1–2 depend on an action model in
-  practice.
+  instructions allow direct control; YAM tasks 1–2 start without raising an
+  error under ``--no-am`` but depend on an action model to complete in practice.
 
 The walkthrough below uses standard LIBERO as an example. If you already
 installed ``robot-libero`` for LIBERO-PRO above, reuse that environment. For a
