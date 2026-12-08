@@ -39,7 +39,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``api`` only: token limit per model response.
    * - ``--context-window``
      - ``—``
-     - ``api`` only: override the model's context window in tokens for compaction (falls back to model metadata or ``200000``).
+     - ``api`` only: context window for compaction as an integer token count. Defaults to the model's context length, or 200K tokens when unavailable.
    * - ``--reasoning-effort``
      - ``api``: ``high``; ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``: ``none``
      - Reasoning effort for online planners:
