@@ -79,10 +79,12 @@ ACTION = """- Gripper: `gripper=+1` closes/holds, `-1` opens. Hold `+1` during e
   `held_xy - eef_xy` once in `agentview_high.png` (`target_eef_xy = dest_xy - (held_xy - eef_xy)`);
   for lined baskets, descend with `action_scale=0.10-0.15` to `eef_z ≈ rim_z + 0.04-0.06` before `release`.
 - Contact, reach & step budget: use `pi0_doubled` for drawers/doors/insertions,
-  or `pi0_pick(..., lift_thresh=999, gripper_closed_thresh=0)` for knobs. Keep
-  each `move_to` within `x, y in [-0.30, +0.30]` (`step_clip <= 0.020`,
-  `0.012-0.015` cans/bottles) and `move_to`/`move_pose` `max_steps <= 60-80` so
-  stalls do not exhaust the episode step horizon (`truncated=true`)."""
+  or `pi0_pick(..., lift_thresh=999, gripper_closed_thresh=0)` for knobs. Cap
+  each single `move_to` horizontal displacement from the current EEF at
+  `|Δxy| <= 0.30 m` (splitting longer carries into `2-3` mid waypoints at carry
+  `z` so OSC IK does not flip; `step_clip <= 0.020`, `0.012-0.015` cans/bottles)
+  and keep `move_to`/`move_pose` `max_steps <= 60-80` so stalls do not exhaust
+  the episode step horizon (`truncated=true`)."""
 
 WAM_GUIDANCE = """Use `wam_act` (`max_chunks <= 4`, omit `prompt` for native task or pass a short
 subtask) and inspect new state/images; `gripper=+1` closes/holds, `-1` opens."""

@@ -40,7 +40,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
        robot_spec.py           # RobotSpec、工厂、Dashboard 描述和 runtime 钩子
        env_client.py           # MyEnvClient —— agent 侧 RPC 客户端（第 1 节）
        prompt_bundle.py        # system_prompt()/user_prompt() 提示词工厂（第 2 节）
-       prompts/                # 机器人专用提示词补充模块（第 2 节）
+       prompts/                # 机器人专用提示词模块（第 2 节）
        toolkit.py              # MyRobotToolkit、primitives 与工具定义（第 3 节）
 
    components/sim/mysim/       # 共享仿真器组件（接入仿真环境时）
@@ -250,77 +250,90 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
 2. ``prompt_bundle.py``
 -----------------------
 
-定义 ``system_prompt(variables)`` 和 ``user_prompt(variables)`` 两个提示词工厂，并在机器人的 ``robot_spec.py`` 中构造 ``PromptBundle(system=system_prompt, user=user_prompt)``\ （见上面的“入口与组件清单”）。``PromptBundle.render`` 会将合并后的渲染变量（``Mapping[str, object] | None``）传入工厂；每个工厂返回有序的 ``dict[str, PromptNode]`` 带标题分节，由 ``PromptBundle.render`` 组装并填充占位符。一套提示词供 API loop、Claude Code 和 Codex 等规划器共用：正文使用工具裸名（如 ``move_to``），并说明一次 Claude Code 和 Codex SDK 会将其显示为 ``mcp__rpent__<name>``。无需分别维护 CLI 与 API 版本。
+该模块负责为机器人的不同运行模式和规划器生成系统与用户提示词。在其中定义 ``system_prompt(variables)`` 和 ``user_prompt(variables)`` 两个工厂函数，并在 ``robot_spec.py`` 中通过 ``PromptBundle(system=system_prompt, user=user_prompt)`` 注册（见上文“入口与组件清单”）。所有规划器（API loop、Claude Code、Codex）共用同一套提示词，正文直接使用工具裸名（如 ``move_to``、``view_env_state``），无需分别维护 CLI 与 API 副本。
 
-接入带分层记忆和观测闭环的操作类机器人时，建议复用 ``rpent/prompt/`` 中的共享工作流，避免重复编写通用规划规范。在 ``robots/<robot>/`` 下只保留精简的机器人特有说明（参考 ``robots/robotwin/``、``robots/libero/`` 和 ``robots/robocasa/``）。评测模式与探索模式分别调用 ``evaluate.py`` 和 ``explore.py``，共用 ``workflow.py`` 定义的七个系统提示词分节：
-
-.. list-table::
-   :header-rows: 1
-   :widths: 28 24 48
-
-   * - 分节
-     - 关键字参数
-     - 职责
-   * - ``ROLE AND TASK``
-     - ``role``
-     - 明确任务目标与成功判定依据。
-   * - ``RUNTIME AND SAFETY``
-     - ``runtime``
-     - 限定仅通过注册工具控制环境，并约束可访问的数据范围。
-   * - ``INITIALIZATION AND MEMORY``
-     - ``initialization``
-     - 规定启动检查与记忆读取顺序。
-   * - ``PERCEPTION AND LOCALIZATION``
-     - ``perception``
-     - 说明如何识别目标并确定位置。
-   * - ``ACTION AND VERIFICATION``
-     - ``action``、``action_model_guidance``
-     - 选择动作并根据观测验证实际效果。
-   * - ``RECOVERY AND BUDGET``
-     - ``recovery``
-     - 按剩余预算决定何时纠偏、重试或停止。
-   * - ``SUCCESS AND REPORTING``
-     - ``success``
-     - 核对环境判定并记录结果。
-
-在 ``robots/<robot>/prompts/`` 下按职责拆分机器人专用提示词：可用 ``system.py`` / ``evaluate.py`` 维护通用规则与评测收尾，用 ``explore.py`` 维护重置前记录与交接笔记，用 ``user.py`` 定义本轮 ``TASK`` 与 ``BEGIN``；多动作模型场景可用 ``action_models.py`` 维护提示词格式、动作块长度和历史规则。
-
-在 ``robots/<robot>/prompt_bundle.py`` 中按本轮模式选择共享工作流，将机器人专用 ``PromptNode``\ （字符串、``BulletList`` 或 ``Numbered``）传入对应关键字参数。不适用的分节可传 ``None`` 省略，当前动作模型的调用约定则通过 ``action_model_guidance`` 追加到 ``ACTION AND VERIFICATION``：
+接入带分层记忆和观测闭环的操作类机器人时，建议在 ``prompt_bundle.py`` 中复用 ``rpent/prompt/`` 的共享工作流（评测模式调用 ``rpent/prompt/evaluate.py``，探索模式调用 ``rpent/prompt/explore.py``，用户提示词调用 ``rpent/prompt/workflow.py`` 的 ``user_prompt``；参考 ``robots/libero/``、``robots/robocasa/`` 和 ``robots/robotwin/``）。省略某个分节参数时保留共享默认内容；传入机器人专用 ``PromptNode``\ （字符串、``BulletList`` 或 ``Numbered``）会在共享内容后追加；传入 ``None`` 则整节省略：
 
 .. code-block:: python
 
    # robots/myrobot/prompt_bundle.py
    from collections.abc import Mapping
 
-   from robots.myrobot.prompts import action_models, system, user
-   from robots.myrobot.prompts import explore as exploration
-   from rpent.prompt import evaluate, explore
+   from robots.myrobot.prompts import evaluate as evaluate_parts
+   from robots.myrobot.prompts import explore as explore_parts
+   from robots.myrobot.prompts import user as user_parts
+   from rpent.prompt import evaluate, explore, workflow
    from rpent.prompt.utils import PromptNode
 
    def system_prompt(
        variables: Mapping[str, object] | None = None,
-   ) -> dict[str, PromptNode]:
+   ) -> dict[str, str]:
        """根据所选后端与运行模式返回系统提示词分节。"""
        variables = variables or {}
        exploring = variables.get("mode") == "explore"
-       workflow = explore if exploring else evaluate
+       mode_workflow = explore if exploring else evaluate
        backend = str(variables.get("policy_backend") or "default")
-       return workflow.system_prompt(
-           role=system.ROLE,
-           perception=system.PERCEPTION,
-           success=exploration.SUCCESS if exploring else system.SUCCESS,
-           action_model_guidance=action_models.GUIDANCE.get(backend, ""),
+       action = evaluate_parts.action_section(backend)
+       return mode_workflow.system_prompt(
+           role=evaluate_parts.ROLE,
+           perception=evaluate_parts.PERCEPTION,
+           action=action,
+           recovery=explore_parts.RECOVERY if exploring else evaluate_parts.RECOVERY,
+           success=explore_parts.SUCCESS if exploring else evaluate_parts.SUCCESS,
        )
 
    def user_prompt(
        variables: Mapping[str, object] | None = None,
    ) -> dict[str, PromptNode]:
-       """返回用户提示词分节。"""
-       return evaluate.user_prompt(user.TASK, user.BEGIN)
+       """根据运行模式返回用户提示词分节。"""
+       exploring = (variables or {}).get("mode") == "explore"
+       begin = explore_parts.BEGIN if exploring else user_parts.BEGIN
+       return workflow.user_prompt(user_parts.TASK, begin)
 
-``PromptBundle.render`` 使用合并后的渲染变量填充占位符：``RunConfig.prompt_vars`` 提供 ``{{task_name}}``、``{{seed}}``、``{{memory_dir}}``、``{{recipe_tag}}`` 等任务字段，runner 在渲染前补充 ``{{output_dir}}``\ （以及 Dashboard 会话字段和 ``prepare_prompt_vars`` 返回值）。漏定义占位符会直接抛出 ``KeyError``，不会渲染为空串。
+``PromptBundle.render`` 将合并后的渲染变量（``Mapping[str, object] | None``）传入两个工厂函数，组装返回的 ``dict[str, PromptNode]`` 分节并填充 ``{{placeholder}}`` 占位符。``RunConfig.prompt_vars`` 提供机器人在 ``parse_config`` 中填充的字段（如区分 ``"eval"`` 与 ``"explore"`` 的 ``mode``、标识所选动作模型后端的 ``policy_backend``，以及 ``{{task_name}}``、``{{seed}}``、``{{memory_dir}}``、``{{recipe_tag}}`` 等任务字段）；渲染前，runner 会注入 ``{{output_dir}}``\ （探索模式下 CLI 与 Dashboard 均会注入 ``session_number`` 和 ``session_max``），再合并 ``prepare_prompt_vars`` 的覆盖值。模板中引用未定义的占位符会直接抛出 ``KeyError``，不会渲染为空字符串。
 
-如果机器人不适合复用 ``rpent/prompt/workflow.py``\ （例如极简 WAM 提示词或非操作类任务），可以直接返回自定义分节字典，并按需使用 ``rpent.prompt.utils`` 中的 ``BulletList`` 和 ``Numbered`` 组织列表。
+.. dropdown:: 共享工作流分节与关键字参数对照
+
+   ``rpent/prompt/workflow.py`` 按固定顺序定义七个分节，与 ``system_prompt(...)`` 的七个关键字参数一一对应：
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 28 24 48
+
+      * - 分节
+        - 关键字参数
+        - 职责
+      * - ``ROLE AND TASK``
+        - ``role``
+        - 明确任务目标与成功判定依据。
+      * - ``RUNTIME AND SAFETY``
+        - ``runtime``
+        - 限定仅通过注册工具控制环境，并约束可访问的数据范围。
+      * - ``INITIALIZATION AND MEMORY``
+        - ``initialization``
+        - 规定启动检查与记忆读取顺序。
+      * - ``PERCEPTION AND LOCALIZATION``
+        - ``perception``
+        - 说明如何识别目标并确定位置。
+      * - ``ACTION AND VERIFICATION``
+        - ``action``
+        - 选择动作并根据观测验证实际效果。
+      * - ``RECOVERY AND BUDGET``
+        - ``recovery``
+        - 按剩余预算决定何时纠偏、重试或停止。
+      * - ``SUCCESS AND REPORTING``
+        - ``success``
+        - 核对环境判定并记录结果。
+
+.. dropdown:: 目录拆分与自定义分节字典
+
+   机器人专用提示词建议在 ``robots/<robot>/prompts/`` 下按职责拆分：
+
+   - ``evaluate.py``：机器人专用的感知、动作、纠偏与评测收尾规则（支持多种动作模型时可在此按后端组织动作说明）。
+   - ``explore.py``：重置前交接笔记、探索收尾与记忆提案字段约定。
+   - ``user.py``：单次运行的 ``TASK`` 元信息与 ``BEGIN`` 启动指令。
+
+   若机器人不适用 ``rpent/prompt/workflow.py``\ （如紧凑 WAM 提示词或非操作类任务），可直接返回自定义 ``dict[str, PromptNode]`` 分节字典，并按需使用 ``rpent.prompt.utils`` 中的 ``BulletList`` 和 ``Numbered`` 组织列表。
 
 .. _add-robot-toolkit:
 

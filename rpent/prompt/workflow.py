@@ -87,8 +87,7 @@ class Workflow:
         action: PromptNode | None = "",
         recovery: PromptNode | None = "",
         success: PromptNode | None = "",
-        action_model_guidance: PromptNode = "",
-    ) -> dict[str, PromptNode]:
+    ) -> dict[str, str]:
         """Build the workflow sections, appending local instructions to each.
 
         Pass ``None`` for any section parameter to omit that section entirely
@@ -96,7 +95,7 @@ class Workflow:
         ``PromptNode`` (``str``, ``BulletList``, ``Numbered``, ``Mapping``) to
         append local instructions to the corresponding section.
         """
-        sections: dict[str, PromptNode] = {}
+        sections: dict[str, str] = {}
         if role is not None:
             sections["ROLE AND TASK"] = _paragraphs(self.objective, ROLE, role)
         if runtime is not None:
@@ -110,9 +109,7 @@ class Workflow:
                 PERCEPTION, perception
             )
         if action is not None:
-            sections["ACTION AND VERIFICATION"] = _paragraphs(
-                ACTION, action, action_model_guidance
-            )
+            sections["ACTION AND VERIFICATION"] = _paragraphs(ACTION, action)
         if recovery is not None:
             sections["RECOVERY AND BUDGET"] = _paragraphs(
                 RECOVERY, self.retries, recovery

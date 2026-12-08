@@ -18,7 +18,7 @@ from collections.abc import Mapping
 
 from robots.robotwin.prompts import action_models, system, user
 from robots.robotwin.prompts import explore as exploration
-from rpent.prompt import evaluate, explore
+from rpent.prompt import evaluate, explore, workflow
 from rpent.prompt.utils import PromptNode
 
 
@@ -50,17 +50,17 @@ def system_prompt(
         }
 
     exploring = variables.get("mode") == "explore"
-    workflow = explore if exploring else evaluate
+    mode_workflow = explore if exploring else evaluate
     read_order = exploration.READ_ORDER if exploring else system.READ_ORDER
-    return workflow.system_prompt(
+    action = f"{system.CONTROL}\n\n{guidance}" if guidance else system.CONTROL
+    return mode_workflow.system_prompt(
         role=system.ROLE,
         runtime="" if exploring else system.EVAL_ACCESS,
         initialization=read_order,
         perception=system.PERCEPTION,
-        action=system.CONTROL,
+        action=action,
         recovery=exploration.RECOVERY if exploring else system.BUDGET,
         success=exploration.SUCCESS if exploring else system.SUCCESS,
-        action_model_guidance=guidance,
     )
 
 
@@ -70,5 +70,5 @@ def user_prompt(
     """Return the RoboTwin user prompt for the selected backend."""
     backend = _backend(variables or {})
     if backend not in {"lingbot", "uniwam"}:
-        return evaluate.user_prompt(user.WAM_TASK, user.WAM_BEGIN)
-    return evaluate.user_prompt(user.TASK, user.BEGIN)
+        return workflow.user_prompt(user.WAM_TASK, user.WAM_BEGIN)
+    return workflow.user_prompt(user.TASK, user.BEGIN)

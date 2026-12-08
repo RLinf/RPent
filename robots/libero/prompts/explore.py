@@ -41,7 +41,8 @@ remain."""
 SUCCESS = (
     evaluate_parts.SUCCESS_SIGNAL
     + " On native `terminated=true`, write the solved audit to "
-    "`{{output_dir}}/{{recipe_tag}}.json` and task-family or global memory "
+    '`{{output_dir}}/{{recipe_tag}}.json` (including top-level `"libero_terminated": true` '
+    'and `"task_language"`) and task-family or global memory '
     "proposals under `{{memory_inbox}}/` before calling `finish`. If the episode "
     "ends unsolved while session attempts remain, record the handoff note, "
     "`reset`, and retry."

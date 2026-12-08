@@ -20,7 +20,7 @@ from collections.abc import Mapping
 
 from robots.robocasa.prompts import evaluate as evaluate_parts
 from robots.robocasa.prompts import explore as explore_parts
-from rpent.prompt import evaluate
+from rpent.prompt import workflow
 from rpent.prompt.utils import PromptNode
 
 TASK = """- task:  {{task_name}}
@@ -46,4 +46,4 @@ def user_prompt(
         if (variables or {}).get("mode", "eval") == "explore"
         else evaluate_parts.USER_MODE
     )
-    return evaluate.user_prompt(TASK, begin)
+    return workflow.user_prompt(TASK, begin)

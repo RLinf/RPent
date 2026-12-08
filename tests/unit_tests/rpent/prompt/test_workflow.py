@@ -18,7 +18,9 @@ from __future__ import annotations
 
 from types import MappingProxyType
 
+from rpent.prompt import Workflow as PackageWorkflow
 from rpent.prompt import evaluate, explore
+from rpent.prompt import user_prompt as package_user_prompt
 from rpent.prompt.utils import BulletList, Numbered, format_prompt
 from rpent.prompt.workflow import Workflow, user_prompt
 
@@ -86,20 +88,30 @@ def test_explore_yaml_evidence_fields_nested() -> None:
     assert "  # failed_seeds:" in success
 
 
+def test_explore_post_reset_guidance_uses_fresh_observation() -> None:
+    sections = explore.system_prompt()
+    recovery = sections["RECOVERY AND BUDGET"]
+    assert "step=-1" in recovery
+    assert "re-inspect step 0" not in recovery
+
+
 def test_custom_workflow_and_user_prompt() -> None:
+    assert PackageWorkflow is Workflow
+    assert package_user_prompt is user_prompt
+    assert evaluate.user_prompt is user_prompt
+    assert explore.user_prompt is user_prompt
+
     wf = Workflow(objective="Custom objective.")
     sections = wf.system_prompt(
         role="Extra.",
         runtime="   ",
-        action="local control",
-        action_model_guidance="Use model X.",
+        action="local control\n\nUse model X.",
     )
-    assert "Custom objective." in str(sections["ROLE AND TASK"])
-    assert "Extra." in str(sections["ROLE AND TASK"])
+    assert all(isinstance(value, str) for value in sections.values())
+    assert "Custom objective." in sections["ROLE AND TASK"]
+    assert "Extra." in sections["ROLE AND TASK"]
     assert sections["RUNTIME AND SAFETY"] == wf.system_prompt()["RUNTIME AND SAFETY"]
-    assert str(sections["ACTION AND VERIFICATION"]).endswith(
-        "local control\n\nUse model X."
-    )
+    assert sections["ACTION AND VERIFICATION"].endswith("local control\n\nUse model X.")
     for module in (evaluate, explore):
         rendered = format_prompt(module.system_prompt())
         assert "{{" not in rendered
