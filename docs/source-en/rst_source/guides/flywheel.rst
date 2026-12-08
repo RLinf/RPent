@@ -12,39 +12,64 @@ and their results. Environments that support action recording also capture the
 subtask instructions given to the vision-language-action (VLA) model, the actions
 the robot executes, and the corresponding observations.
 
-``rpent-flywheel`` currently exports only VLA training data. It writes samples
-from successful trajectories to a LeRobot dataset for supervised fine-tuning with
-RLinf. In the evaluations below, replacing the original VLA with the fine-tuned
-model raised RPent's task success rate from 70% to 73% on LIBERO-PRO and from
-48% to 72% on RoboTwin.
+``rpent-flywheel`` exports VLA or VLM training data:
+
+- ``--vla`` (default): Exports executed VLA action segments from confirmed
+  successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
+  with RLinf.
+- ``--vlm``: Exports recorded ``api`` planner (Pydantic AI) turns to
+  ``samples.jsonl`` and a deduplicated ``images/`` directory for VLM
+  training. This mode does not yet support ``claude_code`` or ``codex``.
+
+In controlled evaluations, fine-tuning on exported trajectories improved task
+success (see :ref:`flywheel-sft-results` for full setups and results):
+
+- **VLA SFT** (fixed DeepSeek-V4.1-Flash-1017 planner): Pi0.5 rose from 70% to
+  73% on LIBERO-PRO, and LingBot-VLA rose from 48% to 72% on RoboTwin.
+- **VLM SFT** (original LingBot-VLA fixed): Qwen3.8-27B rose from 16% to 30% on
+  RoboTwin.
 
 Installation
 ------------
 
-The example below uses LIBERO-PRO. Follow :doc:`../get_started/installation`
-for environment setup and :doc:`../get_started/quickstart` for simulator
-assets; configure API credentials in :doc:`configure_planner`. ``robot-libero``
-requires ``tool-flywheel``, so the LIBERO environment installed from the
-installation page already carries the exporter.
+Environment requirements by export mode:
+
+- ``--vla``: Requires LeRobot and an environment that includes
+  ``tool-flywheel`` (such as ``robot-libero`` or the standalone environment
+  below).
+- ``--vlm``: Uses only core RPent dependencies and runs directly in any
+  RPent environment installed from source.
+
+The walkthrough below uses LIBERO-PRO for recording and export. Installing
+``robot-libero`` from :doc:`../get_started/installation` covers recording and
+both export modes; follow :doc:`../get_started/quickstart` for simulator assets
+and :doc:`configure_planner` for API credentials.
 
 To export existing trajectories without installing a simulator, create a
-standalone exporter environment with
-``./rpent-install.sh install tool-flywheel --venv .venv-flywheel``.
+standalone ``tool-flywheel`` environment:
+
+.. code-block:: bash
+
+   ./rpent-install.sh install tool-flywheel --venv .venv-flywheel
+   source .venv-flywheel/bin/activate
 
 Record a Trajectory
 -------------------
 
-Recording is off by default. Recording with ``--planner claude_code`` requires
-``claude-agent-sdk 0.2.154+`` and ``Claude Code 2.1.274+``.
-LIBERO, RoboCasa365, RoboTwin, and RoboDojo record executed actions and observations
-only in evaluation mode.
+Trajectory recording is off by default; pass ``--record-trajectory`` to enable
+it. Mode-specific requirements:
+
+- **VLA training data**: LIBERO, RoboCasa365, RoboTwin, and RoboDojo record
+  executed actions and observations only in evaluation mode (the default,
+  without ``--explore``).
+- **VLM training data**: Record with ``--planner api``.
 
 Enable recording and choose a run directory:
 
 .. code-block:: bash
 
    rpent --robot libero \
-     --suite libero_goal --task 0 --seed 0 \
+     --suite libero_goal_swap --task 0 --seed 0 \
      --planner api --model anthropic:claude-opus-4-8 \
      --record-trajectory \
      --output-dir /path/to/run
@@ -55,89 +80,39 @@ Enable recording and choose a run directory:
 
 The evaluation example saves its trajectory under
 ``/path/to/run/trajectories/<task_id>/`` and attachments in the ``artifacts/``
-subdirectory.
+subdirectory. See :ref:`trajectory-data-format` for the file layout and fields.
 
-Trajectory Data Format
-----------------------
+.. note::
 
-The directory tree shows how a trajectory is stored, and the tables describe
-the data format of each file.
-
-.. code-block:: text
-
-   /path/to/run/trajectories/<task_id>/
-   ├── task.json
-   ├── planners.jsonl
-   ├── predictions.jsonl
-   ├── actions.jsonl
-   └── artifacts/
-
-.. list-table:: ``task.json`` records the instruction, configuration, and outcome of one task run
-   :header-rows: 1
-
-   * - Field
-     - Meaning
-   * - ``task.task_id``
-     - Unique ID for this run, used as the trajectory directory name ``<task_id>``.
-   * - ``task.instruction``
-     - Task instruction for this run.
-   * - ``task.config``
-     - Run configuration. The settings are stored in ``task.config.data``.
-   * - ``task.result``
-     - Run outcome. ``task.result.data.environment_success`` indicates whether the task succeeded.
-
-.. list-table:: ``planners.jsonl`` (one model call per line)
-   :header-rows: 1
-
-   * - Field
-     - Meaning
-   * - ``planner_id``
-     - Unique ID of this model call within the trajectory.
-   * - ``backend``
-     - Planner backend that made the call (``api``, ``claude_code``, or ``codex``).
-   * - ``status``
-     - State of this model call (``open``, ``completed``, ``failed``, or ``cancelled``).
-   * - ``request``
-     - The request sent to the model, with conversation context and available
-       tools in the backend's format.
-   * - ``response``
-     - Model output, which can include text or requests to call tools.
-
-.. list-table:: ``predictions.jsonl`` (one VLA prediction per line)
-   :header-rows: 1
-
-   * - Field
-     - Meaning
-   * - ``prediction_id``
-     - Unique ID of this prediction within the trajectory.
-   * - ``instruction``
-     - Instruction the VLA used for this prediction.
-   * - ``action_ids``
-     - The ``action_id`` values in ``actions.jsonl`` for actions executed from
-       this prediction, in execution order.
-
-.. list-table:: ``actions.jsonl`` (one executed environment action per line)
-   :header-rows: 1
-
-   * - Field
-     - Meaning
-   * - ``action_id``
-     - Unique ID of this action within the trajectory.
-   * - ``source``
-     - ``vla`` for a policy prediction, ``tool_computed`` for an action the tool
-       computes and executes, or ``direct`` for a control value submitted through
-       the direct action tool.
-   * - ``action.format``
-     - Action format used by the robot.
-   * - ``action.data``
-     - Control command the environment executed at this step.
-   * - ``before_observation``
-     - Environment observation before this action.
+   Recording with ``--planner claude_code`` requires
+   ``claude-agent-sdk 0.2.154+`` and ``Claude Code 2.1.274+``.
 
 Export Training Data
 --------------------
 
-Export recorded trajectories from one robot to a new output directory:
+``rpent-flywheel`` runs in either ``--vla`` or ``--vlm`` mode. Both modes share
+these input and output rules:
+
+- ``--input-root`` accepts a single trajectory directory containing
+  ``task.json``, a single run directory (such as ``/path/to/run``), or a parent
+  directory containing multiple runs. When runs live in separate subdirectories,
+  pass their parent directory and filter with ``--pattern`` (quote shell
+  wildcards, for example ``--pattern 'run_*'``):
+
+  .. code-block:: text
+
+     /path/to/
+     ├── run_001/trajectories/<task_id_1>/
+     └── run_002/trajectories/<task_id_2>/
+
+- ``--output-dir`` must not exist. Original recordings remain unchanged.
+- Neither mode creates an automatic validation split. Both write
+  ``report.json`` in ``--output-dir`` with export counts and exclusions.
+
+Export VLA Training Data
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Export recorded trajectories from one robot:
 
 .. code-block:: bash
 
@@ -146,28 +121,11 @@ Export recorded trajectories from one robot to a new output directory:
      --input-root /path/to/run \
      --output-dir /path/to/lerobot/goal-task-00
 
-``--vla`` exports only VLA training data. This is also the default when the
-flag is omitted.
+Export each robot separately. By default, images are compressed and written one
+at a time (``--image-writer-threads 0``); pass a thread count such as
+``--image-writer-threads 4`` to write images in parallel.
 
-By default, the exporter compresses and saves one image at a time
-(``--image-writer-threads 0``). To write images in parallel, specify a thread
-count in the command above, for example ``--image-writer-threads 4``.
-
-``--input-root`` accepts a trajectory directory containing ``task.json`` or a
-parent directory containing multiple runs. Export each robot separately;
-``--output-dir`` must not exist.
-
-If several runs are saved in separate directories like these, you can export
-them together:
-
-.. code-block:: text
-
-   /path/to/
-   ├── run_001/trajectories/<task_id_1>/
-   └── run_002/trajectories/<task_id_2>/
-
-Set ``--input-root`` to their parent directory and use ``--pattern`` to select
-run directories whose names start with ``run_``:
+To aggregate run directories whose names start with ``run_``:
 
 .. code-block:: bash
 
@@ -177,35 +135,195 @@ run directories whose names start with ``run_``:
      --pattern 'run_*' \
      --output-dir /path/to/lerobot/combined
 
-The command searches these run directories and their subdirectories for
-trajectories, applies the selection rules below, and writes the results to
-``/path/to/lerobot/combined/train/``. Keep the quotes around ``run_*``.
+This searches matching run directories and their subdirectories and writes the
+dataset to ``/path/to/lerobot/combined/train/``.
 
-The exporter selects and organizes training data using the following rules:
+VLA export rules:
 
 - Success criterion: ``environment_success`` in the task result must explicitly
   be ``true``. Failed tasks, missing results, and tasks whose success cannot be
   confirmed are excluded.
 - Action source: Only executed actions uniquely linked to a valid VLA prediction
   record are retained. The prediction must contain a non-empty instruction and
-  belong to the same tool call as the action. The exporter skips non-VLA actions
-  (such as actions the tool computes itself) and predicted actions that were
-  never executed.
+  belong to the same tool call as the action. Non-VLA actions (such as actions
+  computed by tools) and predicted actions that were never executed are skipped.
 - Data organization: Each continuous segment is saved as a separate LeRobot
   episode. Each executed action corresponds to one frame containing the
   observation before execution, the action, and the corresponding VLA instruction.
 
-The dataset is written to the ``train/`` subdirectory of ``--output-dir`` without
-an automatic validation split. ``report.json`` in the output directory lists
-export counts and exclusions. If no actions qualify, only the report is
-written. Original recordings are left unchanged.
+The dataset is written under ``<output_dir>/train/``. If no actions qualify,
+only ``report.json`` is written.
 
-Train with RLinf
-----------------
+Export VLM Training Data
+~~~~~~~~~~~~~~~~~~~~~~~~
 
-For the LIBERO example, use the exported LeRobot dataset for Pi0.5 supervised
-fine-tuning in a separate RLinf environment. RPent handles collection and
-export; RLinf handles model training, logging, and checkpoint saving.
+Export recorded trajectories to ``samples.jsonl`` and deduplicated images:
+
+.. code-block:: bash
+
+   rpent-flywheel \
+     --vlm \
+     --input-root /path/to/run \
+     --output-dir /path/to/vlm/goal-task-00
+
+VLM export rules:
+
+- Trajectory selection: By default, ``environment_success`` in the task result
+  must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
+  runs or runs without an environment success verdict.
+- Turn validity: Only completed ``api`` turns are exported. Each turn must have
+  complete request and response payloads, a normal finish reason (not truncated,
+  content-filtered, or errored), valid JSON-object tool arguments, and at least
+  one visible text reply or tool call.
+- Sample layout and thinking removal: Each row pairs the recorded conversation
+  history and tool definitions sent to the model with one assistant response to
+  supervise. Internal thinking content is removed from both earlier assistant
+  messages and the target response, leaving only visible text and tool calls.
+- Image deduplication: Each distinct referenced image is copied once into
+  ``images/`` (named by content hash) and referenced by its relative path in
+  ``samples.jsonl`` so the output directory is self-contained. Turns with
+  missing image files are excluded.
+
+Output layout:
+
+.. code-block:: text
+
+   /path/to/vlm/goal-task-00/
+   ├── samples.jsonl
+   ├── images/
+   └── report.json
+
+``--vlm`` can combine trajectories across multiple robots in one export, and it
+still creates an empty ``samples.jsonl`` and ``images/`` directory when zero
+turns qualify.
+
+.. dropdown:: ``samples.jsonl`` main fields
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Field
+        - Meaning
+      * - ``episode_id``
+        - Task ID (``task.task_id``) of the trajectory this turn comes from.
+      * - ``turn_id``
+        - Planner turn ID (``planner_id``) within the trajectory.
+      * - ``messages``
+        - Conversation history sent to the model for this turn, containing
+          ``system``, ``user``, ``assistant``, and ``tool`` messages with text,
+          image references under ``images/``, and prior tool calls.
+      * - ``tools``
+        - Tool definitions exposed to the model on this turn.
+      * - ``target``
+        - The single ``assistant`` response to supervise, containing visible text
+          or tool calls.
+      * - ``metadata``
+        - Source metadata for the turn, containing ``backend`` (``api``) and
+          ``model``.
+
+   Example record (stored on a single line in ``samples.jsonl``):
+
+   .. code-block:: json
+
+      {
+        "episode_id": "3f8c2a1b4e5d4a6b9c0d1e2f3a4b5c6d",
+        "turn_id": "P1",
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "You control a robot arm."}], "tool_calls": [], "tool_call_id": null},
+          {
+            "role": "user",
+            "content": [
+              {"type": "text", "text": "Put the bowl on the plate."},
+              {"type": "image", "path": "images/<sha256>.png", "media_type": "image/png"}
+            ],
+            "tool_calls": [],
+            "tool_call_id": null
+          }
+        ],
+        "tools": [
+          {
+            "name": "pi0_pick",
+            "description": "Execute a VLA subtask instruction.",
+            "input_schema": {"type": "object", "properties": {"prompt": {"type": "string"}}, "required": ["prompt"]}
+          }
+        ],
+        "target": {
+          "role": "assistant",
+          "content": [{"type": "text", "text": "Picking up the bowl."}],
+          "tool_calls": [{"id": "call_1", "name": "pi0_pick", "arguments": {"prompt": "pick up the bowl"}}],
+          "tool_call_id": null
+        },
+        "metadata": {"backend": "api", "model": {"provider": "anthropic", "name": "claude-opus-4-8"}}
+      }
+
+.. dropdown:: ``report.json`` summary fields and exclusion reasons (``--vlm``)
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Field
+        - Meaning
+      * - ``include_unsuccessful``
+        - Whether ``--include-unsuccessful`` was enabled for this export.
+      * - ``episode_count``
+        - Total trajectories read under ``--input-root``.
+      * - ``selected_episode_count``
+        - Trajectories passing the success filter (all trajectories when
+          ``--include-unsuccessful`` is passed).
+      * - ``exported_episode_count``
+        - Trajectories that yielded at least one exported sample.
+      * - ``turn_count``
+        - Total planner turns read across all trajectories.
+      * - ``sample_count``
+        - Supervised samples written to ``samples.jsonl``.
+      * - ``image_count``
+        - Unique deduplicated image files copied to ``images/``.
+      * - ``skipped_backend_counts``
+        - Counts of skipped turns in selected trajectories, grouped by non-``api``
+          backend name.
+      * - ``excluded_episode_counts``
+        - Counts of unselected trajectories (keyed by
+          ``no_confirmed_environment_success``).
+      * - ``excluded_turn_counts``
+        - Counts of excluded turns grouped by the six ``reason`` values below.
+      * - ``excluded``
+        - Per-turn exclusion records with ``episode_id``, ``turn_id``, ``reason``,
+          and optional diagnostic fields (``backend``, ``detail``, or ``paths``).
+
+   Exclusion ``reason`` values:
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Reason
+        - Meaning
+      * - ``no_confirmed_environment_success``
+        - Trajectory lacks confirmed ``environment_success: true``. Without
+          ``--include-unsuccessful``, every turn from an unselected trajectory
+          is recorded under this reason.
+      * - ``unsupported_backend``
+        - Turn was recorded by a non-``api`` planner backend.
+      * - ``incomplete_response``
+        - Turn did not finish cleanly (not ``completed``, missing or incomplete
+          request/response, abnormal finish reason, or no visible text or tool
+          calls).
+      * - ``invalid_tool_arguments``
+        - A tool call contains arguments that are not a valid JSON object.
+      * - ``missing_images``
+        - One or more referenced image artifact files are missing.
+      * - ``invalid_turn``
+        - Turn structure or content format is unsupported or malformed.
+
+Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
+
+.. _train-with-rlinf:
+
+Train a VLA with RLinf
+----------------------
+
+For the LIBERO example, use the LeRobot dataset exported by ``--vla`` for Pi0.5
+supervised fine-tuning in a separate RLinf environment. RPent handles collection
+and export; RLinf handles model training, logging, and checkpoint saving.
 
 For environment setup and training configuration, see the
 `RLinf OpenPI SFT guide <https://rlinf.readthedocs.io/en/latest/rst_source/examples/embodied/sft_openpi.html>`_.
@@ -233,6 +351,8 @@ Pi0.5 LIBERO SFT configuration at
 Match the configuration's resource placement and batch size to your available
 GPUs, and use the checkpoint and normalization settings for the selected model
 and dataset.
+
+.. _flywheel-sft-results:
 
 SFT Experiment Results
 ----------------------
@@ -264,9 +384,6 @@ Success rates:
      - 73/100
      - 73%
 
-In this evaluation, the SFT model succeeded in three more runs, increasing the
-success rate by three percentage points.
-
 RoboTwin VLA Fine-Tuning Results
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -275,10 +392,11 @@ Successful trajectories collected with RPent were used to fine-tune
 against the original model within RPent.
 
 Evaluation covered the same 10 tasks used for training in RoboTwin's
-``demo_randomized`` configuration, with five fixed test scenes per task and
-50 runs per model. Both groups used the same DeepSeek-V4.1-Flash-1017 planner
-with reasoning effort set to ``none`` and loaded the task memory generated by GPT-5.5
-(``xhigh``) from ``robotwin/`` in the ``RLinf/RPent-memory`` dataset on Hugging Face.
+``demo_randomized`` configuration, with five seeds per task (one fixed scene per
+seed) and 50 runs per model. Both groups used the same DeepSeek-V4.1-Flash-1017
+planner with reasoning effort set to ``none`` and loaded the task memory
+generated by GPT-5.5 (``xhigh``) from ``robotwin/`` in the ``RLinf/RPent-memory``
+dataset on Hugging Face.
 
 Success rates:
 
@@ -295,5 +413,122 @@ Success rates:
      - 36/50
      - 72%
 
-In this evaluation, the SFT model succeeded in 12 more runs, increasing the
-task success rate from 48% to 72%, a gain of 24 percentage points.
+RoboTwin VLM Fine-Tuning Results
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Successful trajectories collected with RPent and exported with
+``rpent-flywheel --vlm`` were used to fine-tune ``Qwen3.8-27B``. The resulting
+VLM planner was evaluated against the original model within RPent.
+
+Evaluation covered the same 10 tasks used for training in RoboTwin's
+``demo_randomized`` configuration, with five seeds per task (one fixed scene per
+seed) and 50 runs per model; 10 of the 50 task-seed pairs overlap with the
+training trajectories and 40 do not. Both groups used
+``LingBot-VLA-RoboTwin-EEF-ckpt1500`` as the VLA model, set planner reasoning
+effort to ``medium``, and loaded task memory from ``robotwin/`` in the
+``RLinf/RPent-memory`` dataset on Hugging Face.
+
+Success rates:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Evaluation slice
+     - Original model
+     - SFT model (step 48)
+   * - All 50 task-seeds
+     - 8/50 (16%)
+     - 15/50 (30%)
+   * - Overlapping with training (10)
+     - 5/10 (50%)
+     - 8/10 (80%)
+   * - Non-overlapping (40)
+     - 3/40 (7.5%)
+     - 7/40 (17.5%)
+
+.. _trajectory-data-format:
+
+Trajectory Data Format
+----------------------
+
+Each recorded trajectory uses this directory layout:
+
+.. code-block:: text
+
+   /path/to/run/trajectories/<task_id>/
+   ├── task.json
+   ├── planners.jsonl
+   ├── predictions.jsonl
+   ├── actions.jsonl
+   └── artifacts/
+
+.. dropdown:: ``task.json``: instruction, configuration, and outcome of one task run
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Field
+        - Meaning
+      * - ``task.task_id``
+        - Unique ID for this run, used as the trajectory directory name ``<task_id>``.
+      * - ``task.instruction``
+        - Task instruction for this run.
+      * - ``task.config``
+        - Run configuration stored in ``task.config.data``, including CLI and run
+          settings, the system prompt, and registered tool definitions.
+      * - ``task.result``
+        - Run outcome. ``task.result.data.environment_success`` indicates whether the task succeeded.
+
+.. dropdown:: ``planners.jsonl``: one model call per line
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Field
+        - Meaning
+      * - ``planner_id``
+        - Unique ID of this model call within the trajectory.
+      * - ``backend``
+        - Planner backend that made the call (``api``, ``claude_code``, or ``codex``).
+      * - ``status``
+        - State of this model call (``open``, ``completed``, ``failed``, or ``cancelled``).
+      * - ``request``
+        - The request sent to the model, with conversation context and available
+          tools in the backend's format.
+      * - ``response``
+        - Model output, which can include text or requests to call tools.
+
+.. dropdown:: ``predictions.jsonl``: one VLA prediction per line
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Field
+        - Meaning
+      * - ``prediction_id``
+        - Unique ID of this prediction within the trajectory.
+      * - ``instruction``
+        - Instruction the VLA used for this prediction.
+      * - ``action_ids``
+        - The ``action_id`` values in ``actions.jsonl`` for actions executed from
+          this prediction, in execution order.
+
+.. dropdown:: ``actions.jsonl``: one executed environment action per line
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Field
+        - Meaning
+      * - ``action_id``
+        - Unique ID of this action within the trajectory.
+      * - ``source``
+        - ``vla`` for a policy prediction, ``tool_computed`` for an action the tool
+          computes and executes, or ``direct`` for a control value submitted through
+          the direct action tool.
+      * - ``action.format``
+        - Action format used by the robot.
+      * - ``action.data``
+        - Control command the environment executed at this step.
+      * - ``before_observation``
+        - Environment observation before this action.
