@@ -43,28 +43,8 @@ jobs:
       eval_jobs: ${{ steps.targets.outputs.eval_jobs }}
       has_install: ${{ steps.targets.outputs.has_install }}
       has_eval: ${{ steps.targets.outputs.has_eval }}
+      needs_external_approval: ${{ steps.approval.outputs.needs_external_approval }}
     steps:
-      - name: Require 'run-ci' label on pull requests
-        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'run-ci')
-        run: |
-          echo "This pull request does not have the 'run-ci' label. Add 'run-ci' when ready to run Simulator CI."
-          exit 1
-
-      - name: Require non-draft pull request
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft == true
-        run: |
-          echo "This pull request is a draft. Mark it ready for review before running Simulator CI."
-          exit 1
-
-      - name: Require fresh 'run-ci' approval for fork pull requests
-        if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name != github.repository &&
-          !(github.event.action == 'labeled' && github.event.label.name == 'run-ci')
-        run: |
-          echo "Fork pull request changed. Re-apply the 'run-ci' label after reviewing the new commit."
-          exit 1
-
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -74,12 +54,160 @@ jobs:
         id: targets
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 tests/tooling/ci_targets.py "$BASE" "$GITHUB_SHA"
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          script="tests/tooling/ci_targets.py"
+          if [[ "$EVENT_NAME" == "pull_request" && -n "$BASE" ]] && git cat-file -e "$BASE:tests/tooling/ci_targets.py" 2>/dev/null; then
+            script="$RUNNER_TEMP/base_ci_targets.py"
+            git show "$BASE:tests/tooling/ci_targets.py" > "$script"
+          fi
+          python3 "$script" "$BASE" "$GITHUB_SHA"
+
+      - name: Skip gates when no GPU targets are affected
+        if: >-
+          steps.targets.outputs.has_install != 'true' &&
+          steps.targets.outputs.has_eval != 'true'
+        run: |
+          echo "No install or GPU eval targets affected; skipping Simulator CI gates."
+          {
+            echo "### Simulator CI skipped"
+            echo ""
+            echo "No install or GPU eval targets are affected by this change; draft, \`run-ci\`, and approval gates were skipped."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require non-draft pull request
+        if: >-
+          github.event_name == 'pull_request' &&
+          (steps.targets.outputs.has_install == 'true' || steps.targets.outputs.has_eval == 'true') &&
+          github.event.pull_request.draft == true
+        env:
+          SUITES: ${{ steps.targets.outputs.suites }}
+          INSTALL_JOBS: ${{ steps.targets.outputs.install_jobs }}
+          EVAL_JOBS: ${{ steps.targets.outputs.eval_jobs }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          suites = ", ".join(json.loads(os.environ["SUITES"])) or "none"
+          installs = ", ".join(j["component"] for j in json.loads(os.environ["INSTALL_JOBS"])) or "none"
+          evals = ", ".join(j["id"] for j in json.loads(os.environ["EVAL_JOBS"])) or "none"
+          print(
+              "This pull request is a draft and affects Simulator CI targets. "
+              "Mark it ready for review before running Simulator CI."
+          )
+          print(f"Affected suites: {suites}")
+          print(f"Affected install targets: {installs}")
+          print(f"Affected eval targets: {evals}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(
+                  "### Simulator CI blocked: draft pull request\n\n"
+                  "Mark this pull request ready for review before running Simulator CI.\n\n"
+                  f"- **Suites**: `{suites}`\n"
+                  f"- **Install targets**: `{installs}`\n"
+                  f"- **Eval targets**: `{evals}`\n"
+              )
+          PY
+          exit 1
+
+      - name: Require 'run-ci' label on pull requests
+        if: >-
+          github.event_name == 'pull_request' &&
+          (steps.targets.outputs.has_install == 'true' || steps.targets.outputs.has_eval == 'true') &&
+          !contains(github.event.pull_request.labels.*.name, 'run-ci')
+        env:
+          SUITES: ${{ steps.targets.outputs.suites }}
+          INSTALL_JOBS: ${{ steps.targets.outputs.install_jobs }}
+          EVAL_JOBS: ${{ steps.targets.outputs.eval_jobs }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          suites = ", ".join(json.loads(os.environ["SUITES"])) or "none"
+          installs = ", ".join(j["component"] for j in json.loads(os.environ["INSTALL_JOBS"])) or "none"
+          evals = ", ".join(j["id"] for j in json.loads(os.environ["EVAL_JOBS"])) or "none"
+          print(
+              "This pull request affects Simulator CI targets and does not have the 'run-ci' label. "
+              "Add the 'run-ci' label when ready to run Simulator CI."
+          )
+          print(f"Affected suites: {suites}")
+          print(f"Affected install targets: {installs}")
+          print(f"Affected eval targets: {evals}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(
+                  "### Simulator CI blocked: missing `run-ci` label\n\n"
+                  "Add the `run-ci` label to this pull request when ready to run Simulator CI.\n\n"
+                  f"- **Suites**: `{suites}`\n"
+                  f"- **Install targets**: `{installs}`\n"
+                  f"- **Eval targets**: `{evals}`\n"
+              )
+          PY
+          exit 1
+
+      - name: Determine external fork approval requirement
+        id: approval
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          HAS_INSTALL: ${{ steps.targets.outputs.has_install }}
+          HAS_EVAL: ${{ steps.targets.outputs.has_eval }}
+        run: |
+          set -euo pipefail
+          needs_approval="true"
+          reason="External fork PR updated with 'run-ci' already present; requires gpu-ci-approval."
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            needs_approval="false"
+            reason="Non-PR event ($EVENT_NAME)."
+          elif [[ "$HAS_INSTALL" != "true" && "$HAS_EVAL" != "true" ]]; then
+            needs_approval="false"
+            reason="No install or GPU eval targets affected."
+          elif [[ "$HEAD_REPO" == "$BASE_REPO" ]]; then
+            needs_approval="false"
+            reason="Same-repository PR."
+          elif [[ "$AUTHOR_ASSOCIATION" == "OWNER" || "$AUTHOR_ASSOCIATION" == "MEMBER" || "$AUTHOR_ASSOCIATION" == "COLLABORATOR" ]]; then
+            needs_approval="false"
+            reason="Trusted PR author ($AUTHOR_ASSOCIATION)."
+          elif [[ "$EVENT_ACTION" == "labeled" && "$EVENT_LABEL" == "run-ci" ]]; then
+            needs_approval="false"
+            reason="Fresh 'run-ci' label approval for current commit."
+          fi
+          echo "needs_external_approval=$needs_approval" >> "$GITHUB_OUTPUT"
+          echo "External approval required: $needs_approval ($reason)"
+          if [[ "$needs_approval" == "true" ]]; then
+            {
+              echo "### Simulator CI waiting for approval"
+              echo ""
+              echo "External fork PR was updated while \`run-ci\` is already present. Approve the \`gpu-ci-approval\` deployment in the Actions tab after reviewing commit \`$GITHUB_SHA\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  approve-external:
+    name: Approve external fork GPU run
+    needs: select
+    if: >-
+      needs.select.result == 'success' &&
+      needs.select.outputs.needs_external_approval == 'true'
+    runs-on: ubuntu-latest
+    environment: gpu-ci-approval
+    timeout-minutes: 5
+    steps:
+      - name: Confirm external fork GPU CI approval
+        run: echo "External fork GPU CI run approved for commit $GITHUB_SHA."
 
   install:
     name: Install / ${{ matrix.job.component }}
-    needs: select
-    if: needs.select.outputs.has_install == 'true'
+    needs: [select, approve-external]
+    if: >-
+      !cancelled() &&
+      needs.select.result == 'success' &&
+      (needs.approve-external.result == 'success' || needs.approve-external.result == 'skipped') &&
+      needs.select.outputs.has_install == 'true'
     runs-on: rpent-gpu
     timeout-minutes: 100
     strategy:
@@ -131,10 +259,11 @@ jobs:
 
   eval:
     name: Eval / ${{ matrix.job.id }} (${{ matrix.job.gpus }} GPU)
-    needs: [select, install]
+    needs: [select, approve-external, install]
     if: >-
       !cancelled() &&
       needs.select.result == 'success' &&
+      (needs.approve-external.result == 'success' || needs.approve-external.result == 'skipped') &&
       needs.install.result != 'cancelled' &&
       needs.select.outputs.has_eval == 'true'
     runs-on: rpent-gpu
@@ -207,8 +336,12 @@ jobs:
     # venvs under the same run_id; terminal failed runs are marked with .failed and
     # reaped after 6h, while unmarked orphans (e.g. cancelled runs) expire after 12h
     # so queued evaluations are never swept prematurely.
-    if: always() && needs.select.result == 'success' && needs.select.outputs.has_install == 'true'
-    needs: [select, install, eval]
+    if: >-
+      always() &&
+      needs.select.result == 'success' &&
+      (needs.approve-external.result == 'success' || needs.approve-external.result == 'skipped') &&
+      needs.select.outputs.has_install == 'true'
+    needs: [select, approve-external, install, eval]
     runs-on: rpent-gpu
     timeout-minutes: 15
     steps:
@@ -234,7 +367,7 @@ jobs:
   simulator-ci:
     name: simulator-ci
     if: always()
-    needs: [select, install, eval]
+    needs: [select, approve-external, install, eval, cleanup]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -242,6 +375,7 @@ jobs:
         run: |
           failed=0
           for result in 'select:${{ needs.select.result }}' \
+                        'approve-external:${{ needs.approve-external.result }}' \
                         'install:${{ needs.install.result }}' \
                         'eval:${{ needs.eval.result }}'; do
             echo "check result: $result"

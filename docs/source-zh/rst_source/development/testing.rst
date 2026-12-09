@@ -156,9 +156,9 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
    GitHub 在每次推送和 PR 时自动运行 CPU 单元测试，并在日志中输出代码行覆盖率。**Simulator CI** 按以下规则验证安装流程与 GPU 套件：
 
-   - **触发与门禁**：在提交合入 ``main`` 或非草稿 PR 贴上 ``run-ci`` 标签时运行。未贴标签或仍为草稿的 PR 会在选择阶段拦截；fork PR 推送新提交后需重新贴上 ``run-ci`` 标签。
+   - **触发与门禁**：工作流先计算受影响目标（PR 场景使用基础分支的 ``tests/tooling/ci_targets.py``）。未命中任何安装或 GPU 评测目标的 PR（如只改文档或单元测试）会跳过草稿、``run-ci`` 标签与审批门禁，直接通过。命中 GPU 目标时，合入 ``main`` 的提交直接运行，PR 需处于非草稿状态并贴上 ``run-ci`` 标签。同仓库 PR 以及仓库协作者提交的 fork PR 贴上 ``run-ci`` 后，后续推送会自动重跑；外部贡献者的 fork PR 在维护者贴上 ``run-ci`` 时立即运行，后续更新会停在 ``gpu-ci-approval`` GitHub Environment，维护者一键批准即可继续，不必移除并重贴 ``run-ci``。
    - **安装与评测拆分**：任务拆分为组件级 ``install``\ （不占 GPU 槽位，通过 ``gpu_slots.py --kind install`` 控制安装并发）与用例级 ``eval``\ （``<suite>:<case>``）。GPU 槽位由 ``tests/tooling/gpu_slots.py`` 的本机 ``flock`` 槽位池按需分配（1 张或多张）。
    - **缓存环境复用**：改动涉及安装器、打包或 ``component.toml`` 依赖清单时，先执行干净环境的 ``install``。纯运行时代码改动会跳过 ``install``，直接复用按依赖哈希缓存的虚拟环境执行 ``eval``。
-   - **按路径精准筛选**：贴上 ``run-ci`` 后，修改 RLDX 运行时代码只触发 ``robocasa:rldx``，修改共享运行时代码触发全部 ``eval`` 用例，只改文档则跳过 GPU 测试并直接通过。
+   - **按路径精准筛选**：修改 RLDX 运行时代码只触发 ``robocasa:rldx``，修改共享运行时代码触发全部 ``eval`` 用例，只改文档或单元测试则跳过 GPU 测试并免贴 ``run-ci`` 直接通过。
 
    每个 GPU 套件执行的都是有限步数的工具覆盖检查，不等同于环境原生 ``terminated`` 或评估器判定任务成功。套件通过公开 CLI 依次调用当前环境暴露的全部工具，并最终调用 ``finish``。

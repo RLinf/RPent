@@ -176,9 +176,17 @@ Reference Details
    coverage in the test logs. **Simulator CI** validates installation and GPU
    suites under the following rules:
 
-   - **Trigger and gate**: Runs on pushes to ``main`` and on non-draft PRs labeled
-     ``run-ci``. Draft or unlabeled PRs fail the selection gate until marked ready
-     and labeled (fork PRs require re-applying ``run-ci`` after new pushes).
+   - **Trigger and gate**: Target selection runs first (using the base branch's
+     ``tests/tooling/ci_targets.py`` on PRs). PRs with no affected install or GPU
+     eval targets (such as documentation-only or unit-test-only changes) skip the
+     draft, ``run-ci``, and approval gates and pass automatically. When GPU targets
+     are affected, pushes to ``main`` run directly; PRs must be marked ready for
+     review and carry the ``run-ci`` label. Same-repository PRs and fork PRs from
+     repository collaborators rerun automatically on subsequent pushes once
+     ``run-ci`` is applied. External contributor fork PRs run immediately when
+     ``run-ci`` is applied, and subsequent updates pause at the
+     ``gpu-ci-approval`` GitHub Environment for one-click maintainer approval
+     without removing and re-adding ``run-ci``.
    - **Split install and eval**: Splits work into per-component ``install`` jobs
      (0 GPU slots; concurrency-limited via ``gpu_slots.py --kind install``) and
      per-case ``eval`` jobs (``<suite>:<case>``), allocating one or more GPU slots
@@ -187,9 +195,9 @@ Reference Details
      ``component.toml`` manifests run clean ``install`` jobs before ``eval``.
      Runtime-only code changes skip ``install`` and run ``eval`` against
      content-hashed cached virtual environments.
-   - **Path-based selection**: Once labeled, RLDX runtime changes trigger only
-     ``robocasa:rldx``, shared runtime changes trigger all eval cases, and
-     documentation-only changes skip GPU runs and pass.
+   - **Path-based selection**: RLDX runtime changes trigger only ``robocasa:rldx``,
+     shared runtime changes trigger all eval cases, and documentation-only or
+     unit-test-only changes skip GPU runs and pass without ``run-ci``.
 
    Each selected GPU suite runs a bounded tool-coverage check (not native task
    success or environment ``terminated`` / evaluator pass), exercising every
