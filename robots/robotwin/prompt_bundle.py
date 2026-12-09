@@ -88,8 +88,9 @@ def user_prompt(
         prompt = workflow.user_prompt(user.WAM_TASK, user.WAM_BEGIN)
     else:
         prompt = workflow.user_prompt(user.TASK, user.BEGIN)
-    if variables.get("generic_tools"):
-        prompt["RGB-D TOOLS"] = user.RGBD_TOOLS
+    prompt["COORDINATE TOOLS"] = (
+        user.RGBD_TOOLS if variables.get("generic_tools") else user.WORLD_MAP_TOOLS
+    )
     return prompt
 
 

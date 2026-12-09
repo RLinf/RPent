@@ -31,8 +31,8 @@ relevant leaves before acting."""
 
 PERCEPTION = """Head view is semantic authority for identity, distractors, targets, and
 relations; wrist views refine local contact/grasp/release geometry for that
-same candidate. Query `sample_world_xyz` / `query_world_map` at `[row, col]` on
-the matching step, view, and resolution (returns world `[x, y, z]` m; may be `NaN`)."""
+same candidate. Use `[row, col]` from the recorded image at the matching
+step and camera to look up world `[x, y, z]` in metres."""
 
 CONTROL = """Prefer the action model for contact-rich grasps, handovers, bimanual
 coordination, insertion, hanging, and tool use without speculative primitive

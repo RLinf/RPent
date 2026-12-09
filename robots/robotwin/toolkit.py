@@ -144,7 +144,7 @@ class RoboTwinToolkit(Toolkit):
             }
         self._primitives.start_recording()
         self._action_frame_cursor = self._primitives.recorded_frame_count()
-        self._register_robotwin_tools()
+        self._register_robotwin_tools(generic_tools=generic_tools)
         if generic_tools:
             from components.tools.rgbd.back_project import back_project
             from components.tools.rgbd.segment import SegmentTool
@@ -181,8 +181,13 @@ class RoboTwinToolkit(Toolkit):
                 "episode_status", self._latest_status
             )
 
-    def _register_robotwin_tools(self) -> None:
+    def _register_robotwin_tools(self, *, generic_tools: bool) -> None:
         for definition in iter_tools(tools):
+            if generic_tools and definition.name in {
+                "sample_world_xyz",
+                "query_world_map",
+            }:
+                continue
             if definition.name == "view_env_state":
                 handler = partial(definition, state=self._state)
             else:

@@ -137,6 +137,10 @@ def test_registered_tools_use_the_recorded_camera_and_step(
             runtime_kwargs={**clients, "env": env, "model": Mock(), "seed": 7},
             state_output_dir=tmp_path,
         )
+        names = {definition.name for definition in toolkit.list_tools()}
+        assert {"back_project", "segment"} <= names
+        assert {"sample_world_xyz", "query_world_map"}.isdisjoint(names)
+
         env.offset = 100
         toolkit.execute_tool("render", {})
         selection = {

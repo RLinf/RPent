@@ -93,11 +93,7 @@ or stop early. Near contact, change z by 5–10 mm with at most 8 substeps per
 move. Stop on failure, no progress, drift or native success.
 """,
         "Perception": PERCEPTION
-        + """
-`sample_world_xyz` returns a local window median; `query_world_map` gives
-box extent and median. Use interior pixels and refresh with `render` if
-needed before sampling.
-""",
+        + "\nUse interior pixels and refresh with `render` if needed before sampling.",
         "Task checks": TASK_FAMILIES,
         "Action model": {"wam": WAM_WORKFLOW, "vla": LINGBOT_WORKFLOW}.get(policy_kind),
     }

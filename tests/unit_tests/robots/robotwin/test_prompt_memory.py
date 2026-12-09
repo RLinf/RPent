@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 
-from robots.robotwin.prompt_bundle import system_prompt, user_prompt
+from robots.robotwin.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.prompt.utils import format_prompt
 
 
@@ -48,6 +48,30 @@ def test_prompts_render_with_memory_relative_paths():
     assert "seed: 100000" in user
     assert "task_config: demo_randomized" in user
     assert "{{" not in system + user
+
+
+@pytest.mark.parametrize("generic_tools", [False, True])
+@pytest.mark.parametrize("policy_mode", ["tool", "code"])
+def test_coordinate_guidance_matches_registered_tool_mode(generic_tools, policy_mode):
+    variables = {
+        "policy_kind": "vla",
+        "policy_mode": policy_mode,
+        "generic_tools": generic_tools,
+        "task_name": "place_empty_cup",
+        "task_config": "demo_randomized",
+        "seed": 100000,
+        "memory_dir": "memory/robotwin",
+        "reference_tag": "place_empty_cup_s0",
+    }
+    system = code_system_prompt if policy_mode == "code" else system_prompt
+    prompt = format_prompt(system(variables), variables=variables) + format_prompt(
+        user_prompt(variables), variables=variables
+    )
+
+    for name in ("back_project", "segment"):
+        assert (f"`{name}`" in prompt) is generic_tools
+    for name in ("sample_world_xyz", "query_world_map"):
+        assert (f"`{name}`" in prompt) is not generic_tools
 
 
 @pytest.mark.parametrize("mode", ["eval", "explore"])
