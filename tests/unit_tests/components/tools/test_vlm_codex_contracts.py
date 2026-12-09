@@ -25,7 +25,6 @@ from pathlib import Path
 import pytest
 
 from components.tools.flywheel.export import export_vlm_samples
-from components.tools.flywheel.vlm import VLMMessage
 from components.tools.flywheel.vlm_codex import codex_code_episode_to_samples
 from rpent.session import EnvState, Payload
 from rpent.session.codex_capture import import_codex_trace
@@ -343,8 +342,8 @@ def test_export_codex_code_episode_replays_history_and_keeps_cancelled_finish(tm
         1,
     )
     assert [(item["turn_id"], item["reason"]) for item in report["excluded"]] == [
-        ("P1", "codex_internal_turn"),
-        ("P3", "codex_internal_turn"),
+        ("P1", "internal_turn"),
+        ("P3", "internal_turn"),
     ]
     rows = [
         json.loads(line) for line in (out / "samples.jsonl").read_text().splitlines()
@@ -418,45 +417,57 @@ def test_codex_code_rejects_missing_metadata_non_finish_cancel_and_broken_feedba
 
     legacy_task = deepcopy(task)
     del legacy_task["config"]["data"]["system_prompt"]
-    assert (
-        codex_code_episode_to_samples(legacy_task, [planners[1]])[0]["reason"]
-        == "invalid_turn"
+    legacy_samples, legacy_excluded = codex_code_episode_to_samples(
+        legacy_task, [planners[1]]
     )
+    assert legacy_samples == []
+    assert [r["reason"] for r in legacy_excluded] == ["invalid_turn"]
 
     cancelled_mid = deepcopy(planners[1])
     cancelled_mid["status"] = "cancelled"
-    cancel_results = codex_code_episode_to_samples(task, [cancelled_mid, planners[3]])
-    assert [r["reason"] for r in cancel_results] == [
+    cancel_samples, cancel_excluded = codex_code_episode_to_samples(
+        task, [cancelled_mid, planners[3]]
+    )
+    assert cancel_samples == []
+    assert [r["reason"] for r in cancel_excluded] == [
         "incomplete_response",
         "invalid_turn",
     ]
 
     nan_args = deepcopy(planners[1])
     nan_args["tool_calls"][0]["arguments"]["data"] = {"code": "x", "bad": float("nan")}
-    nan_results = codex_code_episode_to_samples(task, [nan_args, planners[3]])
-    assert [r["reason"] for r in nan_results] == [
+    nan_samples, nan_excluded = codex_code_episode_to_samples(
+        task, [nan_args, planners[3]]
+    )
+    assert nan_samples == []
+    assert [r["reason"] for r in nan_excluded] == [
         "invalid_tool_arguments",
         "invalid_turn",
     ]
 
     no_feedback = deepcopy(planners[1])
     no_feedback["tool_calls"][0]["feedback"] = None
-    fb_results = codex_code_episode_to_samples(task, [no_feedback, planners[3]])
-    assert isinstance(fb_results[0].target, VLMMessage)
-    assert fb_results[1]["reason"] == "invalid_turn"
+    fb_samples, fb_excluded = codex_code_episode_to_samples(
+        task, [no_feedback, planners[3]]
+    )
+    assert [s.turn_id for s in fb_samples] == ["P2"]
+    assert [r["reason"] for r in fb_excluded] == ["invalid_turn"]
 
     shell_only = deepcopy(planners[2])
     shell_only["tool_calls"][0]["name"] = "shell_command"
-    shell_results = codex_code_episode_to_samples(
+    shell_samples, shell_excluded = codex_code_episode_to_samples(
         task, [planners[1], shell_only, planners[3]]
     )
-    assert isinstance(shell_results[0].target, VLMMessage)
-    assert [r["reason"] for r in shell_results[1:]] == ["invalid_turn", "invalid_turn"]
+    assert [s.turn_id for s in shell_samples] == ["P2"]
+    assert [r["reason"] for r in shell_excluded] == ["invalid_turn", "invalid_turn"]
 
     mixed_turn = deepcopy(planners[1])
     mixed_turn["tool_calls"].append(deepcopy(shell_only["tool_calls"][0]))
-    mixed_results = codex_code_episode_to_samples(task, [mixed_turn, planners[3]])
-    assert [r["reason"] for r in mixed_results] == ["invalid_turn", "invalid_turn"]
+    mixed_samples, mixed_excluded = codex_code_episode_to_samples(
+        task, [mixed_turn, planners[3]]
+    )
+    assert mixed_samples == []
+    assert [r["reason"] for r in mixed_excluded] == ["invalid_turn", "invalid_turn"]
 
     multi_cell = deepcopy(planners[1])
     second_call = deepcopy(planners[3]["tool_calls"][0])
@@ -464,8 +475,11 @@ def test_codex_code_rejects_missing_metadata_non_finish_cancel_and_broken_feedba
         "source_ids"
     ]["codex.runtime_cell_id"]
     multi_cell["tool_calls"].append(second_call)
-    multi_results = codex_code_episode_to_samples(task, [multi_cell, planners[3]])
-    assert [r["reason"] for r in multi_results] == ["invalid_turn", "invalid_turn"]
+    multi_samples, multi_excluded = codex_code_episode_to_samples(
+        task, [multi_cell, planners[3]]
+    )
+    assert multi_samples == []
+    assert [r["reason"] for r in multi_excluded] == ["invalid_turn", "invalid_turn"]
 
 
 def test_codex_code_rejects_unlinked_rpent_calls_and_followup_turns(tmp_path):
@@ -490,8 +504,8 @@ def test_codex_code_rejects_unlinked_rpent_calls_and_followup_turns(tmp_path):
     assert [
         (item["turn_id"], item["reason"]) for item in followup_report["excluded"]
     ] == [
-        ("P1", "codex_internal_turn"),
-        ("P3", "codex_internal_turn"),
+        ("P1", "internal_turn"),
+        ("P3", "internal_turn"),
         ("P4", "invalid_turn"),
         ("P5", "invalid_turn"),
     ]

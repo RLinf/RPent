@@ -44,6 +44,8 @@ from rpent.robots import get_robot_spec
 if TYPE_CHECKING:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
+    from components.tools.flywheel.vlm import VLMSample
+
 
 def export_dataset(
     input_root: Path | str,
@@ -307,12 +309,13 @@ def _convert_api_episode(
     task: dict[str, Any],
     planners: list[dict[str, Any]],
     skipped_backend_counts: Counter[str],
-) -> list[Any]:
+) -> tuple[list[VLMSample], list[dict[str, Any]]]:
     """Convert API turns in one episode and record unsupported backends."""
     from components.tools.flywheel.vlm import TurnConversionError
     from components.tools.flywheel.vlm_api import api_turn_to_sample
 
-    results: list[Any] = []
+    samples: list[VLMSample] = []
+    excluded: list[dict[str, Any]] = []
     for planner in planners:
         source = {
             "episode_id": task["task_id"],
@@ -321,7 +324,7 @@ def _convert_api_episode(
         backend = planner["backend"]
         if backend != "api":
             skipped_backend_counts[backend] += 1
-            results.append(
+            excluded.append(
                 {
                     **source,
                     "reason": "unsupported_backend",
@@ -330,9 +333,9 @@ def _convert_api_episode(
             )
             continue
         try:
-            results.append(api_turn_to_sample(task, planner))
+            samples.append(api_turn_to_sample(task, planner))
         except (ValueError, KeyError, TypeError) as exc:
-            results.append(
+            excluded.append(
                 {
                     **source,
                     "reason": exc.reason
@@ -341,7 +344,7 @@ def _convert_api_episode(
                     "detail": str(exc),
                 }
             )
-    return results
+    return samples, excluded
 
 
 def export_vlm_samples(
@@ -406,26 +409,24 @@ def export_vlm_samples(
                         if unlinked_path.is_file()
                         else ()
                     )
-                    results = codex_code_episode_to_samples(
+                    samples, excluded = codex_code_episode_to_samples(
                         task, planners, unlinked_tool_calls=unlinked
                     )
                 else:
-                    results = _convert_api_episode(
+                    samples, excluded = _convert_api_episode(
                         task, planners, report["skipped_backend_counts"]
                     )
-                for item in results:
-                    if isinstance(item, dict):
-                        report["excluded"].append(item)
-                        continue
-                    row = asdict(item)
+                report["excluded"].extend(excluded)
+                for sample in samples:
+                    row = asdict(sample)
                     missing = _copy_images(
                         row, root, output, source_paths, images_by_digest
                     )
                     if missing:
                         report["excluded"].append(
                             {
-                                "episode_id": item.episode_id,
-                                "turn_id": item.turn_id,
+                                "episode_id": sample.episode_id,
+                                "turn_id": sample.turn_id,
                                 "reason": "missing_images",
                                 "paths": missing,
                             }
@@ -448,7 +449,7 @@ def export_vlm_samples(
             for reason in (
                 "no_confirmed_environment_success",
                 "unsupported_backend",
-                "codex_internal_turn",
+                "internal_turn",
                 "incomplete_response",
                 "invalid_tool_arguments",
                 "missing_images",

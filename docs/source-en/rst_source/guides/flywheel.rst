@@ -17,9 +17,9 @@ the robot executes, and the corresponding observations.
 - ``--vla`` (default): Exports executed VLA action segments from confirmed
   successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
   with RLinf.
-- ``--vlm``: Exports recorded ``api`` planner (Pydantic AI) and ``codex``
-  :doc:`PyRUA Mode <pyrua>` (``--policy-mode code``) turns to ``samples.jsonl``
-  and a deduplicated ``images/`` directory for VLM training. ``claude_code`` and
+- ``--vlm``: Exports recorded turns from ``api`` (Pydantic AI) and ``codex`` in
+  :doc:`PyRUA Mode <pyrua>` (``--policy-mode code``) to ``samples.jsonl`` and a
+  deduplicated ``images/`` directory for VLM training. ``claude_code`` and
   ``codex`` without ``--policy-mode code`` are not supported.
 
 In controlled evaluations, fine-tuning on exported trajectories improved task
@@ -66,13 +66,23 @@ it. Mode-specific requirements:
 - **VLM training data**: Record with ``--planner api``, or with
   ``--planner codex --policy-mode code`` in :doc:`PyRUA Mode <pyrua>`.
 
-Enable recording and choose a run directory:
+Enable recording and choose a run directory (``api`` planner):
 
 .. code-block:: bash
 
    rpent --robot libero \
      --suite libero_goal_swap --task 0 --seed 0 \
      --planner api --model anthropic:claude-opus-4-8 \
+     --record-trajectory \
+     --output-dir /path/to/run
+
+Or record ``codex`` in PyRUA Mode:
+
+.. code-block:: bash
+
+   rpent --robot libero \
+     --suite libero_goal_swap --task 0 --seed 0 \
+     --planner codex --policy-mode code \
      --record-trajectory \
      --output-dir /path/to/run
 
@@ -173,13 +183,12 @@ VLM export rules:
 - Trajectory selection: By default, ``environment_success`` in the task result
   must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
   runs or runs without an environment success verdict.
-- Turn validity: Exports completed ``api`` turns and ``codex`` PyRUA Mode
-  (``--policy-mode code``) turns that call RPent tools, skipping ``claude_code``
-  and ``codex`` without ``--policy-mode code``. Each ``api`` turn must have
-  complete request and response payloads, a normal finish reason (not truncated,
-  content-filtered, or errored), valid JSON-object tool arguments, and visible
-  text or a tool call. In ``codex`` PyRUA Mode runs, internal turns such as
-  tool probes or waiting for an executing cell are skipped.
+- Turn validity: Each exported ``api`` turn must finish normally (not
+  truncated, content-filtered, or errored) with complete request and response
+  payloads, valid JSON-object tool arguments, and visible text or a tool call.
+  For ``codex`` in PyRUA Mode, turns that call RPent tools are exported, while
+  internal steps such as checking available tools or waiting for an executing
+  cell are skipped.
 - Sample layout and thinking removal: Each row pairs the recorded conversation
   history and tool definitions sent to the model with one assistant response to
   supervise. Internal thinking content is removed from both earlier assistant
@@ -309,10 +318,10 @@ turns qualify.
       * - ``unsupported_backend``
         - Turn was recorded by an unsupported planner backend or mode (such as
           ``claude_code`` or ``codex`` without ``--policy-mode code``).
-      * - ``codex_internal_turn``
-        - Turn in a ``codex`` PyRUA Mode trajectory issued no declared RPent
-          tool call (for example, a tool probe or waiting for an executing
-          cell).
+      * - ``internal_turn``
+        - Internal planner turn that did not call any RPent tool (for example,
+          checking available tools or waiting for an executing cell in a
+          ``codex`` PyRUA Mode trajectory).
       * - ``incomplete_response``
         - Turn did not finish cleanly (not ``completed``, missing or incomplete
           request/response, abnormal finish reason, or no visible text or tool
@@ -324,9 +333,9 @@ turns qualify.
       * - ``invalid_turn``
         - Turn structure or content format is unsupported or malformed, or
           ``codex`` conversation history cannot be reconstructed cleanly (such
-          as missing tool results, unlinked RPent tool calls, non-RPent tool
-          calls, multiple ``python`` tool calls in a single Codex execution, or
-          a follow-up user message).
+          as missing tool results, RPent tool executions that could not be
+          matched to a model turn, non-RPent tool calls, multiple ``python``
+          tool calls in a single Codex execution, or a follow-up user message).
 
 Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 

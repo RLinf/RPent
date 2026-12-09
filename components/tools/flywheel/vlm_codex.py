@@ -181,27 +181,33 @@ def codex_code_episode_to_samples(
     planners: list[dict[str, Any]],
     *,
     unlinked_tool_calls: Sequence[dict[str, Any]] = (),
-) -> list[VLMSample | dict[str, Any]]:
+) -> tuple[list[VLMSample], list[dict[str, Any]]]:
     """Reconstruct clean multi-turn VLM samples for one Codex code-policy episode.
 
-    Codex code-mode traces wrap RPent calls inside JS ``exec`` turns and include
-    harness-internal probe/``wait`` turns. Instead of reading Codex's raw
-    ``request.data.input``, this replays clean history from ``task.json`` and
-    linked MCP tool calls and feedback.
+    Only ``policy_mode == "code"`` is supported because Codex's JS ``exec``
+    harness can compose or branch across multiple robot tools in ``tools`` mode
+    in ways that cannot be replayed as independent turns. History is replayed
+    from ``task.json`` and linked ``mcp.call_tool_result`` payloads (assuming
+    the JS cell forwarded MCP text and images), intentionally keeping the clean
+    planner-independent ``task.json`` prompt and ``[python]`` schema without
+    API-only additions such as ``API_PLANNER_INSTRUCTIONS`` or ``read_image``.
     """
     episode_id = task["task_id"]
     try:
         system_prompt, instruction, tools, fallback_model = _task_setup(task)
     except (ValueError, KeyError, TypeError) as exc:
-        return [
-            {
-                "episode_id": episode_id,
-                "turn_id": planner["planner_id"],
-                "reason": "invalid_turn",
-                "detail": str(exc),
-            }
-            for planner in planners
-        ]
+        return (
+            [],
+            [
+                {
+                    "episode_id": episode_id,
+                    "turn_id": planner["planner_id"],
+                    "reason": "invalid_turn",
+                    "detail": str(exc),
+                }
+                for planner in planners
+            ],
+        )
 
     declared_tools = {tool["name"] for tool in tools}
     unlinked_rpent = [
@@ -214,28 +220,32 @@ def codex_code_episode_to_samples(
             f"Episode has {len(unlinked_rpent)} unlinked RPent tool call(s) "
             "that break conversation history"
         )
-        return [
-            {
-                "episode_id": episode_id,
-                "turn_id": planner["planner_id"],
-                "reason": "invalid_turn",
-                "detail": detail,
-            }
-            for planner in planners
-        ]
+        return (
+            [],
+            [
+                {
+                    "episode_id": episode_id,
+                    "turn_id": planner["planner_id"],
+                    "reason": "invalid_turn",
+                    "detail": detail,
+                }
+                for planner in planners
+            ],
+        )
 
     history: list[VLMMessage] = [
         VLMMessage("system", content=[{"type": "text", "text": system_prompt}]),
         VLMMessage("user", content=[{"type": "text", "text": instruction}]),
     ]
-    results: list[VLMSample | dict[str, Any]] = []
+    samples: list[VLMSample] = []
+    excluded: list[dict[str, Any]] = []
     history_broken: str | None = None
     first_codex_turn_id: str | None = None
 
     for planner in planners:
         source = {"episode_id": episode_id, "turn_id": planner["planner_id"]}
         if history_broken is not None:
-            results.append(
+            excluded.append(
                 {**source, "reason": "invalid_turn", "detail": history_broken}
             )
             continue
@@ -254,7 +264,7 @@ def codex_code_episode_to_samples(
                     f"Follow-up Codex turn {codex_turn_id!r} cannot be "
                     "reconstructed from task.json alone"
                 )
-                results.append(
+                excluded.append(
                     {**source, "reason": "invalid_turn", "detail": history_broken}
                 )
                 continue
@@ -275,14 +285,14 @@ def codex_code_episode_to_samples(
                 f"Turn {planner['planner_id']} called non-RPent tool(s) ({names}) "
                 "that cannot be replayed in clean RPent history"
             )
-            results.append(
+            excluded.append(
                 {**source, "reason": "invalid_turn", "detail": history_broken}
             )
             continue
         status = planner.get("status")
         if not rpent_calls:
             if status != "completed":
-                results.append(
+                excluded.append(
                     {
                         **source,
                         "reason": "incomplete_response",
@@ -290,10 +300,10 @@ def codex_code_episode_to_samples(
                     }
                 )
             else:
-                results.append(
+                excluded.append(
                     {
                         **source,
-                        "reason": "codex_internal_turn",
+                        "reason": "internal_turn",
                         "detail": "Turn issued no declared RPent tool call",
                     }
                 )
@@ -306,7 +316,7 @@ def codex_code_episode_to_samples(
             _is_accepted_finish_call(call) for call in rpent_calls
         )
         if status != "completed" and not accepted_finish_cancel:
-            results.append(
+            excluded.append(
                 {
                     **source,
                     "reason": "incomplete_response",
@@ -331,7 +341,7 @@ def codex_code_episode_to_samples(
                 f"Turn {planner['planner_id']} issued multiple RPent calls inside one "
                 "Codex code cell and cannot be replayed without causal leakage"
             )
-            results.append(
+            excluded.append(
                 {**source, "reason": "invalid_turn", "detail": history_broken}
             )
             continue
@@ -344,7 +354,7 @@ def codex_code_episode_to_samples(
                 tool_calls=tool_calls,
             )
         except (ValueError, KeyError, TypeError) as exc:
-            results.append(
+            excluded.append(
                 {
                     **source,
                     "reason": exc.reason
@@ -358,7 +368,7 @@ def codex_code_episode_to_samples(
             )
             continue
 
-        results.append(
+        samples.append(
             VLMSample(
                 episode_id=episode_id,
                 turn_id=planner["planner_id"],
@@ -380,4 +390,4 @@ def codex_code_episode_to_samples(
             history.append(target)
             history.extend(feedback_messages)
 
-    return results
+    return samples, excluded
