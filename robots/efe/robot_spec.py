@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from robots.efe import session_vars
-from robots.efe.prompt_bundle import system_prompt, user_prompt
+from robots.efe.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.dashboard.events import DashboardEventSink
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.memory import MemoryManager
@@ -46,7 +46,10 @@ def get_robot_spec() -> RobotSpec:
     """Return the EFE robot descriptor."""
     return RobotSpec(
         name="efe",
-        prompts=PromptBundle(system=system_prompt, user=user_prompt),
+        supports_no_am=True,
+        prompts=PromptBundle(
+            system=system_prompt, user=user_prompt, code_system=code_system_prompt
+        ),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,
@@ -70,11 +73,13 @@ def get_toolkit(
     """Build the EFE toolkit over the connected service client."""
     from robots.efe.toolkit import EfeToolkit
 
-    memory = MemoryManager(
-        root=config.prompt_vars["memory_dir"],
-        memory_access="inbox_write" if mode == "exploration" else "read_only",
-        inbox_cell_tag=config.recipe_tag if mode == "exploration" else None,
-    )
+    memory = None
+    if config.use_memory:
+        memory = MemoryManager(
+            root=config.prompt_vars["memory_dir"],
+            memory_access="inbox_write" if mode == "exploration" else "read_only",
+            inbox_cell_tag=config.recipe_tag if mode == "exploration" else None,
+        )
     return EfeToolkit(
         client=runtime_kwargs["client"],
         dashboard_events=dashboard_events,
@@ -220,6 +225,10 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         if args.output_dir is not None
         else get_repo_root() / "logs" / f"{datetime.now():%Y%m%d-%H:%M:%S}_{tag}"
     )
+    if args.planner == "codex":
+        codex_home = (output_dir / "codex-home").resolve()
+        codex_home.mkdir(parents=True, exist_ok=True)
+        os.environ["CODEX_HOME"] = str(codex_home)
     prompt_vars = {
         **session_vars.prompt_vars(
             workdir=workdir,
@@ -240,15 +249,10 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     )
 
 
-def _prepare_memory(args: argparse.Namespace, config: RunConfig) -> None:
-    """Create the run's memory and planner state roots without downloads."""
+def _prepare_memory(_args: argparse.Namespace, config: RunConfig) -> None:
+    """Create the run's memory root without downloads."""
     memory_dir = Path(config.prompt_vars["memory_dir"])
     memory_dir.mkdir(parents=True, exist_ok=True)
-    if args.planner == "codex":
-        codex_home = (config.output_dir / "codex-home").resolve()
-        codex_home.mkdir(parents=True, exist_ok=True)
-        # Keep Codex credentials and state inside this run's artifacts.
-        os.environ["CODEX_HOME"] = str(codex_home)
 
 
 def _finalize_run(context: RunFinalizationContext) -> Path:

@@ -61,6 +61,16 @@ jobs:
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
       - name: Install unit test environment (Python ${{ matrix.python-version }})
         run: ./rpent-install.sh install infra-unit_cpu --python ${{ matrix.python-version }} --venv .venv
+      - name: Install Python worker sandbox
+        run: |
+          sudo apt-get install -y libseccomp2
+          archive=nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz
+          mkdir -p "$RUNNER_TEMP/nono"
+          cd "$RUNNER_TEMP/nono"
+          curl --fail --location --retry 3 --output "$archive" "https://github.com/nolabs-ai/nono/releases/download/v0.82.0/$archive"
+          echo "2d81384d9025c7ff9c9e29b8f5e83d39cc6739ba37ba8a0c50fe50ceea4653de  $archive" | sha256sum --check
+          tar -xzf "$archive" nono
+          echo "$RUNNER_TEMP/nono" >> "$GITHUB_PATH"
       - name: Run unit tests with coverage
         run: |
           .venv/bin/python -m coverage run --source=rpent,robots,components \

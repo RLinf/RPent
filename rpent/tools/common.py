@@ -33,11 +33,15 @@ class _WriteAccessDenied(PermissionError):
 class CommonTools:
     """Bind common tools to the current run's memory access policy."""
 
-    def __init__(self, *, memory: MemoryManager) -> None:
-        if memory is None:
-            raise TypeError("memory must be a MemoryManager, not None")
+    def __init__(self, *, memory: MemoryManager | None) -> None:
         self._memory = memory
         self._file_lock = threading.Lock()
+
+    @property
+    def _file_memory(self) -> MemoryManager:
+        if self._memory is None:
+            raise ValueError("File tools require task memory")
+        return self._memory
 
     @tool(readonly=True)
     def read_text_file(self, path: str, max_chars: int = 40000) -> ToolResult:
@@ -47,7 +51,8 @@ class CommonTools:
             path: Absolute or repo-relative path
             max_chars: Max chars (default 40000)
         """
-        resolved = self._memory.authorize_read(path)
+        memory = self._file_memory
+        resolved = memory.authorize_read(path)
         if not resolved.exists():
             return ToolResult(data={"error": f"file not found: {resolved}"})
         if resolved.is_dir():
@@ -59,7 +64,7 @@ class CommonTools:
             content = text[:max_chars] + (
                 f"\n\n[TRUNCATED — file is {len(text)} chars, showed first {max_chars}]"
             )
-        self._memory.record_read(resolved, content)
+        memory.record_read(resolved, content)
         return ToolResult(
             data={"path": str(resolved), "size": len(text), "content": content}
         )
@@ -68,7 +73,7 @@ class CommonTools:
     def write_text_file(self, path: str, content: str) -> ToolResult:
         """Write a UTF-8 text file (creates parent dirs). Use this to save the working recipe JSONL and the final audit JSON at the end of a successful run. Published memory is read-only. During exploration, you may write only to your current memory inbox. Memory for other robots is unavailable."""
         try:
-            resolved = self._memory.authorize_write(path)
+            resolved = self._file_memory.authorize_write(path)
         except PermissionError as exc:
             raise _WriteAccessDenied(str(exc)) from exc
         resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -85,7 +90,7 @@ class CommonTools:
         Args:
             path: Default: {{output_dir}}
         """
-        resolved, files = self._memory.list_directory(path or get_output_dir())
+        resolved, files = self._file_memory.list_directory(path or get_output_dir())
         if files is None:
             return ToolResult(data={"error": f"directory not found: {resolved}"})
         return ToolResult(
