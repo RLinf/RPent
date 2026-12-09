@@ -143,3 +143,33 @@ def test_sam3_result_to_dict_drops_none_fields() -> None:
         "found": True,
         "score": 0.5,
     }
+
+
+def test_sam3_select_top_copies_only_the_chosen_tensor_mask() -> None:
+    torch = pytest.importorskip("torch")
+    generator = torch.Generator().manual_seed(0)
+    masks = torch.randn(5, 1, 8, 8, generator=generator)
+    scores = torch.tensor([0.1, 0.7, 0.3, 0.9, 0.2])
+    boxes = torch.arange(20, dtype=torch.float32).reshape(5, 4)
+
+    from_tensors = Sam3Facade._select_top(
+        masks=masks, scores=scores, boxes=boxes, min_score=0.2
+    )
+    from_arrays = Sam3Facade._select_top(
+        masks=masks.numpy(),
+        scores=scores.numpy(),
+        boxes=boxes.numpy(),
+        min_score=0.2,
+    )
+
+    assert from_tensors.found
+    assert from_tensors.to_dict() == from_arrays.to_dict()
+    assert from_tensors.box == [12.0, 13.0, 14.0, 15.0]
+
+
+def test_sam3_select_top_rejects_empty_tensor_candidates() -> None:
+    torch = pytest.importorskip("torch")
+    result = Sam3Facade._select_top(
+        masks=torch.zeros(0, 8, 8), scores=torch.zeros(0), boxes=None, min_score=0.2
+    )
+    assert not result.found
