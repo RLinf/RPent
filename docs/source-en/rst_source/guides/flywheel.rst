@@ -325,8 +325,8 @@ turns qualify.
         - Turn structure or content format is unsupported or malformed, or
           ``codex`` conversation history cannot be reconstructed cleanly (such
           as missing tool results, unlinked RPent tool calls, non-RPent tool
-          calls, multiple RPent calls in one code cell, or a follow-up user
-          message).
+          calls, multiple ``python`` tool calls in a single Codex execution, or
+          a follow-up user message).
 
 Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 
