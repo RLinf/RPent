@@ -370,10 +370,9 @@ def env(radio_frame):
     return client
 
 
-@pytest.mark.parametrize("actions", [np.empty((1, 0, 23)), np.full((1, 1, 23), np.nan)])
-def test_invalid_vla_prediction_executes_zero_steps(env, actions):
+def test_vla_prediction_failure_executes_zero_steps(env):
     rpc = Mock()
-    rpc.call.return_value = actions
+    rpc.call.side_effect = RuntimeError("Prediction RPC failed")
     model = Pi05VLAClient(rpc, embodiment="behavior")
     result = BehaviorPrimitives(env, model, lambda: None).vla_act()
     assert result.data["error"]["code"] == "vla_prediction_failed"

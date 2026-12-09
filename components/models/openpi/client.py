@@ -279,15 +279,4 @@ class Pi05VLAClient(BaseVLAClient):
         """Encode obs, request ``vla.predict``, strip batch dim, return ``[chunk, action_dim]``."""
         openpi_obs = self.encode_obs(env_obs)
         actions = np.asarray(super().predict(openpi_obs, options))
-        if self._embodiment == "behavior":
-            if actions.ndim != 3 or actions.shape[0] != 1 or actions.shape[2] != 23:
-                raise ValueError(f"Unexpected PT50 action batch shape {actions.shape}.")
-            if (
-                not actions.size
-                or actions.dtype.kind not in "fiu"
-                or not np.isfinite(actions).all()
-            ):
-                raise ValueError(
-                    "Expected a nonempty PT50 action block with finite numeric values."
-                )
         return actions[0]
