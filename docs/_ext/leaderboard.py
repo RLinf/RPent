@@ -29,7 +29,7 @@ from sphinx.util.docutils import SphinxDirective
 from sphinx.util.osutil import relative_uri
 
 ASSETS = Path(__file__).resolve().parents[1] / "_static" / "leaderboard"
-RATE_PATTERN = re.compile(r"\d{1,3}\.\d{2}")
+RATE_PATTERN = re.compile(r"(?:0|[1-9]\d{0,2})\.\d{2}", re.ASCII)
 TEMPLATES = Environment(
     loader=FileSystemLoader(Path(__file__).parent / "templates"), autoescape=True
 )
@@ -170,13 +170,28 @@ def load_data(path: Path = ASSETS / "results.json") -> dict:
                         )
                 successes = record.get("successes")
                 episodes = record.get("episodes")
+                task_failures = record.get("task_failures")
+                episode_timeouts = record.get("episode_timeouts")
+                if successes is not None and episodes is None:
+                    raise ExtensionError(
+                        f"Leaderboard: successes without episodes in {record_id}"
+                    )
+                if episodes == 0 and rate is not None:
+                    raise ExtensionError(
+                        f"Leaderboard: non-null rate with zero episodes in {record_id}"
+                    )
+                if (task_failures is None) != (episode_timeouts is None) or (
+                    task_failures is not None
+                    and (successes is None or episodes is None)
+                ):
+                    raise ExtensionError(
+                        f"Leaderboard: incomplete outcome counts in {record_id}"
+                    )
                 if successes is not None and episodes is not None:
                     if successes > episodes:
                         raise ExtensionError(
                             f"Leaderboard: successes exceed episodes in {record_id}"
                         )
-                    task_failures = record.get("task_failures")
-                    episode_timeouts = record.get("episode_timeouts")
                     if (
                         task_failures is not None
                         and episode_timeouts is not None
@@ -186,13 +201,11 @@ def load_data(path: Path = ASSETS / "results.json") -> dict:
                             "Leaderboard: outcome counts do not sum to episodes "
                             f"in {record_id}"
                         )
-                    # RoboCasa Overall is task-weighted, so its rate is not successes / episodes.
                     if (
                         rate is not None
                         and episodes > 0
                         and not record.get("successes_estimated")
                         and record.get("status") != "derived"
-                        and record["view_id"] != "robocasa"
                     ):
                         expected_rate = str(
                             (Decimal(successes) * 100 / Decimal(episodes)).quantize(
