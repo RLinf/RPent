@@ -129,6 +129,14 @@
       "effort": "xhigh"
     },
     {
+      "id": "qwen4-35b-a3b-fp8-api-low",
+      "kind": "rpent",
+      "backend": "API",
+      "model": "Qwen4-35B-A3B-FP8",
+      "reasoning": true,
+      "effort": "low"
+    },
+    {
       "id": "opus-4-7-max",
       "kind": "rpent",
       "backend": "Claude Code",
@@ -750,6 +758,7 @@
     {"id": "goal-swap--deepseek-v4-1-flash-xhigh-deepseek-memory", "view_id": "goal-swap", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "rate": "98.00", "successes": 98, "episodes": 100, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "protocol_id": "rpent-pro-deepseek-seed0-memory"},
     {"id": "long-task--deepseek-v4-1-flash-xhigh-deepseek-memory", "view_id": "long-task", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "rate": "70.00", "successes": 70, "episodes": 100, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "protocol_id": "rpent-pro-deepseek-seed0-memory"},
     {"id": "long-swap--deepseek-v4-1-flash-xhigh-deepseek-memory", "view_id": "long-swap", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "rate": "74.00", "successes": 74, "episodes": 100, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "protocol_id": "rpent-pro-deepseek-seed0-memory"},
+    {"id": "robotwin--qwen4-35b-a3b-fp8-api-low", "view_id": "robotwin", "configuration_id": "qwen4-35b-a3b-fp8-api-low", "rate": "62.40", "successes": 156, "episodes": 250, "source_ids": ["qwen4-robotwin-c2r-250-20261208"], "protocol_id": "rpent-robotwin-api-qwen4-c2r", "task_failures": 94, "episode_timeouts": 0},
     {"id": "robotwin--deepseek-v4-1-flash-api-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "rate": "65.60", "successes": 164, "episodes": 250, "source_ids": ["deepseek-robotwin-c2r-250-20261116"], "protocol_id": "rpent-robotwin-api-deepseek-c2r", "task_failures": 86, "episode_timeouts": 0},
     {"id": "robotwin--deepseek-v4-1-flash-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "rate": "63.60", "successes": 159, "episodes": 250, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"], "protocol_id": "rpent-robotwin-codex-deepseek-c2r", "task_failures": 91, "episode_timeouts": 0},
     {"id": "libero-pro--rpent-pyrua-mode", "view_id": "libero-pro", "configuration_id": "rpent-pyrua-mode", "rate": "83.50", "successes": 668, "episodes": 800, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
@@ -1032,6 +1041,11 @@
       "id": "deepseek-libero-pro-seed0-memory-20261022",
       "type": "experiment_report",
       "note": "Infini deepseek-v4.1-flash with Codex xhigh, using its own frozen published seed-0 exploration memory (343 files). RPent main d3efb4fa and RLinf c52e780f. Eight LIBERO-PRO suites, tasks 0–9 and seeds 1–10: 709/800 native simulator successes, 91 unsolved, zero final errors or timeouts. A historical HTTP 500 cell was rerun; only final episodes count. Mean planner elapsed_s and input plus output tokens use all 800 final episodes; cached input and reasoning output are included within their parent totals."
+    },
+    {
+      "id": "qwen4-robotwin-c2r-250-20261208",
+      "type": "experiment_report",
+      "note": "On December 8–9, 2026, RPent 4d8d37c evaluated Qwen4-35B-A3B-FP8 with the MTP weights from model revision 4d35041. The simulator reported success in 156 of 250 episodes across 50 demo_randomized tasks with five verified seeds each."
     },
     {
       "id": "deepseek-robotwin-c2r-250-20261116",
