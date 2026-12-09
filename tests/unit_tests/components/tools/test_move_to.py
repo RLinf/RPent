@@ -43,11 +43,13 @@ class _FakeServoAdapter:
         self.yaw = yaw
         self.done_after = done_after
         self.steps = 0
+        self.prepare_calls = 0
         self.orientation_reads = 0
         self.step_dxyzs: list[np.ndarray] = []
 
     def prepare(self, *, gripper: float | str | None) -> None:
         del gripper
+        self.prepare_calls += 1
 
     def get_position(self) -> np.ndarray:
         return self.xyz.copy()
@@ -197,6 +199,12 @@ def test_servo_converges_and_reports_unfinished_outcomes() -> None:
         spec, _FakeServoAdapter(done_after=1), MoveRequest(xyz=[0.2, 0.0, 0.0])
     )
     assert ended.reached is False and ended.status == "episode_ended"
+
+    already_done = _FakeServoAdapter(done_after=0)
+    pre_ended = run_move_to(spec, already_done, MoveRequest(xyz=[0.2, 0.0, 0.0]))
+    assert pre_ended.reached is False and pre_ended.status == "episode_ended"
+    assert pre_ended.steps_used == 0 and pre_ended.iterations == 0
+    assert already_done.steps == 0 and already_done.prepare_calls == 0
 
     l2_adapter = _FakeServoAdapter()
     run_move_to(

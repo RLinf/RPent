@@ -373,6 +373,35 @@ toolkit 模块通常包含四部分：
 
 ``runtime_kwargs`` 由 ``robot_spec.py:get_toolkit`` 转发给 toolkit，再原样传入 primitives 的 ``__init__``。其中通常包含 ``{"env": MyEnvClient(...), "model": VLAClient(...), ...}``。
 
+.. _add-robot-move-to:
+
+共享 ``move_to`` 控制器（可选）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+如果机器人的 ``move_to`` 原语属于闭环笛卡尔伺服（``mode="servo"``）或关节空间规划执行（``mode="planned"``），可复用 ``components/tools/move_to/`` 统一处理步长裁剪、取消检查、到达判定以及 ``reached`` / ``move_status`` 返回字段。
+
+.. dropdown:: 三步接入 ``tool-move_to``
+
+   1. 在 ``robots/<name>/component.toml`` 的 ``requires`` 中加入 ``"tool-move_to"``。
+   2. 在 ``robots/<name>/tool_spec.py`` 中定义 ``MoveToSpec``，并按模式实现 ``ServoMotionAdapter``\ （参考 ``robots/libero/tool_spec.py``）或 ``PlannedMotionAdapter``\ （参考 ``robots/robotwin/tool_spec.py``）。
+   3. 在 ``move_to`` 工具方法中调用 ``run_move_to``，将返回结果写入 ``ToolResult.data``：
+
+      .. code-block:: python
+
+         # 机器人 move_to 工具方法示意骨架
+         from components.tools.move_to import MoveRequest, run_move_to
+         from robots.myrobot.tool_spec import MYROBOT_MOVE_TO_SPEC
+
+         adapter = MYROBOT_MOVE_TO_SPEC.bind_adapter(env=self.env)
+         outcome = run_move_to(
+             MYROBOT_MOVE_TO_SPEC, adapter, MoveRequest(xyz=xyz)
+         )
+         return ToolResult(
+             data={"reached": outcome.reached, "move_status": outcome.status}
+         )
+
+   在 ``tests/unit_tests/robots/<name>/`` 中补充离线单元测试，覆盖 ``MoveToSpec`` 与适配器契约。
+
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~
 
@@ -518,39 +547,6 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
            ...
 
 参照 :doc:`../guides/pyrua`\ ，用 ``--policy-mode code --no-am`` 运行任务。确认 RPent 跳过动作模型启动，原生控制和观测仍可用。参考实现见 ``robots/libero/robot_spec.py``\ 、``robots/libero/toolkit.py`` 和 ``robots/robodojo/robot_spec.py``\ 。
-
-.. _add-robot-move-to:
-
-接入共享 ``move_to``\ （可选）
-------------------------------
-
-如果机器人包含 ``move_to`` 原语，且可复用 ``components/tools/move_to/`` 中的闭环伺服或规划执行控制器，按以下三步接入：
-
-1. **声明组件依赖**：在 ``robots/<name>/component.toml`` 的 ``requires`` 中加入 ``"tool-move_to"``。
-
-2. **定义规格与运动适配器**：在 ``robots/<name>/tool_spec.py`` 中，按控制模式二选一实现适配器协议：
-
-   - **闭环伺服**\ （``mode="servo"``）：实现 ``ServoMotionAdapter``\ （``prepare``、``get_position``、``get_orientation``、``is_done``、``step_towards``、``check_cancelled``、``diagnostics``），参考 ``robots/libero/tool_spec.py`` 与 ``robots/robocasa/tool_spec.py``。
-   - **规划执行**\ （``mode="planned"``）：实现 ``PlannedMotionAdapter``\ （``get_pose``、``plan_path``、``execute_path``、``check_cancelled``），参考 ``robots/robotwin/tool_spec.py`` 与 ``robots/robodojo/tool_spec.py``。
-
-   构造 ``MoveToSpec``，将 ``bind_adapter`` 指向适配器工厂：
-
-   .. code-block:: python
-
-      # robots/myrobot/tool_spec.py 示意骨架
-      from components.tools.move_to import MoveToSpec
-
-      MYROBOT_MOVE_TO_SPEC = MoveToSpec(
-          mode="servo",
-          frame_id="world",
-          quat_order="xyzw",
-          orientation_mode="yaw",
-          bind_adapter=MyRobotServoAdapter,
-      )
-
-3. **接入工具方法**：在 ``robots/<name>/tools.py``、``robots/<name>/primitives.py`` 或 ``robots/<name>/toolkit.py`` 的 ``move_to`` 方法中调用共享控制器（参考 ``robots/libero/tools.py``）。从 ``components.tools.move_to`` 导入 ``MoveRequest`` 和 ``run_move_to``，构造 ``MoveRequest``\ （``request``）并用 ``spec.bind_adapter(env=...)`` 创建 ``adapter``。随后调用 ``run_move_to(spec, adapter, request)`` 得到 ``MoveOutcome``，将 ``"reached": outcome.reached`` 和 ``"move_status": outcome.status`` 写入 ``ToolResult.data``。
-
-在 ``tests/unit_tests/robots/<name>/`` 中补充离线单元测试，覆盖 ``MoveToSpec`` 与 ``bind_adapter``。
 
 .. _add-robot-testing:
 

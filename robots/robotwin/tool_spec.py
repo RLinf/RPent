@@ -24,79 +24,6 @@ import numpy as np
 from components.tools.move_to import ExecutionFeedback, MoveToSpec, PlanResult, Pose
 
 
-def validate_qpos_updates_request(updates: Any) -> list[dict[str, Any]]:
-    """Validate and normalize a non-empty list of RoboTwin arm/gripper qpos updates."""
-    if not isinstance(updates, list) or not updates:
-        raise ValueError("qpos updates must contain at least one update")
-    normalized: list[dict[str, Any]] = []
-    for update in updates:
-        if not isinstance(update, dict):
-            raise TypeError("qpos update must be a mapping")
-        arm = update.get("arm")
-        if arm not in ("left", "right"):
-            raise ValueError("arm must be 'left' or 'right'")
-        if update.get("arm_qpos") is None and update.get("gripper") is None:
-            raise ValueError("qpos update must set arm_qpos and/or gripper")
-        item: dict[str, Any] = {"arm": arm}
-        if update.get("arm_qpos") is not None:
-            arm_qpos = np.asarray(update["arm_qpos"], dtype=np.float64)
-            if arm_qpos.shape != (6,) or not np.isfinite(arm_qpos).all():
-                raise ValueError("arm_qpos must be finite and have shape (6,)")
-            item["arm_qpos"] = arm_qpos
-        if update.get("gripper") is not None:
-            gripper = float(update["gripper"])
-            if not np.isfinite(gripper):
-                raise ValueError("gripper must be finite")
-            item["gripper"] = gripper
-        normalized.append(item)
-    return normalized
-
-
-def step_qpos_updates(
-    env: Any,
-    updates: list[dict[str, Any]],
-    *,
-    check_cancelled: Callable[[], None] | None = None,
-    on_step: Callable[[Any, dict[str, Any]], None] | None = None,
-) -> dict[str, Any]:
-    """Compose and execute sequential 14-D qpos updates on a RoboTwin environment."""
-    if env.terminated or env.truncated:
-        raise RuntimeError("RoboTwin common episode is terminal; reset is required")
-    validated = validate_qpos_updates_request(updates)
-    executed = 0
-    episode_status: dict[str, Any] | None = None
-    for update in validated:
-        if check_cancelled is not None:
-            check_cancelled()
-        state = env.last_info["robot_state"]
-        qpos_target14 = np.asarray(state.get("qpos_target14"), dtype=np.float64)
-        if qpos_target14.shape != (14,) or not np.isfinite(qpos_target14).all():
-            raise ValueError(
-                "RoboTwin robot_state.qpos_target14 must be finite and have shape (14,)"
-            )
-        action = qpos_target14.copy()
-        offset = 0 if update["arm"] == "left" else 7
-        if "arm_qpos" in update:
-            action[offset : offset + 6] = update["arm_qpos"]
-        if "gripper" in update:
-            action[offset + 6] = update["gripper"]
-        obs, _, _, _, info = env.step(action, action_type="qpos")
-        if on_step is not None:
-            on_step(obs, info)
-        executed += int(info.get("executed_actions", 0))
-        episode_status = info["episode_status"]
-        if env.terminated or env.truncated:
-            break
-    if episode_status is None:
-        raise RuntimeError("RoboTwin qpos composition executed no updates")
-    return {
-        "action_type": "qpos",
-        "requested_actions": len(validated),
-        "executed_actions": executed,
-        "episode_status": episode_status,
-    }
-
-
 class RoboTwinPlannedAdapter:
     """Adapt a RoboTwin environment to ``PlannedMotionAdapter``."""
 
@@ -136,6 +63,8 @@ class RoboTwinPlannedAdapter:
         gripper: float | str | None,
     ) -> ExecutionFeedback:
         """Execute resampled joint waypoints via RoboTwin qpos updates."""
+        from robots.robotwin.primitives import step_qpos_updates
+
         updates = [
             {"arm": arm, "arm_qpos": waypoint, "gripper": gripper}
             for waypoint in waypoints

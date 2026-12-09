@@ -62,6 +62,10 @@ Use ``@tool(readonly=True)`` for readers such as ``view_env_state`` and
 ``@tool(exclude=("state",))`` and bind them with ``Tool.with_handler``.
 All online planners use the registered declarations.
 
+For closed-loop Cartesian servo or planned-waypoint ``move_to`` primitives,
+reuse ``components/tools/move_to/`` instead of writing a separate control loop
+(see :ref:`add-robot-move-to`).
+
 .. _add-primitive-model-based:
 
 Model-backed Tools

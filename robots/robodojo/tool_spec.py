@@ -16,125 +16,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 
 from components.tools.move_to import ExecutionFeedback, MoveToSpec, PlanResult, Pose
-
-
-def public_robodojo_status(status: dict[str, Any]) -> dict[str, Any]:
-    """Filter RoboDojo episode status to public budget counters and success flag."""
-    from components.sim.robodojo.access import public_episode_budget
-
-    result: dict[str, Any] = dict(public_episode_budget(status))
-    if "success" in status:
-        result["success"] = status["success"]
-    return result
-
-
-def execute_robodojo_updates(
-    env: Any,
-    updates: Sequence[Any],
-    *,
-    check_cancelled: Callable[[], None] | None = None,
-    step_fn: Callable[[Any], dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Execute sequential RoboDojo updates with cancellation, sync, and budget handling."""
-    from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
-    from rpent.tools.toolkit import ToolCancelled
-
-    executed = 0
-    status = env.get_status()
-    reason: str | None = None
-    error: str | None = None
-    uncertain = False
-    episode_ended = bool(env.episode_ended)
-    for update in updates:
-        if (
-            episode_ended
-            or status.get("success") is True
-            or status["step"] >= status["step_limit"]
-        ):
-            break
-        try:
-            if check_cancelled is not None:
-                check_cancelled()
-            if step_fn is not None:
-                result = step_fn(update)
-            else:
-                result = env.step_joint_update(**update)
-        except ToolCancelled as exc:
-            reason, error = "cancelled", str(exc)
-            env.pause_execution()
-            break
-        except ActionRejected as exc:
-            reason, error = "rejected", str(exc)
-            break
-        except ExecutionSyncError as exc:
-            if exc.feedback is not None:
-                executed += int(exc.feedback["executed_actions"])
-                status = exc.feedback["episode_status"]
-                episode_ended = bool(
-                    exc.feedback["terminated"] or exc.feedback["truncated"]
-                )
-            uncertain = exc.execution_uncertain
-            reason, error = (
-                ("execution_unknown" if uncertain else "synchronization_lost"),
-                str(exc),
-            )
-            break
-        except Exception as exc:
-            # A timed-out mutation may have executed remotely. Do not retry
-            # it or claim that only the acknowledged actions took place.
-            reason = "execution_unknown"
-            error = str(exc)
-            uncertain = True
-            break
-        count = int(result["executed_actions"])
-        executed += count
-        status = result["episode_status"]
-        episode_ended = bool(result["terminated"] or result["truncated"])
-        if episode_ended:
-            break
-        if count != 1:
-            reason, error = "runtime_failure", "Native action was not executed"
-            break
-    completed = (
-        executed == len(updates) and error is None and reason != "runtime_failure"
-    )
-    if reason is None:
-        reason = (
-            "native_success"
-            if status.get("success") is True
-            else "budget_exhausted"
-            if status["step"] >= status["step_limit"]
-            else "episode_end"
-            if episode_ended
-            else "completed"
-        )
-    return {
-        "success": error is None and reason != "runtime_failure",
-        "completed": completed,
-        "requested_steps": len(updates),
-        "executed_steps": executed,
-        "requested_actions": len(updates),
-        "executed_actions": executed,
-        "stop_reason": reason,
-        "episode_status": public_robodojo_status(status),
-        "episode_ended": bool(
-            episode_ended
-            or status.get("success") is True
-            or status["step"] >= status["step_limit"]
-        ),
-        **({"error": error, "execution_uncertain": uncertain} if error else {}),
-        **(
-            {"code": "tool_cancelled", "interrupted": True}
-            if reason == "cancelled"
-            else {}
-        ),
-    }
 
 
 class RoboDojoPlannedAdapter:
@@ -176,6 +63,8 @@ class RoboDojoPlannedAdapter:
         gripper: float | str | None,
     ) -> ExecutionFeedback:
         """Execute resampled joint waypoints via RoboDojo joint updates."""
+        from robots.robodojo.primitives import execute_robodojo_updates
+
         self._cancel_handled = False
         updates = [
             {"arm": arm, "arm_qpos": waypoint.tolist(), "gripper": gripper}

@@ -25,19 +25,6 @@ from components.tools.move_to import MoveToSpec
 from components.tools.move_to.orientation import quat_to_rotmat, to_wxyz
 
 
-def resolve_robocasa_gripper(
-    env: Any, gripper: float | str | None, target_q: float
-) -> float:
-    """Return the PandaOmron gripper command, servoing to ``target_q`` for ``'hold'``."""
-    if isinstance(gripper, str) or gripper is None:
-        cur = float(env.gripper_qpos[0])
-        return float(np.clip(60.0 * (cur - target_q), -1.0, 1.0))
-    grip_val = float(gripper)
-    if not np.isfinite(grip_val):
-        raise ValueError(f"gripper must be finite, got {gripper!r}")
-    return float(np.clip(grip_val, -1.0, 1.0))
-
-
 class RoboCasaServoAdapter:
     """Adapt a RoboCasa environment to ``ServoMotionAdapter``."""
 
@@ -96,6 +83,8 @@ class RoboCasaServoAdapter:
         action = np.zeros(12, dtype=np.float64)
         action[11] = -1.0
         action[0:3] = raw_arm / peak if peak > 1.0 else raw_arm
+        from robots.robocasa.primitives import resolve_robocasa_gripper
+
         action[6] = resolve_robocasa_gripper(
             self._env, gripper, self._resolve_target_q()
         )

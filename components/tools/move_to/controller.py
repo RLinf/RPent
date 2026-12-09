@@ -146,17 +146,18 @@ def _run_servo(
         cur = np.asarray(adapter.get_position(), dtype=np.float64)
         diff = target - cur
         dist = float(np.linalg.norm(diff))
-        iterations += 1
         if control_yaw:
             yaw_err = read_yaw_error()
             if yaw_err is None:
-                return degenerate_outcome(steps_used, iterations)
+                return degenerate_outcome(steps_used, iterations + 1)
         else:
             yaw_err = 0.0
         if dist < pos_tol and abs(yaw_err) < yaw_tol:
+            iterations += 1
             break
         if adapter.is_done():
             break
+        iterations += 1
         if spec.step_norm == "l2":
             step_dxyz = diff if dist <= step_clip else (diff / dist) * step_clip
         else:
