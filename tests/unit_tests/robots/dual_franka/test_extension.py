@@ -182,3 +182,18 @@ def test_runtime_ignores_sam3_when_only_env_and_vla_are_requested(
     assert "sam3" not in spawned
     assert "sam3" not in waited
     assert "sam3_client" not in runtime_kwargs
+
+
+def test_dual_franka_task_two_allows_direct_control_without_a_model(monkeypatch):
+    from robots.dual_franka import robot_spec as dual_franka
+    from rpent.cli.main import _build_argparser
+
+    monkeypatch.setattr(dual_franka, "validate_calibration_sources", lambda: None)
+    spec = get_robot_spec()
+    parser = _build_argparser()
+    spec.add_cli_args(parser, use_dashboard=False)
+    args = parser.parse_args(
+        ["--robot", "dual_franka", "--task-id", "2", "--policy-mode", "code", "--no-am"]
+    )
+    config = spec.parse_config(args)
+    assert config.task_desc["task_id"] == 2

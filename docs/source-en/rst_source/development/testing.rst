@@ -2,16 +2,22 @@ Testing and CI
 ==============
 
 RPent separates verification into static checks, offline CPU unit tests, and
-end-to-end or heavy-dependency suites. Static checks and CPU unit tests run
-offline on any development machine; end-to-end and heavy-dependency suites
-require their external dependencies or a dedicated NVIDIA GPU host with EGL
-and target assets.
+end-to-end or heavy-dependency suites. Static checks run offline on any
+development machine, offline CPU unit tests run on Linux without a GPU (with
+single-robot subsets also running without ``nono``), and end-to-end or
+heavy-dependency suites require their external dependencies or a dedicated
+NVIDIA GPU host with EGL and target assets.
 
 Run Tests Locally
 -----------------
 
 Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set up the :ref:`PyRUA sandbox <pyrua-sandbox>` before running the full
+offline suite; PyRUA unit tests require Linux with ``nono`` and fail if
+``nono`` is missing. Single-robot offline subsets (such as
+``tests/unit_tests/robots/<name>``) run without ``nono``.
 
 Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
 

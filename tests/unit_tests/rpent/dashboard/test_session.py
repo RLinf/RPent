@@ -410,3 +410,119 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         )
     else:
         assert state.warnings == []
+
+
+def test_dashboard_task_rejects_exploration_in_code_policy_mode(tmp_path: Path) -> None:
+    from rpent.cli import dashboard as dashboard_cli
+
+    def parse_config(args: Any) -> RunConfig:
+        raise AssertionError("code exploration must be rejected before setup")
+
+    robot_spec = SimpleNamespace(
+        name="custom_exploration_env",
+        supports_exploration=True,
+        is_real_robot=False,
+        parse_config=parse_config,
+    )
+    args = SimpleNamespace(policy_mode="code", explore=False)
+    claimed = ClaimedTask(
+        number=1, request={"explore": True}, output_dir=tmp_path / "task"
+    )
+
+    with pytest.raises(ValueError, match="cannot be used with --explore"):
+        dashboard_cli._run_dashboard_task(
+            args=args,
+            robot_spec=robot_spec,
+            state=SimpleNamespace(),
+            claimed=claimed,
+            shared_runtime_kwargs={},
+            unique_components=set(),
+            session_root=tmp_path / "session",
+        )
+
+
+def test_dashboard_task_executes_python_and_records_finish(tmp_path, monkeypatch):
+    from rpent.cli import dashboard as dashboard_cli
+    from rpent.cli.main import _build_argparser
+    from rpent.dashboard.state import DashboardState
+    from rpent.robots import RobotSpec
+    from rpent.session import EnvState
+    from rpent.tools import Toolkit, ToolResult, tool
+
+    claimed = _claimed_task(tmp_path)
+    state = DashboardState(
+        output_dir=tmp_path,
+        dashboard_spec={
+            "task": {
+                "command": "/rpent-test",
+                "usage": "/rpent-test",
+                "fields": (),
+                "display": "Test task",
+                "output_slug": "test",
+            },
+            "runtime_components": (),
+            "primitives": (),
+        },
+    )
+
+    class RobotToolkit(Toolkit):
+        def solved(self) -> bool:
+            return False
+
+    robot = RobotToolkit(
+        dashboard_events=state,
+        state=EnvState(claimed.output_dir),
+        memory=None,
+    )
+
+    @tool(readonly=True)
+    def read_sensor() -> ToolResult:
+        """Read the test sensor."""
+        return ToolResult(data={"value": 42})
+
+    robot.add_tool(read_sensor)
+    config = RunConfig("code", claimed.output_dir, {}, {})
+    spec = RobotSpec(
+        name="testrobot",
+        prompts=PromptBundle(system=lambda _: "System", user=lambda _: "Task"),
+        add_cli_args=lambda *_: None,
+        parse_config=lambda _: config,
+        init_runtime=lambda *_: ([], {}),
+        finalize_run=lambda _: None,
+    )
+    args = _build_argparser().parse_args(["--dashboard", "--policy-mode", "code"])
+    args.robot_name = spec.name
+
+    def solve(*, system_prompt, toolkit, **kwargs):
+        assert "robo.read_sensor(" in system_prompt
+        result = toolkit.execute_tool(
+            "python", {"code": 'print(robo.read_sensor()["value"])'}
+        )
+        assert result.data["stdout"] == "42\n"
+        finish = toolkit.execute_tool(
+            "python", {"code": 'robo.finish(status="success", summary="done")'}
+        )
+        assert not finish.is_error
+        return PlannerResult(finish_result=finish.data, messages=[], stats={})
+
+    monkeypatch.setattr(dashboard_cli, "get_toolkit", lambda *a, **kw: robot)
+    monkeypatch.setattr(
+        dashboard_cli, "build_planner", lambda *a, **kw: SimpleNamespace(solve=solve)
+    )
+
+    assert (
+        dashboard_cli._run_dashboard_task(
+            args=args,
+            robot_spec=spec,
+            state=state,
+            claimed=claimed,
+            shared_runtime_kwargs={},
+            unique_components=set(),
+            session_root=tmp_path,
+        )
+        is None
+    )
+    transcript = json.loads((claimed.output_dir / "transcript_code.json").read_text())
+    assert transcript["finish"]["status"] == "success"
+    assert transcript["environment_success"] is False
+    assert not state.operator_snapshot()["active"]
