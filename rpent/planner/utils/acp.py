@@ -39,6 +39,7 @@ from rpent.planner.base import REASONING_EFFORTS, Planner, PlannerResult
 from rpent.planner.utils.agent_runtime import AgentArtifacts, short_json
 from rpent.planner.utils.agent_session import run_agent
 from rpent.planner.utils.sdk import int_field, jsonable
+from rpent.tools.base import finish_payload
 from rpent.tools.toolkit import Toolkit
 
 # ---------------------------------------------------------------------------
@@ -529,12 +530,9 @@ class AcpRecorder:
         if event_type == "rpent_tool":
             name, arguments, output = event["name"], event["args"], event["result"]
             self.tool_calls += 1
-            if (
-                name == "finish"
-                and not event["is_error"]
-                and output.get("_finish") is True
-            ):
-                self.finish_result = self.finish_result or dict(output)
+            verdict = finish_payload(name, output, is_error=event["is_error"])
+            if verdict is not None:
+                self.finish_result = self.finish_result or verdict
             result = {
                 "status": "error" if event["is_error"] else "success",
                 "output": output,

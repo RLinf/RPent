@@ -72,6 +72,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import Model, ModelRequestContext
+from pydantic_ai.result import FinalResult
 from pydantic_ai.run import AgentRun, AgentRunResult
 from pydantic_ai_harness.compaction import (
     DEFAULT_CONTEXT_WINDOW,
@@ -87,6 +88,7 @@ from pydantic_ai_harness.compaction import (
     drain_summary_events,
     resolve_context_window,
 )
+from pydantic_graph import End
 
 from rpent.dashboard.events import DashboardEventSink, TranscriptEvent, UsageEvent
 from rpent.dashboard.interaction import DashboardInteractionPort, DashboardMessage
@@ -106,6 +108,7 @@ from rpent.prompt.api import (
 )
 from rpent.session.env_capture import current_tool_call
 from rpent.session.planner_capture import CapturingModel, sdk_payload
+from rpent.tools.base import finish_payload
 from rpent.tools.toolkit import Toolkit, ToolLimitExceeded, ToolResult
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
@@ -543,12 +546,13 @@ class _HarnessToolkit(FunctionToolset):
                 ) -> dict[str, Any]:
                     with self.capture.tool(ctx) if self.capture else nullcontext():
                         result = await self.execute("finish", arguments, ctx)
-                        if not result.data.get("_finish"):
+                        verdict = finish_payload("finish", result.data)
+                        if verdict is None:
                             raise ModelRetry(self._text(result))
-                        self.finish_result = result.to_dict()
+                        self.finish_result = verdict
                         if self.capture is not None:
-                            self.capture.feedback(ctx, "json", self.finish_result)
-                        return self.finish_result
+                            self.capture.feedback(ctx, "json", verdict)
+                        return verdict
 
                 self.output_types.append(
                     ToolOutput(
@@ -677,6 +681,8 @@ class _HarnessToolkit(FunctionToolset):
         """Return native multimodal content for an ordinary tool."""
         with self.capture.tool(ctx) if self.capture else nullcontext():
             result = await self.execute(name, arguments, ctx)
+            if verdict := finish_payload(name, result.data):
+                self.finish_result = self.finish_result or verdict
             content: list[str | BinaryContent] = [result.to_text()]
             for image in result.images:
                 content.append(
@@ -861,6 +867,11 @@ class _Session(AbstractCapability):
             )
         if isinstance(node, (ModelRequestNode, CallToolsNode)):
             self.emit_usage(self.usage + ctx.usage)
+        if (
+            isinstance(result, ModelRequestNode)
+            and self.toolkit.finish_result is not None
+        ):
+            return End(FinalResult(self.toolkit.finish_result))
         return result
 
     @on_event(EnqueuedMessagesEvent)

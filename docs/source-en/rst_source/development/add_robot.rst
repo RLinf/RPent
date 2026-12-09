@@ -11,8 +11,8 @@ Integration Guidelines
 - **Reuse RPent abstractions.** Prefer existing Env, VLA, runtime, and memory
   components such as ``BaseEnvClient``, ``BaseEnvFacade``,
   ``BaseVLAClient``, ``BaseVLAFacade``, and ``MemoryManager``.
-- **Prefer RLinf Env or VLA implementations.** If RLinf already supports the
-  required Env or VLA, keep RPent as a thin adapter where possible.
+- **Prefer RLinf Env, VLA, or WAM implementations.** If RLinf already supports
+  the required component, keep RPent as a thin adapter where possible.
 - **Stay consistent with existing robot integrations where possible.**
   Follow the existing ``RobotSpec``, Prompt, Toolkit, and runtime patterns
   instead of introducing a new shared mechanism for one robot.
@@ -60,6 +60,7 @@ that tells ``rpent-install`` how to install it. For a new robot named
        robot_spec.py           # RobotSpec, factories, Dashboard spec, runtime hooks
        env_client.py           # MyEnvClient — agent-side RPC stub (§1)
        prompt_bundle.py        # system_prompt()/user_prompt() factories (§2)
+       prompts/                # robot-specific prompt supplements (§2)
        toolkit.py              # MyRobotToolkit + primitives + tool definitions (§3)
 
    components/sim/mysim/       # shared simulator component (when adding a simulator)
@@ -179,12 +180,15 @@ and calls these two functions:
        config: RunConfig,
    ):
        from robots.myrobot.toolkit import MyRobotToolkit
+       memory = None
+       if config.use_memory:
+           memory = MemoryManager(
+               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
+           )
        return MyRobotToolkit(
            runtime_kwargs=runtime_kwargs,
            dashboard_events=dashboard_events,
-           memory=MemoryManager(
-               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
-           ),
+           memory=memory,
        )
 
    def _add_cli_args(parser, use_dashboard) -> None:
@@ -330,43 +334,131 @@ teardown.
 2. ``prompt_bundle.py``
 -----------------------
 
-Define two prompt factories, ``system_prompt()`` and ``user_prompt()``, and
-build a ``PromptBundle(system=system_prompt, user=user_prompt)`` in the
-robot's ``robot_spec.py`` (see the entry point above). Each factory returns an ordered
-``dict[str, PromptNode]`` of titled sections; ``PromptBundle.render`` assembles
-and fills them. One prompt serves every planner (API loop, Claude Code, Codex):
-refer to tools by their bare names (``move_to``, ...) and note once that the
-Claude Code and Codex SDKs show them as ``mcp__rpent__<name>``. Do not
-maintain separate prompt copies for CLI and API planners.
+This module builds the system and user prompts for each run mode and planner.
+Define ``system_prompt(variables)`` and ``user_prompt(variables)`` here, and
+register them with ``PromptBundle(system=system_prompt, user=user_prompt)`` in
+``robot_spec.py`` (see the entry point above). Every planner (API loop, Claude
+Code, Codex) shares one prompt: refer to tools by their bare names
+(``move_to``, ``view_env_state``) instead of maintaining separate CLI and API
+copies.
+
+For manipulation robots that use layered memory and observation-driven action
+loops, reuse the shared workflow in ``rpent/prompt/``: call
+``rpent/prompt/evaluate.py`` for evaluation, ``rpent/prompt/explore.py`` for
+exploration, and ``user_prompt`` from ``rpent/prompt/workflow.py`` for the user
+prompt (see ``robots/libero/``, ``robots/robocasa/``, and ``robots/robotwin/``).
+Omitting a section keyword argument keeps the shared default, passing a
+robot-specific ``PromptNode`` (a string, ``BulletList``, or ``Numbered``)
+appends it after the shared text, and passing ``None`` omits that section. The
+illustrative sketch below assumes the ``robots/<robot>/prompts/`` split
+described in the module-layout dropdown:
 
 .. code-block:: python
 
    # robots/myrobot/prompt_bundle.py
-   from robots.myrobot.prompts import system as system_parts
+   from collections.abc import Mapping
+
+   from robots.myrobot.prompts import evaluate as evaluate_parts
+   from robots.myrobot.prompts import explore as explore_parts
    from robots.myrobot.prompts import user as user_parts
+   from rpent.prompt import evaluate, explore, workflow
    from rpent.prompt.utils import PromptNode
 
-   def system_prompt() -> PromptNode:
-       return {
-           "INTRO": system_parts.PREAMBLE,
-           "GOAL": system_parts.GOAL,
-           "RULES": system_parts.RULES,
-           "WORKFLOW": system_parts.WORKFLOW,
-           "ENVIRONMENT": system_parts.ENVIRONMENT,
-           "OUTPUT": system_parts.OUTPUT,
-       }
+   def system_prompt(
+       variables: Mapping[str, object] | None = None,
+   ) -> dict[str, str]:
+       """Return the system prompt sections for the selected backend and run mode."""
+       variables = variables or {}
+       exploring = variables.get("mode") == "explore"
+       mode_workflow = explore if exploring else evaluate
+       backend = str(variables.get("policy_backend") or "default")
+       action = evaluate_parts.action_section(backend)
+       return mode_workflow.system_prompt(
+           role=evaluate_parts.ROLE,
+           perception=evaluate_parts.PERCEPTION,
+           action=action,
+           recovery=explore_parts.RECOVERY if exploring else evaluate_parts.RECOVERY,
+           success=explore_parts.SUCCESS if exploring else evaluate_parts.SUCCESS,
+       )
 
-   def user_prompt() -> PromptNode:
-       return {
-           "TASK": user_parts.TASK,
-           "BEGIN": user_parts.BEGIN,
-       }
+   def user_prompt(
+       variables: Mapping[str, object] | None = None,
+   ) -> dict[str, PromptNode]:
+       """Return the user prompt sections for the selected run mode."""
+       exploring = (variables or {}).get("mode") == "explore"
+       begin = explore_parts.BEGIN if exploring else user_parts.BEGIN
+       return workflow.user_prompt(user_parts.TASK, begin)
 
-Keep the prompt content under the robot package, for example in
-``robots/myrobot/prompts/system.py`` and ``user.py``. Section bodies are plain
-strings (or ``BulletList`` / ``Numbered``) with ``{{suite}}`` / ``{{task}}`` /
-``{{seed}}`` / ``{{output_dir}}`` / ``{{recipe_tag}}`` placeholders filled at
-render time.
+``PromptBundle.render`` passes merged render variables
+(``Mapping[str, object] | None``) to each factory, assembles the returned
+``dict[str, PromptNode]`` sections, and fills ``{{placeholder}}`` fields.
+Variables merge in three steps (later keys override earlier ones):
+
+- ``RunConfig.prompt_vars`` from ``parse_config``: robot-defined fields such as
+  ``mode`` (``"eval"`` or ``"explore"``), ``policy_backend``, ``task_name``,
+  ``seed``, ``memory_dir``, and ``recipe_tag``. In exploration mode, seed
+  initial ``session_number`` and ``session_max`` values here if templates
+  reference them: the CLI only injects updated values on continuation sessions
+  (``session_number > 1``), whereas the Dashboard injects them on every
+  ``system`` render.
+- Runner-injected fields: ``output_dir`` before rendering, plus the exploration
+  ``session_number`` and ``session_max`` updates above.
+- ``prepare_prompt_vars`` overrides returned by the robot's hook, if any.
+
+Undefined placeholders raise ``KeyError`` instead of rendering an empty string.
+
+.. dropdown:: Shared Workflow Sections and Keyword Arguments
+
+   ``rpent/prompt/workflow.py`` defines seven sections in order, each paired
+   with one keyword argument on ``system_prompt(...)``:
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 28 24 48
+
+      * - Section
+        - Keyword argument
+        - Purpose
+      * - ``ROLE AND TASK``
+        - ``role``
+        - Identify the goal and the evidence needed to establish success.
+      * - ``RUNTIME AND SAFETY``
+        - ``runtime``
+        - Restrict control to registered tools and authorized data.
+      * - ``INITIALIZATION AND MEMORY``
+        - ``initialization``
+        - Specify startup checks and memory read order.
+      * - ``PERCEPTION AND LOCALIZATION``
+        - ``perception``
+        - Explain how to identify and localize targets.
+      * - ``ACTION AND VERIFICATION``
+        - ``action``
+        - Choose an action and verify its physical effect.
+      * - ``RECOVERY AND BUDGET``
+        - ``recovery``
+        - Decide when to correct, retry, or stop within the remaining budget.
+      * - ``SUCCESS AND REPORTING``
+        - ``success``
+        - Check the environment verdict and record the outcome.
+
+.. dropdown:: Module Layout and Custom Section Dictionaries
+
+   Split robot-specific prompt text under ``robots/<robot>/prompts/`` by
+   responsibility:
+
+   - ``evaluate.py``: robot-specific role (``ROLE``), perception, action,
+     recovery, and evaluation close-out rules (plus per-backend action helpers
+     when the robot supports multiple action models).
+   - ``explore.py``: exploration recovery (``RECOVERY``), close-out
+     (``SUCCESS``), startup instructions (``BEGIN``), pre-reset handoff notes,
+     and arguments passed to ``proposal_frontmatter`` for memory proposals.
+   - ``user.py``: per-run ``TASK`` metadata and evaluation ``BEGIN`` startup
+     instructions.
+
+   If a robot does not fit ``rpent/prompt/workflow.py`` (for example, a compact
+   WAM prompt or a non-manipulation task), return a custom
+   ``dict[str, PromptNode]`` directly; custom trees can compose lists with
+   ``BulletList`` and ``Numbered`` from ``rpent.prompt.utils``.
 
 .. _add-robot-toolkit:
 
@@ -402,10 +494,10 @@ filenames rather than maintaining a parallel observation index.
 
 **Toolkit class** — subclass ``rpent.tools.toolkit.Toolkit``:
 
-- forward the required ``memory`` (a :class:`~rpent.memory.MemoryManager`) and ``state`` to
-  ``super().__init__(...)``. Configure ``memory_access`` and
-  ``inbox_cell_tag`` on the ``MemoryManager``; eval uses read-only access by
-  default.
+- Pass ``memory`` (``MemoryManager | None``) and ``state`` to
+  ``super().__init__(...)``. Construct the manager when ``config.use_memory``
+  is true. Configure ``memory_access`` and ``inbox_cell_tag`` on the manager.
+  Eval uses read-only memory by default.
 - build the primitives in ``__init__`` through a custom initialization
   helper (named ``init_primitives`` in LIBERO; it calls
   ``EnvState.reset()``, constructs the primitives, and dumps step 0),
@@ -431,12 +523,15 @@ restrict a server to specific tools or force ``sync_with_robot=True``, call
 .. code-block:: python
 
    def get_toolkit(*, runtime_kwargs, dashboard_events, config):
+       memory = None
+       if config.use_memory:
+           memory = MemoryManager(
+               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
+           )
        toolkit = MyRobotToolkit(
            runtime_kwargs=runtime_kwargs,
            dashboard_events=dashboard_events,
-           memory=MemoryManager(
-               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
-           ),
+           memory=memory,
        )
        if any(server.name == "dock" for server in config.mcp_servers):
            toolkit.add_mcp_tools(
@@ -600,6 +695,48 @@ and operator decisions, see :doc:`../simulators/libero`.
 Register the callback as ``RobotSpec(..., finalize_run=_finalize_run)``. Keep
 benchmark manifests, robot-specific runtime fields, and aggregation logic in
 the robot package.
+
+Add PyRUA Support (Optional)
+----------------------------
+
+The robot's existing tools work with ``--policy-mode code``. Set
+``PromptBundle.code_system`` to give the planner robot-specific instructions
+in PyRUA Mode.
+
+Separately, add support for ``--no-am`` if the robot can execute control
+commands and return observations without an action model.
+
+1. Set ``RobotSpec.supports_no_am=True``.
+2. Use ``rpent.components.models.backends.select_optional_am`` to resolve
+   the model configuration. Add ``"role": "action_model"`` to the model entry in
+   ``runtime_components`` in ``resolve_dashboard``. In the runtime hook, call
+   ``rpent.robots.runtime.select_runtime_components`` to select services.
+3. When constructing the robot's ``Toolkit`` (via ``super().__init__``), pass
+   ``action_model_available`` to indicate whether the run connected to an action
+   model. Mark tools that require the model with ``@tool(requires_action_model=True)``
+   so ``Toolkit`` hides them automatically when no action model is connected.
+
+.. code-block:: python
+
+   # robot_spec.py
+   def resolve_runtime(args, dashboard_spec):
+       am_config = select_optional_am(args, "myrobot")
+       selected = select_runtime_components(args, dashboard_spec["runtime_components"])
+       ...
+
+   # toolkit.py
+   class MyRobotToolkit(Toolkit):
+       def __init__(self, ..., am_client=None):
+           super().__init__(..., action_model_available=am_client is not None)
+
+       @tool(requires_action_model=True)
+       def vla_act(self, instruction: str) -> ToolResult:
+           ...
+
+Follow :doc:`../guides/pyrua` to run with ``--policy-mode code --no-am``.
+Verify that RPent skips model startup and that native controls and
+observations work. See ``robots/libero/robot_spec.py``,
+``robots/libero/toolkit.py``, and ``robots/robodojo/robot_spec.py`` for examples.
 
 .. _add-robot-testing:
 
