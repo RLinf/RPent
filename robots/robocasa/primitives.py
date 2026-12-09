@@ -59,7 +59,6 @@ class RoboCasaPrimitives:
         )
         os.makedirs(workdir, exist_ok=True)
         self.env.reset()
-        self._pos_jac = None  # 3x3 action(arm xyz) -> world dpos
         self._fwd_offset = None  # world_forward_heading = base_yaw + offset
         self._cam_meta_cache = {}
         self._rldx = RLDXSkill(
@@ -135,12 +134,9 @@ class RoboCasaPrimitives:
         during a +1 carry). Servoing to the grasped width holds the object without crushing
         it and without letting it drift open. A numeric gripper (+1 close / -1 open) is an
         EXPLICIT override and passes through unchanged."""
-        if isinstance(gripper, str) or gripper is None:
-            cur = float(self.env.gripper_qpos[0])
-            return float(
-                np.clip(60.0 * (cur - target_q), -1.0, 1.0)
-            )  # +a[6] closes (qpos↓)
-        return self._hold_gripper_val(gripper)
+        from robots.robocasa.tool_spec import resolve_robocasa_gripper
+
+        return resolve_robocasa_gripper(self.env, gripper, target_q)
 
     def _step_arm(self, dpos=(0, 0, 0), drot=(0, 0, 0), gripper=-1.0, n=1):
         a = self._zero(base_mode=-1.0)
@@ -155,27 +151,12 @@ class RoboCasaPrimitives:
                 self.record_frame()
         return self.env.eef_pos
 
-    # ---- Phase 2: online jacobian + move_to ----
-    def _calibrate_pos_jacobian(self, gripper=-1.0):
-        """Probe 3 unit arm-xyz actions, measure world dpos -> 3x3 jacobian J s.t.
-        world_dpos ~= J @ action_xyz. move_to inverts J to map desired world delta."""
-        cols = []
-        for axis in range(3):
-            p0 = self.env.eef_pos.copy()
-            a = self._zero()
-            a[axis] = 0.4
-            a[6] = gripper
-            for _ in range(3):
-                if self._check_cancelled is not None:
-                    self._check_cancelled()
-                self.env.step(a)
-                if self._recording:
-                    self.record_frame()
-            d = (self.env.eef_pos - p0) / (0.4 * 3)  # world dpos per unit action
-            cols.append(d)
-            # settle back is not needed (closed-loop re-reads); keep going
-        self._pos_jac = np.stack(cols, axis=1)  # 3x3: world_dpos = J @ a_xyz
-        return self._pos_jac
+    # ---- Phase 2: move_to ----
+    def _step_and_record(self, action: np.ndarray) -> None:
+        """Step the RoboCasa environment and capture a frame when recording."""
+        self.env.step(action)
+        if self._recording:
+            self.record_frame()
 
     @tool
     def move_to(
@@ -195,44 +176,36 @@ class RoboCasaPrimitives:
             max_steps: Step budget (default 200)
             tol: Position tolerance, m (default 0.012)
         """
+        from components.tools.move_to import MoveRequest, run_move_to
+        from robots.robocasa.tool_spec import ROBOCASA_MOVE_TO_SPEC
+
         self._vla_desync = True
-        target = np.asarray(xyz, dtype=np.float64)
-        target_q = float(self.env.gripper_qpos[0])  # finger width to hold
-        if self._pos_jac is None:
-            self._calibrate_pos_jacobian(gripper=self._resolve_grip(gripper, target_q))
-        Jinv = np.linalg.pinv(self._pos_jac)
-        for i in range(max_steps):
-            cur = self.env.eef_pos
-            err = target - cur
-            dist = float(np.linalg.norm(err))
-            if dist < tol:
-                return ToolResult(
-                    data={
-                        "ok": True,
-                        "steps": i,
-                        "final_dist": dist,
-                        "eef": cur.tolist(),
-                        "gripper_qpos": round(float(self.env.gripper_qpos[0]), 4),
-                    }
-                )
-            step_world = err if dist <= step_clip else err / dist * step_clip
-            a_xyz = np.clip(Jinv @ step_world, -1, 1)
-            a = self._zero()
-            a[0:3] = a_xyz
-            a[6] = self._resolve_grip(gripper, target_q)
-            if self._check_cancelled is not None:
-                self._check_cancelled()
-            self.env.step(a)
-            if self._recording:
-                self.record_frame()
-        cur = self.env.eef_pos
+        adapter = ROBOCASA_MOVE_TO_SPEC.bind_adapter(
+            env=self.env,
+            check_cancelled=self._check_cancelled,
+            step_env=self._step_and_record,
+        )
+        outcome = run_move_to(
+            ROBOCASA_MOVE_TO_SPEC,
+            adapter,
+            MoveRequest(
+                xyz=xyz,
+                gripper=gripper,
+                pos_tol_m=tol,
+                step_clip_m=step_clip,
+                max_steps=max_steps,
+            ),
+        )
+        assert outcome.final_xyz is not None and outcome.position_error_m is not None
         return ToolResult(
             data={
-                "ok": False,
-                "steps": max_steps,
-                "final_dist": float(np.linalg.norm(target - cur)),
-                "eef": cur.tolist(),
-                "gripper_qpos": round(float(self.env.gripper_qpos[0]), 4),
+                "ok": outcome.reached,
+                "reached": outcome.reached,
+                "move_status": outcome.status,
+                "steps": outcome.steps_used,
+                "final_dist": outcome.position_error_m,
+                "eef": outcome.final_xyz,
+                "gripper_qpos": outcome.diagnostics["gripper_qpos"],
             }
         )
 
@@ -453,7 +426,6 @@ class RoboCasaPrimitives:
             to = target - bp[:2]
             dist = float(np.linalg.norm(to))
             if dist < tol:
-                self._pos_jac = None  # base moved -> recalibrate arm
                 moved = float(np.linalg.norm(bp[:2] - start))
                 return ToolResult(
                     data={
@@ -481,7 +453,6 @@ class RoboCasaPrimitives:
             if self._recording:
                 self.record_frame()
         bp, _ = self._base_pose()
-        self._pos_jac = None
         moved = float(np.linalg.norm(bp[:2] - start))
         # stuck = ran out of steps having barely moved (rammed a fixture, no path-planning)
         return ToolResult(
@@ -630,7 +601,6 @@ class RoboCasaPrimitives:
         # object placement sampled; arm/base calibration is invalidated.
         self._vla_desync = True
         self.env.reset()
-        self._pos_jac = None
         self._fwd_offset = None
         self._rldx.reset_session()
         return ToolResult(

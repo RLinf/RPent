@@ -1,0 +1,132 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""RoboCasa declarative tool specs and ``move_to`` runtime adapter."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+
+from components.tools.move_to import MoveToSpec
+from components.tools.move_to.orientation import quat_to_rotmat, to_wxyz
+
+
+def resolve_robocasa_gripper(
+    env: Any, gripper: float | str | None, target_q: float
+) -> float:
+    """Return the PandaOmron gripper command, servoing to ``target_q`` for ``'hold'``."""
+    if isinstance(gripper, str) or gripper is None:
+        cur = float(env.gripper_qpos[0])
+        return float(np.clip(60.0 * (cur - target_q), -1.0, 1.0))
+    grip_val = float(gripper)
+    if not np.isfinite(grip_val):
+        raise ValueError(f"gripper must be finite, got {gripper!r}")
+    return float(np.clip(grip_val, -1.0, 1.0))
+
+
+class RoboCasaServoAdapter:
+    """Adapt a RoboCasa environment to ``ServoMotionAdapter``."""
+
+    def __init__(
+        self,
+        *,
+        env: Any,
+        check_cancelled: Callable[[], None] | None = None,
+        step_env: Callable[[np.ndarray], None] | None = None,
+    ) -> None:
+        """Bind a RoboCasa environment and optional primitive hooks."""
+        self._env = env
+        self._check_cancelled = check_cancelled
+        self._step_env = step_env
+        self._target_q: float | None = None
+
+    def _resolve_target_q(self) -> float:
+        """Return the hold-width target for the current move, initializing lazily."""
+        if self._target_q is None:
+            self._target_q = float(self._env.gripper_qpos[0])
+        return self._target_q
+
+    def prepare(self, *, gripper: float | str | None) -> None:
+        """Snapshot the carry-safe gripper opening before servo step 0."""
+        del gripper
+        self._target_q = float(self._env.gripper_qpos[0])
+
+    def get_position(self) -> np.ndarray:
+        """Return the current world-frame end-effector position ``[x, y, z]``."""
+        return np.asarray(self._env.eef_pos, dtype=np.float64)
+
+    def get_orientation(self) -> np.ndarray:
+        """Return the current end-effector quaternion in robosuite ``xyzw`` order."""
+        return np.asarray(self._env.eef_quat, dtype=np.float64)
+
+    def is_done(self) -> bool:
+        """RoboCasa runs with ``ignore_done=True``; servoing runs to arrival or budget."""
+        return False
+
+    def step_towards(
+        self,
+        step_dxyz: np.ndarray,
+        *,
+        step_dyaw: float | None,
+        action_scale: float,
+        yaw_action_scale: float,
+        gripper: float | str | None,
+    ) -> None:
+        """Transform a world-frame delta into PandaOmron's base frame and step OSC_POSE."""
+        del step_dyaw, yaw_action_scale
+        # PandaOmron right-arm OSC_POSE runs in input_ref_frame="base" whose site
+        # orientation matches robot0_base_quat (robosuite xyzw) with identity offset.
+        base_rot = quat_to_rotmat(to_wxyz(self._env.base_quat, "xyzw"))
+        raw_arm = (base_rot.T @ step_dxyz) / action_scale
+        peak = float(np.max(np.abs(raw_arm)))
+        action = np.zeros(12, dtype=np.float64)
+        action[11] = -1.0
+        action[0:3] = raw_arm / peak if peak > 1.0 else raw_arm
+        action[6] = resolve_robocasa_gripper(
+            self._env, gripper, self._resolve_target_q()
+        )
+        if self._step_env is not None:
+            self._step_env(action)
+        else:
+            self._env.step(action)
+
+    def check_cancelled(self) -> None:
+        """Check the owning tool cancellation boundary."""
+        if self._check_cancelled is not None:
+            self._check_cancelled()
+
+    def diagnostics(self) -> dict[str, Any]:
+        """Expose current gripper finger width for tool results."""
+        return {"gripper_qpos": round(float(self._env.gripper_qpos[0]), 4)}
+
+
+ROBOCASA_MOVE_TO_SPEC = MoveToSpec(
+    mode="servo",
+    arms=(),
+    frame_id="world",
+    quat_order="xyzw",
+    orientation_mode="none",
+    pos_tol_m=0.012,
+    rot_tol_rad=0.02,
+    max_steps=200,
+    step_clip_m=0.02,
+    step_norm="l2",
+    # Effective single-step displacement per unit action for PandaOmron OSC_POSE
+    # in achieved-goal mode (kp=150, damping_ratio=1, 20 Hz, output_max=0.05 -> ~0.0153 m).
+    action_scale=0.015,
+    bind_adapter=RoboCasaServoAdapter,
+)
