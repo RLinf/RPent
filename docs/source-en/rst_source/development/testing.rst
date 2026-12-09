@@ -176,17 +176,17 @@ Reference Details
    coverage in the test logs. **Simulator CI** validates installation and GPU
    suites under the following rules:
 
-   - **Trigger and gate**: Target selection runs first (using the base branch's
-     ``tests/tooling/ci_targets.py`` on PRs). PRs with no affected install or GPU
-     eval targets (such as documentation-only or unit-test-only changes) skip the
-     draft, ``run-ci``, and approval gates and pass automatically. When GPU targets
-     are affected, pushes to ``main`` run directly; PRs must be marked ready for
-     review and carry the ``run-ci`` label. Same-repository PRs and fork PRs from
-     repository collaborators rerun automatically on subsequent pushes once
-     ``run-ci`` is applied. External contributor fork PRs run immediately when
-     ``run-ci`` is applied, and subsequent updates pause at the
-     ``gpu-ci-approval`` GitHub Environment for one-click maintainer approval
-     without removing and re-adding ``run-ci``.
+   - **Trigger and approval**: Simulator CI first checks the changed files to
+     decide which install and GPU eval jobs to run (using the base branch's
+     ``tests/tooling/ci_targets.py`` on PRs). If a PR does not affect any
+     install or GPU eval job (for example, docs-only or unit-test-only
+     changes), it passes without ``run-ci``. Otherwise, pushes to ``main`` run
+     directly, and PRs must be ready for review with the ``run-ci`` label.
+     Once labeled, same-repository PRs and fork PRs from collaborators rerun on
+     every push. Fork PRs from external contributors run as soon as a
+     maintainer adds ``run-ci``; later pushes pause in the ``gpu-ci-approval``
+     environment until a maintainer approves the run, so ``run-ci`` stays on
+     the PR.
    - **Split install and eval**: Splits work into per-component ``install`` jobs
      (0 GPU slots; concurrency-limited via ``gpu_slots.py --kind install``) and
      per-case ``eval`` jobs (``<suite>:<case>``), allocating one or more GPU slots
@@ -195,9 +195,9 @@ Reference Details
      ``component.toml`` manifests run clean ``install`` jobs before ``eval``.
      Runtime-only code changes skip ``install`` and run ``eval`` against
      content-hashed cached virtual environments.
-   - **Path-based selection**: RLDX runtime changes trigger only ``robocasa:rldx``,
-     shared runtime changes trigger all eval cases, and documentation-only or
-     unit-test-only changes skip GPU runs and pass without ``run-ci``.
+   - **Path-based selection**: RLDX runtime changes run only ``robocasa:rldx``,
+     shared runtime changes run all eval cases, and docs-only or unit-test-only
+     changes skip GPU runs and pass without ``run-ci``.
 
    Each selected GPU suite runs a bounded tool-coverage check (not native task
    success or environment ``terminated`` / evaluator pass), exercising every
