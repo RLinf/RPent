@@ -743,6 +743,65 @@ Verify that RPent skips model startup and that native controls and
 observations work. See ``robots/libero/robot_spec.py``,
 ``robots/libero/toolkit.py``, and ``robots/robodojo/robot_spec.py`` for examples.
 
+.. _add-robot-move-to:
+
+Adopt Shared ``move_to`` (Optional)
+-----------------------------------
+
+Skip this section and continue to :ref:`add-robot-testing` if your robot does
+not adopt the shared ``move_to`` controller under ``components/tools/move_to/``.
+
+.. dropdown:: Wiring shared ``move_to``
+
+   To adopt the shared ``move_to`` controller, connect three pieces inside your
+   robot package:
+
+   1. **Declare component requirements** in ``robots/<name>/component.toml`` by
+      adding ``"tool-move_to"`` to ``requires``.
+
+   2. **Define the move spec and motion adapter** in
+      ``robots/<name>/tool_spec.py``. Implement the protocol matching your
+      robot's control mode:
+
+      - **Closed-loop servo** (``mode="servo"``): implement
+        ``ServoMotionAdapter`` (``prepare``, ``get_position``,
+        ``get_orientation``, ``is_done``, ``step_towards``,
+        ``check_cancelled``, ``diagnostics``). Reference:
+        ``robots/libero/tool_spec.py`` and ``robots/robocasa/tool_spec.py``.
+      - **Plan and execute** (``mode="planned"``): implement
+        ``PlannedMotionAdapter`` (``get_pose``, ``plan_path``,
+        ``execute_path``, ``check_cancelled``). Reference:
+        ``robots/robotwin/tool_spec.py`` and ``robots/robodojo/tool_spec.py``.
+
+      Construct a ``MoveToSpec`` with ``bind_adapter`` pointing to your adapter
+      factory:
+
+      .. code-block:: python
+
+         # Illustrative skeleton for robots/myrobot/tool_spec.py
+         from components.tools.move_to import MoveToSpec
+
+         MYROBOT_MOVE_TO_SPEC = MoveToSpec(
+             mode="servo",
+             frame_id="world",
+             quat_order="xyzw",
+             orientation_mode="yaw",
+             bind_adapter=MyRobotServoAdapter,
+         )
+
+   3. **Wire the tool handler** in ``robots/<name>/tools.py`` or
+      ``primitives.py`` (reference: ``robots/libero/tools.py``). Inside the
+      ``move_to`` tool method, import ``MoveRequest`` and ``run_move_to`` from
+      ``components.tools.move_to``, bind an adapter with
+      ``spec.bind_adapter(env=...)``, and call
+      ``run_move_to(spec, adapter, request)`` to obtain a ``MoveOutcome``.
+      Include ``"reached": outcome.reached`` and
+      ``"move_status": outcome.status`` in ``ToolResult.data``.
+
+   Verify the contract with offline unit tests under
+   ``tests/unit_tests/robots/<name>/`` covering ``MoveToSpec`` and
+   ``bind_adapter``.
+
 .. _add-robot-testing:
 
 6. Tests to Add
