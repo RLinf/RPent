@@ -44,7 +44,9 @@ from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner.base import (
     REASONING_EFFORTS,
     Planner,
+    PlannerCancellation,
     PlannerResult,
+    run_planner_loop,
     strip_mcp_prefix,
 )
 from rpent.planner.utils.agent_runtime import (
@@ -55,6 +57,7 @@ from rpent.planner.utils.agent_runtime import (
 from rpent.planner.utils.agent_session import run_agent
 from rpent.planner.utils.sdk import get_field, int_field, json_object, jsonable, unwrap
 from rpent.session.codex_capture import finalize_codex_capture
+from rpent.tools.base import FINISH_TOOLS, finish_payload
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.config import get_repo_root
 
@@ -131,6 +134,7 @@ class CodexPlanner(Planner):
         max_turns: int,
         input_queue: queue.Queue[str | None] | None = None,
         dashboard_interaction: DashboardInteractionPort | None = None,
+        cancellation: PlannerCancellation | None = None,
     ) -> PlannerResult:
         """Run one or more Codex SDK turns for the given prompt."""
         if input_queue is not None and dashboard_interaction is not None:
@@ -149,7 +153,7 @@ class CodexPlanner(Planner):
         prompt = f"{system_prompt}\n\n{user_message}" if system_prompt else user_message
         result = None
         try:
-            result = asyncio.run(
+            result = run_planner_loop(
                 self._solve(
                     prompt=prompt,
                     toolkit=toolkit,
@@ -157,7 +161,8 @@ class CodexPlanner(Planner):
                     interaction=dashboard_interaction,
                     input_queue=input_queue,
                     trace_root=trace_root,
-                )
+                ),
+                cancellation,
             )
             return result
         finally:
@@ -610,7 +615,8 @@ class _Recorder:
     def _maybe_capture_finish(self, name: str, item: Any) -> None:
         if self.finish_result is not None:
             return
-        if name.lower() != "finish":
+        name = name.lower()
+        if name not in FINISH_TOOLS:
             return
         status = _status(item)
         if status and status != "completed":
@@ -630,17 +636,19 @@ class _Recorder:
                     if not isinstance(block, dict) or block.get("type") != "text":
                         continue
                     payload = json_object(block.get("text"))
-                    if isinstance(payload, dict) and payload.get("_finish") is True:
-                        self.finish_result = dict(payload)
+                    if isinstance(payload, dict) and (
+                        verdict := finish_payload(name, payload)
+                    ):
+                        self.finish_result = verdict
                         return
             return
         payload = json_object(result)
         if isinstance(result, dict) or payload is not None:
-            if payload is not None and payload.get("_finish") is True:
-                self.finish_result = dict(payload)
+            if payload is not None:
+                self.finish_result = finish_payload(name, payload)
             return
         args = json_object(data.get("arguments"))
-        if isinstance(args, dict):
+        if name == "finish" and isinstance(args, dict):
             self.finish_result = {"_finish": True, **args}
 
 

@@ -399,6 +399,7 @@ def install(
     force: bool = False,
     index_url: str | None = None,
     torch_backend: str | None = None,
+    probe: bool = True,
     verbose: bool = True,
 ) -> dict[str, Any]:
     """Install ``targets`` and their closure into one virtualenv."""
@@ -524,21 +525,25 @@ def install(
             print(f"$ {' '.join(editable_cmd)}")
         run_command(editable_cmd, env=cmd_env, cwd=repo_root)
 
-        for name, component in resolution.components.items():
-            if verbose:
-                print(f"probe {name}: import {component.probe}")
-            try:
-                run_command(
-                    probe_command(
-                        python, component.probe, component.kind, source=component.path
-                    ),
-                    capture=True,
-                )
-            except InstallError as exc:
-                raise InstallError(
-                    f"component {name!r} is not importable in {destination}\n"
-                    f"  probe: import {component.probe}\n{exc}"
-                ) from exc
+        if probe:
+            for name, component in resolution.components.items():
+                if verbose:
+                    print(f"probe {name}: import {component.probe}")
+                try:
+                    run_command(
+                        probe_command(
+                            python,
+                            component.probe,
+                            component.kind,
+                            source=component.path,
+                        ),
+                        capture=True,
+                    )
+                except InstallError as exc:
+                    raise InstallError(
+                        f"component {name!r} is not importable in {destination}\n"
+                        f"  probe: import {component.probe}\n{exc}"
+                    ) from exc
 
         has_overrides = any(comp.overrides for comp in resolution.components.values())
         if not has_overrides:

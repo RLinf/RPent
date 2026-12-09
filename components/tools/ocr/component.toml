@@ -1,0 +1,7 @@
+schema = 2
+name = "tool-ocr"
+probe = "components.tools.ocr.read_text_ocr"
+python = ">=3.10,<3.13"
+planner = true
+
+dependencies = ["pillow>=10"]

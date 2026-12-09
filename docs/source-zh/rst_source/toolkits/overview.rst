@@ -21,6 +21,9 @@
    * - **具身感知与状态工具**
      - 查看相机观测、查询三维表面坐标、分割目标物体以及测量物体部位尺寸。
      - ``view_env_state``、``back_project``、``segment``、``geometry``\ （见 :doc:`rgbd`\ ）
+   * - **文字识别**
+     - 从已记录的 RGB 图像读取印刷标签或数字显示屏。
+     - ``read_text_ocr``\ （见 :doc:`ocr`\ ）
    * - **通用与记忆工具**
      - 读写运行目录与任务记忆文件，并在规划结束时退出循环。
      - ``read_text_file``、``write_text_file``、``list_dir``、``finish``

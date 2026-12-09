@@ -21,6 +21,9 @@ Tool Families
    * - **Embodied perception and state tools**
      - Read camera observations, locate 3D surface points, segment objects, and measure object parts.
      - ``view_env_state``, ``back_project``, ``segment``, ``geometry`` (see :doc:`rgbd`)
+   * - **Text recognition**
+     - Read printed labels or numeric displays in recorded RGB images.
+     - ``read_text_ocr`` (see :doc:`ocr`)
    * - **Common and memory tools**
      - Read and write run files and task memory, and signal when planning ends.
      - ``read_text_file``, ``write_text_file``, ``list_dir``, ``finish``

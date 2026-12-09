@@ -32,11 +32,10 @@ import pytest
 from components.models.sam3.client import Sam3Result
 from robots.libero import robot_spec, toolkit
 from robots.libero.observations import LiberoGeometryObservations
-from robots.libero.prompts import evaluate
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
-from rpent.prompt.utils import Numbered
 from rpent.robots import RunConfig
+from rpent.robots.runtime import select_runtime_components
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult
 from rpent.tools.common import CommonTools
@@ -135,6 +134,43 @@ def test_wam_configuration_and_toolkit_use_local_memory(tmp_path, monkeypatch, b
         spec.parse_config(args)
 
 
+@pytest.mark.parametrize("backend", ["pi05", "cosmos-policy"])
+def test_no_am_runtime_starts_only_environment_and_sam3(tmp_path, monkeypatch, backend):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output-dir")
+    parser.add_argument("--memory-profile")
+    parser.add_argument("--memory-dir")
+    parser.add_argument("--policy-mode", default="code")
+    parser.add_argument("--no-am", action="store_true")
+    spec = robot_spec.get_robot_spec()
+    spec.add_cli_args(parser, False)
+    args = parser.parse_args(
+        ["--suite", "libero_object", "--task", "0", "--no-am", "--am-backend", backend]
+    )
+    config = spec.parse_config(args)
+    assert config.task_desc["policy_kind"] is None
+    assert config.task_desc["policy_backend"] is None
+    components = {
+        component["name"]
+        for component in select_runtime_components(
+            args, spec.resolve_dashboard(args)["runtime_components"]
+        )
+    }
+    assert {"env", "sam3"} <= components
+    assert components.isdisjoint({"wam", "vla"})
+
+    started = []
+
+    def spawn(daemons, events, component, starter):
+        started.append(component)
+        return None, object()
+
+    monkeypatch.setattr(robot_spec, "try_spawn_server", spawn)
+    monkeypatch.setattr(robot_spec, "try_wait_server", lambda *a, **kw: {})
+    spec.init_runtime(args, tmp_path, NullDashboardEventSink(), None)
+    assert started == ["env", "sam3"]
+
+
 def test_toolkit_factory_configures_memory_access_by_mode(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -198,10 +234,8 @@ def test_generic_localization_is_registered_with_libero_observations(
         memory=MemoryManager(tmp_path / "memory"),
         state_output_dir=tmp_path / "state",
     )
-    assert _tool_names(tk) == (
-        EVALUATION_TOOLS | {"read_text_ocr"} | ({"geometry"} if enabled else set())
-    )
-    assert {"back_project", "read_text_ocr", "segment"} <= _readonly_names(tk)
+    assert _tool_names(tk) == (EVALUATION_TOOLS | ({"geometry"} if enabled else set()))
+    assert {"back_project", "segment"} <= _readonly_names(tk)
     if enabled:
         assert "geometry" in _readonly_names(tk)
         schema = tk._tools["geometry"].input_schema["properties"]
@@ -255,17 +289,6 @@ def test_generic_localization_is_registered_with_libero_observations(
         segmented.data["found"]
         and segmented.data["evidence_status"] == "identity_unchecked"
     )
-    monkeypatch.setattr(
-        "components.tools.rgbd.read_text_ocr._tesseract",
-        lambda *_: (
-            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
-            "5\t1\t1\t1\t1\t1\t2\t4\t4\t2\t95\tTEMP\n"
-        ),
-    )
-    text = tk.execute_tool("read_text_ocr", {"camera": "agentview", "step": step})
-    assert text.data["text"] == "TEMP"
-    assert text.data["words"][0]["box_rc"] == [2, 1, 3, 3]
-    assert text.data["image_shape"] == [4, 4]
     assert tk.state.latest_step == step
 
 
@@ -338,12 +361,15 @@ def test_generic_tools_and_geometry_are_opt_in(
             "system", variables={**config.prompt_vars, "output_dir": str(tmp_path)}
         )
         assert ("points_rc" in prompt and "box_rc" in prompt) is generic
-        assert ("Use read_text_ocr" in prompt) is generic
+        assert "read_text_ocr" not in prompt
         assert ('back_project({"row":' in prompt) is not generic
         assert ("mutually exclusive" in prompt) is not generic
-        assert ("For geometry, give query" in prompt) is geometry
+        assert ("accepted `geometry` measurements" in prompt) is geometry
         assert ("insufficient_evidence" in prompt) is geometry
-        assert ("nudge and re-observe" in prompt) is not geometry
+        assert "pro_hybrid_guide.md" not in prompt
+        assert "strict_hybrid_guide.md" not in prompt
+        assert "env_calibration.md" not in prompt
+        assert "{{" not in prompt
 
         tk = robot_spec.get_toolkit(
             config=config,
@@ -356,32 +382,25 @@ def test_generic_tools_and_geometry_are_opt_in(
             state_output_dir=tmp_path / "state",
         )
         schemas = {tool.name: tool.args_schema for tool in tk.list_tools()}
-        assert ("read_text_ocr" in schemas) is generic
-        if generic:
-            assert (
-                not {"observations", "recognize"}
-                & schemas["read_text_ocr"].model_fields.keys()
-            )
+        assert "read_text_ocr" not in schemas
         examples = re.findall(
             r"\b(back_project|segment|geometry)\((\{.*?\})\)", prompt, re.S
         )
         expected = {"back_project", "segment"} | ({"geometry"} if geometry else set())
         assert {name for name, _ in examples} == expected
         for name, example in examples:
-            # The default prompt uses ROW, COL and NN for the selected pixel and step.
             payload = json.loads(re.sub(r"\b(?:ROW|COL|NN)\b", "0", example))
             schemas[name].model_validate(payload, strict=True)
             if generic and name == "segment" and "point" in payload:
                 assert "image_shape" in payload
 
 
-@pytest.mark.parametrize("guide", ["strict_hybrid_guide.md", "pro_hybrid_guide.md"])
-def test_shared_guides_leave_localization_call_formats_to_the_prompt(guide):
-    text = (Path(robot_spec.__file__).with_name("guides") / guide).read_text()
-    assert not re.search(
-        r'\b(?:back_project|segment|geometry)\(|"row"\s*:|resolution["`]?[=:]|\brow_range\b',
-        text,
-    )
+def test_no_external_markdown_guides_in_libero_or_robotwin():
+    from robots.robotwin import robot_spec as robotwin_spec
+
+    for spec_mod in (robot_spec, robotwin_spec):
+        guides_dir = Path(spec_mod.__file__).with_name("guides")
+        assert not list(guides_dir.glob("*.md")) if guides_dir.exists() else True
 
 
 @pytest.mark.parametrize(
@@ -398,48 +417,30 @@ def test_rgbd_menu_preserves_the_planners_task_and_memory_instructions(settings)
     baseline = prompts.system(settings)
     original_user = prompts.user(settings)
 
-    def task_sections(prompt):
-        # Only localization and the workflow's segment aid name tool arguments.
-        return {
-            key: (
-                tuple(
-                    item.replace(evaluate.GENERIC_SEGMENT_AID, evaluate.SEGMENT_AID)
-                    for item in value.items
-                )
-                if isinstance(value, Numbered)
-                else value
-            )
-            for key, value in prompt.items()
-            if not key.startswith(("LOCALIZATION", "FIRST-STEP ALGORITHM"))
-        }
-
     rgbd = {**settings, "generic_tools": True}
-    assert task_sections(prompts.system(rgbd)) == task_sections(baseline)
     assert prompts.user(rgbd) == original_user
+    rgbd_system = prompts.system(rgbd)
+    if settings.get("policy_kind") == "wam":
+        assert len(baseline) == 2
+        assert "PERCEPTION AND LOCALIZATION" in rgbd_system
+        assert "points_rc" in rgbd_system["PERCEPTION AND LOCALIZATION"]
+    for key in baseline:
+        if key != "PERCEPTION AND LOCALIZATION":
+            assert rgbd_system[key] == baseline[key]
 
     variables = {**rgbd, "geometry": True}
     actual = prompts.system(variables)
     user = prompts.user(variables)
-    for key in original_user.keys() - {"MODE"}:
-        assert user[key] == original_user[key]
-    if settings.get("policy_kind") == "wam":
-        assert "geometry" in actual["WORKFLOW"]
-        assert actual["OUTCOME"] == baseline["OUTCOME"]
-        return
-
-    assert "`geometry`" in user["MODE"]
-    rules = actual["RULES (NON-NEGOTIABLE)"]
-    assert "`geometry`, `back_project` or `segment`" in rules
-    assert "you get object positions ONLY by camera images, depth, and" not in rules
-    workflow = " ".join(" ".join(actual["WORKFLOW"].items).split())
-    assert "`back_project` for median xyz" not in workflow
-    assert "localization table" in workflow
-    assert "wrist-refined target before pi0_pick" not in next(
-        value for key, value in actual.items() if key.startswith("PROVEN LEVERS")
-    )
+    assert user["TASK"] == original_user["TASK"]
+    assert "`geometry`" in user["BEGIN"]
+    assert "`geometry`" in actual["PERCEPTION AND LOCALIZATION"]
     for key in baseline:
-        if key.startswith(("ROLE", "MEMORY", "YOUR GOAL", "OUTPUT DISCIPLINE")):
+        if key != "PERCEPTION AND LOCALIZATION":
             assert actual[key] == baseline[key]
+
+    if settings.get("policy_kind") == "wam":
+        direct = prompts.system({**settings, "enable_direct_action": True})
+        assert "execute_action" in direct["ACTION AND VERIFICATION"]
 
 
 def test_toolkit_modes_construct_with_fake_primitives(
@@ -615,3 +616,131 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
     result = robot_toolkit.execute_tool("segment", {"prompt": "next"})
     assert result.data["segment_artifact"] == f"segment_{calls + 1:02d}.json"
     assert state.load(result.data["segment_artifact"], step=0)["prompt"] == "next"
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_ocr_opt_in_without_rgbd_and_same_step_frames(
+    tmp_path, monkeypatch, fake_single_arm_primitives, available
+):
+    from components.tools.ocr.read_text_ocr import OCRWord
+    from components.tools.ocr.tesseract import TesseractOCR
+    from robots.libero.ocr_observations import LiberoOCRFrames
+
+    calls = []
+    frame_lookups = []
+    engine = TesseractOCR("/mock/tesseract", "deu")
+
+    def discover(cls, language):
+        assert language == "deu"
+        calls.append("probe")
+        if not available:
+            raise RuntimeError("missing deu.traineddata")
+        return engine
+
+    def recognize(self, png, layout):
+        import io
+
+        from PIL import Image
+
+        with Image.open(io.BytesIO(png)) as image:
+            calls.append((layout, image.size, image.getpixel((0, 0))))
+        return iter([OCRWord("TEMP", 0.95, (1, 1, 4, 4), ("1",))])
+
+    frame_loader = LiberoOCRFrames.get_frame
+
+    def load_frame(self, camera, step):
+        frame_lookups.append((camera, step))
+        return frame_loader(self, camera, step)
+
+    monkeypatch.setattr(TesseractOCR, "discover", classmethod(discover))
+    monkeypatch.setattr(TesseractOCR, "recognize", recognize)
+    monkeypatch.setattr(LiberoOCRFrames, "get_frame", load_frame)
+    monkeypatch.setattr(
+        toolkit.libero_tools,
+        "LiberoPrimitives",
+        fake_single_arm_primitives.for_robot(toolkit.libero_tools.LiberoPrimitives),
+    )
+
+    monkeypatch.setattr(toolkit.libero_tools, "dump_state", lambda *a, **kw: _record())
+
+    monkeypatch.setattr(templates, "get_output_dir", lambda: tmp_path)
+
+    parser = argparse.ArgumentParser()
+    spec = robot_spec.get_robot_spec()
+    parser.add_argument("--output-dir")
+    parser.add_argument("--memory-profile")
+    parser.add_argument("--memory-dir")
+    spec.add_cli_args(parser, False)
+    args = parser.parse_args(
+        [
+            "--suite",
+            "libero_spatial_task",
+            "--task",
+            "0",
+            "--ocr",
+            "--ocr-language",
+            "deu",
+            "--output-dir",
+            str(tmp_path / "run"),
+        ]
+    )
+    config = spec.parse_config(args)
+    assert not config.prompt_vars["generic_tools"]
+    for settings in (
+        {"mode": "eval"},
+        {"memory_profile": "local"},
+        {"mode": "explore"},
+        {"policy_kind": "wam"},
+    ):
+        prompt = spec.prompts.render(
+            "system",
+            variables={**config.prompt_vars, "output_dir": str(tmp_path), **settings},
+        )
+        assert ("read_text_ocr" in prompt) is available
+
+    tk = robot_spec.get_toolkit(
+        config=config,
+        runtime_kwargs={"env": object()},
+        dashboard_events=NullDashboardEventSink(),
+        state_output_dir=tmp_path / "state",
+    )
+    assert ("read_text_ocr" in _readonly_names(tk)) is available
+    assert calls == ["probe"]
+    if not available:
+        return
+
+    with tk.state.record_step(state={}) as step:
+        tk.state.save("agentview_high.png", np.full((8, 8, 3), 4, np.uint8), step=step)
+        tk.state.save("agentview.png", np.full((4, 4, 3), 7, np.uint8), step=step)
+    with tk.state.record_step(state={}) as latest:
+        tk.state.save(
+            "agentview_policy.png", np.full((8, 8, 3), 9, np.uint8), step=latest
+        )
+
+    args = {
+        "camera": "agentview",
+        "step": step,
+        "layout": "line",
+        "upscale": 2,
+        "min_confidence": 0.75,
+        "region": {"image_shape": [4, 4], "box_rc": [1, 1, 3, 3]},
+    }
+    result = tk.execute_tool("read_text_ocr", args)
+    assert result.data["image_shape"] == [8, 8]
+    assert result.data["words"] == [
+        {"text": "TEMP", "confidence": 0.95, "box_rc": [2, 2, 4, 4]}
+    ]
+    assert calls[-1] == ("line", (8, 8), (4, 4, 4))
+
+    invalid = {**args, "region": {"image_shape": [4, 4], "box_rc": [1, 1, 5, 3]}}
+    assert tk.execute_tool("read_text_ocr", invalid).is_error
+    assert len(frame_lookups) == 1
+
+    # The policy image is not the camera view, and latest must not read step 0.
+    error = tk.execute_tool("read_text_ocr", {"camera": "agentview", "step": -1})
+    assert error.is_error and "No recorded RGB frame" in error.data["error"]
+
+    tk.state.artifact_path("agentview_high.png", step=step).unlink()
+    fallback = tk.execute_tool("read_text_ocr", args)
+    assert fallback.data["image_shape"] == [4, 4]
+    assert calls[-1] == ("line", (4, 4), (7, 7, 7))

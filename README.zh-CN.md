@@ -29,7 +29,7 @@
 
 ## 排行榜
 
-对比 RPent 与参考方法在 LIBERO、LIBERO-PRO、RoboCasa365 Target50 和 RoboTwin C2R 上的成功率。排名仅限图中方法及评测范围；套件成绩和模型配置见 [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)。
+对比 RPent 与参考方法在 LIBERO、LIBERO-PRO、RoboCasa365 Target50 和 RoboTwin C2R 上的成功率。排行榜同时展示 RPent 的 RoboDojo 仿真成绩。排名以图中所列方法和评测范围为准。套件成绩和模型配置见 [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)。
 
 Codex / GPT-6 Astra / low / reasoning 已完成全部八套 LIBERO-PRO，**Overall 92.63%（741/800）**。详见 [套件汇总与 memory 批次说明](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html#libero-pro-astra-memory)，其中 Long 与 Spatial/Object/Goal 分别使用各自冻结的 memory 批次。
 
@@ -47,6 +47,11 @@ RPent 面向以下四类用户：
 
 ## 最新动态
 
+- [2026/12] 🔥 新增 PyRUA 模式（`--policy-mode code`）：规划器可用 Python 根据工具返回结果动态编排后续动作，也可在支持的机器人上用 `--no-am` 跳过动作模型直接控制；搭配 DeepSeek V4.1 Flash 的 API 规划器在 LIBERO-PRO 上达到 **83.50%（668/800）** 成功率。详见 [PyRUA 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html)。
+- [2026/12] 🔥 统一 RoboTwin 2.0、LIBERO / LIBERO-PRO 与 RoboCasa365 的共享规划器提示词工作流。在每基准 20 cell（共 60 cell，API 规划器 + DeepSeek V4.1 Flash）评测中，任务成功率保持稳定（38/60 vs. 37/60），提示词总长度减少 **82.5%**，成功回合平均耗时降低 **18.5%**。详见[机器人提示词开发指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_robot.html#add-robot-prompts)。
+- [2026/12] 🔥 数据飞轮新增 VLM 训练样本导出（`rpent-flywheel --vlm`）。用导出轨迹微调 Qwen3.8-27B 后，RoboTwin 50 个任务与 seed 组合的成功率从 16%（8/50）提升至 30%（15/50），其中 40 个未出现在训练中的组合从 7.5%（3/40）提升至 17.5%（7/40）。详见 [使用指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/flywheel.html)。
+- [2026/12] 🔥 [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html) 新增 RoboDojo 仿真成绩。Codex 搭配 GPT-6.2 Astra 在 46 个任务变体上取得 **74.44% 的总体成功率**（四个维度等权平均）。1,700 个评测回合中有 1,236 个成功。详见 [RoboDojo 复现指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html#robodojo-experiment-reproduction)。
+- [2026/11] 🔥 RPent 支持 MetaWorld 任务，提供 RGB-D 观测和笛卡尔运动工具，无需 VLA 模型权重。详见 [MetaWorld 使用指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/metaworld.html)。
 - [2026/11] 🔥 新增按组件隔离的环境安装与诊断工具 `./rpent-install.sh`（`rpent-install`），替代原有的 `pyproject.toml` extras。详见 [安装与迁移指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
 - [2026/11] 🔥 修复 API 规划器性能较差的问题。搭配 DeepSeek V4.1 Flash，API 规划器在 RoboTwin C2R 上的成功率达到 **65.6%（164/250）**。详见 [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)。
 - [2026/11] 🔥 RPent 支持通过 Harbor 运行 Embodied First Exam（EFE）任务，可使用 Skills 或任务原生动作。详见 [EFE 使用指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/efe.html)。
@@ -82,6 +87,11 @@ RPent 面向以下四类用户：
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-gemini-cli">Gemini CLI</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-opencode">OpenCode</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_planner.html">Custom Planner</a> ✅</li>
+          <li><b>策略模式</b>
+            <ul>
+              <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html">PyRUA 模式（<code>--policy-mode code</code>）</a>（可与上述规划器组合）✅</li>
+            </ul>
+          </li>
         </ul>
       </td>
       <td>
@@ -108,6 +118,7 @@ RPent 面向以下四类用户：
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/libero.html">LIBERO-PRO</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robocasa.html">RoboCasa</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robotwin.html">RoboTwin</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/metaworld.html">MetaWorld</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html">RoboDojo</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robolab.html">RoboLab</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/efe.html">EFE</a> ✅</li>
@@ -139,6 +150,7 @@ source .venv-libero/bin/activate
 # ./rpent-install.sh install robot-robocasa --venv .venv-robocasa
 # ./rpent-install.sh install robot-robotwin --venv .venv-robotwin
 # ./rpent-install.sh install robot-robolab --venv .venv-robolab-policy
+# ./rpent-install.sh install robot-metaworld --venv .venv-metaworld
 # ./rpent-install.sh install robot-franka --venv .venv-franka-real
 ```
 
@@ -237,6 +249,23 @@ rpent --robot libero --dashboard --dashboard-language zh-cn \
   journal={arXiv preprint arXiv:2607.08448},
   year={2026},
   url={https://arxiv.org/abs/2607.08448}
+}
+```
+
+如果在研究中使用了 PyRUA 模式，请引用 PyRUA-Lean 论文 [《Fewer Tokens, Better Action》](https://arxiv.org/abs/2610.01939)。
+
+```bibtex
+@misc{si2026fewertokensbetteraction,
+  title={{Fewer Tokens, Better Action: GPT-6 Astra Robot Agents with 14\% Higher Success Rate but 65\% Fewer Tokens}},
+  author={Ruiyang Si and Jianxin Bi and Shunyu Yang and Rui Ni and Wenbo Huang and
+          Qiang Wang and Shulong Jiang and Yintianrun Zhang and Feixiang Ruan and
+          Kewei Zhang and Duomin Wang and Xiuyu Li and Haiwen Feng and Zhen Dong and
+          Daquan Zhou},
+  year={2026},
+  eprint={2610.01939},
+  archivePrefix={arXiv},
+  primaryClass={cs.CV},
+  url={https://arxiv.org/abs/2610.01939}
 }
 ```
 

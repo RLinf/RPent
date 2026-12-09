@@ -35,10 +35,17 @@ from rpent.dashboard.events import (
 )
 from rpent.dashboard.interaction import DashboardInteractionPort, DashboardMessage
 from rpent.dashboard.planner_control import PlannerInteractionControl
-from rpent.planner.base import REASONING_EFFORTS, Planner, PlannerResult
+from rpent.planner.base import (
+    REASONING_EFFORTS,
+    Planner,
+    PlannerCancellation,
+    PlannerResult,
+    run_planner_loop,
+)
 from rpent.planner.utils.agent_runtime import AgentArtifacts, short_json
 from rpent.planner.utils.agent_session import run_agent
 from rpent.planner.utils.sdk import int_field, jsonable
+from rpent.tools.base import finish_payload
 from rpent.tools.toolkit import Toolkit
 
 # ---------------------------------------------------------------------------
@@ -115,6 +122,7 @@ class AcpPlanner(Planner):
         max_turns: int,
         input_queue: queue.Queue[str | None] | None = None,
         dashboard_interaction: DashboardInteractionPort | None = None,
+        cancellation: PlannerCancellation | None = None,
     ) -> PlannerResult:
         """Run an ACP session with optional queued follow-up input."""
         if input_queue is not None and dashboard_interaction is not None:
@@ -122,7 +130,7 @@ class AcpPlanner(Planner):
                 "input_queue and dashboard_interaction cannot be used together"
             )
         try:
-            return asyncio.run(
+            return run_planner_loop(
                 self._solve(
                     prompt=f"{system_prompt}\n\n{user_message}"
                     if system_prompt
@@ -131,7 +139,8 @@ class AcpPlanner(Planner):
                     max_turns=max_turns,
                     input_queue=input_queue,
                     interaction=dashboard_interaction,
-                )
+                ),
+                cancellation,
             )
         finally:
             toolkit.set_tool_budget(None)
@@ -529,12 +538,9 @@ class AcpRecorder:
         if event_type == "rpent_tool":
             name, arguments, output = event["name"], event["args"], event["result"]
             self.tool_calls += 1
-            if (
-                name == "finish"
-                and not event["is_error"]
-                and output.get("_finish") is True
-            ):
-                self.finish_result = self.finish_result or dict(output)
+            verdict = finish_payload(name, output, is_error=event["is_error"])
+            if verdict is not None:
+                self.finish_result = self.finish_result or verdict
             result = {
                 "status": "error" if event["is_error"] else "success",
                 "output": output,

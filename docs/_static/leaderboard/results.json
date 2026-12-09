@@ -30,6 +30,13 @@
       }
     },
     {
+      "id": "vla-robodojo",
+      "text": {
+        "en": "RoboDojo: RPent uses the VPP2 100k checkpoint from Haodong082399/VPP2 and SAM3 for segmentation. VPP2 weights stay frozen during evaluation.",
+        "zh": "RoboDojo：RPent 使用 Haodong082399/VPP2 发布的 VPP2 100k 权重，并由 SAM3 分割物体。评测期间冻结 VPP2 权重。"
+      }
+    },
+    {
       "id": "comparison-scope",
       "text": {
         "en": "Methods may differ in training data, exploration / memory, inference budgets, and result selection. External results follow their original sources; the environment-specific VLA notes identify same-checkpoint comparisons.",
@@ -75,6 +82,14 @@
       "kind": "rpent",
       "backend": "Codex",
       "model": "GPT-6 Astra",
+      "reasoning": true,
+      "effort": "high"
+    },
+    {
+      "id": "gpt-6-2-astra-high",
+      "kind": "rpent",
+      "backend": "Codex",
+      "model": "GPT-6.2 Astra",
       "reasoning": true,
       "effort": "high"
     },
@@ -238,6 +253,19 @@
       "id": "aspire",
       "kind": "external",
       "model": "ASPIRE"
+    },
+    {
+      "id": "rpent-pyrua-mode",
+      "kind": "rpent",
+      "display_name": "RPent PyRUA Mode",
+      "backend": "API",
+      "model": "DeepSeek V4.1 Flash",
+      "reasoning": true,
+      "effort": "high",
+      "description": {
+        "en": "DeepSeek V4.1 Flash · API · high · reasoning",
+        "zh": "DeepSeek V4.1 Flash · API · high · reasoning"
+      }
     }
   ],
   "benchmarks": [
@@ -371,6 +399,14 @@
             "en": "DeepSeek V4.1 Flash evaluated with its own seed-0 exploration memory.",
             "zh": "DeepSeek V4.1 Flash 使用自身 seed-0 探索的 memory 评测。"
           }
+        },
+        {
+          "id": "libero-pro-pyrua",
+          "configuration_ids": ["rpent-pyrua-mode"],
+          "text": {
+            "en": "PyRUA uses Pi0.5 for actions and runs without task memory. Success rates include all 800 episodes. Mean time and tokens use 795 complete records (668 successes and 127 failures), excluding 5 timeouts. Time excludes service startup and includes cleanup.",
+            "zh": "PyRUA 使用 Pi0.5 执行动作，运行时不加载任务记忆。成功率按全部 800 回合计算。平均耗时和 Token 用量按 795 条完整记录计算，其中 668 条成功、127 条失败。5 次超时不计入平均值。耗时从服务就绪后计起，包含清理时间。"
+          }
         }
       ]
     },
@@ -477,6 +513,38 @@
           "label": {
             "en": "C2R",
             "zh": "C2R"
+          }
+        }
+      ]
+    },
+    {
+      "id": "robodojo",
+      "name": "RoboDojo",
+      "heading": {
+        "en": "XPolicyLab simulation · seed 1",
+        "zh": "XPolicyLab 仿真 · seed 1"
+      },
+      "summary": {
+        "en": "46 task variants · 1,700 episodes",
+        "zh": "46 个任务变体 · 1,700 个回合"
+      },
+      "default_view": "robodojo",
+      "views": [
+        {"id": "robodojo", "label": {"en": "Overall", "zh": "总体"}},
+        {"id": "robodojo-generalization", "label": {"en": "Generalization", "zh": "Generalization"}},
+        {"id": "robodojo-standard", "label": {"en": "Gen-Standard", "zh": "Gen-Standard"}},
+        {"id": "robodojo-random", "label": {"en": "Gen-Random", "zh": "Gen-Random"}},
+        {"id": "robodojo-precision", "label": {"en": "Precision", "zh": "Precision"}},
+        {"id": "robodojo-memory", "label": {"en": "Memory", "zh": "Memory"}},
+        {"id": "robodojo-long-horizon", "label": {"en": "Long-Horizon", "zh": "Long-Horizon"}}
+      ],
+      "notes": [
+        {
+          "id": "robodojo-seed1-scope",
+          "configuration_ids": ["gpt-6-2-astra-high"],
+          "text": {
+            "en": "Overall is the equal-weight mean of the Generalization, Precision, Memory, and Long-Horizon success rates. Across those four dimensions, 1,236 of 1,700 evaluated episodes succeeded. Generalization pools Gen-Standard and Gen-Random. The evaluation excludes Open.",
+            "zh": "总体成功率对 Generalization、Precision、Memory 和 Long-Horizon 四个维度等权平均。四个维度合计评测 1,700 个回合，其中 1,236 个成功。Generalization 合并 Gen-Standard 和 Gen-Random。评测范围不含 Open。"
           }
         }
       ]
@@ -683,7 +751,23 @@
     {"id": "long-task--deepseek-v4-1-flash-xhigh-deepseek-memory", "view_id": "long-task", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "rate": "70.00", "successes": 70, "episodes": 100, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "protocol_id": "rpent-pro-deepseek-seed0-memory"},
     {"id": "long-swap--deepseek-v4-1-flash-xhigh-deepseek-memory", "view_id": "long-swap", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "rate": "74.00", "successes": 74, "episodes": 100, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "protocol_id": "rpent-pro-deepseek-seed0-memory"},
     {"id": "robotwin--deepseek-v4-1-flash-api-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "rate": "65.60", "successes": 164, "episodes": 250, "source_ids": ["deepseek-robotwin-c2r-250-20261116"], "protocol_id": "rpent-robotwin-api-deepseek-c2r", "task_failures": 86, "episode_timeouts": 0},
-    {"id": "robotwin--deepseek-v4-1-flash-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "rate": "63.60", "successes": 159, "episodes": 250, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"], "protocol_id": "rpent-robotwin-codex-deepseek-c2r", "task_failures": 91, "episode_timeouts": 0}
+    {"id": "robotwin--deepseek-v4-1-flash-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "rate": "63.60", "successes": 159, "episodes": 250, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"], "protocol_id": "rpent-robotwin-codex-deepseek-c2r", "task_failures": 91, "episode_timeouts": 0},
+    {"id": "libero-pro--rpent-pyrua-mode", "view_id": "libero-pro", "configuration_id": "rpent-pyrua-mode", "rate": "83.50", "successes": 668, "episodes": 800, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "spatial-task--rpent-pyrua-mode", "view_id": "spatial-task", "configuration_id": "rpent-pyrua-mode", "rate": "96.00", "successes": 96, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "spatial-swap--rpent-pyrua-mode", "view_id": "spatial-swap", "configuration_id": "rpent-pyrua-mode", "rate": "88.00", "successes": 88, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "object-task--rpent-pyrua-mode", "view_id": "object-task", "configuration_id": "rpent-pyrua-mode", "rate": "100.00", "successes": 100, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "object-swap--rpent-pyrua-mode", "view_id": "object-swap", "configuration_id": "rpent-pyrua-mode", "rate": "98.00", "successes": 98, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "goal-task--rpent-pyrua-mode", "view_id": "goal-task", "configuration_id": "rpent-pyrua-mode", "rate": "82.00", "successes": 82, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "goal-swap--rpent-pyrua-mode", "view_id": "goal-swap", "configuration_id": "rpent-pyrua-mode", "rate": "90.00", "successes": 90, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "long-task--rpent-pyrua-mode", "view_id": "long-task", "configuration_id": "rpent-pyrua-mode", "rate": "60.00", "successes": 60, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "long-swap--rpent-pyrua-mode", "view_id": "long-swap", "configuration_id": "rpent-pyrua-mode", "rate": "54.00", "successes": 54, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "robodojo--gpt-6-2-astra-high", "view_id": "robodojo", "configuration_id": "gpt-6-2-astra-high", "status": "derived", "rate": "74.44", "episodes": 1700, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1", "derived_from": ["robodojo-generalization--gpt-6-2-astra-high", "robodojo-precision--gpt-6-2-astra-high", "robodojo-memory--gpt-6-2-astra-high", "robodojo-long-horizon--gpt-6-2-astra-high"], "calculation": "Unweighted arithmetic mean of the four capability dimensions. The episode count is summed across dimensions."},
+    {"id": "robodojo-generalization--gpt-6-2-astra-high", "view_id": "robodojo-generalization", "configuration_id": "gpt-6-2-astra-high", "rate": "69.00", "successes": 414, "episodes": 600, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
+    {"id": "robodojo-standard--gpt-6-2-astra-high", "view_id": "robodojo-standard", "configuration_id": "gpt-6-2-astra-high", "rate": "79.67", "successes": 239, "episodes": 300, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
+    {"id": "robodojo-random--gpt-6-2-astra-high", "view_id": "robodojo-random", "configuration_id": "gpt-6-2-astra-high", "rate": "58.33", "successes": 175, "episodes": 300, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
+    {"id": "robodojo-precision--gpt-6-2-astra-high", "view_id": "robodojo-precision", "configuration_id": "gpt-6-2-astra-high", "rate": "75.75", "successes": 303, "episodes": 400, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
+    {"id": "robodojo-memory--gpt-6-2-astra-high", "view_id": "robodojo-memory", "configuration_id": "gpt-6-2-astra-high", "rate": "93.00", "successes": 279, "episodes": 300, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
+    {"id": "robodojo-long-horizon--gpt-6-2-astra-high", "view_id": "robodojo-long-horizon", "configuration_id": "gpt-6-2-astra-high", "rate": "60.00", "successes": 240, "episodes": 400, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"}
   ],
   "cost_results": {
     "source_ids": ["contributor-qwen-costs-20260918"],
@@ -702,7 +786,8 @@
       {"id": "libero-pro--deepseek-v4-1-flash-xhigh", "benchmark_id": "libero-pro", "configuration_id": "deepseek-v4-1-flash-xhigh", "mean_elapsed_seconds": 963.25, "source_ids": ["deepseek-libero-pro-800-20261001"], "mean_total_tokens": 5229711.52},
       {"id": "libero-pro--deepseek-v4-1-flash-xhigh-deepseek-memory", "benchmark_id": "libero-pro", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "mean_elapsed_seconds": 632.65, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "mean_total_tokens": 4309012.18},
       {"id": "robotwin--deepseek-v4-1-flash-api-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "mean_elapsed_seconds": 591.48, "total_output_tokens": 12535527, "source_ids": ["deepseek-robotwin-c2r-250-20261116"]},
-      {"id": "robotwin--deepseek-v4-1-flash-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "mean_elapsed_seconds": 763.53, "total_output_tokens": 15179818, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"]}
+      {"id": "robotwin--deepseek-v4-1-flash-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "mean_elapsed_seconds": 763.53, "total_output_tokens": 15179818, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"]},
+      {"id": "libero-pro--rpent-pyrua-mode", "benchmark_id": "libero-pro", "configuration_id": "rpent-pyrua-mode", "mean_elapsed_seconds": 790.75, "source_ids": ["deepseek-pyrua-800-local"], "mean_total_tokens": 1804839.68}
     ]
   },
   "sources": [
@@ -957,6 +1042,24 @@
       "id": "deepseek-codex-robotwin-c2r-250-20261117",
       "type": "experiment_report",
       "note": "Infini deepseek-v4.1-flash-1017 with the RPent Codex planner, xhigh reasoning effort, and frozen LingBot-VLA-RoboTwin-EEF-ckpt1500, using the published RLinf/RPent-memory RoboTwin clean-scene corpus (107 files). Evaluated on RPent main 38a6dbd with PR #356 and PR #358 merged (2f3a0c0) plus immediate turn interruption on accepted finish. Completed all 50 RoboTwin C2R demo_randomized tasks across their five verified seeds per task: 159/250 native simulator successes (63.60%), 91 task failures, zero episode timeouts, and zero infrastructure errors. Costs report mean episode elapsed_s (763.53 s; mean planner stats elapsed_s 759.61 s) and total output tokens (15,179,818, including 13,216,931 reasoning output tokens) across all 250 final episodes; total input tokens were 907,978,042 (including 853,417,344 cached input tokens), giving a mean input plus output total of 3,692,631.44 tokens per episode."
+    },
+    {
+      "id": "deepseek-pyrua-800-local",
+      "type": "experiment_report",
+      "note": "RPent PyRUA Mode with DeepSeek V4.1 Flash (deepseek-v4.1-flash-1017), API planner, high reasoning effort, and frozen RLinf-Pi05-LIBERO-130-fullshot-SFT, without task memory. Eight LIBERO-PRO suites, tasks 0–9 and seeds 1–10: 668/800 native simulator successes, 127 recorded failures, and 5 timeouts counted as failures. Mean elapsed time (790.75 s) and mean input plus output tokens (1,804,839.68) both cover the 795 complete final records (668 successes and 127 failures), excluding 5 timeouts. Success rates still use all 800 final cases, with timeouts counted as failures. Recorded elapsed_s excludes model and service startup but includes end-of-run cleanup. Historical retries are excluded. Cached input tokens are already included in total input tokens."
+    },
+    {
+      "id": "robodojo-seed1-20261120",
+      "type": "experiment_report",
+      "protocol_url": "https://github.com/RLinf/RPent/pull/360",
+      "memory_repository": "RLinf/RPent-memory",
+      "memory_revision": "da70381c8b105a191d353acf9f5fcb095f89b5c8",
+      "rpent_revision": "442aeac55821f50410de422c3dc1d7e56fa0ba07",
+      "robodojo_base_revision": "f57e1633ffed59761bc8e568cfe7530c4b33381c",
+      "robodojo_pr_revision": "688dd74fed9be3b1dd76ad4cd459c0a3e7f83ec5",
+      "robodojo_pr_url": "https://github.com/RoboDojo-Benchmark/RoboDojo/pull/87",
+      "xpolicylab_revision": "5d0be1499634d3176258c8f2e31f5fe816497b0a",
+      "note": "November 18–20, 2026 XPolicyLab evaluation with Codex GPT-6.2 Astra at high reasoning effort, VPP2, and SAM3. The planner has a per-episode limit of 10,000 turns and 4,800 seconds. The evaluator applies each task's native action step limit. A failed run is retried once if it produces no native result. For deposit_coin, layouts 50, 51, and 52 replace layouts 4, 10, and 23, which failed to initialize. The 1,700 selected episodes include 1,236 native successes, 464 task failures, zero planner timeouts, and zero infrastructure errors."
     }
   ],
   "palette": {
