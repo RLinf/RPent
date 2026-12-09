@@ -277,6 +277,19 @@
       "id": "aspire",
       "kind": "external",
       "model": "ASPIRE"
+    },
+    {
+      "id": "rpent-pyrua-mode",
+      "kind": "rpent",
+      "display_name": "RPent PyRUA Mode",
+      "backend": "API",
+      "model": "DeepSeek V4.1 Flash",
+      "reasoning": true,
+      "effort": "high",
+      "description": {
+        "en": "DeepSeek V4.1 Flash · API · high · reasoning",
+        "zh": "DeepSeek V4.1 Flash · API · high · reasoning"
+      }
     }
   ],
   "benchmarks": [
@@ -409,6 +422,14 @@
           "text": {
             "en": "DeepSeek V4.1 Flash evaluated with its own seed-0 exploration memory.",
             "zh": "DeepSeek V4.1 Flash 使用自身 seed-0 探索的 memory 评测。"
+          }
+        },
+        {
+          "id": "libero-pro-pyrua",
+          "configuration_ids": ["rpent-pyrua-mode"],
+          "text": {
+            "en": "PyRUA uses Pi0.5 for actions and runs without task memory. Success rates include all 800 episodes. Mean time and tokens use 795 complete records (668 successes and 127 failures), excluding 5 timeouts. Time excludes service startup and includes cleanup.",
+            "zh": "PyRUA 使用 Pi0.5 执行动作，运行时不加载任务记忆。成功率按全部 800 回合计算。平均耗时和 Token 用量按 795 条完整记录计算，其中 668 条成功、127 条失败。5 次超时不计入平均值。耗时从服务就绪后计起，包含清理时间。"
           }
         }
       ]
@@ -765,6 +786,15 @@
     {"id": "long-swap--deepseek-v4-1-flash-xhigh-deepseek-memory", "view_id": "long-swap", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "rate": "74.00", "successes": 74, "episodes": 100, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "protocol_id": "rpent-pro-deepseek-seed0-memory"},
     {"id": "robotwin--deepseek-v4-1-flash-api-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "rate": "65.60", "successes": 164, "episodes": 250, "source_ids": ["deepseek-robotwin-c2r-250-20261116"], "protocol_id": "rpent-robotwin-api-deepseek-c2r", "task_failures": 86, "episode_timeouts": 0},
     {"id": "robotwin--deepseek-v4-1-flash-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "rate": "63.60", "successes": 159, "episodes": 250, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"], "protocol_id": "rpent-robotwin-codex-deepseek-c2r", "task_failures": 91, "episode_timeouts": 0},
+    {"id": "libero-pro--rpent-pyrua-mode", "view_id": "libero-pro", "configuration_id": "rpent-pyrua-mode", "rate": "83.50", "successes": 668, "episodes": 800, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "spatial-task--rpent-pyrua-mode", "view_id": "spatial-task", "configuration_id": "rpent-pyrua-mode", "rate": "96.00", "successes": 96, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "spatial-swap--rpent-pyrua-mode", "view_id": "spatial-swap", "configuration_id": "rpent-pyrua-mode", "rate": "88.00", "successes": 88, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "object-task--rpent-pyrua-mode", "view_id": "object-task", "configuration_id": "rpent-pyrua-mode", "rate": "100.00", "successes": 100, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "object-swap--rpent-pyrua-mode", "view_id": "object-swap", "configuration_id": "rpent-pyrua-mode", "rate": "98.00", "successes": 98, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "goal-task--rpent-pyrua-mode", "view_id": "goal-task", "configuration_id": "rpent-pyrua-mode", "rate": "82.00", "successes": 82, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "goal-swap--rpent-pyrua-mode", "view_id": "goal-swap", "configuration_id": "rpent-pyrua-mode", "rate": "90.00", "successes": 90, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "long-task--rpent-pyrua-mode", "view_id": "long-task", "configuration_id": "rpent-pyrua-mode", "rate": "60.00", "successes": 60, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
+    {"id": "long-swap--rpent-pyrua-mode", "view_id": "long-swap", "configuration_id": "rpent-pyrua-mode", "rate": "54.00", "successes": 54, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
     {"id": "robodojo--gpt-6-2-astra-high", "view_id": "robodojo", "configuration_id": "gpt-6-2-astra-high", "status": "derived", "rate": "74.44", "episodes": 1700, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1", "derived_from": ["robodojo-generalization--gpt-6-2-astra-high", "robodojo-precision--gpt-6-2-astra-high", "robodojo-memory--gpt-6-2-astra-high", "robodojo-long-horizon--gpt-6-2-astra-high"], "calculation": "Unweighted arithmetic mean of the four capability dimensions. The episode count is summed across dimensions."},
     {"id": "robodojo-generalization--gpt-6-2-astra-high", "view_id": "robodojo-generalization", "configuration_id": "gpt-6-2-astra-high", "rate": "69.00", "successes": 414, "episodes": 600, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
     {"id": "robodojo-standard--gpt-6-2-astra-high", "view_id": "robodojo-standard", "configuration_id": "gpt-6-2-astra-high", "rate": "79.67", "successes": 239, "episodes": 300, "source_ids": ["robodojo-seed1-20261120"], "protocol_id": "rpent-robodojo-seed1"},
@@ -798,6 +828,7 @@
       {"id": "libero-pro--deepseek-v4-1-flash-xhigh-deepseek-memory", "benchmark_id": "libero-pro", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "mean_elapsed_seconds": 632.65, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "mean_total_tokens": 4309012.18},
       {"id": "robotwin--deepseek-v4-1-flash-api-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "mean_elapsed_seconds": 591.48, "total_output_tokens": 12535527, "source_ids": ["deepseek-robotwin-c2r-250-20261116"]},
       {"id": "robotwin--deepseek-v4-1-flash-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "mean_elapsed_seconds": 763.53, "total_output_tokens": 15179818, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"]},
+      {"id": "libero-pro--rpent-pyrua-mode", "benchmark_id": "libero-pro", "configuration_id": "rpent-pyrua-mode", "mean_elapsed_seconds": 790.75, "source_ids": ["deepseek-pyrua-800-local"], "mean_total_tokens": 1804839.68},
       {"id": "robotwin--mimo-v2-6-pro-api-high", "benchmark_id": "robotwin", "configuration_id": "mimo-v2-6-pro-api-high", "mean_elapsed_seconds": 1910.14, "total_output_tokens": 22405128, "source_ids": ["mimo-robotwin-c2r-250-20261129"]},
       {"id": "robocasa--deepseek-v4-1-flash-api-xhigh", "benchmark_id": "robocasa", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "mean_elapsed_seconds": 913.58, "total_output_tokens": 19930615, "source_ids": ["deepseek-robocasa-target50-340-20261129"]},
       {"id": "robotwin--kimi-k3-api-high", "benchmark_id": "robotwin", "configuration_id": "kimi-k3-api-high", "mean_elapsed_seconds": 1283.44, "total_output_tokens": 6107402, "source_ids": ["kimi-robotwin-c2r-250-20261201"]},
@@ -1056,6 +1087,11 @@
       "id": "deepseek-codex-robotwin-c2r-250-20261117",
       "type": "experiment_report",
       "note": "Infini deepseek-v4.1-flash-1017 with the RPent Codex planner, xhigh reasoning effort, and frozen LingBot-VLA-RoboTwin-EEF-ckpt1500, using the published RLinf/RPent-memory RoboTwin clean-scene corpus (107 files). Evaluated on RPent main 38a6dbd with PR #356 and PR #358 merged (2f3a0c0) plus immediate turn interruption on accepted finish. Completed all 50 RoboTwin C2R demo_randomized tasks across their five verified seeds per task: 159/250 native simulator successes (63.60%), 91 task failures, zero episode timeouts, and zero infrastructure errors. Costs report mean episode elapsed_s (763.53 s; mean planner stats elapsed_s 759.61 s) and total output tokens (15,179,818, including 13,216,931 reasoning output tokens) across all 250 final episodes; total input tokens were 907,978,042 (including 853,417,344 cached input tokens), giving a mean input plus output total of 3,692,631.44 tokens per episode."
+    },
+    {
+      "id": "deepseek-pyrua-800-local",
+      "type": "experiment_report",
+      "note": "RPent PyRUA Mode with DeepSeek V4.1 Flash (deepseek-v4.1-flash-1017), API planner, high reasoning effort, and frozen RLinf-Pi05-LIBERO-130-fullshot-SFT, without task memory. Eight LIBERO-PRO suites, tasks 0–9 and seeds 1–10: 668/800 native simulator successes, 127 recorded failures, and 5 timeouts counted as failures. Mean elapsed time (790.75 s) and mean input plus output tokens (1,804,839.68) both cover the 795 complete final records (668 successes and 127 failures), excluding 5 timeouts. Success rates still use all 800 final cases, with timeouts counted as failures. Recorded elapsed_s excludes model and service startup but includes end-of-run cleanup. Historical retries are excluded. Cached input tokens are already included in total input tokens."
     },
     {
       "id": "robodojo-seed1-20261120",

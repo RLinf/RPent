@@ -297,3 +297,41 @@ def test_native_dispatch_keeps_images_motion_and_readonly_state(tmp_path):
     finished = tk.execute_tool("finish", {"status": "stuck", "summary": "test"})
     assert finished.data["_finish"]
     assert tk.state.latest_record() is record
+
+
+def test_get_toolkit_skips_memory_when_use_memory_is_false(tmp_path):
+    from robots.metaworld.robot_spec import get_toolkit
+    from rpent.robots.robot_spec import RunConfig
+
+    env = toolkit().env
+    obs = {
+        "eef_position": np.zeros(3),
+        "gripper_opening": 1.0,
+        "terminated": False,
+        "truncated": False,
+        "instruction": "reach the goal",
+        "steps": 0,
+        "rgb": np.zeros((3, 3, 3), dtype=np.uint8),
+        "depth": np.ones((3, 3)),
+        "camera": {
+            "clip_range": [0.01, 100],
+            "intrinsics": np.eye(3).tolist(),
+            "position_world": [0, 0, 0],
+            "rotation_world_from_camera": np.eye(3).tolist(),
+        },
+    }
+    env.last_obs = obs
+    env.get_obs = lambda: obs
+    config = RunConfig(
+        output_dir=tmp_path / "run",
+        recipe_tag="metaworld_s0",
+        task_desc="reach",
+        prompt_vars={"policy_mode": "code", "no_am": False},
+        use_memory=False,
+    )
+    tk = get_toolkit(
+        runtime_kwargs={"env_client": env},
+        dashboard_events=NullDashboardEventSink(),
+        config=config,
+    )
+    assert tk.memory is None

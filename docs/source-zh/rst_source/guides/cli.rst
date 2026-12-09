@@ -34,6 +34,18 @@
    * - ``--max-turns``
      - ``100``
      - 整个任务的 RPent 工具调用上限，追加消息和中断均不重置额度。见 :ref:`planner-limits`。
+   * - ``--policy-mode``
+     - ``tools``
+     - 设为 ``code`` 后，规划器可用 Python 调用机器人工具。不支持与 ``--explore`` 或 ``--planner flash`` 同用。安装要求和支持的规划器见 :doc:`pyrua`。
+   * - ``--no-am``
+     - ``false``
+     - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ （单独传入会报错）。支持的机器人和仿真环境见 :doc:`pyrua`\ 。
+   * - ``--code-timeout-s``
+     - ``120``
+     - 仅适用于 ``--policy-mode code``\ 。每段 Python 代码的时间上限，单位为秒，包含工具调用耗时。
+   * - ``--code-max-calls``
+     - ``100``
+     - 仅适用于 ``--policy-mode code``\ 。每段 Python 代码最多可调用机器人工具的次数。
    * - ``--max-tokens``
      - ``8192``
      - 仅 ``api``：每次模型回复的 Token 上限。
@@ -54,7 +66,7 @@
      - 外部 MCP 配置文件（YAML）路径，其中的 ``mcp_servers`` 会自动注册到当前机器人的 ``toolkit`` 中；支持在线规划器，``flash`` 会拒绝此参数。参见 :ref:`external-mcp-servers`。
    * - ``--no-images``
      - ``false``
-     - 仅 ``api``：不向模型发送图像。
+     - 使用 ``api`` 规划器时不向模型发送图像；在 ``--policy-mode code`` 下，所有支持的规划器均不会在 Python 代码执行结果中收到工具图像。
    * - ``--claude-code-max-budget-usd``
      - ``—``
      - Claude Code 美元预算；默认取 ``MAX_BUDGET_USD`` 或 10。
@@ -66,7 +78,7 @@
      - 使用 ``api``、``claude_code`` 或 ``codex`` 时，记录任务、模型请求与回复，以及工具调用。评测模式下，支持动作采集的环境还会记录实际执行的动作及其观测。采集和导出方法见 :doc:`flywheel`。
    * - ``--memory-profile``
      - ``—``
-     - 通常评测默认为 ``hf``；探索和 WAM 评测使用 ``local``。
+     - 评测通常默认使用 ``hf``\ ，探索和 WAM 评测使用 ``local``\ 。指定 ``--policy-mode code`` 后，RPent 忽略所有 ``--memory-*`` 参数。
    * - ``--memory-dir``
      - ``—``
      - 本地记忆目录；与本地模式或探索一起使用。
@@ -219,6 +231,8 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - 环境记录的运行结果。成功判定和评测有效性字段的示例见 :doc:`LIBERO <../simulators/libero>`。
    * - ``transcript_*.json``
      - 规划器对话、工具调用及结束信息。
+   * - ``code_policy/``
+     - PyRUA 保存的代码、执行结果和日志。详见 :ref:`pyrua-run-records`。
    * - ``trajectories/<task_id>/``
      - ``--record-trajectory`` 保存的任务记录及附件。探索模式的记录位于各 ``sessions/session_*/`` 目录下。详见 :doc:`flywheel`。
    * - ``episode.mp4``
@@ -228,7 +242,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
    * - ``env_server.log`` / ``vla_server.log`` / ``wam_server.log`` / ``sam3_server.log``
      - 由本次运行启动的环境和模型服务器日志。
    * - ``*_recipe.jsonl``
-     - 成功任务导出的动作序列；失败任务不保证生成该文件。
+     - 支持此功能的机器人在 ``tools`` 模式下成功完成任务后导出的动作序列；失败运行及 ``--policy-mode code`` 模式下不生成。
    * - ``states.json``
      - ``EnvState`` 的内部状态索引。通过 Dashboard 或 ``view_env_state`` 查看状态，调用方不要直接解析此文件。
    * - ``agentview_depth.npz/00.npz``

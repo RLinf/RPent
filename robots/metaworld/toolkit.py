@@ -41,7 +41,7 @@ class MetaWorldToolkit(Toolkit):
         *,
         runtime_kwargs: dict[str, Any],
         dashboard_events: DashboardEventSink,
-        memory: MemoryManager,
+        memory: MemoryManager | None = None,
         state_output_dir: Path | str,
     ) -> None:
         # The toolkit owns the runtime's WAM session and releases it on close.

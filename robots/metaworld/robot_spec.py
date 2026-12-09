@@ -24,7 +24,11 @@ from pathlib import Path
 from typing import Any
 
 from components.sim.metaworld.config import CAMERAS, TASKS, validate
-from robots.metaworld.prompt_bundle import system_prompt, user_prompt
+from robots.metaworld.prompt_bundle import (
+    code_system_prompt,
+    system_prompt,
+    user_prompt,
+)
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import write_json_atomic
@@ -98,6 +102,8 @@ def _parse_config(args) -> RunConfig:
 
 
 def _prepare_memory(args, config) -> None:
+    if not config.use_memory:
+        return
     if args.memory_profile != "local":
         raise ValueError(
             "MetaWorld currently uses local memory; pass --memory-profile local"
@@ -264,7 +270,11 @@ def get_robot_spec() -> RobotSpec:
     """Describe the MetaWorld CLI and its env and optional WAM Dashboard runtime."""
     return RobotSpec(
         name="metaworld",
-        prompts=PromptBundle(system=system_prompt, user=user_prompt),
+        prompts=PromptBundle(
+            system=system_prompt,
+            user=user_prompt,
+            code_system=code_system_prompt,
+        ),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,
@@ -293,6 +303,10 @@ def get_toolkit(
     return MetaWorldToolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
-        memory=MemoryManager(root=Path(config.prompt_vars["memory_dir"])),
+        memory=(
+            MemoryManager(root=Path(config.prompt_vars["memory_dir"]))
+            if config.use_memory
+            else None
+        ),
         state_output_dir=state_output_dir or config.output_dir,
     )

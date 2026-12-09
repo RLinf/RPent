@@ -272,7 +272,7 @@ class RoboDojoPrimitives:
         )
         return result
 
-    @tool
+    @tool(requires_action_model=True)
     def vpp2_act(
         self,
         *,
@@ -299,7 +299,7 @@ class RoboDojoPrimitives:
             data=result, execution_uncertain=result.get("execution_uncertain") is True
         )
 
-    @tool
+    @tool(requires_action_model=True)
     def awomo05_act(
         self,
         *,

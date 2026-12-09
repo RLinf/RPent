@@ -14,7 +14,8 @@
 
 """MetaWorld user prompt."""
 
-USER = """Task: {{instruction}}
+USER_CORE = """Task: {{instruction}}
 Seed: {{seed}}. Action budget: {{max_episode_steps}} simulation steps.
-Use view_env_state to inspect the scene, then execute the task.
-Memory directory: {{memory_dir}}."""
+Use view_env_state to inspect the scene, then execute the task."""
+
+USER = f"{USER_CORE}\nMemory directory: {{{{memory_dir}}}}."
