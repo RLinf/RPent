@@ -24,9 +24,8 @@ from typing import Annotated, Literal
 import numpy as np
 from pydantic import Field
 
-from components.sim.robodojo.access import public_episode_budget
 from components.sim.robodojo.tasks import validate_instruction
-from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
+from robots.robodojo.env_client import ExecutionSyncError
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
 from rpent.tools.toolkit import ToolCancelled
@@ -105,102 +104,29 @@ class RoboDojoPrimitives:
 
     @staticmethod
     def _public_status(status: dict) -> dict:
-        result = public_episode_budget(status)
-        if "success" in status:
-            result["success"] = status["success"]
-        return result
+        from robots.robodojo.tool_spec import public_robodojo_status
+
+        return public_robodojo_status(status)
 
     def _execute(self, updates: list[dict], *, policy_actions: bool = False) -> dict:
         if self._closed:
             raise RuntimeError("Execution was released")
-        executed = 0
-        status = self.env.get_status()
-        reason = None
-        error = None
-        uncertain = False
-        episode_ended = self.env.episode_ended
-        for update in updates:
-            if (
-                episode_ended
-                or status.get("success") is True
-                or status["step"] >= status["step_limit"]
-            ):
-                break
-            try:
-                self._check_cancelled()
-                if policy_actions:
-                    _, _, _, info = self.env.step(update)
-                    result = {**info, "episode_status": info["status"]}
-                else:
-                    result = self.env.step_joint_update(**update)
-            except ToolCancelled as exc:
-                reason, error = "cancelled", str(exc)
-                self.env.pause_execution()
-                break
-            except ActionRejected as exc:
-                reason, error = "rejected", str(exc)
-                break
-            except ExecutionSyncError as exc:
-                if exc.feedback is not None:
-                    executed += exc.feedback["executed_actions"]
-                    status = exc.feedback["episode_status"]
-                    episode_ended = (
-                        exc.feedback["terminated"] or exc.feedback["truncated"]
-                    )
-                uncertain = exc.execution_uncertain
-                reason, error = (
-                    ("execution_unknown" if uncertain else "synchronization_lost"),
-                    str(exc),
-                )
-                break
-            except Exception as exc:
-                # A timed-out mutation may have executed remotely. Do not retry
-                # it or claim that only the acknowledged actions took place.
-                reason = "execution_unknown"
-                error = str(exc)
-                uncertain = True
-                break
-            count = int(result["executed_actions"])
-            executed += count
-            status = result["episode_status"]
-            episode_ended = result["terminated"] or result["truncated"]
-            if episode_ended:
-                break
-            if count != 1:
-                reason, error = "runtime_failure", "Native action was not executed"
-                break
-        completed = (
-            executed == len(updates) and error is None and reason != "runtime_failure"
+        from robots.robodojo.tool_spec import execute_robodojo_updates
+
+        step_fn = None
+        if policy_actions:
+
+            def _step_policy_action(action: object) -> dict:
+                _, _, _, info = self.env.step(action)
+                return {**info, "episode_status": info["status"]}
+
+            step_fn = _step_policy_action
+        return execute_robodojo_updates(
+            self.env,
+            updates,
+            check_cancelled=self._check_cancelled,
+            step_fn=step_fn,
         )
-        if reason is None:
-            reason = (
-                "native_success"
-                if status.get("success") is True
-                else "budget_exhausted"
-                if status["step"] >= status["step_limit"]
-                else "episode_end"
-                if episode_ended
-                else "completed"
-            )
-        return {
-            "success": error is None and reason != "runtime_failure",
-            "completed": completed,
-            "requested_steps": len(updates),
-            "executed_steps": executed,
-            "requested_actions": len(updates),
-            "executed_actions": executed,
-            "stop_reason": reason,
-            "episode_status": self._public_status(status),
-            "episode_ended": episode_ended
-            or status.get("success") is True
-            or status["step"] >= status["step_limit"],
-            **({"error": error, "execution_uncertain": uncertain} if error else {}),
-            **(
-                {"code": "tool_cancelled", "interrupted": True}
-                if reason == "cancelled"
-                else {}
-            ),
-        }
 
     def _execute_policy(
         self,
@@ -377,12 +303,27 @@ class RoboDojoPrimitives:
             raise ValueError("substeps must be a nonnegative integer")
         if gripper is not None and (not np.isfinite(gripper) or not 0 <= gripper <= 1):
             raise ValueError("gripper must be finite and in [0,1]")
-        self._check_cancelled()
-        if quat is None:
-            quat = self.env.get_motion_state()[f"{arm}_eef_pose"][3:]
-        planned = self.env.plan_arm_path(arm, [*xyz, *quat])
-        self._check_cancelled()
-        if planned["status"] != "Success":
+        if self._closed:
+            raise RuntimeError("Execution was released")
+        from components.tools.move_to import MoveRequest, run_move_to
+        from robots.robodojo.tool_spec import ROBODOJO_MOVE_TO_SPEC
+
+        adapter = ROBODOJO_MOVE_TO_SPEC.bind_adapter(
+            env=self.env,
+            check_cancelled=self._check_cancelled,
+        )
+        outcome = run_move_to(
+            ROBODOJO_MOVE_TO_SPEC,
+            adapter,
+            MoveRequest(
+                xyz=xyz,
+                arm=arm,
+                quat_wxyz=quat,
+                gripper=gripper,
+                substeps=substeps,
+            ),
+        )
+        if outcome.status == "plan_failed":
             return ToolResult(
                 data={
                     "success": False,
@@ -390,26 +331,27 @@ class RoboDojoPrimitives:
                     "requested_steps": 0,
                     "executed_steps": 0,
                     "stop_reason": "plan_failed",
-                    "plan_status": planned["status"],
+                    "plan_status": outcome.diagnostics["plan_status"],
+                    "reached": outcome.reached,
+                    "move_status": outcome.status,
                 }
             )
-        path = np.asarray(planned["position"], dtype=float)
-        if substeps == 1:
-            path = path[-1:]
-        elif substeps >= 2 and len(path) > substeps:
-            path = path[np.linspace(0, len(path) - 1, substeps).astype(int)]
-        result = self._execute(
-            [{"arm": arm, "arm_qpos": q.tolist(), "gripper": gripper} for q in path]
+        result = dict(outcome.diagnostics["execution"])
+        result.update(
+            plan_status=outcome.diagnostics["plan_status"],
+            waypoints=outcome.waypoints,
+            reached=outcome.reached,
+            move_status=outcome.status,
         )
-        result.update(plan_status=planned["status"], waypoints=len(path))
-        try:
-            final = np.asarray(self.env.get_motion_state()[f"{arm}_eef_pose"][:3])
+        if outcome.final_xyz is not None and outcome.position_error_m is not None:
             result.update(
-                final_eef_xyz=final.tolist(),
-                final_dist_m=float(np.linalg.norm(final - np.asarray(xyz))),
+                final_eef_xyz=outcome.final_xyz,
+                final_dist_m=outcome.position_error_m,
             )
-        except Exception as exc:
-            result["feedback_error"] = str(exc)
+        elif "feedback_error" in outcome.diagnostics:
+            result["feedback_error"] = outcome.diagnostics["feedback_error"]
+        if outcome.orientation_error_rad is not None:
+            result["orientation_error_rad"] = outcome.orientation_error_rad
         return ToolResult(
             data=result, execution_uncertain=result.get("execution_uncertain") is True
         )
