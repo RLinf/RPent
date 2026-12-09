@@ -587,7 +587,7 @@ class RoboCasaPrimitives:
     # ---- reset ----
     @tool
     def reset(self) -> ToolResult:
-        """Restart the episode (new layout / object placement sampled). Arm and base calibration are invalidated on reset. DISABLED in no-reset / matched evaluation — the policy must solve the scene in one shot. Only available in EXPLORE mode when RLDX_ALLOW_RESET is enabled."""
+        """Restart the episode (new layout / object placement sampled). Base calibration is invalidated on reset. DISABLED in no-reset / matched evaluation — the policy must solve the scene in one shot. Only available in EXPLORE mode when RLDX_ALLOW_RESET is enabled."""
         if not self._allow_reset:
             return ToolResult(
                 data={
@@ -598,7 +598,7 @@ class RoboCasaPrimitives:
                 }
             )
         # EXPLORE MODE: restart the episode for a fresh attempt. New layout/
-        # object placement sampled; arm/base calibration is invalidated.
+        # object placement sampled; base calibration is invalidated.
         self._vla_desync = True
         self.env.reset()
         self._fwd_offset = None

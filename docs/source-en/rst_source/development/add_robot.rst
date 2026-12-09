@@ -748,59 +748,56 @@ observations work. See ``robots/libero/robot_spec.py``,
 Adopt Shared ``move_to`` (Optional)
 -----------------------------------
 
-Skip this section and continue to :ref:`add-robot-testing` if your robot does
-not adopt the shared ``move_to`` controller under ``components/tools/move_to/``.
+If your robot exposes a ``move_to`` primitive and can reuse the shared servo or
+plan-and-execute controller under ``components/tools/move_to/``, connect three
+pieces inside your robot package:
 
-.. dropdown:: Wiring shared ``move_to``
+1. **Declare component requirements** in ``robots/<name>/component.toml`` by
+   adding ``"tool-move_to"`` to ``requires``.
 
-   To adopt the shared ``move_to`` controller, connect three pieces inside your
-   robot package:
+2. **Define the move spec and motion adapter** in
+   ``robots/<name>/tool_spec.py``. Implement the protocol matching your robot's
+   control mode:
 
-   1. **Declare component requirements** in ``robots/<name>/component.toml`` by
-      adding ``"tool-move_to"`` to ``requires``.
+   - **Closed-loop servo** (``mode="servo"``): implement
+     ``ServoMotionAdapter`` (``prepare``, ``get_position``,
+     ``get_orientation``, ``is_done``, ``step_towards``,
+     ``check_cancelled``, ``diagnostics``). See ``robots/libero/tool_spec.py``
+     and ``robots/robocasa/tool_spec.py``.
+   - **Plan and execute** (``mode="planned"``): implement
+     ``PlannedMotionAdapter`` (``get_pose``, ``plan_path``, ``execute_path``,
+     ``check_cancelled``). See ``robots/robotwin/tool_spec.py`` and
+     ``robots/robodojo/tool_spec.py``.
 
-   2. **Define the move spec and motion adapter** in
-      ``robots/<name>/tool_spec.py``. Implement the protocol matching your
-      robot's control mode:
+   Construct a ``MoveToSpec`` with ``bind_adapter`` pointing to your adapter
+   factory:
 
-      - **Closed-loop servo** (``mode="servo"``): implement
-        ``ServoMotionAdapter`` (``prepare``, ``get_position``,
-        ``get_orientation``, ``is_done``, ``step_towards``,
-        ``check_cancelled``, ``diagnostics``). Reference:
-        ``robots/libero/tool_spec.py`` and ``robots/robocasa/tool_spec.py``.
-      - **Plan and execute** (``mode="planned"``): implement
-        ``PlannedMotionAdapter`` (``get_pose``, ``plan_path``,
-        ``execute_path``, ``check_cancelled``). Reference:
-        ``robots/robotwin/tool_spec.py`` and ``robots/robodojo/tool_spec.py``.
+   .. code-block:: python
 
-      Construct a ``MoveToSpec`` with ``bind_adapter`` pointing to your adapter
-      factory:
+      # Illustrative skeleton for robots/myrobot/tool_spec.py
+      from components.tools.move_to import MoveToSpec
 
-      .. code-block:: python
+      MYROBOT_MOVE_TO_SPEC = MoveToSpec(
+          mode="servo",
+          frame_id="world",
+          quat_order="xyzw",
+          orientation_mode="yaw",
+          bind_adapter=MyRobotServoAdapter,
+      )
 
-         # Illustrative skeleton for robots/myrobot/tool_spec.py
-         from components.tools.move_to import MoveToSpec
+3. **Wire the tool handler** in ``robots/<name>/tools.py``,
+   ``robots/<name>/primitives.py``, or ``robots/<name>/toolkit.py`` (see
+   ``robots/libero/tools.py``). Inside the ``move_to`` tool method, import
+   ``MoveRequest`` and ``run_move_to`` from ``components.tools.move_to``, build
+   a ``MoveRequest`` (``request``), and create an ``adapter`` with
+   ``spec.bind_adapter(env=...)``. Then call
+   ``run_move_to(spec, adapter, request)`` to get a ``MoveOutcome``, and
+   include ``"reached": outcome.reached`` and ``"move_status": outcome.status``
+   in ``ToolResult.data``.
 
-         MYROBOT_MOVE_TO_SPEC = MoveToSpec(
-             mode="servo",
-             frame_id="world",
-             quat_order="xyzw",
-             orientation_mode="yaw",
-             bind_adapter=MyRobotServoAdapter,
-         )
-
-   3. **Wire the tool handler** in ``robots/<name>/tools.py`` or
-      ``primitives.py`` (reference: ``robots/libero/tools.py``). Inside the
-      ``move_to`` tool method, import ``MoveRequest`` and ``run_move_to`` from
-      ``components.tools.move_to``, bind an adapter with
-      ``spec.bind_adapter(env=...)``, and call
-      ``run_move_to(spec, adapter, request)`` to obtain a ``MoveOutcome``.
-      Include ``"reached": outcome.reached`` and
-      ``"move_status": outcome.status`` in ``ToolResult.data``.
-
-   Verify the contract with offline unit tests under
-   ``tests/unit_tests/robots/<name>/`` covering ``MoveToSpec`` and
-   ``bind_adapter``.
+Verify the contract with offline unit tests under
+``tests/unit_tests/robots/<name>/`` covering ``MoveToSpec`` and
+``bind_adapter``.
 
 .. _add-robot-testing:
 
