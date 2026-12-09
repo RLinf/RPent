@@ -36,9 +36,15 @@ def system_prompt(
         variables.get("mode", "eval") == "explore"
         and variables.get("policy_kind") != "wam"
     ):
-        return explore_parts.system_prompt(variables)
-
-    return evaluate_parts.system_prompt(variables)
+        prompt = explore_parts.system_prompt(variables)
+    else:
+        prompt = evaluate_parts.system_prompt(variables)
+    if variables.get("policy_kind") != "wam":
+        prompt["Choosing skills"] = (
+            f"{code_parts.SKILL_SELECTION}\n"
+            "Get the current frame reference from `view_env_state` (observations)."
+        )
+    return prompt
 
 
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:

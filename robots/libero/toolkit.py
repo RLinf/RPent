@@ -20,7 +20,7 @@ LIBERO primitives (``move_to``, ``pi0_pick``, ``release``, ...) on top.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -29,6 +29,11 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from robots.libero import tools as libero_tools
+from robots.libero.skills.registry import (
+    SkillContext,
+    SkillFactory,
+    configured_skill_factories,
+)
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
@@ -62,6 +67,8 @@ class LiberoToolkit(Toolkit):
         policy_kind: str | None = "vla",
         generic_tools: bool = False,
         geometry_grounder: VisualGrounder | None = None,
+        skill_grounder: VisualGrounder | None = None,
+        skill_factories: Mapping[str, SkillFactory] | None = None,
     ) -> None:
         if mode not in {"evaluation", "exploration"}:
             raise ValueError(f"unsupported LIBERO toolkit mode: {mode!r}")
@@ -69,6 +76,7 @@ class LiberoToolkit(Toolkit):
         generic_tools = generic_tools or geometry_grounder is not None
         if generic_tools and sam3 is None:
             raise ValueError("Generic localization requires a SAM3 client.")
+        factories = configured_skill_factories(skill_factories)
         self._state_output_dir = Path(state_output_dir or get_output_dir())
         state = EnvState(self._state_output_dir)
         super().__init__(
@@ -87,6 +95,20 @@ class LiberoToolkit(Toolkit):
         self._session_attempt: int = 1
         self.init_primitives(runtime_kwargs=runtime_kwargs)
         self._register_libero_tools(generic_tools=generic_tools)
+        context = SkillContext(
+            state=state,
+            primitives=self._primitives,
+            sam3_client=sam3,
+            grounder=skill_grounder,
+            check_cancelled=self.raise_if_cancelled,
+            robot_spec=getattr(self._primitives, "spec", None),
+        )
+        self._skill_summaries: dict[str, str] = {}
+        for factory in factories:
+            if binding := factory(context):
+                self.add_tool(binding.tool)
+                if binding.tool.name in self._tools:
+                    self._skill_summaries[binding.tool.name] = binding.summary
         self._geometry = None
         if generic_tools:
             from components.tools.rgbd.back_project import back_project
@@ -279,6 +301,45 @@ class LiberoToolkit(Toolkit):
                 f"Episode ended. Call finish with status={status!r}; "
                 "further motion is invalid."
             )
+        elif not (record.terminated or record.truncated):
+            if result.get("status") == "needs_continuation":
+                stage = result.get("stage", result["phase"])
+                if error := result.get("error"):
+                    details = [f"Stopped at {stage}.", error + "."]
+                    if moves := result.get("moves"):
+                        if (residual := moves[-1].get("final_dist_m")) is not None:
+                            details.append(f"Last move residual {residual:.3f} m.")
+                    if (aperture := result.get("aperture_m")) is not None:
+                        details.append(f"Gripper aperture {aperture:.3f} m.")
+                    details.append(
+                        "Use the returned state and log.result to choose a primitive. "
+                        "Inspect the returned step if the grip or target is uncertain."
+                    )
+                    out.data["next_action"] = " ".join(details)
+                elif hint := result.get("next_hint"):
+                    out.data["next_action"] = (
+                        f"Action completed ({stage}) without termination. {hint}"
+                    )
+                else:
+                    metrics = []
+                    if (val := result.get("observed_travel_m")) is not None:
+                        metrics.append(f"observed_travel_m={val:.3f}")
+                    if (val := result.get("observed_inward_m")) is not None:
+                        metrics.append(f"observed_inward_m={val:.3f}")
+                    if (val := result.get("achieved_deg")) is not None:
+                        metrics.append(f"achieved_deg={val:.1f}")
+                    metric_note = f" ({', '.join(metrics)})" if metrics else ""
+                    out.data["next_action"] = (
+                        f"Subgoal completed at {stage}{metric_note} with no error; "
+                        "episode is still active. Use the returned latest agentview observation "
+                        "to call the next matching skill directly — do not run exploratory "
+                        "back_project or wrist camera sweeps."
+                    )
+            elif result.get("interrupted"):
+                out.data["next_action"] = (
+                    "Motion may have advanced. Use view_env_state to inspect "
+                    "the current pose and grip before continuing."
+                )
         if result.get("interrupted"):
             out.data.update(result)
         return out
