@@ -8,12 +8,10 @@ RoboDojo
 
    RoboDojo simulation and real-world benchmark overview. Source: `RoboDojo project <https://robodojo-benchmark.com/>`_.
 
-Run bimanual tabletop tasks with RPent on RoboDojo’s dual ARX-X5 arms in Isaac Sim.
+Run bimanual tabletop tasks with RPent on RoboDojo's dual ARX-X5 arms in Isaac Sim.
 
 Overview
 --------
-
-Check the model, task, and runtime requirements before following the installation and run steps.
 
 .. grid:: 2 4 4 4
    :gutter: 2
@@ -64,8 +62,6 @@ groups 42 benchmark tasks into five capability categories:
 
 Observation and Action
 ~~~~~~~~~~~~~~~~~~~~~~
-
-The table distinguishes planner tools, model inputs, and the environment’s success criterion.
 
 .. list-table::
    :header-rows: 1
@@ -133,6 +129,13 @@ For a read-only asset mount, start the simulator once with write access at the f
 VLA Configuration
 -----------------
 
+RoboDojo supports two action-model backends: VPP2 (default) and Awomo05 (selected with ``--am-backend awomo05``). Configure the backend you plan to run.
+
+.. _vpp2-setup:
+
+VPP2 Backend (Default)
+~~~~~~~~~~~~~~~~~~~~~~
+
 RPent starts VPP2 in the active environment by default. Use the official `VPP2 RoboDojo implementation <https://github.com/roboterax/video-prediction-policy-2/tree/72c17acf022494ff63617be86079bb92e92f5bf8>`_
 and the paired 100k weights from `Haodong082399/VPP2 <https://huggingface.co/Haodong082399/VPP2>`_.
 Replace ``/path/to/vpp2`` with your local resource directory:
@@ -150,12 +153,13 @@ Replace ``/path/to/vpp2`` with your local resource directory:
 Install the model dependencies using the pinned project's
 `inference environment instructions
 <https://github.com/roboterax/video-prediction-policy-2/blob/72c17acf022494ff63617be86079bb92e92f5bf8/docs/robodojo.md#policy-environment>`_.
+Same-environment runs read ``VPP2_MODEL_PATH`` automatically (or pass ``--am-checkpoint``).
 
 For a separate VPP2 environment, add ``--am-python /path/to/vpp2-env/bin/python``
 and ``--am-checkpoint /path/to/vpp2`` to the RPent task command. Use the model
-environment’s Python executable and the VPP2 resource root, respectively.
+environment's Python executable and the VPP2 resource root, respectively.
 
-VPP2’s default ``auto`` mode keeps some weights in CPU memory on GPUs below 60 GiB. This requires ``accelerate`` in the VPP2 environment. Set ``RPENT_VPP2_OFFLOAD`` to ``cpu`` or ``none`` to force or disable offload. A standalone server’s ``--offload {auto,cpu,none}`` takes precedence.
+VPP2's default ``auto`` offload mode keeps some weights in CPU memory on GPUs below 60 GiB (requires ``accelerate`` in the VPP2 environment). Set ``RPENT_VPP2_OFFLOAD`` to ``cpu`` or ``none`` to force or disable offload; a standalone server's ``--offload {auto,cpu,none}`` takes precedence.
 
 .. dropdown:: Start a standalone VPP2 service (required for :ref:`robodojo-experiment-reproduction`, optional for ``rpent``)
 
@@ -169,6 +173,8 @@ VPP2’s default ``auto`` mode keeps some weights in CPU memory on GPUs below 60
         --host 127.0.0.1 --port 9201
 
    Add ``--am-endpoint socket://127.0.0.1:9201`` to the task command.
+
+.. _awomo05-setup:
 
 Awomo05 Backend (Optional)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -189,6 +195,7 @@ Select Awomo05 with ``--am-backend awomo05``. Download the adapter and its match
 
 Install the model dependencies using the pinned project's
 `inference environment instructions <https://github.com/XPolicyLab/XPolicyLab/blob/562c14cf08b9e6e411e7d76f192740afced77160/policy/Awomo05/README.md>`__.
+Same-environment runs read ``AWOMO05_MODEL_PATH`` automatically (or pass ``--am-checkpoint``).
 
 .. dropdown:: Start a standalone Awomo05 service (optional)
 
@@ -252,16 +259,11 @@ Set up VPP2 and SAM3 and configure Codex with :doc:`../guides/configure_planner`
 View Results
 ------------
 
-Open ``runs/bottle-disposal/result.json`` for this example. Check that
-``environment_result_available=true`` and ``agent_error_present=false``, then read
-``success`` for RoboDojo's verdict. A planner call to ``finish`` only ends the planning loop; it does not mark the task successful. Open ``videos/`` to replay the head and wrist camera recordings.
+Open ``runs/bottle-disposal/result.json`` (or ``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/result.json`` when ``--output-dir`` is omitted). Check that ``environment_result_available=true`` and ``agent_error_present=false``, then read ``success`` for RoboDojo's verdict; a planner call to ``finish`` only ends the planning loop and does not mark the task successful. Open ``videos/`` to replay the head and left/right wrist camera recordings.
 
-``score`` reports task progress on a 0–100 scale. Successful episodes score 100.
-Failed episodes receive partial credit for completed stages, or 0 for tasks
-without stage scores. The planner cannot read this score.
-``score_available=false`` with ``score=null`` indicates a missing score. Check ``score_error`` for read failures. The ``eval-fair`` mode blocks access to evaluation results, so no progress score is available.
+``score`` reports task progress on a 0–100 scale (unreadable by the planner): successful episodes score 100, while failed episodes receive partial credit for completed stages or 0 when a task has no stage scores. When a score is missing (``score_available=false`` and ``score=null``), check ``score_error`` for read failures; in ``eval-fair`` mode (fair-evaluation mode, which blocks access to environment evaluation results), no progress score is recorded.
 
-Inspect ``states.json`` and the corresponding images for observations, ``transcript_*.json`` for tool calls, and ``run.log`` for errors. For live monitoring, see :doc:`../guides/dashboard`.
+Inspect ``states.json`` and the corresponding images for observations, ``transcript_*.json`` for tool calls, ``run.log`` for planner errors, and ``robodojo_env_server.log`` for local simulator server logs. For live monitoring, see :doc:`../guides/dashboard`.
 
 Common Options
 --------------
@@ -280,19 +282,19 @@ Evaluation reads Hugging Face memory by default. Standard and ``*_random`` task 
    rpent --robot robodojo --task stack_blocks --seed 0 --layout 0 --explore \
      --planner codex --model gpt-6.2-astra --memory-dir ./memory/robodojo-local
 
-For a saved randomized layout, use ``--task stack_blocks_random``. Exploration requires a fixed layout. To evaluate the same task with the saved memory, use seed 1 and replace ``--explore`` with ``--memory-profile local``. See :doc:`../guides/memory` for memory revisions and exploration limits.
+Exploration requires a fixed layout and cannot be combined with ``--random``; to explore a saved randomized layout variant, use ``--task stack_blocks_random``. To evaluate the same task with the saved memory, use seed 1 and replace ``--explore`` with ``--memory-profile local``. See :doc:`../guides/memory` for memory revisions and exploration limits.
 
 .. _robodojo-experiment-reproduction:
 
 Experiment Reproduction
 -----------------------
 
-Use ``rpent --robot robodojo`` to test a task and layout. To reproduce the :doc:`leaderboard <../leaderboard/performance>`, connect RPent through the `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ policy interface to RoboDojo’s official evaluation client, which advances the simulation, ends each episode and scores it. Leaderboard reproduction uses VPP2 as its only action model and keeps its 100k weights frozen during evaluation. It requires SAM3 for segmentation and downloads the pinned Hugging Face memory by default. The seed-1 run achieved 74.44% overall success and a mean progress score of 79.83 across 1,700 episodes.
+Use ``rpent --robot robodojo`` to test a single task and layout. To reproduce the :doc:`leaderboard <../leaderboard/performance>`, run ``python -m robots.robodojo.xpolicylab``, which connects RPent through the `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ policy interface to RoboDojo's official evaluation client so the client advances the simulation, ends each episode, and scores it. Leaderboard reproduction uses VPP2 as its only action model with frozen 100k weights, requires SAM3 for segmentation, and downloads the pinned Hugging Face memory by default. The published seed-1 run achieved 74.44% overall success (equal-weight mean across the four dimensions; 1,236/1,700 pooled episodes) and a mean progress score of 79.83 across 1,700 episodes.
 
 Leaderboard Results
 ~~~~~~~~~~~~~~~~~~~
 
-The run covers 34 base tasks at their native action limits and excludes the eight Open tasks. Each Generalization task has 25 layouts per variant (standard and randomized). Other tasks have 50 layouts each. Generalization pools both variants, and Overall weights the four dimensions equally.
+The published run covers 34 base tasks (46 task variants total: 12 Generalization tasks in both standard and randomized variants, plus 22 tasks across Precision, Memory, and Long-Horizon) at their native action limits and excludes the eight Open tasks. Each Generalization variant has 25 layouts (50 per task), and all other tasks have 50 layouts each. Generalization pools both variants, and Overall weights the four dimensions equally.
 
 .. list-table::
    :header-rows: 1
@@ -410,20 +412,23 @@ Full Evaluation and Results
         --planner codex --model gpt-6.2-astra --reasoning-effort high \
         --timeout 4800 --output-dir ./runs/robodojo-s1
 
-2. **View the results.** When the batch finishes, open ``official-results/_summary.md`` in the batch output directory for the official scores.
+2. **View the results.** When the batch finishes, open ``official-results/_summary.md`` in the batch output directory for the official scores. Single-task runs (such as ``runs/stack-bowls-s1-l0/``) and each task subdirectory inside a batch (``runs/robodojo-s1/<task>/``) share the same per-task layout:
 
    .. code-block:: text
 
+      # Per-task output (single-task run or runs/robodojo-s1/<task>/)
       runs/stack-bowls-s1-l0/
       ├── result-check.json
-      ├── manifest.json
+      ├── manifest.json              # Records result_dir below
       └── episodes/<tag>/<attempt>/report.json
 
+      # Official client output (path recorded in manifest.json -> result_dir)
       <result_dir>/
       └── _result.json
 
-      # After a full batch
+      # Full batch summary
       runs/robodojo-s1/
+      ├── <task>/                    # Per-task layout above
       └── official-results/_summary.md
 
    .. list-table::
@@ -459,8 +464,9 @@ Full Evaluation and Results
    ``--output-dir`` and count one final episode per task variant, seed, and
    layout. If an infrastructure error still prevents a native result on retry,
    use the next published reserve layout. The 1,700 selected episodes contain
-   1,236 successes, 464 task failures, 0 planner timeouts, and 0 infrastructure
-   errors.
+   1,236 successes (72.71% pooled across episodes; the 74.44% Overall rate in
+   the table above is the equal-weight mean of the four dimensions), 464 task
+   failures, 0 planner timeouts, and 0 infrastructure errors.
 
    In the published run, ``deposit_coin`` layouts 4, 10, and 23 failed
    the stability check during initialization (``UnStableError``) and
@@ -491,13 +497,14 @@ Full Evaluation and Results
       deposit_coin:
         eval_nums: 53
 
-   To summarize all 46 task variants, start with a new, empty directory such
-   as ``./runs/combined``. Each task's manifest is at
-   ``./runs/robodojo-s1/<task>/manifest.json``. For a task you reran separately,
-   use the manifest from that run, such as ``./runs/deposit-coin-s1-50/manifest.json``
-   for the ``deposit_coin`` example above.
-   Each manifest's ``result_dir`` points to the directory
-   containing ``_result.json``. Link that entire directory as ``./runs/combined/<task>``.
+   To summarize all 46 task variants (24 standard/randomized Generalization
+   variants plus the 22 remaining tasks), start with a new, empty directory such
+   as ``./runs/combined``. For each task, open its manifest
+   (``./runs/robodojo-s1/<task>/manifest.json`` for the main batch, or the
+   rerun manifest such as ``./runs/deposit-coin-s1-50/manifest.json`` for a task
+   rerun separately) and symlink the official result directory recorded in
+   ``result_dir`` (the directory containing ``_result.json``) to
+   ``./runs/combined/<task>``, then run:
 
    .. code-block:: bash
 
@@ -530,7 +537,7 @@ Full Evaluation and Results
         - Mutually exclusive layout selectors: explicit IDs/ranges (``all``, ``0-9``, ``2,7``) or the first ``N`` official layouts.
       * - ``--am-endpoint URI``
         - Required for eval
-        - Running VPP2 RPC endpoint (required for ``--task`` and ``--dimensions``; VPP2 only).
+        - Running VPP2 RPC endpoint (required for ``--task`` and ``--dimensions``, omit in ``--summarize`` mode; VPP2 only).
       * - ``--sam3-endpoint URI``
         - Unset
         - Running SAM3 RPC endpoint (optional for the runner; required for object segmentation and leaderboard reproduction).
@@ -551,10 +558,10 @@ Full Evaluation and Results
         - Record planner capture artifacts alongside episode reports.
       * - ``--env-cuda-device`` / ``--policy-cuda-device``
         - First GPU in ``CUDA_VISIBLE_DEVICES`` (or ``0``)
-        - GPUs for the official evaluator and local cuRobo motion planning in single-task or single-worker runs.
+        - GPUs for the official evaluation client and local cuRobo motion planning in single-task or single-worker runs.
       * - ``--worker ENV_GPU:POLICY_GPU``
         - Single worker
-        - Batch only. Assign GPUs to the evaluator and local cuRobo planner, respectively. Repeat for parallel workers.
+        - Batch only. Assign GPUs to the official evaluation client and local cuRobo planner, respectively. Repeat for parallel workers.
       * - ``--dry-run``
         - ``false``
         - Batch only. Check the environment and batch configuration without creating an output directory. Omitting ``--memory-dir`` still fetches task memory.

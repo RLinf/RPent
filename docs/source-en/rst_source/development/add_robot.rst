@@ -329,23 +329,10 @@ other reads. The inherited ``RpcFacade.serve`` handles transport binding (HTTP
 or socket), ``healthz`` / ``shutdown``, parent-death detection, and clean
 teardown.
 
-1.3 Integrate an External Evaluator
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1.3 Integrate an External Evaluator (Optional Alternative)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Some simulators run the episode loop in their official evaluation client. In
-that case, connect RPent as the evaluator’s policy instead of driving the loop
-through ``env_server.py``. The RoboDojo adapter in
-``robots/robodojo/xpolicylab/`` shows how to reuse RPent tools when the
-evaluator drives the simulation.
-
-RoboDojo sends observations and requests actions through the
-`XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ WebSocket interface.
-The adapter returns an action and waits for the observed step counter to advance
-before reporting execution to the tool. When the client ends an episode, cancel
-pending planner work so it cannot send actions into the next episode.
-
-RoboDojo’s policy process uses cuRobo in the evaluation environment to plan
-motions and requests action predictions from a separate VPP2 service.
+This section applies only to simulators whose official evaluation client owns the episode loop; skip it if you drive the simulator with ``env_server.py``. In this mode, connect RPent as the policy side: following ``robots/robodojo/xpolicylab/`` (entry point ``__main__.py``, bridge ``bridge.py``), receive observations and return actions over the `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ WebSocket interface, wait for the observed step counter to advance before reporting tool completion, and cancel pending planner work via ``PlannerCancellation`` when an episode ends so stale actions cannot spill into the next episode. Because the policy process only runs planning and local cuRobo motion planning, start VPP2 and SAM3 ahead of time as standalone services; see :ref:`robodojo-experiment-reproduction` for the full setup.
 
 .. _add-robot-prompts:
 

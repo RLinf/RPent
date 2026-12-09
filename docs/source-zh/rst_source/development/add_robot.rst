@@ -248,14 +248,10 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
 
 ``BaseEnvFacade`` 通过 ``_register_rpc`` 注册公共路由，并使用读写锁串行化会改变状态的调用。只有确认某个扩展路由可以安全地与其他读操作并发时，才把它加入 ``_readonly_methods``。继承的 ``RpcFacade.serve`` 负责绑定传输方式（HTTP 或 socket）、提供 ``healthz`` 和 ``shutdown``、检测父进程退出并执行资源清理。
 
-1.3 接入外部评测器
-~~~~~~~~~~~~~~~~~~~~
+1.3 接入外部评测器（可选替代路径）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-部分仿真平台由官方评测客户端主导回合循环，无法通过 RPent 的 ``env_server.py`` 驱动仿真。此时可将 RPent 作为策略组件接入评测器，复用现有工具，具体适配方式见 ``robots/robodojo/xpolicylab/``。
-
-RoboDojo 评测客户端通过 `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ 的 WebSocket 接口发送观测、请求动作。适配器返回动作后，等观测中的步数增加，再向工具确认动作已执行。客户端结束回合时，取消尚未完成的规划任务，以免动作落入下一回合。
-
-RoboDojo 的策略进程在评测环境中调用 cuRobo 规划运动，并向独立的 VPP2 服务请求动作预测。
+本节仅适用于由官方评测客户端主导回合循环的仿真环境；使用 ``env_server.py`` 驱动仿真时可跳过。此时需将 RPent 作为策略端接入：以 ``robots/robodojo/xpolicylab/``（入口 ``__main__.py``、桥接 ``bridge.py``）为例，通过 `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ WebSocket 接口接收观测并返回动作；动作发出后需等待观测步数递增再向工具确认执行完成，回合结束时通过 ``PlannerCancellation`` 取消未完成的规划任务，防止残留动作落入下一回合。由于策略进程仅负责规划和本地 cuRobo 运动规划，VPP2 与 SAM3 需作为独立服务提前启动；完整复现步骤见 :ref:`robodojo-experiment-reproduction`。
 
 .. _add-robot-prompts:
 
