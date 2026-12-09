@@ -24,6 +24,8 @@ WAM_TASK = "Follow the native task_language. Local memory directory: {{memory_di
 WAM_BEGIN = "Inspect view_env_state(step=0) for the native task and current scene."
 
 RGBD_TOOLS = """Use back_project to read pixels or a box on a recorded head,
-left_wrist, or right_wrist image. Pass the camera, step, and the image's
-[height, width]. For segment, give either a text prompt or one [row, col]
-point with image_shape. Check the returned mask overlay before using world_xyz."""
+left_wrist, or right_wrist image. Pass the camera, step, and the original image's
+[height, width] with coordinates from that image. For a box, read points with
+their pixel and xyz. max_points defaults to 32 and accepts 1–256. For segment,
+give either a text prompt or one [row, col] point with image_shape. Check the
+returned mask overlay before using world_xyz."""

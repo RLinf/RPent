@@ -27,6 +27,7 @@ from components.tools.rgbd.observation import GeometryObservation
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
+from rpent.tools.world_coordinates import sample_world_map_region
 
 
 def _tool_error(code: str, message: str, **details: Any) -> ToolResult:
@@ -306,29 +307,19 @@ def query_world_map(
             "max_points must be an integer from 1 through 4096.",
         )
     region = world[row_start:row_end, col_start:col_end]
-    valid_mask = np.isfinite(region).all(axis=2)
-    local_rows, local_cols = np.nonzero(valid_mask)
-    if not len(local_rows):
+    xyz, points = sample_world_map_region(
+        region,
+        np.isfinite(region).all(axis=2),
+        row_start=row_start,
+        col_start=col_start,
+        max_points=limit,
+    )
+    if not len(xyz):
         return _tool_error(
             "no_valid_world_points",
             "The requested region contains no finite world coordinates.",
             bbox=list(map(int, bbox)),
         )
-    xyz = region[local_rows, local_cols]
-    if len(xyz) > limit:
-        indices = np.linspace(0, len(xyz) - 1, limit).astype(int)
-    else:
-        indices = np.arange(len(xyz))
-    points = [
-        {
-            "pixel": [
-                int(row_start + local_rows[index]),
-                int(col_start + local_cols[index]),
-            ],
-            "xyz": xyz[index].tolist(),
-        }
-        for index in indices
-    ]
     return ToolResult(
         data={
             "success": True,

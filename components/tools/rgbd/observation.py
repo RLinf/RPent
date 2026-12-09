@@ -19,11 +19,11 @@ from __future__ import annotations
 import io
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Annotated, Protocol
+from typing import Annotated, Protocol, runtime_checkable
 
 import numpy as np
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def _snapshot(value: np.ndarray, dtype: type | None = None) -> np.ndarray:
@@ -160,6 +160,17 @@ class ObservationProvider(Protocol):
         ...
 
 
+@runtime_checkable
+class MultiResolutionObservationProvider(ObservationProvider, Protocol):
+    """Resolve a saved view when a camera has multiple recorded pixel grids."""
+
+    def get_observation_at_shape(
+        self, *, camera: str, step: int, image_shape: list[int]
+    ) -> GeometryObservation:
+        """Return an aligned snapshot with the requested [height, width]."""
+        ...
+
+
 class MultiViewObservationProvider(ObservationProvider, Protocol):
     """Optionally enumerate additional calibrated snapshots; acquisition belongs to the caller."""
 
@@ -175,7 +186,7 @@ Size = Annotated[int, Field(strict=True, gt=0)]
 
 
 class ImageSelection(BaseModel):
-    """Native or resized full-frame pixels, with exclusive bottom/right box edges."""
+    """Pixels in one full-frame image, with exclusive bottom and right box edges."""
 
     model_config = ConfigDict(extra="forbid")
     image_shape: Annotated[
@@ -194,9 +205,6 @@ class ImageSelection(BaseModel):
         | None
     ) = None
     box_rc: Annotated[list[Index], Field(min_length=4, max_length=4)] | None = None
-    height_m: (
-        Annotated[list[FiniteFloat | None], Field(min_length=2, max_length=2)] | None
-    ) = None
 
     @model_validator(mode="after")
     def check_extent(self):
@@ -218,34 +226,4 @@ class ImageSelection(BaseModel):
                     f"Use 0 <= top < bottom <= {h} and 0 <= left < right <= {w}. "
                     "Select the visible box on the same image used to declare image_shape."
                 )
-        if self.height_m is not None:
-            low, high = self.height_m
-            if low is not None and high is not None and low > high:
-                raise ValueError(
-                    "height_m is [low, high] in metres and requires low <= high."
-                )
         return self
-
-    def native(self, obs: GeometryObservation):
-        """Map pixel centers and half-open boxes to the measured raster."""
-        h, w = self.image_shape
-        nh, nw = obs.rgb.shape[:2]
-        if h * nw != w * nh:
-            raise ValueError(
-                "Selection must use the full calibrated image at its original aspect ratio."
-            )
-        if self.points_rc is not None:
-            return [
-                (
-                    min(nh - 1, (2 * r + 1) * nh // (2 * h)),
-                    min(nw - 1, (2 * c + 1) * nw // (2 * w)),
-                )
-                for r, c in self.points_rc
-            ], None
-        r0, c0, r1, c1 = self.box_rc
-        return [], (
-            r0 * nh // h,
-            c0 * nw // w,
-            (r1 * nh + h - 1) // h,
-            (c1 * nw + w - 1) // w,
-        )

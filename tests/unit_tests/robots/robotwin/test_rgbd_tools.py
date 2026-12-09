@@ -142,7 +142,6 @@ def test_registered_tools_use_the_recorded_camera_and_step(
         selection = {
             "image_shape": [4, 6],
             "points_rc": [[3, 5], [0, 0]],
-            "height_m": [1.5, 2.5],
         }
         for i, camera in enumerate(ROBOTWIN_CAMERA_NAMES):
             projected = toolkit.execute_tool(
