@@ -303,6 +303,47 @@ def _copy_images(
     return []
 
 
+def _convert_api_episode(
+    task: dict[str, Any],
+    planners: list[dict[str, Any]],
+    skipped_backend_counts: Counter[str],
+) -> list[Any]:
+    """Convert API turns in one episode and record unsupported backends."""
+    from components.tools.flywheel.vlm import TurnConversionError
+    from components.tools.flywheel.vlm_api import api_turn_to_sample
+
+    results: list[Any] = []
+    for planner in planners:
+        source = {
+            "episode_id": task["task_id"],
+            "turn_id": planner["planner_id"],
+        }
+        backend = planner["backend"]
+        if backend != "api":
+            skipped_backend_counts[backend] += 1
+            results.append(
+                {
+                    **source,
+                    "reason": "unsupported_backend",
+                    "backend": backend,
+                }
+            )
+            continue
+        try:
+            results.append(api_turn_to_sample(task, planner))
+        except (ValueError, KeyError, TypeError) as exc:
+            results.append(
+                {
+                    **source,
+                    "reason": exc.reason
+                    if isinstance(exc, TurnConversionError)
+                    else "invalid_turn",
+                    "detail": str(exc),
+                }
+            )
+    return results
+
+
 def export_vlm_samples(
     input_root: Path | str,
     output_dir: Path | str,
@@ -310,10 +351,10 @@ def export_vlm_samples(
     pattern: str = "*",
     include_unsuccessful: bool = False,
 ) -> dict[str, Any]:
-    """Export API turns with their recorded request history and portable images."""
-    from components.tools.flywheel.vlm_api import (
-        TurnConversionError,
-        api_turn_to_sample,
+    """Export supported planner turns with clean history and portable images."""
+    from components.tools.flywheel.vlm_codex import (
+        codex_code_episode_to_samples,
+        is_codex_code_episode,
     )
 
     destination = Path(output_dir).expanduser().resolve()
@@ -346,49 +387,45 @@ def export_vlm_samples(
                     report["selected_episode_count"] += 1
                 samples_before = report["sample_count"]
                 source_paths = {}
-                for planner in iter_jsonl(root / "planners.jsonl"):
-                    report["turn_count"] += 1
-                    source = {
-                        "episode_id": task["task_id"],
-                        "turn_id": planner["planner_id"],
-                    }
-                    backend = planner["backend"]
-                    if not selected:
-                        report["excluded"].append(
-                            {**source, "reason": "no_confirmed_environment_success"}
-                        )
-                        continue
-                    if backend != "api":
-                        report["skipped_backend_counts"][backend] += 1
+                planners = list(iter_jsonl(root / "planners.jsonl"))
+                report["turn_count"] += len(planners)
+                if not selected:
+                    for planner in planners:
                         report["excluded"].append(
                             {
-                                **source,
-                                "reason": "unsupported_backend",
-                                "backend": backend,
+                                "episode_id": task["task_id"],
+                                "turn_id": planner["planner_id"],
+                                "reason": "no_confirmed_environment_success",
                             }
                         )
+                    continue
+                if is_codex_code_episode(task, planners):
+                    unlinked_path = root / "unlinked_tool_calls.jsonl"
+                    unlinked = (
+                        list(iter_jsonl(unlinked_path))
+                        if unlinked_path.is_file()
+                        else ()
+                    )
+                    results = codex_code_episode_to_samples(
+                        task, planners, unlinked_tool_calls=unlinked
+                    )
+                else:
+                    results = _convert_api_episode(
+                        task, planners, report["skipped_backend_counts"]
+                    )
+                for item in results:
+                    if isinstance(item, dict):
+                        report["excluded"].append(item)
                         continue
-                    try:
-                        sample = api_turn_to_sample(task, planner)
-                    except (ValueError, KeyError, TypeError) as exc:
-                        report["excluded"].append(
-                            {
-                                **source,
-                                "reason": exc.reason
-                                if isinstance(exc, TurnConversionError)
-                                else "invalid_turn",
-                                "detail": str(exc),
-                            }
-                        )
-                        continue
-                    row = asdict(sample)
+                    row = asdict(item)
                     missing = _copy_images(
                         row, root, output, source_paths, images_by_digest
                     )
                     if missing:
                         report["excluded"].append(
                             {
-                                **source,
+                                "episode_id": item.episode_id,
+                                "turn_id": item.turn_id,
                                 "reason": "missing_images",
                                 "paths": missing,
                             }
@@ -411,6 +448,7 @@ def export_vlm_samples(
             for reason in (
                 "no_confirmed_environment_success",
                 "unsupported_backend",
+                "codex_internal_turn",
                 "incomplete_response",
                 "invalid_tool_arguments",
                 "missing_images",

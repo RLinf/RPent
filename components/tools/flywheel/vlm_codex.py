@@ -1,0 +1,344 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Convert recorded Codex code-policy episodes to VLM training samples."""
+
+import json
+from collections.abc import Sequence
+from typing import Any
+
+from components.tools.flywheel.vlm import (
+    TurnConversionError,
+    VLMImage,
+    VLMMessage,
+    VLMSample,
+    VLMText,
+    VLMToolCall,
+    VLMToolDefinition,
+    artifact_image,
+)
+from rpent.tools.base import finish_payload
+
+
+def is_codex_code_episode(task: dict[str, Any], planners: list[dict[str, Any]]) -> bool:
+    """Return whether an episode is a Codex run recorded in code-policy mode."""
+    if not planners or any(planner.get("backend") != "codex" for planner in planners):
+        return False
+    config = (task.get("config") or {}).get("data") or {}
+    arguments = config.get("arguments") or {}
+    return arguments.get("policy_mode") == "code"
+
+
+def _task_setup(
+    task: dict[str, Any],
+) -> tuple[str, str, list[VLMToolDefinition], str | None]:
+    """Extract the prompts, tool declarations, and fallback model from task.json."""
+    config = (task.get("config") or {}).get("data")
+    if not isinstance(config, dict):
+        raise ValueError("Missing task config payload in task.json")
+    instruction = task.get("instruction")
+    system_prompt = config.get("system_prompt")
+    if not isinstance(instruction, str) or not instruction:
+        raise ValueError("Missing task instruction in task.json")
+    if not isinstance(system_prompt, str) or not system_prompt:
+        raise ValueError("Missing system_prompt in task.json")
+    raw_tools = config.get("tools")
+    if not isinstance(raw_tools, list) or not raw_tools:
+        raise ValueError("Missing tools declaration in task.json")
+    tools: list[VLMToolDefinition] = []
+    for tool in raw_tools:
+        if (
+            not isinstance(tool, dict)
+            or not isinstance(tool.get("name"), str)
+            or not isinstance(tool.get("input_schema"), dict)
+        ):
+            raise ValueError("Invalid tool declaration in task.json")
+        tools.append(
+            VLMToolDefinition(
+                name=tool["name"],
+                description=tool.get("description") or "",
+                input_schema=tool["input_schema"],
+            )
+        )
+    if not any(tool["name"] == "python" for tool in tools):
+        raise ValueError("Codex code-policy episode must declare the python tool")
+    arguments = config.get("arguments") or {}
+    fallback_model = arguments.get("model") if isinstance(arguments, dict) else None
+    return system_prompt, instruction, tools, fallback_model
+
+
+def _assistant_text(planner: dict[str, Any]) -> list[VLMText]:
+    """Extract visible assistant commentary text while dropping reasoning items."""
+    output_items = ((planner.get("response") or {}).get("data") or {}).get(
+        "output_items"
+    ) or []
+    texts: list[VLMText] = []
+    for item in output_items:
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "message"
+            and item.get("role") == "assistant"
+        ):
+            for part in item.get("content") or []:
+                if (
+                    isinstance(part, dict)
+                    and part.get("type") == "output_text"
+                    and isinstance(part.get("text"), str)
+                    and part["text"]
+                ):
+                    texts.append(VLMText(type="text", text=part["text"]))
+    return texts
+
+
+def _is_accepted_finish_call(call: dict[str, Any]) -> bool:
+    """Return whether a completed tool call produced an accepted finish verdict."""
+    if call.get("status") != "completed":
+        return False
+    raw = ((call.get("raw_result") or {}).get("data") or {}).get("data")
+    return isinstance(raw, dict) and finish_payload(call["name"], raw) is not None
+
+
+def _tool_call(call: dict[str, Any]) -> VLMToolCall:
+    """Convert one linked MCP tool call into a VLM assistant tool call."""
+    call_id = call.get("tool_call_id")
+    arguments = call.get("arguments")
+    if (
+        not isinstance(call_id, str)
+        or not isinstance(arguments, dict)
+        or arguments.get("format") != "mcp.tool_args"
+        or arguments.get("completeness") != "complete"
+        or not isinstance(arguments.get("data"), dict)
+    ):
+        raise TurnConversionError(
+            "invalid_tool_arguments",
+            f"Invalid MCP tool arguments for {call_id}",
+        )
+    data = dict(arguments["data"])
+    try:
+        json.dumps(data, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise TurnConversionError(
+            "invalid_tool_arguments",
+            f"Invalid MCP tool arguments for {call_id}",
+        ) from exc
+    return VLMToolCall(
+        id=call_id,
+        name=call["name"],
+        arguments=data,
+    )
+
+
+def _tool_feedback(call: dict[str, Any]) -> VLMMessage:
+    """Convert a recorded MCP CallToolResult into a VLM tool message."""
+    call_id = call.get("tool_call_id")
+    feedback = call.get("feedback")
+    data = feedback.get("data") if isinstance(feedback, dict) else None
+    items = data.get("content") if isinstance(data, dict) else None
+    if (
+        not isinstance(feedback, dict)
+        or feedback.get("format") != "mcp.call_tool_result"
+        or feedback.get("completeness") != "complete"
+        or not isinstance(items, list)
+    ):
+        raise ValueError(f"Incomplete MCP tool feedback for {call_id}")
+    content: list[VLMText | VLMImage] = []
+    for item in items:
+        kind = item.get("type") if isinstance(item, dict) else None
+        if kind == "text" and isinstance(item.get("text"), str):
+            content.append(VLMText(type="text", text=item["text"]))
+        elif kind == "image":
+            content.append(artifact_image(item.get("data"), item.get("mimeType")))
+        else:
+            raise ValueError(f"Unsupported MCP tool content item: {kind}")
+    return VLMMessage("tool", content=content, tool_call_id=call_id)
+
+
+def _turn_model(planner: dict[str, Any], fallback_model: str | None) -> str | None:
+    """Read the model name recorded on the Codex request, falling back to task config."""
+    model = ((planner.get("request") or {}).get("data") or {}).get("model")
+    return model if isinstance(model, str) else fallback_model
+
+
+def codex_code_episode_to_samples(
+    task: dict[str, Any],
+    planners: list[dict[str, Any]],
+    *,
+    unlinked_tool_calls: Sequence[dict[str, Any]] = (),
+) -> list[VLMSample | dict[str, Any]]:
+    """Reconstruct clean multi-turn VLM samples for one Codex code-policy episode.
+
+    Codex code-mode traces wrap RPent calls inside JS ``exec`` turns and include
+    harness-internal probe/``wait`` turns. Instead of reading Codex's raw
+    ``request.data.input``, this replays clean history from ``task.json`` and
+    linked MCP tool calls and feedback.
+    """
+    episode_id = task["task_id"]
+    try:
+        system_prompt, instruction, tools, fallback_model = _task_setup(task)
+    except (ValueError, KeyError, TypeError) as exc:
+        return [
+            {
+                "episode_id": episode_id,
+                "turn_id": planner["planner_id"],
+                "reason": "invalid_turn",
+                "detail": str(exc),
+            }
+            for planner in planners
+        ]
+
+    declared_tools = {tool["name"] for tool in tools}
+    unlinked_rpent = [
+        call
+        for call in unlinked_tool_calls
+        if isinstance(call, dict) and call.get("name") in declared_tools
+    ]
+    if unlinked_rpent:
+        detail = (
+            f"Episode has {len(unlinked_rpent)} unlinked RPent tool call(s) "
+            "that break conversation history"
+        )
+        return [
+            {
+                "episode_id": episode_id,
+                "turn_id": planner["planner_id"],
+                "reason": "invalid_turn",
+                "detail": detail,
+            }
+            for planner in planners
+        ]
+
+    history: list[VLMMessage] = [
+        VLMMessage("system", content=[{"type": "text", "text": system_prompt}]),
+        VLMMessage("user", content=[{"type": "text", "text": instruction}]),
+    ]
+    results: list[VLMSample | dict[str, Any]] = []
+    history_broken: str | None = None
+    first_codex_turn_id: str | None = None
+
+    for planner in planners:
+        source = {"episode_id": episode_id, "turn_id": planner["planner_id"]}
+        if history_broken is not None:
+            results.append(
+                {**source, "reason": "invalid_turn", "detail": history_broken}
+            )
+            continue
+
+        source_ids = planner.get("source_ids")
+        codex_turn_id = (
+            source_ids.get("codex.codex_turn_id")
+            if isinstance(source_ids, dict)
+            else None
+        )
+        if isinstance(codex_turn_id, str):
+            if first_codex_turn_id is None:
+                first_codex_turn_id = codex_turn_id
+            elif codex_turn_id != first_codex_turn_id:
+                history_broken = (
+                    f"Follow-up Codex turn {codex_turn_id!r} cannot be "
+                    "reconstructed from task.json alone"
+                )
+                results.append(
+                    {**source, "reason": "invalid_turn", "detail": history_broken}
+                )
+                continue
+
+        rpent_calls = [
+            call
+            for call in (planner.get("tool_calls") or [])
+            if isinstance(call, dict) and call.get("name") in declared_tools
+        ]
+        status = planner.get("status")
+        if not rpent_calls:
+            if status != "completed":
+                results.append(
+                    {
+                        **source,
+                        "reason": "incomplete_response",
+                        "detail": f"Codex planner turn ended with status {status!r}",
+                    }
+                )
+            else:
+                results.append(
+                    {
+                        **source,
+                        "reason": "codex_internal_turn",
+                        "detail": "Turn issued no declared RPent tool call",
+                    }
+                )
+            continue
+
+        # RPent interrupts the active Codex turn immediately after an accepted
+        # finish verdict, so the final python(robo.finish) turn may be cancelled
+        # even though its tool call completed cleanly.
+        accepted_finish_cancel = status == "cancelled" and any(
+            _is_accepted_finish_call(call) for call in rpent_calls
+        )
+        if status != "completed" and not accepted_finish_cancel:
+            results.append(
+                {
+                    **source,
+                    "reason": "incomplete_response",
+                    "detail": f"Codex planner turn ended with status {status!r}",
+                }
+            )
+            history_broken = (
+                f"Incomplete turn {planner['planner_id']} broke conversation history"
+            )
+            continue
+
+        try:
+            tool_calls = [_tool_call(call) for call in rpent_calls]
+            target = VLMMessage(
+                "assistant",
+                content=_assistant_text(planner),
+                tool_calls=tool_calls,
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            results.append(
+                {
+                    **source,
+                    "reason": exc.reason
+                    if isinstance(exc, TurnConversionError)
+                    else "invalid_turn",
+                    "detail": str(exc),
+                }
+            )
+            history_broken = (
+                f"Invalid turn {planner['planner_id']} broke conversation history"
+            )
+            continue
+
+        results.append(
+            VLMSample(
+                episode_id=episode_id,
+                turn_id=planner["planner_id"],
+                messages=list(history),
+                tools=list(tools),
+                target=target,
+                metadata={
+                    "backend": "codex",
+                    "model": _turn_model(planner, fallback_model),
+                },
+            )
+        )
+
+        try:
+            feedback_messages = [_tool_feedback(call) for call in rpent_calls]
+        except (ValueError, KeyError, TypeError) as exc:
+            history_broken = f"Invalid feedback after {planner['planner_id']}: {exc}"
+        else:
+            history.append(target)
+            history.extend(feedback_messages)
+
+    return results

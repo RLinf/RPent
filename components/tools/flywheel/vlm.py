@@ -15,7 +15,17 @@
 """Planner-independent samples for training one VLM response at a time."""
 
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import Any, Literal, TypedDict
+
+
+class TurnConversionError(ValueError):
+    """Identify a rejected turn by a stable report reason."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        """Attach the report reason to the conversion error."""
+        super().__init__(detail)
+        self.reason = reason
 
 
 class VLMText(TypedDict):
@@ -71,3 +81,24 @@ class VLMSample:
     tools: list[VLMToolDefinition]
     target: VLMMessage
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+def artifact_image(data: Any, media_type: Any) -> VLMImage:
+    """Validate an image artifact reference and return a portable VLM image."""
+    if not (
+        isinstance(data, dict)
+        and data.get("$type") == "artifact_ref"
+        and data.get("kind") == "bytes"
+        and isinstance(data.get("path"), str)
+        and isinstance(media_type, str)
+        and media_type.startswith("image/")
+    ):
+        raise ValueError("Expected an image byte artifact reference")
+    path = PurePosixPath(data["path"])
+    if len(path.parts) < 2 or path.parts[0] != "artifacts" or ".." in path.parts:
+        raise ValueError(f"Invalid image artifact path: {path}")
+    return VLMImage(
+        type="image",
+        path=data["path"],
+        media_type=media_type,
+    )

@@ -26,7 +26,7 @@ logger = get_logger("flywheel")
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rpent-flywheel",
-        description="Export VLA training frames or API planner turns for VLM training.",
+        description="Export VLA training frames or supported planner turns for VLM training.",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -37,7 +37,7 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--vlm",
         action="store_true",
-        help="Export API planner turns from environment-confirmed successes to samples.jsonl.",
+        help="Export API or Codex code-policy planner turns from environment-confirmed successes to samples.jsonl.",
     )
     parser.add_argument(
         "--include-unsuccessful",

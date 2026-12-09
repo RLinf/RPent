@@ -600,6 +600,7 @@ def test_vlm_export_selects_confirmed_episodes_and_counts_rejections(
     assert report["excluded_turn_counts"] == {
         "no_confirmed_environment_success": 5,
         "unsupported_backend": 2,
+        "codex_internal_turn": 0,
         "incomplete_response": 2,
         "invalid_tool_arguments": 1,
         "missing_images": 1,

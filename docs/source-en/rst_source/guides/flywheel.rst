@@ -17,9 +17,10 @@ the robot executes, and the corresponding observations.
 - ``--vla`` (default): Exports executed VLA action segments from confirmed
   successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
   with RLinf.
-- ``--vlm``: Exports recorded ``api`` planner (Pydantic AI) turns to
-  ``samples.jsonl`` and a deduplicated ``images/`` directory for VLM
-  training. This mode does not yet support ``claude_code`` or ``codex``.
+- ``--vlm``: Exports recorded ``api`` planner (Pydantic AI) and ``codex``
+  code-policy (``--policy-mode code``, see :doc:`pyrua`) turns to
+  ``samples.jsonl`` and a deduplicated ``images/`` directory for VLM training.
+  ``claude_code`` and ``codex`` in ``tools`` mode are not supported.
 
 In controlled evaluations, fine-tuning on exported trajectories improved task
 success (see :ref:`flywheel-sft-results` for full setups and results):
@@ -62,7 +63,9 @@ it. Mode-specific requirements:
 - **VLA training data**: LIBERO, RoboCasa365, RoboTwin, and RoboDojo record
   executed actions and observations only in evaluation mode (the default,
   without ``--explore``).
-- **VLM training data**: Record with ``--planner api``.
+- **VLM training data**: Record with ``--planner api``, or with
+  ``--planner codex --policy-mode code`` in single-instruction runs (see
+  :doc:`pyrua`).
 
 Enable recording and choose a run directory:
 
@@ -171,10 +174,22 @@ VLM export rules:
 - Trajectory selection: By default, ``environment_success`` in the task result
   must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
   runs or runs without an environment success verdict.
-- Turn validity: Only completed ``api`` turns are exported. Each turn must have
-  complete request and response payloads, a normal finish reason (not truncated,
-  content-filtered, or errored), valid JSON-object tool arguments, and at least
-  one visible text reply or tool call.
+- Supported backends and turn validity: Exports completed ``api`` turns and
+  ``codex`` code-policy (``--policy-mode code``) turns, skipping unsupported
+  backends and modes such as ``claude_code`` or ``codex`` in ``tools`` mode.
+
+  - ``api``: Each turn must have complete request and response payloads, a
+    normal finish reason (not truncated, content-filtered, or errored), valid
+    JSON-object tool arguments, and at least one visible text reply or tool
+    call.
+  - ``codex`` (``--policy-mode code``): Replays clean multi-turn history from
+    ``task.json`` and linked MCP tool calls and feedback, skips harness-internal
+    turns that issue no declared RPent tool call (such as tool probes and
+    ``wait``), and keeps the final ``finish`` turn even when RPent interrupts
+    Codex after an accepted ``finish`` verdict. Trajectories with unlinked
+    declared RPent tool calls are excluded, and follow-up interactive Codex
+    turns invalidate subsequent turns.
+
 - Sample layout and thinking removal: Each row pairs the recorded conversation
   history and tool definitions sent to the model with one assistant response to
   supervise. Internal thinking content is removed from both earlier assistant
@@ -218,8 +233,9 @@ turns qualify.
         - The single ``assistant`` response to supervise, containing visible text
           or tool calls.
       * - ``metadata``
-        - Source metadata for the turn, containing ``backend`` (``api``) and
-          ``model``.
+        - Source metadata for the turn, containing ``backend`` (``api`` or
+          ``codex``) and ``model`` (``{provider, name}`` for ``api``; model
+          name string or ``null`` for ``codex``).
 
    Example record (stored on a single line in ``samples.jsonl``):
 
@@ -279,13 +295,13 @@ turns qualify.
       * - ``image_count``
         - Unique deduplicated image files copied to ``images/``.
       * - ``skipped_backend_counts``
-        - Counts of skipped turns in selected trajectories, grouped by non-``api``
-          backend name.
+        - Counts of skipped turns in selected trajectories from unsupported
+          backends or modes, grouped by backend name.
       * - ``excluded_episode_counts``
         - Counts of unselected trajectories (keyed by
           ``no_confirmed_environment_success``).
       * - ``excluded_turn_counts``
-        - Counts of excluded turns grouped by the six ``reason`` values below.
+        - Counts of excluded turns grouped by the seven ``reason`` values below.
       * - ``excluded``
         - Per-turn exclusion records with ``episode_id``, ``turn_id``, ``reason``,
           and optional diagnostic fields (``backend``, ``detail``, or ``paths``).
@@ -302,7 +318,11 @@ turns qualify.
           ``--include-unsuccessful``, every turn from an unselected trajectory
           is recorded under this reason.
       * - ``unsupported_backend``
-        - Turn was recorded by a non-``api`` planner backend.
+        - Turn was recorded by an unsupported planner backend or mode (such as
+          ``claude_code`` or ``codex`` outside ``--policy-mode code``).
+      * - ``codex_internal_turn``
+        - Turn in a ``codex`` code-policy trajectory issued no declared RPent
+          tool call (for example, a tool probe or ``wait`` turn).
       * - ``incomplete_response``
         - Turn did not finish cleanly (not ``completed``, missing or incomplete
           request/response, abnormal finish reason, or no visible text or tool
@@ -312,7 +332,9 @@ turns qualify.
       * - ``missing_images``
         - One or more referenced image artifact files are missing.
       * - ``invalid_turn``
-        - Turn structure or content format is unsupported or malformed.
+        - Turn structure or content format is unsupported or malformed, or
+          reconstructed Codex history is broken (such as missing tool feedback,
+          unlinked declared RPent tool calls, or a follow-up Codex turn).
 
 Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 
