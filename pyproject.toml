@@ -99,6 +99,7 @@ include-package-data = true
 "robots.franka" = ["config/*.yaml"]
 "robots.robocasa" = ["eval/*.json"]
 "robots.robodojo" = ["guides/*.md"]
+"robots.robodojo.xpolicylab" = ["deploy.yml"]
 "rpent.dashboard" = ["*.html", "static/*.css", "static/*.js"]
 "robots.yam" = ["config/*.yaml", "config/*.json", "guides/*.md"]
 

@@ -1,0 +1,109 @@
+name: Opt-in GPU E2E
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Opt-in GPU E2E target to run"
+        required: true
+        default: "robot-robodojo-xpolicylab"
+        type: choice
+        options:
+          - robot-robodojo-xpolicylab
+
+permissions:
+  contents: read
+
+concurrency:
+  group: optin-gpu-e2e-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || inputs.target }}
+  cancel-in-progress: true
+
+env:
+  RPENT_SHARED_ROOT: /mnt/public/rpent_shared
+  E2E_RUN_ID: ${{ github.run_id }}
+  MUJOCO_GL: egl
+  PYOPENGL_PLATFORM: egl
+
+  # Shared dependency and model caches
+  UV_CACHE_DIR: /mnt/public/rpent_shared/cache/uv
+  UV_LOCK_TIMEOUT: "5400"
+  UV_LINK_MODE: symlink
+  UV_PYTHON_INSTALL_DIR: /mnt/public/rpent_shared/python
+  UV_TORCH_BACKEND: auto
+  HF_HUB_CACHE: /mnt/public/rpent_shared/models/huggingface/hub
+  OPENPI_DATA_HOME: /mnt/public/rpent_shared/models/openpi
+
+jobs:
+  robot-robodojo-xpolicylab:
+    name: Opt-in E2E / robot-robodojo-xpolicylab (2 GPU)
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.action == 'labeled' &&
+       github.event.label.name == 'ci-robot-robodojo-xpolicylab') ||
+      (github.event_name == 'workflow_dispatch' &&
+       inputs.target == 'robot-robodojo-xpolicylab')
+    runs-on: rpent-gpu
+    timeout-minutes: 90
+    steps:
+      - name: Checkout selected revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Prepare cached robot-robodojo environment
+        timeout-minutes: 60
+        shell: bash
+        env:
+          RPENT_INSTALL_TIMEOUT: 60m
+          RPENT_CI_PORTABLE_VENV: "1"
+        run: |
+          set -euo pipefail
+          out_dir="$RUNNER_TEMP/rpent-optin-xpolicylab-$E2E_RUN_ID"
+          cache_root="$RPENT_SHARED_ROOT/ci-venvs/cached"
+          mkdir -p "$out_dir"
+          # Warm cached venv before acquiring GPU slots so GPUs are never held idle.
+          bash tests/e2e_tests/run_gpu_suite.sh prepare-cache \
+            robot-robodojo "$out_dir/cache-install" "$cache_root"
+
+      - name: Run RoboDojo XPolicyLab opt-in E2E
+        timeout-minutes: 60
+        shell: bash
+        env:
+          RPENT_TEST_TIMEOUT: 45m
+          RPENT_GPU_PYTEST_TIMEOUT_SECONDS: "1800"
+        run: |
+          set -euo pipefail
+          out_dir="$RUNNER_TEMP/rpent-optin-xpolicylab-$E2E_RUN_ID"
+          cache_root="$RPENT_SHARED_ROOT/ci-venvs/cached"
+          python3 tests/tooling/gpu_slots.py --kind gpu --slots 2 -- \
+            bash tests/e2e_tests/robodojo/run_xpolicylab_e2e.sh \
+              "$out_dir" "$cache_root"
+
+      - name: Upload opt-in E2E diagnostics
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: optin-robot-robodojo-xpolicylab-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/*-junit.xml
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/*server.log
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/manifest.json
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/result-check.json
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/run.log
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/policy.log
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/environment.log
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/report.json
+            ${{ runner.temp }}/rpent-optin-xpolicylab-${{ env.E2E_RUN_ID }}/**/*-daemon-cleanup.txt
+          if-no-files-found: ignore
+
+      - name: Clean up runner temp
+        if: always()
+        shell: bash
+        run: |
+          out_dir="$RUNNER_TEMP/rpent-optin-xpolicylab-$E2E_RUN_ID"
+          if [[ -d "$out_dir" ]]; then
+            find "$out_dir" -depth -delete
+          fi

@@ -7,4 +7,4 @@ python = ">=3.11,<3.12"
 requires = ["sim-robodojo", "model-sam3", "model-awomo05", "model-vpp2"]
 env_conflicts = ["robot-franka", "robot-dual_franka", "robot-robotwin"]
 
-dependencies = []
+dependencies = ["msgpack-numpy>=0.4.8"]
