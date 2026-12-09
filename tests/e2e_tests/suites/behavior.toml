@@ -35,13 +35,12 @@ step = 0
 [cases.files]
 "behavior_radio303_smoke.yaml" = '''
 # GPU smoke fixture for the official BEHAVIOR radio instance 303.
-env_type: behavior
+env_type: behavior2026
 total_num_envs: 1
 num_env_subprocess: 1
 auto_reset: false
 ignore_terminations: false
 is_eval: true
-use_2026_eval_proprio_and_rooms: true
 use_fixed_reset_state_ids: false
 use_rel_reward: true
 skip_intermediate_renders: true

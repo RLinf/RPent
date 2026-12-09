@@ -113,8 +113,12 @@ def build_config(path: Path) -> DictConfig:
     from omegaconf import OmegaConf
 
     cfg = OmegaConf.load(path)
-    if cfg.get("env_type") != "behavior" or cfg.get("total_num_envs", 0) < 1:
-        raise ValueError("Expected env_type: behavior and a positive total_num_envs.")
+    if cfg.get("env_type") != "behavior2026":
+        raise ValueError(
+            f"Set env_type to behavior2026 for BEHAVIOR 3.9.4, got {cfg.get('env_type')!r}."
+        )
+    if cfg.get("total_num_envs", 0) < 1:
+        raise ValueError("Expected a positive total_num_envs.")
     if cfg.get("auto_reset", False):
         raise ValueError("BEHAVIOR evaluation requires auto_reset: false.")
     processes = cfg.get("num_env_subprocess", 1)

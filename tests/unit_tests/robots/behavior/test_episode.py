@@ -32,9 +32,16 @@ from rpent.memory import MemoryManager
 from rpent.tools.toolkit import ToolCancelled
 
 
+def test_build_config_rejects_legacy_env_type(tmp_path):
+    config = tmp_path / "behavior.yaml"
+    config.write_text("env_type: behavior\ntotal_num_envs: 1\n")
+    with pytest.raises(ValueError, match="Set env_type to behavior2026"):
+        build_config(config)
+
+
 def test_build_config_rejects_auto_reset(tmp_path):
     config = tmp_path / "behavior.yaml"
-    config.write_text("env_type: behavior\ntotal_num_envs: 1\nauto_reset: true\n")
+    config.write_text("env_type: behavior2026\ntotal_num_envs: 1\nauto_reset: true\n")
     with pytest.raises(ValueError, match="auto_reset: false"):
         build_config(config)
 
@@ -90,7 +97,7 @@ def test_dashboard_command_selects_yaml_and_resets_instance(
     vars(args).update(claimed.request, output_dir=claimed.output_dir)
     path = tmp_path / f"{activity}.yaml"
     path.write_text(
-        f"env_type: behavior\ntotal_num_envs: 1\nseed: 0\nomni_config:\n"
+        f"env_type: behavior2026\ntotal_num_envs: 1\nseed: 0\nomni_config:\n"
         f"  task: {{activity_name: {activity}, activity_definition_id: 0, activity_instance_id: 1}}\n"
     )
     config = spec.parse_config(args)

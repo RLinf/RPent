@@ -96,7 +96,7 @@ Run the steps in one Bash session from the RPent checkout. The example clones
 RLinf under ``$HOME/rpent-behavior``. Use a dedicated RTX GPU and check the `Isaac Sim 5.1 requirements <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_
 before installing. Install the CUDA toolkit and a C++ compiler for cuRobo.
 The RPent environment runs the planner. The
-`RLinf main revision <https://github.com/RLinf/RLinf/tree/c554a1a7e8616b5070a3133a5823ea1713d607d9>`_
+`RLinf evaluation revision <https://github.com/RLinf/RLinf/tree/929abafb223cd058a88e9fe5066c8c4114eecd3e>`_
 provides the Python runtime for OmniGibson and the OpenPI worker.
 
 .. code-block:: bash
@@ -106,14 +106,15 @@ provides the Python runtime for OmniGibson and the OpenPI worker.
    ./rpent-install.sh install robot-behavior --venv .venv-behavior
 
    git clone --filter=blob:none --no-checkout https://github.com/RLinf/RLinf.git "$RPENT_BEHAVIOR_WORK/RLinf"
-   git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach c554a1a7e8616b5070a3133a5823ea1713d607d9
+   git -C "$RPENT_BEHAVIOR_WORK/RLinf" fetch --depth 1 origin 929abafb223cd058a88e9fe5066c8c4114eecd3e
+   git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach FETCH_HEAD
    unset ISAAC_PATH EXP_PATH CARB_APP_PATH
    (
      cd "$RPENT_BEHAVIOR_WORK/RLinf"
-     bash requirements/install.sh embodied --model openpi --env behavior
+     bash requirements/install.sh embodied --model openpi --env behavior2026
    )
    export RPENT_RLINF_ROOT="$RPENT_BEHAVIOR_WORK/RLinf"
-   BEHAVIOR_PY="$RPENT_RLINF_ROOT/.venv/bin/python"
+   BEHAVIOR_PY="$RPENT_RLINF_ROOT/.venv-behavior2026/bin/python"
 
 Download the robot models, scenes, cached task instances, and
 `Pi0.5 checkpoint <https://huggingface.co/RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32>`_.
@@ -133,7 +134,7 @@ The dataset download can prompt for license acceptance.
    "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_2026_challenge_task_instances; download_2026_challenge_task_instances()'
 
    MODEL_DIR="$RPENT_BEHAVIOR_WORK/pi05-b1kpt50-cs32"
-   "$RPENT_BEHAVIOR_WORK/RLinf/.venv/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
+   "$RPENT_BEHAVIOR_WORK/RLinf/.venv-behavior2026/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
      --local-dir "$MODEL_DIR"
 
 Run a Task
@@ -158,7 +159,7 @@ Set ``max_episode_steps`` to the task's action limit and round it up to a multip
    cfg = OmegaConf.load(preset)
    cfg.total_num_envs = 1
    cfg.is_eval = True
-   cfg.use_2026_eval_proprio_and_rooms = True
+   cfg.env_type = "behavior2026"
    cfg.max_episode_steps = 3225
    cfg.max_steps_per_rollout_epoch = 3232
    cfg.omni_config.env.physics_frequency = 60

@@ -90,7 +90,7 @@ BEHAVIOR-1K
 
 在同一个 Bash 终端中从 RPent 仓库根目录执行以下步骤。示例会把 RLinf 克隆到 ``$HOME/rpent-behavior`` 下。启动前预留一张独占的 RTX GPU，并查看 `Isaac Sim 5.1 硬件和驱动要求 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_\ 。
 
-cuRobo 安装需要 CUDA 工具链和 C++ 编译器。RPent 环境运行规划器，`RLinf 官方 main 版本 <https://github.com/RLinf/RLinf/tree/c554a1a7e8616b5070a3133a5823ea1713d607d9>`_ 提供 OmniGibson 和 OpenPI 的 Python 运行环境。
+cuRobo 安装需要 CUDA 工具链和 C++ 编译器。RPent 环境运行规划器，`RLinf 测评版本 <https://github.com/RLinf/RLinf/tree/929abafb223cd058a88e9fe5066c8c4114eecd3e>`_ 提供 OmniGibson 和 OpenPI 的 Python 运行环境。
 
 .. code-block:: bash
 
@@ -99,14 +99,15 @@ cuRobo 安装需要 CUDA 工具链和 C++ 编译器。RPent 环境运行规划�
    ./rpent-install.sh install robot-behavior --venv .venv-behavior
 
    git clone --filter=blob:none --no-checkout https://github.com/RLinf/RLinf.git "$RPENT_BEHAVIOR_WORK/RLinf"
-   git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach c554a1a7e8616b5070a3133a5823ea1713d607d9
+   git -C "$RPENT_BEHAVIOR_WORK/RLinf" fetch --depth 1 origin 929abafb223cd058a88e9fe5066c8c4114eecd3e
+   git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach FETCH_HEAD
    unset ISAAC_PATH EXP_PATH CARB_APP_PATH
    (
      cd "$RPENT_BEHAVIOR_WORK/RLinf"
-     bash requirements/install.sh embodied --model openpi --env behavior
+     bash requirements/install.sh embodied --model openpi --env behavior2026
    )
    export RPENT_RLINF_ROOT="$RPENT_BEHAVIOR_WORK/RLinf"
-   BEHAVIOR_PY="$RPENT_RLINF_ROOT/.venv/bin/python"
+   BEHAVIOR_PY="$RPENT_RLINF_ROOT/.venv-behavior2026/bin/python"
 
 下载机器人模型、场景、缓存任务实例和 `Pi0.5 权重 <https://huggingface.co/RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32>`_\ 。首次下载场景数据可能需要确认数据集许可。
 
@@ -124,7 +125,7 @@ cuRobo 安装需要 CUDA 工具链和 C++ 编译器。RPent 环境运行规划�
    "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_2026_challenge_task_instances; download_2026_challenge_task_instances()'
 
    MODEL_DIR="$RPENT_BEHAVIOR_WORK/pi05-b1kpt50-cs32"
-   "$RPENT_BEHAVIOR_WORK/RLinf/.venv/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
+   "$RPENT_BEHAVIOR_WORK/RLinf/.venv-behavior2026/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
      --local-dir "$MODEL_DIR"
 
 运行一个任务
@@ -145,7 +146,7 @@ cuRobo 安装需要 CUDA 工具链和 C++ 编译器。RPent 环境运行规划�
    cfg = OmegaConf.load(preset)
    cfg.total_num_envs = 1
    cfg.is_eval = True
-   cfg.use_2026_eval_proprio_and_rooms = True
+   cfg.env_type = "behavior2026"
    cfg.max_episode_steps = 3225
    cfg.max_steps_per_rollout_epoch = 3232
    cfg.omni_config.env.physics_frequency = 60
