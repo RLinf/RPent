@@ -96,10 +96,12 @@ from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner.base import (
     REASONING_EFFORTS,
     Planner,
+    PlannerCancellation,
     PlannerResult,
     _wait_for_cleanup,
     cancel_and_wait,
     execute_tool,
+    run_planner_loop,
 )
 from rpent.prompt.api import (
     API_COMPACTION_SUMMARY_PROMPT,
@@ -161,6 +163,7 @@ class ApiAgentLoop(Planner):
         max_turns: int,
         input_queue=None,
         dashboard_interaction: DashboardInteractionPort | None = None,
+        cancellation: PlannerCancellation | None = None,
     ) -> PlannerResult:
         """Run a conversation and return its transcript for RPent to save."""
         if max_turns < 1:
@@ -170,14 +173,15 @@ class ApiAgentLoop(Planner):
         if self.interactive and dashboard_interaction is not None:
             raise ValueError("clai and Dashboard cannot run together")
         try:
-            return asyncio.run(
+            return run_planner_loop(
                 self._solve(
                     system_prompt,
                     user_message,
                     toolkit,
                     max_turns,
                     dashboard_interaction,
-                )
+                ),
+                cancellation,
             )
         finally:
             toolkit.set_tool_budget(None)
