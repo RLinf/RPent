@@ -18,6 +18,8 @@ jobs:
     name: Build and verify distributions
     needs: verify
     uses: ./.github/workflows/package.yml
+    with:
+      upload_dist: true
 
   publish:
     name: Publish to PyPI

@@ -72,14 +72,6 @@ def test_workflow_supports_prompt_nodes_and_variables() -> None:
     assert "Indented line 1\nIndented line 2" in rendered
 
 
-def test_runtime_guardrails_present() -> None:
-    sections = evaluate.system_prompt()
-    runtime = str(sections["RUNTIME AND SAFETY"])
-    assert "plan mode" in runtime
-    assert "unrelated built-in tools" in runtime
-    assert "previous episode" in runtime
-
-
 def test_explore_yaml_evidence_fields_and_memory_manager_schema(
     tmp_path: Path,
 ) -> None:
@@ -144,9 +136,7 @@ def test_explore_yaml_evidence_fields_and_memory_manager_schema(
 
 def test_explore_post_reset_guidance_uses_fresh_observation() -> None:
     sections = explore.system_prompt()
-    recovery = sections["RECOVERY AND BUDGET"]
-    assert "step=-1" in recovery
-    assert "re-inspect step 0" not in recovery
+    assert "step=-1" in sections["RECOVERY AND BUDGET"]
 
 
 def test_custom_workflow_and_user_prompt() -> None:

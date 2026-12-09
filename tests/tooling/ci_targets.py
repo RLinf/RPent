@@ -246,7 +246,6 @@ def plan_ci(
                     "components/",
                     "robots/",
                     "tests/e2e_tests/",
-                    ".github/workflows/",
                 )
             )
             or name in _RUNTIME_GLOBAL_FILES

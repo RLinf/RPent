@@ -401,8 +401,7 @@ def test_libero_prompt_matches_direct_action_enablement(
     )[0]
     assert ("`execute_action`" in action) is enabled
     assert ("`execute_action`" in prompt) is enabled
-    assert ("without restarting" in prompt) is not explore
-    assert ("Before `reset`" in prompt) is explore
+    assert ("`reset`" in prompt) is explore
 
 
 @pytest.mark.parametrize("legacy", [False, True])

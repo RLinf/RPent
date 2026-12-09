@@ -105,11 +105,10 @@ Follow these conventions while developing:
 - **Write tests with the change.** New behavior and bug fixes should include
   tests. Refactors should keep existing tests passing; if behavior changes,
   update the tests and explain why. Unit tests must run offline on an ordinary
-  CPU machine; use fakes when model or service output is needed. Installer
-  units use synthetic manifests under `tests/unit_tests/rpent/install/`;
-  contracts over the checked-in components and their dependencies belong in
-  `tests/unit_tests/installs/`. Repository layout and import-boundary checks
-  live in `tests/tooling/`, with their tests under `tests/unit_tests/tooling/`.
+  CPU machine without silent skips in CI; use fakes only at external boundaries.
+  See [Testing and CI](docs/source-en/rst_source/development/testing.rst) for
+  test layers, directory layout (`tests/unit_tests/rpent/install/`,
+  `tests/unit_tests/tooling/`), and `static` CI checks.
 - **Follow the project style.** Pre-commit handles Ruff formatting and linting.
   Public Python APIs should have type hints and Google-style docstrings, and
   runtime messages should use the project logger rather than `print`.
@@ -131,7 +130,7 @@ pre-commit run --all-files
 .venv-unit-cpu/bin/python -m pytest tests/unit_tests -v
 
 # Run a focused test while developing.
-pytest tests/unit_tests/rpent/cli/test_main_contracts.py -k xxx -x
+pytest tests/unit_tests/rpent/cli/test_args.py -k <expression> -x
 ```
 
 If a check fails or modifies files, review the changes and run it again.

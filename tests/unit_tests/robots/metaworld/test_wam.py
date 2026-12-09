@@ -21,7 +21,7 @@ import pytest
 
 from components.sim.metaworld.control import METAWORLD_CONTROL
 from components.sim.metaworld.wam_client import MetaWorldWAMClient
-from tests.unit_tests.robots.metaworld.test_contracts import toolkit
+from tests.unit_tests.robots.metaworld.test_toolkit import toolkit
 
 
 def metadata():

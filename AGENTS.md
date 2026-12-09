@@ -33,7 +33,7 @@ Unit tests run offline on CPU:
 
 ```bash
 pytest tests/unit_tests -v
-pytest tests/unit_tests/rpent/cli/test_main_contracts.py -k xxx -x
+pytest tests/unit_tests/rpent/cli/test_args.py -k <expression> -x
 ```
 
 Supported GPU end-to-end suites run through `tests/e2e_tests/run_gpu_suite.sh` on a host with a dedicated NVIDIA GPU, EGL, and the target's assets/checkpoints (see [Testing and CI](https://rpent.readthedocs.io/en/latest/rst_source/development/testing.html)):
@@ -84,8 +84,8 @@ Plug into an existing contract instead of adding robot- or planner-name branches
 
 ## Tests
 
-- Mirror production layout under `tests/unit_tests/rpent/`, `tests/unit_tests/robots/<robot>/`, `tests/unit_tests/components/`, `tests/unit_tests/installs/`, `tests/unit_tests/tooling/`, and `tests/unit_tests/skills/` (see [Testing and CI](https://rpent.readthedocs.io/en/latest/rst_source/development/testing.html)).
-- Test observable contracts and concrete regressions offline on CPU; use real local loopback transports or fakes at external edges (LLM APIs, simulators, hardware SDKs).
+- Mirror production layout under `tests/unit_tests/rpent/`, `tests/unit_tests/robots/<robot>/`, `tests/unit_tests/components/`, and `tests/unit_tests/tooling/` (for `tests/tooling/` logic such as `layout.py`, `ci_targets.py`, and `gpu_slots.py`; see [Testing and CI](https://rpent.readthedocs.io/en/latest/rst_source/development/testing.html)).
+- Test observable contracts and concrete regressions offline on CPU with zero silent skips in CI. Use real local loopback transports or fakes only at external edges (LLM APIs, simulators, hardware SDKs). Do not stub upstream packages in `sys.modules` to forge contract tests against hand-copied upstream schemas; extract pure logic or inject dependencies in new code instead of adding `sys.modules` import shims.
 - Never weaken product code (for example replacing direct member access with `getattr`/`hasattr` or adding guard branches) so an incomplete mock or stub test passes; construct the real object or satisfy its contract in the test.
 - Never weaken or delete a failing test to make CI pass. Delete a test when you cannot name the change that would make it fail.
 

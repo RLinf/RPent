@@ -54,11 +54,11 @@ python3 .agents/skills/route.py list    # touched areas, the SKILL.md to read, a
 python3 .agents/skills/route.py check   # run each touched area's check
 ```
 
-Both take `--base REF`. Files no area owns, such as agent instructions, are listed as unrouted. The skills come from the checkout that holds `route.py`, and the repository under check is the one the current directory is in, so a review can run the current skills inside the worktree of an older PR.
+Both take `--base REF`. Files no area owns, such as agent instructions, are listed as unrouted. The skills come from the checkout that holds `route.py`, and the repository under check is the one the current directory is in, so a review can run the current skills inside the worktree of an older PR. Self-tests for skill scripts live in `.agents/skills/tests/` and run via `pytest .agents/skills/tests`.
 
 ## Add a skill
 
-Create `.agents/skills/<name>/SKILL.md` (`.claude/skills/<name>` resolves automatically through the directory symlink `.claude/skills -> ../.agents/skills`), register the skill in the tables above and in [AGENTS.md](../../AGENTS.md), and add offline CPU unit tests under `tests/unit_tests/skills/` for any helper script. An area skill also declares `paths:` and ships `check.py` built on `route.check_parser`, `route.select`, and `route.report`; `route.py` refuses a skill that declares `paths:` without a check.
+Create `.agents/skills/<name>/SKILL.md` (`.claude/skills/<name>` resolves automatically through the directory symlink `.claude/skills -> ../.agents/skills`) and register the skill in the tables above and in [AGENTS.md](../../AGENTS.md). An area skill also declares `paths:` and ships `check.py` built on `route.check_parser`, `route.select`, and `route.report`; `route.py` refuses a skill that declares `paths:` without a check.
 
 ## If a skill is not recognized
 
