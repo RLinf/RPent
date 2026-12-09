@@ -161,7 +161,7 @@ environment's Python executable and the VPP2 resource root, respectively.
 
 VPP2's default ``auto`` offload mode keeps some weights in CPU memory on GPUs below 60 GiB (requires ``accelerate`` in the VPP2 environment). Set ``RPENT_VPP2_OFFLOAD`` to ``cpu`` or ``none`` to force or disable offload; a standalone server's ``--offload {auto,cpu,none}`` takes precedence.
 
-.. dropdown:: Start a standalone VPP2 service (required for :ref:`robodojo-experiment-reproduction`, optional for ``rpent``)
+.. dropdown:: Start a standalone VPP2 service (required for leaderboard reproduction, optional for ``rpent``)
 
    To manage the service yourself, install the policy dependencies and RPent's
    core package in the model environment, then start the service from the RPent
@@ -179,7 +179,7 @@ VPP2's default ``auto`` offload mode keeps some weights in CPU memory on GPUs be
 Awomo05 Backend (Optional)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Select Awomo05 with ``--am-backend awomo05``. Download the adapter and its matching `RoboDojo weights <https://huggingface.co/Auwomo/Awomo-0.5-Robodojo>`_.
+Download the Awomo05 adapter and its matching `RoboDojo weights <https://huggingface.co/Auwomo/Awomo-0.5-Robodojo>`_, then select it with ``--am-backend awomo05``:
 
 .. code-block:: bash
 
@@ -226,11 +226,11 @@ Alternatively, download the same file from
 `ModelScope <https://modelscope.cn/models/facebook/sam3>`_ and set
 ``SAM3_CHECKPOINT_PATH`` to the local file.
 
-.. dropdown:: Start a standalone SAM3 service (required for :ref:`robodojo-experiment-reproduction`, optional for ``rpent``)
+.. dropdown:: Start a standalone SAM3 service (required for leaderboard reproduction, optional for ``rpent``)
 
    Export ``SAM3_CHECKPOINT_PATH`` in the SAM3 Python environment, then start
-   the SAM3 RPC service when running XPolicyLab or sharing one SAM3 process
-   across runs:
+   the SAM3 RPC service when running the XPolicyLab runner or sharing one SAM3
+   process across runs:
 
    .. code-block:: bash
 
@@ -243,7 +243,7 @@ Alternatively, download the same file from
 Run a Task
 ----------
 
-Set up VPP2 and SAM3 and configure Codex with :doc:`../guides/configure_planner`. From the active environment, check the connection and run the bottle-disposal task at seed 0, layout 0.
+Set up VPP2 and SAM3 and configure Codex with :doc:`../guides/configure_planner`. From the active environment, check the connection and run the bottle-disposal task at seed 0, layout 0 (replace ``--model`` if your planner uses another model; the first Isaac Sim launch can take tens of seconds while compiling shaders).
 
 .. code-block:: bash
 
@@ -270,7 +270,7 @@ Common Options
 
 Use ``--task`` to select the task, ``--seed`` for its layout group and ``--layout`` for a layout within that group. Both numbers default to 0. With ``--random``, RoboDojo generates a new scene and ignores ``--layout``.
 
-Use ``--source-root`` for a local RoboDojo checkout and ``--sim-python`` for a separate simulator environment. For GPU and service options, see :doc:`../guides/advanced_deployment`.
+Use ``--source-root`` for a local RoboDojo checkout and ``--sim-python`` for a separate simulator environment. Child services inherit the current shell environment (the CLI does not auto-load ``config/runtime.env``). For GPU allocation and full options, see :doc:`../guides/cli` or run ``rpent --robot robodojo --help``; for remote/shared services, see :doc:`../guides/advanced_deployment`.
 
 Task Memory and Exploration Mode
 --------------------------------
@@ -289,7 +289,7 @@ Exploration requires a fixed layout and cannot be combined with ``--random``; to
 Experiment Reproduction
 -----------------------
 
-Use ``rpent --robot robodojo`` to test a single task and layout. To reproduce the :doc:`leaderboard <../leaderboard/performance>`, run ``python -m robots.robodojo.xpolicylab``, which connects RPent through the `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ policy interface to RoboDojo's official evaluation client so the client advances the simulation, ends each episode, and scores it. Leaderboard reproduction uses VPP2 as its only action model with frozen 100k weights, requires SAM3 for segmentation, and downloads the pinned Hugging Face memory by default. The published seed-1 run achieved 74.44% overall success (equal-weight mean across the four dimensions; 1,236/1,700 pooled episodes) and a mean progress score of 79.83 across 1,700 episodes.
+Use ``rpent --robot robodojo`` to test a single task and layout. To reproduce the :doc:`leaderboard <../leaderboard/performance>`, run the XPolicyLab runner (``python -m robots.robodojo.xpolicylab``), which connects RPent through the `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ policy interface to RoboDojo's official evaluation client so the client advances the simulation, ends each episode, and scores it. Leaderboard reproduction uses VPP2 as its only action model with frozen 100k weights, requires SAM3 for segmentation, and downloads the pinned Hugging Face memory by default. The published seed-1 run achieved 74.44% overall success (equal-weight mean across the four dimensions; 1,236/1,700 pooled episodes) and a mean progress score of 79.83 across 1,700 episodes.
 
 Leaderboard Results
 ~~~~~~~~~~~~~~~~~~~
@@ -360,7 +360,7 @@ Single-Episode Verification
          git -C "$ROBODOJO_ROOT" submodule update --init XPolicyLab
          git -C "$ROBODOJO_ROOT/XPolicyLab" fetch origin 5d0be1499634d3176258c8f2e31f5fe816497b0a
          git -C "$ROBODOJO_ROOT/XPolicyLab" checkout 5d0be1499634d3176258c8f2e31f5fe816497b0a
-         ln -s "$ROBODOJO_ASSETS_ROOT/Assets" "$ROBODOJO_ROOT/Assets"
+         ln -sfn "$ROBODOJO_ASSETS_ROOT/Assets" "$ROBODOJO_ROOT/Assets"
 
       While the assets are writable at their final mount path, generate
       ``Assets/Robots/x5/curobo.yml`` for local motion planning.
@@ -381,9 +381,20 @@ Single-Episode Verification
         ``distance_to_image_plane_capture`` block. Keep
         ``type: distance_to_image_plane`` and ``device: cpu`` in all three blocks.
 
-3. **Start VPP2 and SAM3.** In separate terminals, follow `VLA Configuration`_ to
-   start the action model on port 9201 and `SAM3 Configuration`_ to start the
-   perception service on port 9200. Leave both services running.
+3. **Start VPP2 and SAM3.** In separate terminals (see `VLA Configuration`_ and
+   `SAM3 Configuration`_ for environment setup), start the VPP2 action-model
+   service on port 9201 and the SAM3 perception service on port 9200, and leave
+   both running:
+
+   .. code-block:: bash
+
+      # Terminal A (VPP2 environment)
+      python -m components.models.vpp2.server --model-path /path/to/vpp2 \
+        --host 127.0.0.1 --port 9201
+
+      # Terminal B (SAM3 environment, with SAM3_CHECKPOINT_PATH exported)
+      python -m components.models.sam3.server --transport socket \
+        --host 127.0.0.1 --port 9200
 4. **Run one episode.** Return to the terminal from step 1 and test the evaluation
    setup on layout 0 of ``stack_bowls``. Use a new output directory.
 

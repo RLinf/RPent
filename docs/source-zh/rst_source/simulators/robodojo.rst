@@ -146,11 +146,11 @@ RPent 默认在当前环境中启动 VPP2。下载官方 `VPP2 RoboDojo 实现 <
      --include 'checkpoints/joint2b_s100000/**' \
      --include 'checkpoints/Wan2.1-I2V-14B-480P/**'
 
-按固定版本的 `推理环境说明 <https://github.com/roboterax/video-prediction-policy-2/blob/72c17acf022494ff63617be86079bb92e92f5bf8/docs/robodojo.md#policy-environment>`_ 安装模型依赖。同环境运行时，RPent 会自动读取 ``VPP2_MODEL_PATH``（也可用 ``--am-checkpoint`` 指定）。若单独安装 VPP2，在 RPent 任务命令中加上 ``--am-python /path/to/vpp2-env/bin/python`` 和 ``--am-checkpoint /path/to/vpp2``，分别指定模型环境的 Python 和资源目录。
+按固定版本的 `推理环境说明 <https://github.com/roboterax/video-prediction-policy-2/blob/72c17acf022494ff63617be86079bb92e92f5bf8/docs/robodojo.md#policy-environment>`_ 安装模型依赖。同环境运行时，RPent 会自动读取 ``VPP2_MODEL_PATH``\ （也可用 ``--am-checkpoint`` 指定）。若单独安装 VPP2，在 RPent 任务命令中加上 ``--am-python /path/to/vpp2-env/bin/python`` 和 ``--am-checkpoint /path/to/vpp2``，分别指定模型环境的 Python 和资源目录。
 
 VPP2 的显存卸载默认使用 ``auto`` 模式：在显存低于 60 GiB 的 GPU 上会自动将部分权重卸载到主机内存（需在 VPP2 环境中安装 ``accelerate``）。如需强制启用或关闭卸载，可将 ``RPENT_VPP2_OFFLOAD`` 设为 ``cpu`` 或 ``none``；手动启动服务时，``--offload {auto,cpu,none}`` 优先级更高。
 
-.. dropdown:: 手动启动 VPP2 服务（:ref:`robodojo-experiment-reproduction` 必需，标准 ``rpent`` 可选）
+.. dropdown:: 手动启动 VPP2 服务（排行榜复现必需，标准 ``rpent`` 可选）
 
    需要自行管理模型服务时，在模型环境中安装策略依赖和 RPent 核心包，然后在 RPent 源码目录中启动：
 
@@ -166,7 +166,7 @@ VPP2 的显存卸载默认使用 ``auto`` 模式：在显存低于 60 GiB 的 GP
 Awomo05 后端（可选）
 ~~~~~~~~~~~~~~~~~~~~
 
-在任务命令中加上 ``--am-backend awomo05``，并下载适配器和配套的 `RoboDojo 权重 <https://huggingface.co/Auwomo/Awomo-0.5-Robodojo>`_。
+下载 Awomo05 适配器和配套的 `RoboDojo 权重 <https://huggingface.co/Auwomo/Awomo-0.5-Robodojo>`_，运行时在任务命令中加上 ``--am-backend awomo05`` 即可启用：
 
 .. code-block:: bash
 
@@ -180,7 +180,7 @@ Awomo05 后端（可选）
    export AWOMO05_WEIGHTS="$AWOMO05_MODEL_PATH/checkpoints"
    bash "$AWOMO05_MODEL_PATH/policy/XPolicyLab/policy/Awomo05/download_weights.sh"
 
-按固定版本的 `推理环境说明 <https://github.com/XPolicyLab/XPolicyLab/blob/562c14cf08b9e6e411e7d76f192740afced77160/policy/Awomo05/README.md>`__ 安装模型依赖。同环境运行时，RPent 会自动读取 ``AWOMO05_MODEL_PATH``（也可用 ``--am-checkpoint`` 指定）。
+按固定版本的 `推理环境说明 <https://github.com/XPolicyLab/XPolicyLab/blob/562c14cf08b9e6e411e7d76f192740afced77160/policy/Awomo05/README.md>`__ 安装模型依赖。同环境运行时，RPent 会自动读取 ``AWOMO05_MODEL_PATH``\ （也可用 ``--am-checkpoint`` 指定）。
 
 .. dropdown:: 手动启动 Awomo05 服务（可选）
 
@@ -207,9 +207,9 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 也可以从 `ModelScope <https://modelscope.cn/models/facebook/sam3>`_ 下载同一文件，\
 再将 ``SAM3_CHECKPOINT_PATH`` 指向本地文件。
 
-.. dropdown:: 手动启动 SAM3 服务（:ref:`robodojo-experiment-reproduction` 必需，标准 ``rpent`` 可选）
+.. dropdown:: 手动启动 SAM3 服务（排行榜复现必需，标准 ``rpent`` 可选）
 
-   运行 XPolicyLab 或跨任务复用同一 SAM3 进程时，先在 SAM3 所在的 Python 环境中导出 ``SAM3_CHECKPOINT_PATH``，再启动服务：
+   使用 XPolicyLab 运行器或跨任务复用同一 SAM3 进程时，先在 SAM3 所在的 Python 环境中导出 ``SAM3_CHECKPOINT_PATH``，再启动服务：
 
    .. code-block:: bash
 
@@ -221,7 +221,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 运行一个任务
 ------------
 
-完成 VPP2 和 SAM3 配置，并按 :doc:`../guides/configure_planner` 配置 Codex。在已激活的环境中检查连接，然后运行瓶子入桶任务，seed 和布局均为 0。
+完成 VPP2 和 SAM3 配置，并按 :doc:`../guides/configure_planner` 配置 Codex。在已激活的环境中检查连接，然后运行瓶子入桶任务（seed 和布局均为 0；按所选规划器替换 ``--model``，首次启动 Isaac Sim 编译 shader 可能需要数十秒）。
 
 .. code-block:: bash
 
@@ -237,23 +237,23 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 查看结果
 --------
 
-打开 ``runs/bottle-disposal/result.json``（未指定 ``--output-dir`` 时输出在 ``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/``），先确认 ``environment_result_available=true`` 且 ``agent_error_present=false``，再以 ``success`` 判断任务是否成功；规划器调用 ``finish`` 仅表示结束规划循环，不代表任务成功。头部和左右腕部三路相机录像保存在 ``videos/``，本地仿真服务日志见 ``robodojo_env_server.log``。
+打开 ``runs/bottle-disposal/result.json``\ （未指定 ``--output-dir`` 时输出在 ``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/``）。先确认 ``environment_result_available=true`` 且 ``agent_error_present=false``，再以 ``success`` 判断任务是否成功；规划器调用 ``finish`` 仅表示结束规划循环，不代表任务成功。头部和左右腕部三路相机录像保存在 ``videos/``。
 
-``score`` 是 RoboDojo 的任务进度分（0–100，规划器不可读取）：成功回合得 100 分，失败回合按已完成阶段计分，无阶段评分的任务记为 0。当 ``score_available=false`` 且 ``score=null``（未取得分数）时，可查看 ``score_error`` 排查读取失败；在 ``eval-fair`` 公平评测模式下，系统禁止访问环境评测结果，因此不记录进度分。
+``score`` 是 RoboDojo 的任务进度分（0–100，规划器不可读取）：成功回合得 100 分，失败回合按已完成阶段计分，无阶段评分的任务记为 0。若 ``score_available=false`` 且 ``score=null``\ （未取得分数），可查看 ``score_error`` 排查读取失败；在 ``eval-fair`` 公平评测模式下，RPent 禁止访问环境评测结果，因此不记录进度分。
 
-逐步核对观测和工具调用时，查看 ``states.json``、对应图像和 ``transcript_*.json``；规划器运行错误见 ``run.log``，实时监控见 :doc:`../guides/dashboard`。
+逐步核对观测和工具调用时，查看 ``states.json``、对应图像和 ``transcript_*.json``；规划器运行错误见 ``run.log``，本地仿真服务日志见 ``robodojo_env_server.log``，实时监控见 :doc:`../guides/dashboard`。
 
 常用参数
 --------
 
 用 ``--task`` 选择任务、``--seed`` 选择布局组、``--layout`` 选择组内布局，后两项默认都是 0。使用 ``--random`` 时，RoboDojo 随机生成场景，忽略 ``--layout``。
 
-用 ``--source-root`` 指定本地 RoboDojo 源码，用 ``--sim-python`` 指定独立仿真环境的 Python。GPU 分配和服务部署见 :doc:`../guides/advanced_deployment`。
+用 ``--source-root`` 指定本地 RoboDojo 源码，用 ``--sim-python`` 指定独立仿真环境的 Python。子服务继承当前终端的环境变量，CLI 不会自动读取 ``config/runtime.env``。GPU 分配和共享参数见 :doc:`../guides/cli`\ （完整参数可运行 ``rpent --robot robodojo --help``），远程与共享服务见 :doc:`../guides/advanced_deployment`。
 
 任务记忆与探索模式
 ------------------
 
-评测默认读取 Hugging Face 记忆。普通任务和 ``*_random`` 变体分别使用各自在 seed 0、布局 0 的参考记录。用以下命令为 ``stack_blocks`` 生成本地记忆：
+评测默认读取 Hugging Face 记忆，普通任务和 ``*_random`` 变体分别使用各自在 seed 0、布局 0 的参考记录。如需通过探索生成本地记忆，可运行以下命令（以 ``stack_blocks`` 为例）：
 
 .. code-block:: bash
 
@@ -267,7 +267,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 实验复现
 --------
 
-调试单个任务和布局可直接运行 ``rpent --robot robodojo``；若要复现 :doc:`排行榜 <../leaderboard/performance>` 成绩，则使用 ``python -m robots.robodojo.xpolicylab``，通过 `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ 策略接口接入 RoboDojo 官方评测客户端，由官方评测客户端推进仿真、判定回合结束并评分。榜单复现仅使用冻结的 VPP2 100k 权重，依赖 SAM3 物体分割，并默认下载固定版本的任务记忆。原实验在 seed 1 的 1,700 个回合中取得 74.44% 总体成功率（四维等权平均；合并计数为 1,236/1,700）和 79.83 平均进度分。
+调试单个任务和布局可直接运行 ``rpent --robot robodojo``；若要复现 :doc:`排行榜 <../leaderboard/performance>` 成绩，则使用 XPolicyLab 运行器（``python -m robots.robodojo.xpolicylab``），通过 `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ 策略接口接入 RoboDojo 官方评测客户端，由官方评测客户端推进仿真、判定回合结束并评分。榜单复现仅使用冻结的 VPP2 100k 权重，依赖 SAM3 物体分割，并默认下载固定版本的任务记忆。原实验在 seed 1 的 1,700 个回合中取得 74.44% 总体成功率（四维等权平均；合并计数为 1,236/1,700）和 79.83 平均进度分。
 
 榜单成绩
 ~~~~~~~~
@@ -330,7 +330,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
          git -C "$ROBODOJO_ROOT" submodule update --init XPolicyLab
          git -C "$ROBODOJO_ROOT/XPolicyLab" fetch origin 5d0be1499634d3176258c8f2e31f5fe816497b0a
          git -C "$ROBODOJO_ROOT/XPolicyLab" checkout 5d0be1499634d3176258c8f2e31f5fe816497b0a
-         ln -s "$ROBODOJO_ASSETS_ROOT/Assets" "$ROBODOJO_ROOT/Assets"
+         ln -sfn "$ROBODOJO_ASSETS_ROOT/Assets" "$ROBODOJO_ROOT/Assets"
 
       在资源的最终挂载位置开启写权限，生成本地运动规划所需的 ``Assets/Robots/x5/curobo.yml``。
 
@@ -344,7 +344,17 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
       - 在 ``env_cfg/arx_x5.yml`` 的 ``observation.vision`` 下，将 ``depth``、``intrinsic_matrix`` 和 ``extrinsic_matrix`` 设为 ``true``，并保留 ``approximate_depth: false``。
       - 在 ``env_cfg/camera/camera_config.yml`` 的 ``annotator`` 下，为 ``cam_head``、``cam_left_wrist`` 和 ``cam_right_wrist`` 分别设置 ``enabled: true``，取消注释各自的 ``distance_to_image_plane_capture`` 配置块，并保留 ``type: distance_to_image_plane`` 和 ``device: cpu``。
 
-3. **启动 VPP2 和 SAM3。** 在单独的终端中按 `VLA 配置`_ 启动动作模型服务（端口 9201），再另开终端按 `SAM3 配置`_ 启动感知服务（端口 9200）。评测期间保持两个服务运行。
+3. **启动 VPP2 和 SAM3。** 在两个独立终端中（环境准备见 `VLA 配置`_ 与 `SAM3 配置`_），分别启动动作模型服务（端口 9201）与感知服务（端口 9200），评测期间保持运行：
+
+   .. code-block:: bash
+
+      # 终端 A（VPP2 环境）
+      python -m components.models.vpp2.server --model-path /path/to/vpp2 \
+        --host 127.0.0.1 --port 9201
+
+      # 终端 B（SAM3 环境，已导出 SAM3_CHECKPOINT_PATH）
+      python -m components.models.sam3.server --transport socket \
+        --host 127.0.0.1 --port 9200
 4. **运行一个回合。** 回到第 1 步的终端，用 ``stack_bowls`` 的布局 0 验证评测流程，指定一个尚不存在的输出目录。
 
    .. code-block:: bash
@@ -440,7 +450,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
       deposit_coin:
         eval_nums: 53
 
-   汇总全部 46 个任务变体（12 个泛化任务的标准/随机两个版本共 24 个，加其余 22 个任务）时，先新建空目录 ``./runs/combined``。依次查看各任务的 ``manifest.json``（主批次位于 ``./runs/robodojo-s1/<task>/manifest.json``，单独补跑的任务改用补跑目录中的清单，如 ``./runs/deposit-coin-s1-50/manifest.json``），将清单中 ``result_dir`` 指向的官方结果目录（内含 ``_result.json``）软链接为 ``./runs/combined/<task>``，再运行汇总命令：
+   汇总全部 46 个任务变体时，先新建空目录 ``./runs/combined``。在每个任务的 ``manifest.json`` 中找到 ``result_dir``\ （主批次位于 ``./runs/robodojo-s1/<task>/manifest.json``，单独补跑的任务使用补跑目录中的清单，如 ``./runs/deposit-coin-s1-50/manifest.json``），将该官方结果目录软链接为 ``./runs/combined/<task>``，再运行汇总命令：
 
    .. code-block:: bash
 
