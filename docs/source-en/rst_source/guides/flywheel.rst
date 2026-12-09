@@ -64,8 +64,7 @@ it. Mode-specific requirements:
   executed actions and observations only in evaluation mode (the default,
   without ``--explore``).
 - **VLM training data**: Record with ``--planner api``, or with
-  ``--planner codex --policy-mode code`` in single-instruction runs (see
-  :doc:`pyrua`).
+  ``--planner codex --policy-mode code`` (see :doc:`pyrua`).
 
 Enable recording and choose a run directory:
 
@@ -174,21 +173,13 @@ VLM export rules:
 - Trajectory selection: By default, ``environment_success`` in the task result
   must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
   runs or runs without an environment success verdict.
-- Supported backends and turn validity: Exports completed ``api`` turns and
-  ``codex`` code-policy (``--policy-mode code``) turns, skipping unsupported
-  backends and modes such as ``claude_code`` or ``codex`` in ``tools`` mode.
-
-  - ``api``: Each turn must have complete request and response payloads, a
-    normal finish reason (not truncated, content-filtered, or errored), valid
-    JSON-object tool arguments, and at least one visible text reply or tool
-    call.
-  - ``codex`` (``--policy-mode code``): Replays clean multi-turn history from
-    ``task.json`` and linked MCP tool calls and feedback, skips harness-internal
-    turns that issue no declared RPent tool call (such as tool probes and
-    ``wait``), and keeps the final ``finish`` turn even when RPent interrupts
-    Codex after an accepted ``finish`` verdict. Trajectories with unlinked
-    declared RPent tool calls are excluded, and follow-up interactive Codex
-    turns invalidate subsequent turns.
+- Turn validity: Exports completed ``api`` turns and ``codex`` code-policy
+  (``--policy-mode code``) turns that call RPent tools, skipping ``claude_code``
+  and ``codex`` in ``tools`` mode. Each ``api`` turn must have complete request
+  and response payloads, a normal finish reason (not truncated,
+  content-filtered, or errored), valid JSON-object tool arguments, and visible
+  text or a tool call. In ``codex`` code-policy runs, internal turns such as
+  tool probes or ``wait`` are skipped.
 
 - Sample layout and thinking removal: Each row pairs the recorded conversation
   history and tool definitions sent to the model with one assistant response to
@@ -234,8 +225,7 @@ turns qualify.
           or tool calls.
       * - ``metadata``
         - Source metadata for the turn, containing ``backend`` (``api`` or
-          ``codex``) and ``model`` (``{provider, name}`` for ``api``; model
-          name string or ``null`` for ``codex``).
+          ``codex``) and ``model``.
 
    Example record (stored on a single line in ``samples.jsonl``):
 
@@ -333,8 +323,8 @@ turns qualify.
         - One or more referenced image artifact files are missing.
       * - ``invalid_turn``
         - Turn structure or content format is unsupported or malformed, or
-          reconstructed Codex history is broken (such as missing tool feedback,
-          unlinked declared RPent tool calls, or a follow-up Codex turn).
+          Codex conversation history is incomplete (such as missing tool
+          feedback, unlinked RPent tool calls, or a follow-up user message).
 
 Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 
