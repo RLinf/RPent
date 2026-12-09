@@ -109,12 +109,12 @@ def _record_codex_episode(
 
     def add_mcp_python(
         bridge_id: str, code: str, raw_data: dict, text: str, *, images: int = 0
-    ) -> None:
+    ) -> str:
         content = [{"type": "text", "text": text}] + [
             {"type": "image", "data": PNG_B64, "mimeType": "image/png"}
             for _ in range(images)
         ]
-        state.register_tool_call(
+        return state.register_tool_call(
             planner_id=None,
             origin="unknown",
             name="python",
@@ -193,7 +193,7 @@ def _record_codex_episode(
                 mcp_call_id=bridge_id,
             )
 
-    add_mcp_python(
+    first_python_id = add_mcp_python(
         "b1",
         "print(robo.view_env_state())",
         {"finished": False},
@@ -212,6 +212,15 @@ def _record_codex_episode(
         "robo.finish(status='success', summary='Done.')",
         {"_finish": True, "status": "success", "summary": "Done."},
         '{"_finish":true}',
+    )
+    # Real code-policy runs record child robo.* primitive calls in unlinked_tool_calls.jsonl.
+    state.register_tool_call(
+        planner_id=None,
+        origin="program",
+        name="view_env_state",
+        arguments=Payload("rpent.tool_args", {}, completeness="complete"),
+        status="completed",
+        source_ids={"rpent.parent_tool_call_id": first_python_id},
     )
     if add_unlinked_python:
         add_mcp_python(
@@ -323,6 +332,7 @@ def _record_codex_episode(
 def test_export_codex_code_episode_replays_history_and_keeps_cancelled_finish(tmp_path):
     """Export clean multi-turn samples, skipping internal turns and keeping cancelled finish."""
     trajectory = _record_codex_episode(tmp_path / "run")
+    assert (trajectory / "unlinked_tool_calls.jsonl").is_file()
     out = tmp_path / "dataset"
 
     report = export_vlm_samples(trajectory, out)
@@ -341,7 +351,9 @@ def test_export_codex_code_episode_replays_history_and_keeps_cancelled_finish(tm
     ]
     assert [row["turn_id"] for row in rows] == ["P2", "P4", "P5"]
     assert all(
-        row["metadata"] == {"backend": "codex", "model": "gpt-6-astra"} for row in rows
+        row["metadata"]
+        == {"backend": "codex", "model": {"provider": "codex", "name": "gpt-6-astra"}}
+        for row in rows
     )
     assert [m["role"] for m in rows[0]["messages"]] == ["system", "user"]
     assert rows[0]["target"]["tool_calls"] == [
@@ -432,6 +444,28 @@ def test_codex_code_rejects_missing_metadata_non_finish_cancel_and_broken_feedba
     fb_results = codex_code_episode_to_samples(task, [no_feedback, planners[3]])
     assert isinstance(fb_results[0].target, VLMMessage)
     assert fb_results[1]["reason"] == "invalid_turn"
+
+    shell_only = deepcopy(planners[2])
+    shell_only["tool_calls"][0]["name"] = "shell_command"
+    shell_results = codex_code_episode_to_samples(
+        task, [planners[1], shell_only, planners[3]]
+    )
+    assert isinstance(shell_results[0].target, VLMMessage)
+    assert [r["reason"] for r in shell_results[1:]] == ["invalid_turn", "invalid_turn"]
+
+    mixed_turn = deepcopy(planners[1])
+    mixed_turn["tool_calls"].append(deepcopy(shell_only["tool_calls"][0]))
+    mixed_results = codex_code_episode_to_samples(task, [mixed_turn, planners[3]])
+    assert [r["reason"] for r in mixed_results] == ["invalid_turn", "invalid_turn"]
+
+    multi_cell = deepcopy(planners[1])
+    second_call = deepcopy(planners[3]["tool_calls"][0])
+    second_call["source_ids"]["codex.runtime_cell_id"] = multi_cell["tool_calls"][0][
+        "source_ids"
+    ]["codex.runtime_cell_id"]
+    multi_cell["tool_calls"].append(second_call)
+    multi_results = codex_code_episode_to_samples(task, [multi_cell, planners[3]])
+    assert [r["reason"] for r in multi_results] == ["invalid_turn", "invalid_turn"]
 
 
 def test_codex_code_rejects_unlinked_rpent_calls_and_followup_turns(tmp_path):

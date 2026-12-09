@@ -18,9 +18,9 @@ the robot executes, and the corresponding observations.
   successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
   with RLinf.
 - ``--vlm``: Exports recorded ``api`` planner (Pydantic AI) and ``codex``
-  code-policy (``--policy-mode code``, see :doc:`pyrua`) turns to
-  ``samples.jsonl`` and a deduplicated ``images/`` directory for VLM training.
-  ``claude_code`` and ``codex`` in ``tools`` mode are not supported.
+  :doc:`PyRUA Mode <pyrua>` (``--policy-mode code``) turns to ``samples.jsonl``
+  and a deduplicated ``images/`` directory for VLM training. ``claude_code`` and
+  ``codex`` without ``--policy-mode code`` are not supported.
 
 In controlled evaluations, fine-tuning on exported trajectories improved task
 success (see :ref:`flywheel-sft-results` for full setups and results):
@@ -64,7 +64,7 @@ it. Mode-specific requirements:
   executed actions and observations only in evaluation mode (the default,
   without ``--explore``).
 - **VLM training data**: Record with ``--planner api``, or with
-  ``--planner codex --policy-mode code`` (see :doc:`pyrua`).
+  ``--planner codex --policy-mode code`` in :doc:`PyRUA Mode <pyrua>`.
 
 Enable recording and choose a run directory:
 
@@ -173,14 +173,13 @@ VLM export rules:
 - Trajectory selection: By default, ``environment_success`` in the task result
   must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
   runs or runs without an environment success verdict.
-- Turn validity: Exports completed ``api`` turns and ``codex`` code-policy
+- Turn validity: Exports completed ``api`` turns and ``codex`` PyRUA Mode
   (``--policy-mode code``) turns that call RPent tools, skipping ``claude_code``
-  and ``codex`` in ``tools`` mode. Each ``api`` turn must have complete request
-  and response payloads, a normal finish reason (not truncated,
+  and ``codex`` without ``--policy-mode code``. Each ``api`` turn must have
+  complete request and response payloads, a normal finish reason (not truncated,
   content-filtered, or errored), valid JSON-object tool arguments, and visible
-  text or a tool call. In ``codex`` code-policy runs, internal turns such as
-  tool probes or ``wait`` are skipped.
-
+  text or a tool call. In ``codex`` PyRUA Mode runs, internal turns such as
+  tool probes or waiting for an executing cell are skipped.
 - Sample layout and thinking removal: Each row pairs the recorded conversation
   history and tool definitions sent to the model with one assistant response to
   supervise. Internal thinking content is removed from both earlier assistant
@@ -309,10 +308,11 @@ turns qualify.
           is recorded under this reason.
       * - ``unsupported_backend``
         - Turn was recorded by an unsupported planner backend or mode (such as
-          ``claude_code`` or ``codex`` outside ``--policy-mode code``).
+          ``claude_code`` or ``codex`` without ``--policy-mode code``).
       * - ``codex_internal_turn``
-        - Turn in a ``codex`` code-policy trajectory issued no declared RPent
-          tool call (for example, a tool probe or ``wait`` turn).
+        - Turn in a ``codex`` PyRUA Mode trajectory issued no declared RPent
+          tool call (for example, a tool probe or waiting for an executing
+          cell).
       * - ``incomplete_response``
         - Turn did not finish cleanly (not ``completed``, missing or incomplete
           request/response, abnormal finish reason, or no visible text or tool
@@ -323,8 +323,10 @@ turns qualify.
         - One or more referenced image artifact files are missing.
       * - ``invalid_turn``
         - Turn structure or content format is unsupported or malformed, or
-          Codex conversation history is incomplete (such as missing tool
-          feedback, unlinked RPent tool calls, or a follow-up user message).
+          ``codex`` conversation history cannot be reconstructed cleanly (such
+          as missing tool results, unlinked RPent tool calls, non-RPent tool
+          calls, multiple RPent calls in one code cell, or a follow-up user
+          message).
 
 Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 

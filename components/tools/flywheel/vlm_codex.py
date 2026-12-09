@@ -15,6 +15,7 @@
 """Convert recorded Codex code-policy episodes to VLM training samples."""
 
 import json
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
@@ -164,10 +165,15 @@ def _tool_feedback(call: dict[str, Any]) -> VLMMessage:
     return VLMMessage("tool", content=content, tool_call_id=call_id)
 
 
-def _turn_model(planner: dict[str, Any], fallback_model: str | None) -> str | None:
+def _turn_model(
+    planner: dict[str, Any], fallback_model: str | None
+) -> dict[str, str] | None:
     """Read the model name recorded on the Codex request, falling back to task config."""
     model = ((planner.get("request") or {}).get("data") or {}).get("model")
-    return model if isinstance(model, str) else fallback_model
+    name = model if isinstance(model, str) and model else fallback_model
+    return (
+        {"provider": "codex", "name": name} if isinstance(name, str) and name else None
+    )
 
 
 def codex_code_episode_to_samples(
@@ -253,11 +259,26 @@ def codex_code_episode_to_samples(
                 )
                 continue
 
-        rpent_calls = [
-            call
-            for call in (planner.get("tool_calls") or [])
-            if isinstance(call, dict) and call.get("name") in declared_tools
+        raw_calls = [
+            call for call in (planner.get("tool_calls") or []) if isinstance(call, dict)
         ]
+        rpent_calls = [call for call in raw_calls if call.get("name") in declared_tools]
+        other_calls = [
+            call
+            for call in raw_calls
+            if call.get("name") not in declared_tools
+            and not (call.get("name") == "wait" and not rpent_calls)
+        ]
+        if other_calls:
+            names = ", ".join(sorted({str(call.get("name")) for call in other_calls}))
+            history_broken = (
+                f"Turn {planner['planner_id']} called non-RPent tool(s) ({names}) "
+                "that cannot be replayed in clean RPent history"
+            )
+            results.append(
+                {**source, "reason": "invalid_turn", "detail": history_broken}
+            )
+            continue
         status = planner.get("status")
         if not rpent_calls:
             if status != "completed":
@@ -294,6 +315,24 @@ def codex_code_episode_to_samples(
             )
             history_broken = (
                 f"Incomplete turn {planner['planner_id']} broke conversation history"
+            )
+            continue
+
+        cell_counts = Counter(
+            (call.get("source_ids") or {}).get("codex.runtime_cell_id")
+            for call in rpent_calls
+            if call.get("origin") == "program"
+            and isinstance(
+                (call.get("source_ids") or {}).get("codex.runtime_cell_id"), str
+            )
+        )
+        if any(count > 1 for count in cell_counts.values()):
+            history_broken = (
+                f"Turn {planner['planner_id']} issued multiple RPent calls inside one "
+                "Codex code cell and cannot be replayed without causal leakage"
+            )
+            results.append(
+                {**source, "reason": "invalid_turn", "detail": history_broken}
             )
             continue
 
