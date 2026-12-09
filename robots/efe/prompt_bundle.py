@@ -100,6 +100,15 @@ def role(*, reset: bool = False, end_episode: bool = False) -> str:
     return f"{ROLE_INTRO}\n{episode} {ending}"
 
 
+def _episode_rules(*, end_episode: bool, restricted_shell: bool = False) -> BulletList:
+    rule_items = list(RULES.items)
+    if end_episode:
+        rule_items[-1] = GOAL_REACHED_BY_AGENT
+    if restricted_shell:
+        rule_items.append(SHELL_RULE)
+    return BulletList(rule_items)
+
+
 def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Return the ordered prompt sections for one session of the RPent arm.
 
@@ -112,23 +121,30 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     skills = bool(values.get("skills", True))
     reset = bool(values.get("reset", False))
     end_episode = bool(values.get("end_episode", False))
-    rule_items = list(RULES.items)
-    if end_episode:
-        rule_items[-1] = GOAL_REACHED_BY_AGENT
-    if bool(values.get("restricted_shell", False)):
-        rule_items.append(SHELL_RULE)
-    rules = BulletList(rule_items)
     tools = TOOLS + (SKILL_TOOL if skills else SUBMIT_TOOL)
     tools += RESET_TOOL if reset else ""
     tools += END_EPISODE_TOOL if end_episode else ""
     parts: dict[str, PromptNode] = {
         "ROLE": role(reset=reset, end_episode=end_episode),
         "TOOLS": tools,
-        "RULES": rules,
+        "RULES": _episode_rules(
+            end_episode=end_episode,
+            restricted_shell=bool(values.get("restricted_shell", False)),
+        ),
         "MEMORY": MEMORY,
         "OUTPUT": OUTPUT,
     }
     return parts
+
+
+def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
+    """Return episode and recovery rules for Python execution."""
+    values = variables or {}
+    end_episode = bool(values.get("end_episode", False))
+    return {
+        "ROLE": role(reset=bool(values.get("reset", False)), end_episode=end_episode),
+        "RULES": _episode_rules(end_episode=end_episode),
+    }
 
 
 def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:

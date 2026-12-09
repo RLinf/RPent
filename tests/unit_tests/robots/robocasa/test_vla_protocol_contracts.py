@@ -93,14 +93,11 @@ def test_prompt_requires_live_task_language_and_fresh_geometry(tmp_path: Path) -
         },
     )
 
-    assert "complete live task_language" in rendered
-    assert "Never shorten, paraphrase" in rendered
-    assert "Only after two" in rendered
-    assert (
-        "consecutive calls with no contact and no visible semantic progress" in rendered
-    )
-    assert "Historical entries may name vla_act" in rendered
-    assert "Never replay stored xyz, xy, pixels, base poses" in rendered
+    assert "live `task_language` verbatim" in rendered
+    assert "never shorten/paraphrase" in rendered
+    assert "only after two consecutive zero-contact" in rendered
+    assert "rldx_skill" in rendered
+    assert "previous episode" in rendered
     assert "{{" not in rendered
 
 

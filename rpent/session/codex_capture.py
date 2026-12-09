@@ -58,7 +58,8 @@ def import_codex_trace(state: EnvState, trace_root: Path) -> dict[str, Any]:
                     except json.JSONDecodeError as exc:
                         stats["errors"].append(f"{trace_file}:{line_number}: {exc}")
                         continue
-                    if event["schema_version"] != 1:
+                    # Schema 3 retains the inference and tool events imported below.
+                    if event["schema_version"] not in (1, 3):
                         raise ValueError(
                             f"{trace_file}: unsupported Codex trace schema "
                             f"{event['schema_version']}"

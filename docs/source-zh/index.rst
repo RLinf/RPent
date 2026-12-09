@@ -48,7 +48,7 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
 
       了解执行流程，添加机器人、动作原语或规划器。
 
-按需组件安装见 :doc:`安装文档 <rst_source/get_started/installation>`。也可直接进入仿真平台（:doc:`LIBERO <rst_source/simulators/libero>` · :doc:`RoboCasa365 <rst_source/simulators/robocasa>` · :doc:`RoboTwin <rst_source/simulators/robotwin>` · :doc:`RoboDojo <rst_source/simulators/robodojo>` · :doc:`RoboLab <rst_source/simulators/robolab>` · :doc:`EFE <rst_source/simulators/efe>`）或真机部署指南（:doc:`单臂 Franka <rst_source/real_world_robots/franka>` · :doc:`双臂 Franka <rst_source/real_world_robots/dual_franka>` · :doc:`YAM <rst_source/real_world_robots/yam>`）。
+按需组件安装见 :doc:`安装文档 <rst_source/get_started/installation>`。也可直接进入仿真平台（:doc:`LIBERO <rst_source/simulators/libero>` · :doc:`RoboCasa365 <rst_source/simulators/robocasa>` · :doc:`RoboTwin <rst_source/simulators/robotwin>` · :doc:`MetaWorld <rst_source/simulators/metaworld>` · :doc:`RoboDojo <rst_source/simulators/robodojo>` · :doc:`RoboLab <rst_source/simulators/robolab>` · :doc:`EFE <rst_source/simulators/efe>`）或真机部署指南（:doc:`单臂 Franka <rst_source/real_world_robots/franka>` · :doc:`双臂 Franka <rst_source/real_world_robots/dual_franka>` · :doc:`YAM <rst_source/real_world_robots/yam>`）。
 
 .. toctree::
    :maxdepth: 2
@@ -93,6 +93,7 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
    命令行参考 <rst_source/guides/cli>
    交互使用 <rst_source/guides/dashboard>
    使用 Flash Mode <rst_source/guides/flash>
+   使用 PyRUA 模式 <rst_source/guides/pyrua>
    采集轨迹与数据飞轮 <rst_source/guides/flywheel>
    远程服务与并行运行 <rst_source/guides/advanced_deployment>
 
@@ -117,6 +118,7 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
    LIBERO <rst_source/simulators/libero>
    RoboCasa365 <rst_source/simulators/robocasa>
    RoboTwin <rst_source/simulators/robotwin>
+   MetaWorld <rst_source/simulators/metaworld>
    RoboDojo <rst_source/simulators/robodojo>
    RoboLab <rst_source/simulators/robolab>
    Embodied First Exam <rst_source/simulators/efe>

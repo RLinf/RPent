@@ -7,6 +7,8 @@
 
 Dashboard Session 不支持 ``--env-endpoint``，因为每个 TaskRun 都需要使用新的环境服务；Dashboard 模式仍可使用 ``--am-endpoint`` 和 ``--sam3-endpoint``。
 
+.. _remote-libero-environment:
+
 LIBERO 环境服务
 ---------------
 
@@ -90,6 +92,8 @@ SAM3 服务
 
 SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 
+.. _remote-connect-rpent:
+
 连接 RPent
 ----------
 
@@ -167,3 +171,28 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
    ssh -N -L 8000:127.0.0.1:8000 USER@HOST
 
 在本机浏览器打开 ``http://127.0.0.1:8000``。保持 SSH 连接和服务器上的 RPent 进程运行；任务操作见 :doc:`dashboard`。
+
+用 PyRUA 连接远程服务
+----------------------
+
+PyRUA 在 RPent 主机上执行 Python 代码。先在这台主机上配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>`\ ，再给 :ref:`remote-connect-rpent` 中的客户端命令或上文的 Dashboard 启动命令加上 ``--policy-mode code``\ 。
+
+Dashboard 模式下 PyRUA 仍使用本地环境服务（仅 ``--am-endpoint`` 和 ``--sam3-endpoint`` 可指向远程）；需要连接远程 ``--env-endpoint`` 时请使用 CLI。
+
+要跳过动作模型：
+
+1. 在环境主机上运行 ``libero-download-assets --skip-existing`` 下载标准 LIBERO 仿真资源，参考 :ref:`remote-libero-environment` 一节，设置服务端环境变量 ``LIBERO_TYPE=standard``\ （对应客户端 ``--libero-type standard``\ ）并传入 ``--suite libero_object --task 0 --seed 0 --max-episode-steps 10000`` 启动环境服务。
+2. 感知仍使用 SAM3：保留 ``--sam3-endpoint`` 可复用远程服务，也可在 RPent 主机上 :ref:`配置 SAM3 <libero-sam3>`\ 。
+3. 客户端沿用相同的 suite、task、seed 和最大 episode 步数，传入 ``--libero-type standard --policy-mode code --no-am``\ ，并省略 ``--am-endpoint``\ 。
+
+连接远程环境与 SAM3 服务的客户端命令示例：
+
+.. code-block:: bash
+
+   rpent --robot libero --libero-type standard \
+     --suite libero_object --task 0 --seed 0 \
+     --max-episode-steps 10000 \
+     --env-endpoint http://ENV_HOST:ENV_PORT \
+     --sam3-endpoint http://SAM3_HOST:SAM3_PORT \
+     --planner codex --reasoning-effort low \
+     --policy-mode code --no-am

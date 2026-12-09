@@ -63,6 +63,9 @@ PyPI 镜像与 CUDA PyTorch 后端
    * - RoboTwin
      - ``./rpent-install.sh install robot-robotwin --venv .venv-robotwin``
      - 3.11 · :doc:`../simulators/robotwin`
+   * - MetaWorld
+     - ``./rpent-install.sh install robot-metaworld --venv .venv-metaworld``
+     - 3.12 · :doc:`../simulators/metaworld`
    * - RoboLab
      - ``./rpent-install.sh install robot-robolab --venv .venv-robolab-policy``
      - 3.11 · :doc:`../simulators/robolab`
@@ -138,6 +141,8 @@ PyPI 镜像与 CUDA PyTorch 后端
       ok   probe robot-libero: import robots.libero
 
    如果在环境中额外安装了其他包（例如 ``modelscope`` 或自定义 CUDA 版本的 PyTorch），只要 ``uv pip check`` 与全部组件导入检查均通过，``doctor`` 只输出 ``warn`` 提示，不会判定失败。
+
+   如果 CI 或脚本在 ``install`` 后直接运行 ``rpent-install doctor``，可在 ``install`` 时加上 ``--no-probe`` 跳过末尾的组件导入检查，避免重复检查。
 
 .. dropdown:: 从旧版 ``pyproject.toml`` Extras 迁移
 

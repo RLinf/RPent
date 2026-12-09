@@ -136,7 +136,7 @@ jobs:
                   "robocasa/eval/target50.json",
                   "franka/config/example.yaml",
                   "dual_franka/config/example.yaml",
-                  "libero/guides/env_calibration.md",
+                  "libero/component.toml",
                   "yam/config/example.yaml",
               ),
               "components": ("sim/robotwin/eval/demo_randomized.json",),

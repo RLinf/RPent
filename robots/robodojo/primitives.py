@@ -272,7 +272,7 @@ class RoboDojoPrimitives:
         )
         return result
 
-    @tool
+    @tool(requires_action_model=True)
     def vpp2_act(
         self,
         *,
@@ -299,7 +299,7 @@ class RoboDojoPrimitives:
             data=result, execution_uncertain=result.get("execution_uncertain") is True
         )
 
-    @tool
+    @tool(requires_action_model=True)
     def awomo05_act(
         self,
         *,
@@ -440,6 +440,38 @@ class RoboDojoPrimitives:
         result.data["requested_delta_yaw_deg"] = delta_yaw_deg
         return result
 
+    def interpolate_gripper(
+        self,
+        *,
+        arm: Literal["left", "right"],
+        val: float,
+        steps: int = 10,
+        state_key: str | None = None,
+        result_key: str = "gripper_val",
+    ) -> ToolResult:
+        """Interpolate a gripper command from ``state_key`` to ``val``."""
+        if arm not in ("left", "right") or not np.isfinite(val) or not 0 <= val <= 1:
+            raise ValueError("val must be finite and in [0,1]")
+        if type(steps) is not int or steps < 1:
+            raise ValueError("steps must be a positive integer")
+        self._check_cancelled()
+        key = state_key or f"{arm}_gripper"
+        measured = float(self.env.get_motion_state()[key])
+        if not np.isfinite(measured):
+            raise ValueError(f"Non-finite {key}: {measured!r}")
+        # Physical overshoot is possible. Saturate the interpolation start,
+        # never the user's input; keep the actual value in feedback.
+        current = float(np.clip(measured, 0, 1))
+        values = np.linspace(current, val, steps + 1)[1:]
+        result = self._execute([{"arm": arm, "gripper": float(v)} for v in values])
+        try:
+            result[result_key] = self.env.get_motion_state()[key]
+        except Exception as exc:
+            result["feedback_error"] = str(exc)
+        return ToolResult(
+            data=result, execution_uncertain=result.get("execution_uncertain") is True
+        )
+
     @tool
     def set_gripper(
         self,
@@ -449,26 +481,7 @@ class RoboDojoPrimitives:
         steps: Annotated[int, Field(ge=1)] = 10,
     ) -> ToolResult:
         """Move one gripper from measured opening to val (0 closed, 1 open). steps counts gradual native action targets, not physics steps. Other controller targets are retained."""
-        if not np.isfinite(val) or not 0 <= val <= 1:
-            raise ValueError("val must be finite and in [0,1]")
-        if type(steps) is not int or steps < 1:
-            raise ValueError("steps must be a positive integer")
-        self._check_cancelled()
-        measured = float(self.env.get_motion_state()[f"{arm}_gripper"])
-        if not np.isfinite(measured):
-            raise ValueError("measured gripper state is not finite")
-        # Physical overshoot is possible. Saturate the interpolation start,
-        # never the user's input; keep the actual measurement in feedback.
-        current = float(np.clip(measured, 0, 1))
-        values = np.linspace(current, val, steps + 1)[1:]
-        result = self._execute([{"arm": arm, "gripper": float(v)} for v in values])
-        try:
-            result["gripper_val"] = self.env.get_motion_state()[f"{arm}_gripper"]
-        except Exception as exc:
-            result["feedback_error"] = str(exc)
-        return ToolResult(
-            data=result, execution_uncertain=result.get("execution_uncertain") is True
-        )
+        return self.interpolate_gripper(arm=arm, val=val, steps=steps)
 
     @tool
     def release(

@@ -33,6 +33,7 @@ from rpent.cli.main import (
     _serialize_messages,
     _with_shared_mcp_servers,
 )
+from rpent.cli.policy import configure_policy, planner_policy
 from rpent.dashboard.events import RunStartedEvent
 from rpent.dashboard.session import DashboardSessionController, DashboardTaskCancelled
 from rpent.evaluation import RunFinalizationContext
@@ -44,6 +45,7 @@ from rpent.planner.base import (
 )
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import get_toolkit
+from rpent.robots.runtime import select_runtime_components
 from rpent.session.planner_capture import (
     end_planner_task,
     start_planner_task,
@@ -85,10 +87,8 @@ def run_dashboard_session(
     from rpent.dashboard.state import DashboardState
     from rpent.utils.config import get_repo_root
 
-    runtime_components = tuple(
-        component
-        for component in dashboard_spec["runtime_components"]
-        if not component.get("planners") or args.planner in component["planners"]
+    runtime_components = select_runtime_components(
+        args, dashboard_spec["runtime_components"]
     )
     dashboard_spec = {**dashboard_spec, "runtime_components": runtime_components}
     shared_components = {
@@ -150,7 +150,8 @@ def run_dashboard_session(
     # Shared robot services may validate memory before a task is claimed.
     # Robots with a preparation hook select memory at each task boundary instead.
     if (
-        robot_spec.prepare_memory is None
+        args.policy_mode == "tools"
+        and robot_spec.prepare_memory is None
         and not getattr(args, "explore", False)
         and getattr(args, "memory_profile", "hf") == "hf"
     ):
@@ -216,14 +217,18 @@ def _run_dashboard_task(
         setattr(task_args, name, value)
     if task_args.explore and not robot_spec.supports_exploration:
         raise ValueError(f"--explore is not supported for robot {robot_spec.name!r}")
+    if task_args.explore and task_args.policy_mode == "code":
+        raise ValueError("--policy-mode code cannot be used with --explore")
     task_args.output_dir = str(claimed.output_dir)
     run_config = _with_shared_mcp_servers(
         robot_spec.parse_config(task_args),
         getattr(task_args, "shared_mcp_servers", ()),
     )
+    run_config = configure_policy(run_config, task_args)
     from rpent.memory.loading import prepare_run_memory
 
-    prepare_run_memory(task_args, robot_spec, run_config)
+    if task_args.policy_mode == "tools":
+        prepare_run_memory(task_args, robot_spec, run_config)
     output_dir = init_output_dir(run_config.output_dir, verbose=args.verbose)
 
     recipe_tag = run_config.recipe_tag
@@ -325,14 +330,6 @@ def _run_dashboard_task(
                         sessions,
                         robot_name=args.robot_name,
                     )
-                system_prompt = robot_spec.prompts.render(
-                    "system",
-                    variables={
-                        **prompt_vars,
-                        "session_number": session_number,
-                        "session_max": sessions,
-                    },
-                )
                 state_output_dir = output_dir
                 if getattr(task_args, "explore", False):
                     state_output_dir = (
@@ -378,12 +375,6 @@ def _run_dashboard_task(
                 finish_result = None
                 environment_success = None
                 try:
-                    if task_args.record_trajectory and task_args.planner != "flash":
-                        task_state = start_planner_task(
-                            toolkit.state,
-                            instruction=session_message,
-                            config=task_config_snapshot(vars(task_args), run_config),
-                        )
                     planner = build_planner(
                         task_args.planner,
                         output_dir=output_dir,
@@ -392,6 +383,7 @@ def _run_dashboard_task(
                         base_url=args.base_url,
                         model=task_args.model,
                         memory_dir=run_config.prompt_vars.get("memory_dir"),
+                        use_memory=run_config.use_memory,
                         max_tokens=args.max_tokens,
                         planner_timeout_s=args.planner_timeout_s,
                         reasoning_effort=args.reasoning_effort,
@@ -400,13 +392,34 @@ def _run_dashboard_task(
                         dashboard_events=state,
                         no_images=args.no_images,
                     )
-                    result = planner.solve(
-                        system_prompt=system_prompt,
-                        user_message=session_message,
-                        toolkit=toolkit,
-                        max_turns=args.max_turns,
-                        dashboard_interaction=state,
-                    )
+                    session_prompt_vars = {
+                        **prompt_vars,
+                        "session_number": session_number,
+                        "session_max": sessions,
+                    }
+                    with planner_policy(
+                        toolkit, task_args, Path(state_output_dir), session_prompt_vars
+                    ) as (planner_tools, policy_prompt_vars):
+                        system_prompt = robot_spec.prompts.render(
+                            "system", variables=policy_prompt_vars
+                        )
+                        if task_args.record_trajectory and task_args.planner != "flash":
+                            task_state = start_planner_task(
+                                toolkit.state,
+                                instruction=session_message,
+                                system_prompt=system_prompt,
+                                config=task_config_snapshot(
+                                    vars(task_args), run_config
+                                ),
+                                tools=planner_tools.list_tools(),
+                            )
+                        result = planner.solve(
+                            system_prompt=system_prompt,
+                            user_message=session_message,
+                            toolkit=planner_tools,
+                            max_turns=args.max_turns,
+                            dashboard_interaction=state,
+                        )
                     finish_result = result.finish_result
                     messages += result.messages
                     stats = result.stats
@@ -420,7 +433,7 @@ def _run_dashboard_task(
                     if robot_spec.supports_exploration:
                         solved = bool(toolkit.solved())
                         environment_success = solved
-                        if solved:
+                        if task_args.policy_mode == "tools" and solved:
                             recipe_path = (
                                 toolkit.write_recipe(recipe_tag) or recipe_path
                             )
@@ -479,7 +492,7 @@ def _run_dashboard_task(
             state.operator = None
         if recipe_path:
             logger.info("recipe: %s", recipe_path)
-        else:
+        elif task_args.policy_mode == "tools":
             logger.info("recipe: not written (cell unsolved)")
         for daemon in reversed(task_daemons):
             try:
@@ -491,6 +504,9 @@ def _run_dashboard_task(
         record = {
             **run_config.task_desc,
             "model": task_args.model,
+            "policy_mode": task_args.policy_mode,
+            "code_timeout_s": task_args.code_timeout_s,
+            "code_max_calls": task_args.code_max_calls,
             "elapsed_s": round(time.time() - started, 1),
             "finish": finish_result,
             "environment_success": environment_success,
@@ -543,7 +559,7 @@ def _run_dashboard_task(
     )
     category = outcome["category"]
     if (
-        getattr(task_args, "explore", False)
+        task_args.explore
         and getattr(task_args, "auto_merge_memory", False)
         and not agent_error
         and category not in ("error", "cancelled")

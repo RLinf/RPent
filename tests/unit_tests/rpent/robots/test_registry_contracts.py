@@ -36,6 +36,7 @@ EXPECTED_ROBOTS = (
     "efe",
     "franka",
     "libero",
+    "metaworld",
     "robocasa",
     "robodojo",
     "robolab",
@@ -47,6 +48,12 @@ EXPECTED_ROBOTS = (
 ROBOTS_WITHOUT_DASHBOARD = ("efe",)
 
 PROMPT_VARIABLES = {
+    "metaworld": {
+        "instruction": "Reach the visible goal",
+        "seed": 0,
+        "max_episode_steps": 500,
+        "memory_dir": "/memory",
+    },
     "yam": {
         "task_id": 1,
         "seed": 0,
@@ -239,6 +246,30 @@ def test_robot_prompts_render_from_public_spec(robot_name: str, tmp_path) -> Non
     assert "{{" not in user
 
 
+@pytest.mark.parametrize("robot_name", EXPECTED_ROBOTS)
+def test_robot_code_policy_prompts_render_without_memory(robot_name: str) -> None:
+    spec = get_robot_spec(robot_name)
+    variables = dict(PROMPT_VARIABLES[robot_name])
+    variables.pop("memory_dir", None)
+    variables.pop("memory_inbox", None)
+    variables.update(
+        {
+            "policy_mode": "code",
+            "no_am": False,
+            "code_policy_api": "- `robo.finish(...)` — finish.",
+        }
+    )
+
+    assert spec.prompts.code_system is not None
+    system = spec.prompts.render("system", variables=variables)
+    user = spec.prompts.render("user", variables=variables)
+
+    assert system.strip()
+    assert user.strip()
+    assert "{{" not in system
+    assert "{{" not in user
+
+
 @pytest.mark.parametrize(
     ("mode", "memory_profile"),
     [("eval", "hf"), ("eval", "local"), ("explore", "local")],
@@ -254,22 +285,14 @@ def test_libero_prompts_observe_task_before_reading_memory(
     prompts = get_robot_spec("libero").prompts
     system = prompts.render("system", variables=variables)
     user = prompts.render("user", variables=variables)
-    workflow = system.split("\nWORKFLOW\n", 1)[1]
-    memory_step = (
-        "READ EACH AVAILABLE LOCAL MEMORY LAYER"
-        if mode == "eval" and memory_profile == "local"
-        else "READ MEMORY"
-    )
-
+    init = system.split("\nINITIALIZATION AND MEMORY\n", 1)[1].split(
+        "\nPERCEPTION AND LOCALIZATION\n", 1
+    )[0]
     assert (
-        workflow.index("READ THE GUIDES")
-        < workflow.index("INSPECT INITIAL STATE")
-        < workflow.index(memory_step)
+        init.index("view_env_state")
+        < init.index("task_language")
+        < init.index("MEMORY.md")
     )
-    if mode != "eval" or memory_profile != "local":
-        assert workflow.index("INSPECT INITIAL STATE") < workflow.index(
-            "READ SEED-0 STRATEGY REFERENCES"
-        )
     assert "READ MEMORY FIRST" not in system
     begin = user.split("\nBEGIN\n", 1)[1]
     assert (
