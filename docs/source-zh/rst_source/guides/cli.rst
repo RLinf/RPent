@@ -31,6 +31,9 @@
    * - ``--model``
      - ``—``
      - ``api`` 要求服务提供方前缀；``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 未显式指定时使用各自默认值。
+   * - ``--model-settings``
+     - ``—``
+     - 仅 ``api``：用 JSON 对象或 ``@path/to/file.json`` 传入额外请求参数（``temperature``、``top_p``、``presence_penalty``、``seed``、``parallel_tool_calls``、``omit_reasoning_effort``、``extra_body``）。其他规划器会拒绝此参数。见 :ref:`planner-api`。
    * - ``--max-turns``
      - ``100``
      - 整个任务的 RPent 工具调用上限，追加消息和中断均不重置额度。见 :ref:`planner-limits`。
