@@ -18,25 +18,24 @@ CONTROL = (
     "Use the native task instruction as the end goal. Follow task-memory prerequisites when provided "
     "and select the bound instance for the current phase from reset task_objects. "
     "Issue one motion call at a time and read its receipt before choosing another. "
-    "Use view_env_state(object_name=...) for live object and part measurements. Use "
-    "view_env_state() for new views or view_env_state(step=recorded_image_step) for replay. "
+    "Use view_env_state with object_name for live object and part measurements. Omit its "
+    "arguments for a new view or pass a recorded image step for replay. "
     "End on native termination or truncation. If execution_unknown is true, stop motion and "
     "report it with finish."
 )
 
 VLA_APPROACH = (
-    "Use vla_act(instruction=...) for the first motion and each new skill. Write one short "
+    "Start motion and each new skill with vla_act. Set its instruction to one short "
     "command for the current subtask, usually 20 words or fewer. Include the action, target, "
     "and any required hand, support, or contact constraint. Omit reasoning and guessed "
     "offsets. Repeat the same instruction while it makes progress. "
     "Continue VLA while the target becomes clearer, the gap closes, alignment improves, "
     "or the phase advances. If a grasp fails or slips, use VLA to realign and reacquire it. "
-    "Use an available post-grasp wrist correction from MEMORY before starting the press skill. "
-    "Before other auxiliary motion, identify 8 consecutive executed VLA chunks on the same "
+    "Before using an assist for stalled motion, identify 8 consecutive executed VLA chunks on the same "
     "skill, target and active hand without progress. Use distinct scene steps and state "
     "the count and evidence. For approach, compare the median gap in the first four and "
     "last four chunks when measured. For contact, lift and placement, check the phase "
-    "evidence in MEMORY. Observation calls and zero-step blocks add nothing. Reset the "
+    "evidence in fresh views and object state. Observation calls and zero-step blocks add nothing. Reset the "
     "count on progress or a change of skill, target or hand. With missing evidence, take "
     "a fresh view and continue VLA. "
     "When stalled, choose one eligible assist that addresses the observed cause. Check its "
@@ -46,23 +45,18 @@ VLA_APPROACH = (
 
 NAVIGATION = (
     "For an eligible navigate_to assist, choose one clear stance change toward the current "
-    "bound target or face_target=true when stalled while finding it. Check the new view "
-    "and reach before continuing VLA. Follow the carrying rules in MEMORY."
+    "bound target or turn to face it if the search stalls. Check the new view and reach before continuing VLA."
 )
 
 FINISH = (
-    "End the run when the environment reports termination or truncation, or report "
-    "an error if the last action could not be confirmed. While the episode is active, "
-    "continue the approach or use a fresh observation to recover a stalled motion."
+    "Report success only when the episode has ended with native success. Use failure or stuck if the task "
+    "cannot be completed, or error if execution is unconfirmed or a service fails."
 )
 
 MOTION = (
     "For an eligible move_to assist, use gripper=0 for one short world-TCP correction "
-    "on a clear path. Default to the free hand. A holding hand can use a small rotation "
-    "at its measured TCP position with gripper=0 when MEMORY permits it. Follow MEMORY "
-    "for any other gripper command. Contact assists require permission in MEMORY and "
-    "a fresh, verified contact point and approach direction. Check executed steps "
-    "and the actual effect. A reached waypoint confirms the TCP pose."
+    "on a clear path with the free hand. By default, use VLA for gripper changes and contact. "
+    "Check executed steps and the actual effect. A reached waypoint confirms the TCP pose."
 )
 
 CONTACT = (
@@ -73,4 +67,4 @@ CONTACT = (
     "the object before using that hand for a different skill."
 )
 
-VLA_ONLY = "Only vla_act() can move the {body} in this run."
+VLA_ONLY = "Only vla_act can move the {body} in this run."

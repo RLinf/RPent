@@ -41,7 +41,7 @@ class BehaviorToolkit(Toolkit):
         model: Pi05VLAClient,
         output_dir: Path,
         dashboard_events: DashboardEventSink,
-        memory: MemoryManager,
+        memory: MemoryManager | None,
         enable_move_to: bool = True,
         enable_navigate_to: bool = False,
     ) -> None:
@@ -66,7 +66,11 @@ class BehaviorToolkit(Toolkit):
         )
 
     def _register_common_tools(self) -> None:
-        finish = replace(CommonTools(memory=self.memory).finish, description=FINISH)
+        common = CommonTools(memory=self.memory)
+        if self.memory is not None:
+            self.memory.check_layout()
+            self.add_tools((common.list_dir, common.read_text_file))
+        finish = replace(common.finish, description=FINISH)
         self.add_tool(finish.with_handler(partial(self._guarded_finish, finish)))
 
     def _guarded_finish(self, finish: Tool, *, status: str, summary: str) -> ToolResult:
@@ -74,13 +78,13 @@ class BehaviorToolkit(Toolkit):
             return finish(
                 status="error", summary="The last action could not be confirmed."
             )
-        if self._env.terminated or self._env.truncated:
+        ended = self._env.terminated or self._env.truncated
+        if status != "success" or (ended and self.solved()):
             return finish(status=status, summary=summary)
         return ToolResult(
             data={
                 "error": "finish refused",
-                "reason": "The episode is active. Continue the approach with vla_act(), "
-                "or inspect the current observation and correct a stalled motion.",
+                "reason": "Success requires a completed episode with native task success.",
             }
         )
 

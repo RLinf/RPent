@@ -28,6 +28,7 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.memory import MemoryManager
+from rpent.memory.source import prepare_explicit_source
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import try_spawn_server, try_wait_server
@@ -68,9 +69,10 @@ def get_robot_spec() -> RobotSpec:
     """Expose BEHAVIOR through the shared RPent runner."""
     return RobotSpec(
         name="behavior",
-        prompts=PromptBundle(system=system_prompt, user=user_prompt),
+        prompts=PromptBundle(system_prompt, user_prompt, code_system=system_prompt),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
+        prepare_memory=_prepare_memory,
         init_runtime=_init_runtime,
         resolve_dashboard=lambda args: BEHAVIOR_DASHBOARD_SPEC,
         finalize_run=finalize_run,
@@ -91,7 +93,9 @@ def get_toolkit(
         enable_navigate_to=config.prompt_vars.get("enable_navigate_to", False),
         output_dir=config.output_dir,
         dashboard_events=dashboard_events,
-        memory=MemoryManager(root=config.prompt_vars["memory_dir"]),
+        memory=MemoryManager(root=config.prompt_vars["memory_dir"])
+        if config.use_memory
+        else None,
     )
 
 
@@ -168,7 +172,6 @@ def _parse_config(args: Namespace) -> RunConfig:
         output_dir=Path(output_dir),
         prompt_vars={
             **identity,
-            "task_name": task.activity_name,
             "task": identity["task"].replace("_", " "),
             "memory_dir": str(Path(memory_dir).expanduser().resolve()),
             "enable_move_to": not args.disable_move_to,
@@ -176,6 +179,15 @@ def _parse_config(args: Namespace) -> RunConfig:
         },
         task_desc=identity,
     )
+
+
+def _prepare_memory(args: Namespace, config: RunConfig) -> None:
+    """Use local notes by default and fetch only an explicitly selected corpus."""
+    if args.memory_repo is not None:
+        args.memory_dir = str(prepare_explicit_source(args.memory_repo, "behavior"))
+        config.prompt_vars["memory_dir"] = args.memory_dir
+    else:
+        Path(config.prompt_vars["memory_dir"]).mkdir(parents=True, exist_ok=True)
 
 
 def _spawn_env_server(

@@ -15,7 +15,6 @@
 """BEHAVIOR prompt bundle assembly."""
 
 from collections.abc import Mapping
-from pathlib import Path
 
 from robots.behavior.prompts import evaluate as evaluate_parts
 from robots.behavior.prompts import user as user_parts
@@ -38,16 +37,11 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
             body="arms" if navigate else "robot"
         )
     if variables and variables.get("memory_dir"):
-        root = Path(str(variables["memory_dir"]))
-        notes = sorted((root / "global").glob("*.md"))
-        task_name = str(variables.get("task_name", ""))
-        if task_name.isidentifier():
-            notes.append(root / "task-specific" / f"{task_name}.md")
-        memory = "\n\n".join(
-            path.read_text(encoding="utf-8").strip() for path in notes if path.is_file()
+        sections["TASK NOTES"] = (
+            "After observing the task, use list_dir on {{memory_dir}} and read_text_file for matching notes. "
+            "If none match, use the defaults. For a prescribed wrist rotation, use the measured TCP and gripper=0. "
+            "Use only enabled tools and verify the contact point and approach before a prescribed contact assist."
         )
-        if memory:
-            sections["MEMORY"] = memory
     return sections
 
 

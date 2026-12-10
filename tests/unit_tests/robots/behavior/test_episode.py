@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import json
-from argparse import ArgumentParser
+from argparse import ArgumentParser, Namespace
 from unittest.mock import Mock
 
 import numpy as np
@@ -23,12 +23,14 @@ from components.models.openpi.client import Pi05VLAClient
 from components.sim.behavior.env_server import BehaviorEnvFacade, build_config
 from robots.behavior.env_client import BehaviorEnvClient
 from robots.behavior.primitives import BehaviorPrimitives
-from robots.behavior.robot_spec import finalize_run, get_robot_spec
+from robots.behavior.robot_spec import finalize_run, get_robot_spec, get_toolkit
 from robots.behavior.toolkit import BehaviorToolkit
 from robots.behavior.tools import _grasp_candidates, _object_progress, view_env_state
+from rpent.cli.policy import configure_policy
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.state import DashboardState
 from rpent.memory import MemoryManager
+from rpent.robots.robot_spec import RunConfig
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -196,6 +198,8 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     )
 
     assert [declaration.name for declaration in toolkit.list_tools()] == [
+        "list_dir",
+        "read_text_file",
         "finish",
         "vla_act",
         "move_to",
@@ -203,10 +207,12 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     ]
     assert dashboard.emit.call_args.args[0].record.step_idx == 0
     previous = toolkit.state.latest_record()
-    finish_args = {"status": "stuck", "summary": "Continuing - not ending run."}
-    for status in ("stuck", "failure", "success"):
-        refused = toolkit.execute_tool("finish", {**finish_args, "status": status})
-        assert refused.is_error and not refused.data.get("_finish")
+    finish_args = {"status": "success", "summary": "Done."}
+    refused = toolkit.execute_tool("finish", finish_args)
+    assert refused.is_error and not refused.data.get("_finish")
+    for status in ("stuck", "failure", "error"):
+        stopped = toolkit.execute_tool("finish", {**finish_args, "status": status})
+        assert stopped.data["_finish"] and stopped.data["status"] == status
     assert toolkit.state.latest_record() == previous
     view = toolkit.execute_tool("view_env_state", {})
     assert not view.is_error and view.data["step"] == 0 and len(view.images) == 3
@@ -308,6 +314,8 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     np.testing.assert_equal(
         env.gripper_commands, model_rpc.call.return_value[0, 1, [14, 22]]
     )
+    env.last_info["episode"]["success_once"][0] = False
+    assert toolkit.execute_tool("finish", finish_args).is_error
     env.reset()
     assert env.gripper_commands is None and not env.scene_views
 
@@ -341,7 +349,7 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     ("task", "enabled"), [("first_task", True), ("second_task", False), ("other", True)]
 )
 @pytest.mark.parametrize("navigate", [False, True])
-def test_prompt_selects_current_task_memory_and_available_tools(
+def test_prompt_exposes_available_tools_without_inlining_task_notes(
     tmp_path, task, enabled, navigate
 ):
     (tmp_path / "global").mkdir()
@@ -353,10 +361,11 @@ def test_prompt_selects_current_task_memory_and_available_tools(
     variables = {"enable_move_to": enabled, "memory_dir": tmp_path, "task_name": task}
     variables["enable_navigate_to"] = navigate
     prompt = get_robot_spec().prompts.render("system", variables=variables)
-    assert "Shared lesson" in prompt and ("move_to" in prompt) == enabled
+    assert "read_text_file" in prompt and "Shared lesson" not in prompt
+    assert ("move_to" in prompt) == enabled
     assert ("navigate_to" in prompt) == navigate
     for name in ("first_task", "second_task"):
-        assert (f"Lesson for {name}" in prompt) == (name == task)
+        assert f"Lesson for {name}" not in prompt
 
 
 @pytest.fixture
@@ -368,6 +377,18 @@ def env(radio_frame):
     client.gripper_commands = [-0.75, 0.5]
     client.get_scene_state.return_value = obs, scene
     return client
+
+
+def test_code_policy_builds_toolkit_without_memory(tmp_path, monkeypatch, env):
+    monkeypatch.setattr("rpent.utils.logging._output_dir", tmp_path)
+    env.last_info = {"episode": {"episode_length": [0], "success_once": [False]}}
+    config = RunConfig("radio", tmp_path, {"memory_dir": str(tmp_path)}, {})
+    toolkit = get_toolkit(
+        config=configure_policy(config, Namespace(policy_mode="code", no_am=False)),
+        runtime_kwargs={"env": env, "model": Mock()},
+        dashboard_events=Mock(spec=DashboardEventSink),
+    )
+    assert "read_text_file" not in {tool.name for tool in toolkit.list_tools()}
 
 
 def test_vla_prediction_failure_executes_zero_steps(env):

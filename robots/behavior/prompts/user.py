@@ -16,5 +16,5 @@
 
 TASK = (
     "Complete {{task}} in BEHAVIOR instance {{instance}}. "
-    "Start with view_env_state() to read the instruction, identify bound task instances and inspect the three views."
+    "Start with a live view_env_state observation to read the instruction, identify bound task instances and inspect the three views."
 )
