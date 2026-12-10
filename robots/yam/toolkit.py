@@ -74,6 +74,7 @@ class YamToolkit(Toolkit):
         run_output_dir: Path | str | None = None,
         operator_config_path: Path | str | None = None,
         dashboard_language: str = "en",
+        observation_gateway: str | None = None,
     ) -> None:
         if mode not in {"evaluation", "exploration"}:
             raise ValueError(f"unsupported YAM toolkit mode: {mode!r}")
@@ -85,6 +86,7 @@ class YamToolkit(Toolkit):
             memory=memory,
             action_model_available=runtime_kwargs.get("model") is not None,
         )
+        self._observation_gateway = observation_gateway
         self._mode = mode
         self._dashboard_language = dashboard_language
         self._attempt = 1
@@ -121,6 +123,8 @@ class YamToolkit(Toolkit):
 
     def _register_yam_tools(self) -> None:
         self.add_tool(self.status)
+        if self._observation_gateway:
+            self.add_tool(self.inspect_wrist)
         for definition in (
             tools.view_env_state,
             tools.sample_world_xyz,
@@ -144,6 +148,26 @@ class YamToolkit(Toolkit):
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
         self.add_tool(self._finish, replace=True)
+
+    @tool(readonly=True)
+    def inspect_wrist(self, target: str, question: str, step: int) -> ToolResult:
+        """Inspect the recorded right wrist image at a specific step without moving."""
+        from robots.yam.wrist_observation import inspect_wrist
+        from rpent.inference import InferenceConfig, build_inference_context
+
+        png = self._state.load_bytes("right_rgb.png", step=step)
+        with build_inference_context(
+            InferenceConfig(ruainfer_url=self._observation_gateway)
+        ) as ctx:
+            result = inspect_wrist(png, target, question, ctx)
+        mask = result.pop("mask")
+        return ToolResult(
+            data={
+                **result,
+                "step": step,
+                "mask_pixels": int(mask.sum()) if mask is not None else None,
+            }
+        )
 
     @tool(readonly=True, json_schema_extra={"additionalProperties": False})
     def status(self) -> ToolResult:

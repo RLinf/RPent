@@ -384,3 +384,15 @@ YAM 提供 ``view_env_state``、``sample_world_xyz``、``query_world_map``、``r
      --endpoint socket://127.0.0.1:8110 --event shutdown
 
 ENV 返回 ``park_on_close`` 配置的待机姿态，确认到位后关闭电机输出。未能到位时，保留进程并检查现场，不要强行结束。ENV 正常退出后，再关闭 VLA 服务和 SSH 转发。
+
+腕部图像与实体键盘反馈
+----------------------
+
+通过 ``--ruainfer-url`` 指定模型服务后，可调用 YAM 的 ``inspect_wrist`` 工具。
+先采集一次观测，再传入该步编号、目标描述和问题。选点、分割和视觉判断使用同一张右腕 PNG。
+返回值包含图像 SHA-256、落在掩码内的目标像素（列、行）和模型回答。
+本次真机演示通过 `RLark 进行端云传输 <https://rlark.readthedocs.io/en/latest/architecture/>`_。
+
+键盘任务在 YAMBox 本地调用 ``robots.yam.key_feedback.observe_press``，
+传入专用键盘设备路径、期望的 Linux 键码，以及执行一次按下并抬起的回调。
+返回值保留按下、连发和释放事件。只有一次匹配的按下与释放才算通过。

@@ -481,3 +481,18 @@ ENV returns to the home pose configured in ``park_on_close``, verifies arrival, 
 disables motor output. If it cannot reach the pose, keep the process running and inspect
 the physical setup; do not force it to exit. After ENV exits normally, close the VLA
 service and SSH forwarding.
+
+Wrist observation and keyboard feedback
+--------------------------------------
+
+Set the inference manifest with ``--ruainfer-url`` to enable the YAM
+``inspect_wrist`` tool. Render an observation and pass its step number, a target,
+and a question. Grounding, segmentation and the visual observer receive the
+same right-wrist PNG. The result includes the image SHA-256, the target pixel
+in (column, row) order when it lies inside the mask, and the observer's answer.
+The physical demos use `RLark for edge–cloud communication <https://rlark.readthedocs.io/en/latest/architecture/>`_.
+
+For keyboard tasks, call ``robots.yam.key_feedback.observe_press`` on YAMBox
+with the dedicated keyboard device path, expected Linux key code and a callback
+that performs one press and retracts. The returned events preserve key down,
+repeat and up. Only one matching down/up pair passes.

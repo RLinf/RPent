@@ -128,6 +128,7 @@ def get_toolkit(
         state_output_dir=state_output_dir,
         run_output_dir=config.output_dir,
         operator_config_path=config.prompt_vars.get("operator_config_path"),
+        observation_gateway=config.prompt_vars.get("observation_gateway"),
         dashboard_language=config.prompt_vars.get("dashboard_language", "en"),
     )
 
@@ -207,6 +208,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         output_dir=Path(output_dir),
         prompt_vars={
             "operator_config_path": robot_config,
+            "observation_gateway": getattr(args, "ruainfer_url", None),
             "dashboard_language": getattr(args, "dashboard_language", "en"),
             "recipe_tag": recipe_tag,
             "task_id": args.task_id,
