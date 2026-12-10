@@ -21,13 +21,14 @@ from robots.yam import tools
 from robots.yam.contracts import MODEL_SPEC, YAM_CAMERA_NAMES
 from robots.yam.primitives import YamPrimitives
 from robots.yam.projection import world_from_depth as _world_from_depth_cv
-from robots.yam.tasks import classify_episode
+from robots.yam.tasks import bind_task, classify_episode
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:
+    from rpent.inference import InferenceContext
     from rpent.memory.manager import MemoryManager
 
 
@@ -74,6 +75,7 @@ class YamToolkit(Toolkit):
         run_output_dir: Path | str | None = None,
         operator_config_path: Path | str | None = None,
         dashboard_language: str = "en",
+        inference_context: InferenceContext | None = None,
     ) -> None:
         if mode not in {"evaluation", "exploration"}:
             raise ValueError(f"unsupported YAM toolkit mode: {mode!r}")
@@ -85,6 +87,7 @@ class YamToolkit(Toolkit):
             memory=memory,
             action_model_available=runtime_kwargs.get("model") is not None,
         )
+        self._inference = inference_context
         self._mode = mode
         self._dashboard_language = dashboard_language
         self._attempt = 1
@@ -105,6 +108,12 @@ class YamToolkit(Toolkit):
             **runtime_kwargs,
         )
         self._register_yam_tools()
+        self._task = bind_task(
+            self._primitives.env.server_meta["task_id"],
+            self,
+            inference_context,
+            operator_config_path,
+        )
         self.get_env_state(
             command={"action": "observe"},
             result={"success": True},
@@ -121,6 +130,15 @@ class YamToolkit(Toolkit):
 
     def _register_yam_tools(self) -> None:
         self.add_tool(self.status)
+        segmenter = self._inference.named_segmenter("sam3") if self._inference else None
+        if segmenter is not None:
+            handler = partial(
+                tools.segment,
+                state=self._state,
+                context=self._inference,
+                segmenter=segmenter,
+            )
+            self.add_tool(tools.segment.with_handler(handler))
         for definition in (
             tools.view_env_state,
             tools.sample_world_xyz,
@@ -373,6 +391,7 @@ class YamToolkit(Toolkit):
     ) -> ToolResult:
         observation, status = self._capture_full_observation()
         self._latest_status = status
+        feedback = self._task.observation_feedback(status.get("episode_id"), result)
         if result.get("awaiting_operator") or result.get("operator_input_required"):
             self._operator_waiting_episode = status.get("episode_id")
         record = tools.dump_observation(
@@ -382,6 +401,7 @@ class YamToolkit(Toolkit):
             log={"command": command, "result": result, "elapsed_s": elapsed_s},
         )
         captured = tools.view_env_state(record.step_idx, state=self._state)
+        captured.data.update(feedback)
         if result.get("error") or result.get("status") in {"pending", "retry"}:
             captured.data.update(result)
         if result.get("operator_input_required"):
@@ -514,11 +534,12 @@ class YamToolkit(Toolkit):
         if name == "render":
             payload = {"success": True}
             return ToolResult(data=payload)
-        payload = getattr(self._primitives, name)(**kwargs)
+        payload = self._task.run_action(self._primitives, name, kwargs)
         return ToolResult(data=payload)
 
     def close(self) -> None:
         super().close()
+        self._task.close()
         stop_error = None
         try:
             self._primitives.env.request_stop()

@@ -142,11 +142,31 @@ tasks with ``--task-id``; left and right refer to the top camera view:
    * - 2
      - Coca-Cola bottles into the left bag, Pepsi bottles into the right bag
      - Yes
+   * - 3
+     - Sort pink, green and blue blocks into matching plates
+     - No
+   * - 4
+     - Type LENTO on a physical keyboard
+     - No
 
 Tasks ``1`` and ``2`` both sort three bottles. They also require moving the bowls to
 uncover the spoons, putting the white spoon into the white bowl and the pink spoon into
 the pink bowl, and returning the bowls to their original marked positions: white on the
 left and pink on the right.
+
+For tasks ``3`` and ``4``, replace the VLA endpoint with ``--without-vla``.
+In the Codex command below, set ``--ruainfer-url`` to a gateway that advertises the
+vision services and observer model ID. With ``--planner stateless``, you can also
+set each endpoint separately. The YAM wrist-image checks used these model revisions:
+
+* Grounding (``--grounder-url``) used `allenai/Molmo2-8B <https://huggingface.co/allenai/Molmo2-8B/tree/e28fa28597e5ec5e0cca2201dd8ab33d48bc4a1b>`__ to locate a pixel from a text description.
+* Segmentation (``--segmenter-sam3-url``) used `facebook/sam3 <https://huggingface.co/facebook/sam3/tree/3c879f39826c281e95690f02c7821c4de09afae7>`__ to produce a mask from that pixel in the same image.
+* The final sorting check (``--observer-url``) used `SAC-Flow/Qwen3.8-27B <https://huggingface.co/SAC-Flow/Qwen3.8-27B/tree/0df6a53586f12b7c7f05e03a369f0f1837150e60>`__ merged in BF16 with
+  `SAC-Flow/Robotwin-Robocasa-weight <https://huggingface.co/SAC-Flow/Robotwin-Robocasa-weight/tree/18cf1f47a67a255a3119f8be1bc29ddce7dfe8b5>`__, the step 1280 LoRA trained on RoboTwin and RoboCasa with rank 32 and alpha 32.
+  The checks used ``--observer-model Qwen3.8-27B-Robotwin-Robocasa``.
+
+For task ``4``, set ``demo_keyboard_device`` in the site YAML to the dedicated
+keyboard's local Linux input device.
 
 The examples below use task ``1``, seed ``0`` and a step limit of ``1000``. ENV and
 RPent must use the same settings.

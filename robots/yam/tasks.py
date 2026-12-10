@@ -1,18 +1,68 @@
 # Copyright 2026 The RPent Authors.
 # Licensed under the Apache License, Version 2.0.
-"""YAM task registration and deterministic exploration rules."""
+"""Instructions and task-specific feedback for the real YAM robot."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import struct
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from robots.yam.primitives import YamPrimitives
+    from robots.yam.toolkit import YamToolkit
+    from rpent.inference import InferenceContext
+    from rpent.tools import ToolResult
+
+SORT_BLOCKS = 3
+TYPE_LENTO = 4
+LENTO_KEY_CODES = (38, 18, 49, 20, 24)
+SORT_COLORS = ("pink", "green", "blue")
+SORT_QUESTION = (
+    "Inspect only this final wrist image. For each pink, green and blue block, "
+    "is the entire block inside its matching plate? Reply ONLY with a JSON object "
+    "with keys pink, green and blue. Values must be IN, OUT or UNKNOWN. "
+    "Start every color as UNKNOWN. Mark IN only if you can distinguish both the "
+    "solid toy block and its own plate rim, with the whole block inside. Mark OUT "
+    "only if both are visible and you can see the block outside that plate. "
+    "An absent plate, colored packaging, or a similarly colored object is not "
+    "evidence of OUT. If there are no identifiable plates, all three are UNKNOWN."
+)
 
 TASK_INSTRUCTIONS = {
     0: "Inspect the current state, then exercise one small translation, one small wrist rotation, and the gripper controls for each arm in turn. Move only one arm per call. Keep translations at or below 0.02 metres and wrist rotations at or below 5 degrees per call. Use basic primitives only, without VLA actions. Stop if observations or feedback indicate unsafe motion. Finish only after the onsite operator confirms the result.",
     1: "Tidy up the table. Left and right refer to the top camera view. Sort all three bottles by brand. Place all Pepsi bottles in the bag on the left and all Coca-Cola bottles in the bag on the right. Move the bowls to uncover the spoons, place the white spoon in the white bowl and the pink spoon in the pink bowl, and return both bowls to their original marked positions: white bowl on the left and pink bowl on the right.",
     2: "Tidy up the table. Left and right refer to the top camera view. Sort all three bottles by brand. Place all Coca-Cola bottles in the bag on the left and all Pepsi bottles in the bag on the right. Move the bowls to uncover the spoons, place the white spoon in the white bowl and the pink spoon in the pink bowl, and return both bowls to their original marked positions: white bowl on the left and pink bowl on the right.",
+    SORT_BLOCKS: (
+        "Use only the right arm. From an observation pose where all three plates are visible, "
+        "identify each block and matching plate. In pink, green, blue order, close the right gripper on one block with set_gripper(val=0), "
+        "verify the grasp, carry it above its matching plate, then call release once and retract. "
+        "Continue after each release. After all three, return to the observation pose, clear the "
+        "gripper from the view and call verify_sorted_blocks once. Report its per-color result."
+    ),
+    TYPE_LENTO: (
+        "Use only the right arm and an empty gripper. Type L E N T O on the dedicated physical "
+        "keyboard. Localize each keycap in a fresh wrist image with segment and confirm "
+        "a calibrated safe press and retraction path. Before the first press call "
+        "keyboard_feedback(phase='begin'). Tap and retract once per letter, in order. "
+        "If a safe press depth cannot be established, stop and ask the operator. "
+        "After the final retraction call keyboard_feedback(phase='finish') and report the result."
+    ),
 }
 
 
 def resolve_task_language(task_id: int, task_language: str | None = None) -> str:
     """Resolve the same task instruction for the Agent and ENV server."""
     if type(task_id) is not int or task_id not in TASK_INSTRUCTIONS:
-        raise ValueError(f"unknown YAM task {task_id!r}; choices are 0, 1, 2")
+        raise ValueError(
+            f"unknown YAM task {task_id!r}; choices are {tuple(TASK_INSTRUCTIONS)}"
+        )
     language = str(task_language).strip() if task_language else ""
     return language or TASK_INSTRUCTIONS[task_id]
 
@@ -36,3 +86,232 @@ def classify_episode(status: dict) -> dict:
         "can_continue": reason == "ready",
         **status,
     }
+
+
+def sort_verdict(answer: str) -> dict:
+    """Score only explicit per-color evidence from the final observer reply."""
+    try:
+        values = json.loads(answer)
+    except ValueError:
+        values = None
+    if not isinstance(values, dict) or set(values) != set(SORT_COLORS):
+        values = {}
+    colors = {
+        color: values.get(color) if values.get(color) in ("IN", "OUT") else "UNKNOWN"
+        for color in SORT_COLORS
+    }
+    outcome = (
+        "misplaced"
+        if "OUT" in colors.values()
+        else ("verified" if all(v == "IN" for v in colors.values()) else "unknown")
+    )
+    return {"colors": colors, "outcome": outcome}
+
+
+def read_lento_events(fd: int) -> list[dict]:
+    """Drain the dedicated nonblocking Linux keyboard for this attempt."""
+    event = struct.Struct("@llHHi")
+    events = []
+    for _ in range(8):
+        try:
+            block = os.read(fd, 64 * event.size)
+        except BlockingIOError:
+            return events
+        if not block or len(block) % event.size:
+            raise OSError("incomplete keyboard input")
+        for _, _, kind, code, value in event.iter_unpack(block):
+            if kind == 0 and code == 3:
+                raise OSError("keyboard input overflow")
+            if kind == 1:
+                events.append({"code": code, "value": value})
+    raise ValueError("too many key events for LENTO")
+
+
+def lento_verdict(events: list[dict]) -> dict:
+    """Require five clean Linux down/up pairs, including no extra events."""
+    expected = [(code, edge) for code in LENTO_KEY_CODES for edge in (1, 0)]
+    matched = [(event["code"], event["value"]) for event in events] == expected
+    return {"outcome": "verified" if matched else "mismatch", "events": events}
+
+
+@dataclass
+class YamTask:
+    """Default YAM actions for tasks that need no additional feedback."""
+
+    toolkit: YamToolkit
+    episode_id: str | None = field(init=False, default=None)
+    result: dict | None = field(init=False, default=None)
+
+    def run_action(self, primitives: YamPrimitives, name: str, kwargs: dict) -> dict:
+        return getattr(primitives, name)(**kwargs)
+
+    def close(self) -> None:
+        """Release resources owned by the task."""
+
+    def sync_episode(self, episode_id: str | None) -> None:
+        if self.episode_id != episode_id:
+            self.close()
+            self.result = None
+            self.episode_id = episode_id
+
+    def observation_feedback(self, episode_id: str | None, result: dict) -> dict:
+        self.sync_episode(episode_id)
+        return {"demo_result": result["demo_result"]} if "demo_result" in result else {}
+
+
+@dataclass
+class SortBlocksTask(YamTask):
+    inference: InferenceContext | None
+    _pick_release_cycles: int = field(init=False, default=0)
+    _awaiting_release: bool = field(init=False, default=False)
+
+    def close(self) -> None:
+        self._pick_release_cycles = 0
+        self._awaiting_release = False
+
+    def run_action(self, primitives: YamPrimitives, name: str, kwargs: dict) -> dict:
+        jaw = kwargs.get("val", kwargs.get("gripper"))
+        track_jaw = kwargs.get("arm") == "right" and jaw is not None
+        previous_episode = self.episode_id
+        was_closed = self._awaiting_release
+        # A failed or partial jaw command leaves the grip uncertain.
+        if track_jaw or name == "pi05_act":
+            self._awaiting_release = False
+        payload = super().run_action(primitives, name, kwargs)
+        if track_jaw and payload.get("success") is True:
+            episode = payload["episode_status"]["episode_id"]
+            self.sync_episode(episode)
+            if name != "release" and jaw == 0:
+                self._awaiting_release = True
+            elif jaw == 1 and was_closed and episode == previous_episode:
+                self._pick_release_cycles += 1
+        return payload
+
+    def verify_sorted_blocks(self) -> ToolResult:
+        """Capture one final wrist view after the three releases and return the visual verdict."""
+        import httpx
+
+        from rpent.tools import ToolResult
+
+        status = self.toolkit.status().data
+        self.sync_episode(status.get("episode_id"))
+        if self.result is not None:
+            return ToolResult(data={"demo_result": self.result})
+        if not status.get("episode_id") or self._pick_release_cycles < 3:
+            raise ValueError(
+                "three completed right-arm close/release cycles are required"
+            )
+        observer = self.inference.observer if self.inference else None
+        if not observer or not observer.url or not observer.model_id:
+            raise ValueError(
+                "configure an observer URL and model ID for final inspection"
+            )
+        self.toolkit.get_env_state(
+            command={"action": "final_sort_view"}, result={}, elapsed_s=0.0
+        )
+        if self.episode_id != status["episode_id"]:
+            raise ValueError("episode changed during final observation")
+        step = self.toolkit.state.latest_record().step_idx
+        png = self.toolkit.state.load_bytes("right_rgb.png", step=step)
+        digest = hashlib.sha256(png).hexdigest()
+        answer = error = None
+        image_url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+        headers = (
+            {"Authorization": f"Bearer {observer.api_key}"} if observer.api_key else {}
+        )
+        content = [
+            {"type": "text", "text": SORT_QUESTION},
+            {"type": "image_url", "image_url": {"url": image_url}},
+        ]
+        message = {"role": "user", "content": content}
+        with httpx.Client(timeout=observer.timeout_s or 60) as client:
+            request = client.build_request(
+                "POST",
+                observer.url.rstrip("/") + "/chat/completions",
+                headers=headers,
+                json={"model": observer.model_id, "messages": [message]},
+            )
+            if request.url.scheme not in ("http", "https") or not request.url.host:
+                raise ValueError("observer requires an absolute HTTP(S) URL")
+            try:
+                response = client.send(request)
+                response.raise_for_status()
+                answer = response.json()["choices"][0]["message"]["content"]
+                if not isinstance(answer, str) or not answer.strip():
+                    answer, error = None, "observer returned no text"
+            except httpx.HTTPStatusError as exc:
+                error = f"observer HTTP {exc.response.status_code}"
+            except httpx.RequestError as exc:
+                error = f"observer request failed: {type(exc).__name__}"
+            except (LookupError, TypeError, ValueError) as exc:
+                error = f"invalid observer response: {type(exc).__name__}"
+        self.result = {
+            **sort_verdict(answer or ""),
+            "step": step,
+            "sha256": digest,
+            "answer": answer,
+        }
+        if error:
+            self.result["error"] = error
+        return ToolResult(data={"demo_result": self.result})
+
+
+@dataclass
+class LentoTask(YamTask):
+    operator_config_path: Path | str | None
+    _keyboard_fd: int | None = field(init=False, default=None)
+
+    def close(self) -> None:
+        if self._keyboard_fd is not None:
+            os.close(self._keyboard_fd)
+            self._keyboard_fd = None
+
+    def keyboard_feedback(self, phase: Literal["begin", "finish"]) -> ToolResult:
+        """Begin or finish recording a single LENTO attempt on the dedicated local keyboard."""
+        from robots.yam.runtime_config import load_mapping
+        from rpent.tools import ToolResult
+
+        status = self.toolkit.status().data
+        self.sync_episode(status.get("episode_id"))
+        if not status.get("episode_id"):
+            raise ValueError("a live episode is required")
+        if self.result is not None:
+            return ToolResult(data={"demo_result": self.result})
+        if phase == "begin":
+            if self._keyboard_fd is None:
+                path = load_mapping(self.operator_config_path).get(
+                    "demo_keyboard_device"
+                )
+                if not path:
+                    raise ValueError(
+                        "set demo_keyboard_device to the dedicated keyboard before the run"
+                    )
+                self._keyboard_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            return ToolResult(data={"demo_result": {"outcome": "listening"}})
+        if self._keyboard_fd is None:
+            raise ValueError("begin keyboard feedback before pressing L")
+        self.result = {"outcome": "unknown"}
+        try:
+            self.result = lento_verdict(read_lento_events(self._keyboard_fd))
+        finally:
+            self.close()
+        return ToolResult(data={"demo_result": self.result})
+
+
+def bind_task(
+    task_id: int,
+    toolkit: YamToolkit,
+    inference: InferenceContext | None,
+    operator_config_path: Path | str | None,
+) -> YamTask:
+    from rpent.tools import tool
+
+    if task_id == SORT_BLOCKS:
+        task = SortBlocksTask(toolkit, inference)
+        toolkit.add_tool(tool(task.verify_sorted_blocks))
+        return task
+    if task_id == TYPE_LENTO:
+        keyboard = LentoTask(toolkit, operator_config_path)
+        toolkit.add_tool(tool(keyboard.keyboard_feedback))
+        return keyboard
+    return YamTask(toolkit)

@@ -10,13 +10,18 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+import hashlib
+import io
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
 from pydantic import Field
 
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
+
+if TYPE_CHECKING:
+    from rpent.inference import InferenceContext, Segmenter
 
 
 def _tool_error(code: str, message: str, **details: Any) -> dict[str, Any]:
@@ -373,3 +378,80 @@ def view_env_state(
             except FileNotFoundError:
                 pass
     return ToolResult(data=result, images=images)
+
+
+@tool(readonly=True, exclude=("state", "context", "segmenter"))
+def segment(
+    step: int,
+    prompt: str | None = None,
+    point: list[int] | None = None,
+    *,
+    state: EnvState,
+    context: InferenceContext,
+    segmenter: Segmenter,
+) -> ToolResult:
+    """Segment the right wrist image at a recorded step by text or [row, col].
+    Return the concrete step, selected point, inclusive xyxy bounds and mask overlay."""
+    from PIL import Image
+
+    prompt = (prompt or "").strip()
+    if bool(prompt) == (point is not None):
+        raise ValueError("provide exactly one of prompt or point [row, col]")
+    step = state.get(step).step_idx
+    png = state.load_bytes("right_rgb.png", step=step)
+    with Image.open(io.BytesIO(png)) as image:
+        overlay = np.array(image.convert("RGB"))
+    height, width = overlay.shape[:2]
+    data = {
+        "step": step,
+        "camera": "right",
+        "sha256": hashlib.sha256(png).hexdigest(),
+        "found": False,
+        "image_size_wh": [width, height],
+    }
+    if prompt:
+        if context.grounder is None:
+            raise ValueError("text segmentation requires a grounder endpoint")
+        answer = context.grounder.ground(png, prompt)
+        if not answer.found or answer.point_xy is None:
+            return ToolResult(data={**data, "reason": "target not located"})
+        if (
+            len(answer.point_xy) != 2
+            or answer.image_size != (width, height)
+            or not np.isfinite(answer.point_xy).all()
+        ):
+            return ToolResult(data={**data, "reason": "invalid source-image point"})
+        col, row = map(int, np.rint(answer.point_xy))
+    else:
+        if len(point) != 2 or any(type(v) is not int for v in point):
+            raise ValueError("expected integer [row, col]")
+        row, col = point
+    if not (0 <= row < height and 0 <= col < width):
+        if prompt:
+            return ToolResult(
+                data={**data, "reason": "grounded point outside wrist image"}
+            )
+        raise ValueError("point outside wrist image")
+    region = segmenter.segment(png, point_xy=(col, row))
+    if not region.found or region.mask is None:
+        return ToolResult(data={**data, "reason": "no mask"})
+    mask = np.asarray(region.mask, dtype=bool)
+    if mask.shape != (height, width):
+        raise ValueError("mask dimensions differ from wrist image")
+    if not mask[row, col]:
+        return ToolResult(data={**data, "reason": "selected point outside mask"})
+    rows, cols = np.nonzero(mask)
+    bounds = (cols.min(), rows.min(), cols.max(), rows.max())
+    overlay[mask] = overlay[mask] * 0.55 + np.array([255, 0, 0]) * 0.45
+    buf = io.BytesIO()
+    Image.fromarray(overlay).save(buf, format="PNG")
+    return ToolResult(
+        data={
+            **data,
+            "found": True,
+            "point_rc": [row, col],
+            "bbox_xyxy": [int(coord) for coord in bounds],
+            "mask_pixels": rows.size,
+        },
+        images=[buf.getvalue()],
+    )

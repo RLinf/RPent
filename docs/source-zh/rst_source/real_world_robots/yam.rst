@@ -119,8 +119,26 @@ RPent 通过 RLinf 的机器人接口控制 YAM 双臂系统。任务视频见 :
    * - 2
      - 可口可乐放左侧袋子，百事放右侧袋子
      - 是
+   * - 3
+     - 将粉、绿、蓝三色积木放入同色盘
+     - 否
+   * - 4
+     - 在实体键盘上输入 LENTO
+     - 否
 
 任务 ``1`` 和 ``2`` 均需分类三瓶饮料，还要求移开碗、取出被遮挡的勺子，将白勺放入白碗、粉勺放入粉碗，并将碗放回原标记位置：白碗在左、粉碗在右。
+
+任务 ``3`` 和 ``4`` 用 ``--without-vla`` 替换 VLA 端点。使用下文的 Codex 命令时，通过
+``--ruainfer-url`` 指定提供视觉服务和判断模型 ID 的网关。使用 ``--planner stateless``
+时也可分别指定端点。YAM 腕图验证使用了以下模型版本：
+
+* 选点（``--grounder-url``）使用 `allenai/Molmo2-8B <https://huggingface.co/allenai/Molmo2-8B/tree/e28fa28597e5ec5e0cca2201dd8ab33d48bc4a1b>`__，根据文字描述返回腕图中的目标像素。
+* 分割（``--segmenter-sam3-url``）使用 `facebook/sam3 <https://huggingface.co/facebook/sam3/tree/3c879f39826c281e95690f02c7821c4de09afae7>`__，在同一张图上根据选点生成掩码。
+* 分拣终检（``--observer-url``）使用 `SAC-Flow/Qwen3.8-27B <https://huggingface.co/SAC-Flow/Qwen3.8-27B/tree/0df6a53586f12b7c7f05e03a369f0f1837150e60>`__ 与 `SAC-Flow/Robotwin-Robocasa-weight <https://huggingface.co/SAC-Flow/Robotwin-Robocasa-weight/tree/18cf1f47a67a255a3119f8be1bc29ddce7dfe8b5>`__
+  的 BF16 合并权重。该 LoRA 为 RoboTwin 和 RoboCasa 混训的 step 1280，rank 和 alpha 均为 32。
+  验证时使用 ``--observer-model Qwen3.8-27B-Robotwin-Robocasa``。
+
+任务 ``4`` 还需在本站 YAML 中将 ``demo_keyboard_device`` 设为 YAMBox 上专用键盘的输入设备路径。
 
 以下示例使用任务 ``1``、seed ``0``、步数上限 ``1000``。ENV 与 RPent 需使用相同设置。
 
