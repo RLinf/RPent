@@ -351,7 +351,7 @@ def test_code_policy_builds_robolab_toolkit_without_memory(tmp_path):
     init_output_dir(tmp_path)
     config = configure_policy(
         RunConfig("test", tmp_path, {"memory_dir": tmp_path / "memory"}, {}),
-        argparse.Namespace(policy_mode="code", no_am=False),
+        argparse.Namespace(policy_mode="code", no_am=False, stateless=False),
     )
     toolkit = robolab_spec.get_toolkit(
         runtime_kwargs={"env": _FakeEnv(), "model": _FakeModel()},

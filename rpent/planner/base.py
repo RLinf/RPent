@@ -375,11 +375,29 @@ def build_planner(
     no_images: bool = False,
     interactive: bool = False,
     model_overrides: ModelRequestOverrides | None = None,
+    policy_mode: str = "tools",
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
     # Imports are deferred to avoid a circular import: api_loop / claude_code /
     # codex / gemini_cli / opencode all import from this module (PlannerResult).
     from rpent.planner.check import ACP_PLANNERS
+
+    if policy_mode == "stateless":
+        from rpent.planner.stateless.loop import build_stateless_planner
+
+        return build_stateless_planner(
+            planner_type,
+            output_dir=output_dir,
+            base_url=base_url,
+            model=model,
+            max_tokens=max_tokens,
+            context_window=context_window,
+            planner_timeout_s=planner_timeout_s,
+            reasoning_effort=reasoning_effort,
+            dashboard_events=dashboard_events,
+            no_images=no_images,
+            model_overrides=model_overrides,
+        )
 
     # CLI planners reach the memory corpus only through these extra directories.
     memory_dirs = [str(memory_dir or get_memory_dir(robot_name))] if use_memory else []

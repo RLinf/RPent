@@ -1684,3 +1684,402 @@ def test_cli_rejects_a_missing_mcp_config(
         cli.main()
 
     assert "MCP config not found" in capsys.readouterr().err
+
+
+# --- Stateless policy mode CLI and Dashboard contracts ---
+
+
+def _parse_stateless_cli(
+    argv: str, *, robot_defaults: dict[str, object] | None = None
+) -> Any:
+    import shlex
+
+    from rpent.cli.policy import STATELESS_MODE_DEFAULTS, normalize_policy_args
+
+    parser = _cli_module()._build_argparser()
+    tokens = shlex.split(argv)
+    early, _ = parser.parse_known_args(tokens)
+    parser.set_defaults(reasoning_effort="high" if early.planner == "api" else "none")
+    if early.policy_mode == "stateless":
+        parser.set_defaults(**STATELESS_MODE_DEFAULTS)
+    if robot_defaults:
+        parser.set_defaults(**robot_defaults)
+    args = parser.parse_args(tokens)
+    normalize_policy_args(args)
+    return args
+
+
+@pytest.mark.parametrize(
+    ("cmd", "expected"),
+    [
+        (
+            "--policy-mode stateless --model openai-chat:m",
+            ("api", "stateless", 120, 600.0, 32, "high", None),
+        ),
+        (
+            "--planner api --policy-mode stateless --model openai-chat:m --max-turns 100 --code-timeout-s 120 --code-max-calls 100 --reasoning-effort none",
+            ("api", "stateless", 100, 120.0, 100, "none", None),
+        ),
+        (
+            "--planner codex --policy-mode code",
+            ("codex", "code", 100, 120.0, 100, "none", None),
+        ),
+        (
+            "--planner api --policy-mode tools --model openai-chat:m",
+            ("api", "tools", 100, 120.0, 100, "high", None),
+        ),
+    ],
+)
+def test_stateless_cli_defaults_and_explicit_overrides(
+    cmd: str, expected: tuple[Any, ...]
+) -> None:
+    from rpent.cli.policy import (
+        effective_policy_mode,
+        validate_model_settings,
+        validate_stateless_args,
+    )
+
+    a = _parse_stateless_cli(cmd)
+    validate_stateless_args(a, model_overrides=validate_model_settings(a))
+    assert (
+        a.planner,
+        effective_policy_mode(a),
+        a.max_turns,
+        a.code_timeout_s,
+        a.code_max_calls,
+        a.reasoning_effort,
+        a.planner_timeout_s,
+    ) == expected
+
+
+@pytest.mark.parametrize(
+    ("cmd", "match"),
+    [
+        (
+            "--planner codex --policy-mode stateless",
+            "--policy-mode stateless requires --planner api",
+        ),
+        (
+            "--planner claude_code --policy-mode stateless",
+            "--policy-mode stateless requires --planner api",
+        ),
+        (
+            "--planner flash --policy-mode stateless",
+            "--policy-mode stateless requires --planner api",
+        ),
+        (
+            "--planner api --policy-mode stateless --model openai-chat:m --explore",
+            "cannot be used with --explore",
+        ),
+        (
+            '--planner api --policy-mode stateless --model openai-chat:m --model-settings \'{"tool_choice": "required"}\'',
+            "tool_choice must be 'auto'",
+        ),
+        (
+            '--planner api --policy-mode code --model openai-chat:m --model-settings \'{"tool_choice": "auto"}\'',
+            "tool_choice applies to --policy-mode stateless only",
+        ),
+        (
+            '--planner api --policy-mode tools --model openai-chat:m --model-settings \'{"tool_choice": "auto"}\'',
+            "tool_choice applies to --policy-mode stateless only",
+        ),
+        (
+            '--planner api --policy-mode stateless --model openai-chat:m --model-settings \'{"tool_choice": "auto", "extra_body": {"chat_template_kwargs": {"enable_thinking": false}, "reasoning_effort": "high"}}\'',
+            "conflicting reasoning_effort",
+        ),
+    ],
+)
+def test_stateless_cli_rejects_invalid_combinations(cmd: str, match: str) -> None:
+    from rpent.cli.policy import validate_model_settings, validate_stateless_args
+
+    parsed = _parse_stateless_cli(cmd)
+    with pytest.raises(ValueError, match=match):
+        validate_stateless_args(parsed, model_overrides=validate_model_settings(parsed))
+
+
+def test_stateless_main_defaults_precedence_and_single_model_settings_parse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shlex
+
+    from rpent.cli import policy as policy_mod
+    from rpent.planner import model_settings as ms_mod
+    from rpent.robots.prompt_bundle import PromptBundle
+    from rpent.robots.robot_spec import RobotSpec
+
+    cli = _cli_module()
+    monkeypatch.setattr(policy_mod, "nono", lambda: "nono")
+
+    def _run(cmd: str, *, robot_defaults: dict[str, object] | None = None) -> Any:
+        captured: dict[str, Any] = {}
+        spec = RobotSpec(
+            name="demo",
+            prompts=PromptBundle(system=lambda _: "s", user=lambda _: "u"),
+            add_cli_args=lambda p, use_dashboard=False: (
+                p.set_defaults(**robot_defaults) if robot_defaults else None
+            ),
+            parse_config=lambda a: (
+                captured.setdefault("args", a)
+                and (_ for _ in ()).throw(ConfigCaptured())
+            ),
+            init_runtime=lambda *_: ([], {}),
+        )
+        monkeypatch.setattr(cli, "enumerate_robots", lambda: ("demo",))
+        monkeypatch.setattr(cli, "get_robot_spec", lambda _n: spec)
+        monkeypatch.setattr(
+            sys, "argv", ["rpent", "--robot", "demo", *shlex.split(cmd)]
+        )
+        with pytest.raises(ConfigCaptured):
+            cli.main()
+        return captured["args"]
+
+    rd = {"max_turns": 100, "reasoning_effort": "none"}
+    st_robot = _run(
+        "--planner api --policy-mode stateless --model openai-chat:m", robot_defaults=rd
+    )
+    assert (
+        st_robot.max_turns,
+        st_robot.reasoning_effort,
+        st_robot.code_timeout_s,
+        st_robot.code_max_calls,
+    ) == (100, "none", 600.0, 32)
+    assert (st_robot.policy_mode, st_robot.stateless) == ("code", True)
+
+    st_cli = _run(
+        "--planner api --policy-mode stateless --model openai-chat:m --max-turns 55 --reasoning-effort low",
+        robot_defaults=rd,
+    )
+    assert (st_cli.max_turns, st_cli.reasoning_effort) == (55, "low")
+
+    settings_file = tmp_path / "cfg.json"
+    settings_file.write_text(
+        json.dumps({"temperature": 0.2, "tool_choice": "auto"}), encoding="utf-8"
+    )
+    calls, orig = 0, ms_mod.parse_model_settings
+
+    def _counting(raw: str) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig(raw)
+
+    monkeypatch.setattr(ms_mod, "parse_model_settings", _counting)
+    _run(
+        f"--planner api --policy-mode stateless --model openai-chat:m --model-settings @{settings_file}"
+    )
+    assert calls == 1
+
+
+def test_stateless_build_planner_context_window_timeouts_and_tool_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import build_planner
+    from rpent.planner.model_settings import ModelRequestOverrides
+    from rpent.planner.stateless.backends.api import ApiStatelessBackend
+    from rpent.planner.stateless.loop import StatelessCodeLoop
+
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-key")
+    monkeypatch.setenv("CELL_TIMEOUT_S", "240")
+    base = {
+        "recipe_tag": "t",
+        "robot_name": "libero",
+        "dashboard_events": NullDashboardEventSink(),
+    }
+
+    loop = build_planner(
+        "api",
+        output_dir=tmp_path / "s1",
+        model="openai-chat:m",
+        context_window=32768,
+        planner_timeout_s=90,
+        model_overrides=ModelRequestOverrides(tool_choice="auto"),
+        policy_mode="stateless",
+        **base,
+    )
+    assert isinstance(loop, StatelessCodeLoop) and isinstance(
+        loop.backend, ApiStatelessBackend
+    )
+    assert (
+        loop.max_input_tokens,
+        loop.backend.max_input_tokens,
+        loop.wall_timeout_s,
+        loop.turn_timeout_s,
+        loop.python_tool_format_prompt,
+    ) == (32768, 32768, 90.0, 240.0, True)
+    with pytest.raises(ValueError, match="requires --planner api"):
+        build_planner(
+            "codex", output_dir=tmp_path / "c", policy_mode="stateless", **base
+        )
+    for bad_kw, bad_env in (
+        ({"planner_timeout_s": -1}, None),
+        ({"max_tokens": 0}, None),
+        ({}, "0"),
+        ({}, "inf"),
+    ):
+        if bad_env is not None:
+            monkeypatch.setenv("CELL_TIMEOUT_S", bad_env)
+        else:
+            monkeypatch.setenv("CELL_TIMEOUT_S", "240")
+        with pytest.raises(ValueError):
+            build_planner(
+                "api",
+                output_dir=tmp_path / "bad",
+                model="openai-chat:m",
+                policy_mode="stateless",
+                **base,
+                **bad_kw,
+            )
+
+
+def test_stateless_normalization_robot_prompts_and_planner_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import closing
+
+    from robots.libero.prompt_bundle import user_prompt as libero_user
+    from rpent.cli.policy import (
+        configure_policy,
+        effective_policy_mode,
+        planner_policy,
+        policy_args_snapshot,
+    )
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.session import EnvState
+    from rpent.tools import Toolkit
+    from rpent.utils import logging as logging_module
+
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    args = _parse_stateless_cli(
+        "--planner api --policy-mode stateless --model openai-chat:m --max-turns 50"
+    )
+    assert (args.policy_mode, args.stateless, effective_policy_mode(args)) == (
+        "code",
+        True,
+        "stateless",
+    )
+    st_snap = policy_args_snapshot(args)
+    assert st_snap["policy_mode"] == "stateless" and "stateless" not in st_snap
+    code_args = _parse_stateless_cli("--planner codex --policy-mode code")
+    code_snap = policy_args_snapshot(code_args)
+    assert code_snap["policy_mode"] == "code" and "stateless" not in code_snap
+    raw_cfg = RunConfig("demo", tmp_path, {"suite": "s", "task": 0, "seed": 0}, {})
+    st_cfg = configure_policy(raw_cfg, args)
+    code_cfg = configure_policy(raw_cfg, code_args)
+    assert (
+        st_cfg.prompt_vars["stateless"] is True
+        and "stateless" not in code_cfg.prompt_vars
+    )
+    assert libero_user(st_cfg.prompt_vars) == libero_user(code_cfg.prompt_vars)
+    with (
+        closing(
+            Toolkit(
+                dashboard_events=NullDashboardEventSink(),
+                state=EnvState(tmp_path / "st"),
+                memory=None,
+            )
+        ) as tk,
+        planner_policy(tk, args, tmp_path / "out", st_cfg.prompt_vars) as (_, pvars),
+    ):
+        assert json.loads(pvars["execution_limits"])["max_cells"] == 50
+
+
+def test_dashboard_task_policy_mode_override_and_tool_choice_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import shlex
+
+    from rpent.cli import dashboard as dashboard_cli
+    from rpent.cli.policy import effective_policy_mode
+    from rpent.planner.model_settings import ModelRequestOverrides
+    from rpent.robots.prompt_bundle import PromptBundle
+    from rpent.robots.robot_spec import RobotSpec
+
+    cli = _cli_module()
+    spec = RobotSpec(
+        name="demo",
+        prompts=PromptBundle(system=lambda _: "s", user=lambda _: "u"),
+        add_cli_args=lambda p, use_dashboard: None,
+        parse_config=lambda a: RunConfig("tag", tmp_path, {}, {}),
+        init_runtime=lambda *_: ([], {}),
+        resolve_dashboard=lambda _a: {"runtime_components": []},
+    )
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("demo",))
+    monkeypatch.setattr(cli, "get_robot_spec", lambda _n: spec)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        shlex.split(
+            'rpent --robot demo --dashboard --planner api --policy-mode code --model openai-chat:m --model-settings \'{"tool_choice": "auto"}\''
+        ),
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert (
+        exc.value.code == 2
+        and "tool_choice applies to --policy-mode stateless only"
+        in capsys.readouterr().err
+    )
+
+    session_args = _parse_stateless_cli(
+        "--planner api --policy-mode stateless --model openai-chat:m"
+    )
+    seen: list[tuple[str, bool, str]] = []
+
+    def _capture_mode(a: Any) -> RunConfig:
+        seen.append((a.policy_mode, a.stateless, effective_policy_mode(a)))
+        raise ConfigCaptured()
+
+    task_spec = SimpleNamespace(
+        is_real_robot=False, supports_exploration=False, parse_config=_capture_mode
+    )
+    for req in ({}, {"policy_mode": "code"}):
+        with pytest.raises(ConfigCaptured):
+            dashboard_cli._run_dashboard_task(
+                args=session_args,
+                robot_spec=task_spec,  # type: ignore[arg-type]
+                state=None,  # type: ignore[arg-type]
+                claimed=SimpleNamespace(request=req, output_dir=tmp_path),  # type: ignore[arg-type]
+                shared_runtime_kwargs={},
+                unique_components=set(),
+                session_root=tmp_path,
+            )
+    assert seen == [("code", True, "stateless"), ("code", False, "code")]
+    with pytest.raises(
+        ValueError, match="tool_choice applies to --policy-mode stateless only"
+    ):
+        dashboard_cli._run_dashboard_task(
+            args=session_args,
+            robot_spec=task_spec,  # type: ignore[arg-type]
+            state=None,  # type: ignore[arg-type]
+            claimed=SimpleNamespace(
+                request={"policy_mode": "code"}, output_dir=tmp_path
+            ),  # type: ignore[arg-type]
+            shared_runtime_kwargs={},
+            unique_components=set(),
+            session_root=tmp_path,
+            model_overrides=ModelRequestOverrides(tool_choice="auto"),
+        )
+
+
+def test_rpent_help_succeeds_without_optional_planner_dependencies() -> None:
+    probe = (
+        "import sys\nfrom importlib.abc import MetaPathFinder\n"
+        "class _Block(MetaPathFinder):\n"
+        "    def find_spec(self, n, p, t=None):\n"
+        "        for mod in ('pydantic_ai', 'openai_codex', 'mcp', 'fastapi'):\n"
+        "            if n == mod or n.startswith(mod + '.'):\n"
+        "                raise ModuleNotFoundError(n)\n"
+        "sys.meta_path.insert(0, _Block())\n"
+        "from rpent.cli.main import _build_argparser\n"
+        "h = _build_argparser().format_help()\n"
+        "assert '--policy-mode' in h and '--model-settings' in h\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(REPO_ROOT),
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
