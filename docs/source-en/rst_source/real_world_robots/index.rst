@@ -16,5 +16,7 @@ Choose a platform for installation and usage instructions.
      - Dual-arm Franka installation, calibration, and operation.
    * - :doc:`yam`
      - Installation, configuration, and operation.
+   * - :doc:`arx5`
+     - Dual-arm ARX5 deployment and operation.
    * - :doc:`so101`
      - Planned (not yet supported).

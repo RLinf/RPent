@@ -1,0 +1,422 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Test ARX5 through the native controller, loopback RPC and Lento toolkit."""
+
+import json
+import shutil
+import sys
+import threading
+import time
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+import numpy as np
+import pytest
+from PIL import Image
+from scipy.spatial.transform import Rotation
+
+from robots.arx5 import cameras, motion
+from robots.arx5.env_client import Arx5EnvClient
+from robots.arx5.env_server import Arx5StatusFacade
+from robots.arx5.observation import (
+    ARMS,
+    CAMERAS,
+    ArxConfig,
+    decode_snapshot,
+    ground_surface,
+)
+from robots.arx5.toolkit import Arx5Toolkit
+from rpent.code_policy.toolkit import CodePolicyTools
+from rpent.dashboard.events import NullDashboardEventSink
+from rpent.inference.contracts import GroundResult
+from rpent.utils import logging as logging_module
+from rpent.utils.daemon import pick_free_port
+from rpent.utils.rpc import wait_for_ready
+
+
+class Arm:
+    arm_type = 0
+    gripper_open = 5.0
+    gripper_closed = 0.0
+
+    def __init__(self, side):
+        self.can_port = f"can-{side}"
+        self.xyz = np.array([0.0, 0.0, 0.20])
+        self.xyzrpy = np.zeros(3)
+        self.opening = 5.0
+        self.commands = []
+        self.dispatched = threading.Event()
+
+    def get_state(self):
+        return SimpleNamespace(
+            tcp_pose=np.r_[self.xyz, Rotation.from_euler("xyz", self.xyzrpy).as_quat()],
+            arm_joint_position=self.read_joint_positions(),
+            arm_joint_velocity=np.zeros(6),
+            gripper_position=self.opening,
+        )
+
+    def read_joint_positions(self):
+        return np.r_[self.xyz, self.xyzrpy]
+
+    def command_joint_position(self, target, _duration):
+        self.commands.append(target.copy())
+        self.xyz, self.xyzrpy = target[:3], target[3:]
+        self.dispatched.set()
+
+    def command_gripper(self, values):
+        self.opening = values[0]
+
+
+class Model:
+    q_min = np.full(6, -1.0)
+    q_max = np.full(6, 1.0)
+
+    def __init__(self, x_limit=1.0):
+        self.x_limit = x_limit
+
+    def ik(self, target, **_kwargs):
+        return target, target[0] <= self.x_limit, 0.0
+
+    def fk_xyzrpy(self, joints):
+        return joints.copy()
+
+
+def _motion(arm, model):
+    return motion.Arx5Motion(
+        arm, model, min_step_m=0.002, max_step_m=0.50, limit_workspace=False
+    )
+
+
+def test_dense_preview_validates_full_path_before_command():
+    arm = Arm("left")
+    controller = _motion(arm, Model())
+    token = controller.control_state()["token"]
+    assert (
+        controller.preview_interpolated_pose(token=token, xyz=[0.50, 0.0, 0.20])[
+            "waypoints"
+        ]
+        == 30
+    )
+    assert (
+        controller.move_delta(token=token, dxyz=[0.0019, 0.0, 0.0])["status"]
+        == "below_minimum_translation"
+    )
+    assert (
+        controller.move_delta(token=token, dxyz=[0.5001, 0.0, 0.0])["status"]
+        == "outside_motion_envelope"
+    )
+    assert controller.move_delta(token=token, dxyz=[0.002, 0.0, 0.0])["ok"]
+    bounded = _motion(arm, Model(x_limit=0.35))
+    before = len(arm.commands)
+    result = bounded.move_delta(
+        token=bounded.control_state()["token"], dxyz=[0.50, 0.0, 0.0]
+    )
+    assert (result["status"], result["command_sent"], len(arm.commands)) == (
+        "ik_rejected",
+        False,
+        before,
+    )
+
+
+def test_ik_recovery_reports_intermediate_not_goal():
+    arm = Arm("left")
+    controller = _motion(arm, Model(x_limit=0.06))
+    token = controller.control_state()["token"]
+    result = controller.move_interpolated_pose(
+        token=token,
+        xyz=[0.10, 0.0, 0.20],
+        tool_offset=[0.12, 0.0, 0.0],
+    )
+    assert result["status"] == "completed_ik_half_step"
+    assert result["goal_reached"] is False
+    assert arm.xyz == pytest.approx([0.05, 0, 0.20])
+
+
+@pytest.fixture
+def station():
+    identity = np.eye(4).tolist()
+    arms = {side: Arm(side) for side in ARMS}
+    ports = {side: pick_free_port() for side in ARMS}
+    config = ArxConfig.model_validate(
+        {
+            "arms": {
+                side: {
+                    "endpoint": f"http://127.0.0.1:{ports[side]}",
+                    "table_from_base": identity,
+                    "home_joints_rad": [0.0, 0.0, 0.3, 0.0, 0.0, 0.0],
+                }
+                for side in ARMS
+            },
+            "cameras": {
+                camera: {
+                    "serial": camera,
+                    "size": [9, 9],
+                    "parent_from_camera": identity,
+                }
+                for camera in CAMERAS
+            },
+            "snapshot_url": "http://127.0.0.1/snapshot",
+            "molmo_endpoint": "http://127.0.0.1:33683",
+        }
+    )
+    clients, threads = {}, []
+    try:
+        for side, arm in arms.items():
+            facade = Arx5StatusFacade(
+                arm, side, motion=_motion(arm, Model()), allow_joint_home=True
+            )
+            thread = threading.Thread(
+                target=facade.serve,
+                kwargs={"transport": "http", "host": "127.0.0.1", "port": ports[side]},
+                daemon=True,
+            )
+            thread.start()
+            threads.append(thread)
+            client = Arx5EnvClient(side, config.arms[side])
+            clients[side] = client
+            wait_for_ready(client.rpc, timeout_s=5)
+        yield config, arms, clients
+    finally:
+        for client in clients.values():
+            client.rpc.call("shutdown", kwargs={"release": True})
+            client.close()
+        for thread in threads:
+            thread.join(timeout=5)
+
+
+def _archive(arms, sequence, *, head_depth=300, skew=0):
+    stamp = time.monotonic()
+    color = time.time() * 1000
+    intrinsics = {
+        "fx": 50.0,
+        "fy": 50.0,
+        "cx": 4.0,
+        "cy": 4.0,
+        "model": "none",
+        "coeffs": [0.0] * 5,
+    }
+    with BytesIO() as data:
+        with ZipFile(data, "w") as out:
+            out.writestr(
+                "capture.json",
+                json.dumps(
+                    {
+                        "observation_id": str(sequence),
+                        "sync_clock": "realsense_global_time",
+                        "color_skew_ms": skew,
+                        "views": {
+                            camera: {
+                                "size": [9, 9],
+                                "serial": camera,
+                                "color_timestamp_ms": color,
+                                "depth_timestamp_ms": color,
+                                "timestamp_domain": "global_time",
+                                "depth_timestamp_domain": "global_time",
+                                "depth_aligned_to": "color",
+                                "host_exposure_ns": round(stamp * 1e9),
+                                "depth_scale_m": 0.001,
+                                "intrinsics": intrinsics,
+                            }
+                            for camera in CAMERAS
+                        },
+                    }
+                ),
+            )
+            for camera in CAMERAS:
+                encoded = BytesIO()
+                Image.new("RGB", (9, 9), "blue").save(encoded, format="PNG")
+                out.writestr(f"{camera}-rgb.png", encoded.getvalue())
+                depth = head_depth if camera == "head" else 100
+                out.writestr(
+                    f"{camera}-depth.u16.zlib",
+                    zlib.compress(np.full((9, 9), depth, dtype="<u2").tobytes()),
+                )
+            for side, arm in arms.items():
+                out.writestr(
+                    f"pico-{side}-pose.json",
+                    json.dumps(
+                        {
+                            "arm": side,
+                            "tcp_frame": f"{side}_sdk_zero",
+                            "state": {
+                                "observed_at_s": stamp,
+                                "tcp_xyz_m": arm.xyz.tolist(),
+                                "tcp_quaternion_xyzw": Rotation.from_euler(
+                                    "xyz", arm.xyzrpy
+                                )
+                                .as_quat()
+                                .tolist(),
+                            },
+                        }
+                    ),
+                )
+        return data.getvalue()
+
+
+class Snapshots:
+    def __init__(self, config, arms):
+        self.config, self.arms = config, arms
+        self.count = 0
+
+    def capture(self):
+        self.count += 1
+        return decode_snapshot(_archive(self.arms, self.count), self.config)
+
+
+class Molmo:
+    def ground_surface(self, _image, _query):
+        return GroundResult(found=True, point_xy=(4.0, 4.0), image_size=(9, 9))
+
+    def close(self):
+        pass
+
+
+def test_ground_prefers_head_and_accepts_wrist_fallback(station):
+    config, arms, _ = station
+    for raw, expected in ((300, "head"), (0, "left_wrist")):
+        snapshot = decode_snapshot(_archive(arms, 1, head_depth=raw), config)
+        result = ground_surface(snapshot, Molmo(), "block", "left_wrist")
+        assert result["depth_camera"] == expected
+        assert result["xyz"] == pytest.approx([0.0, 0.0, 0.30])
+    with pytest.raises(ValueError, match="synchronized"):
+        decode_snapshot(_archive(arms, 2, skew=51), config)
+
+
+def test_capture_service_roundtrip(station):
+    config, arms, _ = station
+    capture = cameras._Capture()
+    template = _archive(arms, 1)
+    with ZipFile(BytesIO(template)) as archive:
+        metadata = json.loads(archive.read("capture.json"))["views"]
+        for name in CAMERAS:
+            capture.frames[name].append(
+                cameras._Frame(
+                    np.zeros((9, 9, 3), dtype=np.uint8),
+                    np.full((9, 9), 100, dtype=np.uint16),
+                    metadata[name],
+                )
+            )
+        for side in ARMS:
+            capture.poses[side].append(
+                json.loads(archive.read(f"pico-{side}-pose.json"))
+            )
+    snapshot = decode_snapshot(cameras._snapshot(capture), config)
+    assert tuple(snapshot.frames) == CAMERAS
+    assert snapshot.frames["head"].depth_m[0, 0] == pytest.approx(0.1)
+    assert snapshot.j6["left"]["tcp_xyz_m"] == pytest.approx([0, 0, 0.20])
+
+
+@pytest.mark.parametrize(
+    "use_worker",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                sys.platform != "linux" or shutil.which("nono") is None,
+                reason="RPent's native Python worker requires Linux and nono",
+            ),
+        ),
+    ],
+    ids=["toolkit", "native-worker"],
+)
+def test_native_code_policy_dispatches_and_refreshes_observation(
+    station,
+    tmp_path,
+    monkeypatch,
+    use_worker,
+):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    config, arms, clients = station
+    snapshots = Snapshots(config, arms)
+    toolkit = Arx5Toolkit(
+        clients=clients,
+        snapshots=snapshots,
+        molmo=Molmo(),
+        config=config,
+        output_dir=tmp_path,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    policy = CodePolicyTools(toolkit, output_dir=tmp_path, exclude_tools=("observe",))
+    try:
+        initial = policy.execute_host_tool("observe", {})
+        assert len(initial.images) == 3
+        assert (
+            toolkit.execute_tool("ground", {"query": "block"}).data["observation_id"]
+            == "1"
+        )
+        assert snapshots.count == 1
+        assert {
+            "move_pose",
+            "move_delta",
+            "move_path",
+            "set_gripper",
+            "ground",
+            "finish",
+        } <= {tool.name for tool in policy.robot_tools()}
+        if use_worker:
+            result = policy.execute_tool(
+                "python",
+                {"code": 'receipt = robo.move_pose(arm="left", xyz=[.15, 0., .20])'},
+            )
+            assert not result.is_error, result.data
+            receipt = policy.last_cell_calls[0]["result"]
+        else:
+            result = policy.execute_host_tool(
+                "move_pose", {"arm": "left", "xyz": [0.15, 0.0, 0.20]}
+            )
+            assert not result.is_error, result.data
+            receipt = result.data
+        assert receipt["state"]["observation_id"] == "2"
+        assert receipt["tool_result"]["status"] == "completed"
+        assert arms["left"].xyz[0] == pytest.approx(0.03)
+        assert not arms["right"].commands
+        rotate = policy.execute_host_tool(
+            "move_delta", {"arm": "right", "rotation_vector_world": [0.0, 0.0, 0.05]}
+        )
+        assert not rotate.is_error, rotate.data
+        assert rotate.data["state"]["arms"]["right"]["tcp_xyz"] == pytest.approx(
+            [0.12, 0.0, 0.20]
+        )
+    finally:
+        policy.close()
+
+
+def test_cancel_holds_active_arm_and_home_preview_sends_nothing(station):
+    config, arms, clients = station
+    client, arm = clients["right"], arms["right"]
+    before = client.observe()
+    token = before["control"]["token"]
+    home = config.arms["right"].home_joints_rad
+    preview = client.call(
+        "preview_joint_home",
+        token=token,
+        home=home,
+        table_from_base=config.arms["right"].table_from_base,
+        tool_offset=list(config.j6_to_tcp_m),
+    )
+    assert preview["min_tcp_height_m"] == pytest.approx(0.20)
+    assert not arm.commands
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(client.command, "move_delta", before, dxyz=[0.1, 0.0, 0.0])
+        assert arm.dispatched.wait(2)
+        assert client.call("cancel", token=token)
+        result = future.result(timeout=5)
+    assert result["status"] == "operator_stopped"
+    assert result["control"]["ready"]
+    assert not client.call("cancel", token=token)

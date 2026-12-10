@@ -132,6 +132,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    Single-Arm Franka <rst_source/real_world_robots/franka>
    Dual-Arm Franka <rst_source/real_world_robots/dual_franka>
    YAM <rst_source/real_world_robots/yam>
+   ARX5 <rst_source/real_world_robots/arx5>
    SO-101 <rst_source/real_world_robots/so101>
 
 .. toctree::

@@ -1,0 +1,27 @@
+# Copy this file and replace the blank calibration values before use.
+arms:
+  left:
+    endpoint: http://127.0.0.1:55283
+    table_from_base:
+    home_joints_rad:
+  right:
+    endpoint: http://127.0.0.1:59295
+    table_from_base:
+    home_joints_rad:
+cameras:
+  head:
+    serial:
+    size: [1280, 720]
+    parent_from_camera: # Table from head optical coordinates.
+  left_wrist:
+    serial:
+    size: [640, 480]
+    parent_from_camera: # Left J6 from left wrist optical coordinates.
+  right_wrist:
+    serial:
+    size: [640, 480]
+    parent_from_camera: # Right J6 from right wrist optical coordinates.
+snapshot_url: http://127.0.0.1:55127/snapshot
+snapshot_token_file:
+molmo_endpoint: http://127.0.0.1:33683
+j6_to_tcp_m: [0.12, 0.0, 0.0]
