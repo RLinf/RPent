@@ -45,13 +45,23 @@ class MolmoClient:
         client: RpcClient,
         *,
         timeout_s: float = 180.0,
-        point_mode: Literal["manipulation", "native"] = "manipulation",
+        point_mode: Literal["manipulation", "native", "surface"] = "manipulation",
     ) -> None:
-        if point_mode not in ("manipulation", "native"):
-            raise ValueError("point_mode must be manipulation or native")
+        if point_mode not in ("manipulation", "native", "surface"):
+            raise ValueError("point_mode must be manipulation, native, or surface")
         self._client = client
         self._timeout_s = timeout_s
         self._point_mode = point_mode
+
+    @staticmethod
+    def _encode_image(image: bytes | bytearray | memoryview | np.ndarray) -> str:
+        if isinstance(image, np.ndarray):
+            buffer = io.BytesIO()
+            imageio.imwrite(buffer, image, format="png")
+            image_bytes = buffer.getvalue()
+        else:
+            image_bytes = bytes(image)
+        return base64.b64encode(image_bytes).decode("ascii")
 
     def ground(
         self,
@@ -62,20 +72,15 @@ class MolmoClient:
 
         The pixel comes back in the image's own resolution as ``(col, row)``,
         which is the order the model writes it in and the reverse of the
-        ``[row, col]`` that SAM3 takes. Use ``point_mode="native"`` to request one point in the original image.
+        ``[row, col]`` that SAM3 takes. Use ``point_mode="native"`` to request one
+        point in the original image, or ``point_mode="surface"`` for surface-anchor
+        grounding.
         """
         if not isinstance(query, str) or not query.strip():
             raise ValueError("ground requires a non-empty query")
 
-        if isinstance(image, np.ndarray):
-            buffer = io.BytesIO()
-            imageio.imwrite(buffer, image, format="png")
-            image_bytes = buffer.getvalue()
-        else:
-            image_bytes = bytes(image)
-
         kwargs = {
-            "image_base64": base64.b64encode(image_bytes).decode("ascii"),
+            "image_base64": self._encode_image(image),
             "query": query.strip(),
         }
         # Keep existing Flash requests compatible with the default RPC contract.
@@ -84,6 +89,24 @@ class MolmoClient:
         payload = self._client.call(
             "molmo.ground",
             kwargs=kwargs,
+            timeout_s=self._timeout_s,
+        )
+        return self._decode_result(payload)
+
+    def ground_surface(
+        self,
+        image: bytes | bytearray | memoryview | np.ndarray,
+        query: str,
+    ) -> MolmoResult:
+        """Locate one visible surface anchor via the dedicated surface-grounding RPC."""
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("ground_surface requires a non-empty query")
+        payload = self._client.call(
+            "molmo.ground_surface",
+            kwargs={
+                "image_base64": self._encode_image(image),
+                "query": query.strip(),
+            },
             timeout_s=self._timeout_s,
         )
         return self._decode_result(payload)
