@@ -74,10 +74,10 @@ def test_validate_model_settings_snapshots_file_once(tmp_path: Path) -> None:
         ("{not-json", "must be valid JSON"),
         ("[]", "must decode to a JSON object"),
         ('{"unknown_key": 1}', "unknown model settings key"),
-        ('{"tool_choice": "auto"}', "unknown model settings key"),
+        ('{"tool_choice": "required"}', "tool_choice must be 'auto'"),
         (
             '{"extra_body": {"tool_choice": "none"}}',
-            "extra_body must not set 'tool_choice'; the API planner controls tool selection",
+            "extra_body must not set 'tool_choice'; use top-level 'tool_choice' instead",
         ),
         ('{"parallel_tool_calls": 1}', "parallel_tool_calls must be a boolean"),
         ('{"temperature": true}', "temperature must be a finite number"),
@@ -323,3 +323,13 @@ def test_cli_rejects_model_settings_for_non_api_planner(
         cli_main.main()
     assert cli_exc.value.code == 2
     assert "--model-settings applies to --planner api only" in capsys.readouterr().err
+
+
+def test_parse_model_settings_accepts_auto_tool_choice_and_rejects_other_values() -> (
+    None
+):
+    parsed = parse_model_settings('{"tool_choice": "auto"}')
+    assert parsed == ModelRequestOverrides(tool_choice="auto")
+    for bad in ('{"tool_choice": "required"}', '{"tool_choice": "none"}'):
+        with pytest.raises(ValueError, match="tool_choice must be 'auto' when set"):
+            parse_model_settings(bad)
