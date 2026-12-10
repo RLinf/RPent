@@ -14,29 +14,50 @@
 
 """Policy setup shared by the CLI and Dashboard."""
 
+from __future__ import annotations
+
 from argparse import Namespace
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rpent.code_policy.sandbox import nono
 from rpent.prompt.code_policy import code_policy_api_reference
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.tools import Toolkit
 
+if TYPE_CHECKING:
+    from rpent.planner.model_settings import ModelRequestOverrides
 
-def validate_policy_options(args: Namespace, robot: RobotSpec) -> None:
+
+def validate_model_settings(args: Namespace) -> ModelRequestOverrides | None:
+    """Validate and parse ``--model-settings`` once for ``args``."""
+    raw = args.model_settings
+    if raw is None:
+        return None
+    if args.planner != "api":
+        raise ValueError("--model-settings applies to --planner api only")
+    from rpent.planner.model_settings import parse_model_settings
+
+    return parse_model_settings(raw)
+
+
+def validate_policy_options(
+    args: Namespace, robot: RobotSpec
+) -> ModelRequestOverrides | None:
     """Check policy capabilities before starting robot services."""
+    overrides = validate_model_settings(args)
     if args.policy_mode == "code":
         nono()
     if not args.no_am:
-        return
+        return overrides
     if args.policy_mode != "code":
         raise ValueError("--no-am requires --policy-mode code")
     if not robot.supports_no_am:
         raise ValueError(f"--no-am is not supported for robot {robot.name!r}")
+    return overrides
 
 
 def configure_policy(config: RunConfig, args: Namespace) -> RunConfig:
