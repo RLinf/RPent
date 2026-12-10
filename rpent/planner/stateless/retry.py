@@ -35,6 +35,7 @@ from rpent.utils.logging import get_logger
 logger = get_logger("stateless")
 
 DEFAULT_TURN_RETRIES = 3
+DEFAULT_CAPACITY_FAST_RETRIES: int | None = None
 DEFAULT_TURN_RETRY_BACKOFF_S = 30.0
 DEFAULT_TURN_RETRY_MAX_BACKOFF_S = 240.0
 DEFAULT_MIN_ATTEMPT_BUDGET_S = 30.0
@@ -256,6 +257,7 @@ class TurnSubmission:
     reasoning_output_tokens: int = 0
     requests: int = 0
     retries_used: int = 0
+    capacity_retries_used: int = 0
     exhausted_detail: str | None = None
     wall_exhausted_detail: str | None = None
     retry_blocked_by_wall: bool = False
@@ -278,12 +280,13 @@ def _attempt_entry(
     error: str | None = None,
     elapsed_s: float = 0.0,
     retryable: bool = False,
+    retry_kind: str | None = None,
 ) -> dict[str, Any]:
     return {
         "attempt": attempt,
         "status": status,
         "retryable": retryable,
-        "retry_kind": "timeout_or_other" if retryable else None,
+        "retry_kind": (retry_kind or "timeout_or_other") if retryable else None,
         "error": error,
         "elapsed_s": elapsed_s,
         "requests": 0,
@@ -323,11 +326,27 @@ def _decide_retry_backoff(
     *,
     attempt_timeout_s: float | None,
 ) -> float | None:
-    if sub.retries_used >= DEFAULT_TURN_RETRIES:
-        sub.exhausted_detail = "transient_retries_exhausted"
-        return None
+    retry_kind = attempt_record.get("retry_kind") or "timeout_or_other"
+    is_capacity = retry_kind == "capacity_fast_retry"
+    if is_capacity:
+        if (
+            DEFAULT_CAPACITY_FAST_RETRIES is not None
+            and sub.capacity_retries_used >= DEFAULT_CAPACITY_FAST_RETRIES
+        ):
+            sub.exhausted_detail = "capacity_fast_retries_exhausted"
+            return None
+        retry_index, limit_for_kind = (
+            sub.capacity_retries_used,
+            DEFAULT_CAPACITY_FAST_RETRIES,
+        )
+    else:
+        other_used = sub.retries_used - sub.capacity_retries_used
+        if other_used >= DEFAULT_TURN_RETRIES:
+            sub.exhausted_detail = "transient_retries_exhausted"
+            return None
+        retry_index, limit_for_kind = other_used, DEFAULT_TURN_RETRIES
 
-    backoff_s = budget.backoff_fn(sub.retries_used)
+    backoff_s = budget.backoff_fn(retry_index)
     remaining = budget.remaining_wall_s()
     min_budget = budget.min_attempt_budget_s
     if remaining is not None and (remaining - backoff_s) <= min_budget:
@@ -339,6 +358,7 @@ def _decide_retry_backoff(
         clamped_wall = (
             request.cells_executed > 0
             and remaining <= min_budget
+            and not is_capacity
             and "timed out" in (sub.turn_result.error or "").lower()
             and attempt_timeout_s is not None
             and (
@@ -357,15 +377,30 @@ def _decide_retry_backoff(
 
     sub.retries_used += 1
     attempt_record["backoff_s"] = round(backoff_s, 3)
-    logger.warning(
-        "Stateless turn %d transient failure on attempt %d (%s); retrying in %.1fs (%d/%d retries)",
-        request.turn,
-        attempt_record["attempt"],
-        sub.turn_result.error,
-        backoff_s,
-        sub.retries_used,
-        DEFAULT_TURN_RETRIES,
-    )
+    if is_capacity:
+        sub.capacity_retries_used += 1
+        limit_label = "inf" if limit_for_kind is None else str(limit_for_kind)
+        logger.warning(
+            "Stateless turn %d transient failure (%s) on attempt %d (%s); "
+            "retrying in %.1fs (%d/%s retries)",
+            request.turn,
+            retry_kind,
+            attempt_record["attempt"],
+            sub.turn_result.error,
+            backoff_s,
+            sub.capacity_retries_used,
+            limit_label,
+        )
+    else:
+        logger.warning(
+            "Stateless turn %d transient failure on attempt %d (%s); retrying in %.1fs (%d/%d retries)",
+            request.turn,
+            attempt_record["attempt"],
+            sub.turn_result.error,
+            backoff_s,
+            sub.retries_used - sub.capacity_retries_used,
+            DEFAULT_TURN_RETRIES,
+        )
     return backoff_s
 
 
@@ -437,6 +472,7 @@ def submit_turn_with_retries(
             attempt_index,
             tr.status,
             retryable=is_retryable,
+            retry_kind=(tr.metadata or {}).get("retry_kind"),
             error=tr.error,
             elapsed_s=round(tr.elapsed_s or (time.monotonic() - attempt_started), 4),
         )

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 
 from rpent.prompt.utils import PromptNode
@@ -145,12 +146,39 @@ def stateless_code_api_reference(robot_tools: Iterable[Tool]) -> str:
     return "\n\n".join(entries)
 
 
+_SUBMISSION_ANCHORS = (
+    (
+        "Use the registered python(code=...) tool to submit",
+        "Use the registered tools.mcp__rpent__python(code=...) tool to submit",
+    ),
+    (
+        "Use the registered `python(code=...)` tool to submit",
+        "Use the registered `tools.mcp__rpent__python(code=...)` tool to submit",
+    ),
+)
+_PROTECTED_TAIL_RE = re.compile(r"\n(?:TASK:|API REFERENCE:|EXECUTION LIMITS:)")
+
+
 def adapt_stateless_system_prompt(
     text: str,
     *,
+    transport: str = "api",
     python_tool_format: bool = False,
 ) -> str:
-    """Append optional ``PYTHON TOOL FORMAT:`` guidance when ``tool_choice='auto'``."""
+    """Apply transport formatting and optional ``PYTHON TOOL FORMAT:`` guidance."""
+    if transport == "codex":
+        match = _PROTECTED_TAIL_RE.search(text)
+        head, tail = (
+            (text, "")
+            if match is None
+            else (text[: match.start()], text[match.start() :])
+        )
+        if not any(dst in head for _, dst in _SUBMISSION_ANCHORS):
+            for src, dst in _SUBMISSION_ANCHORS:
+                if src in head:
+                    head = head.replace(src, dst, 1)
+                    break
+        return head + tail
     if not python_tool_format or "PYTHON TOOL FORMAT:" in text:
         return text
     if "\nEXECUTION LIMITS: " in text:

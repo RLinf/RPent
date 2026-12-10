@@ -32,7 +32,7 @@ from rpent.tools import Toolkit
 if TYPE_CHECKING:
     from rpent.planner.model_settings import ModelRequestOverrides
 
-STATELESS_PLANNERS: tuple[str, ...] = ("api",)
+STATELESS_PLANNERS: tuple[str, ...] = ("api", "codex")
 
 #: CLI defaults that ``--policy-mode stateless`` applies before parsing.
 STATELESS_MODE_DEFAULTS: dict[str, object] = {
@@ -93,17 +93,19 @@ def validate_stateless_args(
         return
     if args.planner not in STATELESS_PLANNERS:
         raise ValueError(
-            f"--policy-mode stateless requires --planner api, got {args.planner!r}"
+            f"--policy-mode stateless requires --planner {{api,codex}}, "
+            f"got {args.planner!r}"
         )
     if args.explore:
         raise ValueError("--policy-mode stateless cannot be used with --explore")
 
-    from rpent.planner.stateless.backends.api import resolve_stateless_api_request
+    if args.planner == "api":
+        from rpent.planner.stateless.backends.api import resolve_stateless_api_request
 
-    resolve_stateless_api_request(
-        reasoning_effort=args.reasoning_effort,
-        model_overrides=model_overrides,
-    )
+        resolve_stateless_api_request(
+            reasoning_effort=args.reasoning_effort,
+            model_overrides=model_overrides,
+        )
 
 
 def validate_policy_options(

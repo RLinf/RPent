@@ -215,6 +215,7 @@ class _LoopRunState:
     total_reasoning_output_tokens: int = 0
     total_requests: int = 0
     total_transient_retries: int = 0
+    total_capacity_fast_retries: int = 0
 
     def _add_submission_usage(self, sub: TurnSubmission) -> None:
         self.turns_used += 1
@@ -261,6 +262,7 @@ class StatelessCodeLoop(Planner):
         dashboard_events: DashboardEventSink | None = None,
         no_images: bool = False,
         python_tool_format_prompt: bool = False,
+        include_image_pixel_source: bool = False,
     ) -> None:
         self.backend = backend
         self.output_dir = Path(output_dir) / "stateless"
@@ -270,6 +272,7 @@ class StatelessCodeLoop(Planner):
         self.dashboard_events = dashboard_events or NullDashboardEventSink()
         self.no_images = no_images
         self.python_tool_format_prompt = python_tool_format_prompt
+        self.include_image_pixel_source = include_image_pixel_source
 
     def _retry_backoff_seconds(self, retry_index: int = 0) -> float:
         return retry_backoff_seconds(retry_index)
@@ -311,7 +314,10 @@ class StatelessCodeLoop(Planner):
         toolkit = run.toolkit
         if not toolkit.has_underlying_tool("observe"):
             return load_latest_state_observation(
-                toolkit, user_message=run.user_message, no_images=self.no_images
+                toolkit,
+                user_message=run.user_message,
+                no_images=self.no_images,
+                include_pixel_source=self.include_image_pixel_source,
             )
         obs = toolkit.execute_host_tool("observe", {})
         if obs.execution_uncertain:
@@ -332,7 +338,11 @@ class StatelessCodeLoop(Planner):
             if run.stop_reason == "execution_state_unknown":
                 run.error_preceded_cancel = True
             return None
-        return extract_observation(obs, no_images=self.no_images)
+        return extract_observation(
+            obs,
+            no_images=self.no_images,
+            include_pixel_source=self.include_image_pixel_source,
+        )
 
     def _handle_non_code_outcome(
         self,
@@ -626,17 +636,24 @@ class StatelessCodeLoop(Planner):
         )
 
         def _record_turn(**extra: Any) -> None:
+            saved = tr.metadata.get("input_images")
+            images = (
+                [dict(item) for item in saved if isinstance(item, Mapping)]
+                if isinstance(saved, list) and len(saved) == len(ctx.turn_images)
+                else [{"label": img.label, **img.meta} for img in ctx.turn_images]
+            )
             payload: dict[str, Any] = {
                 "planner_turn": ctx.turn,
                 "request_text": ctx.user_text,
-                "images": [{"label": img.label, **img.meta} for img in ctx.turn_images],
+                "images": images,
                 "usage": turn_usage,
                 "submission_attempts": tr.submission_attempts,
                 "transient_retries": sub.retries_used,
                 "turn_attempts": sub.attempts,
             }
-            if tr.metadata.get("reasoning"):
-                payload["reasoning"] = tr.metadata["reasoning"]
+            for key in ("reasoning", "thread_id", "turn_id"):
+                if tr.metadata.get(key):
+                    payload[key] = tr.metadata[key]
             payload.update(extra)
             payload["elapsed_s"] = round(time.monotonic() - ctx.turn_started, 4)
             self._write_turn_artifact(turn=ctx.turn, payload=payload)
@@ -706,6 +723,7 @@ class StatelessCodeLoop(Planner):
         )
         ctx.submission = sub
         run.total_transient_retries += sub.retries_used
+        run.total_capacity_fast_retries += sub.capacity_retries_used
         if sub.fatal_error is not None:
             run.error_preceded_cancel = True
             raise sub.fatal_error
@@ -773,6 +791,11 @@ class StatelessCodeLoop(Planner):
             "tool_calls": run.total_tool_calls,
             "requests": run.total_requests,
             "transient_retries": run.total_transient_retries,
+            **(
+                {"capacity_fast_retries": run.total_capacity_fast_retries}
+                if self.backend.transport_name == "codex"
+                else {}
+            ),
             "stop_reason": run.stop_reason,
         }
         if run.stop_reason == "cancelled" and run.stop_detail is not None:
@@ -802,6 +825,11 @@ class StatelessCodeLoop(Planner):
             },
             "requests": run.total_requests,
             "transient_retries": run.total_transient_retries,
+            **(
+                {"capacity_fast_retries": run.total_capacity_fast_retries}
+                if self.backend.transport_name == "codex"
+                else {}
+            ),
             "wall_timeout_s": self.wall_timeout_s,
             "elapsed_s": round(time.monotonic() - run.budget.started, 4),
             "finish_result": run.finish_result,
@@ -836,7 +864,9 @@ class StatelessCodeLoop(Planner):
         self.output_dir.mkdir(parents=True, exist_ok=True)
         limits = StatelessLimits(toolkit.timeout_s, toolkit.max_calls, max_turns)
         effective_system_prompt = adapt_stateless_system_prompt(
-            system_prompt, python_tool_format=self.python_tool_format_prompt
+            system_prompt,
+            transport=self.backend.transport_name,
+            python_tool_format=self.python_tool_format_prompt,
         )
         (self.output_dir / "system_prompt.txt").write_text(
             effective_system_prompt, encoding="utf-8"
@@ -987,39 +1017,72 @@ def build_stateless_planner(
     no_images: bool = False,
     model_overrides: ModelRequestOverrides | None = None,
 ) -> StatelessCodeLoop:
-    """Construct a ``StatelessCodeLoop`` with the API backend."""
-    if planner_type != "api":
+    """Construct a ``StatelessCodeLoop`` with the selected API or Codex backend."""
+    if planner_type not in ("api", "codex"):
         raise ValueError(
-            f"--policy-mode stateless requires --planner api, got {planner_type!r}"
+            f"--policy-mode stateless requires --planner {{api,codex}}, "
+            f"got {planner_type!r}"
         )
 
     from rpent.planner import base as planner_base
-    from rpent.planner.stateless.backends.api import ApiStatelessBackend
 
-    turn_timeout_s = _positive_seconds(
-        "CELL_TIMEOUT_S", os.environ.get("CELL_TIMEOUT_S", "600")
-    )
     wall_timeout_s = (
         None
         if planner_timeout_s is None
         else _positive_seconds("--planner-timeout-s", planner_timeout_s)
     )
-    if max_tokens <= 0:
-        raise ValueError(f"--max-tokens must be a positive integer, got {max_tokens}")
-    max_input_tokens = (
-        DEFAULT_MAX_INPUT_TOKENS if context_window is None else context_window
-    )
-    backend = ApiStatelessBackend(
-        model=planner_base.build_api_model(model, base_url),
-        max_tokens=max_tokens,
-        reasoning_effort=reasoning_effort,
-        max_input_tokens=max_input_tokens,
-        timeout_s=turn_timeout_s,
-        no_images=no_images,
-        model_overrides=model_overrides,
-        output_dir=Path(output_dir) / "stateless",
-    )
-    logger.info("stateless API tool_choice=%s", backend.resolved_request.tool_choice)
+    stateless_dir = Path(output_dir) / "stateless"
+    backend: StatelessBackend
+    if planner_type == "api":
+        from rpent.planner.stateless.backends.api import ApiStatelessBackend
+
+        turn_timeout_s = _positive_seconds(
+            "CELL_TIMEOUT_S", os.environ.get("CELL_TIMEOUT_S", "600")
+        )
+        if max_tokens <= 0:
+            raise ValueError(
+                f"--max-tokens must be a positive integer, got {max_tokens}"
+            )
+        max_input_tokens = (
+            DEFAULT_MAX_INPUT_TOKENS if context_window is None else context_window
+        )
+        backend = ApiStatelessBackend(
+            model=planner_base.build_api_model(model, base_url),
+            max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
+            max_input_tokens=max_input_tokens,
+            timeout_s=turn_timeout_s,
+            no_images=no_images,
+            model_overrides=model_overrides,
+            output_dir=stateless_dir,
+        )
+        python_tool_format_prompt = backend.resolved_request.python_tool_format_prompt
+        logger.info(
+            "stateless API tool_choice=%s", backend.resolved_request.tool_choice
+        )
+    else:
+        if context_window is not None:
+            raise ValueError(
+                "--context-window applies to the 'api' planner only; "
+                "codex uses its own context configuration instead"
+            )
+        from rpent.planner.stateless.backends.codex import CodexStatelessBackend
+
+        turn_timeout_s = _positive_seconds(
+            "CODEX_TIMEOUT_S", os.environ.get("CODEX_TIMEOUT_S", "1800")
+        )
+        max_input_tokens = DEFAULT_MAX_INPUT_TOKENS
+        backend = CodexStatelessBackend(
+            model=model,
+            reasoning_effort=reasoning_effort,
+            base_url=base_url,
+            timeout_s=turn_timeout_s,
+            sandbox="read-only",
+            no_images=no_images,
+            output_dir=stateless_dir,
+        )
+        python_tool_format_prompt = False
+
     return StatelessCodeLoop(
         backend=backend,
         output_dir=output_dir,
@@ -1028,5 +1091,6 @@ def build_stateless_planner(
         wall_timeout_s=wall_timeout_s,
         dashboard_events=dashboard_events,
         no_images=no_images,
-        python_tool_format_prompt=backend.resolved_request.python_tool_format_prompt,
+        python_tool_format_prompt=python_tool_format_prompt,
+        include_image_pixel_source=(planner_type == "codex"),
     )

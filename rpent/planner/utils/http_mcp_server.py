@@ -323,7 +323,8 @@ class HttpMcpServer:
         logger.info("HttpMcpServer ready at %s", self.url)
         return self.url
 
-    def stop(self, *, timeout_s: float = 5.0) -> None:
+    def stop(self, *, timeout_s: float = 5.0) -> bool:
+        """Stop the server thread; return True if exited, False on join timeout."""
         if self._server is not None:
             self._server.should_exit = True
         if self._thread is not None:
@@ -334,5 +335,7 @@ class HttpMcpServer:
                     "leaving references intact",
                     timeout_s,
                 )
+                return False
         self._server = None
         self._thread = None
+        return True

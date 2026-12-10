@@ -259,7 +259,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         help="Planner reasoning effort; supported levels depend on the backend and model. "
         "Gemini CLI supports up to high. For Gemini CLI and OpenCode, none keeps the CLI configuration. Higher effort may improve "
         "task success rate but increases runtime. Defaults to high for api "
-        "and none for CLI/SDK planners.",
+        "and --policy-mode stateless, and none for CLI/SDK planners.",
     )
     ap.add_argument(
         "--no-images",

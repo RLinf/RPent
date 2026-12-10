@@ -65,3 +65,9 @@ def json_object(value: Any) -> dict[str, Any] | None:
 def int_field(value: Any, key: str) -> int:
     """Read an integer counter, treating absent or null values as zero."""
     return int(get_field(value, key, 0) or 0)
+
+
+def status_field(value: Any) -> str:
+    """Read a ``status`` field, unwrapping enum ``.value`` when present."""
+    raw = get_field(value, "status", "")
+    return str(getattr(raw, "value", raw))

@@ -28,7 +28,9 @@ from rpent.tools.base import ToolResult
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 
 
-def _format_camera_label(meta: Mapping[str, Any], index: int) -> str:
+def _format_camera_label(
+    meta: Mapping[str, Any], index: int, *, include_pixel_source: bool = False
+) -> str:
     custom_label = meta.get("label")
     if isinstance(custom_label, str) and custom_label.strip():
         return custom_label
@@ -39,6 +41,18 @@ def _format_camera_label(meta: Mapping[str, Any], index: int) -> str:
         if isinstance(robot_camera, str) and robot_camera and robot_camera != camera
         else camera
     )
+    if include_pixel_source:
+        obs_id, width, height = (
+            meta.get("observation_id"),
+            meta.get("width"),
+            meta.get("height"),
+        )
+        if obs_id is not None and width is not None and height is not None:
+            return (
+                f"Current camera: {display_camera}; observation_id={obs_id}; "
+                f"image_width={width}, image_height={height}; "
+                "pixel_xy=[column,row] (zero-based)"
+            )
     return f"Current camera: {display_camera}"
 
 
@@ -82,6 +96,7 @@ def extract_observation(
     result: ToolResult,
     *,
     no_images: bool,
+    include_pixel_source: bool = False,
     env_state: Any | None = None,
 ) -> tuple[dict[str, Any], list[TurnImage]]:
     """Extract normalized state dict and labeled turn images from a tool result."""
@@ -130,7 +145,9 @@ def extract_observation(
                 else:
                     meta.pop("camera", None)
                     meta.pop("robot_camera", None)
-            label = _format_camera_label(meta, index)
+            label = _format_camera_label(
+                meta, index, include_pixel_source=include_pixel_source
+            )
             turn_images.append(TurnImage(label=label, image_bytes=img_bytes, meta=meta))
     return obs_state, turn_images
 
@@ -140,6 +157,7 @@ def load_latest_state_observation(
     *,
     user_message: str,
     no_images: bool,
+    include_pixel_source: bool = False,
 ) -> tuple[dict[str, Any], list[TurnImage]]:
     """Read the latest recorded state and images when a robot defines no ``observe`` tool."""
     try:
@@ -152,6 +170,7 @@ def load_latest_state_observation(
             obs_state, turn_images = extract_observation(
                 view_result,
                 no_images=no_images,
+                include_pixel_source=include_pixel_source,
                 env_state=state,
             )
             obs_state.setdefault("task", user_message)
@@ -174,7 +193,9 @@ def load_latest_state_observation(
                 except FileNotFoundError:
                     continue
                 meta = {"camera": Path(name).stem}
-                label = _format_camera_label(meta, index)
+                label = _format_camera_label(
+                    meta, index, include_pixel_source=include_pixel_source
+                )
                 turn_images.append(
                     TurnImage(label=label, image_bytes=img_bytes, meta=meta)
                 )

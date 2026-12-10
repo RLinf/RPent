@@ -1721,6 +1721,10 @@ def _parse_stateless_cli(
             ("api", "stateless", 100, 120.0, 100, "none", None),
         ),
         (
+            "--planner codex --policy-mode stateless",
+            ("codex", "stateless", 120, 600.0, 32, "high", None),
+        ),
+        (
             "--planner codex --policy-mode code",
             ("codex", "code", 100, 120.0, 100, "none", None),
         ),
@@ -1756,16 +1760,12 @@ def test_stateless_cli_defaults_and_explicit_overrides(
     ("cmd", "match"),
     [
         (
-            "--planner codex --policy-mode stateless",
-            "--policy-mode stateless requires --planner api",
-        ),
-        (
             "--planner claude_code --policy-mode stateless",
-            "--policy-mode stateless requires --planner api",
+            r"--policy-mode stateless requires --planner \{api,codex\}",
         ),
         (
             "--planner flash --policy-mode stateless",
-            "--policy-mode stateless requires --planner api",
+            r"--policy-mode stateless requires --planner \{api,codex\}",
         ),
         (
             "--planner api --policy-mode stateless --model openai-chat:m --explore",
@@ -1906,9 +1906,35 @@ def test_stateless_build_planner_context_window_timeouts_and_tool_choice(
         loop.turn_timeout_s,
         loop.python_tool_format_prompt,
     ) == (32768, 32768, 90.0, 240.0, True)
-    with pytest.raises(ValueError, match="requires --planner api"):
+    monkeypatch.delenv("CODEX_MODEL", raising=False)
+    codex_loop = build_planner(
+        "codex",
+        output_dir=tmp_path / "c",
+        reasoning_effort="high",
+        policy_mode="stateless",
+        **base,
+    )
+    assert (
+        isinstance(codex_loop, StatelessCodeLoop)
+        and codex_loop.backend.transport_name == "codex"
+    )
+    assert (
+        codex_loop.backend.model_name,
+        codex_loop.turn_timeout_s,
+        codex_loop.include_image_pixel_source,
+        codex_loop.python_tool_format_prompt,
+    ) == ("", 1800.0, True, False)
+    with pytest.raises(ValueError, match="context-window"):
         build_planner(
-            "codex", output_dir=tmp_path / "c", policy_mode="stateless", **base
+            "codex",
+            output_dir=tmp_path / "c_cw",
+            context_window=8192,
+            policy_mode="stateless",
+            **base,
+        )
+    with pytest.raises(ValueError, match=r"requires --planner \{api,codex\}"):
+        build_planner(
+            "claude_code", output_dir=tmp_path / "cc", policy_mode="stateless", **base
         )
     for bad_kw, bad_env in (
         ({"planner_timeout_s": -1}, None),
