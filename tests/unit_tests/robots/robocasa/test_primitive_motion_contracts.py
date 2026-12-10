@@ -74,22 +74,26 @@ def test_navigate_to_accepts_arrival_on_final_permitted_step() -> None:
 
 
 @pytest.mark.parametrize(
-    ("target", "after_step", "tol"),
+    ("target", "after_step", "tol", "expected_stuck"),
     [
-        ((0.1, 0.0), (0.01, 0.0, 0.0), 0.02),
-        ((0.02, 0.0), (0.0, 0.0, 0.0), 0.02),
+        ((0.1, 0.0), (0.01, 0.0, 0.0), 0.02, True),
+        ((0.02, 0.0), (0.0, 0.0, 0.0), 0.02, True),
+        ((0.5, 0.0), (0.2, 0.0, 0.0), 0.02, False),
     ],
-    ids=["outside-tolerance", "exactly-at-tolerance"],
+    ids=["outside-tolerance", "exactly-at-tolerance", "progressed-without-arrival"],
 )
 def test_navigate_to_rejects_non_arrival_at_budget_exit(
-    target: Sequence[float], after_step: Sequence[float], tol: float
+    target: Sequence[float],
+    after_step: Sequence[float],
+    tol: float,
+    expected_stuck: bool,
 ) -> None:
     result, env = _run_budget_exit(target=target, after_step=after_step, tol=tol)
 
     assert len(env.actions) == 1
     assert result.data["steps"] == 1
     assert result.data["ok"] is False
-    assert result.data["stuck"] is True
+    assert result.data["stuck"] is expected_stuck
 
 
 def test_navigate_to_skips_step_when_already_at_target() -> None:
