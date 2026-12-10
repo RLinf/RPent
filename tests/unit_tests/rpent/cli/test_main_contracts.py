@@ -92,6 +92,74 @@ def _cli_module():
     return cli
 
 
+@pytest.mark.parametrize("dashboard", [False, True])
+@pytest.mark.parametrize(
+    ("ocr_flags", "binary", "error"),
+    [
+        (["--ocr-language", "deu"], None, "--ocr-language requires --ocr"),
+        (["--ocr", "--ocr-language", ""], None, "non-empty Tesseract language code"),
+        (["--ocr"], None, "Install Tesseract and add it to PATH"),
+        (
+            ["--ocr", "--ocr-language", "deu"],
+            "/mock/tesseract",
+            "missing deu.traineddata",
+        ),
+    ],
+)
+def test_libero_invalid_ocr_configuration_stops_before_startup(
+    monkeypatch, tmp_path, capsys, dashboard, ocr_flags, binary, error
+):
+    from components.tools.ocr import tesseract
+
+    output_dir = tmp_path / "run"
+    which = tesseract.shutil.which
+    monkeypatch.setattr(
+        tesseract.shutil,
+        "which",
+        lambda name, *args, **kwargs: (
+            binary if name == "tesseract" else which(name, *args, **kwargs)
+        ),
+    )
+
+    run_subprocess = subprocess.run
+
+    def run(command, **kwargs):
+        if not isinstance(command, list) or command[0] != "/mock/tesseract":
+            return run_subprocess(command, **kwargs)
+        assert command[:5] == ["/mock/tesseract", "stdin", "stdout", "-l", "deu"]
+        return subprocess.CompletedProcess(
+            command, returncode=1, stdout=b"", stderr=b"missing deu.traineddata"
+        )
+
+    monkeypatch.setattr(tesseract.subprocess, "run", run)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--suite",
+            "libero_spatial_task",
+            "--task",
+            "0",
+            "--planner",
+            "api",
+            "--model",
+            "test",
+            "--output-dir",
+            str(output_dir),
+            *(["--dashboard"] if dashboard else []),
+            *ocr_flags,
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        _cli_module().main()
+    assert exc.value.code == 2
+    assert error in capsys.readouterr().err
+    assert not output_dir.exists()
+
+
 def _run_cli_help(*args: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(

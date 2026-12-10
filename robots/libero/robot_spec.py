@@ -56,6 +56,7 @@ from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.http_rpc import HttpRpcClient
 
 if TYPE_CHECKING:
+    from components.tools.ocr.tesseract import TesseractOCR
     from rpent.utils.rpc import RpcClient
 
 
@@ -76,8 +77,30 @@ FLASH_SUITES = frozenset(
 )
 
 
+def _configure_ocr(args: argparse.Namespace) -> TesseractOCR | None:
+    """Check the requested local OCR backend before starting services."""
+    language = getattr(args, "ocr_language", None)
+    if not getattr(args, "ocr", False):
+        if language is not None:
+            raise ValueError("--ocr-language requires --ocr")
+        return None
+
+    from components.tools.ocr.tesseract import TesseractOCR
+
+    language = "eng" if language is None else language
+    if not language.strip():
+        raise ValueError("--ocr-language requires a non-empty Tesseract language code")
+    try:
+        return TesseractOCR.discover(language)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(
+            f"--ocr requires working Tesseract and language data for {language!r}: {exc}"
+        ) from exc
+
+
 def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     """Build the Dashboard configuration for the selected action model."""
+    _configure_ocr(args)
     kind = "wam" if getattr(args, "am_backend", None) in WAM_BACKENDS else "vla"
     no_am = getattr(args, "no_am", False)
     return {
@@ -208,14 +231,16 @@ def get_toolkit(
     primitive_kwargs = dict(runtime_kwargs)
     geometry_grounder = primitive_kwargs.pop("geometry_grounder", None)
 
-    ocr_engine = None
-    if executable := config.prompt_vars.get("ocr_executable"):
+    ocr_recognize = None
+    if executable := config.task_desc.get("ocr_executable"):
         from components.tools.ocr.tesseract import TesseractOCR
 
-        ocr_engine = TesseractOCR(executable, config.prompt_vars["ocr_language"])
+        ocr_recognize = TesseractOCR(
+            executable, config.task_desc["ocr_language"]
+        ).recognize
 
     return LiberoToolkit(
-        ocr_engine=ocr_engine,
+        ocr_recognize=ocr_recognize,
         runtime_kwargs=primitive_kwargs,
         generic_tools=config.prompt_vars.get("generic_tools", False),
         geometry_grounder=geometry_grounder,
@@ -304,11 +329,11 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         "--ocr",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="Enable local OCR for recorded LIBERO RGB frames when Tesseract is available.",
+        help="Enable local OCR for recorded LIBERO RGB frames (requires Tesseract).",
     )
     parser.add_argument(
         "--ocr-language",
-        default="eng",
+        default=None,
         help="Tesseract language code for --ocr (default: eng).",
     )
     parser.add_argument(
@@ -446,7 +471,9 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
                 f"local memory corpus not found at {memory_dir}; "
                 "run exploration first or use --memory-profile hf"
             )
+    ocr = _configure_ocr(args)
     prompt_vars = {
+        "ocr": ocr is not None,
         "generic_tools": bool(
             getattr(args, "rgbd_tools", False) or getattr(args, "geometry", False)
         ),
@@ -464,16 +491,6 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         "session_number": 1,
         "session_max": max(1, args.explore_sessions) if explore else 1,
     }
-    if getattr(args, "ocr", False):
-        from components.tools.ocr.tesseract import TesseractOCR
-
-        try:
-            engine = TesseractOCR.discover(args.ocr_language)
-        except (OSError, RuntimeError, ValueError) as exc:
-            logger.warning("OCR unavailable; continuing without read_text_ocr: %s", exc)
-        else:
-            prompt_vars["ocr_executable"] = engine.executable
-            prompt_vars["ocr_language"] = engine.language
     prompt_vars["memory_dir"] = str(memory_dir)
     # Per-cell inbox: parallel explore runs must not append to a shared file.
     prompt_vars["memory_inbox"] = str(memory_dir / "_internal" / "inbox" / recipe_tag)
@@ -488,18 +505,21 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         )
     output_dir = Path(output_dir)
 
+    task_desc = {
+        "suite": args.suite,
+        "task": args.task,
+        "seed": args.seed,
+        "policy_kind": policy_kind,
+        "policy_backend": policy_backend,
+    }
+    if ocr is not None:
+        task_desc.update(ocr_executable=ocr.executable, ocr_language=ocr.language)
     return RunConfig(
         enable_direct_action=getattr(args, "enable_direct_action", False),
         recipe_tag=recipe_tag,
         output_dir=output_dir,
         prompt_vars=prompt_vars,
-        task_desc={
-            "suite": args.suite,
-            "task": args.task,
-            "seed": args.seed,
-            "policy_kind": policy_kind,
-            "policy_backend": policy_backend,
-        },
+        task_desc=task_desc,
     )
 
 

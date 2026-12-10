@@ -72,11 +72,17 @@ class TesseractOCR:
             raise RuntimeError(
                 "Tesseract timed out. Try a smaller image region."
             ) from exc
+        stderr = completed.stderr.decode("utf-8", errors="replace").strip()
         if completed.returncode:
-            detail = completed.stderr.decode("utf-8", errors="replace").strip()[:400]
             raise RuntimeError(
-                f"Tesseract failed with exit code {completed.returncode}. {detail}".strip()
+                f"Tesseract failed with exit code {completed.returncode}. {stderr[:400]}".strip()
             )
+        # Tesseract can exit successfully after loading only part of a language combination.
+        for line in stderr.splitlines():
+            if line.startswith("Failed loading language "):
+                raise RuntimeError(
+                    f"Tesseract could not load all requested languages: {line[:400]}"
+                )
         return words_from_tsv(completed.stdout.decode("utf-8"))
 
 

@@ -71,6 +71,7 @@ def test_documented_multi_component_and_variant_installs_resolve(catalog):
     assert libero_plus.ok, libero_plus.errors
     assert "sim-libero_plus" in libero_plus.components
     assert "sim-libero" not in libero_plus.components
+    assert "tool-ocr" in libero_plus.components
 
     # sim-robodojo pins an upstream RLinf commit and declares its own overrides.
     sim_robodojo = catalog.components["sim-robodojo"]

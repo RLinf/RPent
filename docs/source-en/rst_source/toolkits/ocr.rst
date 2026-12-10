@@ -1,54 +1,62 @@
-Read Labels with OCR
-====================
+Read Text with OCR
+==================
 
-Use ``read_text_ocr`` to read printed labels and numeric displays in recorded LIBERO camera images. Recognition runs locally on RGB pixels and does not require the RGB-D toolkit.
+Use ``read_text_ocr`` to read printed labels and display digits from recorded LIBERO camera images. Tesseract runs locally and returns text, confidence scores, and word boxes.
 
 Enable OCR
 ----------
 
-Follow the :doc:`LIBERO setup <../simulators/libero>` for the simulator, model checkpoint, and planner. On the host running RPent, install Tesseract and its language data. On Debian or Ubuntu:
+Complete the :doc:`LIBERO setup <../simulators/libero>` and configure a :doc:`planner <../guides/configure_planner>`. On the host running RPent, install Tesseract and the language pack you need. For Debian or Ubuntu, install the English pack and check that ``eng`` appears in the list:
 
 .. code-block:: bash
 
    sudo apt install tesseract-ocr tesseract-ocr-eng
    tesseract --list-langs
 
-The list should include ``eng``. Launch LIBERO with OCR enabled:
+Run a LIBERO task with OCR available to the planner:
 
 .. code-block:: bash
 
    rpent --robot libero --suite libero_object_swap --task 2 --seed 0 \
      --planner claude_code --model claude-opus-4-8 --ocr
 
-OCR uses English by default. Select another installed Tesseract language with ``--ocr-language``. When the executable or configured data cannot load, RPent logs a warning and leaves OCR out of the planner's tools.
+With ``--ocr``, the default language is ``eng``. To switch languages, install the corresponding pack and add its code, for example ``--ocr-language chi_sim`` for Simplified Chinese. Keep ``--ocr`` in the command. If Tesseract or the selected language pack is unavailable, RPent stops at startup with a configuration error. Check ``tesseract --list-langs`` in the same environment before retrying.
 
-Select a Region
----------------
+An enabled run lists ``read_text_ocr`` among the planner's tools. When the planner calls it, look for the call in ``transcript_*.json`` in the :ref:`run directory <run-output-files>`. Enabling OCR makes the tool available; whether it is called depends on the task.
 
-Use ``view_env_state`` to inspect the ``agentview`` or ``wrist`` image and find its recorded step. OCR uses the high-resolution RGB image for that step when available and the ordinary camera image otherwise. Draw the box on the full camera image or a resized preview at the same aspect ratio. Do not use the policy image or an already cropped preview.
+Read a Frame or Region
+----------------------
 
-For example, suppose a synthetic 1024 × 1024 ``agentview_high.png`` preview at step 0 shows a mock label at the coordinates below. This is an illustrative box, not a saved benchmark frame. Paste the request into the planner, then substitute the frame and box you actually inspected.
+The planner uses ``view_env_state`` to inspect the camera image and find its recorded step. When the planner calls ``read_text_ocr``, the tool reads the high-resolution RGB image for that camera and step if available, or the standard RGB image from the same step otherwise. The tool reads recorded images without advancing the simulation or capturing a new observation.
 
-.. code-block:: text
-
-   Use the recorded agentview image at step 0 as visual evidence. Call read_text_ocr
-   with the arguments below to read the printed label. Report the text and confidence;
-   if no text passes the filter, say so rather than guessing.
+For example, to read a line in a 1024 × 1024 full-frame preview of ``agentview`` at step 0, the planner can send these arguments:
 
 .. code-block:: json
 
    {"camera": "agentview", "step": 0, "layout": "line",
     "region": {"image_shape": [1024, 1024], "box_rc": [96, 128, 240, 544]}}
 
-Replace ``image_shape`` with the height and width of the image you inspected. The box is ``[top, left, bottom, right]``; bottom and right are exclusive. Preview coordinates scale to the full-resolution image, rounding top and left down and bottom and right up. Results use native full-frame coordinates.
+Use the height and width of the inspected image in ``image_shape``: the native dimensions for the original image, or the preview dimensions for a full-frame resize with the same aspect ratio. Use ``[top, left, bottom, right]`` for ``box_rc``, in pixels, excluding the bottom and right edges. The tool converts the region to original-image coordinates by rounding top and left down and bottom and right up. Both the returned crop (``source_box_rc``) and each word's ``box_rc`` use original full-frame coordinates.
 
-.. dropdown:: Inputs and results
+.. list-table::
+   :header-rows: 1
+   :widths: 22 78
 
-   - ``camera`` is required. ``step=-1`` selects the newest recording.
-   - Omit ``region`` to read the whole frame. Use ``layout`` set to ``block`` (default) for a compact block, ``line`` for one row, or ``sparse`` for scattered text.
-   - ``upscale`` is an integer from 1 to 4 (default 2). Each processed edge must be at most 2048 pixels. Select a smaller box or reduce enlargement if needed.
-   - ``min_confidence`` ranges from 0 to 1 (default 0.5).
-   - ``read`` returns the transcription and word boxes; ``no_text`` means no words passed the filter. Both report the resolved camera and step, native image shape, and source box. ``error`` includes the cause of failure.
-   - The response keeps up to 64 words and 1500 characters. When ``truncated`` is true, select a tighter box and read the rest in a separate call.
+   * - Parameter or field
+     - Meaning
+   * - ``camera``
+     - Required on LIBERO: ``agentview`` or ``wrist``.
+   * - ``step``
+     - Defaults to ``-1`` for the latest recorded step. Pass a non-negative integer for a specific step.
+   * - ``region``
+     - Optional rectangle on the full frame or a same-aspect-ratio preview. Omit it to read the whole frame.
+   * - ``layout``
+     - ``block`` (default) for a compact block, ``line`` for a single row, or ``sparse`` for scattered text.
+   * - ``status``
+     - ``read`` returns the recognized ``text`` and ``words`` with confidence scores and boxes. ``no_text`` returns an empty result when no words qualify. Both include the resolved ``camera``, ``step``, original ``image_shape``, and ``source_box_rc``. ``error`` gives the reason in the ``error`` field.
 
-Check partial or ambiguous text against the recording before relying on it.
+.. dropdown:: Tuning and Limits
+
+   - ``upscale`` is an integer from 1 to 4 (default 2). After enlargement, the crop must fit within 2048 × 2048 pixels. Reduce ``upscale`` or use a smaller region if needed.
+   - ``min_confidence`` is the minimum word confidence, from 0 to 1 (default 0.5).
+   - The tool returns at most 64 words and 1500 characters. If ``truncated`` is ``true``, read smaller regions. Check ambiguous text against the original image.

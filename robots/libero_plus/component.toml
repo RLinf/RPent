@@ -12,6 +12,7 @@ requires = [
   "model-sam3",
   "tool-flywheel",
   "tool-rgbd",
+  "tool-ocr",
 ]
 env_conflicts = ["robot-franka", "robot-dual_franka", "robot-robotwin"]
 

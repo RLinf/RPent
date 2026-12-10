@@ -106,7 +106,7 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
 
    动作原语与工具 <rst_source/toolkits/overview>
    具身 RGB-D 工具包 <rst_source/toolkits/rgbd>
-   识别标签和显示屏文字 <rst_source/toolkits/ocr>
+   OCR 文字识别 <rst_source/toolkits/ocr>
    外部 MCP 工具 <rst_source/toolkits/mcp>
 
 .. toctree::

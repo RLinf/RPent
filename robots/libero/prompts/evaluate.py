@@ -144,7 +144,7 @@ def perception_section(variables: Mapping[str, object] | None = None) -> str:
     ]
     if geometry:
         parts.append(GEOMETRY_TOOL)
-    if variables.get("ocr_executable"):
+    if variables.get("ocr"):
         parts.append(OCR_INSTRUCTIONS)
     return "\n\n".join(parts)
 
@@ -172,7 +172,7 @@ def system_prompt(
             loc_parts.append(GENERIC_TOOLS)
         if geometry:
             loc_parts.append(GEOMETRY_TOOL)
-        if variables.get("ocr_executable"):
+        if variables.get("ocr"):
             loc_parts.append(OCR_INSTRUCTIONS)
         if loc_parts:
             sections["PERCEPTION AND LOCALIZATION"] = "\n\n".join(loc_parts)

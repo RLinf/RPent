@@ -618,9 +618,9 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
     assert state.load(result.data["segment_artifact"], step=0)["prompt"] == "next"
 
 
-@pytest.mark.parametrize("available", [False, True])
+@pytest.mark.parametrize("language", [None, "deu"])
 def test_ocr_opt_in_without_rgbd_and_same_step_frames(
-    tmp_path, monkeypatch, fake_single_arm_primitives, available
+    tmp_path, monkeypatch, fake_single_arm_primitives, language
 ):
     from components.tools.ocr.read_text_ocr import OCRWord
     from components.tools.ocr.tesseract import TesseractOCR
@@ -628,14 +628,11 @@ def test_ocr_opt_in_without_rgbd_and_same_step_frames(
 
     calls = []
     frame_lookups = []
-    engine = TesseractOCR("/mock/tesseract", "deu")
 
-    def discover(cls, language):
-        assert language == "deu"
+    def discover(cls, selected_language):
+        assert selected_language == (language or "eng")
         calls.append("probe")
-        if not available:
-            raise RuntimeError("missing deu.traineddata")
-        return engine
+        return cls("/mock/tesseract", selected_language)
 
     def recognize(self, png, layout):
         import io
@@ -678,13 +675,16 @@ def test_ocr_opt_in_without_rgbd_and_same_step_frames(
             "--task",
             "0",
             "--ocr",
-            "--ocr-language",
-            "deu",
+            *(["--ocr-language", language] if language is not None else []),
             "--output-dir",
             str(tmp_path / "run"),
         ]
     )
+    assert args.ocr_language == language
     config = spec.parse_config(args)
+    assert config.prompt_vars["ocr"] is True
+    assert "ocr_executable" not in config.prompt_vars
+    assert "ocr_language" not in config.prompt_vars
     assert not config.prompt_vars["generic_tools"]
     for settings in (
         {"mode": "eval"},
@@ -696,7 +696,8 @@ def test_ocr_opt_in_without_rgbd_and_same_step_frames(
             "system",
             variables={**config.prompt_vars, "output_dir": str(tmp_path), **settings},
         )
-        assert ("read_text_ocr" in prompt) is available
+        assert "read_text_ocr" in prompt
+        assert "/mock/tesseract" not in prompt
 
     tk = robot_spec.get_toolkit(
         config=config,
@@ -704,10 +705,8 @@ def test_ocr_opt_in_without_rgbd_and_same_step_frames(
         dashboard_events=NullDashboardEventSink(),
         state_output_dir=tmp_path / "state",
     )
-    assert ("read_text_ocr" in _readonly_names(tk)) is available
+    assert "read_text_ocr" in _readonly_names(tk)
     assert calls == ["probe"]
-    if not available:
-        return
 
     with tk.state.record_step(state={}) as step:
         tk.state.save("agentview_high.png", np.full((8, 8, 3), 4, np.uint8), step=step)

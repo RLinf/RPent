@@ -197,6 +197,22 @@ def test_local_engine_errors_are_returned_without_text(monkeypatch, failure):
     assert "words" not in result.data
 
 
+def test_engine_probe_rejects_partial_language_load(monkeypatch):
+    monkeypatch.setattr(
+        "components.tools.ocr.tesseract.shutil.which", lambda _: "/local/tesseract"
+    )
+
+    def run(argv, **kwargs):
+        assert argv[4] == "eng+deu"
+        return subprocess.CompletedProcess(
+            argv, 0, HEADER.encode(), b"Failed loading language 'deu'\n"
+        )
+
+    monkeypatch.setattr("components.tools.ocr.tesseract.subprocess.run", run)
+    with pytest.raises(RuntimeError, match="Failed loading language 'deu'"):
+        TesseractOCR.discover("eng+deu")
+
+
 def test_truncated_word_record_is_a_backend_error():
     data = _ocr(
         _observation(), recognize=lambda *_: HEADER + "5\t1\t1\t1\t1\t1\t2\t4\n"

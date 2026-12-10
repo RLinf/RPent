@@ -106,7 +106,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
 
    Action Primitives and Tools <rst_source/toolkits/overview>
    Embodied RGB-D Toolkit <rst_source/toolkits/rgbd>
-   Read Labels with OCR <rst_source/toolkits/ocr>
+   Read Text with OCR <rst_source/toolkits/ocr>
    External MCP Tools <rst_source/toolkits/mcp>
 
 .. toctree::
