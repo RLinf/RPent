@@ -36,3 +36,11 @@ def classify_episode(status: dict) -> dict:
         "can_continue": reason == "ready",
         **status,
     }
+
+
+def matches_key_press(expected_code: int, events: list[dict]) -> bool:
+    """Check that one tap produced exactly one matching Linux key down and up."""
+    return [(event["code"], event["value"]) for event in events] == [
+        (expected_code, 1),
+        (expected_code, 0),
+    ]
