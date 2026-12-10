@@ -179,7 +179,30 @@ first confirm that it supports the OpenAI Responses API, then set
 Model selection follows ``--model``, then ``CODEX_MODEL``, then Codex's default.
 
 To request the fast service tier, set ``CODEX_SERVICE_TIER=fast``; this does not
-change reasoning effort.
+change reasoning effort. Stateless mode with Codex has been verified with
+``openai-codex 0.172.0``.
+
+With ``--policy-mode stateless``, each turn opens a fresh temporary thread.
+Codex's default WebSocket transport adds a handshake on every turn without
+reusing connections, and has caused multi-minute stalls in testing. When
+``CODEX_BASE_URL`` is unset, configure a custom provider with WebSockets
+disabled in ``$CODEX_HOME/config.toml`` (or ``~/.codex/config.toml``):
+
+.. code-block:: toml
+
+   model_provider = "openai_http"
+   [model_providers.openai_http]
+   name = "OpenAI"
+   requires_openai_auth = true
+   supports_websockets = false
+
+When ``CODEX_BASE_URL`` is set, RPent already registers a custom provider that
+does not use WebSockets, so this configuration is unnecessary.
+
+Codex stateless mode refuses to start if a host or project ``config.toml``
+defines any enabled ``mcp_servers`` entry or any ``[mcp_servers.rpent]`` entry
+(even when disabled). Remove the conflicting entries or use a separate
+``CODEX_HOME`` (see :ref:`planner-codex-isolation`).
 
 .. dropdown:: Local Models with Codex
 
@@ -410,13 +433,13 @@ Common settings are listed below; see :doc:`cli` for all options:
    * - ``--max-turns``
      - RPent tool-call budget for the whole task, default ``100``. In stateless mode, ``--max-turns`` counts Python cells per task and defaults to ``120``; ``--code-max-calls`` limits robot calls within each cell. Follow-up messages and interrupts do not reset the budget.
    * - ``--planner-timeout-s``
-     - Wall-clock timeout in seconds for online planner runs (interactive API/Claude terminal sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. Under ``--policy-mode stateless``, no whole-run timeout is set by default; when set, it only stops new turns from starting while any running cell is bounded by ``--code-timeout-s`` (each model request uses ``CELL_TIMEOUT_S``, default ``600``).
+     - Wall-clock timeout in seconds for online planner runs (interactive API/Claude terminal sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. Under ``--policy-mode stateless``, no whole-run timeout is set by default; when set, it only stops new turns from starting while any running cell is bounded by ``--code-timeout-s`` (each model request uses ``CELL_TIMEOUT_S``, default ``600``, for ``api`` or ``CODEX_TIMEOUT_S``, default ``1800``, for ``codex``).
    * - ``--max-tokens``
      - ``api`` only: token limit per response, default ``8192``.
    * - ``--context-window``
      - ``api`` only: context window limit in tokens used to trigger compaction (at 80%), defaulting to the model's context length or 200K tokens when unavailable. Under ``--policy-mode stateless``, sets the per-turn estimated text input token limit (UTF-8 bytes divided by 3, excluding images and tool schemas; default ``300000``), ending the run with ``token_window_exceeded`` if exceeded. Other planners reject this flag.
    * - ``--reasoning-effort``
-     - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. API defaults to ``high``; others to ``none``.
+     - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. ``api`` and ``--policy-mode stateless`` default to ``high``; others to ``none``.
 
 Gemini CLI supports reasoning levels up to ``high``; OpenCode uses the selected
 model's advertised levels. For these two backends, ``none`` keeps the CLI configuration.

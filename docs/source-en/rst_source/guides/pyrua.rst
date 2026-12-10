@@ -13,7 +13,7 @@ on one call's result before issuing the next. For the method, see the
 
 The CLI and :doc:`Dashboard <dashboard>` support ``--policy-mode code`` with
 ``api``, ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``, and
-:ref:`--policy-mode stateless <pyrua-stateless>` with ``api``.
+:ref:`--policy-mode stateless <pyrua-stateless>` with ``api`` and ``codex``.
 
 PyRUA Mode does not support task memory, action sequence export,
 ``--explore``, or ``--planner flash``; use the default ``tools`` mode when
@@ -161,7 +161,7 @@ submits one Python cell per turn while sandbox variables persist across cells.
 
 Use stateless mode with models that have a limited context window or models
 trained for single-turn input-to-code decisions. Stateless mode supports
-``--planner api`` only; other planners reject it:
+``--planner api`` and ``--planner codex``; other planners reject it:
 
 .. code-block:: bash
 
@@ -179,10 +179,15 @@ Defaults and limits in stateless mode:
 - ``--planner-timeout-s`` is unset by default. When set, it stops new turns from
   starting after the wall-clock limit; an already-running cell is bounded
   separately by ``--code-timeout-s``.
-- Each model request times out after ``CELL_TIMEOUT_S`` seconds (default ``600``).
-- ``--context-window`` sets the per-turn estimated text input token limit (UTF-8
-  bytes divided by 3, excluding images and tool schemas; default ``300000``). If a
-  turn exceeds this limit, the run ends with ``token_window_exceeded``.
+- Each model request times out after ``CELL_TIMEOUT_S`` seconds (default ``600``)
+  for ``api``, or ``CODEX_TIMEOUT_S`` seconds (default ``1800``) for ``codex``.
+- With ``--planner api``, ``--context-window`` sets the per-turn estimated text
+  input token limit (UTF-8 bytes divided by 3, excluding images and tool schemas;
+  default ``300000``), ending the run with ``token_window_exceeded`` if exceeded;
+  ``--planner codex`` rejects this flag.
+
+For ``--planner codex`` model selection, WebSocket setup, and MCP isolation in
+stateless mode, see :ref:`planner-codex`.
 
 Stateless mode uses ``--reasoning-effort high`` by default. To disable model
 thinking (for example, with models trained without thinking):
@@ -221,6 +226,7 @@ Stateless runs save artifacts under ``stateless/`` in ``--output-dir`` (alongsid
   cell execution summaries.
 - ``submissions/turn_*.py`` and ``submissions/turn_*.json`` — accepted Python
   source and submission receipt for each turn.
+- ``input-images/`` — per-turn input images archived by ``--planner codex``.
 - ``report.json`` — run summary with stop reason, cell and tool-call counts, token
   totals, retries, and elapsed time.
 

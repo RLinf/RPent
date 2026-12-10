@@ -39,7 +39,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - RPent tool-call budget for the whole task (submitted Python cell budget with ``--policy-mode stateless``). Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
    * - ``--policy-mode``
      - ``tools``
-     - ``tools`` issues direct tool calls; ``code`` runs Python cells in a multi-turn session; ``stateless`` starts a fresh model request per Python cell while keeping sandbox variables across cells (with ``--planner api``). ``code`` and ``stateless`` cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`pyrua`.
+     - ``tools`` issues direct tool calls; ``code`` runs Python cells in a multi-turn session; ``stateless`` starts a fresh model request per Python cell while keeping sandbox variables across cells (with ``--planner api`` or ``--planner codex``). ``code`` and ``stateless`` cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`pyrua`.
    * - ``--no-am``
      - ``false``
      - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code`` or ``--policy-mode stateless``. See :doc:`pyrua` for supported robots and simulators.
@@ -56,7 +56,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``—``
      - ``api`` only: context window limit in tokens used to trigger compaction (at 80%), defaulting to the model's context length or 200K tokens when unavailable. Under ``--policy-mode stateless``, sets the per-turn estimated text input token limit (UTF-8 bytes divided by 3, excluding images and tool schemas; default ``300000``), ending the run with ``token_window_exceeded`` if exceeded. Other planners reject this flag. See :ref:`planner-api`.
    * - ``--reasoning-effort``
-     - ``api``: ``high``; ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``: ``none``
+     - ``api`` and ``--policy-mode stateless``: ``high``; others: ``none``
      - Reasoning effort for online planners:
        ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend
        and model support. Disabling reasoning reduced the
@@ -65,10 +65,10 @@ These options control the planner, memory, output directory, and Dashboard.
        but can also increase task duration.
    * - ``--planner-timeout-s``
      - ``—``
-     - Wall-clock timeout in seconds for online planner runs (interactive API/Claude terminal sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. Under ``--policy-mode stateless``, no whole-run timeout is set by default; when set, it only stops new turns from starting while any running cell is bounded by ``--code-timeout-s`` (each model request uses ``CELL_TIMEOUT_S``, default ``600``).
+     - Wall-clock timeout in seconds for online planner runs (interactive API/Claude terminal sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. Under ``--policy-mode stateless``, no whole-run timeout is set by default; when set, it only stops new turns from starting while any running cell is bounded by ``--code-timeout-s`` (each model request uses ``CELL_TIMEOUT_S``, default ``600``, for ``api`` or ``CODEX_TIMEOUT_S``, default ``1800``, for ``codex``).
    * - ``--codex-sandbox``
      - ``full-access``
-     - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access``. Other planners ignore this flag.
+     - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access``. ``--policy-mode stateless`` always uses ``read-only`` and ignores this flag; other planners ignore it as well.
    * - ``--base-url``
      - ``—``
      - ``api`` only: override the model endpoint. ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their existing backend configuration and reject this flag.
@@ -281,7 +281,7 @@ environment, recording settings, and run outcome.
    * - ``code_policy/``
      - PyRUA code, results, and logs. See :ref:`pyrua-run-records`.
    * - ``stateless/``
-     - ``system_prompt.txt``, turn records (``turn_*.json``), accepted submissions (``submissions/``), and ``report.json`` saved by ``--policy-mode stateless``. See :ref:`pyrua-stateless`.
+     - ``system_prompt.txt``, turn records (``turn_*.json``), accepted submissions (``submissions/``), and ``report.json`` saved by ``--policy-mode stateless`` (plus ``input-images/`` when using ``--planner codex``). See :ref:`pyrua-stateless`.
    * - ``trajectories/<task_id>/``
      - Task records and attachments saved by ``--record-trajectory``. Exploration records are under each ``sessions/session_*/`` directory. See :doc:`flywheel`.
    * - ``episode.mp4``

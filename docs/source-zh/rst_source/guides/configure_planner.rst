@@ -148,7 +148,21 @@ Codex 规划器默认复用已有登录。使用自定义服务时，先确认�
 
 模型按 ``--model``、``CODEX_MODEL``、Codex 默认模型的顺序选择。
 
-需要 fast 服务档位时，可设置 ``CODEX_SERVICE_TIER=fast``，但该变量不会改变推理强度。
+需要 fast 服务档位时，可设置 ``CODEX_SERVICE_TIER=fast``，但该变量不会改变推理强度。Codex 的无状态模式已在 ``openai-codex 0.172.0`` 上验证。
+
+在 ``--policy-mode stateless`` 下，每轮都会新开一个临时线程。Codex 默认的 WebSocket 传输每轮都要重新握手、无法复用连接，实测中曾引发数分钟的卡顿。未设置 ``CODEX_BASE_URL`` 时，建议在 ``$CODEX_HOME/config.toml``\ （默认 ``~/.codex/config.toml``）中改用关闭 WebSocket 的自定义 ``model_provider``\ ：
+
+.. code-block:: toml
+
+   model_provider = "openai_http"
+   [model_providers.openai_http]
+   name = "OpenAI"
+   requires_openai_auth = true
+   supports_websockets = false
+
+如果已设置 ``CODEX_BASE_URL``\ ，RPent 会自动注册关闭 WebSocket 的自定义 ``model_provider``\ ，无需手动配置。
+
+如果宿主机或项目的 ``config.toml`` 中存在启用的 ``mcp_servers`` 项，或声明了 ``[mcp_servers.rpent]``\ （即使已禁用），Codex 无状态模式会拒绝启动。请移除冲突项，或参见 :ref:`planner-codex-isolation` 使用独立的 ``CODEX_HOME``\ 。
 
 .. dropdown:: 通过 Codex 使用本地模型
 
@@ -342,13 +356,13 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    * - ``--max-turns``
      - 整个任务的 RPent 工具调用上限，默认 ``100``\ 。无状态模式下，``--max-turns`` 限制整局可执行的 Python 代码段数，默认 ``120`` 段；每段可调用机器人工具的次数由 ``--code-max-calls`` 控制。追加消息和中断均不重置额度。
    * - ``--planner-timeout-s``
-     - 在线规划器运行的墙钟超时（秒；终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``。无状态模式下默认不设整局时限；设置后超时不再开始新一轮，正在执行的代码段由 ``--code-timeout-s`` 单独限时，每轮模型请求超时取 ``CELL_TIMEOUT_S``\ （默认 ``600`` 秒）。
+     - 在线规划器运行的墙钟超时（秒；终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``。无状态模式下默认不设整局时限；设置后超时不再开始新一轮，正在执行的代码段由 ``--code-timeout-s`` 单独限时，每轮模型请求超时对 ``api`` 取 ``CELL_TIMEOUT_S``\ （默认 ``600`` 秒）、对 ``codex`` 取 ``CODEX_TIMEOUT_S``\ （默认 ``1800`` 秒）。
    * - ``--max-tokens``
      - 仅 ``api``：单次回复 token 上限，默认 ``8192``。
    * - ``--context-window``
      - 仅 ``api``：上下文窗口上限（整数 token 数），占用达 80% 时触发压缩，默认识别模型上下文长度或回退到 200K token。无状态模式下用于设置每轮输入的文本 token 估值上限（UTF-8 字节数除以 3，不含图像和工具 schema；默认 ``300000``），超出时以 ``token_window_exceeded`` 结束运行。其他规划器会拒绝此参数。
    * - ``--reasoning-effort``
-     - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。API 默认 ``high``，其余默认 ``none``。
+     - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。``api`` 与 ``--policy-mode stateless`` 默认 ``high``，其余默认 ``none``。
 
 Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提供的档位。这两个后端的 ``none`` 表示沿用 CLI 配置。
 

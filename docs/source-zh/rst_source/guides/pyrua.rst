@@ -5,7 +5,7 @@
 
 **PyRUA 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码（cell），连续调用多个机器人工具，并直接根据返回结果做判断或循环；Python 变量会跨轮保留，直到超时或任务取消时才清空。默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但没有持久化状态，也无法在同一轮里根据前一步结果动态调整后续动作。方法原理详见 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
-命令行和 :doc:`Dashboard <dashboard>` 均支持 PyRUA 模式：``--policy-mode code`` 适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode`` 规划器；:ref:`--policy-mode stateless <pyrua-stateless>` 适配 ``api`` 规划器。
+命令行和 :doc:`Dashboard <dashboard>` 均支持 PyRUA 模式：``--policy-mode code`` 适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode`` 规划器；:ref:`--policy-mode stateless <pyrua-stateless>` 适配 ``api`` 和 ``codex`` 规划器。
 
 PyRUA 模式不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
 
@@ -107,7 +107,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 ``--policy-mode code`` 在一段持续对话中运行，由模型自行决定何时调用 ``python`` 工具；**无状态模式**\ （``--policy-mode stateless``）每轮都会向模型发起一次全新请求。每次请求包含任务说明、之前各段代码及其执行结果，以及最新观测（当前状态和相机图像）；模型每轮只提交一段 Python 代码，沙箱中的变量仍会跨段保留。
 
-无状态模式适合上下文长度有限的模型，或按“单轮输入生成一段代码”方式训练的模型。无状态模式仅支持 ``--planner api``\ （其他规划器会报错拒绝）：
+无状态模式适合上下文长度有限的模型，或按“单轮输入生成一段代码”方式训练的模型。无状态模式支持 ``--planner api`` 和 ``--planner codex``\ （其他规划器会报错拒绝）：
 
 .. code-block:: bash
 
@@ -122,8 +122,10 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 - 默认启用 ``--max-turns 120``\ （整局可提交的代码段上限）、``--code-timeout-s 600``\ 、``--code-max-calls 32`` 和 ``--reasoning-effort high``\ 。
 - ``--planner-timeout-s`` 默认不设整局时限；设置后，超时不再开始新一轮，正在执行的代码段由 ``--code-timeout-s`` 单独限时。
-- 每轮模型请求的超时由环境变量 ``CELL_TIMEOUT_S`` 控制，默认 ``600`` 秒。
-- ``--context-window`` 设置每轮输入的文本 token 估值上限（UTF-8 字节数除以 3，不含图像和工具 schema；默认 ``300000``），超出上限时本次运行会以 ``token_window_exceeded`` 结束。
+- 每轮模型请求的超时对 ``api`` 由 ``CELL_TIMEOUT_S`` 控制（默认 ``600`` 秒），对 ``codex`` 由 ``CODEX_TIMEOUT_S`` 控制（默认 ``1800`` 秒）。
+- 使用 ``--planner api`` 时，``--context-window`` 设置每轮输入的文本 token 估值上限（UTF-8 字节数除以 3，不含图像和工具 schema；默认 ``300000``），超出上限时本次运行会以 ``token_window_exceeded`` 结束；``--planner codex`` 会拒绝此参数。
+
+使用 ``--planner codex`` 运行无状态模式时的模型选择、WebSocket 配置与 MCP 隔离要求，见 :ref:`planner-codex`\ 。
 
 无状态模式默认使用 ``--reasoning-effort high``\ 。需要关闭模型思考时（例如模型按不带思考的方式训练），有两种做法：
 
@@ -148,6 +150,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 - ``system_prompt.txt``：实际发送给模型的系统提示词。
 - ``turn_*.json``：逐轮记录，包含 token 用量、提交尝试与代码段执行摘要。
 - ``submissions/turn_*.py`` 和 ``submissions/turn_*.json``：每轮获准执行的 Python 源码与提交回执。
+- ``input-images/``：``--planner codex`` 归档的每轮输入图像。
 - ``report.json``：整局运行汇总，记录停止原因、代码段和工具调用计数、token 总量、重试次数与耗时。
 
 .. _pyrua-troubleshooting:
