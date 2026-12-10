@@ -743,3 +743,126 @@ def test_ocr_opt_in_without_rgbd_and_same_step_frames(
     fallback = tk.execute_tool("read_text_ocr", args)
     assert fallback.data["image_shape"] == [4, 4]
     assert calls[-1] == ("line", (4, 4), (7, 7, 7))
+
+
+@pytest.mark.parametrize("bad_high", ["truncated", "grayscale"])
+def test_ocr_frame_fallback_stays_on_requested_camera_and_step(tmp_path, bad_high):
+    from robots.libero.ocr_observations import LiberoOCRFrames
+
+    state = EnvState(tmp_path)
+    with state.record_step(state={}) as step:
+        state.save("agentview_high.png", np.zeros((16, 16, 3), np.uint8), step=step)
+        state.save("agentview.png", np.full((8, 8, 3), 42, np.uint8), step=step)
+        state.save("wrist.png", np.full((16, 16, 3), 99, np.uint8), step=step)
+    with state.record_step(state={}) as later:
+        state.save("agentview.png", np.full((16, 16, 3), 99, np.uint8), step=later)
+
+    high_path = state.artifact_path("agentview_high.png", step=step)
+    if bad_high == "truncated":
+        high_path.write_bytes(high_path.read_bytes()[:45])
+    else:
+        state.save("agentview_high.png", np.zeros((16, 16), np.uint8), step=step)
+
+    frames = LiberoOCRFrames(state)
+    view = frames.get_frame("agentview", step)
+    assert (view.camera, view.step, view.artifact) == (
+        "agentview",
+        step,
+        "agentview.png",
+    )
+    assert view.rgb.shape == (8, 8, 3)
+    assert np.all(view.rgb == 42)
+
+    state.artifact_path("agentview.png", step=step).unlink()
+    with pytest.raises(
+        LookupError, match=r"agentview_high\.png.*agentview\.png: missing"
+    ):
+        frames.get_frame("agentview", step)
+
+
+def test_cancelled_ocr_does_not_return_recognized_text(
+    tmp_path, monkeypatch, fake_single_arm_primitives
+):
+    from components.tools.ocr.read_text_ocr import OCRWord
+    from rpent.tools.toolkit import current_tool_operation
+
+    started = threading.Event()
+
+    def recognize(_png, _layout):
+        operation = current_tool_operation()
+        assert operation is not None
+        started.set()
+        assert operation.cancel_event.wait(timeout=5)
+        yield OCRWord("STALE", 0.95, (1, 1, 4, 4), ("1",))
+
+    monkeypatch.setattr(
+        toolkit.libero_tools,
+        "LiberoPrimitives",
+        fake_single_arm_primitives.for_robot(toolkit.libero_tools.LiberoPrimitives),
+    )
+    monkeypatch.setattr(toolkit.libero_tools, "dump_state", lambda *a, **kw: _record())
+    tk = toolkit.LiberoToolkit(
+        runtime_kwargs={"env": object()},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path,
+        ocr_recognize=recognize,
+    )
+    with tk.state.record_step(state={}) as step:
+        tk.state.save("agentview.png", np.zeros((8, 8, 3), np.uint8), step=step)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        call = pool.submit(tk.execute_tool, "read_text_ocr", {"camera": "agentview"})
+        assert started.wait(timeout=5)
+        tk.cancel_active_and_wait()
+        result = call.result(timeout=5)
+
+    assert result.is_error
+    assert result.data["code"] == "tool_cancelled"
+    assert result.data["interrupted"] is True
+    assert "text" not in result.data
+
+
+def test_ocr_bound_crop_uses_exact_artifact_without_fallback(tmp_path):
+    from components.tools.ocr.read_text_ocr import read_text_ocr
+    from robots.libero.ocr_observations import LiberoOCRFrames
+
+    state = EnvState(tmp_path)
+    with state.record_step(state={}) as step:
+        state.save("agentview_high.png", np.zeros((16, 16, 3), np.uint8), step=step)
+        state.save("agentview.png", np.full((8, 8, 3), 42, np.uint8), step=step)
+    frames = LiberoOCRFrames(state)
+    region = {
+        "image_shape": [8, 8],
+        "box_rc": [2, 2, 6, 6],
+        "source_crop": {
+            "camera": "agentview",
+            "step": step,
+            "artifact": "agentview.png",
+            "image_shape": [8, 8],
+            "box_rc": [0, 0, 8, 8],
+        },
+    }
+    result = read_text_ocr(
+        "agentview",
+        step=step,
+        region=region,
+        get_frame=frames.get_frame,
+        get_source_frame=frames.get_frame,
+        recognize=lambda *_: [],
+    ).data
+    assert result["status"] == "no_text"
+    assert result["frame_artifact"] == "agentview.png"
+    assert result["source_box_rc"] == [2, 2, 6, 6]
+
+    state.artifact_path("agentview.png", step=step).unlink()
+    result = read_text_ocr(
+        "agentview",
+        step=step,
+        region=region,
+        get_frame=frames.get_frame,
+        get_source_frame=frames.get_frame,
+        recognize=lambda *_: pytest.fail("must not process a different artifact"),
+    ).data
+    assert result["status"] == "error"
+    assert "agentview.png: missing" in result["error"]

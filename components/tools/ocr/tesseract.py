@@ -83,34 +83,60 @@ class TesseractOCR:
                 raise RuntimeError(
                     f"Tesseract could not load all requested languages: {line[:400]}"
                 )
-        return words_from_tsv(completed.stdout.decode("utf-8"))
+        try:
+            output = completed.stdout.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                f"Tesseract returned invalid UTF-8 in OCR TSV at byte {exc.start}."
+            ) from exc
+        return words_from_tsv(output)
 
 
 def words_from_tsv(tsv: str) -> Iterator[OCRWord]:
-    """Parse complete word rows from Tesseract TSV."""
-    records = csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE)
+    """Parse Tesseract TSV without treating literal OCR characters as escapes."""
+    records = csv.reader(
+        io.StringIO(tsv, newline=None), delimiter="\t", quoting=csv.QUOTE_NONE
+    )
     fields = {"level", "left", "top", "width", "height", "conf", "text", *_LINE_FIELDS}
-    if not fields.issubset(records.fieldnames or ()):
-        raise ValueError("Expected word confidence and bounding box fields in OCR TSV.")
-    for row in records:
-        if row["level"] != "5":
-            continue
-        if any(row[field] is None for field in fields):
-            raise ValueError("Expected a complete word record in OCR TSV.")
-        if not (word := row["text"].strip()):
-            continue
-        try:
-            confidence = float(row["conf"]) / 100
-            y, x, height, width = (
-                int(row[key]) for key in ("top", "left", "height", "width")
-            )
-        except (TypeError, ValueError) as exc:
+    try:
+        header = next(records, [])
+        if not fields.issubset(header) or len(header) != len(set(header)):
             raise ValueError(
-                "Expected numeric confidence and bounds for an OCR word."
-            ) from exc
-        yield OCRWord(
-            word,
-            confidence,
-            (y, x, y + height, x + width),
-            tuple(row[key] for key in _LINE_FIELDS),
-        )
+                "Expected unique word confidence and bounding box fields in OCR TSV."
+            )
+        for values in records:
+            if not values:
+                continue
+            line = records.line_num
+            if len(values) != len(header):
+                raise ValueError(
+                    f"Expected a complete word record or layout row in OCR TSV at line {line} "
+                    f"with {len(header)} tab-separated fields."
+                )
+            row = dict(zip(header, values))
+            if row["level"] in {"1", "2", "3", "4"}:
+                continue
+            if row["level"] != "5":
+                raise ValueError(f"Expected level 1 to 5 in OCR TSV at line {line}.")
+
+            try:
+                confidence = float(row["conf"]) / 100
+                y, x, height, width = (
+                    int(row[key]) for key in ("top", "left", "height", "width")
+                )
+            except ValueError as exc:
+                raise ValueError(
+                    f"Expected numeric confidence and bounds for an OCR word at line {line}."
+                ) from exc
+            if not row["text"].strip():
+                continue
+            yield OCRWord(
+                row["text"],
+                confidence,
+                (y, x, y + height, x + width),
+                tuple(row[key] for key in _LINE_FIELDS),
+            )
+    except csv.Error as exc:
+        raise ValueError(
+            f"Could not parse OCR TSV at line {records.line_num}. Try a smaller image region."
+        ) from exc

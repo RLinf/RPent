@@ -259,3 +259,106 @@ def test_real_local_tesseract_reads_only_the_requested_roi():
         assert 70 <= top < bottom <= 180 and 90 <= left < right <= 430
         assert 0.5 <= word["confidence"] <= 1
     np.testing.assert_array_equal(obs.rgb, rgb)
+
+
+def _crop_region():
+    return {
+        "image_shape": [240, 320],
+        "box_rc": [20, 24, 40, 48],
+        "source_crop": {
+            "camera": "panel",
+            "step": 5,
+            "artifact": "panel_high.png",
+            "image_shape": [480, 640],
+            "box_rc": [120, 160, 240, 320],
+        },
+    }
+
+
+def test_same_aspect_crop_reads_verified_pixels():
+    rgb = np.zeros((480, 640, 3), dtype=np.uint8)
+    rgb[130:140, 172:184] = 255
+    frame = RGBFrame("panel", 5, rgb, artifact="panel_high.png")
+
+    def recognize(png, _layout):
+        with Image.open(io.BytesIO(png)) as image:
+            assert image.size == (12, 10)
+            assert image.getextrema() == ((255, 255),) * 3
+        return HEADER + _word("01O", 2, 1, width=4, height=3)
+
+    result = _ocr(frame, region=_crop_region(), upscale=1, recognize=recognize).data
+    assert result["source_box_rc"] == [130, 172, 140, 184]
+    assert result["words"][0]["box_rc"] == [131, 174, 134, 178]
+    assert result["frame_artifact"] == "panel_high.png"
+    assert result["text"] == "01O"
+
+
+def test_nonintegral_resized_crop_rounds_outward_without_aspect_guessing():
+    frame = RGBFrame("panel", 5, np.zeros((480, 640, 3), np.uint8), "panel_high.png")
+    region = _crop_region()
+    region["image_shape"] = [77, 109]
+    region["box_rc"] = [5, 6, 76, 109]
+    result = _ocr(frame, region=region, upscale=1).data
+    assert result["source_box_rc"] == [127, 168, 239, 320]
+
+    # A second crop can reuse the first selection's flattened native bounds.
+    region["source_crop"]["box_rc"] = result["source_box_rc"]
+    region["image_shape"] = [112, 152]
+    region["box_rc"] = [11, 10, 33, 34]
+    nested = _ocr(frame, region=region, upscale=1).data
+    assert nested["source_box_rc"] == [138, 178, 160, 202]
+
+
+@pytest.mark.parametrize(
+    "wrong_source",
+    [
+        {"camera": "wrist"},
+        {"step": 4},
+        {"artifact": "panel.png"},
+        {"image_shape": [481, 640]},
+    ],
+)
+def test_crop_source_mismatch_never_calls_backend(wrong_source):
+    frame = RGBFrame("panel", 5, np.zeros((480, 640, 3), np.uint8), "panel_high.png")
+    region = _crop_region()
+    region["source_crop"].update(wrong_source)
+    result = _ocr(
+        frame,
+        region=region,
+        recognize=lambda *_: pytest.fail("must not recognize mismatched crop"),
+    ).data
+    assert result["status"] == "error"
+    assert "Crop source does not match" in result["error"]
+
+
+@pytest.mark.parametrize(
+    ("words", "reason", "truncated"),
+    [
+        ("", "no_words", False),
+        (_word("valid", confidence=49), "below_threshold", False),
+        (_word("bad", confidence="nan"), "invalid_words", False),
+        (_word("bad", confidence="inf"), "invalid_words", False),
+        (_word("outside", x=1000), "invalid_words", False),
+        (_word("x" * 1501), "output_limit", True),
+    ],
+)
+def test_no_text_retains_status_and_reports_retry_reason(words, reason, truncated):
+    result = _ocr(_observation(), recognize=lambda *_: HEADER + words).data
+    assert result["status"] == "no_text"
+    assert result["reason"] == reason
+    assert result["truncated"] is truncated
+    assert result["words"] == [] and result["text"] == ""
+
+
+@pytest.mark.parametrize(
+    "rgb",
+    [
+        np.zeros((0, 50, 3), np.uint8),
+        np.zeros((20, 50), np.uint8),
+        np.zeros((20, 50, 3), np.float32),
+    ],
+)
+def test_invalid_rgb_returns_actionable_error(rgb):
+    result = _ocr(RGBFrame("panel", 5, rgb)).data
+    assert result["status"] == "error"
+    assert "nonempty 8-bit RGB frame" in result["error"]

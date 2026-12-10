@@ -123,12 +123,15 @@ class LiberoToolkit(Toolkit):
             from components.tools.ocr.read_text_ocr import read_text_ocr
             from robots.libero.ocr_observations import LiberoOCRFrames
 
+            frames = LiberoOCRFrames(state)
             self.add_tool(
                 read_text_ocr.with_handler(
                     partial(
                         read_text_ocr,
-                        get_frame=LiberoOCRFrames(state).get_frame,
+                        get_frame=frames.get_frame,
+                        get_source_frame=frames.get_frame,
                         recognize=ocr_recognize,
+                        check_cancelled=self.raise_if_cancelled,
                     )
                 )
             )
