@@ -180,6 +180,16 @@ Export recorded trajectories to ``samples.jsonl`` and deduplicated images:
      --input-root /path/to/run \
      --output-dir /path/to/vlm/goal-task-00
 
+To compact ``codex`` histories in PyRUA Mode for a 65536-token window:
+
+.. code-block:: bash
+
+   rpent-flywheel \
+     --vlm \
+     --context-window 65536 \
+     --input-root /path/to/run \
+     --output-dir /path/to/vlm/goal-task-00-64k
+
 VLM export rules:
 
 - Trajectory selection: By default, ``environment_success`` in the task result
@@ -188,15 +198,15 @@ VLM export rules:
 - Turn validity: Each exported ``api`` turn must finish normally (not
   truncated, content-filtered, or errored) with complete request and response
   payloads, valid JSON-object tool arguments, and visible text or a tool call.
-  For ``codex`` in PyRUA Mode, turns that call RPent tools are exported, while
-  internal steps such as checking available tools or waiting for an executing
-  cell are skipped.
+  For ``codex`` in PyRUA Mode, ``rpent-flywheel`` exports turns that call
+  RPent tools and skips internal turns such as checking available tools or
+  waiting for a running tool call.
 - Sample layout and thinking removal: Each row pairs the recorded conversation
   history and tool definitions sent to the model with one assistant response to
   supervise. Internal thinking content is removed from both earlier assistant
   messages and the target response, leaving only visible text and tool calls.
 - Context compaction (``codex`` in PyRUA Mode): Disabled by default. Pass
-  ``--context-window <tokens>`` to compact reconstructed ``codex`` history once
+  ``--context-window <tokens>`` to compact ``codex`` conversation history once
   its estimated size exceeds 80% of the window, in three steps:
 
   1. Replace tool results older than the latest 6 turns with
@@ -294,7 +304,7 @@ turns qualify.
         - Whether ``--include-unsuccessful`` was enabled for this export.
       * - ``context_window``
         - Positive token budget passed via ``--context-window`` for compacting
-          reconstructed ``codex`` PyRUA Mode history, or ``null`` when disabled.
+          ``codex`` conversation history in PyRUA Mode, or ``null`` when disabled.
       * - ``episode_count``
         - Total trajectories read under ``--input-root``.
       * - ``selected_episode_count``
@@ -336,7 +346,7 @@ turns qualify.
           ``claude_code`` or ``codex`` without ``--policy-mode code``).
       * - ``internal_turn``
         - Internal planner turn that did not call any RPent tool (for example,
-          checking available tools or waiting for an executing cell in a
+          checking available tools or waiting for a running tool call in a
           ``codex`` PyRUA Mode trajectory).
       * - ``incomplete_response``
         - Turn did not finish cleanly (not ``completed``, missing or incomplete
@@ -348,9 +358,9 @@ turns qualify.
         - One or more referenced image artifact files are missing.
       * - ``invalid_turn``
         - Turn structure or content format is unsupported or malformed, or
-          ``codex`` conversation history cannot be reconstructed cleanly (for
-          example, missing tool results, non-RPent tool calls, or a follow-up
-          user message).
+          ``codex`` conversation history is incomplete or cannot be exported
+          cleanly (for example, missing tool results, non-RPent tool calls, or
+          a follow-up user message).
 
 Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 

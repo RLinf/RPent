@@ -133,15 +133,25 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
      --input-root /path/to/run \
      --output-dir /path/to/vlm/goal-task-00
 
+导出 PyRUA 模式下的 ``codex`` 轨迹并按 65536 token 窗口压缩历史：
+
+.. code-block:: bash
+
+   rpent-flywheel \
+     --vlm \
+     --context-window 65536 \
+     --input-root /path/to/run \
+     --output-dir /path/to/vlm/goal-task-00-64k
+
 导出 VLM 样本时按以下规则筛选和整理：
 
 - 轨迹筛选：默认要求任务结果中的 ``environment_success`` 明确为 ``true``；传入 ``--include-unsuccessful`` 后，失败或缺少环境成功判定的轨迹也会纳入导出。
-- 有效性：``api`` 模型调用须请求与回复完整、正常结束（未截断、未触发内容过滤或报错），工具参数为合法 JSON 对象，且回复中包含可见文本或工具调用。PyRUA 模式下的 ``codex`` 仅导出调用了 RPent 工具的模型调用，并自动跳过查询可用工具、等待代码执行等内部调用。
+- 有效性：``api`` 模型调用须请求与回复完整、正常结束（未截断、未触发内容过滤或报错），工具参数为合法 JSON 对象，且回复包含可见文本或工具调用。PyRUA 模式下的 ``codex`` 只导出使用了 RPent 工具的模型调用，自动跳过查询可用工具、等待工具执行等内部轮次。
 - 样本组织与思考过程过滤：每条样本对应一次模型调用，输入为发给模型的对话历史和可用工具定义，监督目标为单条助手回复。导出器会移除思考过程（thinking），使对话历史和监督目标都只保留可见文本与工具调用。
-- 上下文压缩（PyRUA 模式下的 ``codex``）：默认关闭。传入 ``--context-window <tokens>`` 后，还原的 ``codex`` 对话历史估算长度超过窗口 80% 时，按三步压缩：
+- 上下文压缩（PyRUA 模式下的 ``codex``）：默认关闭。传入 ``--context-window <tokens>`` 后，``codex`` 对话历史估算长度超过窗口 80% 时，按三步压缩：
 
-  1. 把最近 6 轮之前的工具返回替换成 ``[tool result cleared]``。
-  2. 若仍超预算，从这 6 轮中由旧到新继续替换工具返回，同时保持最新 1 轮完整。
+  1. 把最近 6 轮对话之前的工具结果替换成 ``[tool result cleared]``。
+  2. 若仍超预算，从这 6 轮中由旧到新继续替换工具结果，同时保持最新 1 轮完整。
   3. 若仍超预算，从第 1 轮开始整轮丢弃，同时始终保留系统提示、任务指令和最新 1 轮。
 
 - 图像去重：引用到的不同图像按内容哈希各复制一份到 ``images/``，并将 ``samples.jsonl`` 中的图像路径改写为相对路径，使输出目录可独立迁移。若引用的图像文件缺失，导出器会排除这条调用。
@@ -222,7 +232,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``include_unsuccessful``
         - 本次导出是否开启了 ``--include-unsuccessful``。
       * - ``context_window``
-        - 由 ``--context-window`` 指定的正整数 token 预算（用于压缩 PyRUA 模式下的 ``codex`` 历史），未启用时为 ``null``。
+        - 由 ``--context-window`` 指定的正整数 token 预算（用于压缩 PyRUA 模式下的 ``codex`` 对话历史），未启用时为 ``null``。
       * - ``episode_count``
         - 从 ``--input-root`` 读取到的轨迹总数。
       * - ``selected_episode_count``
@@ -256,7 +266,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``unsupported_backend``
         - 调用来自不受支持的规划器后端或模式（如 ``claude_code`` 或未启用 ``--policy-mode code`` 的 ``codex``）。
       * - ``internal_turn``
-        - 规划器内部发起的模型调用，未使用任何 RPent 提供的工具（例如 PyRUA 模式下的 ``codex`` 查询可用工具或等待代码执行）。
+        - 未调用 RPent 工具的内部轮次（例如 PyRUA 模式下的 ``codex`` 查询可用工具或等待工具执行）。
       * - ``incomplete_response``
         - 调用未正常完成（状态不是 ``completed``、请求或回复不完整、结束原因异常，或回复不含可见文本和工具调用）。
       * - ``invalid_tool_arguments``
@@ -264,7 +274,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``missing_images``
         - 引用的一个或多个图像附件文件缺失。
       * - ``invalid_turn``
-        - 模型调用结构或内容格式不受支持或损坏，或 ``codex`` 对话历史无法完整还原（如工具结果缺失、调用了非 RPent 工具或出现后续对话追问）。
+        - 模型调用结构或内容格式不受支持或损坏，或 ``codex`` 对话历史不完整、无法正常导出（如工具结果缺失、调用了非 RPent 工具或出现后续对话追问）。
 
 导出的 ``samples.jsonl`` 和 ``images/`` 可直接用于 RLinf 的 VLM SFT 流程。
 
