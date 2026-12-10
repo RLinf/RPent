@@ -305,14 +305,30 @@ def _copy_images(
     return []
 
 
-def _convert_api_episode(
+def _convert_episode(
+    root: Path,
     task: dict[str, Any],
     planners: list[dict[str, Any]],
-    skipped_backend_counts: Counter[str],
+    *,
+    context_window: int | None,
 ) -> tuple[list[VLMSample], list[dict[str, Any]]]:
-    """Convert API turns in one episode and record unsupported backends."""
+    """Convert one selected episode using its backend exporter."""
     from components.tools.flywheel.vlm import TurnConversionError
     from components.tools.flywheel.vlm_api import api_turn_to_sample
+    from components.tools.flywheel.vlm_codex import (
+        codex_code_episode_to_samples,
+        is_codex_code_episode,
+    )
+
+    if is_codex_code_episode(task, planners):
+        unlinked_path = root / "unlinked_tool_calls.jsonl"
+        unlinked = list(iter_jsonl(unlinked_path)) if unlinked_path.is_file() else ()
+        return codex_code_episode_to_samples(
+            task,
+            planners,
+            unlinked_tool_calls=unlinked,
+            context_window=context_window,
+        )
 
     samples: list[VLMSample] = []
     excluded: list[dict[str, Any]] = []
@@ -323,7 +339,6 @@ def _convert_api_episode(
         }
         backend = planner["backend"]
         if backend != "api":
-            skipped_backend_counts[backend] += 1
             excluded.append(
                 {
                     **source,
@@ -362,10 +377,6 @@ def export_vlm_samples(
         or context_window < 1
     ):
         raise ValueError("context_window must be a positive integer")
-    from components.tools.flywheel.vlm_codex import (
-        codex_code_episode_to_samples,
-        is_codex_code_episode,
-    )
 
     destination = Path(output_dir).expanduser().resolve()
     if destination.exists():
@@ -410,23 +421,9 @@ def export_vlm_samples(
                             }
                         )
                     continue
-                if is_codex_code_episode(task, planners):
-                    unlinked_path = root / "unlinked_tool_calls.jsonl"
-                    unlinked = (
-                        list(iter_jsonl(unlinked_path))
-                        if unlinked_path.is_file()
-                        else ()
-                    )
-                    samples, excluded = codex_code_episode_to_samples(
-                        task,
-                        planners,
-                        unlinked_tool_calls=unlinked,
-                        context_window=context_window,
-                    )
-                else:
-                    samples, excluded = _convert_api_episode(
-                        task, planners, report["skipped_backend_counts"]
-                    )
+                samples, excluded = _convert_episode(
+                    root, task, planners, context_window=context_window
+                )
                 report["excluded"].extend(excluded)
                 for sample in samples:
                     row = asdict(sample)
@@ -454,6 +451,11 @@ def export_vlm_samples(
             "no_confirmed_environment_success": report["episode_count"]
             - report["selected_episode_count"]
         }
+        report["skipped_backend_counts"] = Counter(
+            item["backend"]
+            for item in report["excluded"]
+            if item["reason"] == "unsupported_backend"
+        )
         counts = Counter(item["reason"] for item in report["excluded"])
         report["excluded_turn_counts"] = {
             reason: counts[reason]
