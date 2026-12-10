@@ -47,7 +47,7 @@ RPent 面向以下四类用户：
 
 ## 最新动态
 
-- [2026/12] 🔥 API 规划器（`--planner api`）新增分级上下文压缩：上下文超过阈值后，先截断过长消息、去除重复文件读取并清理早期工具输出；若上下文仍超过阈值，再总结前文。详见 [API 规划器指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-api)。
+- [2026/12] 🔥 API 规划器（`--planner api`）新增分级上下文压缩：上下文占用达到窗口上限的 80% 时，先截断过长消息、去除重复文件读取并清理早期工具输出；若仍高于 80%，再总结前文。详见 [API 规划器指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-api)。
 - [2026/12] 🔥 新增 PyRUA 模式（`--policy-mode code`）：规划器可用 Python 根据工具返回结果动态编排后续动作，也可在支持的机器人上用 `--no-am` 跳过动作模型直接控制；搭配 DeepSeek V4.1 Flash 的 API 规划器在 LIBERO-PRO 上达到 **83.50%（668/800）** 成功率。详见 [PyRUA 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html)。
 - [2026/12] 🔥 统一 RoboTwin 2.0、LIBERO / LIBERO-PRO 与 RoboCasa365 的共享规划器提示词工作流。在每基准 20 cell（共 60 cell，API 规划器 + DeepSeek V4.1 Flash）评测中，任务成功率保持稳定（38/60 vs. 37/60），提示词总长度减少 **82.5%**，成功回合平均耗时降低 **18.5%**。详见[机器人提示词开发指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_robot.html#add-robot-prompts)。
 - [2026/12] 🔥 数据飞轮新增 VLM 训练样本导出（`rpent-flywheel --vlm`）。用导出轨迹微调 Qwen3.8-27B 后，RoboTwin 50 个任务与 seed 组合的成功率从 16%（8/50）提升至 30%（15/50），其中 40 个未出现在训练中的组合从 7.5%（3/40）提升至 17.5%（7/40）。详见 [使用指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/flywheel.html)。
