@@ -37,6 +37,7 @@ from robots.arx5.observation import (
     ARMS,
     CAMERAS,
     ArxConfig,
+    SnapshotClient,
     decode_snapshot,
     ground_surface,
 )
@@ -97,9 +98,7 @@ class Model:
 
 
 def _motion(arm, model):
-    return motion.Arx5Motion(
-        arm, model, min_step_m=0.002, max_step_m=0.50, limit_workspace=False
-    )
+    return motion.Arx5Motion(arm, model, min_step_m=0.002)
 
 
 def test_dense_preview_validates_full_path_before_command():
@@ -107,7 +106,7 @@ def test_dense_preview_validates_full_path_before_command():
     controller = _motion(arm, Model())
     token = controller.control_state()["token"]
     assert (
-        controller.preview_interpolated_pose(token=token, xyz=[0.50, 0.0, 0.20])[
+        controller.preview_interpolated_pose(token=token, xyz=[0.51, 0.0, 0.20])[
             "waypoints"
         ]
         == 30
@@ -116,11 +115,9 @@ def test_dense_preview_validates_full_path_before_command():
         controller.move_delta(token=token, dxyz=[0.0019, 0.0, 0.0])["status"]
         == "below_minimum_translation"
     )
-    assert (
-        controller.move_delta(token=token, dxyz=[0.5001, 0.0, 0.0])["status"]
-        == "outside_motion_envelope"
-    )
-    assert controller.move_delta(token=token, dxyz=[0.002, 0.0, 0.0])["ok"]
+    assert controller.move_delta(token=token, dxyz=[0.15, 0.0, 0.0])["ok"]
+    assert len(arm.commands) > 1
+    assert arm.xyz == pytest.approx([0.15, 0, 0.20])
     bounded = _motion(arm, Model(x_limit=0.35))
     before = len(arm.commands)
     result = bounded.move_delta(
@@ -148,7 +145,7 @@ def test_ik_recovery_reports_intermediate_not_goal():
 
 
 @pytest.fixture
-def station():
+def station(monkeypatch):
     identity = np.eye(4).tolist()
     arms = {side: Arm(side) for side in ARMS}
     ports = {side: pick_free_port() for side in ARMS}
@@ -170,15 +167,41 @@ def station():
                 }
                 for camera in CAMERAS
             },
-            "snapshot_url": "http://127.0.0.1/snapshot",
             "molmo_endpoint": "http://127.0.0.1:33683",
         }
     )
+    from components.tools.rgbd import realsense
+
+    monkeypatch.setattr(
+        realsense,
+        "realsense_color_intrinsics",
+        lambda _camera: {
+            "fx": 50,
+            "fy": 50,
+            "ppx": 4,
+            "ppy": 4,
+            "distortion_model": "none",
+            "coeffs": [0] * 5,
+        },
+    )
+    devices = {name: StubCamera(name) for name in CAMERAS}
     clients, threads = {}, []
+
+    def acquire(**kwargs):
+        return cameras.capture_observation(
+            devices,
+            lambda: {"left": clients["left"].observe(), "right": facade.observe()},
+            **kwargs,
+        )
+
     try:
         for side, arm in arms.items():
             facade = Arx5StatusFacade(
-                arm, side, motion=_motion(arm, Model()), allow_joint_home=True
+                arm,
+                side,
+                motion=_motion(arm, Model()),
+                allow_joint_home=True,
+                get_observation=acquire if side == "right" else None,
             )
             thread = threading.Thread(
                 target=facade.serve,
@@ -268,14 +291,15 @@ def _archive(arms, sequence, *, head_depth=300, skew=0):
         return data.getvalue()
 
 
-class Snapshots:
-    def __init__(self, config, arms):
-        self.config, self.arms = config, arms
-        self.count = 0
+class StubCamera:
+    def __init__(self, name):
+        self.camera_info = SimpleNamespace(serial_number=name)
 
-    def capture(self):
-        self.count += 1
-        return decode_snapshot(_archive(self.arms, self.count), self.config)
+    def get_observation(self, **_kwargs):
+        return {
+            "frame": np.full((9, 9, 3), [3, 2, 1], dtype=np.uint8),
+            "depth": np.full((9, 9), 0.1, dtype=np.float32),
+        }
 
 
 class Molmo:
@@ -289,36 +313,43 @@ class Molmo:
 def test_ground_prefers_head_and_accepts_wrist_fallback(station):
     config, arms, _ = station
     for raw, expected in ((300, "head"), (0, "left_wrist")):
-        snapshot = decode_snapshot(_archive(arms, 1, head_depth=raw), config)
+        snapshot = decode_snapshot(_archive(arms, 1, head_depth=raw, skew=100), config)
         result = ground_surface(snapshot, Molmo(), "block", "left_wrist")
         assert result["depth_camera"] == expected
         assert result["xyz"] == pytest.approx([0.0, 0.0, 0.30])
     with pytest.raises(ValueError, match="synchronized"):
-        decode_snapshot(_archive(arms, 2, skew=51), config)
+        decode_snapshot(_archive(arms, 2, skew=101), config)
+
+
+def test_post_action_capture_limits_camera_cache_age(station, monkeypatch):
+    _, _, clients = station
+    reads = []
+    original = StubCamera.get_observation
+
+    def record(camera, *, timeout, max_age):
+        reads.append((camera.camera_info.serial_number, time.monotonic() - max_age))
+        return original(camera, timeout=timeout, max_age=max_age)
+
+    monkeypatch.setattr(StubCamera, "get_observation", record)
+    boundary = time.monotonic()
+    sample = clients["right"].call("get_observation", after_s=boundary)
+    assert [name for name, _ in reads] == list(CAMERAS)
+    assert all(oldest >= boundary for _, oldest in reads)
+    assert all(p["state"]["observed_at_s"] > boundary for p in sample["poses"].values())
+    assert all("exposure_s" not in view for view in sample["views"].values())
 
 
 def test_capture_service_roundtrip(station):
-    config, arms, _ = station
-    capture = cameras._Capture()
-    template = _archive(arms, 1)
-    with ZipFile(BytesIO(template)) as archive:
-        metadata = json.loads(archive.read("capture.json"))["views"]
-        for name in CAMERAS:
-            capture.frames[name].append(
-                cameras._Frame(
-                    np.zeros((9, 9, 3), dtype=np.uint8),
-                    np.full((9, 9), 100, dtype=np.uint16),
-                    metadata[name],
-                )
-            )
-        for side in ARMS:
-            capture.poses[side].append(
-                json.loads(archive.read(f"pico-{side}-pose.json"))
-            )
-    snapshot = decode_snapshot(cameras._snapshot(capture), config)
+    config, _, clients = station
+    client = SnapshotClient(config, clients["right"])
+    snapshot = client.capture()
     assert tuple(snapshot.frames) == CAMERAS
     assert snapshot.frames["head"].depth_m[0, 0] == pytest.approx(0.1)
+    assert snapshot.frames["head"].rgb[0, 0].tolist() == [1, 2, 3]
     assert snapshot.j6["left"]["tcp_xyz_m"] == pytest.approx([0, 0, 0.20])
+    fresh = client.capture(after_s=time.monotonic())
+    assert fresh.observation_id != snapshot.observation_id
+    assert fresh.j6["left"]["observed_at_s"] > snapshot.j6["left"]["observed_at_s"]
 
 
 @pytest.mark.parametrize(
@@ -343,12 +374,13 @@ def test_native_code_policy_dispatches_and_refreshes_observation(
 ):
     monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
     config, arms, clients = station
-    snapshots = Snapshots(config, arms)
+    snapshots = SnapshotClient(config, clients["right"])
     toolkit = Arx5Toolkit(
         clients=clients,
         snapshots=snapshots,
         molmo=Molmo(),
         config=config,
+        task_language="Move the left gripper above the block.",
         output_dir=tmp_path,
         dashboard_events=NullDashboardEventSink(),
     )
@@ -356,11 +388,11 @@ def test_native_code_policy_dispatches_and_refreshes_observation(
     try:
         initial = policy.execute_host_tool("observe", {})
         assert len(initial.images) == 3
+        assert initial.data["state"]["task"] == "Move the left gripper above the block."
         assert (
             toolkit.execute_tool("ground", {"query": "block"}).data["observation_id"]
-            == "1"
+            == initial.data["state"]["observation_id"]
         )
-        assert snapshots.count == 1
         assert {
             "move_pose",
             "move_delta",
@@ -375,6 +407,7 @@ def test_native_code_policy_dispatches_and_refreshes_observation(
                 {"code": 'receipt = robo.move_pose(arm="left", xyz=[.15, 0., .20])'},
             )
             assert not result.is_error, result.data
+            assert result.data["exception"] is None, result.data["exception"]
             receipt = policy.last_cell_calls[0]["result"]
         else:
             result = policy.execute_host_tool(
@@ -382,14 +415,21 @@ def test_native_code_policy_dispatches_and_refreshes_observation(
             )
             assert not result.is_error, result.data
             receipt = result.data
-        assert receipt["state"]["observation_id"] == "2"
+        assert (
+            receipt["state"]["observation_id"]
+            != initial.data["state"]["observation_id"]
+        )
         assert receipt["tool_result"]["status"] == "completed"
+        assert receipt["tool_result"]["goal_reached"] is True
         assert arms["left"].xyz[0] == pytest.approx(0.03)
         assert not arms["right"].commands
         rotate = policy.execute_host_tool(
             "move_delta", {"arm": "right", "rotation_vector_world": [0.0, 0.0, 0.05]}
         )
         assert not rotate.is_error, rotate.data
+        # The next planner turn serializes the entire post-action observation.
+        feedback = json.loads(json.dumps(rotate.data, allow_nan=False))
+        assert feedback["tool_result"]["goal_reached"] is True
         assert rotate.data["state"]["arms"]["right"]["tcp_xyz"] == pytest.approx(
             [0.12, 0.0, 0.20]
         )

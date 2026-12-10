@@ -21,7 +21,5 @@ cameras:
     serial:
     size: [640, 480]
     parent_from_camera: # Right J6 from right wrist optical coordinates.
-snapshot_url: http://127.0.0.1:55127/snapshot
-snapshot_token_file:
 molmo_endpoint: http://127.0.0.1:33683
 j6_to_tcp_m: [0.12, 0.0, 0.0]

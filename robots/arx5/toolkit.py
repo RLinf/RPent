@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from math import radians
 from threading import Lock
 from typing import TYPE_CHECKING, Literal
 
@@ -46,6 +47,7 @@ class Arx5Toolkit(Toolkit):
         snapshots: SnapshotClient,
         molmo: MolmoClient,
         config: ArxConfig,
+        task_language: str = "",
         output_dir: Path,
         dashboard_events: DashboardEventSink,
     ) -> None:
@@ -55,6 +57,7 @@ class Arx5Toolkit(Toolkit):
             memory=None,
             action_model_available=False,
         )
+        self._task_language = task_language
         self._clients = clients
         self._snapshots = snapshots
         self._molmo = molmo
@@ -79,43 +82,43 @@ class Arx5Toolkit(Toolkit):
         with self._view_lock:
             if refresh or self._snapshot is None:
                 self._snapshot = None
-                for _ in range(3):
-                    candidate = self._snapshots.capture()
-                    if (
-                        after_s is None
-                        or min(frame.exposure_s for frame in candidate.frames.values())
-                        > after_s
-                    ):
-                        self._snapshot = candidate
-                        break
-                if self._snapshot is None:
-                    raise RuntimeError(
-                        "No synchronized snapshot after the completed motion"
-                    )
+                self._snapshot = self._snapshots.capture(after_s=after_s)
             return self._snapshot
 
     def _snapshot_state(self, snapshot) -> dict:
         arms = {}
-        for side, reading in snapshot.j6.items():
+        for side, feedback in snapshot.poses.items():
+            reading = feedback["state"]
             table_from_base = self._table_from_base[side]
             pose = table_from_base @ pose_matrix(reading)
-            current = self._clients[side].observe()
+            # External archives can carry J6 poses without controller status.
+            current = (
+                feedback
+                if feedback.get("schema") == "rpent.arx5.status.v1"
+                else self._clients[side].observe()
+            )
             arms[side] = {
                 "tcp_xyz": (pose @ [*self._offset, 1.0])[:3].tolist(),
                 "quaternion_xyzw": Rotation.from_matrix(pose[:3, :3])
                 .as_quat()
                 .tolist(),
                 "frame": "table",
-                "gripper_position_rad": current["state"]["gripper_position_rad"],
+                "gripper_position_rad": reading.get(
+                    "gripper_position_rad", current["state"]["gripper_position_rad"]
+                ),
                 "base_negative_x_world": (-table_from_base[:3, 0]).tolist(),
                 "controller_ready": bool(current.get("control", {}).get("ready")),
                 "motion_limits": current.get("motion_limits", {}),
             }
-        return {"observation_id": snapshot.observation_id, "arms": arms}
+        return {
+            "task": self._task_language,
+            "observation_id": snapshot.observation_id,
+            "arms": arms,
+        }
 
     @tool(readonly=True)
     def observe(self) -> ToolResult:
-        """Read the three synchronized camera views and table-frame TCP positions."""
+        """Read the three camera views and table-frame TCP positions."""
         snapshot = self._boundary()
         metadata, images = snapshot.images()
         return ToolResult(
@@ -192,7 +195,7 @@ class Arx5Toolkit(Toolkit):
                 result["ok"]
                 and result.get("goal_reached", True)
                 and max(distance, j6_error) <= 0.005
-                and angle <= np.deg2rad(3)
+                and angle <= radians(3)
             )
             if (
                 result["ok"]
@@ -269,11 +272,7 @@ class Arx5Toolkit(Toolkit):
         if rotation_vector_world is not None and np.any(rotation_vector_world):
             distance = float(np.linalg.norm(delta))
             limits = before.get("motion_limits", {})
-            if distance > 1e-9 and not (
-                limits.get("min_step_m", 0.002) - 1e-9
-                <= distance
-                <= limits.get("max_step_m", 0.50) + 1e-9
-            ):
+            if 1e-9 < distance < limits.get("min_step_m", 0.002) - 1e-9:
                 return ToolResult(
                     data={"error": "Translation is outside the controller limits"}
                 )

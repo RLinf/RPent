@@ -60,11 +60,13 @@ def get_toolkit(
     from robots.arx5.toolkit import Arx5Toolkit
 
     station = runtime_kwargs["station"]
+    clients = {side: Arx5EnvClient(side, arm) for side, arm in station.arms.items()}
     return Arx5Toolkit(
-        clients={side: Arx5EnvClient(side, arm) for side, arm in station.arms.items()},
-        snapshots=SnapshotClient(station),
+        clients=clients,
+        snapshots=SnapshotClient(station, clients["right"]),
         molmo=MolmoClient(station.molmo_endpoint, timeout_s=4),
         config=station,
+        task_language=runtime_kwargs.get("task_language", ""),
         dashboard_events=dashboard_events,
         output_dir=config.output_dir,
     )
@@ -129,4 +131,4 @@ def _init_runtime(
                 5,
                 post_fn=client.observe,
             )
-    return [], {"station": station}
+    return [], {"station": station, "task_language": args.task_language or ""}

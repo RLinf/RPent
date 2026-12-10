@@ -199,6 +199,8 @@ def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
         [
             {"path": str(scratch), "access": "readwrite"},
             {"path": "/dev/null", "type": "file", "access": "readwrite"},
+            # CPython builds without getrandom() seed hash randomization here.
+            {"path": "/dev/urandom", "type": "file", "access": "read"},
         ]
     )
     manifest.write_text(

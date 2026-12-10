@@ -24,34 +24,9 @@ import numpy as np
 from gymnasium.envs.registration import register
 from rlinf.envs.real.franka.base import FrankaEnv
 from rlinf.envs.real.wrappers import build_stack
-from rlinf.robotics.parts.cameras import CameraInfo, RealSenseCamera
+from rlinf.robotics.parts.cameras import CameraInfo
 
-
-def realsense_color_intrinsics(camera: RealSenseCamera) -> dict[str, Any]:
-    """Return the color-stream intrinsics of a connected RealSense camera."""
-    if not isinstance(camera, RealSenseCamera):
-        raise TypeError(
-            "camera projection metadata requires RLinf RealSenseCamera, "
-            f"got {type(camera).__name__}"
-        )
-
-    import pyrealsense2 as rs
-
-    intrinsics = (
-        camera.profile.get_stream(rs.stream.color)
-        .as_video_stream_profile()
-        .get_intrinsics()
-    )
-    return {
-        "width": int(intrinsics.width),
-        "height": int(intrinsics.height),
-        "fx": float(intrinsics.fx),
-        "fy": float(intrinsics.fy),
-        "ppx": float(intrinsics.ppx),
-        "ppy": float(intrinsics.ppy),
-        "distortion_model": str(intrinsics.model),
-        "coeffs": [float(value) for value in intrinsics.coeffs],
-    }
+from components.tools.rgbd.realsense import realsense_color_intrinsics
 
 
 class RPentFrankaEnv(FrankaEnv):

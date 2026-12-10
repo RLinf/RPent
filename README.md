@@ -47,6 +47,7 @@ RPent is built for four kinds of users:
 
 ## What's NEW!
 
+- [2026/12] 🔥 RPent supports dual-arm ARX5 stations with RGB-D views from three cameras and Molmo grounding. See the [ARX5 guide](https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/arx5.html).
 - [2026/11] 🔥 In PyRUA Mode, the planner groups robot actions in Python. Inspect the saved code and tool calls after the run. See the [PyRUA guide](https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html).
 - [2026/11] 🔥 Replaced per-robot `pyproject.toml` extras with per-component environment installation and diagnostics via `./rpent-install.sh` (`rpent-install`). See the [installation & migration guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html).
 - [2026/11] 🔥 Fixed an issue that caused the API planner to underperform. With DeepSeek V4.1 Flash, the API planner achieved a success rate of **65.6% (164/250)** on RoboTwin C2R. See the [Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html).
@@ -117,6 +118,7 @@ RPent is built for four kinds of users:
       </td>
       <td>
         <ul style="margin-left: 0; padding-left: 16px;">
+          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/arx5.html">ARX5</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/franka.html">Franka</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/dual_franka.html">Dual Franka</a> ✅</li>
           <li>SO-101 (planned)</li>

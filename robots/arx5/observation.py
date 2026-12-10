@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Synchronized ARX RGB-D snapshot and calibrated table geometry."""
+"""ARX RGB-D snapshot and calibrated table geometry."""
 
 from __future__ import annotations
 
@@ -35,11 +35,13 @@ from scipy.spatial.transform import Rotation
 
 if TYPE_CHECKING:
     from components.models.molmo.client import MolmoClient
+    from robots.arx5.env_client import Arx5EnvClient
 
 Arm = Literal["left", "right"]
 Camera = Literal["head", "left_wrist", "right_wrist"]
 ARMS = ("left", "right")
 CAMERAS = ("head", "left_wrist", "right_wrist")
+MAX_CAMERA_SKEW_MS = 100
 _MAX_ARCHIVE_BYTES = 32 << 20
 
 
@@ -67,6 +69,7 @@ class CameraConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     serial: str = Field(min_length=1)
     size: tuple[int, int]
+    # Older station files may specify the external producer's native depth size.
     depth_size: tuple[int, int] | None = None
     parent_from_camera: list[list[float]]
 
@@ -84,7 +87,7 @@ class ArxConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     arms: dict[Arm, ArmConfig]
     cameras: dict[Camera, CameraConfig]
-    snapshot_url: str
+    snapshot_url: str | None = None
     snapshot_token_file: Path | None = None
     molmo_endpoint: str
     j6_to_tcp_m: tuple[float, float, float] = (0.12, 0.0, 0.0)
@@ -149,7 +152,7 @@ class CameraFrame:
     depth_m: np.ndarray
     intrinsics: dict
     table_from_camera: np.ndarray
-    exposure_s: float
+    exposure_s: float | None = None
 
     def png(self) -> bytes:
         """Encode the full-resolution RGB frame for RPent and Molmo."""
@@ -206,11 +209,16 @@ class CameraFrame:
 
 @dataclass
 class Observation:
-    """One immutable-in-use set of synchronized views and exposure-time J6 feedback."""
+    """Three calibrated views and both measured J6 poses from one observation."""
 
     observation_id: str
     frames: dict[Camera, CameraFrame]
-    j6: dict[Arm, dict]
+    poses: dict[Arm, dict]
+
+    @property
+    def j6(self) -> dict[Arm, dict]:
+        """Return arm states in their SDK zero frames."""
+        return {side: pose["state"] for side, pose in self.poses.items()}
 
     @cached_property
     def _png_frames(self) -> tuple[bytes, ...]:
@@ -233,114 +241,157 @@ class Observation:
 
 
 class SnapshotClient:
-    """Read the deployed ARX snapshot format without owning the camera service."""
+    """Read observations from the station RPC or an external snapshot URL."""
 
-    def __init__(self, config: ArxConfig):
+    def __init__(self, config: ArxConfig, right: Arx5EnvClient):
+        self._right = right
         self._config = config
 
-    def capture(self) -> Observation:
-        """Fetch one synchronized snapshot using optional operator-provided authentication."""
+    def capture(self, after_s: float | None = None) -> Observation:
+        """Fetch RGB-D and J6 state, with fresh frames after a completed action."""
+        if self._config.snapshot_url is None:
+            sample = self._right.call("get_observation", after_s=after_s)
+            for name, view in sample["views"].items():
+                width, height = self._config.cameras[name].size
+                view["rgb"] = _unpack_pixels(
+                    view.pop("rgb_zlib"), "u1", (height, width, 3)
+                )
+                view["depth_m"] = _unpack_pixels(
+                    view.pop("depth_m_zlib"), "<f4", (height, width)
+                )
+            return _calibrated_observation(sample, self._config)
         headers = {}
         if self._config.snapshot_token_file is not None:
             token = self._config.snapshot_token_file.read_text().strip()
             headers["Authorization"] = f"Bearer {token}"
         request = Request(self._config.snapshot_url, headers=headers)
-        with urlopen(request, timeout=8) as response:
-            data = response.read(_MAX_ARCHIVE_BYTES + 1)
-        if len(data) > _MAX_ARCHIVE_BYTES:
-            raise ValueError("ARX snapshot exceeds the payload limit")
-        return decode_snapshot(data, self._config)
+        for _ in range(3):
+            with urlopen(request, timeout=8) as response:
+                data = response.read(_MAX_ARCHIVE_BYTES + 1)
+            if len(data) > _MAX_ARCHIVE_BYTES:
+                raise ValueError("ARX snapshot exceeds the payload limit")
+            snapshot = decode_snapshot(data, self._config)
+            if after_s is None or all(
+                frame.exposure_s is not None and frame.exposure_s > after_s
+                for frame in snapshot.frames.values()
+            ):
+                return snapshot
+        raise RuntimeError("No external snapshot after the completed motion")
+
+
+def compress_pixels(array: np.ndarray) -> np.ndarray:
+    """Return a lossless byte array for RPent's ndarray RPC transport."""
+    return np.frombuffer(zlib.compress(array.tobytes(), level=1), dtype=np.uint8)
+
+
+def _unpack_pixels(
+    data: bytes | np.ndarray, dtype: str, shape: tuple[int, ...]
+) -> np.ndarray:
+    expected = int(np.prod(shape)) * np.dtype(dtype).itemsize
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(data, expected + 1)
+    if len(raw) != expected or not decoder.eof or decoder.unused_data:
+        raise ValueError(f"Invalid compressed {dtype} image for shape {shape}")
+    return np.frombuffer(raw, dtype=dtype).reshape(shape)
+
+
+def _calibrated_observation(sample: dict, config: ArxConfig) -> Observation:
+    """Apply the station calibration to a single verified RGB-D and J6 observation."""
+    poses = sample["poses"]
+    frames = {}
+    for name in CAMERAS:
+        view = sample["views"][name]
+        profile = config.cameras[name]
+        w, h = profile.size
+        if (
+            view["serial"] != profile.serial
+            or view["rgb"].shape != (h, w, 3)
+            or view["depth_m"].shape != (h, w)
+        ):
+            raise ValueError(
+                f"{name}: RGB-D does not match its calibrated camera profile"
+            )
+        intr = view["intrinsics"]
+        if (
+            not np.isfinite([intr[k] for k in ("fx", "fy", "cx", "cy")]).all()
+            or min(intr["fx"], intr["fy"]) <= 0
+        ):
+            raise ValueError(f"{name}: invalid intrinsics")
+        matrix = np.asarray(profile.parent_from_camera)
+        if name != "head":
+            side = name.removesuffix("_wrist")
+            pose = poses[side]
+            state = pose["state"]
+            if pose["arm"] != side or pose["tcp_frame"] != f"{side}_sdk_zero":
+                raise ValueError(f"{name}: unexpected arm or J6 reference frame")
+            matrix = (
+                np.asarray(config.arms[side].table_from_base)
+                @ pose_matrix(state)
+                @ matrix
+            )
+        frames[name] = CameraFrame(
+            view["rgb"], view["depth_m"], intr, matrix, view.get("exposure_s")
+        )
+    return Observation(sample["observation_id"], frames, poses)
 
 
 def decode_snapshot(data: bytes, config: ArxConfig) -> Observation:
-    """Decode native or compact RGB-D with exposure-time wrist calibration."""
+    """Read the optional external station archive into the same calibrated observation."""
     with ZipFile(BytesIO(data)) as archive:
         if sum(entry.file_size for entry in archive.infolist()) > _MAX_ARCHIVE_BYTES:
             raise ValueError("ARX snapshot exceeds the decoded payload limit")
         capture = json.loads(archive.read("capture.json"))
         if (
             capture["sync_clock"] != "realsense_global_time"
-            or not 0 <= capture["color_skew_ms"] <= 50
+            or not 0 <= capture["color_skew_ms"] <= MAX_CAMERA_SKEW_MS
         ):
             raise ValueError("ARX snapshot is missing a synchronized RGB-D triplet")
         poses = {arm: json.loads(archive.read(f"pico-{arm}-pose.json")) for arm in ARMS}
-        frames = {}
+        views = {}
         for camera in CAMERAS:
             view = capture["views"][camera]
-            profile = config.cameras[camera]
-            width, height = profile.size
-            if view["serial"] != profile.serial or tuple(view["size"]) != profile.size:
-                raise ValueError(
-                    f"{camera}: snapshot does not match its calibrated profile"
-                )
-            color, depth = view["color_timestamp_ms"], view["depth_timestamp_ms"]
+            width, height = config.cameras[camera].size
             if (
-                view["depth_aligned_to"] != "color"
+                tuple(view["size"]) != (width, height)
+                or view["depth_aligned_to"] != "color"
                 or view["timestamp_domain"] != "global_time"
                 or view["depth_timestamp_domain"] != "global_time"
-                or not abs(color - depth) <= 30
-                or not -0.5 <= time() - color / 1000 <= 15
+                or not abs(view["color_timestamp_ms"] - view["depth_timestamp_ms"])
+                <= 30
             ):
-                raise ValueError(f"{camera}: stale or unsynchronized RGB-D timestamps")
+                raise ValueError(f"{camera}: unsynchronized RGB-D profile")
+            if not -0.5 <= time() - view["color_timestamp_ms"] / 1000 <= 15:
+                raise ValueError(f"{camera}: stale RGB-D timestamps")
             exposure = view["host_exposure_ns"] / 1e9
-            matrix = np.asarray(profile.parent_from_camera)
             if camera != "head":
-                arm = camera.removesuffix("_wrist")
-                pose = poses[arm]
-                state = pose["state"]
-                if (
-                    pose["arm"] != arm
-                    or pose["tcp_frame"] != f"{arm}_sdk_zero"
-                    or not abs(exposure - state["observed_at_s"]) <= 0.10
-                ):
+                state = poses[camera.removesuffix("_wrist")]["state"]
+                if not abs(state["observed_at_s"] - exposure) <= 0.1:
                     raise ValueError(f"{camera}: J6 feedback does not match exposure")
-                matrix = (
-                    np.asarray(config.arms[arm].table_from_base)
-                    @ pose_matrix(state)
-                    @ matrix
-                )
-
             rgb_name = next(
                 name for name in archive.namelist() if name.startswith(f"{camera}-rgb.")
             )
             with Image.open(BytesIO(archive.read(rgb_name))) as image:
-                rgb = np.asarray(image.convert("RGB"))
+                rgb = np.array(image.convert("RGB"))
             compact = f"{camera}-depth.u16.zlib"
             if compact in archive.namelist():
-                raw = zlib.decompressobj().decompress(
-                    archive.read(compact), width * height * 2 + 1
-                )
-                depth = np.frombuffer(raw, dtype="<u2").reshape(height, width)
+                depth = _unpack_pixels(archive.read(compact), "<u2", (height, width))
             else:
                 with Image.open(BytesIO(archive.read(f"{camera}-depth.png"))) as image:
                     depth = np.array(image)
             scale = view["depth_scale_m"]
-            if (
-                rgb.shape != (height, width, 3)
-                or depth.shape != (height, width)
-                or not 0 < scale < 1
-            ):
-                raise ValueError(f"{camera}: invalid aligned RGB-D payload")
-            intrinsics = view["intrinsics"]
-            if (
-                not np.isfinite(
-                    [intrinsics[key] for key in ("fx", "fy", "cx", "cy")]
-                ).all()
-                or min(intrinsics["fx"], intrinsics["fy"]) <= 0
-            ):
-                raise ValueError(f"{camera}: invalid intrinsics")
-            frames[camera] = CameraFrame(
-                rgb,
-                depth.astype(np.float32) * scale,
-                intrinsics,
-                matrix,
-                exposure,
-            )
-        return Observation(
-            capture["observation_id"],
-            frames,
-            {arm: pose["state"] for arm, pose in poses.items()},
-        )
+            if not 0 < scale < 1:
+                raise ValueError(f"{camera}: invalid depth scale")
+            views[camera] = {
+                "serial": view["serial"],
+                "rgb": rgb,
+                "depth_m": depth.astype(np.float32) * scale,
+                "intrinsics": view["intrinsics"],
+                "exposure_s": exposure,
+            }
+    return _calibrated_observation(
+        {"observation_id": capture["observation_id"], "views": views, "poses": poses},
+        config,
+    )
 
 
 def ground_surface(

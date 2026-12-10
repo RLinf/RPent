@@ -47,16 +47,9 @@ Matrix = Annotated[
     Field(min_length=4, max_length=4),
 ]
 
-DEFAULT_MAX_STEP_M = 0.02
-MAX_STEP_M = 0.50
-MAX_WORKSPACE_RADIUS_M = 0.20
-_DIRECT_DELTA_MAX_M = 0.20
-_WORKSPACE_RADIUS_M = 0.04
 DEFAULT_MAX_ROTATION_RAD = 0.15
 MAX_ROTATION_RAD = radians(20.0)
-_NOMINAL_JOINT_SPEED_RAD_S = 0.2
 _PATH_SAMPLE_STEP_RAD = 0.02
-_MOVE_DURATION_S = 1.0
 _POSE_TOLERANCE_M = 0.0015
 _TCP_COMPLETION_TOLERANCE_M = 0.003
 _ROTATION_TOLERANCE_RAD = 0.025
@@ -141,8 +134,6 @@ def plan_joint_home(
     start,
     home,
     *,
-    workspace_center=None,
-    workspace_radius=None,
     speed_scale=1.0,
     table_from_base=None,
     tool_offset=None,
@@ -175,10 +166,6 @@ def plan_joint_home(
     tcp = poses[:, :3]
     if not np.isfinite(poses).all():
         raise ValueError("Forward kinematics failed for the joint home path")
-    if workspace_radius is not None:
-        center = tcp[0] if workspace_center is None else workspace_center
-        if np.max(np.linalg.norm(tcp - center, axis=1)) > workspace_radius:
-            raise ValueError("Joint home path exceeds the configured workspace radius")
     clearance = {}
     if table_from_base is not None:
         table = np.asarray(table_from_base)
@@ -216,36 +203,17 @@ class Arx5Motion:
         arm: ARX5Arm,
         kinematics: Kinematics,
         *,
-        max_step_m: float = DEFAULT_MAX_STEP_M,
         min_step_m: float = 0.0,
-        workspace_radius_m: float | None = None,
-        limit_workspace: bool = True,
         max_rotation_rad: float = DEFAULT_MAX_ROTATION_RAD,
     ) -> None:
-        if not 0 < max_step_m <= MAX_STEP_M:
-            raise ValueError(f"max_step_m must be in (0, {MAX_STEP_M}]")
-        if not 0 <= min_step_m <= max_step_m:
-            raise ValueError("min_step_m must be between zero and max_step_m")
+        if not np.isfinite(min_step_m) or min_step_m < 0:
+            raise ValueError("min_step_m must be finite and nonnegative")
         self._min_step_m = min_step_m
-        self._max_step_m = max_step_m
-        if not limit_workspace and workspace_radius_m is not None:
-            raise ValueError("workspace radius requires workspace limiting")
-        if limit_workspace and workspace_radius_m is None:
-            workspace_radius_m = max(_WORKSPACE_RADIUS_M, min(max_step_m, 0.05))
-        if (
-            workspace_radius_m is not None
-            and not 0 < workspace_radius_m <= MAX_WORKSPACE_RADIUS_M
-        ):
-            raise ValueError(
-                f"workspace_radius_m must be in (0, {MAX_WORKSPACE_RADIUS_M}]"
-            )
-        self._workspace_radius_m = workspace_radius_m
         if not 0 < max_rotation_rad <= MAX_ROTATION_RAD:
             raise ValueError(f"max_rotation_rad must be in (0, {MAX_ROTATION_RAD}]")
         self._max_rotation_rad = max_rotation_rad
         self._arm = arm
         self._kinematics = kinematics
-        self._anchor: np.ndarray | None = None
         self._token = uuid4().hex
         self._blocked: str | None = None
         self.cancel_event = Event()
@@ -253,14 +221,7 @@ class Arx5Motion:
     def limits(self) -> dict[str, float]:
         return {
             "min_step_m": self._min_step_m,
-            "max_step_m": self._max_step_m,
-            **(
-                {"workspace_radius_m": self._workspace_radius_m}
-                if self._workspace_radius_m is not None
-                else {}
-            ),
             "max_rotation_rad": self._max_rotation_rad,
-            "nominal_joint_speed_rad_s": _NOMINAL_JOINT_SPEED_RAD_S,
             "joint_home_max_speed_scale": HOME_MAX_SPEED_SCALE,
             "move_path_max_waypoints": float(MAX_PATH_WAYPOINTS),
             "path_tcp_speed_m_s": _PATH_TCP_SPEED_M_S * _PATH_SPEED_MULTIPLIER,
@@ -297,8 +258,6 @@ class Arx5Motion:
             self._kinematics,
             before["joint_positions_rad"],
             home,
-            workspace_center=self._anchor,
-            workspace_radius=self._workspace_radius_m,
             speed_scale=speed_scale,
             table_from_base=table_from_base,
             tool_offset=tool_offset,
@@ -339,8 +298,6 @@ class Arx5Motion:
             return self._report("completed", False, before)
         target = np.asarray(home)
         duration = plan["duration_s"]
-        if self._workspace_radius_m is not None and self._anchor is None:
-            self._anchor = np.asarray(before["tcp_xyz_m"])
         return self._execute(
             lambda: self._arm.command_joint_position(target, duration),
             lambda state: (
@@ -354,12 +311,9 @@ class Arx5Motion:
     def move_delta(self, *, token: str, dxyz: Position) -> dict[str, Any]:
         """Translate the measured TCP while preserving its orientation."""
         delta = np.asarray(dxyz)
-        distance = float(np.linalg.norm(delta))
-        if distance <= _DIRECT_DELTA_MAX_M + 1e-9:
-            return self._move_short_delta(token, delta)
         before = self._before_command(token)
-        if distance > self._max_step_m + 1e-9:
-            return self._report("outside_motion_envelope", False, before)
+        if np.linalg.norm(delta) < self._min_step_m - 1e-9:
+            return self._report("below_minimum_translation", False, before)
         target = np.asarray(before["tcp_xyz_m"]) + delta
         return self._execute_cartesian_path(
             before, self._plan_interpolated_pose(before, target, None)
@@ -436,19 +390,16 @@ class Arx5Motion:
             return {"status": "completed", "waypoints": 0, "duration_s": 0.0}
         if distance < self._min_step_m - 1e-9 and angle <= _ROTATION_TOLERANCE_RAD:
             return {"status": "below_minimum_translation"}
-        # Leave margin for the IK residual when checking the next absolute knot.
-        # Keep the IK knots dense even when the public move limit is larger.
-        knot_step = min(self._max_step_m, _INTERPOLATED_POSE_MAX_KNOT_STEP_M)
-        steps = max(
-            1,
-            ceil(distance / (0.85 * knot_step)),
-            ceil(angle / (0.75 * self._max_rotation_rad)),
-        )
         if distance > _PATH_TCP_SPEED_M_S * _PATH_MAX_DURATION_S:
             return {
                 "status": "path_duration_limit",
                 "error": "Translation alone exceeds the trajectory time budget; choose a clearance waypoint",
             }
+        steps = max(
+            1,
+            ceil(distance / (0.85 * _INTERPOLATED_POSE_MAX_KNOT_STEP_M)),
+            ceil(angle / (0.75 * self._max_rotation_rad)),
+        )
         if steps > _INTERPOLATED_POSE_MAX_WAYPOINTS:
             return {
                 "status": "path_waypoint_limit",
@@ -465,7 +416,6 @@ class Arx5Motion:
 
     def _plan_cartesian_path(self, before, waypoints, rotations, *, interpolated=False):
         origin = np.asarray(before["tcp_xyz_m"])
-        anchor = origin if self._anchor is None else self._anchor
         times = [0.0]
         xyz_points = np.vstack((origin, waypoints))
         measured_joints = np.asarray(before["joint_positions_rad"])
@@ -480,13 +430,11 @@ class Arx5Motion:
         for target, rotation in zip(xyz_points[1:], rotations[1:], strict=True):
             if self.cancel_event.is_set():
                 return {"status": "operator_cancelled"}
-            segment = self.plan_motion(
+            segment = self._plan_segment(
                 state,
                 target,
-                rotation.as_quat(),
-                relative=False,
+                rotation,
                 allow_short_translation=interpolated,
-                workspace_anchor=anchor,
             )
             if segment["status"] != "prepared":
                 return {"status": segment["status"], "failed_segment": len(times)}
@@ -497,6 +445,8 @@ class Arx5Motion:
                 / _PATH_TCP_SPEED_M_S,
                 np.max(np.abs(goal - joint_points[-1])) / _PATH_JOINT_SPEED_RAD_S,
             )
+            if times[-1] + duration > _PATH_MAX_DURATION_S:
+                return {"status": "path_duration_limit"}
             times.append(times[-1] + duration)
             joint_points.append(goal)
             pose = self._kinematics.fk_xyzrpy(goal)
@@ -537,11 +487,6 @@ class Arx5Motion:
                 ).magnitude()
             )
             > _ROTATION_TOLERANCE_RAD
-            or (
-                self._workspace_radius_m is not None
-                and np.max(np.linalg.norm(tcp[:, :3] - anchor, axis=1))
-                > self._workspace_radius_m + 1e-9
-            )
         ):
             return {"status": "interpolated_path_rejected"}
 
@@ -591,8 +536,6 @@ class Arx5Motion:
             > 0.004
         ):
             return self._report("start_changed_after_path_check", False, fresh)
-        if self._workspace_radius_m is not None and self._anchor is None:
-            self._anchor = np.asarray(before["tcp_xyz_m"])
         duration = plan["duration_s"]
         return self._execute(
             lambda: self._stream_path(plan),
@@ -669,60 +612,19 @@ class Arx5Motion:
             raise RuntimeError("ARX5 is moving; wait for stationary feedback")
         return before
 
-    def _move_short_delta(self, token: str, delta: np.ndarray) -> dict[str, Any]:
-        before = self._before_command(token)
-        plan = self.plan_motion(before, delta, None, relative=True)
-        if plan["status"] != "prepared":
-            return self._report(plan["status"], False, before)
-        planned = plan["goal_joints"]
-        goal_xyz = plan["goal_xyz"]
-        goal_rotation = plan["goal_rotation"]
-        duration = plan["duration_s"]
-        return self._execute(
-            lambda: self._arm.command_joint_position(planned, duration),
-            lambda state: _pose_matches(
-                state,
-                goal_xyz,
-                goal_rotation,
-                position_tolerance_m=_TCP_COMPLETION_TOLERANCE_M,
-            ),
-            duration_s=duration,
-            settle_window_s=_TCP_SETTLE_WINDOW_S,
-        )
-
-    def plan_motion(
-        self,
-        before,
-        xyz,
-        quaternion,
-        *,
-        relative,
-        allow_short_translation=False,
-        workspace_anchor=None,
+    def _plan_segment(
+        self, before, goal_xyz, goal_rotation, *, allow_short_translation
     ):
         """Plan from a measured snapshot without changing controller state."""
         if not _stationary(before):
             return {"status": "arm_moving"}
         current_xyz = np.asarray(before["tcp_xyz_m"])
         current_rotation = Rotation.from_quat(before["tcp_quaternion_xyzw"])
-        goal_xyz = current_xyz + xyz if relative else xyz
-        goal_rotation = (
-            current_rotation if quaternion is None else Rotation.from_quat(quaternion)
-        )
         distance = float(np.linalg.norm(goal_xyz - current_xyz))
         if not allow_short_translation and distance < self._min_step_m - 1e-9:
             return {"status": "below_minimum_translation"}
-        radius = self._workspace_radius_m
-        anchor = self._anchor if workspace_anchor is None else workspace_anchor
-        if anchor is None:
-            anchor = current_xyz
-        if (
-            distance > self._max_step_m + 1e-9
-            or (goal_rotation * current_rotation.inv()).magnitude()
-            > self._max_rotation_rad + 1e-9
-        ):
-            return {"status": "outside_motion_envelope"}
-        if radius is not None and np.linalg.norm(goal_xyz - anchor) > radius + 1e-9:
+        angle = (goal_rotation * current_rotation.inv()).magnitude()
+        if angle > self._max_rotation_rad + 1e-9:
             return {"status": "outside_motion_envelope"}
 
         joints = np.asarray(before["joint_positions_rad"])
@@ -768,24 +670,7 @@ class Arx5Motion:
             > _ROTATION_TOLERANCE_RAD
         ):
             return {"status": "ik_rejected"}
-        if (
-            radius is not None
-            and np.max(np.linalg.norm(path[:, :3] - anchor, axis=1)) > radius + 1e-9
-        ):
-            return {"status": "outside_motion_envelope"}
-        duration = max(
-            _MOVE_DURATION_S,
-            _MOVE_DURATION_S * distance / DEFAULT_MAX_STEP_M,
-            joint_travel / _NOMINAL_JOINT_SPEED_RAD_S,
-        )
-        return {
-            "status": "prepared",
-            "start_joints": joints,
-            "goal_joints": planned,
-            "goal_xyz": goal_xyz,
-            "goal_rotation": goal_rotation,
-            "duration_s": duration,
-        }
+        return {"status": "prepared", "goal_joints": planned}
 
     def _check_cancel(self) -> None:
         if self.cancel_event.is_set():

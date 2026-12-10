@@ -17,7 +17,8 @@
 from __future__ import annotations
 
 import argparse
-from functools import wraps
+from contextlib import ExitStack, closing
+from functools import partial, wraps
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
@@ -27,6 +28,8 @@ from rpent.utils.rpc.main_thread_serve import MainThreadServeMixin
 from rpent.utils.rpc.rpc_facade import RpcFacade
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from rlinf.robotics.parts.arms.arx5 import ARX5Arm
 
     from robots.arx5.motion import Arx5Motion
@@ -42,6 +45,7 @@ class Arx5StatusFacade(MainThreadServeMixin, RpcFacade):
         *,
         motion: Arx5Motion | None = None,
         allow_joint_home: bool = False,
+        get_observation: Callable[..., dict] | None = None,
     ) -> None:
         super().__init__()
         self._motion = motion
@@ -62,6 +66,9 @@ class Arx5StatusFacade(MainThreadServeMixin, RpcFacade):
         self._rpc.update(
             {"env.get_env_meta": self.get_env_meta, "env.observe": self.observe}
         )
+
+        if get_observation is not None:
+            self._rpc["env.get_observation"] = get_observation
 
         if motion is not None:
             self._rpc.update(
@@ -171,22 +178,6 @@ def main(argv: list[str] | None = None) -> None:
         help="Enable operator joint-space reset commands.",
     )
     parser.add_argument(
-        "--max-step-m",
-        type=float,
-        help="Maximum TCP translation per command when motion is enabled.",
-    )
-    workspace = parser.add_mutually_exclusive_group()
-    workspace.add_argument(
-        "--workspace-radius-m",
-        type=float,
-        help="Radius around the session anchor for checked TCP paths.",
-    )
-    workspace.add_argument(
-        "--no-workspace-radius",
-        action="store_true",
-        help="Disable the session anchor radius while preserving per-command limits.",
-    )
-    parser.add_argument(
         "--min-step-m", type=float, help="Minimum translation for this motion session."
     )
     parser.add_argument(
@@ -194,7 +185,14 @@ def main(argv: list[str] | None = None) -> None:
         type=float,
         help="Maximum TCP rotation per command in degrees.",
     )
+    parser.add_argument(
+        "--station-config",
+        type=Path,
+        help="Serve station observations on the right arm endpoint.",
+    )
     args = parser.parse_args(argv)
+    if args.station_config and args.arm != "right":
+        parser.error("--station-config belongs on the right arm service")
     if args.enable_joint_home and not args.enable_motion:
         parser.error("--enable-joint-home requires --enable-motion")
     if not 0 <= args.port <= 65535:
@@ -204,26 +202,15 @@ def main(argv: list[str] | None = None) -> None:
         from robots.arx5.motion import (
             DEFAULT_MAX_ROTATION_RAD,
             MAX_ROTATION_RAD,
-            MAX_STEP_M,
-            MAX_WORKSPACE_RADIUS_M,
             Arx5Motion,
             make_kinematics,
         )
 
-        max_step = 0.50 if args.max_step_m is None else args.max_step_m
-        if not 0 < max_step <= MAX_STEP_M:
-            parser.error(f"--max-step-m must be in (0, {MAX_STEP_M}]")
-        if (
-            args.workspace_radius_m is not None
-            and not 0 < args.workspace_radius_m <= MAX_WORKSPACE_RADIUS_M
-        ):
-            parser.error(
-                f"--workspace-radius-m must be in (0, {MAX_WORKSPACE_RADIUS_M}]"
-            )
         min_step = 0.002 if args.min_step_m is None else args.min_step_m
-        if not 0 <= min_step <= max_step:
-            parser.error("--min-step-m must be between zero and --max-step-m")
-        from math import degrees, radians
+        from math import degrees, isfinite, radians
+
+        if not isfinite(min_step) or min_step < 0:
+            parser.error("--min-step-m must be finite and nonnegative")
 
         max_rotation = (
             DEFAULT_MAX_ROTATION_RAD
@@ -235,36 +222,50 @@ def main(argv: list[str] | None = None) -> None:
                 f"--max-rotation-deg must be in (0, {degrees(MAX_ROTATION_RAD):g}]"
             )
         kinematics = make_kinematics(args.arm_type)
-    elif args.no_workspace_radius or any(
-        v is not None
-        for v in (
-            args.min_step_m,
-            args.max_step_m,
-            args.workspace_radius_m,
-            args.max_rotation_deg,
-        )
-    ):
+    elif args.min_step_m is not None or args.max_rotation_deg is not None:
         parser.error("Motion bounds require --enable-motion")
 
-    with open_arm(
-        can_port=args.can_port, arm_type=args.arm_type, lock_dir=args.lock_dir
-    ) as arm:
+    with ExitStack() as resources:
+        if args.station_config:
+            from robots.arx5.cameras import capture_observation, open_cameras
+            from robots.arx5.env_client import Arx5EnvClient
+            from robots.arx5.observation import ArxConfig
+
+            station = ArxConfig.load(args.station_config)
+            cameras = resources.enter_context(open_cameras(station))
+            left = resources.enter_context(
+                closing(Arx5EnvClient("left", station.arms["left"]))
+            )
+        arm = resources.enter_context(
+            open_arm(
+                can_port=args.can_port, arm_type=args.arm_type, lock_dir=args.lock_dir
+            )
+        )
         motion = (
             Arx5Motion(
                 arm,
                 kinematics,
-                max_step_m=max_step,
                 min_step_m=min_step,
-                workspace_radius_m=args.workspace_radius_m,
-                limit_workspace=not args.no_workspace_radius,
                 max_rotation_rad=max_rotation,
             )
             if args.enable_motion
             else None
         )
-        Arx5StatusFacade(
-            arm, args.arm, motion=motion, allow_joint_home=args.enable_joint_home
-        ).serve(transport="http", host="127.0.0.1", port=args.port)
+        observation = None
+        if args.station_config:
+
+            def station_poses() -> dict:
+                return {"left": left.observe(), "right": facade.observe()}
+
+            observation = partial(capture_observation, cameras, station_poses)
+        facade = Arx5StatusFacade(
+            arm,
+            args.arm,
+            motion=motion,
+            allow_joint_home=args.enable_joint_home,
+            get_observation=observation,
+        )
+        facade.serve(transport="http", host="127.0.0.1", port=args.port)
 
 
 if __name__ == "__main__":
