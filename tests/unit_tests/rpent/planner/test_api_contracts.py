@@ -34,6 +34,7 @@ import pytest
 from pydantic_ai import (
     BinaryContent,
     ModelRequest,
+    SystemPromptPart,
     TextPart,
     ToolReturnPart,
     UserPromptPart,
@@ -958,6 +959,101 @@ def test_compaction_falls_back_to_sliding_window_when_summary_fails(tmp_path):
     assert summary_attempts >= 1
     assert any(after < before for before, after in zip(lengths, lengths[1:]))
     assert "was dropped by" in repr(requests[-1])
+    assert repr(requests[-1]).count("[History before this point") == 1
+    first_request = requests[-1][0]
+    assert isinstance(first_request, ModelRequest)
+    assert [type(part) for part in first_request.parts[:2]] == [
+        SystemPromptPart,
+        SystemPromptPart,
+    ]
+    assert [part.content for part in first_request.parts[:2]] == [
+        API_PLANNER_INSTRUCTIONS,
+        ROBOT_PROMPT,
+    ]
+    all_sys = [
+        part.content
+        for msg in requests[-1]
+        if isinstance(msg, ModelRequest)
+        for part in msg.parts
+        if isinstance(part, SystemPromptPart)
+    ]
+    assert all_sys == [API_PLANNER_INSTRUCTIONS, ROBOT_PROMPT]
+    final_users = [
+        part.content
+        for msg in requests[-1]
+        if isinstance(msg, ModelRequest)
+        for part in msg.parts
+        if isinstance(part, UserPromptPart)
+    ]
+    assert render_environment_context() in final_users
+    assert "Do the task." in final_users
+
+
+def test_compaction_fallback_after_summary_preserves_system_prompts(tmp_path):
+    from pydantic_ai.exceptions import ModelAPIError
+
+    requests = []
+    summary_attempts = 0
+
+    async def stream(messages, info):
+        nonlocal summary_attempts
+        if not info.function_tools and not info.output_tools:
+            summary_attempts += 1
+            if summary_attempts == 1:
+                yield "## Intent\nDo the task.\n\n## Current state\nObserved scene."
+                return
+            raise ModelAPIError(model_name="test", message="summarizer unavailable")
+        requests.append(copy.deepcopy(messages))
+        if len(requests) < 20:
+            yield f"Step {len(requests)} reasoning: " + ("detail " * 600)
+            yield tool("observe", index=1)
+        else:
+            yield finish()
+
+    result, _, _ = solve(
+        tmp_path,
+        metered_model(stream),
+        max_turns=30,
+        context_window=12000,
+    )
+    assert result.error is None
+    assert result.finish_result == {"_finish": True, **FINISH_ARGS}
+    assert summary_attempts >= 2
+    assert "was dropped by" in repr(requests[-1])
+    assert "was summarized by" not in repr(requests[-1])
+    assert repr(requests[-1]).count("[History before this point") == 1
+    first_request = requests[-1][0]
+    assert isinstance(first_request, ModelRequest)
+    assert [type(part) for part in first_request.parts[:3]] == [
+        SystemPromptPart,
+        SystemPromptPart,
+        SystemPromptPart,
+    ]
+    assert [part.content for part in first_request.parts[:2]] == [
+        API_PLANNER_INSTRUCTIONS,
+        ROBOT_PROMPT,
+    ]
+    assert first_request.parts[2].content.startswith(
+        "Summary of previous conversation:"
+    )
+    assert "Observed scene." in first_request.parts[2].content
+    all_sys = [
+        part.content
+        for msg in requests[-1]
+        if isinstance(msg, ModelRequest)
+        for part in msg.parts
+        if isinstance(part, SystemPromptPart)
+    ]
+    assert all_sys == [part.content for part in first_request.parts[:3]]
+    final_users = [
+        part.content
+        for msg in requests[-1]
+        if isinstance(msg, ModelRequest)
+        for part in msg.parts
+        if isinstance(part, UserPromptPart)
+    ]
+    assert render_environment_context() in final_users
+    assert "Do the task." in final_users
 
 
 def test_multi_run_compaction_does_not_summarize_after_budget_exhausted(

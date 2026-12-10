@@ -361,38 +361,62 @@ def _read_file_key(call: ToolCallPart) -> str | None:
     return str(path) if path else None
 
 
+def _dedupe_leading_system_prompts(
+    messages: list[ModelMessage],
+) -> list[ModelMessage]:
+    """Strip duplicates of leading system prompts from later request messages."""
+    if len(messages) <= 1 or not isinstance(messages[0], ModelRequest):
+        return messages
+    leading = {
+        part.content for part in messages[0].parts if isinstance(part, SystemPromptPart)
+    }
+    if not leading:
+        return messages
+    cleaned = [messages[0]]
+    for msg in messages[1:]:
+        if isinstance(msg, ModelRequest) and any(
+            isinstance(part, SystemPromptPart) and part.content in leading
+            for part in msg.parts
+        ):
+            parts = [
+                part
+                for part in msg.parts
+                if not (isinstance(part, SystemPromptPart) and part.content in leading)
+            ]
+            if parts:
+                cleaned.append(replace(msg, parts=parts))
+        else:
+            cleaned.append(msg)
+    return cleaned
+
+
 class _SummarizingCompaction(SummarizingCompaction):
     """Avoid repeating leading system prompts already copied into the summary."""
 
     async def compact(
         self, messages: list[ModelMessage], ctx: RunContext
     ) -> list[ModelMessage]:
+        return _dedupe_leading_system_prompts(await super().compact(messages, ctx))
+
+
+class _SlidingWindowCompaction(SlidingWindowCompaction):
+    """Keep leading system prompts ahead of the receipt on fallback."""
+
+    async def compact(
+        self, messages: list[ModelMessage], ctx: RunContext
+    ) -> list[ModelMessage]:
+        leading_system: list[SystemPromptPart] = []
+        if messages and isinstance(messages[0], ModelRequest):
+            for part in messages[0].parts:
+                if not isinstance(part, SystemPromptPart):
+                    break
+                leading_system.append(part)
         result = await super().compact(messages, ctx)
-        if len(result) <= 1 or not isinstance(result[0], ModelRequest):
+        if not leading_system or result == messages:
             return result
-        leading = {
-            part.content
-            for part in result[0].parts
-            if isinstance(part, SystemPromptPart)
-        }
-        cleaned = [result[0]]
-        for msg in result[1:]:
-            if isinstance(msg, ModelRequest) and any(
-                isinstance(part, SystemPromptPart) and part.content in leading
-                for part in msg.parts
-            ):
-                parts = [
-                    part
-                    for part in msg.parts
-                    if not (
-                        isinstance(part, SystemPromptPart) and part.content in leading
-                    )
-                ]
-                if parts:
-                    cleaned.append(replace(msg, parts=parts))
-            else:
-                cleaned.append(msg)
-        return cleaned
+        return _dedupe_leading_system_prompts(
+            [ModelRequest(parts=list(leading_system)), *result]
+        )
 
 
 def _build_compaction(
@@ -452,7 +476,7 @@ def _build_compaction(
                         event_stream_handler=drain_summary_events,
                         tokenizer=_estimate_tokens,
                     ),
-                    SlidingWindowCompaction(
+                    _SlidingWindowCompaction(
                         max_messages=1,
                         keep_messages=16,
                         keep_tokens=keep_tokens,
