@@ -19,6 +19,7 @@ import binascii
 import threading
 from typing import Any
 
+import numpy as np
 import pytest
 
 from components.models.sam3.server import Sam3Facade, Sam3Result
@@ -173,3 +174,80 @@ def test_sam3_select_top_rejects_empty_tensor_candidates() -> None:
         masks=torch.zeros(0, 8, 8), scores=torch.zeros(0), boxes=None, min_score=0.2
     )
     assert not result.found
+
+
+class _TrackingTensor:
+    """Minimal tensor double that records every host copy."""
+
+    def __init__(self, data: np.ndarray, copied_shapes: list[tuple[int, ...]]) -> None:
+        self._data = data
+        self._copied_shapes = copied_shapes
+
+    @property
+    def ndim(self) -> int:
+        return self._data.ndim
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        return self._data.shape
+
+    def detach(self) -> _TrackingTensor:
+        return self
+
+    def __getitem__(self, key: Any) -> _TrackingTensor:
+        return _TrackingTensor(self._data[key], self._copied_shapes)
+
+    def float(self) -> _TrackingTensor:
+        return _TrackingTensor(self._data.astype(np.float32), self._copied_shapes)
+
+    def __gt__(self, other: Any) -> _TrackingTensor:
+        return _TrackingTensor(self._data > other, self._copied_shapes)
+
+    def cpu(self) -> _TrackingTensor:
+        self._copied_shapes.append(self._data.shape)
+        return self
+
+    def numpy(self) -> np.ndarray:
+        return self._data
+
+
+def test_sam3_select_top_copies_only_the_chosen_mask_to_host() -> None:
+    rng = np.random.default_rng(0)
+    raw_masks = rng.standard_normal((5, 1, 8, 8)).astype(np.float32)
+    scores = np.array([0.1, 0.7, 0.3, 0.9, 0.2], dtype=np.float32)
+    boxes = np.arange(20, dtype=np.float32).reshape(5, 4)
+    copied_shapes: list[tuple[int, ...]] = []
+
+    selected = Sam3Facade._select_top(
+        masks=_TrackingTensor(raw_masks, copied_shapes),
+        scores=scores,
+        boxes=boxes,
+        min_score=0.2,
+    )
+    from_arrays = Sam3Facade._select_top(
+        masks=raw_masks, scores=scores, boxes=boxes, min_score=0.2
+    )
+
+    assert selected.found
+    assert selected.to_dict() == from_arrays.to_dict()
+    assert copied_shapes == [(8, 8)]
+
+    copied_shapes.clear()
+    below = Sam3Facade._select_top(
+        masks=_TrackingTensor(raw_masks, copied_shapes),
+        scores=scores,
+        boxes=boxes,
+        min_score=0.95,
+    )
+    assert not below.found
+    assert copied_shapes == []
+
+    copied_shapes.clear()
+    empty = Sam3Facade._select_top(
+        masks=_TrackingTensor(np.zeros((0, 8, 8), dtype=np.float32), copied_shapes),
+        scores=np.zeros((0,), dtype=np.float32),
+        boxes=None,
+        min_score=0.2,
+    )
+    assert not empty.found
+    assert copied_shapes == []
