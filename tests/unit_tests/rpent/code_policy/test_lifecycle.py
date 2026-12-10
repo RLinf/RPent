@@ -111,7 +111,11 @@ def test_default_code_prompt_and_dispatch_without_model(tmp_path, monkeypatch):
 
     robot.add_tools((native_status, dock_status, use_model))
     args = Namespace(
-        policy_mode="code", code_timeout_s=10, code_max_calls=4, no_images=False
+        policy_mode="code",
+        code_timeout_s=10,
+        code_max_calls=4,
+        no_images=False,
+        stateless=False,
     )
     bundle = PromptBundle(
         system=lambda _: "Use direct tools.", user=lambda _: "Observe."
