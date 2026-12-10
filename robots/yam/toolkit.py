@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 import numpy as np
 from pydantic import Field
 
-from robots.yam import tools
+from robots.yam import tasks, tools
 from robots.yam.contracts import MODEL_SPEC, YAM_CAMERA_NAMES
 from robots.yam.primitives import YamPrimitives
 from robots.yam.projection import world_from_depth as _world_from_depth_cv
@@ -106,6 +106,11 @@ class YamToolkit(Toolkit):
             ),
             **runtime_kwargs,
         )
+        self._operator_config_path = operator_config_path
+        self._keyboard_fd = None
+        self._demo_episode = None
+        self._demo_result = None
+        self._right_releases = 0
         self._register_yam_tools()
         self.get_env_state(
             command={"action": "observe"},
@@ -145,9 +150,90 @@ class YamToolkit(Toolkit):
             self.pi05_act,
         ):
             self.add_tool(definition)
+        task_id = self._primitives.env.server_meta["task_id"]
+        if task_id == tasks.SORT_BLOCKS:
+            self.add_tool(self.verify_sorted_blocks)
+        if task_id == tasks.TYPE_LENTO:
+            self.add_tool(self.keyboard_feedback)
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
         self.add_tool(self._finish, replace=True)
+
+    def _sync_demo_episode(self, episode_id: str | None) -> None:
+        if self._demo_episode != episode_id:
+            self._close_keyboard()
+            self._demo_episode = episode_id
+            self._demo_result = None
+            self._right_releases = 0
+
+    def _close_keyboard(self) -> None:
+        import os
+
+        if self._keyboard_fd is not None:
+            os.close(self._keyboard_fd)
+            self._keyboard_fd = None
+
+    @tool
+    def verify_sorted_blocks(self) -> ToolResult:
+        """Capture one final wrist view after the three releases and return the visual verdict."""
+        status = self.status().data
+        self._sync_demo_episode(status.get("episode_id"))
+        if self._demo_result is not None:
+            return ToolResult(data={"demo_result": self._demo_result})
+        if not status.get("episode_id") or self._right_releases < 3:
+            raise ValueError("three completed right-arm releases are required")
+        if not self._observation_gateway:
+            raise ValueError("final wrist inspection requires --ruainfer-url")
+        self.get_env_state(
+            command={"action": "final_sort_view"}, result={}, elapsed_s=0.0
+        )
+        if self._demo_episode != status["episode_id"]:
+            raise ValueError("episode changed during final observation")
+        step = self._state.latest_record().step_idx
+        self._demo_result = {"outcome": "unknown", "step": step}
+        observed = self.inspect_wrist("pink block", tasks.SORT_QUESTION, step).data
+        self._demo_result = {
+            **tasks.sort_verdict(observed["observation"]),
+            "step": step,
+            "sha256": observed["sha256"],
+            "answer": observed["observation"],
+        }
+        return ToolResult(data={"demo_result": self._demo_result})
+
+    @tool
+    def keyboard_feedback(self, phase: Literal["begin", "finish"]) -> ToolResult:
+        """Begin or finish recording a single LENTO attempt on the dedicated local keyboard."""
+        import os
+
+        from robots.yam.runtime_config import load_mapping
+
+        status = self.status().data
+        self._sync_demo_episode(status.get("episode_id"))
+        if not status.get("episode_id"):
+            raise ValueError("a live episode is required")
+        if self._demo_result is not None:
+            return ToolResult(data={"demo_result": self._demo_result})
+        if phase == "begin":
+            if self._keyboard_fd is None:
+                path = load_mapping(self._operator_config_path).get(
+                    "demo_keyboard_device"
+                )
+                if not path:
+                    raise ValueError(
+                        "set demo_keyboard_device to the dedicated keyboard before the run"
+                    )
+                self._keyboard_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            return ToolResult(data={"demo_result": {"outcome": "listening"}})
+        if self._keyboard_fd is None:
+            raise ValueError("begin keyboard feedback before pressing L")
+        self._demo_result = {"outcome": "unknown"}
+        try:
+            self._demo_result = tasks.lento_verdict(
+                tasks.read_lento_events(self._keyboard_fd)
+            )
+        finally:
+            self._close_keyboard()
+        return ToolResult(data={"demo_result": self._demo_result})
 
     @tool(readonly=True)
     def inspect_wrist(self, target: str, question: str, step: int) -> ToolResult:
@@ -396,6 +482,7 @@ class YamToolkit(Toolkit):
     ) -> ToolResult:
         observation, status = self._capture_full_observation()
         self._latest_status = status
+        self._sync_demo_episode(status.get("episode_id"))
         if result.get("awaiting_operator") or result.get("operator_input_required"):
             self._operator_waiting_episode = status.get("episode_id")
         record = tools.dump_observation(
@@ -405,6 +492,8 @@ class YamToolkit(Toolkit):
             log={"command": command, "result": result, "elapsed_s": elapsed_s},
         )
         captured = tools.view_env_state(record.step_idx, state=self._state)
+        if "demo_result" in result:
+            captured.data["demo_result"] = result["demo_result"]
         if result.get("error") or result.get("status") in {"pending", "retry"}:
             captured.data.update(result)
         if result.get("operator_input_required"):
@@ -517,7 +606,16 @@ class YamToolkit(Toolkit):
         steps: Annotated[int, Field(ge=1, json_schema_extra={"default": 10})] = 10,
     ) -> ToolResult:
         """Open one YAM gripper to 1.0."""
-        return self._step("release", arm=arm, val=val, steps=steps)
+        result = self._step("release", arm=arm, val=val, steps=steps)
+        if (
+            self._primitives.env.server_meta["task_id"] == tasks.SORT_BLOCKS
+            and arm == "right"
+            and val == 1.0
+            and result.data.get("success") is True
+        ):
+            self._sync_demo_episode(result.data["episode_status"]["episode_id"])
+            self._right_releases += 1
+        return result
 
     @tool(requires_action_model=True)
     def pi05_act(
@@ -542,6 +640,7 @@ class YamToolkit(Toolkit):
 
     def close(self) -> None:
         super().close()
+        self._close_keyboard()
         stop_error = None
         try:
             self._primitives.env.request_stop()
