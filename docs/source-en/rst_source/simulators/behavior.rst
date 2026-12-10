@@ -135,44 +135,7 @@ The dataset download can prompt for license acceptance.
 Run a Task
 ----------
 
-Generate a single-environment YAML for public radio instance 303. The script checks that its cached scene file exists.
-
-.. code-block:: bash
-
-   "$BEHAVIOR_PY" - <<'PY'
-   from os import environ
-   from pathlib import Path
-
-   from omegaconf import OmegaConf
-
-   work = Path(environ["RPENT_BEHAVIOR_WORK"])
-   preset = work / "RLinf/examples/embodiment/config/env/behavior_r1pro.yaml"
-   cfg = OmegaConf.load(preset)
-   cfg.total_num_envs = 1
-   cfg.is_eval = True
-   cfg.env_type = "behavior2026"
-   cfg.max_episode_steps = 3224
-   cfg.max_steps_per_rollout_epoch = 3232
-   cfg.omni_config.env.physics_frequency = 60
-   cfg.video_cfg.video_base_dir = str(work / "video")
-   scene = "house_double_floor_lower"
-   task = "turning_on_radio"
-   instance_id = 303
-   cfg.omni_config.task.activity_name = task
-   cfg.omni_config.scene.scene_model = scene
-   cfg.omni_config.scene.scene_instance = f"{scene}_task_{task}_0_0_template"
-   instances = (
-       Path(environ["OMNIGIBSON_DATA_PATH"])
-       / f"2026-challenge-task-instances/scene_test/public/{scene}/json"
-       / f"{scene}_task_{task}_instances"
-   )
-   instance = instances / f"{scene}_task_{task}_0_{instance_id}_template-tro_state.json"
-   if not instance.is_file():
-       raise FileNotFoundError(instance)
-   cfg.omni_config.task.activity_instance_dir = str(instances)
-   cfg.omni_config.task.activity_instance_id = instance_id
-   OmegaConf.save(cfg, work / f"{task}.yaml")
-   PY
+The bundled radio configuration selects public instance 303.
 
 Set the API credentials for an image-capable model as described in :doc:`../guides/configure_planner`. Replace the example model with one available to your provider and check access before launching on GPU 0.
 
@@ -183,18 +146,25 @@ Set the API credentials for an image-capable model as described in :doc:`../guid
 
    CUDA_VISIBLE_DEVICES=0 .venv-behavior/bin/rpent --robot behavior --planner api \
      --model "$RPENT_BEHAVIOR_PLANNER_MODEL" \
-     --env-config "$RPENT_BEHAVIOR_WORK/turning_on_radio.yaml" --instance-id 303 \
+     --env-config robots/behavior/config/turning_on_radio.yaml \
      --sim-python "$BEHAVIOR_PY" --am-backend pi05 --am-python "$BEHAVIOR_PY" \
      --am-checkpoint "$MODEL_DIR" --disable-move-to \
      --pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos" \
      --max-turns 768 --record-trajectory --output-dir "$RPENT_BEHAVIOR_WORK/radio303"
 
+View Results
+------------
+
+Open ``$RPENT_BEHAVIOR_WORK/radio303/result.json``. A planner call to ``finish`` ends planning. Only native ``success: true`` confirms the task goal. Reaching the simulator's step limit sets ``truncated: true``. If RPent exits before the simulator reports an outcome, ``success`` is ``null``.
+
+In the same directory, ``states.json`` and the saved RGB views show what the robot did. A positive ``executed_actions`` in a ``vla_act`` result confirms that the simulator executed actions. With ``--record-trajectory``, supported planners (``api``, ``claude_code`` and ``codex``) also write task and planner/tool records under ``trajectories/<task_id>/``. The YAML's ``video_cfg.video_base_dir`` selects the destination when using RLinf's video recorder. The direct RPent run above saves camera frames.
+
 Common options
-~~~~~~~~~~~~~~
+--------------
 
 * ``--max-turns 768`` budgets 768 planner tool calls across the task. The simulator counts executed actions separately against ``max_episode_steps``.
 * ``--disable-move-to`` hides TCP motion for this Pi0.5 example. For ``move_to`` or explicit grasp-candidate queries, install cuRobo in the simulator environment (see below). Use ``--enable-navigate-to`` to offer the planner base waypoints.
-* In Dashboard mode, point ``--env-config-dir`` to the directory containing the generated task YAMLs. Enter ``/rpent-task radio 303`` to select the example. For shared options see :doc:`../guides/cli`.
+* In Dashboard mode, use ``--env-config-dir robots/behavior/config`` to select the example directory. Enter ``/rpent-task radio 303`` to select the example. For shared options see :doc:`../guides/cli`.
 
 .. dropdown:: Enable inverse kinematics for motion and grasp queries
 
@@ -207,28 +177,22 @@ Common options
 
 .. dropdown:: Switch to popcorn or trash
 
-   Set ``task`` to ``make_microwave_popcorn`` or ``picking_up_trash``. Find public instance IDs in filenames under the ``instances`` directory constructed in the script. Use a matching ``scene`` and ``instance_id``.
+   Copy the radio YAML and name it after the target activity. Update the activity name in ``activity_name``, ``scene_instance``, and ``activity_instance_dir``. All three examples use ``house_double_floor_lower``. Choose an ID from the public filenames in the instance directory and set ``activity_instance_id``.
+
    The `challenge evaluator <https://github.com/StanfordVL/BEHAVIOR-1K/blob/v3.9.4/OmniGibson/omnigibson/eval/evaluator.py>`_ sets the step limit to ``int(1.5 * length)``, using the task's mean demonstration length from ``$OMNIGIBSON_DATA_PATH/2026-challenge-task-instances/metadata/task.jsonl``.
-   Set ``max_episode_steps`` to that limit and round it up to the next multiple of 32 for ``max_steps_per_rollout_epoch`` (32 actions per checkpoint prediction). Generate the YAML again, then update ``--env-config``, ``--instance-id`` and ``--output-dir`` together.
+   Set ``max_episode_steps`` to that limit and round it up to the next multiple of 32 for ``max_steps_per_rollout_epoch`` (32 actions per checkpoint prediction). Pass the new file to ``--env-config`` and use a separate ``--output-dir``.
 
 .. dropdown:: Resume in a new terminal
 
-   From the RPent checkout, restore ``RPENT_BEHAVIOR_WORK``, ``RPENT_RLINF_ROOT``, ``BEHAVIOR_PY``, the four ``OMNIGIBSON_*`` paths, ``OMNI_KIT_ACCEPT_EULA``, ``MODEL_DIR`` and the planner settings using the assignments above. Reuse the downloaded assets and generated YAML.
+   From the RPent checkout, restore ``RPENT_BEHAVIOR_WORK``, ``RPENT_RLINF_ROOT``, ``BEHAVIOR_PY``, the four ``OMNIGIBSON_*`` paths, ``OMNI_KIT_ACCEPT_EULA``, ``MODEL_DIR`` and the planner settings using the assignments above. Reuse the downloaded assets.
 
 Task Memory
 -----------
 
 In tool mode the planner can list and read notes from ``memory/behavior/`` when available. To use your own directory, pass ``--memory-profile local --memory-dir PATH``. Code mode runs without task memory.
 
-View Results
-------------
-
-Open ``$RPENT_BEHAVIOR_WORK/radio303/result.json``. A planner call to ``finish`` ends planning. Only native ``success: true`` confirms the task goal. Reaching the simulator's step limit sets ``truncated: true``. If RPent exits before the simulator reports an outcome, ``success`` is ``null``.
-
-In the same directory, ``states.json`` and the saved RGB views show what the robot did. A positive ``executed_actions`` in a ``vla_act`` result confirms that the simulator executed actions. With ``--record-trajectory``, supported planners (``api``, ``claude_code`` and ``codex``) also write task and planner/tool records under ``trajectories/<task_id>/``. The YAML's ``video_cfg.video_base_dir`` selects the destination when using RLinf's video recorder. The direct RPent run above saves camera frames.
-
 Troubleshooting
 ---------------
 
-* A missing scene file at YAML generation time means the selected task, scene or ID does not match a downloaded public instance. Compare the printed path with the available filenames.
+* If a cached instance is missing, check ``OMNIGIBSON_DATA_PATH`` and the YAML's ``activity_instance_dir``. Verify that the directory contains the public file for the task and instance ID.
 * For a startup or inference failure, use ``run.log`` for the planner, ``env_server.log`` for simulator imports and assets, and ``vla_server.log`` for the checkpoint and its normalization statistics.
