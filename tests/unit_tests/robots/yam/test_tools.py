@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from robots.yam.wrist_observation import inspect_wrist
+from robots.yam.tools import inspect_wrist
 
 
 @pytest.mark.parametrize("inside", [True, False])

@@ -152,14 +152,13 @@ class YamToolkit(Toolkit):
     @tool(readonly=True)
     def inspect_wrist(self, target: str, question: str, step: int) -> ToolResult:
         """Inspect the recorded right wrist image at a specific step without moving."""
-        from robots.yam.wrist_observation import inspect_wrist
         from rpent.inference import InferenceConfig, build_inference_context
 
         png = self._state.load_bytes("right_rgb.png", step=step)
         with build_inference_context(
             InferenceConfig(ruainfer_url=self._observation_gateway)
         ) as ctx:
-            result = inspect_wrist(png, target, question, ctx)
+            result = tools.inspect_wrist(png, target, question, ctx)
         mask = result.pop("mask")
         return ToolResult(
             data={
