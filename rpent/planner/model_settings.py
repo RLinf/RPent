@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from pydantic_ai import ModelSettings
@@ -40,6 +40,7 @@ class ModelRequestOverrides:
     seed: int | None = None
     extra_body: dict[str, Any] | None = None
     omit_reasoning_effort: bool = False
+    tool_choice: Literal["auto"] | None = None
 
     def __post_init__(self) -> None:
         if self.parallel_tool_calls is not None and not isinstance(
@@ -62,11 +63,14 @@ class ModelRequestOverrides:
             raise ValueError("extra_body must be a JSON object (dict)")
         if self.extra_body is not None and "tool_choice" in self.extra_body:
             raise ValueError(
-                "extra_body must not set 'tool_choice'; the API planner controls "
-                "tool selection"
+                "extra_body must not set 'tool_choice'; use top-level 'tool_choice' instead"
             )
         if not isinstance(self.omit_reasoning_effort, bool):
             raise ValueError("omit_reasoning_effort must be a boolean")
+        if self.tool_choice is not None and self.tool_choice != "auto":
+            raise ValueError(
+                f"tool_choice must be 'auto' when set, got {self.tool_choice!r}"
+            )
 
 
 def parse_model_settings(

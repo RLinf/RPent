@@ -20,9 +20,9 @@ import asyncio
 import os
 import queue
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
@@ -223,18 +223,27 @@ class PlannerCancellation:
                 self._cancel()
             self._requested = True
 
+    @contextmanager
+    def bind(self, callback: Callable[[], None]) -> Iterator[bool]:
+        """Register ``callback`` while active; yield True if already requested."""
+        with self._lock:
+            already_requested = self._requested
+            if not already_requested:
+                self._cancel = callback
+        try:
+            yield already_requested
+        finally:
+            with self._lock:
+                if self._cancel is callback:
+                    self._cancel = None
+
     async def _run(self, solve: Coroutine[Any, Any, PlannerResult]) -> PlannerResult:
         loop, task = asyncio.get_running_loop(), asyncio.current_task()
         assert task is not None
-        with self._lock:
-            if self._requested:
+        with self.bind(lambda: loop.call_soon_threadsafe(task.cancel)) as cancelled:
+            if cancelled:
                 raise asyncio.CancelledError
-            self._cancel = lambda: loop.call_soon_threadsafe(task.cancel)
-        try:
             return await solve
-        finally:
-            with self._lock:
-                self._cancel = None
 
 
 def run_planner_loop(
