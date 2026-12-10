@@ -142,6 +142,12 @@ tasks with ``--task-id``; left and right refer to the top camera view:
    * - 2
      - Coca-Cola bottles into the left bag, Pepsi bottles into the right bag
      - Yes
+   * - 3
+     - Sort pink, green and blue blocks into matching plates
+     - No
+   * - 4
+     - Type LENTO on a physical keyboard
+     - No
 
 Tasks ``1`` and ``2`` both sort three bottles. They also require moving the bowls to
 uncover the spoons, putting the white spoon into the white bowl and the pink spoon into
