@@ -83,6 +83,8 @@ API 规划器（直接调用模型 API）
 
 使用自定义服务时，设置表中的地址变量，或在检查和运行命令中都添加 ``--base-url``。两者同时设置时，以 ``--base-url`` 为准。
 
+对话较长时，``api`` 规划器（Pydantic AI）会在上下文占用达到窗口上限的 80% 时自动分级压缩。窗口上限默认识别模型的上下文长度，无法获取时回退到 200K token；若服务实际支持的上下文长度不同，可用 ``--context-window`` 传入整数 token 数。
+
 如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。
 
 .. _planner-claude-code:
@@ -106,13 +108,14 @@ RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配
 
 .. dropdown:: 通过 Claude Code 使用本地模型
 
-   本地服务需要兼容 Anthropic Messages API。例如，服务已在端口 8000 提供 ``Qwen/Qwen3.6-27B``：
+   本地服务需要兼容 Anthropic Messages API。例如，服务已在端口 8000 提供 ``Qwen/Qwen3.8-27B``：
 
    .. code-block:: bash
 
       export ANTHROPIC_BASE_URL=http://127.0.0.1:8000
       export ANTHROPIC_API_KEY=EMPTY
-      rpent --robot libero --planner claude_code --model Qwen/Qwen3.6-27B \
+      export CLAUDE_CODE_EFFORT_LEVEL=medium
+      rpent --robot libero --planner claude_code --model Qwen/Qwen3.8-27B \
         --suite libero_goal_task --task 1 --seed 0
 
    ``EMPTY`` 仅用于无需认证的本地服务。
@@ -140,12 +143,12 @@ Codex 规划器默认复用已有登录。使用自定义服务时，先确认�
 
 .. dropdown:: 通过 Codex 使用本地模型
 
-   例如，使用 vLLM 提供 Qwen3.6-27B 的 Responses API：
+   例如，使用 vLLM 提供 Qwen3.8-27B 的 Responses API：
 
    .. code-block:: bash
 
-      vllm serve /path/to/Qwen3.6-27B \
-        --served-model-name Qwen/Qwen3.6-27B \
+      vllm serve /path/to/Qwen3.8-27B \
+        --served-model-name Qwen/Qwen3.8-27B \
         --max-model-len 262144 \
         --reasoning-parser qwen3 \
         --enable-auto-tool-choice \
@@ -159,7 +162,7 @@ Codex 规划器默认复用已有登录。使用自定义服务时，先确认�
       export CODEX_API_KEY=EMPTY
       export CODEX_MODEL_CONTEXT_WINDOW=262144
       export CODEX_AUTO_COMPACT_TOKEN_LIMIT=230000
-      rpent --robot libero --planner codex --model Qwen/Qwen3.6-27B \
+      rpent --robot libero --planner codex --model Qwen/Qwen3.8-27B \
         --suite libero_goal_task --task 1 --seed 0
 
    这里手动设置上下文长度，是因为 vLLM 返回的字段为 ``max_model_len``，而 Codex 读取的是 ``context_window``。两者不一致，Codex 遇到未知模型 ID 时便会回退到默认元数据。
@@ -333,6 +336,8 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
      - 在线规划器运行的墙钟超时（秒；终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``。
    * - ``--max-tokens``
      - 仅 ``api``：单次回复 token 上限，默认 ``8192``。
+   * - ``--context-window``
+     - 仅 ``api``：上下文窗口上限（整数 token 数），占用达 80% 时触发压缩。默认识别模型的上下文长度，无法获取时回退到 200K token；其他规划器会拒绝此参数。
    * - ``--reasoning-effort``
      - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。API 默认 ``high``，其余默认 ``none``。
 

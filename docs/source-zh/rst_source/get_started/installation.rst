@@ -145,6 +145,8 @@ PyPI 镜像与 CUDA PyTorch 后端
 
    如果在环境中额外安装了其他包（例如 ``modelscope`` 或自定义 CUDA 版本的 PyTorch），只要 ``uv pip check`` 与全部组件导入检查均通过，``doctor`` 只输出 ``warn`` 提示，不会判定失败。
 
+   如果 CI 或脚本在 ``install`` 后直接运行 ``rpent-install doctor``，可在 ``install`` 时加上 ``--no-probe`` 跳过末尾的组件导入检查，避免重复检查。
+
 .. dropdown:: 从旧版 ``pyproject.toml`` Extras 迁移
 
    原有的各机器人 extras（``uv pip install -e ".[...]"``）已统一由 ``rpent-install`` 组件替代：
