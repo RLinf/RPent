@@ -47,6 +47,7 @@ RPent is built for four kinds of users:
 
 ## What's NEW!
 
+- [2026/12] 🔥 RPent now runs BEHAVIOR-1K household tasks in OmniGibson with the R1Pro robot and the RLinf Pi0.5 checkpoint. See the [BEHAVIOR-1K guide](https://rpent.readthedocs.io/en/latest/rst_source/simulators/behavior.html) for setup and a public radio instance.
 - [2026/12] 🔥 Added tiered context compaction for the API planner (`--planner api`): once context usage reaches 80% of the context window, the planner trims oversized messages, deduplicates repeated file reads, and clears older tool outputs; it summarizes earlier turns only if usage remains above that threshold. See the [API planner guide](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-api).
 - [2026/12] 🔥 In PyRUA Mode (`--policy-mode code`), the planner writes Python to choose the next robot action from tool results, and `--no-am` enables direct control without an action model on supported robots. With DeepSeek V4.1 Flash, the API planner reached **83.50% (668/800)** on LIBERO-PRO. See the [PyRUA guide](https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html).
 - [2026/12] 🔥 Unified RoboTwin 2.0, LIBERO / LIBERO-PRO, and RoboCasa365 onto a shared planner prompt workflow, cutting combined prompt length by **82.5%** and mean solved-episode runtime by **18.5%** while maintaining task success (38/60 vs. 37/60 across 20 cells per benchmark with the API planner and DeepSeek V4.1 Flash). See the [developer prompt guide](https://rpent.readthedocs.io/en/latest/rst_source/development/add_robot.html#add-robot-prompts).
@@ -121,7 +122,7 @@ RPent is built for four kinds of users:
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robotwin.html">RoboTwin</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/metaworld.html">MetaWorld</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robodojo.html">RoboDojo</a> ✅</li>
-          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/behavior.html">BEHAVIOR-1K</a></li>
+          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/behavior.html">BEHAVIOR-1K</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robolab.html">RoboLab</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/efe.html">EFE</a> ✅</li>
         </ul>

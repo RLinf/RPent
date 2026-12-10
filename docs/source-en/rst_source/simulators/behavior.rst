@@ -1,8 +1,7 @@
 BEHAVIOR-1K
 ===========
 
-Run the BEHAVIOR-1K radio task in RPent with the R1Pro robot and the released
-RLinf Pi0.5 checkpoint.
+Use RPent to control the R1Pro robot on `BEHAVIOR-1K <https://behavior.stanford.edu/>`_ household tasks in OmniGibson on Isaac Sim 5.1. The example runs the released RLinf Pi0.5 checkpoint on public radio instance 303.
 
 Overview
 --------
@@ -16,7 +15,7 @@ Overview
 
    .. grid-item-card:: Planners
 
-      Vision-capable API planner for this example
+      Planner backends: ``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``
 
    .. grid-item-card:: Tasks
 
@@ -34,33 +33,13 @@ It includes 50 tasks from 2025 and 50 added in 2026. The
 `official task catalog <https://behavior.stanford.edu/challenge/tasks/index.html>`_
 lists the task descriptions, rooms, and demonstration videos.
 
-.. list-table::
-   :header-rows: 1
-
-   * - Scene model
-     - Task count
-   * - ``house_single_floor``
-     - 34
-   * - ``house_double_floor_lower``
-     - 32
-   * - ``house_double_floor_upper``
-     - 10
-   * - ``restaurant_diner``
-     - 8
-   * - ``Rs_int``
-     - 6
-   * - ``hotel_suite_large``
-     - 5
-   * - ``office_cubicles_right``
-     - 5
-
-These examples use the lower floor of the two-story house.
+The three tasks below use the downstairs scene, ``house_double_floor_lower``.
 
 .. list-table::
    :header-rows: 1
 
    * - Official task
-     - Activity name
+     - Task identifier
      - Goal
    * - `0 · Turn on the radio <https://behavior.stanford.edu/challenge/tasks/00_turning_on_radio.html>`_
      - ``turning_on_radio``
@@ -70,7 +49,21 @@ These examples use the lower floor of the two-story house.
      - Collect three soda cans from the living room and put them in the kitchen trash can.
    * - `40 · Make microwave popcorn <https://behavior.stanford.edu/challenge/tasks/40_make_microwave_popcorn.html>`_
      - ``make_microwave_popcorn``
-     - Move the bag from the kitchen counter into the microwave and heat it until the bag contains cooked popcorn.
+     - Move the bag from the kitchen counter into the microwave and heat the bag until the kernels pop.
+
+.. dropdown:: Task counts by scene
+
+   ========================   =====
+   Scene model                Tasks
+   ========================   =====
+   house_single_floor         34
+   house_double_floor_lower   32
+   house_double_floor_upper   10
+   restaurant_diner           8
+   Rs_int                     6
+   hotel_suite_large          5
+   office_cubicles_right      5
+   ========================   =====
 
 Observation and Action
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -83,21 +76,21 @@ Observation and Action
    * - Observation
      - Head and both wrist RGB views, 61 robot state values for Pi0.5, and scene queries for the planner.
    * - Action
-     - ``vla_act`` predicts and executes a block of 23-value whole-body actions. ``move_to`` makes a wrist correction, and ``--enable-navigate-to`` exposes base navigation.
+     - ``vla_act`` predicts and executes a block of 23-value whole-body actions. ``move_to`` controls the tool center point (TCP) pose in world coordinates and the gripper opening. The CLI option ``--enable-navigate-to`` exposes the ``navigate_to`` base navigation tool.
    * - Reward / success
-     - The environment reports task success. The ``success`` field in ``result.json`` records that result when available.
+     - The simulator evaluates the task goal. RPent records the native outcome in ``result.json`` when the episode ends.
    * - Task prompt
      - The environment supplies the task text. The planner may pass a subtask in ``vla_act``.
 
 Installation and Resources
 --------------------------
 
-Run the steps in one Bash session from the RPent checkout. The example clones
-RLinf under ``$HOME/rpent-behavior``. Use a dedicated RTX GPU and check the `Isaac Sim 5.1 requirements <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_
-before installing. Install the CUDA toolkit and a C++ compiler for cuRobo.
-The RPent environment runs the planner. The
-`RLinf evaluation revision <https://github.com/RLinf/RLinf/tree/929abafb223cd058a88e9fe5066c8c4114eecd3e>`_
-provides the Python runtime for OmniGibson and the OpenPI worker.
+RPent runs the planner in its own Python 3.11 environment. The `pinned RLinf revision <https://github.com/RLinf/RLinf/tree/929abafb223cd058a88e9fe5066c8c4114eecd3e>`_ provides a second Python 3.11 environment for OmniGibson (``--sim-python``) and OpenPI inference (``--am-python``).
+
+Before installing, check your dedicated RTX GPU and driver against the `Isaac Sim 5.1 requirements <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_.
+The `core asset archive <https://huggingface.co/datasets/behavior-1k/zipped-datasets/tree/main>`_ alone is about 32 GB. Allow extra space for extraction, the checkpoint and both environments.
+
+Run the following commands in one Bash session from the RPent checkout. The setup accepts the NVIDIA Omniverse Kit EULA noninteractively. Review the `license <https://docs.omniverse.nvidia.com/platform/latest/common/NVIDIA_Omniverse_License_Agreement.html>`_ before continuing.
 
 .. code-block:: bash
 
@@ -108,6 +101,8 @@ provides the Python runtime for OmniGibson and the OpenPI worker.
    git clone --filter=blob:none --no-checkout https://github.com/RLinf/RLinf.git "$RPENT_BEHAVIOR_WORK/RLinf"
    git -C "$RPENT_BEHAVIOR_WORK/RLinf" fetch --depth 1 origin 929abafb223cd058a88e9fe5066c8c4114eecd3e
    git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach FETCH_HEAD
+   # Clear settings inherited from another Isaac Sim installation.
+   export OMNI_KIT_ACCEPT_EULA=YES
    unset ISAAC_PATH EXP_PATH CARB_APP_PATH
    (
      cd "$RPENT_BEHAVIOR_WORK/RLinf"
@@ -126,7 +121,6 @@ The dataset download can prompt for license acceptance.
    export OMNIGIBSON_DATASET_PATH="$OMNIGIBSON_DATA_PATH/behavior-1k-assets"
    export OMNIGIBSON_KEY_PATH="$OMNIGIBSON_DATA_PATH/omnigibson.key"
    export OMNIGIBSON_ASSET_PATH="$OMNIGIBSON_DATA_PATH/omnigibson-robot-assets"
-   export OMNI_KIT_ACCEPT_EULA=YES
 
    mkdir -p "$OMNIGIBSON_DATA_PATH"
    "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_omnigibson_robot_assets; download_omnigibson_robot_assets()'
@@ -136,15 +130,12 @@ The dataset download can prompt for license acceptance.
    MODEL_DIR="$RPENT_BEHAVIOR_WORK/pi05-b1kpt50-cs32"
    "$RPENT_BEHAVIOR_WORK/RLinf/.venv-behavior2026/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
      --local-dir "$MODEL_DIR"
+   "$BEHAVIOR_PY" -c 'import omnigibson; from rlinf.envs.sim.behavior.behavior_env import BehaviorEnv'
 
 Run a Task
 ----------
 
-Generate a single-environment YAML for public radio instance 303.
-For popcorn or trash, match ``task``, ``scene``, and ``instance_id`` to the cached instance.
-Set ``max_episode_steps`` to the task's action limit and round it up to a multiple of 32 for
-``max_steps_per_rollout_epoch``. In the launch command, use the generated YAML for
-``--env-config``, pass the same ``--instance-id``, and choose a separate ``--output-dir``.
+Generate a single-environment YAML for public radio instance 303. The script checks that its cached scene file exists.
 
 .. code-block:: bash
 
@@ -183,31 +174,61 @@ Set ``max_episode_steps`` to the task's action limit and round it up to a multip
    OmegaConf.save(cfg, work / f"{task}.yaml")
    PY
 
-Set your API credentials and export ``RPENT_BEHAVIOR_PLANNER_MODEL`` to the
-provider-prefixed name of an image-capable model, following
-:doc:`../guides/configure_planner`. Run RPent from the same checkout and shell.
-The example selects GPU 0. Change ``CUDA_VISIBLE_DEVICES`` to use another
-dedicated GPU.
+Set the API credentials for an image-capable model as described in :doc:`../guides/configure_planner`. Replace the example model with one available to your provider and check access before launching on GPU 0.
 
 .. code-block:: bash
 
+   export RPENT_BEHAVIOR_PLANNER_MODEL=openai:gpt-5.5
+   .venv-behavior/bin/rpent-check-llm --planner api --model "$RPENT_BEHAVIOR_PLANNER_MODEL"
+
    CUDA_VISIBLE_DEVICES=0 .venv-behavior/bin/rpent --robot behavior --planner api \
-     --model "${RPENT_BEHAVIOR_PLANNER_MODEL:?Set the vision planner model}" \
+     --model "$RPENT_BEHAVIOR_PLANNER_MODEL" \
      --env-config "$RPENT_BEHAVIOR_WORK/turning_on_radio.yaml" --instance-id 303 \
      --sim-python "$BEHAVIOR_PY" --am-backend pi05 --am-python "$BEHAVIOR_PY" \
-     --am-checkpoint "$MODEL_DIR" \
+     --am-checkpoint "$MODEL_DIR" --disable-move-to \
      --pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos" \
      --max-turns 768 --record-trajectory --output-dir "$RPENT_BEHAVIOR_WORK/radio303"
+
+Common options
+~~~~~~~~~~~~~~
+
+* ``--max-turns 768`` budgets 768 planner tool calls across the task. The simulator counts executed actions separately against ``max_episode_steps``.
+* ``--disable-move-to`` hides TCP motion for this Pi0.5 example. For ``move_to`` or explicit grasp-candidate queries, install cuRobo in the simulator environment (see below). Use ``--enable-navigate-to`` to offer the planner base waypoints.
+* In Dashboard mode, point ``--env-config-dir`` to the directory containing the generated task YAMLs. Enter ``/rpent-task radio 303`` to select the example. For shared options see :doc:`../guides/cli`.
+
+.. dropdown:: Enable inverse kinematics for motion and grasp queries
+
+   Install the CUDA toolkit and a C++ compiler compatible with the RLinf environment's PyTorch build. The solver uses the downloaded R1Pro robot assets.
+
+   .. code-block:: bash
+
+      uv pip install --python "$BEHAVIOR_PY" --no-build-isolation 'nvidia-curobo @ git+https://github.com/NVlabs/curobo.git@v0.7.8'
+      "$BEHAVIOR_PY" -c 'from curobo.wrap.reacher.ik_solver import IKSolver'
+
+.. dropdown:: Switch to popcorn or trash
+
+   Set ``task`` to ``make_microwave_popcorn`` or ``picking_up_trash``. Find public instance IDs in filenames under the ``instances`` directory constructed in the script. Use a matching ``scene`` and ``instance_id``.
+   The `challenge evaluator <https://github.com/StanfordVL/BEHAVIOR-1K/blob/v3.9.4/OmniGibson/omnigibson/eval/evaluator.py>`_ sets the step limit to ``int(1.5 * length)``, using the task's mean demonstration length from ``$OMNIGIBSON_DATA_PATH/2026-challenge-task-instances/metadata/task.jsonl``.
+   Set ``max_episode_steps`` to that limit and round it up to the next multiple of 32 for ``max_steps_per_rollout_epoch`` (32 actions per checkpoint prediction). Generate the YAML again, then update ``--env-config``, ``--instance-id`` and ``--output-dir`` together.
+
+.. dropdown:: Resume in a new terminal
+
+   From the RPent checkout, restore ``RPENT_BEHAVIOR_WORK``, ``RPENT_RLINF_ROOT``, ``BEHAVIOR_PY``, the four ``OMNIGIBSON_*`` paths, ``OMNI_KIT_ACCEPT_EULA``, ``MODEL_DIR`` and the planner settings using the assignments above. Reuse the downloaded assets and generated YAML.
+
+Task Memory
+-----------
+
+In tool mode the planner can list and read notes from ``memory/behavior/`` when available. To use your own directory, pass ``--memory-profile local --memory-dir PATH``. Code mode runs without task memory.
 
 View Results
 ------------
 
-Check ``$RPENT_BEHAVIOR_WORK/radio303/states.json`` for a recorded ``vla_act``
-with a positive ``executed_actions`` count and saved camera views. This
-confirms that the model sent an action and the simulator stepped.
+Open ``$RPENT_BEHAVIOR_WORK/radio303/result.json``. A planner call to ``finish`` ends planning. Only native ``success: true`` confirms the task goal. Reaching the simulator's step limit sets ``truncated: true``. If RPent exits before the simulator reports an outcome, ``success`` is ``null``.
 
-Open ``result.json`` to check the task result. ``success: true`` records
-native environment success. An episode can also reach its time limit and
-report ``truncated: true``. If the run stops before an environment outcome
-is available, ``success`` is ``null``. Inspect ``run.log``,
-``env_server.log``, and ``vla_server.log`` for early failures.
+In the same directory, ``states.json`` and the saved RGB views show what the robot did. A positive ``executed_actions`` in a ``vla_act`` result confirms that the simulator executed actions. With ``--record-trajectory``, supported planners (``api``, ``claude_code`` and ``codex``) also write task and planner/tool records under ``trajectories/<task_id>/``. The YAML's ``video_cfg.video_base_dir`` selects the destination when using RLinf's video recorder. The direct RPent run above saves camera frames.
+
+Troubleshooting
+---------------
+
+* A missing scene file at YAML generation time means the selected task, scene or ID does not match a downloaded public instance. Compare the printed path with the available filenames.
+* For a startup or inference failure, use ``run.log`` for the planner, ``env_server.log`` for simulator imports and assets, and ``vla_server.log`` for the checkpoint and its normalization statistics.

@@ -21,7 +21,7 @@
    * - :doc:`robodojo`
      - Isaac Sim 双臂 ARX-X5 操作，支持 VPP2 与 Awomo05 策略。
    * - :doc:`behavior`
-     - R1Pro 家务任务与收音机首跑指南。
+     - 在 OmniGibson（Isaac Sim）中使用 Pi0.5 控制 R1Pro 完成家务操作。
    * - :doc:`robolab`
      - 基于 Isaac Lab 的 DROID 操作任务与 Pi0.5 策略。
    * - :doc:`efe`
