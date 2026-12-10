@@ -1,7 +1,7 @@
 YAM
 ===
 
-Watch task execution on YAM. :doc:`YAM Installation and Usage <../real_world_robots/yam>` guide describes setup and operation.
+Watch YAM perform real-world tasks. For setup and operation, see `YAM Installation and Usage <https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/yam.html>`_.
 
 .. raw:: html
 
