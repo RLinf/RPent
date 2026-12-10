@@ -33,28 +33,28 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``api`` requires a provider prefix; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their backend defaults unless overridden.
    * - ``--model-settings``
      - ``—``
-     - ``api`` only: JSON object or ``@path/to/file.json`` with extra request parameters (``temperature``, ``top_p``, ``presence_penalty``, ``seed``, ``parallel_tool_calls``, ``omit_reasoning_effort``, ``extra_body``). Other planners reject this flag. See :ref:`planner-api`.
+     - ``api`` only: JSON object or ``@path/to/file.json`` with extra request parameters (``temperature``, ``top_p``, ``presence_penalty``, ``seed``, ``parallel_tool_calls``, ``omit_reasoning_effort``, ``extra_body``, and stateless-only ``tool_choice``). Setting ``"tool_choice": "auto"`` under ``--policy-mode stateless`` lets the model decide whether to call ``python`` and appends tool-call formatting instructions. Other planners reject this flag. See :ref:`planner-api` and :ref:`pyrua-stateless`.
    * - ``--max-turns``
-     - ``100``
-     - RPent tool-call budget for the whole task. Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
+     - ``100``; ``--policy-mode stateless``: ``120``
+     - RPent tool-call budget for the whole task (submitted Python cell budget with ``--policy-mode stateless``). Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
    * - ``--policy-mode``
      - ``tools``
-     - Set to ``code`` to let the planner call robot tools from Python. Cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`pyrua` for setup and supported planners.
+     - ``tools`` issues direct tool calls; ``code`` runs Python cells in a multi-turn session; ``stateless`` starts a fresh model request per Python cell while keeping sandbox variables across cells (with ``--planner api``). ``code`` and ``stateless`` cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`pyrua`.
    * - ``--no-am``
      - ``false``
-     - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code`` (errors if passed alone). See :doc:`pyrua` for supported robots and simulators.
+     - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code`` or ``--policy-mode stateless``. See :doc:`pyrua` for supported robots and simulators.
    * - ``--code-timeout-s``
-     - ``120``
-     - With ``--policy-mode code``, time limit in seconds per Python cell, including robot tool calls.
+     - ``120``; ``--policy-mode stateless``: ``600``
+     - With ``--policy-mode code`` or ``stateless``, time limit in seconds per Python cell, including robot tool calls.
    * - ``--code-max-calls``
-     - ``100``
-     - With ``--policy-mode code``, maximum number of robot tool calls per Python cell.
+     - ``100``; ``--policy-mode stateless``: ``32``
+     - With ``--policy-mode code`` or ``stateless``, maximum number of robot tool calls per Python cell.
    * - ``--max-tokens``
      - ``8192``
      - ``api`` only: token limit per model response.
    * - ``--context-window``
      - ``—``
-     - ``api`` only: context window limit in tokens used to trigger compaction (at 80%). Defaults to the model's context length, or 200K tokens when unavailable; other planners reject this flag. See :ref:`planner-api`.
+     - ``api`` only: context window limit in tokens used to trigger compaction (at 80%), defaulting to the model's context length or 200K tokens when unavailable. Under ``--policy-mode stateless``, sets the per-turn estimated text input token limit (UTF-8 bytes divided by 3, excluding images and tool schemas; default ``300000``), ending the run with ``token_window_exceeded`` if exceeded. Other planners reject this flag. See :ref:`planner-api`.
    * - ``--reasoning-effort``
      - ``api``: ``high``; ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``: ``none``
      - Reasoning effort for online planners:
@@ -65,7 +65,7 @@ These options control the planner, memory, output directory, and Dashboard.
        but can also increase task duration.
    * - ``--planner-timeout-s``
      - ``—``
-     - Wall-clock timeout in seconds for online planner runs (interactive API/Claude terminal sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``.
+     - Wall-clock timeout in seconds for online planner runs (interactive API/Claude terminal sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. Under ``--policy-mode stateless``, no whole-run timeout is set by default; when set, it only stops new turns from starting while any running cell is bounded by ``--code-timeout-s`` (each model request uses ``CELL_TIMEOUT_S``, default ``600``).
    * - ``--codex-sandbox``
      - ``full-access``
      - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access``. Other planners ignore this flag.
@@ -77,7 +77,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Path to an external MCP YAML file whose ``mcp_servers`` section is registered on the robot's toolkit for every run; supported by online planners (rejected by ``flash``). See :ref:`external-mcp-servers`.
    * - ``--no-images``
      - ``false``
-     - Omit images from API planner requests. With ``--policy-mode code``, omit tool images from Python cell replies for every supported planner.
+     - Omit images from API planner requests. With ``--policy-mode code`` or ``stateless``, omit tool images from Python cell replies for every supported planner.
    * - ``--claude-code-max-budget-usd``
      - ``—``
      - Claude Code dollar budget; defaults to ``MAX_BUDGET_USD`` or 10.
@@ -89,7 +89,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - With ``api``, ``claude_code``, or ``codex``, record the task, model requests and responses, and tool calls. In evaluation mode, supported environments also record executed actions and their observations. See :doc:`flywheel` for collection and export.
    * - ``--memory-profile``
      - ``—``
-     - Evaluation normally defaults to ``hf``. Exploration and WAM evaluation use ``local``. RPent ignores all ``--memory-*`` options with ``--policy-mode code``.
+     - Evaluation normally defaults to ``hf``. Exploration and WAM evaluation use ``local``. RPent ignores all ``--memory-*`` options with ``--policy-mode code`` or ``stateless``.
    * - ``--memory-dir``
      - ``—``
      - Local memory directory; use with the local profile or exploration.
@@ -280,6 +280,8 @@ environment, recording settings, and run outcome.
      - Planner conversation, tool calls, and completion information.
    * - ``code_policy/``
      - PyRUA code, results, and logs. See :ref:`pyrua-run-records`.
+   * - ``stateless/``
+     - ``system_prompt.txt``, turn records (``turn_*.json``), accepted submissions (``submissions/``), and ``report.json`` saved by ``--policy-mode stateless``. See :ref:`pyrua-stateless`.
    * - ``trajectories/<task_id>/``
      - Task records and attachments saved by ``--record-trajectory``. Exploration records are under each ``sessions/session_*/`` directory. See :doc:`flywheel`.
    * - ``episode.mp4``
@@ -289,7 +291,7 @@ environment, recording settings, and run outcome.
    * - ``env_server.log`` / ``vla_server.log`` / ``wam_server.log`` / ``sam3_server.log``
      - Logs from environment and model servers started by this run.
    * - ``*_recipe.jsonl``
-     - Action sequence exported by supported robots after a successful run in ``tools`` mode (``--policy-mode tools``); not generated for failed runs or under ``--policy-mode code``.
+     - Action sequence exported by supported robots after a successful run in ``tools`` mode (``--policy-mode tools``); not generated for failed runs or under ``--policy-mode code`` or ``stateless``.
    * - ``states.json``
      - Internal ``EnvState`` manifest. Inspect states through the Dashboard or ``view_env_state``; callers should not parse this file directly.
    * - ``agentview_depth.npz/00.npz``

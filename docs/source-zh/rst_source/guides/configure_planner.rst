@@ -340,19 +340,19 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    * - 参数
      - 用途
    * - ``--max-turns``
-     - 整个任务的 RPent 工具调用上限，默认 ``100``。追加消息和中断均不重置额度。
+     - 整个任务的 RPent 工具调用上限，默认 ``100``\ 。无状态模式下，``--max-turns`` 限制整局可执行的 Python 代码段数，默认 ``120`` 段；每段可调用机器人工具的次数由 ``--code-max-calls`` 控制。追加消息和中断均不重置额度。
    * - ``--planner-timeout-s``
-     - 在线规划器运行的墙钟超时（秒；终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``。
+     - 在线规划器运行的墙钟超时（秒；终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``。无状态模式下默认不设整局时限；设置后超时不再开始新一轮，正在执行的代码段由 ``--code-timeout-s`` 单独限时，每轮模型请求超时取 ``CELL_TIMEOUT_S``\ （默认 ``600`` 秒）。
    * - ``--max-tokens``
      - 仅 ``api``：单次回复 token 上限，默认 ``8192``。
    * - ``--context-window``
-     - 仅 ``api``：上下文窗口上限（整数 token 数），占用达 80% 时触发压缩。默认识别模型的上下文长度，无法获取时回退到 200K token；其他规划器会拒绝此参数。
+     - 仅 ``api``：上下文窗口上限（整数 token 数），占用达 80% 时触发压缩，默认识别模型上下文长度或回退到 200K token。无状态模式下用于设置每轮输入的文本 token 估值上限（UTF-8 字节数除以 3，不含图像和工具 schema；默认 ``300000``），超出时以 ``token_window_exceeded`` 结束运行。其他规划器会拒绝此参数。
    * - ``--reasoning-effort``
      - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。API 默认 ``high``，其余默认 ``none``。
 
 Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提供的档位。这两个后端的 ``none`` 表示沿用 CLI 配置。
 
-每次获准执行的 RPent 工具调用计一次，包括只读工具、``finish`` 和执行失败的调用。同一回复中的多个调用分别计数。执行前被拒绝的无效调用、规划器 CLI 自带的工具不计入额度。所有在线规划器的 ``turns_used`` 都记录这个计数。
+在 ``tools`` 和 ``code`` 模式下，每次获准执行的 RPent 工具调用计一次，包括只读工具、``finish`` 和执行失败的调用。同一回复中的多个调用分别计数；执行前被拒绝的无效调用和规划器 CLI 自带的工具不计入额度。在 ``stateless`` 模式下，每提交一段 Python 代码计一次。所有在线规划器的 ``turns_used`` 都记录这个计数。
 
 达到上限后，RPent 等待已获准的调用执行完毕，再结束规划，不报错。额度用完不代表任务成功。每次规划会话使用独立额度；``flash`` 不使用此额度。
 
