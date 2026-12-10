@@ -14,6 +14,7 @@
 
 """Agent-side RPC client for BEHAVIOR."""
 
+from collections.abc import Sequence
 from threading import Lock
 from typing import Any
 
@@ -82,6 +83,22 @@ class BehaviorEnvClient(BaseEnvClient):
                     "env.get_scene_state", kwargs={"slot": self._slot}, timeout_s=120
                 )
             return self.scene_snapshot
+
+    def solve_tcp_ik(
+        self,
+        state: np.ndarray,
+        arm: str,
+        base_pose_world: Sequence[float] | np.ndarray,
+        xyz_world: Sequence[float] | np.ndarray,
+        rpy_world_deg: Sequence[float] | np.ndarray,
+    ) -> tuple[np.ndarray | None, float | None]:
+        """Solve a measured or candidate arm configuration in the simulator runtime."""
+        joints, residual = self._client.call(
+            "env.solve_tcp_ik",
+            args=(state, arm, base_pose_world, xyz_world, rpy_world_deg),
+            timeout_s=120,
+        )
+        return joints, residual
 
     def chunk_step(
         self, flat_actions: np.ndarray, *, return_all_frames: bool = False

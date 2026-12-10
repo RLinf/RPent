@@ -14,13 +14,8 @@
 
 """Action primitives for BEHAVIOR."""
 
-import os
 from collections import deque
 from collections.abc import Callable, Collection, Sequence
-from functools import lru_cache
-from importlib.util import find_spec
-from pathlib import Path
-from threading import Lock
 from typing import Annotated, Literal
 
 import numpy as np
@@ -141,7 +136,7 @@ class BehaviorPrimitives:
                 break
             if phase == "preflight" and not reached:
                 try:
-                    joints, residual = solve_tcp_ik(
+                    joints, residual = self.env.solve_tcp_ik(
                         state, arm, base, xyz_world, rpy_world_deg
                     )
                 except Exception as exc:
@@ -155,7 +150,15 @@ class BehaviorPrimitives:
                     )
                     try:
                         result.data["error"].update(
-                            _ik_recovery(state, arm, base, xyz_world, desired, rot)
+                            _ik_recovery(
+                                state,
+                                arm,
+                                base,
+                                xyz_world,
+                                desired,
+                                rot,
+                                self.env.solve_tcp_ik,
+                            )
                         )
                     except (RuntimeError, ValueError, OSError, ImportError):
                         result.data["error"]["recovery"] = "reobserve"
@@ -469,14 +472,7 @@ def _merge_blocks(result: ToolResult, receipts: Collection[dict]) -> None:
     )
 
 
-# R1Pro poses and arm inverse kinematics
-
-
-# Both R1Pro USD gripper-to-EEF fixed joints have this translation and a
-# 180-degree rotation about Y. The observation already reports this EEF/TCP.
-_IK_LOCK = Lock()
-_GRIP_TO_TCP_POS = np.array([0.0, 0.0, -0.06])
-_GRIP_TO_TCP_ROT = Rotation.from_quat([0.0, 1.0, 0.0, 0.0])
+# R1Pro poses and recovery guidance
 
 
 def pose_in_world(
@@ -496,71 +492,7 @@ def tcp_pose_world(
     return pose_in_world(state[start : start + 7], base_pose_world)
 
 
-def solve_tcp_ik(
-    state: np.ndarray,
-    arm: str,
-    base_pose_world: Sequence[float] | np.ndarray,
-    xyz_world: Sequence[float] | np.ndarray,
-    rpy_world_deg: Sequence[float] | np.ndarray,
-) -> tuple[np.ndarray | None, float | None]:
-    """Solve the URDF gripper pose corresponding to a world-frame TCP pose."""
-    from curobo.types.math import Pose
-
-    world_to_base = Rotation.from_quat(base_pose_world[3:]).inv()
-    tcp = Rotation.from_euler("xyz", rpy_world_deg, degrees=True)
-    grip_rot = world_to_base * tcp * _GRIP_TO_TCP_ROT.inv()
-    tcp_pos = world_to_base.apply(np.asarray(xyz_world) - base_pose_world[:3])
-    grip_pos = tcp_pos - grip_rot.apply(_GRIP_TO_TCP_POS)
-    # The cached solver reuses GPU buffers across read-only candidate queries.
-    with _IK_LOCK:
-        solver = _arm_solver(
-            arm,
-            tuple(map(float, state[53:57])),
-            os.getenv("OMNIGIBSON_DATA_PATH", "../../datasets"),
-        )
-        device = solver.tensor_args.to_device
-        q = device(state[3:10] if arm == "left" else state[28:35]).reshape(1, 7)
-        # cuRobo reads WXYZ; OmniGibson and SciPy use XYZW.
-        goal = Pose(
-            position=device(grip_pos).reshape(1, 3),
-            quaternion=device(grip_rot.as_quat()[[3, 0, 1, 2]]).reshape(1, 4),
-        )
-        result = solver.solve_single(goal, retract_config=q, seed_config=q.unsqueeze(0))
-        if result.success.item():
-            return result.solution[0, 0].detach().cpu().numpy(), None
-        residual = result.position_error.item()
-        return None, residual if np.isfinite(residual) else None
-
-
-@lru_cache(maxsize=2)
-def _arm_solver(arm: str, trunk: tuple[float, ...], data_root: str):
-    """Reuse the locked-trunk IK model across candidates in the same observation."""
-    from curobo.wrap.reacher.ik_solver import IKSolver, IKSolverConfig
-
-    data_path = Path(data_root).expanduser()
-    if not data_path.is_absolute():
-        sdk = find_spec("omnigibson")
-        if sdk is None or sdk.origin is None:
-            raise ValueError("Set OMNIGIBSON_DATA_PATH to an absolute dataset path.")
-        data_path = Path(sdk.origin).resolve().parent / data_path
-    kinematics = {
-        "urdf_path": str(
-            data_path / "omnigibson-robot-assets/models/r1pro/urdf/r1pro.urdf"
-        ),
-        "base_link": "base_link",
-        "ee_link": f"{arm}_gripper_link",
-        "lock_joints": {f"torso_joint{i}": q for i, q in enumerate(trunk, 1)},
-    }
-    config = IKSolverConfig.load_from_robot_config(
-        {"kinematics": kinematics},
-        num_seeds=8,
-        self_collision_check=False,
-        use_cuda_graph=False,
-    )
-    return IKSolver(config)
-
-
-def _ik_recovery(state, arm, base, target, desired, current):
+def _ik_recovery(state, arm, base, target, desired, current, solve_tcp_ik):
     """Diagnose a failed R1Pro pose at the same measured base and torso state."""
     origin, torso = _torso_pose_world(state, base)
     # Offset to the intersection of the three shoulder axes in torso_link4.

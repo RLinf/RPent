@@ -254,7 +254,9 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     assert filtered.data["scene_step"] == filtered.data["recorded_image_step"] == 0
     assert list(env.scene_views) == [0]
     monkeypatch.setattr(
-        "robots.behavior.primitives.solve_tcp_ik", lambda *args: (None, 0.04)
+        env,
+        "solve_tcp_ik",
+        Mock(return_value=(None, 0.04)),
     )
     for step in (1, 2):
         failed = toolkit.execute_tool(
@@ -488,7 +490,7 @@ def test_move_to_submits_only_selected_arm_and_reads_actual_pose(
         {"executed_actions": len(actions)},
     )
     solve = Mock(side_effect=[(None, 0.02), (np.full(7, 0.1), None)])
-    monkeypatch.setattr("robots.behavior.primitives.solve_tcp_ik", solve)
+    monkeypatch.setattr(env, "solve_tcp_ik", solve)
     motion = BehaviorPrimitives(env, Mock(), Mock())
     goal = {
         "arm": arm,
@@ -549,7 +551,7 @@ def test_ik_failure_guides_recovery_without_moving(
             return np.zeros(7), None
         return None, 0.08
 
-    monkeypatch.setattr("robots.behavior.primitives.solve_tcp_ik", solve)
+    monkeypatch.setattr(env, "solve_tcp_ik", solve)
     receipt = (
         BehaviorPrimitives(env, Mock(), Mock())
         .move_to(arm="left", xyz_world=target, rpy_world_deg=[0, 0, 0], gripper=1)
@@ -588,7 +590,9 @@ def test_interrupted_closure_retains_confirmed_arm_motion(
 
     env.chunk_step.side_effect = step
     monkeypatch.setattr(
-        "robots.behavior.primitives.solve_tcp_ik", lambda *args: (np.full(7, 1.1), None)
+        env,
+        "solve_tcp_ik",
+        Mock(return_value=(np.full(7, 1.1), None)),
     )
     result = BehaviorPrimitives(env, Mock(), Mock()).move_to(
         arm="left", xyz_world=[0.05, 0, 0], rpy_world_deg=[0, 0, 0], gripper=1
@@ -635,8 +639,11 @@ def test_grasp_candidates_check_clearance_and_both_ik_endpoints(
         "objects": {"can": can, "floor": support},
     }
     solve = Mock(return_value=(np.zeros(7), None))
-    monkeypatch.setattr("robots.behavior.tools.solve_tcp_ik", solve)
-    candidates = _grasp_candidates(scene, state, "can", "left")["candidates"]
+
+    def grasp_candidates():
+        return _grasp_candidates(scene, state, "can", "left", solve)
+
+    candidates = grasp_candidates()["candidates"]
     assert candidates and all(c["arm"] == "left" for c in candidates)
     assert solve.call_count == 2 * len(candidates)
     assert all(
@@ -646,6 +653,7 @@ def test_grasp_candidates_check_clearance_and_both_ik_endpoints(
     # Ordinary queries, including a soda can, must not invoke IK.
     can["pose"] = pose
     live = Mock(scene_views={}, scene_lock=Lock())
+    live.solve_tcp_ik = solve
     live.get_scene_state.return_value = (
         {"states": state[None], "task_descriptions": ["pick up the object"]},
         scene,
@@ -668,14 +676,14 @@ def test_grasp_candidates_check_clearance_and_both_ik_endpoints(
         return (None, 0.02) if len(chain) == 1 else (np.full(7, 0.25), None)
 
     solve.side_effect = solve_after_flip
-    flipped = _grasp_candidates(scene, state, "can", "left")["candidates"]
+    flipped = grasp_candidates()["candidates"]
     assert flipped and np.allclose(chain[0][1], chain[1][1])
     assert not np.allclose(chain[0][2], chain[1][2])
     assert np.allclose(chain[2][0][3:10], 0.25) and np.all(state[3:10] == 0)
     solve.side_effect = None
     solve.reset_mock()
     support["aabb_world"]["max"][2] = 1
-    blocked = _grasp_candidates(scene, state, "can", "left")
+    blocked = grasp_candidates()
     assert not blocked["candidates"] and blocked["rejected"]["obstacle"] > 0
     solve.assert_not_called()
     # A compound support can enclose an empty corridor in its whole-object AABB.
@@ -684,9 +692,9 @@ def test_grasp_candidates_check_clearance_and_both_ik_endpoints(
         clear,
         {"min": [-1, -1, 0], "max": [-0.8, 1, 1]},
     ]
-    assert _grasp_candidates(scene, state, "can", "left")["candidates"]
+    assert grasp_candidates()["candidates"]
     support["collision_aabbs_world"].append(support["aabb_world"])
-    assert not _grasp_candidates(scene, state, "can", "left")["candidates"]
+    assert not grasp_candidates()["candidates"]
 
 
 @pytest.mark.parametrize("moves_in_room", [False, True])
@@ -884,6 +892,27 @@ def test_navigate_turns_in_place_to_face_target(env, direction, outcome):
         again = face(object_name="radio_0", face_target=True).data
         assert again["reached"] and again["executed_actions"] == 0
         env.chunk_step.assert_called_once()
+
+
+def test_ik_rpc_uses_supplied_seed_without_stepping(tmp_path, monkeypatch):
+    state = np.arange(61, dtype=np.float32)
+    args = (state, "right", [0, 0, 0, 0, 0, 0, 1], [1, 2, 3], [90, 0, 0])
+    solve = Mock(return_value=(state[28:35], None))
+    monkeypatch.setattr("components.sim.behavior.env_server.solve_tcp_ik", solve)
+    native = Mock()
+    facade = BehaviorEnvFacade([native], env_config=tmp_path)
+    rpc = Mock()
+    rpc.call.side_effect = lambda method, args=(), **kw: facade._dispatch(
+        method, args, {}
+    )
+    client = BehaviorEnvClient(
+        rpc, expected_meta=facade.get_env_meta(), reset_on_connect=False
+    )
+    joints, residual = client.solve_tcp_ik(*args)
+    np.testing.assert_array_equal(joints, state[28:35])
+    assert residual is None
+    solve.assert_called_once_with(*args)
+    native.chunk_step.assert_not_called()
 
 
 def test_unknown_execution_is_never_replayed(tmp_path):

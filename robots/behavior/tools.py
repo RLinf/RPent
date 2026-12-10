@@ -23,7 +23,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from robots.behavior.env_client import EEF_XYZ, FINGER_POS, BehaviorEnvClient
-from robots.behavior.primitives import pose_in_world, solve_tcp_ik, tcp_pose_world
+from robots.behavior.primitives import pose_in_world, tcp_pose_world
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.mcp_tools import cap_result_text
@@ -66,7 +66,7 @@ def _hand_observations(state, base):
     return hands
 
 
-def _grasp_candidates(scene, state, name, arm):
+def _grasp_candidates(scene, state, name, arm, solve_tcp_ik):
     """Screen whole-object pinch poses using the oriented bounds and endpoint IK."""
     obj = scene["objects"][name]
     obb = obj.get("obb_world")
@@ -441,7 +441,7 @@ def view_env_state(
         # Keep executable candidate arguments ahead of verbose scene geometry.
         if include_grasps or arm:
             data["grasp_candidates"] = _grasp_candidates(
-                scene, proprio, object_name, arm
+                scene, proprio, object_name, arm, env.solve_tcp_ik
             )
     else:
         matches = {

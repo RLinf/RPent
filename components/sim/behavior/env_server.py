@@ -16,13 +16,19 @@
 
 from __future__ import annotations
 
+import os
 from argparse import ArgumentParser
+from collections.abc import Sequence
 from contextlib import ExitStack
+from functools import lru_cache
+from importlib.util import find_spec
 from pathlib import Path
+from threading import Lock
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from rpent.components.env.facade import BaseEnvFacade
 from rpent.utils.serialization import to_numpy_tree
@@ -48,6 +54,8 @@ class BehaviorEnvFacade(BaseEnvFacade):
     def _register_rpc(self) -> None:
         super()._register_rpc()
         self._rpc["env.get_scene_state"] = self.get_scene_state
+        self._rpc["env.solve_tcp_ik"] = solve_tcp_ik
+        self._readonly_methods.add("env.solve_tcp_ik")
 
     def get_scene_state(self, *, slot: int = 0):
         """Return a snapshot from the actor that owns this slot."""
@@ -106,6 +114,77 @@ class BehaviorEnvFacade(BaseEnvFacade):
     def get_task_language(self) -> str:
         """Read the current task instruction from RLinf."""
         return self._envs[0].task_description
+
+
+# Both R1Pro USD gripper-to-EEF fixed joints have this translation and a
+# 180-degree rotation about Y. The observation already reports this EEF/TCP.
+_IK_LOCK = Lock()
+_GRIP_TO_TCP_POS = np.array([0.0, 0.0, -0.06])
+_GRIP_TO_TCP_ROT = Rotation.from_quat([0.0, 1.0, 0.0, 0.0])
+
+
+def solve_tcp_ik(
+    state: np.ndarray,
+    arm: str,
+    base_pose_world: Sequence[float] | np.ndarray,
+    xyz_world: Sequence[float] | np.ndarray,
+    rpy_world_deg: Sequence[float] | np.ndarray,
+) -> tuple[np.ndarray | None, float | None]:
+    """Solve the URDF gripper pose corresponding to a world-frame TCP pose."""
+    from curobo.types.math import Pose
+
+    world_to_base = Rotation.from_quat(base_pose_world[3:]).inv()
+    tcp = Rotation.from_euler("xyz", rpy_world_deg, degrees=True)
+    grip_rot = world_to_base * tcp * _GRIP_TO_TCP_ROT.inv()
+    tcp_pos = world_to_base.apply(np.asarray(xyz_world) - base_pose_world[:3])
+    grip_pos = tcp_pos - grip_rot.apply(_GRIP_TO_TCP_POS)
+    # The cached solver reuses GPU buffers across read-only candidate queries.
+    with _IK_LOCK:
+        solver = _arm_solver(
+            arm,
+            tuple(map(float, state[53:57])),
+            os.getenv("OMNIGIBSON_DATA_PATH", "../../datasets"),
+        )
+        device = solver.tensor_args.to_device
+        q = device(state[3:10] if arm == "left" else state[28:35]).reshape(1, 7)
+        # cuRobo reads WXYZ; OmniGibson and SciPy use XYZW.
+        goal = Pose(
+            position=device(grip_pos).reshape(1, 3),
+            quaternion=device(grip_rot.as_quat()[[3, 0, 1, 2]]).reshape(1, 4),
+        )
+        result = solver.solve_single(goal, retract_config=q, seed_config=q.unsqueeze(0))
+        if result.success.item():
+            return result.solution[0, 0].detach().cpu().numpy(), None
+        residual = result.position_error.item()
+        return None, residual if np.isfinite(residual) else None
+
+
+@lru_cache(maxsize=2)
+def _arm_solver(arm: str, trunk: tuple[float, ...], data_root: str):
+    """Reuse the locked-trunk IK model across candidates in the same observation."""
+    from curobo.wrap.reacher.ik_solver import IKSolver, IKSolverConfig
+
+    data_path = Path(data_root).expanduser()
+    if not data_path.is_absolute():
+        sdk = find_spec("omnigibson")
+        if sdk is None or sdk.origin is None:
+            raise ValueError("Set OMNIGIBSON_DATA_PATH to an absolute dataset path.")
+        data_path = Path(sdk.origin).resolve().parent / data_path
+    kinematics = {
+        "urdf_path": str(
+            data_path / "omnigibson-robot-assets/models/r1pro/urdf/r1pro.urdf"
+        ),
+        "base_link": "base_link",
+        "ee_link": f"{arm}_gripper_link",
+        "lock_joints": {f"torso_joint{i}": q for i, q in enumerate(trunk, 1)},
+    }
+    config = IKSolverConfig.load_from_robot_config(
+        {"kinematics": kinematics},
+        num_seeds=8,
+        self_collision_check=False,
+        use_cuda_graph=False,
+    )
+    return IKSolver(config)
 
 
 def build_config(path: Path) -> DictConfig:
