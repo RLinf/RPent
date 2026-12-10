@@ -118,7 +118,7 @@ class BehaviorToolkit(Toolkit):
                 ) as step:
                     return ToolResult(data={**result, "step": step})
         if command["action"] == "refresh_observation":
-            self._env.last_obs, _ = self._env.get_scene_state()
+            self._env.last_obs, _ = self._env.get_scene_state(refresh=True)
         record = dump_state(
             self._env, self.state, command=command, result=result, elapsed_s=elapsed_s
         )

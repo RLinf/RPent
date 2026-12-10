@@ -14,6 +14,8 @@
 
 import json
 from argparse import ArgumentParser, Namespace
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Lock
 from unittest.mock import Mock
 
 import numpy as np
@@ -316,11 +318,33 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     )
     env.last_info["episode"]["success_once"][0] = False
     assert toolkit.execute_tool("finish", finish_args).is_error
-    env.reset()
+    entered, resume = Event(), Event()
+
+    def delayed_candidates(*args, **kwargs):
+        entered.set()
+        assert resume.wait(timeout=5)
+        return {}
+
+    monkeypatch.setattr("robots.behavior.tools._grasp_candidates", delayed_candidates)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        query = executor.submit(
+            toolkit.execute_tool,
+            "view_env_state",
+            {"object_name": "radio_0", "arm": "left"},
+        )
+        try:
+            assert entered.wait(timeout=5)
+            env.reset()
+        finally:
+            resume.set()
+        assert not query.result(timeout=5).is_error
     assert env.gripper_commands is None and not env.scene_views
 
+    assert env.get_scene_state()[1]["scene_step"] == 1
+    native.get_scene_state.reset_mock()
     native.get_scene_state.return_value = {**obs, "main_images": image + 2}, scene
     fresh = toolkit.refresh_observation()
+    native.get_scene_state.assert_called_once_with(0)
     assert len(fresh.images) == 3 and fresh.images[0] != view.images[0]
 
     # A directory at the next PNG path makes just the left-wrist write fail.
@@ -596,11 +620,12 @@ def test_grasp_candidates_check_clearance_and_both_ik_endpoints(
     )
     # Ordinary queries, including a soda can, must not invoke IK.
     can["pose"] = pose
-    live = Mock(scene_views={})
+    live = Mock(scene_views={}, scene_lock=Lock())
     live.get_scene_state.return_value = (
         {"states": state[None], "task_descriptions": ["pick up the object"]},
         scene,
     )
+    live.scene_snapshot = live.get_scene_state.return_value
     solve.reset_mock()
     assert (
         "grasp_candidates"
@@ -722,6 +747,9 @@ def test_named_navigation_world_stance_and_receipts(stop, blocks, env):
     if stop == "unknown":
         assert result.execution_uncertain and data["executed_actions"] is None
         assert data["confirmed_executed_actions"] == len(sent[0])
+        assert data.get("scene_step") is None and data.get("blocking_objects") is None
+        for key in ("base_xy_world", "target_xyz_world", "target_distance_m"):
+            assert data.get(key) is None
     else:
         assert data["executed_actions"] == data["requested_actions"]
     if stop == "cancel":

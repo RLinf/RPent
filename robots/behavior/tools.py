@@ -409,7 +409,8 @@ def view_env_state(
             data={"error": "A category query requires a live environment."}
         )
     try:
-        obs, scene = env.get_scene_state()
+        snapshot = env.get_scene_state()
+        obs, scene = snapshot
     except (RuntimeError, OSError) as exc:
         return ToolResult(
             data={
@@ -485,12 +486,15 @@ def view_env_state(
         )
     if proprio.shape == (61,):
         data["hands"] = _hand_observations(proprio, base)
-        views = env.scene_views
-        views.setdefault(scene["scene_step"], {**scene, "hands": data["hands"]})
-        for old in sorted(views)[:-3]:
-            views.pop(old, None)
+        with env.scene_lock:
+            # An in-flight query may finish after its snapshot was invalidated.
+            views = env.scene_views if snapshot is env.scene_snapshot else {}
+            views[scene["scene_step"]] = {**scene, "hands": data["hands"]}
+            steps = sorted(views)
+            for old in steps[:-3]:
+                del views[old]
+            recent = [views[s] for s in steps[-3:]]
         if category or object_name:
-            recent = [views[s] for s in sorted(views)]
             data["progress"] = {
                 name: _object_progress(recent, name) for name in matches
             }

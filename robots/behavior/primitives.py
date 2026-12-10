@@ -351,6 +351,8 @@ class BehaviorPrimitives:
                     actions[:8, :2] = rotation.inv().apply(np.r_[velocity, 0.0])[:2]
                 result = self._execute(actions)
                 receipts.append(result.data)
+                if result.data["requested_actions"] > 0:
+                    measured.clear()
                 if not result.is_error:
                     continue
             break

@@ -62,18 +62,21 @@ class BehaviorEnvClient(BaseEnvClient):
             timeout_s=self._TIMEOUT_S["env.reset"],
         )
         self.gripper_commands = None
-        self.scene_views.clear()
-        self.scene_snapshot = None
+        with self.scene_lock:
+            self.scene_views.clear()
+            self.scene_snapshot = None
         with self.image_lock:
             self.last_image_step = -1
         self.terminated = self.truncated = self.execution_unknown = False
         return self.last_obs, self.last_info
 
-    def get_scene_state(self):
-        """Observe this client's slot without changing its action receipt."""
+    def get_scene_state(self, *, refresh: bool = False):
+        """Reuse the slot's confirmed snapshot unless a fresh observation is requested."""
         with self.scene_lock:
             if self.execution_unknown:
                 raise RuntimeError("Reset before querying an unconfirmed episode.")
+            if refresh:
+                self.scene_snapshot = None
             if self.scene_snapshot is None:
                 self.scene_snapshot = self._client.call(
                     "env.get_scene_state", kwargs={"slot": self._slot}, timeout_s=120
