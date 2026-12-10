@@ -92,6 +92,23 @@ SAM3 服务
 
 SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 
+Fast Perception 服务
+--------------------
+
+Fast Perception 服务组合了 FastSAM-x 区域分割与 SigLIP2 类别匹配，只加载一次模型即可供多个并发任务复用。在服务主机上安装 ``model-fast_perception``，用 ``RPENT_FASTSAM_CHECKPOINT`` 和 ``RPENT_SIGLIP2_CHECKPOINT``\ （或 ``--detector-checkpoint``、``--matcher-checkpoint``）指定本地模型权重路径，然后启动 HTTP 服务：
+
+.. code-block:: bash
+
+   ./rpent-install.sh install model-fast_perception --venv .venv-fast-perception
+   source .venv-fast-perception/bin/activate
+   export RPENT_FASTSAM_CHECKPOINT=/path/to/FastSAM-x.pt
+   export RPENT_SIGLIP2_CHECKPOINT=/path/to/siglip2-base-patch16-224
+   python -m components.models.fast_perception.server \
+     --cuda-device 0 \
+     --transport http --host 0.0.0.0 --port 8120
+
+服务同时支持 HTTP 和 socket RPC。如需自定义候选物体类别，传入 ``--categories``\ （逗号分隔，必须包含 ``unknown``）。
+
 .. _remote-connect-rpent:
 
 连接 RPent

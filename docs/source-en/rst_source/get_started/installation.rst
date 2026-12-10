@@ -114,6 +114,9 @@ platform's guide for extra system prerequisites or asset downloads.
       * - Standalone Molmo
         - ``./rpent-install.sh install model-molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
+      * - Standalone Fast Perception
+        - ``./rpent-install.sh install model-fast_perception --venv .venv-fast-perception``
+        - 3.12 · :doc:`../guides/advanced_deployment`
       * - Minimal core
         - ``./rpent-install.sh install infra-minimal --venv .venv-minimal``
         - 3.12 · CLI & discovery check

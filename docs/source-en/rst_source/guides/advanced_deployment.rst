@@ -121,6 +121,29 @@ checkpoint path, and start the HTTP service:
 
 The SAM3 service loads the model once and can be reused by multiple RPent runs.
 
+Fast Perception Service
+-----------------------
+
+Fast Perception pairs FastSAM-x segmentation with SigLIP2 label matching in one
+shared RPC service. Install ``model-fast_perception`` in its own environment,
+set ``RPENT_FASTSAM_CHECKPOINT`` and ``RPENT_SIGLIP2_CHECKPOINT`` to local
+weights (or pass ``--detector-checkpoint`` and ``--matcher-checkpoint``), and
+start the HTTP service:
+
+.. code-block:: bash
+
+   ./rpent-install.sh install model-fast_perception --venv .venv-fast-perception
+   source .venv-fast-perception/bin/activate
+   export RPENT_FASTSAM_CHECKPOINT=/path/to/FastSAM-x.pt
+   export RPENT_SIGLIP2_CHECKPOINT=/path/to/siglip2-base-patch16-224
+   python -m components.models.fast_perception.server \
+     --cuda-device 0 \
+     --transport http --host 0.0.0.0 --port 8120
+
+The service loads both models once and serves concurrent runs over HTTP or
+socket RPC. Pass ``--categories`` (comma-separated, including ``unknown``) to
+override the default category list.
+
 .. _remote-connect-rpent:
 
 Connect RPent
