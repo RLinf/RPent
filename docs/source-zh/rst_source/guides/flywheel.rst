@@ -25,7 +25,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 - ``--vla``：依赖 LeRobot，需在包含 ``tool-flywheel`` 的环境中运行（如 ``robot-libero``，或下方独立安装的导出环境）。
 - ``--vlm``：仅依赖 RPent 核心包，在任意从源码安装的 RPent 环境中都可直接运行。
 
-下文以 LIBERO-PRO 为例演示采集与导出流程。按 :doc:`../get_started/installation` 安装好 ``robot-libero`` 后即可同时运行采集与两种导出；仿真资源下载见 :doc:`../get_started/quickstart`，API 认证配置见 :doc:`configure_planner`。
+下文以 LIBERO-PRO 为例演示采集与导出流程。按 :doc:`../get_started/installation` 安装好 ``robot-libero`` 后即可同时运行采集与两种导出；仿真资源下载见 :doc:`../get_started/quickstart`，规划器配置见 :doc:`configure_planner`。若在 PyRUA 模式下使用 ``codex`` 采集，还需先完成 :ref:`PyRUA 沙箱 <pyrua-sandbox>`\ （需启用 Landlock 与 seccomp 的 Linux）及 :ref:`Codex <planner-codex>` 配置。
 
 若只需在无仿真环境的机器上导出已有轨迹，可创建独立的 ``tool-flywheel`` 环境：
 
@@ -65,7 +65,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 - ``--record-trajectory``：开启上述轨迹采集。
 - ``--output-dir /path/to/run``：指定本次运行的输出根目录，请将 ``/path/to/run`` 替换为实际保存路径。
 
-上述评测示例的轨迹保存在 ``/path/to/run/trajectories/<task_id>/`` 下，附件存放在轨迹目录中的 ``artifacts/`` 子目录。目录内各文件的字段格式见 :ref:`trajectory-data-format`。
+上述任一命令的轨迹都会保存在 ``/path/to/run/trajectories/<task_id>/`` 下，附件存放在轨迹目录中的 ``artifacts/`` 子目录。目录内各文件的字段格式见 :ref:`trajectory-data-format`。
 
 .. note::
 
@@ -138,7 +138,12 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 - 轨迹筛选：默认要求任务结果中的 ``environment_success`` 明确为 ``true``；传入 ``--include-unsuccessful`` 后，失败或缺少环境成功判定的轨迹也会纳入导出。
 - 有效性：``api`` 模型调用须请求与回复完整、正常结束（未截断、未触发内容过滤或报错），工具参数为合法 JSON 对象，且回复中包含可见文本或工具调用。PyRUA 模式下的 ``codex`` 仅导出调用了 RPent 工具的模型调用，并自动跳过查询可用工具、等待代码执行等内部调用。
 - 样本组织与思考过程过滤：每条样本对应一次模型调用，输入为发给模型的对话历史和可用工具定义，监督目标为单条助手回复。导出器会移除思考过程（thinking），使对话历史和监督目标都只保留可见文本与工具调用。
-- 上下文压缩（PyRUA 模式下的 ``codex``）：传入 ``--context-window <tokens>`` 后，重建的 ``codex`` 对话历史估算长度超过窗口 80% 时会触发压缩。压缩按三步执行：先把最近 6 轮之前的工具返回替换成 ``[tool result cleared]``\ （保留调用代码）；若仍超预算，再从这 6 轮中由旧到新继续替换工具返回，至少保留最新 1 轮完整观测；若仍超预算，才从第 1 轮开始整轮丢弃，同时始终保留系统提示、任务指令和最新 1 轮。
+- 上下文压缩（PyRUA 模式下的 ``codex``）：默认关闭。传入 ``--context-window <tokens>`` 后，还原的 ``codex`` 对话历史估算长度超过窗口 80% 时，按三步压缩：
+
+  1. 把最近 6 轮之前的工具返回替换成 ``[tool result cleared]``。
+  2. 若仍超预算，从这 6 轮中由旧到新继续替换工具返回，同时保持最新 1 轮完整。
+  3. 若仍超预算，从第 1 轮开始整轮丢弃，同时始终保留系统提示、任务指令和最新 1 轮。
+
 - 图像去重：引用到的不同图像按内容哈希各复制一份到 ``images/``，并将 ``samples.jsonl`` 中的图像路径改写为相对路径，使输出目录可独立迁移。若引用的图像文件缺失，导出器会排除这条调用。
 
 输出目录结构如下：
@@ -217,7 +222,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``include_unsuccessful``
         - 本次导出是否开启了 ``--include-unsuccessful``。
       * - ``context_window``
-        - 由 ``--context-window`` 指定的上下文窗口大小（用于压缩 PyRUA 模式下的 ``codex`` 历史），未启用时为 ``null``。
+        - 由 ``--context-window`` 指定的正整数 token 预算（用于压缩 PyRUA 模式下的 ``codex`` 历史），未启用时为 ``null``。
       * - ``episode_count``
         - 从 ``--input-root`` 读取到的轨迹总数。
       * - ``selected_episode_count``
@@ -259,7 +264,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``missing_images``
         - 引用的一个或多个图像附件文件缺失。
       * - ``invalid_turn``
-        - 模型调用结构或内容格式不受支持或损坏，或 ``codex`` 对话历史无法完整还原（如工具结果缺失、存在未对应到模型调用的 RPent 工具执行、调用了非 RPent 工具、单次 Codex 执行中多次调用 ``python`` 工具，或出现后续对话追问）。
+        - 模型调用结构或内容格式不受支持或损坏，或 ``codex`` 对话历史无法完整还原（如工具结果缺失、调用了非 RPent 工具或出现后续对话追问）。
 
 导出的 ``samples.jsonl`` 和 ``images/`` 可直接用于 RLinf 的 VLM SFT 流程。
 

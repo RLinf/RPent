@@ -44,7 +44,9 @@ Environment requirements by export mode:
 The walkthrough below uses LIBERO-PRO for recording and export. Installing
 ``robot-libero`` from :doc:`../get_started/installation` covers recording and
 both export modes; follow :doc:`../get_started/quickstart` for simulator assets
-and :doc:`configure_planner` for API credentials.
+and :doc:`configure_planner` for planner credentials. Recording ``codex`` in
+PyRUA Mode also requires the :ref:`PyRUA sandbox <pyrua-sandbox>` (Linux with
+Landlock and seccomp) and :ref:`Codex <planner-codex>` setup.
 
 To export existing trajectories without installing a simulator, create a
 standalone ``tool-flywheel`` environment:
@@ -90,7 +92,7 @@ Or record ``codex`` in PyRUA Mode:
 - ``--output-dir /path/to/run``: Set the output root directory for this run.
   Replace ``/path/to/run`` with your desired save path.
 
-The evaluation example saves its trajectory under
+Each command saves its trajectory under
 ``/path/to/run/trajectories/<task_id>/`` and attachments in the ``artifacts/``
 subdirectory. See :ref:`trajectory-data-format` for the file layout and fields.
 
@@ -193,14 +195,17 @@ VLM export rules:
   history and tool definitions sent to the model with one assistant response to
   supervise. Internal thinking content is removed from both earlier assistant
   messages and the target response, leaving only visible text and tool calls.
-- Context compaction (``codex`` in PyRUA Mode): Pass ``--context-window <tokens>``
-  to compact reconstructed ``codex`` history once its estimated size exceeds 80%
-  of the window. Compaction runs in three steps: replace tool results older than
-  the latest 6 turns with ``[tool result cleared]`` while keeping the tool-call
-  code; if still over budget, continue replacing older tool results within those
-  6 turns while keeping the latest turn intact; if still over budget, drop whole
-  turns from the beginning while keeping the system prompt, task instruction,
-  and latest turn.
+- Context compaction (``codex`` in PyRUA Mode): Disabled by default. Pass
+  ``--context-window <tokens>`` to compact reconstructed ``codex`` history once
+  its estimated size exceeds 80% of the window, in three steps:
+
+  1. Replace tool results older than the latest 6 turns with
+     ``[tool result cleared]``.
+  2. If still over budget, replace older tool results within those 6 turns
+     (oldest first) while keeping the latest turn intact.
+  3. If still over budget, drop whole turns from the beginning while keeping the
+     system prompt, task instruction, and latest turn.
+
 - Image deduplication: Each distinct referenced image is copied once into
   ``images/`` (named by content hash) and referenced by its relative path in
   ``samples.jsonl`` so the output directory is self-contained. Turns with
@@ -343,10 +348,9 @@ turns qualify.
         - One or more referenced image artifact files are missing.
       * - ``invalid_turn``
         - Turn structure or content format is unsupported or malformed, or
-          ``codex`` conversation history cannot be reconstructed cleanly (such
-          as missing tool results, RPent tool executions that could not be
-          matched to a model turn, non-RPent tool calls, multiple ``python``
-          tool calls in a single Codex execution, or a follow-up user message).
+          ``codex`` conversation history cannot be reconstructed cleanly (for
+          example, missing tool results, non-RPent tool calls, or a follow-up
+          user message).
 
 Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 
