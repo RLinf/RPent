@@ -53,7 +53,7 @@ def test_yaml_rejects_ambiguous_fields(tmp_path, update, error):
         runtime_config.load_mapping(tmp_path / "robot.json")
 
 
-@pytest.mark.parametrize("task", [0, 1, 2])
+@pytest.mark.parametrize("task", [0, 1, 2, 3, 4])
 @pytest.mark.parametrize("mode", ["primitives", "vla"])
 def test_env_and_agent_share_default_instruction(task, mode):
     from robots.yam.manual import _build_parser
@@ -77,7 +77,7 @@ def test_env_and_agent_share_default_instruction(task, mode):
     )
 
 
-@pytest.mark.parametrize("task_id", [0, 1, 2])
+@pytest.mark.parametrize("task_id", [0, 1, 2, 3, 4])
 def test_numeric_dashboard_task_reaches_env_and_agent(tmp_path, task_id):
     import argparse
 
@@ -105,7 +105,7 @@ def test_numeric_dashboard_task_reaches_env_and_agent(tmp_path, task_id):
     )
     assert config.recipe_tag.startswith(f"yam_t{task_id}_s7_")
     with pytest.raises(ValueError):
-        state.submit_input("/rpent-task 3 7")
+        state.submit_input("/rpent-task 5 7")
 
 
 def test_task_zero_does_not_connect_or_expose_vla(env, receipt, tmp_path, monkeypatch):
