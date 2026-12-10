@@ -151,7 +151,7 @@ Generate a single-environment YAML for public radio instance 303. The script che
    cfg.total_num_envs = 1
    cfg.is_eval = True
    cfg.env_type = "behavior2026"
-   cfg.max_episode_steps = 3225
+   cfg.max_episode_steps = 3224
    cfg.max_steps_per_rollout_epoch = 3232
    cfg.omni_config.env.physics_frequency = 60
    cfg.video_cfg.video_base_dir = str(work / "video")
