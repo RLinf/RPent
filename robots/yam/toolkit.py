@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -17,7 +19,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 import numpy as np
 from pydantic import Field
 
-from robots.yam import tools
+from robots.yam import tasks, tools
 from robots.yam.contracts import MODEL_SPEC, YAM_CAMERA_NAMES
 from robots.yam.primitives import YamPrimitives
 from robots.yam.projection import world_from_depth as _world_from_depth_cv
@@ -28,6 +30,7 @@ from rpent.tools import Toolkit, ToolResult, tool
 from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:
+    from rpent.inference import InferenceContext
     from rpent.memory.manager import MemoryManager
 
 
@@ -74,6 +77,7 @@ class YamToolkit(Toolkit):
         run_output_dir: Path | str | None = None,
         operator_config_path: Path | str | None = None,
         dashboard_language: str = "en",
+        inference_context: InferenceContext | None = None,
     ) -> None:
         if mode not in {"evaluation", "exploration"}:
             raise ValueError(f"unsupported YAM toolkit mode: {mode!r}")
@@ -85,6 +89,7 @@ class YamToolkit(Toolkit):
             memory=memory,
             action_model_available=runtime_kwargs.get("model") is not None,
         )
+        self._inference = inference_context
         self._mode = mode
         self._dashboard_language = dashboard_language
         self._attempt = 1
@@ -104,6 +109,12 @@ class YamToolkit(Toolkit):
             ),
             **runtime_kwargs,
         )
+        self._operator_config_path = operator_config_path
+        self._keyboard_fd = None
+        self._demo_episode = None
+        self._demo_result = None
+        self._pick_release_cycles = 0
+        self._awaiting_release = False
         self._register_yam_tools()
         self.get_env_state(
             command={"action": "observe"},
@@ -121,6 +132,15 @@ class YamToolkit(Toolkit):
 
     def _register_yam_tools(self) -> None:
         self.add_tool(self.status)
+        segmenter = self._inference.named_segmenter("sam3") if self._inference else None
+        if segmenter is not None:
+            handler = partial(
+                tools.segment,
+                state=self._state,
+                context=self._inference,
+                segmenter=segmenter,
+            )
+            self.add_tool(tools.segment.with_handler(handler))
         for definition in (
             tools.view_env_state,
             tools.sample_world_xyz,
@@ -141,9 +161,137 @@ class YamToolkit(Toolkit):
             self.pi05_act,
         ):
             self.add_tool(definition)
+        task_id = self._primitives.env.server_meta["task_id"]
+        if task_id == tasks.SORT_BLOCKS:
+            self.add_tool(self.verify_sorted_blocks)
+        if task_id == tasks.TYPE_LENTO:
+            self.add_tool(self.keyboard_feedback)
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
         self.add_tool(self._finish, replace=True)
+
+    def _sync_demo_episode(self, episode_id: str | None) -> None:
+        if self._demo_episode != episode_id:
+            self._close_keyboard()
+            self._demo_episode = episode_id
+            self._demo_result = None
+            self._pick_release_cycles = 0
+            self._awaiting_release = False
+
+    def _close_keyboard(self) -> None:
+        import os
+
+        if self._keyboard_fd is not None:
+            os.close(self._keyboard_fd)
+            self._keyboard_fd = None
+
+    @tool
+    def verify_sorted_blocks(self) -> ToolResult:
+        """Capture one final wrist view after the three releases and return the visual verdict."""
+        import httpx
+
+        status = self.status().data
+        self._sync_demo_episode(status.get("episode_id"))
+        if self._demo_result is not None:
+            return ToolResult(data={"demo_result": self._demo_result})
+        if not status.get("episode_id") or self._pick_release_cycles < 3:
+            raise ValueError(
+                "three completed right-arm close/release cycles are required"
+            )
+        observer = self._inference.observer if self._inference else None
+        if not observer or not observer.url or not observer.model_id:
+            raise ValueError(
+                "configure an observer URL and model ID for final inspection"
+            )
+        self.get_env_state(
+            command={"action": "final_sort_view"}, result={}, elapsed_s=0.0
+        )
+        if self._demo_episode != status["episode_id"]:
+            raise ValueError("episode changed during final observation")
+        step = self._state.latest_record().step_idx
+        png = self._state.load_bytes("right_rgb.png", step=step)
+        digest = hashlib.sha256(png).hexdigest()
+        answer = error = None
+        image_url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+        headers = (
+            {"Authorization": f"Bearer {observer.api_key}"} if observer.api_key else {}
+        )
+        with httpx.Client(timeout=observer.timeout_s or 60) as client:
+            request = client.build_request(
+                "POST",
+                observer.url.rstrip("/") + "/chat/completions",
+                headers=headers,
+                json={
+                    "model": observer.model_id,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": tasks.SORT_QUESTION},
+                                {"type": "image_url", "image_url": {"url": image_url}},
+                            ],
+                        }
+                    ],
+                },
+            )
+            if request.url.scheme not in ("http", "https") or not request.url.host:
+                raise ValueError("observer requires an absolute HTTP(S) URL")
+            try:
+                response = client.send(request)
+                response.raise_for_status()
+                answer = response.json()["choices"][0]["message"]["content"]
+                if not isinstance(answer, str) or not answer.strip():
+                    answer, error = None, "observer returned no text"
+            except httpx.HTTPStatusError as exc:
+                error = f"observer HTTP {exc.response.status_code}"
+            except httpx.RequestError as exc:
+                error = f"observer request failed: {type(exc).__name__}"
+            except (LookupError, TypeError, ValueError) as exc:
+                error = f"invalid observer response: {type(exc).__name__}"
+        self._demo_result = {
+            **tasks.sort_verdict(answer or ""),
+            "step": step,
+            "sha256": digest,
+            "answer": answer,
+        }
+        if error:
+            self._demo_result["error"] = error
+        return ToolResult(data={"demo_result": self._demo_result})
+
+    @tool
+    def keyboard_feedback(self, phase: Literal["begin", "finish"]) -> ToolResult:
+        """Begin or finish recording a single LENTO attempt on the dedicated local keyboard."""
+        import os
+
+        from robots.yam.runtime_config import load_mapping
+
+        status = self.status().data
+        self._sync_demo_episode(status.get("episode_id"))
+        if not status.get("episode_id"):
+            raise ValueError("a live episode is required")
+        if self._demo_result is not None:
+            return ToolResult(data={"demo_result": self._demo_result})
+        if phase == "begin":
+            if self._keyboard_fd is None:
+                path = load_mapping(self._operator_config_path).get(
+                    "demo_keyboard_device"
+                )
+                if not path:
+                    raise ValueError(
+                        "set demo_keyboard_device to the dedicated keyboard before the run"
+                    )
+                self._keyboard_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            return ToolResult(data={"demo_result": {"outcome": "listening"}})
+        if self._keyboard_fd is None:
+            raise ValueError("begin keyboard feedback before pressing L")
+        self._demo_result = {"outcome": "unknown"}
+        try:
+            self._demo_result = tasks.lento_verdict(
+                tasks.read_lento_events(self._keyboard_fd)
+            )
+        finally:
+            self._close_keyboard()
+        return ToolResult(data={"demo_result": self._demo_result})
 
     @tool(readonly=True, json_schema_extra={"additionalProperties": False})
     def status(self) -> ToolResult:
@@ -373,6 +521,7 @@ class YamToolkit(Toolkit):
     ) -> ToolResult:
         observation, status = self._capture_full_observation()
         self._latest_status = status
+        self._sync_demo_episode(status.get("episode_id"))
         if result.get("awaiting_operator") or result.get("operator_input_required"):
             self._operator_waiting_episode = status.get("episode_id")
         record = tools.dump_observation(
@@ -382,6 +531,8 @@ class YamToolkit(Toolkit):
             log={"command": command, "result": result, "elapsed_s": elapsed_s},
         )
         captured = tools.view_env_state(record.step_idx, state=self._state)
+        if "demo_result" in result:
+            captured.data["demo_result"] = result["demo_result"]
         if result.get("error") or result.get("status") in {"pending", "retry"}:
             captured.data.update(result)
         if result.get("operator_input_required"):
@@ -514,11 +665,31 @@ class YamToolkit(Toolkit):
         if name == "render":
             payload = {"success": True}
             return ToolResult(data=payload)
+        # A failed or partial jaw command leaves the grip uncertain.
+        sorting = self._primitives.env.server_meta["task_id"] == tasks.SORT_BLOCKS
+        jaw = (
+            kwargs.get("val")
+            if name in ("set_gripper", "release")
+            else kwargs.get("gripper")
+        )
+        track_jaw = sorting and kwargs.get("arm") == "right" and jaw is not None
+        previous_episode = self._demo_episode
+        was_closed = self._awaiting_release
+        if track_jaw or (sorting and name == "pi05_act"):
+            self._awaiting_release = False
         payload = getattr(self._primitives, name)(**kwargs)
+        if track_jaw and payload.get("success") is True:
+            episode = payload["episode_status"]["episode_id"]
+            self._sync_demo_episode(episode)
+            if name != "release" and jaw == 0:
+                self._awaiting_release = True
+            elif jaw == 1 and was_closed and episode == previous_episode:
+                self._pick_release_cycles += 1
         return ToolResult(data=payload)
 
     def close(self) -> None:
         super().close()
+        self._close_keyboard()
         stop_error = None
         try:
             self._primitives.env.request_stop()

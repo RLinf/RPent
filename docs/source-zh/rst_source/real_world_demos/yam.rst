@@ -16,4 +16,16 @@ YAM
          <p>YAM 读取瓶身与袋子上的品牌标签，将饮料放入对应的袋子；抓取后通过小幅试抬检查稳定性，并在路径受阻时调整腕部姿态。勺子被碗遮挡时，机器人先移开碗，再抓取勺子。</p>
        </div>
      </article>
+     <article class="rpent-demo">
+       <div class="rpent-demo-caption">
+         <h2>三色积木分拣</h2>
+         <p>YAM 用右臂依次将粉色、绿色和蓝色积木放入同色盘中。</p>
+       </div>
+     </article>
+     <article class="rpent-demo">
+       <div class="rpent-demo-caption">
+         <h2>用实体键盘输入 LENTO</h2>
+         <p>YAM 用右臂依次按下 L、E、N、T、O，并读取键盘事件核对按键顺序。</p>
+       </div>
+     </article>
    </div>
