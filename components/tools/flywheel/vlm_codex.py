@@ -31,6 +31,89 @@ from components.tools.flywheel.vlm import (
 )
 from rpent.tools.base import finish_payload
 
+_COMPACTION_TARGET_FRACTION = 0.8
+_KEEP_TOOL_RESULT_PAIRS = 6
+_ESTIMATED_IMAGE_TOKENS = 1_200
+_CLEARED_TOOL_RESULT = "[tool result cleared]"
+
+
+def _estimate_tokens(
+    messages: Sequence[VLMMessage],
+    tools: Sequence[VLMToolDefinition],
+) -> int:
+    """Estimate request tokens at ~4 chars/token plus a fixed per-image weight."""
+    chars = len(json.dumps(tools, ensure_ascii=False))
+    images = 0
+    for message in messages:
+        for block in message.content:
+            if block["type"] == "text":
+                chars += len(block["text"])
+            elif block["type"] == "image":
+                images += 1
+        if message.tool_calls:
+            chars += len(json.dumps(message.tool_calls, ensure_ascii=False))
+    return chars // 4 + images * _ESTIMATED_IMAGE_TOKENS
+
+
+def _clear_group_tool_results(group: list[VLMMessage]) -> list[VLMMessage]:
+    """Return a turn group whose tool results are replaced with a placeholder."""
+    return [
+        VLMMessage(
+            "tool",
+            content=[VLMText(type="text", text=_CLEARED_TOOL_RESULT)],
+            tool_call_id=message.tool_call_id,
+        )
+        if message.role == "tool"
+        else message
+        for message in group
+    ]
+
+
+def _compact_history(
+    history: list[VLMMessage],
+    tools: Sequence[VLMToolDefinition],
+    *,
+    target_tokens: int,
+) -> list[VLMMessage]:
+    """Compact reconstructed history to fit target_tokens without an LLM.
+
+    Clears tool results older than the latest ``_KEEP_TOOL_RESULT_PAIRS`` turns
+    first, then clears older remaining tool results down to the latest turn if
+    still over budget, and finally drops the oldest complete turn groups while
+    keeping ``[system, user]`` and the latest turn intact.
+    """
+    if len(history) <= 2 or _estimate_tokens(history, tools) <= target_tokens:
+        return history
+
+    prefix = history[:2]
+    groups: list[list[VLMMessage]] = []
+    for message in history[2:]:
+        if message.role == "assistant":
+            groups.append([message])
+        else:
+            groups[-1].append(message)
+
+    def _flatten() -> list[VLMMessage]:
+        return [*prefix, *(msg for group in groups for msg in group)]
+
+    clear_until = max(0, len(groups) - _KEEP_TOOL_RESULT_PAIRS)
+    for idx in range(clear_until):
+        groups[idx] = _clear_group_tool_results(groups[idx])
+    compacted = _flatten()
+    if _estimate_tokens(compacted, tools) <= target_tokens:
+        return compacted
+
+    for idx in range(clear_until, max(0, len(groups) - 1)):
+        groups[idx] = _clear_group_tool_results(groups[idx])
+        compacted = _flatten()
+        if _estimate_tokens(compacted, tools) <= target_tokens:
+            return compacted
+
+    while len(groups) > 1 and _estimate_tokens(compacted, tools) > target_tokens:
+        groups.pop(0)
+        compacted = _flatten()
+    return compacted
+
 
 def is_codex_code_episode(task: dict[str, Any], planners: list[dict[str, Any]]) -> bool:
     """Return whether an episode is a Codex run recorded in code-policy mode."""
@@ -181,6 +264,7 @@ def codex_code_episode_to_samples(
     planners: list[dict[str, Any]],
     *,
     unlinked_tool_calls: Sequence[dict[str, Any]] = (),
+    context_window: int | None = None,
 ) -> tuple[list[VLMSample], list[dict[str, Any]]]:
     """Reconstruct clean multi-turn VLM samples for one Codex code-policy episode.
 
@@ -191,7 +275,20 @@ def codex_code_episode_to_samples(
     the JS cell forwarded MCP text and images), intentionally keeping the clean
     planner-independent ``task.json`` prompt and ``[python]`` schema without
     API-only additions such as ``API_PLANNER_INSTRUCTIONS`` or ``read_image``.
+    When ``context_window`` is set, reconstructed history is compacted before
+    emitting a turn once its estimated token count exceeds 80% of the window.
     """
+    if context_window is not None and (
+        isinstance(context_window, bool)
+        or not isinstance(context_window, int)
+        or context_window < 1
+    ):
+        raise ValueError("context_window must be a positive integer")
+    target_tokens = (
+        max(1, int(context_window * _COMPACTION_TARGET_FRACTION))
+        if context_window is not None
+        else None
+    )
     episode_id = task["task_id"]
     try:
         system_prompt, instruction, tools, fallback_model = _task_setup(task)
@@ -367,6 +464,9 @@ def codex_code_episode_to_samples(
                 f"Invalid turn {planner['planner_id']} broke conversation history"
             )
             continue
+
+        if target_tokens is not None:
+            history = _compact_history(history, tools, target_tokens=target_tokens)
 
         samples.append(
             VLMSample(

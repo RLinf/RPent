@@ -193,6 +193,14 @@ VLM export rules:
   history and tool definitions sent to the model with one assistant response to
   supervise. Internal thinking content is removed from both earlier assistant
   messages and the target response, leaving only visible text and tool calls.
+- Context compaction (``codex`` in PyRUA Mode): Pass ``--context-window <tokens>``
+  to compact reconstructed ``codex`` history once its estimated size exceeds 80%
+  of the window. Compaction runs in three steps: replace tool results older than
+  the latest 6 turns with ``[tool result cleared]`` while keeping the tool-call
+  code; if still over budget, continue replacing older tool results within those
+  6 turns while keeping the latest turn intact; if still over budget, drop whole
+  turns from the beginning while keeping the system prompt, task instruction,
+  and latest turn.
 - Image deduplication: Each distinct referenced image is copied once into
   ``images/`` (named by content hash) and referenced by its relative path in
   ``samples.jsonl`` so the output directory is self-contained. Turns with
@@ -279,6 +287,9 @@ turns qualify.
         - Meaning
       * - ``include_unsuccessful``
         - Whether ``--include-unsuccessful`` was enabled for this export.
+      * - ``context_window``
+        - Positive token budget passed via ``--context-window`` for compacting
+          reconstructed ``codex`` PyRUA Mode history, or ``null`` when disabled.
       * - ``episode_count``
         - Total trajectories read under ``--input-root``.
       * - ``selected_episode_count``

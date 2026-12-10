@@ -336,6 +336,7 @@ def test_export_codex_code_episode_replays_history_and_keeps_cancelled_finish(tm
 
     report = export_vlm_samples(trajectory, out)
 
+    assert report["context_window"] is None
     assert (report["turn_count"], report["sample_count"], report["image_count"]) == (
         5,
         3,
@@ -511,6 +512,90 @@ def test_codex_code_rejects_unlinked_rpent_calls_and_followup_turns(tmp_path):
     ]
 
 
+def test_codex_code_compaction_clears_old_tool_results_and_falls_back_to_window(
+    tmp_path,
+):
+    """Compact long Codex code-policy history via tool clearing then sliding window."""
+    trajectory = _record_codex_episode(tmp_path / "run")
+    task = json.loads((trajectory / "task.json").read_text())["task"]
+    template = json.loads((trajectory / "planners.jsonl").read_text().splitlines()[1])
+
+    def make_turns(n: int, *, code_pad: str = "") -> list[dict]:
+        turns = []
+        for idx in range(1, n + 1):
+            turn = deepcopy(template)
+            turn["planner_id"] = f"P{idx}"
+            call = turn["tool_calls"][0]
+            call["tool_call_id"] = f"T{idx}"
+            call["arguments"]["data"] = {"code": f"step_{idx}(){code_pad}"}
+            call["feedback"]["data"]["content"][0]["text"] = f"obs_{idx}"
+            turns.append(turn)
+        return turns
+
+    turns = make_turns(10)
+    full_samples, full_excluded = codex_code_episode_to_samples(task, turns)
+    large_samples, _ = codex_code_episode_to_samples(
+        task, turns, context_window=100_000
+    )
+    assert full_excluded == [] and len(full_samples) == 10
+    assert full_samples == large_samples
+
+    # Tier 1 (keep last 6 full tool results): P8 stays uncompacted, P9 clears T1-T2
+    # without mutating P8's snapshot, and P10 carries the compacted prefix forward.
+    tier1_samples, _ = codex_code_episode_to_samples(task, turns, context_window=22_000)
+    p8_tools = [m for m in tier1_samples[7].messages if m.role == "tool"]
+    assert all(m.content[0]["text"] == f"obs_{i}" for i, m in enumerate(p8_tools, 1))
+
+    p9_msgs = tier1_samples[8].messages
+    p9_tools = [m for m in p9_msgs if m.role == "tool"]
+    assert len(p9_msgs) == 18
+    assert [m.tool_call_id for m in p9_tools] == [f"T{i}" for i in range(1, 9)]
+    assert [m.content for m in p9_tools[:2]] == [
+        [{"type": "text", "text": "[tool result cleared]"}],
+        [{"type": "text", "text": "[tool result cleared]"}],
+    ]
+    assert all(len(m.content) == 3 for m in p9_tools[2:])
+
+    p10_tools = [m for m in tier1_samples[9].messages if m.role == "tool"]
+    assert [m.content[0]["text"] for m in p10_tools[:2]] == [
+        "[tool result cleared]",
+        "[tool result cleared]",
+    ]
+    assert [m.content[0]["text"] for m in p10_tools[2:]] == [
+        f"obs_{i}" for i in range(3, 10)
+    ]
+
+    # Smaller window progressively clears older tool results beyond 6 while keeping all code.
+    tight_samples, _ = codex_code_episode_to_samples(task, turns, context_window=8_000)
+    tight_p9_tools = [m for m in tight_samples[8].messages if m.role == "tool"]
+    assert len(tight_samples[8].messages) == 18
+    assert all(
+        m.content == [{"type": "text", "text": "[tool result cleared]"}]
+        for m in tight_p9_tools[:6]
+    )
+    assert [m.content[0]["text"] for m in tight_p9_tools[6:]] == ["obs_7", "obs_8"]
+
+    # Tier 2 fallback drops oldest complete (assistant, tool) pairs when even cleared
+    # code history exceeds the budget, keeping [system, user] and the latest turn intact.
+    padded_turns = make_turns(9, code_pad=" # " + ("x" * 1200))
+    window_samples, _ = codex_code_episode_to_samples(
+        task, padded_turns, context_window=4_000
+    )
+    p9_window = window_samples[8].messages
+    assert [m.role for m in p9_window[:2]] == ["system", "user"]
+    assert 4 <= len(p9_window) < 18
+    for assistant, tool_msg in zip(p9_window[2::2], p9_window[3::2], strict=True):
+        assert assistant.role == "assistant" and tool_msg.role == "tool"
+        assert assistant.tool_calls[0]["id"] == tool_msg.tool_call_id
+    assert p9_window[-1].tool_call_id == "T8" and len(p9_window[-1].content) == 3
+
+    for bad in (0, -1, True):
+        with pytest.raises(ValueError, match="context_window"):
+            codex_code_episode_to_samples(task, turns, context_window=bad)
+        with pytest.raises(ValueError, match="context_window"):
+            export_vlm_samples(trajectory, tmp_path / f"bad-{bad}", context_window=bad)
+
+
 def test_codex_vlm_cli_exports_without_lerobot_or_pydantic_ai(tmp_path):
     """Exercise CLI startup and Codex VLM export with lerobot and pydantic_ai absent."""
     trajectory = _record_codex_episode(tmp_path / "run")
@@ -525,6 +610,8 @@ def test_codex_vlm_cli_exports_without_lerobot_or_pydantic_ai(tmp_path):
             "from rpent.cli.flywheel import main\n"
             "sys.exit(main())",
             "--vlm",
+            "--context-window",
+            "65536",
             "--input-root",
             str(trajectory),
             "--output-dir",
@@ -532,6 +619,8 @@ def test_codex_vlm_cli_exports_without_lerobot_or_pydantic_ai(tmp_path):
         ],
         check=True,
     )
+    report = json.loads((output / "report.json").read_text())
+    assert report["context_window"] == 65536
     rows = [
         json.loads(line) for line in (output / "samples.jsonl").read_text().splitlines()
     ]

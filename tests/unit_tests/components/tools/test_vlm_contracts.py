@@ -472,6 +472,7 @@ def test_vlm_export_excludes_nan_tool_arguments_instead_of_crashing(
     ("extra_args", "expected_flag"),
     [
         (["--vla", "--include-unsuccessful"], "--include-unsuccessful"),
+        (["--vla", "--context-window", "65536"], "--context-window"),
         (["--vlm", "--horizon", "20"], "--horizon"),
         (["--vlm", "--repo-id", "x"], "--repo-id"),
         (["--vlm", "--image-writer-threads", "0"], "--image-writer-threads"),

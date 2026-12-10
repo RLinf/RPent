@@ -45,6 +45,13 @@ def _parser() -> argparse.ArgumentParser:
         help="Also export VLM turns from episodes with failed or unknown environment outcomes (VLM only).",
     )
     parser.add_argument(
+        "--context-window",
+        type=int,
+        default=None,
+        help="Positive token budget for compacting reconstructed Codex PyRUA history "
+        "at 80%% of the window (VLM only, default: disabled).",
+    )
+    parser.add_argument(
         "--input-root",
         type=Path,
         required=True,
@@ -91,6 +98,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.include_unsuccessful and not args.vlm:
         parser.error("--include-unsuccessful requires --vlm")
+    if args.context_window is not None and not args.vlm:
+        parser.error("--context-window requires --vlm")
     vla_only = [
         flag
         for flag, value in (
@@ -111,6 +120,7 @@ def main() -> int:
                 args.output_dir,
                 pattern=args.pattern,
                 include_unsuccessful=args.include_unsuccessful,
+                context_window=args.context_window,
             )
             print(
                 f"Episodes: {report['episode_count']} read, {report['selected_episode_count']} selected, {report['exported_episode_count']} exported"

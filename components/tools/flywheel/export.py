@@ -353,8 +353,15 @@ def export_vlm_samples(
     *,
     pattern: str = "*",
     include_unsuccessful: bool = False,
+    context_window: int | None = None,
 ) -> dict[str, Any]:
     """Export supported planner turns with clean history and portable images."""
+    if context_window is not None and (
+        isinstance(context_window, bool)
+        or not isinstance(context_window, int)
+        or context_window < 1
+    ):
+        raise ValueError("context_window must be a positive integer")
     from components.tools.flywheel.vlm_codex import (
         codex_code_episode_to_samples,
         is_codex_code_episode,
@@ -366,6 +373,7 @@ def export_vlm_samples(
     destination.parent.mkdir(parents=True, exist_ok=True)
     report = {
         "include_unsuccessful": include_unsuccessful,
+        "context_window": context_window,
         "episode_count": 0,
         "selected_episode_count": 0,
         "exported_episode_count": 0,
@@ -410,7 +418,10 @@ def export_vlm_samples(
                         else ()
                     )
                     samples, excluded = codex_code_episode_to_samples(
-                        task, planners, unlinked_tool_calls=unlinked
+                        task,
+                        planners,
+                        unlinked_tool_calls=unlinked,
+                        context_window=context_window,
                     )
                 else:
                     samples, excluded = _convert_api_episode(
