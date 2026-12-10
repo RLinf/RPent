@@ -32,7 +32,7 @@ from rpent.memory.source import prepare_explicit_source
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import try_spawn_server, try_wait_server
-from rpent.utils.config import get_memory_dir, get_repo_root
+from rpent.utils.config import add_cuda_device_arg, get_memory_dir, get_repo_root
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
 from rpent.utils.rpc import RpcClient, make_rpc_client
 
@@ -59,7 +59,7 @@ BEHAVIOR_DASHBOARD_SPEC: DashboardSpec = {
     },
     "runtime_components": (
         {"name": "env", "label": "ENV", "scope": "unique"},
-        {"name": "vla", "label": "VLA", "scope": "shared"},
+        {"name": "vla", "label": "VLA", "scope": "shared", "role": "action_model"},
     ),
     "primitives": ("view_env_state", "navigate_to", "move_to", "vla_act"),
 }
@@ -74,9 +74,19 @@ def get_robot_spec() -> RobotSpec:
         parse_config=_parse_config,
         prepare_memory=_prepare_memory,
         init_runtime=_init_runtime,
-        resolve_dashboard=lambda args: BEHAVIOR_DASHBOARD_SPEC,
+        resolve_dashboard=_resolve_dashboard,
+        validate_args=_validate_args,
         finalize_run=finalize_run,
     )
+
+
+def _resolve_dashboard(args: Namespace) -> DashboardSpec:
+    primitives = list(BEHAVIOR_DASHBOARD_SPEC["primitives"])
+    if args.disable_move_to:
+        primitives.remove("move_to")
+    if not args.enable_navigate_to:
+        primitives.remove("navigate_to")
+    return {**BEHAVIOR_DASHBOARD_SPEC, "primitives": tuple(primitives)}
 
 
 def get_toolkit(
@@ -90,6 +100,7 @@ def get_toolkit(
 
     return BehaviorToolkit(
         **runtime_kwargs,
+        enable_move_to=config.prompt_vars.get("enable_move_to", True),
         enable_navigate_to=config.prompt_vars.get("enable_navigate_to", False),
         output_dir=config.output_dir,
         dashboard_events=dashboard_events,
@@ -126,7 +137,14 @@ def _add_cli_args(parser: ArgumentParser, use_dashboard: bool) -> None:
     parser.add_argument(
         "--enable-navigate-to", action="store_true", help="Enable base waypoints."
     )
+    add_cuda_device_arg(parser)
     add_am_args(parser, platform="behavior")
+
+
+def _validate_args(args: Namespace) -> None:
+    am = select_am(args, "behavior")
+    if not am.endpoint and not am.checkpoint:
+        raise ValueError("Pi0.5 requires --am-checkpoint or PI05_CHECKPOINT_PATH")
 
 
 def _env_config_path(args: Namespace) -> Path:
@@ -213,6 +231,9 @@ def _spawn_env_server(
             "--parent-watch",
         ],
         log_path=str(output_dir / "env_server.log"),
+        env_overrides={"CUDA_VISIBLE_DEVICES": str(args.cuda_device)}
+        if args.cuda_device is not None
+        else None,
     )
     daemon.start()
     return daemon, make_rpc_client(f"http://{host}:{port}")
@@ -239,7 +260,8 @@ def _spawn_vla_server(
             "--port",
             str(port),
             "--parent-watch",
-            *(["--model-path", am.checkpoint] if am.checkpoint else []),
+            "--model-path",
+            am.checkpoint,
             *am.model_arguments,
         ],
         output_dir,
@@ -284,7 +306,7 @@ def _init_runtime(
         for name, start in starters.items()
         if name in selected
     }
-    runtime_kwargs: dict[str, Any] = {"enable_move_to": not args.disable_move_to}
+    runtime_kwargs: dict[str, Any] = {}
     for name, (daemon, rpc) in pending.items():
         runtime_kwargs.update(
             try_wait_server(

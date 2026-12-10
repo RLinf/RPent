@@ -23,6 +23,7 @@ import pytest
 
 from components.models.openpi.client import Pi05VLAClient
 from components.sim.behavior.env_server import BehaviorEnvFacade, build_config
+from robots.behavior import robot_spec
 from robots.behavior.env_client import BehaviorEnvClient
 from robots.behavior.primitives import BehaviorPrimitives
 from robots.behavior.robot_spec import finalize_run, get_robot_spec, get_toolkit
@@ -34,6 +35,24 @@ from rpent.dashboard.state import DashboardState
 from rpent.memory import MemoryManager
 from rpent.robots.robot_spec import RunConfig
 from rpent.tools.toolkit import ToolCancelled
+
+
+def test_local_model_validation_and_service_devices(tmp_path, monkeypatch):
+    spec, parser = get_robot_spec(), ArgumentParser()
+    spec.add_cli_args(parser, use_dashboard=True)
+    args = parser.parse_args(["--cuda-device", "2"])
+    monkeypatch.delenv("PI05_CHECKPOINT_PATH", raising=False)
+    with pytest.raises(ValueError, match="--am-checkpoint"):
+        spec.validate_args(args)
+    args.am_checkpoint = str(tmp_path)
+    spec.validate_args(args)
+    monkeypatch.setattr(robot_spec.ProcessDaemon, "start", lambda self: None)
+    env, _ = robot_spec._spawn_env_server(args, tmp_path / "task.yaml", tmp_path)
+    vla, _ = robot_spec._spawn_vla_server(args, tmp_path)
+    assert {d.subprocess_env["CUDA_VISIBLE_DEVICES"] for d in (env, vla)} == {"2"}
+    args.am_endpoint = "http://localhost:5100"
+    with pytest.raises(ValueError, match="external model service"):
+        spec.validate_args(args)
 
 
 def test_build_config_rejects_legacy_env_type(tmp_path):
@@ -384,6 +403,12 @@ def test_prompt_exposes_available_tools_without_inlining_task_notes(
         (notes / f"{name}.md").write_text(f"Lesson for {name}")
     variables = {"enable_move_to": enabled, "memory_dir": tmp_path, "task_name": task}
     variables["enable_navigate_to"] = navigate
+    dashboard = get_robot_spec().resolve_dashboard(
+        Mock(disable_move_to=not enabled, enable_navigate_to=navigate)
+    )
+    assert ("move_to" in dashboard["primitives"]) == enabled
+    assert ("navigate_to" in dashboard["primitives"]) == navigate
+    assert dashboard["runtime_components"][1]["role"] == "action_model"
     prompt = get_robot_spec().prompts.render("system", variables=variables)
     assert "read_text_file" in prompt and "Shared lesson" not in prompt
     assert ("move_to" in prompt) == enabled
