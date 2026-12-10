@@ -16,22 +16,16 @@ Watch task execution on YAM. :doc:`YAM Installation and Usage <../real_world_rob
          <p>YAM reads bottle and bag labels to match drinks to bags, checks a grasp with a small test lift, and adjusts its wrist when the path is obstructed. To grasp a spoon hidden beneath bowls, it moves the bowls first.</p>
        </div>
      </article>
+     <article class="rpent-demo">
+       <div class="rpent-demo-caption">
+         <h2>Sorting blocks by color</h2>
+         <p>YAM uses its right arm to place the pink, green, and blue blocks on their matching plates.</p>
+       </div>
+     </article>
+     <article class="rpent-demo">
+       <div class="rpent-demo-caption">
+         <h2>Typing LENTO on a keyboard</h2>
+         <p>YAM uses its right arm to press L, E, N, T, and O in order and checks the sequence against the recorded key events.</p>
+       </div>
+     </article>
    </div>
-
-Three-color sorting and LENTO typing
------------------------------------
-
-Follow the :doc:`YAM setup and run guide <../real_world_robots/yam>`. Use the same
-task ID for ENV and RPent. Run with ``--without-vla`` and configure the grounder,
-segmenter and visual observer through ``--ruainfer-url``.
-
-* **Task 3 — sort blocks.** Place the pink, green and blue blocks outside their
-  matching plates. From a wrist observation pose showing all six objects, the
-  right arm picks and releases each block. After all three releases, return to
-  the observation pose. One final image inspection reports IN, OUT or UNKNOWN
-  for each color. The operator confirms the episode verdict.
-* **Task 4 — type LENTO.** Connect the dedicated keyboard to YAMBox and set
-  ``demo_keyboard_device`` in the local site YAML to its Linux input device.
-  With the keyboard fixed and its safe press depth established, the right arm
-  presses L, E, N, T and O. The task checks the complete sequence of physical
-  key events, including repeats and extra keys.
