@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -388,6 +389,7 @@ class YamToolkit(Toolkit):
         command: dict[str, Any],
         result: dict[str, Any],
         elapsed_s: float,
+        evaluate: Callable[[int], dict] | None = None,
     ) -> ToolResult:
         observation, status = self._capture_full_observation()
         self._latest_status = status
@@ -399,9 +401,12 @@ class YamToolkit(Toolkit):
             env_state=self._state,
             status=status,
             log={"command": command, "result": result, "elapsed_s": elapsed_s},
+            evaluate=evaluate,
         )
         captured = tools.view_env_state(record.step_idx, state=self._state)
         captured.data.update(feedback)
+        if evaluate is not None:
+            captured.data.update(record.result)
         if result.get("error") or result.get("status") in {"pending", "retry"}:
             captured.data.update(result)
         if result.get("operator_input_required"):

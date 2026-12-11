@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
@@ -280,6 +281,7 @@ def dump_observation(
     env_state: EnvState,
     status: dict[str, Any],
     log: dict[str, Any] | None,
+    evaluate: Callable[[int], dict] | None = None,
 ) -> StepRecord:
     step_idx = 0 if env_state.latest_step is None else env_state.latest_step + 1
     paths: dict[str, dict[str, str]] = {}
@@ -341,6 +343,11 @@ def dump_observation(
                         view[field],
                         step=recorded_step,
                     )
+        if evaluate is not None:
+            # Attach the verdict to the same step before its manifest is committed.
+            record = env_state.latest_record()
+            record.result = evaluate(recorded_step)
+            record.state["log"] = {**(log or {}), "result": record.result}
     return env_state.get(step_idx)
 
 

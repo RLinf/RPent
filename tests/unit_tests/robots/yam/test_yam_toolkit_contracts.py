@@ -281,3 +281,67 @@ def test_recipe_keeps_issued_motion_unless_execution_was_refused(
     toolkit.execute_tool("render", {})
     text = Path(toolkit.write_recipe("solved")).read_text()
     assert ('"action": "move_to"' in text) == included
+
+
+def test_sort_verdict_uses_one_recorded_wrist_frame(
+    toolkit_factory, client, ready_client, monkeypatch
+):
+    import base64
+    import hashlib
+    import json
+    from unittest.mock import Mock
+
+    client.server_meta["task_id"] = 3
+    toolkit = toolkit_factory()
+    toolkit._task.inference = SimpleNamespace(
+        observer=SimpleNamespace(
+            url="http://localhost/v1", model_id="qwen", timeout_s=1, api_key=None
+        )
+    )
+    for _ in range(3):
+        toolkit.execute_tool("set_gripper", {"arm": "right", "val": 0})
+        toolkit.execute_tool("release", {"arm": "right"})
+
+    observe = client.observe
+    captures = []
+
+    def changing_frame():
+        observation, info = observe()
+        wrist = observation["views"]["right"]["rgb"]
+        wrist[:] = len(captures) + 1
+        captures.append(wrist.copy())
+        return observation, info
+
+    monkeypatch.setattr(client, "observe", changing_frame)
+    response = Mock()
+    response.json.return_value = {
+        "choices": [{"message": {"content": '{"pink":"IN","green":"IN","blue":"IN"}'}}]
+    }
+    send = Mock(return_value=response)
+    monkeypatch.setattr("httpx.Client.send", send)
+    emit = Mock()
+    monkeypatch.setattr(toolkit, "_dashboard_events", SimpleNamespace(emit=emit))
+    first = toolkit.execute_tool("verify_sorted_blocks", {})
+    assert not first.is_error, first.data
+    step = first.data["step"]
+    verdict = first.data["demo_result"]
+    assert len(captures) == 1 and verdict["step"] == step
+    emit.assert_called_once()
+    event = emit.call_args.args[0]
+    assert event.record.step_idx == step
+    assert event.record.result["demo_result"] == verdict
+    wrist = event.env_state.load_bytes("right_rgb.png", step=step)
+    content = json.loads(send.call_args.args[0].content)["messages"][0]["content"]
+    sent = base64.b64decode(content[1]["image_url"]["url"].split(",", 1)[1])
+    assert sent == wrist == first.images[-1]
+    assert hashlib.sha256(wrist).hexdigest() == verdict["sha256"]
+
+    later = toolkit.execute_tool("render", {})
+    assert later.data["step"] > step and later.images[-1] != wrist
+    emit.reset_mock()
+    cached = toolkit.execute_tool("verify_sorted_blocks", {})
+    assert cached.data["step"] == step and cached.data["demo_result"] == verdict
+    assert cached.images == first.images
+    assert len(captures) == 2
+    send.assert_called_once()
+    emit.assert_not_called()

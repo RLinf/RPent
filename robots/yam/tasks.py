@@ -10,14 +10,17 @@ import json
 import os
 import struct
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import httpx
+
     from robots.yam.primitives import YamPrimitives
     from robots.yam.toolkit import YamToolkit
-    from rpent.inference import InferenceContext
+    from rpent.inference import InferenceContext, RoleEndpointConfig
     from rpent.tools import ToolResult
 
 SORT_BLOCKS = 3
@@ -191,12 +194,14 @@ class SortBlocksTask(YamTask):
         """Capture one final wrist view after the three releases and return the visual verdict."""
         import httpx
 
-        from rpent.tools import ToolResult
+        from robots.yam.tools import view_env_state
 
         status = self.toolkit.status().data
         self.sync_episode(status.get("episode_id"))
         if self.result is not None:
-            return ToolResult(data={"demo_result": self.result})
+            view = view_env_state(self.result["step"], state=self.toolkit.state)
+            view.data["demo_result"] = self.result
+            return view
         if not status.get("episode_id") or self._pick_release_cycles < 3:
             raise ValueError(
                 "three completed right-arm close/release cycles are required"
@@ -206,12 +211,29 @@ class SortBlocksTask(YamTask):
             raise ValueError(
                 "configure an observer URL and model ID for final inspection"
             )
-        self.toolkit.get_env_state(
-            command={"action": "final_sort_view"}, result={}, elapsed_s=0.0
+        url = httpx.URL(observer.url.rstrip("/") + "/chat/completions")
+        if url.scheme not in ("http", "https") or not url.host:
+            raise ValueError("observer requires an absolute HTTP(S) URL")
+        view = self.toolkit.get_env_state(
+            command={"action": "verify_sorted_blocks"},
+            result={},
+            elapsed_s=0.0,
+            evaluate=partial(self._inspect_step, status["episode_id"], observer, url),
         )
+
+        self.sync_episode(self.toolkit.status().data.get("episode_id"))
         if self.episode_id != status["episode_id"]:
+            raise ValueError("episode changed during final inspection")
+        self.toolkit._publish_step(self.toolkit.state.get(view.data["step"]))
+        return view
+
+    def _inspect_step(
+        self, episode: str, observer: RoleEndpointConfig, url: httpx.URL, step: int
+    ) -> dict:
+        import httpx
+
+        if self.episode_id != episode:
             raise ValueError("episode changed during final observation")
-        step = self.toolkit.state.latest_record().step_idx
         png = self.toolkit.state.load_bytes("right_rgb.png", step=step)
         digest = hashlib.sha256(png).hexdigest()
         answer = error = None
@@ -227,12 +249,10 @@ class SortBlocksTask(YamTask):
         with httpx.Client(timeout=observer.timeout_s or 60) as client:
             request = client.build_request(
                 "POST",
-                observer.url.rstrip("/") + "/chat/completions",
+                url,
                 headers=headers,
                 json={"model": observer.model_id, "messages": [message]},
             )
-            if request.url.scheme not in ("http", "https") or not request.url.host:
-                raise ValueError("observer requires an absolute HTTP(S) URL")
             try:
                 response = client.send(request)
                 response.raise_for_status()
@@ -253,7 +273,7 @@ class SortBlocksTask(YamTask):
         }
         if error:
             self.result["error"] = error
-        return ToolResult(data={"demo_result": self.result})
+        return {"demo_result": self.result}
 
 
 @dataclass
@@ -308,7 +328,11 @@ def bind_task(
 
     if task_id == SORT_BLOCKS:
         task = SortBlocksTask(toolkit, inference)
-        toolkit.add_tool(tool(task.verify_sorted_blocks))
+        toolkit.add_tool(
+            tool(
+                task.verify_sorted_blocks, capture_after=False, uncertain_on_error=False
+            )
+        )
         return task
     if task_id == TYPE_LENTO:
         keyboard = LentoTask(toolkit, operator_config_path)

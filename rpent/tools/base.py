@@ -156,6 +156,7 @@ class Tool(Generic[ParamsT]):
     action_source: Literal["tool_computed", "direct"] = "tool_computed"
     requires_action_model: bool = False
     uncertain_on_error: bool | None = None
+    capture_after: bool = True
 
     @property
     def input_schema(self) -> dict[str, Any]:
@@ -187,6 +188,7 @@ def tool(
     readonly: bool = False,
     requires_action_model: bool = False,
     uncertain_on_error: bool | None = None,
+    capture_after: bool = True,
     exclude: tuple[str, ...] = (),
     json_schema_extra: dict[str, Any] | None = None,
 ) -> Any:
@@ -197,7 +199,8 @@ def tool(
     with Field(json_schema_extra={"default": ...}). A leading
     self is bound by Python and excluded from model inputs. Use
     @tool(readonly=True) to allow concurrent readonly calls and skip Toolkit's
-    automatic observation capture. Other calls execute exclusively.
+    automatic observation capture. Other calls execute exclusively. Set
+    capture_after=False if the handler supplies its own recorded observation.
     uncertain_on_error declares whether a failed handler may leave side effects;
     None defaults to not readonly. Explicitly enable it for readonly tools that
     write persistent resources. This metadata does not affect scheduling or the
@@ -218,6 +221,7 @@ def tool(
             readonly=readonly,
             requires_action_model=requires_action_model,
             uncertain_on_error=uncertain_on_error,
+            capture_after=capture_after,
             json_schema_extra=json_schema_extra,
         )
     return _declare_tool(
@@ -228,6 +232,7 @@ def tool(
         readonly=readonly,
         requires_action_model=requires_action_model,
         uncertain_on_error=uncertain_on_error,
+        capture_after=capture_after,
         json_schema_extra=json_schema_extra,
     )
 
@@ -241,6 +246,7 @@ def _declare_tool(
     readonly: bool,
     requires_action_model: bool,
     uncertain_on_error: bool | None,
+    capture_after: bool,
     json_schema_extra: dict[str, Any] | None,
 ) -> Tool:
     parameters = dict(inspect.signature(function).parameters)
@@ -322,6 +328,7 @@ def _declare_tool(
         readonly=readonly,
         requires_action_model=requires_action_model,
         uncertain_on_error=uncertain_on_error,
+        capture_after=capture_after,
         _unbound_method=unbound_method,
     )
 
