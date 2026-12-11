@@ -20,6 +20,7 @@ import io
 import threading
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -872,7 +873,9 @@ def test_execute_tool_scheduler_pause_close_and_concurrent_invalid_args(tmp_path
     )
 
 
-def test_mid_motion_tool_cancelled_tracks_steps_and_handles_capture_failure(tmp_path):
+def test_mid_motion_tool_cancelled_tracks_steps_and_handles_capture_failure(
+    tmp_path, monkeypatch
+):
     # Case A: Cancel after 3 steps -> control_steps == 3 and fresh obs reflects 3 steps.
     step_three = threading.Event()
     proceed_four = threading.Event()
@@ -970,6 +973,9 @@ def test_mid_motion_tool_cancelled_tracks_steps_and_handles_capture_failure(tmp_
     tk_close, env_close = _make_toolkit(
         tmp_path / "close_mid", env=CloseDuringStepEnv(image_size=16), image_size=16
     )
+    # Keep the close/motion race independent of starting an external video encoder.
+    save = Mock()
+    monkeypatch.setattr(tk_close._state, "save", save)
     renders_before_move = len(env_close.render_calls)
     out_close: dict[str, Any] = {}
     t3 = threading.Thread(
@@ -988,6 +994,8 @@ def test_mid_motion_tool_cancelled_tracks_steps_and_handles_capture_failure(tmp_
     proceed_close.set()
     t3.join(timeout=5.0)
     close_thread.join(timeout=5.0)
+    assert not close_thread.is_alive()
+    save.assert_called_once()
     assert out_close["res"].data["code"] == "tool_cancelled"
     assert len(env_close.render_calls) == renders_before_move
 
