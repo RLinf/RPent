@@ -33,7 +33,14 @@ from rpent.cli.main import (
     _serialize_messages,
     _with_shared_mcp_servers,
 )
-from rpent.cli.policy import configure_policy, planner_policy
+from rpent.cli.policy import (
+    configure_policy,
+    effective_policy_mode,
+    normalize_policy_args,
+    planner_policy,
+    policy_args_snapshot,
+    validate_stateless_args,
+)
 from rpent.dashboard.events import RunStartedEvent
 from rpent.dashboard.session import DashboardSessionController, DashboardTaskCancelled
 from rpent.evaluation import RunFinalizationContext
@@ -56,6 +63,7 @@ from rpent.utils.logging import get_logger, init_output_dir
 
 if TYPE_CHECKING:
     from rpent.dashboard.state import ClaimedTask, DashboardState
+    from rpent.planner.model_settings import ModelRequestOverrides
     from rpent.robots.robot_spec import RobotSpec
     from rpent.utils.daemon import ProcessDaemon
 
@@ -67,6 +75,7 @@ def run_dashboard_session(
     robot_spec: RobotSpec,
     *,
     parser: argparse.ArgumentParser,
+    model_overrides: ModelRequestOverrides | None = None,
 ) -> int:
     """Run one long-lived Dashboard Session with sequential fresh TaskRuns."""
     if robot_spec.resolve_dashboard is None:
@@ -182,6 +191,7 @@ def run_dashboard_session(
             shared_runtime_kwargs=shared,
             unique_components=unique_components,
             session_root=session_root,
+            model_overrides=model_overrides,
         ),
     )
     try:
@@ -207,14 +217,18 @@ def _run_dashboard_task(
     shared_runtime_kwargs: dict[str, Any],
     unique_components: set[str],
     session_root: Path,
+    model_overrides: ModelRequestOverrides | None = None,
 ) -> str | None:
     """Execute one fresh Dashboard TaskRun against Session-owned services."""
     human_interactive_run = (
         robot_spec.is_real_robot and robot_spec.supports_human_interactive_exploration
     )
     task_args = copy.copy(args)
+    task_args.policy_mode = effective_policy_mode(args)
     for name, value in claimed.request.items():
         setattr(task_args, name, value)
+    normalize_policy_args(task_args)
+    validate_stateless_args(task_args, model_overrides=model_overrides)
     if task_args.explore and not robot_spec.supports_exploration:
         raise ValueError(f"--explore is not supported for robot {robot_spec.name!r}")
     if task_args.explore and task_args.policy_mode == "code":
@@ -392,6 +406,8 @@ def _run_dashboard_task(
                         claude_code_max_budget_usd=args.claude_code_max_budget_usd,
                         dashboard_events=state,
                         no_images=args.no_images,
+                        model_overrides=model_overrides,
+                        policy_mode=effective_policy_mode(task_args),
                     )
                     session_prompt_vars = {
                         **prompt_vars,
@@ -410,7 +426,7 @@ def _run_dashboard_task(
                                 instruction=session_message,
                                 system_prompt=system_prompt,
                                 config=task_config_snapshot(
-                                    vars(task_args), run_config
+                                    policy_args_snapshot(task_args), run_config
                                 ),
                                 tools=planner_tools.list_tools(),
                             )
@@ -505,7 +521,7 @@ def _run_dashboard_task(
         record = {
             **run_config.task_desc,
             "model": task_args.model,
-            "policy_mode": task_args.policy_mode,
+            "policy_mode": effective_policy_mode(task_args),
             "code_timeout_s": task_args.code_timeout_s,
             "code_max_calls": task_args.code_max_calls,
             "elapsed_s": round(time.time() - started, 1),

@@ -96,6 +96,20 @@ For example, set an Anthropic key, check the connection, and run a task:
 For a custom service, set the endpoint variable above or add ``--base-url`` to
 both the check and task commands. If both are set, ``--base-url`` takes precedence.
 
+Pass ``--model-settings`` with an inline JSON object or ``@path/to/file.json``
+(read once at startup) to set sampling parameters or ``extra_body`` fields on
+``api`` requests. For endpoints that reject ``reasoning_effort``, set
+``omit_reasoning_effort`` to ``true`` (or set
+``extra_body.chat_template_kwargs.enable_thinking`` to ``false``) to omit it;
+see :doc:`cli` for all supported keys:
+
+.. code-block:: bash
+
+   rpent --robot libero --planner api --model openai-chat:Qwen/Qwen3.8-27B \
+     --base-url http://127.0.0.1:8000/v1 \
+     --model-settings '{"temperature": 0.7, "top_p": 0.8, "omit_reasoning_effort": true}' \
+     --suite libero_goal_task --task 1 --seed 0
+
 For long conversations, the ``api`` planner (Pydantic AI) automatically compacts
 context once usage reaches 80% of the context window. By default, it detects the
 model's context length and falls back to 200K tokens when that length is
@@ -394,23 +408,25 @@ Common settings are listed below; see :doc:`cli` for all options:
    * - Option
      - Purpose
    * - ``--max-turns``
-     - RPent tool-call budget for the whole task, default ``100``. Follow-up messages and interrupts do not reset it.
+     - RPent tool-call budget for the whole task, default ``100``. In stateless mode, ``--max-turns`` counts Python cells per task and defaults to ``120``; ``--code-max-calls`` limits robot calls within each cell. Follow-up messages and interrupts do not reset the budget.
    * - ``--planner-timeout-s``
-     - Wall-clock timeout in seconds for online planner runs (interactive API/Claude terminal sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``.
+     - Wall-clock timeout in seconds for online planner runs (interactive API/Claude terminal sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. Under ``--policy-mode stateless``, no whole-run timeout is set by default; when set, it only stops new turns from starting while any running cell is bounded by ``--code-timeout-s`` (each model request uses ``CELL_TIMEOUT_S``, default ``600``).
    * - ``--max-tokens``
      - ``api`` only: token limit per response, default ``8192``.
    * - ``--context-window``
-     - ``api`` only: context window limit in tokens used to trigger compaction (at 80%). Defaults to the model's context length, or 200K tokens when unavailable; other planners reject this flag.
+     - ``api`` only: context window limit in tokens used to trigger compaction (at 80%), defaulting to the model's context length or 200K tokens when unavailable. Under ``--policy-mode stateless``, sets the per-turn estimated text input token limit (UTF-8 bytes divided by 3, excluding images and tool schemas; default ``300000``), ending the run with ``token_window_exceeded`` if exceeded. Other planners reject this flag.
    * - ``--reasoning-effort``
      - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. API defaults to ``high``; others to ``none``.
 
 Gemini CLI supports reasoning levels up to ``high``; OpenCode uses the selected
 model's advertised levels. For these two backends, ``none`` keeps the CLI configuration.
 
-Each RPent tool call accepted for execution counts once, including read-only tools,
-``finish``, and calls that fail during execution. Multiple calls in one response
-count separately. Invalid calls rejected before execution and the planner CLI's built-in
-tools do not count. ``turns_used`` records this count for every online planner.
+In ``tools`` and ``code`` modes, each RPent tool call accepted for execution
+counts once, including read-only tools, ``finish``, and calls that fail during
+execution. Multiple calls in one response count separately. Invalid calls
+rejected before execution and the planner CLI's built-in tools do not count. In
+``stateless`` mode, each submitted Python cell counts once. ``turns_used``
+records this count for every online planner.
 
 At the limit, RPent waits for accepted calls to finish and ends planning without
 an error. Reaching the limit does not mean the task succeeded. Each planner session

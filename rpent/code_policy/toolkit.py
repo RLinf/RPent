@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
@@ -37,6 +38,10 @@ MEMORY_TOOLS = frozenset({"read_text_file", "write_text_file", "list_dir"})
 OPERATOR_TOOLS = frozenset({"request_scene_reset", "request_operator_verdict"})
 MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
+
+
+class CodePolicyCallLimitError(RuntimeError):
+    """Raised when a Python cell exhausts its per-cell primitive call budget."""
 
 
 class CodePolicyTools(Toolkit):
@@ -60,16 +65,18 @@ class CodePolicyTools(Toolkit):
         timeout_s: float = 120.0,
         max_calls: int = 100,
         include_images: bool = True,
+        exclude_tools: Iterable[str] = (),
     ) -> None:
         if not math.isfinite(timeout_s) or timeout_s <= 0:
             raise ValueError("code timeout must be finite and positive")
         if type(max_calls) is not int or max_calls <= 0:
             raise ValueError("code call budget must be a positive integer")
         self._toolkit = toolkit
+        excluded = MEMORY_TOOLS | frozenset(exclude_tools)
         self._declarations = {
             item.name: item
             for item in toolkit.list_tools()
-            if item.name not in MEMORY_TOOLS
+            if item.name not in excluded
         }
         if "python" in self._declarations:
             raise ValueError("Robot tools conflict with the code-policy API")
@@ -84,6 +91,7 @@ class CodePolicyTools(Toolkit):
         self._images: list[bytes] = []
         self._last_result: dict[str, Any] | None = None
         self._finish_result: dict[str, Any] | None = None
+        self._last_cell_raw: dict[str, Any] | None = None
         super().__init__(
             dashboard_events=NullDashboardEventSink(),
             state=toolkit.state,
@@ -117,10 +125,14 @@ class CodePolicyTools(Toolkit):
         Args:
             code: Python source. Prefer bounded loops with explicit feedback checks.
         """
+        return self._run_python_cell(code)
+
+    def _run_python_cell(self, code: str) -> ToolResult:
         self._calls = 0
         self._images = []
         self._last_result = None
         self._finish_result = None
+        self._last_cell_raw = None
         result = self._session.execute(code, timeout_s=self._timeout_s)
         verdict = None if result["interrupted"] else self._finish_result
         self._finish_result = verdict
@@ -129,6 +141,7 @@ class CodePolicyTools(Toolkit):
             last_tool_result=self._last_result,
             finished=verdict is not None,
         )
+        self._last_cell_raw = result
         result_path = self._output_dir / f"cell_{result['cell']:06d}.json"
         result_path.write_text(
             json.dumps(result, indent=2, ensure_ascii=False, default=str) + "\n",
@@ -180,7 +193,9 @@ class CodePolicyTools(Toolkit):
         if not self._declarations[name].readonly:
             self._images = []
         if self._calls >= self._max_calls:
-            raise RuntimeError("Primitive call budget exhausted for this cell")
+            raise CodePolicyCallLimitError(
+                "Primitive call budget exhausted for this cell"
+            )
         self._calls += 1
         started = time.perf_counter()
         entry: dict[str, Any] = {
@@ -216,8 +231,11 @@ class CodePolicyTools(Toolkit):
             raise
         finally:
             entry["elapsed_s"] = time.perf_counter() - started
-            with (self._output_dir / "calls.jsonl").open("a", encoding="utf-8") as file:
-                file.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+            self._append_call_log(entry)
+
+    def _append_call_log(self, entry: dict[str, Any]) -> None:
+        with (self._output_dir / "calls.jsonl").open("a", encoding="utf-8") as file:
+            file.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
 
     def _execute_robot_call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         parent = current_tool_call.get()

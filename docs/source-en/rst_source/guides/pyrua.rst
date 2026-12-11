@@ -11,8 +11,9 @@ can issue multiple calls in one turn, but cannot keep Python state or branch
 on one call's result before issuing the next. For the method, see the
 `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
-The CLI and :doc:`Dashboard <dashboard>` support PyRUA with ``api``,
-``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``.
+The CLI and :doc:`Dashboard <dashboard>` support ``--policy-mode code`` with
+``api``, ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``, and
+:ref:`--policy-mode stateless <pyrua-stateless>` with ``api``.
 
 PyRUA Mode does not support task memory, action sequence export,
 ``--explore``, or ``--planner flash``; use the default ``tools`` mode when
@@ -104,7 +105,8 @@ The ``code_policy/`` directory contains the Python execution records.
 Run Without an Action Model
 ---------------------------
 
-Pass ``--policy-mode code --no-am`` to skip starting the action model and
+Pass ``--policy-mode code --no-am`` (or ``--policy-mode stateless --no-am``) to
+skip starting the action model and
 hide action-model tools (such as ``pi0_pick`` and ``pi0_doubled`` on LIBERO)
 while keeping perception and native controls available.
 
@@ -145,6 +147,83 @@ Download the standard LIBERO assets, then run Object task 0 with seed 0:
 With ``--no-am``, standard LIBERO actions return state without images.
 The planner calls ``view_env_state`` when it needs an image after a move.
 
+.. _pyrua-stateless:
+
+Run in Stateless Mode
+---------------------
+
+Unlike ``--policy-mode code`` (which keeps a growing multi-turn conversation where
+the model decides when to call ``python``), **stateless mode**
+(``--policy-mode stateless``) starts a fresh model request on every turn. Each
+request includes the task instruction, earlier Python cells and their execution
+results, and the latest observation (current state and camera images). The model
+submits one Python cell per turn while sandbox variables persist across cells.
+
+Use stateless mode with models that have a limited context window or models
+trained for single-turn input-to-code decisions. Stateless mode supports
+``--planner api`` only; other planners reject it:
+
+.. code-block:: bash
+
+   export OPENAI_API_KEY="your-api-key"
+   rpent --robot libero --libero-type pro \
+     --suite libero_object_swap --task 2 --seed 0 \
+     --planner api --model openai-chat:glm-5.2 \
+     --policy-mode stateless \
+     --output-dir ./runs/pyrua-stateless
+
+Defaults and limits in stateless mode:
+
+- ``--max-turns 120`` (submitted Python cells per task), ``--code-timeout-s 600``,
+  ``--code-max-calls 32``, and ``--reasoning-effort high``.
+- ``--planner-timeout-s`` is unset by default. When set, it stops new turns from
+  starting after the wall-clock limit; an already-running cell is bounded
+  separately by ``--code-timeout-s``.
+- Each model request times out after ``CELL_TIMEOUT_S`` seconds (default ``600``).
+- ``--context-window`` sets the per-turn estimated text input token limit (UTF-8
+  bytes divided by 3, excluding images and tool schemas; default ``300000``). If a
+  turn exceeds this limit, the run ends with ``token_window_exceeded``.
+
+Stateless mode uses ``--reasoning-effort high`` by default. To disable model
+thinking (for example, with models trained without thinking):
+
+- Pass ``--reasoning-effort none`` when the server supports ``none`` under
+  OpenAI ``reasoning_effort`` semantics.
+- For servers that control thinking through a chat-template switch (such as
+  vLLM or SGLang deployments), pass
+  ``--model-settings '{"extra_body":{"chat_template_kwargs":{"enable_thinking":false}}}'``.
+  RPent omits ``reasoning_effort`` automatically when ``enable_thinking`` is
+  ``false``.
+
+By default, stateless mode forces the model to call the ``python`` tool on each
+turn. On vLLM or SGLang deployments where forced tool calling breaks multiline
+code formatting, set ``"tool_choice": "auto"`` in ``--model-settings`` (valid in
+stateless mode only). With ``"tool_choice": "auto"``, the model chooses whether to
+call ``python``, and RPent appends explicit Python tool-call formatting
+instructions to the system prompt:
+
+.. code-block:: bash
+
+   export OPENAI_API_KEY="EMPTY"
+   rpent --robot libero --libero-type standard \
+     --suite libero_object --task 0 --seed 0 \
+     --planner api --model openai-chat:Qwen/Qwen3.8-27B \
+     --base-url http://127.0.0.1:8000/v1 \
+     --policy-mode stateless --no-am \
+     --model-settings '{"tool_choice":"auto","extra_body":{"chat_template_kwargs":{"enable_thinking":false}}}' \
+     --output-dir ./runs/pyrua-stateless-auto
+
+Stateless runs save artifacts under ``stateless/`` in ``--output-dir`` (alongside
+``code_policy/`` for sandbox execution logs):
+
+- ``system_prompt.txt`` — the final system prompt sent to the model.
+- ``turn_*.json`` — per-turn records with token usage, submission attempts, and
+  cell execution summaries.
+- ``submissions/turn_*.py`` and ``submissions/turn_*.json`` — accepted Python
+  source and submission receipt for each turn.
+- ``report.json`` — run summary with stop reason, cell and tool-call counts, token
+  totals, retries, and elapsed time.
+
 .. _pyrua-troubleshooting:
 
 Troubleshoot a Run
@@ -155,7 +234,8 @@ Troubleshoot a Run
   and on ``PATH`` on the RPent host.
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``.
   The defaults are 120 seconds, including tool calls, and 100 robot calls
-  per cell. Set ``--code-timeout-s`` or ``--code-max-calls`` to adjust them.
+  per cell (600 seconds and 32 robot calls under ``--policy-mode stateless``).
+  Set ``--code-timeout-s`` or ``--code-max-calls`` to adjust them.
 
 If a cell times out or is cancelled, RPent stops the Python process,
 clears its variables, and waits for active robot calls to end. Completed

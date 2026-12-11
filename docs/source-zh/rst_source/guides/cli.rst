@@ -31,33 +31,36 @@
    * - ``--model``
      - ``—``
      - ``api`` 要求服务提供方前缀；``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 未显式指定时使用各自默认值。
+   * - ``--model-settings``
+     - ``—``
+     - 仅 ``api``：用 JSON 对象或 ``@path/to/file.json`` 传入额外请求参数（``temperature``、``top_p``、``presence_penalty``、``seed``、``parallel_tool_calls``、``omit_reasoning_effort``、``extra_body``，以及仅用于 ``--policy-mode stateless`` 的 ``tool_choice``）。在无状态模式下设置 ``"tool_choice": "auto"`` 后，模型自行决定是否调用 ``python`` 工具，并附加工具调用格式说明。其他规划器会拒绝此参数。见 :ref:`planner-api` 和 :ref:`pyrua-stateless`。
    * - ``--max-turns``
-     - ``100``
-     - 整个任务的 RPent 工具调用上限，追加消息和中断均不重置额度。见 :ref:`planner-limits`。
+     - ``100``；``--policy-mode stateless``：``120``
+     - 整个任务的 RPent 工具调用上限（``--policy-mode stateless`` 下为可提交的 Python 代码段上限），追加消息和中断均不重置额度。见 :ref:`planner-limits`。
    * - ``--policy-mode``
      - ``tools``
-     - 设为 ``code`` 后，规划器可用 Python 调用机器人工具。不支持与 ``--explore`` 或 ``--planner flash`` 同用。安装要求和支持的规划器见 :doc:`pyrua`。
+     - ``tools`` 直接发出工具调用；``code`` 在多轮会话中运行 Python 代码；``stateless`` 每轮发送独立请求生成一段 Python 代码，同时在沙箱内跨轮保留变量（需配合 ``--planner api``）。``code`` 和 ``stateless`` 不支持与 ``--explore`` 或 ``--planner flash`` 同用。见 :doc:`pyrua`。
    * - ``--no-am``
      - ``false``
-     - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ （单独传入会报错）。支持的机器人和仿真环境见 :doc:`pyrua`\ 。
+     - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code`` 或 ``--policy-mode stateless``\ 。支持的机器人和仿真环境见 :doc:`pyrua`\ 。
    * - ``--code-timeout-s``
-     - ``120``
-     - 仅适用于 ``--policy-mode code``\ 。每段 Python 代码的时间上限，单位为秒，包含工具调用耗时。
+     - ``120``；``--policy-mode stateless``：``600``
+     - 适用于 ``--policy-mode code`` 和 ``stateless``\ 。每段 Python 代码的时间上限，单位为秒，包含工具调用耗时。
    * - ``--code-max-calls``
-     - ``100``
-     - 仅适用于 ``--policy-mode code``\ 。每段 Python 代码最多可调用机器人工具的次数。
+     - ``100``；``--policy-mode stateless``：``32``
+     - 适用于 ``--policy-mode code`` 和 ``stateless``\ 。每段 Python 代码最多可调用机器人工具的次数。
    * - ``--max-tokens``
      - ``8192``
      - 仅 ``api``：每次模型回复的 token 上限。
    * - ``--context-window``
      - ``—``
-     - 仅 ``api``：上下文窗口上限（整数 token 数），占用达 80% 时触发压缩。默认识别模型的上下文长度，无法获取时回退到 200K token；其他规划器会拒绝此参数。见 :ref:`planner-api`。
+     - 仅 ``api``：上下文窗口上限（整数 token 数），占用达 80% 时触发压缩，默认识别模型上下文长度或回退到 200K token。无状态模式下用于设置每轮输入的文本 token 估值上限（UTF-8 字节数除以 3，不含图像和工具 schema；默认 ``300000``），超出时以 ``token_window_exceeded`` 结束运行。其他规划器会拒绝此参数。见 :ref:`planner-api`。
    * - ``--reasoning-effort``
      - ``api``：``high``；``claude_code``、``codex``、``gemini_cli``、``opencode``：``none``
      - 在线规划器的推理强度：``none``、``low``、``medium``、``high`` 或 ``xhigh``，实际支持取决于后端和模型。在我们的 LIBERO Pro Long 评测中，关闭 reasoning 将平均运行时间从约 13.2 分钟缩短至 7.9 分钟（约 40%）。较高强度可能提升任务成功率，但也有可能增大任务完成时间。
    * - ``--planner-timeout-s``
      - ``—``
-     - 在线规划器运行的墙钟超时（秒；终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``。
+     - 在线规划器运行的墙钟超时（秒；终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``。无状态模式下默认不设整局时限；设置后超时不再开始新一轮，正在执行的代码段由 ``--code-timeout-s`` 单独限时，每轮模型请求超时取 ``CELL_TIMEOUT_S``\ （默认 ``600`` 秒）。
    * - ``--codex-sandbox``
      - ``full-access``
      - Codex Shell 沙箱，可选 ``read-only``、``workspace-write`` 或 ``full-access``。其他规划器会忽略此参数。
@@ -69,7 +72,7 @@
      - 外部 MCP 配置文件（YAML）路径，其中的 ``mcp_servers`` 会自动注册到当前机器人的 ``toolkit`` 中；支持在线规划器，``flash`` 会拒绝此参数。参见 :ref:`external-mcp-servers`。
    * - ``--no-images``
      - ``false``
-     - 使用 ``api`` 规划器时不向模型发送图像；在 ``--policy-mode code`` 下，所有支持的规划器均不会在 Python 代码执行结果中收到工具图像。
+     - 使用 ``api`` 规划器时不向模型发送图像；在 ``--policy-mode code`` 和 ``stateless`` 下，所有支持的规划器均不会在 Python 代码执行结果中收到工具图像。
    * - ``--claude-code-max-budget-usd``
      - ``—``
      - Claude Code 美元预算；默认取 ``MAX_BUDGET_USD`` 或 10。
@@ -81,7 +84,7 @@
      - 使用 ``api``、``claude_code`` 或 ``codex`` 时，记录任务、模型请求与回复，以及工具调用。评测模式下，支持动作采集的环境还会记录实际执行的动作及其观测。采集和导出方法见 :doc:`flywheel`。
    * - ``--memory-profile``
      - ``—``
-     - 评测通常默认使用 ``hf``\ ，探索和 WAM 评测使用 ``local``\ 。指定 ``--policy-mode code`` 后，RPent 忽略所有 ``--memory-*`` 参数。
+     - 评测通常默认使用 ``hf``\ ，探索和 WAM 评测使用 ``local``\ 。指定 ``--policy-mode code`` 或 ``stateless`` 后，RPent 忽略所有 ``--memory-*`` 参数。
    * - ``--memory-dir``
      - ``—``
      - 本地记忆目录；与本地模式或探索一起使用。
@@ -236,6 +239,8 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - 规划器对话、工具调用及结束信息。
    * - ``code_policy/``
      - PyRUA 保存的代码、执行结果和日志。详见 :ref:`pyrua-run-records`。
+   * - ``stateless/``
+     - ``--policy-mode stateless`` 保存的 ``system_prompt.txt``\ 、逐轮记录（``turn_*.json``）、提交源码与回执（``submissions/``）和 ``report.json``\ 。详见 :ref:`pyrua-stateless`\ 。
    * - ``trajectories/<task_id>/``
      - ``--record-trajectory`` 保存的任务记录及附件。探索模式的记录位于各 ``sessions/session_*/`` 目录下。详见 :doc:`flywheel`。
    * - ``episode.mp4``
@@ -245,7 +250,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
    * - ``env_server.log`` / ``vla_server.log`` / ``wam_server.log`` / ``sam3_server.log``
      - 由本次运行启动的环境和模型服务器日志。
    * - ``*_recipe.jsonl``
-     - 支持此功能的机器人在 ``tools`` 模式下成功完成任务后导出的动作序列；失败运行及 ``--policy-mode code`` 模式下不生成。
+     - 支持此功能的机器人在 ``tools`` 模式下成功完成任务后导出的动作序列；失败运行及 ``--policy-mode code`` 或 ``stateless`` 模式下不生成。
    * - ``states.json``
      - ``EnvState`` 的内部状态索引。通过 Dashboard 或 ``view_env_state`` 查看状态，调用方不要直接解析此文件。
    * - ``agentview_depth.npz/00.npz``

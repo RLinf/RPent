@@ -47,7 +47,15 @@ from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
 
-from rpent.cli.policy import configure_policy, planner_policy, validate_policy_options
+from rpent.cli.policy import (
+    STATELESS_MODE_DEFAULTS,
+    configure_policy,
+    effective_policy_mode,
+    normalize_policy_args,
+    planner_policy,
+    policy_args_snapshot,
+    validate_policy_options,
+)
 from rpent.dashboard.events import (
     NullDashboardEventSink,
     RunStartedEvent,
@@ -177,14 +185,16 @@ def _build_argparser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "--policy-mode",
-        choices=["tools", "code"],
+        choices=["tools", "code", "stateless"],
         default="tools",
-        help="Policy execution: direct tool calls or persistent Python cells.",
+        help="Policy execution: direct tool calls ('tools'), persistent Python "
+        "cells ('code'), or single-turn stateless Python cells ('stateless').",
     )
+    ap.set_defaults(stateless=False)
     ap.add_argument(
         "--no-am",
         action="store_true",
-        help="Disable action-model services and tools with --policy-mode code.",
+        help="Disable action-model services and tools with --policy-mode code or stateless.",
     )
     ap.add_argument(
         "--code-timeout-s",
@@ -205,6 +215,16 @@ def _build_argparser() -> argparse.ArgumentParser:
         "(e.g. anthropic:claude-opus-4-8, google:Argon, "
         "openai:gpt-5.5, openai-chat:glm-5.2). For CLI/SDK planners this "
         "overrides their default model.",
+    )
+    ap.add_argument(
+        "--model-settings",
+        default=None,
+        help=(
+            "JSON object or @path/to/file.json with extra request parameters "
+            "(temperature, top_p, presence_penalty, seed, parallel_tool_calls, "
+            "omit_reasoning_effort, extra_body, and stateless-only tool_choice='auto') "
+            "for --planner api."
+        ),
     )
     ap.add_argument(
         "--base-url",
@@ -228,7 +248,9 @@ def _build_argparser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="Context window override in tokens (api planner only). "
-        "Use when the model registry is missing or inaccurate for your endpoint.",
+        "Use when the model registry is missing or inaccurate for your endpoint; "
+        "in stateless mode this sets the per-turn estimated text input token limit "
+        "(UTF-8 bytes // 3, excluding images and tool schemas; default 300000).",
     )
     ap.add_argument(
         "--reasoning-effort",
@@ -242,8 +264,8 @@ def _build_argparser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--no-images",
         action="store_true",
-        help="Omit images from API planner requests. With --policy-mode code, "
-        "omit tool images from Python cell replies for every supported planner. "
+        help="Omit images from API planner requests. With --policy-mode code or "
+        "stateless, omit tool images from Python cell replies for every supported planner. "
         "Use for text-only models. The API planner's read_image then "
         "returns the image name with a notice.",
     )
@@ -420,6 +442,7 @@ def _start_continuation_session(
     prompt_vars,
     session_number: int,
     session_max: int,
+    model_overrides=None,
 ):
     """Build a fresh planner and task message for an exploration handoff."""
     logger.info("=== handing off to agent %d/%d ===", session_number, session_max)
@@ -441,6 +464,8 @@ def _start_continuation_session(
         dashboard_events=dashboard_events,
         no_images=args.no_images,
         interactive=args.tui,
+        model_overrides=model_overrides,
+        policy_mode=effective_policy_mode(args),
     )
     session_message = _handoff_message(
         output_dir,
@@ -495,6 +520,8 @@ def main() -> int:
     # which robot's flags to add and whether to make its required flags optional.
     early, _ = parser.parse_known_args()
     parser.set_defaults(reasoning_effort="high" if early.planner == "api" else "none")
+    if early.policy_mode == "stateless":
+        parser.set_defaults(**STATELESS_MODE_DEFAULTS)
 
     # --env is a deprecated alias for --robot; resolve it before loading the spec.
     if early.env_name is not None:
@@ -525,8 +552,9 @@ def main() -> int:
     )
     args = parser.parse_args()
     args.robot_name = early.robot_name
+    normalize_policy_args(args)
     try:
-        validate_policy_options(args, robot_spec)
+        model_overrides = validate_policy_options(args, robot_spec)
     except ValueError as exc:
         parser.error(str(exc))
     if "--interactive" in sys.argv or "-i" in sys.argv:
@@ -564,7 +592,7 @@ def main() -> int:
             )
         if sys.stdin is None or not sys.stdin.isatty():
             parser.error("This robot requires a TTY for operator confirmation.")
-    native_cli = args.tui and args.planner == "api"
+    native_cli = args.tui and args.planner == "api" and not args.stateless
     if args.base_url and args.planner in EXTERNALLY_CONFIGURED_PLANNERS:
         parser.error(
             "--base-url applies to the 'api' planner only; "
@@ -645,7 +673,9 @@ def main() -> int:
     if args.dashboard:
         from rpent.cli.dashboard import run_dashboard_session
 
-        return run_dashboard_session(args, robot_spec, parser=parser)
+        return run_dashboard_session(
+            args, robot_spec, parser=parser, model_overrides=model_overrides
+        )
 
     from rpent.session.planner_capture import (
         end_planner_task,
@@ -696,6 +726,8 @@ def main() -> int:
         dashboard_events=dashboard_events,
         no_images=args.no_images,
         interactive=args.tui,
+        model_overrides=model_overrides,
+        policy_mode=effective_policy_mode(args),
     )
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
     prompt_bundle = robot_spec.prompts
@@ -850,6 +882,7 @@ def main() -> int:
                     prompt_vars=prompt_vars,
                     session_number=session_number,
                     session_max=sessions,
+                    model_overrides=model_overrides,
                 )
             session_prompt_vars = prompt_vars
             if session_number > 1:
@@ -919,7 +952,9 @@ def main() -> int:
                             toolkit.state,
                             instruction=session_msg,
                             system_prompt=system_prompt,
-                            config=task_config_snapshot(vars(args), run_config),
+                            config=task_config_snapshot(
+                                policy_args_snapshot(args), run_config
+                            ),
                             tools=planner_tools.list_tools(),
                         )
 
@@ -1044,7 +1079,7 @@ def main() -> int:
     record = {
         **task_desc,
         "model": args.model,
-        "policy_mode": args.policy_mode,
+        "policy_mode": effective_policy_mode(args),
         "code_timeout_s": args.code_timeout_s,
         "code_max_calls": args.code_max_calls,
         "elapsed_s": round(elapsed, 1),
