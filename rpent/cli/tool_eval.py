@@ -176,6 +176,22 @@ def _run_spec(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
 
     assert bundle is not None, "--cases must supply a valid replay bundle"
     try:
+        if args.output is not None and args.output.is_dir():
+            print(
+                f"rpent-tool-eval: --output requires a file path, got directory {args.output}",
+                file=sys.stderr,
+            )
+            return 2
+        if (
+            args.log_dir is not None
+            and args.log_dir.exists()
+            and not args.log_dir.is_dir()
+        ):
+            print(
+                f"rpent-tool-eval: --log-dir requires a directory, got {args.log_dir}",
+                file=sys.stderr,
+            )
+            return 2
         report = run_tool_eval(
             spec,
             bundle,
@@ -184,7 +200,7 @@ def _run_spec(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
             log_dir=args.log_dir,
             output_path=args.output,
         )
-    except (EvalInfrastructureError, ValueError) as exc:
+    except (EvalInfrastructureError, OSError, ValueError) as exc:
         print(f"rpent-tool-eval: {exc}", file=sys.stderr)
         return 1
 

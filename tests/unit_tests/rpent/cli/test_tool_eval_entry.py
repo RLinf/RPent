@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import builtins
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -92,6 +93,64 @@ def test_tool_eval_rejects_missing_or_invalid_cases(tmp_path, content, message, 
         path.write_text(content)
     assert tool_eval_cli.main(["move_to", "--cases", str(path)]) == 2
     assert message in capsys.readouterr().err
+
+
+@pytest.fixture
+def empty_move_to_bundle(tmp_path):
+    path = tmp_path / "cases.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "tool_name": "move_to",
+                "robot": "libero",
+                "episodes": {},
+                "cases": [],
+            }
+        )
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    ("option", "expected_type"), [("--output", "file"), ("--log-dir", "directory")]
+)
+def test_tool_eval_rejects_wrong_path_type_before_running(
+    option, expected_type, empty_move_to_bundle, monkeypatch, capsys
+):
+    path = empty_move_to_bundle.parent if option == "--output" else empty_move_to_bundle
+    monkeypatch.setattr(
+        tool_eval_cli, "run_tool_eval", lambda *a, **kw: pytest.fail("runner started")
+    )
+    assert (
+        tool_eval_cli.main(
+            ["move_to", "--cases", str(empty_move_to_bundle), option, str(path)]
+        )
+        == 2
+    )
+    error = capsys.readouterr().err
+    assert option in error and expected_type in error and str(path) in error
+
+
+def test_tool_eval_reports_write_failure(
+    empty_move_to_bundle, tmp_path, monkeypatch, capsys
+):
+    output = tmp_path / "report.json"
+
+    def fail_replace(source, destination):
+        assert destination == output
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    assert (
+        tool_eval_cli.main(
+            ["move_to", "--cases", str(empty_move_to_bundle), "--output", str(output)]
+        )
+        == 1
+    )
+    captured = capsys.readouterr()
+    assert "rpent-tool-eval: disk full" in captured.err
+    assert not captured.out
 
 
 def test_tool_cases_reports_export_failure(tmp_path, capsys):
