@@ -135,7 +135,7 @@ The dataset download can prompt for license acceptance.
 Run a Task
 ----------
 
-The bundled radio configuration selects public instance 303.
+Use RLinf's 2026 evaluation preset with the downloaded public task instances. The command below selects radio instance 303. To evaluate instances 301 through 310, run it once per instance with the corresponding ``--instance-id`` and a separate ``--output-dir``.
 
 Set the API credentials for an image-capable model as described in :doc:`../guides/configure_planner`. Replace the example model with one available to your provider and check access before launching on GPU 0.
 
@@ -146,7 +146,7 @@ Set the API credentials for an image-capable model as described in :doc:`../guid
 
    CUDA_VISIBLE_DEVICES=0 .venv-behavior/bin/rpent --robot behavior --planner api \
      --model "$RPENT_BEHAVIOR_PLANNER_MODEL" \
-     --env-config robots/behavior/config/turning_on_radio.yaml \
+     --env-config "$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml" --instance-id 303 \
      --sim-python "$BEHAVIOR_PY" --am-backend pi05 --am-python "$BEHAVIOR_PY" \
      --am-checkpoint "$MODEL_DIR" --disable-move-to \
      --pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos" \
@@ -157,14 +157,14 @@ View Results
 
 Open ``$RPENT_BEHAVIOR_WORK/radio303/result.json``. A planner call to ``finish`` ends planning. Only native ``success: true`` confirms the task goal. Reaching the simulator's step limit sets ``truncated: true``. If RPent exits before the simulator reports an outcome, ``success`` is ``null``.
 
-In the same directory, ``states.json`` and the saved RGB views show what the robot did. A positive ``executed_actions`` in a ``vla_act`` result confirms that the simulator executed actions. With ``--record-trajectory``, supported planners (``api``, ``claude_code`` and ``codex``) also write task and planner/tool records under ``trajectories/<task_id>/``. The YAML's ``video_cfg.video_base_dir`` selects the destination when using RLinf's video recorder. The direct RPent run above saves camera frames.
+In the same directory, ``states.json`` and the saved RGB views show what the robot did. A positive ``executed_actions`` in a ``vla_act`` result confirms that the simulator executed actions. With ``--record-trajectory``, supported planners (``api``, ``claude_code`` and ``codex``) also write task and planner/tool records under ``trajectories/<task_id>/``. The YAML's ``env.eval.video_cfg.video_base_dir`` selects the destination when using RLinf's video recorder. The direct RPent run above saves camera frames.
 
 Common options
 --------------
 
 * ``--max-turns 768`` budgets 768 planner tool calls across the task. The simulator counts executed actions separately against ``max_episode_steps``.
 * ``--disable-move-to`` hides TCP motion for this Pi0.5 example. For ``move_to`` or explicit grasp-candidate queries, install cuRobo in the simulator environment (see below). Use ``--enable-navigate-to`` to offer the planner base waypoints.
-* In Dashboard mode, use ``--env-config-dir robots/behavior/config`` to select the example directory. Enter ``/rpent-task radio 303`` to select the example. For shared options see :doc:`../guides/cli`.
+* See :doc:`../guides/cli` for shared planner and output options.
 
 .. dropdown:: Enable inverse kinematics for motion and grasp queries
 
@@ -174,13 +174,6 @@ Common options
 
       uv pip install --python "$BEHAVIOR_PY" --no-build-isolation 'nvidia-curobo @ git+https://github.com/NVlabs/curobo.git@v0.7.8'
       "$BEHAVIOR_PY" -c 'from curobo.wrap.reacher.ik_solver import IKSolver'
-
-.. dropdown:: Switch to popcorn or trash
-
-   Copy the radio YAML and name it after the target activity. Update the activity name in ``activity_name``, ``scene_instance``, and ``activity_instance_dir``. All three examples use ``house_double_floor_lower``. Choose an ID from the public filenames in the instance directory and set ``activity_instance_id``.
-
-   The `challenge evaluator <https://github.com/StanfordVL/BEHAVIOR-1K/blob/v3.9.4/OmniGibson/omnigibson/eval/evaluator.py>`_ sets the step limit to ``int(1.5 * length)``, using the task's mean demonstration length from ``$OMNIGIBSON_DATA_PATH/2026-challenge-task-instances/metadata/task.jsonl``.
-   Set ``max_episode_steps`` to that limit and round it up to the next multiple of 32 for ``max_steps_per_rollout_epoch`` (32 actions per checkpoint prediction). Pass the new file to ``--env-config`` and use a separate ``--output-dir``.
 
 .. dropdown:: Resume in a new terminal
 
@@ -194,5 +187,5 @@ In tool mode the planner can list and read notes from ``memory/behavior/`` when 
 Troubleshooting
 ---------------
 
-* If a cached instance is missing, check ``OMNIGIBSON_DATA_PATH`` and the YAML's ``activity_instance_dir``. Verify that the directory contains the public file for the task and instance ID.
+* If a cached instance is missing, check for the selected instance under ``$OMNIGIBSON_DATA_PATH/2026-challenge-task-instances/scene_test/public/``. See the `RLinf BEHAVIOR evaluation guide <https://github.com/RLinf/RLinf/blob/929abafb223cd058a88e9fe5066c8c4114eecd3e/docs/source-en/rst_source/evaluations/guides/behavior.rst>`_ for task and instance settings.
 * For a startup or inference failure, use ``run.log`` for the planner, ``env_server.log`` for simulator imports and assets, and ``vla_server.log`` for the checkpoint and its normalization statistics.

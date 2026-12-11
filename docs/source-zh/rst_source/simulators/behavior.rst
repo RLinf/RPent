@@ -129,7 +129,7 @@ RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的
 运行一个任务
 ------------
 
-仓库自带打开收音机的配置，默认运行公开实例 303。
+使用 RLinf 的 2026 评测配置和已下载的公开任务实例。下方命令选择收音机实例 303。评测 301 至 310 时，依次传入对应的 ``--instance-id``，并为每个实例指定独立的 ``--output-dir``。
 
 按照 :doc:`../guides/configure_planner` 配置支持图像输入的模型及其 API 凭据。将以下示例模型名换成账户可用的模型，验证连接后即可在 GPU 0 上启动任务。
 
@@ -140,7 +140,7 @@ RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的
 
    CUDA_VISIBLE_DEVICES=0 .venv-behavior/bin/rpent --robot behavior --planner api \
      --model "$RPENT_BEHAVIOR_PLANNER_MODEL" \
-     --env-config robots/behavior/config/turning_on_radio.yaml \
+     --env-config "$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml" --instance-id 303 \
      --sim-python "$BEHAVIOR_PY" --am-backend pi05 --am-python "$BEHAVIOR_PY" \
      --am-checkpoint "$MODEL_DIR" --disable-move-to \
      --pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos" \
@@ -151,14 +151,14 @@ RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的
 
 运行结果位于 ``$RPENT_BEHAVIOR_WORK/radio303/result.json``。规划器调用 ``finish`` 会结束规划循环，任务是否达成由仿真器判定，成功时记录 ``success: true``。达到仿真步数上限会记录 ``truncated: true``。若 RPent 在取得原生结果前退出，``success`` 为 ``null``。
 
-同目录下的 ``states.json`` 和保存的 RGB 图像可用于回看机器人动作。若 ``vla_act`` 返回的 ``executed_actions`` 大于零，说明仿真器已执行动作。``api``、``claude_code`` 和 ``codex`` 规划器启用 ``--record-trajectory`` 后，还会在 ``trajectories/<task_id>/`` 下保存任务、规划器和工具调用记录。YAML 的 ``video_cfg.video_base_dir`` 指定 RLinf 视频录制器的输出目录。以上直接运行 RPent 的示例保存相机图像。
+同目录下的 ``states.json`` 和保存的 RGB 图像可用于回看机器人动作。若 ``vla_act`` 返回的 ``executed_actions`` 大于零，说明仿真器已执行动作。``api``、``claude_code`` 和 ``codex`` 规划器启用 ``--record-trajectory`` 后，还会在 ``trajectories/<task_id>/`` 下保存任务、规划器和工具调用记录。YAML 的 ``env.eval.video_cfg.video_base_dir`` 指定 RLinf 视频录制器的输出目录。以上直接运行 RPent 的示例保存相机图像。
 
 常用参数
 --------
 
 * ``--max-turns 768`` 将整个任务的规划器工具调用总数限制为 768 次。仿真器根据 ``max_episode_steps`` 单独统计已执行的动作步数。
 * 本例通过 ``--disable-move-to`` 隐藏 TCP 运动工具，使用 Pi0.5 执行动作。使用 ``move_to`` 或主动查询候选抓取位姿时，需要在仿真器的 Python 环境中安装 cuRobo（见下文）。如需底盘导航，可以通过 ``--enable-navigate-to`` 启用。
-* 在 Dashboard 模式中，用 ``--env-config-dir robots/behavior/config`` 选择示例配置目录，然后输入 ``/rpent-task radio 303`` 选择示例任务。通用参数见 :doc:`../guides/cli`。
+* 规划器和输出目录的通用选项见 :doc:`../guides/cli`。
 
 .. dropdown:: 为运动和抓取查询启用逆运动学
 
@@ -168,12 +168,6 @@ RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的
 
       uv pip install --python "$BEHAVIOR_PY" --no-build-isolation 'nvidia-curobo @ git+https://github.com/NVlabs/curobo.git@v0.7.8'
       "$BEHAVIOR_PY" -c 'from curobo.wrap.reacher.ik_solver import IKSolver'
-
-.. dropdown:: 切换到制作爆米花或捡垃圾任务
-
-   复制收音机 YAML，以目标任务标识命名。更新 ``activity_name``、``scene_instance`` 和 ``activity_instance_dir`` 中的任务标识。这三个示例共用场景 ``house_double_floor_lower``。从实例目录中的公开文件名选择编号，填入 ``activity_instance_id``。
-
-   `挑战赛评测器 <https://github.com/StanfordVL/BEHAVIOR-1K/blob/v3.9.4/OmniGibson/omnigibson/eval/evaluator.py>`_ 使用 ``$OMNIGIBSON_DATA_PATH/2026-challenge-task-instances/metadata/task.jsonl`` 中该任务的平均演示长度 ``length``，按 ``int(1.5 * length)`` 计算步数上限。将该上限填入 ``max_episode_steps``。Pi0.5 每次预测 32 步动作，因此将上限向上取整到 32 的倍数后填入 ``max_steps_per_rollout_epoch``。运行时将 ``--env-config`` 指向新文件，并使用单独的 ``--output-dir``。
 
 .. dropdown:: 在新终端中继续运行
 
@@ -187,5 +181,5 @@ RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的
 问题排查
 --------
 
-* 若提示缺少缓存实例，请检查 ``OMNIGIBSON_DATA_PATH`` 和 YAML 的 ``activity_instance_dir``，确认目录中有对应任务和编号的公开实例文件。
+* 若提示缺少缓存实例，请检查 ``$OMNIGIBSON_DATA_PATH/2026-challenge-task-instances/scene_test/public/`` 下是否有对应任务和编号的实例文件。任务与实例的配置方式见 `RLinf 的 BEHAVIOR 评测指南 <https://github.com/RLinf/RLinf/blob/929abafb223cd058a88e9fe5066c8c4114eecd3e/docs/source-zh/rst_source/evaluations/guides/behavior.rst>`_\ 。
 * 启动或推理失败时，规划器日志见 ``run.log``，仿真器导入与资产加载日志见 ``env_server.log``，模型权重及归一化统计加载日志见 ``vla_server.log``。

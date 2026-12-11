@@ -39,20 +39,72 @@ from rpent.tools.toolkit import ToolCancelled
 
 def test_local_model_validation_and_service_devices(tmp_path, monkeypatch):
     spec, parser = get_robot_spec(), ArgumentParser()
-    spec.add_cli_args(parser, use_dashboard=True)
-    args = parser.parse_args(["--cuda-device", "2"])
+    spec.add_cli_args(parser, use_dashboard=False)
+    args = parser.parse_args(
+        ["--env-config", "task.yaml", "--instance-id", "303", "--cuda-device", "2"]
+    )
     monkeypatch.delenv("PI05_CHECKPOINT_PATH", raising=False)
     with pytest.raises(ValueError, match="--am-checkpoint"):
         spec.validate_args(args)
     args.am_checkpoint = str(tmp_path)
     spec.validate_args(args)
     monkeypatch.setattr(robot_spec.ProcessDaemon, "start", lambda self: None)
-    env, _ = robot_spec._spawn_env_server(args, tmp_path / "task.yaml", tmp_path)
+    env, _ = robot_spec._spawn_env_server(args, args.env_config, tmp_path)
+    assert "--single-env" in env.cmd
+    assert env.cmd[env.cmd.index("--instance-id") + 1] == "303"
     vla, _ = robot_spec._spawn_vla_server(args, tmp_path)
     assert {d.subprocess_env["CUDA_VISIBLE_DEVICES"] for d in (env, vla)} == {"2"}
     args.am_endpoint = "http://localhost:5100"
     with pytest.raises(ValueError, match="external model service"):
         spec.validate_args(args)
+
+
+def test_build_config_composes_rlinf_evaluation(tmp_path, monkeypatch):
+    root = tmp_path / "RLinf"
+    monkeypatch.setenv("RPENT_RLINF_ROOT", str(root))
+    monkeypatch.delenv("EMBODIED_PATH", raising=False)
+    monkeypatch.setenv("OMNIGIBSON_DATA_PATH", str(tmp_path))
+    activity = "turning_on_radio"
+    scene = "house_double_floor_lower"
+    preset = root / "examples/embodiment/config/env/behavior_r1pro.yaml"
+    preset.parent.mkdir(parents=True)
+    preset.write_text(
+        "env_type: behavior\nauto_reset: false\nomni_config:\n"
+        f"  scene: {{scene_model: {scene}, scene_instance: null}}\n"
+        f"  task: {{activity_name: {activity}, activity_definition_id: 0, "
+        "activity_instance_id: 0, activity_instance_dir: null, instance_resample_mode: disabled}\n"
+    )
+    evaluation = root / "evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml"
+    evaluation.parent.mkdir(parents=True)
+    evaluation.write_text(
+        "defaults: [env/behavior_r1pro@env.eval, _self_]\n"
+        "hydra:\n  searchpath: ['file://${oc.env:EMBODIED_PATH}/config/']\n"
+        "runner: {logger: {log_path: eval_logs}}\n"
+        "rollout: {model: {num_action_chunks: 32}}\n"
+        "env:\n  eval:\n    env_type: behavior2026\n    total_num_envs: 4\n"
+        "    max_episode_steps: null\n    max_steps_per_rollout_epoch: null\n"
+        "    video_cfg: {video_base_dir: '${runner.logger.log_path}/video/eval'}\n"
+    )
+    shared = build_config(evaluation, single_env=False)
+    assert shared.total_num_envs == 4
+    assert shared.omni_config.task.activity_instance_id == 0
+    assert shared.omni_config.task.activity_instance_dir is None
+
+    cfg = build_config(evaluation, instance_id=303)
+    assert cfg.omni_config.task.activity_instance_id == 303
+    assert (
+        cfg.omni_config.scene.scene_instance == f"{scene}_task_{activity}_0_0_template"
+    )
+    assert cfg.env_type == "behavior2026"
+    assert cfg.total_num_envs == 1
+    assert cfg.video_cfg.video_base_dir == "eval_logs/video/eval"
+    assert cfg.omni_config.task.activity_instance_dir == str(
+        tmp_path
+        / "2026-challenge-task-instances/scene_test/public"
+        / scene
+        / "json"
+        / f"{scene}_task_{activity}_instances"
+    )
 
 
 def test_build_config_rejects_legacy_env_type(tmp_path):

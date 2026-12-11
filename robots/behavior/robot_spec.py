@@ -157,7 +157,11 @@ def _env_config_path(args: Namespace) -> Path:
 def _parse_config(args: Namespace) -> RunConfig:
     from components.sim.behavior.env_server import build_config
 
-    cfg = build_config(_env_config_path(args))
+    cfg = build_config(
+        _env_config_path(args),
+        instance_id=args.instance_id,
+        single_env=not args.env_endpoint,
+    )
     if not 0 <= args.env_slot < cfg.total_num_envs:
         raise ValueError("--env-slot must index an environment in the RLinf YAML.")
     if cfg.total_num_envs > 1 and not args.env_endpoint:
@@ -224,6 +228,12 @@ def _spawn_env_server(
             "components.sim.behavior.env_server",
             "--env-config",
             str(config_path),
+            "--single-env",
+            *(
+                ["--instance-id", str(args.instance_id)]
+                if getattr(args, "instance_id", None) is not None
+                else []
+            ),
             "--host",
             host,
             "--port",

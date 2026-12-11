@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from argparse import ArgumentParser
 from collections.abc import Sequence
@@ -187,11 +188,57 @@ def _arm_solver(arm: str, trunk: tuple[float, ...], data_root: str):
     return IKSolver(config)
 
 
-def build_config(path: Path) -> DictConfig:
-    """Load the BEHAVIOR configuration and its shared-process slot count."""
+def _evaluation_env(
+    path: Path, instance_id: int | None, single_env: bool, resolve_limits: bool
+) -> DictConfig:
+    from hydra import compose, initialize_config_dir
+    from omegaconf import OmegaConf
+
+    # RLinf's evaluation YAML imports both its env and model from this directory.
+    config_dir = path.parents[2] / "examples/embodiment/config"
+    search_path = json.dumps(f"file://{config_dir}", ensure_ascii=False)
+    with initialize_config_dir(config_dir=str(path.parent), version_base=None):
+        evaluation = compose(
+            config_name=path.stem, overrides=[f"hydra.searchpath=[{search_path}]"]
+        )
+    cfg = OmegaConf.create(OmegaConf.to_container(evaluation.env.eval, resolve=True))
+    if single_env:
+        cfg.total_num_envs = 1
+        cfg.num_env_subprocess = 1
+    if instance_id is not None:
+        scene = cfg.omni_config.scene
+        task = cfg.omni_config.task
+        task.activity_instance_id = instance_id
+        if not task.get("activity_instance_dir") and cfg.env_type == "behavior2026":
+            prefix = f"{scene.scene_model}_task_{task.activity_name}"
+            task.activity_instance_dir = (
+                "${oc.env:OMNIGIBSON_DATA_PATH}/2026-challenge-task-instances/scene_test/public/"
+                f"{scene.scene_model}/json/{prefix}_instances"
+            )
+            if not scene.get("scene_instance"):
+                scene.scene_instance = (
+                    f"{prefix}_{task.activity_definition_id}_0_template"
+                )
+    if resolve_limits and cfg.env_type == "behavior2026":
+        from rlinf.envs.sim.behavior.utils import resolve_step_limits
+
+        resolve_step_limits(cfg, evaluation.rollout.model.num_action_chunks)
+    return cfg
+
+
+def build_config(
+    path: Path,
+    *,
+    instance_id: int | None = None,
+    single_env: bool = True,
+    resolve_limits: bool = False,
+) -> DictConfig:
+    """Load a standalone environment or compose an RLinf evaluation preset."""
     from omegaconf import OmegaConf
 
     cfg = OmegaConf.load(path)
+    if "defaults" in cfg and "env" in cfg:
+        cfg = _evaluation_env(path.resolve(), instance_id, single_env, resolve_limits)
     if cfg.get("env_type") != "behavior2026":
         raise ValueError(
             f"Set env_type to behavior2026 for BEHAVIOR 3.9.4, got {cfg.get('env_type')!r}."
@@ -218,13 +265,24 @@ def main() -> None:
     """Run the Env RPC service and release the simulator on shutdown."""
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--env-config", type=Path, required=True)
+    parser.add_argument("--instance-id", type=int)
+    parser.add_argument(
+        "--single-env",
+        action="store_true",
+        help="Use one slot from an RLinf evaluation preset.",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--transport", choices=("http", "socket"), default="http")
     parser.add_argument("--parent-watch", action="store_true")
     args = parser.parse_args()
     path = args.env_config.expanduser().resolve()
-    cfg = build_config(path)
+    cfg = build_config(
+        path,
+        instance_id=args.instance_id,
+        single_env=args.single_env,
+        resolve_limits=True,
+    )
 
     import ray
     from rlinf.envs import get_env_cls
