@@ -230,16 +230,14 @@ def export_replay_cases(
 
     from rpent.robots import get_robot_spec
 
+    robot_spec = get_robot_spec(robot) if robot is not None else None
     trajectories = _discover_trajectories(input_roots, pattern)
-    detected_robot: str | None = robot
-    scene_arg_keys: tuple[str, ...] = ()
-    robot_spec = None
 
     bad_cases: list[dict[str, Any]] = []
     good_cases: list[dict[str, Any]] = []
     bad_breakdown: Counter[str] = Counter()
     ignored_breakdown: Counter[str] = Counter()
-    seen_case_ids: set[str] = set()
+    case_call_order: dict[str, int] = {}
     matched_trajectories = 0
     total_calls = 0
 
@@ -256,19 +254,15 @@ def export_replay_cases(
         traj_robot = arguments.get("robot_name")
         if not isinstance(traj_robot, str) or not traj_robot:
             raise ValueError(f"{traj_root}: task config missing robot_name")
-        if robot is not None and traj_robot != robot:
-            continue
-        if detected_robot is None:
-            detected_robot = traj_robot
-        elif traj_robot != detected_robot:
+        if robot_spec is None:
+            robot_spec = get_robot_spec(traj_robot)
+        elif traj_robot.lower() != robot_spec.name:
+            if robot is not None:
+                continue
             raise ValueError(
-                f"Mixed robots found ({detected_robot!r} and {traj_robot!r}); "
+                f"Mixed robots found ({robot_spec.name!r} and {traj_robot!r}); "
                 "export each robot separately or pass --robot to filter"
             )
-        if robot_spec is None:
-            robot_spec = get_robot_spec(detected_robot)
-            if robot_spec.replay is not None:
-                scene_arg_keys = tuple(robot_spec.replay.scene_arg_keys)
 
         matched_trajectories += 1
         ordered_calls = read_tool_calls(traj_root)
@@ -278,6 +272,7 @@ def export_replay_cases(
             if call.get("tool_call_id") is not None
         }
         actions = trajectory["actions"]
+        scene_arg_keys = robot_spec.replay.scene_arg_keys if robot_spec.replay else ()
         env_config, task_desc = extract_env_config(task, scene_arg_keys)
         run_cfg = ((task.get("config") or {}).get("data") or {}).get("run") or {}
         recipe_tag = str(run_cfg.get("recipe_tag") or task_id[:12])
@@ -321,14 +316,14 @@ def export_replay_cases(
             )
 
             case_id = f"{recipe_tag}__{tool_call_id}"
-            if case_id in seen_case_ids:
+            if case_id in case_call_order:
                 base_case_id = f"{recipe_tag}_{task_id[:8]}__{tool_call_id}"
                 case_id = base_case_id
                 suffix = 2
-                while case_id in seen_case_ids:
+                while case_id in case_call_order:
                     case_id = f"{base_case_id}_{suffix}"
                     suffix += 1
-            seen_case_ids.add(case_id)
+            case_call_order[case_id] = call_order[tool_call_id]
 
             tags: dict[str, str] = {
                 "bucket": "bad_case" if bucket == "bad_case" else "regression_pass",
@@ -388,7 +383,7 @@ def export_replay_cases(
             item["episode_id"],
             item["prefix_start"],
             item["prefix_len"],
-            item["source"]["tool_call_id"],
+            case_call_order[item["case_id"]],
         ),
     )
 
@@ -418,6 +413,7 @@ def export_replay_cases(
 
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    detected_robot = robot_spec.name if robot_spec is not None else None
     summary = {
         "tool_name": tool_name,
         "robot": detected_robot,

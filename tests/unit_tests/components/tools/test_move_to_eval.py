@@ -133,6 +133,70 @@ def test_move_to_discovery_needs_no_simulator_or_planner_sdk(pytestconfig):
     )
 
 
+@pytest.fixture
+def zero_action_export(tmp_path):
+    state = EnvState(tmp_path / "run")
+    state.start_task(
+        instruction="Move",
+        config=Payload("libero.config", {"arguments": {"robot_name": "libero"}}),
+    )
+    planner = state.register_planner(backend="api")
+    call_ids = []
+    for index in range(11):
+        call = state.register_tool_call(
+            planner_id=planner,
+            name="move_to",
+            arguments=Payload("json", {"xyz": [0, 0, 0]}),
+        )
+        reached = index % 2 == 0
+        state.update_tool_call(
+            call,
+            status="completed",
+            raw_result=Payload(
+                "rpent.tool_result",
+                {
+                    "data": {
+                        "move_status": "reached" if reached else "plan_failed",
+                        "reached": reached,
+                    }
+                },
+            ),
+        )
+        call_ids.append(call)
+    state.end_task(status="completed", stop_reason="finish")
+    trajectory = state.save_planner_trajectory()
+    output = tmp_path / "cases.json"
+    args = ["move_to", "--input", str(trajectory), "--output", str(output)]
+    return args, output, call_ids
+
+
+def test_export_rejects_unknown_robot_before_writing(zero_action_export, capsys):
+    args, output, _ = zero_action_export
+    assert tool_cases.main([*args, "--robot", "librro"]) == 1
+    assert "unknown robot: 'librro'" in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(("name", "matches"), [("LIBERO", 1), ("robocasa", 0)])
+def test_export_filters_by_canonical_robot_name(zero_action_export, name, matches):
+    args, output, _ = zero_action_export
+    assert tool_cases.main([*args, "--robot", name]) == 0
+    bundle = json.loads(output.read_text())
+    assert bundle["robot"] == name.lower()
+    assert bundle["summary"]["trajectories"] == matches
+    assert len(bundle["episodes"]) == matches
+
+
+def test_export_orders_sampled_and_failed_calls_with_the_same_prefix(
+    zero_action_export,
+):
+    args, output, call_ids = zero_action_export
+    assert tool_cases.main([*args, "--good-sample", "6"]) == 0
+    cases = load_replay_bundle(output).cases
+    assert all(not case.prefix_actions for case in cases)
+    assert [case.source["tool_call_id"] for case in cases] == call_ids
+
+
 def test_cli_exports_and_replays_libero_case(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
