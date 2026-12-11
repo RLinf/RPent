@@ -23,6 +23,8 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from robots.robocasa.primitives import RoboCasaPrimitives
+from rpent.evaluation import EvalRuntime
+from rpent.robots import get_robot_spec
 
 
 class _FakeRoboCasaEnv:
@@ -57,6 +59,26 @@ class _FakeRoboCasaEnv:
             np.clip(self.gripper_qpos[0] + 0.0003 - arr[6] * 0.004, 0.0, 0.04)
         )
         return {}, 0.0, False, {}
+
+
+def test_replay_move_to_keeps_the_prefix_and_uses_native_defaults(
+    monkeypatch, tmp_path
+):
+    env = _FakeRoboCasaEnv(base_yaw=0)
+    env.reset()
+    replay = get_robot_spec("robocasa").replay
+    replay.replay_actions(env, [{"format": "robocasa.action", "data": [1] + [0] * 11}])
+    monkeypatch.setattr(env, "reset", lambda: pytest.fail("unexpected second reset"))
+    binding = replay.tools["move_to"]
+    assert binding.observation_xyz_path == ("robot0_eef_pos",)
+    np.testing.assert_allclose(binding.read_xyz(env, None), [0.015, 0, 0.8])
+    runtime = EvalRuntime(env=env, services={"workdir": tmp_path, "hi_res": None})
+    move_to = binding.bind(runtime)
+    assert move_to.args_schema is RoboCasaPrimitives.move_to.args_schema
+    receipt = move_to(xyz=[0.030, 0, 0.8])
+    assert receipt.data["ok"] and receipt.data["steps"] == 1
+    assert len(env.actions) == 2
+    assert env.actions[-1][6] == pytest.approx(0)
 
 
 def test_robocasa_move_to_tracks_live_base_orientation_without_probing(

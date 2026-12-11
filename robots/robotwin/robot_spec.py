@@ -31,6 +31,7 @@ from components.sim.robotwin.contracts import (
     ROBOTWIN_TASK_CONFIGS,
     env_runtime_contract,
 )
+from components.tools.move_to.replay import MoveToReplay
 from robots.robotwin.memory import prepare_memory, validate_options
 from robots.robotwin.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import (
@@ -59,6 +60,8 @@ from rpent.utils.config import (
 )
 
 if TYPE_CHECKING:
+    from rpent.evaluation import EvalRuntime
+    from rpent.tools import Tool
     from rpent.utils.daemon import ProcessDaemon
 
 #: Episode-status keys the RoboTwin env client requires in every status mapping.
@@ -164,6 +167,14 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     }
 
 
+def _bind_move_to(runtime: EvalRuntime) -> Tool:
+    from robots.robotwin.primitives import RoboTwinPrimitives
+
+    return RoboTwinPrimitives(
+        env=runtime.env, seed=runtime.services["seed"], check_cancelled=lambda: None
+    ).move_to
+
+
 def replay_robotwin_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
     """Replay recorded RoboTwin ``ee``/``qpos`` entries via grouped ``chunk_step``."""
     if not actions:
@@ -206,6 +217,15 @@ def get_robot_spec() -> RobotSpec:
         flywheel=FLYWHEEL_CONFIG,
         replay=ReplaySpec(
             replay_actions=replay_robotwin_actions,
+            tools={
+                "move_to": MoveToReplay(
+                    bind=_bind_move_to,
+                    read_xyz=lambda env, arm: env.last_info["robot_state"][
+                        f"{arm}_eef_pose"
+                    ][:3],
+                    observation_xyz_path=("robot_state", "{arm}_eef_pose"),
+                ),
+            },
             scene_arg_keys=("task_name", "task_config", "seed", "max_episode_steps"),
         ),
         supports_exploration=True,

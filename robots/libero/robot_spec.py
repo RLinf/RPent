@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from components.sim.libero.suites import LIBERO_SUITE_NAMES, resolve_libero_type
+from components.tools.move_to.replay import MoveToReplay
 from robots.libero.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import (
     WAM_BACKENDS,
@@ -56,6 +57,8 @@ from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.http_rpc import HttpRpcClient
 
 if TYPE_CHECKING:
+    from rpent.evaluation import EvalRuntime
+    from rpent.tools import Tool
     from rpent.utils.rpc import RpcClient
 
 
@@ -150,6 +153,20 @@ def _run_flash(toolkit, cell_tag: str, note) -> dict:
     return run_flash(toolkit, cell_tag, note)
 
 
+def _bind_move_to(runtime: EvalRuntime) -> Tool:
+    from robots.libero.tools import LiberoPrimitives
+
+    primitive = LiberoPrimitives(
+        env=runtime.env,
+        model=None,
+        sam3_client=None,
+        check_cancelled=lambda: None,
+        policy_kind=None,
+    )
+    primitive.set_obs(runtime.env.last_obs)
+    return primitive.move_to
+
+
 def replay_libero_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
     """Replay recorded ``libero.action`` entries via batched ``chunk_step``."""
     if not actions:
@@ -193,6 +210,13 @@ def get_robot_spec() -> RobotSpec:
         flywheel=FLYWHEEL_CONFIG,
         replay=ReplaySpec(
             replay_actions=replay_libero_actions,
+            tools={
+                "move_to": MoveToReplay(
+                    bind=_bind_move_to,
+                    read_xyz=lambda env, _arm: env.last_obs["states"][:3],
+                    observation_xyz_path=("states",),
+                ),
+            },
             scene_arg_keys=(
                 "suite",
                 "task",

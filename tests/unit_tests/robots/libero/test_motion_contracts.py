@@ -19,6 +19,8 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from robots.libero.tools import LiberoPrimitives
+from rpent.evaluation import EvalRuntime
+from rpent.robots import get_robot_spec
 
 
 class MotionEnv:
@@ -54,6 +56,19 @@ def primitives(env):
     )
     driver.set_obs(env.observation())
     return driver
+
+
+def test_replay_move_to_starts_from_latest_observation():
+    env = MotionEnv()
+    env.step(np.array([1, 0, 0, 0, 0, 0, -1]))
+    binding = get_robot_spec("libero").replay.tools["move_to"]
+    assert binding.observation_xyz_path == ("states",)
+    np.testing.assert_allclose(binding.read_xyz(env, None), [0.05, 0, 0])
+    move_to = binding.bind(EvalRuntime(env=env))
+    receipt = move_to(xyz=[0.05, 0, 0], target_yaw=0.1, max_steps=1)
+    assert receipt.data["reached"] and receipt.data["steps_used"] == 1
+    np.testing.assert_allclose(env.actions[-1][:3], 0, atol=1e-7)
+    assert env.actions[-1][5] > 0
 
 
 @pytest.mark.parametrize("target_xyz", [[0, 0, 0], [0.05, 0, 0]])

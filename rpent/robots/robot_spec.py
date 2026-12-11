@@ -27,8 +27,8 @@ that keep CLI orchestration independent of concrete robot implementations.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -69,6 +69,8 @@ class ReplaySpec:
     #: When True, ``env.reset()`` advances scene RNG instead of restoring the
     #: initial seed, so replay evaluation respawns the env server per case.
     respawn_env_per_case: bool = False
+    #: Replay bindings keyed by tool name. Each tool component defines its contract.
+    tools: Mapping[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

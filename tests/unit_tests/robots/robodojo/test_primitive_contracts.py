@@ -15,7 +15,9 @@ from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
+from rpent.evaluation import EvalRuntime
 from rpent.memory import MemoryManager
+from rpent.robots import get_robot_spec
 from rpent.tools.toolkit import ToolCancelled, current_tool_operation
 
 
@@ -281,8 +283,16 @@ def test_move_to_reports_rejected_waypoint(motion):
     assert result.data["final_dist_m"] == pytest.approx(0.1)
 
 
-def test_move_to_preserves_acknowledged_step_on_sync_loss(motion):
+@pytest.mark.parametrize("replay", [False, True], ids=["native", "replay"])
+def test_move_to_preserves_acknowledged_step_on_sync_loss(motion, replay):
     env, primitive = motion
+    if replay:
+        binding = get_robot_spec("robodojo").replay.tools["move_to"]
+        assert binding.observation_xyz_path == ("state", "{arm}_ee_pose")
+        np.testing.assert_allclose(binding.read_xyz(env, "left"), env.pose[:3])
+        move_to = binding.bind(EvalRuntime(env=env))
+    else:
+        move_to = primitive.move_to
 
     def lose_sync(**update):
         env.updates.append(update)
@@ -299,7 +309,7 @@ def test_move_to_preserves_acknowledged_step_on_sync_loss(motion):
         )
 
     env.step_joint_update = lose_sync
-    result = primitive.move_to(arm="left", xyz=env.pose[:3], substeps=2)
+    result = move_to(arm="left", xyz=env.pose[:3], substeps=2)
     assert result.execution_uncertain and result.data["execution_uncertain"]
     assert result.data["executed_steps"] == len(env.updates) == 1
     assert result.data["stop_reason"] == "execution_unknown"

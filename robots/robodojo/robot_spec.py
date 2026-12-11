@@ -27,6 +27,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from components.tools.move_to.replay import MoveToReplay
 from robots.robodojo.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import (
     add_am_args,
@@ -56,6 +57,8 @@ from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.http_rpc import HttpRpcClient
 
 if TYPE_CHECKING:
+    from rpent.evaluation import EvalRuntime
+    from rpent.tools import Tool
     from rpent.utils.rpc import RpcClient
 
 
@@ -194,6 +197,12 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def _bind_move_to(runtime: EvalRuntime) -> Tool:
+    from robots.robodojo.primitives import RoboDojoPrimitives
+
+    return RoboDojoPrimitives(env=runtime.env, check_cancelled=lambda: None).move_to
+
+
 def replay_robodojo_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
     """Replay recorded ``robodojo.action.*`` entries via ``env.step``."""
     prefix = "robodojo.action."
@@ -220,6 +229,15 @@ def get_robot_spec() -> RobotSpec:
         flywheel=FLYWHEEL_CONFIG,
         replay=ReplaySpec(
             replay_actions=replay_robodojo_actions,
+            tools={
+                "move_to": MoveToReplay(
+                    bind=_bind_move_to,
+                    read_xyz=lambda env, arm: env.get_motion_state()[f"{arm}_eef_pose"][
+                        :3
+                    ],
+                    observation_xyz_path=("state", "{arm}_ee_pose"),
+                ),
+            },
             scene_arg_keys=(
                 "task",
                 "layout",

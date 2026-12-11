@@ -36,7 +36,9 @@ from robots.robotwin.primitives import RoboTwinPrimitives
 from robots.robotwin.robot_spec import env_runtime_contract
 from robots.robotwin.toolkit import _capture_robotwin_call
 from rpent.dashboard.events import NullDashboardEventSink
+from rpent.evaluation import EvalRuntime
 from rpent.memory import MemoryManager
+from rpent.robots import get_robot_spec
 from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.session.trajectory_reader import iter_trajectories, read_array
@@ -765,6 +767,20 @@ def test_move_to_preserves_latest_inactive_arm_target(arm, offset, idle):
         np.testing.assert_allclose(action[offset : offset + 6], (index + 1) * 0.1)
         assert action[offset + 6] == pytest.approx(0.4)
         np.testing.assert_allclose(action[idle], index * 0.01)
+
+
+def test_replay_move_to_preserves_the_idle_arm_and_partial_receipt():
+    primitive, actions = _move_to_robot(terminate_after=2)
+    env = primitive.env
+    binding = get_robot_spec("robotwin").replay.tools["move_to"]
+    assert binding.observation_xyz_path == ("robot_state", "{arm}_eef_pose")
+    np.testing.assert_allclose(binding.read_xyz(env, "right"), [0.1, 0, 0.5])
+    move_to = binding.bind(EvalRuntime(env=env, services={"seed": 0}))
+    receipt = move_to(arm="right", xyz=[0.2, 0, 0.6], substeps=4)
+    assert receipt.data["requested_steps"] == receipt.data["waypoints"] == 4
+    assert receipt.data["executed_steps"] == len(actions) == 2
+    assert receipt.data["success"] and not receipt.data["reached"]
+    np.testing.assert_allclose(actions[1][:7], 0.01)
 
 
 def test_move_to_and_set_gripper_count_each_native_action_once():
