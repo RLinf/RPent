@@ -122,7 +122,6 @@ class ToolEvalSpec:
     export_cases: Callable[[argparse.Namespace], dict[str, Any]] | None = None
     add_export_args: Callable[[argparse.ArgumentParser], None] | None = None
     add_run_args: Callable[[argparse.ArgumentParser], None] | None = None
-    validate_robot: Callable[[RobotSpec], None] | None = None
 
 
 def _summarize_metrics(results: Sequence[CaseResult]) -> dict[str, dict[str, float]]:

@@ -1,0 +1,288 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Offline unit tests for :mod:`components.tools.move_to.eval_spec`."""
+
+from __future__ import annotations
+
+import json
+from argparse import Namespace
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from components.tools.move_to.eval_spec import _classify_call, get_eval_spec
+from rpent.cli import tool_cases, tool_eval
+from rpent.evaluation import ReplayBundle, load_replay_bundle, run_tool_eval
+from rpent.robots import get_robot_spec
+from rpent.session import EnvState, Payload
+
+
+@pytest.mark.parametrize(
+    ("status", "receipt", "expected"),
+    [
+        (
+            "completed",
+            {"move_status": "reached", "reached": True},
+            ("good_case", "reached"),
+        ),
+        (
+            "completed",
+            {"move_status": "not_reached", "completed": True},
+            ("bad_case", "not_reached"),
+        ),
+        (
+            "failed",
+            {"move_status": "degenerate_orientation", "error": "undefined yaw"},
+            ("bad_case", "degenerate_orientation"),
+        ),
+        ("failed", None, ("bad_case", "call_failed")),
+        ("completed", None, ("ignored", "missing_raw_result")),
+        ("cancelled", None, ("ignored", "call_cancelled")),
+        (
+            "failed",
+            {"interrupted": True, "error": "cancelled"},
+            ("ignored", "call_cancelled"),
+        ),
+        (
+            "completed",
+            {"move_status": "episode_ended", "success": True},
+            ("ignored", "episode_ended"),
+        ),
+    ],
+)
+def test_classify_native_receipts(status, receipt, expected):
+    call = {"status": status, "raw_result": {"data": {"data": receipt}}}
+    assert _classify_call(call) == expected
+
+
+def test_unsupported_robot_is_rejected_before_runtime_setup(tmp_path):
+    log_dir = tmp_path / "logs"
+    with pytest.raises(ValueError, match="yam.*does not support move_to replay"):
+        run_tool_eval(
+            get_eval_spec(),
+            ReplayBundle(tool_name="move_to", robot="yam", episodes={}, cases=()),
+            robot_spec=get_robot_spec("yam"),
+            args=Namespace(),
+            log_dir=log_dir,
+        )
+    assert not log_dir.exists()
+
+
+def test_cli_exports_and_replays_libero_case(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert "move_to" in (tool_eval.available_eval_tools() or ())
+    state = EnvState(tmp_path / "libero_run")
+    state.start_task(
+        instruction="Move",
+        config=Payload(
+            "libero.config",
+            {
+                "arguments": {
+                    "robot_name": "libero",
+                    "suite": "libero_object",
+                    "task": 1,
+                    "seed": 0,
+                    "max_episode_steps": 300,
+                },
+                "run": {"recipe_tag": "obj_t1_s0", "task_desc": {"seed": 0}},
+            },
+        ),
+    )
+    p = state.register_planner(backend="api")
+    obs0 = state.register_observation(
+        payload=Payload(
+            "libero.observation",
+            {"states": np.array([0.0, 0.0, 0.2, 0, 0, 0, 0, 0], dtype=np.float32)},
+            inline_array_paths=("/states",),
+        )
+    )
+    obs1 = state.register_observation(
+        payload=Payload(
+            "libero.observation",
+            {"states": np.array([0.05, 0.0, 0.2, 0, 0, 0, 0, 0], dtype=np.float32)},
+            inline_array_paths=("/states",),
+        )
+    )
+    c_pre = state.register_tool_call(
+        planner_id=p, name="pi0_pick", arguments=Payload("json", {})
+    )
+    state.register_action(
+        tool_call_id=c_pre,
+        source="vla",
+        action=Payload(
+            "libero.action",
+            np.array([1.0, 0, 0, 0, 0, 0, -1.0], dtype=np.float32),
+            inline_array_paths=("",),
+        ),
+        before_observation_id=obs0,
+        after_observation_id=obs1,
+    )
+    state.update_tool_call(c_pre, status="completed")
+    c_bad = state.register_tool_call(
+        planner_id=p,
+        name="move_to",
+        arguments=Payload("json", {"xyz": [0.1, 0.0, 0.2]}),
+    )
+    state.update_tool_call(
+        c_bad,
+        status="completed",
+        raw_result=Payload(
+            "rpent.tool_result",
+            {"data": {"move_status": "not_reached", "reached": False}},
+        ),
+    )
+    state.end_task(status="completed", stop_reason="finish")
+    libero_traj = state.save_planner_trajectory()
+
+    cases_path = tmp_path / "libero_cases.json"
+    assert (
+        tool_cases.main(
+            ["move_to", "--input", str(libero_traj), "--output", str(cases_path)]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    class _FakeLiberoEnv:
+        terminated = truncated = False
+
+        def reset(self) -> None:
+            self.last_obs = {
+                "states": np.array([0.0, 0.0, 0.2, 0, 0, 0, 0, 0], dtype=np.float32)
+            }
+
+        def step(self, action: np.ndarray):
+            self.last_obs["states"][:3] += (
+                np.asarray(action[:3], dtype=np.float32) * 0.05
+            )
+            return self.last_obs, 0.0, False, False, {}
+
+        def chunk_step(self, batch: np.ndarray, *, return_all_frames: bool) -> None:
+            del return_all_frames
+            for action in batch:
+                self.step(action)
+
+    real_libero = get_robot_spec("libero")
+
+    def init_runtime(args, _output, _events, components):
+        assert args.no_am and components == {"env"}
+        return [], {"env": _FakeLiberoEnv()}
+
+    monkeypatch.setattr(
+        tool_eval,
+        "get_robot_spec",
+        lambda _: replace(real_libero, init_runtime=init_runtime),
+    )
+    assert (
+        tool_eval.main(
+            [
+                "move_to",
+                "--cases",
+                str(cases_path),
+                "--output",
+                str(tmp_path / "report.json"),
+            ]
+        )
+        == 0
+    )
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["succeeded"] == 1
+    case = json.loads((tmp_path / "report.json").read_text())["cases"][0]
+    assert case["details"]["source"]["orig_reached"] is False
+    assert case["details"]["reached"] is True
+    assert case["metrics"]["steps_used"] == 2
+    assert summary["metrics_summary"]["replay_before_error_m"]["max"] == pytest.approx(
+        0.0
+    )
+
+
+def test_cli_samples_reached_calls_with_the_selected_arms_start_pose(tmp_path):
+    state = EnvState(tmp_path)
+    state.start_task(
+        instruction="Position the right arm",
+        config=Payload("robotwin.config", {"arguments": {"robot_name": "robotwin"}}),
+    )
+    planner = state.register_planner(backend="api")
+    target = [0.2, -0.1, 0.4]
+
+    def observation(xyz):
+        poses = {
+            "right_eef_pose": np.array([*xyz, 1, 0, 0, 0]),
+            "left_eef_pose": np.zeros(7),
+        }
+        return state.register_observation(
+            payload=Payload("robotwin.observation", {"robot_state": poses})
+        )
+
+    last_pose = observation([0, 0, 0])
+    start_pose = observation(target)
+    action = Payload("robotwin.action.qpos", np.zeros(14))
+    prefix = state.register_tool_call(
+        planner_id=planner, name="execute_action", arguments=Payload("json", {})
+    )
+    state.register_action(
+        tool_call_id=prefix,
+        source="direct",
+        action=action,
+        before_observation_id=last_pose,
+        after_observation_id=last_pose,
+    )
+    state.update_tool_call(prefix, status="completed")
+    call = state.register_tool_call(
+        planner_id=planner,
+        name="move_to",
+        arguments=Payload("json", {"arm": "right", "xyz": target}),
+    )
+    state.register_action(
+        tool_call_id=call,
+        source="tool_computed",
+        action=action,
+        before_observation_id=start_pose,
+        after_observation_id=start_pose,
+    )
+    state.update_tool_call(
+        call,
+        status="completed",
+        raw_result=Payload(
+            "rpent.tool_result", {"data": {"move_status": "reached", "reached": True}}
+        ),
+    )
+    state.end_task(status="completed", stop_reason="finish")
+
+    trajectory = state.save_planner_trajectory()
+    output = tmp_path / "cases.json"
+    assert (
+        tool_cases.main(
+            [
+                "move_to",
+                "--input",
+                str(trajectory),
+                "--output",
+                str(output),
+                "--good-sample",
+                "1",
+            ]
+        )
+        == 0
+    )
+    (case,) = load_replay_bundle(output, expected_tool="move_to").cases
+    assert case.tags["bucket"] == "regression_pass"
+    assert case.tags["arm"] == "right"
+    assert case.expected["before_xyz"] == pytest.approx(target)

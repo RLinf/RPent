@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+from argparse import Namespace
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
@@ -30,13 +31,14 @@ import numpy as np
 import pytest
 
 from components.tools.flywheel.flywheel import select_vla_segments
+from components.tools.move_to.eval_spec import get_eval_spec
 from robots.robotwin import toolkit
 from robots.robotwin.env_client import RoboTwinEnvClient
 from robots.robotwin.primitives import RoboTwinPrimitives
 from robots.robotwin.robot_spec import env_runtime_contract
 from robots.robotwin.toolkit import _capture_robotwin_call
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.evaluation import EvalRuntime
+from rpent.evaluation import EvalCase, EvalRuntime
 from rpent.memory import MemoryManager
 from rpent.robots import get_robot_spec
 from rpent.session import EnvState, Payload
@@ -772,14 +774,30 @@ def test_move_to_preserves_latest_inactive_arm_target(arm, offset, idle):
 def test_replay_move_to_preserves_the_idle_arm_and_partial_receipt():
     primitive, actions = _move_to_robot(terminate_after=2)
     env = primitive.env
-    binding = get_robot_spec("robotwin").replay.tools["move_to"]
+    robot = get_robot_spec("robotwin")
+    binding = robot.replay.tools["move_to"]
     assert binding.observation_xyz_path == ("robot_state", "{arm}_eef_pose")
     np.testing.assert_allclose(binding.read_xyz(env, "right"), [0.1, 0, 0.5])
-    move_to = binding.bind(EvalRuntime(env=env, services={"seed": 0}))
-    receipt = move_to(arm="right", xyz=[0.2, 0, 0.6], substeps=4)
-    assert receipt.data["requested_steps"] == receipt.data["waypoints"] == 4
-    assert receipt.data["executed_steps"] == len(actions) == 2
-    assert receipt.data["success"] and not receipt.data["reached"]
+    case = EvalCase(
+        "partial",
+        {"arm": "right", "xyz": [0.2, 0, 0.6], "substeps": 4},
+        expected={"before_xyz": [0, 0, 0.5]},
+    )
+    result = (
+        get_eval_spec()
+        .create_evaluator(robot, Namespace())
+        .evaluate_case(case, EvalRuntime(env=env, services={"seed": 0}))
+    )
+    assert not result.success and result.failure_reason == "episode_ended"
+    assert result.metrics["replay_before_error_m"] == pytest.approx(0.1)
+    assert result.details["success"] and not result.details["reached"]
+    assert result.details["requested_steps"] == result.metrics["waypoints"] == 4
+    assert (
+        result.details["executed_steps"]
+        == result.metrics["steps_used"]
+        == len(actions)
+        == 2
+    )
     np.testing.assert_allclose(actions[1][:7], 0.01)
 
 

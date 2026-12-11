@@ -192,8 +192,10 @@ def run_tool_eval(
     """Manage robot services and prefix replay while evaluating ``bundle`` with ``spec``."""
     from rpent.dashboard.events import NullDashboardEventSink
 
-    if spec.validate_robot is not None:
-        spec.validate_robot(robot_spec)
+    base_args = argparse.Namespace(**vars(args))
+    if not any(comp in spec.runtime_components for comp in ("vla", "wam")):
+        base_args.no_am = True
+    evaluator = spec.create_evaluator(robot_spec, base_args)
 
     replay_spec = robot_spec.replay
     respawn_env_per_case = (
@@ -220,10 +222,6 @@ def run_tool_eval(
                 "--env-endpoint cannot be used with a multi-episode replay bundle "
                 f"({len(active_episodes)} episodes); let rpent-tool-eval spawn each env"
             )
-
-    base_args = argparse.Namespace(**vars(args))
-    if not any(comp in spec.runtime_components for comp in ("vla", "wam")):
-        base_args.no_am = True
 
     shared_components, unique_components = _split_runtime_components(
         spec.runtime_components, robot_spec, base_args
@@ -278,8 +276,6 @@ def run_tool_eval(
                 ) from exc
             shared_daemons.extend(started_daemons)
             shared_services.update(started_kwargs)
-
-        evaluator = spec.create_evaluator(robot_spec, base_args)
 
         def _prepare_case(case: EvalCase) -> EvalRuntime:
             nonlocal active_env, active_owned_env, active_episode_id

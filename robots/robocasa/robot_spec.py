@@ -25,7 +25,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from components.tools.move_to.replay import MoveToReplay
+from components.tools.move_to.eval_spec import MoveToReplay
 from robots.robocasa.eval.result import finalize_cell_result
 from robots.robocasa.memory import (
     MEMORY_VERSIONS,

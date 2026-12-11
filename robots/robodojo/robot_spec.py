@@ -27,7 +27,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from components.tools.move_to.replay import MoveToReplay
+from components.tools.move_to.eval_spec import MoveToReplay
 from robots.robodojo.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import (
     add_am_args,

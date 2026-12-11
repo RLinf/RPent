@@ -16,14 +16,17 @@
 
 from __future__ import annotations
 
+from argparse import Namespace
 from pathlib import Path
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 from scipy.spatial.transform import Rotation
 
+from components.tools.move_to.eval_spec import get_eval_spec
 from robots.robocasa.primitives import RoboCasaPrimitives
-from rpent.evaluation import EvalRuntime
+from rpent.evaluation import EvalCase, EvalRuntime
 from rpent.robots import get_robot_spec
 
 
@@ -66,17 +69,24 @@ def test_replay_move_to_keeps_the_prefix_and_uses_native_defaults(
 ):
     env = _FakeRoboCasaEnv(base_yaw=0)
     env.reset()
-    replay = get_robot_spec("robocasa").replay
+    robot = get_robot_spec("robocasa")
+    replay = robot.replay
     replay.replay_actions(env, [{"format": "robocasa.action", "data": [1] + [0] * 11}])
     monkeypatch.setattr(env, "reset", lambda: pytest.fail("unexpected second reset"))
     binding = replay.tools["move_to"]
     assert binding.observation_xyz_path == ("robot0_eef_pos",)
     np.testing.assert_allclose(binding.read_xyz(env, None), [0.015, 0, 0.8])
     runtime = EvalRuntime(env=env, services={"workdir": tmp_path, "hi_res": None})
-    move_to = binding.bind(runtime)
-    assert move_to.args_schema is RoboCasaPrimitives.move_to.args_schema
-    receipt = move_to(xyz=[0.030, 0, 0.8])
-    assert receipt.data["ok"] and receipt.data["steps"] == 1
+    evaluator = get_eval_spec().create_evaluator(robot, Namespace())
+    target = [0.030, 0, 0.8]
+    with pytest.raises(ValidationError, match="max_steps"):
+        evaluator.evaluate_case(
+            EvalCase("invalid", {"xyz": target, "max_steps": True}), runtime
+        )
+    result = evaluator.evaluate_case(EvalCase("reach", {"xyz": target}), runtime)
+    assert result.success and result.details["ok"]
+    assert result.metrics["steps_used"] == 1
+    assert result.metrics["position_error_m"] == pytest.approx(0)
     assert len(env.actions) == 2
     assert env.actions[-1][6] == pytest.approx(0)
 

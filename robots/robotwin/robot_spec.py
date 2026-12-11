@@ -31,7 +31,7 @@ from components.sim.robotwin.contracts import (
     ROBOTWIN_TASK_CONFIGS,
     env_runtime_contract,
 )
-from components.tools.move_to.replay import MoveToReplay
+from components.tools.move_to.eval_spec import MoveToReplay
 from robots.robotwin.memory import prepare_memory, validate_options
 from robots.robotwin.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import (

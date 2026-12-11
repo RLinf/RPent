@@ -23,7 +23,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from rpent.evaluation.result import write_json_atomic
 from rpent.evaluation.tool import EvalCase
@@ -32,6 +32,9 @@ from rpent.session.trajectory_reader import (
     iter_trajectories,
     read_tool_calls,
 )
+
+if TYPE_CHECKING:
+    from rpent.robots import RobotSpec
 
 REPLAY_BUNDLE_SCHEMA_VERSION = 1
 
@@ -56,7 +59,7 @@ class ReplayCaseContext:
     """Read-only trajectory context passed to a tool's export extras hook."""
 
     trajectory_root: Path
-    robot: str
+    robot_spec: RobotSpec
     call: dict[str, Any]
     tool_args: dict[str, Any]
     actions: list[dict[str, Any]]
@@ -230,7 +233,7 @@ def export_replay_cases(
     trajectories = _discover_trajectories(input_roots, pattern)
     detected_robot: str | None = robot
     scene_arg_keys: tuple[str, ...] = ()
-    spec_loaded = False
+    robot_spec = None
 
     bad_cases: list[dict[str, Any]] = []
     good_cases: list[dict[str, Any]] = []
@@ -262,11 +265,10 @@ def export_replay_cases(
                 f"Mixed robots found ({detected_robot!r} and {traj_robot!r}); "
                 "export each robot separately or pass --robot to filter"
             )
-        if not spec_loaded:
+        if robot_spec is None:
             robot_spec = get_robot_spec(detected_robot)
             if robot_spec.replay is not None:
                 scene_arg_keys = tuple(robot_spec.replay.scene_arg_keys)
-            spec_loaded = True
 
         matched_trajectories += 1
         ordered_calls = read_tool_calls(traj_root)
@@ -344,7 +346,7 @@ def export_replay_cases(
                 extras = extract_extras(
                     ReplayCaseContext(
                         trajectory_root=traj_root,
-                        robot=detected_robot,
+                        robot_spec=robot_spec,
                         call=call,
                         tool_args=tool_args,
                         actions=actions,
