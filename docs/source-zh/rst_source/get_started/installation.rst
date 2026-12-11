@@ -81,6 +81,9 @@ PyPI 镜像与 CUDA PyTorch 后端
    * - YAM（控制机）
      - ``./rpent-install.sh install robot-yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`
+   * - 双臂 ARX5
+     - ``./rpent-install.sh install robot-arx5 --python 3.12 --venv .venv-arx5``
+     - 3.12 · :doc:`../real_world_robots/arx5`
 
 .. dropdown:: 独立模型服务与开发环境
 

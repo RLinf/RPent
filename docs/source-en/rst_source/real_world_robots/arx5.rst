@@ -1,200 +1,176 @@
 ARX5 Dual Arm
 =============
 
-Run an ARX5 tabletop station through RPent's native planner. The planner
-reads RGB-D from the head and wrist cameras, uses Molmo to
-locate targets, and sends one arm action at a time. After each action it
-receives measured feedback and a new observation.
+Use the head and wrist cameras to locate a tabletop target with Molmo, then use Qwen to lift the right gripper 3 cm along the table's +Z axis.
 
-Install and Configure the Station
----------------------------------
+.. figure:: https://arx-global.us/assets/img/x5.webp
+   :alt: ARX X5 robot arm
+   :figclass: rpent-robot-figure
+   :align: center
 
-Use an edge host with Linux SocketCAN and Python 3.10–3.12. Connect two
-ARX5 arms and three RealSense cameras to the same edge host. Use the RLinf
-revision
-``534de60e5086563db5ffd2b1eecc30d0897bb238`` and ARX5 SDK revision
-``6768e886935c7a8a368e4dc29adfe10a8b7ca473``. The edge Python environment
-must provide both ``rlinf`` and ``bimanual``.
+   ARX X5 product image from ARX.
 
-From the RPent checkout, install the component and copy the station template:
+Installation
+------------
+
+This example uses two Linux x86_64 hosts with Git and uv. Prepare both hosts before starting an arm service.
+
+* **Robot host** runs Ubuntu 24.04. Connect one SocketCAN adapter per arm and three RealSense RGB-D cameras (head, left wrist, right wrist). The pinned vendor SDK requires CPython 3.12.
+* **Planner (A800 host)** runs the RPent CLI and needs SSH access to the robot host. Provide a Qwen vision model that accepts OpenAI Chat Completions with tool calls. For grounding, provide a Molmo Role RPC service that supports ``grounder.ground`` in surface mode. The example uses Molmo on Planner at port 33683.
+
+From your home directory on **both hosts**, check out the same RPent revision and install the ARX5 component. Start each new terminal in this checkout with the environment active.
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-arx5 --venv .venv-arx5
+   cd "$HOME"
+   git clone --branch dev/rpent-lento https://github.com/RLinf/RPent.git
+   cd RPent
+   ./rpent-install.sh install robot-arx5 --python 3.12 --venv .venv-arx5
    source .venv-arx5/bin/activate
+
+Prepare the Hardware on the Robot Host
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+From the RPent checkout, install the upstream ARX5 driver dependencies into the active environment. The SDK checkout contains the compiled Python package and arm models.
+
+.. code-block:: bash
+
+   git clone https://github.com/RLinf/RLinf.git "$HOME/RLinf"
+   git -C "$HOME/RLinf" checkout --detach 534de60e5086563db5ffd2b1eecc30d0897bb238
+   git clone https://github.com/ARXroboticsX/ARX5_beta.git "$HOME/ARX5_beta"
+   git -C "$HOME/ARX5_beta" checkout --detach 6768e886935c7a8a368e4dc29adfe10a8b7ca473
+   uv pip install -r "$HOME/RLinf/requirements/embodied/envs/arx5.txt"
+
+Set the import path in each robot-host service terminal. This check loads the drivers without opening a device.
+
+.. code-block:: bash
+
+   export PYTHONPATH="$HOME/RLinf:$HOME/ARX5_beta${PYTHONPATH:+:$PYTHONPATH}"
+   python -c 'from bimanual import SingleArm; from rlinf.robotics.parts.arms.arx5 import ARX5Arm; from rlinf.robotics.parts.cameras import RealSenseCamera; import pyrealsense2'
+
+Follow the `vendor CAN setup <https://github.com/ARXroboticsX/ARX5_beta/blob/6768e886935c7a8a368e4dc29adfe10a8b7ca473/readme.md>`_ to assign and start both interfaces. The commands below use left ``can1``, right ``can3`` and X5-2023 (the default arm type). For X5-2025 add ``--arm-type 2`` to the corresponding service command. Check both links and list the camera serials before copying the calibration template.
+
+.. code-block:: bash
+
+   ip -brief link show can1
+   ip -brief link show can3
+   python -c 'import pyrealsense2 as rs; print([d.get_info(rs.camera_info.serial_number) for d in rs.context().query_devices()])'
    cp robots/arx5/config/example.yaml station.yaml
 
-On the edge host, set the paths below to your upstream RLinf checkout and the
-ARX5 SDK directory containing ``bimanual``. Run the check in the same Python
-environment as the arm services. It must have the dependencies of both checkouts.
+Enter the measured calibration in ``station.yaml``. Use meters for translations and verify that table +Z points up.
 
-.. code-block:: bash
+* **Arms.** Set each ``endpoint`` to its local service address. For each ``table_from_base``, enter the rigid 4×4 transform from that arm's base into table coordinates. For homing, record six measured joint angles in radians in each ``home_joints_rad``.
+* **Cameras.** Set the three unique ``serial`` values as quoted strings. Use a ``size`` supported by both color and depth (the template uses 1280×720 for the head and 640×480 for the wrists). For ``parent_from_camera``, enter the 4×4 transform from the optical frame to the table for the head, or to the corresponding J6 frame for a wrist.
+* **Gripper and grounder.** Measure ``j6_to_tcp_m`` from J6 to the gripper center in J6 coordinates (the template uses 0.12 m along local +X). Set ``molmo_endpoint`` to the address reachable from Planner.
 
-   export PYTHONPATH="/path/to/RLinf:/path/to/ARX5_beta${PYTHONPATH:+:$PYTHONPATH}"
-   python -c 'import bimanual; from rlinf.robotics.parts.arms.arx5 import ARX5Arm; from rlinf.robotics.parts.cameras import RealSenseCamera'
-
-Fill in these values before starting the services:
-
-.. list-table::
-   :header-rows: 1
-
-   * - Setting
-     - Value
-   * - ``arms``
-     - One RPC endpoint per arm and a rigid 4×4 matrix that maps that arm's
-       base coordinates into the table frame. Set six measured
-       ``home_joints_rad`` values per arm for the reset workflow.
-   * - ``cameras``
-     - The serial and RGB resolution of each camera. For ``parent_from_camera``,
-       use optical-camera to table for the head and optical-camera to the
-       corresponding J6 frame for each wrist.
-   * - ``j6_to_tcp_m``
-     - Vector from J6 to the mounted gripper center, expressed in the J6 frame
-       in metres. The example uses 0.12 m along local +X.
-   * - ``molmo_endpoint``
-     - Address of the RPent-compatible Molmo grounder.
-
-Start the Services
-------------------
-
-The example uses left ``can1``, right ``can3``, and ports 55283 and 59295.
-Confirm the mapping on your station before using these commands. Run each
-server in a separate edge-host terminal with the environment active.
+Start the Arm Services on the Robot Host
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. warning::
 
-   Starting an arm service initializes the SDK connection. Prepare the
-   station for initialization, clear the motion area, and keep an operator
-   at the hardware stop while motion is enabled.
+   Opening the SDK initializes the arm even in read-only mode. Clear the workspace and keep an operator at the hardware stop during startup and motion.
+
+Start the left service, then the right service in a second terminal on the robot host. Use the same lock directory. The right service opens all three cameras and combines aligned RGB-D with feedback from both arms.
 
 .. code-block:: bash
 
    python -m robots.arx5.env_server --arm left --can-port can1 \
-     --port 55283 --lock-dir "$HOME" --enable-motion --enable-joint-home
+     --port 55283 --lock-dir "$HOME"
 
 .. code-block:: bash
 
    python -m robots.arx5.env_server --arm right --can-port can3 \
-     --port 59295 --station-config station.yaml --lock-dir "$HOME" --enable-motion --enable-joint-home
+     --port 59295 --lock-dir "$HOME" --station-config station.yaml
 
-Use the same lock directory for processes that claim these CAN interfaces.
-For a read-only run, start both services without the two enable flags. The
-SDK still initializes. Both RPC servers bind to
-loopback. Run the planner on the edge host or route its connections to the
-operator-owned endpoints.
+Connect Planner to the Station
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The right environment serves the three RGB-D images and both measured poses
-in one observation. Each arm reads feedback from its own SDK
-connection. Each observation refreshes the two arm states and then reads the three
-cameras. RGB and depth use the configured image size (1280×720 for the head
-in the example); the driver aligns depth pixels to colour. The native reader
-uses host frame age rather than matching individual exposures to joint packets.
-After an action, a frame must have entered the driver cache after the feedback
-boundary. Older station files may keep ``depth_size``; native capture uses
-``size`` for both streams. To use an existing compatible snapshot service instead,
-omit ``--station-config`` and set ``snapshot_url`` in the planner configuration
-(optionally with ``snapshot_token_file``).
+The arm services listen on the Robot Host's loopback interface. From the RPent checkout on Planner, enter the robot host's SSH destination, copy the calibrated file and keep the port forwards running in this terminal. Using the same port numbers lets both copies of the file use the template's loopback arm addresses.
 
-Verify Grounding on the Planner Host
-------------------------------------
+.. code-block:: bash
 
-Install ``robot-arx5`` in the planner's Python environment as well. RealSense
-distortion correction uses ``pyrealsense2`` on that host. With the arm services
-and Molmo running, set the query to describe a point visible in the chosen
-camera. Run this read-only check from the repository root:
+   read -rp 'Robot host SSH destination (user@host): ' ROBOT_HOST
+   scp "$ROBOT_HOST:RPent/station.yaml" station.yaml
+   ssh -N -o ExitOnForwardFailure=yes \
+     -L 127.0.0.1:55283:127.0.0.1:55283 \
+     -L 127.0.0.1:59295:127.0.0.1:59295 "$ROBOT_HOST"
+
+In a second Planner terminal, install and check the :ref:`PyRUA sandbox <pyrua-sandbox>`. Set ``OPENAI_API_KEY`` as required by your Qwen service. Enter its Chat Completions base URL (including ``/v1``) and the model ID it serves. Check both inference endpoints, substituting the configured Molmo URL if needed.
+
+.. code-block:: bash
+
+   read -rp 'Qwen API base URL: ' BASE_URL
+   read -rp 'Qwen model ID: ' MODEL_ID
+   rpent check-inference --roles planner grounder --planner-url "$BASE_URL" \
+     --planner-model "$MODEL_ID" --planner-api-key "${OPENAI_API_KEY:-}" \
+     --grounder-url http://127.0.0.1:33683
+
+An ``[OK]`` for each role confirms endpoint health. The grounding check and lift below exercise the models. If a model service listens on a different host's loopback interface, forward its port to Planner using the same SSH pattern.
+
+Run a Task
+----------
+
+Locate a Target Without Moving
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On Planner, name a visible surface point in the selected camera. For example, place an orange toy in the right wrist view and run the following check.
 
 .. code-block:: bash
 
    python -m tests.e2e_tests.arx5.ground --config station.yaml \
      --camera right_wrist --query 'center of the orange toy'
 
-The check takes one observation. On success it prints ``found: true``,
-the table-frame ``xyz`` in metres and the ``depth_camera`` used. An unresolved
-point or service error produces a nonzero exit status.
+A successful check prints JSON with ``"found": true``, an ``observation_id``, table-frame ``xyz`` in meters and the ``depth_camera`` that supplied the depth. If the command exits nonzero, check the target, camera visibility, depth and calibration before attempting motion.
 
-For an offline regression check, run the following in a development
-environment with the ARX5 component and pytest installed. It uses simulated
-hardware and loopback RPC. The native Python worker case requires Linux and
-``nono`` on the executable path.
+Lift the Right Gripper 3 cm
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. code-block:: bash
-
-   python -m pytest -q -rs tests/unit_tests/robots/arx5
-
-Preview and Reset
------------------
-
-With the controller services ready and the measured home angles configured,
-preview both return paths:
-
-.. code-block:: bash
-
-   python -m robots.arx5.reset --config station.yaml --arm both
-
-Check the two preview results for minimum J6 and gripper-center heights,
-joint travel and expected duration. Preview reads feedback without issuing
-a motion command. After clearing the return paths and confirming both
-grippers can open, run the reset:
-
-.. code-block:: bash
-
-   python -m robots.arx5.reset --config station.yaml --arm both --execute
-
-The reset previews both arms before opening a gripper, then returns the
-right arm followed by the left. Check the output for both completions.
-
-Run and Inspect a Task
-----------------------
-
-For stateless Python planning, follow :ref:`pyrua-sandbox` on the planner
-host and configure the :ref:`Codex planner <planner-codex>`. Start with
-an observation task and inspect the three views:
-
-.. code-block:: bash
-
-   rpent --robot arx5 --planner stateless --arx-config station.yaml \
-     --task-language 'Observe the three camera views and describe the objects. Do not move either arm.' \
-     --output-dir runs/arx5-observe
-
-To test a 3 cm lift with an OpenAI-compatible planner, set
-``MODEL_ID`` and ``BASE_URL`` for your service and configure its credentials
-as described in :ref:`planner-api`. Clear the path above the right gripper
-before running this command on motion-enabled services:
+Have the operator support the right arm, stop its read-only service and restart it with ``--enable-motion`` added to the right-arm command. Keep the left service read-only. Clear the space above the right gripper. Run the CLI from a plain interactive terminal on Planner (use ``ssh -t`` over SSH). ARX5 does not support ``--tui`` or ``--dashboard``. Choose a fresh output directory for each run.
 
 .. code-block:: bash
 
    rpent --robot arx5 --arx-config station.yaml --planner stateless \
      --stateless-backend api --stateless-tool-choice python \
      --model "openai-chat:$MODEL_ID" --base-url "$BASE_URL" \
-     --task-language 'Use move_delta once to raise the right gripper by 3 cm along table +Z. Keep its orientation fixed. Check the new observation and finish.' \
+     --task-language 'Record both TCP positions. Use move_delta once on the right arm with dxyz=[0,0,0.03] in table coordinates and fixed orientation. End the cell. Next turn, report final minus initial right TCP Z and check that the left TCP stayed still. Finish without another move.' \
      --output-dir runs/arx5-lift
 
-Check ``code_policy/calls.jsonl`` for a right-arm displacement of
-``[0, 0, 0.03]`` metres and the measured gripper-center error. Confirm that the
-next turn in ``stateless/`` uses the observation ID returned after the move.
+Translations and gripper-center targets use meters in the table frame. Omitting the orientation holds the measured wrist orientation. An absolute orientation uses a unit quaternion in ``xyzw`` order. The default minimum translation is 2 mm.
 
-``move_pose``, ``move_delta`` and ``move_path`` use metres in the table frame.
-Absolute orientation is a unit ``xyzw`` quaternion. Omitting orientation
-keeps the measured wrist orientation. The default minimum translation is 2 mm.
-Both pose targets and relative translations follow interpolated trajectories. The
-controller checks IK, joint limits, path deviation and duration before execution.
+View Results
+------------
 
-Inspect ``run.log`` and the task transcript in the output directory for measured
-receipts. Each saved step has images under ``head.png/``, ``left_wrist.png/``
-and ``right_wrist.png/``.
-``stationary_contact`` confirms a stable gripper opening after
-contact. Check the final images or the physical station to verify the task outcome.
+Use the receipts and images in ``runs/arx5-lift/`` to verify the lift.
+
+#. In ``code_policy/calls.jsonl``, find one ``move_delta`` for the right arm with ``dxyz`` equal to ``[0, 0, 0.03]``. In ``result.tool_result``, a full lift has ``goal_reached`` set to true, ``tcp_error_mm`` and ``j6_error_mm`` at most 5, and ``orientation_error_deg`` at most 3.
+#. Match ``result.state.observation_id`` from the move to all three ``images[].observation_id`` values in the next ``stateless/turn_*.json``. In table-frame ``tcp_xyz``, final Z minus initial Z should be about 0.03 m for the right arm. Check that the left TCP stayed still.
+#. Use ``result.step`` to find the matching numbered images under ``head.png/``, ``left_wrist.png/`` and ``right_wrist.png/``. The planner's ``finish`` ends the run. Verify the physical outcome against the images and the actual station.
+#. If the receipt or images are missing, inspect ``run.log`` for the controller or observation error before issuing another command.
+
+Optional Asynchronous Observer
+------------------------------
+
+To have a second vision model review camera images during the run, add the following flags to the lift command with your observer's model ID and OpenAI-compatible base URL. Review events in ``stateless/async_observer.jsonl``. The observer may interrupt a cell to request replanning. Keep the operator at the hardware stop.
+
+.. code-block:: text
+
+   --async-observer --observer-model "$OBSERVER_MODEL" --observer-base-url "$OBSERVER_URL"
 
 Stop and Recover
 ----------------
 
-Press Ctrl+C in the RPent terminal to cancel a run. An active arm command
-requests a hold and checks the measured feedback. Keep the hardware stop
-within reach for an immediate stop. Check the station before resuming if
-the controller reports ``operator_stop_unconfirmed`` or ``execution_unknown``.
+Press Ctrl+C in the planner terminal to cancel. An active command requests a hold and checks feedback. Use the hardware stop when an immediate stop is needed. For ``execution_unknown`` or ``operator_stop_unconfirmed``, secure the arms and check the physical pose and CAN feedback at the robot host before restarting the affected controller. After an observation failure, check the previous motion receipt, SSH tunnel and camera streams before moving again.
 
-If a command reports ``controller_not_ready``, check the corresponding
-controller's output, power and CAN feedback. If observation fails, check
-the observation RPC, the three camera streams and the feedback from both arms.
-After a post-action observation failure, consult the motion receipt and
-check the physical pose before sending another command.
+For a gripper task, ``stationary_contact`` means that the gripper stopped closing short of its closed position. Verify the object in the camera views.
+
+If both arms need to return home, support them and restart both services with ``--enable-motion --enable-joint-home``. On Planner, preview both return paths and check the minimum J6 and TCP heights, joint travel and duration.
+
+.. code-block:: bash
+
+   python -m robots.arx5.reset --config station.yaml --arm both
+
+Support any held objects and clear both return paths before executing. The reset previews both paths, then opens the right gripper and homes the right arm before repeating the sequence on the left. Check the terminal for both completion messages.
+
+.. code-block:: bash
+
+   python -m robots.arx5.reset --config station.yaml --arm both --execute

@@ -95,6 +95,9 @@ platform's guide for extra system prerequisites or asset downloads.
    * - YAM (control machine)
      - ``./rpent-install.sh install robot-yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`
+   * - Dual-Arm ARX5
+     - ``./rpent-install.sh install robot-arx5 --python 3.12 --venv .venv-arx5``
+     - 3.12 · :doc:`../real_world_robots/arx5`
 
 .. dropdown:: Standalone Model and Developer Environments
 

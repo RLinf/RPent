@@ -1,134 +1,176 @@
 ARX5 双臂
 =========
 
-使用 RPent 原生规划器运行 ARX5 桌面任务。规划器读取头部和双腕的 RGB-D 图像，用 Molmo 定位目标，每次向一只臂发送动作。动作结束后，用实测回执和新画面继续规划。
+先用 Molmo 在桌面上定位目标，再用 Qwen 控制右夹爪沿桌面坐标系的 +Z 方向抬高 3 cm。
 
-安装与台架配置
---------------
+.. figure:: https://arx-global.us/assets/img/x5.webp
+   :alt: ARX X5 机械臂
+   :figclass: rpent-robot-figure
+   :align: center
 
-双臂与三台 RealSense 相机接到同一台 Linux SocketCAN 主机。边缘主机需要 Python 3.10–3.12、官方 RLinf（版本 ``534de60e5086563db5ffd2b1eecc30d0897bb238``），以及版本为 ``6768e886935c7a8a368e4dc29adfe10a8b7ca473`` 的 ARX5 SDK。确认运行环境能导入 ``rlinf`` 和 ``bimanual``。
+   ARX X5 产品图，图片来源为 ARX。
 
-从 RPent 仓库根目录安装组件并复制配置模板：
+安装
+----
+
+两台 Linux x86_64 主机都需要 Git 和 uv。
+
+* **机器人主机** 使用 Ubuntu 24.04。左右臂各接一个 SocketCAN 适配器，头部和左右腕各接一台 RealSense RGB-D 相机。下文固定版本的厂商 SDK 需要 CPython 3.12。
+* **Planner（A800 主机）** 运行 RPent CLI，通过 SSH 连接机器人主机。规划用的 Qwen 视觉模型须支持 OpenAI Chat Completions 工具调用。定位用的 Molmo Role RPC 服务须支持 ``grounder.ground`` 表面点定位。示例中 Molmo 监听 Planner 的 33683 端口。
+
+在 **两台主机** 的主目录下检出同一版本的 RPent，安装 ARX5 组件。新终端都要进入这个仓库并激活环境。
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-arx5 --venv .venv-arx5
+   cd "$HOME"
+   git clone --branch dev/rpent-lento https://github.com/RLinf/RPent.git
+   cd RPent
+   ./rpent-install.sh install robot-arx5 --python 3.12 --venv .venv-arx5
    source .venv-arx5/bin/activate
+
+准备机器人主机
+~~~~~~~~~~~~~~
+
+在 RPent 仓库目录下，把上游驱动所需的依赖装入当前环境。SDK 仓库自带编译好的 Python 扩展和机械臂模型。
+
+.. code-block:: bash
+
+   git clone https://github.com/RLinf/RLinf.git "$HOME/RLinf"
+   git -C "$HOME/RLinf" checkout --detach 534de60e5086563db5ffd2b1eecc30d0897bb238
+   git clone https://github.com/ARXroboticsX/ARX5_beta.git "$HOME/ARX5_beta"
+   git -C "$HOME/ARX5_beta" checkout --detach 6768e886935c7a8a368e4dc29adfe10a8b7ca473
+   uv pip install -r "$HOME/RLinf/requirements/embodied/envs/arx5.txt"
+
+在机器人主机的每个服务终端设置模块搜索路径，检查驱动能否导入。以下检查不会打开设备。
+
+.. code-block:: bash
+
+   export PYTHONPATH="$HOME/RLinf:$HOME/ARX5_beta${PYTHONPATH:+:$PYTHONPATH}"
+   python -c 'from bimanual import SingleArm; from rlinf.robotics.parts.arms.arx5 import ARX5Arm; from rlinf.robotics.parts.cameras import RealSenseCamera; import pyrealsense2'
+
+按 `厂商 CAN 配置说明 <https://github.com/ARXroboticsX/ARX5_beta/blob/6768e886935c7a8a368e4dc29adfe10a8b7ca473/readme-CN.md>`_ 分别配置并启动两个接口。下文左臂用 ``can1``，右臂用 ``can3``，默认型号为 X5-2023。X5-2025 需在对应服务命令中加上 ``--arm-type 2``。检查接口和相机序列号后复制标定模板。
+
+.. code-block:: bash
+
+   ip -brief link show can1
+   ip -brief link show can3
+   python -c 'import pyrealsense2 as rs; print([d.get_info(rs.camera_info.serial_number) for d in rs.context().query_devices()])'
    cp robots/arx5/config/example.yaml station.yaml
 
-在边缘主机上，将以下路径换为官方 RLinf 源码目录和包含 ``bimanual`` 的 SDK 目录。控制服务使用的 Python 环境需已装好两者的依赖，在同一环境检查接口：
+将实测标定值填入 ``station.yaml``。平移量用米，桌面坐标系的 +Z 应指向上方。
 
-.. code-block:: bash
+* **双臂。** ``endpoint`` 填各自的本地服务地址。``table_from_base`` 填该臂从基座坐标系到桌面坐标系的 4×4 刚体变换矩阵。需要回到初始姿态时，在各自的 ``home_joints_rad`` 中填入实测的六个关节角，单位为弧度。
+* **相机。** 三个 ``serial`` 分别填带引号的序列号。``size`` 要选彩色和深度流都支持的分辨率，模板中头部为 1280×720，两腕为 640×480。``parent_from_camera`` 填 4×4 变换矩阵：头部相机从光学坐标系变换到桌面坐标系，腕部相机从光学坐标系变换到同侧 J6 坐标系。
+* **夹爪和定位服务。** ``j6_to_tcp_m`` 填从 J6 到夹爪中心的实测向量，用 J6 坐标表示。模板值沿局部 +X 方向 0.12 m。``molmo_endpoint`` 填 Planner 能访问的 Molmo 地址。
 
-   export PYTHONPATH="/path/to/RLinf:/path/to/ARX5_beta${PYTHONPATH:+:$PYTHONPATH}"
-   python -c 'import bimanual; from rlinf.robotics.parts.arms.arx5 import ARX5Arm; from rlinf.robotics.parts.cameras import RealSenseCamera'
-
-启动服务前，按实际台架填写配置：
-
-.. list-table::
-   :header-rows: 1
-
-   * - 配置项
-     - 填写内容
-   * - ``arms``
-     - 左右臂各自的 RPC 地址，以及从该臂基座变换到桌面坐标系的 4×4 刚体矩阵。需要复位时，在 ``home_joints_rad`` 填写每只臂的六个实测关节角，单位为弧度。
-   * - ``cameras``
-     - 各相机的序列号和 RGB 分辨率。头部的 ``parent_from_camera`` 从相机光学系变换到桌面系，腕部则从相机光学系变换到对应的 J6 坐标系。
-   * - ``j6_to_tcp_m``
-     - 在 J6 坐标系中，从 J6 原点指向实际夹爪中心的向量，单位为米。模板值为沿局部 +X 方向 0.12 m。
-   * - ``molmo_endpoint``
-     - 兼容 RPent 的 Molmo 定位服务地址。
-
-启动服务
---------
-
-以下示例用左臂 ``can1``、右臂 ``can3``，端口分别是 55283 和 59295。先核对实际接线，再在边缘主机的两个终端中分别启动。每个终端都需要激活环境。
+启动机械臂服务
+~~~~~~~~~~~~~~
 
 .. warning::
 
-   启动控制服务会初始化 SDK 连接。先清空运动区域，并按台架的上电流程准备好双臂。启用动作后，现场人员应能随时操作硬件急停。
+   即使只读，打开 SDK 也会初始化机械臂。启动服务或执行动作前先清空工作区，并安排现场操作员守在急停装置旁。
+
+先启动左臂服务，再在机器人主机的另一个终端启动右臂服务。两个服务共用同一锁目录。右臂服务负责三台相机，将对齐的 RGB-D 图像和双臂反馈合为一次观测。
 
 .. code-block:: bash
 
    python -m robots.arx5.env_server --arm left --can-port can1 \
-     --port 55283 --lock-dir "$HOME" --enable-motion --enable-joint-home
+     --port 55283 --lock-dir "$HOME"
 
 .. code-block:: bash
 
    python -m robots.arx5.env_server --arm right --can-port can3 \
-     --port 59295 --station-config station.yaml --lock-dir "$HOME" --enable-motion --enable-joint-home
+     --port 59295 --lock-dir "$HOME" --station-config station.yaml
 
-占用同一组 CAN 接口的进程应使用同一个锁目录。需要只读运行时，启动两路服务时都省略两个启用参数。此时仍会初始化 SDK。两路 RPC 都监听回环地址。可在边缘主机上运行 规划器，也可把连接转发到现场服务。
+从 Planner 连接工作站
+~~~~~~~~~~~~~~~~~~~~~
 
-右臂服务在一次观测中返回三路 RGB-D 和双臂位姿，每只臂从自己的 SDK 连接读取反馈。每轮先刷新双臂状态，再读取三台相机。彩色和深度流都使用配置中的 ``size``，示例中头部为 1280×720，驱动将深度像素对齐到彩色图。原生采集按主机收帧时间判断新鲜度，不逐帧匹配曝光和关节反馈。动作后只接受驱动在动作回执之后收到的帧。旧配置可以保留 ``depth_size``，原生采集以 ``size`` 为准。沿用已有快照服务时，省略 ``--station-config``，在 规划器 配置中填写 ``snapshot_url``；需要认证时填写 ``snapshot_token_file``。
+机械臂服务监听机器人主机的回环地址。在 Planner 的 RPent 仓库目录下输入机器人主机的 SSH 登录目标，复制标定文件并保持转发终端打开。两端使用相同端口，两份配置都可以沿用模板中的机械臂回环地址。
 
-在规划器主机上验证定位
-----------------------
+.. code-block:: bash
 
-规划器所在的 Python 环境也要安装 ``robot-arx5``，相机畸变校正会在这台主机上调用 ``pyrealsense2``。启动双臂服务和 Molmo 后，将查询描述换成所选相机画面中的一个可见点，再从仓库根目录运行只读检查：
+   read -rp 'Robot host SSH destination (user@host): ' ROBOT_HOST
+   scp "$ROBOT_HOST:RPent/station.yaml" station.yaml
+   ssh -N -o ExitOnForwardFailure=yes \
+     -L 127.0.0.1:55283:127.0.0.1:55283 \
+     -L 127.0.0.1:59295:127.0.0.1:59295 "$ROBOT_HOST"
+
+在 Planner 的另一个终端按 :ref:`PyRUA 沙箱说明 <pyrua-sandbox>` 安装并检查沙箱。按 Qwen 服务要求设置 ``OPENAI_API_KEY``，输入服务的 Chat Completions 基础地址（含 ``/v1``）和实际模型 ID。检查两个推理服务。若 Molmo 地址有变，使用配置文件里的地址。
+
+.. code-block:: bash
+
+   read -rp 'Qwen API base URL: ' BASE_URL
+   read -rp 'Qwen model ID: ' MODEL_ID
+   rpent check-inference --roles planner grounder --planner-url "$BASE_URL" \
+     --planner-model "$MODEL_ID" --planner-api-key "${OPENAI_API_KEY:-}" \
+     --grounder-url http://127.0.0.1:33683
+
+两个角色都显示 ``[OK]`` 表示服务可达。下文的定位和抬升任务会实际调用模型。如果模型服务监听在另一台主机的回环地址，按同样的方法将端口转发至 Planner。
+
+运行一个任务
+------------
+
+只读定位
+~~~~~~~~
+
+在 Planner 上选定相机，描述画面中可见的表面点。例如，在右腕相机前放一个橙色玩具，运行以下检查。
 
 .. code-block:: bash
 
    python -m tests.e2e_tests.arx5.ground --config station.yaml \
      --camera right_wrist --query 'center of the orange toy'
 
-脚本只取一组观测。定位成功后输出 ``found: true``、目标点的桌面坐标 ``xyz`` （米），以及实际提供深度的相机 ``depth_camera``。找不到目标点或服务出错时，脚本以非零状态退出。
+成功后返回的 JSON 含 ``"found": true``、``observation_id``、桌面坐标系下以米为单位的 ``xyz``，以及提供深度的 ``depth_camera``。若退出码非零，先检查目标是否可见、深度是否有效以及标定是否正确。
 
-离线回归测试使用模拟硬件和回环 RPC。在装有 ARX5 组件和 pytest 的开发环境中运行以下命令。原生 Python worker 用例需要 Linux，且系统路径中能找到 ``nono``。
+抬高右夹爪 3 cm
+~~~~~~~~~~~~~~~
 
-.. code-block:: bash
-
-   python -m pytest -q -rs tests/unit_tests/robots/arx5
-
-复位预检与执行
---------------
-
-控制服务就绪、复位关节角已填写后，先检查两臂回程：
-
-.. code-block:: bash
-
-   python -m robots.arx5.reset --config station.yaml --arm both
-
-查看两臂的 J6 和夹爪中心最低高度、关节行程以及预计耗时。预检只读取实测反馈。确认回程路径清空，两只夹爪都可以张开，再执行：
-
-.. code-block:: bash
-
-   python -m robots.arx5.reset --config station.yaml --arm both --execute
-
-程序会先预检双臂，再依次张爪并复位右臂、左臂。查看输出，确认两臂都完成。
-
-运行任务与查看结果
-------------------
-
-使用无状态 Python 规划时，先在规划器主机上配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>` 和 :ref:`Codex 规划器 <planner-codex>`。首次启动用只观察的任务，确认三路画面：
-
-.. code-block:: bash
-
-   rpent --robot arx5 --planner stateless --arx-config station.yaml \
-     --task-language 'Observe the three camera views and describe the objects. Do not move either arm.' \
-     --output-dir runs/arx5-observe
-
-用 OpenAI 兼容服务测试右臂上抬 3 cm 时，将 ``MODEL_ID`` 和 ``BASE_URL`` 设为实际模型名和服务地址，并按 :ref:`planner-api` 配置凭证。以下命令会在启用运动的服务上驱动真机，先清空右爪上方和连杆的运动路径：
+由现场操作员支撑右臂，停掉右臂的只读服务，在右臂启动命令末尾加上 ``--enable-motion`` 并重启。左臂服务保持只读。确认右夹爪上方有足够空间。在 Planner 的普通交互终端运行以下命令，远程登录可用 ``ssh -t``。ARX5 不支持 ``--tui`` 或 ``--dashboard``。每次运行使用新的输出目录。
 
 .. code-block:: bash
 
    rpent --robot arx5 --arx-config station.yaml --planner stateless \
      --stateless-backend api --stateless-tool-choice python \
      --model "openai-chat:$MODEL_ID" --base-url "$BASE_URL" \
-     --task-language 'Use move_delta once to raise the right gripper by 3 cm along table +Z. Keep its orientation fixed. Check the new observation and finish.' \
+     --task-language 'Record both TCP positions. Use move_delta once on the right arm with dxyz=[0,0,0.03] in table coordinates and fixed orientation. End the cell. Next turn, report final minus initial right TCP Z and check that the left TCP stayed still. Finish without another move.' \
      --output-dir runs/arx5-lift
 
-在 ``code_policy/calls.jsonl`` 中确认右臂的指令位移为 ``[0, 0, 0.03]`` 米，查看夹爪中心实测误差。核对 ``stateless/`` 中下一轮规划收到的观测 ID 与动作后返回的 ID 一致。
+平移量和夹爪中心的目标位置均用桌面坐标系表示，单位为米。省略姿态参数即可保持实测腕部朝向。绝对姿态使用 ``xyzw`` 顺序的单位四元数。默认最小平移量为 2 mm。
 
-``move_pose``、``move_delta`` 和 ``move_path`` 使用桌面坐标系，平移单位为米。绝对姿态使用 ``xyzw`` 单位四元数。省略姿态参数时，沿用实测腕姿。
+查看结果
+--------
 
-平移的默认最小距离为 2 mm。绝对位姿和相对平移均采用插值轨迹，执行前检查逆解、关节限位、轨迹偏差和时长。
+用 ``runs/arx5-lift/`` 中的回执和图像核验本次抬升。
 
-在输出目录的 ``run.log`` 和任务记录中查看实测回执。各步骤的画面分别保存在 ``head.png/``、``left_wrist.png/`` 和 ``right_wrist.png/`` 目录。``stationary_contact`` 表示夹爪接触后开度稳定。在最终画面或台架上核实任务结果。
+#. 打开 ``code_policy/calls.jsonl``，确认右臂只调用了一次 ``move_delta``，且 ``dxyz`` 为 ``[0, 0, 0.03]``。查看动作回执 ``result.tool_result``，其中的 ``goal_reached`` 应为真。夹爪中心和 J6 的位置误差（``tcp_error_mm`` 和 ``j6_error_mm``）均应不超过 5 mm，姿态误差 ``orientation_error_deg`` 应不超过 3°。
+#. 核对动作后的 ``result.state.observation_id`` 与下一轮 ``stateless/turn_*.json`` 中三项 ``images[].observation_id`` 是否一致。根据桌面坐标 ``tcp_xyz`` 计算右夹爪终点与起点的 Z 坐标差，结果应约为 0.03 m。确认左夹爪的位置保持不变。
+#. 按 ``result.step`` 在 ``head.png/``、``left_wrist.png/`` 和 ``right_wrist.png/`` 中找到同一步的图片。规划器调用 ``finish`` 后结束运行，操作员对照图片和现场验收。
+#. 回执或图片缺失时，先用 ``run.log`` 排查控制器或观测错误，再决定下一步操作。
 
-停止与故障恢复
---------------
+可选的异步观察器
+----------------
 
-在 RPent 终端按 Ctrl+C 取消任务。正在执行动作的控制器会尝试保持位置并复测反馈。需要立即停机时使用现场硬件急停。收到 ``operator_stop_unconfirmed`` 或 ``execution_unknown`` 时，先检查台架再恢复。
+要让另一个视觉模型在任务运行时查看相机画面，在抬升命令中加上下列参数。使用观察器实际的模型 ID 和兼容 OpenAI 的基础地址。观察器可中断当前动作程序并要求重新规划，事件记录在 ``stateless/async_observer.jsonl``。现场操作员仍需守在急停旁。
 
-如果回执为 ``controller_not_ready``，检查对应控制器的输出、供电和 CAN 反馈。观测失败时，检查观测 RPC、三路相机和双臂 J6 反馈。若动作后取图失败，先查该条动作的回执和现场位姿，再决定下一步。
+.. code-block:: text
+
+   --async-observer --observer-model "$OBSERVER_MODEL" --observer-base-url "$OBSERVER_URL"
+
+停止与恢复
+----------
+
+在规划器终端按 Ctrl+C 可取消任务。动作执行中会请求保持当前位置并检查反馈。需要立即停止时使用硬件急停。出现 ``execution_unknown`` 或 ``operator_stop_unconfirmed`` 时，先稳住机械臂，在机器人主机上核对实际姿态和 CAN 反馈，再重启受影响的控制器。动作后的观测失败时，先核对上一次动作回执，检查 SSH 转发和相机数据。
+
+夹取任务中的 ``stationary_contact`` 表示夹爪在完全闭合前停止收拢，仍需从相机画面确认物体是否夹稳。
+
+需要让双臂回位时，先支撑双臂，再给两条服务启动命令加上 ``--enable-motion --enable-joint-home`` 并重启。在 Planner 上预览，核对双臂 J6 和夹爪中心的最低高度、关节行程和预计耗时。
+
+.. code-block:: bash
+
+   python -m robots.arx5.reset --config station.yaml --arm both
+
+先托住夹爪中的物体，清空双臂的回程路径，再执行回位。控制器会重新预览两条路径，先打开右夹爪并让右臂回位，再对左侧执行相同步骤。确认终端中左右臂都报告回位完成。
+
+.. code-block:: bash
+
+   python -m robots.arx5.reset --config station.yaml --arm both --execute
