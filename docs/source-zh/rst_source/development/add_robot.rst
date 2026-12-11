@@ -378,29 +378,40 @@ toolkit 模块通常包含四部分：
 共享 ``move_to`` 控制器（可选）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-如果机器人的 ``move_to`` 原语属于闭环笛卡尔伺服（``mode="servo"``）或关节空间规划执行（``mode="planned"``），可复用 ``components/tools/move_to/`` 统一处理步长裁剪、取消检查、到达判定以及 ``reached`` / ``move_status`` 返回字段。
+机器人提供闭环笛卡尔伺服或关节空间规划执行类 ``move_to`` 原语时，可复用 ``components/tools/move_to/`` 完成目标校验、到点判定以及统一的 ``reached`` 与 ``move_status`` 状态上报。闭环伺服调用 ``servo_move_to``，规划执行调用 ``planned_move_to``，纯 NumPy 四元数与偏航角计算见 ``components/tools/move_to/orientation.py``。
 
-.. dropdown:: 三步接入 ``tool-move_to``
+.. dropdown:: 接入 ``tool-move_to``
 
    1. 在 ``robots/<name>/component.toml`` 的 ``requires`` 中加入 ``"tool-move_to"``。
-   2. 在 ``robots/<name>/tool_spec.py`` 中定义 ``MoveToSpec``，并按模式实现 ``ServoMotionAdapter``\ （参考 ``robots/libero/tool_spec.py``）或 ``PlannedMotionAdapter``\ （参考 ``robots/robotwin/tool_spec.py``）。
-   3. 在 ``move_to`` 工具方法中调用 ``run_move_to``，将返回结果写入 ``ToolResult.data``：
+   2. 在机器人的 ``move_to`` 工具方法内传入回调函数，按控制模式调用对应入口：
+
+      - **伺服模式**\ （参考 ``robots/libero/tools.py`` 与 ``robots/robocasa/primitives.py``）：传入 ``read_position`` 和 ``step_towards(error, yaw_error)``\ （可选 ``is_done``、``read_yaw_error``）。机器人侧的 ``step_towards`` 负责步长裁剪、坐标系变换、取消检查与 ``env.step``；将返回的 ``ServoResult`` 字段写入 ``ToolResult.data``。
+      - **规划执行模式**\ （参考 ``robots/robotwin/primitives.py`` 与 ``robots/robodojo/primitives.py``）：传入 ``read_pose``、``plan_path``、``execute_path`` 和 ``check_cancelled``。``execute_path(waypoints)`` 返回 ``(ToolResult, episode_ended)``，并在 ``data`` 中提供 ``completed``。``execute_path`` 返回后，即使收到取消信号，``planned_move_to`` 也会保留该 ``ToolResult``，并补全规划状态、路点、最终位姿误差，以及 ``reached`` 与 ``move_status``。
+
+      伺服模式 ``move_to`` 示例骨架：
 
       .. code-block:: python
 
-         # 机器人 move_to 工具方法示意骨架
-         from components.tools.move_to import MoveRequest, run_move_to
-         from robots.myrobot.tool_spec import MYROBOT_MOVE_TO_SPEC
+         from components.tools.move_to import servo_move_to
 
-         adapter = MYROBOT_MOVE_TO_SPEC.bind_adapter(env=self.env)
-         outcome = run_move_to(
-             MYROBOT_MOVE_TO_SPEC, adapter, MoveRequest(xyz=xyz)
+         outcome = servo_move_to(
+             xyz,
+             read_position=lambda: self.env.eef_pos,
+             step_towards=step_towards,
+             max_steps=max_steps,
+             pos_tol=tol,
+             is_done=lambda: self.env.terminated or self.env.truncated,
          )
          return ToolResult(
-             data={"reached": outcome.reached, "move_status": outcome.status}
+             data={
+                 "reached": outcome.reached,
+                 "move_status": outcome.status,
+                 "steps_used": outcome.steps_used,
+                 "final_dist_m": outcome.position_error_m,
+             }
          )
 
-   在 ``tests/unit_tests/robots/<name>/`` 中补充离线单元测试，覆盖 ``MoveToSpec`` 与适配器契约。
+   在 ``tests/unit_tests/robots/<name>/`` 下补充离线单元测试，验证 ``move_to`` 入口的收敛、步数上限、回合结束与取消行为（参考 ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` 与 ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``）。
 
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~

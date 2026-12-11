@@ -11,7 +11,7 @@ internal primitives, and the tools it exposes to the planner. Two shapes exist:
 
 A capability may depend on core contracts and on the model components' client
 modules, but must not import `robots.*`, `components/sim`, or another tool; the
-robot-specific part belongs under `robots/<robot>/` as an adapter. A
+robot-specific part belongs under `robots/<robot>/` as an adapter or callback. A
 robot slice installs a tool by naming it in its `requires`, or
 `rpent-install install tool-<name>` puts it in an environment of its own.
 
@@ -19,11 +19,10 @@ robot slice installs a tool by naming it in its `requires`, or
 a world position, segments an object, and measures target parts from recorded
 camera views, over the `GeometryObservation` contract that each robot adapts.
 
-`move_to/` is the shared end-effector positioning capability: it implements
-closed-loop servo and plan-and-execute controllers over `MoveToSpec` and the
-`ServoMotionAdapter` / `PlannedMotionAdapter` protocols. A robot adopts it by
-defining a `MoveToSpec` and adapter in `robots/<robot>/tool_spec.py`, calling
-`run_move_to` from its tool handler, and adding `tool-move_to` to `requires`.
+`move_to/` is the shared end-effector positioning capability: it provides
+pure-NumPy `servo_move_to` and `planned_move_to` controllers, plus quaternion
+and yaw helpers in `orientation.py`, driven by robot-specific callbacks from a
+robot's `move_to` handler.
 
 Add another tool here only when it has an independent consumer; a capability one
 robot needs stays in that slice.

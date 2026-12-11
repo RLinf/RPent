@@ -63,8 +63,8 @@ Use ``@tool(readonly=True)`` for readers such as ``view_env_state`` and
 All online planners use the registered declarations.
 
 For closed-loop Cartesian servo or motion-planned ``move_to`` primitives,
-reuse ``components/tools/move_to/`` instead of writing a separate control loop.
-See :ref:`add-robot-move-to`.
+reuse the shared controller in ``components/tools/move_to/`` (see
+:ref:`add-robot-move-to`).
 
 .. _add-primitive-model-based:
 

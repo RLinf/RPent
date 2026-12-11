@@ -521,39 +521,63 @@ the toolkit passes verbatim to your primitives' ``__init__`` — typically
 Shared ``move_to`` Controller (Optional)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-If your robot exposes a ``move_to`` primitive driven by closed-loop Cartesian
-servoing (``mode="servo"``) or a joint-space motion planner
-(``mode="planned"``), reuse ``components/tools/move_to/`` for step clipping,
-cancellation checks, convergence grading, and unified ``reached`` /
-``move_status`` reporting.
+For ``move_to`` primitives driven by closed-loop Cartesian servoing or
+joint-space motion planning, reuse ``components/tools/move_to/`` for target
+validation, arrival grading, and consistent ``reached`` / ``move_status``
+reporting. Use ``servo_move_to`` for servoing, ``planned_move_to`` for
+motion-planned arms, and ``components/tools/move_to/orientation.py`` for
+pure-NumPy quaternion and yaw math.
 
-.. dropdown:: Wire ``tool-move_to`` in three steps
+.. dropdown:: Wire ``tool-move_to``
 
    1. Add ``"tool-move_to"`` to ``requires`` in
       ``robots/<name>/component.toml``.
-   2. Define a ``MoveToSpec`` and ``ServoMotionAdapter`` or
-      ``PlannedMotionAdapter`` in ``robots/<name>/tool_spec.py`` (see
-      ``robots/libero/tool_spec.py`` for servo and
-      ``robots/robotwin/tool_spec.py`` for planned).
-   3. Call ``run_move_to`` from your ``move_to`` handler and forward
-      ``outcome.reached`` and ``outcome.status`` into ``ToolResult.data``:
+   2. Call ``servo_move_to`` or ``planned_move_to`` inside your ``move_to``
+      tool method with robot-specific callbacks:
+
+      - **Servo** (see ``robots/libero/tools.py`` and
+        ``robots/robocasa/primitives.py``): pass ``read_position`` and
+        ``step_towards(error, yaw_error)`` (plus optional ``is_done`` and
+        ``read_yaw_error``). Your ``step_towards`` callback owns step clipping,
+        frame transforms, cancellation checks, and ``env.step``. Map the
+        returned ``ServoResult`` fields into ``ToolResult.data``.
+      - **Planned** (see ``robots/robotwin/primitives.py`` and
+        ``robots/robodojo/primitives.py``): pass ``read_pose``, ``plan_path``,
+        ``execute_path``, and ``check_cancelled``. ``execute_path(waypoints)``
+        returns ``(ToolResult, episode_ended)`` with ``completed`` in ``data``.
+        Once ``execute_path`` returns, ``planned_move_to`` keeps that
+        ``ToolResult`` even if a cancellation arrives and populates the
+        planning status, waypoints, final pose errors, ``reached``, and
+        ``move_status``.
+
+      Illustrative servo ``move_to`` skeleton:
 
       .. code-block:: python
 
-         # Illustrative skeleton inside the robot's move_to tool method
-         from components.tools.move_to import MoveRequest, run_move_to
-         from robots.myrobot.tool_spec import MYROBOT_MOVE_TO_SPEC
+         from components.tools.move_to import servo_move_to
 
-         adapter = MYROBOT_MOVE_TO_SPEC.bind_adapter(env=self.env)
-         outcome = run_move_to(
-             MYROBOT_MOVE_TO_SPEC, adapter, MoveRequest(xyz=xyz)
+         outcome = servo_move_to(
+             xyz,
+             read_position=lambda: self.env.eef_pos,
+             step_towards=step_towards,
+             max_steps=max_steps,
+             pos_tol=tol,
+             is_done=lambda: self.env.terminated or self.env.truncated,
          )
          return ToolResult(
-             data={"reached": outcome.reached, "move_status": outcome.status}
+             data={
+                 "reached": outcome.reached,
+                 "move_status": outcome.status,
+                 "steps_used": outcome.steps_used,
+                 "final_dist_m": outcome.position_error_m,
+             }
          )
 
    Add offline unit tests under ``tests/unit_tests/robots/<name>/`` covering
-   your ``MoveToSpec`` and adapter.
+   convergence, step limits, episode end, and cancellation through your
+   ``move_to`` entry point (for examples, see
+   ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` and
+   ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``).
 
 Customizing External MCP Registration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
