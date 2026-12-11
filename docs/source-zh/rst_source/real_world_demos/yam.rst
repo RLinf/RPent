@@ -19,13 +19,13 @@ YAM
      <article class="rpent-demo">
        <div class="rpent-demo-caption">
          <h2>三色积木分拣</h2>
-         <p>YAM 用右臂依次将粉色、绿色和蓝色积木放入同色盘中。</p>
+         <p>YAM 用右臂依次将粉色、绿色和蓝色积木放入同色盘中。演示视频待上传。</p>
        </div>
      </article>
      <article class="rpent-demo">
        <div class="rpent-demo-caption">
          <h2>用实体键盘输入 LENTO</h2>
-         <p>YAM 用右臂依次按下 L、E、N、T、O，并读取键盘事件核对按键顺序。</p>
+         <p>YAM 用右臂依次按下 L、E、N、T、O，并读取键盘事件核对按键顺序。演示视频待上传。</p>
        </div>
      </article>
    </div>

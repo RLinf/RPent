@@ -93,6 +93,8 @@ RPent 通过 RLinf 的机器人接口控制 YAM 双臂系统。任务视频见 :
 * 桌面几何、关节限位与碰撞设置：按真机环境的实测值填写。
 * ``reset`` 和 ``park_on_close``：分别设置复位姿态和待机姿态；每种姿态均需填写双臂实测关节位置 ``left_qpos/right_qpos``，每侧各 7 维。
 
+任务 ``4`` 需要将专用键盘接到 YAM Box，并在同一台机器上运行 RPent。在机器人配置文件顶层设置 ``demo_keyboard_device``，填写专用键盘实际的 Linux 输入设备路径，例如 ``/dev/input/by-id/usb-DEVICE-event-kbd``\ （将 ``DEVICE`` 替换为实际设备名）。运行 RPent 的用户需要有该设备的读取权限。
+
 配置好两种姿态后，启用 ``reset.enabled`` 和 ``park_on_close.enabled``。待机姿态未配置时，ENV 无法启动。不要照搬其他真机的关节位置。
 
 如需使用其他文件，请传入 ``--robot-config /path/to/robot_config.yaml``。任务 ID、任务指令、seed 和步数上限通过命令行指定。
@@ -128,17 +130,7 @@ RPent 通过 RLinf 的机器人接口控制 YAM 双臂系统。任务视频见 :
 
 任务 ``1`` 和 ``2`` 均需分类三瓶饮料，还要求移开碗、取出被遮挡的勺子，将白勺放入白碗、粉勺放入粉碗，并将碗放回原标记位置：白碗在左、粉碗在右。
 
-任务 ``3`` 和 ``4`` 用 ``--without-vla`` 替换 VLA 端点。使用下文的 Codex 命令时，通过
-``--ruainfer-url`` 指定提供视觉服务和判断模型 ID 的网关。使用 ``--planner stateless``
-时也可分别指定端点。YAM 腕图验证使用了以下模型版本：
-
-* 选点（``--grounder-url``）使用 `allenai/Molmo2-8B <https://huggingface.co/allenai/Molmo2-8B/tree/e28fa28597e5ec5e0cca2201dd8ab33d48bc4a1b>`__，根据文字描述返回腕图中的目标像素。
-* 分割（``--segmenter-sam3-url``）使用 `facebook/sam3 <https://huggingface.co/facebook/sam3/tree/3c879f39826c281e95690f02c7821c4de09afae7>`__，在同一张图上根据选点生成掩码。
-* 分拣终检（``--observer-url``）使用 `SAC-Flow/Qwen3.8-27B <https://huggingface.co/SAC-Flow/Qwen3.8-27B/tree/0df6a53586f12b7c7f05e03a369f0f1837150e60>`__ 与 `SAC-Flow/Robotwin-Robocasa-weight <https://huggingface.co/SAC-Flow/Robotwin-Robocasa-weight/tree/18cf1f47a67a255a3119f8be1bc29ddce7dfe8b5>`__
-  的 BF16 合并权重。该 LoRA 为 RoboTwin 和 RoboCasa 混训的 step 1280，rank 和 alpha 均为 32。
-  验证时使用 ``--observer-model Qwen3.8-27B-Robotwin-Robocasa``。
-
-任务 ``4`` 还需在本站 YAML 中将 ``demo_keyboard_device`` 设为 YAMBox 上专用键盘的输入设备路径。
+任务 ``3`` 和 ``4`` 均由右臂执行基本动作。任务 ``3`` 在分拣结束后调用视觉模型检查三个盘子。任务 ``4`` 通过文字选点和 SAM3 分割定位键帽，并读取专用键盘的按键顺序。
 
 以下示例使用任务 ``1``、seed ``0``、步数上限 ``1000``。ENV 与 RPent 需使用相同设置。
 
@@ -204,6 +196,8 @@ Codex 配置
    cd /path/to/RPent
    source .venv-yam-real/bin/activate
    export TASK_ID=1
+
+分拣前在控制机的各终端执行 ``export TASK_ID=3``，打字则执行 ``export TASK_ID=4``，再启动 ENV。这两个任务使用下文配置的视觉服务，可跳过第 2 步的 Pi0.5 服务和 VLA 端口转发，直接执行第 3 步初始化回合。
 
 **1. 控制机：启动 ENV**
 
@@ -315,6 +309,36 @@ Codex 配置
 
 任务 ``0`` 只使用基本动作；运行该任务时，将 ENV 和 RPent 的任务 ID 均设为 ``0``，并将 RPent 的 VLA 地址参数替换为 ``--without-vla``。
 
+**运行积木分拣或键盘打字**
+
+使用 Codex 时，将 ``MODEL_ID`` 设为规划器模型名，``RUAINFER_URL`` 设为网关地址。Codex 从网关的服务清单读取终检模型名。下例中的任务 ID 要与 ENV 一致，分拣用 3，打字用 4。
+
+.. code-block:: bash
+
+   rpent --robot yam --task-id "$TASK_ID" --seed 0 \
+     --planner codex --model "$MODEL_ID" --without-vla \
+     --robot-config robots/yam/config/example.yaml \
+     --env-endpoint socket://127.0.0.1:8110 --max-episode-steps 1000 \
+     --ruainfer-url "$RUAINFER_URL"
+
+使用 Stateless 规划器时，可以分别指定各服务。以下为任务 3 的分拣示例。将 ``GROUNDER_URL`` 和 ``SAM3_URL`` 设为选点和分割服务的 RPC 地址，``OBSERVER_URL`` 设为终检服务的 OpenAI 兼容地址（含 ``/v1``）。``--observer-model`` 指定部署的终检模型名。Stateless 取得终检服务地址和模型名后会自动启用动作过程中的视觉观察；若只在分拣完成后调用 Qwen，请加上 ``--no-async-observer``。
+
+.. code-block:: bash
+
+   rpent --robot yam --task-id 3 --seed 0 \
+     --planner stateless --model "$MODEL_ID" --without-vla \
+     --robot-config robots/yam/config/example.yaml \
+     --env-endpoint socket://127.0.0.1:8110 --max-episode-steps 1000 \
+     --grounder-url "$GROUNDER_URL" --segmenter-sam3-url "$SAM3_URL" \
+     --observer-url "$OBSERVER_URL" --observer-model Qwen3.8-27B-Robotwin-Robocasa \
+     --no-async-observer
+
+.. dropdown:: 腕部相机图像验证使用的模型版本
+
+   * 文字选点使用 `allenai/Molmo2-8B <https://huggingface.co/allenai/Molmo2-8B/tree/e28fa28597e5ec5e0cca2201dd8ab33d48bc4a1b>`__。
+   * 分割使用 `facebook/sam3 <https://huggingface.co/facebook/sam3/tree/3c879f39826c281e95690f02c7821c4de09afae7>`__，根据选点在同一张腕部相机图像上生成掩码。
+   * 分拣终检使用 `SAC-Flow/Qwen3.8-27B <https://huggingface.co/SAC-Flow/Qwen3.8-27B/tree/0df6a53586f12b7c7f05e03a369f0f1837150e60>`__ 与 `SAC-Flow/Robotwin-Robocasa-weight <https://huggingface.co/SAC-Flow/Robotwin-Robocasa-weight/tree/18cf1f47a67a255a3119f8be1bc29ddce7dfe8b5>`__ 的 BF16 合并权重。该 LoRA 取自 RoboTwin 和 RoboCasa 联合训练的第 1280 步，rank 和 alpha 均为 32。
+
 **使用网页**
 
 在同一条命令末尾追加 ``--dashboard --dashboard-host 127.0.0.1 --dashboard-port 8090``。从自己的电脑访问时，先转发网页端口：
@@ -340,6 +364,8 @@ Codex 配置
 * ``states.json`` 及其引用的 RGB、深度、三维坐标和状态文件：每一步的观测和动作记录。
 * ``episode_*.mp4``：保存的回合视频；探索时的逐会话状态位于 ``sessions/session_<NNN>/``。
 
+任务 3 和 4 的工具输出包含 ``demo_result``。分拣结果按颜色给出结论，并记录终检腕图的步骤号和 SHA-256。打字结果记录实体键盘事件及顺序是否匹配。回合成功由现场人员按下述步骤确认。
+
 现场确认任务完成后，先用 ``status`` 读取当前 ``episode_id``，替换下方的 ``CURRENT_ID``，再提交成功结果：
 
 .. code-block:: bash
@@ -358,6 +384,12 @@ Codex 配置
 --------------
 
 YAM 提供 ``view_env_state``、``sample_world_xyz``、``query_world_map``、``render``、``status``，以及 ``move_to``、``rotate_wrist``、``set_gripper``、``release``。连接 VLA 后还提供 ``pi05_act``。
+
+配置 SAM3 后，``segment()`` 可选右腕（默认）或左腕，将掩码和叠加图保存在所选观测步骤下。有有效深度时，还返回掩码内三维点在 ``left_base`` 坐标系下的中位位置（米）。要查看分拣终检或键盘反馈的调用记录，可在本次运行的输出目录执行：
+
+.. code-block:: bash
+
+   grep -nE 'verify_sorted_blocks|keyboard_feedback' transcript_*.json
 
 基本动作通过 ``arm=left/right`` 选择一条机械臂。``move_to`` 的 xyz 单位为米，坐标系为 ``left_base``，四元数顺序为 wxyz；``rotate_wrist`` 使用角度；夹爪 ``val=0`` 闭合、``val=1`` 打开，指定开合值用 ``set_gripper``，直接松开用 ``release``。
 

@@ -111,6 +111,8 @@ Set the following fields in ``robots/yam/config/example.yaml`` for your physical
   measured joint positions for both arms in ``left_qpos/right_qpos``, with seven values
   per arm.
 
+For task ``4``, connect the dedicated keyboard to YAM Box and run RPent on that machine. Set the top-level ``demo_keyboard_device`` in the robot configuration file to its Linux input device (for example, ``/dev/input/by-id/usb-DEVICE-event-kbd``, replacing ``DEVICE`` with the actual device name). The user running RPent needs read permission on this device.
+
 After configuring both poses, enable ``reset.enabled`` and ``park_on_close.enabled``.
 ENV cannot start without a configured home pose. Do not copy another robot's joint
 positions.
@@ -154,19 +156,7 @@ uncover the spoons, putting the white spoon into the white bowl and the pink spo
 the pink bowl, and returning the bowls to their original marked positions: white on the
 left and pink on the right.
 
-For tasks ``3`` and ``4``, replace the VLA endpoint with ``--without-vla``.
-In the Codex command below, set ``--ruainfer-url`` to a gateway that advertises the
-vision services and observer model ID. With ``--planner stateless``, you can also
-set each endpoint separately. The YAM wrist-image checks used these model revisions:
-
-* Grounding (``--grounder-url``) used `allenai/Molmo2-8B <https://huggingface.co/allenai/Molmo2-8B/tree/e28fa28597e5ec5e0cca2201dd8ab33d48bc4a1b>`__ to locate a pixel from a text description.
-* Segmentation (``--segmenter-sam3-url``) used `facebook/sam3 <https://huggingface.co/facebook/sam3/tree/3c879f39826c281e95690f02c7821c4de09afae7>`__ to produce a mask from that pixel in the same image.
-* The final sorting check (``--observer-url``) used `SAC-Flow/Qwen3.8-27B <https://huggingface.co/SAC-Flow/Qwen3.8-27B/tree/0df6a53586f12b7c7f05e03a369f0f1837150e60>`__ merged in BF16 with
-  `SAC-Flow/Robotwin-Robocasa-weight <https://huggingface.co/SAC-Flow/Robotwin-Robocasa-weight/tree/18cf1f47a67a255a3119f8be1bc29ddce7dfe8b5>`__, the step 1280 LoRA trained on RoboTwin and RoboCasa with rank 32 and alpha 32.
-  The checks used ``--observer-model Qwen3.8-27B-Robotwin-Robocasa``.
-
-For task ``4``, set ``demo_keyboard_device`` in the site YAML to the dedicated
-keyboard's local Linux input device.
+Tasks ``3`` and ``4`` use right-arm primitives. Task ``3`` uses a visual observer to check all three plates after sorting. Task ``4`` uses text grounding and SAM3 to locate keycaps, and a dedicated keyboard to verify the key sequence.
 
 The examples below use task ``1``, seed ``0`` and a step limit of ``1000``. ENV and
 RPent must use the same settings.
@@ -252,6 +242,8 @@ consistent:
    cd /path/to/RPent
    source .venv-yam-real/bin/activate
    export TASK_ID=1
+
+For block sorting or typing, set ``TASK_ID=3`` or ``TASK_ID=4`` respectively in each control-machine terminal before starting ENV. These tasks use the vision services configured under :ref:`yam-run`. Skip step 2 (Pi0.5 and VLA port forwarding) and continue with episode initialization in step 3.
 
 **1. Control machine: start ENV**
 
@@ -383,6 +375,36 @@ Task ``0`` uses only basic actions. For this task, set the task ID to ``0`` in b
 and RPent, and replace the VLA endpoint argument in the RPent command with
 ``--without-vla``.
 
+**Run block sorting or keyboard typing**
+
+For Codex, set ``MODEL_ID`` to the planner model and ``RUAINFER_URL`` to your gateway URL. Codex reads the observer model ID from the gateway manifest. Use the same task ID as ENV (3 for sorting or 4 for typing).
+
+.. code-block:: bash
+
+   rpent --robot yam --task-id "$TASK_ID" --seed 0 \
+     --planner codex --model "$MODEL_ID" --without-vla \
+     --robot-config robots/yam/config/example.yaml \
+     --env-endpoint socket://127.0.0.1:8110 --max-episode-steps 1000 \
+     --ruainfer-url "$RUAINFER_URL"
+
+For a Stateless sorting run with separate endpoints, set ``GROUNDER_URL`` and ``SAM3_URL`` to the vision RPC endpoints and ``OBSERVER_URL`` to the observer's OpenAI-compatible base URL including ``/v1``. The explicit observer model selects the deployed sorting checkpoint. Stateless enables mid-action observation when it resolves an observer URL and model. Use ``--no-async-observer`` to call Qwen only for the final sorting check.
+
+.. code-block:: bash
+
+   rpent --robot yam --task-id 3 --seed 0 \
+     --planner stateless --model "$MODEL_ID" --without-vla \
+     --robot-config robots/yam/config/example.yaml \
+     --env-endpoint socket://127.0.0.1:8110 --max-episode-steps 1000 \
+     --grounder-url "$GROUNDER_URL" --segmenter-sam3-url "$SAM3_URL" \
+     --observer-url "$OBSERVER_URL" --observer-model Qwen3.8-27B-Robotwin-Robocasa \
+     --no-async-observer
+
+.. dropdown:: Model revisions used for wrist-image verification
+
+   * Text grounding used `allenai/Molmo2-8B <https://huggingface.co/allenai/Molmo2-8B/tree/e28fa28597e5ec5e0cca2201dd8ab33d48bc4a1b>`__.
+   * Point-prompted segmentation used `facebook/sam3 <https://huggingface.co/facebook/sam3/tree/3c879f39826c281e95690f02c7821c4de09afae7>`__ on the same wrist image.
+   * Final sorting verification used `SAC-Flow/Qwen3.8-27B <https://huggingface.co/SAC-Flow/Qwen3.8-27B/tree/0df6a53586f12b7c7f05e03a369f0f1837150e60>`__ merged in BF16 with `SAC-Flow/Robotwin-Robocasa-weight <https://huggingface.co/SAC-Flow/Robotwin-Robocasa-weight/tree/18cf1f47a67a255a3119f8be1bc29ddce7dfe8b5>`__, the RoboTwin and RoboCasa LoRA at training step 1280 (rank 32, alpha 32).
+
 **Use the browser**
 
 Append ``--dashboard --dashboard-host 127.0.0.1 --dashboard-port 8090`` to the same
@@ -415,6 +437,8 @@ another new directory. Check:
 * ``episode_*.mp4``: saved episode videos. Per-session exploration states are under
   ``sessions/session_<NNN>/``.
 
+For tasks 3 and 4, inspect ``demo_result`` in the tool output. Sorting reports a verdict for each color and the wrist-image step and SHA-256. Typing reports the recorded key events and whether the sequence matched. The operator confirms episode success below.
+
 After confirming task completion on site, use ``status`` to read the current
 ``episode_id``, replace ``CURRENT_ID`` below and submit the success result:
 
@@ -438,6 +462,12 @@ Tools and State Artifacts
 YAM provides ``view_env_state``, ``sample_world_xyz``, ``query_world_map``, ``render``,
 ``status``, ``move_to``, ``rotate_wrist``, ``set_gripper`` and ``release``. Connecting
 VLA also provides ``pi05_act``.
+
+With SAM3 configured, ``segment()`` saves the mask and overlay at the selected step for the right wrist (default) or left wrist. Valid depth adds a median 3D position in metres in ``left_base``. To find the final sorting check or keyboard feedback in the transcript, run this command in the run output directory:
+
+.. code-block:: bash
+
+   grep -nE 'verify_sorted_blocks|keyboard_feedback' transcript_*.json
 
 Select one arm with ``arm=left/right`` for basic actions. ``move_to`` uses xyz in metres
 in ``left_base`` and wxyz quaternions. ``rotate_wrist`` uses degrees. Gripper ``val=0``

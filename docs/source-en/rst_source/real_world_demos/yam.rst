@@ -18,14 +18,14 @@ Watch task execution on YAM. :doc:`YAM Installation and Usage <../real_world_rob
      </article>
      <article class="rpent-demo">
        <div class="rpent-demo-caption">
-         <h2>Sorting blocks by color</h2>
-         <p>YAM uses its right arm to place the pink, green, and blue blocks on their matching plates.</p>
+         <h2>Sorting Blocks by Color</h2>
+         <p>YAM uses its right arm to place the pink, green, and blue blocks into their matching plates. Video coming soon.</p>
        </div>
      </article>
      <article class="rpent-demo">
        <div class="rpent-demo-caption">
-         <h2>Typing LENTO on a keyboard</h2>
-         <p>YAM uses its right arm to press L, E, N, T, and O in order and checks the sequence against the recorded key events.</p>
+         <h2>Typing LENTO on a Physical Keyboard</h2>
+         <p>YAM uses its right arm to press L, E, N, T, and O in order and checks the sequence against the recorded key events. Video coming soon.</p>
        </div>
      </article>
    </div>
