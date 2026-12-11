@@ -80,6 +80,10 @@ class StatelessFrankaToolkit(FrankaToolkit):
             receipt = result.data.get("result") or result.data
             if not receipt.get("aborted") and (
                 result.is_error or receipt.get("ok") is False
+            if (
+                not receipt.get("aborted")
+                and not receipt.get("interrupted")
+                and (result.is_error or receipt.get("ok") is False)
             ):
                 self._gripper_failed = True
         return result
