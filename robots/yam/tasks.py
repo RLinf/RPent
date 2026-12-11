@@ -8,6 +8,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import struct
 from dataclasses import dataclass, field
 from functools import partial
@@ -93,8 +94,12 @@ def classify_episode(status: dict) -> dict:
 
 def sort_verdict(answer: str) -> dict:
     """Score only explicit per-color evidence from the final observer reply."""
+    answer = re.sub(
+        r"^\s*<think>.*?</think>", "", answer, count=1, flags=re.S | re.I
+    ).strip()
+    fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", answer, flags=re.S | re.I)
     try:
-        values = json.loads(answer)
+        values = json.loads(fence.group(1) if fence else answer)
     except ValueError:
         values = None
     if not isinstance(values, dict) or set(values) != set(SORT_COLORS):
@@ -237,21 +242,25 @@ class SortBlocksTask(YamTask):
     ) -> dict:
         import httpx
 
+        from rpent.inference.transport import is_same_host_url
+
         if self.episode_id != episode:
             raise ValueError("episode changed during final observation")
         png = self.toolkit.state.load_bytes("right_rgb.png", step=step)
         digest = hashlib.sha256(png).hexdigest()
         answer = error = None
         image_url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
-        headers = (
-            {"Authorization": f"Bearer {observer.api_key}"} if observer.api_key else {}
-        )
+        headers = {}
+        if observer.api_key and observer.api_key != "EMPTY":
+            headers["Authorization"] = f"Bearer {observer.api_key}"
         content = [
             {"type": "text", "text": SORT_QUESTION},
             {"type": "image_url", "image_url": {"url": image_url}},
         ]
         message = {"role": "user", "content": content}
-        with httpx.Client(timeout=observer.timeout_s or 60) as client:
+        with httpx.Client(
+            timeout=observer.timeout_s or 60, trust_env=not is_same_host_url(str(url))
+        ) as client:
             request = client.build_request(
                 "POST",
                 url,
