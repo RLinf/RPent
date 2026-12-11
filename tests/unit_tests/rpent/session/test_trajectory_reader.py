@@ -12,14 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Unit tests for :mod:`rpent.session.trajectory_reader`."""
+
+from __future__ import annotations
+
 import json
+import math
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from components.tools.flywheel.reader import iter_trajectories, read_array
 from rpent.session import EnvState, Payload
+from rpent.session import trajectory_reader as reader
+from rpent.session.trajectory_reader import iter_trajectories, read_array
 
 
 def _save_trajectory(output: Path) -> Path:
@@ -228,3 +234,65 @@ def test_rejects_pickle_arrays_and_non_array_references(tmp_path):
     ):
         with pytest.raises(ValueError, match="Expected an encoded ndarray"):
             read_array(tmp_path, value)
+
+
+def test_read_tool_calls_merges_planner_and_unlinked_calls_in_numeric_order(
+    tmp_path: Path,
+) -> None:
+    state = EnvState(tmp_path)
+    state.start_task(instruction="Stack blocks", config=Payload("test.config", {}))
+    p1 = state.register_planner(backend="api")
+    p2 = state.register_planner(backend="api")
+    expected_ids: list[str] = []
+    for idx in range(11):
+        planner_id = None if idx in (1, 9) else (p1 if idx < 5 else p2)
+        call_id = state.register_tool_call(
+            planner_id=planner_id,
+            name=f"tool_{idx}",
+            arguments=Payload("json", {"idx": idx}),
+        )
+        expected_ids.append(call_id)
+    state.end_task(status="completed", stop_reason="finish")
+    root = state.save_planner_trajectory()
+
+    calls = reader.read_tool_calls(root)
+    assert [call["tool_call_id"] for call in calls] == expected_ids
+    # Numeric ordering places T2 ahead of T10 rather than sorting lexicographically.
+    assert calls[1]["tool_call_id"] == "T2"
+    assert calls[9]["tool_call_id"] == "T10"
+
+
+def test_decode_recorded_value_restores_arrays_floats_and_escaped_dicts(
+    tmp_path: Path,
+) -> None:
+    state = EnvState(tmp_path)
+    state.start_task(
+        instruction="Test decode",
+        config=Payload(
+            "test.config",
+            {
+                "inline_vec": np.array([1.0, 2.5], dtype=np.float32),
+                "artifact_mat": np.array([[1, 2], [3, 4]], dtype=np.int32),
+                "special_floats": [float("nan"), float("inf"), float("-inf")],
+                "literal_tagged_dict": {
+                    "$type": "ndarray",
+                    "nested": np.array([7, 8], dtype=np.int16),
+                },
+            },
+            inline_array_paths=("/inline_vec", "/literal_tagged_dict/nested"),
+        ),
+    )
+    state.end_task(status="completed", stop_reason="finish")
+    root = state.save_planner_trajectory()
+
+    _, task = next(reader.iter_tasks(root))
+    decoded = reader.decode_recorded_value(root, task["config"]["data"])
+
+    assert decoded["inline_vec"] == [1.0, 2.5]
+    assert decoded["artifact_mat"] == [[1, 2], [3, 4]]
+    assert math.isnan(decoded["special_floats"][0])
+    assert decoded["special_floats"][1:] == [float("inf"), float("-inf")]
+    assert decoded["literal_tagged_dict"] == {
+        "$type": "ndarray",
+        "nested": [7, 8],
+    }

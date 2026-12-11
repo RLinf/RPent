@@ -99,6 +99,36 @@ def iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
             yield record
 
 
+def _tool_call_order_key(call: dict[str, Any], fallback_index: int) -> tuple[int, int]:
+    """Order ``T<n>`` tool calls numerically before any non-numeric fallbacks."""
+    tool_call_id = call.get("tool_call_id")
+    if isinstance(tool_call_id, str) and tool_call_id.startswith("T"):
+        suffix = tool_call_id[1:]
+        if suffix.isdigit():
+            return (0, int(suffix))
+    return (1, fallback_index)
+
+
+def read_tool_calls(trajectory_root: Path | str) -> list[dict[str, Any]]:
+    """Read all tool calls in registration order across planners and unlinked records."""
+    root = Path(trajectory_root).expanduser().resolve()
+    calls: list[dict[str, Any]] = []
+    for planner in iter_jsonl(root / "planners.jsonl"):
+        planner_calls = planner.get("tool_calls")
+        if isinstance(planner_calls, list):
+            calls.extend(item for item in planner_calls if isinstance(item, dict))
+    unlinked = root / "unlinked_tool_calls.jsonl"
+    if unlinked.is_file():
+        calls.extend(iter_jsonl(unlinked))
+    return [
+        call
+        for _, call in sorted(
+            enumerate(calls),
+            key=lambda pair: _tool_call_order_key(pair[1], pair[0]),
+        )
+    ]
+
+
 def read_array(trajectory_root: Path | str, value: dict[str, Any]) -> np.ndarray:
     """Load an inline or artifact ndarray, checking its dtype, shape, and path."""
     if value.get("$type") == "ndarray":
@@ -129,6 +159,35 @@ def read_array(trajectory_root: Path | str, value: dict[str, Any]) -> np.ndarray
             f"Array shape mismatch: expected {value['shape']}, got {array.shape}"
         )
     return array
+
+
+def decode_recorded_value(trajectory_root: Path | str, value: Any) -> Any:
+    """Decode encoded ndarrays, artifact refs, and tagged values into plain JSON data."""
+    if isinstance(value, dict):
+        kind = value.get("$type")
+        if kind == "ndarray" or (
+            kind == "artifact_ref" and value.get("kind") == "ndarray"
+        ):
+            return read_array(trajectory_root, value).tolist()
+        if kind == "float":
+            return float(value["value"])
+        if kind == "dict":
+            inner = value["value"]
+            if not isinstance(inner, dict):
+                raise ValueError(
+                    f"Expected dict payload for encoded dict, got {type(inner).__name__}"
+                )
+            return {
+                key: decode_recorded_value(trajectory_root, item)
+                for key, item in inner.items()
+            }
+        return {
+            key: decode_recorded_value(trajectory_root, item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [decode_recorded_value(trajectory_root, item) for item in value]
+    return value
 
 
 def _inline_values(value: Any) -> Any:

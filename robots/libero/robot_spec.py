@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -38,7 +39,7 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
-from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.robot_spec import ReplaySpec, RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
     try_spawn_server,
@@ -149,6 +150,26 @@ def _run_flash(toolkit, cell_tag: str, note) -> dict:
     return run_flash(toolkit, cell_tag, note)
 
 
+def replay_libero_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
+    """Replay recorded ``libero.action`` entries via batched ``chunk_step``."""
+    if not actions:
+        return
+    import numpy as np
+
+    vectors: list[np.ndarray] = []
+    for item in actions:
+        fmt = item.get("format")
+        if fmt != "libero.action":
+            raise ValueError(f"expected 'libero.action', got {fmt!r}")
+        vectors.append(np.asarray(item["data"], dtype=np.float32))
+    batch_size = 64
+    for start in range(0, len(vectors), batch_size):
+        if env.terminated or env.truncated:
+            break
+        batch = np.stack(vectors[start : start + batch_size], axis=0)
+        env.chunk_step(batch, return_all_frames=False)
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the LIBERO robot identity, prompt bundle, and runner hooks.
 
@@ -170,6 +191,16 @@ def get_robot_spec() -> RobotSpec:
         init_runtime=_init_runtime,
         resolve_dashboard=_resolve_dashboard,
         flywheel=FLYWHEEL_CONFIG,
+        replay=ReplaySpec(
+            replay_actions=replay_libero_actions,
+            scene_arg_keys=(
+                "suite",
+                "task",
+                "seed",
+                "libero_type",
+                "max_episode_steps",
+            ),
+        ),
         supports_exploration=True,
         supports_no_am=True,
         run_flash=_run_flash,

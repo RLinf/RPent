@@ -27,7 +27,7 @@ that keep CLI orchestration independent of concrete robot implementations.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -58,6 +58,17 @@ class RunConfig:
     mcp_servers: tuple["McpServerSpec", ...] = ()
     #: False builds toolkits without a memory corpus or file tools.
     use_memory: bool = True
+
+
+@dataclass(frozen=True)
+class ReplaySpec:
+    """Robot-level trajectory replay and scene-reconstruction specification."""
+
+    replay_actions: Callable[[Any, Sequence[dict[str, Any]]], None]
+    scene_arg_keys: tuple[str, ...] = ()
+    #: When True, ``env.reset()`` advances scene RNG instead of restoring the
+    #: initial seed, so replay evaluation respawns the env server per case.
+    respawn_env_per_case: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,3 +127,5 @@ class RobotSpec:
     flywheel: dict[str, Any] | None = None
     #: This backend can provide robot tools without an action model.
     supports_no_am: bool = False
+    #: Robot-level trajectory replay and scene-reconstruction spec; None if unsupported.
+    replay: ReplaySpec | None = None

@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -47,7 +48,7 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
-from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.robot_spec import ReplaySpec, RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
     try_spawn_server,
@@ -208,6 +209,19 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def replay_robocasa_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
+    """Replay recorded 12-D ``robocasa.action`` entries via ``env.step``."""
+    if not actions:
+        return
+    import numpy as np
+
+    for item in actions:
+        fmt = item.get("format")
+        if fmt != "robocasa.action":
+            raise ValueError(f"expected 'robocasa.action', got {fmt!r}")
+        env.step(np.asarray(item["data"], dtype=np.float64))
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the RoboCasa robot identity, prompt bundle, and runner hooks.
 
@@ -226,6 +240,11 @@ def get_robot_spec() -> RobotSpec:
         init_runtime=_init_runtime,
         resolve_dashboard=lambda args: ROBOCASA_DASHBOARD_SPEC,
         flywheel=FLYWHEEL_CONFIG,
+        replay=ReplaySpec(
+            replay_actions=replay_robocasa_actions,
+            scene_arg_keys=("task_name", "split", "seed"),
+            respawn_env_per_case=True,
+        ),
         supports_exploration=True,
         supports_no_am=True,
         finalize_run=finalize_cell_result,

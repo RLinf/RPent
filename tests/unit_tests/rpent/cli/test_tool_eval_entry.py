@@ -1,0 +1,193 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for ``rpent-tool-eval`` and ``rpent-tool-cases`` CLI entry points."""
+
+from __future__ import annotations
+
+import builtins
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from rpent.cli import tool_cases as tool_cases_cli
+from rpent.cli import tool_eval as tool_eval_cli
+from rpent.evaluation import (
+    CaseResult,
+    EvalCase,
+    EvalInfrastructureError,
+    EvalRuntime,
+    ToolEvalSpec,
+)
+from rpent.install.require import MissingComponentError
+from rpent.robots.prompt_bundle import PromptBundle
+from rpent.robots.robot_spec import RobotSpec, RunConfig
+
+
+def _make_fake_robot(name: str = "demo") -> RobotSpec:
+    return RobotSpec(
+        name=name,
+        prompts=PromptBundle(system=lambda **_: "", user=lambda **_: ""),
+        add_cli_args=lambda p, _d: p.add_argument("--robot-flag", default="default"),
+        parse_config=lambda _a: RunConfig("demo", Path("out"), {}, {}),
+        init_runtime=lambda *_a: ([], {}),
+    )
+
+
+def test_help_survives_core_only_wheel_and_missing_component_reports_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real_import = builtins.__import__
+
+    def guarded(name: str, *args: Any, **kwargs: Any):
+        if name.split(".")[0] == "components":
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded)
+    assert tool_eval_cli.main(["--help"]) == 0
+    assert "./rpent-install.sh install tool-<name>" in capsys.readouterr().out
+    assert tool_cases_cli.main(["--help"]) == 0
+    assert "./rpent-install.sh install tool-<name>" in capsys.readouterr().out
+
+    monkeypatch.undo()
+    monkeypatch.setattr(tool_eval_cli, "available_eval_tools", lambda: ("move_to",))
+    monkeypatch.setattr(tool_cases_cli, "available_eval_tools", lambda: ("move_to",))
+    monkeypatch.setattr(
+        tool_eval_cli,
+        "require",
+        lambda comp, mod: (_ for _ in ()).throw(
+            MissingComponentError(f"component {comp!r} requires {mod!r}")
+        ),
+    )
+    assert tool_eval_cli.main(["move_to", "--cases", "x.json"]) == 1
+    assert "component 'tool-move_to' requires" in capsys.readouterr().err
+    assert tool_cases_cli.main(["move_to"]) == 1
+    assert "component 'tool-move_to' requires" in capsys.readouterr().err
+
+
+def test_tool_cases_dispatches_exporter_and_rejects_non_exportable_tool(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    exportable = ToolEvalSpec(
+        tool_name="demo_tool",
+        description="demo",
+        create_evaluator=lambda _r, _a: SimpleNamespace(),  # type: ignore[return-value]
+        add_export_args=lambda p: p.add_argument("--tag", required=True),
+        export_cases=lambda args: {"tool_name": "demo_tool", "tag": args.tag},
+    )
+    readonly = ToolEvalSpec(
+        tool_name="readonly_tool",
+        description="readonly",
+        create_evaluator=lambda _r, _a: SimpleNamespace(),  # type: ignore[return-value]
+    )
+    monkeypatch.setattr(
+        tool_cases_cli, "available_eval_tools", lambda: ("demo_tool", "readonly_tool")
+    )
+    monkeypatch.setattr(
+        tool_cases_cli,
+        "load_eval_spec",
+        lambda tool, *, help_mode: exportable if tool == "demo_tool" else readonly,
+    )
+
+    assert tool_cases_cli.main(["readonly_tool"]) == 2
+    assert "does not define a case exporter" in capsys.readouterr().err
+
+    assert tool_cases_cli.main(["demo_tool", "--tag", "run1"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "tool_name": "demo_tool",
+        "tag": "run1",
+    }
+
+
+def test_tool_eval_forwards_robot_and_tool_flags_and_handles_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    seen: dict[str, Any] = {}
+
+    class _Eval:
+        tool_name = "demo_tool"
+
+        def __init__(self, fail_infra: bool) -> None:
+            self._fail_infra = fail_infra
+
+        def metadata(self) -> dict[str, Any]:
+            return {}
+
+        def evaluate_case(self, case: EvalCase, _rt: EvalRuntime) -> CaseResult:
+            if self._fail_infra:
+                raise EvalInfrastructureError("sim died")
+            return CaseResult(case_id=case.case_id, success=True)
+
+    spec = ToolEvalSpec(
+        tool_name="demo_tool",
+        description="demo",
+        add_run_args=lambda p: p.add_argument("--fail-infra", action="store_true"),
+        create_evaluator=lambda _r, a: (
+            seen.update({"robot_flag": a.robot_flag}),
+            _Eval(a.fail_infra),
+        )[1],
+        runtime_components=(),
+    )
+    monkeypatch.setattr(tool_eval_cli, "available_eval_tools", lambda: ("demo_tool",))
+    monkeypatch.setattr(tool_eval_cli, "load_eval_spec", lambda _t, *, help_mode: spec)
+    monkeypatch.setattr(tool_eval_cli, "get_robot_spec", _make_fake_robot)
+
+    bundle = tmp_path / "cases.json"
+    bundle.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "tool_name": "demo_tool",
+                "robot": "demo",
+                "episodes": {},
+                "cases": [{"case_id": "c1", "tool_args": {}}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+
+    assert (
+        tool_eval_cli.main(
+            [
+                "demo_tool",
+                "--cases",
+                str(bundle),
+                "--output",
+                str(report_path),
+                "--robot-flag",
+                "custom",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["succeeded"] == 1
+    assert seen["robot_flag"] == "custom" and report_path.is_file()
+
+    assert (
+        tool_eval_cli.main(["demo_tool", "--cases", str(bundle), "--robot", "other"])
+        == 2
+    )
+    assert "does not match bundle robot" in capsys.readouterr().err
+
+    assert (
+        tool_eval_cli.main(["demo_tool", "--cases", str(bundle), "--fail-infra"]) == 1
+    )
+    assert "sim died" in capsys.readouterr().err

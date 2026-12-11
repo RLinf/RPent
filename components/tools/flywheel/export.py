@@ -33,13 +33,13 @@ from components.tools.flywheel.flywheel import (
     resolve_action_config,
     select_vla_segments,
 )
-from components.tools.flywheel.reader import (
+from rpent.robots import get_robot_spec
+from rpent.session.trajectory_reader import (
     has_confirmed_environment_success,
     iter_jsonl,
     iter_tasks,
     iter_trajectories,
 )
-from rpent.robots import get_robot_spec
 
 if TYPE_CHECKING:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset

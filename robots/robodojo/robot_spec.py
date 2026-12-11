@@ -20,6 +20,7 @@ import argparse
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from contextlib import suppress
 from datetime import datetime
 from functools import partial
@@ -37,7 +38,7 @@ from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
-from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.robot_spec import ReplaySpec, RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
     stop_owned_daemons,
@@ -193,6 +194,18 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def replay_robodojo_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
+    """Replay recorded ``robodojo.action.*`` entries via ``env.step``."""
+    prefix = "robodojo.action."
+    for item in actions:
+        if env.episode_ended:
+            break
+        fmt = str(item.get("format") or "")
+        if not fmt.startswith(prefix):
+            raise ValueError(f"expected '{prefix}*', got {fmt!r}")
+        env.step(item["data"])
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the RoboDojo robot identity, prompt bundle, and runner hooks."""
     return RobotSpec(
@@ -205,6 +218,17 @@ def get_robot_spec() -> RobotSpec:
         init_runtime=_init_runtime,
         resolve_dashboard=lambda args: ROBODOJO_DASHBOARD_SPEC,
         flywheel=FLYWHEEL_CONFIG,
+        replay=ReplaySpec(
+            replay_actions=replay_robodojo_actions,
+            scene_arg_keys=(
+                "task",
+                "layout",
+                "seed",
+                "env_cfg_type",
+                "max_episode_steps",
+                "random",
+            ),
+        ),
         validate_args=_validate_args,
         finalize_run=finalize_run,
         supports_exploration=True,
