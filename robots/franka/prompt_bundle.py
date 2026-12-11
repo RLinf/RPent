@@ -61,11 +61,12 @@ For the action you just issued, inspect its direct return r. A rejection can put
 error at the top level. An executed action can report an error inside r["result"].
 In the next decision request, state.step_feedback[i]["result"] is the projected
 receipt of a retained call. History is supplied in the request, not by data.state().
-When ground is available, compute a hover point from its measured surface point:
-g = robo.ground(query=description, camera="agentview", intent="pregrasp")
-if "world_xyz" in g:
-    x, y, z = g["world_xyz"]
-    r = robo.move_pose(position_xyz=[x, y, z + clearance_m])
+For a visible object or placement destination that may move, use move_pose with a visual
+target to acquire a fresh frame and locate it immediately before that move. For example:
+r = robo.move_pose(target={"query": description, "camera": "agentview", "intent": "pregrasp", "offset_xyz": [0, 0, clearance_m]})
+Use intent="locate" for placement. Offsets are in base-frame metres. Reissue the visual
+target when approaching a moved object or retrying a grasp. Use position_xyz for a
+known fixed coordinate. Command the gripper separately.
 
 For a native translation, check the receipt before issuing a dependent action:
 r = robo.move_delta(delta_xyz=delta)

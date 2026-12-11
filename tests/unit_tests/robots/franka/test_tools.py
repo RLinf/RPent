@@ -388,6 +388,50 @@ def test_stateless_observations_and_replan(tmp_path, monkeypatch):
         toolkit.close()
 
 
+def test_visual_move_reacquires_target_before_each_motion(tmp_path, monkeypatch):
+    from robots.franka.stateless import StatelessFrankaToolkit
+    from rpent.dashboard.events import NullDashboardEventSink
+
+    env = FakeEnv()
+    monkeypatch.setattr("robots.franka.toolkit.fingerprint", lambda: {})
+    monkeypatch.setattr(
+        env,
+        "get_robot_state",
+        lambda: {"raw_base_state": {"tcp_pose": [0.5, 0, 0.2, 0, 0, 0, 1]}},
+    )
+    steps = []
+    points = iter(([0.51, 0, 0.2], [0.55, 0, 0.2], [2, 0, 0.2]))
+
+    def locate(state, robot, anchor, selector, *, step):
+        assert state.get(step).command == {"action": "locate_move_target"}
+        steps.append(step)
+        return np.array(next(points))
+
+    monkeypatch.setattr("robots.franka.stateless.localize", locate)
+    toolkit = StatelessFrankaToolkit(
+        runtime_kwargs={
+            "env": env,
+            "task_description": "lift",
+            "stateless_grounder": object(),
+        },
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path,
+    )
+    try:
+        args = {"target": {"query": "corn", "offset_xyz": [0, 0, 0.05]}}
+        for _ in range(2):
+            assert not toolkit.execute_tool("move_pose", args).is_error
+        assert steps[0] < steps[1]
+        assert toolkit.execute_tool("move_pose", args).is_error
+        assert toolkit.execute_tool(
+            "move_pose", {**args, "position_xyz": [0, 0, 0]}
+        ).is_error
+        np.testing.assert_allclose(env.moves, [[0.01, 0, 0.05], [0.05, 0, 0.05]])
+    finally:
+        toolkit.close()
+
+
 def test_stateless_ground_uses_named_view_and_same_step_depth(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

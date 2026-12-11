@@ -18,7 +18,7 @@ import base64
 from typing import Annotated, Any, Literal
 
 import numpy as np
-from pydantic import Field, FiniteFloat
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 from robots.franka.flash.common import localize, tcp_pose, vector
 from robots.franka.runtime_config import get_robot_config_path, load_mapping
@@ -26,6 +26,17 @@ from robots.franka.toolkit import FrankaToolkit
 from robots.franka.tools import view_env_state
 from rpent.session import StepRecord
 from rpent.tools import ToolResult, tool
+
+XYZ = Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)]
+
+
+class VisualTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1)
+    camera: Literal["agentview", "wrist"] = "agentview"
+    intent: Literal["locate", "pregrasp"] = "locate"
+    offset_xyz: XYZ = Field(default_factory=lambda: [0.0, 0.0, 0.0])
 
 
 class StatelessFrankaToolkit(FrankaToolkit):
@@ -249,16 +260,36 @@ class StatelessFrankaToolkit(FrankaToolkit):
     @tool
     def move_pose(
         self,
-        position_xyz: Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)],
+        position_xyz: XYZ | None = None,
+        target: VisualTarget | None = None,
     ) -> ToolResult:
-        """Translate the TCP to absolute base-frame XYZ in metres, preserving orientation."""
-        target = vector(position_xyz)
+        """Translate to absolute XYZ or freshly locate target.query and add its base-frame offset in metres."""
+        if (position_xyz is None) == (target is None):
+            raise ValueError("supply exactly one of position_xyz or target")
+        if target is not None:
+            if self._selector is None:
+                raise ValueError("a visual target requires a configured grounder")
+            record = self._tools_module.dump_state(
+                self._primitives,
+                self.state,
+                command={"action": "locate_move_target"},
+                result=None,
+                elapsed_s=None,
+            )
+            self._publish_step(record)
+            self.raise_if_cancelled()
+            grounding = self.ground(target.query, target.camera, target.intent).data
+            destination = vector(grounding["world_xyz"]) + vector(target.offset_xyz)
+        else:
+            destination = vector(position_xyz)
         lower = vector(self._workspace["ee_pose_limit_min"][:3])
         upper = vector(self._workspace["ee_pose_limit_max"][:3])
-        if np.any(target < lower) or np.any(target > upper):
+        if np.any(destination < lower) or np.any(destination > upper):
             raise ValueError("target is outside the configured arm workspace")
         pose = tcp_pose(self._primitives.env.get_robot_state(), "franka")
-        result = self._primitives.move_delta((target - pose[:3]).tolist())
+        result = self._primitives.move_delta((destination - pose[:3]).tolist())
+        if target is not None:
+            result.data.update(grounding=grounding, target_xyz=destination.tolist())
         if result.data.get("ok") is not True:
             result.data.setdefault("error", "Franka did not confirm target arrival")
         return result
