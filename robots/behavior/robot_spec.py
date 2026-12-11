@@ -32,7 +32,12 @@ from rpent.memory.source import prepare_explicit_source
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import try_spawn_server, try_wait_server
-from rpent.utils.config import add_cuda_device_arg, get_memory_dir, get_repo_root
+from rpent.utils.config import (
+    add_cuda_device_arg,
+    get_memory_dir,
+    get_repo_root,
+    get_rlinf_repo_path,
+)
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
 from rpent.utils.rpc import RpcClient, make_rpc_client
 
@@ -121,7 +126,11 @@ def _add_cli_args(parser: ArgumentParser, use_dashboard: bool) -> None:
         )
     else:
         parser.add_argument(
-            "--env-config", type=Path, required=True, help="RLinf BEHAVIOR YAML."
+            "--env-config",
+            type=Path,
+            default=get_rlinf_repo_path()
+            / "evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml",
+            help="Override RLinf's default BEHAVIOR 2026 evaluation YAML.",
         )
         parser.add_argument(
             "--instance-id", type=int, help="Cached instance to reset to."

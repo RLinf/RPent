@@ -40,8 +40,9 @@ from rpent.tools.toolkit import ToolCancelled
 def test_local_model_validation_and_service_devices(tmp_path, monkeypatch):
     spec, parser = get_robot_spec(), ArgumentParser()
     spec.add_cli_args(parser, use_dashboard=False)
+    config_path = tmp_path / "task.yaml"
     args = parser.parse_args(
-        ["--env-config", "task.yaml", "--instance-id", "303", "--cuda-device", "2"]
+        ["--env-config", str(config_path), "--instance-id", "303", "--cuda-device", "2"]
     )
     monkeypatch.delenv("PI05_CHECKPOINT_PATH", raising=False)
     with pytest.raises(ValueError, match="--am-checkpoint"):
@@ -49,7 +50,8 @@ def test_local_model_validation_and_service_devices(tmp_path, monkeypatch):
     args.am_checkpoint = str(tmp_path)
     spec.validate_args(args)
     monkeypatch.setattr(robot_spec.ProcessDaemon, "start", lambda self: None)
-    env, _ = robot_spec._spawn_env_server(args, args.env_config, tmp_path)
+    assert robot_spec._env_config_path(args) == config_path
+    env, _ = robot_spec._spawn_env_server(args, config_path, tmp_path)
     assert "--single-env" in env.cmd
     assert env.cmd[env.cmd.index("--instance-id") + 1] == "303"
     vla, _ = robot_spec._spawn_vla_server(args, tmp_path)
@@ -69,7 +71,7 @@ def test_build_config_composes_rlinf_evaluation(tmp_path, monkeypatch):
     preset = root / "examples/embodiment/config/env/behavior_r1pro.yaml"
     preset.parent.mkdir(parents=True)
     preset.write_text(
-        "env_type: behavior\nauto_reset: false\nomni_config:\n"
+        "env_type: behavior\nauto_reset: false\nseed: 0\nomni_config:\n"
         f"  scene: {{scene_model: {scene}, scene_instance: null}}\n"
         f"  task: {{activity_name: {activity}, activity_definition_id: 0, "
         "activity_instance_id: 0, activity_instance_dir: null, instance_resample_mode: disabled}\n"
@@ -85,6 +87,14 @@ def test_build_config_composes_rlinf_evaluation(tmp_path, monkeypatch):
         "    max_episode_steps: null\n    max_steps_per_rollout_epoch: null\n"
         "    video_cfg: {video_base_dir: '${runner.logger.log_path}/video/eval'}\n"
     )
+    spec, parser = get_robot_spec(), ArgumentParser()
+    spec.add_cli_args(parser, use_dashboard=False)
+    parser.set_defaults(output_dir=tmp_path, memory_dir=None)
+    args = parser.parse_args(["--instance-id", "303"])
+    assert robot_spec._env_config_path(args) == evaluation
+    identity = spec.parse_config(args).task_desc
+    assert (identity["task"], identity["instance"]) == (activity, 303)
+
     shared = build_config(evaluation, single_env=False)
     assert shared.total_num_envs == 4
     assert shared.omni_config.task.activity_instance_id == 0
@@ -192,6 +202,10 @@ def test_dashboard_command_selects_yaml_and_resets_instance(
     spec.init_runtime(args, config.output_dir, state, {"env"})
     spawn.assert_called_once_with(args, path, config.output_dir)
     native.reset.assert_called_once_with(instance_ids=[instance])
+
+    path.write_text(path.read_text().replace(activity, "other_task"))
+    with pytest.raises(ValueError, match=f"Expected {activity!r}"):
+        spec.parse_config(args)
 
 
 @pytest.fixture

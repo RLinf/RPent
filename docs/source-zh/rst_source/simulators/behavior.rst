@@ -140,7 +140,7 @@ RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的
 
    CUDA_VISIBLE_DEVICES=0 .venv-behavior/bin/rpent --robot behavior --planner api \
      --model "$RPENT_BEHAVIOR_PLANNER_MODEL" \
-     --env-config "$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml" --instance-id 303 \
+     --instance-id 303 \
      --sim-python "$BEHAVIOR_PY" --am-backend pi05 --am-python "$BEHAVIOR_PY" \
      --am-checkpoint "$MODEL_DIR" --disable-move-to \
      --pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos" \
@@ -156,6 +156,7 @@ RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的
 常用参数
 --------
 
+* RPent 默认读取 ``RPENT_RLINF_ROOT`` 下的 ``evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml``。要使用自定义配置，可传入 ``--env-config PATH``。
 * ``--max-turns 768`` 将整个任务的规划器工具调用总数限制为 768 次。仿真器根据 ``max_episode_steps`` 单独统计已执行的动作步数。
 * 本例通过 ``--disable-move-to`` 隐藏 TCP 运动工具，使用 Pi0.5 执行动作。使用 ``move_to`` 或主动查询候选抓取位姿时，需要在仿真器的 Python 环境中安装 cuRobo（见下文）。如需底盘导航，可以通过 ``--enable-navigate-to`` 启用。
 * 规划器和输出目录的通用选项见 :doc:`../guides/cli`。

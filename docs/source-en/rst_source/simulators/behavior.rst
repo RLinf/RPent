@@ -146,7 +146,7 @@ Set the API credentials for an image-capable model as described in :doc:`../guid
 
    CUDA_VISIBLE_DEVICES=0 .venv-behavior/bin/rpent --robot behavior --planner api \
      --model "$RPENT_BEHAVIOR_PLANNER_MODEL" \
-     --env-config "$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml" --instance-id 303 \
+     --instance-id 303 \
      --sim-python "$BEHAVIOR_PY" --am-backend pi05 --am-python "$BEHAVIOR_PY" \
      --am-checkpoint "$MODEL_DIR" --disable-move-to \
      --pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos" \
@@ -162,6 +162,7 @@ In the same directory, ``states.json`` and the saved RGB views show what the rob
 Common options
 --------------
 
+* RPent loads ``evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml`` from ``RPENT_RLINF_ROOT`` by default. Use ``--env-config PATH`` to select another configuration.
 * ``--max-turns 768`` budgets 768 planner tool calls across the task. The simulator counts executed actions separately against ``max_episode_steps``.
 * ``--disable-move-to`` hides TCP motion for this Pi0.5 example. For ``move_to`` or explicit grasp-candidate queries, install cuRobo in the simulator environment (see below). Use ``--enable-navigate-to`` to offer the planner base waypoints.
 * See :doc:`../guides/cli` for shared planner and output options.
