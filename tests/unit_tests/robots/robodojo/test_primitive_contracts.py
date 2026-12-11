@@ -9,7 +9,7 @@ import pytest
 
 from components.sim.robodojo import agent_support
 from robots.robodojo import robot_spec, tools
-from robots.robodojo.env_client import ExecutionSyncError
+from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
@@ -194,6 +194,9 @@ def test_ambiguous_mutation_timeout_is_not_retried(motion, name, arguments):
     assert len(env.updates) == 1
     assert result["execution_uncertain"] and not result["completed"]
     assert result["executed_steps"] == 0 and result["error"] == "reply lost"
+    assert result["stop_reason"] == "execution_unknown"
+    if name == "move_to":
+        assert not result["reached"] and result["move_status"] == "not_reached"
 
 
 def test_native_runtime_stop_is_not_reported_as_success(motion):
@@ -232,55 +235,56 @@ def test_move_path_sampling_and_measured_feedback(motion, substeps, indices):
     assert arrived["orientation_error_rad"] == pytest.approx(0.0)
 
 
-def test_move_to_cancellation_and_standalone_adapter(motion):
-    from components.tools.move_to import MoveRequest, run_move_to
-    from robots.robodojo.tool_spec import ROBODOJO_MOVE_TO_SPEC
-
+def test_move_to_preserves_progress_on_cancel_and_can_resume(motion):
     env, primitive = motion
+    cancel_requested = True
 
-    # Cancellation during waypoint execution preserves receipt without re-raising.
     def cancel_after_two():
-        if len(env.updates) >= 2:
+        if cancel_requested and len(env.updates) >= 2:
             raise ToolCancelled("stop")
 
     primitive._check_cancelled = cancel_after_two
-    cancelled = primitive.move_to(arm="left", xyz=[0.1, 0.2, 0.9], substeps=5).data
-    assert cancelled["interrupted"] is True and cancelled["stop_reason"] == "cancelled"
-    assert cancelled["executed_steps"] == 2 and cancelled["reached"] is False
+    result = primitive.move_to(arm="left", xyz=env.pose[:3], substeps=5).data
+    assert env.paused and result["interrupted"] and result["stop_reason"] == "cancelled"
+    assert result["executed_steps"] == len(env.updates) == 2
+    assert not result["reached"] and result["move_status"] == "not_reached"
 
-    # Standalone bind_adapter(env=...) steps joint updates directly.
-    from robots.robodojo.env_client import ActionRejected
+    plans_before = len(env.plans)
+    with pytest.raises(ToolCancelled, match="stop"):
+        primitive.move_to(arm="left", xyz=env.pose[:3])
+    assert len(env.plans) == plans_before and len(env.updates) == 2
 
-    env.pose = [0.1, 0.2, 0.9, 1.0, 0.0, 0.0, 0.0]
-    sa_adapter = ROBODOJO_MOVE_TO_SPEC.bind_adapter(env=env)
-    sa_ok = run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        sa_adapter,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", gripper=0.5, substeps=2),
-    )
-    assert sa_ok.reached is True and sa_ok.steps_used == 2
+    cancel_requested = False
+    env.resume_execution()
+    resumed = primitive.move_to(
+        arm="left", xyz=env.pose[:3], gripper=0.5, substeps=2
+    ).data
+    assert resumed["completed"] and resumed["reached"]
+    assert resumed["executed_steps"] == 2 and len(env.updates) == 4
+    assert env.opening["left"] == 0.5
 
-    # ActionRejected and ExecutionSyncError return structured outcomes instead of escaping.
-    orig_step_joint = env.step_joint_update
-    env.pose = [0.1, 0.2, 0.8, 1.0, 0.0, 0.0, 0.0]
 
-    def _reject(**kw):
+def test_move_to_reports_rejected_waypoint(motion):
+    env, primitive = motion
+
+    def reject(**kwargs):
         raise ActionRejected("out of joint limits")
 
-    env.step_joint_update = _reject
-    sa_rejected = run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        sa_adapter,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=2),
-    )
-    assert (
-        sa_rejected.status == "not_reached"
-        and sa_rejected.error == "out of joint limits"
-        and sa_rejected.position_error_m == pytest.approx(0.1)
-        and sa_rejected.diagnostics["execution"]["stop_reason"] == "rejected"
-    )
+    env.step_joint_update = reject
+    result = primitive.move_to(arm="left", xyz=[0.1, 0.2, 0.9], substeps=2)
+    assert not result.execution_uncertain and result.data["executed_steps"] == 0
+    assert result.data["stop_reason"] == "rejected"
+    assert result.data["error"] == "out of joint limits"
+    assert not result.data["reached"] and result.data["move_status"] == "not_reached"
+    assert result.data["final_dist_m"] == pytest.approx(0.1)
 
-    def _sync_err(**kw):
+
+def test_move_to_preserves_acknowledged_step_on_sync_loss(motion):
+    env, primitive = motion
+
+    def lose_sync(**update):
+        env.updates.append(update)
+        env.step_count += 1
         raise ExecutionSyncError(
             "sync lost",
             feedback={
@@ -292,87 +296,13 @@ def test_move_to_cancellation_and_standalone_adapter(motion):
             execution_uncertain=True,
         )
 
-    env.step_joint_update = _sync_err
-    sa_sync = run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        sa_adapter,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=2),
-    )
-    assert (
-        sa_sync.status == "not_reached"
-        and sa_sync.steps_used == 1
-        and sa_sync.error == "sync lost"
-        and sa_sync.diagnostics["execution"]["stop_reason"] == "execution_unknown"
-    )
-
-    def _rpc_timeout(**kw):
-        raise TimeoutError("rpc timed out")
-
-    env.step_joint_update = _rpc_timeout
-    sa_timeout = run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        sa_adapter,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=2),
-    )
-    assert (
-        sa_timeout.status == "not_reached"
-        and sa_timeout.error == "rpc timed out"
-        and sa_timeout.diagnostics["execution"]["stop_reason"] == "execution_unknown"
-        and sa_timeout.diagnostics["execution"]["execution_uncertain"] is True
-    )
-
-    # Standalone adapter pauses on ToolCancelled without retaining cancel state across calls.
-    env.step_joint_update = orig_step_joint
-    env.paused = False
-    cancel_checks = 0
-
-    def _cancel_on_third():
-        nonlocal cancel_checks
-        cancel_checks += 1
-        if cancel_checks == 3:
-            raise ToolCancelled("stop standalone")
-
-    reusable = ROBODOJO_MOVE_TO_SPEC.bind_adapter(
-        env=env,
-        check_cancelled=_cancel_on_third,
-    )
-    cancelled_sa = run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        reusable,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=1),
-    )
-    assert env.paused is True
-    assert cancelled_sa.reached is False
-    assert cancelled_sa.diagnostics["execution"]["stop_reason"] == "cancelled"
-    assert cancelled_sa.diagnostics["execution"]["interrupted"] is True
-    assert cancel_checks == 3  # post-execute check skipped via feedback.cancelled
-
-    env.resume_execution()
-    run_move_to(
-        ROBODOJO_MOVE_TO_SPEC,
-        reusable,
-        MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=1),
-    )
-    assert cancel_checks == 7  # pre-plan, post-plan, step-0, and post-exec all ran
-
-    # Direct execute_path cancellation leaves check_cancelled stateless on reuse.
-    def _always_cancel() -> None:
-        raise ToolCancelled("still cancelled")
-
-    direct = ROBODOJO_MOVE_TO_SPEC.bind_adapter(
-        env=env,
-        check_cancelled=_always_cancel,
-    )
-    direct_fb = direct.execute_path("left", np.zeros((1, 6)), gripper=None)
-    assert direct_fb.cancelled is True
-    plans_before = len(env.plans)
-    with pytest.raises(ToolCancelled, match="still cancelled"):
-        run_move_to(
-            ROBODOJO_MOVE_TO_SPEC,
-            direct,
-            MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=1),
-        )
-    assert len(env.plans) == plans_before
+    env.step_joint_update = lose_sync
+    result = primitive.move_to(arm="left", xyz=env.pose[:3], substeps=2)
+    assert result.execution_uncertain and result.data["execution_uncertain"]
+    assert result.data["executed_steps"] == len(env.updates) == 1
+    assert result.data["stop_reason"] == "execution_unknown"
+    assert result.data["error"] == "sync lost"
+    assert not result.data["reached"] and result.data["move_status"] == "not_reached"
 
 
 def test_planning_failure_does_not_execute_or_change_orientation(motion):

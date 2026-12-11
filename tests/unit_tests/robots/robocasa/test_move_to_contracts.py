@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline CPU contracts for RoboCasa ``move_to`` and declarative tool specs."""
+"""Offline CPU contracts for RoboCasa Cartesian motion."""
 
 from __future__ import annotations
 
@@ -22,9 +22,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from components.tools.move_to import MoveRequest, run_move_to
 from robots.robocasa.primitives import RoboCasaPrimitives
-from robots.robocasa.tool_spec import ROBOCASA_MOVE_TO_SPEC
 
 
 class _FakeRoboCasaEnv:
@@ -91,30 +89,30 @@ def test_robocasa_move_to_tracks_live_base_orientation_without_probing(
     assert miss["ok"] is False and miss["reached"] is False
     assert miss["move_status"] == "not_reached" and miss["steps"] == 2
 
-    # Standalone bind_adapter(env=...) uses the same analytic transform.
-    sa_env = _FakeRoboCasaEnv(base_yaw=2.3)
-    sa_adapter = ROBOCASA_MOVE_TO_SPEC.bind_adapter(env=sa_env)
-    sa_out = run_move_to(
-        ROBOCASA_MOVE_TO_SPEC,
-        sa_adapter,
-        MoveRequest(xyz=[0.08, -0.06, 0.84], gripper="hold", max_steps=40),
-    )
-    assert sa_out.reached is True and len(sa_env.actions) == sa_out.steps_used
 
-    # Reusing the adapter for gripper="hold" refreshes target_q to the current opening.
-    sa_env.gripper_qpos[0] = 0.036
-    sa_out2 = run_move_to(
-        ROBOCASA_MOVE_TO_SPEC,
-        sa_adapter,
-        MoveRequest(xyz=[0.14, -0.06, 0.84], gripper="hold", max_steps=20),
-    )
-    assert sa_out2.reached is True
-    assert sa_out2.diagnostics["gripper_qpos"] == pytest.approx(0.036, abs=0.002)
+def test_move_to_holds_current_width_and_reaches_on_last_step(
+    tmp_path: Path,
+) -> None:
+    env = _FakeRoboCasaEnv()
+    prim = RoboCasaPrimitives(env, str(tmp_path), False, None)
 
-    for bad_gripper in (float("nan"), float("inf")):
-        with pytest.raises(ValueError, match="gripper must be finite"):
-            run_move_to(
-                ROBOCASA_MOVE_TO_SPEC,
-                sa_adapter,
-                MoveRequest(xyz=[0.20, -0.06, 0.84], gripper=bad_gripper, max_steps=2),
-            )
+    for target_x, opening in [(0.015, 0.025), (0.030, 0.036)]:
+        env.gripper_qpos[0] = opening
+        before = len(env.actions)
+        result = prim.move_to([target_x, 0, 0.8], gripper="hold", max_steps=1).data
+        assert result["steps"] == len(env.actions) - before == 1
+        assert result["ok"] and result["reached"] and result["move_status"] == "reached"
+        np.testing.assert_allclose(env.eef_pos, [target_x, 0, 0.8], atol=1e-8)
+        assert env.actions[-1][6] == pytest.approx(0.0)
+        assert result["gripper_qpos"] == pytest.approx(opening, abs=0.002)
+
+
+@pytest.mark.parametrize("gripper", [float("nan"), float("inf")])
+def test_invalid_move_to_gripper_sends_no_action(
+    tmp_path: Path, gripper: float
+) -> None:
+    env = _FakeRoboCasaEnv()
+    prim = RoboCasaPrimitives(env, str(tmp_path), False, None)
+    with pytest.raises(ValueError, match="gripper must be finite"):
+        prim.move_to([0.05, 0, 0.8], gripper=gripper)
+    assert not env.actions

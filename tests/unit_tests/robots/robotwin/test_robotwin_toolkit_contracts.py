@@ -42,6 +42,7 @@ from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.tools import Tool, Toolkit, ToolResult
 from rpent.tools.direct_action import direct_action_tool
+from rpent.tools.toolkit import ToolCancelled
 from rpent.utils import templates
 from rpent.utils.rpc import RpcError
 
@@ -696,122 +697,121 @@ def test_wam_executes_selected_control_and_refreshes_observation(action_type, di
     )
 
 
-def test_robotwin_move_to_via_primitives():
-    def _env(*, plan_status="Success", pose_bias=0.0, terminate_after=None):
-        status = {"take_action_cnt": 0, "step_lim": 100, "eval_success": False}
-        state = {
-            "left_eef_pose": [0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0],
-            "right_eef_pose": [0.1, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0],
-            "qpos_target14": np.zeros(14, dtype=np.float64),
+def _move_to_robot(
+    *,
+    plan_status="Success",
+    pose_bias=0.0,
+    terminate_after=None,
+    check_cancelled=lambda: None,
+):
+    status = {"take_action_cnt": 0, "step_lim": 100, "eval_success": False}
+    state = {
+        "left_eef_pose": [0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0],
+        "right_eef_pose": [0.1, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0],
+        "qpos_target14": np.zeros(14),
+    }
+    env = Mock(
+        terminated=False,
+        truncated=False,
+        last_info={"episode_status": status, "robot_state": state},
+    )
+    plans, actions = [], []
+
+    def plan_arm_path(arm, target_pose):
+        plans.append((arm, target_pose))
+        if plan_status != "Success":
+            return {"status": plan_status, "position": None}
+        return {
+            "status": "Success",
+            "position": np.arange(1, 5)[:, None] * np.full(6, 0.1),
         }
-        env = Mock(
-            terminated=False,
-            truncated=False,
-            last_info={"episode_status": status, "robot_state": state},
-        )
-        planned, actions = [], []
 
-        def plan_arm_path(arm, target):
-            planned.append((arm, np.asarray(target, dtype=np.float64)))
-            if plan_status != "Success":
-                return {"status": plan_status, "position": None}
-            return {"status": "Success", "position": np.zeros((10, 6))}
+    def step(action, *, action_type):
+        assert action_type == "qpos"
+        actions.append(action.copy())
+        status["take_action_cnt"] += 1
+        arm, target = plans[-1]
+        state["qpos_target14"] = action.copy()
+        # A changed native target on the idle arm must carry into the next waypoint.
+        idle_arm = slice(7, 14) if arm == "left" else slice(0, 7)
+        state["qpos_target14"][idle_arm] += 0.01
+        state[f"{arm}_gripper"] = action[6 if arm == "left" else 13]
+        final = np.array(target, dtype=float)
+        final[0] += pose_bias
+        state[f"{arm}_eef_pose"] = final.tolist()
+        if len(actions) == terminate_after:
+            env.terminated = status["eval_success"] = True
+        obs = {"main_images": np.full((2, 2, 3), len(actions), dtype=np.uint8)}
+        return obs, 0.0, env.terminated, False, {**env.last_info, "executed_actions": 1}
 
-        def step(action, *, action_type):
-            assert action_type == "qpos"
-            actions.append(np.asarray(action, dtype=np.float64).copy())
-            status["take_action_cnt"] += 1
-            state["qpos_target14"] = actions[-1].copy()
-            arm, target = planned[-1]
-            final = target.copy()
-            final[0] += pose_bias
-            state[f"{arm}_eef_pose"] = final.tolist()
-            if terminate_after is not None and len(actions) >= terminate_after:
-                env.terminated = status["eval_success"] = True
-            return (
-                {},
-                0.0,
-                env.terminated,
-                False,
-                {**env.last_info, "executed_actions": 1},
-            )
+    env.plan_arm_path.side_effect = plan_arm_path
+    env.step.side_effect = step
+    return RoboTwinPrimitives(env=env, seed=0, check_cancelled=check_cancelled), actions
 
-        env.plan_arm_path.side_effect = plan_arm_path
-        env.step.side_effect = step
-        return env, actions
 
-    env, actions = _env()
-    prim = RoboTwinPrimitives(
-        env=env, model=Mock(), seed=0, check_cancelled=lambda: None
-    )
-    ok = prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6], gripper=0.4, substeps=4).data
-    assert (
-        ok["reached"] is True
-        and ok["move_status"] == "reached"
-        and ok["orientation_error_rad"] == pytest.approx(0.0)
-        and prim.native_actions == 4
-    )
-    assert all(a[6] == pytest.approx(0.4) for a in actions)
+@pytest.mark.parametrize(
+    "arm,offset,idle", [("left", 0, slice(7, 14)), ("right", 7, slice(0, 7))]
+)
+def test_move_to_preserves_latest_inactive_arm_target(arm, offset, idle):
+    prim, actions = _move_to_robot()
+    result = prim.move_to(arm=arm, xyz=[0.2, -0.1, 0.6], gripper=0.4, substeps=4).data
+    assert result["reached"] and result["move_status"] == "reached"
+    assert result["orientation_error_rad"] == pytest.approx(0.0)
+    assert result["executed_steps"] == prim.native_actions == len(actions) == 4
+    for index, action in enumerate(actions):
+        np.testing.assert_allclose(action[offset : offset + 6], (index + 1) * 0.1)
+        assert action[offset + 6] == pytest.approx(0.4)
+        np.testing.assert_allclose(action[idle], index * 0.01)
 
-    ended_env, ended_actions = _env(pose_bias=0.05, terminate_after=1)
-    ended = (
-        RoboTwinPrimitives(
-            env=ended_env, model=Mock(), seed=0, check_cancelled=lambda: None
-        )
-        .move_to(arm="left", xyz=[0.2, -0.1, 0.6], substeps=4)
-        .data
-    )
-    assert len(ended_actions) == 1 and ended["stop_reason"] == "native_success"
-    assert ended["reached"] is False and ended["move_status"] == "episode_ended"
 
-    failed_env, failed_actions = _env(plan_status="Failed")
-    failed = (
-        RoboTwinPrimitives(
-            env=failed_env, model=Mock(), seed=0, check_cancelled=lambda: None
-        )
-        .move_to(arm="right", xyz=[5.0, 0.0, 0.0])
-        .data
-    )
-    assert failed["success"] is False and failed["move_status"] == "plan_failed"
-    assert failed_actions == []
+def test_move_to_and_set_gripper_count_each_native_action_once():
+    prim, actions = _move_to_robot()
+    prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6], substeps=1)
+    result = prim.set_gripper(arm="left", val=0.5, steps=2).data
+    assert result["executed_steps"] == 2
+    assert prim.native_actions == len(actions) == 3
 
-    # Standalone bind_adapter(env=...) shares qpos validation and terminal guards.
-    from components.tools.move_to import MoveRequest, run_move_to
-    from robots.robotwin.tool_spec import ROBOTWIN_MOVE_TO_SPEC
 
-    sa_env, sa_actions = _env()
-    sa_adapter = ROBOTWIN_MOVE_TO_SPEC.bind_adapter(env=sa_env)
-    sa_ok = run_move_to(
-        ROBOTWIN_MOVE_TO_SPEC,
-        sa_adapter,
-        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", gripper=0.3, substeps=3),
-    )
-    assert sa_ok.reached is True and len(sa_actions) == 3
-    assert all(a[6] == pytest.approx(0.3) for a in sa_actions)
+def test_move_to_counts_acknowledged_actions_on_cancellation():
+    def cancel_after_two():
+        if len(actions) >= 2:
+            raise ToolCancelled("cancel after two waypoints")
 
+    prim, actions = _move_to_robot(check_cancelled=cancel_after_two)
+    prim.start_recording()
+    with pytest.raises(ToolCancelled, match="cancel after two waypoints"):
+        prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6], substeps=4)
+    assert prim.native_actions == prim.recorded_frame_count() == len(actions) == 2
+
+
+def test_move_to_stops_when_episode_ends():
+    prim, actions = _move_to_robot(pose_bias=0.05, terminate_after=1)
+    result = prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6], substeps=4).data
+    assert result["executed_steps"] == prim.native_actions == len(actions) == 1
+    assert result["stop_reason"] == "native_success"
+    assert not result["reached"] and result["move_status"] == "episode_ended"
+
+
+def test_move_to_sends_no_actions_on_planning_failure():
+    prim, actions = _move_to_robot(plan_status="Failed")
+    result = prim.move_to(arm="right", xyz=[5.0, 0.0, 0.0]).data
+    assert not result["success"] and result["move_status"] == "plan_failed"
+    assert not actions
+
+
+def test_move_to_rejects_invalid_joint_updates_before_stepping():
+    prim, actions = _move_to_robot()
     with pytest.raises(ValueError, match="gripper must be finite"):
-        run_move_to(
-            ROBOTWIN_MOVE_TO_SPEC,
-            sa_adapter,
-            MoveRequest(
-                xyz=[0.2, -0.1, 0.6], arm="left", gripper=float("nan"), substeps=2
-            ),
-        )
-
-    bad_state_env, _ = _env()
-    bad_state_env.last_info["robot_state"]["qpos_target14"] = np.zeros(10)
+        prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6], gripper=float("nan"))
+    prim.env.last_info["robot_state"]["qpos_target14"] = np.zeros(10)
     with pytest.raises(ValueError, match="qpos_target14"):
-        run_move_to(
-            ROBOTWIN_MOVE_TO_SPEC,
-            ROBOTWIN_MOVE_TO_SPEC.bind_adapter(env=bad_state_env),
-            MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", substeps=2),
-        )
+        prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6])
+    assert not actions
 
-    terminal_env, _ = _env()
-    terminal_env.terminated = True
+
+def test_move_to_refuses_to_step_a_terminal_episode():
+    prim, actions = _move_to_robot()
+    prim.env.terminated = True
     with pytest.raises(RuntimeError, match="terminal"):
-        run_move_to(
-            ROBOTWIN_MOVE_TO_SPEC,
-            ROBOTWIN_MOVE_TO_SPEC.bind_adapter(env=terminal_env),
-            MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", substeps=2),
-        )
+        prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6])
+    assert not actions

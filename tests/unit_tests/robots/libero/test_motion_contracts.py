@@ -74,17 +74,18 @@ def test_move_to_takes_shortest_yaw_path_across_pi():
     assert abs(result["final_yaw_error_rad"]) < 0.02
 
 
-def test_position_only_move_does_not_read_orientation():
+@pytest.mark.parametrize("target_x,steps", [(0.0, 0), (0.05, 2)])
+def test_position_only_move_does_not_read_orientation(target_x, steps):
     env = MotionEnv()
 
     def unexpected():
         pytest.fail("Position-only control must not require quaternion observations")
 
     env.raw_obs = unexpected
-    result = primitives(env).move_to([0.05, 0, 0]).data
+    result = primitives(env).move_to([target_x, 0, 0]).data
     assert result["final_dist_m"] < 0.012
     assert result["reached"] is True and result["move_status"] == "reached"
-    assert result["steps_used"] == len(env.actions)
+    assert result["steps_used"] == len(env.actions) == steps
     assert all(action[5] == 0 for action in env.actions)
     assert "final_yaw_error_rad" not in result
 
