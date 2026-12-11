@@ -42,10 +42,6 @@ if TYPE_CHECKING:
 
 logger = get_logger("tool_eval")
 
-_BLOCKED_FALLBACK_KEYS = frozenset({"robot_name", "cuda_device", "planner", "no_am"})
-_BLOCKED_FALLBACK_PREFIXES = ("memory_", "am_")
-_BLOCKED_FALLBACK_SUFFIXES = ("_cuda_device", "_endpoint")
-
 
 def _split_runtime_components(
     components: Sequence[str],
@@ -77,22 +73,11 @@ def _overlay_scene_args(
     env_config: Mapping[str, Any],
     scene_arg_keys: Sequence[str],
 ) -> argparse.Namespace:
-    """Overlay episode scene parameters onto ``base_args`` without leaking host flags."""
+    """Apply only the robot's declared scene overrides to a copy of the CLI arguments."""
     ep_args = argparse.Namespace(**vars(base_args))
-    if scene_arg_keys:
-        for key in scene_arg_keys:
-            if key in env_config and env_config[key] is not None:
-                setattr(ep_args, key, env_config[key])
-        return ep_args
-    for key, value in env_config.items():
-        if (
-            value is None
-            or key in _BLOCKED_FALLBACK_KEYS
-            or key.startswith(_BLOCKED_FALLBACK_PREFIXES)
-            or key.endswith(_BLOCKED_FALLBACK_SUFFIXES)
-        ):
-            continue
-        setattr(ep_args, key, value)
+    for key in scene_arg_keys:
+        if key in env_config and env_config[key] is not None:
+            setattr(ep_args, key, env_config[key])
     return ep_args
 
 

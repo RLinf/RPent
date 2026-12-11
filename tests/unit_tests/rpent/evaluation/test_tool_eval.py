@@ -463,6 +463,44 @@ def test_run_tool_eval_offline_shared_unique_and_whitelist_isolation() -> None:
     assert seen_args[0]["no_am"] is True and "memory_profile" not in seen_args[0]
 
 
+@pytest.mark.parametrize(
+    ("scene_keys", "expected_seed"), [(None, 1), ((), 1), (("seed",), 17)]
+)
+def test_episode_overrides_only_declared_scene_arguments(scene_keys, expected_seed):
+    host_keys = (
+        "sim_python",
+        "source_root",
+        "xpolicylab_root",
+        "robotwin_assets_path",
+        "output_dir",
+    )
+    local_paths = {key: f"/local/{key}" for key in host_keys}
+    recorded = {key: f"/recorded/{key}" for key in host_keys}
+    init = Mock(return_value=([], {"env": _FakeEnv("env", [])}))
+    replay = (
+        None
+        if scene_keys is None
+        else ReplaySpec(replay_actions=Mock(), scene_arg_keys=scene_keys)
+    )
+    report = run_tool_eval(
+        _make_spec(lambda c, _rt: CaseResult(c.case_id, True)),
+        ReplayBundle(
+            "demo",
+            "demo",
+            {"ep": {"env_config": {**recorded, "seed": 17}}},
+            (EvalCase("c1", {}, "ep"),),
+        ),
+        robot_spec=_make_robot_spec(init_runtime=init, replay=replay),
+        args=argparse.Namespace(seed=1, **local_paths),
+    )
+
+    assert report.succeeded == 1
+    init.assert_called_once()
+    runtime_args = vars(init.call_args.args[0])
+    assert {key: runtime_args[key] for key in host_keys} == local_paths
+    assert runtime_args["seed"] == expected_seed
+
+
 def test_report_files_use_independent_temporary_workdirs(tmp_path):
     episode_dirs = []
 
