@@ -14,6 +14,7 @@ import hashlib
 import io
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Any, Literal
+from uuid import uuid4
 
 import numpy as np
 from pydantic import Field
@@ -387,31 +388,34 @@ def view_env_state(
     return ToolResult(data=result, images=images)
 
 
-@tool(readonly=True, exclude=("state", "context", "segmenter"))
+@tool(readonly=True, uncertain_on_error=True, exclude=("state", "context", "segmenter"))
 def segment(
     step: int,
     prompt: str | None = None,
     point: list[int] | None = None,
     *,
+    view: Annotated[
+        Literal["left", "right"], Field(json_schema_extra={"default": "right"})
+    ] = "right",
     state: EnvState,
     context: InferenceContext,
     segmenter: Segmenter,
 ) -> ToolResult:
-    """Segment the right wrist image at a recorded step by text or [row, col].
-    Return the concrete step, selected point, inclusive xyxy bounds and mask overlay."""
+    """Segment a recorded wrist image by text or [row, col]. Defaults to the right wrist.
+    Return the mask and overlay artifacts, inclusive xyxy bounds and median valid xyz in left_base (metres)."""
     from PIL import Image
 
     prompt = (prompt or "").strip()
     if bool(prompt) == (point is not None):
         raise ValueError("provide exactly one of prompt or point [row, col]")
     step = state.get(step).step_idx
-    png = state.load_bytes("right_rgb.png", step=step)
+    png = state.load_bytes(_artifact_name(view, "rgb"), step=step)
     with Image.open(io.BytesIO(png)) as image:
         overlay = np.array(image.convert("RGB"))
     height, width = overlay.shape[:2]
     data = {
         "step": step,
-        "camera": "right",
+        "camera": view,
         "sha256": hashlib.sha256(png).hexdigest(),
         "found": False,
         "image_size_wh": [width, height],
@@ -450,8 +454,21 @@ def segment(
     rows, cols = np.nonzero(mask)
     bounds = (cols.min(), rows.min(), cols.max(), rows.max())
     overlay[mask] = overlay[mask] * 0.55 + np.array([255, 0, 0]) * 0.45
-    buf = io.BytesIO()
-    Image.fromarray(overlay).save(buf, format="PNG")
+    prefix = f"{view}_segment_{uuid4().hex}"
+    mask_name = state.save(f"{prefix}_mask.png", mask.astype(np.uint8) * 255, step=step)
+    overlay_name = state.save(f"{prefix}_overlay.png", overlay, step=step)
+    if mask_name is None or overlay_name is None:
+        raise OSError("failed to save wrist segmentation artifacts")
+
+    _, world, error = _load_world_xyz(state, view=view, step=step)
+    valid_xyz = np.empty((0, 3))
+    if world is not None and world.shape[:2] == mask.shape:
+        xyz = world[mask]
+        valid_xyz = xyz[np.isfinite(xyz).all(axis=1)]
+    if not len(valid_xyz):
+        data["world_error"] = (
+            error["error"]["message"] if error else "no aligned valid depth in mask"
+        )
     return ToolResult(
         data={
             **data,
@@ -459,6 +476,13 @@ def segment(
             "point_rc": [row, col],
             "bbox_xyxy": [int(coord) for coord in bounds],
             "mask_pixels": rows.size,
+            "mask_artifact": mask_name,
+            "overlay_artifact": overlay_name,
+            "coordinate_frame": "left_base",
+            "valid_depth_pixels": len(valid_xyz),
+            "xyz_median": np.median(valid_xyz, axis=0).tolist()
+            if len(valid_xyz)
+            else None,
         },
-        images=[buf.getvalue()],
+        images=[state.load_bytes(overlay_name, step=step)],
     )

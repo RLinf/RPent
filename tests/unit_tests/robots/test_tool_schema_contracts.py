@@ -86,12 +86,17 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
         expected["segment"] = {
             "name": "segment",
             "description": (
-                "Segment the right wrist image at a recorded step by text or [row, col].\n"
-                "Return the concrete step, selected point, inclusive xyxy bounds and mask overlay."
+                "Segment a recorded wrist image by text or [row, col]. Defaults to the right wrist.\n"
+                "Return the mask and overlay artifacts, inclusive xyxy bounds and median valid xyz in left_base (metres)."
             ),
             "input_schema": {
                 "type": "object",
                 "properties": {
+                    "view": {
+                        "enum": ["left", "right"],
+                        "type": "string",
+                        "default": "right",
+                    },
                     "step": {"type": "integer"},
                     "prompt": {"type": ["string", "null"]},
                     "point": {"type": ["array", "null"], "items": {"type": "integer"}},
