@@ -26,6 +26,17 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 
+class RGBDFrameRef(BaseModel):
+    """Identify a pixel grid within a recorded episode."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    episode: str
+    step: int = Field(ge=0)
+    camera: str
+    resolution: str
+
+
 def _snapshot(value: np.ndarray, dtype: type | None = None) -> np.ndarray:
     result = np.array(value, dtype=dtype, copy=True)
     result.setflags(write=False)

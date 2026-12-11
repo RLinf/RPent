@@ -32,12 +32,13 @@ import pytest
 from components.models.sam3.client import Sam3Result
 from robots.libero import robot_spec, toolkit
 from robots.libero.observations import LiberoGeometryObservations
+from robots.libero.skills.registry import SkillBinding
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.robots import RunConfig
 from rpent.robots.runtime import select_runtime_components
 from rpent.session import EnvState
-from rpent.tools import Toolkit, ToolResult
+from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.common import CommonTools
 from rpent.utils import templates
 
@@ -56,11 +57,17 @@ EVALUATION_TOOLS = COMMON_TOOLS | {
     "view_camera_meta",
     "segment",
     "back_project",
+    "transfer",
+    "pull",
+    "close_panel",
+    "push",
+    "turn_knob",
+    "hinged_door",
 }
 
 
 def _record(step_idx: int = 0) -> SimpleNamespace:
-    return SimpleNamespace(step_idx=step_idx, terminated=False)
+    return SimpleNamespace(step_idx=step_idx, terminated=False, truncated=False)
 
 
 def _tool_names(robot_toolkit: Toolkit) -> set[str]:
@@ -465,14 +472,14 @@ def test_toolkit_modes_construct_with_fake_primitives(
     )
 
     evaluation = toolkit.LiberoToolkit(
-        runtime_kwargs={"env": object()},
+        runtime_kwargs={"env": object(), "sam3_client": object()},
         dashboard_events=NullDashboardEventSink(),
         memory=MemoryManager(tmp_path / "evaluation-memory"),
         mode="evaluation",
         state_output_dir=tmp_path / "evaluation",
     )
     exploration = toolkit.LiberoToolkit(
-        runtime_kwargs={"env": object()},
+        runtime_kwargs={"env": object(), "sam3_client": object()},
         dashboard_events=NullDashboardEventSink(),
         memory=MemoryManager(
             tmp_path / "exploration-memory",
@@ -540,9 +547,9 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
     projection_barrier = threading.Barrier(calls, timeout=5)
     project = toolkit.libero_tools._mask_to_world
 
-    def project_together(mask, world_map):
+    def project_together(mask, world_map, *, measure=None):
         projection_barrier.wait()
-        return project(mask, world_map)
+        return project(mask, world_map, measure=measure)
 
     monkeypatch.setattr(toolkit.libero_tools, "_mask_to_world", project_together)
 
@@ -614,3 +621,27 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
     result = robot_toolkit.execute_tool("segment", {"prompt": "next"})
     assert result.data["segment_artifact"] == f"segment_{calls + 1:02d}.json"
     assert state.load(result.data["segment_artifact"], step=0)["prompt"] == "next"
+
+
+def test_libero_skills_registration_and_prompt_routing(tmp_path, monkeypatch, fake_single_arm_primitives):
+    monkeypatch.setattr(templates, "default_variables", lambda: {"output_dir": str(tmp_path)})
+    monkeypatch.setattr(toolkit.libero_tools, "LiberoPrimitives", fake_single_arm_primitives.for_robot(toolkit.libero_tools.LiberoPrimitives))
+    monkeypatch.setattr(toolkit.libero_tools, "dump_state", lambda *a, **kw: _record())
+
+    @tool(readonly=True)
+    def custom_inspect() -> ToolResult:
+        """Inspect recorded scene step."""
+        return ToolResult(data={"step": 0})
+
+    robot = toolkit.LiberoToolkit(
+        runtime_kwargs={"env": object(), "sam3_client": object()},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path / "state",
+        skill_factories={"inspect": lambda _ctx: SkillBinding(custom_inspect, "Inspect state.")},
+    )
+    assert {"transfer", "pull", "close_panel", "push", "turn_knob", "hinged_door", "custom_inspect"} <= _tool_names(robot)
+    assert robot.execute_tool("custom_inspect", {}).data == {"step": 0}
+    prompts = robot_spec.get_robot_spec().prompts
+    assert "Choosing skills" in prompts.system({"mode": "eval"})
+    assert "robo.transfer" in prompts.code_system({"policy_kind": None})["Choosing skills"]

@@ -60,6 +60,8 @@ class ToolResult:
     # declared persistent resource. Post-action capture exceptions are uncertain;
     # a pure observation/cache handler failure alone does not imply side effects.
     execution_uncertain: bool = False
+    # A stateful handler may certify that it never attempted an environment change.
+    capture_observation: bool = True
 
     @property
     def is_error(self) -> bool:
