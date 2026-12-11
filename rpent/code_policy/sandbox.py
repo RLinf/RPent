@@ -199,6 +199,7 @@ def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
         [
             {"path": str(scratch), "access": "readwrite"},
             {"path": "/dev/null", "type": "file", "access": "readwrite"},
+            {"path": "/dev/urandom", "type": "file", "access": "read"},
         ]
     )
     manifest.write_text(
