@@ -21,26 +21,22 @@ import json
 import sys
 from collections.abc import Sequence
 
-from rpent.cli.tool_eval import available_eval_tools, load_eval_spec
-from rpent.install.require import MissingComponentError
+from rpent.cli.tool_eval import dispatch_tool_command
+from rpent.evaluation import ToolEvalSpec
 
 
-def _print_uninstalled_help() -> int:
-    """Describe ``rpent-tool-cases`` when ``components/`` is not shipped."""
-    print(
-        "usage: rpent-tool-cases <tool> [options ...]\n"
-        "\n"
-        "Export tool bad cases and optional regression samples from recorded\n"
-        "trajectories. Tool evaluation specs live in\n"
-        "`components/tools/<tool>/eval_spec.py`, which this core-only wheel does\n"
-        "not ship; install a tool component from an RPent checkout with\n"
-        "`./rpent-install.sh install tool-<name>`."
-    )
-    return 0
-
-
-def _print_top_help(available: tuple[str, ...]) -> int:
-    """Print top-level ``rpent-tool-cases`` usage and discovered tool names."""
+def _print_help(available: tuple[str, ...] | None) -> None:
+    if available is None:
+        print(
+            "usage: rpent-tool-cases <tool> [options ...]\n"
+            "\n"
+            "Export tool bad cases and optional regression samples from recorded\n"
+            "trajectories. Tool evaluation specs live in\n"
+            "`components/tools/<tool>/eval_spec.py`, which this core-only wheel does\n"
+            "not ship; install a tool component from an RPent checkout with\n"
+            "`./rpent-install.sh install tool-<name>`."
+        )
+        return
     tools_text = ", ".join(available) if available else "(none found)"
     print(
         "usage: rpent-tool-cases <tool> [options ...]\n"
@@ -51,43 +47,9 @@ def _print_top_help(available: tuple[str, ...]) -> int:
         "\n"
         "Run `rpent-tool-cases <tool> --help` for tool-specific export options."
     )
-    return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Resolve ``components.tools.<tool>.eval_spec`` and export tool cases."""
-    args = list(sys.argv[1:] if argv is None else argv)
-    available = available_eval_tools()
-
-    if not args or args[0] in {"-h", "--help"}:
-        if available is None:
-            _print_uninstalled_help()
-        else:
-            _print_top_help(available)
-        return 0 if args else 2
-
-    tool, rest = args[0], args[1:]
-    if not tool.isidentifier() or tool.startswith("_"):
-        print(f"rpent-tool-cases: invalid tool name {tool!r}", file=sys.stderr)
-        return 2
-
-    if available is not None and tool not in available:
-        choices = ", ".join(available) or "(none)"
-        print(
-            f"rpent-tool-cases: unknown tool {tool!r}; available tools: {choices}",
-            file=sys.stderr,
-        )
-        return 2
-
-    help_mode = "-h" in rest or "--help" in rest
-    try:
-        spec = load_eval_spec(tool, help_mode=help_mode)
-    except MissingComponentError as exc:
-        print(exc, file=sys.stderr)
-        return 1
-    if spec is None:
-        return _print_uninstalled_help()
-
+def _export(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
     if spec.export_cases is None:
         print(
             f"rpent-tool-cases: tool {tool!r} does not define a case exporter",
@@ -101,7 +63,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if spec.add_export_args is not None:
         spec.add_export_args(parser)
-    parsed = parser.parse_args(rest)
+    parsed = parser.parse_args(argv)
 
     try:
         summary = spec.export_cases(parsed)
@@ -111,6 +73,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     print(json.dumps(summary, indent=2))
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Resolve ``components.tools.<tool>.eval_spec`` and export tool cases."""
+    return dispatch_tool_command(
+        argv, prog="rpent-tool-cases", print_help=_print_help, run=_export
+    )
 
 
 if __name__ == "__main__":

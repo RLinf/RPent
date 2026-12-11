@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import builtins
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -48,13 +49,35 @@ def _make_fake_robot(name: str = "demo") -> RobotSpec:
     )
 
 
+@pytest.mark.parametrize(
+    ("cli", "command", "option"),
+    [
+        (tool_eval_cli, "rpent-tool-eval", "--cases"),
+        (tool_cases_cli, "rpent-tool-cases", "--input"),
+    ],
+)
+def test_help_uses_the_selected_command(cli, command, option, capsys):
+    for args, status in [([], 2), (["--help"], 0)]:
+        assert cli.main(args) == status
+        out = capsys.readouterr().out
+        assert f"usage: {command} <tool>" in out
+        assert "move_to" in out
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["move_to", "--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert f"usage: {command} move_to" in out
+    assert option in out
+
+
 @pytest.mark.parametrize("cli", [tool_eval_cli, tool_cases_cli])
 @pytest.mark.parametrize(
     ("name", "message"),
     [("bad-name", "invalid tool name"), ("unknown_tool", "unknown tool")],
 )
 def test_tool_name_errors_return_usage_status(cli, name, message, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "available_eval_tools", lambda: ("move_to",))
+    monkeypatch.setattr(tool_eval_cli, "available_eval_tools", lambda: ("move_to",))
     assert cli.main([name]) == 2
     assert f"{message} {name!r}" in capsys.readouterr().err
 
@@ -103,9 +126,18 @@ def test_help_survives_core_only_wheel_and_missing_component_reports_error(
     assert tool_cases_cli.main(["--help"]) == 0
     assert "./rpent-install.sh install tool-<name>" in capsys.readouterr().out
 
+    monkeypatch.setitem(sys.modules, "components.tools.move_to.eval_spec", None)
+    for cli, command in [
+        (tool_eval_cli, "rpent-tool-eval"),
+        (tool_cases_cli, "rpent-tool-cases"),
+    ]:
+        assert cli.main(["move_to", "--help"]) == 0
+        out = capsys.readouterr().out
+        assert f"usage: {command} <tool>" in out
+        assert "./rpent-install.sh install tool-<name>" in out
+
     monkeypatch.undo()
     monkeypatch.setattr(tool_eval_cli, "available_eval_tools", lambda: ("move_to",))
-    monkeypatch.setattr(tool_cases_cli, "available_eval_tools", lambda: ("move_to",))
     monkeypatch.setattr(
         tool_eval_cli,
         "require",
@@ -135,10 +167,10 @@ def test_tool_cases_dispatches_exporter_and_rejects_non_exportable_tool(
         create_evaluator=lambda _r, _a: SimpleNamespace(),  # type: ignore[return-value]
     )
     monkeypatch.setattr(
-        tool_cases_cli, "available_eval_tools", lambda: ("demo_tool", "readonly_tool")
+        tool_eval_cli, "available_eval_tools", lambda: ("demo_tool", "readonly_tool")
     )
     monkeypatch.setattr(
-        tool_cases_cli,
+        tool_eval_cli,
         "load_eval_spec",
         lambda tool, *, help_mode: exportable if tool == "demo_tool" else readonly,
     )

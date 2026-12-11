@@ -121,7 +121,7 @@ def add_replay_export_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def parse_case_int(value: Any, field_name: str, *, case_id: Any) -> int:
+def _parse_case_int(value: Any, field_name: str, *, case_id: Any) -> int:
     """Require a non-bool integer for replay bundle or tool-case fields."""
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(
@@ -130,7 +130,7 @@ def parse_case_int(value: Any, field_name: str, *, case_id: Any) -> int:
     return value
 
 
-def extract_env_config(
+def _extract_env_config(
     task: dict[str, Any],
     scene_arg_keys: Sequence[str],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -147,7 +147,7 @@ def extract_env_config(
     return env_config, task_desc
 
 
-def slice_prefix_actions(
+def _slice_prefix_actions(
     ordered_calls: Sequence[dict[str, Any]],
     call_order: dict[str, int],
     actions: Sequence[dict[str, Any]],
@@ -273,7 +273,7 @@ def export_replay_cases(
         }
         actions = trajectory["actions"]
         scene_arg_keys = robot_spec.replay.scene_arg_keys if robot_spec.replay else ()
-        env_config, task_desc = extract_env_config(task, scene_arg_keys)
+        env_config, task_desc = _extract_env_config(task, scene_arg_keys)
         run_cfg = ((task.get("config") or {}).get("data") or {}).get("run") or {}
         recipe_tag = str(run_cfg.get("recipe_tag") or task_id[:12])
         task_label = str(
@@ -311,7 +311,7 @@ def export_replay_cases(
                 continue
             tool_call_id = str(raw_call_id)
             tool_args = _parse_tool_args(call)
-            prefix_start, prefix_len = slice_prefix_actions(
+            prefix_start, prefix_len = _slice_prefix_actions(
                 ordered_calls, call_order, actions, tool_call_id
             )
 
@@ -497,10 +497,10 @@ def load_replay_bundle(
             )
 
         raw_episode_id = item.get("episode_id")
-        prefix_start = parse_case_int(
+        prefix_start = _parse_case_int(
             item.get("prefix_start", 0), "prefix_start", case_id=raw_case_id
         )
-        prefix_len = parse_case_int(
+        prefix_len = _parse_case_int(
             item.get("prefix_len", 0), "prefix_len", case_id=raw_case_id
         )
         if prefix_start < 0 or prefix_len < 0:

@@ -22,7 +22,7 @@ import importlib.util
 import json
 import pkgutil
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from rpent.evaluation import (
@@ -74,21 +74,17 @@ def load_eval_spec(tool: str, *, help_mode: bool) -> ToolEvalSpec | None:
     return module.get_eval_spec()
 
 
-def _print_uninstalled_help() -> int:
-    """Describe ``rpent-tool-eval`` when ``components/`` is not shipped."""
-    print(
-        "usage: rpent-tool-eval <tool> --cases <bundle.json> [options ...]\n"
-        "\n"
-        "Evaluate an RPent tool against an exported replay bundle.\n"
-        "Tool evaluation specs live in `components/tools/<tool>/eval_spec.py`, which\n"
-        "this core-only wheel does not ship; install a tool component from an RPent\n"
-        "checkout with `./rpent-install.sh install tool-<name>`."
-    )
-    return 0
-
-
-def _print_top_help(available: tuple[str, ...]) -> int:
-    """Print top-level ``rpent-tool-eval`` usage and discovered tool names."""
+def _print_help(available: tuple[str, ...] | None) -> None:
+    if available is None:
+        print(
+            "usage: rpent-tool-eval <tool> --cases <bundle.json> [options ...]\n"
+            "\n"
+            "Evaluate an RPent tool against an exported replay bundle.\n"
+            "Tool evaluation specs live in `components/tools/<tool>/eval_spec.py`, which\n"
+            "this core-only wheel does not ship; install a tool component from an RPent\n"
+            "checkout with `./rpent-install.sh install tool-<name>`."
+        )
+        return
     tools_text = ", ".join(available) if available else "(none found)"
     print(
         "usage: rpent-tool-eval <tool> --cases <bundle.json> [options ...]\n"
@@ -98,10 +94,9 @@ def _print_top_help(available: tuple[str, ...]) -> int:
         "\n"
         "Run `rpent-tool-eval <tool> --help` for tool-specific options."
     )
-    return 0
 
 
-def _run_spec(spec: ToolEvalSpec, argv: Sequence[str], *, prog: str) -> int:
+def _run_spec(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
     """Parse CLI arguments for ``spec`` and execute :func:`run_tool_eval`."""
     argv_list = list(argv)
     help_mode = "-h" in argv_list or "--help" in argv_list
@@ -137,7 +132,9 @@ def _run_spec(spec: ToolEvalSpec, argv: Sequence[str], *, prog: str) -> int:
 
     robot_name = known.robot or (bundle.robot if bundle is not None else None)
 
-    parser = argparse.ArgumentParser(prog=prog, description=spec.description)
+    parser = argparse.ArgumentParser(
+        prog=f"rpent-tool-eval {tool}", description=spec.description
+    )
     parser.add_argument(
         "--cases",
         type=Path,
@@ -206,27 +203,30 @@ def _run_spec(spec: ToolEvalSpec, argv: Sequence[str], *, prog: str) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Resolve ``components.tools.<tool>.eval_spec`` and run tool evaluation."""
+def dispatch_tool_command(
+    argv: Sequence[str] | None,
+    *,
+    prog: str,
+    print_help: Callable[[tuple[str, ...] | None], None],
+    run: Callable[[str, ToolEvalSpec, Sequence[str]], int],
+) -> int:
+    """Resolve a tool and pass its spec and remaining arguments to the selected command."""
     args = list(sys.argv[1:] if argv is None else argv)
     available = available_eval_tools()
 
     if not args or args[0] in {"-h", "--help"}:
-        if available is None:
-            _print_uninstalled_help()
-        else:
-            _print_top_help(available)
+        print_help(available)
         return 0 if args else 2
 
     tool, rest = args[0], args[1:]
     if not tool.isidentifier() or tool.startswith("_"):
-        print(f"rpent-tool-eval: invalid tool name {tool!r}", file=sys.stderr)
+        print(f"{prog}: invalid tool name {tool!r}", file=sys.stderr)
         return 2
 
     if available is not None and tool not in available:
         choices = ", ".join(available) or "(none)"
         print(
-            f"rpent-tool-eval: unknown tool {tool!r}; available tools: {choices}",
+            f"{prog}: unknown tool {tool!r}; available tools: {choices}",
             file=sys.stderr,
         )
         return 2
@@ -238,9 +238,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(exc, file=sys.stderr)
         return 1
     if spec is None:
-        return _print_uninstalled_help()
+        print_help(None)
+        return 0
 
-    return _run_spec(spec, rest, prog=f"rpent-tool-eval {tool}")
+    return run(tool, spec, rest)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Resolve ``components.tools.<tool>.eval_spec`` and run tool evaluation."""
+    return dispatch_tool_command(
+        argv, prog="rpent-tool-eval", print_help=_print_help, run=_run_spec
+    )
 
 
 if __name__ == "__main__":

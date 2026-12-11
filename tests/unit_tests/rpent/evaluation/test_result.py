@@ -23,7 +23,18 @@ from textwrap import dedent
 
 import pytest
 
+from rpent import evaluation
 from rpent.evaluation import write_json_atomic
+
+
+def test_replay_helpers_are_internal():
+    from rpent.evaluation import replay
+
+    helpers = {"extract_env_config", "parse_case_int", "slice_prefix_actions"}
+    assert helpers.isdisjoint(evaluation.__all__)
+    for name in helpers:
+        assert not hasattr(evaluation, name)
+        assert not hasattr(replay, name)
 
 
 def test_result_import_defers_tool_evaluation(pytestconfig):

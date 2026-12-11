@@ -34,10 +34,7 @@ if TYPE_CHECKING:
         ReplayExtrasExtractor,
         add_replay_export_args,
         export_replay_cases,
-        extract_env_config,
         load_replay_bundle,
-        parse_case_int,
-        slice_prefix_actions,
     )
     from rpent.evaluation.runner import run_cases, run_tool_eval
     from rpent.evaluation.tool import (
@@ -70,12 +67,9 @@ __all__ = [
     "ToolEvaluator",
     "add_replay_export_args",
     "export_replay_cases",
-    "extract_env_config",
     "load_replay_bundle",
-    "parse_case_int",
     "run_cases",
     "run_tool_eval",
-    "slice_prefix_actions",
     "summarize_report",
     "write_json_atomic",
 ]
