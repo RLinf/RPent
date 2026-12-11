@@ -38,7 +38,7 @@ HISTORY_INPUT_GUIDANCE = LEGACY_HISTORY_INPUT_GUIDANCE
 
 BUDGET_SCOPE_NOTE = (
     "ACT-call and execution-time limits reset for every cell; task cells do not "
-    "reset. Continue while task budget remains and native success is false."
+    "reset. Follow the task completion criteria within the remaining budget."
 )
 
 _BULKY_RESULT_KEYS = frozenset(

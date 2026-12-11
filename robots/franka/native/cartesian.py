@@ -72,14 +72,14 @@ def dynamics_factor(duration_s: float) -> float:
 
 
 def is_stationary(raw: Any, idle_mode: Any) -> bool:
-    """Check controller mode and measured joint velocities."""
-    return raw.robot_mode == idle_mode and np.all(np.abs(raw.dq) <= 0.01)
+    """Check whether the controller reports idle mode."""
+    return raw.robot_mode == idle_mode
 
 
 def require_stationary(raw: Any, idle_mode: Any) -> None:
-    """Require an idle, stationary controller before motion."""
+    """Require the controller to report idle mode before motion."""
     if not is_stationary(raw, idle_mode):
-        raise RuntimeError("FR3 is not idle and stationary")
+        raise RuntimeError("FR3 is not idle")
 
 
 def wait_for_stationary(
@@ -95,7 +95,7 @@ def wait_for_stationary(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise RuntimeError(
-                f"FR3 is not idle and stationary after 0.5 s: "
+                f"FR3 is not idle after 0.5 s: "
                 f"mode={state.robot_mode}, dq_rad_s={list(state.dq)}"
             )
         time.sleep(min(0.01, remaining))

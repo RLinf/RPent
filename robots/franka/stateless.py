@@ -15,9 +15,10 @@
 """Single-Franka observation and grounding tools for the stateless planner."""
 
 import base64
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import numpy as np
+from pydantic import Field, FiniteFloat
 
 from robots.franka.flash.common import localize, tcp_pose, vector
 from robots.franka.runtime_config import get_robot_config_path, load_mapping
@@ -246,7 +247,10 @@ class StatelessFrankaToolkit(FrankaToolkit):
         return result
 
     @tool
-    def move_pose(self, position_xyz: list[float]) -> ToolResult:
+    def move_pose(
+        self,
+        position_xyz: Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)],
+    ) -> ToolResult:
         """Translate the TCP to absolute base-frame XYZ in metres, preserving orientation."""
         target = vector(position_xyz)
         lower = vector(self._workspace["ee_pose_limit_min"][:3])

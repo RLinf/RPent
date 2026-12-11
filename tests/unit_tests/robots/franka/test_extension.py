@@ -173,10 +173,20 @@ def test_stateless_task_is_shared_by_prompt_and_environment():
 
 
 def test_physical_franka_prompt_has_measured_success_contract():
+    import json
+
     from robots.franka.prompt_bundle import code_system_prompt
     from rpent.prompt.stateless_code import render_stateless_code_prompt
 
-    prompt = render_stateless_code_prompt(code_system_prompt({"planner": "stateless"}))
+    prompt = render_stateless_code_prompt(
+        code_system_prompt({"planner": "stateless"}),
+        variables={"_stateless_robot_tools": []},
+    )
+    contract, _ = json.JSONDecoder().raw_decode(prompt.split("API REFERENCE: ", 1)[1])
+    assert "world_xyz" in contract["returns"]["ground"]
+    assert "target_reached" in contract["returns"]["motion"]
+    assert "result.found" not in prompt
+    assert "Original V3 ACT dictionary" not in prompt
     for term in ("target_reached", "world_xyz", "measured robot state"):
         assert term in prompt
     for term in (

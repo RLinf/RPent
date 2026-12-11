@@ -1546,7 +1546,7 @@ def test_xr3_stateless_prompt_parity_across_transports_and_roles(tmp_path: Path)
             "The model-facing full_feedback.history_first.v1 text groups each prior cell and its ACT receipts before CURRENT_CONTEXT",
             "\nGENERAL\n",
             "\nNATIVE_MOTION_DETAILS\n",
-            "\nHISTORY\nstep_feedback contains ALL earlier ACTs",
+            "\nHISTORY\nstep_feedback contains retained ACT attempts",
             "\nSEMANTIC_MAP\nSemantic map enabled:",
             "\nCAPABILITIES\nEnabled ACT primitives: finish, ground, move_delta, move_pose, set_gripper",
             "\nTASK: put both the alphabet soup and the tomato sauce in the basket",

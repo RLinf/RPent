@@ -55,7 +55,31 @@ def code_system_prompt(
             persistence_and_budget="Continue within the host's cell and action budgets. Finish successfully when current images and measured robot state confirm the requested physical outcome. If safe progress is impossible, finish with stuck and explain the observation. Never infer success solely from a completed command.",
             sections={
                 "ROBOT": system_parts.ROLE,
-                "FEEDBACK": "Read the result and robot entries in data.state(). A motion receipt can include ok, aborted, command_completed, target_reached, final_error_m and final_error_rad. A native gripper receipt includes the measured gripper status. Confirm object retention before lifting. Ground returns world_xyz in base metres, raw_world_xyz, applied_offset_base_m, camera and step_idx.",
+                "FEEDBACK": """Inside a cell, data.state() reads the current recorded step: robot contains the
+measured pose and gripper, and result contains selected fields of its action receipt.
+For the action you just issued, inspect its direct return r. A rejection can put
+error at the top level. An executed action can report an error inside r["result"].
+In the next decision request, state.step_feedback[i]["result"] is the projected
+receipt of a retained call. History is supplied in the request, not by data.state().
+When ground is available, compute a hover point from its measured surface point:
+g = robo.ground(query=description, camera="agentview", intent="pregrasp")
+if "world_xyz" in g:
+    x, y, z = g["world_xyz"]
+    r = robo.move_pose(position_xyz=[x, y, z + clearance_m])
+
+For a native translation, check the receipt before issuing a dependent action:
+r = robo.move_delta(delta_xyz=delta)
+receipt = r.get("result", {})
+error = r.get("error") or receipt.get("error")
+arrived = not error and receipt.get("ok") is True and receipt.get("target_reached") is True
+Use the same arrival check for move_pose. Inspect failures before another action.
+Confirm object retention from the gripper feedback before lifting.""",
+            },
+            return_contract={
+                "ground": "A successful ground call returns world_xyz directly as a Python list [x, y, z] in base metres. Check for that key before using it.",
+                "motion": "Native motion feedback is under r['result']. Read ok and target_reached for arrival, final_error_m and final_error_rad for measured error.",
+                "gripper": "A completed native gripper call provides r['result']['ok'] and r['result']['gripper']. On close, inspect the measured position_echo, fault and gOBJ.",
+                "state": "Read the measured TCP position from data.state()['robot']['eef_position_world_m'].",
             },
             task=str((variables or {}).get("instruction") or "") or None,
         )
