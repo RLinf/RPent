@@ -155,7 +155,7 @@ def get_robot_spec() -> RobotSpec:
     Tool schemas, handlers, server lifecycle, and the MCP allowlist live on
     the LIBERO toolkit (see :func:`get_toolkit`).
     """
-    from robots.libero.memory import prepare_memory, validate_options
+    from robots.libero.memory import prepare_memory
     from robots.libero.result import finalize_libero_result
 
     return RobotSpec(
@@ -173,7 +173,7 @@ def get_robot_spec() -> RobotSpec:
         supports_exploration=True,
         supports_no_am=True,
         run_flash=_run_flash,
-        validate_args=validate_options,
+        validate_args=_validate_args,
         prepare_memory=prepare_memory,
         finalize_run=finalize_libero_result,
     )
@@ -324,6 +324,18 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         help="GPU ordinal for the local SAM3 service; may share GPUs with other "
         "services. Defaults to --cuda-device, then inherits CUDA_VISIBLE_DEVICES.",
     )
+
+
+def _validate_args(args: argparse.Namespace) -> None:
+    from robots.libero.memory import validate_options as validate_memory_options
+
+    validate_memory_options(args)
+    if args.planner == "api" and args.geometry and args.no_images:
+        raise ValueError(
+            "The API planner needs to see the target overlay when --geometry is enabled. "
+            "Remove --no-images and use an image-capable model, or remove --geometry "
+            "for text-only planning."
+        )
 
 
 def _parse_config(args: argparse.Namespace) -> RunConfig:
@@ -609,6 +621,23 @@ def _connect_molmo_server(
     return None, make_rpc_client(args.molmo_endpoint)
 
 
+def _sam3_clients(args: argparse.Namespace, rpc: RpcClient) -> dict[str, Any]:
+    from components.models.sam3.client import Sam3Client
+
+    client = Sam3Client(rpc)
+    if (
+        args.geometry
+        and args.sam3_endpoint is not None
+        and not client.supports_segment_candidates()
+    ):
+        raise ValueError(
+            "--geometry requires sam3.capabilities to list sam3.segment_candidates "
+            f"at {args.sam3_endpoint}. "
+            "Restart the external SAM3 service with this version of RPent."
+        )
+    return {"sam3_client": client}
+
+
 def _molmo_clients(args: argparse.Namespace, rpc: RpcClient) -> dict[str, Any]:
     from components.models.molmo.client import MolmoClient
 
@@ -631,7 +660,6 @@ def _init_runtime(
     components: set[str] | None,
 ) -> tuple[list[ProcessDaemon], dict[str, Any]]:
     """Initialize every LIBERO component, or only ``components`` when given."""
-    from components.models.sam3.client import Sam3Client
     from robots.libero.env_client import LiberoEnvClient
 
     starters = {
@@ -651,7 +679,7 @@ def _init_runtime(
                 },
             )
         },
-        "sam3": lambda rpc: {"sam3_client": Sam3Client(rpc)},
+        "sam3": lambda rpc: _sam3_clients(args, rpc),
         "molmo": lambda rpc: _molmo_clients(args, rpc),
     }
     selected = {
