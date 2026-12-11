@@ -95,6 +95,7 @@ include-package-data = true
 "*" = ["component.toml"]
 "components.sim.robodojo" = ["requirements/*.txt"]
 "components.sim.robotwin" = ["eval/*.json"]
+"robots.arx5" = ["config/*.yaml"]
 "robots.dual_franka" = ["config/*.yaml"]
 "robots.franka" = ["config/*.yaml"]
 "robots.libero" = ["guides/*.md"]

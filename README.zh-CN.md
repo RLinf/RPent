@@ -47,6 +47,7 @@ RPent 面向以下四类用户：
 
 ## 最新动态
 
+- [2026/12] 🔥 RPent 支持 ARX5 双臂，可用三路 RGB-D 图像和 Molmo 定位执行桌面任务。详见 [ARX5 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/real_world_robots/arx5.html)。
 - [2026/11] 🔥 PyRUA 模式下，规划器用 Python 编排机器人动作。运行结束后，可查看代码和工具调用记录。详见 [PyRUA 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html)。
 - [2026/11] 🔥 新增按组件隔离的环境安装与诊断工具 `./rpent-install.sh`（`rpent-install`），替代原有的 `pyproject.toml` extras。详见 [安装与迁移指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
 - [2026/11] 🔥 修复 API 规划器性能较差的问题。搭配 DeepSeek V4.1 Flash，API 规划器在 RoboTwin C2R 上的成功率达到 **65.6%（164/250）**。详见 [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)。
@@ -117,6 +118,7 @@ RPent 面向以下四类用户：
       </td>
       <td>
         <ul style="margin-left: 0; padding-left: 16px;">
+          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/real_world_robots/arx5.html">ARX5</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/real_world_robots/franka.html">Franka</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/real_world_robots/dual_franka.html">Dual Franka</a> ✅</li>
           <li>SO-101（规划中）</li>

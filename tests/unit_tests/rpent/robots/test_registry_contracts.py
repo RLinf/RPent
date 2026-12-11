@@ -32,6 +32,7 @@ from rpent.robots import enumerate_robots, get_robot_spec
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 
 EXPECTED_ROBOTS = (
+    "arx5",
     "dual_franka",
     "efe",
     "franka",
@@ -43,10 +44,11 @@ EXPECTED_ROBOTS = (
     "yam",
 )
 
-# EFE drives one external episode and offers no task switch or reset.
-ROBOTS_WITHOUT_DASHBOARD = ("efe",)
+# These integrations provide CLI entry points for externally operated runs.
+ROBOTS_WITHOUT_DASHBOARD = ("arx5", "efe")
 
 PROMPT_VARIABLES = {
+    "arx5": {"task_language": "Place the block on the plate."},
     "yam": {
         "task_id": 1,
         "seed": 0,

@@ -1,0 +1,5 @@
+schema = 2
+name = "robot-arx5"
+probe = "robots.arx5"
+planner = true
+dependencies = ["pillow>=10", "python-can>=4; sys_platform == 'linux'", "pyrealsense2>=2.54; sys_platform == 'linux' and platform_machine == 'x86_64'"]
