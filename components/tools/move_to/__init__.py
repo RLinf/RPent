@@ -12,31 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Reusable ``move_to`` control contracts, orientation math, and executors."""
+"""Shared algorithms for robot-owned move_to tools."""
 
-from __future__ import annotations
+from components.tools.move_to.controller import planned_move_to, servo_move_to
 
-from components.tools.move_to.controller import resample_path, run_move_to
-from components.tools.move_to.spec import (
-    ExecutionFeedback,
-    MoveOutcome,
-    MoveRequest,
-    MoveToSpec,
-    PlannedMotionAdapter,
-    PlanResult,
-    Pose,
-    ServoMotionAdapter,
-)
-
-__all__ = [
-    "ExecutionFeedback",
-    "MoveOutcome",
-    "MoveRequest",
-    "MoveToSpec",
-    "PlanResult",
-    "PlannedMotionAdapter",
-    "Pose",
-    "ServoMotionAdapter",
-    "resample_path",
-    "run_move_to",
-]
+__all__ = ["planned_move_to", "servo_move_to"]

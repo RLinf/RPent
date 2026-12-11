@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from contextlib import nullcontext
 from threading import Lock
 from typing import Annotated, Any, Literal
@@ -41,106 +41,6 @@ def public_robodojo_status(status: dict[str, Any]) -> dict[str, Any]:
     if "success" in status:
         result["success"] = status["success"]
     return result
-
-
-def execute_robodojo_updates(
-    env: Any,
-    updates: Sequence[Any],
-    *,
-    check_cancelled: Callable[[], None] | None = None,
-    step_fn: Callable[[Any], dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Execute sequential RoboDojo updates with cancellation, sync, and budget handling."""
-    executed = 0
-    status = env.get_status()
-    reason: str | None = None
-    error: str | None = None
-    uncertain = False
-    episode_ended = bool(env.episode_ended)
-    for update in updates:
-        if (
-            episode_ended
-            or status.get("success") is True
-            or status["step"] >= status["step_limit"]
-        ):
-            break
-        try:
-            if check_cancelled is not None:
-                check_cancelled()
-            if step_fn is not None:
-                result = step_fn(update)
-            else:
-                result = env.step_joint_update(**update)
-        except ToolCancelled as exc:
-            reason, error = "cancelled", str(exc)
-            env.pause_execution()
-            break
-        except ActionRejected as exc:
-            reason, error = "rejected", str(exc)
-            break
-        except ExecutionSyncError as exc:
-            if exc.feedback is not None:
-                executed += int(exc.feedback["executed_actions"])
-                status = exc.feedback["episode_status"]
-                episode_ended = bool(
-                    exc.feedback["terminated"] or exc.feedback["truncated"]
-                )
-            uncertain = exc.execution_uncertain
-            reason, error = (
-                ("execution_unknown" if uncertain else "synchronization_lost"),
-                str(exc),
-            )
-            break
-        except Exception as exc:
-            # A timed-out mutation may have executed remotely. Do not retry
-            # it or claim that only the acknowledged actions took place.
-            reason = "execution_unknown"
-            error = str(exc)
-            uncertain = True
-            break
-        count = int(result["executed_actions"])
-        executed += count
-        status = result["episode_status"]
-        episode_ended = bool(result["terminated"] or result["truncated"])
-        if episode_ended:
-            break
-        if count != 1:
-            reason, error = "runtime_failure", "Native action was not executed"
-            break
-    completed = (
-        executed == len(updates) and error is None and reason != "runtime_failure"
-    )
-    if reason is None:
-        reason = (
-            "native_success"
-            if status.get("success") is True
-            else "budget_exhausted"
-            if status["step"] >= status["step_limit"]
-            else "episode_end"
-            if episode_ended
-            else "completed"
-        )
-    return {
-        "success": error is None and reason != "runtime_failure",
-        "completed": completed,
-        "requested_steps": len(updates),
-        "executed_steps": executed,
-        "requested_actions": len(updates),
-        "executed_actions": executed,
-        "stop_reason": reason,
-        "episode_status": public_robodojo_status(status),
-        "episode_ended": bool(
-            episode_ended
-            or status.get("success") is True
-            or status["step"] >= status["step_limit"]
-        ),
-        **({"error": error, "execution_uncertain": uncertain} if error else {}),
-        **(
-            {"code": "tool_cancelled", "interrupted": True}
-            if reason == "cancelled"
-            else {}
-        ),
-    }
 
 
 def _qmult(left, right):
@@ -214,20 +114,96 @@ class RoboDojoPrimitives:
     def _execute(self, updates: list[dict], *, policy_actions: bool = False) -> dict:
         if self._closed:
             raise RuntimeError("Execution was released")
-        step_fn = None
-        if policy_actions:
-
-            def _step_policy_action(action: object) -> dict:
-                _, _, _, info = self.env.step(action)
-                return {**info, "episode_status": info["status"]}
-
-            step_fn = _step_policy_action
-        return execute_robodojo_updates(
-            self.env,
-            updates,
-            check_cancelled=self._check_cancelled,
-            step_fn=step_fn,
+        executed = 0
+        status = self.env.get_status()
+        reason = None
+        error = None
+        uncertain = False
+        episode_ended = self.env.episode_ended
+        for update in updates:
+            if (
+                episode_ended
+                or status.get("success") is True
+                or status["step"] >= status["step_limit"]
+            ):
+                break
+            try:
+                self._check_cancelled()
+                if policy_actions:
+                    _, _, _, info = self.env.step(update)
+                    result = {**info, "episode_status": info["status"]}
+                else:
+                    result = self.env.step_joint_update(**update)
+            except ToolCancelled as exc:
+                reason, error = "cancelled", str(exc)
+                self.env.pause_execution()
+                break
+            except ActionRejected as exc:
+                reason, error = "rejected", str(exc)
+                break
+            except ExecutionSyncError as exc:
+                if exc.feedback is not None:
+                    executed += int(exc.feedback["executed_actions"])
+                    status = exc.feedback["episode_status"]
+                    episode_ended = (
+                        exc.feedback["terminated"] or exc.feedback["truncated"]
+                    )
+                uncertain = exc.execution_uncertain
+                reason, error = (
+                    ("execution_unknown" if uncertain else "synchronization_lost"),
+                    str(exc),
+                )
+                break
+            except Exception as exc:
+                # A timed-out mutation may have executed remotely. Do not retry
+                # it or claim that only the acknowledged actions took place.
+                reason = "execution_unknown"
+                error = str(exc)
+                uncertain = True
+                break
+            count = int(result["executed_actions"])
+            executed += count
+            status = result["episode_status"]
+            episode_ended = result["terminated"] or result["truncated"]
+            if episode_ended:
+                break
+            if count != 1:
+                reason, error = "runtime_failure", "Native action was not executed"
+                break
+        completed = (
+            executed == len(updates) and error is None and reason != "runtime_failure"
         )
+        if reason is None:
+            reason = (
+                "native_success"
+                if status.get("success") is True
+                else "budget_exhausted"
+                if status["step"] >= status["step_limit"]
+                else "episode_end"
+                if episode_ended
+                else "completed"
+            )
+        return {
+            "success": error is None and reason != "runtime_failure",
+            "completed": completed,
+            "requested_steps": len(updates),
+            "executed_steps": executed,
+            "requested_actions": len(updates),
+            "executed_actions": executed,
+            "stop_reason": reason,
+            "episode_status": public_robodojo_status(status),
+            "episode_ended": bool(
+                episode_ended
+                or status.get("success") is True
+                or status["step"] >= status["step_limit"]
+            ),
+            **({"error": error, "execution_uncertain": uncertain} if error else {}),
+            **(
+                {"code": "tool_cancelled", "interrupted": True}
+                if reason == "cancelled"
+                else {}
+            ),
+        }
 
     def _execute_policy(
         self,
@@ -400,61 +376,41 @@ class RoboDojoPrimitives:
         substeps: Annotated[int, Field(ge=0)] = 25,
     ) -> ToolResult:
         """Plan a world-metre xyz and wxyz orientation. Omitted orientation/opening is held. Use substeps=25 by default; choose only 1, 5, 10 or 25 using the motion guidance. Each executed waypoint consumes one native action step; completion does not guarantee arrival. Sampling can skip detours, and the native planner does not model every scene obstacle."""
+        from components.tools.move_to import planned_move_to
+
+        if arm not in ("left", "right"):
+            raise ValueError(f"arm must be 'left' or 'right', got {arm!r}")
         if type(substeps) is not int or substeps < 0:
             raise ValueError("substeps must be a nonnegative integer")
         if gripper is not None and (not np.isfinite(gripper) or not 0 <= gripper <= 1):
             raise ValueError("gripper must be finite and in [0,1]")
         if self._closed:
             raise RuntimeError("Execution was released")
-        from components.tools.move_to import MoveRequest, run_move_to
-        from robots.robodojo.tool_spec import ROBODOJO_MOVE_TO_SPEC
 
-        adapter = ROBODOJO_MOVE_TO_SPEC.bind_adapter(
-            env=self.env,
-            check_cancelled=self._check_cancelled,
-        )
-        outcome = run_move_to(
-            ROBODOJO_MOVE_TO_SPEC,
-            adapter,
-            MoveRequest(
-                xyz=xyz,
-                arm=arm,
-                quat_wxyz=quat,
-                gripper=gripper,
-                substeps=substeps,
-            ),
-        )
-        if outcome.status == "plan_failed":
+        def read_pose() -> np.ndarray:
+            return np.asarray(
+                self.env.get_motion_state()[f"{arm}_eef_pose"], dtype=np.float64
+            )
+
+        def execute_path(waypoints: np.ndarray) -> tuple[ToolResult, bool]:
+            data = self._execute(
+                [
+                    {"arm": arm, "arm_qpos": q.tolist(), "gripper": gripper}
+                    for q in waypoints
+                ]
+            )
             return ToolResult(
-                data={
-                    "success": False,
-                    "completed": False,
-                    "requested_steps": 0,
-                    "executed_steps": 0,
-                    "stop_reason": "plan_failed",
-                    "plan_status": outcome.diagnostics["plan_status"],
-                    "reached": outcome.reached,
-                    "move_status": outcome.status,
-                }
-            )
-        result = dict(outcome.diagnostics["execution"])
-        result.update(
-            plan_status=outcome.diagnostics["plan_status"],
-            waypoints=outcome.waypoints,
-            reached=outcome.reached,
-            move_status=outcome.status,
-        )
-        if outcome.final_xyz is not None and outcome.position_error_m is not None:
-            result.update(
-                final_eef_xyz=outcome.final_xyz,
-                final_dist_m=outcome.position_error_m,
-            )
-        elif "feedback_error" in outcome.diagnostics:
-            result["feedback_error"] = outcome.diagnostics["feedback_error"]
-        if outcome.orientation_error_rad is not None:
-            result["orientation_error_rad"] = outcome.orientation_error_rad
-        return ToolResult(
-            data=result, execution_uncertain=result.get("execution_uncertain") is True
+                data=data, execution_uncertain=data.get("execution_uncertain") is True
+            ), data["episode_ended"]
+
+        return planned_move_to(
+            xyz,
+            quat,
+            substeps=substeps,
+            read_pose=read_pose,
+            plan_path=lambda pose: self.env.plan_arm_path(arm, pose.tolist()),
+            execute_path=execute_path,
+            check_cancelled=self._check_cancelled,
         )
 
     @tool

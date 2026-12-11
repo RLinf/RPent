@@ -107,6 +107,15 @@ def test_move_to_holds_current_width_and_reaches_on_last_step(
         assert result["gripper_qpos"] == pytest.approx(opening, abs=0.002)
 
 
+def test_move_to_limits_world_displacement_before_base_frame_scaling(
+    tmp_path: Path,
+) -> None:
+    env = _FakeRoboCasaEnv(base_yaw=np.pi / 2)
+    prim = RoboCasaPrimitives(env, str(tmp_path), False, None)
+    prim.move_to([0.03, 0.04, 0.8], step_clip=0.01, max_steps=1)
+    np.testing.assert_allclose(env.eef_pos, [0.006, 0.008, 0.8])
+
+
 @pytest.mark.parametrize("gripper", [float("nan"), float("inf")])
 def test_invalid_move_to_gripper_sends_no_action(
     tmp_path: Path, gripper: float

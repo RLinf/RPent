@@ -132,6 +132,20 @@ def test_invalid_yaw_tolerance_fails_before_actions(yaw_tol):
     assert not env.actions
 
 
+@pytest.mark.parametrize("target_yaw", [np.nan, np.inf])
+def test_non_finite_yaw_target_fails_before_actions(target_yaw):
+    env = MotionEnv()
+    with pytest.raises(ValueError, match="target_yaw must be finite"):
+        primitives(env).move_to([0, 0, 0], target_yaw=target_yaw)
+    assert not env.actions
+
+
+def test_move_to_clips_each_cartesian_axis_before_scaling():
+    env = MotionEnv()
+    primitives(env).move_to([0.03, -0.04, 0.005], step_clip=0.01, max_steps=1)
+    np.testing.assert_allclose(env.actions[0][:3], [0.2, -0.2, 0.1])
+
+
 @pytest.mark.parametrize("gripper", [float("nan"), float("inf")])
 def test_non_finite_gripper_fails_before_actions(gripper):
     env = MotionEnv()

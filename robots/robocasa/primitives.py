@@ -158,12 +158,6 @@ class RoboCasaPrimitives:
         return self.env.eef_pos
 
     # ---- Phase 2: move_to ----
-    def _step_and_record(self, action: np.ndarray) -> None:
-        """Step the RoboCasa environment and capture a frame when recording."""
-        self.env.step(action)
-        if self._recording:
-            self.record_frame()
-
     @tool
     def move_to(
         self,
@@ -182,27 +176,36 @@ class RoboCasaPrimitives:
             max_steps: Step budget (default 200)
             tol: Position tolerance, m (default 0.012)
         """
-        from components.tools.move_to import MoveRequest, run_move_to
-        from robots.robocasa.tool_spec import ROBOCASA_MOVE_TO_SPEC
+        from components.tools.move_to.controller import positive_finite, servo_move_to
+        from components.tools.move_to.orientation import quat_to_rotmat, to_wxyz
 
         self._vla_desync = True
-        adapter = ROBOCASA_MOVE_TO_SPEC.bind_adapter(
-            env=self.env,
-            check_cancelled=self._check_cancelled,
-            step_env=self._step_and_record,
+        step_clip = positive_finite(step_clip, "step_clip_m")
+        target_q = float(self.env.gripper_qpos[0])
+
+        def step_towards(error: np.ndarray, _yaw_error: float | None) -> None:
+            if self._check_cancelled is not None:
+                self._check_cancelled()
+            distance = float(np.linalg.norm(error))
+            delta = error if distance <= step_clip else (error / distance) * step_clip
+            # PandaOmron OSC takes base-frame commands and travels about 0.015 m
+            # per unit action in one control step.
+            base_rot = quat_to_rotmat(to_wxyz(self.env.base_quat, "xyzw"))
+            arm = (base_rot.T @ delta) / 0.015
+            action = self._zero()
+            action[:3] = arm / max(1.0, float(np.max(np.abs(arm))))
+            action[6] = resolve_robocasa_gripper(self.env, gripper, target_q)
+            self.env.step(action)
+            if self._recording:
+                self.record_frame()
+
+        outcome = servo_move_to(
+            xyz,
+            read_position=lambda: self.env.eef_pos,
+            step_towards=step_towards,
+            max_steps=max_steps,
+            pos_tol=tol,
         )
-        outcome = run_move_to(
-            ROBOCASA_MOVE_TO_SPEC,
-            adapter,
-            MoveRequest(
-                xyz=xyz,
-                gripper=gripper,
-                pos_tol_m=tol,
-                step_clip_m=step_clip,
-                max_steps=max_steps,
-            ),
-        )
-        assert outcome.final_xyz is not None and outcome.position_error_m is not None
         return ToolResult(
             data={
                 "ok": outcome.reached,
@@ -211,7 +214,7 @@ class RoboCasaPrimitives:
                 "steps": outcome.steps_used,
                 "final_dist": outcome.position_error_m,
                 "eef": outcome.final_xyz,
-                "gripper_qpos": outcome.diagnostics["gripper_qpos"],
+                "gripper_qpos": round(float(self.env.gripper_qpos[0]), 4),
             }
         )
 

@@ -357,52 +357,77 @@ class LiberoPrimitives:
             yaw_step_clip: Per-step yaw clip, rad (default 0.10)
             yaw_tol: Positive finite yaw tolerance, rad (default 0.02)
         """
-        from components.tools.move_to import MoveRequest, run_move_to
-        from robots.libero.tool_spec import LIBERO_MOVE_TO_SPEC
-
-        adapter = LIBERO_MOVE_TO_SPEC.bind_adapter(
-            env=self.env,
-            check_cancelled=self._check_cancelled,
-            get_position=lambda: self._last_obs_eef_pos,
-            step_env=self._step_env,
+        from components.tools.move_to.controller import positive_finite, servo_move_to
+        from components.tools.move_to.orientation import (
+            to_wxyz,
+            wrap_angle_rad,
+            yaw_from_quat_wxyz,
         )
-        outcome = run_move_to(
-            LIBERO_MOVE_TO_SPEC,
-            adapter,
-            MoveRequest(
-                xyz=_normalize_xyz(xyz),
-                target_yaw=target_yaw,
-                gripper=gripper,
-                pos_tol_m=tol,
-                rot_tol_rad=yaw_tol,
-                step_clip_m=step_clip,
-                yaw_step_clip_rad=yaw_step_clip,
-                action_scale=action_scale,
-                max_steps=max_steps,
-            ),
+
+        target = _normalize_xyz(xyz)
+        step_clip = positive_finite(step_clip, "step_clip_m")
+        action_scale = positive_finite(action_scale, "action_scale")
+        yaw_step_clip = positive_finite(yaw_step_clip, "yaw_step_clip_rad")
+
+        if target_yaw is None:
+            read_yaw_error = None
+        else:
+            target_angle = float(target_yaw)
+            if not np.isfinite(target_angle):
+                raise ValueError(f"target_yaw must be finite, got {target_yaw!r}")
+
+            def read_yaw_error() -> float | None:
+                quat = self.env.raw_obs()["robot0_eef_quat"]
+                yaw = yaw_from_quat_wxyz(to_wxyz(quat, "xyzw"))
+                return None if yaw is None else wrap_angle_rad(target_angle - yaw)
+
+        def step_towards(error: np.ndarray, yaw_error: float | None) -> None:
+            action = np.zeros(7, dtype=np.float32)
+            delta = np.clip(error, -step_clip, step_clip)
+            action[:3] = np.clip(delta / action_scale, -1.0, 1.0)
+            if yaw_error is not None:
+                dyaw = np.clip(yaw_error, -yaw_step_clip, yaw_step_clip)
+                action[5] = np.clip(dyaw / 0.10, -1.0, 1.0)
+            grip = -1.0 if gripper is None else float(gripper)
+            if not np.isfinite(grip):
+                raise ValueError(f"gripper must be finite, got {gripper!r}")
+            action[6] = grip
+            self._step_env(action)
+
+        outcome = servo_move_to(
+            target,
+            read_position=lambda: self._last_obs_eef_pos,
+            step_towards=step_towards,
+            max_steps=max_steps,
+            pos_tol=tol,
+            is_done=lambda: self.env.terminated or self.env.truncated,
+            read_yaw_error=read_yaw_error,
+            yaw_tol=yaw_tol,
         )
         if outcome.status == "degenerate_orientation":
             return ToolResult(
                 data={
-                    "error": outcome.error,
+                    "error": (
+                        "Cannot control yaw: EEF local X axis is nearly vertical "
+                        "(horizontal projection < 1e-6). Reorient the EEF before retrying."
+                    ),
                     "name": "move_to",
                     "reached": outcome.reached,
                     "move_status": outcome.status,
                 }
             )
 
-        assert outcome.final_xyz is not None and outcome.position_error_m is not None
         data: dict[str, Any] = {
             "name": "move_to",
             "reached": outcome.reached,
             "move_status": outcome.status,
-            "target_xyz": outcome.target_xyz,
-            "final_eef_pos": [round(float(x), 4) for x in outcome.final_xyz],
-            "final_dist_m": round(float(outcome.position_error_m), 4),
+            "target_xyz": target,
+            "final_eef_pos": [round(x, 4) for x in outcome.final_xyz],
+            "final_dist_m": round(outcome.position_error_m, 4),
             "steps_used": outcome.steps_used,
             "max_steps": max_steps,
-            "terminated": outcome.diagnostics["terminated"],
-            "truncated": outcome.diagnostics["truncated"],
+            "terminated": self.env.terminated,
+            "truncated": self.env.truncated,
         }
         if outcome.yaw_error_rad is not None:
             data["final_yaw_error_rad"] = round(float(outcome.yaw_error_rad), 4)

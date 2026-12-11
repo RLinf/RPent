@@ -20,14 +20,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from components.tools.move_to import (
-    ExecutionFeedback,
-    MoveRequest,
-    MoveToSpec,
-    PlanResult,
-    Pose,
-    run_move_to,
-)
+from components.tools.move_to import planned_move_to, servo_move_to
 from components.tools.move_to.orientation import (
     quat_angle_rad,
     quat_to_rotmat,
@@ -35,125 +28,8 @@ from components.tools.move_to.orientation import (
     wrap_angle_rad,
     yaw_from_quat_wxyz,
 )
-
-
-class _FakeServoAdapter:
-    def __init__(self, *, yaw: float = 0.0, done_after: int | None = None) -> None:
-        self.xyz = np.zeros(3, dtype=np.float64)
-        self.yaw = yaw
-        self.done_after = done_after
-        self.steps = 0
-        self.prepare_calls = 0
-        self.orientation_reads = 0
-        self.step_dxyzs: list[np.ndarray] = []
-
-    def prepare(self, *, gripper: float | str | None) -> None:
-        del gripper
-        self.prepare_calls += 1
-
-    def get_position(self) -> np.ndarray:
-        return self.xyz.copy()
-
-    def get_orientation(self) -> np.ndarray:
-        self.orientation_reads += 1
-        return (
-            Rotation.from_euler("z", self.yaw) * Rotation.from_euler("x", np.pi)
-        ).as_quat()
-
-    def is_done(self) -> bool:
-        return self.done_after is not None and self.steps >= self.done_after
-
-    def step_towards(
-        self,
-        step_dxyz: np.ndarray,
-        *,
-        step_dyaw: float | None,
-        action_scale: float,
-        yaw_action_scale: float,
-        gripper: float | str | None,
-    ) -> None:
-        del gripper
-        self.steps += 1
-        self.step_dxyzs.append(step_dxyz.copy())
-        self.xyz += np.clip(step_dxyz / action_scale, -1.0, 1.0) * action_scale
-        if step_dyaw is not None:
-            self.yaw += (
-                float(np.clip(step_dyaw / yaw_action_scale, -1.0, 1.0))
-                * yaw_action_scale
-            )
-
-    def check_cancelled(self) -> None:
-        pass
-
-    def diagnostics(self) -> dict[str, bool]:
-        return {"done": self.is_done()}
-
-
-class _FakePlannedAdapter:
-    def __init__(
-        self,
-        *,
-        final_pose: Pose | None = None,
-        plan_status: str = "Success",
-        end_after: int | None = None,
-        fail_feedback: bool = False,
-        cancelled: bool = False,
-    ) -> None:
-        self.pose = Pose(
-            xyz=np.array([0.0, 0.0, 0.5]),
-            quat_wxyz=np.array([1.0, 0.0, 0.0, 0.0]),
-        )
-        self.final_pose = final_pose
-        self.plan_status = plan_status
-        self.end_after = end_after
-        self.fail_feedback = fail_feedback
-        self.cancelled = cancelled
-        self._executed = False
-        self.cancel_checks = 0
-        self.planned_targets: list[tuple[str, np.ndarray]] = []
-        self.executed_waypoints: list[np.ndarray] = []
-
-    def get_pose(self, arm: str) -> Pose:
-        del arm
-        if self.fail_feedback and self._executed:
-            raise ConnectionError("feedback read lost")
-        return self.pose
-
-    def plan_path(self, arm: str, target_pose_wxyz: np.ndarray) -> PlanResult:
-        self.planned_targets.append((arm, target_pose_wxyz.copy()))
-        if self.plan_status != "Success":
-            return PlanResult(status=self.plan_status, path=None, reason="unreachable")
-        path = np.linspace(0.0, 1.0, 20)[:, None] * np.ones((1, 6))
-        return PlanResult(status="Success", path=path)
-
-    def execute_path(
-        self,
-        arm: str,
-        waypoints: np.ndarray,
-        *,
-        gripper: float | str | None,
-    ) -> ExecutionFeedback:
-        del arm, gripper
-        self._executed = True
-        self.executed_waypoints.append(waypoints.copy())
-        target = self.planned_targets[-1][1]
-        self.pose = self.final_pose or Pose(
-            xyz=target[:3].copy(), quat_wxyz=target[3:].copy()
-        )
-        executed = (
-            min(len(waypoints), self.end_after)
-            if self.end_after is not None
-            else len(waypoints)
-        )
-        return ExecutionFeedback(
-            requested_steps=len(waypoints),
-            executed_steps=executed,
-            episode_ended=self.end_after is not None,
-            cancelled=self.cancelled,
-        )
-
-    def check_cancelled(self) -> None:
-        self.cancel_checks += 1
+from rpent.tools import ToolResult
+from rpent.tools.toolkit import ToolCancelled
 
 
 def test_orientation_math_matches_scipy_and_flags_singularity() -> None:
@@ -179,155 +55,166 @@ def test_orientation_math_matches_scipy_and_flags_singularity() -> None:
     )
 
 
-def test_servo_converges_and_reports_unfinished_outcomes() -> None:
-    spec = MoveToSpec(mode="servo", quat_order="xyzw", orientation_mode="yaw")
+def test_servo_passes_measured_errors_and_grades_the_last_step() -> None:
+    target = np.array([0.3, 0.4, 0.0])
+    position = np.zeros(3)
+    yaw_error = 0.2
+    steps = []
 
-    pos_only = _FakeServoAdapter()
-    ok = run_move_to(spec, pos_only, MoveRequest(xyz=[0.05, 0.0, 0.0]))
-    assert ok.reached is True and ok.status == "reached"
-    assert ok.yaw_error_rad is None and pos_only.orientation_reads == 0
+    def step_towards(error: np.ndarray, dyaw: float | None) -> None:
+        nonlocal yaw_error
+        steps.append((error, dyaw))
+        position[:] += error
+        yaw_error -= 0.1
 
-    yaw_ok = run_move_to(
-        spec,
-        _FakeServoAdapter(yaw=np.pi - 0.03),
-        MoveRequest(xyz=[0.0, 0.0, 0.0], target_yaw=-np.pi + 0.03),
+    result = servo_move_to(
+        target,
+        read_position=lambda: position,
+        step_towards=step_towards,
+        max_steps=2,
+        pos_tol=0.01,
+        read_yaw_error=lambda: yaw_error,
+        yaw_tol=0.01,
     )
-    assert yaw_ok.reached is True and yaw_ok.steps_used == 1
+    assert result.reached and result.steps_used == len(steps) == 2
+    np.testing.assert_allclose([error for error, _ in steps], [target, np.zeros(3)])
+    np.testing.assert_allclose([dyaw for _, dyaw in steps], [0.2, 0.1])
+    np.testing.assert_allclose(result.final_xyz, target)
+    assert result.position_error_m == result.yaw_error_rad == 0.0
 
-    budget = run_move_to(
-        spec, _FakeServoAdapter(), MoveRequest(xyz=[0.2, 0.0, 0.0], max_steps=2)
+
+@pytest.mark.parametrize(
+    ("budget", "terminal_after", "status", "expected_steps"),
+    [
+        (0, None, "not_reached", 0),
+        (2, None, "not_reached", 2),
+        (3, 0, "episode_ended", 0),
+        (3, 1, "episode_ended", 1),
+    ],
+)
+def test_position_servo_stops_at_budget_or_episode_end(
+    budget: int, terminal_after: int | None, status: str, expected_steps: int
+) -> None:
+    steps = []
+    result = servo_move_to(
+        [0.2, 0, 0],
+        read_position=lambda: np.zeros(3),
+        step_towards=lambda error, dyaw: steps.append(dyaw),
+        max_steps=budget,
+        pos_tol=0.01,
+        is_done=lambda: len(steps) == terminal_after,
     )
-    assert budget.reached is False and budget.status == "not_reached"
+    assert not result.reached and result.status == status
+    assert result.steps_used == expected_steps and steps == [None] * expected_steps
+    assert result.yaw_error_rad is None
 
-    ended = run_move_to(
-        spec, _FakeServoAdapter(done_after=1), MoveRequest(xyz=[0.2, 0.0, 0.0])
+
+@pytest.mark.parametrize("use_current", [True, False])
+def test_planned_hooks_hold_or_normalize_orientation_and_sample_path(use_current):
+    events = []
+    path = np.arange(24).reshape(4, 6)
+    expected_quat = [1, 0, 0, 0] if use_current else [0, 0, 0, 1]
+
+    def read_pose():
+        events.append("read")
+        return np.array([0, 0, 0, 2, 0, 0, 0])
+
+    def plan(pose):
+        events.append("plan")
+        np.testing.assert_array_equal(pose, [1, 2, 3, *expected_quat])
+        return {"status": "Success", "position": path}
+
+    def execute(sampled):
+        events.append("execute")
+        np.testing.assert_array_equal(sampled, path[-1:])
+        return ToolResult(data={"completed": True}), False
+
+    result = planned_move_to(
+        [1, 2, 3],
+        None if use_current else [0, 0, 0, 3],
+        substeps=1,
+        read_pose=read_pose,
+        plan_path=plan,
+        execute_path=execute,
+        check_cancelled=lambda: events.append("check"),
     )
-    assert ended.reached is False and ended.status == "episode_ended"
+    assert result.data["move_status"] == "not_reached"
+    assert events == ["check"] + (["read"] if use_current else []) + [
+        "plan",
+        "check",
+        "execute",
+        "check",
+        "read",
+    ]
 
-    already_done = _FakeServoAdapter(done_after=0)
-    pre_ended = run_move_to(spec, already_done, MoveRequest(xyz=[0.2, 0.0, 0.0]))
-    assert pre_ended.reached is False and pre_ended.status == "episode_ended"
-    assert pre_ended.steps_used == 0
-    assert already_done.steps == 0 and already_done.prepare_calls == 0
 
-    l2_adapter = _FakeServoAdapter()
-    run_move_to(
-        MoveToSpec(mode="servo", step_norm="l2", step_clip_m=0.02),
-        l2_adapter,
-        MoveRequest(xyz=[0.3, 0.4, 0.0], max_steps=1),
+@pytest.mark.parametrize(
+    "plan", [{"status": "Failed", "position": [[1, 2]]}, {"status": "Success"}]
+)
+def test_failed_or_empty_plan_skips_execution(plan):
+    data = planned_move_to(
+        [0, 0, 0],
+        [1, 0, 0, 0],
+        substeps=1,
+        read_pose=pytest.fail,
+        plan_path=lambda pose: plan,
+        execute_path=pytest.fail,
+        check_cancelled=lambda: None,
+    ).data
+    assert data["move_status"] == "plan_failed" and data["executed_steps"] == 0
+    assert data["plan_status"] == plan["status"]
+
+
+@pytest.mark.parametrize(
+    "completed,ended,angle,expected",
+    [
+        (True, True, 0.09, "reached"),
+        (True, False, 0.11, "not_reached"),
+        (False, True, 0.0, "episode_ended"),
+        (False, False, 0.0, "not_reached"),
+    ],
+)
+def test_planned_arrival(completed, ended, angle, expected):
+    pose = np.array([0.02, 0, 0, np.cos(angle / 2), 0, 0, np.sin(angle / 2)])
+    receipt = ToolResult(data={"completed": completed})
+    result = planned_move_to(
+        [0, 0, 0],
+        [1, 0, 0, 0],
+        substeps=1,
+        read_pose=lambda: pose,
+        plan_path=lambda target: {"status": "Success", "position": [[1]]},
+        execute_path=lambda path: (receipt, ended),
+        check_cancelled=lambda: None,
     )
-    assert float(np.linalg.norm(l2_adapter.step_dxyzs[0])) == pytest.approx(
-        0.02, abs=1e-9
+    assert result is receipt
+    assert result.data["move_status"] == expected and result.data["reached"] == (
+        expected == "reached"
     )
-
-    with pytest.raises(ValueError, match="target_yaw is not supported"):
-        run_move_to(
-            MoveToSpec(mode="servo", orientation_mode="none"),
-            _FakeServoAdapter(),
-            MoveRequest(xyz=[0.0, 0.0, 0.0], target_yaw=0.2),
-        )
-    with pytest.raises(ValueError, match="quat_wxyz is not supported"):
-        run_move_to(
-            spec,
-            _FakeServoAdapter(),
-            MoveRequest(xyz=[0.0, 0.0, 0.0], quat_wxyz=[1.0, 0.0, 0.0, 0.0]),
-        )
-    for bad_yaw in (float("nan"), float("inf")):
-        with pytest.raises(ValueError, match="target_yaw must be finite"):
-            run_move_to(
-                spec,
-                _FakeServoAdapter(),
-                MoveRequest(xyz=[0.0, 0.0, 0.0], target_yaw=bad_yaw),
-            )
-    for field_name, kwargs in (
-        ("arm", {"arm": "left"}),
-        ("substeps", {"substeps": 5}),
-    ):
-        with pytest.raises(ValueError, match=f"{field_name} is not supported"):
-            run_move_to(
-                spec, _FakeServoAdapter(), MoveRequest(xyz=[0.0, 0.0, 0.0], **kwargs)
-            )
-    with pytest.raises(ValueError, match="quat_wxyz is not supported"):
-        run_move_to(
-            MoveToSpec(mode="servo", orientation_mode="quat"),
-            _FakeServoAdapter(),
-            MoveRequest(xyz=[0.0, 0.0, 0.0], quat_wxyz=[1.0, 0.0, 0.0, 0.0]),
-        )
+    assert result.data["final_eef_xyz"] == [0.02, 0, 0]
+    assert result.data["final_dist_m"] == 0.02 and result.data[
+        "orientation_error_rad"
+    ] == pytest.approx(angle)
 
 
-def test_planned_executes_downsampled_path_and_handles_failures() -> None:
-    spec = MoveToSpec(
-        mode="planned",
-        arms=("left", "right"),
-        orientation_mode="quat",
-        pos_tol_m=0.02,
-        rot_tol_rad=0.1,
-    )
+def test_cancellation_during_planning_prevents_execution():
+    planned = False
 
-    adapter = _FakePlannedAdapter()
-    ok = run_move_to(
-        spec, adapter, MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", substeps=5)
-    )
-    assert ok.reached is True and ok.status == "reached" and ok.waypoints == 5
-    assert adapter.cancel_checks == 3
-    np.testing.assert_allclose(adapter.planned_targets[0][1][3:], [1.0, 0.0, 0.0, 0.0])
+    def plan(pose):
+        nonlocal planned
+        planned = True
+        return {"status": "Success", "position": [[1]]}
 
-    drifted = Pose(
-        xyz=np.array([0.2, -0.1, 0.65]), quat_wxyz=np.array([1.0, 0.0, 0.0, 0.0])
-    )
-    missed = run_move_to(
-        spec,
-        _FakePlannedAdapter(final_pose=drifted),
-        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="right", substeps=4),
-    )
-    assert missed.status == "not_reached" and missed.steps_used == 4
+    def cancel():
+        if planned:
+            raise ToolCancelled("cancelled while planning")
 
-    ended = run_move_to(
-        spec,
-        _FakePlannedAdapter(final_pose=drifted, end_after=2),
-        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="right", substeps=4),
-    )
-    assert ended.status == "episode_ended" and ended.steps_used == 2
-
-    no_fb = run_move_to(
-        spec,
-        _FakePlannedAdapter(fail_feedback=True),
-        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", substeps=3),
-    )
-    assert no_fb.reached is False and no_fb.steps_used == 3
-    assert no_fb.diagnostics["feedback_error"] == "feedback read lost"
-
-    plan_fail_adapter = _FakePlannedAdapter(plan_status="Failed")
-    plan_failed = run_move_to(
-        spec, plan_fail_adapter, MoveRequest(xyz=[5.0, 5.0, 5.0], arm="left")
-    )
-    assert plan_failed.status == "plan_failed" and plan_failed.final_xyz is None
-    assert plan_fail_adapter.executed_waypoints == []
-
-    cancelled_adapter = _FakePlannedAdapter(cancelled=True)
-    cancelled_out = run_move_to(
-        spec,
-        cancelled_adapter,
-        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", substeps=3),
-    )
-    assert cancelled_out.reached is False and cancelled_out.status == "not_reached"
-    assert cancelled_adapter.cancel_checks == 2
-
-    for field_name, kwargs in (
-        ("max_steps", {"max_steps": 10}),
-        ("step_clip_m", {"step_clip_m": 0.02}),
-        ("yaw_step_clip_rad", {"yaw_step_clip_rad": 0.1}),
-        ("action_scale", {"action_scale": 0.05}),
-    ):
-        with pytest.raises(ValueError, match=f"{field_name} is not supported"):
-            run_move_to(
-                spec,
-                _FakePlannedAdapter(),
-                MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", **kwargs),
-            )
-    with pytest.raises(ValueError, match="target_yaw is not supported"):
-        run_move_to(
-            MoveToSpec(mode="planned", arms=("left", "right"), orientation_mode="yaw"),
-            _FakePlannedAdapter(),
-            MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", target_yaw=0.2),
+    with pytest.raises(ToolCancelled, match="while planning"):
+        planned_move_to(
+            [0, 0, 0],
+            [1, 0, 0, 0],
+            substeps=0,
+            read_pose=pytest.fail,
+            plan_path=plan,
+            execute_path=pytest.fail,
+            check_cancelled=cancel,
         )

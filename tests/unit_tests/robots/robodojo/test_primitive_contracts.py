@@ -315,6 +315,22 @@ def test_planning_failure_does_not_execute_or_change_orientation(motion):
     assert result["reached"] is False and result["move_status"] == "plan_failed"
 
 
+def test_move_to_keeps_execution_receipt_when_final_pose_is_unavailable(motion):
+    env, primitive = motion
+
+    def unavailable():
+        raise ConnectionError("pose unavailable")
+
+    env.get_motion_state = unavailable
+    result = primitive.move_to(
+        arm="left", xyz=env.pose[:3], quat=env.pose[3:], substeps=2
+    ).data
+    assert result["completed"] and result["executed_steps"] == len(env.updates) == 2
+    assert not result["reached"] and result["move_status"] == "not_reached"
+    assert result["feedback_error"] == "pose unavailable"
+    assert "final_eef_xyz" not in result and "final_dist_m" not in result
+
+
 def test_rotation_is_world_z_not_local_axis(motion):
     env, primitive = motion
     env.pose[3:] = [np.sqrt(0.5), np.sqrt(0.5), 0, 0]

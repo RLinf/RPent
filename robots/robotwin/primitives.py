@@ -388,66 +388,51 @@ class RoboTwinPrimitives:
         substeps: Annotated[int, Field(ge=0, json_schema_extra={"default": 25})] = 25,
     ) -> ToolResult:
         """Plan and move one arm to a world-frame xyz and wxyz orientation. The native planner returns qpos waypoints executed with fresh state."""
-        from components.tools.move_to import MoveRequest, run_move_to
-        from robots.robotwin.tool_spec import ROBOTWIN_MOVE_TO_SPEC
+        from components.tools.move_to import planned_move_to
 
-        def _on_step(obs: Any, info: dict[str, Any]) -> None:
+        if arm not in ("left", "right"):
+            raise ValueError(f"arm must be 'left' or 'right', got {arm!r}")
+
+        def read_pose() -> np.ndarray:
+            return np.asarray(
+                self.env.last_info["robot_state"][f"{arm}_eef_pose"], dtype=np.float64
+            )
+
+        def on_step(obs: Any, info: dict[str, Any]) -> None:
             self._record_qpos_step(obs, info)
             self.native_actions += int(info.get("executed_actions", 0))
 
-        adapter = ROBOTWIN_MOVE_TO_SPEC.bind_adapter(
-            env=self.env,
-            check_cancelled=self._check_cancelled,
-            on_step=_on_step,
-        )
-        outcome = run_move_to(
-            ROBOTWIN_MOVE_TO_SPEC,
-            adapter,
-            MoveRequest(
-                xyz=xyz,
-                arm=arm,
-                quat_wxyz=quat,
-                gripper=gripper,
-                substeps=substeps,
-            ),
-        )
-        if outcome.status == "plan_failed":
-            return ToolResult(
-                data={
-                    "completed": False,
-                    "requested_steps": 0,
-                    "executed_steps": 0,
-                    "stop_reason": "plan_failed",
-                    "success": False,
-                    "reached": outcome.reached,
-                    "move_status": outcome.status,
-                    "plan_status": outcome.diagnostics["plan_status"],
-                    "hint": "target may be unreachable or in collision",
-                }
+        def execute_path(waypoints: np.ndarray) -> tuple[ToolResult, bool]:
+            execution = step_qpos_updates(
+                self.env,
+                [{"arm": arm, "arm_qpos": q, "gripper": gripper} for q in waypoints],
+                check_cancelled=self._check_cancelled,
+                on_step=on_step,
             )
-        execution = outcome.diagnostics["execution"]
-        executed = outcome.steps_used
-        status = execution["episode_status"]
-        data: dict[str, Any] = {
-            **execution,
-            **self._completion(
-                requested=int(execution["requested_actions"]),
-                executed=executed,
-                status=status,
-            ),
-            "success": True,
-            "reached": outcome.reached,
-            "move_status": outcome.status,
-            "plan_status": outcome.diagnostics["plan_status"],
-            "waypoints": outcome.waypoints,
-            "final_eef_xyz": outcome.final_xyz,
-            "final_dist_m": outcome.position_error_m,
-        }
-        if outcome.orientation_error_rad is not None:
-            data["orientation_error_rad"] = outcome.orientation_error_rad
-        if "feedback_error" in outcome.diagnostics:
-            data["feedback_error"] = outcome.diagnostics["feedback_error"]
-        return ToolResult(data=data)
+            execution.update(
+                self._completion(
+                    requested=len(waypoints),
+                    executed=execution["executed_actions"],
+                    status=execution["episode_status"],
+                ),
+                success=True,
+            )
+            return ToolResult(data=execution), self.env.terminated or self.env.truncated
+
+        result = planned_move_to(
+            xyz,
+            quat,
+            substeps=substeps,
+            read_pose=read_pose,
+            plan_path=lambda pose: self.env.plan_arm_path(arm, pose),
+            execute_path=execute_path,
+            check_cancelled=self._check_cancelled,
+        )
+        if result.data["move_status"] == "plan_failed":
+            result.data["hint"] = "target may be unreachable or in collision"
+        if "feedback_error" in result.data:
+            result.data.update(final_eef_xyz=None, final_dist_m=None)
+        return result
 
     @tool
     def rotate_wrist(
