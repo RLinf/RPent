@@ -463,26 +463,20 @@ class LentoLiberoToolkit(Toolkit):
         env = self._primitives.env
         return bool(env.terminated or env.truncated)
 
+    def _state_task_success(self) -> bool:
+        # Derive model-visible task_success purely from whether the episode
+        # terminated without truncation rather than reading the success oracle.
+        env = self._primitives.env
+        return bool(env.terminated and not env.truncated)
+
     def solved(self) -> bool:
         return self._solved or self._check_native_success()
 
-    def _snapshot_state(
-        self,
-        *,
-        check_native_success: bool = True,
-        native_success: bool | None = None,
-    ) -> dict[str, Any]:
+    def _snapshot_state(self) -> dict[str, Any]:
         with self._state_lock:
             obs = self._observations.get()
             refs = self._refs.capture(obs)
-            if native_success is not None:
-                task_success = bool(native_success)
-            elif (
-                check_native_success and self._stop_reason != "execution_state_unknown"
-            ):
-                task_success = self._check_native_success()
-            else:
-                task_success = self._solved
+            task_success = self._state_task_success()
             env_terminal = self._environment_terminal()
             map_view: dict[str, Any] | None = None
             if self._semantic_map is not None:
@@ -570,12 +564,11 @@ class LentoLiberoToolkit(Toolkit):
     def _safe_snapshot_state(
         self,
         *,
-        check_native_success: bool = False,
         fallback_observation_id: str | None = None,
     ) -> dict[str, Any]:
         """Snapshot state without letting cache/env errors mask an infrastructure receipt."""
         try:
-            return self._snapshot_state(check_native_success=check_native_success)
+            return self._snapshot_state()
         except Exception as exc:
             logger.warning("fallback state snapshot failed: %s", exc)
             return {
@@ -588,7 +581,7 @@ class LentoLiberoToolkit(Toolkit):
                 "semantic_map": None,
                 "measurements": deepcopy(self._grounding.measurements),
                 "actions_executed": self._actions_executed,
-                "task_success": self._solved,
+                "task_success": False,
                 "observation_refs": [],
                 "environment_terminal": False,
             }
@@ -619,7 +612,6 @@ class LentoLiberoToolkit(Toolkit):
             data={
                 "result": result,
                 "state": self._safe_snapshot_state(
-                    check_native_success=False,
                     fallback_observation_id=observation_id,
                 ),
                 **terminal,
@@ -680,10 +672,7 @@ class LentoLiberoToolkit(Toolkit):
                 if (is_infra or self._stop_reason == "execution_state_unknown")
                 else self._check_native_success()
             )
-            state = self._snapshot_state(
-                check_native_success=False,
-                native_success=native_success,
-            )
+            state = self._snapshot_state()
             terminal = self._post_motion_terminal(
                 result,
                 native_success=native_success,
@@ -705,7 +694,6 @@ class LentoLiberoToolkit(Toolkit):
                 summary=result["error"],
             )
             state = self._safe_snapshot_state(
-                check_native_success=False,
                 fallback_observation_id=result.get("observation_id")
                 or fallback_observation_id,
             )
@@ -742,14 +730,10 @@ class LentoLiberoToolkit(Toolkit):
         try:
             state = (
                 self._safe_snapshot_state(
-                    check_native_success=False,
                     fallback_observation_id=obs_id,
                 )
                 if is_unknown
-                else self._snapshot_state(
-                    check_native_success=False,
-                    native_success=native_success,
-                )
+                else self._snapshot_state()
             )
         except ToolCancelled:
             raise
@@ -1931,10 +1915,7 @@ class LentoLiberoToolkit(Toolkit):
             }
             self._actions_executed += 1
             try:
-                state = self._snapshot_state(
-                    check_native_success=False,
-                    native_success=native_success,
-                )
+                state = self._snapshot_state()
             except ToolCancelled:
                 raise
             except Exception as exc:
