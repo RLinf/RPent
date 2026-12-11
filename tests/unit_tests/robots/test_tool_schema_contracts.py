@@ -82,6 +82,23 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             ),
             "input_schema": {"properties": {}, "type": "object"},
         }
+    if group == "yam":
+        expected["segment"] = {
+            "name": "segment",
+            "description": (
+                "Segment the right wrist image at a recorded step by text or [row, col].\n"
+                "Return the concrete step, selected point, inclusive xyxy bounds and mask overlay."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "step": {"type": "integer"},
+                    "prompt": {"type": ["string", "null"]},
+                    "point": {"type": ["array", "null"], "items": {"type": "integer"}},
+                },
+                "required": ["step"],
+            },
+        }
     if group == "libero":
         # The yaw fix deliberately extends the native declaration while all
         # other pre-refactor contracts remain unchanged.
