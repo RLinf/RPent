@@ -67,6 +67,14 @@ class _FakeRoboCasaEnv:
         return {}, 0.0, False, {}
 
 
+def test_prefix_replay_rejects_foreign_action_format():
+    env = _FakeRoboCasaEnv()
+    replay = get_robot_spec("robocasa").replay
+    with pytest.raises(ValueError, match="libero.action"):
+        replay.replay_actions(env, [{"format": "libero.action", "data": [0] * 12}])
+    assert not env.actions
+
+
 def test_replay_move_to_keeps_the_prefix_and_uses_native_defaults(
     monkeypatch, tmp_path
 ):

@@ -14,12 +14,15 @@
 
 """Observable position/yaw control contracts without a simulator."""
 
+from argparse import Namespace
+
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
+from components.tools.move_to.eval_spec import get_eval_spec
 from robots.libero.tools import LiberoPrimitives
-from rpent.evaluation import EvalRuntime
+from rpent.evaluation import EvalCase, EvalRuntime
 from rpent.robots import get_robot_spec
 
 
@@ -69,6 +72,23 @@ def test_replay_move_to_starts_from_latest_observation():
     assert receipt.data["reached"] and receipt.data["steps_used"] == 1
     np.testing.assert_allclose(env.actions[-1][:3], 0, atol=1e-7)
     assert env.actions[-1][5] > 0
+
+
+def test_replay_evaluator_reports_absolute_yaw_error_only_for_yaw_targets():
+    evaluator = get_eval_spec().create_evaluator(get_robot_spec("libero"), Namespace())
+    args = {"xyz": [0, 0, 0], "target_yaw": -0.8, "max_steps": 1}
+    result = evaluator.evaluate_case(
+        EvalCase("yaw", args), EvalRuntime(env=MotionEnv())
+    )
+    signed_error = result.details["final_yaw_error_rad"]
+    assert signed_error < 0
+    assert result.metrics["yaw_error_rad"] == pytest.approx(-signed_error)
+
+    position_only = evaluator.evaluate_case(
+        EvalCase("position", {"xyz": [0, 0, 0]}), EvalRuntime(env=MotionEnv())
+    )
+    assert "final_yaw_error_rad" not in position_only.details
+    assert "yaw_error_rad" not in position_only.metrics
 
 
 @pytest.mark.parametrize("target_xyz", [[0, 0, 0], [0.05, 0, 0]])

@@ -286,6 +286,67 @@ def test_export_and_load_replay_bundle_contracts(tmp_path: Path) -> None:
         load_replay_bundle(bad_bundle)
 
 
+@pytest.fixture
+def replay_bundle_data():
+    return {
+        "schema_version": 1,
+        "tool_name": "demo",
+        "robot": "libero",
+        "episodes": {"ep": {"actions": [{"format": "libero.action", "data": [0] * 7}]}},
+        "cases": [{"case_id": "c1", "episode_id": "ep", "prefix_len": 1}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("schema_version", 2, "schema_version"),
+        ("schema_version", True, "schema_version"),
+        ("tool_name", "", "valid tool_name"),
+        ("tool_name", "other", "tool_name must be 'demo'"),
+        ("robot", None, "valid robot"),
+        ("episodes", [], "'episodes' must be a JSON object"),
+        ("cases", {}, "'cases' must be a JSON array"),
+        ("cases", [None], "case must be a JSON object"),
+    ],
+)
+def test_load_bundle_rejects_invalid_bundle_fields(
+    tmp_path, replay_bundle_data, field, value, message
+):
+    path = tmp_path / "cases.json"
+    replay_bundle_data[field] = value
+    path.write_text(json.dumps(replay_bundle_data))
+    with pytest.raises(ValueError, match=message):
+        load_replay_bundle(path, expected_tool="demo")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("case_id", "", "valid case_id"),
+        ("episode_id", "missing", "c1.*missing episode 'missing'"),
+        ("episode_id", None, "c1.*without an episode_id"),
+        ("prefix_start", False, "c1.*prefix_start.*integer"),
+        ("prefix_len", True, "c1.*prefix_len.*integer"),
+        ("prefix_len", 0.5, "c1.*prefix_len.*integer"),
+        ("prefix_start", -1, "c1.*prefix_start.*non-negative"),
+        ("prefix_len", -1, "c1.*prefix_len.*non-negative"),
+        ("tool_args", [], "c1.*'tool_args'.*JSON object"),
+        ("expected", [], "c1.*'expected'.*JSON object"),
+        ("source", [], "c1.*'source'.*JSON object"),
+        ("tags", [], "c1.*'tags'.*JSON object"),
+    ],
+)
+def test_load_bundle_rejects_invalid_case_fields(
+    tmp_path, replay_bundle_data, field, value, message
+):
+    path = tmp_path / "cases.json"
+    replay_bundle_data["cases"][0][field] = value
+    path.write_text(json.dumps(replay_bundle_data))
+    with pytest.raises(ValueError, match=message):
+        load_replay_bundle(path)
+
+
 def test_run_cases_distinguishes_case_exception_from_infrastructure_error() -> None:
     def evaluate(case: EvalCase, _rt: EvalRuntime) -> CaseResult:
         if case.case_id == "boom":
@@ -458,6 +519,31 @@ def test_startup_failure_preserves_only_explicit_logs(tmp_path, monkeypatch, kee
     else:
         assert not log.parent.exists()
     assert not Path("reports/a.json").exists()
+
+
+def test_shared_startup_failure_aborts_before_episode_setup(tmp_path):
+    error = ConnectionError("sam3 unavailable")
+    init_runtime = Mock(side_effect=error)
+    evaluate = Mock()
+    output = tmp_path / "report.json"
+    with pytest.raises(
+        EvalInfrastructureError, match="demo.*shared components.*sam3"
+    ) as exc:
+        run_tool_eval(
+            _make_spec(evaluate, runtime_components=("sam3", "env")),
+            ReplayBundle("demo", "demo", {"ep": {}}, (EvalCase("c1", {}, "ep"),)),
+            robot_spec=_make_robot_spec(init_runtime=init_runtime),
+            args=argparse.Namespace(),
+            output_path=output,
+        )
+
+    assert exc.value.__cause__ is error
+    init_runtime.assert_called_once()
+    _, shared_dir, _, components = init_runtime.call_args.args
+    assert components == {"sam3"}
+    assert not shared_dir.exists()
+    evaluate.assert_not_called()
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("failure_at", ["reset", "replay"])

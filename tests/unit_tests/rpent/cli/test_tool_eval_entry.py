@@ -48,6 +48,45 @@ def _make_fake_robot(name: str = "demo") -> RobotSpec:
     )
 
 
+@pytest.mark.parametrize("cli", [tool_eval_cli, tool_cases_cli])
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [("bad-name", "invalid tool name"), ("unknown_tool", "unknown tool")],
+)
+def test_tool_name_errors_return_usage_status(cli, name, message, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "available_eval_tools", lambda: ("move_to",))
+    assert cli.main([name]) == 2
+    assert f"{message} {name!r}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [(None, "cases file not found"), ("{", "property name"), ("[]", "JSON object")],
+)
+def test_tool_eval_rejects_missing_or_invalid_cases(tmp_path, content, message, capsys):
+    path = tmp_path / "cases.json"
+    if content is not None:
+        path.write_text(content)
+    assert tool_eval_cli.main(["move_to", "--cases", str(path)]) == 2
+    assert message in capsys.readouterr().err
+
+
+def test_tool_cases_reports_export_failure(tmp_path, capsys):
+    output = tmp_path / "cases.json"
+    args = [
+        "move_to",
+        "--input",
+        str(tmp_path),
+        "--output",
+        str(output),
+        "--good-sample",
+        "-1",
+    ]
+    assert tool_cases_cli.main(args) == 1
+    assert "good_sample" in capsys.readouterr().err
+    assert not output.exists()
+
+
 def test_help_survives_core_only_wheel_and_missing_component_reports_error(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

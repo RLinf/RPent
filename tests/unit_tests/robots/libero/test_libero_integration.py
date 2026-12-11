@@ -107,6 +107,26 @@ def test_prefix_replay_rejects_terminal_episode(prefix_length):
     env.chunk_step.assert_called_once()
 
 
+def test_prefix_replay_preserves_actions_across_chunks():
+    env = Mock(spec=_Env, terminated=False, truncated=False)
+    vectors = np.linspace(-1, 1, 65 * 7, dtype=np.float32).reshape(65, 7)
+    actions = [{"format": "libero.action", "data": v.tolist()} for v in vectors]
+    robot_spec.replay_libero_actions(env, actions)
+
+    first, last = env.chunk_step.call_args_list
+    np.testing.assert_array_equal(first.args[0], vectors[:64])
+    np.testing.assert_array_equal(last.args[0], vectors[64:])
+
+
+def test_prefix_replay_rejects_foreign_action_format():
+    env = Mock(spec=_Env, terminated=False, truncated=False)
+    with pytest.raises(ValueError, match="robocasa.action"):
+        robot_spec.replay_libero_actions(
+            env, [{"format": "robocasa.action", "data": [0] * 7}]
+        )
+    env.chunk_step.assert_not_called()
+
+
 class _Model:
     def predict(self, observation, *, options):
         assert observation["task_descriptions"] == "pick up the bowl"

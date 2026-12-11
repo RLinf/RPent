@@ -795,6 +795,45 @@ def test_prefix_replay_requires_a_complete_chunk_and_active_episode(
     env.chunk_step.assert_called_once()
 
 
+def test_prefix_replay_batches_consecutive_actions_of_the_same_format():
+    env = Mock(spec=RoboTwinEnvClient, terminated=False, truncated=False)
+
+    def chunk_step(actions, *, action_type, return_all_frames):
+        return {}, [], [], [], {"executed_actions": len(actions)}
+
+    env.chunk_step.side_effect = chunk_step
+    actions = []
+    for index, action_type in enumerate(["ee"] * 65 + ["qpos"] * 2 + ["ee"]):
+        width = 16 if action_type == "ee" else 14
+        actions.append(
+            {
+                "format": f"robotwin.action.{action_type}",
+                "data": list(range(index, index + width)),
+            }
+        )
+
+    replay_robotwin_actions(env, actions)
+
+    chunks = env.chunk_step.call_args_list
+    assert [(c.kwargs["action_type"], len(c.args[0])) for c in chunks] == [
+        ("ee", 64),
+        ("ee", 1),
+        ("qpos", 2),
+        ("ee", 1),
+    ]
+    replayed = [row.tolist() for chunk in chunks for row in chunk.args[0]]
+    assert replayed == [action["data"] for action in actions]
+
+
+def test_prefix_replay_rejects_foreign_action_format():
+    env = Mock(spec=RoboTwinEnvClient, terminated=False, truncated=False)
+    with pytest.raises(ValueError, match="robodojo.action.joint"):
+        replay_robotwin_actions(
+            env, [{"format": "robodojo.action.joint", "data": [0] * 14}]
+        )
+    env.chunk_step.assert_not_called()
+
+
 def test_replay_move_to_preserves_the_idle_arm_and_partial_receipt():
     primitive, actions = _move_to_robot(terminate_after=2)
     env = primitive.env
