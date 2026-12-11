@@ -172,10 +172,12 @@ class SortBlocksTask(YamTask):
     inference: InferenceContext | None
     _pick_release_cycles: int = field(init=False, default=0)
     _awaiting_release: bool = field(init=False, default=False)
+    _inspection_sent: bool = field(init=False, default=False)
 
     def close(self) -> None:
         self._pick_release_cycles = 0
         self._awaiting_release = False
+        self._inspection_sent = False
 
     def run_action(self, primitives: YamPrimitives, name: str, kwargs: dict) -> dict:
         jaw = kwargs.get("val", kwargs.get("gripper"))
@@ -212,6 +214,10 @@ class SortBlocksTask(YamTask):
             view = view_env_state(self.result["step"], state=self.toolkit.state)
             view.data["demo_result"] = self.result
             return view
+        if self._inspection_sent:
+            raise ValueError(
+                "final inspection already sent for this episode; no committed verdict"
+            )
         if not status.get("episode_id") or self._pick_release_cycles < 3:
             raise ValueError(
                 "three completed right-arm close/release cycles are required"
@@ -231,6 +237,7 @@ class SortBlocksTask(YamTask):
             evaluate=partial(self._inspect_step, status["episode_id"], observer, url),
         )
 
+        self.result = view.data["demo_result"]
         self.sync_episode(self.toolkit.status().data.get("episode_id"))
         if self.episode_id != status["episode_id"]:
             raise ValueError("episode changed during final inspection")
@@ -267,6 +274,7 @@ class SortBlocksTask(YamTask):
                 headers=headers,
                 json={"model": observer.model_id, "messages": [message]},
             )
+            self._inspection_sent = True
             try:
                 response = client.send(request)
                 response.raise_for_status()
@@ -279,15 +287,19 @@ class SortBlocksTask(YamTask):
                 error = f"observer request failed: {type(exc).__name__}"
             except (LookupError, TypeError, ValueError) as exc:
                 error = f"invalid observer response: {type(exc).__name__}"
-        self.result = {
+        # Check inside record_step so a stale reply rolls back the frame and verdict together.
+        self.sync_episode(self.toolkit.status().data.get("episode_id"))
+        if self.episode_id != episode:
+            raise ValueError("episode changed during final inspection")
+        verdict = {
             **sort_verdict(answer or ""),
             "step": step,
             "sha256": digest,
             "answer": answer,
         }
         if error:
-            self.result["error"] = error
-        return {"demo_result": self.result}
+            verdict["error"] = error
+        return {"demo_result": verdict}
 
 
 @dataclass
