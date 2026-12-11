@@ -503,7 +503,8 @@ def _create_worker_class():
                 )
                 time.sleep(self.controller["gripper_settle_s"])
                 state = to_numpy_tree(self._raw_state())
-                reached = bool(state.get("gripper_open")) == bool(open)
+                measured = state.get("gripper_open")
+                reached = measured is not None and bool(measured) == open
                 iterations += 1
                 if reached:
                     break

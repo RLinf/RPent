@@ -261,3 +261,41 @@ Stop the Run
 ------------
 
 Press Ctrl+C in the terminal to request RPent shutdown; use the hardware emergency stop for an emergency. Check the arm and gripper before shutting down services through the controller’s shutdown procedure.
+
+Run a Lento (stateless) task
+----------------------------
+
+After configuring and verifying the robot and camera calibrations above, pass
+a task instruction to the stateless Python planner. For example, with an
+OpenAI-compatible planner endpoint and the Franka environment on this machine:
+
+.. code-block:: bash
+
+   rpent --robot franka --robot-config "$FRANKA_CONFIG" \
+     --planner stateless --policy-mode code --stateless-backend api \
+     --model "$MODEL" --base-url "$PLANNER_URL" --no-am \
+     --franka-task 'Lift the green block and put it back where it started.'
+
+Each planning turn receives the last completed step's measured robot state
+and available RGB views (external camera first, wrist second). Between
+actions, Python cells can read the same step with ``data.state()``.
+The existing Franka primitives control base-frame translation, rotation
+and gripper motion. Configure the workspace and TCP for your installation
+in the robot config. Connecting the environment uses the standard Franka
+startup and reset procedure described above.
+
+To attach an existing robot-side environment, add ``--env-endpoint "$ENV_URL"``.
+For phrase-based localization, add ``--grounder-url "$GROUNDER_URL"``,
+pointing to an RPent grounder RPC endpoint. The ``ground`` tool projects the
+selected pixel through the same step's registered depth and calibration into
+robot-base coordinates in metres. A missing or invalid depth produces a
+localization error. For asynchronous observation, add ``--async-observer
+--observer-model "$OBSERVER_MODEL"`` and configure the observer endpoint if it
+differs from the planner's. When the observer interrupts planning, the planner captures
+a new step before selecting the next motion.
+
+Use ``move_pose(position_xyz=[x, y, z])`` for a translation to an absolute
+base-frame TCP position in metres while preserving orientation. The target
+must lie inside the configured workspace.
+Use ``set_gripper(open=False)`` to close the gripper. Its receipt confirms
+the measured gripper state. Verify object retention from the next observation.

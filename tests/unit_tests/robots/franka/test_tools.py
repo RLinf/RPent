@@ -320,3 +320,121 @@ def test_franka_primitives_raise_on_aborted_and_toolkit_live_images(
         assert env.aborted is True
     finally:
         tk.close()
+
+
+def test_stateless_observations_and_replan(tmp_path, monkeypatch):
+    from robots.franka.stateless import StatelessFrankaToolkit
+    from rpent.dashboard.events import NullDashboardEventSink
+
+    monkeypatch.setattr("robots.franka.toolkit.fingerprint", lambda: {})
+    env = FakeEnv()
+    monkeypatch.setattr(
+        env,
+        "get_robot_state",
+        lambda: {"raw_base_state": {"tcp_pose": np.array([0.5, 0, 0.2, 0, 0, 0, 1])}},
+    )
+    toolkit = StatelessFrankaToolkit(
+        runtime_kwargs={
+            "env": env,
+            "task_description": "lift",
+            "stateless_grounder": None,
+        },
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path,
+    )
+    try:
+        initial = toolkit.execute_tool("observe", {})
+        assert not initial.is_error
+        assert initial.data["state"]["task"] == "lift"
+        assert initial.data["state"]["robot"]["eef_position_world_m"] == [0.5, 0.0, 0.2]
+        metadata, frames = toolkit.snapshot_observation_images()
+        assert initial.images == frames
+        assert initial.data["images"] == metadata
+        assert [m["camera"] for m in metadata] == ["agentview", "wrist"]
+        assert {m["observation_id"] for m in metadata} == {"0"}
+        assert toolkit.execute_tool("ground", {"query": "block"}).is_error
+        assert env.observation_calls == 1
+        assert toolkit.refresh_observation_for_replan()
+        state = toolkit.execute_tool("data_state", {}).data
+        assert state["step_idx"] == 1
+        assert env.observation_calls == 2
+        assert not env.moves
+        monkeypatch.setattr(
+            env,
+            "get_robot_state",
+            lambda: {"raw_base_state": {"tcp_pose": [0.5, 0, 0.2, 0, 0, 0, 1]}},
+        )
+        assert toolkit.execute_tool("move_pose", {"position_xyz": [2, 0, 0.2]}).is_error
+        assert not env.moves
+        assert not toolkit.execute_tool(
+            "move_pose", {"position_xyz": [0.51, 0, 0.2]}
+        ).is_error
+        np.testing.assert_allclose(env.moves[0], [0.01, 0, 0])
+        assert not toolkit.execute_tool("set_gripper", {"open": False}).is_error
+        assert env.gripper_open is False
+        monkeypatch.setattr(env, "set_gripper", lambda **_: {"ok": False})
+        assert toolkit.execute_tool("set_gripper", {"open": True}).is_error
+        monkeypatch.setattr(env, "get_observation", lambda: {})
+        toolkit.refresh_observation_for_replan()
+        assert toolkit.execute_tool("observe", {}).is_error
+    finally:
+        toolkit.close()
+
+
+def test_stateless_ground_uses_named_view_and_same_step_depth(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from robots.franka.stateless import StatelessFrankaToolkit
+    from rpent.dashboard.events import NullDashboardEventSink
+
+    env = FakeEnv()
+    monkeypatch.setattr("robots.franka.toolkit.fingerprint", lambda: {})
+    monkeypatch.setattr(
+        env,
+        "get_robot_state",
+        lambda: {"raw_base_state": {"tcp_pose": [0, 0, 0, 0, 0, 0, 1]}},
+    )
+    monkeypatch.setattr(
+        env,
+        "get_camera_meta",
+        lambda: {
+            "observation_camera_map": {"main": "wrist_cam"},
+            "cameras": {
+                "wrist_cam": {"intrinsic_K": [[100, 0, 2], [0, 100, 2], [0, 0, 1]]}
+            },
+        },
+    )
+    fixtures = Path(__file__).parent / "fixtures"
+    monkeypatch.setattr(
+        "robots.franka.perception.get_perception_calibration_mapping",
+        lambda: {
+            "external": fixtures / "fr3_external_apriltag_eye_on_base.yaml",
+            "wrist": fixtures / "fr3_wrist_apriltag_ee_eye_on_hand.yaml",
+        },
+    )
+    selector = SimpleNamespace(
+        ground=lambda image, query: SimpleNamespace(found=True, point_xy=(2, 2))
+    )
+    toolkit = StatelessFrankaToolkit(
+        runtime_kwargs={
+            "env": env,
+            "task_description": "lift",
+            "stateless_grounder": selector,
+        },
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path,
+    )
+    try:
+        grounded = toolkit.execute_tool(
+            "ground", {"query": "green block", "camera": "wrist"}
+        )
+        expected = back_project(row=2, col=2, camera="wrist", state=toolkit.state).data[
+            "point_base"
+        ]
+        assert grounded.data["world_xyz"] == pytest.approx(expected)
+        assert grounded.data["step_idx"] == 0
+        assert not env.moves
+    finally:
+        toolkit.close()

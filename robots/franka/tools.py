@@ -183,6 +183,7 @@ def view_env_state(
 ) -> ToolResult:
     """Read a Franka state snapshot and its synchronized RGB images."""
     images: list[bytes] = []
+    metadata = []
     record = state.get(step)
     output = record.to_blob()
     if state.exists("wrist.png", step=record.step_idx):
@@ -190,11 +191,16 @@ def view_env_state(
             state.artifact_path("wrist.png", step=record.step_idx)
         )
         images.append(state.load_bytes("wrist.png", step=record.step_idx))
+        metadata.append({"camera": "wrist", "observation_id": str(record.step_idx)})
     if state.exists("camera.png", step=record.step_idx):
         output["image_cam_path"] = str(
             state.artifact_path("camera.png", step=record.step_idx)
         )
         images.insert(0, state.load_bytes("camera.png", step=record.step_idx))
+        metadata.insert(
+            0, {"camera": "agentview", "observation_id": str(record.step_idx)}
+        )
+    output["images"] = metadata
     return ToolResult(data=output, images=images)
 
 

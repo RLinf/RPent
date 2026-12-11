@@ -210,3 +210,21 @@ Codex 复用已有的模型/provider 配置和文件登录，来加载介入的a
 ------------
 
 在终端按 Ctrl+C 请求结束 RPent；紧急情况下使用硬件急停按钮。确认机械臂与夹爪状态后，再按控制节点的停机流程关闭服务。
+
+运行 Lento 无状态规划任务
+--------------------------------
+
+按上文配置并验证机械臂和相机标定后，可通过任务文本启动无状态 Python 规划器。以下命令在本机启动 Franka 环境，并连接兼容 OpenAI 接口的规划服务。
+
+.. code-block:: bash
+
+   rpent --robot franka --robot-config "$FRANKA_CONFIG" \
+     --planner stateless --policy-mode code --stateless-backend api \
+     --model "$MODEL" --base-url "$PLANNER_URL" --no-am \
+     --franka-task '夹起绿色积木，再放回原位。'
+
+规划器每轮收到最近一个完整步骤的机械臂实测状态和可用的 RGB 图像，全局视角在前，腕部视角在后。Python 可以用 ``data.state()`` 读取同一步骤的状态。平移、旋转和夹爪开合沿用 Franka 已有的动作接口。工作空间和 TCP 按现场配置填写，连接环境时沿用上文的启动与复位流程。
+
+若要连接已启动的机器人端环境，可追加 ``--env-endpoint "$ENV_URL"``。若要按文字定位物体，可通过 ``--grounder-url "$GROUNDER_URL"`` 指定 RPent 定位服务。 ``ground`` 使用同一步骤的深度和相机标定，将选中的像素投影为基座系下以米为单位的点。缺少有效深度时会返回定位错误。开启异步观察可追加 ``--async-observer --observer-model "$OBSERVER_MODEL"``；如观察模型使用单独的服务，另行指定其端点。观察器中断规划后，重新规划前会再次采集现场状态。
+
+使用 ``move_pose(position_xyz=[x, y, z])`` 可保持当前朝向，将 TCP 平移到指定的基座系坐标。坐标单位为米，目标须位于配置的工作空间内。通过 ``set_gripper(open=False)`` 闭爪。该动作回报实测开合状态，是否夹住目标需结合下一帧判断。

@@ -136,3 +136,28 @@ def test_camera_metadata_matches_current_rlinf_crop(
         [0.0, 160.0, 64.0],
         [0.0, 0.0, 1.0],
     ]
+
+
+def test_stateless_task_is_shared_by_prompt_and_environment():
+    import argparse
+
+    import pytest
+
+    from robots.franka.robot_spec import (
+        _add_cli_args,
+        _env_server_command,
+        _resolve_task,
+    )
+
+    parser = argparse.ArgumentParser()
+    _add_cli_args(parser, use_dashboard=False)
+    args = parser.parse_args(["--franka-task", "Lift the block"])
+    args.planner = "stateless"
+    assert _resolve_task(args).instruction == "Lift the block"
+    command = _env_server_command(args, host="localhost", port=9700)
+    assert command[command.index("--task-description") + 1] == "Lift the block"
+    args.planner = "flash"
+    with pytest.raises(ValueError, match="stateless"):
+        _resolve_task(args)
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--task-id", "1", "--franka-task", "lift"])
