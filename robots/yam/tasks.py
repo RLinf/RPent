@@ -181,9 +181,14 @@ class SortBlocksTask(YamTask):
         if track_jaw or name == "pi05_act":
             self._awaiting_release = False
         payload = super().run_action(primitives, name, kwargs)
-        if track_jaw and payload.get("success") is True:
-            episode = payload["episode_status"]["episode_id"]
-            self.sync_episode(episode)
+        if not track_jaw:
+            return payload
+        episode = payload.get("episode_status", {}).get("episode_id", previous_episode)
+        self.sync_episode(episode)
+        executed = payload.get("executed_steps", payload.get("executed_actions"))
+        if executed == 0:
+            self._awaiting_release = was_closed and episode == previous_episode
+        elif payload.get("success") is True and episode is not None:
             if name != "release" and jaw == 0:
                 self._awaiting_release = True
             elif jaw == 1 and was_closed and episode == previous_episode:
