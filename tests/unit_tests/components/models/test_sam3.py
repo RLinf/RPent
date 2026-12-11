@@ -146,7 +146,7 @@ def test_sam3_result_to_dict_drops_none_fields() -> None:
     }
 
 
-def test_sam3_select_top_copies_only_the_chosen_tensor_mask() -> None:
+def test_sam3_select_top_matches_numpy_for_torch_tensors() -> None:
     torch = pytest.importorskip("torch")
     generator = torch.Generator().manual_seed(0)
     masks = torch.randn(5, 1, 8, 8, generator=generator)
