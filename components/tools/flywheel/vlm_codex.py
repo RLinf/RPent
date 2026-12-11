@@ -1,0 +1,540 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Convert recorded Codex code-policy episodes to VLM training samples."""
+
+import json
+from collections import Counter
+from collections.abc import Sequence
+from typing import Any
+
+from components.tools.flywheel.vlm import (
+    EpisodeSamples,
+    TurnConversionError,
+    VLMImage,
+    VLMMessage,
+    VLMSample,
+    VLMText,
+    VLMToolCall,
+    VLMToolDefinition,
+    artifact_image,
+)
+from rpent.tools.base import finish_payload
+
+_COMPACTION_TARGET_FRACTION = 0.8
+_KEEP_TOOL_RESULT_PAIRS = 6
+_ESTIMATED_IMAGE_TOKENS = 1_200
+_CLEARED_TOOL_RESULT = "[tool result cleared]"
+
+
+def _estimate_tokens(
+    messages: Sequence[VLMMessage],
+    tools: Sequence[VLMToolDefinition],
+) -> int:
+    """Estimate request tokens at ~4 chars/token plus a fixed per-image weight."""
+    chars = len(json.dumps(tools, ensure_ascii=False))
+    images = 0
+    for message in messages:
+        for block in message.content:
+            if block["type"] == "text":
+                chars += len(block["text"])
+            elif block["type"] == "image":
+                images += 1
+        if message.tool_calls:
+            chars += len(json.dumps(message.tool_calls, ensure_ascii=False))
+    return chars // 4 + images * _ESTIMATED_IMAGE_TOKENS
+
+
+def _clear_group_tool_results(group: list[VLMMessage]) -> list[VLMMessage]:
+    """Return a turn group whose tool results are replaced with a placeholder."""
+    return [
+        VLMMessage(
+            "tool",
+            content=[VLMText(type="text", text=_CLEARED_TOOL_RESULT)],
+            tool_call_id=message.tool_call_id,
+        )
+        if message.role == "tool"
+        else message
+        for message in group
+    ]
+
+
+def _compact_history(
+    history: list[VLMMessage],
+    tools: Sequence[VLMToolDefinition],
+    *,
+    target_tokens: int,
+) -> tuple[list[VLMMessage], bool, bool]:
+    """Compact reconstructed history to fit target_tokens without an LLM.
+
+    Clears tool results older than the latest ``_KEEP_TOOL_RESULT_PAIRS`` turns
+    first, then clears older remaining tool results down to the latest turn if
+    still over budget, and finally drops the oldest complete turn groups while
+    keeping ``[system, user]`` and the latest turn intact.
+
+    Returns:
+        ``(compacted_history, compacted_any, dropped_turns)``.
+    """
+    if len(history) <= 2 or _estimate_tokens(history, tools) <= target_tokens:
+        return history, False, False
+
+    prefix = history[:2]
+    groups: list[list[VLMMessage]] = []
+    for message in history[2:]:
+        if message.role == "assistant":
+            groups.append([message])
+        else:
+            groups[-1].append(message)
+
+    def _flatten() -> list[VLMMessage]:
+        return [*prefix, *(msg for group in groups for msg in group)]
+
+    compacted_any = False
+    dropped_turns = False
+    clear_until = max(0, len(groups) - _KEEP_TOOL_RESULT_PAIRS)
+    for idx in range(clear_until):
+        cleared = _clear_group_tool_results(groups[idx])
+        if cleared != groups[idx]:
+            groups[idx] = cleared
+            compacted_any = True
+    compacted = _flatten()
+    if _estimate_tokens(compacted, tools) <= target_tokens:
+        return compacted, compacted_any, dropped_turns
+
+    for idx in range(clear_until, max(0, len(groups) - 1)):
+        cleared = _clear_group_tool_results(groups[idx])
+        if cleared != groups[idx]:
+            groups[idx] = cleared
+            compacted_any = True
+        compacted = _flatten()
+        if _estimate_tokens(compacted, tools) <= target_tokens:
+            return compacted, compacted_any, dropped_turns
+
+    while len(groups) > 1 and _estimate_tokens(compacted, tools) > target_tokens:
+        groups.pop(0)
+        compacted_any = True
+        dropped_turns = True
+        compacted = _flatten()
+    return compacted, compacted_any, dropped_turns
+
+
+def is_codex_code_episode(task: dict[str, Any], planners: list[dict[str, Any]]) -> bool:
+    """Return whether an episode is a Codex run recorded in code-policy mode."""
+    if not planners or any(planner.get("backend") != "codex" for planner in planners):
+        return False
+    config = (task.get("config") or {}).get("data") or {}
+    arguments = config.get("arguments") or {}
+    return arguments.get("policy_mode") == "code"
+
+
+def _task_setup(
+    task: dict[str, Any],
+) -> tuple[str, str, list[VLMToolDefinition], str | None]:
+    """Extract the prompts, tool declarations, and fallback model from task.json."""
+    config = (task.get("config") or {}).get("data")
+    if not isinstance(config, dict):
+        raise ValueError("Missing task config payload in task.json")
+    instruction = task.get("instruction")
+    system_prompt = config.get("system_prompt")
+    if not isinstance(instruction, str) or not instruction:
+        raise ValueError("Missing task instruction in task.json")
+    if not isinstance(system_prompt, str) or not system_prompt:
+        raise ValueError("Missing system_prompt in task.json")
+    raw_tools = config.get("tools")
+    if not isinstance(raw_tools, list) or not raw_tools:
+        raise ValueError("Missing tools declaration in task.json")
+    tools: list[VLMToolDefinition] = []
+    for tool in raw_tools:
+        if (
+            not isinstance(tool, dict)
+            or not isinstance(tool.get("name"), str)
+            or not isinstance(tool.get("input_schema"), dict)
+        ):
+            raise ValueError("Invalid tool declaration in task.json")
+        tools.append(
+            VLMToolDefinition(
+                name=tool["name"],
+                description=tool.get("description") or "",
+                input_schema=tool["input_schema"],
+            )
+        )
+    if not any(tool["name"] == "python" for tool in tools):
+        raise ValueError("Codex code-policy episode must declare the python tool")
+    arguments = config.get("arguments") or {}
+    fallback_model = arguments.get("model") if isinstance(arguments, dict) else None
+    return system_prompt, instruction, tools, fallback_model
+
+
+def _assistant_text(planner: dict[str, Any]) -> list[VLMText]:
+    """Extract visible assistant commentary text while dropping reasoning items."""
+    output_items = ((planner.get("response") or {}).get("data") or {}).get(
+        "output_items"
+    ) or []
+    texts: list[VLMText] = []
+    for item in output_items:
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "message"
+            and item.get("role") == "assistant"
+        ):
+            for part in item.get("content") or []:
+                if (
+                    isinstance(part, dict)
+                    and part.get("type") == "output_text"
+                    and isinstance(part.get("text"), str)
+                    and part["text"]
+                ):
+                    texts.append(VLMText(type="text", text=part["text"]))
+    return texts
+
+
+def _is_accepted_finish_call(call: dict[str, Any]) -> bool:
+    """Return whether a completed tool call produced an accepted finish verdict."""
+    if call.get("status") != "completed":
+        return False
+    raw = ((call.get("raw_result") or {}).get("data") or {}).get("data")
+    return isinstance(raw, dict) and finish_payload(call["name"], raw) is not None
+
+
+def _tool_call(call: dict[str, Any]) -> VLMToolCall:
+    """Convert one linked MCP tool call into a VLM assistant tool call."""
+    call_id = call.get("tool_call_id")
+    arguments = call.get("arguments")
+    if (
+        not isinstance(call_id, str)
+        or not isinstance(arguments, dict)
+        or arguments.get("format") != "mcp.tool_args"
+        or arguments.get("completeness") != "complete"
+        or not isinstance(arguments.get("data"), dict)
+    ):
+        raise TurnConversionError(
+            "invalid_tool_arguments",
+            f"Invalid MCP tool arguments for {call_id}",
+        )
+    data = dict(arguments["data"])
+    try:
+        json.dumps(data, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise TurnConversionError(
+            "invalid_tool_arguments",
+            f"Invalid MCP tool arguments for {call_id}",
+        ) from exc
+    return VLMToolCall(
+        id=call_id,
+        name=call["name"],
+        arguments=data,
+    )
+
+
+def _tool_feedback(call: dict[str, Any]) -> VLMMessage:
+    """Convert a recorded MCP CallToolResult into a VLM tool message."""
+    call_id = call.get("tool_call_id")
+    feedback = call.get("feedback")
+    data = feedback.get("data") if isinstance(feedback, dict) else None
+    items = data.get("content") if isinstance(data, dict) else None
+    if (
+        not isinstance(feedback, dict)
+        or feedback.get("format") != "mcp.call_tool_result"
+        or feedback.get("completeness") != "complete"
+        or not isinstance(items, list)
+    ):
+        raise ValueError(f"Incomplete MCP tool feedback for {call_id}")
+    content: list[VLMText | VLMImage] = []
+    for item in items:
+        kind = item.get("type") if isinstance(item, dict) else None
+        if kind == "text" and isinstance(item.get("text"), str):
+            content.append(VLMText(type="text", text=item["text"]))
+        elif kind == "image":
+            content.append(artifact_image(item.get("data"), item.get("mimeType")))
+        else:
+            raise ValueError(f"Unsupported MCP tool content item: {kind}")
+    return VLMMessage("tool", content=content, tool_call_id=call_id)
+
+
+def _turn_model(
+    planner: dict[str, Any], fallback_model: str | None
+) -> dict[str, str] | None:
+    """Read the model name recorded on the Codex request, falling back to task config."""
+    model = ((planner.get("request") or {}).get("data") or {}).get("model")
+    name = model if isinstance(model, str) and model else fallback_model
+    return (
+        {"provider": "codex", "name": name} if isinstance(name, str) and name else None
+    )
+
+
+def codex_code_episode_to_samples(
+    task: dict[str, Any],
+    planners: list[dict[str, Any]],
+    *,
+    unlinked_tool_calls: Sequence[dict[str, Any]] = (),
+    context_window: int | None = None,
+) -> EpisodeSamples:
+    """Reconstruct clean multi-turn VLM samples for one Codex code-policy episode.
+
+    Only ``policy_mode == "code"`` is supported because Codex's JS ``exec``
+    harness can compose or branch across multiple robot tools in ``tools`` mode
+    in ways that cannot be replayed as independent turns. History is replayed
+    from ``task.json`` and linked ``mcp.call_tool_result`` payloads (assuming
+    the JS cell forwarded MCP text and images), intentionally keeping the clean
+    planner-independent ``task.json`` prompt and ``[python]`` schema without
+    API-only additions such as ``API_PLANNER_INSTRUCTIONS`` or ``read_image``.
+    When ``context_window`` is set, reconstructed history is compacted before
+    emitting a turn once its estimated token count exceeds 80% of the window.
+    """
+    if context_window is not None and (
+        isinstance(context_window, bool)
+        or not isinstance(context_window, int)
+        or context_window < 1
+    ):
+        raise ValueError("context_window must be a positive integer")
+    target_tokens = (
+        max(1, int(context_window * _COMPACTION_TARGET_FRACTION))
+        if context_window is not None
+        else None
+    )
+    episode_id = task["task_id"]
+    try:
+        system_prompt, instruction, tools, fallback_model = _task_setup(task)
+    except (ValueError, KeyError, TypeError) as exc:
+        return EpisodeSamples(
+            samples=[],
+            excluded=[
+                {
+                    "episode_id": episode_id,
+                    "turn_id": planner["planner_id"],
+                    "reason": "invalid_turn",
+                    "detail": str(exc),
+                }
+                for planner in planners
+            ],
+        )
+
+    declared_tools = {tool["name"] for tool in tools}
+    unlinked_top_level = [
+        call
+        for call in unlinked_tool_calls
+        if isinstance(call, dict)
+        and not (call.get("source_ids") or {}).get("rpent.parent_tool_call_id")
+        and call.get("name") != "wait"
+    ]
+    if unlinked_top_level:
+        detail = (
+            f"Episode has {len(unlinked_top_level)} unlinked tool call(s) "
+            "that break conversation history"
+        )
+        return EpisodeSamples(
+            samples=[],
+            excluded=[
+                {
+                    "episode_id": episode_id,
+                    "turn_id": planner["planner_id"],
+                    "reason": "invalid_turn",
+                    "detail": detail,
+                }
+                for planner in planners
+            ],
+        )
+
+    history: list[VLMMessage] = [
+        VLMMessage("system", content=[{"type": "text", "text": system_prompt}]),
+        VLMMessage("user", content=[{"type": "text", "text": instruction}]),
+    ]
+    samples: list[VLMSample] = []
+    excluded: list[dict[str, Any]] = []
+    compacted_turn_ids: set[str] = set()
+    dropped_turn_ids: set[str] = set()
+    history_compacted = False
+    history_dropped_turns = False
+    history_broken: str | None = None
+    first_codex_turn_id: str | None = None
+
+    for planner in planners:
+        source = {"episode_id": episode_id, "turn_id": planner["planner_id"]}
+        if history_broken is not None:
+            excluded.append(
+                {**source, "reason": "invalid_turn", "detail": history_broken}
+            )
+            continue
+
+        source_ids = planner.get("source_ids")
+        codex_turn_id = (
+            source_ids.get("codex.codex_turn_id")
+            if isinstance(source_ids, dict)
+            else None
+        )
+        if isinstance(codex_turn_id, str):
+            if first_codex_turn_id is None:
+                first_codex_turn_id = codex_turn_id
+            elif codex_turn_id != first_codex_turn_id:
+                history_broken = (
+                    f"Follow-up Codex turn {codex_turn_id!r} cannot be "
+                    "reconstructed from task.json alone"
+                )
+                excluded.append(
+                    {**source, "reason": "invalid_turn", "detail": history_broken}
+                )
+                continue
+
+        raw_calls = [
+            call for call in (planner.get("tool_calls") or []) if isinstance(call, dict)
+        ]
+        rpent_calls = [call for call in raw_calls if call.get("name") in declared_tools]
+        other_calls = [
+            call
+            for call in raw_calls
+            if call.get("name") not in declared_tools
+            and not (call.get("name") == "wait" and not rpent_calls)
+        ]
+        if other_calls:
+            names = ", ".join(sorted({str(call.get("name")) for call in other_calls}))
+            history_broken = (
+                f"Turn {planner['planner_id']} called non-RPent tool(s) ({names}) "
+                "that cannot be replayed in clean RPent history"
+            )
+            excluded.append(
+                {**source, "reason": "invalid_turn", "detail": history_broken}
+            )
+            continue
+        status = planner.get("status")
+        response_complete = (
+            isinstance(planner.get("response"), dict)
+            and planner["response"].get("completeness") == "complete"
+        )
+        if not rpent_calls:
+            if status != "completed" or not response_complete:
+                excluded.append(
+                    {
+                        **source,
+                        "reason": "incomplete_response",
+                        "detail": (
+                            f"Codex planner turn ended with status {status!r}"
+                            if status != "completed"
+                            else "Codex planner turn has a missing or partial response payload"
+                        ),
+                    }
+                )
+                if status == "completed":
+                    history_broken = (
+                        f"Missing or partial response payload on {planner['planner_id']} "
+                        "broke conversation history"
+                    )
+            else:
+                excluded.append(
+                    {
+                        **source,
+                        "reason": "internal_turn",
+                        "detail": "Turn issued no declared RPent tool call",
+                    }
+                )
+            continue
+
+        # RPent interrupts the active Codex turn immediately after an accepted
+        # finish verdict, so the final python(robo.finish) turn may be cancelled
+        # even though its tool call completed cleanly.
+        accepted_finish_cancel = status == "cancelled" and any(
+            _is_accepted_finish_call(call) for call in rpent_calls
+        )
+        if status != "completed" and not accepted_finish_cancel:
+            excluded.append(
+                {
+                    **source,
+                    "reason": "incomplete_response",
+                    "detail": f"Codex planner turn ended with status {status!r}",
+                }
+            )
+            history_broken = (
+                f"Incomplete turn {planner['planner_id']} broke conversation history"
+            )
+            continue
+
+        cell_counts = Counter(
+            (call.get("source_ids") or {}).get("codex.runtime_cell_id")
+            for call in rpent_calls
+            if call.get("origin") == "program"
+            and isinstance(
+                (call.get("source_ids") or {}).get("codex.runtime_cell_id"), str
+            )
+        )
+        if any(count > 1 for count in cell_counts.values()):
+            history_broken = (
+                f"Turn {planner['planner_id']} issued multiple RPent calls inside one "
+                "Codex code cell and cannot be replayed without causal leakage"
+            )
+            excluded.append(
+                {**source, "reason": "invalid_turn", "detail": history_broken}
+            )
+            continue
+
+        try:
+            tool_calls = [_tool_call(call) for call in rpent_calls]
+            target = VLMMessage(
+                "assistant",
+                content=_assistant_text(planner),
+                tool_calls=tool_calls,
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            excluded.append(
+                {
+                    **source,
+                    "reason": exc.reason
+                    if isinstance(exc, TurnConversionError)
+                    else "invalid_turn",
+                    "detail": str(exc),
+                }
+            )
+            history_broken = (
+                f"Invalid turn {planner['planner_id']} broke conversation history"
+            )
+            continue
+
+        if target_tokens is not None:
+            history, compacted_now, dropped_now = _compact_history(
+                history, tools, target_tokens=target_tokens
+            )
+            history_compacted |= compacted_now
+            history_dropped_turns |= dropped_now
+
+        if history_compacted:
+            compacted_turn_ids.add(planner["planner_id"])
+        if history_dropped_turns:
+            dropped_turn_ids.add(planner["planner_id"])
+
+        samples.append(
+            VLMSample(
+                episode_id=episode_id,
+                turn_id=planner["planner_id"],
+                messages=list(history),
+                tools=list(tools),
+                target=target,
+                metadata={
+                    "backend": "codex",
+                    "model": _turn_model(planner, fallback_model),
+                },
+            )
+        )
+
+        try:
+            feedback_messages = [_tool_feedback(call) for call in rpent_calls]
+        except (ValueError, KeyError, TypeError) as exc:
+            history_broken = f"Invalid feedback after {planner['planner_id']}: {exc}"
+        else:
+            history.append(target)
+            history.extend(feedback_messages)
+
+    return EpisodeSamples(
+        samples=samples,
+        excluded=excluded,
+        compacted_turn_ids=frozenset(compacted_turn_ids),
+        dropped_turn_ids=frozenset(dropped_turn_ids),
+    )

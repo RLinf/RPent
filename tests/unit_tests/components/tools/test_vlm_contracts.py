@@ -472,6 +472,7 @@ def test_vlm_export_excludes_nan_tool_arguments_instead_of_crashing(
     ("extra_args", "expected_flag"),
     [
         (["--vla", "--include-unsuccessful"], "--include-unsuccessful"),
+        (["--vla", "--context-window", "65536"], "--context-window"),
         (["--vlm", "--horizon", "20"], "--horizon"),
         (["--vlm", "--repo-id", "x"], "--repo-id"),
         (["--vlm", "--image-writer-threads", "0"], "--image-writer-threads"),
@@ -596,10 +597,15 @@ def test_vlm_export_selects_confirmed_episodes_and_counts_rejections(
         2,
         0,
     )
+    assert (
+        report["compacted_sample_count"],
+        report["dropped_turn_sample_count"],
+    ) == (0, 0)
     assert report["excluded_episode_counts"] == {"no_confirmed_environment_success": 4}
     assert report["excluded_turn_counts"] == {
         "no_confirmed_environment_success": 5,
         "unsupported_backend": 2,
+        "internal_turn": 0,
         "incomplete_response": 2,
         "invalid_tool_arguments": 1,
         "missing_images": 1,

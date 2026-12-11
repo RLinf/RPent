@@ -17,9 +17,10 @@ the robot executes, and the corresponding observations.
 - ``--vla`` (default): Exports executed VLA action segments from confirmed
   successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
   with RLinf.
-- ``--vlm``: Exports recorded ``api`` planner (Pydantic AI) turns to
-  ``samples.jsonl`` and a deduplicated ``images/`` directory for VLM
-  training. This mode does not yet support ``claude_code`` or ``codex``.
+- ``--vlm``: Exports recorded turns from ``api`` (Pydantic AI) and ``codex`` in
+  :doc:`PyRUA Mode <pyrua>` (``--policy-mode code``) to ``samples.jsonl`` and a
+  deduplicated ``images/`` directory for VLM training. ``claude_code`` and
+  ``codex`` without ``--policy-mode code`` are not supported.
 
 In controlled evaluations, fine-tuning on exported trajectories improved task
 success (see :ref:`flywheel-sft-results` for full setups and results):
@@ -43,7 +44,8 @@ Environment requirements by export mode:
 The walkthrough below uses LIBERO-PRO for recording and export. Installing
 ``robot-libero`` from :doc:`../get_started/installation` covers recording and
 both export modes; follow :doc:`../get_started/quickstart` for simulator assets
-and :doc:`configure_planner` for API credentials.
+and :doc:`configure_planner` for planner setup (see :ref:`Codex <planner-codex>`
+for ``codex``).
 
 To export existing trajectories without installing a simulator, create a
 standalone ``tool-flywheel`` environment:
@@ -62,9 +64,12 @@ it. Mode-specific requirements:
 - **VLA training data**: LIBERO, RoboCasa365, RoboTwin, and RoboDojo record
   executed actions and observations only in evaluation mode (the default,
   without ``--explore``).
-- **VLM training data**: Record with ``--planner api``.
+- **VLM training data**: Record with ``--planner api``, or with
+  ``--planner codex --policy-mode code`` in :doc:`PyRUA Mode <pyrua>`
+  (recording requires the :ref:`PyRUA sandbox <pyrua-sandbox>` on Linux with
+  Landlock and seccomp, plus :ref:`Codex <planner-codex>` setup).
 
-Enable recording and choose a run directory:
+Enable recording and choose a run directory (``api`` planner):
 
 .. code-block:: bash
 
@@ -74,11 +79,21 @@ Enable recording and choose a run directory:
      --record-trajectory \
      --output-dir /path/to/run
 
+Or record ``codex`` in PyRUA Mode:
+
+.. code-block:: bash
+
+   rpent --robot libero \
+     --suite libero_goal_swap --task 0 --seed 0 \
+     --planner codex --policy-mode code \
+     --record-trajectory \
+     --output-dir /path/to/run
+
 - ``--record-trajectory``: Enable trajectory recording as described above.
 - ``--output-dir /path/to/run``: Set the output root directory for this run.
   Replace ``/path/to/run`` with your desired save path.
 
-The evaluation example saves its trajectory under
+Each command saves its trajectory under
 ``/path/to/run/trajectories/<task_id>/`` and attachments in the ``artifacts/``
 subdirectory. See :ref:`trajectory-data-format` for the file layout and fields.
 
@@ -171,14 +186,22 @@ VLM export rules:
 - Trajectory selection: By default, ``environment_success`` in the task result
   must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
   runs or runs without an environment success verdict.
-- Turn validity: Only completed ``api`` turns are exported. Each turn must have
-  complete request and response payloads, a normal finish reason (not truncated,
-  content-filtered, or errored), valid JSON-object tool arguments, and at least
-  one visible text reply or tool call.
+- Turn validity: Each exported ``api`` turn must finish normally (not
+  truncated, content-filtered, or errored) with complete request and response
+  payloads, valid JSON-object tool arguments, and visible text or a tool call.
+  For ``codex`` in PyRUA Mode, ``rpent-flywheel`` exports turns that call
+  RPent tools with an intact conversation history; internal turns such as
+  checking available tools or waiting for a running tool call are excluded
+  under ``internal_turn``.
 - Sample layout and thinking removal: Each row pairs the recorded conversation
   history and tool definitions sent to the model with one assistant response to
   supervise. Internal thinking content is removed from both earlier assistant
   messages and the target response, leaving only visible text and tool calls.
+- Context compaction (``codex`` in PyRUA Mode): Disabled by default; applies
+  only to ``codex`` turns (``api`` turns are unchanged). Pass
+  ``--context-window <tokens>`` to compact ``codex`` conversation history once
+  its estimated size exceeds 80% of the window while keeping the system prompt,
+  task instruction, and latest turn intact (see the compaction steps below).
 - Image deduplication: Each distinct referenced image is copied once into
   ``images/`` (named by content hash) and referenced by its relative path in
   ``samples.jsonl`` so the output directory is self-contained. Turns with
@@ -196,6 +219,33 @@ Output layout:
 ``--vlm`` can combine trajectories across multiple robots in one export, and it
 still creates an empty ``samples.jsonl`` and ``images/`` directory when zero
 turns qualify.
+
+Optional: to compact ``codex`` conversation history in PyRUA Mode to a target
+context length, pass ``--context-window``:
+
+.. code-block:: bash
+
+   rpent-flywheel \
+     --vlm \
+     --context-window 65536 \
+     --input-root /path/to/run \
+     --output-dir /path/to/vlm/goal-task-00-64k
+
+Check the terminal summary counts after export. If zero samples are exported or
+exclusions are higher than expected, inspect ``excluded_turn_counts`` and
+``excluded[].reason`` in ``report.json``; when ``--context-window`` is set,
+also check ``dropped_turn_sample_count`` to see whether early turns were
+dropped.
+
+.. dropdown:: ``codex`` three-step context compaction
+
+   1. Replace tool results older than the latest 6 turns with
+      ``[tool result cleared]``.
+   2. If still over budget, replace tool results within those 6 turns (oldest
+      first) while keeping the latest turn intact.
+   3. If still over budget, drop whole turns starting from the earliest
+      remaining turn while keeping the system prompt, task instruction, and
+      latest turn.
 
 .. dropdown:: ``samples.jsonl`` main fields
 
@@ -218,8 +268,8 @@ turns qualify.
         - The single ``assistant`` response to supervise, containing visible text
           or tool calls.
       * - ``metadata``
-        - Source metadata for the turn, containing ``backend`` (``api``) and
-          ``model``.
+        - Source metadata for the turn, containing ``backend`` (``api`` or
+          ``codex``) and ``model``.
 
    Example record (stored on a single line in ``samples.jsonl``):
 
@@ -265,6 +315,9 @@ turns qualify.
         - Meaning
       * - ``include_unsuccessful``
         - Whether ``--include-unsuccessful`` was enabled for this export.
+      * - ``context_window``
+        - Positive token budget passed via ``--context-window`` for compacting
+          ``codex`` conversation history in PyRUA Mode, or ``null`` when disabled.
       * - ``episode_count``
         - Total trajectories read under ``--input-root``.
       * - ``selected_episode_count``
@@ -276,16 +329,24 @@ turns qualify.
         - Total planner turns read across all trajectories.
       * - ``sample_count``
         - Supervised samples written to ``samples.jsonl``.
+      * - ``compacted_sample_count``
+        - Exported samples whose reconstructed ``codex`` history was compacted
+          under ``--context-window`` (``0`` when disabled or not triggered).
+      * - ``dropped_turn_sample_count``
+        - Exported samples whose reconstructed ``codex`` history dropped one or
+          more earlier turns in compaction step 3 (``0`` when disabled or only
+          tool results were cleared).
       * - ``image_count``
         - Unique deduplicated image files copied to ``images/``.
       * - ``skipped_backend_counts``
-        - Counts of skipped turns in selected trajectories, grouped by non-``api``
-          backend name.
+        - Counts of turns in selected trajectories excluded for unsupported
+          backends or modes (``unsupported_backend`` only; does not include
+          ``internal_turn``), grouped by backend name.
       * - ``excluded_episode_counts``
         - Counts of unselected trajectories (keyed by
           ``no_confirmed_environment_success``).
       * - ``excluded_turn_counts``
-        - Counts of excluded turns grouped by the six ``reason`` values below.
+        - Counts of excluded turns grouped by the seven ``reason`` values below.
       * - ``excluded``
         - Per-turn exclusion records with ``episode_id``, ``turn_id``, ``reason``,
           and optional diagnostic fields (``backend``, ``detail``, or ``paths``).
@@ -302,7 +363,12 @@ turns qualify.
           ``--include-unsuccessful``, every turn from an unselected trajectory
           is recorded under this reason.
       * - ``unsupported_backend``
-        - Turn was recorded by a non-``api`` planner backend.
+        - Turn was recorded by an unsupported planner backend or mode (such as
+          ``claude_code`` or ``codex`` without ``--policy-mode code``).
+      * - ``internal_turn``
+        - Internal planner turn that did not call any RPent tool (for example,
+          checking available tools or waiting for a running tool call in a
+          ``codex`` PyRUA Mode trajectory).
       * - ``incomplete_response``
         - Turn did not finish cleanly (not ``completed``, missing or incomplete
           request/response, abnormal finish reason, or no visible text or tool
@@ -312,7 +378,10 @@ turns qualify.
       * - ``missing_images``
         - One or more referenced image artifact files are missing.
       * - ``invalid_turn``
-        - Turn structure or content format is unsupported or malformed.
+        - Turn structure or content format is unsupported or malformed, or
+          ``codex`` conversation history is incomplete or cannot be exported
+          cleanly (for example, missing tool results, non-RPent tool calls, or
+          a follow-up user message).
 
 Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 

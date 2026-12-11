@@ -10,7 +10,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 ``rpent-flywheel`` 支持导出 VLA 或 VLM 训练数据：
 
 - ``--vla``\ （默认）：从确认成功的轨迹中导出 VLA 动作片段，保存为 LeRobot 数据集供 RLinf 监督微调（SFT）。
-- ``--vlm``：将 ``api`` 规划器（Pydantic AI）记录的模型调用导出为 ``samples.jsonl`` 与去重后的 ``images/`` 目录，用于 VLM 训练。该功能暂不支持 ``claude_code`` 和 ``codex``。
+- ``--vlm``：将 ``api`` 规划器（Pydantic AI）及 :doc:`PyRUA 模式 <pyrua>` 下的 ``codex``\ （``--policy-mode code``）记录的模型调用导出为 ``samples.jsonl`` 与去重后的 ``images/`` 目录，用于 VLM 训练。不支持 ``claude_code`` 及未启用 ``--policy-mode code`` 的 ``codex``。
 
 在对照评测中，使用导出数据微调后的任务成功率提升如下（完整配置与结果见 :ref:`flywheel-sft-results`）：
 
@@ -25,7 +25,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 - ``--vla``：依赖 LeRobot，需在包含 ``tool-flywheel`` 的环境中运行（如 ``robot-libero``，或下方独立安装的导出环境）。
 - ``--vlm``：仅依赖 RPent 核心包，在任意从源码安装的 RPent 环境中都可直接运行。
 
-下文以 LIBERO-PRO 为例演示采集与导出流程。按 :doc:`../get_started/installation` 安装好 ``robot-libero`` 后即可同时运行采集与两种导出；仿真资源下载见 :doc:`../get_started/quickstart`，API 认证配置见 :doc:`configure_planner`。
+下文以 LIBERO-PRO 为例演示采集与导出流程。按 :doc:`../get_started/installation` 安装好 ``robot-libero`` 后即可同时运行采集与两种导出；仿真资源下载见 :doc:`../get_started/quickstart`，规划器配置见 :doc:`configure_planner`\ （使用 ``codex`` 时详见 :ref:`Codex <planner-codex>`）。
 
 若只需在无仿真环境的机器上导出已有轨迹，可创建独立的 ``tool-flywheel`` 环境：
 
@@ -40,9 +40,9 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 轨迹采集默认关闭，使用时传入 ``--record-trajectory``。不同训练数据的采集要求如下：
 
 - **VLA 训练数据**：LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仅在默认的评测模式下（不传 ``--explore``）采集实际执行的动作及观测。
-- **VLM 训练数据**：需使用 ``--planner api`` 采集轨迹。
+- **VLM 训练数据**：使用 ``--planner api``，或使用 :doc:`PyRUA 模式 <pyrua>` 下的 ``codex``\ （``--planner codex --policy-mode code``，采集需在启用 Landlock 与 seccomp 的 Linux 上完成 :ref:`PyRUA 沙箱 <pyrua-sandbox>` 与 :ref:`Codex <planner-codex>` 配置）。
 
-开启采集并指定运行目录：
+开启采集并指定运行目录（``api`` 规划器）：
 
 .. code-block:: bash
 
@@ -52,10 +52,20 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
      --record-trajectory \
      --output-dir /path/to/run
 
+或使用 PyRUA 模式下的 ``codex`` 采集：
+
+.. code-block:: bash
+
+   rpent --robot libero \
+     --suite libero_goal_swap --task 0 --seed 0 \
+     --planner codex --policy-mode code \
+     --record-trajectory \
+     --output-dir /path/to/run
+
 - ``--record-trajectory``：开启上述轨迹采集。
 - ``--output-dir /path/to/run``：指定本次运行的输出根目录，请将 ``/path/to/run`` 替换为实际保存路径。
 
-上述评测示例的轨迹保存在 ``/path/to/run/trajectories/<task_id>/`` 下，附件存放在轨迹目录中的 ``artifacts/`` 子目录。目录内各文件的字段格式见 :ref:`trajectory-data-format`。
+上述任一命令的轨迹都会保存在 ``/path/to/run/trajectories/<task_id>/`` 下，附件存放在轨迹目录中的 ``artifacts/`` 子目录。目录内各文件的字段格式见 :ref:`trajectory-data-format`。
 
 .. note::
 
@@ -126,8 +136,9 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 导出 VLM 样本时按以下规则筛选和整理：
 
 - 轨迹筛选：默认要求任务结果中的 ``environment_success`` 明确为 ``true``；传入 ``--include-unsuccessful`` 后，失败或缺少环境成功判定的轨迹也会纳入导出。
-- 有效性：仅保留已完成的 ``api`` 规划器调用。每条调用的请求与回复必须完整，且正常结束（未因长度截断、内容过滤或报错中止）。工具参数须为合法 JSON 对象，回复中至少包含可见文本或工具调用之一。
+- 有效性：导出的 ``api`` 调用须包含完整的请求与回复、正常结束（未截断、未触发内容过滤或报错），工具参数为合法 JSON 对象，且回复包含可见文本或工具调用；PyRUA 模式下的 ``codex`` 仅导出调用了 RPent 工具且对话历史完整的轮次，查询可用工具、等待工具执行等内部轮次会排除并计入 ``internal_turn``。
 - 样本组织与思考过程过滤：每条样本对应一次模型调用，输入为发给模型的对话历史和可用工具定义，监督目标为单条助手回复。导出器会移除思考过程（thinking），使对话历史和监督目标都只保留可见文本与工具调用。
+- 上下文压缩（PyRUA 模式下的 ``codex``）：默认关闭，仅作用于 ``codex``\ （``api`` 调用不受影响）。传入 ``--context-window <tokens>`` 后，对话历史估算长度超过窗口 80% 时自动压缩，同时保留系统提示词、任务指令和最新 1 轮（具体步骤见下方折叠说明）。
 - 图像去重：引用到的不同图像按内容哈希各复制一份到 ``images/``，并将 ``samples.jsonl`` 中的图像路径改写为相对路径，使输出目录可独立迁移。若引用的图像文件缺失，导出器会排除这条调用。
 
 输出目录结构如下：
@@ -140,6 +151,24 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
    └── report.json
 
 ``--vlm`` 支持合并多个机器人的轨迹一起导出；即使没有符合条件的调用，仍会创建空的 ``samples.jsonl`` 和 ``images/`` 目录。
+
+可选：如需将 PyRUA 模式下的 ``codex`` 对话历史压缩到指定上下文长度，可附加 ``--context-window``：
+
+.. code-block:: bash
+
+   rpent-flywheel \
+     --vlm \
+     --context-window 65536 \
+     --input-root /path/to/run \
+     --output-dir /path/to/vlm/goal-task-00-64k
+
+导出完成后可查看终端汇总计数；若样本数为 0 或排除轮次偏多，检查 ``report.json`` 中的 ``excluded_turn_counts`` 与 ``excluded[].reason``；启用 ``--context-window`` 时还可检查 ``dropped_turn_sample_count``，确认是否有样本触发了整轮丢弃。
+
+.. dropdown:: ``codex`` 上下文压缩三步策略
+
+   1. 将最近 6 轮对话之前的工具结果替换为 ``[tool result cleared]``。
+   2. 若仍超预算，按从旧到新的顺序继续替换这 6 轮中的工具结果，同时保持最新 1 轮完整。
+   3. 若仍超预算，从最早一轮开始整轮丢弃，同时保留系统提示词、任务指令和最新 1 轮。
 
 .. dropdown:: ``samples.jsonl`` 主要字段
 
@@ -159,7 +188,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``target``
         - 用于监督训练的单条 ``assistant`` 回复，包含可见文本或工具调用。
       * - ``metadata``
-        - 本次调用的来源元信息，包含 ``backend``\ （``api``）和 ``model``。
+        - 本次调用的来源元信息，包含 ``backend``\ （``api`` 或 ``codex``）和 ``model``。
 
    单条样本示例（``samples.jsonl`` 中每条记录占一行）：
 
@@ -205,6 +234,8 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
         - 含义
       * - ``include_unsuccessful``
         - 本次导出是否开启了 ``--include-unsuccessful``。
+      * - ``context_window``
+        - 由 ``--context-window`` 指定的正整数 token 预算（用于压缩 PyRUA 模式下的 ``codex`` 对话历史），未启用时为 ``null``。
       * - ``episode_count``
         - 从 ``--input-root`` 读取到的轨迹总数。
       * - ``selected_episode_count``
@@ -215,14 +246,18 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
         - 所有轨迹中读取到的模型调用总数。
       * - ``sample_count``
         - 写入 ``samples.jsonl`` 的训练样本数。
+      * - ``compacted_sample_count``
+        - 启用 ``--context-window`` 后，对话历史经过压缩的导出样本数（未启用或未触发时为 ``0``）。
+      * - ``dropped_turn_sample_count``
+        - 启用 ``--context-window`` 后，在压缩第 3 步中丢弃了早期轮次的导出样本数（未启用或仅清理工具结果时为 ``0``）。
       * - ``image_count``
         - 去重后复制到 ``images/`` 的图像文件数。
       * - ``skipped_backend_counts``
-        - 选中轨迹中跳过的非 ``api`` 后端调用数，按后端名称分别统计。
+        - 选中轨迹中因后端或模式不受支持而排除的调用数（仅对应 ``unsupported_backend``，不含 ``internal_turn``），按后端名称分别统计。
       * - ``excluded_episode_counts``
         - 未选中轨迹的计数（键为 ``no_confirmed_environment_success``）。
       * - ``excluded_turn_counts``
-        - 按下方 6 种 ``reason`` 汇总的排除调用数。
+        - 按下方 7 种 ``reason`` 汇总的排除调用数。
       * - ``excluded``
         - 逐条排除明细，包含 ``episode_id``、``turn_id``、``reason`` 以及可选排查字段（``backend``、``detail`` 或 ``paths``）。
 
@@ -236,7 +271,9 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``no_confirmed_environment_success``
         - 轨迹未确认 ``environment_success: true``。未传 ``--include-unsuccessful`` 时，未选中轨迹中的每条调用都会记为此原因。
       * - ``unsupported_backend``
-        - 调用来自非 ``api`` 规划器后端。
+        - 调用来自不受支持的规划器后端或模式（如 ``claude_code`` 或未启用 ``--policy-mode code`` 的 ``codex``）。
+      * - ``internal_turn``
+        - 未调用 RPent 工具的内部轮次（例如 PyRUA 模式下的 ``codex`` 查询可用工具或等待工具执行）。
       * - ``incomplete_response``
         - 调用未正常完成（状态不是 ``completed``、请求或回复不完整、结束原因异常，或回复不含可见文本和工具调用）。
       * - ``invalid_tool_arguments``
@@ -244,7 +281,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``missing_images``
         - 引用的一个或多个图像附件文件缺失。
       * - ``invalid_turn``
-        - 调用记录结构或内容格式不受支持或损坏。
+        - 模型调用结构或内容格式不受支持或损坏，或 ``codex`` 对话历史不完整、无法正常导出（如工具结果缺失、调用了非 RPent 工具或出现后续对话追问）。
 
 导出的 ``samples.jsonl`` 和 ``images/`` 可直接用于 RLinf 的 VLM SFT 流程。
 
