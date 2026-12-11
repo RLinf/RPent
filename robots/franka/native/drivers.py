@@ -87,7 +87,7 @@ class NoRecoveryArm(FrankyArm):
         if not np.all(
             (self.execution_bounds[:, 0] <= q) & (q <= self.execution_bounds[:, 1])
         ):
-            raise RuntimeError("Measured joint position outside left URDF limits")
+            raise RuntimeError("Measured joint position outside FR3 URDF limits")
         if self.observer_stop_requested is not None and self.observer_stop_requested():
             raise ObserverStop("mid-ACT observer requested a controlled stop")
 
