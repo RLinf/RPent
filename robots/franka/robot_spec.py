@@ -238,7 +238,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     from robots.franka.flash.replay import prepare
 
     args._flash_options = prepare(args, "franka")
-    timestamp = datetime.now().strftime("%Y%m%d-%H:%M:%S")
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     output_dir = Path(
         args.output_dir or get_repo_root() / "logs" / f"{timestamp}_{tag}"
     )
