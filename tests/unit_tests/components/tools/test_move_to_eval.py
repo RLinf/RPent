@@ -48,6 +48,12 @@ from rpent.session import EnvState, Payload
             ("bad_case", "not_reached"),
         ),
         (
+            "completed",
+            {"move_status": "not_reached", "error": "sync lost"},
+            ("bad_case", "call_failed"),
+        ),
+        ("failed", {"move_status": "not_reached"}, ("bad_case", "call_failed")),
+        (
             "failed",
             {"move_status": "degenerate_orientation", "error": "undefined yaw"},
             ("bad_case", "degenerate_orientation"),

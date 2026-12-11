@@ -370,6 +370,8 @@ def test_replay_report_keeps_partial_execution_when_final_pose_is_lost(motion):
 
     (result,) = report.cases
     assert not result.success and result.details["reached"] is False
+    assert result.failure_reason == "call_failed"
+    assert report.failure_breakdown == {"call_failed": 1}
     assert result.metrics["waypoints"] == 3
     assert result.metrics["steps_used"] == len(env.updates) == 1
     assert result.details["execution_uncertain"] is True

@@ -67,10 +67,12 @@ def _classify_receipt(
     status = data.get("move_status")
     if data.get("interrupted") or data.get("stop_reason") == "cancelled":
         return "ignored", "call_cancelled"
-    if status in ("not_reached", "plan_failed", "degenerate_orientation"):
+    if status in ("plan_failed", "degenerate_orientation"):
         return "bad_case", status
     if failed or data.get("error") is not None:
         return "bad_case", "call_failed"
+    if status == "not_reached":
+        return "bad_case", status
     if status == "episode_ended":
         return "ignored", status
     if status == "reached" and data.get("reached") is True:
