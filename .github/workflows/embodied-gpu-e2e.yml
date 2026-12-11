@@ -155,6 +155,7 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_REPO: ${{ github.repository }}
           AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HAS_INSTALL: ${{ steps.targets.outputs.has_install }}
           HAS_EVAL: ${{ steps.targets.outputs.has_eval }}
         run: |
@@ -183,7 +184,7 @@ jobs:
             {
               echo "### Simulator CI waiting for approval"
               echo ""
-              echo "External fork PR was updated while \`run-ci\` is already present. Approve the \`gpu-ci-approval\` deployment in the Actions tab after reviewing commit \`$GITHUB_SHA\`."
+              echo "External fork PR was updated while \`run-ci\` is already present. Approve the \`gpu-ci-approval\` deployment in the Actions tab after reviewing PR commit \`${PR_HEAD_SHA:-$GITHUB_SHA}\` (merge \`$GITHUB_SHA\`)."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -198,7 +199,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Confirm external fork GPU CI approval
-        run: echo "External fork GPU CI run approved for commit $GITHUB_SHA."
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: echo "External fork GPU CI run approved for PR commit ${PR_HEAD_SHA:-$GITHUB_SHA} (merge $GITHUB_SHA)."
 
   install:
     name: Install / ${{ matrix.job.component }}
@@ -367,7 +370,7 @@ jobs:
   simulator-ci:
     name: simulator-ci
     if: always()
-    needs: [select, approve-external, install, eval, cleanup]
+    needs: [select, approve-external, install, eval]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

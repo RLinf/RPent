@@ -109,6 +109,13 @@ def test_approve_external_and_downstream_job_gating() -> None:
     assert _normalize_needs(approve["needs"]) == ["select"]
     assert "needs.select.result == 'success'" in approve["if"]
     assert "needs.select.outputs.needs_external_approval == 'true'" in approve["if"]
+    approve_step = approve["steps"][0]
+    assert (
+        approve_step["env"]["PR_HEAD_SHA"]
+        == "${{ github.event.pull_request.head.sha }}"
+    )
+    assert "PR_HEAD_SHA" in approve_step["run"]
+    assert "github.event.pull_request." not in approve_step["run"]
 
     approval_ok = (
         "(needs.approve-external.result == 'success' || "
@@ -152,7 +159,6 @@ def test_approve_external_and_downstream_job_gating() -> None:
         "approve-external",
         "install",
         "eval",
-        "cleanup",
     ]
     final_run = final["steps"][0]["run"]
     assert "'approve-external:${{ needs.approve-external.result }}'" in final_run
@@ -288,6 +294,10 @@ def test_approval_step_script_decisions(
     _, approval_step = _find_step(
         workflow["jobs"]["select"]["steps"], step_id="approval"
     )
+    assert (
+        approval_step["env"]["PR_HEAD_SHA"]
+        == "${{ github.event.pull_request.head.sha }}"
+    )
 
     gh_output = tmp_path / "github_output.txt"
     gh_summary = tmp_path / "github_summary.md"
@@ -297,6 +307,7 @@ def test_approval_step_script_decisions(
         "GITHUB_OUTPUT": str(gh_output),
         "GITHUB_STEP_SUMMARY": str(gh_summary),
         "GITHUB_SHA": "deadbeef1234",
+        "PR_HEAD_SHA": "cafebabe5678",
     }
 
     proc = subprocess.run(
@@ -312,6 +323,7 @@ def test_approval_step_script_decisions(
     if expected == "true":
         summary = gh_summary.read_text(encoding="utf-8")
         assert "gpu-ci-approval" in summary
+        assert "cafebabe5678" in summary
         assert "deadbeef1234" in summary
     else:
         assert not gh_summary.exists()

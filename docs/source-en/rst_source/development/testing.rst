@@ -176,17 +176,20 @@ Reference Details
    coverage in the test logs. **Simulator CI** validates installation and GPU
    suites under the following rules:
 
-   - **Trigger and approval**: Simulator CI first checks the changed files to
-     decide which install and GPU eval jobs to run (using the base branch's
-     ``tests/tooling/ci_targets.py`` on PRs). If a PR does not affect any
-     install or GPU eval job (for example, docs-only or unit-test-only
-     changes), it passes without ``run-ci``. Otherwise, pushes to ``main`` run
-     directly, and PRs must be ready for review with the ``run-ci`` label.
-     Once labeled, same-repository PRs and fork PRs from collaborators rerun on
-     every push. Fork PRs from external contributors run as soon as a
-     maintainer adds ``run-ci``; later pushes pause in the ``gpu-ci-approval``
-     environment until a maintainer approves the run, so ``run-ci`` stays on
-     the PR.
+   - **Trigger and approval**: Simulator CI first determines which install and
+     GPU eval jobs the changed files affect (using the base branch's
+     ``tests/tooling/ci_targets.py`` on PRs), then applies:
+
+     - Changes affecting no install or GPU eval job pass without ``run-ci``
+       (CPU unit tests still run).
+     - Pushes to ``main`` run directly.
+     - Same-repository PRs and fork PRs from repository collaborators
+       (``OWNER``, ``MEMBER``, or ``COLLABORATOR``) must be ready for review
+       and carry ``run-ci``; once labeled, later pushes rerun automatically.
+     - External fork PRs start as soon as a maintainer adds ``run-ci``. Later
+       pushes pause in the ``gpu-ci-approval`` environment until a maintainer
+       approves the run from the Actions tab; ``run-ci`` stays attached and
+       does not need to be re-applied.
    - **Split install and eval**: Splits work into per-component ``install`` jobs
      (0 GPU slots; concurrency-limited via ``gpu_slots.py --kind install``) and
      per-case ``eval`` jobs (``<suite>:<case>``), allocating one or more GPU slots
@@ -197,7 +200,7 @@ Reference Details
      content-hashed cached virtual environments.
    - **Path-based selection**: RLDX runtime changes run only ``robocasa:rldx``,
      shared runtime changes run all eval cases, and docs-only or unit-test-only
-     changes skip GPU runs and pass without ``run-ci``.
+     changes select no install or GPU eval jobs.
 
    Each selected GPU suite runs a bounded tool-coverage check (not native task
    success or environment ``terminated`` / evaluator pass), exercising every
