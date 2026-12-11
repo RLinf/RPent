@@ -100,6 +100,9 @@ PyPI 镜像与 CUDA PyTorch 后端
       * - 独立 Molmo 服务
         - ``./rpent-install.sh install model-molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
+      * - 独立 Fast Perception 服务
+        - ``./rpent-install.sh install model-fast_perception --venv .venv-fast-perception``
+        - 3.12 · :doc:`../guides/advanced_deployment`
       * - 最小核心环境
         - ``./rpent-install.sh install infra-minimal --venv .venv-minimal``
         - 3.12 · CLI 与机器人发现检查

@@ -22,6 +22,7 @@ import threading
 import time
 import urllib.request
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,7 +42,7 @@ from rpent.utils.rpc import (
     make_rpc_client,
     wait_for_ready,
 )
-from rpent.utils.rpc.http_rpc import HttpRpcClient, _is_direct_url
+from rpent.utils.rpc.http_rpc import HttpRpcClient, HttpRpcServer, _is_direct_url
 from rpent.utils.rpc.socket_rpc import _write_frame
 
 Transport = Literal["http", "socket"]
@@ -375,3 +376,69 @@ def test_captured_step_caches_the_observation_inside_the_receipt(
         receipt = env.step(1, capture=True)
         assert env.last_obs is receipt["result"][0]
         assert env.last_obs == {"position": 1}
+
+
+def test_http_rpc_server_request_queue_size_default_and_override() -> None:
+    assert HttpRpcServer.request_queue_size >= 128
+    assert HttpRpcServer.daemon_threads is True
+    assert HttpRpcServer.allow_reuse_address is True
+
+    observed_backlogs: list[int] = []
+
+    class _SpyHttpRpcServer(HttpRpcServer):
+        def server_activate(self) -> None:
+            observed_backlogs.append(self.request_queue_size)
+            super().server_activate()
+
+    noop = lambda method, args, kwargs: None  # noqa: E731
+    default_server = _SpyHttpRpcServer(("127.0.0.1", 0), noop)
+    try:
+        assert default_server.request_queue_size == HttpRpcServer.request_queue_size
+    finally:
+        default_server.server_close()
+
+    custom_server = _SpyHttpRpcServer(("127.0.0.1", 0), noop, request_queue_size=256)
+    try:
+        assert custom_server.request_queue_size == 256
+    finally:
+        custom_server.server_close()
+
+    assert observed_backlogs == [HttpRpcServer.request_queue_size, 256]
+
+    for bad_backlog in (0, -1, True, 1.5, "8"):
+        with pytest.raises(ValueError, match="request_queue_size"):
+            HttpRpcServer(("127.0.0.1", 0), noop, request_queue_size=bad_backlog)
+
+
+def test_http_rpc_server_handles_concurrent_connection_burst() -> None:
+    def slow_dispatch(method: str, args: tuple, kwargs: dict) -> int:
+        time.sleep(0.1)
+        return int(args[0])
+
+    server = HttpRpcServer(("127.0.0.1", 0), slow_dispatch)
+    assert server.request_queue_size >= 128
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    # Moderate burst (> the old default backlog of 5) with generous timeouts so the
+    # test stays stable on loaded CI hosts; large-scale load belongs in a stress test.
+    concurrency = 32
+    barrier = threading.Barrier(concurrency)
+
+    def invoke(idx: int) -> int:
+        client = HttpRpcClient(f"http://127.0.0.1:{port}")
+        barrier.wait(timeout=15.0)
+        return client.call("slow_echo", args=(idx,), timeout_s=15.0)
+
+    try:
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            futures = [pool.submit(invoke, i) for i in range(concurrency)]
+            results = [f.result() for f in futures]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3.0)
+
+    assert not thread.is_alive()
+    assert results == list(range(concurrency))

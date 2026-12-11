@@ -30,6 +30,8 @@ from components.models.molmo.server import (
     MolmoFacade,
     MolmoResult,
     _parse_point,
+    _parse_surface_point,
+    surface_point_prompt,
 )
 
 
@@ -273,3 +275,59 @@ def test_reject_unknown_mode_on_client_and_rpc():
 def test_molmo_client_rejects_invalid_coordinates(point):
     with pytest.raises(RuntimeError, match="invalid Molmo point_xy"):
         MolmoClient(_FakeRpcClient({"point_xy": point})).ground(_png(), "the cup")
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ('<points coords="1 1 5 25"/>', (5.0, 25.0)),
+        ('<point coords="1 0 1000"/>', (0.0, 1000.0)),
+        ('<points coords="1 1 262 581"/>', (262.0, 581.0)),
+        ('<points coords="2 1 262 581"/>', None),
+        ('<points coords="1 1 1001 500"/>', None),
+        ('<points coords="1 1 125 750; 2 500 600"/>', None),
+        ('<points coords="1 125 750"/><points coords="1 500 600"/>', None),
+        ('<points coords="1 2 3 4 5"/>', None),
+        ("no target visible", None),
+    ],
+)
+def test_surface_point_parser_handles_1_to_4_digits_and_rejects_ambiguous(
+    answer, expected
+):
+    assert _parse_surface_point(answer) == expected
+
+
+def test_ground_surface_rpc_and_point_mode_surface_use_single_prompt():
+    facade = _InferenceMolmo('<points coords="1 1 50 500"/>')
+    assert "molmo.ground_surface" in facade._readonly_methods
+    rpc = _LoopbackRpcClient(facade)
+
+    res_rpc = MolmoClient(rpc).ground_surface(_png(), "the alphabet soup")
+    assert rpc.calls[0][0] == "molmo.ground_surface"
+    assert res_rpc.found is True
+    assert res_rpc.point_xy == (40.0, 200.0)
+    assert res_rpc.image_size == (800, 400)
+    prompt = facade.messages[0]["content"][0]["text"]
+    assert prompt == surface_point_prompt("the alphabet soup")
+    assert prompt.startswith("Point to ONE visible surface point")
+    assert "Point to Point to" not in prompt
+
+    res_mode = MolmoClient(rpc, point_mode="surface").ground(
+        _png(), "the alphabet soup"
+    )
+    assert rpc.calls[1][0] == "molmo.ground"
+    assert rpc.calls[1][1]["point_mode"] == "surface"
+    assert res_mode.point_xy == (40.0, 200.0)
+    assert facade.messages[0]["content"][0]["text"] == prompt
+
+    border_facade = _InferenceMolmo('<points coords="1 1 1000 1000"/>')
+    border_res = MolmoClient(_LoopbackRpcClient(border_facade)).ground_surface(
+        _png(), "the edge"
+    )
+    assert border_res.point_xy == (799.0, 399.0)
+
+    for blank in ("", "   "):
+        with pytest.raises(
+            ValueError, match="ground_surface requires a non-empty query"
+        ):
+            MolmoClient(rpc).ground_surface(_png(), blank)
