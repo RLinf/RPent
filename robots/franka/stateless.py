@@ -78,8 +78,6 @@ class StatelessFrankaToolkit(FrankaToolkit):
             self._gripper_failed = False
         if self._native and name in {"set_gripper", "open_gripper", "close_gripper"}:
             receipt = result.data.get("result") or result.data
-            if not receipt.get("aborted") and (
-                result.is_error or receipt.get("ok") is False
             if (
                 not receipt.get("aborted")
                 and not receipt.get("interrupted")
