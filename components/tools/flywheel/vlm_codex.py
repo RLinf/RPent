@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from components.tools.flywheel.vlm import (
+    EpisodeSamples,
     TurnConversionError,
     VLMImage,
     VLMMessage,
@@ -74,16 +75,19 @@ def _compact_history(
     tools: Sequence[VLMToolDefinition],
     *,
     target_tokens: int,
-) -> list[VLMMessage]:
+) -> tuple[list[VLMMessage], bool, bool]:
     """Compact reconstructed history to fit target_tokens without an LLM.
 
     Clears tool results older than the latest ``_KEEP_TOOL_RESULT_PAIRS`` turns
     first, then clears older remaining tool results down to the latest turn if
     still over budget, and finally drops the oldest complete turn groups while
     keeping ``[system, user]`` and the latest turn intact.
+
+    Returns:
+        ``(compacted_history, compacted_any, dropped_turns)``.
     """
     if len(history) <= 2 or _estimate_tokens(history, tools) <= target_tokens:
-        return history
+        return history, False, False
 
     prefix = history[:2]
     groups: list[list[VLMMessage]] = []
@@ -96,23 +100,33 @@ def _compact_history(
     def _flatten() -> list[VLMMessage]:
         return [*prefix, *(msg for group in groups for msg in group)]
 
+    compacted_any = False
+    dropped_turns = False
     clear_until = max(0, len(groups) - _KEEP_TOOL_RESULT_PAIRS)
     for idx in range(clear_until):
-        groups[idx] = _clear_group_tool_results(groups[idx])
+        cleared = _clear_group_tool_results(groups[idx])
+        if cleared != groups[idx]:
+            groups[idx] = cleared
+            compacted_any = True
     compacted = _flatten()
     if _estimate_tokens(compacted, tools) <= target_tokens:
-        return compacted
+        return compacted, compacted_any, dropped_turns
 
     for idx in range(clear_until, max(0, len(groups) - 1)):
-        groups[idx] = _clear_group_tool_results(groups[idx])
+        cleared = _clear_group_tool_results(groups[idx])
+        if cleared != groups[idx]:
+            groups[idx] = cleared
+            compacted_any = True
         compacted = _flatten()
         if _estimate_tokens(compacted, tools) <= target_tokens:
-            return compacted
+            return compacted, compacted_any, dropped_turns
 
     while len(groups) > 1 and _estimate_tokens(compacted, tools) > target_tokens:
         groups.pop(0)
+        compacted_any = True
+        dropped_turns = True
         compacted = _flatten()
-    return compacted
+    return compacted, compacted_any, dropped_turns
 
 
 def is_codex_code_episode(task: dict[str, Any], planners: list[dict[str, Any]]) -> bool:
@@ -265,7 +279,7 @@ def codex_code_episode_to_samples(
     *,
     unlinked_tool_calls: Sequence[dict[str, Any]] = (),
     context_window: int | None = None,
-) -> tuple[list[VLMSample], list[dict[str, Any]]]:
+) -> EpisodeSamples:
     """Reconstruct clean multi-turn VLM samples for one Codex code-policy episode.
 
     Only ``policy_mode == "code"`` is supported because Codex's JS ``exec``
@@ -293,9 +307,9 @@ def codex_code_episode_to_samples(
     try:
         system_prompt, instruction, tools, fallback_model = _task_setup(task)
     except (ValueError, KeyError, TypeError) as exc:
-        return (
-            [],
-            [
+        return EpisodeSamples(
+            samples=[],
+            excluded=[
                 {
                     "episode_id": episode_id,
                     "turn_id": planner["planner_id"],
@@ -307,19 +321,21 @@ def codex_code_episode_to_samples(
         )
 
     declared_tools = {tool["name"] for tool in tools}
-    unlinked_rpent = [
+    unlinked_top_level = [
         call
         for call in unlinked_tool_calls
-        if isinstance(call, dict) and call.get("name") in declared_tools
+        if isinstance(call, dict)
+        and not (call.get("source_ids") or {}).get("rpent.parent_tool_call_id")
+        and call.get("name") != "wait"
     ]
-    if unlinked_rpent:
+    if unlinked_top_level:
         detail = (
-            f"Episode has {len(unlinked_rpent)} unlinked RPent tool call(s) "
+            f"Episode has {len(unlinked_top_level)} unlinked tool call(s) "
             "that break conversation history"
         )
-        return (
-            [],
-            [
+        return EpisodeSamples(
+            samples=[],
+            excluded=[
                 {
                     "episode_id": episode_id,
                     "turn_id": planner["planner_id"],
@@ -336,6 +352,10 @@ def codex_code_episode_to_samples(
     ]
     samples: list[VLMSample] = []
     excluded: list[dict[str, Any]] = []
+    compacted_turn_ids: set[str] = set()
+    dropped_turn_ids: set[str] = set()
+    history_compacted = False
+    history_dropped_turns = False
     history_broken: str | None = None
     first_codex_turn_id: str | None = None
 
@@ -387,15 +407,28 @@ def codex_code_episode_to_samples(
             )
             continue
         status = planner.get("status")
+        response_complete = (
+            isinstance(planner.get("response"), dict)
+            and planner["response"].get("completeness") == "complete"
+        )
         if not rpent_calls:
-            if status != "completed":
+            if status != "completed" or not response_complete:
                 excluded.append(
                     {
                         **source,
                         "reason": "incomplete_response",
-                        "detail": f"Codex planner turn ended with status {status!r}",
+                        "detail": (
+                            f"Codex planner turn ended with status {status!r}"
+                            if status != "completed"
+                            else "Codex planner turn has a missing or partial response payload"
+                        ),
                     }
                 )
+                if status == "completed":
+                    history_broken = (
+                        f"Missing or partial response payload on {planner['planner_id']} "
+                        "broke conversation history"
+                    )
             else:
                 excluded.append(
                     {
@@ -466,7 +499,16 @@ def codex_code_episode_to_samples(
             continue
 
         if target_tokens is not None:
-            history = _compact_history(history, tools, target_tokens=target_tokens)
+            history, compacted_now, dropped_now = _compact_history(
+                history, tools, target_tokens=target_tokens
+            )
+            history_compacted |= compacted_now
+            history_dropped_turns |= dropped_now
+
+        if history_compacted:
+            compacted_turn_ids.add(planner["planner_id"])
+        if history_dropped_turns:
+            dropped_turn_ids.add(planner["planner_id"])
 
         samples.append(
             VLMSample(
@@ -490,4 +532,9 @@ def codex_code_episode_to_samples(
             history.append(target)
             history.extend(feedback_messages)
 
-    return samples, excluded
+    return EpisodeSamples(
+        samples=samples,
+        excluded=excluded,
+        compacted_turn_ids=frozenset(compacted_turn_ids),
+        dropped_turn_ids=frozenset(dropped_turn_ids),
+    )

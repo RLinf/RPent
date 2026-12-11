@@ -37,7 +37,7 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--vlm",
         action="store_true",
-        help="Export API or Codex code-policy planner turns from environment-confirmed successes to samples.jsonl.",
+        help="Export API or Codex PyRUA (--policy-mode code) planner turns from environment-confirmed successes to samples.jsonl.",
     )
     parser.add_argument(
         "--include-unsuccessful",

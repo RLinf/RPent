@@ -44,9 +44,8 @@ Environment requirements by export mode:
 The walkthrough below uses LIBERO-PRO for recording and export. Installing
 ``robot-libero`` from :doc:`../get_started/installation` covers recording and
 both export modes; follow :doc:`../get_started/quickstart` for simulator assets
-and :doc:`configure_planner` for planner credentials. Recording ``codex`` in
-PyRUA Mode also requires the :ref:`PyRUA sandbox <pyrua-sandbox>` (Linux with
-Landlock and seccomp) and :ref:`Codex <planner-codex>` setup.
+and :doc:`configure_planner` for planner setup (see :ref:`Codex <planner-codex>`
+for ``codex``).
 
 To export existing trajectories without installing a simulator, create a
 standalone ``tool-flywheel`` environment:
@@ -66,7 +65,9 @@ it. Mode-specific requirements:
   executed actions and observations only in evaluation mode (the default,
   without ``--explore``).
 - **VLM training data**: Record with ``--planner api``, or with
-  ``--planner codex --policy-mode code`` in :doc:`PyRUA Mode <pyrua>`.
+  ``--planner codex --policy-mode code`` in :doc:`PyRUA Mode <pyrua>`
+  (recording requires the :ref:`PyRUA sandbox <pyrua-sandbox>` on Linux with
+  Landlock and seccomp, plus :ref:`Codex <planner-codex>` setup).
 
 Enable recording and choose a run directory (``api`` planner):
 
@@ -180,16 +181,6 @@ Export recorded trajectories to ``samples.jsonl`` and deduplicated images:
      --input-root /path/to/run \
      --output-dir /path/to/vlm/goal-task-00
 
-To compact ``codex`` histories in PyRUA Mode for a 65536-token window:
-
-.. code-block:: bash
-
-   rpent-flywheel \
-     --vlm \
-     --context-window 65536 \
-     --input-root /path/to/run \
-     --output-dir /path/to/vlm/goal-task-00-64k
-
 VLM export rules:
 
 - Trajectory selection: By default, ``environment_success`` in the task result
@@ -199,23 +190,18 @@ VLM export rules:
   truncated, content-filtered, or errored) with complete request and response
   payloads, valid JSON-object tool arguments, and visible text or a tool call.
   For ``codex`` in PyRUA Mode, ``rpent-flywheel`` exports turns that call
-  RPent tools and skips internal turns such as checking available tools or
-  waiting for a running tool call.
+  RPent tools with an intact conversation history; internal turns such as
+  checking available tools or waiting for a running tool call are excluded
+  under ``internal_turn``.
 - Sample layout and thinking removal: Each row pairs the recorded conversation
   history and tool definitions sent to the model with one assistant response to
   supervise. Internal thinking content is removed from both earlier assistant
   messages and the target response, leaving only visible text and tool calls.
-- Context compaction (``codex`` in PyRUA Mode): Disabled by default. Pass
+- Context compaction (``codex`` in PyRUA Mode): Disabled by default; applies
+  only to ``codex`` turns (``api`` turns are unchanged). Pass
   ``--context-window <tokens>`` to compact ``codex`` conversation history once
-  its estimated size exceeds 80% of the window, in three steps:
-
-  1. Replace tool results older than the latest 6 turns with
-     ``[tool result cleared]``.
-  2. If still over budget, replace older tool results within those 6 turns
-     (oldest first) while keeping the latest turn intact.
-  3. If still over budget, drop whole turns from the beginning while keeping the
-     system prompt, task instruction, and latest turn.
-
+  its estimated size exceeds 80% of the window while keeping the system prompt,
+  task instruction, and latest turn intact (see the compaction steps below).
 - Image deduplication: Each distinct referenced image is copied once into
   ``images/`` (named by content hash) and referenced by its relative path in
   ``samples.jsonl`` so the output directory is self-contained. Turns with
@@ -233,6 +219,33 @@ Output layout:
 ``--vlm`` can combine trajectories across multiple robots in one export, and it
 still creates an empty ``samples.jsonl`` and ``images/`` directory when zero
 turns qualify.
+
+Optional: to compact ``codex`` conversation history in PyRUA Mode to a target
+context length, pass ``--context-window``:
+
+.. code-block:: bash
+
+   rpent-flywheel \
+     --vlm \
+     --context-window 65536 \
+     --input-root /path/to/run \
+     --output-dir /path/to/vlm/goal-task-00-64k
+
+Check the terminal summary counts after export. If zero samples are exported or
+exclusions are higher than expected, inspect ``excluded_turn_counts`` and
+``excluded[].reason`` in ``report.json``; when ``--context-window`` is set,
+also check ``dropped_turn_sample_count`` to see whether early turns were
+dropped.
+
+.. dropdown:: ``codex`` three-step context compaction
+
+   1. Replace tool results older than the latest 6 turns with
+      ``[tool result cleared]``.
+   2. If still over budget, replace tool results within those 6 turns (oldest
+      first) while keeping the latest turn intact.
+   3. If still over budget, drop whole turns starting from the earliest
+      remaining turn while keeping the system prompt, task instruction, and
+      latest turn.
 
 .. dropdown:: ``samples.jsonl`` main fields
 
@@ -316,11 +329,19 @@ turns qualify.
         - Total planner turns read across all trajectories.
       * - ``sample_count``
         - Supervised samples written to ``samples.jsonl``.
+      * - ``compacted_sample_count``
+        - Exported samples whose reconstructed ``codex`` history was compacted
+          under ``--context-window`` (``0`` when disabled or not triggered).
+      * - ``dropped_turn_sample_count``
+        - Exported samples whose reconstructed ``codex`` history dropped one or
+          more earlier turns in compaction step 3 (``0`` when disabled or only
+          tool results were cleared).
       * - ``image_count``
         - Unique deduplicated image files copied to ``images/``.
       * - ``skipped_backend_counts``
-        - Counts of skipped turns in selected trajectories from unsupported
-          backends or modes, grouped by backend name.
+        - Counts of turns in selected trajectories excluded for unsupported
+          backends or modes (``unsupported_backend`` only; does not include
+          ``internal_turn``), grouped by backend name.
       * - ``excluded_episode_counts``
         - Counts of unselected trajectories (keyed by
           ``no_confirmed_environment_success``).

@@ -83,6 +83,16 @@ class VLMSample:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class EpisodeSamples:
+    """Converted samples, excluded turns, and compaction markers for one episode."""
+
+    samples: list[VLMSample]
+    excluded: list[dict[str, Any]]
+    compacted_turn_ids: frozenset[str] = frozenset()
+    dropped_turn_ids: frozenset[str] = frozenset()
+
+
 def artifact_image(data: Any, media_type: Any) -> VLMImage:
     """Validate an image artifact reference and return a portable VLM image."""
     if not (

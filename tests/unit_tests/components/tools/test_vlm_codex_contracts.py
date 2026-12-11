@@ -337,6 +337,10 @@ def test_export_codex_code_episode_replays_history_and_keeps_cancelled_finish(tm
     report = export_vlm_samples(trajectory, out)
 
     assert report["context_window"] is None
+    assert (
+        report["compacted_sample_count"],
+        report["dropped_turn_sample_count"],
+    ) == (0, 0)
     assert (report["turn_count"], report["sample_count"], report["image_count"]) == (
         5,
         3,
@@ -418,57 +422,70 @@ def test_codex_code_rejects_missing_metadata_non_finish_cancel_and_broken_feedba
 
     legacy_task = deepcopy(task)
     del legacy_task["config"]["data"]["system_prompt"]
-    legacy_samples, legacy_excluded = codex_code_episode_to_samples(
-        legacy_task, [planners[1]]
-    )
-    assert legacy_samples == []
-    assert [r["reason"] for r in legacy_excluded] == ["invalid_turn"]
+    legacy = codex_code_episode_to_samples(legacy_task, [planners[1]])
+    assert legacy.samples == []
+    assert [r["reason"] for r in legacy.excluded] == ["invalid_turn"]
 
     cancelled_mid = deepcopy(planners[1])
     cancelled_mid["status"] = "cancelled"
-    cancel_samples, cancel_excluded = codex_code_episode_to_samples(
-        task, [cancelled_mid, planners[3]]
-    )
-    assert cancel_samples == []
-    assert [r["reason"] for r in cancel_excluded] == [
+    cancel = codex_code_episode_to_samples(task, [cancelled_mid, planners[3]])
+    assert cancel.samples == []
+    assert [r["reason"] for r in cancel.excluded] == [
         "incomplete_response",
         "invalid_turn",
     ]
 
+    missing_response = deepcopy(planners[0])
+    missing_response["response"] = None
+    missing_resp = codex_code_episode_to_samples(task, [missing_response, planners[1]])
+    assert missing_resp.samples == []
+    assert [r["reason"] for r in missing_resp.excluded] == [
+        "incomplete_response",
+        "invalid_turn",
+    ]
+
+    partial_response = deepcopy(planners[0])
+    partial_response["response"]["completeness"] = "partial"
+    partial_resp = codex_code_episode_to_samples(task, [partial_response, planners[1]])
+    assert partial_resp.samples == []
+    assert [r["reason"] for r in partial_resp.excluded] == [
+        "incomplete_response",
+        "invalid_turn",
+    ]
+
+    failed_retry = deepcopy(planners[0])
+    failed_retry["status"] = "failed"
+    failed_retry["response"] = None
+    retried = codex_code_episode_to_samples(task, [failed_retry, planners[1]])
+    assert [s.turn_id for s in retried.samples] == ["P2"]
+    assert [r["reason"] for r in retried.excluded] == ["incomplete_response"]
+
     nan_args = deepcopy(planners[1])
     nan_args["tool_calls"][0]["arguments"]["data"] = {"code": "x", "bad": float("nan")}
-    nan_samples, nan_excluded = codex_code_episode_to_samples(
-        task, [nan_args, planners[3]]
-    )
-    assert nan_samples == []
-    assert [r["reason"] for r in nan_excluded] == [
+    nan = codex_code_episode_to_samples(task, [nan_args, planners[3]])
+    assert nan.samples == []
+    assert [r["reason"] for r in nan.excluded] == [
         "invalid_tool_arguments",
         "invalid_turn",
     ]
 
     no_feedback = deepcopy(planners[1])
     no_feedback["tool_calls"][0]["feedback"] = None
-    fb_samples, fb_excluded = codex_code_episode_to_samples(
-        task, [no_feedback, planners[3]]
-    )
-    assert [s.turn_id for s in fb_samples] == ["P2"]
-    assert [r["reason"] for r in fb_excluded] == ["invalid_turn"]
+    fb = codex_code_episode_to_samples(task, [no_feedback, planners[3]])
+    assert [s.turn_id for s in fb.samples] == ["P2"]
+    assert [r["reason"] for r in fb.excluded] == ["invalid_turn"]
 
     shell_only = deepcopy(planners[2])
     shell_only["tool_calls"][0]["name"] = "shell_command"
-    shell_samples, shell_excluded = codex_code_episode_to_samples(
-        task, [planners[1], shell_only, planners[3]]
-    )
-    assert [s.turn_id for s in shell_samples] == ["P2"]
-    assert [r["reason"] for r in shell_excluded] == ["invalid_turn", "invalid_turn"]
+    shell = codex_code_episode_to_samples(task, [planners[1], shell_only, planners[3]])
+    assert [s.turn_id for s in shell.samples] == ["P2"]
+    assert [r["reason"] for r in shell.excluded] == ["invalid_turn", "invalid_turn"]
 
     mixed_turn = deepcopy(planners[1])
     mixed_turn["tool_calls"].append(deepcopy(shell_only["tool_calls"][0]))
-    mixed_samples, mixed_excluded = codex_code_episode_to_samples(
-        task, [mixed_turn, planners[3]]
-    )
-    assert mixed_samples == []
-    assert [r["reason"] for r in mixed_excluded] == ["invalid_turn", "invalid_turn"]
+    mixed = codex_code_episode_to_samples(task, [mixed_turn, planners[3]])
+    assert mixed.samples == []
+    assert [r["reason"] for r in mixed.excluded] == ["invalid_turn", "invalid_turn"]
 
     multi_cell = deepcopy(planners[1])
     second_call = deepcopy(planners[3]["tool_calls"][0])
@@ -476,15 +493,13 @@ def test_codex_code_rejects_missing_metadata_non_finish_cancel_and_broken_feedba
         "source_ids"
     ]["codex.runtime_cell_id"]
     multi_cell["tool_calls"].append(second_call)
-    multi_samples, multi_excluded = codex_code_episode_to_samples(
-        task, [multi_cell, planners[3]]
-    )
-    assert multi_samples == []
-    assert [r["reason"] for r in multi_excluded] == ["invalid_turn", "invalid_turn"]
+    multi = codex_code_episode_to_samples(task, [multi_cell, planners[3]])
+    assert multi.samples == []
+    assert [r["reason"] for r in multi.excluded] == ["invalid_turn", "invalid_turn"]
 
 
-def test_codex_code_rejects_unlinked_rpent_calls_and_followup_turns(tmp_path):
-    """Fail closed when unlinked declared RPent calls or follow-up user turns break replay."""
+def test_codex_code_rejects_unlinked_top_level_calls_and_followup_turns(tmp_path):
+    """Fail closed on unlinked top-level calls (including non-RPent) and follow-up turns."""
     unlinked_trajectory = _record_codex_episode(
         tmp_path / "run-unlinked", add_unlinked_python=True
     )
@@ -494,6 +509,47 @@ def test_codex_code_rejects_unlinked_rpent_calls_and_followup_turns(tmp_path):
     )
     assert unlinked_report["sample_count"] == 0
     assert unlinked_report["excluded_turn_counts"]["invalid_turn"] == 5
+
+    shell_unlinked = _record_codex_episode(tmp_path / "run-unlinked-shell")
+    with (shell_unlinked / "unlinked_tool_calls.jsonl").open(
+        "a", encoding="utf-8"
+    ) as file:
+        file.write(
+            json.dumps(
+                {
+                    "tool_call_id": "T-shell",
+                    "planner_id": None,
+                    "origin": "model",
+                    "name": "shell_command",
+                    "source_ids": {"codex.tool_call_id": "native-shell"},
+                }
+            )
+            + "\n"
+        )
+    shell_report = export_vlm_samples(
+        shell_unlinked, tmp_path / "dataset-unlinked-shell"
+    )
+    assert shell_report["sample_count"] == 0
+    assert shell_report["excluded_turn_counts"]["invalid_turn"] == 5
+
+    wait_unlinked = _record_codex_episode(tmp_path / "run-unlinked-wait")
+    with (wait_unlinked / "unlinked_tool_calls.jsonl").open(
+        "a", encoding="utf-8"
+    ) as file:
+        file.write(
+            json.dumps(
+                {
+                    "tool_call_id": "T-wait",
+                    "planner_id": None,
+                    "origin": "model",
+                    "name": "wait",
+                    "source_ids": {"codex.tool_call_id": "native-wait"},
+                }
+            )
+            + "\n"
+        )
+    wait_report = export_vlm_samples(wait_unlinked, tmp_path / "dataset-unlinked-wait")
+    assert wait_report["sample_count"] == 3
 
     followup_trajectory = _record_codex_episode(
         tmp_path / "run-followup", followup_turn_id="turn-2"
@@ -533,20 +589,27 @@ def test_codex_code_compaction_clears_old_tool_results_and_falls_back_to_window(
         return turns
 
     turns = make_turns(10)
-    full_samples, full_excluded = codex_code_episode_to_samples(task, turns)
-    large_samples, _ = codex_code_episode_to_samples(
-        task, turns, context_window=100_000
-    )
-    assert full_excluded == [] and len(full_samples) == 10
-    assert full_samples == large_samples
+    full = codex_code_episode_to_samples(task, turns)
+    large = codex_code_episode_to_samples(task, turns, context_window=100_000)
+    assert full.excluded == [] and len(full.samples) == 10
+    assert full == large
+    assert full.compacted_turn_ids == frozenset()
+    assert full.dropped_turn_ids == frozenset()
+
+    # Single prior turn cannot be cleared or dropped even under a 1-token budget.
+    two_turns = codex_code_episode_to_samples(task, turns[:2], context_window=1)
+    assert two_turns.compacted_turn_ids == frozenset()
+    assert two_turns.dropped_turn_ids == frozenset()
 
     # Tier 1 (keep last 6 full tool results): P8 stays uncompacted, P9 clears T1-T2
     # without mutating P8's snapshot, and P10 carries the compacted prefix forward.
-    tier1_samples, _ = codex_code_episode_to_samples(task, turns, context_window=22_000)
-    p8_tools = [m for m in tier1_samples[7].messages if m.role == "tool"]
+    tier1 = codex_code_episode_to_samples(task, turns, context_window=22_000)
+    assert tier1.compacted_turn_ids == frozenset({"P9", "P10"})
+    assert tier1.dropped_turn_ids == frozenset()
+    p8_tools = [m for m in tier1.samples[7].messages if m.role == "tool"]
     assert all(m.content[0]["text"] == f"obs_{i}" for i, m in enumerate(p8_tools, 1))
 
-    p9_msgs = tier1_samples[8].messages
+    p9_msgs = tier1.samples[8].messages
     p9_tools = [m for m in p9_msgs if m.role == "tool"]
     assert len(p9_msgs) == 18
     assert [m.tool_call_id for m in p9_tools] == [f"T{i}" for i in range(1, 9)]
@@ -556,7 +619,7 @@ def test_codex_code_compaction_clears_old_tool_results_and_falls_back_to_window(
     ]
     assert all(len(m.content) == 3 for m in p9_tools[2:])
 
-    p10_tools = [m for m in tier1_samples[9].messages if m.role == "tool"]
+    p10_tools = [m for m in tier1.samples[9].messages if m.role == "tool"]
     assert [m.content[0]["text"] for m in p10_tools[:2]] == [
         "[tool result cleared]",
         "[tool result cleared]",
@@ -566,28 +629,72 @@ def test_codex_code_compaction_clears_old_tool_results_and_falls_back_to_window(
     ]
 
     # Smaller window progressively clears older tool results beyond 6 while keeping all code.
-    tight_samples, _ = codex_code_episode_to_samples(task, turns, context_window=8_000)
-    tight_p9_tools = [m for m in tight_samples[8].messages if m.role == "tool"]
-    assert len(tight_samples[8].messages) == 18
+    tight = codex_code_episode_to_samples(task, turns, context_window=8_000)
+    tight_p9_tools = [m for m in tight.samples[8].messages if m.role == "tool"]
+    assert len(tight.samples[8].messages) == 18
     assert all(
         m.content == [{"type": "text", "text": "[tool result cleared]"}]
         for m in tight_p9_tools[:6]
     )
     assert [m.content[0]["text"] for m in tight_p9_tools[6:]] == ["obs_7", "obs_8"]
+    assert "P9" in tight.compacted_turn_ids
+    assert tight.dropped_turn_ids == frozenset()
 
     # Tier 2 fallback drops oldest complete (assistant, tool) pairs when even cleared
     # code history exceeds the budget, keeping [system, user] and the latest turn intact.
     padded_turns = make_turns(9, code_pad=" # " + ("x" * 1200))
-    window_samples, _ = codex_code_episode_to_samples(
-        task, padded_turns, context_window=4_000
-    )
-    p9_window = window_samples[8].messages
+    window = codex_code_episode_to_samples(task, padded_turns, context_window=4_000)
+    p9_window = window.samples[8].messages
     assert [m.role for m in p9_window[:2]] == ["system", "user"]
     assert 4 <= len(p9_window) < 18
     for assistant, tool_msg in zip(p9_window[2::2], p9_window[3::2], strict=True):
         assert assistant.role == "assistant" and tool_msg.role == "tool"
         assert assistant.tool_calls[0]["id"] == tool_msg.tool_call_id
     assert p9_window[-1].tool_call_id == "T8" and len(p9_window[-1].content) == 3
+    assert "P9" in window.dropped_turn_ids
+    assert window.dropped_turn_ids <= window.compacted_turn_ids
+
+    # export_vlm_samples reports compaction and turn-drop counts for written samples only.
+    (trajectory / "planners.jsonl").write_text(
+        "".join(json.dumps(turn) + "\n" for turn in turns), encoding="utf-8"
+    )
+    tier1_report = export_vlm_samples(
+        trajectory, tmp_path / "dataset-tier1", context_window=22_000
+    )
+    assert tier1_report["compacted_sample_count"] == 2
+    assert tier1_report["dropped_turn_sample_count"] == 0
+
+    (trajectory / "planners.jsonl").write_text(
+        "".join(json.dumps(turn) + "\n" for turn in padded_turns), encoding="utf-8"
+    )
+    drop_report = export_vlm_samples(
+        trajectory, tmp_path / "dataset-drop", context_window=4_000
+    )
+    assert drop_report["compacted_sample_count"] == len(window.compacted_turn_ids)
+    assert drop_report["dropped_turn_sample_count"] == len(window.dropped_turn_ids)
+    assert drop_report["dropped_turn_sample_count"] > 0
+
+    # A compacted sample excluded for missing_images must not increment compaction counts.
+    missing_img_turns = deepcopy(padded_turns)
+    missing_img_turns[7]["tool_calls"][0]["feedback"]["data"]["content"][1]["data"][
+        "path"
+    ] = "artifacts/missing.bin"
+    (trajectory / "planners.jsonl").write_text(
+        "".join(json.dumps(turn) + "\n" for turn in missing_img_turns),
+        encoding="utf-8",
+    )
+    missing_report = export_vlm_samples(
+        trajectory, tmp_path / "dataset-missing-img", context_window=4_000
+    )
+    assert missing_report["excluded_turn_counts"]["missing_images"] == 1
+    assert (
+        missing_report["compacted_sample_count"]
+        == drop_report["compacted_sample_count"] - 1
+    )
+    assert (
+        missing_report["dropped_turn_sample_count"]
+        == drop_report["dropped_turn_sample_count"] - 1
+    )
 
     for bad in (0, -1, True):
         with pytest.raises(ValueError, match="context_window"):

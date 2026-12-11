@@ -44,7 +44,7 @@ from rpent.robots import get_robot_spec
 if TYPE_CHECKING:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-    from components.tools.flywheel.vlm import VLMSample
+    from components.tools.flywheel.vlm import EpisodeSamples, VLMSample
 
 
 def export_dataset(
@@ -311,9 +311,9 @@ def _convert_episode(
     planners: list[dict[str, Any]],
     *,
     context_window: int | None,
-) -> tuple[list[VLMSample], list[dict[str, Any]]]:
+) -> EpisodeSamples:
     """Convert one selected episode using its backend exporter."""
-    from components.tools.flywheel.vlm import TurnConversionError
+    from components.tools.flywheel.vlm import EpisodeSamples, TurnConversionError
     from components.tools.flywheel.vlm_api import api_turn_to_sample
     from components.tools.flywheel.vlm_codex import (
         codex_code_episode_to_samples,
@@ -359,7 +359,7 @@ def _convert_episode(
                     "detail": str(exc),
                 }
             )
-    return samples, excluded
+    return EpisodeSamples(samples=samples, excluded=excluded)
 
 
 def export_vlm_samples(
@@ -390,6 +390,8 @@ def export_vlm_samples(
         "exported_episode_count": 0,
         "turn_count": 0,
         "sample_count": 0,
+        "compacted_sample_count": 0,
+        "dropped_turn_sample_count": 0,
         "skipped_backend_counts": Counter(),
         "excluded": [],
     }
@@ -421,11 +423,11 @@ def export_vlm_samples(
                             }
                         )
                     continue
-                samples, excluded = _convert_episode(
+                converted = _convert_episode(
                     root, task, planners, context_window=context_window
                 )
-                report["excluded"].extend(excluded)
-                for sample in samples:
+                report["excluded"].extend(converted.excluded)
+                for sample in converted.samples:
                     row = asdict(sample)
                     missing = _copy_images(
                         row, root, output, source_paths, images_by_digest
@@ -444,6 +446,10 @@ def export_vlm_samples(
                         json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n"
                     )
                     report["sample_count"] += 1
+                    if sample.turn_id in converted.compacted_turn_ids:
+                        report["compacted_sample_count"] += 1
+                    if sample.turn_id in converted.dropped_turn_ids:
+                        report["dropped_turn_sample_count"] += 1
                 if report["sample_count"] > samples_before:
                     report["exported_episode_count"] += 1
         report["image_count"] = len(images_by_digest)

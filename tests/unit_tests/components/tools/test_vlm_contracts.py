@@ -597,6 +597,10 @@ def test_vlm_export_selects_confirmed_episodes_and_counts_rejections(
         2,
         0,
     )
+    assert (
+        report["compacted_sample_count"],
+        report["dropped_turn_sample_count"],
+    ) == (0, 0)
     assert report["excluded_episode_counts"] == {"no_confirmed_environment_success": 4}
     assert report["excluded_turn_counts"] == {
         "no_confirmed_environment_success": 5,
