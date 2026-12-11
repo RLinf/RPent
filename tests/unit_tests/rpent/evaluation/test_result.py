@@ -16,11 +16,46 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
 from rpent.evaluation import write_json_atomic
+
+
+def test_result_import_defers_tool_evaluation(pytestconfig):
+    script = dedent("""
+        import sys
+
+        from rpent.evaluation import RunFinalizationContext, RunFinalizer, write_json_atomic
+
+        deferred = {
+            "rpent.evaluation.tool",
+            "rpent.evaluation.replay",
+            "rpent.evaluation.runner",
+            "rpent.session.trajectory_reader",
+        }
+        assert deferred.isdisjoint(sys.modules), deferred.intersection(sys.modules)
+
+        from rpent.evaluation import EvalCase
+        from rpent.evaluation.tool import EvalCase as NativeEvalCase
+
+        assert EvalCase is NativeEvalCase
+        assert "rpent.evaluation.replay" not in sys.modules
+        assert "rpent.evaluation.runner" not in sys.modules
+
+        from rpent.evaluation import ReplayBundle, run_tool_eval
+        from rpent.evaluation import replay, runner
+
+        assert ReplayBundle is replay.ReplayBundle
+        assert run_tool_eval is runner.run_tool_eval
+    """)
+    subprocess.run(
+        [sys.executable, "-c", script], cwd=pytestconfig.rootpath, check=True
+    )
 
 
 def test_write_json_atomic_replaces_complete_record(tmp_path: Path) -> None:

@@ -99,16 +99,34 @@ def test_move_to_discovery_needs_no_simulator_or_planner_sdk(pytestconfig):
         for sdk in ("torch", "mujoco", "robosuite", "sapien", "isaacsim", "rlinf", "pydantic_ai"):
             sys.modules[sdk] = None
 
-        from rpent.cli.tool_eval import load_eval_spec
         from rpent.robots import get_robot_spec
 
+        robots = [get_robot_spec(name) for name in ("libero", "robocasa", "robodojo", "robotwin")]
+        deferred = {
+            "components.tools.move_to.controller",
+            "rpent.evaluation.replay",
+            "rpent.evaluation.runner",
+            "rpent.evaluation.tool",
+            "rpent.session.trajectory_reader",
+        }
+        assert deferred.isdisjoint(sys.modules), deferred.intersection(sys.modules)
+
+        from rpent.cli.tool_eval import load_eval_spec
+
         spec = load_eval_spec("move_to", help_mode=True)
-        for robot in ("libero", "robocasa", "robodojo", "robotwin"):
-            evaluator = spec.create_evaluator(get_robot_spec(robot), Namespace())
-            assert evaluator.metadata()["robot"] == robot
+        for robot in robots:
+            evaluator = spec.create_evaluator(robot, Namespace())
+            assert evaluator.metadata()["robot"] == robot.name
         primitives = {"robots.libero.tools", "robots.robocasa.primitives",
                       "robots.robodojo.primitives", "robots.robotwin.primitives"}
         assert primitives.isdisjoint(sys.modules), primitives.intersection(sys.modules)
+        assert "components.tools.move_to.controller" not in sys.modules
+
+        from components.tools.move_to import planned_move_to, servo_move_to
+        from components.tools.move_to import controller
+
+        assert planned_move_to is controller.planned_move_to
+        assert servo_move_to is controller.servo_move_to
     """)
     subprocess.run(
         [sys.executable, "-c", script], cwd=pytestconfig.rootpath, check=True
