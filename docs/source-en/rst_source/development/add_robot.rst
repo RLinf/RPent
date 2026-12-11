@@ -516,6 +516,69 @@ filenames rather than maintaining a parallel observation index.
 the toolkit passes verbatim to your primitives' ``__init__`` — typically
 ``{"env": MyEnvClient(...), "model": VLAClient(...), ...}``.
 
+.. _add-robot-move-to:
+
+Shared ``move_to`` Controller (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For ``move_to`` primitives driven by closed-loop Cartesian servoing or
+joint-space motion planning, reuse ``components/tools/move_to/`` for target
+validation, arrival grading, and consistent ``reached`` / ``move_status``
+reporting. Use ``servo_move_to`` for servoing, ``planned_move_to`` for
+motion-planned arms, and ``components/tools/move_to/orientation.py`` for
+pure-NumPy quaternion and yaw math.
+
+.. dropdown:: Wire ``tool-move_to``
+
+   1. Add ``"tool-move_to"`` to ``requires`` in
+      ``robots/<name>/component.toml``.
+   2. Call ``servo_move_to`` or ``planned_move_to`` inside your ``move_to``
+      tool method with robot-specific callbacks:
+
+      - **Servo** (see ``robots/libero/tools.py`` and
+        ``robots/robocasa/primitives.py``): pass ``read_position`` and
+        ``step_towards(error, yaw_error)`` (plus optional ``is_done`` and
+        ``read_yaw_error``). Your ``step_towards`` callback owns step clipping,
+        frame transforms, cancellation checks, and ``env.step``. Map the
+        returned ``ServoResult`` fields into ``ToolResult.data``.
+      - **Planned** (see ``robots/robotwin/primitives.py`` and
+        ``robots/robodojo/primitives.py``): pass ``read_pose``, ``plan_path``,
+        ``execute_path``, and ``check_cancelled``. ``execute_path(waypoints)``
+        returns ``(ToolResult, episode_ended)`` with ``completed`` in ``data``.
+        Once ``execute_path`` returns, ``planned_move_to`` keeps that
+        ``ToolResult`` even if a cancellation arrives and populates the
+        planning status, waypoints, final pose errors, ``reached``, and
+        ``move_status``.
+
+      Illustrative servo ``move_to`` skeleton:
+
+      .. code-block:: python
+
+         from components.tools.move_to import servo_move_to
+
+         outcome = servo_move_to(
+             xyz,
+             read_position=lambda: self.env.eef_pos,
+             step_towards=step_towards,
+             max_steps=max_steps,
+             pos_tol=tol,
+             is_done=lambda: self.env.terminated or self.env.truncated,
+         )
+         return ToolResult(
+             data={
+                 "reached": outcome.reached,
+                 "move_status": outcome.status,
+                 "steps_used": outcome.steps_used,
+                 "final_dist_m": outcome.position_error_m,
+             }
+         )
+
+   Add offline unit tests under ``tests/unit_tests/robots/<name>/`` covering
+   convergence, step limits, episode end, and cancellation through your
+   ``move_to`` entry point (for examples, see
+   ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` and
+   ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``).
+
 Customizing External MCP Registration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

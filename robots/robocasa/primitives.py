@@ -59,7 +59,6 @@ class RoboCasaPrimitives:
         )
         os.makedirs(workdir, exist_ok=True)
         self.env.reset()
-        self._pos_jac = None  # 3x3 action(arm xyz) -> world dpos
         self._fwd_offset = None  # world_forward_heading = base_yaw + offset
         self._cam_meta_cache = {}
         self._rldx = RLDXSkill(
@@ -126,21 +125,15 @@ class RoboCasaPrimitives:
         # +1 close/hold, -1 open
         return float(np.clip(g, -1, 1))
 
-    def _resolve_grip(self, gripper, target_q):
-        """Return the a[6] gripper command for a motion step.
-        gripper="hold"/None (DEFAULT for moves) -> SERVO the fingers back to `target_q`,
-        the width they had when the motion began. This is the carry-safe hold: the
-        gripper action is a CLOSE-VELOCITY command, so a sustained +1 keeps driving the
-        fingers shut and SQUEEZES a small object OUT (verified: bread qpos 0.0376 -> 0.0005
-        during a +1 carry). Servoing to the grasped width holds the object without crushing
-        it and without letting it drift open. A numeric gripper (+1 close / -1 open) is an
-        EXPLICIT override and passes through unchanged."""
+    def _resolve_grip(self, gripper: float | str | None, target_q: float) -> float:
+        """Hold the starting finger width or apply a bounded close-velocity command."""
         if isinstance(gripper, str) or gripper is None:
-            cur = float(self.env.gripper_qpos[0])
-            return float(
-                np.clip(60.0 * (cur - target_q), -1.0, 1.0)
-            )  # +a[6] closes (qpos↓)
-        return self._hold_gripper_val(gripper)
+            current_q = float(self.env.gripper_qpos[0])
+            return float(np.clip(60.0 * (current_q - target_q), -1.0, 1.0))
+        grip_val = float(gripper)
+        if not np.isfinite(grip_val):
+            raise ValueError(f"gripper must be finite, got {gripper!r}")
+        return self._hold_gripper_val(grip_val)
 
     def _step_arm(self, dpos=(0, 0, 0), drot=(0, 0, 0), gripper=-1.0, n=1):
         a = self._zero(base_mode=-1.0)
@@ -155,28 +148,7 @@ class RoboCasaPrimitives:
                 self.record_frame()
         return self.env.eef_pos
 
-    # ---- Phase 2: online jacobian + move_to ----
-    def _calibrate_pos_jacobian(self, gripper=-1.0):
-        """Probe 3 unit arm-xyz actions, measure world dpos -> 3x3 jacobian J s.t.
-        world_dpos ~= J @ action_xyz. move_to inverts J to map desired world delta."""
-        cols = []
-        for axis in range(3):
-            p0 = self.env.eef_pos.copy()
-            a = self._zero()
-            a[axis] = 0.4
-            a[6] = gripper
-            for _ in range(3):
-                if self._check_cancelled is not None:
-                    self._check_cancelled()
-                self.env.step(a)
-                if self._recording:
-                    self.record_frame()
-            d = (self.env.eef_pos - p0) / (0.4 * 3)  # world dpos per unit action
-            cols.append(d)
-            # settle back is not needed (closed-loop re-reads); keep going
-        self._pos_jac = np.stack(cols, axis=1)  # 3x3: world_dpos = J @ a_xyz
-        return self._pos_jac
-
+    # ---- Phase 2: move_to ----
     @tool
     def move_to(
         self,
@@ -195,43 +167,44 @@ class RoboCasaPrimitives:
             max_steps: Step budget (default 200)
             tol: Position tolerance, m (default 0.012)
         """
+        from components.tools.move_to.controller import positive_finite, servo_move_to
+        from components.tools.move_to.orientation import quat_to_rotmat, to_wxyz
+
         self._vla_desync = True
-        target = np.asarray(xyz, dtype=np.float64)
-        target_q = float(self.env.gripper_qpos[0])  # finger width to hold
-        if self._pos_jac is None:
-            self._calibrate_pos_jacobian(gripper=self._resolve_grip(gripper, target_q))
-        Jinv = np.linalg.pinv(self._pos_jac)
-        for i in range(max_steps):
-            cur = self.env.eef_pos
-            err = target - cur
-            dist = float(np.linalg.norm(err))
-            if dist < tol:
-                return ToolResult(
-                    data={
-                        "ok": True,
-                        "steps": i,
-                        "final_dist": dist,
-                        "eef": cur.tolist(),
-                        "gripper_qpos": round(float(self.env.gripper_qpos[0]), 4),
-                    }
-                )
-            step_world = err if dist <= step_clip else err / dist * step_clip
-            a_xyz = np.clip(Jinv @ step_world, -1, 1)
-            a = self._zero()
-            a[0:3] = a_xyz
-            a[6] = self._resolve_grip(gripper, target_q)
+        step_clip = positive_finite(step_clip, "step_clip_m")
+        target_q = float(self.env.gripper_qpos[0])
+
+        def step_towards(error: np.ndarray, _yaw_error: float | None) -> None:
             if self._check_cancelled is not None:
                 self._check_cancelled()
-            self.env.step(a)
+            distance = float(np.linalg.norm(error))
+            delta = error if distance <= step_clip else (error / distance) * step_clip
+            # PandaOmron OSC takes base-frame commands and travels about 0.015 m
+            # per unit action in one control step.
+            base_rot = quat_to_rotmat(to_wxyz(self.env.base_quat, "xyzw"))
+            arm = (base_rot.T @ delta) / 0.015
+            action = self._zero()
+            action[:3] = arm / max(1.0, float(np.max(np.abs(arm))))
+            action[6] = self._resolve_grip(gripper, target_q)
+            self.env.step(action)
             if self._recording:
                 self.record_frame()
-        cur = self.env.eef_pos
+
+        outcome = servo_move_to(
+            xyz,
+            read_position=lambda: self.env.eef_pos,
+            step_towards=step_towards,
+            max_steps=max_steps,
+            pos_tol=tol,
+        )
         return ToolResult(
             data={
-                "ok": False,
-                "steps": max_steps,
-                "final_dist": float(np.linalg.norm(target - cur)),
-                "eef": cur.tolist(),
+                "ok": outcome.reached,
+                "reached": outcome.reached,
+                "move_status": outcome.status,
+                "steps": outcome.steps_used,
+                "final_dist": outcome.position_error_m,
+                "eef": outcome.final_xyz,
                 "gripper_qpos": round(float(self.env.gripper_qpos[0]), 4),
             }
         )
@@ -453,7 +426,6 @@ class RoboCasaPrimitives:
             to = target - bp[:2]
             dist = float(np.linalg.norm(to))
             if dist < tol:
-                self._pos_jac = None  # base moved -> recalibrate arm
                 moved = float(np.linalg.norm(bp[:2] - start))
                 return ToolResult(
                     data={
@@ -481,7 +453,6 @@ class RoboCasaPrimitives:
             if self._recording:
                 self.record_frame()
         bp, _ = self._base_pose()
-        self._pos_jac = None
         moved = float(np.linalg.norm(bp[:2] - start))
         # stuck = ran out of steps having barely moved (rammed a fixture, no path-planning)
         return ToolResult(
@@ -616,7 +587,7 @@ class RoboCasaPrimitives:
     # ---- reset ----
     @tool
     def reset(self) -> ToolResult:
-        """Restart the episode (new layout / object placement sampled). Arm and base calibration are invalidated on reset. DISABLED in no-reset / matched evaluation — the policy must solve the scene in one shot. Only available in EXPLORE mode when RLDX_ALLOW_RESET is enabled."""
+        """Restart the episode (new layout / object placement sampled). Base calibration is invalidated on reset. DISABLED in no-reset / matched evaluation — the policy must solve the scene in one shot. Only available in EXPLORE mode when RLDX_ALLOW_RESET is enabled."""
         if not self._allow_reset:
             return ToolResult(
                 data={
@@ -627,10 +598,9 @@ class RoboCasaPrimitives:
                 }
             )
         # EXPLORE MODE: restart the episode for a fresh attempt. New layout/
-        # object placement sampled; arm/base calibration is invalidated.
+        # object placement sampled; base calibration is invalidated.
         self._vla_desync = True
         self.env.reset()
-        self._pos_jac = None
         self._fwd_offset = None
         self._rldx.reset_session()
         return ToolResult(

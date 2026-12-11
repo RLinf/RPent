@@ -357,78 +357,81 @@ class LiberoPrimitives:
             yaw_step_clip: Per-step yaw clip, rad (default 0.10)
             yaw_tol: Positive finite yaw tolerance, rad (default 0.02)
         """
-        if not np.isfinite(yaw_tol) or yaw_tol <= 0:
-            raise ValueError("yaw_tol must be finite and greater than zero")
-
-        def yaw_error() -> float | ToolResult:
-            from scipy.spatial.transform import Rotation as _R
-
-            q = self.env.raw_obs()["robot0_eef_quat"]
-            matrix = _R.from_quat(q).as_matrix()
-            # The local X axis is unit length. Below a 1e-6 horizontal
-            # projection (about 1e-6 rad from vertical), its heading is
-            # ill-conditioned; do not feed it to atan2 or claim convergence.
-            if np.hypot(matrix[0, 0], matrix[1, 0]) < 1e-6:
-                return ToolResult(
-                    data={
-                        "error": "Cannot control yaw: EEF local X axis is nearly vertical "
-                        "(horizontal projection < 1e-6). Reorient the EEF before retrying.",
-                        "name": "move_to",
-                    }
-                )
-            # World yaw; Euler zyx reverses its sign for gripper-down poses.
-            yaw = float(np.arctan2(matrix[1, 0], matrix[0, 0]))
-            return (float(target_yaw) - yaw + np.pi) % (2 * np.pi) - np.pi
-
-        target = np.asarray(_normalize_xyz(xyz), dtype=np.float32)
-        traj = []
-        for step in range(max_steps):
-            cur = self._last_obs_eef_pos
-            diff = target - cur
-            dist = float(np.linalg.norm(diff))
-            traj.append(
-                {
-                    "step": step,
-                    "eef_pos": [round(float(x), 4) for x in cur],
-                    "dist_to_target_m": round(dist, 4),
-                }
-            )
-            err = yaw_error() if target_yaw is not None else 0.0
-            if isinstance(err, ToolResult):
-                return err
-            if dist < tol and abs(err) < yaw_tol:
-                break
-            step_dxyz = np.clip(diff, -step_clip, step_clip)
-            action = np.zeros(7, dtype=np.float32)
-            action[:3] = step_dxyz / action_scale  # -> roughly [-0.5, 0.5]
-            action[:3] = np.clip(action[:3], -1.0, 1.0)
-            if target_yaw is not None:
-                step_dyaw = float(np.clip(err, -yaw_step_clip, yaw_step_clip))
-                action[5] = float(np.clip(step_dyaw / 0.10, -1.0, 1.0))
-            action[6] = gripper
-            self._step_env(action)
-            if self.env.terminated or self.env.truncated:
-                break
-        final = self._last_obs_eef_pos
-        result = ToolResult(
-            data={
-                "name": "move_to",
-                "target_xyz": [float(x) for x in target],
-                "final_eef_pos": [round(float(x), 4) for x in final],
-                "final_dist_m": round(float(np.linalg.norm(target - final)), 4),
-                "steps_used": len(traj),
-                "max_steps": max_steps,
-                "terminated": self.env.terminated,
-                "truncated": self.env.truncated,
-            }
+        from components.tools.move_to.controller import positive_finite, servo_move_to
+        from components.tools.move_to.orientation import (
+            to_wxyz,
+            wrap_angle_rad,
+            yaw_from_quat_wxyz,
         )
 
-        if target_yaw is not None:
-            err = yaw_error()
-            if isinstance(err, ToolResult):
-                return err
-            result.data["final_yaw_error_rad"] = round(float(err), 4)
-        return result
+        target = _normalize_xyz(xyz)
+        step_clip = positive_finite(step_clip, "step_clip_m")
+        action_scale = positive_finite(action_scale, "action_scale")
+        yaw_step_clip = positive_finite(yaw_step_clip, "yaw_step_clip_rad")
+
+        if target_yaw is None:
+            read_yaw_error = None
+        else:
+            target_angle = float(target_yaw)
+            if not np.isfinite(target_angle):
+                raise ValueError(f"target_yaw must be finite, got {target_yaw!r}")
+
+            def read_yaw_error() -> float | None:
+                quat = self.env.raw_obs()["robot0_eef_quat"]
+                yaw = yaw_from_quat_wxyz(to_wxyz(quat, "xyzw"))
+                return None if yaw is None else wrap_angle_rad(target_angle - yaw)
+
+        def step_towards(error: np.ndarray, yaw_error: float | None) -> None:
+            action = np.zeros(7, dtype=np.float32)
+            delta = np.clip(error, -step_clip, step_clip)
+            action[:3] = np.clip(delta / action_scale, -1.0, 1.0)
+            if yaw_error is not None:
+                dyaw = np.clip(yaw_error, -yaw_step_clip, yaw_step_clip)
+                action[5] = np.clip(dyaw / 0.10, -1.0, 1.0)
+            grip = -1.0 if gripper is None else float(gripper)
+            if not np.isfinite(grip):
+                raise ValueError(f"gripper must be finite, got {gripper!r}")
+            action[6] = grip
+            self._step_env(action)
+
+        outcome = servo_move_to(
+            target,
+            read_position=lambda: self._last_obs_eef_pos,
+            step_towards=step_towards,
+            max_steps=max_steps,
+            pos_tol=tol,
+            is_done=lambda: self.env.terminated or self.env.truncated,
+            read_yaw_error=read_yaw_error,
+            yaw_tol=yaw_tol,
+        )
+        if outcome.status == "degenerate_orientation":
+            return ToolResult(
+                data={
+                    "error": (
+                        "Cannot control yaw: EEF local X axis is nearly vertical "
+                        "(horizontal projection < 1e-6). Reorient the EEF before retrying."
+                    ),
+                    "name": "move_to",
+                    "reached": outcome.reached,
+                    "move_status": outcome.status,
+                }
+            )
+
+        data: dict[str, Any] = {
+            "name": "move_to",
+            "reached": outcome.reached,
+            "move_status": outcome.status,
+            "target_xyz": target,
+            "final_eef_pos": [round(x, 4) for x in outcome.final_xyz],
+            "final_dist_m": round(outcome.position_error_m, 4),
+            "steps_used": outcome.steps_used,
+            "max_steps": max_steps,
+            "terminated": self.env.terminated,
+            "truncated": self.env.truncated,
+        }
+        if outcome.yaw_error_rad is not None:
+            data["final_yaw_error_rad"] = round(float(outcome.yaw_error_rad), 4)
+        return ToolResult(data=data)
 
     @tool
     def rotate_wrist(

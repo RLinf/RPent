@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import nullcontext
 from threading import Lock
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import numpy as np
 from pydantic import Field
@@ -104,8 +104,9 @@ class RoboDojoPrimitives:
         return index
 
     @staticmethod
-    def _public_status(status: dict) -> dict:
-        result = public_episode_budget(status)
+    def _public_status(status: dict[str, Any]) -> dict[str, Any]:
+        """Filter episode status to public budget counters and the success flag."""
+        result: dict[str, Any] = dict(public_episode_budget(status))
         if "success" in status:
             result["success"] = status["success"]
         return result
@@ -142,7 +143,7 @@ class RoboDojoPrimitives:
                 break
             except ExecutionSyncError as exc:
                 if exc.feedback is not None:
-                    executed += exc.feedback["executed_actions"]
+                    executed += int(exc.feedback["executed_actions"])
                     status = exc.feedback["episode_status"]
                     episode_ended = (
                         exc.feedback["terminated"] or exc.feedback["truncated"]
@@ -191,9 +192,11 @@ class RoboDojoPrimitives:
             "executed_actions": executed,
             "stop_reason": reason,
             "episode_status": self._public_status(status),
-            "episode_ended": episode_ended
-            or status.get("success") is True
-            or status["step"] >= status["step_limit"],
+            "episode_ended": bool(
+                episode_ended
+                or status.get("success") is True
+                or status["step"] >= status["step_limit"]
+            ),
             **({"error": error, "execution_uncertain": uncertain} if error else {}),
             **(
                 {"code": "tool_cancelled", "interrupted": True}
@@ -373,45 +376,41 @@ class RoboDojoPrimitives:
         substeps: Annotated[int, Field(ge=0)] = 25,
     ) -> ToolResult:
         """Plan a world-metre xyz and wxyz orientation. Omitted orientation/opening is held. Use substeps=25 by default; choose only 1, 5, 10 or 25 using the motion guidance. Each executed waypoint consumes one native action step; completion does not guarantee arrival. Sampling can skip detours, and the native planner does not model every scene obstacle."""
+        from components.tools.move_to import planned_move_to
+
+        if arm not in ("left", "right"):
+            raise ValueError(f"arm must be 'left' or 'right', got {arm!r}")
         if type(substeps) is not int or substeps < 0:
             raise ValueError("substeps must be a nonnegative integer")
         if gripper is not None and (not np.isfinite(gripper) or not 0 <= gripper <= 1):
             raise ValueError("gripper must be finite and in [0,1]")
-        self._check_cancelled()
-        if quat is None:
-            quat = self.env.get_motion_state()[f"{arm}_eef_pose"][3:]
-        planned = self.env.plan_arm_path(arm, [*xyz, *quat])
-        self._check_cancelled()
-        if planned["status"] != "Success":
+        if self._closed:
+            raise RuntimeError("Execution was released")
+
+        def read_pose() -> np.ndarray:
+            return np.asarray(
+                self.env.get_motion_state()[f"{arm}_eef_pose"], dtype=np.float64
+            )
+
+        def execute_path(waypoints: np.ndarray) -> tuple[ToolResult, bool]:
+            data = self._execute(
+                [
+                    {"arm": arm, "arm_qpos": q.tolist(), "gripper": gripper}
+                    for q in waypoints
+                ]
+            )
             return ToolResult(
-                data={
-                    "success": False,
-                    "completed": False,
-                    "requested_steps": 0,
-                    "executed_steps": 0,
-                    "stop_reason": "plan_failed",
-                    "plan_status": planned["status"],
-                }
-            )
-        path = np.asarray(planned["position"], dtype=float)
-        if substeps == 1:
-            path = path[-1:]
-        elif substeps >= 2 and len(path) > substeps:
-            path = path[np.linspace(0, len(path) - 1, substeps).astype(int)]
-        result = self._execute(
-            [{"arm": arm, "arm_qpos": q.tolist(), "gripper": gripper} for q in path]
-        )
-        result.update(plan_status=planned["status"], waypoints=len(path))
-        try:
-            final = np.asarray(self.env.get_motion_state()[f"{arm}_eef_pose"][:3])
-            result.update(
-                final_eef_xyz=final.tolist(),
-                final_dist_m=float(np.linalg.norm(final - np.asarray(xyz))),
-            )
-        except Exception as exc:
-            result["feedback_error"] = str(exc)
-        return ToolResult(
-            data=result, execution_uncertain=result.get("execution_uncertain") is True
+                data=data, execution_uncertain=data.get("execution_uncertain") is True
+            ), data["episode_ended"]
+
+        return planned_move_to(
+            xyz,
+            quat,
+            substeps=substeps,
+            read_pose=read_pose,
+            plan_path=lambda pose: self.env.plan_arm_path(arm, pose.tolist()),
+            execute_path=execute_path,
+            check_cancelled=self._check_cancelled,
         )
 
     @tool

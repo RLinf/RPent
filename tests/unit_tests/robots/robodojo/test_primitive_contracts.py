@@ -1,7 +1,9 @@
 # Copyright 2026 The RPent Authors.
 """CPU contracts for native motion composition and saved-frame perception."""
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from threading import Event
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,12 +11,12 @@ import pytest
 
 from components.sim.robodojo import agent_support
 from robots.robodojo import robot_spec, tools
-from robots.robodojo.env_client import ExecutionSyncError
+from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
-from rpent.tools.toolkit import ToolCancelled
+from rpent.tools.toolkit import ToolCancelled, current_tool_operation
 
 
 class MotionEnv:
@@ -194,6 +196,9 @@ def test_ambiguous_mutation_timeout_is_not_retried(motion, name, arguments):
     assert len(env.updates) == 1
     assert result["execution_uncertain"] and not result["completed"]
     assert result["executed_steps"] == 0 and result["error"] == "reply lost"
+    assert result["stop_reason"] == "execution_unknown"
+    if name == "move_to":
+        assert not result["reached"] and result["move_status"] == "not_reached"
 
 
 def test_native_runtime_stop_is_not_reported_as_success(motion):
@@ -222,7 +227,84 @@ def test_move_path_sampling_and_measured_feedback(motion, substeps, indices):
     assert env.plans[0][1][3:] == env.pose[3:]
     assert all(u["gripper"] is None for u in env.updates)
     assert result["completed"] and result["final_dist_m"] == pytest.approx(0.1)
-    assert "reached" not in result
+    assert result["reached"] is False and result["move_status"] == "not_reached"
+
+    # When the arm arrives within tolerance, reached and move_status report arrival.
+    env.pose = [0.1, 0.2, 0.9, 1.0, 0.0, 0.0, 0.0]
+    arrived = primitive.move_to(arm="left", xyz=[0.1, 0.2, 0.9], substeps=substeps).data
+    assert arrived["reached"] is True and arrived["move_status"] == "reached"
+    assert arrived["final_dist_m"] == pytest.approx(0.0)
+    assert arrived["orientation_error_rad"] == pytest.approx(0.0)
+
+
+def test_move_to_preserves_progress_on_cancel_and_can_resume(motion):
+    env, primitive = motion
+    cancel_requested = True
+
+    def cancel_after_two():
+        if cancel_requested and len(env.updates) >= 2:
+            raise ToolCancelled("stop")
+
+    primitive._check_cancelled = cancel_after_two
+    result = primitive.move_to(arm="left", xyz=env.pose[:3], substeps=5).data
+    assert env.paused and result["interrupted"] and result["stop_reason"] == "cancelled"
+    assert result["executed_steps"] == len(env.updates) == 2
+    assert not result["reached"] and result["move_status"] == "not_reached"
+
+    plans_before = len(env.plans)
+    with pytest.raises(ToolCancelled, match="stop"):
+        primitive.move_to(arm="left", xyz=env.pose[:3])
+    assert len(env.plans) == plans_before and len(env.updates) == 2
+
+    cancel_requested = False
+    env.resume_execution()
+    resumed = primitive.move_to(
+        arm="left", xyz=env.pose[:3], gripper=0.5, substeps=2
+    ).data
+    assert resumed["completed"] and resumed["reached"]
+    assert resumed["executed_steps"] == 2 and len(env.updates) == 4
+    assert env.opening["left"] == 0.5
+
+
+def test_move_to_reports_rejected_waypoint(motion):
+    env, primitive = motion
+
+    def reject(**kwargs):
+        raise ActionRejected("out of joint limits")
+
+    env.step_joint_update = reject
+    result = primitive.move_to(arm="left", xyz=[0.1, 0.2, 0.9], substeps=2)
+    assert not result.execution_uncertain and result.data["executed_steps"] == 0
+    assert result.data["stop_reason"] == "rejected"
+    assert result.data["error"] == "out of joint limits"
+    assert not result.data["reached"] and result.data["move_status"] == "not_reached"
+    assert result.data["final_dist_m"] == pytest.approx(0.1)
+
+
+def test_move_to_preserves_acknowledged_step_on_sync_loss(motion):
+    env, primitive = motion
+
+    def lose_sync(**update):
+        env.updates.append(update)
+        env.step_count += 1
+        raise ExecutionSyncError(
+            "sync lost",
+            feedback={
+                "executed_actions": 1,
+                "episode_status": env.get_status(),
+                "terminated": False,
+                "truncated": False,
+            },
+            execution_uncertain=True,
+        )
+
+    env.step_joint_update = lose_sync
+    result = primitive.move_to(arm="left", xyz=env.pose[:3], substeps=2)
+    assert result.execution_uncertain and result.data["execution_uncertain"]
+    assert result.data["executed_steps"] == len(env.updates) == 1
+    assert result.data["stop_reason"] == "execution_unknown"
+    assert result.data["error"] == "sync lost"
+    assert not result.data["reached"] and result.data["move_status"] == "not_reached"
 
 
 def test_planning_failure_does_not_execute_or_change_orientation(motion):
@@ -232,6 +314,23 @@ def test_planning_failure_does_not_execute_or_change_orientation(motion):
     result = primitive.move_to(arm="right", xyz=[0, 0, 1], quat=quat).data
     assert len(env.plans) == 1 and env.plans[0][1][3:] == quat
     assert not env.updates and result["stop_reason"] == "plan_failed"
+    assert result["reached"] is False and result["move_status"] == "plan_failed"
+
+
+def test_move_to_keeps_execution_receipt_when_final_pose_is_unavailable(motion):
+    env, primitive = motion
+
+    def unavailable():
+        raise ConnectionError("pose unavailable")
+
+    env.get_motion_state = unavailable
+    result = primitive.move_to(
+        arm="left", xyz=env.pose[:3], quat=env.pose[3:], substeps=2
+    ).data
+    assert result["completed"] and result["executed_steps"] == len(env.updates) == 2
+    assert not result["reached"] and result["move_status"] == "not_reached"
+    assert result["feedback_error"] == "pose unavailable"
+    assert "final_eef_xyz" not in result and "final_dist_m" not in result
 
 
 def test_rotation_is_world_z_not_local_axis(motion):
@@ -323,6 +422,65 @@ def toolkit_factory(tmp_path, monkeypatch):
         return env, toolkit
 
     return create
+
+
+@pytest.mark.parametrize(
+    "stop_reason, steps, error, uncertain",
+    [
+        ("completed", 1, None, False),
+        ("rejected", 0, "out of joint limits", False),
+        ("synchronization_lost", 1, "sync lost", False),
+        ("execution_unknown", 1, "sync lost", True),
+        ("budget_exhausted", 1, None, False),
+    ],
+)
+def test_cancel_during_move_to_keeps_native_outcome_and_pauses(
+    toolkit_factory, stop_reason, steps, error, uncertain
+):
+    env, toolkit = toolkit_factory()
+    episode_ended = stop_reason == "budget_exhausted"
+    if episode_ended:
+        env.step_limit = 1
+    substeps = 2 if episode_ended else 1
+    native_step = env.step_joint_update
+    in_flight = Event()
+
+    def step(**update):
+        operation = current_tool_operation()
+        assert operation is not None
+        in_flight.set()
+        assert operation.cancel_event.wait(timeout=5)
+        if stop_reason == "rejected":
+            raise ActionRejected(error)
+        feedback = native_step(**update)
+        if error:
+            raise ExecutionSyncError(
+                error, feedback=feedback, execution_uncertain=uncertain
+            )
+        return feedback
+
+    env.step_joint_update = step
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            motion = pool.submit(
+                toolkit.execute_tool,
+                "move_to",
+                {"arm": "left", "xyz": env.pose[:3], "substeps": substeps},
+            )
+            assert in_flight.wait(timeout=5)
+            toolkit.cancel_active_and_wait()
+            result = motion.result()
+        assert env.paused
+        native = result.data["log"]["result"]
+        assert native.get("stop_reason") == stop_reason
+        assert native["executed_steps"] == len(env.updates) == steps
+        assert native["episode_status"]["step"] == steps
+        assert native["episode_ended"] is episode_ended
+        assert native["completed"] is (stop_reason == "completed")
+        assert native.get("error") == error
+        assert result.execution_uncertain is uncertain
+    finally:
+        toolkit.close()
 
 
 @pytest.mark.parametrize(

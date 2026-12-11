@@ -89,6 +89,10 @@ class RoboCasaEnvClient(BaseEnvClient):
         return np.array(self.last_obs["robot0_eef_quat"], dtype=np.float64)
 
     @property
+    def base_quat(self):
+        return np.array(self.last_obs["robot0_base_quat"], dtype=np.float64)
+
+    @property
     def gripper_qpos(self):
         return np.array(self.last_obs.get("robot0_gripper_qpos", []), dtype=np.float64)
 

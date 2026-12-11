@@ -52,6 +52,8 @@
 
 参数类型注解和 docstring 生成模型可见的 schema。Toolkit 校验参数，并在执行后通过 ``get_env_state`` 采集状态。``view_env_state``、``back_project`` 等读取工具使用 ``@tool(readonly=True)``。模块级工具可用 ``@tool(exclude=("state",))`` 排除内部资源参数，再通过 ``Tool.with_handler`` 绑定。在线 planner 共用注册后的工具声明。
 
+闭环笛卡尔伺服或规划执行类 ``move_to`` 原语复用 ``components/tools/move_to/`` 中的共享控制器，详见 :ref:`add-robot-move-to`。
+
 .. _add-primitive-model-based:
 
 基于模型的工具

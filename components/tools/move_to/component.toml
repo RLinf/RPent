@@ -1,0 +1,7 @@
+schema = 2
+name = "tool-move_to"
+probe = "components.tools.move_to"
+python = ">=3.10,<3.13"
+# Pure NumPy motion controller and contracts; no simulator or model packages.
+
+dependencies = []
