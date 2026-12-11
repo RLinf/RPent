@@ -557,6 +557,16 @@
             "zh": "C2R"
           }
         }
+      ],
+      "notes": [
+        {
+          "id": "robotwin-qwen4-timeout",
+          "configuration_ids": ["qwen4-35b-a3b-fp8-api-low"],
+          "text": {
+            "en": "Qwen4-35B-A3B-FP8 ran locally on four RTX 4090 GPUs with lower token throughput, so this run raised the per-episode planner timeout from 4,800 s (reproduce/robotwin) to 14,400 s while keeping the 100-turn and 10,000-step limits. Across the 250 episodes, 40 exceeded 4,800 s (including 2 successes); within 4,800 s, 154/250 (61.60%) succeeded.",
+            "zh": "Qwen4-35B-A3B-FP8 本地部署在 4 张 RTX 4090 上，输出吞吐（TPS）较低，因此本次评测将单回合规划器超时上限从 reproduce/robotwin 的 4,800 秒放宽至 14,400 秒，同时保持 100 轮规划和 10,000 步环境上限不变。全部 250 个回合中有 40 个超过 4,800 秒（含 2 个成功回合）；按 4,800 秒截断计算为 154/250（61.60%）。"
+          }
+        }
       ]
     },
     {
@@ -1091,7 +1101,7 @@
     {
       "id": "qwen4-robotwin-c2r-250-20261208",
       "type": "experiment_report",
-      "note": "On December 8–9, 2026, RPent 4d8d37c evaluated Qwen/Qwen4-35B-A3B-FP8 on 50 RoboTwin demo_randomized tasks with five verified seeds per task. A self-hosted SGLang server ran the model on four GPUs (TP=4) with three-step NEXTN speculative decoding and MTP weights from model revision 4d35041. The API planner used low reasoning effort, max_tokens=32768, max_turns=100 and planner_timeout_s=14400. The environment limit was max_episode_steps=10000. The run used frozen LingBot-VLA-RoboTwin-EEF-ckpt1500 (e727b46c) and the 107-file RoboTwin clean-scene corpus from RLinf/RPent-memory (47f301ef). The simulator reported success in 156 of the 250 scored episodes (62.40%). Of the 94 task failures, 14 ended with a truncated model response. No scored episode ended in a tool-argument validation error (UnexpectedModelBehavior), an episode timeout or an infrastructure error. Planner elapsed time averaged 2,174.11 s per scored episode. Total output across the 250 episodes was 9,422,272 tokens."
+      "note": "On December 8–9, 2026, RPent 4d8d37c evaluated Qwen/Qwen4-35B-A3B-FP8 on 50 RoboTwin demo_randomized tasks with five verified seeds per task. A self-hosted SGLang server ran the model on four RTX 4090 GPUs (TP=4) with three-step NEXTN speculative decoding and MTP weights from model revision 4d35041. Because local serving on four RTX 4090 GPUs had lower token throughput than hosted APIs, the API planner raised planner_timeout_s from 4800 (reproduce/robotwin) to 14400 while keeping low reasoning effort, max_tokens=32768, max_turns=100, and max_episode_steps=10000. The run used frozen LingBot-VLA-RoboTwin-EEF-ckpt1500 (e727b46c) and the 107-file RoboTwin clean-scene corpus from RLinf/RPent-memory (47f301ef). All 250 episodes ran once with zero reruns; no earlier attempts were rerun or excluded. The simulator reported success in 156 of the 250 episodes (62.40%). Of the 94 task failures, 14 ended with a truncated model response. No episode ended in a tool-argument validation error (UnexpectedModelBehavior), an episode timeout, or an infrastructure error. Across all 250 episodes, 40 exceeded 4,800 s of recorded planner time, including 2 of the 156 successes; counting only successes within 4,800 s gives 154/250 (61.60%). Planner elapsed time averaged 2,174.11 s per episode, and total output across all 250 episodes was 9,422,272 tokens."
     },
     {
       "id": "deepseek-robotwin-c2r-250-20261116",
