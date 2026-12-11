@@ -96,6 +96,20 @@ For example, set an Anthropic key, check the connection, and run a task:
 For a custom service, set the endpoint variable above or add ``--base-url`` to
 both the check and task commands. If both are set, ``--base-url`` takes precedence.
 
+Pass ``--model-settings`` with an inline JSON object or ``@path/to/file.json``
+(read once at startup) to set sampling parameters or ``extra_body`` fields on
+``api`` requests. For endpoints that reject ``reasoning_effort``, set
+``omit_reasoning_effort`` to ``true`` (or set
+``extra_body.chat_template_kwargs.enable_thinking`` to ``false``) to omit it;
+see :doc:`cli` for all supported keys:
+
+.. code-block:: bash
+
+   rpent --robot libero --planner api --model openai-chat:Qwen/Qwen3.8-27B \
+     --base-url http://127.0.0.1:8000/v1 \
+     --model-settings '{"temperature": 0.7, "top_p": 0.8, "omit_reasoning_effort": true}' \
+     --suite libero_goal_task --task 1 --seed 0
+
 For long conversations, the ``api`` planner (Pydantic AI) automatically compacts
 context once usage reaches 80% of the context window. By default, it detects the
 model's context length and falls back to 200K tokens when that length is

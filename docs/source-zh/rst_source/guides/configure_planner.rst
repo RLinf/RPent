@@ -83,6 +83,15 @@ API 规划器（直接调用模型 API）
 
 使用自定义服务时，设置表中的地址变量，或在检查和运行命令中都添加 ``--base-url``。两者同时设置时，以 ``--base-url`` 为准。
 
+用 ``--model-settings`` 传入 JSON 对象或 ``@path/to/file.json``\ （启动时读取一次），可为 ``api`` 请求附加采样参数或 ``extra_body`` 字段。服务端不接受 ``reasoning_effort`` 时，将 ``omit_reasoning_effort`` 设为 ``true``\ ，或将 ``extra_body.chat_template_kwargs.enable_thinking`` 设为 ``false``\ ，请求中就会省略该字段；支持的参数见 :doc:`cli`\ ：
+
+.. code-block:: bash
+
+   rpent --robot libero --planner api --model openai-chat:Qwen/Qwen3.8-27B \
+     --base-url http://127.0.0.1:8000/v1 \
+     --model-settings '{"temperature": 0.7, "top_p": 0.8, "omit_reasoning_effort": true}' \
+     --suite libero_goal_task --task 1 --seed 0
+
 对话较长时，``api`` 规划器（Pydantic AI）会在上下文占用达到窗口上限的 80% 时自动分级压缩。窗口上限默认识别模型的上下文长度，无法获取时回退到 200K token；若服务实际支持的上下文长度不同，可用 ``--context-window`` 传入整数 token 数。
 
 如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。

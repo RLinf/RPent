@@ -56,6 +56,7 @@ from rpent.utils.logging import get_logger, init_output_dir
 
 if TYPE_CHECKING:
     from rpent.dashboard.state import ClaimedTask, DashboardState
+    from rpent.planner.model_settings import ModelRequestOverrides
     from rpent.robots.robot_spec import RobotSpec
     from rpent.utils.daemon import ProcessDaemon
 
@@ -67,6 +68,7 @@ def run_dashboard_session(
     robot_spec: RobotSpec,
     *,
     parser: argparse.ArgumentParser,
+    model_overrides: ModelRequestOverrides | None = None,
 ) -> int:
     """Run one long-lived Dashboard Session with sequential fresh TaskRuns."""
     if robot_spec.resolve_dashboard is None:
@@ -182,6 +184,7 @@ def run_dashboard_session(
             shared_runtime_kwargs=shared,
             unique_components=unique_components,
             session_root=session_root,
+            model_overrides=model_overrides,
         ),
     )
     try:
@@ -207,6 +210,7 @@ def _run_dashboard_task(
     shared_runtime_kwargs: dict[str, Any],
     unique_components: set[str],
     session_root: Path,
+    model_overrides: ModelRequestOverrides | None = None,
 ) -> str | None:
     """Execute one fresh Dashboard TaskRun against Session-owned services."""
     human_interactive_run = (
@@ -392,6 +396,7 @@ def _run_dashboard_task(
                         claude_code_max_budget_usd=args.claude_code_max_budget_usd,
                         dashboard_events=state,
                         no_images=args.no_images,
+                        model_overrides=model_overrides,
                     )
                     session_prompt_vars = {
                         **prompt_vars,

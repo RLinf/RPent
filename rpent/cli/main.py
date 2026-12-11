@@ -207,6 +207,15 @@ def _build_argparser() -> argparse.ArgumentParser:
         "overrides their default model.",
     )
     ap.add_argument(
+        "--model-settings",
+        default=None,
+        help=(
+            "JSON object or @path/to/file.json with extra request parameters "
+            "(temperature, top_p, presence_penalty, seed, parallel_tool_calls, "
+            "omit_reasoning_effort, extra_body) for --planner api."
+        ),
+    )
+    ap.add_argument(
         "--base-url",
         default=None,
         help=(
@@ -420,6 +429,7 @@ def _start_continuation_session(
     prompt_vars,
     session_number: int,
     session_max: int,
+    model_overrides=None,
 ):
     """Build a fresh planner and task message for an exploration handoff."""
     logger.info("=== handing off to agent %d/%d ===", session_number, session_max)
@@ -441,6 +451,7 @@ def _start_continuation_session(
         dashboard_events=dashboard_events,
         no_images=args.no_images,
         interactive=args.tui,
+        model_overrides=model_overrides,
     )
     session_message = _handoff_message(
         output_dir,
@@ -526,7 +537,7 @@ def main() -> int:
     args = parser.parse_args()
     args.robot_name = early.robot_name
     try:
-        validate_policy_options(args, robot_spec)
+        model_overrides = validate_policy_options(args, robot_spec)
     except ValueError as exc:
         parser.error(str(exc))
     if "--interactive" in sys.argv or "-i" in sys.argv:
@@ -645,7 +656,9 @@ def main() -> int:
     if args.dashboard:
         from rpent.cli.dashboard import run_dashboard_session
 
-        return run_dashboard_session(args, robot_spec, parser=parser)
+        return run_dashboard_session(
+            args, robot_spec, parser=parser, model_overrides=model_overrides
+        )
 
     from rpent.session.planner_capture import (
         end_planner_task,
@@ -696,6 +709,7 @@ def main() -> int:
         dashboard_events=dashboard_events,
         no_images=args.no_images,
         interactive=args.tui,
+        model_overrides=model_overrides,
     )
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
     prompt_bundle = robot_spec.prompts
@@ -850,6 +864,7 @@ def main() -> int:
                     prompt_vars=prompt_vars,
                     session_number=session_number,
                     session_max=sessions,
+                    model_overrides=model_overrides,
                 )
             session_prompt_vars = prompt_vars
             if session_number > 1:
