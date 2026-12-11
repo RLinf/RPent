@@ -234,7 +234,7 @@ def test_generic_localization_is_registered_with_libero_observations(
         memory=MemoryManager(tmp_path / "memory"),
         state_output_dir=tmp_path / "state",
     )
-    assert _tool_names(tk) == EVALUATION_TOOLS | ({"geometry"} if enabled else set())
+    assert _tool_names(tk) == (EVALUATION_TOOLS | ({"geometry"} if enabled else set()))
     assert {"back_project", "segment"} <= _readonly_names(tk)
     if enabled:
         assert "geometry" in _readonly_names(tk)
@@ -361,6 +361,7 @@ def test_generic_tools_and_geometry_are_opt_in(
             "system", variables={**config.prompt_vars, "output_dir": str(tmp_path)}
         )
         assert ("points_rc" in prompt and "box_rc" in prompt) is generic
+        assert "read_text_ocr" not in prompt
         assert ('back_project({"row":' in prompt) is not generic
         assert ("mutually exclusive" in prompt) is not generic
         assert ("accepted `geometry` measurements" in prompt) is geometry
@@ -381,6 +382,7 @@ def test_generic_tools_and_geometry_are_opt_in(
             state_output_dir=tmp_path / "state",
         )
         schemas = {tool.name: tool.args_schema for tool in tk.list_tools()}
+        assert "read_text_ocr" not in schemas
         examples = re.findall(
             r"\b(back_project|segment|geometry)\((\{.*?\})\)", prompt, re.S
         )
@@ -614,3 +616,253 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
     result = robot_toolkit.execute_tool("segment", {"prompt": "next"})
     assert result.data["segment_artifact"] == f"segment_{calls + 1:02d}.json"
     assert state.load(result.data["segment_artifact"], step=0)["prompt"] == "next"
+
+
+@pytest.mark.parametrize("language", [None, "deu"])
+def test_ocr_opt_in_without_rgbd_and_same_step_frames(
+    tmp_path, monkeypatch, fake_single_arm_primitives, language
+):
+    from components.tools.ocr.read_text_ocr import OCRWord
+    from components.tools.ocr.tesseract import TesseractOCR
+    from robots.libero.ocr_observations import LiberoOCRFrames
+
+    calls = []
+    frame_lookups = []
+
+    def discover(cls, selected_language):
+        assert selected_language == (language or "eng")
+        calls.append("probe")
+        return cls("/mock/tesseract", selected_language)
+
+    def recognize(self, png, layout):
+        import io
+
+        from PIL import Image
+
+        with Image.open(io.BytesIO(png)) as image:
+            calls.append((layout, image.size, image.getpixel((0, 0))))
+        return iter([OCRWord("TEMP", 0.95, (1, 1, 4, 4), ("1",))])
+
+    frame_loader = LiberoOCRFrames.get_frame
+
+    def load_frame(self, camera, step):
+        frame_lookups.append((camera, step))
+        return frame_loader(self, camera, step)
+
+    monkeypatch.setattr(TesseractOCR, "discover", classmethod(discover))
+    monkeypatch.setattr(TesseractOCR, "recognize", recognize)
+    monkeypatch.setattr(LiberoOCRFrames, "get_frame", load_frame)
+    monkeypatch.setattr(
+        toolkit.libero_tools,
+        "LiberoPrimitives",
+        fake_single_arm_primitives.for_robot(toolkit.libero_tools.LiberoPrimitives),
+    )
+
+    monkeypatch.setattr(toolkit.libero_tools, "dump_state", lambda *a, **kw: _record())
+
+    monkeypatch.setattr(templates, "get_output_dir", lambda: tmp_path)
+
+    parser = argparse.ArgumentParser()
+    spec = robot_spec.get_robot_spec()
+    parser.add_argument("--output-dir")
+    parser.add_argument("--memory-profile")
+    parser.add_argument("--memory-dir")
+    spec.add_cli_args(parser, False)
+    args = parser.parse_args(
+        [
+            "--suite",
+            "libero_spatial_task",
+            "--task",
+            "0",
+            "--ocr",
+            *(["--ocr-language", language] if language is not None else []),
+            "--output-dir",
+            str(tmp_path / "run"),
+        ]
+    )
+    assert args.ocr_language == language
+    config = spec.parse_config(args)
+    assert config.prompt_vars["ocr"] is True
+    assert "ocr_executable" not in config.prompt_vars
+    assert "ocr_language" not in config.prompt_vars
+    assert not config.prompt_vars["generic_tools"]
+    for settings in (
+        {"mode": "eval"},
+        {"memory_profile": "local"},
+        {"mode": "explore"},
+        {"policy_kind": "wam"},
+    ):
+        prompt = spec.prompts.render(
+            "system",
+            variables={**config.prompt_vars, "output_dir": str(tmp_path), **settings},
+        )
+        assert "read_text_ocr" in prompt
+        assert "/mock/tesseract" not in prompt
+
+    tk = robot_spec.get_toolkit(
+        config=config,
+        runtime_kwargs={"env": object()},
+        dashboard_events=NullDashboardEventSink(),
+        state_output_dir=tmp_path / "state",
+    )
+    assert "read_text_ocr" in _readonly_names(tk)
+    assert calls == ["probe"]
+
+    with tk.state.record_step(state={}) as step:
+        tk.state.save("agentview_high.png", np.full((8, 8, 3), 4, np.uint8), step=step)
+        tk.state.save("agentview.png", np.full((4, 4, 3), 7, np.uint8), step=step)
+    with tk.state.record_step(state={}) as latest:
+        tk.state.save(
+            "agentview_policy.png", np.full((8, 8, 3), 9, np.uint8), step=latest
+        )
+
+    args = {
+        "camera": "agentview",
+        "step": step,
+        "layout": "line",
+        "upscale": 2,
+        "min_confidence": 0.75,
+        "region": {"image_shape": [4, 4], "box_rc": [1, 1, 3, 3]},
+    }
+    result = tk.execute_tool("read_text_ocr", args)
+    assert result.data["image_shape"] == [8, 8]
+    assert result.data["words"] == [
+        {"text": "TEMP", "confidence": 0.95, "box_rc": [2, 2, 4, 4]}
+    ]
+    assert calls[-1] == ("line", (8, 8), (4, 4, 4))
+
+    invalid = {**args, "region": {"image_shape": [4, 4], "box_rc": [1, 1, 5, 3]}}
+    assert tk.execute_tool("read_text_ocr", invalid).is_error
+    assert len(frame_lookups) == 1
+
+    # The policy image is not the camera view, and latest must not read step 0.
+    error = tk.execute_tool("read_text_ocr", {"camera": "agentview", "step": -1})
+    assert error.is_error and "No recorded RGB frame" in error.data["error"]
+
+    tk.state.artifact_path("agentview_high.png", step=step).unlink()
+    fallback = tk.execute_tool("read_text_ocr", args)
+    assert fallback.data["image_shape"] == [4, 4]
+    assert calls[-1] == ("line", (4, 4), (7, 7, 7))
+
+
+@pytest.mark.parametrize("bad_high", ["truncated", "grayscale"])
+def test_ocr_frame_fallback_stays_on_requested_camera_and_step(tmp_path, bad_high):
+    from robots.libero.ocr_observations import LiberoOCRFrames
+
+    state = EnvState(tmp_path)
+    with state.record_step(state={}) as step:
+        state.save("agentview_high.png", np.zeros((16, 16, 3), np.uint8), step=step)
+        state.save("agentview.png", np.full((8, 8, 3), 42, np.uint8), step=step)
+        state.save("wrist.png", np.full((16, 16, 3), 99, np.uint8), step=step)
+    with state.record_step(state={}) as later:
+        state.save("agentview.png", np.full((16, 16, 3), 99, np.uint8), step=later)
+
+    high_path = state.artifact_path("agentview_high.png", step=step)
+    if bad_high == "truncated":
+        high_path.write_bytes(high_path.read_bytes()[:45])
+    else:
+        state.save("agentview_high.png", np.zeros((16, 16), np.uint8), step=step)
+
+    frames = LiberoOCRFrames(state)
+    view = frames.get_frame("agentview", step)
+    assert (view.camera, view.step, view.artifact) == (
+        "agentview",
+        step,
+        "agentview.png",
+    )
+    assert view.rgb.shape == (8, 8, 3)
+    assert np.all(view.rgb == 42)
+
+    state.artifact_path("agentview.png", step=step).unlink()
+    with pytest.raises(
+        LookupError, match=r"agentview_high\.png.*agentview\.png: missing"
+    ):
+        frames.get_frame("agentview", step)
+
+
+def test_cancelled_ocr_does_not_return_recognized_text(
+    tmp_path, monkeypatch, fake_single_arm_primitives
+):
+    from components.tools.ocr.read_text_ocr import OCRWord
+    from rpent.tools.toolkit import current_tool_operation
+
+    started = threading.Event()
+
+    def recognize(_png, _layout):
+        operation = current_tool_operation()
+        assert operation is not None
+        started.set()
+        assert operation.cancel_event.wait(timeout=5)
+        yield OCRWord("STALE", 0.95, (1, 1, 4, 4), ("1",))
+
+    monkeypatch.setattr(
+        toolkit.libero_tools,
+        "LiberoPrimitives",
+        fake_single_arm_primitives.for_robot(toolkit.libero_tools.LiberoPrimitives),
+    )
+    monkeypatch.setattr(toolkit.libero_tools, "dump_state", lambda *a, **kw: _record())
+    tk = toolkit.LiberoToolkit(
+        runtime_kwargs={"env": object()},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path,
+        ocr_recognize=recognize,
+    )
+    with tk.state.record_step(state={}) as step:
+        tk.state.save("agentview.png", np.zeros((8, 8, 3), np.uint8), step=step)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        call = pool.submit(tk.execute_tool, "read_text_ocr", {"camera": "agentview"})
+        assert started.wait(timeout=5)
+        tk.cancel_active_and_wait()
+        result = call.result(timeout=5)
+
+    assert result.is_error
+    assert result.data["code"] == "tool_cancelled"
+    assert result.data["interrupted"] is True
+    assert "text" not in result.data
+
+
+def test_ocr_bound_crop_uses_exact_artifact_without_fallback(tmp_path):
+    from components.tools.ocr.read_text_ocr import read_text_ocr
+    from robots.libero.ocr_observations import LiberoOCRFrames
+
+    state = EnvState(tmp_path)
+    with state.record_step(state={}) as step:
+        state.save("agentview_high.png", np.zeros((16, 16, 3), np.uint8), step=step)
+        state.save("agentview.png", np.full((8, 8, 3), 42, np.uint8), step=step)
+    frames = LiberoOCRFrames(state)
+    region = {
+        "image_shape": [8, 8],
+        "box_rc": [2, 2, 6, 6],
+        "source_crop": {
+            "camera": "agentview",
+            "step": step,
+            "artifact": "agentview.png",
+            "image_shape": [8, 8],
+            "box_rc": [0, 0, 8, 8],
+        },
+    }
+    result = read_text_ocr(
+        "agentview",
+        step=step,
+        region=region,
+        get_frame=frames.get_frame,
+        get_source_frame=frames.get_frame,
+        recognize=lambda *_: [],
+    ).data
+    assert result["status"] == "no_text"
+    assert result["frame_artifact"] == "agentview.png"
+    assert result["source_box_rc"] == [2, 2, 6, 6]
+
+    state.artifact_path("agentview.png", step=step).unlink()
+    result = read_text_ocr(
+        "agentview",
+        step=step,
+        region=region,
+        get_frame=frames.get_frame,
+        get_source_frame=frames.get_frame,
+        recognize=lambda *_: pytest.fail("must not process a different artifact"),
+    ).data
+    assert result["status"] == "error"
+    assert "agentview.png: missing" in result["error"]

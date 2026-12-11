@@ -20,7 +20,7 @@ LIBERO primitives (``move_to``, ``pi0_pick``, ``release``, ...) on top.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -39,6 +39,7 @@ from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger, get_output_dir
 
 if TYPE_CHECKING:
+    from components.tools.ocr.read_text_ocr import Layout, OCRWord
     from components.tools.rgbd.geometry.local_point_agent import VisualGrounder
     from robots.libero.env_client import LiberoEnvClient
     from rpent.memory.manager import MemoryManager
@@ -61,6 +62,7 @@ class LiberoToolkit(Toolkit):
         state_output_dir: Path | str | None = None,
         policy_kind: str | None = "vla",
         generic_tools: bool = False,
+        ocr_recognize: Callable[[bytes, Layout], Iterable[OCRWord]] | None = None,
         geometry_grounder: VisualGrounder | None = None,
     ) -> None:
         if mode not in {"evaluation", "exploration"}:
@@ -117,6 +119,22 @@ class LiberoToolkit(Toolkit):
                     check_cancelled=self.raise_if_cancelled,
                 )
                 self.add_tool(self._geometry.geometry)
+        if ocr_recognize is not None:
+            from components.tools.ocr.read_text_ocr import read_text_ocr
+            from robots.libero.ocr_observations import LiberoOCRFrames
+
+            frames = LiberoOCRFrames(state)
+            self.add_tool(
+                read_text_ocr.with_handler(
+                    partial(
+                        read_text_ocr,
+                        get_frame=frames.get_frame,
+                        get_source_frame=frames.get_frame,
+                        recognize=ocr_recognize,
+                        check_cancelled=self.raise_if_cancelled,
+                    )
+                )
+            )
         if self._require_native_success:
             finish = self._tools["finish"]
             self.add_tool(

@@ -51,11 +51,16 @@ from rpent.utils.config import (
     resolve_cuda_device,
 )
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
+from rpent.utils.logging import get_logger
 from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.http_rpc import HttpRpcClient
 
 if TYPE_CHECKING:
+    from components.tools.ocr.tesseract import TesseractOCR
     from rpent.utils.rpc import RpcClient
+
+
+logger = get_logger("libero")
 
 
 FLASH_SUITES = frozenset(
@@ -72,8 +77,30 @@ FLASH_SUITES = frozenset(
 )
 
 
+def _configure_ocr(args: argparse.Namespace) -> TesseractOCR | None:
+    """Check the requested local OCR backend before starting services."""
+    language = getattr(args, "ocr_language", None)
+    if not getattr(args, "ocr", False):
+        if language is not None:
+            raise ValueError("--ocr-language requires --ocr")
+        return None
+
+    from components.tools.ocr.tesseract import TesseractOCR
+
+    language = "eng" if language is None else language
+    if not language.strip():
+        raise ValueError("--ocr-language requires a non-empty Tesseract language code")
+    try:
+        return TesseractOCR.discover(language)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(
+            f"--ocr requires working Tesseract and language data for {language!r}: {exc}"
+        ) from exc
+
+
 def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     """Build the Dashboard configuration for the selected action model."""
+    _configure_ocr(args)
     kind = "wam" if getattr(args, "am_backend", None) in WAM_BACKENDS else "vla"
     no_am = getattr(args, "no_am", False)
     return {
@@ -204,7 +231,16 @@ def get_toolkit(
     primitive_kwargs = dict(runtime_kwargs)
     geometry_grounder = primitive_kwargs.pop("geometry_grounder", None)
 
+    ocr_recognize = None
+    if executable := config.task_desc.get("ocr_executable"):
+        from components.tools.ocr.tesseract import TesseractOCR
+
+        ocr_recognize = TesseractOCR(
+            executable, config.task_desc["ocr_language"]
+        ).recognize
+
     return LiberoToolkit(
+        ocr_recognize=ocr_recognize,
         runtime_kwargs=primitive_kwargs,
         generic_tools=config.prompt_vars.get("generic_tools", False),
         geometry_grounder=geometry_grounder,
@@ -288,6 +324,17 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         default=False,
         help="Replace LIBERO's back_project and segment with the generic RGB-D "
         "tools. Defaults to disabled.",
+    )
+    parser.add_argument(
+        "--ocr",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable local OCR for recorded LIBERO RGB frames (requires Tesseract).",
+    )
+    parser.add_argument(
+        "--ocr-language",
+        default=None,
+        help="Tesseract language code for --ocr (default: eng).",
     )
     parser.add_argument(
         "--geometry",
@@ -424,7 +471,9 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
                 f"local memory corpus not found at {memory_dir}; "
                 "run exploration first or use --memory-profile hf"
             )
+    ocr = _configure_ocr(args)
     prompt_vars = {
+        "ocr": ocr is not None,
         "generic_tools": bool(
             getattr(args, "rgbd_tools", False) or getattr(args, "geometry", False)
         ),
@@ -456,18 +505,21 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         )
     output_dir = Path(output_dir)
 
+    task_desc = {
+        "suite": args.suite,
+        "task": args.task,
+        "seed": args.seed,
+        "policy_kind": policy_kind,
+        "policy_backend": policy_backend,
+    }
+    if ocr is not None:
+        task_desc.update(ocr_executable=ocr.executable, ocr_language=ocr.language)
     return RunConfig(
         enable_direct_action=getattr(args, "enable_direct_action", False),
         recipe_tag=recipe_tag,
         output_dir=output_dir,
         prompt_vars=prompt_vars,
-        task_desc={
-            "suite": args.suite,
-            "task": args.task,
-            "seed": args.seed,
-            "policy_kind": policy_kind,
-            "policy_backend": policy_backend,
-        },
+        task_desc=task_desc,
     )
 
 

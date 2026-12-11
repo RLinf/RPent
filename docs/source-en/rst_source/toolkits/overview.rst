@@ -21,6 +21,9 @@ Tool Families
    * - **Embodied perception and state tools**
      - Read camera observations, locate 3D surface points, segment objects, and measure object parts.
      - ``view_env_state``, ``back_project``, ``segment``, ``geometry`` (see :doc:`rgbd`)
+   * - **Text recognition**
+     - Read printed labels or numeric displays in recorded RGB images.
+     - ``read_text_ocr`` (see :doc:`ocr`)
    * - **Common and memory tools**
      - Read and write run files and task memory, and signal when planning ends.
      - ``read_text_file``, ``write_text_file``, ``list_dir``, ``finish``
@@ -28,7 +31,7 @@ Tool Families
      - Call third-party Streamable HTTP MCP services alongside robot tools via ``--mcp-config``.
      - Power meters, charging docks, facility sensors (see :doc:`mcp`)
 
-Action primitives advance the environment and trigger observation capture after execution. Perception, memory, and default external MCP tools return their own payload directly without triggering environment state capture. ``finish`` ends the planner loop; task success is determined by the environment's native success criterion or a real-robot operator.
+Action primitives advance the environment and trigger observation capture after execution. Perception, text recognition, memory, and default external MCP tools return their own payload directly without triggering environment state capture. ``finish`` ends the planner loop; task success is determined by the environment's native success criterion or a real-robot operator.
 
 .. _planner-direct-actions:
 
