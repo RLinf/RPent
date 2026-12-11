@@ -191,8 +191,12 @@ class NativeBackend:
             if np.any(goal[:3, 3] < lower[:3]) or np.any(goal[:3, 3] > upper[:3]):
                 raise ValueError("TCP target outside configured workspace")
             if np.any(rotation):
+                low_rpy = np.asarray(lower[3:], dtype=float)
+                high_rpy = np.asarray(upper[3:], dtype=float)
+                mid_rpy = 0.5 * (low_rpy + high_rpy)
                 angles = Rotation.from_matrix(goal[:3, :3]).as_euler("xyz")
-                if np.any(angles < lower[3:]) or np.any(angles > upper[3:]):
+                angles = mid_rpy + (angles - mid_rpy + np.pi) % (2 * np.pi) - np.pi
+                if np.any(angles < low_rpy) or np.any(angles > high_rpy):
                     raise ValueError("TCP rotation outside configured workspace")
             try:
                 final = self.arm.move_ee_motion(
