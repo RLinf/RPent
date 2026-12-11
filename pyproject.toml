@@ -71,6 +71,10 @@ rpent-install = "rpent.cli.install:main"
 rpent-memory = "rpent.cli.memory:main"
 rpent-check-llm = "rpent.cli.check_llm:main"
 rpent-flywheel = "rpent.cli.flywheel:main"
+rpent-mapping = "rpent.cli.mapping:main"
+rpent-lekiwi-detect = "robots.lekiwi.detect:main"
+rpent-lekiwi-server = "robots.lekiwi.env_server:main"
+rpent-lekiwi-capture = "robots.lekiwi.capture:main"
 
 [project.urls]
 Homepage = "https://github.com/RLinf/RPent"
@@ -95,6 +99,7 @@ include-package-data = true
 "*" = ["component.toml"]
 "components.sim.robodojo" = ["requirements/*.txt"]
 "components.sim.robotwin" = ["eval/*.json"]
+"components.tools.mapping" = ["stereo.yaml", "rtabmap_rgbd.ini"]
 "robots.dual_franka" = ["config/*.yaml"]
 "robots.franka" = ["config/*.yaml"]
 "robots.robocasa" = ["eval/*.json"]
@@ -102,6 +107,7 @@ include-package-data = true
 "robots.robodojo.xpolicylab" = ["deploy.yml"]
 "rpent.dashboard" = ["*.html", "static/*.css", "static/*.js"]
 "robots.yam" = ["config/*.yaml", "config/*.json", "guides/*.md"]
+"robots.lekiwi" = ["config/*.yaml", "rtabmap_extension/CMakeLists.txt", "rtabmap_extension/*.cpp"]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]

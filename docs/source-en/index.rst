@@ -95,6 +95,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    Flash Mode <rst_source/guides/flash>
    PyRUA Mode <rst_source/guides/pyrua>
    Trajectory Collection and Data Flywheel <rst_source/guides/flywheel>
+   Offline Mapping <rst_source/guides/mapping>
    Remote Services and Parallel Runs <rst_source/guides/advanced_deployment>
 
 .. toctree::
@@ -133,6 +134,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    Single-Arm Franka <rst_source/real_world_robots/franka>
    Dual-Arm Franka <rst_source/real_world_robots/dual_franka>
    YAM <rst_source/real_world_robots/yam>
+   LeKiwi <rst_source/real_world_robots/lekiwi>
    SO-101 <rst_source/real_world_robots/so101>
 
 .. toctree::

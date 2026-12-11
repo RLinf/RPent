@@ -52,6 +52,8 @@ RPent 的三条核心设计原则是服务化、标准化和可组合（service-
      - 双节点部署、操作与人工参与的探索。
    * - :doc:`YAM <../real_world_robots/yam>`
      - 双臂双机部署、手动技能测试与任务运行。
+   * - :doc:`LeKiwi <../real_world_robots/lekiwi>`
+     - 移动底盘部署、双目采集、视觉定位与导航。
    * - :doc:`SO-101 <../real_world_robots/so101>`
      - 规划中（暂未支持）。
 
