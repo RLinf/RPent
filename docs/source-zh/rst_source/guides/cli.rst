@@ -48,7 +48,10 @@
      - 仅适用于 ``--policy-mode code``\ 。每段 Python 代码最多可调用机器人工具的次数。
    * - ``--max-tokens``
      - ``8192``
-     - 仅 ``api``：每次模型回复的 Token 上限。
+     - 仅 ``api``：每次模型回复的 token 上限。
+   * - ``--context-window``
+     - ``—``
+     - 仅 ``api``：上下文窗口上限（整数 token 数），占用达 80% 时触发压缩。默认识别模型的上下文长度，无法获取时回退到 200K token；其他规划器会拒绝此参数。见 :ref:`planner-api`。
    * - ``--reasoning-effort``
      - ``api``：``high``；``claude_code``、``codex``、``gemini_cli``、``opencode``：``none``
      - 在线规划器的推理强度：``none``、``low``、``medium``、``high`` 或 ``xhigh``，实际支持取决于后端和模型。在我们的 LIBERO Pro Long 评测中，关闭 reasoning 将平均运行时间从约 13.2 分钟缩短至 7.9 分钟（约 40%）。较高强度可能提升任务成功率，但也有可能增大任务完成时间。

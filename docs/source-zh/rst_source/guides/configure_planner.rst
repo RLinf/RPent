@@ -83,6 +83,8 @@ API 规划器（直接调用模型 API）
 
 使用自定义服务时，设置表中的地址变量，或在检查和运行命令中都添加 ``--base-url``。两者同时设置时，以 ``--base-url`` 为准。
 
+对话较长时，``api`` 规划器（Pydantic AI）会在上下文占用达到窗口上限的 80% 时自动分级压缩。窗口上限默认识别模型的上下文长度，无法获取时回退到 200K token；若服务实际支持的上下文长度不同，可用 ``--context-window`` 传入整数 token 数。
+
 如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。
 
 .. _planner-claude-code:
@@ -334,6 +336,8 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
      - 在线规划器运行的墙钟超时（秒；终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``。
    * - ``--max-tokens``
      - 仅 ``api``：单次回复 token 上限，默认 ``8192``。
+   * - ``--context-window``
+     - 仅 ``api``：上下文窗口上限（整数 token 数），占用达 80% 时触发压缩。默认识别模型的上下文长度，无法获取时回退到 200K token；其他规划器会拒绝此参数。
    * - ``--reasoning-effort``
      - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。API 默认 ``high``，其余默认 ``none``。
 
