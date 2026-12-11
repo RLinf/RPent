@@ -228,3 +228,47 @@ Codex 复用已有的模型/provider 配置和文件登录，来加载介入的a
 若要连接已启动的机器人端环境，可追加 ``--env-endpoint "$ENV_URL"``。若要按文字定位物体，可通过 ``--grounder-url "$GROUNDER_URL"`` 指定 RPent 定位服务。 ``ground`` 使用同一步骤的深度和相机标定，将选中的像素投影为基座系下以米为单位的点。缺少有效深度时会返回定位错误。开启异步观察可追加 ``--async-observer --observer-model "$OBSERVER_MODEL"``；如观察模型使用单独的服务，另行指定其端点。观察器中断规划后，重新规划前会再次采集现场状态。
 
 使用 ``move_pose(position_xyz=[x, y, z])`` 可保持当前朝向，将 TCP 平移到指定的基座系坐标。坐标单位为米，目标须位于配置的工作空间内。通过 ``set_gripper(open=False)`` 闭爪。该动作回报实测开合状态，是否夹住目标需结合下一帧判断。
+
+FR3 原生控制、Robotiq 与笔尖 TCP
+--------------------------------
+
+对通过 Franky 控制的 FR3 和已激活的 Robotiq，在上述 stateless 命令中加入
+``--franka-native``。环境连接机械臂当前位姿，执行原生笛卡尔轨迹并等待实测静止。\
+夹爪回执提供目标位置回显和物体检测状态。闭爪走到行程终点且未检测到物体时，\
+框架报告抓取失败。
+
+复制机器人 YAML，填写现场的控制器 IP、夹爪串口、腕部相机和 Femto 序列号、\
+相机外参与当前 TCP 的工作空间边界。顶层 ``native`` 配置包含以下字段：
+
+* ``robot_urdf``、``orbbec_sdk``、``femto_bridge`` 分别指向 FR3 的 URDF、
+  Orbbec SDK 安装目录和编译出的采集程序。
+* ``grasp_tcp_flange_xyz_m`` 是指垫中心在法兰系内的三个实测坐标，单位为米。
+* 使用仅提供图像的 XVisio 腕部相机时，将 ``cameras.devices.wrist_1.type``
+  设为 ``xvisio_fisheye``，并填写 ``native.xvisio_bridge``。RealSense 腕部相机\
+  提供对齐的 RGB-D。Femto 采集程序通过 SDK 将倒装相机的 RGB-D 旋转 180 度。
+* ``global_depth_offset_base_m`` 修正全局相机的深度投影。
+  ``global_grasp_offset_base_m`` 仅在全局相机的 ``ground(..., intent="pregrasp")``
+  结果上叠加抓取偏移。两者默认均为零。可选的 ``default_force_threshold`` 和
+  ``default_torque_threshold`` 传给 Franky；省略时沿用 Franky 的碰撞保护默认值。
+
+在连接硬件的机器上使用相应厂商的 SDK 编译采集程序：
+
+.. code-block:: bash
+
+   g++ -std=c++17 robots/franka/native/femto_record_stream.cpp -I"$ORBBEC_SDK/include" \
+     -L"$ORBBEC_SDK/lib" -lOrbbecSDK -ljpeg -pthread -o femto_record_stream
+   # 仅 XVisio 腕部相机需要
+   g++ -std=c++17 robots/franka/native/xvisio_capture.cpp -I/usr/include/xvsdk \
+     -lxvsdk -pthread -o xvisio_capture
+
+写字时传入 ``--franka-pen-calibration "$PEN_JSON" --franka-board-z-m "$BOARD_Z"``。\
+标定文件包含工具轴下的 ``result.offset_tcp_m`` 和对应的 ``grasp_tcp_flange_xyz_m``。\
+此时实测位置、动作目标和工作空间边界都以笔尖为准。腕部相机投影继续使用控制器
+EE 位姿。``--franka-reference-image "$TARGET"`` 将参考图提供给每一轮规划，
+``--franka-record-femto`` 使用 FFmpeg 录制全局视频。原生轨迹诊断写入
+``native_motion.jsonl``，其中的 jerk 阈值用于日志比较。
+
+动作中途观察可加 ``--async-observer --observer-model "$OBSERVER_MODEL"
+--observer-mid-act``。单独部署环境时，在硬件端运行
+``python -m robots.franka.native.server --help`` 查看参数，规划端使用
+``--env-endpoint "$ENV_URL"`` 接入。笔尖标定和录像参数由持有设备的进程读取。

@@ -136,6 +136,23 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     from robots.franka.flash.replay import add_cli_args
 
     add_cli_args(parser)
+    parser.add_argument(
+        "--franka-native",
+        action="store_true",
+        help="Run the native FR3, Robotiq and Femto environment",
+    )
+    parser.add_argument(
+        "--franka-reference-image",
+        type=Path,
+        help="Reference image for every stateless planning turn",
+    )
+    parser.add_argument(
+        "--franka-record-femto",
+        action="store_true",
+        help="Record the native global camera stream",
+    )
+    parser.add_argument("--franka-pen-calibration", type=Path)
+    parser.add_argument("--franka-board-z-m", type=float)
     tasks = parser.add_mutually_exclusive_group()
     tasks.add_argument("--franka-task", help="Free-form task for the stateless planner")
     tasks.add_argument(
@@ -170,8 +187,41 @@ def _resolve_task(args: argparse.Namespace) -> FrankaTask:
 
 
 def _parse_config(args: argparse.Namespace) -> RunConfig:
+    if getattr(args, "franka_record_femto", False) and not getattr(
+        args, "franka_native", False
+    ):
+        raise ValueError("--franka-record-femto requires --franka-native")
     am = select_optional_am(args, "franka")
     task = _resolve_task(args)
+    if getattr(args, "franka_reference_image", None) is not None:
+        if args.planner != "stateless":
+            raise ValueError("--franka-reference-image requires --planner stateless")
+        from PIL import Image
+
+        with Image.open(args.franka_reference_image.expanduser()) as img:
+            img.verify()
+    if getattr(args, "franka_native", False):
+        if (
+            args.env_endpoint
+            or not args.robot_config
+            or am is not None
+            or getattr(args, "planner", None) != "stateless"
+        ):
+            raise ValueError(
+                "--franka-native requires --robot-config, --no-am and --planner stateless; it owns its local environment"
+            )
+        from robots.franka.native.server import load_config
+
+        load_config(
+            Path(args.robot_config).expanduser(),
+            args.franka_pen_calibration,
+            args.franka_board_z_m,
+        )
+    elif (
+        getattr(args, "franka_pen_calibration", None) is not None
+        or getattr(args, "franka_board_z_m", None) is not None
+    ):
+        raise ValueError("Configure pen mode on the native environment owner")
     tag = (
         "franka_custom"
         if getattr(args, "franka_task", None)
@@ -221,7 +271,9 @@ def _env_server_command(
     command = [
         sys.executable,
         "-m",
-        "robots.franka.env_server",
+        "robots.franka.native.server"
+        if getattr(args, "franka_native", False)
+        else "robots.franka.env_server",
         "--transport",
         "http",
         "--host",
@@ -232,6 +284,17 @@ def _env_server_command(
         task.instruction,
         "--parent-watch",
     ]
+    if getattr(args, "franka_record_femto", False):
+        command.append("--franka-record-femto")
+    if getattr(args, "franka_pen_calibration", None) is not None:
+        command.extend(
+            [
+                "--franka-pen-calibration",
+                str(args.franka_pen_calibration),
+                "--franka-board-z-m",
+                str(args.franka_board_z_m),
+            ]
+        )
     if args.robot_config:
         command.extend(["--robot-config", args.robot_config])
     return command
@@ -249,9 +312,12 @@ def _spawn_env_server(
     if args.env_endpoint is not None:
         return None, make_rpc_client(args.env_endpoint)
     host, port = "127.0.0.1", pick_free_port()
+    command = _env_server_command(args, host=host, port=port)
+    if getattr(args, "franka_native", False):
+        command.extend(["--output-dir", str(output_dir.resolve())])
     daemon = ProcessDaemon(
         name="franka_env_server",
-        cmd=_env_server_command(args, host=host, port=port),
+        cmd=command,
         log_path=str(output_dir / "franka_env_server.log"),
     )
     daemon.start()
@@ -337,6 +403,9 @@ def _init_runtime(
 
     if getattr(args, "planner", None) == "stateless" and "env" in selected:
         inference = getattr(args, "inference_context", None)
+        runtime_kwargs["reference_image"] = getattr(
+            args, "franka_reference_image", None
+        )
         runtime_kwargs["stateless_grounder"] = inference.grounder if inference else None
     if getattr(args, "_flash_options", None) is not None:
         runtime_kwargs["flash_options"] = args._flash_options

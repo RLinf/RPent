@@ -14,6 +14,7 @@
 
 """Single-Franka observation and grounding tools for the stateless planner."""
 
+import base64
 from typing import Any, Literal
 
 import numpy as np
@@ -38,9 +39,52 @@ class StatelessFrankaToolkit(FrankaToolkit):
     ) -> None:
         self._task_requirements = task_requirements or {}
         runtime = dict(runtime_kwargs)
+        reference = runtime.pop("reference_image", None)
+        self._native = (
+            getattr(runtime["env"], "meta", {}).get("backend") == "native_fr3"
+        )
+        self._grasp_offset = vector(
+            getattr(runtime["env"], "meta", {}).get(
+                "global_grasp_offset_base_m", [0, 0, 0]
+            )
+        )
+        self._gripper_failed = False
         self._selector = runtime.pop("stateless_grounder")
         self._workspace = load_mapping(get_robot_config_path())["workspace"]
         super().__init__(runtime_kwargs=runtime, **kwargs)
+        if reference is not None:
+            from PIL import Image
+
+            with Image.open(reference.expanduser()) as img:
+                self.state.save(
+                    "reference.png", np.asarray(img.convert("RGB")), step=None
+                )
+
+    def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
+        """Replan before issuing further actuations after a failed native grasp."""
+        if self._gripper_failed and name in {
+            "finish",
+            "move_pose",
+            "move_delta",
+            "rotate_delta",
+            "set_gripper",
+            "open_gripper",
+            "close_gripper",
+        }:
+            return ToolResult(
+                data={
+                    "error": "Gripper command failed this turn; observe and replan.",
+                    "motion_attempted": False,
+                }
+            )
+        result = super().execute_tool(name, input_dict)
+        if name == "observe" and not result.is_error:
+            self._gripper_failed = False
+        if self._native and name in {"set_gripper", "open_gripper", "close_gripper"}:
+            receipt = result.data.get("result") or result.data
+            if result.is_error or receipt.get("ok") is False:
+                self._gripper_failed = True
+        return result
 
     def _register_tools(self) -> None:
         super()._register_tools()
@@ -48,6 +92,7 @@ class StatelessFrankaToolkit(FrankaToolkit):
         self.add_tool(self.move_pose)
         self.add_tool(self.observe)
         self.add_tool(self.data_state)
+        self.add_tool(self.data_read)
         if self._selector is not None:
             self.add_tool(self.ground)
 
@@ -69,11 +114,41 @@ class StatelessFrankaToolkit(FrankaToolkit):
                 "eef_position_world_m": pose[:3].tolist(),
                 "eef_quaternion_xyzw": pose[3:].tolist(),
                 "gripper_open": None if opened is None else bool(opened),
+                **{
+                    key: record.state["raw_base_state"][key]
+                    for key in ("motion_reference", "gripper", "board_z_m")
+                    if key in record.state["raw_base_state"]
+                },
             },
+            "observation_refs": [
+                f"{record.step_idx}/{name}"
+                for name in (
+                    "camera.png",
+                    "wrist.png",
+                    "camera_depth.npy",
+                    "wrist_depth.npy",
+                )
+                if name in record.artifacts
+            ]
+            + (
+                ["reference.png"]
+                if self.state.exists("reference.png", step=None)
+                else []
+            ),
             "command": record.command,
             "result": {
                 key: receipt[key]
-                for key in ("ok", "error", "aborted", "final_error_m")
+                for key in (
+                    "ok",
+                    "error",
+                    "aborted",
+                    "final_error_m",
+                    "command_completed",
+                    "target_reached",
+                    "final_error_rad",
+                    "pen_motion_warning",
+                    "gripper",
+                )
                 if key in receipt
             },
         }
@@ -88,6 +163,9 @@ class StatelessFrankaToolkit(FrankaToolkit):
             raise RuntimeError(
                 f"Franka step {record.step_idx} contains no camera images"
             )
+        if self.state.exists("reference.png", step=None):
+            metadata.append({"camera": "target", "role": "task_reference"})
+            images.append(self.state.load_bytes("reference.png", step=None))
         return ToolResult(
             data={"state": self._turn_state(record), "images": metadata}, images=images
         )
@@ -98,10 +176,34 @@ class StatelessFrankaToolkit(FrankaToolkit):
         return ToolResult(data=self._turn_state(self.state.get()))
 
     @tool(readonly=True)
+    def data_read(self, ref: str) -> ToolResult:
+        """Read a current observation_refs entry as a NumPy array; depth is in metres."""
+        record = self.state.get()
+        if ref not in self._turn_state(record)["observation_refs"]:
+            raise ValueError("Unknown or expired observation reference")
+        if ref == "reference.png":
+            array = self.state.load(ref, step=None)
+        else:
+            array = self.state.load(ref.split("/", 1)[1], step=record.step_idx)
+        value = np.ascontiguousarray(array)
+        return ToolResult(
+            data={
+                "__ndarray__": {
+                    "dtype": str(value.dtype),
+                    "shape": list(value.shape),
+                    "b64": base64.b64encode(value.tobytes()).decode("ascii"),
+                }
+            }
+        )
+
+    @tool(readonly=True)
     def ground(
-        self, query: str, camera: Literal["agentview", "wrist"] = "agentview"
+        self,
+        query: str,
+        camera: Literal["agentview", "wrist"] = "agentview",
+        intent: Literal["locate", "pregrasp"] = "locate",
     ) -> ToolResult:
-        """Locate a visible object using calibrated depth. Return base-frame XYZ in metres."""
+        """Locate a visible point in base metres. Use intent=pregrasp for a grasp target."""
         if not query.strip():
             raise ValueError("ground requires a nonempty query")
         step = self.state.get().step_idx
@@ -115,9 +217,16 @@ class StatelessFrankaToolkit(FrankaToolkit):
             self._selector,
             step=step,
         )
+        offset = (
+            self._grasp_offset
+            if camera == "agentview" and intent == "pregrasp"
+            else np.zeros(3)
+        )
         return ToolResult(
             data={
-                "world_xyz": xyz.tolist(),
+                "world_xyz": (xyz + offset).tolist(),
+                "raw_world_xyz": xyz.tolist(),
+                "applied_offset_base_m": offset.tolist(),
                 "frame": "base",
                 "units": "m",
                 "camera": camera,

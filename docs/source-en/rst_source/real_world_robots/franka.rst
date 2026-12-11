@@ -299,3 +299,56 @@ base-frame TCP position in metres while preserving orientation. The target
 must lie inside the configured workspace.
 Use ``set_gripper(open=False)`` to close the gripper. Its receipt confirms
 the measured gripper state. Verify object retention from the next observation.
+
+Native FR3, Robotiq and pen-tip control
+----------------------------------------
+
+For a Franky-controlled FR3 with an already activated Robotiq, add
+``--franka-native`` to the stateless command above. The local environment
+attaches to the current pose. It executes native Cartesian trajectories and
+waits for measured settling. The Robotiq receipt includes the requested
+position echo and object-detection state. A close that reaches full travel
+without detecting an object returns a failed grasp.
+
+Copy the robot YAML for your machine. Set the controller IP, serial port,
+wrist and Femto serial numbers, external and wrist extrinsics, and workspace
+bounds for the active TCP. Add a top-level ``native`` mapping with these keys:
+
+* ``robot_urdf``, ``orbbec_sdk``, ``femto_bridge``: paths to the FR3 URDF,
+  installed Orbbec SDK directory and compiled camera bridge.
+* ``grasp_tcp_flange_xyz_m``: the measured three-coordinate position of the
+  finger-pad centre in the flange frame, in metres.
+* For an image-only XVisio wrist camera, set ``cameras.devices.wrist_1.type``
+  to ``xvisio_fisheye`` and supply ``native.xvisio_bridge``. A RealSense wrist
+  supplies registered RGB and depth. The Femto bridge streams registered
+  RGB-D with a 180-degree SDK rotation for the inverted mount.
+* Optional ``global_depth_offset_base_m`` corrects external depth projections.
+  ``global_grasp_offset_base_m`` adds a separate translation only to external
+  ``ground(..., intent="pregrasp")`` results. Both default to zero. Optional
+  ``default_force_threshold`` and ``default_torque_threshold`` are passed to Franky;
+  without explicit overrides Franky supplies the collision defaults.
+
+Build the bridges on the hardware host, with the matching manufacturer SDKs:
+
+.. code-block:: bash
+
+   g++ -std=c++17 robots/franka/native/femto_record_stream.cpp -I"$ORBBEC_SDK/include" \
+     -L"$ORBBEC_SDK/lib" -lOrbbecSDK -ljpeg -pthread -o femto_record_stream
+   # Only for an XVisio wrist camera
+   g++ -std=c++17 robots/franka/native/xvisio_capture.cpp -I/usr/include/xvsdk \
+     -lxvsdk -pthread -o xvisio_capture
+
+For writing, pass ``--franka-pen-calibration "$PEN_JSON" --franka-board-z-m "$BOARD_Z"``.
+The pivot calibration supplies ``result.offset_tcp_m`` in tool axes and the
+matching ``grasp_tcp_flange_xyz_m``. Measured TCP positions, targets and
+workspace limits then refer to the pen tip. Wrist-camera projection continues
+to use the controller EE pose. ``--franka-reference-image "$TARGET"`` supplies a
+reference on each planning turn. ``--franka-record-femto`` records the global
+stream with FFmpeg. The environment writes native motion diagnostics to
+``native_motion.jsonl``. The reported jerk limits are diagnostic comparisons.
+
+For mid-motion observation add ``--async-observer --observer-model "$OBSERVER_MODEL"
+--observer-mid-act``. For a separately hosted native environment, run
+``python -m robots.franka.native.server --help`` on the hardware host and
+connect the planner with ``--env-endpoint "$ENV_URL"``. Configure the pen and
+recording on the process that owns the devices.
