@@ -151,7 +151,10 @@ class NativeBackend:
                 self.config["gripper_speed_register"] / 255,
                 self.config["gripper_force_register"] / 255,
             )
-            status = self._wait_gripper(target)
+            try:
+                status = self._wait_gripper(target)
+            except ObserverStop:
+                return {"ok": False, "aborted": True, "status": "aborted"}
             return {
                 "ok": status["gOBJ"] == (3 if open else 2),
                 "gripper": status,
