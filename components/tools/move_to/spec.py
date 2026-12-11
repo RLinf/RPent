@@ -60,6 +60,7 @@ class ExecutionFeedback:
     executed_steps: int
     episode_ended: bool = False
     failed: bool = False
+    cancelled: bool = False
     details: dict[str, Any] = field(default_factory=dict)
 
 
@@ -91,7 +92,6 @@ class MoveOutcome:
     final_xyz: list[float] | None
     position_error_m: float | None
     steps_used: int
-    iterations: int = 0
     max_steps: int | None = None
     target_quat_wxyz: list[float] | None = None
     final_quat_wxyz: list[float] | None = None

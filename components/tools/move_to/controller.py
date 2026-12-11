@@ -121,7 +121,7 @@ def _run_servo(
             return None
         return wrap_angle_rad(float(request.target_yaw) - yaw)
 
-    def degenerate_outcome(steps_used: int, iterations: int) -> MoveOutcome:
+    def degenerate_outcome(steps_used: int) -> MoveOutcome:
         """Build a failure outcome when end-effector yaw becomes singular."""
         final_pos = np.asarray(adapter.get_position(), dtype=np.float64)
         return MoveOutcome(
@@ -131,7 +131,6 @@ def _run_servo(
             final_xyz=final_pos.tolist(),
             position_error_m=float(np.linalg.norm(target - final_pos)),
             steps_used=steps_used,
-            iterations=iterations,
             max_steps=max_steps,
             frame_id=spec.frame_id,
             error=DEGENERATE_YAW_ERROR,
@@ -139,7 +138,6 @@ def _run_servo(
         )
 
     steps_used = 0
-    iterations = 0
     if max_steps > 0 and not adapter.is_done():
         adapter.prepare(gripper=request.gripper)
     for _ in range(max_steps):
@@ -149,15 +147,13 @@ def _run_servo(
         if control_yaw:
             yaw_err = read_yaw_error()
             if yaw_err is None:
-                return degenerate_outcome(steps_used, iterations + 1)
+                return degenerate_outcome(steps_used)
         else:
             yaw_err = 0.0
         if dist < pos_tol and abs(yaw_err) < yaw_tol:
-            iterations += 1
             break
         if adapter.is_done():
             break
-        iterations += 1
         if spec.step_norm == "l2":
             step_dxyz = diff if dist <= step_clip else (diff / dist) * step_clip
         else:
@@ -185,7 +181,7 @@ def _run_servo(
     if control_yaw:
         final_yaw_err = read_yaw_error()
         if final_yaw_err is None:
-            return degenerate_outcome(steps_used, iterations)
+            return degenerate_outcome(steps_used)
 
     reached = final_dist < pos_tol and (
         final_yaw_err is None or abs(final_yaw_err) < yaw_tol
@@ -202,7 +198,6 @@ def _run_servo(
         final_xyz=final_pos.tolist(),
         position_error_m=final_dist,
         steps_used=steps_used,
-        iterations=iterations,
         max_steps=max_steps,
         yaw_error_rad=final_yaw_err,
         frame_id=spec.frame_id,
@@ -266,7 +261,8 @@ def _run_planned(
 
     waypoints = resample_path(planned.path, int(substeps))
     feedback = adapter.execute_path(arm, waypoints, gripper=request.gripper)
-    adapter.check_cancelled()
+    if not feedback.cancelled:
+        adapter.check_cancelled()
 
     try:
         final_pose = adapter.get_pose(arm)
@@ -300,6 +296,7 @@ def _run_planned(
 
     reached = (
         not feedback.failed
+        and not feedback.cancelled
         and feedback.executed_steps == feedback.requested_steps
         and pos_err <= pos_tol
         and (ori_err is None or ori_err <= rot_tol)
@@ -340,6 +337,8 @@ def run_move_to(
     request: MoveRequest,
 ) -> MoveOutcome:
     """Execute a ``move_to`` request using the controller selected by ``spec.mode``."""
+    if spec.mode not in ("servo", "planned"):
+        raise ValueError(f"unsupported move_to mode: {spec.mode!r}")
     if request.target_yaw is not None and spec.orientation_mode != "yaw":
         raise ValueError(
             f"target_yaw is not supported when orientation_mode={spec.orientation_mode!r}"
@@ -348,8 +347,24 @@ def run_move_to(
         raise ValueError(
             f"quat_wxyz is not supported when orientation_mode={spec.orientation_mode!r}"
         )
+    disallowed = (
+        (
+            ("arm", request.arm),
+            ("quat_wxyz", request.quat_wxyz),
+            ("substeps", request.substeps),
+        )
+        if spec.mode == "servo"
+        else (
+            ("target_yaw", request.target_yaw),
+            ("step_clip_m", request.step_clip_m),
+            ("yaw_step_clip_rad", request.yaw_step_clip_rad),
+            ("action_scale", request.action_scale),
+            ("max_steps", request.max_steps),
+        )
+    )
+    for field_name, value in disallowed:
+        if value is not None:
+            raise ValueError(f"{field_name} is not supported when mode={spec.mode!r}")
     if spec.mode == "servo":
         return _run_servo(spec, cast(ServoMotionAdapter, adapter), request)
-    if spec.mode == "planned":
-        return _run_planned(spec, cast(PlannedMotionAdapter, adapter), request)
-    raise ValueError(f"unsupported move_to mode: {spec.mode!r}")
+    return _run_planned(spec, cast(PlannedMotionAdapter, adapter), request)

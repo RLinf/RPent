@@ -97,6 +97,7 @@ class _FakePlannedAdapter:
         plan_status: str = "Success",
         end_after: int | None = None,
         fail_feedback: bool = False,
+        cancelled: bool = False,
     ) -> None:
         self.pose = Pose(
             xyz=np.array([0.0, 0.0, 0.5]),
@@ -106,7 +107,9 @@ class _FakePlannedAdapter:
         self.plan_status = plan_status
         self.end_after = end_after
         self.fail_feedback = fail_feedback
+        self.cancelled = cancelled
         self._executed = False
+        self.cancel_checks = 0
         self.planned_targets: list[tuple[str, np.ndarray]] = []
         self.executed_waypoints: list[np.ndarray] = []
 
@@ -146,10 +149,11 @@ class _FakePlannedAdapter:
             requested_steps=len(waypoints),
             executed_steps=executed,
             episode_ended=self.end_after is not None,
+            cancelled=self.cancelled,
         )
 
     def check_cancelled(self) -> None:
-        pass
+        self.cancel_checks += 1
 
 
 def test_orientation_math_matches_scipy_and_flags_singularity() -> None:
@@ -203,7 +207,7 @@ def test_servo_converges_and_reports_unfinished_outcomes() -> None:
     already_done = _FakeServoAdapter(done_after=0)
     pre_ended = run_move_to(spec, already_done, MoveRequest(xyz=[0.2, 0.0, 0.0]))
     assert pre_ended.reached is False and pre_ended.status == "episode_ended"
-    assert pre_ended.steps_used == 0 and pre_ended.iterations == 0
+    assert pre_ended.steps_used == 0
     assert already_done.steps == 0 and already_done.prepare_calls == 0
 
     l2_adapter = _FakeServoAdapter()
@@ -235,6 +239,20 @@ def test_servo_converges_and_reports_unfinished_outcomes() -> None:
                 _FakeServoAdapter(),
                 MoveRequest(xyz=[0.0, 0.0, 0.0], target_yaw=bad_yaw),
             )
+    for field_name, kwargs in (
+        ("arm", {"arm": "left"}),
+        ("substeps", {"substeps": 5}),
+    ):
+        with pytest.raises(ValueError, match=f"{field_name} is not supported"):
+            run_move_to(
+                spec, _FakeServoAdapter(), MoveRequest(xyz=[0.0, 0.0, 0.0], **kwargs)
+            )
+    with pytest.raises(ValueError, match="quat_wxyz is not supported"):
+        run_move_to(
+            MoveToSpec(mode="servo", orientation_mode="quat"),
+            _FakeServoAdapter(),
+            MoveRequest(xyz=[0.0, 0.0, 0.0], quat_wxyz=[1.0, 0.0, 0.0, 0.0]),
+        )
 
 
 def test_planned_executes_downsampled_path_and_handles_failures() -> None:
@@ -251,6 +269,7 @@ def test_planned_executes_downsampled_path_and_handles_failures() -> None:
         spec, adapter, MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", substeps=5)
     )
     assert ok.reached is True and ok.status == "reached" and ok.waypoints == 5
+    assert adapter.cancel_checks == 3
     np.testing.assert_allclose(adapter.planned_targets[0][1][3:], [1.0, 0.0, 0.0, 0.0])
 
     drifted = Pose(
@@ -284,3 +303,31 @@ def test_planned_executes_downsampled_path_and_handles_failures() -> None:
     )
     assert plan_failed.status == "plan_failed" and plan_failed.final_xyz is None
     assert plan_fail_adapter.executed_waypoints == []
+
+    cancelled_adapter = _FakePlannedAdapter(cancelled=True)
+    cancelled_out = run_move_to(
+        spec,
+        cancelled_adapter,
+        MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", substeps=3),
+    )
+    assert cancelled_out.reached is False and cancelled_out.status == "not_reached"
+    assert cancelled_adapter.cancel_checks == 2
+
+    for field_name, kwargs in (
+        ("max_steps", {"max_steps": 10}),
+        ("step_clip_m", {"step_clip_m": 0.02}),
+        ("yaw_step_clip_rad", {"yaw_step_clip_rad": 0.1}),
+        ("action_scale", {"action_scale": 0.05}),
+    ):
+        with pytest.raises(ValueError, match=f"{field_name} is not supported"):
+            run_move_to(
+                spec,
+                _FakePlannedAdapter(),
+                MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", **kwargs),
+            )
+    with pytest.raises(ValueError, match="target_yaw is not supported"):
+        run_move_to(
+            MoveToSpec(mode="planned", arms=("left", "right"), orientation_mode="yaw"),
+            _FakePlannedAdapter(),
+            MoveRequest(xyz=[0.2, -0.1, 0.6], arm="left", target_yaw=0.2),
+        )

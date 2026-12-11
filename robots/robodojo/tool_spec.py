@@ -36,7 +36,6 @@ class RoboDojoPlannedAdapter:
         """Bind a RoboDojo environment and optional cancellation hook."""
         self._env = env
         self._check_cancelled = check_cancelled
-        self._cancel_handled = False
 
     def get_pose(self, arm: str) -> Pose:
         """Return the current ``Pose`` (``xyz`` + ``wxyz``) for ``arm``."""
@@ -65,7 +64,6 @@ class RoboDojoPlannedAdapter:
         """Execute resampled joint waypoints via RoboDojo joint updates."""
         from robots.robodojo.primitives import execute_robodojo_updates
 
-        self._cancel_handled = False
         updates = [
             {"arm": arm, "arm_qpos": waypoint.tolist(), "gripper": gripper}
             for waypoint in waypoints
@@ -75,8 +73,6 @@ class RoboDojoPlannedAdapter:
             updates,
             check_cancelled=self._check_cancelled,
         )
-        if execution.get("interrupted") or execution.get("stop_reason") == "cancelled":
-            self._cancel_handled = True
         return ExecutionFeedback(
             requested_steps=len(updates),
             executed_steps=int(execution.get("executed_steps", 0)),
@@ -85,14 +81,15 @@ class RoboDojoPlannedAdapter:
                 execution.get("error") is not None
                 or execution.get("stop_reason") == "runtime_failure"
             ),
+            cancelled=bool(
+                execution.get("interrupted")
+                or execution.get("stop_reason") == "cancelled"
+            ),
             details=execution,
         )
 
     def check_cancelled(self) -> None:
-        """Check the owning tool cancellation boundary unless execution captured it."""
-        if self._cancel_handled:
-            self._cancel_handled = False
-            return
+        """Check the owning tool cancellation boundary."""
         if self._check_cancelled is not None:
             self._check_cancelled()
 

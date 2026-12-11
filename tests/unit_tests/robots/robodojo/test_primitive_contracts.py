@@ -321,7 +321,7 @@ def test_move_to_cancellation_and_standalone_adapter(motion):
         and sa_timeout.diagnostics["execution"]["execution_uncertain"] is True
     )
 
-    # Standalone adapter pauses on ToolCancelled and resets _cancel_handled on reuse.
+    # Standalone adapter pauses on ToolCancelled without retaining cancel state across calls.
     env.step_joint_update = orig_step_joint
     env.paused = False
     cancel_checks = 0
@@ -342,9 +342,10 @@ def test_move_to_cancellation_and_standalone_adapter(motion):
         MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=1),
     )
     assert env.paused is True
+    assert cancelled_sa.reached is False
     assert cancelled_sa.diagnostics["execution"]["stop_reason"] == "cancelled"
     assert cancelled_sa.diagnostics["execution"]["interrupted"] is True
-    assert cancel_checks == 3  # post-execute check suppressed once on cancelled call
+    assert cancel_checks == 3  # post-execute check skipped via feedback.cancelled
 
     env.resume_execution()
     run_move_to(
@@ -353,6 +354,25 @@ def test_move_to_cancellation_and_standalone_adapter(motion):
         MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=1),
     )
     assert cancel_checks == 7  # pre-plan, post-plan, step-0, and post-exec all ran
+
+    # Direct execute_path cancellation leaves check_cancelled stateless on reuse.
+    def _always_cancel() -> None:
+        raise ToolCancelled("still cancelled")
+
+    direct = ROBODOJO_MOVE_TO_SPEC.bind_adapter(
+        env=env,
+        check_cancelled=_always_cancel,
+    )
+    direct_fb = direct.execute_path("left", np.zeros((1, 6)), gripper=None)
+    assert direct_fb.cancelled is True
+    plans_before = len(env.plans)
+    with pytest.raises(ToolCancelled, match="still cancelled"):
+        run_move_to(
+            ROBODOJO_MOVE_TO_SPEC,
+            direct,
+            MoveRequest(xyz=[0.1, 0.2, 0.9], arm="left", substeps=1),
+        )
+    assert len(env.plans) == plans_before
 
 
 def test_planning_failure_does_not_execute_or_change_orientation(motion):

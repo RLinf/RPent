@@ -84,6 +84,7 @@ def test_position_only_move_does_not_read_orientation():
     result = primitives(env).move_to([0.05, 0, 0]).data
     assert result["final_dist_m"] < 0.012
     assert result["reached"] is True and result["move_status"] == "reached"
+    assert result["steps_used"] == len(env.actions)
     assert all(action[5] == 0 for action in env.actions)
     assert "final_yaw_error_rad" not in result
 
@@ -193,4 +194,5 @@ def test_yaw_projection_above_threshold_is_accepted():
     result = primitives(env).move_to([0, 0, 0], target_yaw=0.0).data
     assert "error" not in result
     assert result["final_yaw_error_rad"] == 0.0
+    assert result["steps_used"] == 0
     assert not env.actions

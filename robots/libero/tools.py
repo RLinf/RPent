@@ -399,7 +399,7 @@ class LiberoPrimitives:
             "target_xyz": outcome.target_xyz,
             "final_eef_pos": [round(float(x), 4) for x in outcome.final_xyz],
             "final_dist_m": round(float(outcome.position_error_m), 4),
-            "steps_used": outcome.iterations,
+            "steps_used": outcome.steps_used,
             "max_steps": max_steps,
             "terminated": outcome.diagnostics["terminated"],
             "truncated": outcome.diagnostics["truncated"],
