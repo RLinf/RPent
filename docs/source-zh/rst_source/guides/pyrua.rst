@@ -5,7 +5,7 @@
 
 **PyRUA 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码（cell），连续调用多个机器人工具，并直接根据返回结果做判断或循环；Python 变量会跨轮保留，直到超时或任务取消时才清空。默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但没有持久化状态，也无法在同一轮里根据前一步结果动态调整后续动作。方法原理详见 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
-命令行和 :doc:`Dashboard <dashboard>` 均支持 PyRUA 模式，适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode`` 规划器。
+命令行和 :doc:`Dashboard <dashboard>` 均支持 PyRUA 模式：``--policy-mode code`` 适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode`` 规划器；:ref:`--policy-mode stateless <pyrua-stateless>` 适配 ``api`` 和 ``codex`` 规划器。
 
 PyRUA 模式不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
 
@@ -78,7 +78,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 不使用动作模型运行任务
 ----------------------
 
-加上 ``--policy-mode code --no-am`` 后，RPent 不会启动动作模型服务，也会自动隐藏依赖动作模型的工具（例如 LIBERO 中的 ``pi0_pick`` 和 ``pi0_doubled``），只保留感知和原生控制工具。
+加上 ``--policy-mode code --no-am``\ （或 ``--policy-mode stateless --no-am``）后，RPent 不会启动动作模型服务，也会自动隐藏依赖动作模型的工具（例如 LIBERO 中的 ``pi0_pick`` 和 ``pi0_doubled``），只保留感知和原生控制工具。
 
 ``--no-am`` 适用于 RPent 支持的多个仿真环境和真实机器人（各后端的环境、感知、操作员与安全说明请见对应指南）：
 
@@ -100,6 +100,59 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 在标准 LIBERO 上启用 ``--no-am`` 后，动作工具只返回状态数据，不附带图像；规划器需要确认画面时，会主动调用 ``view_env_state``\ 。
 
+.. _pyrua-stateless:
+
+使用无状态模式运行任务
+----------------------
+
+``--policy-mode code`` 在一段持续对话中运行，由模型自行决定何时调用 ``python`` 工具；**无状态模式**\ （``--policy-mode stateless``）每轮都会向模型发起一次全新请求。每次请求包含任务说明、之前各段代码及其执行结果，以及最新观测（当前状态和相机图像）；模型每轮只提交一段 Python 代码，沙箱中的变量仍会跨段保留。
+
+无状态模式适合上下文长度有限的模型，或按“单轮输入生成一段代码”方式训练的模型。无状态模式支持 ``--planner api`` 和 ``--planner codex``\ （其他规划器会报错拒绝）：
+
+.. code-block:: bash
+
+   export OPENAI_API_KEY="your-api-key"
+   rpent --robot libero --libero-type pro \
+     --suite libero_object_swap --task 2 --seed 0 \
+     --planner api --model openai-chat:glm-5.2 \
+     --policy-mode stateless \
+     --output-dir ./runs/pyrua-stateless
+
+无状态模式的默认参数与限制如下：
+
+- 默认启用 ``--max-turns 120``\ （整局可提交的代码段上限）、``--code-timeout-s 600``\ 、``--code-max-calls 32`` 和 ``--reasoning-effort high``\ 。
+- ``--planner-timeout-s`` 默认不设整局时限；设置后，超时不再开始新一轮，正在执行的代码段由 ``--code-timeout-s`` 单独限时。
+- 每轮模型请求的超时对 ``api`` 由 ``CELL_TIMEOUT_S`` 控制（默认 ``600`` 秒），对 ``codex`` 由 ``CODEX_TIMEOUT_S`` 控制（默认 ``1800`` 秒）。
+- 使用 ``--planner api`` 时，``--context-window`` 设置每轮输入的文本 token 估值上限（UTF-8 字节数除以 3，不含图像和工具 schema；默认 ``300000``），超出上限时本次运行会以 ``token_window_exceeded`` 结束；``--planner codex`` 会拒绝此参数。
+
+使用 ``--planner codex`` 运行无状态模式时的模型选择、WebSocket 配置与 MCP 隔离要求，见 :ref:`planner-codex`\ 。
+
+无状态模式默认使用 ``--reasoning-effort high``\ 。需要关闭模型思考时（例如模型按不带思考的方式训练），有两种做法：
+
+- 服务端支持 OpenAI ``reasoning_effort`` 设为 ``none`` 时，直接传入 ``--reasoning-effort none``\ 。
+- 服务端通过聊天模板开关控制思考时（例如 vLLM 或 SGLang 部署），传入 ``--model-settings '{"extra_body":{"chat_template_kwargs":{"enable_thinking":false}}}'``\ 。``enable_thinking`` 为 ``false`` 时，RPent 会自动省略 ``reasoning_effort``\ 。
+
+无状态模式默认强制模型每轮调用 ``python`` 工具。在 vLLM 或 SGLang 部署下，如果强制调用工具会破坏多行代码格式，可在 ``--model-settings`` 中设置 ``"tool_choice": "auto"``\ （仅无状态模式可用）。设为 ``"auto"`` 后，模型自行决定是否调用 ``python`` 工具，同时 RPent 会在系统提示词末尾补充 Python 工具调用格式说明：
+
+.. code-block:: bash
+
+   export OPENAI_API_KEY="EMPTY"
+   rpent --robot libero --libero-type standard \
+     --suite libero_object --task 0 --seed 0 \
+     --planner api --model openai-chat:Qwen/Qwen3.8-27B \
+     --base-url http://127.0.0.1:8000/v1 \
+     --policy-mode stateless --no-am \
+     --model-settings '{"tool_choice":"auto","extra_body":{"chat_template_kwargs":{"enable_thinking":false}}}' \
+     --output-dir ./runs/pyrua-stateless-auto
+
+无状态模式的运行记录保存在输出目录的 ``stateless/`` 下（沙箱执行日志仍位于 ``code_policy/``）：
+
+- ``system_prompt.txt``：实际发送给模型的系统提示词。
+- ``turn_*.json``：逐轮记录，包含 token 用量、提交尝试与代码段执行摘要。
+- ``submissions/turn_*.py`` 和 ``submissions/turn_*.json``：每轮获准执行的 Python 源码与提交回执。
+- ``input-images/``：``--planner codex`` 归档的每轮输入图像。
+- ``report.json``：整局运行汇总，记录停止原因、代码段和工具调用计数、token 总量、重试次数与耗时。
+
 .. _pyrua-troubleshooting:
 
 排查运行问题
@@ -108,7 +161,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 常见问题排查如下：
 
 - **Python 沙箱启动失败。** 查看 ``code_policy/worker.stderr.log`` 中的报错，并在 RPent 主机上执行 ``nono --version``\ ，确认 ``nono`` 已正确安装且在 ``PATH`` 中。
-- **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json``\ 。每段代码默认限时 120 秒（包含工具调用耗时），最多调用 100 次机器人工具，可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
+- **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json``\ 。每段代码默认限时 120 秒（包含工具调用耗时），最多调用 100 次机器人工具（``--policy-mode stateless`` 下默认为 600 秒、32 次），可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
 
 代码执行超时或被取消后，RPent 会终止 Python 进程、清空所有变量，并等待正在执行中的机器人工具调用返回。已完成的动作仍然生效，继续操作前请先检查机器人当前状态。
 
