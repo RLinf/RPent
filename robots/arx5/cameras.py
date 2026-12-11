@@ -51,6 +51,7 @@ def open_cameras(config: ArxConfig) -> Iterator[dict[str, RealSenseCamera]]:
             )
             camera.connect()
             stack.callback(camera.disconnect)
+            camera.get_frame(timeout=8)
             cameras[name] = camera
         yield cameras
 
@@ -64,10 +65,15 @@ def capture_observation(
     """Refresh both arms, then collect recent RGB-D frames on the same edge host."""
     from components.tools.rgbd.realsense import realsense_color_intrinsics
 
-    if after_s is not None and not after_s < time.monotonic():
-        raise ValueError(
-            "Expected a completed action on the edge host's monotonic clock"
-        )
+    if after_s is not None:
+        elapsed = time.monotonic() - after_s
+        if not np.isfinite(elapsed) or elapsed < 0:
+            raise ValueError("Expected an action boundary on the edge monotonic clock")
+        # RLinf applies one fixed max_age throughout each blocking read. Allow a
+        # frame period for delivery before bounding cache age by the action time.
+        period = max(1 / camera.camera_info.fps for camera in cameras.values())
+        if elapsed < period:
+            time.sleep(period - elapsed)
     poses = read_poses()
     views = {}
     for name, camera in cameras.items():

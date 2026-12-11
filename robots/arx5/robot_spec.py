@@ -64,7 +64,7 @@ def get_toolkit(
     return Arx5Toolkit(
         clients=clients,
         snapshots=SnapshotClient(station, clients["right"]),
-        molmo=MolmoClient(station.molmo_endpoint, timeout_s=4),
+        molmo=MolmoClient(station.molmo_endpoint),
         config=station,
         task_language=runtime_kwargs.get("task_language", ""),
         dashboard_events=dashboard_events,

@@ -19,15 +19,11 @@ import shutil
 import sys
 import threading
 import time
-import zlib
 from concurrent.futures import ThreadPoolExecutor
-from io import BytesIO
 from types import SimpleNamespace
-from zipfile import ZipFile
 
 import numpy as np
 import pytest
-from PIL import Image
 from scipy.spatial.transform import Rotation
 
 from robots.arx5 import cameras, motion
@@ -38,7 +34,6 @@ from robots.arx5.observation import (
     CAMERAS,
     ArxConfig,
     SnapshotClient,
-    decode_snapshot,
     ground_surface,
 )
 from robots.arx5.toolkit import Arx5Toolkit
@@ -149,25 +144,27 @@ def station(monkeypatch):
     identity = np.eye(4).tolist()
     arms = {side: Arm(side) for side in ARMS}
     ports = {side: pick_free_port() for side in ARMS}
-    config = ArxConfig.model_validate({
-        "arms": {
-            side: {
-                "endpoint": f"http://127.0.0.1:{ports[side]}",
-                "table_from_base": identity,
-                "home_joints_rad": [0.0, 0.0, 0.3, 0.0, 0.0, 0.0],
-            }
-            for side in ARMS
-        },
-        "cameras": {
-            camera: {
-                "serial": camera,
-                "size": [9, 9],
-                "parent_from_camera": identity,
-            }
-            for camera in CAMERAS
-        },
-        "molmo_endpoint": "http://127.0.0.1:33683",
-    })
+    config = ArxConfig.model_validate(
+        {
+            "arms": {
+                side: {
+                    "endpoint": f"http://127.0.0.1:{ports[side]}",
+                    "table_from_base": identity,
+                    "home_joints_rad": [0.0, 0.0, 0.3, 0.0, 0.0, 0.0],
+                }
+                for side in ARMS
+            },
+            "cameras": {
+                camera: {
+                    "serial": camera,
+                    "size": [9, 9],
+                    "parent_from_camera": identity,
+                }
+                for camera in CAMERAS
+            },
+            "molmo_endpoint": "http://127.0.0.1:33683",
+        }
+    )
     from components.tools.rgbd import realsense
 
     monkeypatch.setattr(
@@ -220,73 +217,9 @@ def station(monkeypatch):
             thread.join(timeout=5)
 
 
-def _archive(arms, sequence, *, head_depth=300, skew=0):
-    stamp = time.monotonic()
-    color = time.time() * 1000
-    intrinsics = {
-        "fx": 50.0,
-        "fy": 50.0,
-        "cx": 4.0,
-        "cy": 4.0,
-        "model": "none",
-        "coeffs": [0.0] * 5,
-    }
-    with BytesIO() as data:
-        with ZipFile(data, "w") as out:
-            out.writestr(
-                "capture.json",
-                json.dumps({
-                    "observation_id": str(sequence),
-                    "sync_clock": "realsense_global_time",
-                    "color_skew_ms": skew,
-                    "views": {
-                        camera: {
-                            "size": [9, 9],
-                            "serial": camera,
-                            "color_timestamp_ms": color,
-                            "depth_timestamp_ms": color,
-                            "timestamp_domain": "global_time",
-                            "depth_timestamp_domain": "global_time",
-                            "depth_aligned_to": "color",
-                            "host_exposure_ns": round(stamp * 1e9),
-                            "depth_scale_m": 0.001,
-                            "intrinsics": intrinsics,
-                        }
-                        for camera in CAMERAS
-                    },
-                }),
-            )
-            for camera in CAMERAS:
-                encoded = BytesIO()
-                Image.new("RGB", (9, 9), "blue").save(encoded, format="PNG")
-                out.writestr(f"{camera}-rgb.png", encoded.getvalue())
-                depth = head_depth if camera == "head" else 100
-                out.writestr(
-                    f"{camera}-depth.u16.zlib",
-                    zlib.compress(np.full((9, 9), depth, dtype="<u2").tobytes()),
-                )
-            for side, arm in arms.items():
-                out.writestr(
-                    f"pico-{side}-pose.json",
-                    json.dumps({
-                        "arm": side,
-                        "tcp_frame": f"{side}_sdk_zero",
-                        "state": {
-                            "observed_at_s": stamp,
-                            "tcp_xyz_m": arm.xyz.tolist(),
-                            "tcp_quaternion_xyzw": Rotation
-                            .from_euler("xyz", arm.xyzrpy)
-                            .as_quat()
-                            .tolist(),
-                        },
-                    }),
-                )
-        return data.getvalue()
-
-
 class StubCamera:
     def __init__(self, name):
-        self.camera_info = SimpleNamespace(serial_number=name)
+        self.camera_info = SimpleNamespace(serial_number=name, fps=15)
 
     def get_observation(self, **_kwargs):
         return {
@@ -304,32 +237,53 @@ class Molmo:
 
 
 def test_ground_prefers_head_and_accepts_wrist_fallback(station):
-    config, arms, _ = station
-    for raw, expected in ((300, "head"), (0, "left_wrist")):
-        snapshot = decode_snapshot(_archive(arms, 1, head_depth=raw, skew=100), config)
+    config, _, clients = station
+    snapshot = SnapshotClient(config, clients["right"]).capture()
+    for depth, expected in ((0.3, "head"), (0, "left_wrist")):
+        snapshot.frames["head"].depth_m = np.full_like(
+            snapshot.frames["head"].depth_m, depth
+        )
         result = ground_surface(snapshot, Molmo(), "block", "left_wrist")
         assert result["depth_camera"] == expected
         assert result["xyz"] == pytest.approx([0.0, 0.0, 0.30])
-    with pytest.raises(ValueError, match="synchronized"):
-        decode_snapshot(_archive(arms, 2, skew=101), config)
 
 
-def test_post_action_capture_limits_camera_cache_age(station, monkeypatch):
-    _, _, clients = station
-    reads = []
-    original = StubCamera.get_observation
+@pytest.mark.parametrize("produces_fresh_frame", [True, False])
+def test_post_action_camera_delivery(station, monkeypatch, produces_fresh_frame):
+    # Host capture precedes delivery, even for a frame captured after the action.
+    after = 100.0
+    now = after + 0.001
 
-    def record(camera, *, timeout, max_age):
-        reads.append((camera.camera_info.serial_number, time.monotonic() - max_age))
-        return original(camera, timeout=timeout, max_age=max_age)
+    def advance(seconds):
+        nonlocal now
+        now += seconds
 
-    monkeypatch.setattr(StubCamera, "get_observation", record)
-    boundary = time.monotonic()
-    sample = clients["right"].call("get_observation", after_s=boundary)
-    assert [name for name, _ in reads] == list(CAMERAS)
-    assert all(oldest >= boundary for _, oldest in reads)
-    assert all(p["state"]["observed_at_s"] > boundary for p in sample["poses"].values())
-    assert all("exposure_s" not in view for view in sample["views"].values())
+    monkeypatch.setattr(
+        cameras, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    )
+
+    delivered = []
+
+    class BufferedCamera(StubCamera):
+        def get_observation(self, *, timeout, max_age):
+            captured = after - 0.001
+            assert now - captured > max_age
+            if produces_fresh_frame:
+                captured = now
+                advance(0.008)
+                if now - captured <= max_age:
+                    delivered.append(self.camera_info.serial_number)
+                    return super().get_observation()
+            raise TimeoutError("No eligible frame within timeout")
+
+    devices = {name: BufferedCamera(name) for name in CAMERAS}
+    if produces_fresh_frame:
+        sample = cameras.capture_observation(devices, dict, after_s=after)
+        assert list(sample["views"]) == delivered == list(CAMERAS)
+    else:
+        with pytest.raises(TimeoutError):
+            cameras.capture_observation(devices, dict, after_s=after)
+        assert not delivered
 
 
 def test_capture_service_roundtrip(station):
@@ -434,11 +388,13 @@ def test_native_code_policy_dispatches_and_refreshes_observation(
         # The next planner turn serializes the entire post-action observation.
         feedback = json.loads(json.dumps(rotate.data, allow_nan=False))
         assert feedback["tool_result"]["goal_reached"] is True
-        assert rotate.data["state"]["arms"]["right"]["tcp_xyz"] == pytest.approx([
-            0.12,
-            0.0,
-            0.20,
-        ])
+        assert rotate.data["state"]["arms"]["right"]["tcp_xyz"] == pytest.approx(
+            [
+                0.12,
+                0.0,
+                0.20,
+            ]
+        )
         # Exercise the public rotating delta path with only its midpoint reachable.
         monkeypatch.setattr(
             Model, "ik", lambda self, target, **kw: (target, target[0] <= 0.06, 0.0)
@@ -453,11 +409,13 @@ def test_native_code_policy_dispatches_and_refreshes_observation(
         )
         assert halfway.data["tool_result"]["status"] == "completed_ik_half_step"
         assert halfway.data["tool_result"]["goal_reached"] is False
-        assert halfway.data["state"]["arms"]["right"]["tcp_xyz"] == pytest.approx([
-            0.17,
-            0.0,
-            0.20,
-        ])
+        assert halfway.data["state"]["arms"]["right"]["tcp_xyz"] == pytest.approx(
+            [
+                0.17,
+                0.0,
+                0.20,
+            ]
+        )
     finally:
         policy.close()
 

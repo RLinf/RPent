@@ -79,14 +79,16 @@ class Arx5Toolkit(Toolkit):
         }
         self._snapshot = None
         self._view_lock = Lock()
-        self.add_tools((
-            self.observe,
-            self.ground,
-            self.move_pose,
-            self.move_delta,
-            self.move_path,
-            self.set_gripper,
-        ))
+        self.add_tools(
+            (
+                self.observe,
+                self.ground,
+                self.move_pose,
+                self.move_delta,
+                self.move_path,
+                self.set_gripper,
+            )
+        )
 
     def _boundary(self, *, refresh: bool = False, after_s: float | None = None):
         with self._view_lock:
@@ -101,25 +103,16 @@ class Arx5Toolkit(Toolkit):
             reading = feedback["state"]
             table_from_base = self._table_from_base[side]
             pose = table_from_base @ pose_matrix(reading)
-            # External archives can carry J6 poses without controller status.
-            current = (
-                feedback
-                if feedback.get("schema") == "rpent.arx5.status.v1"
-                else self._clients[side].observe()
-            )
             arms[side] = {
                 "tcp_xyz": (pose @ [*self._offset, 1.0])[:3].tolist(),
-                "quaternion_xyzw": Rotation
-                .from_matrix(pose[:3, :3])
+                "quaternion_xyzw": Rotation.from_matrix(pose[:3, :3])
                 .as_quat()
                 .tolist(),
                 "frame": "table",
-                "gripper_position_rad": reading.get(
-                    "gripper_position_rad", current["state"]["gripper_position_rad"]
-                ),
+                "gripper_position_rad": reading["gripper_position_rad"],
                 "base_negative_x_world": (-table_from_base[:3, 0]).tolist(),
-                "controller_ready": bool(current.get("control", {}).get("ready")),
-                "motion_limits": current.get("motion_limits", {}),
+                "controller_ready": bool(feedback.get("control", {}).get("ready")),
+                "motion_limits": feedback.get("motion_limits", {}),
             }
         return {
             "task": self._task_language,
