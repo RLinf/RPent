@@ -18,6 +18,9 @@ import signal
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -28,7 +31,8 @@ class ObserverStop(InterruptedError):
     """A stop was requested for this active Cartesian trajectory."""
 
 
-def joint_bounds(config):
+def joint_bounds(config: dict[str, Any]) -> np.ndarray:
+    """Read the seven joint position intervals from the configured URDF."""
     model = ET.parse(config["robot_urdf"]).getroot()
     limits = {
         joint.attrib["name"]: joint.find("limit") for joint in model.findall("joint")
@@ -44,7 +48,10 @@ def joint_bounds(config):
         if len(candidates) != 1 or candidates[0] is None:
             raise ValueError("Cannot identify actual FR3 joint limits")
         bounds.append(
-            [float(candidates[0].attrib["lower"]), float(candidates[0].attrib["upper"])]
+            [
+                float(candidates[0].attrib["lower"]),
+                float(candidates[0].attrib["upper"]),
+            ]
         )
     bounds = np.asarray(bounds)
     if not np.isfinite(bounds).all() or np.any(bounds[:, 0] >= bounds[:, 1]):
@@ -52,7 +59,8 @@ def joint_bounds(config):
     return bounds
 
 
-def dynamics_factor(duration_s):
+def dynamics_factor(duration_s: float) -> float:
+    """Map the requested duration to relative Franky dynamics."""
     if (
         not isinstance(duration_s, (int, float, np.number))
         or isinstance(duration_s, bool)
@@ -63,16 +71,20 @@ def dynamics_factor(duration_s):
     return min(0.1, 0.25 / duration_s)
 
 
-def is_stationary(raw, idle_mode):
+def is_stationary(raw: Any, idle_mode: Any) -> bool:
+    """Check controller mode and measured joint velocities."""
     return raw.robot_mode == idle_mode and np.all(np.abs(raw.dq) <= 0.01)
 
 
-def require_stationary(raw, idle_mode):
+def require_stationary(raw: Any, idle_mode: Any) -> None:
+    """Require an idle, stationary controller before motion."""
     if not is_stationary(raw, idle_mode):
         raise RuntimeError("FR3 is not idle and stationary")
 
 
-def wait_for_stationary(robot, check, idle_mode):
+def wait_for_stationary(
+    robot: Any, check: Callable[[Any], None], idle_mode: Any
+) -> Any:
     """Confirm the measured endpoint before acknowledging the trajectory."""
     deadline = time.monotonic() + 0.5
     while True:
@@ -89,7 +101,14 @@ def wait_for_stationary(robot, check, idle_mode):
         time.sleep(min(0.01, remaining))
 
 
-def run_native(robot, motion, check, idle_mode, *, observer_stop_motion=None):
+def run_native(
+    robot: Any,
+    motion: Any,
+    check: Callable[[Any], None],
+    idle_mode: Any,
+    *,
+    observer_stop_motion: Callable[[], Any] | None = None,
+) -> Any:
     """One native trajectory. Timed joins allow cancellation and state checks."""
 
     def interrupt(signum, frame):
@@ -133,7 +152,15 @@ def run_native(robot, motion, check, idle_mode, *, observer_stop_motion=None):
             signal.signal(sig, previous)
 
 
-def move_cartesian(arm, command, duration_s, check, *, motion_log=None):
+def move_cartesian(
+    arm: Any,
+    command: np.ndarray,
+    duration_s: float,
+    check: Callable[[Any], None],
+    *,
+    motion_log: Path | None = None,
+) -> Any:
+    """Execute one absolute controller-frame Cartesian trajectory."""
     api = arm._franky
     dynamics = api.RelativeDynamicsFactor(dynamics_factor(duration_s))
     motion = api.CartesianMotion(

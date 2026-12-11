@@ -16,6 +16,8 @@
 
 import threading
 import time
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -30,7 +32,8 @@ from robots.franka.native.tool_frames import ee_to_grasp_tcp
 from robots.franka.runtime_config import CONTROL
 
 
-def pose7(matrix):
+def pose7(matrix: np.ndarray) -> list[float]:
+    """Convert a homogeneous pose to XYZ and an XYZW quaternion."""
     return [
         *matrix[:3, 3].tolist(),
         *Rotation.from_matrix(matrix[:3, :3]).as_quat().tolist(),
@@ -38,7 +41,16 @@ def pose7(matrix):
 
 
 class NativeBackend:
-    def __init__(self, arm, gripper, cameras, config, workspace):
+    """Own native motion, gripper receipts and camera observations."""
+
+    def __init__(
+        self,
+        arm: Any,
+        gripper: Any,
+        cameras: Any,
+        config: dict[str, Any],
+        workspace: dict[str, Any],
+    ) -> None:
         self.arm = arm
         self.gripper = gripper
         self.cameras = cameras
@@ -60,7 +72,8 @@ class NativeBackend:
             self.config.get("pen_offset_tcp_m"),
         )
 
-    def get_env_meta(self):
+    def get_env_meta(self) -> dict[str, Any]:
+        """Describe the native environment and grounding offsets."""
         return {
             "backend": "native_fr3",
             "action_dim": 7,
@@ -69,11 +82,12 @@ class NativeBackend:
             ),
         }
 
-    def reset(self):
+    def reset(self) -> dict[str, Any]:
         """Attach to the current state without homing or activating hardware."""
         return {"ok": True, "robot_state": self.get_robot_state()}
 
-    def get_robot_state(self):
+    def get_robot_state(self) -> dict[str, Any]:
+        """Read measured active TCP, controller pose and gripper feedback."""
         raw = self.arm._robot.state
         ee = np.asarray(raw.O_T_EE.matrix)
         with self._gripper_lock:
@@ -97,16 +111,20 @@ class NativeBackend:
             }
         }
 
-    def get_observation(self):
+    def get_observation(self) -> dict[str, Any]:
+        """Capture a synchronized observation."""
         return self.cameras.capture()
 
-    def get_camera_meta(self):
+    def get_camera_meta(self) -> dict[str, Any]:
+        """Return the geometry associated with the captured views."""
         return self.cameras.meta
 
-    def abort_motion(self):
+    def abort_motion(self) -> None:
+        """Request a controlled stop of the current action."""
         self._abort.set()
 
-    def shutdown(self):
+    def shutdown(self) -> None:
+        """Drain active motion before releasing devices."""
         self._closed.set()
         with self._motions:
             pass  # Drain the owner before disconnecting its devices.
@@ -138,12 +156,16 @@ class NativeBackend:
                 )
             time.sleep(0.05)
 
-    def set_gripper(self, *, open):
+    def set_gripper(self, *, open: bool) -> dict[str, Any]:
+        """Command the gripper and wait for its position echo."""
         with self._motions, self._gripper_lock:
             self._check_available()
             self._abort.clear()
             raw = self.arm._robot.state
-            self.arm.check_motion_state(raw)
+            try:
+                self.arm.check_motion_state(raw)
+            except ObserverStop:
+                return {"ok": False, "aborted": True, "status": "aborted"}
             require_stationary(raw, self.arm._franky.RobotMode.Idle)
             target = 0 if open else 255
             self.gripper._goto(
@@ -161,10 +183,12 @@ class NativeBackend:
                 "target_gripper_open": open,
             }
 
-    def move_delta(self, delta_xyz):
+    def move_delta(self, delta_xyz: Sequence[float]) -> dict[str, Any]:
+        """Translate the active TCP by a base-frame displacement in meters."""
         return self._move(delta_xyz, [0, 0, 0])
 
-    def rotate_delta(self, delta_rpy):
+    def rotate_delta(self, delta_rpy: Sequence[float]) -> dict[str, Any]:
+        """Rotate about the active TCP by base-frame Euler increments in radians."""
         return self._move([0, 0, 0], delta_rpy)
 
     def _move(self, delta_xyz, delta_rpy):
@@ -174,7 +198,10 @@ class NativeBackend:
             with self._gripper_lock:
                 status = self.gripper.checked_status()
                 if status["gGTO"] == 1 and status["gOBJ"] == 0:
-                    self._wait_gripper(status["position_echo"])
+                    try:
+                        self._wait_gripper(status["position_echo"])
+                    except ObserverStop:
+                        return {"ok": False, "aborted": True, "status": "aborted"}
             raw = self.arm._robot.state
             ee_tcp = self._transform(raw)
             start = np.asarray(raw.O_T_EE.matrix) @ ee_tcp
@@ -240,5 +267,6 @@ class NativeBackend:
                 }
             return result
 
-    def chunk_step(self, *args, **kwargs):
+    def chunk_step(self, *args: Any, **kwargs: Any) -> None:
+        """Reject action-model chunks on the analytic backend."""
         raise ValueError("Native Franka backend supports analytic primitives only")

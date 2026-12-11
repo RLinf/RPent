@@ -37,6 +37,8 @@ from rpent.session import EnvState
 
 
 class FakeEnv:
+    meta = {}
+
     def __init__(self) -> None:
         self.moves: list[np.ndarray] = []
         self.rotations: list[np.ndarray] = []
@@ -223,7 +225,11 @@ def test_load_calibration_bundle_reads_easy_handeye_yamls(tmp_path: Path):
     assert bundle["wrist"]["base_frame"] == "fr3_EE"
     # The normalized matrix carries the easy_handeye wrist translation.
     assert bundle["wrist"]["matrix"][:3, 3] == pytest.approx(
-        [0.06531670324255999, 0.02759950864247399, -0.1809718238822886]
+        [
+            0.06531670324255999,
+            0.02759950864247399,
+            -0.1809718238822886,
+        ]
     )
 
 
@@ -436,5 +442,99 @@ def test_stateless_ground_uses_named_view_and_same_step_depth(tmp_path, monkeypa
         assert grounded.data["world_xyz"] == pytest.approx(expected)
         assert grounded.data["step_idx"] == 0
         assert not env.moves
+    finally:
+        toolkit.close()
+
+
+def test_native_stateless_reference_grasp_latch_and_ground(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from robots.franka.stateless import StatelessFrankaToolkit
+    from rpent.dashboard.events import NullDashboardEventSink
+
+    env = FakeEnv()
+    env.meta = {"backend": "native_fr3", "global_grasp_offset_base_m": [0.02, 0, 0]}
+    env.get_robot_state = lambda: {
+        "raw_base_state": {
+            "tcp_pose": [0.4, 0, 0.2, 0, 0, 0, 1],
+            "ee_pose": [0, 0, 0, 0, 0, 0, 1],
+        }
+    }
+    intr = [[100, 0, 2], [0, 100, 2], [0, 0, 1]]
+    env.get_camera_meta = lambda: {
+        "observation_camera_map": {"main": "wrist", "extra_0": "external"},
+        "cameras": {
+            "wrist": {"image_only": True},
+            "external": {
+                "intrinsic_K": intr,
+                "native_intrinsic_K": intr,
+                "native_size": [16, 16],
+                "distortion": [0] * 5,
+                "offset_base_m": [0, 0.01, 0],
+            },
+        },
+    }
+    fixtures = Path(__file__).parent / "fixtures"
+    monkeypatch.setattr("robots.franka.toolkit.fingerprint", lambda: {})
+    monkeypatch.setattr(
+        "robots.franka.perception.get_perception_calibration_mapping",
+        lambda: {"external": fixtures / "fr3_external_apriltag_eye_on_base.yaml"},
+    )
+    ref = tmp_path / "target.png"
+    Image.new("RGB", (3, 4), "blue").save(ref)
+    selector = SimpleNamespace(
+        ground=lambda *_: SimpleNamespace(found=True, point_xy=(2, 2))
+    )
+    toolkit = StatelessFrankaToolkit(
+        runtime_kwargs={
+            "env": env,
+            "task_description": "lift",
+            "stateless_grounder": selector,
+            "reference_image": ref,
+        },
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path / "run",
+    )
+    try:
+        obs = toolkit.execute_tool("observe", {})
+        assert obs.data["images"][-1]["role"] == "task_reference"
+        assert toolkit.execute_tool("data_read", {"ref": "reference.png"}).data[
+            "__ndarray__"
+        ]["shape"] == [4, 3, 3]
+        assert toolkit.execute_tool("data_read", {"ref": "9/wrist.png"}).is_error
+        assert (
+            toolkit.execute_tool("data_read", {"ref": "0/camera_depth.npy"}).data[
+                "__ndarray__"
+            ]["dtype"]
+            == "float32"
+        )
+        assert not toolkit.execute_tool("view_perception_setup", {}).is_error
+        base = toolkit.execute_tool("ground", {"query": "block"}).data
+        grasp = toolkit.execute_tool(
+            "ground", {"query": "block", "intent": "pregrasp"}
+        ).data
+        np.testing.assert_allclose(
+            grasp["world_xyz"], np.array(base["world_xyz"]) + [0.02, 0, 0]
+        )
+        from robots.franka.perception import load_calibration_bundle
+
+        transform = load_calibration_bundle(require_wrist=False)["external"]["matrix"]
+        np.testing.assert_allclose(
+            base["world_xyz"],
+            (transform @ [0.06, 0.06, 2, 1])[:3] + [0, 0.01, 0],
+            atol=1e-4,
+        )
+        env.set_gripper = lambda **_: {"ok": False}
+        assert toolkit.execute_tool("set_gripper", {"open": False}).is_error
+        blocked = toolkit.execute_tool("move_delta", {"delta_xyz": [0, 0, 0.01]})
+        assert blocked.data["motion_attempted"] is False
+        assert not env.moves
+        toolkit.execute_tool("observe", {})
+        assert not toolkit.execute_tool(
+            "move_delta", {"delta_xyz": [0, 0, 0.01]}
+        ).is_error
     finally:
         toolkit.close()

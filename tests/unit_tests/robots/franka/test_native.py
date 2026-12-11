@@ -245,3 +245,146 @@ def test_command_completion_reports_measured_error_and_latches_control_failure()
     with pytest.raises(RuntimeError, match="Prior native motion failed"):
         env.set_gripper(open=True)
     assert env.gripper.calls == []
+
+
+def test_load_native_config_before_startup(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import yaml
+
+    from robots.franka.native.server import load_config
+
+    path = tmp_path / "native.yaml"
+    cfg = yaml.safe_load(Path("robots/franka/config/example.yaml").read_text())
+    path.write_text(yaml.safe_dump(cfg))
+    with pytest.raises(ValueError, match="native.robot_urdf"):
+        load_config(path, None, None)
+    cfg["native"] = {
+        "robot_urdf": "fr3.urdf",
+        "orbbec_sdk": "sdk",
+        "femto_bridge": "bridge",
+        "grasp_tcp_flange_xyz_m": [0, 0, 0.15],
+    }
+    monkeypatch.setenv("HOME", str(tmp_path))
+    pen = tmp_path / "pen.json"
+    pen.write_text(
+        json.dumps(
+            {
+                "grasp_tcp_flange_xyz_m": [0, 0, 0.15],
+                "result": {"offset_tcp_m": [0, 0, 0.05]},
+            }
+        )
+    )
+    path.write_text(yaml.safe_dump(cfg))
+    with pytest.raises(ValueError, match="Pen mode"):
+        load_config(path, pen, None)
+    loaded, _ = load_config(path, Path("~/pen.json"), 0.25)
+    assert loaded["pen_offset_tcp_m"] == [0, 0, 0.05]
+    assert loaded["robot_urdf"] == tmp_path / "fr3.urdf"
+    for key in ("default_force_threshold", "default_torque_threshold"):
+        cfg["native"][key] = -1
+        path.write_text(yaml.safe_dump(cfg))
+        with pytest.raises(ValueError, match=key):
+            load_config(path, None, None)
+        del cfg["native"][key]
+
+
+@pytest.mark.parametrize("gripper_action", [True, False])
+def test_interrupt_while_gripper_is_settling(gripper_action):
+    env = backend()
+    env.gripper.obj = 0
+
+    def abort(_):
+        raise ObserverStop()
+
+    env._wait_gripper = abort
+    result = (
+        env.set_gripper(open=False) if gripper_action else env.move_delta([0, 0, 0])
+    )
+    assert result == {"ok": False, "aborted": True, "status": "aborted"}
+
+
+def test_rotation_crossing_pi_stays_within_interval():
+    env = backend()
+    raw = env.arm._robot.state
+    raw.O_T_EE.matrix[:3, :3] = Rotation.from_euler("x", 3.13).as_matrix()
+    env.workspace["ee_pose_limit_min"][3] = 3.0
+    env.workspace["ee_pose_limit_max"][3] = 3.3
+    env.arm.move_ee_motion = lambda *_: raw
+    assert env.rotate_delta([0.04, 0, 0])["ok"]
+    with pytest.raises(ValueError, match="rotation"):
+        env.rotate_delta([0.4, 0, 0])
+
+
+def test_recording_cleanup_preserves_startup_error():
+    from contextlib import ExitStack
+    from functools import partial
+    from io import BytesIO
+
+    from robots.franka.native.cameras import NativeCameras
+
+    encoder = SimpleNamespace(stdin=BytesIO(), wait=lambda **_: 1)
+    with pytest.raises(OSError, match="camera missing"), ExitStack() as stack:
+        stack.push(partial(NativeCameras._finish_encoder, encoder))
+        raise OSError("camera missing")
+    assert encoder.stdin.closed
+    with pytest.raises(RuntimeError, match="encoder exited"):
+        NativeCameras._finish_encoder(encoder, None, None, None)
+
+
+def test_fault_trace_fallback_and_consecutive_samples(tmp_path, monkeypatch):
+    import struct
+
+    from robots.franka.native import fault_trace
+
+    def denied(*_):
+        raise PermissionError("raw socket")
+
+    monkeypatch.setattr(fault_trace.socket, "socket", denied)
+    trace = fault_trace.MotionTrace(tmp_path / "motion.jsonl", "localhost")
+    payload = bytearray(1377)
+    struct.pack_into("<Q", payload, 0, 7)
+    one = fault_trace.decode_feedback(payload)
+    struct.pack_into("<Q", payload, 0, 8)
+    struct.pack_into("<f", payload, 708, 2)
+    two = fault_trace.decode_feedback(payload)
+    assert (
+        fault_trace.summarize([one, two])["peak_abs_joint_jerk_rad_s3_J1_to_J7"][0]
+        == 2000
+    )
+    assert trace.feedback() == ("sdk_poll_only", [])
+    trace.write(RuntimeError("motion fault"), SimpleNamespace())
+    assert json.loads(trace.motion_log.read_text())["event"] == "motion_fault_trace"
+    trace.close()
+
+
+@pytest.mark.parametrize(
+    ("codec", "width", "height"), [(0, 4, 2), (1, 5, 3), (3, 5, 3), (2, 4, 2)]
+)
+def test_fisheye_decodes_bridge_frame(tmp_path, codec, width, height):
+    from io import StringIO
+
+    import cv2
+
+    from robots.franka.native.fisheye import FisheyeCamera
+
+    cam = FisheyeCamera({})
+    cam.directory = tmp_path
+    cam.process = SimpleNamespace(stdin=StringIO())
+    if codec == 2:
+        ok, jpeg = cv2.imencode(".jpg", np.full((height, width, 3), 128, np.uint8))
+        assert ok
+        data = jpeg.tobytes()
+    else:
+        size = (
+            width * height * 2
+            if codec == 0
+            else width * height + 2 * (width // 2) * (height // 2)
+        )
+        data = bytes([128]) * size
+    cam._wait = lambda path, _: path.write_bytes(
+        f"{codec} {width} {height} {len(data)}\n".encode() + data
+    )
+    rgb = cam.capture()
+    assert rgb.shape == (height, width, 3)
+    assert np.allclose(rgb[..., 0], rgb[..., 2], atol=1)

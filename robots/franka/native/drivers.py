@@ -15,6 +15,8 @@
 """RLinf device adapters for native motion and checked Robotiq commands."""
 
 import time
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 from rlinf.robotics.parts.arms.franky import FrankyArm
@@ -24,6 +26,21 @@ from .cartesian import ObserverStop, move_cartesian
 
 
 class NoRecoveryArm(FrankyArm):
+    """Attach to an FR3 and propagate faults without automatic recovery."""
+
+    def __init__(
+        self,
+        robot_ip: str,
+        *,
+        execution_bounds: np.ndarray,
+        collision_settings: dict[str, float],
+        motion_log: Path,
+    ) -> None:
+        super().__init__(robot_ip, realtime_config="enforce")
+        self.execution_bounds = execution_bounds
+        self.collision_settings = collision_settings
+        self.motion_log = motion_log
+
     def _open(self):
         import franky
 
@@ -47,7 +64,8 @@ class NoRecoveryArm(FrankyArm):
             self._claim.release()
             raise
 
-    def check_errors(self):
+    def check_errors(self) -> None:
+        """Raise when the controller reports an active fault."""
         self._check_tracking_motion()
         errors = self._robot.state.current_errors
         active = [
@@ -63,7 +81,8 @@ class NoRecoveryArm(FrankyArm):
     cancel_requested = None
     observer_stop_requested = None
 
-    def check_motion_state(self, raw):
+    def check_motion_state(self, raw: Any) -> None:
+        """Check measured joint bounds, controller faults and stop requests."""
         if self.cancel_requested is not None and self.cancel_requested():
             raise InterruptedError("Task cancelled during native motion")
         if raw.robot_mode not in (
@@ -91,22 +110,26 @@ class NoRecoveryArm(FrankyArm):
         if self.observer_stop_requested is not None and self.observer_stop_requested():
             raise ObserverStop("mid-ACT observer requested a controlled stop")
 
-    def move_ee_motion(self, command, duration_s):
+    def move_ee_motion(self, command: np.ndarray, duration_s: float) -> Any:
+        """Submit the target EE pose and return settled controller state."""
         return move_cartesian(
             self,
             command,
             duration_s,
             self.check_motion_state,
-            motion_log=getattr(self, "motion_log", None),
+            motion_log=self.motion_log,
         )
 
 
 class ExistingRobotiq(RobotiqGripper):
+    """Connect to a previously activated Robotiq gripper."""
+
     def _activate(self):
         self.checked_status()
         self._activated = True
 
-    def checked_status(self):
+    def checked_status(self) -> dict[str, int]:
+        """Read a settled activation state and reject communication faults."""
         deadline = time.monotonic() + 0.5
         status = self._read_status()
         while (

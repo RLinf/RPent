@@ -21,14 +21,22 @@ import tempfile
 import threading
 import time
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
 
+from rpent.utils.logging import get_logger
+
 
 class NativeCameras:
-    def __init__(self, config, stack: ExitStack, recording: Path | None = None):
+    """Capture registered global RGB-D and the configured wrist view."""
+
+    def __init__(
+        self, config: dict[str, Any], stack: ExitStack, recording: Path | None = None
+    ) -> None:
 
         self.lock = threading.Lock()
         self.folder = Path(
@@ -66,7 +74,7 @@ class NativeCameras:
                 ],
                 stdin=subprocess.PIPE,
             )
-            stack.callback(self._finish_encoder, encoder)
+            stack.push(partial(self._finish_encoder, encoder))
             output = encoder.stdin
         self.stream = subprocess.Popen(
             [
@@ -80,6 +88,8 @@ class NativeCameras:
             stdout=output,
         )
         stack.callback(self._stop_femto)
+        if recording is not None:
+            encoder.stdin.close()
         self.meta = {}
         self.offset = config.get("global_depth_offset_base_m", [0, 0, 0])
         self.fisheye = None
@@ -87,7 +97,10 @@ class NativeCameras:
             from robots.franka.native.fisheye import FisheyeCamera
 
             self.fisheye = FisheyeCamera(
-                {**config, "camera_capture_directory": self.folder}
+                {
+                    **config,
+                    "camera_capture_directory": self.folder,
+                }
             )
             stack.callback(self.fisheye.disconnect)
             self.fisheye.connect()
@@ -119,15 +132,20 @@ class NativeCameras:
         )
 
     @staticmethod
-    def _finish_encoder(encoder):
+    def _finish_encoder(encoder, exc_type, exc, tb):
         encoder.stdin.close()
         try:
             code = encoder.wait(timeout=8)
         except subprocess.TimeoutExpired:
             encoder.kill()
-            encoder.wait()
-            raise
-        if code:
+            code = encoder.wait()
+            if exc is None:
+                raise
+        if code and exc is not None:
+            get_logger("franka_camera").warning(
+                "Femto encoder exited with code %s during error cleanup", code
+            )
+        elif code:
             raise RuntimeError(f"Femto encoder exited with code {code}")
 
     def _stop_femto(self):
@@ -180,7 +198,8 @@ class NativeCameras:
         }
         return rgb[np.ix_(rows, cols)], depth[np.ix_(rows, cols)], meta
 
-    def capture(self):
+    def capture(self) -> dict[str, Any]:
+        """Capture the next camera observation."""
         with self.lock:
             rgb, depth, meta = self._femto()
             external, ed, em = self._sample(

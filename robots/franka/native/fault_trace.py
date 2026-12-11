@@ -15,16 +15,20 @@
 """Record controller feedback around native Cartesian faults, outside the servo thread."""
 
 import json
-import logging
 import socket
 import struct
 import time
 from collections import deque
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 
+from rpent.utils.logging import get_logger
 
-def motion_event(path, event, **fields):
+
+def motion_event(path: Path, event: str, **fields: Any) -> None:
+    """Append a timestamped native motion event."""
     with path.open("a") as stream:
         stream.write(
             json.dumps({"event": event, "monotonic_ns": time.monotonic_ns(), **fields})
@@ -38,7 +42,8 @@ TRANSLATION_JERK = 10000.0
 ROTATION_JERK = 8500.0
 
 
-def sample(raw):
+def sample(raw: Any) -> dict[str, Any]:
+    """Extract feedback channels from a Franky controller sample."""
     acceleration = raw.O_ddP_EE_c
     return {
         "time_ms": raw.time.to_msec(),
@@ -58,7 +63,8 @@ def sample(raw):
     }
 
 
-def summarize(rows):
+def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute derivative peaks using consecutive one-millisecond samples."""
     joint_peaks = np.zeros(7)
     linear_peak = angular_peak = 0.0
     pairs = 0
@@ -97,7 +103,8 @@ def summarize(rows):
 
 # Packed RobotState in libfranka 0.19.0 common/include/research_interface/robot/rbk_types.h.
 # Bind incoming telemetry to the SDK state by controller timestamp AND vector values before use.
-def decode_feedback(payload):
+def decode_feedback(payload: bytes) -> dict[str, Any]:
+    """Decode one packed libfranka 0.19 controller feedback payload."""
     acceleration = struct.unpack_from("<6f", payload, 1064)
     return {
         "time_ms": struct.unpack_from("<Q", payload)[0],
@@ -112,7 +119,9 @@ def decode_feedback(payload):
 
 
 class MotionTrace:
-    def __init__(self, motion_log, host):
+    """Collect passive feedback for one native Cartesian trajectory."""
+
+    def __init__(self, motion_log: Path, host: str) -> None:
         self.motion_log = motion_log
         self.packets = deque(maxlen=1024)
         self.checks = deque(maxlen=64)
@@ -123,7 +132,10 @@ class MotionTrace:
                 socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_UDP
             )
             self.socket.connect(
-                (host, 0)
+                (
+                    host,
+                    0,
+                )
             )  # Local peer filter only. Never sends a packet.
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
             self.socket.setblocking(False)
@@ -131,12 +143,14 @@ class MotionTrace:
             self.capture_error = str(exc)
             self.close()
 
-    def close(self):
+    def close(self) -> None:
+        """Close the optional passive feedback socket."""
         if self.socket is not None:
             self.socket.close()
             self.socket = None
 
-    def drain(self):
+    def drain(self) -> None:
+        """Read pending UDP feedback without blocking the motion owner."""
         if self.socket is None:
             return
         try:
@@ -151,11 +165,13 @@ class MotionTrace:
             self.capture_error = str(exc)
             self.close()
 
-    def observe(self, raw):
+    def observe(self, raw: Any) -> None:
+        """Record an SDK sample alongside pending controller packets."""
         self.checks.append(raw)
         self.drain()
 
-    def feedback(self):
+    def feedback(self) -> tuple[str, list[dict[str, Any]]]:
+        """Select validated UDP samples or fall back to SDK polling."""
         indexed = {raw.time.to_msec(): sample(raw) for raw in self.checks}
         packets = {struct.unpack_from("<Q", p)[0]: p for p in self.packets}
         for t in indexed.keys() & packets.keys():
@@ -178,7 +194,8 @@ class MotionTrace:
                 return "fci_udp_verified", rows
         return "sdk_poll_only", [indexed[k] for k in sorted(indexed)]
 
-    def write(self, error, robot):
+    def write(self, error: BaseException | None, robot: Any) -> None:
+        """Persist the measured feedback window after motion has stopped."""
         try:
             self.drain()
             if error is None:
@@ -238,6 +255,6 @@ class MotionTrace:
                 **details,
             )
         except Exception:
-            logging.getLogger(__name__).exception(
+            get_logger("franka_fault_trace").exception(
                 "Could not save Franka fault feedback"
             )

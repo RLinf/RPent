@@ -15,12 +15,16 @@
 """Pad and pen TCPs share the controller EE orientation."""
 
 import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 
-def pen_calibration(path, config):
-    record = json.loads(path.read_text())
+def pen_calibration(path: Path, config: dict[str, Any]) -> list[float]:
+    """Load the solved pen offset and verify its controller and pad origin."""
+    record = json.loads(path.expanduser().read_text())
     if record.get("robot_ip", config.get("robot_ip")) != config.get("robot_ip"):
         raise ValueError("Pen calibration belongs to a different controller")
     offset = np.asarray((record.get("result") or {}).get("offset_tcp_m"), dtype=float)
@@ -35,7 +39,12 @@ def pen_calibration(path, config):
     return offset.tolist()
 
 
-def ee_to_grasp_tcp(flange_to_ee, flange_tcp_xyz, pen_offset=None):
+def ee_to_grasp_tcp(
+    flange_to_ee: np.ndarray,
+    flange_tcp_xyz: Sequence[float],
+    pen_offset: Sequence[float] | None = None,
+) -> np.ndarray:
+    """Compute the active pad or pen transform in controller EE axes."""
     flange_to_ee = np.asarray(flange_to_ee, dtype=float)
     transform = np.eye(4)
     transform[:3, 3] = flange_to_ee[:3, :3].T @ (

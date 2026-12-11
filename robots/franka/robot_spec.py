@@ -280,8 +280,11 @@ def _env_server_command(
         host,
         "--port",
         str(port),
-        "--task-description",
-        task.instruction,
+        *(
+            []
+            if getattr(args, "franka_native", False)
+            else ["--task-description", task.instruction]
+        ),
         "--parent-watch",
     ]
     if getattr(args, "franka_record_femto", False):

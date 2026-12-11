@@ -340,6 +340,7 @@ class StatelessCodePrompt:
     compact_execution_limits: bool = True
     tool_presentations: Mapping[str, StatelessToolPresentation] | None = None
     full_feedback_layout: str | None = None
+    persistence_and_budget: str | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -650,7 +651,7 @@ def render_stateless_code_prompt(
     program_blocks = [
         header,
         robot_prompt.runtime_rules or STATELESS_RUNTIME_RULES.strip(),
-        STRUCTURED_PERSISTENCE_AND_BUDGET,
+        robot_prompt.persistence_and_budget or STRUCTURED_PERSISTENCE_AND_BUDGET,
     ]
     if robot_prompt.post_budget_guidance:
         program_blocks.append(robot_prompt.post_budget_guidance)
@@ -678,7 +679,10 @@ def render_stateless_code_prompt(
         robot_prompt.sections
     ):
         ordered_sections.append(
-            ("ACTION_EXPLANATION", CODE_EXPLANATION_GUIDANCE.strip())
+            (
+                "ACTION_EXPLANATION",
+                CODE_EXPLANATION_GUIDANCE.strip(),
+            )
         )
 
     section_text = "\n\n".join(f"{name}\n{body}" for name, body in ordered_sections)

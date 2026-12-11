@@ -18,19 +18,23 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
 
 
 class FisheyeCamera:
-    def __init__(self, config):
+    """Read image-only wrist observations through the XVisio bridge."""
+
+    def __init__(self, config: dict[str, Any]) -> None:
         self.config = config
         self.process = None
         self.directory = None
         self.log = None
 
-    def connect(self):
+    def connect(self) -> None:
+        """Start the SDK bridge and wait for camera readiness."""
         binary = self.config["xvisio_bridge"]
         parent = Path(self.config["camera_capture_directory"])
         parent.mkdir(parents=True, exist_ok=True)
@@ -58,7 +62,8 @@ class FisheyeCamera:
                 )
             time.sleep(0.02)
 
-    def capture(self):
+    def capture(self) -> np.ndarray:
+        """Capture the next camera observation."""
         path = self.directory / "latest.bin"
         path.unlink(missing_ok=True)
         self.process.stdin.write(str(path) + "\n")
@@ -124,7 +129,8 @@ class FisheyeCamera:
             rgb, self.config.get("wrist_fisheye_rotation_quarters", 0)
         ).copy()
 
-    def disconnect(self):
+    def disconnect(self) -> None:
+        """Stop the camera bridge and release its process resources."""
         if self.process is not None:
             if self.process.stdin is not None:
                 self.process.stdin.close()

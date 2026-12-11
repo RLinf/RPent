@@ -56,6 +56,8 @@ RPent 会把这份机器人配置转换成内部的 RLinf cluster 和环境对�
 启动 Ray
 --------
 
+使用 ``--franka-native`` 时，硬件服务在本机直接运行，可跳过启动 Ray 的步骤。
+
 Ray 在启动时会捕获环境变量，因此必须先设置 node rank 再启动：
 
 .. code-block:: bash
@@ -206,69 +208,75 @@ Codex 复用已有的模型/provider 配置和文件登录，来加载介入的a
 每次尝试保存到对应步骤的 ``flash_grounding.json``。Agent 请求可能产生模型费用，
 当前设置的超时时间为 90 秒；Agent 选点请求产生的 token 不计入 Flash 规划器的统计。
 
+在 FR3 上运行 Lento
+--------------------
+
+先按上文安装 Franka 环境并标定相机，再按 :doc:`../guides/configure_planner` 配置规划服务。硬件主机需要实时内核、Franky、已激活的 Robotiq 夹爪、Orbbec SDK、libjpeg 开发头文件和 C++17 编译器。录像还需要 FFmpeg。
+
+在仓库根目录编译采集程序。将 SDK 路径换成本机安装目录。此程序适用于倒装 Femto，会同时将彩色图与深度图旋转 180 度。
+
+.. code-block:: bash
+
+   FRANKA_CONFIG="$HOME/franka-native.yaml"
+   cp -n robots/franka/config/example.yaml "$FRANKA_CONFIG"
+   ORBBEC_SDK="/opt/OrbbecSDK"
+   g++ -std=c++17 robots/franka/native/femto_record_stream.cpp -I"$ORBBEC_SDK/include" \
+     -L"$ORBBEC_SDK/lib" -lOrbbecSDK -ljpeg -pthread -o "$HOME/femto_record_stream"
+
+编辑复制出的配置，填入控制器 IP、夹爪串口、两台相机的序列号、标定文件路径和工作空间边界。添加下面的配置，把 URDF 路径换成实际文件，并把三个占位符换成指垫中心在法兰坐标系中的实测坐标，单位为米。
+
+.. code-block:: yaml
+
+   native:
+     robot_urdf: /path/to/fr3.urdf
+     orbbec_sdk: /opt/OrbbecSDK
+     femto_bridge: ~/femto_record_stream
+     grasp_tcp_flange_xyz_m: [<measured_x>, <measured_y>, <measured_z>]
+
+使用 RealSense 腕部相机可获得对齐的深度图。使用仅输出图像的 XVisio 时，将腕部设备类型设为 ``xvisio_fisheye``，可省略腕部外参。用 XVisio SDK 编译以下程序，将生成文件的路径写入 ``native.xvisio_bridge``。
+
+.. code-block:: bash
+
+   g++ -std=c++17 robots/franka/native/xvisio_capture.cpp -I/usr/include/xvsdk -lxvsdk -pthread -o "$HOME/xvisio_capture"
+
+把模型名和 API 地址换成实际部署值，再运行单个任务。原生环境会从机械臂当前位姿开始。
+
+.. code-block:: bash
+
+   MODEL="your-served-model"
+   PLANNER_URL="http://localhost:8000/v1"
+   rpent --robot franka --robot-config "$FRANKA_CONFIG" --franka-native \
+     --planner stateless --policy-mode code --stateless-backend api --no-am \
+     --model "$MODEL" --base-url "$PLANNER_URL" \
+     --franka-task 'Lift the green block and put it back where it started.'
+
+可选设置
+
+* 需要图像定位时，用 ``--grounder-url`` 指定 RPent 定位服务的 RPC 地址。可选的 ``native.global_depth_offset_base_m`` 修正全局相机深度投影；``native.global_grasp_offset_base_m`` 只修正全局相机的预抓取点。两项默认都为零。
+* 录像加 ``--franka-record-femto``。单独部署硬件服务时，用 ``python -m robots.franka.native.server --help`` 查看启动参数，在规划端用 ``--env-endpoint`` 指定硬件服务的 HTTP 地址。录像和笔尖参数在硬件端设置。
+
+也可以先在硬件主机单独启动原生服务。以下示例监听本机回环地址；异机部署请改成受信机器人网络中规划端可访问的地址。写字时在此命令添加笔尖标定和板面高度参数。规划端将 ``--franka-native`` 换成 ``--env-endpoint http://127.0.0.1:9700``，按部署情况替换地址。
+
+.. code-block:: bash
+
+   python -m robots.franka.native.server --robot-config "$FRANKA_CONFIG" \
+     --host 127.0.0.1 --port 9700 --output-dir "$HOME/franka-runs/native"
+
+需要在动作执行期间观察时，在任务命令后追加以下参数。``OBSERVER_MODEL`` 和 ``OBSERVER_URL`` 分别填观察模型名和 API 地址。示例每秒轮询一次，一次确认即可请求停止。可根据动作时长和推理延迟调整轮询间隔、最少步数和连续确认次数。
+
+.. code-block:: bash
+
+   --async-observer --observer-model "$OBSERVER_MODEL" --observer-base-url "$OBSERVER_URL" \
+     --observer-mid-act --observer-mid-act-poll-interval-s 1.0 \
+     --observer-mid-act-min-steps 1 --observer-mid-act-confirm-count 1
+
+写字前，将笔尖固定在同一点，改变持笔姿态并采样，解出工具坐标系中的笔尖偏移。标定 JSON 需包含 ``result.offset_tcp_m`` 和对应的 ``grasp_tcp_flange_xyz_m``。追加 ``--franka-pen-calibration /path/to/pen.json --franka-board-z-m HEIGHT --franka-reference-image /path/to/target.png``，把 HEIGHT 换成板面在基座坐标系下的实测 Z 值，单位为米。运动目标和工作空间边界以笔尖为准，腕部相机投影仍使用控制器末端位姿。
+
+抓取失败后，重新观察并检查夹爪回执，再决定是否重抓。运动故障锁存后，需先检查控制器并重启原生服务，再发出动作。
+
+发生控制器反射保护时，先结束任务，在现场检查硬件和控制器故障，再重新连接。输出目录的 ``native_motion.jsonl`` 保存运动反馈，其中的 jerk 数值用于诊断。碰撞保护默认采用 Franky 的设置，现场配置可显式指定 ``default_force_threshold`` 和 ``default_torque_threshold``。
+
 停止运行
 ------------
 
 在终端按 Ctrl+C 请求结束 RPent；紧急情况下使用硬件急停按钮。确认机械臂与夹爪状态后，再按控制节点的停机流程关闭服务。
-
-运行 Lento 无状态规划任务
---------------------------------
-
-按上文配置并验证机械臂和相机标定后，可通过任务文本启动无状态 Python 规划器。以下命令在本机启动 Franka 环境，并连接兼容 OpenAI 接口的规划服务。
-
-.. code-block:: bash
-
-   rpent --robot franka --robot-config "$FRANKA_CONFIG" \
-     --planner stateless --policy-mode code --stateless-backend api \
-     --model "$MODEL" --base-url "$PLANNER_URL" --no-am \
-     --franka-task '夹起绿色积木，再放回原位。'
-
-规划器每轮收到最近一个完整步骤的机械臂实测状态和可用的 RGB 图像，全局视角在前，腕部视角在后。Python 可以用 ``data.state()`` 读取同一步骤的状态。平移、旋转和夹爪开合沿用 Franka 已有的动作接口。工作空间和 TCP 按现场配置填写，连接环境时沿用上文的启动与复位流程。
-
-若要连接已启动的机器人端环境，可追加 ``--env-endpoint "$ENV_URL"``。若要按文字定位物体，可通过 ``--grounder-url "$GROUNDER_URL"`` 指定 RPent 定位服务。 ``ground`` 使用同一步骤的深度和相机标定，将选中的像素投影为基座系下以米为单位的点。缺少有效深度时会返回定位错误。开启异步观察可追加 ``--async-observer --observer-model "$OBSERVER_MODEL"``；如观察模型使用单独的服务，另行指定其端点。观察器中断规划后，重新规划前会再次采集现场状态。
-
-使用 ``move_pose(position_xyz=[x, y, z])`` 可保持当前朝向，将 TCP 平移到指定的基座系坐标。坐标单位为米，目标须位于配置的工作空间内。通过 ``set_gripper(open=False)`` 闭爪。该动作回报实测开合状态，是否夹住目标需结合下一帧判断。
-
-FR3 原生控制、Robotiq 与笔尖 TCP
---------------------------------
-
-对通过 Franky 控制的 FR3 和已激活的 Robotiq，在上述 stateless 命令中加入
-``--franka-native``。环境连接机械臂当前位姿，执行原生笛卡尔轨迹并等待实测静止。\
-夹爪回执提供目标位置回显和物体检测状态。闭爪走到行程终点且未检测到物体时，\
-框架报告抓取失败。
-
-复制机器人 YAML，填写现场的控制器 IP、夹爪串口、腕部相机和 Femto 序列号、\
-相机外参与当前 TCP 的工作空间边界。顶层 ``native`` 配置包含以下字段：
-
-* ``robot_urdf``、``orbbec_sdk``、``femto_bridge`` 分别指向 FR3 的 URDF、
-  Orbbec SDK 安装目录和编译出的采集程序。
-* ``grasp_tcp_flange_xyz_m`` 是指垫中心在法兰系内的三个实测坐标，单位为米。
-* 使用仅提供图像的 XVisio 腕部相机时，将 ``cameras.devices.wrist_1.type``
-  设为 ``xvisio_fisheye``，并填写 ``native.xvisio_bridge``。RealSense 腕部相机\
-  提供对齐的 RGB-D。Femto 采集程序通过 SDK 将倒装相机的 RGB-D 旋转 180 度。
-* ``global_depth_offset_base_m`` 修正全局相机的深度投影。
-  ``global_grasp_offset_base_m`` 仅在全局相机的 ``ground(..., intent="pregrasp")``
-  结果上叠加抓取偏移。两者默认均为零。可选的 ``default_force_threshold`` 和
-  ``default_torque_threshold`` 传给 Franky；省略时沿用 Franky 的碰撞保护默认值。
-
-在连接硬件的机器上使用相应厂商的 SDK 编译采集程序：
-
-.. code-block:: bash
-
-   g++ -std=c++17 robots/franka/native/femto_record_stream.cpp -I"$ORBBEC_SDK/include" \
-     -L"$ORBBEC_SDK/lib" -lOrbbecSDK -ljpeg -pthread -o femto_record_stream
-   # 仅 XVisio 腕部相机需要
-   g++ -std=c++17 robots/franka/native/xvisio_capture.cpp -I/usr/include/xvsdk \
-     -lxvsdk -pthread -o xvisio_capture
-
-写字时传入 ``--franka-pen-calibration "$PEN_JSON" --franka-board-z-m "$BOARD_Z"``。\
-标定文件包含工具轴下的 ``result.offset_tcp_m`` 和对应的 ``grasp_tcp_flange_xyz_m``。\
-此时实测位置、动作目标和工作空间边界都以笔尖为准。腕部相机投影继续使用控制器
-EE 位姿。``--franka-reference-image "$TARGET"`` 将参考图提供给每一轮规划，
-``--franka-record-femto`` 使用 FFmpeg 录制全局视频。原生轨迹诊断写入
-``native_motion.jsonl``，其中的 jerk 阈值用于日志比较。
-
-动作中途观察可加 ``--async-observer --observer-model "$OBSERVER_MODEL"
---observer-mid-act``。单独部署环境时，在硬件端运行
-``python -m robots.franka.native.server --help`` 查看参数，规划端使用
-``--env-endpoint "$ENV_URL"`` 接入。笔尖标定和录像参数由持有设备的进程读取。

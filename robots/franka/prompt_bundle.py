@@ -20,6 +20,7 @@ from collections.abc import Mapping
 
 from robots.franka.prompts import system as system_parts
 from robots.franka.prompts import user as user_parts
+from rpent.prompt.stateless_code import StatelessCodePrompt
 from rpent.prompt.utils import Numbered, PromptNode
 
 
@@ -44,8 +45,20 @@ def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     }
 
 
-def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
+def code_system_prompt(
+    variables: Mapping[str, object] | None = None,
+) -> PromptNode | StatelessCodePrompt:
     """Return Franka's runtime and safety rules for Python cells."""
+    if (variables or {}).get("planner") == "stateless":
+        return StatelessCodePrompt(
+            runtime_rules="Read the current observation and data.state() before acting. Use only the listed tools. Keep motions bounded, inspect measured pose and images after motion, and respect controller faults and operator stops.",
+            persistence_and_budget="Continue within the host's cell and action budgets. Finish successfully when current images and measured robot state confirm the requested physical outcome. If safe progress is impossible, finish with stuck and explain the observation. Never infer success solely from a completed command.",
+            sections={
+                "ROBOT": system_parts.ROLE,
+                "FEEDBACK": "Read the result and robot entries in data.state(). A motion receipt can include ok, aborted, command_completed, target_reached, final_error_m and final_error_rad. A native gripper receipt includes the measured gripper status. Confirm object retention before lifting. Ground returns world_xyz in base metres, raw_world_xyz, applied_offset_base_m, camera and step_idx.",
+            },
+            task=str((variables or {}).get("instruction") or "") or None,
+        )
     return {
         "ROLE": system_parts.ROLE,
         "RUNTIME": system_parts.RUNTIME,

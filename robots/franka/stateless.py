@@ -40,13 +40,9 @@ class StatelessFrankaToolkit(FrankaToolkit):
         self._task_requirements = task_requirements or {}
         runtime = dict(runtime_kwargs)
         reference = runtime.pop("reference_image", None)
-        self._native = (
-            getattr(runtime["env"], "meta", {}).get("backend") == "native_fr3"
-        )
+        self._native = runtime["env"].meta.get("backend") == "native_fr3"
         self._grasp_offset = vector(
-            getattr(runtime["env"], "meta", {}).get(
-                "global_grasp_offset_base_m", [0, 0, 0]
-            )
+            runtime["env"].meta.get("global_grasp_offset_base_m", [0, 0, 0])
         )
         self._gripper_failed = False
         self._selector = runtime.pop("stateless_grounder")
@@ -82,7 +78,9 @@ class StatelessFrankaToolkit(FrankaToolkit):
             self._gripper_failed = False
         if self._native and name in {"set_gripper", "open_gripper", "close_gripper"}:
             receipt = result.data.get("result") or result.data
-            if result.is_error or receipt.get("ok") is False:
+            if not receipt.get("aborted") and (
+                result.is_error or receipt.get("ok") is False
+            ):
                 self._gripper_failed = True
         return result
 

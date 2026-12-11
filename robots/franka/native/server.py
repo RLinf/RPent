@@ -18,6 +18,7 @@ import argparse
 import math
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Any
 
 from robots.franka.env_server import FrankaEnvFacade
 from robots.franka.flash.common import vector
@@ -27,9 +28,39 @@ from robots.franka.native.tool_frames import pen_calibration
 from robots.franka.runtime_config import load_mapping
 
 
-def load_config(path, pen_path, board):
+def load_config(
+    path: Path, pen_path: Path | None, board: float | None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate hardware settings and resolve deployment and tool-calibration paths."""
     settings = load_mapping(path)
+    for dotted in (
+        "native.robot_urdf",
+        "native.orbbec_sdk",
+        "native.femto_bridge",
+        "native.grasp_tcp_flange_xyz_m",
+        "robot.ip",
+        "robot.end_effector.connection",
+        "cameras.devices.wrist_1.serial",
+        "cameras.devices.wrist_1.type",
+        "cameras.devices.third_person.serial",
+        "workspace.ee_pose_limit_min",
+        "workspace.ee_pose_limit_max",
+    ):
+        node = settings
+        for key in dotted.split("."):
+            if not isinstance(node, dict) or node.get(key) is None:
+                raise ValueError(f"{path}: missing required setting {dotted}")
+            node = node[key]
     config = dict(settings["native"])
+    for key in ("default_force_threshold", "default_torque_threshold"):
+        if key in config:
+            value = config[key]
+            if (
+                type(value) not in (float, int)
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{key} must be positive and finite")
     config["robot_ip"] = settings["robot"]["ip"]
     config["gripper_port"] = settings["robot"]["end_effector"]["connection"]
     devices = settings["cameras"]["devices"]
@@ -42,6 +73,8 @@ def load_config(path, pen_path, board):
     if config["wrist_camera_type"] == "xvisio_fisheye":
         paths.append("xvisio_bridge")
     for key in paths:
+        if not isinstance(config.get(key), str) or not config[key].strip():
+            raise ValueError(f"native.{key} must be a path")
         config[key] = (path.parent / Path(config[key]).expanduser()).resolve()
     config["grasp_tcp_flange_xyz_m"] = vector(config["grasp_tcp_flange_xyz_m"]).tolist()
     for key in ("global_depth_offset_base_m", "global_grasp_offset_base_m"):
@@ -72,6 +105,8 @@ def load_config(path, pen_path, board):
 
 
 class NativeFacade(FrankaEnvFacade):
+    """Expose native devices through the Franka environment RPC contract."""
+
     def _dispatch_nosession(self, method, args, kwargs):
         # Motion owns the ordinary RPC write lock. These two calls only touch
         # the camera lock or the cancellation event and must remain independent.
@@ -79,12 +114,14 @@ class NativeFacade(FrankaEnvFacade):
             return self._rpc[method](*args, **kwargs)
         return super()._dispatch_nosession(method, args, kwargs)
 
-    def get_live_frames(self):
+    def get_live_frames(self) -> dict[str, Any]:
+        """Fetch live camera images independently of the motion lock."""
         obs = self._backend.get_observation()
         return {k: obs[k] for k in ("main_images", "extra_view_images")}
 
 
-def main():
+def main() -> None:
+    """Serve native FR3 devices over the environment RPC interface."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--robot-config", required=True, type=Path)
     parser.add_argument("--franka-pen-calibration", type=Path)
@@ -92,7 +129,6 @@ def main():
     parser.add_argument("--transport", choices=("http", "socket"), default="http")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
-    parser.add_argument("--task-description")
     parser.add_argument("--parent-watch", action="store_true")
     parser.add_argument("--franka-record-femto", action="store_true")
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -116,16 +152,16 @@ def main():
             else None,
         )
         gripper = ExistingRobotiq(config["gripper_port"], max_width=0.085)
-        arm = NoRecoveryArm(config["robot_ip"], realtime_config="enforce")
-        arm.execution_bounds = bounds
-        arm.collision_settings = {}
-        for key in ("default_force_threshold", "default_torque_threshold"):
-            if key in config:
-                value = float(config[key])
-                if not math.isfinite(value) or value <= 0:
-                    raise ValueError(f"{key} must be positive and finite")
-                arm.collision_settings[key] = value
-        arm.motion_log = args.output_dir / "native_motion.jsonl"
+        arm = NoRecoveryArm(
+            config["robot_ip"],
+            execution_bounds=bounds,
+            collision_settings={
+                key: config[key]
+                for key in ("default_force_threshold", "default_torque_threshold")
+                if key in config
+            },
+            motion_log=args.output_dir / "native_motion.jsonl",
+        )
         for part in (gripper, arm):
             part.connect()
             stack.callback(part.disconnect)

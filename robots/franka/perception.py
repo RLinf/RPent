@@ -108,7 +108,7 @@ def view_perception_setup(
 ) -> ToolResult:
     """Read calibrated camera geometry and projection conventions."""
     meta = load_camera_meta(state=state, step=step)
-    calibration = load_calibration_bundle()
+    calibration = load_calibration_bundle(require_wrist=False)
     return ToolResult(
         data={
             "camera_meta": meta,
