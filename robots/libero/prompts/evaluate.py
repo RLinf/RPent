@@ -57,11 +57,18 @@ STANDARD_TOOLS = """Sample 3-8 interior top pixels in `agentview_high.png` via
 `"point": [ROW, COL]`, mutually exclusive), use visual appearance + relation
 phrases (never asset names) and check the overlay."""
 
-GENERIC_TOOLS = """Sample 3-8 interior pixels via
+GENERIC_TOOLS = """Pick pixels on the recorded camera image listed in `view_specs`.
+Pass its camera, step and `image_shape` [height, width]. For a 1024x1024
+agentview image, sample 3-8 interior pixels via
 `back_project({"camera": "agentview", "step": NN, "selection": {"image_shape": [1024, 1024], "points_rc": [[ROW, COL]]}})`
-(or `box_rc` `[top, left, bottom, right]`) and take median `samples_xyz`. For
-`segment({"camera": "agentview", "step": NN, "point": [ROW, COL], "image_shape": [1024, 1024]})`
-(or visual `"prompt"`), check the overlay."""
+and take median `samples_xyz`. For a box, supply `box_rc` [top, left, bottom, right]
+with exclusive bottom and right edges. The returned `points` include `pixel` and
+`xyz` for each sample. `max_points` defaults to 32 and accepts 1–256.
+`n_valid` and `visible_bounds_xyz` describe all valid pixels in the box.
+For `segment`, pass either a visual `prompt` or one `point`. For a point,
+include the inspected image's `image_shape`.
+`segment({"camera": "agentview", "step": NN, "point": [ROW, COL], "image_shape": [1024, 1024]})`.
+Check the overlay before using `world_xyz`."""
 
 GEOMETRY_TOOL = """Call `geometry({"query": "<appearance and relation>", "camera": "agentview", "step": NN, "required_geometry": ["rim_center", "height"]})`.
 Use accepted `geometry` measurements (`fit_accepted=true`) and fill only missing

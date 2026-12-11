@@ -37,6 +37,7 @@ from rpent.dashboard.events import NullDashboardEventSink
 from rpent.robots import get_robot_spec
 from rpent.robots.runtime import select_runtime_components
 from rpent.utils.config import get_memory_dir
+from rpent.utils.daemon import ProcessDaemon
 
 
 def _parser(robot_name: str, *, dashboard: bool = False) -> argparse.ArgumentParser:
@@ -194,7 +195,35 @@ def test_local_vla_gpu_override_reaches_worker(
             rpc.close()
 
 
-@pytest.mark.parametrize("robot_name", ["libero", "robodojo", "dual_franka"])
+@pytest.mark.parametrize("robot_name", ["libero", "robotwin"])
+@pytest.mark.parametrize(
+    "device,shared_device", [(None, None), (None, 1), (0, None), (0, 1)]
+)
+def test_rgbd_runtime_selects_sam3_gpu(
+    monkeypatch, tmp_path, robot_name, device, shared_device
+):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,5")
+    monkeypatch.setattr(ProcessDaemon, "start", lambda self: None)
+    monkeypatch.setattr(
+        "rpent.robots.runtime.wait_for_ready", lambda *args, **kwargs: None
+    )
+    args = _parser(robot_name, dashboard=True).parse_args(
+        ["--rgbd-tools"]
+        + ([] if device is None else ["--sam3-cuda-device", str(device)])
+        + ([] if shared_device is None else ["--cuda-device", str(shared_device)])
+    )
+    workers, clients = get_robot_spec(robot_name).init_runtime(
+        args, tmp_path, NullDashboardEventSink(), {"sam3"}
+    )
+    (worker,) = workers
+    assert worker.name == "sam3_server" and set(clients) == {"sam3_client"}
+    expected = device if device is not None else shared_device
+    assert worker.subprocess_env["CUDA_VISIBLE_DEVICES"] == (
+        "4,5" if expected is None else str(expected)
+    )
+
+
+@pytest.mark.parametrize("robot_name", ["robodojo", "dual_franka"])
 @pytest.mark.parametrize(
     "device,shared_device", [(None, None), (None, 1), (0, None), (0, 1)]
 )

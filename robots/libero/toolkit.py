@@ -86,6 +86,9 @@ class LiberoToolkit(Toolkit):
         self._attempts_per_session: int = max(0, int(attempts_per_session))
         self._session_attempt: int = 1
         self.init_primitives(runtime_kwargs=runtime_kwargs)
+        self._view_env_state = partial(
+            libero_tools.view_env_state, state=state, require_rgbd=generic_tools
+        )
         self._register_libero_tools(generic_tools=generic_tools)
         self._geometry = None
         if generic_tools:
@@ -142,9 +145,12 @@ class LiberoToolkit(Toolkit):
         for definition in iter_tools(libero_tools):
             if generic_tools and definition.name == "back_project":
                 continue
-            self.add_tool(
-                definition.with_handler(partial(definition, state=self._state))
+            handler = (
+                self._view_env_state
+                if definition.name == "view_env_state"
+                else partial(definition, state=self._state)
             )
+            self.add_tool(definition.with_handler(handler))
         excluded = (
             {"pi0_pick", "pi0_doubled"} if self._policy_kind == "wam" else {"wam_act"}
         )
@@ -267,10 +273,8 @@ class LiberoToolkit(Toolkit):
                     record.step_idx,
                     e,
                 )
-        out = libero_tools.view_env_state(
-            record.step_idx,
-            state=self._state,
-            include_images=self._policy_kind is not None,
+        out = self._view_env_state(
+            record.step_idx, include_images=self._policy_kind is not None
         )
         out.data["agent_elapsed_s"] = elapsed_s
         if self._require_native_success and (record.terminated or record.truncated):

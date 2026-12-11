@@ -10,21 +10,19 @@
 选择工具
 --------
 
-三个工具都接受相机名 ``camera`` 和观测步号 ``step``。传入 ``step=-1`` 表示最近一次记录。在预览图上选点时，用预览图的高和宽填写 ``image_shape``，像素按 [行, 列] 传入。
-
 .. list-table::
    :header-rows: 1
-   :widths: 17 39 44
+   :widths: 17 40 43
 
    * - 工具
-     - 规划器提供的输入
-     - 如何使用结果
+     - 功能
+     - 结果
    * - ``back_project``
-     - 在 ``selection`` 中传入 ``image_shape``，并给出点列 ``points_rc`` 或矩形框 ``box_rc``。只想保留某个高度范围内的点时，可以设置 ``height_m``，高度按世界坐标系计算。
-     - 选点时按顺序返回三维坐标，深度无效或被筛掉的点记为 ``null``。框选时返回一个实测表面点的坐标和框内可见表面的三维范围。
+     - 读取指定像素或矩形框内可见表面的三维位置。可以只保留世界坐标系中某个高度范围内的点。
+     - 选点时按顺序返回每个点的三维坐标，深度无效或被筛掉的点为 ``null``。框选时返回一个实测表面点的坐标，以及框内可见表面的三维范围。
    * - ``segment``
-     - 用 ``prompt`` 描述目标，或用 ``point`` 指定目标上的一个像素点。两者都提供时，工具先按文字描述生成候选掩膜，确认所选点落在掩膜内后才返回该掩膜。
-     - 结果包含候选掩膜和叠加图的保存路径。当掩膜内有足够多的有效深度点时，``world_xyz`` 的三个分量分别取这些点的 X、Y、Z 坐标的中位数。
+     - 根据文字描述或目标上的一个像素点，生成候选掩膜。
+     - 返回候选掩膜时，结果分别列出掩膜和叠加图的文件名，并附上叠加图供核对。掩膜内有足够多的有效深度点时，还会给出这些点 X、Y、Z 坐标的中位数 ``world_xyz``。
    * - ``geometry``
      - 用 ``query`` 描述目标，可以查询其可见表面上一个点的三维坐标，或目标可见部分的范围。要测量特定部位的位置或尺寸，可在 ``required_geometry`` 中指定测量项。
      - 工具在内部选点并核验是否选中了目标物体。必要时，还会查看同一步已记录的其他相机画面。只有通过质量检查的拟合量才返回数值。
@@ -32,10 +30,42 @@
 在仿真器中使用
 --------------
 
+三个工具都接受观测步号 ``step``，``step=-1`` 表示最近一次记录。在图像上选点时，``image_shape`` 填图像的高和宽，像素按 ``[行, 列]`` 传入。
+
 LIBERO
 ~~~~~~
 
-LIBERO 的适配器按相机名（``agentview`` 或 ``wrist``）和步号读取 RGB 图像、世界坐标图和标定数据。LIBERO 默认仍使用自身的 ``back_project`` 和 ``segment``；加入 ``--rgbd-tools`` 后，无论使用哪种规划器，都会改用通用工具及其参数格式。
+在 :doc:`LIBERO 运行命令 <../simulators/libero>` 中加入 ``--rgbd-tools``，规划器即可使用通用版 ``back_project`` 和 ``segment``。工具按相机名（``agentview`` 或 ``wrist``）和步号读取 RGB 图像、世界坐标图和标定数据。
+
+下文的 JSON 是规划器传给工具的参数示例，使用 ``agentview`` 相机的 1024×1024 图像。
+
+用 ``back_project`` 读取某个像素的三维表面位置：
+
+.. code-block:: json
+
+   {"camera": "agentview", "step": 0,
+    "selection": {"image_shape": [1024, 1024], "points_rc": [[200, 240]]}}
+
+结果中的 ``samples_xyz`` 按输入顺序给出每个点的三维坐标。要读取一个区域，把 ``points_rc`` 换成矩形框 ``box_rc``，格式为 ``[上, 左, 下, 右]``，下边界和右边界不含在框内。按高度筛选时，把 ``height_m`` 放在 ``selection`` 内。下例保留框中高度在 0.75 至 0.85 米之间的表面点。
+
+.. code-block:: json
+
+   {"camera": "agentview", "step": 0,
+    "selection": {"image_shape": [1024, 1024], "box_rc": [180, 220, 240, 280],
+                  "height_m": [0.75, 0.85]}}
+
+用 ``segment`` 分割目标物体时，``prompt`` 和 ``point`` 二选一。用文字描述目标示例如下：
+
+.. code-block:: json
+
+   {"camera": "agentview", "step": 0, "prompt": "white cup"}
+
+或指定目标上的一个像素点，此时须同时给出 ``image_shape``：
+
+.. code-block:: json
+
+   {"camera": "agentview", "step": 0, "point": [200, 240],
+    "image_shape": [1024, 1024]}
 
 ``geometry`` 是一项实验功能，需要 Molmo 服务支持原生选点和目标验证（``molmo.verify``）。服务启动步骤见\ `配置 Molmo <../guides/flash.html#molmo>`_。
 
@@ -49,6 +79,19 @@ LIBERO 的适配器按相机名（``agentview`` 或 ``wrist``）和步号读取 
     "required_geometry": ["rim_radius", "height"]}
 
 两项拟合都通过时返回 ``usable``。如果杯口清晰，但所有已记录视角都看不到杯底，则返回 ``partial``，给出以米为单位的杯口半径，并在 ``missing_geometry`` 中列出 ``height``。如果两项都能估算，但其中一项触发质量警告，则返回 ``warning``，只给出通过检查的那一项的值。两项都缺乏可靠证据时返回 ``insufficient_evidence``，由规划器选择下一步。
+
+RoboTwin
+~~~~~~~~
+
+在 :doc:`RoboTwin 运行命令 <../simulators/robotwin>` 中加入 ``--rgbd-tools``，即可启用 ``back_project`` 和 ``segment``。两个工具都可以读取指定步号下 ``head``、``left_wrist`` 或 ``right_wrist`` 相机记录的画面。例如，要在 240×320 的头部相机图像上分割指定像素处的物体：
+
+.. code-block:: json
+
+   {"camera": "head", "step": 0, "point": [120, 160], "image_shape": [240, 320]}
+
+如需在本机启动 SAM3，将它和 RoboTwin 安装在同一个 Python 3.11 环境。用 ``rpent-install.sh`` 一起安装 ``robot-robotwin`` 和 ``model-sam3``，然后激活环境。按 RoboTwin 文档配置仿真资源、LingBot 权重和规划器。运行任务前，将 ``SAM3_CHECKPOINT_PATH`` 导出为环境变量，值为本机 ``sam3.pt`` 的实际路径。
+
+已有 SAM3 服务时，在常规 RoboTwin 环境中运行任务，并用 ``--sam3-endpoint`` 指定服务的实际地址和端口。服务启动方法见 :doc:`../guides/advanced_deployment`。
 
 .. _generic-toolkit-registration:
 

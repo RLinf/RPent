@@ -83,11 +83,15 @@ def user_prompt(
     """Return the RoboTwin user prompt for the selected backend."""
     variables = variables or {}
     if variables.get("policy_mode") == "code":
-        return {"CELL": user.TASK}
-    backend = _backend(variables)
-    if backend not in {"lingbot", "uniwam"}:
-        return workflow.user_prompt(user.WAM_TASK, user.WAM_BEGIN)
-    return workflow.user_prompt(user.TASK, user.BEGIN)
+        prompt = {"CELL": user.TASK}
+    elif _backend(variables) not in {"lingbot", "uniwam"}:
+        prompt = workflow.user_prompt(user.WAM_TASK, user.WAM_BEGIN)
+    else:
+        prompt = workflow.user_prompt(user.TASK, user.BEGIN)
+    prompt["COORDINATE TOOLS"] = (
+        user.RGBD_TOOLS if variables.get("generic_tools") else user.WORLD_MAP_TOOLS
+    )
+    return prompt
 
 
 __all__ = ["code_system_prompt", "system_prompt", "user_prompt"]

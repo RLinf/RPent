@@ -248,40 +248,96 @@ def test_generic_localization_is_registered_with_libero_observations(
         }
 
     with tk.state.record_step(state={}) as step:
-        tk.state.save("agentview_policy.png", np.ones((4, 4, 3), np.uint8), step=step)
+        tk.state.save("agentview_policy.png", np.ones((2, 2, 3), np.uint8), step=step)
         tk.state.save("agentview_high.png", np.zeros((4, 4, 3), np.uint8), step=step)
-        tk.state.save("wrist_high.png", np.zeros((600, 800, 3), np.uint8), step=step)
-        points = np.ones((4, 4, 3))
-        points[3, 1] = [0.25, 0.5, 0.75]
-        tk.state.save("agentview_world_high.npz", points, step=step)
+        high_points = np.ones((4, 4, 3))
+        high_points[1, 0] = [0.25, 0.5, 0.75]
+        tk.state.save("agentview_world_high.npz", high_points, step=step)
+        tk.state.save("agentview.png", np.full((3, 3, 3), 30, np.uint8), step=step)
+        low_points = np.full((3, 3, 3), 2.0)
+        low_points[1, 0] = [0.75, 0.25, 0.5]
+        tk.state.save("agentview_world.npz", low_points, step=step)
         tk.state.save(
             "agentview_metadata.json",
             {
-                "height": 4,
+                "height": 3,
+                "width": 3,
+                "intrinsic_K": np.eye(3).tolist(),
+                "extrinsic_cam2world": np.eye(4).tolist(),
+            },
+            step=step,
+        )
+
+        # A saved high-resolution RGB by itself does not make a queryable view.
+        tk.state.save("wrist_high.png", np.zeros((6, 8, 3), np.uint8), step=step)
+        tk.state.save("wrist.png", np.full((3, 4, 3), 40, np.uint8), step=step)
+        tk.state.save("wrist_world.npz", np.full((3, 4, 3), 3.0), step=step)
+        tk.state.save(
+            "wrist_metadata.json",
+            {
+                "height": 3,
                 "width": 4,
                 "intrinsic_K": np.eye(3).tolist(),
                 "extrinsic_cam2world": np.eye(4).tolist(),
             },
             step=step,
         )
-    expected_view = toolkit.libero_tools.view_env_state(step, state=tk.state)
-    assert tk.execute_tool("view_env_state", {"step": step}) == expected_view
+
+    view = tk.execute_tool("view_env_state", {"step": step})
+    assert view.data["view_specs"] == {
+        "agentview": {"rgb": "agentview_high.png", "image_shape": [4, 4]},
+        "wrist": {"rgb": "wrist.png", "image_shape": [3, 4]},
+    }
+    assert view.images == [
+        tk.state.load_bytes(name, step=step)
+        for name in ("agentview_policy.png", "agentview_high.png", "wrist.png")
+    ]
     after_action = tk.get_env_state(
         command={"action": "release"}, result={}, elapsed_s=0.5
     )
     assert after_action == ToolResult(
-        data={**expected_view.data, "agent_elapsed_s": 0.5}, images=expected_view.images
+        data={**view.data, "agent_elapsed_s": 0.5}, images=view.images
     )
 
-    selected = tk.execute_tool(
-        "back_project",
-        {
-            "camera": "agentview",
-            "step": step,
-            "selection": {"image_shape": [2, 2], "points_rc": [[1, 0]]},
-        },
+    def project(camera, image_shape, *, max_points=32, **selection):
+        return tk.execute_tool(
+            "back_project",
+            {
+                "camera": camera,
+                "step": step,
+                "selection": {"image_shape": image_shape, **selection},
+                "max_points": max_points,
+            },
+        ).data
+
+    for size, world in ((4, high_points), (3, low_points)):
+        selected = project("agentview", [size, size], points_rc=[[1, 0]])
+        assert selected["image_shape"] == [size, size]
+        assert selected["points_rc"] == [[1, 0]]
+        assert selected["samples_xyz"] == [world[1, 0].tolist()]
+
+        box_rc = [0, 0, size, size]
+        boxed = project("agentview", [size, size], box_rc=box_rc, max_points=2)
+        flattened = world.reshape(-1, 3)
+        assert boxed["box_rc"] == box_rc and boxed["n_valid"] == size**2
+        assert boxed["returned_points"] == 2
+        assert boxed["points"] == [
+            {"pixel": [0, 0], "xyz": world[0, 0].tolist()},
+            {"pixel": [size - 1, size - 1], "xyz": world[-1, -1].tolist()},
+        ]
+        assert boxed["visible_bounds_xyz"] == [
+            flattened.min(axis=0).tolist(),
+            flattened.max(axis=0).tolist(),
+        ]
+
+    wrist = project(
+        "wrist", view.data["view_specs"]["wrist"]["image_shape"], points_rc=[[1, 2]]
     )
-    assert selected.data["samples_xyz"] == [[0.25, 0.5, 0.75]]
+    assert wrist["samples_xyz"] == [[3.0, 3.0, 3.0]]
+    unavailable = project("agentview", [2, 2], points_rc=[[1, 0]])
+    assert unavailable["status"] == "error"
+    assert "Available shapes: [[4, 4], [3, 3]]" in unavailable["error"]
+
     segmented = tk.execute_tool(
         "segment", {"camera": "agentview", "step": step, "prompt": "cup"}
     )

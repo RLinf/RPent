@@ -29,9 +29,8 @@ from rpent.session import EnvState
 from rpent.tools import ToolResult
 
 
-def test_back_project_measures_declared_raster_without_claiming_identity():
+def test_back_project_reads_recorded_pixels_without_claiming_identity():
     from components.tools.rgbd.back_project import back_project
-    from components.tools.rgbd.observation import GeometryObservation
 
     h, w = 24, 32
     rr, cc = np.indices((h, w))
@@ -45,46 +44,73 @@ def test_back_project_measures_declared_raster_without_claiming_identity():
         np.zeros((h, w, 3), np.uint8),
         world_xyz=xyz,
         valid_mask=valid,
-        up_direction=np.array([0.0, 1.0, 0.0]),
     )
-    source = SimpleNamespace(get_observation=lambda **_: obs)
+    source = SimpleNamespace(get_observation=lambda *, camera, step: obs)
 
-    def run(selection):
+    def run(selection, **options):
         return back_project(
-            camera="overhead", step=0, selection=selection, observations=source
+            camera="overhead",
+            step=0,
+            selection=selection,
+            observations=source,
+            **options,
         ).data
 
-    result = run({"image_shape": [12, 16], "points_rc": [[1, 2], [3, 4]]})
+    points = {"image_shape": [h, w], "points_rc": [[3, 5], [7, 9], [11, 13]]}
+    result = run(points)
     assert result["status"] == "sampled" and "world_xyz" not in result
-    assert result["samples_xyz"] == [None, xyz[7, 9].tolist()]
-    points = {"image_shape": [12, 16], "points_rc": [[1, 2], [3, 4], [5, 6]]}
-    filtered = run({**points, "height_m": [1.07, 1.07]})
-    assert filtered["samples_xyz"] == [None, xyz[7, 9].tolist(), None]
-    assert filtered["n_height_filtered"] == 1
-    empty_points = run({**points, "height_m": [2, None]})
-    assert empty_points["reason"] == "no_selected_points_in_height_interval"
+    assert result["points_rc"] == points["points_rc"]
+    assert result["samples_xyz"] == [None, xyz[7, 9].tolist(), xyz[11, 13].tolist()]
+    assert "height_m" in run({**points, "height_m": [1.07, 1.07]})["error"]
+
+    empty_points = run({"image_shape": [h, w], "points_rc": [[3, 5]]})
+    assert empty_points["reason"] == "no_valid_3d_at_selected_pixels"
     assert empty_points["status"] == "need_observation"
-    assert empty_points["samples_xyz"] == [None, None, None]
-    assert "low <= high" in run({**points, "height_m": [2, 1]})["error"]
+    assert empty_points["samples_xyz"] == [None]
     for bad, diagnostic in (
-        ({"points_rc": [[1, 2], [1, 16]]}, "[1, 16] at index 1"),
-        ({"box_rc": [4, 4, 13, 16]}, "bottom <= 12"),
+        ({"points_rc": [[1, 2], [1, 32]]}, "[1, 32] at index 1"),
+        ({"box_rc": [4, 4, 25, 16]}, "bottom <= 24"),
     ):
-        invalid = run({"image_shape": [12, 16], **bad})
-        assert diagnostic in invalid["error"] and "[12, 16]" in invalid["error"]
-        assert "surface_xyz" not in invalid and "samples_xyz" not in invalid
-    sampled = run(
-        {"image_shape": [24, 32], "box_rc": [2, 4, 12, 20], "height_m": [1.06, 1.08]}
-    )
-    assert sampled["n_valid"] == 48 and 1.06 <= sampled["surface_xyz"][1] <= 1.08
-    assert run({"image_shape": [12, 12], "points_rc": [[1, 1]]})["status"] == "error"
-    empty = run(
-        {"image_shape": [24, 32], "box_rc": [2, 4, 12, 20], "height_m": [3.0, 4.0]}
-    )
-    assert empty["status"] == "need_observation" and "surface_xyz" not in empty
+        invalid = run({"image_shape": [h, w], **bad})
+        assert diagnostic in invalid["error"] and "[24, 32]" in invalid["error"]
+        assert "points" not in invalid and "samples_xyz" not in invalid
+    for preview_selection in ({"points_rc": [[1, 1]]}, {"box_rc": [1, 2, 6, 10]}):
+        missing_pair = run({"image_shape": [12, 16], **preview_selection})
+        assert missing_pair["status"] == "error"
+        assert "image_shape [24, 32]" in missing_pair["error"]
+
+    box = {"image_shape": [h, w], "box_rc": [2, 4, 12, 20]}
+    sampled = run(box, max_points=3)
+    assert sampled["status"] == "sampled"
+    assert sampled["box_rc"] == box["box_rc"]
+    assert sampled["n_valid"] == 159 and sampled["returned_points"] == 3
+    assert sampled["points"] == [
+        {"pixel": [r, c], "xyz": xyz[r, c].tolist()}
+        for r, c in ((2, 4), (7, 4), (11, 19))
+    ]
+    assert sampled["visible_bounds_xyz"] == [xyz[2, 4].tolist(), xyz[11, 19].tolist()]
+    for invalid_limit in (0, 257):
+        assert "max_points" in run(box, max_points=invalid_limit)["error"]
+
+    full_box = {"image_shape": [h, w], "box_rc": [0, 0, h, w]}
+    default = run(full_box)
+    assert default["n_valid"] == h * w - 1 and default["returned_points"] == 32
+    assert default["points"][-1]["pixel"] == [h - 1, w - 1]
+    capped = run(full_box, max_points=256)
+    assert capped["returned_points"] == 256
+    assert capped["visible_bounds_xyz"] == default["visible_bounds_xyz"]
+
+    single = run({"image_shape": [h, w], "box_rc": [3, 6, 4, 7]})
+    assert single["status"] == "sampled"
+    assert single["points"] == [{"pixel": [3, 6], "xyz": xyz[3, 6].tolist()}]
+    empty = run({"image_shape": [h, w], "box_rc": [3, 5, 4, 6]})
+    assert empty["status"] == "need_observation" and empty["points"] == []
+    assert empty["n_valid"] == empty["returned_points"] == 0
 
 
-def test_text_segmentation_checks_the_positive_point_on_the_native_mask(tmp_path):
+def test_segment_routes_text_and_scaled_point_prompts(tmp_path):
+    from jsonschema import Draft202012Validator
+
     from components.tools.rgbd.segment import SegmentTool
 
     xyz = np.ones((6, 8, 3))
@@ -101,42 +127,69 @@ def test_text_segmentation_checks_the_positive_point_on_the_native_mask(tmp_path
 
     def infer(image, *, text_prompt, point, min_score):
         prompts.append((text_prompt, point))
-        return Sam3Result(found=text_prompt == "cup", score=0.9, mask=mask)
+        return Sam3Result(
+            found=text_prompt == "cup" or point == [3, 5], score=0.9, mask=mask
+        )
 
     tool = SegmentTool(
         observations=source, state=state, segmenter=SimpleNamespace(segment=infer)
     )
     args = {"camera": frame.camera, "image_shape": [3, 4]}
-    text_only = tool.segment(**args, prompt="cup").data
-    accepted = tool.segment(**args, prompt="cup", point=[1, 2]).data
-    assert accepted["mode"] == "text_with_point_check" and accepted["point"] == [3, 5]
-    assert accepted["segment_artifact"].startswith("segment_")
-    unscaled = tool.segment(camera=frame.camera, prompt="cup", point=[1, 2]).data
-    assert unscaled["status"] == "error" and "image_shape" in unscaled["error"]
-    assert accepted["world_xyz"] == text_only["world_xyz"] == [1.0, 1.0, 1.0]
-    assert state.load(accepted["mask_artifact"], step=0)[3, 5]
-    for prompt, point, reason in (
-        ("cup", [0, 2], "text_mask_misses_positive_point"),
-        ("unseen object", [1, 2], "segmenter found no mask"),
+    for schema in (
+        tool.segment.input_schema,
+        tool.segment.args_schema.model_json_schema(),
     ):
-        rejected = tool.segment(**args, prompt=prompt, point=point)
-        assert rejected.data["status"] == "need_observation"
-        assert not rejected.data["found"] and rejected.data["reason"] == reason
-        assert (
-            rejected.data["mask_artifact"] is None
-            and rejected.data["world_xyz"] is None
-        )
-        assert not rejected.images
+        assert {"if", "then", "else"}.isdisjoint(schema)
+        validator = Draft202012Validator(schema)
+        for valid in (
+            {"prompt": "cup"},
+            {"prompt": "cup", "point": None},
+            {"point": [1, 2], "image_shape": [3, 4]},
+            {"point": [1, 2], "image_shape": [3, 4], "prompt": " "},
+        ):
+            validator.validate({"camera": frame.camera, **valid})
+    text_only = tool.segment(camera=frame.camera, prompt="cup").data
+    point_only = tool.segment(**args, point=[1, 2]).data
+    assert text_only["mode"] == "text" and text_only["point"] is None
+    assert point_only["mode"] == "point" and point_only["point"] == [3, 5]
+    assert point_only["segment_artifact"].startswith("segment_")
+    for shape in ({}, {"image_shape": None}):
+        unscaled = tool.segment(camera=frame.camera, point=[1, 2], **shape).data
+        assert unscaled["status"] == "error" and "image_shape" in unscaled["error"]
+    assert point_only["world_xyz"] == text_only["world_xyz"] == [1.0, 1.0, 1.0]
+    assert state.load(point_only["mask_artifact"], step=0)[3, 5]
+    missing = tool.segment(camera=frame.camera, prompt="unseen object")
+    assert not missing.data["found"]
+    assert missing.data["reason"] == "segmenter found no mask"
+    assert missing.data["mask_artifact"] is None and missing.data["world_xyz"] is None
+    assert not missing.images
     invalid = tool.segment(**args, point=[3, 2]).data
     assert invalid["status"] == "error" and "rows 0..2" in invalid["error"]
-    with pytest.raises(ValueError):
-        tool.segment_observation(frame, b"", tag="invalid", prompt="cup", point=[-1, 5])
-    assert prompts == [
-        ("cup", None),
-        ("cup", None),
-        ("cup", None),
-        ("unseen object", None),
-    ]
+    assert prompts == [("cup", None), (None, [3, 5]), ("unseen object", None)]
+
+
+@pytest.mark.parametrize(
+    "prompts",
+    [{}, {"prompt": " "}, {"prompt": "cup", "point": [1, 2], "image_shape": [6, 8]}],
+)
+def test_segment_rejects_combined_or_empty_prompts_before_observation(
+    tmp_path, prompts
+):
+    from components.tools.rgbd.segment import SegmentTool
+
+    def unexpected_observation(**kwargs):
+        pytest.fail("Invalid prompts should be rejected before loading an observation.")
+
+    tool = SegmentTool(
+        observations=SimpleNamespace(get_observation=unexpected_observation),
+        state=EnvState(tmp_path),
+        segmenter=None,
+    )
+    result = tool.segment(camera="overhead", **prompts).data
+    assert result["status"] == "error" and "exactly one" in result["error"]
+    frame = _obs("overhead")
+    with pytest.raises(ValueError, match="Supply exactly one of prompt or point"):
+        tool.segment_observation(frame, frame.png_bytes(), tag="test", **prompts)
 
 
 @pytest.mark.parametrize(

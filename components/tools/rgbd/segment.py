@@ -82,17 +82,15 @@ class SegmentTool:
     ) -> ToolResult:
         """Get a candidate mask, overlay, detection score and optional world median from a recorded camera frame.
 
-        Supply text, one positive point [row,col], or both. With both, the
-        top text mask must cover the point. Give the shape of the image where
-        the point was selected. Text alone can omit image_shape. Confirm the
-        intended object before using a candidate's coordinates.
+        Supply exactly one prompt. Use text in prompt or a positive point as
+        [row, col]. For a point, give the image_shape [height, width] of the
+        image used to select it. Confirm the object in the overlay before
+        using the candidate's coordinates.
         """
         try:
             prompt = prompt.strip()
-            if not prompt and point is None:
-                raise ValueError(
-                    "Supply a text prompt, a positive point [row,col], or both."
-                )
+            if bool(prompt) == (point is not None):
+                raise ValueError("Supply exactly one of prompt or point.")
             if point is not None and image_shape is None:
                 raise ValueError(
                     "Give the image_shape of the image where the point was selected."
@@ -142,36 +140,39 @@ class SegmentTool:
         tool's ``segment_*`` records separate from intermediate geometry masks.
         """
         prompt = (prompt or "").strip() or None
-        if prompt is None and point is None:
-            raise ValueError(
-                "Supply a text prompt, a positive point [row,col], or both."
-            )
+        if (prompt is None) == (point is None):
+            raise ValueError("Supply exactly one of prompt or point.")
         if self._segmenter is None:
-            raise ValueError("region geometry requires an injected segmenter")
+            raise ValueError("segment requires an injected segmenter")
         if point is not None:
+            native_height, native_width = observation.rgb.shape[:2]
             selection = ImageSelection(
-                image_shape=list(observation.rgb.shape[:2])
+                image_shape=[native_height, native_width]
                 if image_shape is None
                 else image_shape,
                 points_rc=[point],
             )
-            pixels, _ = selection.native(observation)
-            point = list(pixels[0])
-        check_text_mask = prompt is not None and point is not None
+            height, width = selection.image_shape
+            if height * native_width != width * native_height:
+                raise ValueError(
+                    "Selection must use the full calibrated image at its original aspect ratio."
+                )
+            row, col = point
+            point = [
+                (2 * row + 1) * native_height // (2 * height),
+                (2 * col + 1) * native_width // (2 * width),
+            ]
         result = self._segmenter.segment(
             image,
             text_prompt=prompt,
-            point=None if prompt else point,
+            point=point,
             min_score=min_score,
         )
         mask = np.asarray(result.mask) if result.found else None
-        reason = None
-        if mask is not None:
-            if mask.dtype != np.bool_ or mask.shape != observation.rgb.shape[:2]:
-                raise ValueError("segmentation mask must be boolean and match RGB")
-            if check_text_mask and not mask[tuple(point)]:
-                mask = None
-                reason = "text_mask_misses_positive_point"
+        if mask is not None and (
+            mask.dtype != np.bool_ or mask.shape != observation.rgb.shape[:2]
+        ):
+            raise ValueError("segmentation mask must be boolean and match RGB")
         with self._lock:
             index = self._index
             self._index += 1
@@ -189,8 +190,7 @@ class SegmentTool:
             "score": None if result.score is None else float(result.score),
             "mask_artifact": None,
         }
-        if check_text_mask:
-            data["mode"] = "text_with_point_check"
+        images = []
         if summarize:
             data.update(
                 step=step,
@@ -199,7 +199,6 @@ class SegmentTool:
                 units="m",
                 world_xyz=None,
             )
-        images = []
         if mask is not None:
             if summarize:
                 if not mask.any():
@@ -225,19 +224,16 @@ class SegmentTool:
             data["mask_artifact"] = state.save(mask_name, mask, step=step)
             if data["mask_artifact"] is None:
                 raise RuntimeError("failed to persist segmentation mask")
-            overlay = observation.rgb.copy()
-            red = np.zeros_like(overlay)
-            red[..., 0] = 255
-            overlay[mask] = (0.55 * overlay[mask] + 0.45 * red[mask]).astype(np.uint8)
             overlay_name = f"{prefix}_overlay_{tag}_{index:03d}.png"
-            data["overlay_artifact"] = state.save(overlay_name, overlay, step=step)
+            data["overlay_artifact"] = state.save(
+                overlay_name, observation.mask_overlay(mask), step=step
+            )
             if data["overlay_artifact"] is None:
                 raise RuntimeError("failed to persist segmentation overlay")
             images.append(state.load_bytes(overlay_name, step=step))
         else:
-            data["reason"] = reason or result.reason or "segmenter found no mask"
-            if check_text_mask:
-                data["status"] = "need_observation"
+            data["reason"] = result.reason or "segmenter found no mask"
+
         name = f"{prefix}_{tag}_{index:03d}.json"
         if state.save(name, data, step=step) is None:
             raise RuntimeError("failed to persist segmentation evidence")

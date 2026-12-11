@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import threading
@@ -25,11 +26,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
+from PIL import Image
 from pydantic import Field
 
 from components.models.molmo.client import MolmoClient
 from components.models.sam3.client import Sam3Client
 from robots.libero.env_client import LiberoEnvClient
+from robots.libero.observations import recorded_rgbd_artifacts
 from rpent.session import EnvState, StepRecord
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import Tool, ToolResult, tool
@@ -1015,14 +1018,18 @@ def write_recipe_from_states(
                 continue
             if segment.get("error") or segment.get("found") is False:
                 continue
+            prompt = segment.get("prompt")
+            point = segment.get("point")
+            if bool(prompt) == (point is not None):
+                continue
             index = int(
                 segment.get("segment_index", Path(name).stem.rsplit("_", 1)[-1])
             )
             segment_command = {"action": "segment", "camera": segment["camera"]}
-            if segment.get("prompt"):
-                segment_command["prompt"] = segment["prompt"]
-            if segment.get("point") is not None:
-                segment_command["point"] = segment["point"]
+            if prompt:
+                segment_command["prompt"] = prompt
+            else:
+                segment_command["point"] = point
                 if "image_shape" in segment:
                     segment_command["image_shape"] = segment["image_shape"]
             if segment.get("min_score", 0.2) != 0.2:
@@ -1306,12 +1313,13 @@ def _save_observation_artifacts(
 # ---------------------------------------------------------------------------
 
 
-@tool(readonly=True, exclude=("state", "include_images"))
+@tool(readonly=True, exclude=("state", "include_images", "require_rgbd"))
 def view_env_state(
     step: Annotated[int, Field(json_schema_extra={"default": -1})] = -1,
     *,
     state: EnvState,
     include_images: bool = True,
+    require_rgbd: bool = False,
 ) -> ToolResult:
     """Read one recorded state and its observation artifacts. Step -1 selects the latest entry. Embeds policy, agentview, and wrist images when available. Use the calibration-frame images for pixel back-projection; JSON state alone is not enough. Use agentview for global tabletop layout and object locations; use wrist for close-range details near the gripper, occlusions, and container/cabinet interiors.
 
@@ -1341,17 +1349,32 @@ def view_env_state(
     }
     if not include_images:
         return ToolResult(data=out)
-    for names in (
-        ("agentview_policy.png",),
-        ("agentview_high.png", "agentview.png"),
-        ("wrist_high.png", "wrist.png"),
+    view_specs = {}
+    for camera, names in (
+        (None, ("agentview_policy.png",)),
+        ("agentview", ("agentview_high.png", "agentview.png")),
+        ("wrist", ("wrist_high.png", "wrist.png")),
     ):
+        if require_rgbd and camera is not None:
+            names = tuple(
+                rgb for rgb, _, _ in recorded_rgbd_artifacts(state, record, camera)
+            )
         name = next((name for name in names if name in record.artifacts), None)
-        if name:
-            try:
-                images.append(state.load_bytes(name, step=nn))
-            except FileNotFoundError:
-                pass
+        if name is None:
+            continue
+        try:
+            image = state.load_bytes(name, step=nn)
+        except FileNotFoundError:
+            continue
+        if require_rgbd and camera is not None:
+            with Image.open(io.BytesIO(image)) as rgb:
+                view_specs[camera] = {
+                    "rgb": name,
+                    "image_shape": [rgb.height, rgb.width],
+                }
+        images.append(image)
+    if require_rgbd:
+        out["view_specs"] = view_specs
     return ToolResult(data=out, images=images)
 
 

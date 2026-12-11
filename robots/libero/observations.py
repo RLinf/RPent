@@ -21,9 +21,28 @@ from collections.abc import Iterable
 from uuid import uuid4
 
 import numpy as np
+from PIL import Image
 
 from components.tools.rgbd.observation import GeometryObservation
-from rpent.session import EnvState
+from rpent.session import EnvState, StepRecord
+
+
+def recorded_rgbd_artifacts(
+    state: EnvState, record: StepRecord, camera: str
+) -> Iterable[tuple[str, str, str]]:
+    """Yield complete RGB, world map and calibration artifacts, high resolution first."""
+    for suffix in ("_high", ""):
+        rgb_name = f"{camera}{suffix}.png"
+        world_name = f"{camera}_world{suffix}.npz"
+        meta_name = f"{camera}_metadata{suffix}.json"
+        if meta_name not in record.artifacts:
+            meta_name = f"{camera}_metadata.json"
+        names = (rgb_name, world_name, meta_name)
+        if all(
+            name in record.artifacts and state.exists(name, step=record.step_idx)
+            for name in names
+        ):
+            yield names
 
 
 class LiberoGeometryObservations:
@@ -34,22 +53,27 @@ class LiberoGeometryObservations:
         self.world_frame = f"libero_world/{uuid4().hex}"
 
     def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
+        """Load the first available calibrated image pair for the camera and step."""
+        return self.get_observation_at_shape(camera=camera, step=step, image_shape=None)
+
+    def get_observation_at_shape(
+        self, *, camera: str, step: int, image_shape: list[int] | None
+    ) -> GeometryObservation:
+        """Load the saved RGB-D pair at the requested size or the default pair."""
         if camera not in {"agentview", "wrist"}:
             raise ValueError("LIBERO geometry cameras are agentview and wrist")
         record = self.state.get(step)
         nn = record.step_idx
-        for suffix in ("_high", ""):
-            rgb_name = f"{camera}{suffix}.png"
-            world_name = f"{camera}_world{suffix}.npz"
-            meta_name = f"{camera}_metadata{suffix}.json"
-            if meta_name not in record.artifacts:
-                meta_name = f"{camera}_metadata.json"
-            names = [rgb_name, world_name, meta_name]
-            if not set(names).issubset(record.artifacts):
-                continue
-            rgb = self.state.load(rgb_name, step=nn)
+        available_shapes = []
+        for names in recorded_rgbd_artifacts(self.state, record, camera):
+            rgb_name, world_name, meta_name = names
+            with Image.open(self.state.artifact_path(rgb_name, step=nn)) as image:
+                w, h = image.size
+                available_shapes.append([h, w])
+                if image_shape is not None and image_shape != [h, w]:
+                    continue
+                rgb = np.array(image)
             meta = self.state.load(meta_name, step=nn)
-            h, w = rgb.shape[:2]
             if w * meta["height"] != h * meta["width"]:
                 raise ValueError("recorded calibration and RGB aspect ratios differ")
             scale = np.diag([w / meta["width"], h / meta["height"], 1.0])
@@ -66,7 +90,10 @@ class LiberoGeometryObservations:
                     name: str(self.state.artifact_path(name, step=nn)) for name in names
                 },
             )
-        raise ValueError(f"no matching calibrated RGB-D pair for {camera} at step {nn}")
+        message = f"no matching calibrated RGB-D pair for {camera} at step {nn}"
+        if image_shape is not None:
+            message += f" with image_shape {image_shape}. Available shapes: {available_shapes}."
+        raise ValueError(message)
 
     def additional_observations(
         self, primary: GeometryObservation
