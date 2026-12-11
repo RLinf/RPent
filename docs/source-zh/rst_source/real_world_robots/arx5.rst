@@ -15,10 +15,10 @@ ARX5 双臂
 
 两台 Linux x86_64 主机都需要 Git 和 uv。
 
-* **机器人主机** 使用 Ubuntu 24.04。左右臂各接一个 SocketCAN 适配器，头部和左右腕各接一台 RealSense RGB-D 相机。下文固定版本的厂商 SDK 需要 CPython 3.12。
-* **Planner（A800 主机）** 运行 RPent CLI，通过 SSH 连接机器人主机。规划用的 Qwen 视觉模型须支持 OpenAI Chat Completions 工具调用。定位用的 Molmo Role RPC 服务须支持 ``grounder.ground`` 表面点定位。示例中 Molmo 监听 Planner 的 33683 端口。
+* **机器人主机**：使用 Ubuntu 24.04。左右臂各接一个 SocketCAN 适配器，头部和左右腕各接一台 RealSense RGB-D 相机。下文固定版本的厂商 SDK 需要 CPython 3.12。
+* **规划器主机**：运行 RPent CLI，通过 SSH 连接机器人主机。规划用的 Qwen 视觉模型须支持 OpenAI Chat Completions 工具调用。定位用的 Molmo Role RPC 服务须支持 ``grounder.ground`` 表面点定位。示例中 Molmo 监听规划器主机的 33683 端口。
 
-在 **两台主机** 的主目录下检出同一版本的 RPent，安装 ARX5 组件。新终端都要进入这个仓库并激活环境。
+在\ **两台主机**\ 的主目录下检出同一版本的 RPent，安装 ARX5 组件。新终端都要进入这个仓库并激活环境。
 
 .. code-block:: bash
 
@@ -59,9 +59,9 @@ ARX5 双臂
 
 将实测标定值填入 ``station.yaml``。平移量用米，桌面坐标系的 +Z 应指向上方。
 
-* **双臂。** ``endpoint`` 填各自的本地服务地址。``table_from_base`` 填该臂从基座坐标系到桌面坐标系的 4×4 刚体变换矩阵。需要回到初始姿态时，在各自的 ``home_joints_rad`` 中填入实测的六个关节角，单位为弧度。
-* **相机。** 三个 ``serial`` 分别填带引号的序列号。``size`` 要选彩色和深度流都支持的分辨率，模板中头部为 1280×720，两腕为 640×480。``parent_from_camera`` 填 4×4 变换矩阵：头部相机从光学坐标系变换到桌面坐标系，腕部相机从光学坐标系变换到同侧 J6 坐标系。
-* **夹爪和定位服务。** ``j6_to_tcp_m`` 填从 J6 到夹爪中心的实测向量，用 J6 坐标表示。模板值沿局部 +X 方向 0.12 m。``molmo_endpoint`` 填 Planner 能访问的 Molmo 地址。
+* **双臂**：``endpoint`` 填各自的本地服务地址。``table_from_base`` 填该臂从基座坐标系到桌面坐标系的 4×4 刚体变换矩阵。需要回到初始姿态时，在各自的 ``home_joints_rad`` 中填入实测的六个关节角，单位为弧度。
+* **相机**：三个 ``serial`` 分别填带引号的序列号。``size`` 要选彩色和深度流都支持的分辨率，模板中头部为 1280×720，两腕为 640×480。``parent_from_camera`` 填 4×4 变换矩阵：头部相机从光学坐标系变换到桌面坐标系，腕部相机从光学坐标系变换到同侧 J6 坐标系。
+* **夹爪和定位服务**：``j6_to_tcp_m`` 填从 J6 到夹爪中心的实测向量，用 J6 坐标表示。模板值沿局部 +X 方向 0.12 m。``molmo_endpoint`` 填规划器主机能访问的 Molmo 地址。
 
 启动机械臂服务
 ~~~~~~~~~~~~~~
@@ -82,30 +82,36 @@ ARX5 双臂
    python -m robots.arx5.env_server --arm right --can-port can3 \
      --port 59295 --lock-dir "$HOME" --station-config station.yaml
 
-从 Planner 连接工作站
-~~~~~~~~~~~~~~~~~~~~~
+从规划器主机连接工作站
+~~~~~~~~~~~~~~~~~~~~~~
 
-机械臂服务监听机器人主机的回环地址。在 Planner 的 RPent 仓库目录下输入机器人主机的 SSH 登录目标，复制标定文件并保持转发终端打开。两端使用相同端口，两份配置都可以沿用模板中的机械臂回环地址。
+机械臂服务监听机器人主机的回环地址。在规划器主机的 RPent 仓库目录下，把 SSH 用户名和主机名替换为实际值，再复制标定文件。两端使用相同的转发端口，可以共用文件中的服务地址。
 
 .. code-block:: bash
 
-   read -rp 'Robot host SSH destination (user@host): ' ROBOT_HOST
+   export ROBOT_HOST="<user>@<robot-host>"
    scp "$ROBOT_HOST:RPent/station.yaml" station.yaml
+
+在当前终端启动并保持 SSH 转发，后续步骤在规划器主机的另一个终端执行。
+
+.. code-block:: bash
+
    ssh -N -o ExitOnForwardFailure=yes \
      -L 127.0.0.1:55283:127.0.0.1:55283 \
      -L 127.0.0.1:59295:127.0.0.1:59295 "$ROBOT_HOST"
 
-在 Planner 的另一个终端按 :ref:`PyRUA 沙箱说明 <pyrua-sandbox>` 安装并检查沙箱。按 Qwen 服务要求设置 ``OPENAI_API_KEY``，输入服务的 Chat Completions 基础地址（含 ``/v1``）和实际模型 ID。检查两个推理服务。若 Molmo 地址有变，使用配置文件里的地址。
+按\ :ref:`PyRUA 沙箱说明 <pyrua-sandbox>`\ 安装并检查沙箱。将示例中的 Qwen 地址和模型 ID 替换为实际值。如果服务需要密钥，取消密钥设置行的注释并填入实际值。将 ``--grounder-url`` 改为 ``station.yaml`` 中的 ``molmo_endpoint``。如果模型服务监听在其他主机的回环地址，先把端口转发至规划器主机。
 
 .. code-block:: bash
 
-   read -rp 'Qwen API base URL: ' BASE_URL
-   read -rp 'Qwen model ID: ' MODEL_ID
+   export BASE_URL="http://<qwen-host>:<port>/v1"
+   export MODEL_ID="<qwen-model-id>"
+   # export OPENAI_API_KEY="<api-key>"
    rpent check-inference --roles planner grounder --planner-url "$BASE_URL" \
      --planner-model "$MODEL_ID" --planner-api-key "${OPENAI_API_KEY:-}" \
      --grounder-url http://127.0.0.1:33683
 
-两个角色都显示 ``[OK]`` 表示服务可达。下文的定位和抬升任务会实际调用模型。如果模型服务监听在另一台主机的回环地址，按同样的方法将端口转发至 Planner。
+两个角色都显示 ``[OK]`` 表示服务可达。下文的定位和抬升任务会实际调用模型。
 
 运行一个任务
 ------------
@@ -113,7 +119,7 @@ ARX5 双臂
 只读定位
 ~~~~~~~~
 
-在 Planner 上选定相机，描述画面中可见的表面点。例如，在右腕相机前放一个橙色玩具，运行以下检查。
+在规划器主机上选定相机，描述画面中可见的表面点。例如，在右腕相机前放一个橙色玩具，运行以下检查。
 
 .. code-block:: bash
 
@@ -125,7 +131,14 @@ ARX5 双臂
 抬高右夹爪 3 cm
 ~~~~~~~~~~~~~~~
 
-由现场操作员支撑右臂，停掉右臂的只读服务，在右臂启动命令末尾加上 ``--enable-motion`` 并重启。左臂服务保持只读。确认右夹爪上方有足够空间。在 Planner 的普通交互终端运行以下命令，远程登录可用 ``ssh -t``。ARX5 不支持 ``--tui`` 或 ``--dashboard``。每次运行使用新的输出目录。
+在机器人主机上，托稳右臂并停止右臂只读服务。等服务退出后，在同一终端用原来的 CAN 接口和机械臂型号启动运动服务。X5-2025 须加上 ``--arm-type 2``。左臂服务保持只读。
+
+.. code-block:: bash
+
+   python -m robots.arx5.env_server --arm right --can-port can3 \
+     --port 59295 --lock-dir "$HOME" --station-config station.yaml --enable-motion
+
+清空右夹爪上方和连杆运动路径。在规划器主机的交互终端运行抬升命令，远程登录可用 ``ssh -t``。每次运行使用新的输出目录。ARX5 不支持 ``--tui`` 或 ``--dashboard``。
 
 .. code-block:: bash
 
@@ -135,7 +148,7 @@ ARX5 双臂
      --task-language 'Record both TCP positions. Use move_delta once on the right arm with dxyz=[0,0,0.03] in table coordinates and fixed orientation. End the cell. Next turn, report final minus initial right TCP Z and check that the left TCP stayed still. Finish without another move.' \
      --output-dir runs/arx5-lift
 
-平移量和夹爪中心的目标位置均用桌面坐标系表示，单位为米。省略姿态参数即可保持实测腕部朝向。绝对姿态使用 ``xyzw`` 顺序的单位四元数。默认最小平移量为 2 mm。
+在桌面坐标系下，``move_pose`` 指定夹爪中心的位置，``move_delta`` 指定位移，``move_path`` 指定一系列夹爪中心路点，单位都是米。需要旋转时，``move_pose`` 可传入单位四元数 ``quaternion_xyzw``，``move_delta`` 可传入桌面坐标系下的旋转向量 ``rotation_vector_world``，单位为弧度。两者省略姿态参数时均保持实测腕姿。``move_path`` 全程保持腕姿。默认最小平移量为 2 mm。
 
 查看结果
 --------
@@ -150,7 +163,14 @@ ARX5 双臂
 可选的异步观察器
 ----------------
 
-要让另一个视觉模型在任务运行时查看相机画面，在抬升命令中加上下列参数。使用观察器实际的模型 ID 和兼容 OpenAI 的基础地址。观察器可中断当前动作程序并要求重新规划，事件记录在 ``stateless/async_observer.jsonl``。现场操作员仍需守在急停旁。
+要启用第二个视觉模型，在规划器主机的终端设置观察器的模型 ID 和 API 地址。观察器可中断当前动作程序并要求重新规划，事件记录在 ``stateless/async_observer.jsonl``。现场操作员仍需守在急停旁。
+
+.. code-block:: bash
+
+   export OBSERVER_MODEL="<observer-model-id>"
+   export OBSERVER_URL="http://<observer-host>:<port>/v1"
+
+运行抬升命令前，在命令末尾追加以下参数。
 
 .. code-block:: text
 
@@ -159,11 +179,14 @@ ARX5 双臂
 停止与恢复
 ----------
 
-在规划器终端按 Ctrl+C 可取消任务。动作执行中会请求保持当前位置并检查反馈。需要立即停止时使用硬件急停。出现 ``execution_unknown`` 或 ``operator_stop_unconfirmed`` 时，先稳住机械臂，在机器人主机上核对实际姿态和 CAN 反馈，再重启受影响的控制器。动作后的观测失败时，先核对上一次动作回执，检查 SSH 转发和相机数据。
+* 要取消任务，在规划器主机的终端按 Ctrl+C。若动作正在执行，控制器会请求保持当前位置并检查反馈。
+* 需要立即停机时，使用硬件急停。
+* 出现 ``execution_unknown`` 或 ``operator_stop_unconfirmed`` 时，先托稳机械臂，在机器人主机上核对实际姿态和 CAN 反馈，再重启受影响的控制器。
+* 动作后的观测失败时，先核对上一次动作回执，检查 SSH 转发和相机数据，再决定是否继续运动。
 
 夹取任务中的 ``stationary_contact`` 表示夹爪在完全闭合前停止收拢，仍需从相机画面确认物体是否夹稳。
 
-需要让双臂回位时，先支撑双臂，再给两条服务启动命令加上 ``--enable-motion --enable-joint-home`` 并重启。在 Planner 上预览，核对双臂 J6 和夹爪中心的最低高度、关节行程和预计耗时。
+需要让双臂回位时，先支撑双臂，再给两条服务启动命令加上 ``--enable-motion --enable-joint-home`` 并重启。在规划器主机上预览，核对双臂 J6 和夹爪中心的最低高度、关节行程和预计耗时。
 
 .. code-block:: bash
 
