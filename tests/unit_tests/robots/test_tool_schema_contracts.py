@@ -99,7 +99,12 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
                     },
                     "step": {"type": "integer"},
                     "prompt": {"type": ["string", "null"]},
-                    "point": {"type": ["array", "null"], "items": {"type": "integer"}},
+                    "point": {
+                        "type": ["array", "null"],
+                        "items": {"type": "integer"},
+                        "minItems": 2,
+                        "maxItems": 2,
+                    },
                 },
                 "required": ["step"],
             },
