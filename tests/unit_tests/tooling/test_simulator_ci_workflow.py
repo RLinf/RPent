@@ -87,6 +87,9 @@ def test_select_computes_targets_from_base_before_pr_gates() -> None:
     assert checkout_idx < targets_idx < draft_idx < label_idx < approval_idx
     assert 'git show "$BASE:tests/tooling/ci_targets.py"' in targets_step["run"]
     assert "$RUNNER_TEMP/base_ci_targets.py" in targets_step["run"]
+    assert 'python3 -I "$script"' in targets_step["run"]
+    assert "python3 -I -" in draft_step["run"]
+    assert "python3 -I -" in label_step["run"]
     assert "steps.targets.outputs.has_install == 'true'" in draft_step["if"]
     assert "steps.targets.outputs.has_eval == 'true'" in draft_step["if"]
     assert "steps.targets.outputs.has_install == 'true'" in label_step["if"]
@@ -212,7 +215,7 @@ def test_approve_external_and_downstream_job_gating() -> None:
             },
             "false",
         ),
-        # Trusted collaborator/member/owner fork PRs auto-rerun on synchronize.
+        # Trusted collaborator/member/owner fork PRs auto-rerun when pushed by that author.
         *(
             (
                 {
@@ -222,12 +225,30 @@ def test_approve_external_and_downstream_job_gating() -> None:
                     "HEAD_REPO": "trusted/RPent",
                     "BASE_REPO": "RLinf/RPent",
                     "AUTHOR_ASSOCIATION": role,
+                    "PR_AUTHOR": "trusted-dev",
+                    "TRIGGERING_ACTOR": "trusted-dev",
                     "HAS_INSTALL": "false",
                     "HAS_EVAL": "true",
                 },
                 "false",
             )
             for role in ("OWNER", "MEMBER", "COLLABORATOR")
+        ),
+        # Another actor pushing to a collaborator's fork PR still requires approval.
+        (
+            {
+                "EVENT_NAME": "pull_request",
+                "EVENT_ACTION": "synchronize",
+                "EVENT_LABEL": "",
+                "HEAD_REPO": "shared-fork/RPent",
+                "BASE_REPO": "RLinf/RPent",
+                "AUTHOR_ASSOCIATION": "COLLABORATOR",
+                "PR_AUTHOR": "trusted-dev",
+                "TRIGGERING_ACTOR": "external-pusher",
+                "HAS_INSTALL": "false",
+                "HAS_EVAL": "true",
+            },
+            "true",
         ),
         # Maintainer freshly applying run-ci on an external fork runs immediately.
         (
@@ -295,6 +316,11 @@ def test_approval_step_script_decisions(
         workflow["jobs"]["select"]["steps"], step_id="approval"
     )
     assert (
+        approval_step["env"]["PR_AUTHOR"]
+        == "${{ github.event.pull_request.user.login }}"
+    )
+    assert approval_step["env"]["TRIGGERING_ACTOR"] == "${{ github.actor }}"
+    assert (
         approval_step["env"]["PR_HEAD_SHA"]
         == "${{ github.event.pull_request.head.sha }}"
     )
@@ -303,6 +329,8 @@ def test_approval_step_script_decisions(
     gh_summary = tmp_path / "github_summary.md"
     env = {
         **os.environ,
+        "PR_AUTHOR": "contrib",
+        "TRIGGERING_ACTOR": "contrib",
         **env_overrides,
         "GITHUB_OUTPUT": str(gh_output),
         "GITHUB_STEP_SUMMARY": str(gh_summary),
@@ -365,3 +393,56 @@ def test_blocking_gate_steps_report_affected_targets_in_summary(
     assert "robocasa" in summary
     assert "robot-robocasa" in summary
     assert "robocasa:rldx" in summary
+
+
+def test_targets_step_fails_closed_when_base_selector_missing(tmp_path: Path) -> None:
+    workflow = _load_workflow()
+    _, targets_step = _find_step(workflow["jobs"]["select"]["steps"], step_id="targets")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, env=git_env, check=True)
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "base"], cwd=repo, env=git_env, check=True
+    )
+    base_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+    ).strip()
+
+    # PR adds a malicious ci_targets.py in its workspace; select must not execute it.
+    marker = tmp_path / "pwned.txt"
+    pr_selector = repo / "tests" / "tooling" / "ci_targets.py"
+    pr_selector.parent.mkdir(parents=True)
+    pr_selector.write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n",
+        encoding="utf-8",
+    )
+
+    env = {
+        **os.environ,
+        "EVENT_NAME": "pull_request",
+        "BASE": base_sha,
+        "GITHUB_SHA": base_sha,
+        "RUNNER_TEMP": str(tmp_path / "runner_temp"),
+    }
+    (tmp_path / "runner_temp").mkdir()
+    proc = subprocess.run(
+        ["bash", "-c", targets_step["run"]],
+        cwd=repo,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 1
+    assert "Could not load trusted base selector" in proc.stdout
+    assert not marker.exists()

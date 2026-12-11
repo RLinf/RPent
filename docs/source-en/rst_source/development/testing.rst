@@ -185,11 +185,12 @@ Reference Details
      - Pushes to ``main`` run directly.
      - Same-repository PRs and fork PRs from repository collaborators
        (``OWNER``, ``MEMBER``, or ``COLLABORATOR``) must be ready for review
-       and carry ``run-ci``; once labeled, later pushes rerun automatically.
-     - External fork PRs start as soon as a maintainer adds ``run-ci``. Later
-       pushes pause in the ``gpu-ci-approval`` environment until a maintainer
-       approves the run from the Actions tab; ``run-ci`` stays attached and
-       does not need to be re-applied.
+       and carry ``run-ci``; once labeled, later pushes by that author rerun
+       automatically.
+     - Ready-for-review external fork PRs start as soon as a maintainer adds
+       ``run-ci``. Later pushes pause in the ``gpu-ci-approval`` environment
+       until a maintainer approves the run from the Actions tab; ``run-ci``
+       stays attached and does not need to be re-applied.
    - **Split install and eval**: Splits work into per-component ``install`` jobs
      (0 GPU slots; concurrency-limited via ``gpu_slots.py --kind install``) and
      per-case ``eval`` jobs (``<suite>:<case>``), allocating one or more GPU slots

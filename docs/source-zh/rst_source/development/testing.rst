@@ -160,8 +160,8 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
      - 改动不涉及安装或 GPU 评测时，PR 无需贴上 ``run-ci`` 标签即可直接通过（CPU 单元测试照常运行）。
      - 推送到 ``main`` 的提交直接运行。
-     - 同仓库 PR 及仓库协作者（``OWNER``、``MEMBER`` 或 ``COLLABORATOR``）从 fork 提交的 PR，需取消草稿状态并贴上 ``run-ci`` 标签；贴上后，后续推送会自动重跑。
-     - 外部贡献者从 fork 提交的 PR，由维护者贴上 ``run-ci`` 标签后立即运行；后续推送会停在 ``gpu-ci-approval`` 环境，等待维护者在 Actions 页面批准，PR 上的 ``run-ci`` 标签保持不变，无需重新贴上。
+     - 同仓库 PR 及仓库协作者（``OWNER``、``MEMBER`` 或 ``COLLABORATOR``）从 fork 提交的 PR，需取消草稿状态并贴上 ``run-ci`` 标签；贴上后，该作者的后续推送会自动重跑。
+     - 外部贡献者从 fork 提交的 PR 需先取消草稿状态，由维护者贴上 ``run-ci`` 标签后立即运行；后续推送会停在 ``gpu-ci-approval`` 环境，等待维护者在 Actions 页面批准，PR 上的 ``run-ci`` 标签保持不变，无需重新贴上。
    - **安装与评测拆分**：任务拆分为组件级 ``install``\ （不占 GPU 槽位，通过 ``gpu_slots.py --kind install`` 控制安装并发）与用例级 ``eval``\ （``<suite>:<case>``）。GPU 槽位由 ``tests/tooling/gpu_slots.py`` 的本机 ``flock`` 槽位池按需分配（1 张或多张）。
    - **缓存环境复用**：改动涉及安装器、打包或 ``component.toml`` 依赖清单时，先执行干净环境的 ``install``。纯运行时代码改动会跳过 ``install``，直接复用按依赖哈希缓存的虚拟环境执行 ``eval``。
    - **按路径筛选**：修改 RLDX 运行时代码只触发 ``robocasa:rldx``，修改共享运行时代码触发全部 ``eval`` 用例，只改文档或单元测试不触发安装或 GPU 评测。
