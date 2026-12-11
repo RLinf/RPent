@@ -702,6 +702,7 @@ def _move_to_robot(
     plan_status="Success",
     pose_bias=0.0,
     terminate_after=None,
+    fail_after=None,
     check_cancelled=lambda: None,
 ):
     status = {"take_action_cnt": 0, "step_lim": 100, "eval_success": False}
@@ -728,6 +729,8 @@ def _move_to_robot(
 
     def step(action, *, action_type):
         assert action_type == "qpos"
+        if len(actions) == fail_after:
+            raise TimeoutError("native step timed out")
         actions.append(action.copy())
         status["take_action_cnt"] += 1
         arm, target = plans[-1]
@@ -770,6 +773,24 @@ def test_move_to_and_set_gripper_count_each_native_action_once():
     result = prim.set_gripper(arm="left", val=0.5, steps=2).data
     assert result["executed_steps"] == 2
     assert prim.native_actions == len(actions) == 3
+
+
+@pytest.mark.parametrize("name", ["set_gripper", "release"])
+@pytest.mark.parametrize("error", [ToolCancelled, TimeoutError])
+def test_gripper_counts_acknowledged_actions_on_interruption(name, error):
+    def check_cancelled():
+        if error is ToolCancelled and len(actions) == 3:
+            raise ToolCancelled("cancelled after two gripper steps")
+
+    prim, actions = _move_to_robot(
+        check_cancelled=check_cancelled, fail_after=3 if error is TimeoutError else None
+    )
+    prim.start_recording()
+    prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6], substeps=1)
+    with pytest.raises(error):
+        getattr(prim, name)(arm="left", val=1.0, steps=5)
+    assert len(actions) == prim.recorded_frame_count() == 3
+    assert prim.status()["native_actions"] == len(actions)
 
 
 def test_move_to_counts_acknowledged_actions_on_cancellation():

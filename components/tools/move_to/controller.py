@@ -133,7 +133,7 @@ def planned_move_to(
     """Plan, execute and measure a world-frame move.
 
     execute_path returns the native receipt and episode-ended flag. Its data
-    must include completed. An interrupted receipt preserves partial progress.
+    must include completed. Once returned, the receipt survives cancellation.
     """
     position = _normalize_xyz(xyz)
     if isinstance(substeps, bool) or int(substeps) != substeps or substeps < 0:
@@ -159,8 +159,6 @@ def planned_move_to(
 
     path = _resample_path(plan["position"], int(substeps))
     receipt, episode_ended = execute_path(path)
-    if not receipt.data.get("interrupted"):
-        check_cancelled()
     data = receipt.data
     data.update(plan_status=status, waypoints=len(path))
     reached = False

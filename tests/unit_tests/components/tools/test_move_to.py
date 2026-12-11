@@ -143,7 +143,6 @@ def test_planned_hooks_hold_or_normalize_orientation_and_sample_path(use_current
         "plan",
         "check",
         "execute",
-        "check",
         "read",
     ]
 
@@ -218,3 +217,31 @@ def test_cancellation_during_planning_prevents_execution():
             execute_path=pytest.fail,
             check_cancelled=cancel,
         )
+
+
+def test_cancellation_during_last_step_preserves_receipt_and_feedback():
+    receipt = ToolResult(data={"completed": True, "executed_steps": 1})
+    cancelled = False
+
+    def execute(path):
+        nonlocal cancelled
+        cancelled = True
+        return receipt, False
+
+    def check_cancelled():
+        if cancelled:
+            raise ToolCancelled("cancelled during last step")
+
+    result = planned_move_to(
+        [1, 2, 3],
+        [1, 0, 0, 0],
+        substeps=1,
+        read_pose=lambda: np.array([1, 2, 3, 1, 0, 0, 0]),
+        plan_path=lambda pose: {"status": "Success", "position": [[1]]},
+        execute_path=execute,
+        check_cancelled=check_cancelled,
+    )
+    assert result is receipt
+    assert result.data["executed_steps"] == 1
+    assert result.data["move_status"] == "reached"
+    assert result.data["final_eef_xyz"] == [1, 2, 3]

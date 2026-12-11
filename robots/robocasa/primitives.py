@@ -15,7 +15,7 @@
 """RoboCasaPrimitives — action primitives, perception, and VLA execution for RoboCasa."""
 
 import os
-from typing import Annotated, Any
+from typing import Annotated
 
 import numpy as np
 from pydantic import Field
@@ -25,25 +25,6 @@ from rpent.tools import ToolResult, tool
 
 OSC_POS_SCALE = 0.05  # action 1.0 -> 0.05 m target delta
 OSC_ROT_SCALE = 0.5  # action 1.0 -> 0.5 rad
-
-
-def resolve_robocasa_gripper(
-    env: Any, gripper: float | str | None, target_q: float
-) -> float:
-    """Return the PandaOmron gripper command, servoing to ``target_q`` for ``'hold'``.
-
-    ``gripper="hold"`` or ``None`` servos fingers back to ``target_q`` (the width
-    when motion began) because the PandaOmron gripper action is a close-velocity
-    command where sustained ``+1`` crushes small objects. Numeric commands pass
-    through clipped to ``[-1, 1]``.
-    """
-    if isinstance(gripper, str) or gripper is None:
-        cur = float(env.gripper_qpos[0])
-        return float(np.clip(60.0 * (cur - target_q), -1.0, 1.0))
-    grip_val = float(gripper)
-    if not np.isfinite(grip_val):
-        raise ValueError(f"gripper must be finite, got {gripper!r}")
-    return float(np.clip(grip_val, -1.0, 1.0))
 
 
 class RoboCasaPrimitives:
@@ -144,6 +125,16 @@ class RoboCasaPrimitives:
         # +1 close/hold, -1 open
         return float(np.clip(g, -1, 1))
 
+    def _resolve_grip(self, gripper: float | str | None, target_q: float) -> float:
+        """Hold the starting finger width or apply a bounded close-velocity command."""
+        if isinstance(gripper, str) or gripper is None:
+            current_q = float(self.env.gripper_qpos[0])
+            return float(np.clip(60.0 * (current_q - target_q), -1.0, 1.0))
+        grip_val = float(gripper)
+        if not np.isfinite(grip_val):
+            raise ValueError(f"gripper must be finite, got {gripper!r}")
+        return self._hold_gripper_val(grip_val)
+
     def _step_arm(self, dpos=(0, 0, 0), drot=(0, 0, 0), gripper=-1.0, n=1):
         a = self._zero(base_mode=-1.0)
         a[0:3] = np.clip(np.asarray(dpos) / OSC_POS_SCALE, -1, 1)
@@ -194,7 +185,7 @@ class RoboCasaPrimitives:
             arm = (base_rot.T @ delta) / 0.015
             action = self._zero()
             action[:3] = arm / max(1.0, float(np.max(np.abs(arm))))
-            action[6] = resolve_robocasa_gripper(self.env, gripper, target_q)
+            action[6] = self._resolve_grip(gripper, target_q)
             self.env.step(action)
             if self._recording:
                 self.record_frame()
@@ -362,7 +353,7 @@ class RoboCasaPrimitives:
         ]
         bp0, _ = self._base_pose()
         for _ in range(steps):
-            a[6] = resolve_robocasa_gripper(self.env, gripper, target_q)
+            a[6] = self._resolve_grip(gripper, target_q)
             if self._check_cancelled is not None:
                 self._check_cancelled()
             self.env.step(a)
@@ -428,9 +419,7 @@ class RoboCasaPrimitives:
         target = np.asarray(xy[:2], dtype=np.float64)
         target_q = float(self.env.gripper_qpos[0])
         if self._fwd_offset is None:
-            self._calibrate_forward(
-                resolve_robocasa_gripper(self.env, gripper, target_q)
-            )
+            self._calibrate_forward(self._resolve_grip(gripper, target_q))
         start = self._base_pose()[0][:2].copy()
         for i in range(max_steps):
             bp, _ = self._base_pose()
@@ -452,7 +441,7 @@ class RoboCasaPrimitives:
             cur_forward = self._yaw() + self._fwd_offset
             dyaw = (world_dir - cur_forward + np.pi) % (2 * np.pi) - np.pi
             a = self._zero(base_mode=1.0)
-            a[6] = resolve_robocasa_gripper(self.env, gripper, target_q)
+            a[6] = self._resolve_grip(gripper, target_q)
             if abs(dyaw) > 0.30:  # turn to face the target
                 a[9] = float(np.sign(dyaw))
             else:  # drive forward + small steer

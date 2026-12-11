@@ -1,7 +1,9 @@
 # Copyright 2026 The RPent Authors.
 """CPU contracts for native motion composition and saved-frame perception."""
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from threading import Event
 from types import SimpleNamespace
 
 import numpy as np
@@ -14,7 +16,7 @@ from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
-from rpent.tools.toolkit import ToolCancelled
+from rpent.tools.toolkit import ToolCancelled, current_tool_operation
 
 
 class MotionEnv:
@@ -420,6 +422,65 @@ def toolkit_factory(tmp_path, monkeypatch):
         return env, toolkit
 
     return create
+
+
+@pytest.mark.parametrize(
+    "stop_reason, steps, error, uncertain",
+    [
+        ("completed", 1, None, False),
+        ("rejected", 0, "out of joint limits", False),
+        ("synchronization_lost", 1, "sync lost", False),
+        ("execution_unknown", 1, "sync lost", True),
+        ("budget_exhausted", 1, None, False),
+    ],
+)
+def test_cancel_during_move_to_keeps_native_outcome_and_pauses(
+    toolkit_factory, stop_reason, steps, error, uncertain
+):
+    env, toolkit = toolkit_factory()
+    episode_ended = stop_reason == "budget_exhausted"
+    if episode_ended:
+        env.step_limit = 1
+    substeps = 2 if episode_ended else 1
+    native_step = env.step_joint_update
+    in_flight = Event()
+
+    def step(**update):
+        operation = current_tool_operation()
+        assert operation is not None
+        in_flight.set()
+        assert operation.cancel_event.wait(timeout=5)
+        if stop_reason == "rejected":
+            raise ActionRejected(error)
+        feedback = native_step(**update)
+        if error:
+            raise ExecutionSyncError(
+                error, feedback=feedback, execution_uncertain=uncertain
+            )
+        return feedback
+
+    env.step_joint_update = step
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            motion = pool.submit(
+                toolkit.execute_tool,
+                "move_to",
+                {"arm": "left", "xyz": env.pose[:3], "substeps": substeps},
+            )
+            assert in_flight.wait(timeout=5)
+            toolkit.cancel_active_and_wait()
+            result = motion.result()
+        assert env.paused
+        native = result.data["log"]["result"]
+        assert native.get("stop_reason") == stop_reason
+        assert native["executed_steps"] == len(env.updates) == steps
+        assert native["episode_status"]["step"] == steps
+        assert native["episode_ended"] is episode_ended
+        assert native["completed"] is (stop_reason == "completed")
+        assert native.get("error") == error
+        assert result.execution_uncertain is uncertain
+    finally:
+        toolkit.close()
 
 
 @pytest.mark.parametrize(

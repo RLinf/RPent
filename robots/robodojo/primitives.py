@@ -35,14 +35,6 @@ from rpent.utils.logging import get_logger
 logger = get_logger(__name__)
 
 
-def public_robodojo_status(status: dict[str, Any]) -> dict[str, Any]:
-    """Filter RoboDojo episode status to public budget counters and success flag."""
-    result: dict[str, Any] = dict(public_episode_budget(status))
-    if "success" in status:
-        result["success"] = status["success"]
-    return result
-
-
 def _qmult(left, right):
     w1, x1, y1, z1 = left
     w2, x2, y2, z2 = right
@@ -110,6 +102,14 @@ class RoboDojoPrimitives:
             index = self._segment_index
             self._segment_index += 1
         return index
+
+    @staticmethod
+    def _public_status(status: dict[str, Any]) -> dict[str, Any]:
+        """Filter episode status to public budget counters and the success flag."""
+        result: dict[str, Any] = dict(public_episode_budget(status))
+        if "success" in status:
+            result["success"] = status["success"]
+        return result
 
     def _execute(self, updates: list[dict], *, policy_actions: bool = False) -> dict:
         if self._closed:
@@ -191,7 +191,7 @@ class RoboDojoPrimitives:
             "requested_actions": len(updates),
             "executed_actions": executed,
             "stop_reason": reason,
-            "episode_status": public_robodojo_status(status),
+            "episode_status": self._public_status(status),
             "episode_ended": bool(
                 episode_ended
                 or status.get("success") is True
@@ -504,7 +504,7 @@ class RoboDojoPrimitives:
     def finish(self, *, status: str, summary: str) -> ToolResult:
         """Stop the run; the environment, not the requested status, judges task success."""
         try:
-            native = public_robodojo_status(self.env.get_status())
+            native = self._public_status(self.env.get_status())
         except Exception as exc:
             return ToolResult(
                 data={
