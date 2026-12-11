@@ -17,9 +17,12 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from argparse import Namespace
 from dataclasses import replace
 from pathlib import Path
+from textwrap import dedent
 
 import numpy as np
 import pytest
@@ -82,6 +85,30 @@ def test_unsupported_robot_is_rejected_before_runtime_setup(tmp_path):
     assert not log_dir.exists()
 
 
+def test_move_to_discovery_needs_no_simulator_or_planner_sdk(pytestconfig):
+    script = dedent("""
+        import sys
+        from argparse import Namespace
+
+        for sdk in ("torch", "mujoco", "robosuite", "sapien", "isaacsim", "rlinf", "pydantic_ai"):
+            sys.modules[sdk] = None
+
+        from rpent.cli.tool_eval import load_eval_spec
+        from rpent.robots import get_robot_spec
+
+        spec = load_eval_spec("move_to", help_mode=True)
+        for robot in ("libero", "robocasa", "robodojo", "robotwin"):
+            evaluator = spec.create_evaluator(get_robot_spec(robot), Namespace())
+            assert evaluator.metadata()["robot"] == robot
+        primitives = {"robots.libero.tools", "robots.robocasa.primitives",
+                      "robots.robodojo.primitives", "robots.robotwin.primitives"}
+        assert primitives.isdisjoint(sys.modules), primitives.intersection(sys.modules)
+    """)
+    subprocess.run(
+        [sys.executable, "-c", script], cwd=pytestconfig.rootpath, check=True
+    )
+
+
 def test_cli_exports_and_replays_libero_case(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -138,7 +165,7 @@ def test_cli_exports_and_replays_libero_case(
     c_bad = state.register_tool_call(
         planner_id=p,
         name="move_to",
-        arguments=Payload("json", {"xyz": [0.1, 0.0, 0.2]}),
+        arguments=Payload("json", {"xyz": [0.105, 0.0, 0.2]}),
     )
     state.update_tool_call(
         c_bad,
@@ -207,7 +234,9 @@ def test_cli_exports_and_replays_libero_case(
     case = json.loads((tmp_path / "report.json").read_text())["cases"][0]
     assert case["details"]["source"]["orig_reached"] is False
     assert case["details"]["reached"] is True
+    assert case["details"]["final_eef_pos"] == pytest.approx([0.1, 0.0, 0.2])
     assert case["metrics"]["steps_used"] == 2
+    assert case["metrics"]["position_error_m"] == pytest.approx(0.005)
     assert summary["metrics_summary"]["replay_before_error_m"]["max"] == pytest.approx(
         0.0
     )

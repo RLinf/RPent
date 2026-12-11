@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from argparse import Namespace
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +27,7 @@ from scipy.spatial.transform import Rotation
 
 from components.tools.move_to.eval_spec import get_eval_spec
 from robots.robocasa.primitives import RoboCasaPrimitives
-from rpent.evaluation import EvalCase, EvalRuntime
+from rpent.evaluation import EvalCase, EvalRuntime, ReplayBundle, run_tool_eval
 from rpent.robots import get_robot_spec
 
 
@@ -37,6 +38,7 @@ class _FakeRoboCasaEnv:
         self, *, base_yaw: float = np.pi / 2, step0_rebound: np.ndarray | None = None
     ) -> None:
         self.actions: list[np.ndarray] = []
+        self.resets = 0
         self.eef_pos = np.array([0.0, 0.0, 0.8], dtype=np.float64)
         self.eef_quat = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
         self.gripper_qpos = np.array([0.025, -0.025], dtype=np.float64)
@@ -47,6 +49,7 @@ class _FakeRoboCasaEnv:
         self.base_quat = Rotation.from_euler("z", yaw).as_quat()
 
     def reset(self):
+        self.resets += 1
         return {}
 
     def step(self, action: np.ndarray):
@@ -89,6 +92,44 @@ def test_replay_move_to_keeps_the_prefix_and_uses_native_defaults(
     assert result.metrics["position_error_m"] == pytest.approx(0)
     assert len(env.actions) == 2
     assert env.actions[-1][6] == pytest.approx(0)
+
+
+def test_runner_restores_each_robocasa_prefix_with_one_reset(tmp_path):
+    envs = []
+
+    def init_runtime(args, workdir, _events, components):
+        assert components == {"env"} and args.seed == 7
+        env = _FakeRoboCasaEnv(base_yaw=0)
+        envs.append(env)
+        return [], {"env_client": env, "workdir": workdir, "hi_res": None}
+
+    cases = tuple(
+        EvalCase(
+            case_id=f"move-{direction}",
+            episode_id="kitchen",
+            prefix_actions=(
+                {"format": "robocasa.action", "data": [direction] + [0] * 11},
+            ),
+            expected={"before_xyz": [direction * 0.015, 0, 0.8]},
+            tool_args={"xyz": [direction * 0.030, 0, 0.8]},
+        )
+        for direction in (1, -1)
+    )
+    report = run_tool_eval(
+        get_eval_spec(),
+        ReplayBundle(
+            "move_to", "robocasa", {"kitchen": {"env_config": {"seed": 7}}}, cases
+        ),
+        robot_spec=replace(get_robot_spec("robocasa"), init_runtime=init_runtime),
+        args=Namespace(seed=0),
+        log_dir=tmp_path,
+    )
+
+    assert [env.resets for env in envs] == [1, 1]
+    assert report.succeeded == 2
+    for case in report.cases:
+        assert case.metrics["replay_before_error_m"] == pytest.approx(0)
+        assert case.metrics["steps_used"] == 1
 
 
 def test_robocasa_move_to_tracks_live_base_orientation_without_probing(
