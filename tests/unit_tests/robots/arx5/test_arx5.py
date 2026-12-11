@@ -149,27 +149,25 @@ def station(monkeypatch):
     identity = np.eye(4).tolist()
     arms = {side: Arm(side) for side in ARMS}
     ports = {side: pick_free_port() for side in ARMS}
-    config = ArxConfig.model_validate(
-        {
-            "arms": {
-                side: {
-                    "endpoint": f"http://127.0.0.1:{ports[side]}",
-                    "table_from_base": identity,
-                    "home_joints_rad": [0.0, 0.0, 0.3, 0.0, 0.0, 0.0],
-                }
-                for side in ARMS
-            },
-            "cameras": {
-                camera: {
-                    "serial": camera,
-                    "size": [9, 9],
-                    "parent_from_camera": identity,
-                }
-                for camera in CAMERAS
-            },
-            "molmo_endpoint": "http://127.0.0.1:33683",
-        }
-    )
+    config = ArxConfig.model_validate({
+        "arms": {
+            side: {
+                "endpoint": f"http://127.0.0.1:{ports[side]}",
+                "table_from_base": identity,
+                "home_joints_rad": [0.0, 0.0, 0.3, 0.0, 0.0, 0.0],
+            }
+            for side in ARMS
+        },
+        "cameras": {
+            camera: {
+                "serial": camera,
+                "size": [9, 9],
+                "parent_from_camera": identity,
+            }
+            for camera in CAMERAS
+        },
+        "molmo_endpoint": "http://127.0.0.1:33683",
+    })
     from components.tools.rgbd import realsense
 
     monkeypatch.setattr(
@@ -237,28 +235,26 @@ def _archive(arms, sequence, *, head_depth=300, skew=0):
         with ZipFile(data, "w") as out:
             out.writestr(
                 "capture.json",
-                json.dumps(
-                    {
-                        "observation_id": str(sequence),
-                        "sync_clock": "realsense_global_time",
-                        "color_skew_ms": skew,
-                        "views": {
-                            camera: {
-                                "size": [9, 9],
-                                "serial": camera,
-                                "color_timestamp_ms": color,
-                                "depth_timestamp_ms": color,
-                                "timestamp_domain": "global_time",
-                                "depth_timestamp_domain": "global_time",
-                                "depth_aligned_to": "color",
-                                "host_exposure_ns": round(stamp * 1e9),
-                                "depth_scale_m": 0.001,
-                                "intrinsics": intrinsics,
-                            }
-                            for camera in CAMERAS
-                        },
-                    }
-                ),
+                json.dumps({
+                    "observation_id": str(sequence),
+                    "sync_clock": "realsense_global_time",
+                    "color_skew_ms": skew,
+                    "views": {
+                        camera: {
+                            "size": [9, 9],
+                            "serial": camera,
+                            "color_timestamp_ms": color,
+                            "depth_timestamp_ms": color,
+                            "timestamp_domain": "global_time",
+                            "depth_timestamp_domain": "global_time",
+                            "depth_aligned_to": "color",
+                            "host_exposure_ns": round(stamp * 1e9),
+                            "depth_scale_m": 0.001,
+                            "intrinsics": intrinsics,
+                        }
+                        for camera in CAMERAS
+                    },
+                }),
             )
             for camera in CAMERAS:
                 encoded = BytesIO()
@@ -272,21 +268,18 @@ def _archive(arms, sequence, *, head_depth=300, skew=0):
             for side, arm in arms.items():
                 out.writestr(
                     f"pico-{side}-pose.json",
-                    json.dumps(
-                        {
-                            "arm": side,
-                            "tcp_frame": f"{side}_sdk_zero",
-                            "state": {
-                                "observed_at_s": stamp,
-                                "tcp_xyz_m": arm.xyz.tolist(),
-                                "tcp_quaternion_xyzw": Rotation.from_euler(
-                                    "xyz", arm.xyzrpy
-                                )
-                                .as_quat()
-                                .tolist(),
-                            },
-                        }
-                    ),
+                    json.dumps({
+                        "arm": side,
+                        "tcp_frame": f"{side}_sdk_zero",
+                        "state": {
+                            "observed_at_s": stamp,
+                            "tcp_xyz_m": arm.xyz.tolist(),
+                            "tcp_quaternion_xyzw": Rotation
+                            .from_euler("xyz", arm.xyzrpy)
+                            .as_quat()
+                            .tolist(),
+                        },
+                    }),
                 )
         return data.getvalue()
 
@@ -401,6 +394,17 @@ def test_native_code_policy_dispatches_and_refreshes_observation(
             "ground",
             "finish",
         } <= {tool.name for tool in policy.robot_tools()}
+        # Expiry is pre-dispatch. The returned boundary is fresh for the retry.
+        toolkit._snapshot.j6["left"]["observed_at_s"] -= 46
+        stale = policy.execute_host_tool(
+            "move_delta", {"arm": "left", "dxyz": [0, 0, 0.03]}
+        )
+        assert stale.is_error and not stale.execution_uncertain
+        assert stale.data["command_sent"] is False and not arms["left"].commands
+        assert (
+            stale.data["state"]["observation_id"]
+            != initial.data["state"]["observation_id"]
+        )
         if use_worker:
             result = policy.execute_tool(
                 "python",
@@ -430,9 +434,30 @@ def test_native_code_policy_dispatches_and_refreshes_observation(
         # The next planner turn serializes the entire post-action observation.
         feedback = json.loads(json.dumps(rotate.data, allow_nan=False))
         assert feedback["tool_result"]["goal_reached"] is True
-        assert rotate.data["state"]["arms"]["right"]["tcp_xyz"] == pytest.approx(
-            [0.12, 0.0, 0.20]
+        assert rotate.data["state"]["arms"]["right"]["tcp_xyz"] == pytest.approx([
+            0.12,
+            0.0,
+            0.20,
+        ])
+        # Exercise the public rotating delta path with only its midpoint reachable.
+        monkeypatch.setattr(
+            Model, "ik", lambda self, target, **kw: (target, target[0] <= 0.06, 0.0)
         )
+        halfway = policy.execute_host_tool(
+            "move_delta",
+            {
+                "arm": "right",
+                "dxyz": [0.10, 0.0, 0.0],
+                "rotation_vector_world": [0.0, 0.0, 0.1],
+            },
+        )
+        assert halfway.data["tool_result"]["status"] == "completed_ik_half_step"
+        assert halfway.data["tool_result"]["goal_reached"] is False
+        assert halfway.data["state"]["arms"]["right"]["tcp_xyz"] == pytest.approx([
+            0.17,
+            0.0,
+            0.20,
+        ])
     finally:
         policy.close()
 
@@ -460,3 +485,142 @@ def test_cancel_holds_active_arm_and_home_preview_sends_nothing(station):
     assert result["status"] == "operator_stopped"
     assert result["control"]["ready"]
     assert not client.call("cancel", token=token)
+
+
+@pytest.mark.parametrize(
+    "miss_m, angle_deg, speed, expected_ok",
+    [
+        (0.004, 0.0, 0.0, True),
+        (0.005, 0.0, 0.0, True),
+        (0.0, 3.0, 0.0, True),
+        (0.006, 0.0, 0.0, False),
+        (0.10, 0.0, 0.0, False),
+        (0.0, 3.1, 0.0, False),
+        (0.0, 0.0, 0.2, False),
+    ],
+)
+def test_motion_timeout_rechecks_goal_before_unlock(
+    station, tmp_path, monkeypatch, miss_m, angle_deg, speed, expected_ok
+):
+    config, _, clients = station
+    client = clients["left"]
+    before = client.observe()
+    status = before["control"]
+    unlocked = []
+    toolkit = Arx5Toolkit(
+        clients=clients,
+        snapshots=SnapshotClient(config, clients["right"]),
+        molmo=Molmo(),
+        config=config,
+        output_dir=tmp_path,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    try:
+
+        def acknowledge(name):
+            assert name == "acknowledge_unsettled"
+            unlocked.append(name)
+            return status
+
+        read_feedback = client.observe
+
+        def observe():
+            sample = read_feedback()
+            sample["state"]["joint_velocities_rad_s"][0] = speed
+            return sample
+
+        monkeypatch.setattr(client, "observe", observe)
+        monkeypatch.setattr(client, "call", acknowledge)
+        monkeypatch.setattr(
+            client,
+            "command",
+            lambda *args, **kwargs: {
+                "ok": False,
+                "status": "not_reached",
+                "command_sent": True,
+                "control": status,
+                "feedback": before["state"],
+            },
+        )
+        receipt = toolkit._command(
+            "left",
+            "move_delta",
+            before,
+            target=np.array([0.12 + miss_m, 0, 0.20]),
+            orientation=Rotation.from_euler("x", angle_deg, degrees=True),
+        )
+        assert bool(unlocked) == expected_ok
+        assert receipt.data["goal_reached"] == expected_ok
+        assert receipt.execution_uncertain != expected_ok
+    finally:
+        toolkit.close()
+
+
+@pytest.mark.parametrize("failure", [None, "before", "unlock", "after"])
+def test_contact_recheck_transport_and_stationarity(station, monkeypatch, failure):
+    _, arms, clients = station
+    client = clients["left"]
+    arms["left"].opening = 2.0
+    before = client.observe()
+    blocked = {"ready": False, "token": None}
+    result = {
+        "ok": False,
+        "command_sent": True,
+        "status": "not_reached",
+        "control": blocked,
+        "feedback": before["state"],
+    }
+    read = client.observe
+    unlocked = []
+
+    def observe():
+        if failure == ("after" if unlocked else "before"):
+            raise OSError("feedback lost")
+        state = read()
+        if not unlocked:
+            state["control"] = blocked
+        return state
+
+    def acknowledge(name):
+        assert name == "acknowledge_unsettled"
+        unlocked.append(name)
+        if failure == "unlock":
+            raise OSError("reply lost")
+        return before["control"]
+
+    monkeypatch.setattr(client, "call", acknowledge)
+    monkeypatch.setattr(client, "observe", observe)
+    receipt = client.recheck(
+        result,
+        pose_reached=None,
+        gripper_mode="close",
+        opening_before=5.0,
+        gripper_limits=(5.0, 0.0),
+    )
+    if failure == "before":
+        assert not unlocked and receipt == result
+    elif failure:
+        assert receipt["status"] == "execution_unknown"
+        assert (
+            client.command("move_delta", before, dxyz=[0, 0, 0.03])["status"]
+            == "execution_unknown"
+        )
+    else:
+        assert receipt["ok"] and receipt["status"] == "stationary_contact"
+
+
+def test_pre_cancelled_command_leaves_next_token_usable(station, monkeypatch):
+    from rpent.tools.toolkit import _ToolOperation
+
+    _, _, clients = station
+    client = clients["right"]
+    before = client.observe()
+    operation = _ToolOperation(False, True, threading.Condition())
+    operation.cancel_event.set()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "robots.arx5.env_client.current_tool_operation", lambda: operation
+        )
+        receipt = client.command("move_delta", before, dxyz=[0, 0, 0.03])
+    assert receipt["status"] == "operator_cancelled" and not receipt["command_sent"]
+    assert client.command("move_delta", before, dxyz=[0, 0, 0.03])["ok"]

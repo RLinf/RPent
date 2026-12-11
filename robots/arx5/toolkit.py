@@ -16,9 +16,8 @@
 
 from __future__ import annotations
 
-from math import radians
 from threading import Lock
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -35,6 +34,19 @@ if TYPE_CHECKING:
     from robots.arx5.env_client import Arx5EnvClient
     from robots.arx5.observation import ArxConfig, SnapshotClient
     from rpent.dashboard.events import DashboardEventSink
+
+
+class _PoseError(NamedTuple):
+    tcp_m: float
+    j6_m: float
+    angle_deg: float
+
+    @property
+    def within_tolerance(self) -> bool:
+        # Allow roundoff at inclusive limits after frame/quaternion conversion.
+        return (
+            max(self.tcp_m, self.j6_m) <= 0.005 + 1e-12 and self.angle_deg <= 3 + 1e-12
+        )
 
 
 class Arx5Toolkit(Toolkit):
@@ -67,16 +79,14 @@ class Arx5Toolkit(Toolkit):
         }
         self._snapshot = None
         self._view_lock = Lock()
-        self.add_tools(
-            (
-                self.observe,
-                self.ground,
-                self.move_pose,
-                self.move_delta,
-                self.move_path,
-                self.set_gripper,
-            )
-        )
+        self.add_tools((
+            self.observe,
+            self.ground,
+            self.move_pose,
+            self.move_delta,
+            self.move_path,
+            self.set_gripper,
+        ))
 
     def _boundary(self, *, refresh: bool = False, after_s: float | None = None):
         with self._view_lock:
@@ -99,7 +109,8 @@ class Arx5Toolkit(Toolkit):
             )
             arms[side] = {
                 "tcp_xyz": (pose @ [*self._offset, 1.0])[:3].tolist(),
-                "quaternion_xyzw": Rotation.from_matrix(pose[:3, :3])
+                "quaternion_xyzw": Rotation
+                .from_matrix(pose[:3, :3])
                 .as_quat()
                 .tolist(),
                 "frame": "table",
@@ -138,7 +149,7 @@ class Arx5Toolkit(Toolkit):
             data=ground_surface(self._boundary(), self._molmo, query, camera)
         )
 
-    def _before(self, arm: Arm) -> dict:
+    def _before(self, arm: Arm) -> dict | ToolResult:
         snapshot = self._boundary()
         readings = {side: self._clients[side].observe() for side in ARMS}
         for side, reading in readings.items():
@@ -157,18 +168,40 @@ class Arx5Toolkit(Toolkit):
                 or turn > 0.035
                 or np.max(np.abs(actual["joint_velocities_rad_s"])) > 0.08
             ):
-                raise ValueError(
-                    f"{side} feedback no longer matches the stationary observation"
+                return ToolResult(
+                    data={
+                        "status": "stale_observation",
+                        "error": f"Replan from a fresh observation of {side}",
+                        "command_sent": False,
+                        "ok": False,
+                    }
                 )
         return readings[arm]
 
     def _command(self, arm, action, before, *, target=None, orientation=None, **params):
         self.raise_if_cancelled()
         client = self._clients[arm]
+
+        def pose_error(state: dict) -> _PoseError:
+            measured = pose_matrix(state)
+            center = (measured @ [*self._offset, 1.0])[:3]
+            j6_target = target - orientation.apply(self._offset)
+            angle = (
+                Rotation.from_matrix(measured[:3, :3]) * orientation.inv()
+            ).magnitude()
+            return _PoseError(
+                float(np.linalg.norm(center - target)),
+                float(np.linalg.norm(measured[:3, 3] - j6_target)),
+                float(np.degrees(angle)),
+            )
+
         result = client.command(action, before, **params)
         if result["status"] == "not_reached":
             result = client.recheck(
                 result,
+                pose_reached=(lambda state: pose_error(state).within_tolerance)
+                if target is not None
+                else None,
                 gripper_mode=params.get("mode"),
                 opening_before=before["state"]["gripper_position_rad"],
                 gripper_limits=(
@@ -180,22 +213,14 @@ class Arx5Toolkit(Toolkit):
         receipt = {**result, "arm": arm}
         receipt.pop("control", None)
         if feedback and target is not None:
-            measured = pose_matrix(feedback)
-            actual_center = (measured @ [*self._offset, 1.0])[:3]
-            distance = float(np.linalg.norm(actual_center - target))
-            angle = float(
-                (Rotation.from_matrix(measured[:3, :3]) * orientation.inv()).magnitude()
-            )
-            j6_target = target - orientation.apply(self._offset)
-            j6_error = float(np.linalg.norm(measured[:3, 3] - j6_target))
-            receipt["tcp_error_mm"] = round(distance * 1000, 3)
-            receipt["j6_error_mm"] = round(j6_error * 1000, 3)
-            receipt["orientation_error_deg"] = round(float(np.degrees(angle)), 3)
+            error = pose_error(feedback)
+            receipt["tcp_error_mm"] = round(error.tcp_m * 1000, 3)
+            receipt["j6_error_mm"] = round(error.j6_m * 1000, 3)
+            receipt["orientation_error_deg"] = round(error.angle_deg, 3)
             receipt["goal_reached"] = (
                 result["ok"]
                 and result.get("goal_reached", True)
-                and max(distance, j6_error) <= 0.005
-                and angle <= radians(3)
+                and error.within_tolerance
             )
             if (
                 result["ok"]
@@ -230,6 +255,8 @@ class Arx5Toolkit(Toolkit):
         ):
             return ToolResult(data={"error": "quaternion_xyzw must be unit length"})
         before = self._before(arm)
+        if isinstance(before, ToolResult):
+            return before
         base_from_table = np.linalg.inv(self._table_from_base[arm])
         target = (base_from_table @ [*xyz, 1.0])[:3]
         rotation = Rotation.from_quat(before["state"]["tcp_quaternion_xyzw"])
@@ -264,6 +291,8 @@ class Arx5Toolkit(Toolkit):
                 Omit to hold the current wrist orientation.
         """
         before = self._before(arm)
+        if isinstance(before, ToolResult):
+            return before
         base_rotation = self._table_from_base[arm][:3, :3].T
         delta = base_rotation @ dxyz if dxyz is not None else np.zeros(3)
         basis = pose_matrix(before["state"])
@@ -288,6 +317,7 @@ class Arx5Toolkit(Toolkit):
                 orientation=orientation,
                 xyz=(target - orientation.apply(self._offset)).tolist(),
                 quaternion_xyzw=orientation.as_quat().tolist(),
+                tool_offset=self._offset.tolist(),
             )
         return self._command(
             arm,
@@ -307,6 +337,8 @@ class Arx5Toolkit(Toolkit):
             waypoints: Table-frame gripper-center positions in metres.
         """
         before = self._before(arm)
+        if isinstance(before, ToolResult):
+            return before
         base_from_table = np.linalg.inv(self._table_from_base[arm])
         targets = (
             np.asarray(waypoints) @ base_from_table[:3, :3].T + base_from_table[:3, 3]
@@ -329,7 +361,10 @@ class Arx5Toolkit(Toolkit):
             arm: Arm whose gripper to operate.
             mode: Target endpoint, open or close.
         """
-        return self._command(arm, "set_gripper", self._before(arm), mode=mode)
+        before = self._before(arm)
+        if isinstance(before, ToolResult):
+            return before
+        return self._command(arm, "set_gripper", before, mode=mode)
 
     def get_env_state(
         self, *, command: dict, result: dict, elapsed_s: float

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from threading import Lock
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -25,6 +26,8 @@ from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.rpc_client import RpcError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from robots.arx5.observation import Arm, ArmConfig
 
 
@@ -68,24 +71,30 @@ class Arx5EnvClient:
                 "ok": False,
             }
         token = control["token"]
+        dispatch_lock = Lock()
+        dispatched = False
         cancel_failed = False
 
         def stop():
             nonlocal cancel_failed
-            try:
-                self.call("cancel", token=token, timeout_s=3)
-            except (OSError, RpcError):
-                cancel_failed = True
+            with dispatch_lock:
+                if dispatched:
+                    try:
+                        self.call("cancel", token=token, timeout_s=3)
+                    except (OSError, RpcError):
+                        cancel_failed = True
 
         operation = current_tool_operation()
         unregister = operation.on_cancel(stop) if operation is not None else None
         try:
-            if operation is not None and operation.cancel_event.is_set():
-                return {
-                    "status": "operator_cancelled",
-                    "command_sent": False,
-                    "ok": False,
-                }
+            with dispatch_lock:
+                if operation is not None and operation.cancel_event.is_set():
+                    return {
+                        "status": "operator_cancelled",
+                        "command_sent": False,
+                        "ok": False,
+                    }
+                dispatched = True
             result = self.call(
                 name,
                 token=token,
@@ -100,6 +109,8 @@ class Arx5EnvClient:
                 "ok": False,
             }
         finally:
+            with dispatch_lock:
+                dispatched = False
             if unregister is not None:
                 unregister()
 
@@ -115,6 +126,7 @@ class Arx5EnvClient:
         self,
         result: dict,
         *,
+        pose_reached: Callable[[dict], bool] | None,
         gripper_mode: str | None,
         opening_before: float,
         gripper_limits: tuple[float, float],
@@ -127,18 +139,25 @@ class Arx5EnvClient:
             or result["command_sent"] is not True
         ):
             return result
-        current = self.observe()
+        try:
+            current = self.observe()
+        except (OSError, RpcError):
+            return result
         state = current["state"]
         if (
             current["control"] != result["control"]
             or state["observed_at_s"] <= feedback["observed_at_s"]
-            or np.max(np.abs(state["joint_velocities_rad_s"])) > 0.08
         ):
             return result
 
         open_rad, closed_rad = gripper_limits
 
-        def gripper_status(opening: float) -> str | None:
+        def settled_status(reading: dict) -> str | None:
+            if not np.max(np.abs(reading["joint_velocities_rad_s"])) <= 0.08:
+                return None
+            if pose_reached is not None:
+                return "completed_within_tolerance" if pose_reached(reading) else None
+            opening = reading["gripper_position_rad"]
             if gripper_mode == "open":
                 return (
                     "opened_after_stationary_recheck"
@@ -154,7 +173,7 @@ class Arx5EnvClient:
                 ):
                     return "stationary_contact"
                 return None
-            return "completed_after_stationary_recheck"
+            return None
 
         opening = state["gripper_position_rad"]
         if (
@@ -162,30 +181,34 @@ class Arx5EnvClient:
             and abs(opening - feedback["gripper_position_rad"]) > 0.15
         ):
             return result
-        status = gripper_status(opening)
+        status = settled_status(state)
         if status is None:
             return result
+        # Once the unlock RPC leaves, only a verified post-unlock read clears this latch.
+        self._uncertain = True
         try:
             rearmed = self.call("acknowledge_unsettled")
-        except (OSError, RpcError):
-            return result
-        verified = self.observe()
+            verified = self.observe()
+        except (OSError, RpcError, ValueError) as exc:
+            return {
+                **result,
+                "status": "execution_unknown",
+                "ok": False,
+                "error": str(exc),
+            }
         settled = verified["state"]
         if (
             verified["control"] != rearmed
             or not rearmed["ready"]
             or settled["observed_at_s"] <= state["observed_at_s"]
-            or np.max(np.abs(settled["joint_velocities_rad_s"])) > 0.08
+            or settled_status(settled) != status
             or (
                 gripper_mode is not None
-                and (
-                    gripper_status(settled["gripper_position_rad"]) != status
-                    or abs(settled["gripper_position_rad"] - opening) > 0.15
-                )
+                and abs(settled["gripper_position_rad"] - opening) > 0.15
             )
         ):
-            self._uncertain = True
-            return {**result, "status": "execution_unknown"}
+            return {**result, "status": "execution_unknown", "ok": False}
+        self._uncertain = False
         return {
             **result,
             "ok": True,
