@@ -155,6 +155,12 @@ def _run_spec(spec: ToolEvalSpec, argv: Sequence[str], *, prog: str) -> int:
         default=None,
         help="Destination path for the full evaluation report JSON.",
     )
+    parser.add_argument(
+        "--log-dir",
+        type=Path,
+        help="Directory to keep runtime logs and artifacts for this run. "
+        "Defaults to a temporary directory removed on exit.",
+    )
     if spec.add_run_args is not None:
         spec.add_run_args(parser)
 
@@ -178,6 +184,7 @@ def _run_spec(spec: ToolEvalSpec, argv: Sequence[str], *, prog: str) -> int:
             bundle,
             robot_spec=robot_spec,
             args=args,
+            log_dir=args.log_dir,
             output_path=args.output,
         )
     except (EvalInfrastructureError, ValueError) as exc:

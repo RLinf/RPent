@@ -163,6 +163,7 @@ def test_tool_eval_forwards_robot_and_tool_flags_and_handles_errors(
         encoding="utf-8",
     )
     report_path = tmp_path / "report.json"
+    log_dir = tmp_path / "logs" / "run-a"
 
     assert (
         tool_eval_cli.main(
@@ -172,6 +173,8 @@ def test_tool_eval_forwards_robot_and_tool_flags_and_handles_errors(
                 str(bundle),
                 "--output",
                 str(report_path),
+                "--log-dir",
+                str(log_dir),
                 "--robot-flag",
                 "custom",
             ]
@@ -179,6 +182,7 @@ def test_tool_eval_forwards_robot_and_tool_flags_and_handles_errors(
         == 0
     )
     assert json.loads(capsys.readouterr().out)["succeeded"] == 1
+    assert log_dir.is_dir()
     assert seen["robot_flag"] == "custom" and report_path.is_file()
 
     assert (

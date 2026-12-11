@@ -402,6 +402,64 @@ def test_run_tool_eval_offline_shared_unique_and_whitelist_isolation() -> None:
     assert seen_args[0]["no_am"] is True and "memory_profile" not in seen_args[0]
 
 
+def test_report_files_use_independent_temporary_workdirs(tmp_path):
+    episode_dirs = []
+
+    def init_runtime(_args, episode_dir, _sink, _components):
+        episode_dirs.append(episode_dir)
+        (episode_dir / "env_server.log").write_text("started")
+        return [], {"env": _FakeEnv("env", [])}
+
+    robot = _make_robot_spec(init_runtime=init_runtime)
+    spec = _make_spec(lambda case, _rt: CaseResult(case.case_id, True))
+    bundle = ReplayBundle("demo", "demo", {"ep1": {}}, (EvalCase("c1", {}, "ep1"),))
+    reports = tmp_path / "reports"
+    for name in ("a.json", "b.json"):
+        output = reports / name
+        run_tool_eval(
+            spec,
+            bundle,
+            robot_spec=robot,
+            args=argparse.Namespace(),
+            output_path=output,
+        )
+        assert json.loads(output.read_text())["succeeded"] == 1
+        assert not episode_dirs[-1].exists()
+
+    assert episode_dirs[0] != episode_dirs[1]
+    assert {p.name for p in reports.iterdir()} == {"a.json", "b.json"}
+
+
+@pytest.mark.parametrize("keep_logs", [False, True])
+def test_startup_failure_preserves_only_explicit_logs(tmp_path, monkeypatch, keep_logs):
+    monkeypatch.chdir(tmp_path)
+    artifacts = []
+
+    def fail_startup(_args, episode_dir, _sink, _components):
+        log = episode_dir / "env_server.log"
+        log.write_text("startup failed")
+        artifacts.append(log)
+        raise ConnectionError("startup failed")
+
+    with pytest.raises(EvalInfrastructureError, match="startup failed"):
+        run_tool_eval(
+            _make_spec(lambda *_: pytest.fail("evaluator ran after startup failure")),
+            ReplayBundle("demo", "demo", {"ep1": {}}, (EvalCase("c1", {}, "ep1"),)),
+            robot_spec=_make_robot_spec(init_runtime=fail_startup),
+            args=argparse.Namespace(),
+            log_dir=Path("logs/run-a") if keep_logs else None,
+            output_path=Path("reports/a.json"),
+        )
+
+    (log,) = artifacts
+    if keep_logs:
+        assert log.is_relative_to(tmp_path.resolve() / "logs/run-a")
+        assert log.read_text() == "startup failed"
+    else:
+        assert not log.parent.exists()
+    assert not Path("reports/a.json").exists()
+
+
 @pytest.mark.parametrize("failure_at", ["reset", "replay"])
 def test_case_preparation_failure_aborts_the_run(tmp_path, failure_at):
     error = ConnectionError("env disconnected")

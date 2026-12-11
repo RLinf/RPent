@@ -229,10 +229,7 @@ def run_tool_eval(
 
     temp_ctx: tempfile.TemporaryDirectory[str] | None = None
     if log_dir is not None:
-        resolved_log_dir = Path(log_dir)
-        resolved_log_dir.mkdir(parents=True, exist_ok=True)
-    elif output_path is not None:
-        resolved_log_dir = Path(output_path).parent
+        resolved_log_dir = Path(log_dir).resolve()
         resolved_log_dir.mkdir(parents=True, exist_ok=True)
     else:
         temp_ctx = tempfile.TemporaryDirectory(
