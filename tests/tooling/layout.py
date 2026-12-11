@@ -20,8 +20,9 @@ Rules enforced against the current tree:
   declares a valid ``component.toml``, and package groups carry ``__init__.py``.
 - Layer import direction is ``rpent`` ← ``components/sim`` ← ``components/models``
   ← ``robots``. Core ``rpent/`` never imports concrete robots, simulators, models,
-  or tools (except ``rpent/cli/flywheel.py`` and ``rpent/cli/tool_eval.py``). Tools depend only on ``rpent`` and
-  model clients. Sibling imports across robots require an explicit ``imports``
+  or tools, except that the flywheel CLI imports its own tool. The tool evaluation
+  CLI imports ``components.tools`` for discovery. Tools depend only on ``rpent``
+  and model clients. Sibling imports across robots require an explicit ``imports``
   declaration in ``component.toml``; sibling model/sim/tool imports are forbidden.
 - ``robots/<name>/__init__.py`` stays lazy so robot discovery works without
   optional robot dependencies; ``components/models/<name>/__init__.py`` avoids
@@ -49,7 +50,6 @@ GROUP_PACKAGES = (
     "components/tools",
 )
 COMPONENT_MODULE_KINDS = {"sim": "sim", "models": "model", "tools": "tool"}
-CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py", "rpent/cli/tool_eval.py"})
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
 
 ERROR = "error"
@@ -261,10 +261,18 @@ def check_imports(root: Path) -> list[Finding]:
                         Finding(path, line, "core must not import components.sim")
                     )
                 elif _under(module, "components.tools"):
-                    if relative not in CORE_TOOL_ENTRY_POINTS:
-                        findings.append(
-                            Finding(path, line, "core must not import components.tools")
-                        )
+                    if (
+                        relative == "rpent/cli/tool_eval.py"
+                        and module == "components.tools"
+                    ):
+                        continue
+                    if relative == "rpent/cli/flywheel.py" and _under(
+                        module, "components.tools.flywheel"
+                    ):
+                        continue
+                    findings.append(
+                        Finding(path, line, "core must not import components.tools")
+                    )
                 elif target is not None:
                     findings.append(
                         Finding(
