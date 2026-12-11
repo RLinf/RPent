@@ -11,6 +11,7 @@ from robots.robodojo.env_client import (
     ExecutionSyncError,
 )
 from robots.robodojo.primitives import RoboDojoPrimitives
+from robots.robodojo.robot_spec import replay_robodojo_actions
 
 
 def action():
@@ -19,6 +20,15 @@ def action():
 
 def feedback(events):
     return [e for e in events if e["kind"] == "action_feedback"]
+
+
+@pytest.mark.parametrize("prefix_length", [1, 2])
+def test_prefix_replay_stops_at_episode_limit(boundary, prefix_length):
+    boundary.native.step_lim = 1
+    actions = [{"format": "robodojo.action.joint", "data": action()}] * prefix_length
+    with pytest.raises(RuntimeError, match="episode ended"):
+        replay_robodojo_actions(boundary.env, actions)
+    assert len(boundary.applied) == 1
 
 
 def test_same_actions_with_and_without_observer_no_duplicate_frames(boundary):

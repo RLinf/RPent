@@ -207,12 +207,12 @@ def replay_robodojo_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None
     """Replay recorded ``robodojo.action.*`` entries via ``env.step``."""
     prefix = "robodojo.action."
     for item in actions:
-        if env.episode_ended:
-            break
         fmt = str(item.get("format") or "")
         if not fmt.startswith(prefix):
             raise ValueError(f"expected '{prefix}*', got {fmt!r}")
         env.step(item["data"])
+        if env.episode_ended:
+            raise RuntimeError("RoboDojo episode ended during prefix replay")
 
 
 def get_robot_spec() -> RobotSpec:

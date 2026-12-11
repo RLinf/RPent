@@ -97,6 +97,16 @@ class _Env:
         return result
 
 
+@pytest.mark.parametrize("prefix_length", [1, 65])
+def test_prefix_replay_rejects_terminal_episode(prefix_length):
+    env = _Env()
+    env.chunk_step = Mock(wraps=env.chunk_step)
+    actions = [{"format": "libero.action", "data": [0.0] * 7}] * prefix_length
+    with pytest.raises(RuntimeError, match="episode ended"):
+        robot_spec.replay_libero_actions(env, actions)
+    env.chunk_step.assert_called_once()
+
+
 class _Model:
     def predict(self, observation, *, options):
         assert observation["task_descriptions"] == "pick up the bowl"

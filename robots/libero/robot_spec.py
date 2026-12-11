@@ -181,10 +181,10 @@ def replay_libero_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
         vectors.append(np.asarray(item["data"], dtype=np.float32))
     batch_size = 64
     for start in range(0, len(vectors), batch_size):
-        if env.terminated or env.truncated:
-            break
         batch = np.stack(vectors[start : start + batch_size], axis=0)
         env.chunk_step(batch, return_all_frames=False)
+        if env.terminated or env.truncated:
+            raise RuntimeError("LIBERO episode ended during prefix replay")
 
 
 def get_robot_spec() -> RobotSpec:

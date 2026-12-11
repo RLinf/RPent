@@ -35,7 +35,7 @@ from components.tools.move_to.eval_spec import get_eval_spec
 from robots.robotwin import toolkit
 from robots.robotwin.env_client import RoboTwinEnvClient
 from robots.robotwin.primitives import RoboTwinPrimitives
-from robots.robotwin.robot_spec import env_runtime_contract
+from robots.robotwin.robot_spec import env_runtime_contract, replay_robotwin_actions
 from robots.robotwin.toolkit import _capture_robotwin_call
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.evaluation import EvalCase, EvalRuntime
@@ -769,6 +769,30 @@ def test_move_to_preserves_latest_inactive_arm_target(arm, offset, idle):
         np.testing.assert_allclose(action[offset : offset + 6], (index + 1) * 0.1)
         assert action[offset + 6] == pytest.approx(0.4)
         np.testing.assert_allclose(action[idle], index * 0.01)
+
+
+@pytest.mark.parametrize(
+    ("executed", "truncated", "expected_error"),
+    [
+        (1, False, "executed 1 of 2"),
+        (1, True, "episode ended"),
+        (2, True, "episode ended"),
+    ],
+)
+def test_prefix_replay_requires_a_complete_chunk_and_active_episode(
+    executed, truncated, expected_error
+):
+    env = Mock(spec=RoboTwinEnvClient, terminated=False, truncated=False)
+
+    def chunk_step(actions, *, action_type, return_all_frames):
+        env.truncated = truncated
+        return {}, [], [], [], {"executed_actions": executed}
+
+    env.chunk_step.side_effect = chunk_step
+    actions = [{"format": "robotwin.action.qpos", "data": [0.0] * 14}] * 2
+    with pytest.raises(RuntimeError, match=expected_error):
+        replay_robotwin_actions(env, actions)
+    env.chunk_step.assert_called_once()
 
 
 def test_replay_move_to_preserves_the_idle_arm_and_partial_receipt():

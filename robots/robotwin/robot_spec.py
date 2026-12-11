@@ -184,7 +184,7 @@ def replay_robotwin_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None
     prefix = "robotwin.action."
     batch_size = 64
     idx = 0
-    while idx < len(actions) and not (env.terminated or env.truncated):
+    while idx < len(actions):
         fmt = str(actions[idx].get("format") or "")
         if not fmt.startswith(prefix):
             raise ValueError(f"expected '{prefix}*', got {fmt!r}")
@@ -197,11 +197,18 @@ def replay_robotwin_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None
         ):
             batch.append(np.asarray(actions[idx]["data"], dtype=np.float64))
             idx += 1
-        env.chunk_step(
+        _, _, _, _, info = env.chunk_step(
             np.stack(batch, axis=0),
             action_type=action_type,
             return_all_frames=False,
         )
+        if env.terminated or env.truncated:
+            raise RuntimeError("RoboTwin episode ended during prefix replay")
+        executed = info["executed_actions"]
+        if executed != len(batch):
+            raise RuntimeError(
+                f"RoboTwin prefix replay executed {executed} of {len(batch)} actions in a batch"
+            )
 
 
 def get_robot_spec() -> RobotSpec:

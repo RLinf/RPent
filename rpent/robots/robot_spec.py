@@ -64,6 +64,7 @@ class RunConfig:
 class ReplaySpec:
     """Robot-level trajectory replay and scene-reconstruction specification."""
 
+    #: Restore the tool's starting state from the full prefix or raise.
     replay_actions: Callable[[Any, Sequence[dict[str, Any]]], None]
     scene_arg_keys: tuple[str, ...] = ()
     #: When True, ``env.reset()`` advances scene RNG instead of restoring the

@@ -21,6 +21,7 @@ import json
 import math
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -399,6 +400,42 @@ def test_run_tool_eval_offline_shared_unique_and_whitelist_isolation() -> None:
         "stop:sam3",
     ]
     assert seen_args[0]["no_am"] is True and "memory_profile" not in seen_args[0]
+
+
+@pytest.mark.parametrize("failure_at", ["reset", "replay"])
+def test_case_preparation_failure_aborts_the_run(tmp_path, failure_at):
+    error = ConnectionError("env disconnected")
+    env = Mock(spec=_FakeEnv)
+    if failure_at == "reset":
+        env.reset.side_effect = [None, error]
+    daemon = Mock(spec=_FakeDaemon)
+    robot = _make_robot_spec(
+        init_runtime=lambda *_: ([daemon], {"env": env}),
+        replay=ReplaySpec(replay_actions=Mock(side_effect=error)),
+    )
+    evaluate = Mock(return_value=CaseResult("c1", True))
+    cases = (
+        EvalCase("c1", {}, "ep1"),
+        EvalCase("c2", {}, "ep1", ({"format": "a", "data": [1]},)),
+        EvalCase("c3", {}, "ep1"),
+    )
+    output = tmp_path / "report.json"
+    with pytest.raises(EvalInfrastructureError, match="demo.*ep1.*c2") as exc:
+        run_tool_eval(
+            _make_spec(evaluate),
+            ReplayBundle("demo", "demo", {"ep1": {}}, cases),
+            robot_spec=robot,
+            args=argparse.Namespace(),
+            output_path=output,
+        )
+
+    assert exc.value.__cause__ is error
+    assert env.reset.call_count == 2
+    evaluate.assert_called_once()
+    assert evaluate.call_args.args[0].case_id == "c1"
+    env.close.assert_called_once_with()
+    daemon.stop.assert_called_once_with()
+    assert not output.exists()
 
 
 def test_run_tool_eval_respawn_borrowed_endpoint_and_failure_rollback() -> None:

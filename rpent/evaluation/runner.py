@@ -333,10 +333,16 @@ def run_tool_eval(
                 active_episode_id = case.episode_id
 
             if needs_env:
-                active_env.reset()
-                if case.prefix_actions:
-                    assert replay_spec is not None
-                    replay_spec.replay_actions(active_env, case.prefix_actions)
+                try:
+                    active_env.reset()
+                    if case.prefix_actions:
+                        assert replay_spec is not None
+                        replay_spec.replay_actions(active_env, case.prefix_actions)
+                except Exception as exc:
+                    raise EvalInfrastructureError(
+                        f"failed to prepare {robot_spec.name} episode {case.episode_id!r} "
+                        f"for case {case.case_id!r}: {exc}"
+                    ) from exc
 
             return EvalRuntime(
                 env=active_env,
