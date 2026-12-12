@@ -44,19 +44,25 @@ VLA_APPROACH = (
 )
 
 NAVIGATION = (
-    "For an eligible navigate_to assist, choose one clear stance change toward the current "
-    "bound target or turn to face it if the search stalls. Check the new view and reach before continuing VLA."
+    "Keep the base still while a hand is closing on an object or making contact. "
+    "Before a navigate_to assist, verify the object is supported and both hands are empty "
+    "and clear. State whether to turn or translate. face_target=true turns in place and "
+    "sweeps the hands with the base. face_target=false approaches a computed standoff. "
+    "The tool takes no approach-side argument. Check the hand-to-target gap after moving."
 )
 
 FINISH = (
-    "Report success only when the episode has ended with native success. Use failure or stuck if the task "
-    "cannot be completed, or error if execution is unconfirmed or a service fails."
+    "Continue while the episode is active. Use error if a service fails or execution is unconfirmed. "
+    "Once the episode ends, report success only for native success. Otherwise report failure or stuck."
 )
 
 MOTION = (
-    "For an eligible move_to assist, use gripper=0 for one short world-TCP correction "
-    "on a clear path with the free hand. By default, use VLA for gripper changes and contact. "
-    "Check executed steps and the actual effect. A reached waypoint confirms the TCP pose."
+    "For an eligible move_to assist, name the stalled gap or pose and the free hand's "
+    "short correction. Use fresh measurements for the world TCP pose and gripper=0. "
+    "Check the fingertip offset, wrist orientation and clearance before aiming near a part. "
+    "A reached waypoint confirms the TCP pose. Verify fingertip alignment in the wrist view. "
+    "After ik_failed or zero steps, observe and resume VLA. Retry only after a measured "
+    "change in pose or stance. Use VLA for gripper changes and contact."
 )
 
 CONTACT = (

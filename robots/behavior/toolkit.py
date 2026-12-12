@@ -79,12 +79,16 @@ class BehaviorToolkit(Toolkit):
                 status="error", summary="The last action could not be confirmed."
             )
         ended = self._env.terminated or self._env.truncated
-        if status != "success" or (ended and self.solved()):
+        if status == "error" or (ended and (status != "success" or self.solved())):
             return finish(status=status, summary=summary)
         return ToolResult(
             data={
                 "error": "finish refused",
-                "reason": "Success requires a completed episode with native task success.",
+                "reason": (
+                    "Success requires a completed episode with native task success."
+                    if ended
+                    else "The episode is active. Inspect the observation and continue."
+                ),
             }
         )
 

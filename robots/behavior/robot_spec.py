@@ -220,6 +220,11 @@ def _prepare_memory(args: Namespace, config: RunConfig) -> None:
     else:
         Path(config.prompt_vars["memory_dir"]).mkdir(parents=True, exist_ok=True)
 
+    notes = Path(config.prompt_vars["memory_dir"]).resolve() / "task-specific"
+    note = (notes / f"{config.task_desc['task']}.md").resolve()
+    if config.use_memory and note.parent == notes and note.is_file():
+        config.prompt_vars["task_memory"] = note.read_text(encoding="utf-8")
+
 
 def _spawn_env_server(
     args: Namespace, config_path: Path, output_dir: Path

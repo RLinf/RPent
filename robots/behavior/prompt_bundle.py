@@ -37,9 +37,15 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
             body="arms" if navigate else "robot"
         )
     if variables and variables.get("memory_dir"):
+        lookup = (
+            "The task-specific note is included in the task message. Use list_dir on "
+            "{{memory_dir}} and read_text_file only for additional notes. "
+            if variables.get("task_memory")
+            else "After observing the task, use list_dir on {{memory_dir}} and read_text_file for matching notes. "
+        )
         sections["TASK NOTES"] = (
-            "After observing the task, use list_dir on {{memory_dir}} and read_text_file for matching notes. "
-            "If none match, use the defaults. For a prescribed wrist rotation, use the measured TCP and gripper=0. "
+            lookup
+            + "If none match, use the defaults. For a prescribed wrist rotation, use the measured TCP and gripper=0. "
             "Use only enabled tools and verify the contact point and approach before a prescribed contact assist."
         )
     return sections
@@ -47,4 +53,7 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
 
 def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Supply the configured task and scene identity."""
-    return {"TASK": user_parts.TASK}
+    sections = {"TASK": user_parts.TASK}
+    if variables and variables.get("task_memory"):
+        sections["TASK REFERENCE"] = "<task_memory>\n{{task_memory}}\n</task_memory>"
+    return sections

@@ -338,11 +338,11 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     assert dashboard.emit.call_args.args[0].record.step_idx == 0
     previous = toolkit.state.latest_record()
     finish_args = {"status": "success", "summary": "Done."}
-    refused = toolkit.execute_tool("finish", finish_args)
-    assert refused.is_error and not refused.data.get("_finish")
-    for status in ("stuck", "failure", "error"):
-        stopped = toolkit.execute_tool("finish", {**finish_args, "status": status})
-        assert stopped.data["_finish"] and stopped.data["status"] == status
+    for status in ("success", "stuck", "failure"):
+        refused = toolkit.execute_tool("finish", {**finish_args, "status": status})
+        assert refused.is_error and not refused.data.get("_finish")
+    stopped = toolkit.execute_tool("finish", {**finish_args, "status": "error"})
+    assert stopped.data["_finish"] and stopped.data["status"] == "error"
     assert toolkit.state.latest_record() == previous
     view = toolkit.execute_tool("view_env_state", {})
     assert not view.is_error and view.data["step"] == 0 and len(view.images) == 3
@@ -448,6 +448,9 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
     )
     env.last_info["episode"]["success_once"][0] = False
     assert toolkit.execute_tool("finish", finish_args).is_error
+    for status in ("failure", "stuck"):
+        stopped = toolkit.execute_tool("finish", {**finish_args, "status": status})
+        assert stopped.data["_finish"] and stopped.data["status"] == status
     entered, resume = Event(), Event()
 
     def delayed_candidates(*args, **kwargs):
@@ -526,6 +529,30 @@ def test_prompt_exposes_available_tools_without_inlining_task_notes(
     assert ("navigate_to" in prompt) == navigate
     for name in ("first_task", "second_task"):
         assert f"Lesson for {name}" not in prompt
+
+
+def test_task_memory_snapshot_in_initial_user_prompt(tmp_path):
+    spec = get_robot_spec()
+    notes = tmp_path / "task-specific"
+    notes.mkdir()
+    content = "First line.\n  {{literal_placeholder}}\n"
+    (notes / "radio.md").write_text(content)
+    (notes / "other.md").write_text("Unrelated lesson")
+    for task in ("radio", "missing"):
+        config = RunConfig(
+            task,
+            tmp_path,
+            {"task": task, "instance": 301, "memory_dir": str(tmp_path)},
+            {"task": task},
+        )
+        spec.prepare_memory(Namespace(memory_repo=None), config)
+        if task == "radio":
+            (notes / "radio.md").write_text("Different next episode")
+        user = spec.prompts.render("user", variables=config.prompt_vars)
+        system = spec.prompts.render("system", variables=config.prompt_vars)
+        assert f"Complete {task} in BEHAVIOR instance 301." in user
+        assert user.count(content) == (1 if task == "radio" else 0)
+        assert content not in system and "Unrelated lesson" not in user
 
 
 @pytest.fixture
