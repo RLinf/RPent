@@ -36,7 +36,6 @@ def load_config(
     for dotted in (
         "native.robot_urdf",
         "native.orbbec_sdk",
-        "native.femto_bridge",
         "native.grasp_tcp_flange_xyz_m",
         "robot.ip",
         "robot.end_effector.connection",
@@ -74,7 +73,9 @@ def load_config(
     config["wrist_camera_type"] = devices["wrist_1"]["type"]
     if config["wrist_camera_type"] not in {"realsense", "xvisio_fisheye"}:
         raise ValueError("Native wrist camera must be realsense or xvisio_fisheye")
-    paths = ["robot_urdf", "orbbec_sdk", "femto_bridge"]
+    paths = ["robot_urdf", "orbbec_sdk"]
+    if "femto_bridge" in config:
+        paths.append("femto_bridge")
     if config["wrist_camera_type"] == "xvisio_fisheye":
         paths.append("xvisio_bridge")
     for key in paths:
@@ -121,8 +122,7 @@ class NativeFacade(FrankaEnvFacade):
 
     def get_live_frames(self) -> dict[str, Any]:
         """Fetch live camera images independently of the motion lock."""
-        obs = self._backend.get_observation()
-        return {k: obs[k] for k in ("main_images", "extra_view_images")}
+        return self._backend.cameras.live_frames()
 
 
 def main() -> None:

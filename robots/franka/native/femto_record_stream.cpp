@@ -79,29 +79,31 @@ void save_frame(const std::string &path, const std::shared_ptr<ob::Frame> &frame
 void save_snapshot(const std::string &prefix, const std::shared_ptr<ob::FrameSet> &frames,
                    const std::shared_ptr<ob::ColorFrame> &color, ob::Align &align,
                    const OBCameraIntrinsic &k, const OBCameraDistortion &d, uint64_t timestamp,
-                   const std::vector<unsigned char> &jpeg) {
-    const auto aligned_frame = align.process(frames);
-    if (!aligned_frame) throw std::runtime_error("SDK depth alignment returned no frame");
-    const auto depth = aligned_frame->as<ob::FrameSet>()->getDepthFrame();
-    if (!depth || depth->getWidth() != color->getWidth() ||
-        depth->getHeight() != color->getHeight())
-        throw std::runtime_error("Aligned depth dimensions do not match color");
+                   const std::vector<unsigned char> &jpeg, bool rgb_only = false) {
     std::ofstream image(prefix + ".jpg", std::ios::binary);
     image.write(reinterpret_cast<const char *>(jpeg.data()), jpeg.size());
     image.close();
     if (!image) throw std::runtime_error("Could not write Femto JPEG");
-    save_frame(prefix + "_sdk_d2c_u16.bin", depth);
     std::ofstream meta(prefix + "_native.json.tmp");
-    meta << std::setprecision(12) << "{\"color_intrinsics\":["
-         << k.fx << ',' << k.fy << ',' << k.cx << ',' << k.cy
-         << "],\"color_distortion\":[" << d.k1 << ',' << d.k2 << ','
-         << d.p1 << ',' << d.p2 << ',' << d.k3 << ',' << d.k4 << ','
-         << d.k5 << ',' << d.k6 << "],\"d2c_scale_mm\":"
-         << depth->getValueScale() << ",\"monotonic_ns\":" << timestamp << '}';
+    meta << std::setprecision(12) << "{\"monotonic_ns\":" << timestamp;
+    if (!rgb_only) {
+        const auto aligned_frame = align.process(frames);
+        if (!aligned_frame) throw std::runtime_error("SDK depth alignment returned no frame");
+        const auto depth = aligned_frame->as<ob::FrameSet>()->getDepthFrame();
+        if (!depth || depth->getWidth() != color->getWidth() ||
+            depth->getHeight() != color->getHeight())
+            throw std::runtime_error("Aligned depth dimensions do not match color");
+        save_frame(prefix + "_sdk_d2c_u16.bin", depth);
+        meta << ",\"color_intrinsics\":[" << k.fx << ',' << k.fy << ',' << k.cx << ',' << k.cy
+             << "],\"color_distortion\":[" << d.k1 << ',' << d.k2 << ','
+             << d.p1 << ',' << d.p2 << ',' << d.k3 << ',' << d.k4 << ','
+             << d.k5 << ',' << d.k6 << "],\"d2c_scale_mm\":" << depth->getValueScale();
+    }
+    meta << '}';
     meta.close();
     if (!meta || std::rename((prefix + "_native.json.tmp").c_str(),
                              (prefix + "_native.json").c_str()))
-        throw std::runtime_error("Could not publish RGB-D snapshot");
+        throw std::runtime_error("Could not publish Femto snapshot");
 }
 
 int main(int argc, char **argv) {
@@ -206,12 +208,15 @@ int main(int argc, char **argv) {
                 std::ifstream pending(request);
                 std::string token;
                 if (!(pending >> token)) continue;
+                std::string format;
+                pending >> format;
                 pending.close();
                 if (token.find_first_not_of("0123456789") != std::string::npos)
                     throw std::runtime_error("Invalid snapshot token");
                 if (timestamp < std::stoull(token)) continue;
                 std::remove(request.c_str());
-                save_snapshot(folder + "/" + token + "/femto", frames, color, align, k, d, timestamp, jpeg);
+                save_snapshot(folder + "/" + token + "/femto", frames, color, align,
+                              k, d, timestamp, jpeg, format == "rgb");
             } else {
                 save_snapshot(folder + "/femto", frames, color, align, k, d, timestamp, jpeg);
                 break;

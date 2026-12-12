@@ -15,34 +15,32 @@ Prepare the Scene
 
 #. Follow the :ref:`native FR3 setup <franka-native-lento>` and :ref:`hardware safety checks <franka-hardware-safety>`. Confirm the calibrated camera view, workspace limits and gripper state. The recording used an inverted Femto (``native.femto_rotation_deg`` set to ``180``) and a RealSense wrist camera.
 #. In the global view, put an empty plate in the middle and the corn on its right. Leave both sides of the corn clear for the fingers. The red pepper on the left is optional and should stay in place.
-#. Provide an OpenAI-compatible vision model and a Molmo grounder that supports ``grounder.ground`` in surface mode. The recording used ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged`` for both planning and observation, and Molmo2-8B for grounding.
+#. The recording used ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged`` for both planning and observation, and Molmo2-8B for grounding.
 
 Run the Task
 ------------
 
-In the activated Franka environment, replace the config path, served model ID, API key and endpoints with your deployment values. The example keeps the original Chinese instruction. The planner uses the ``openai-chat:`` prefix and the observer takes the plain model ID.
+If the planner runs on the robot host, use the :ref:`local launch command <franka-lento-rlark>`. If it runs on the GPU server, complete the :ref:`connection checks <franka-lento-check>` and run the following there.
 
 .. code-block:: bash
 
-   CONFIG="$HOME/franka-native.yaml"
-   MODEL="Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged"
-   API_URL="http://127.0.0.1:42693/v1"
-   GROUNDER_URL="http://127.0.0.1:42820"
-   export OPENAI_API_KEY="<your-api-key>"
-   RUN_DIR="$(mktemp -d "$HOME/franka-corn.XXXXXXXX")" && \
-   rpent --robot franka --franka-native --robot-config "$CONFIG" \
+   rpent --robot franka --robot-config "$HOME/franka-native.yaml" \
+     --env-endpoint http://127.0.0.1:9700 \
      --planner stateless --policy-mode code --stateless-backend api \
-     --model "openai-chat:$MODEL" --base-url "$API_URL" \
-     --grounder-url "$GROUNDER_URL" --no-am --franka-record-femto \
-     --async-observer --observer-model "$MODEL" --observer-base-url "$API_URL" \
-     --observer-mid-act --observer-mid-act-poll-interval-s 0.5 \
-     --observer-mid-act-min-steps 1 --observer-mid-act-confirm-count 2 \
-     --output-dir "$RUN_DIR" \
-     --franka-task '在桌面找到玉米，全程保持夹爪初始朝向。夹稳后竖直抬离桌面，放进红色盘子。放稳后松开夹爪，向上退开，结束任务。'
+     --ruainfer-url http://127.0.0.1:8080 --no-am \
+     --franka-task "在桌面找到玉米，全程保持夹爪初始朝向。夹稳后竖直抬离桌面，放进红色盘子。放稳后松开夹爪，向上退开，结束任务。"
+
+To reproduce the recorded run with asynchronous observation, append these flags to the task command. See :ref:`observer settings <franka-lento-observer>` for details.
+
+.. code-block:: text
+
+     --async-observer \
+     --observer-mid-act-poll-interval-s 0.5 \
+     --observer-mid-act-min-steps 1
 
 Verify the Placement
 --------------------
 
-Review ``demo_raw.mkv`` in ``$RUN_DIR``. The corn must clear the table, stay in the gripper during transfer and rest on the plate after the fingers open and withdraw. Check that the plate and pepper stayed in place.
+For video, pass ``--franka-record-femto`` when starting the hardware service. When the planner runs on the robot host, the video goes in the local run directory. With a separate hardware service, press Ctrl+C on the robot host and review ``$HW_DIR/demo_raw.mkv``. The corn must clear the table, stay in the gripper during transfer and rest on the plate after the fingers open and withdraw. Check that the plate and pepper stayed in place.
 
-Compare the action receipts in ``states.json`` with the video. In the recorded run, step 3 closed the gripper, step 4 lifted the corn, step 7 opened the gripper and step 8 withdrew it. The planner reported ``success`` after five turns in ``stateless/report.json``. The observer polled 19 times without interrupting a motion. Use the video to confirm the physical outcome even when the planner reports success.
+On the planner host, compare the action receipts in ``logs/<timestamp>_franka_custom/states.json`` with the video. In the recorded run, step 3 closed the gripper, step 4 lifted the corn, step 7 opened the gripper and step 8 withdrew it. The planner reported ``success`` after five turns in ``stateless/report.json``. The observer polled 19 times without interrupting a motion.

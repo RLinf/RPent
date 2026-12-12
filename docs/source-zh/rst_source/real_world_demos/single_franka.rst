@@ -15,34 +15,32 @@
 
 #. 按 :ref:`FR3 原生后端部署指南 <franka-native-lento>` 完成配置和 :ref:`硬件安全检查 <franka-hardware-safety>`，核对相机标定、工作空间边界和夹爪状态。录像使用倒装 Femto（``native.femto_rotation_deg`` 设为 ``180``）和 RealSense 腕部相机。
 #. 以全局画面为准，把空盘放在中间，玉米放在盘子右侧，两侧留出夹指空间。左侧红椒是可选的干扰物，应留在原位。
-#. 准备兼容 OpenAI 接口的视觉模型，以及支持 ``grounder.ground`` 表面选点的 Molmo 服务。录像中规划器和观察器均使用 ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged``，定位使用 Molmo2-8B。
+#. 录像中规划器和观察器均使用 ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged``，定位使用 Molmo2-8B。
 
 运行任务
 --------
 
-激活 Franka 环境后，将配置路径、服务端模型名、密钥和地址换成现场值。下方保留了实测时的任务原文。规划器的模型名带 ``openai-chat:`` 前缀，观察器直接使用服务端模型名。
+规划器在机器人主机上时，使用 :ref:`本机启动命令 <franka-lento-rlark>`。规划器在 GPU 服务器上时，完成 :ref:`双机检查 <franka-lento-check>` 后，在 GPU 服务器执行以下命令。
 
 .. code-block:: bash
 
-   CONFIG="$HOME/franka-native.yaml"
-   MODEL="Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged"
-   API_URL="http://127.0.0.1:42693/v1"
-   GROUNDER_URL="http://127.0.0.1:42820"
-   export OPENAI_API_KEY="<your-api-key>"
-   RUN_DIR="$(mktemp -d "$HOME/franka-corn.XXXXXXXX")" && \
-   rpent --robot franka --franka-native --robot-config "$CONFIG" \
+   rpent --robot franka --robot-config "$HOME/franka-native.yaml" \
+     --env-endpoint http://127.0.0.1:9700 \
      --planner stateless --policy-mode code --stateless-backend api \
-     --model "openai-chat:$MODEL" --base-url "$API_URL" \
-     --grounder-url "$GROUNDER_URL" --no-am --franka-record-femto \
-     --async-observer --observer-model "$MODEL" --observer-base-url "$API_URL" \
-     --observer-mid-act --observer-mid-act-poll-interval-s 0.5 \
-     --observer-mid-act-min-steps 1 --observer-mid-act-confirm-count 2 \
-     --output-dir "$RUN_DIR" \
-     --franka-task '在桌面找到玉米，全程保持夹爪初始朝向。夹稳后竖直抬离桌面，放进红色盘子。放稳后松开夹爪，向上退开，结束任务。'
+     --ruainfer-url http://127.0.0.1:8080 --no-am \
+     --franka-task "在桌面找到玉米，全程保持夹爪初始朝向。夹稳后竖直抬离桌面，放进红色盘子。放稳后松开夹爪，向上退开，结束任务。"
+
+复现录像中的异步观察时，在任务命令末尾追加以下参数。选项含义见 :ref:`异步观察与动作中断 <franka-lento-observer>`。
+
+.. code-block:: text
+
+     --async-observer \
+     --observer-mid-act-poll-interval-s 0.5 \
+     --observer-mid-act-min-steps 1
 
 核对放置结果
 ------------
 
-打开 ``$RUN_DIR`` 下的 ``demo_raw.mkv``。确认玉米已经离开桌面，搬运途中没有滑落，夹爪张开并退离后玉米仍稳放在盘中。检查盘子和红椒是否留在原位。
+需要录像时，在启动硬件服务时添加 ``--franka-record-femto``。规划器在机器人主机上时，录像保存在本机任务目录中。使用独立硬件服务时，在机器人主机按 Ctrl+C 结束硬件服务后打开 ``$HW_DIR/demo_raw.mkv``。确认玉米已经离开桌面，搬运途中没有滑落，夹爪张开并退离后玉米仍稳放在盘中。检查盘子和红椒是否留在原位。
 
-可对照录像查看 ``states.json`` 中的动作回执。示例中第 3 步闭爪，第 4 步抬起玉米，第 7 步松爪，第 8 步退开。规划器在第 5 轮报告 ``success``，结果见 ``stateless/report.json``。观察器共轮询 19 次，未中断运动。即使规划器报告成功，也要用录像确认实际结果。
+在规划器主机的 ``logs/<时间戳>_franka_custom/`` 下对照录像查看 ``states.json`` 中的动作回执。示例中第 3 步闭爪，第 4 步抬起玉米，第 7 步松爪，第 8 步退开。规划器在第 5 轮报告 ``success``，结果见 ``stateless/report.json``。观察器共轮询 19 次，未中断运动。

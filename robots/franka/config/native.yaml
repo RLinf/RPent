@@ -1,0 +1,34 @@
+# Copy to ~/franka-native.yaml and fill in the installation-specific values.
+robot:
+  ip: null
+  backend: franky
+  end_effector:
+    type: robotiq
+    connection: null  # /dev/serial/by-id/...
+
+cameras:
+  devices:
+    wrist_1:
+      type: realsense
+      serial: null  # Quote numeric serial numbers.
+      main: true
+    third_person:
+      type: femto
+      serial: null
+
+workspace:
+  # [x, y, z, roll, pitch, yaw] in meters and radians, in the base frame.
+  ee_pose_limit_min: null
+  ee_pose_limit_max: null
+
+perception:
+  calibration:
+    external: ~/.ros/easy_handeye/fr3_external_apriltag_eye_on_base.yaml
+    wrist: ~/.ros/easy_handeye/fr3_wrist_apriltag_ee_eye_on_hand.yaml
+
+native:
+  robot_urdf: null
+  orbbec_sdk: /opt/OrbbecSDK
+  # femto_bridge: /path/to/prebuilt/femto_record_stream
+  femto_rotation_deg: 0  # 180 for an upside-down camera.
+  grasp_tcp_flange_xyz_m: null  # Measured pad center [x, y, z] in the flange frame.

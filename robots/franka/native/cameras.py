@@ -14,6 +14,7 @@
 
 """Acquire registered RGB-D from a continuously streaming Femto and wrist D435."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -31,6 +32,39 @@ import numpy as np
 from rpent.utils.logging import get_logger
 
 
+def femto_bridge(sdk: Path) -> Path:
+    """Build the bridge once per source and SDK revision on the camera host."""
+    source = Path(__file__).with_name("femto_record_stream.cpp")
+    library = (sdk / "lib/libOrbbecSDK.so").resolve(strict=True)
+    digest = hashlib.sha256(source.read_bytes())
+    digest.update(f"{sdk}:{library}:{library.stat().st_mtime_ns}".encode())
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    folder = cache / "rpent" / "franka"
+    target = folder / f"femto-{digest.hexdigest()[:20]}"
+    if target.is_file() and os.access(target, os.X_OK):
+        return target
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder) as build:
+        binary = Path(build) / "femto"
+        subprocess.run(
+            [
+                "g++",
+                "-std=c++17",
+                str(source),
+                f"-I{sdk / 'include'}",
+                f"-L{sdk / 'lib'}",
+                "-lOrbbecSDK",
+                "-ljpeg",
+                "-pthread",
+                "-o",
+                str(binary),
+            ],
+            check=True,
+        )
+        binary.replace(target)
+    return target
+
+
 class NativeCameras:
     """Capture registered global RGB-D and the configured wrist view."""
 
@@ -43,6 +77,7 @@ class NativeCameras:
             stack.enter_context(tempfile.TemporaryDirectory(prefix="rpent-femto-"))
         )
         sdk = Path(config["orbbec_sdk"]).expanduser().resolve()
+        bridge = config.get("femto_bridge") or femto_bridge(sdk)
         env = os.environ.copy()
         env["LD_LIBRARY_PATH"] = os.pathsep.join(
             filter(None, (str(sdk / "lib"), env.get("LD_LIBRARY_PATH")))
@@ -78,7 +113,7 @@ class NativeCameras:
             output = encoder.stdin
         self.stream = subprocess.Popen(
             [
-                str(Path(config["femto_bridge"]).expanduser().resolve()),
+                str(bridge),
                 str(sdk / "lib/extensions"),
                 config["camera_serial"],
                 str(self.folder),
@@ -158,35 +193,43 @@ class NativeCameras:
             self.stream.kill()
             self.stream.wait()
 
-    def _femto(self):
+    def _femto(self, *, rgb_only: bool):
         stamp = str(time.monotonic_ns())
         folder = self.folder / stamp
         folder.mkdir()
         request = self.folder / "request.tmp"
-        request.write_text(stamp)
+        request.write_text(f"{stamp} rgb" if rgb_only else stamp)
         request.replace(self.folder / "snapshot.request")
         metadata = folder / "femto_native.json"
         deadline = time.monotonic() + 30
         while not metadata.is_file():
             if self.stream.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError("Femto failed to publish a matched RGB-D frame")
+                raise RuntimeError("Femto failed to publish a camera frame")
             time.sleep(0.01)
         meta = json.loads(metadata.read_text())
         image = cv2.cvtColor(cv2.imread(str(folder / "femto.jpg")), cv2.COLOR_BGR2RGB)
-        depth = np.fromfile(folder / "femto_sdk_d2c_u16.bin", "<u2").reshape(
-            image.shape[:2]
-        )
+        depth = None
+        if not rgb_only:
+            raw = np.fromfile(folder / "femto_sdk_d2c_u16.bin", "<u2")
+            depth = raw.reshape(image.shape[:2]).astype(np.float32)
+            depth *= meta["d2c_scale_mm"] / 1000
         for path in folder.iterdir():
             path.unlink()
         folder.rmdir()
-        return image, depth.astype(np.float32) * (meta["d2c_scale_mm"] / 1000), meta
+        return image, depth, meta
+
+    @staticmethod
+    def _indices(rgb, size=512):
+        height, width = rgb.shape[:2]
+        rows = ((np.arange(size) + 0.5) * height / size).astype(int)
+        cols = ((np.arange(size) + 0.5) * width / size).astype(int)
+        return np.ix_(rows, cols)
 
     @staticmethod
     def _sample(rgb, depth, intrinsics, distortion):
         height, width = depth.shape
         size = 512
-        rows = ((np.arange(size) + 0.5) * height / size).astype(int)
-        cols = ((np.arange(size) + 0.5) * width / size).astype(int)
+        indices = NativeCameras._indices(rgb, size)
         fx, fy, cx, cy = intrinsics
         meta = {
             "native_intrinsic_K": [[fx, 0, cx], [0, fy, cy], [0, 0, 1]],
@@ -198,21 +241,39 @@ class NativeCameras:
             "native_size": [width, height],
             "distortion": list(distortion),
         }
-        return rgb[np.ix_(rows, cols)], depth[np.ix_(rows, cols)], meta
+        return rgb[indices], depth[indices], meta
+
+    def live_frames(self) -> dict[str, Any]:
+        """Read observer RGB from the open pipelines without replacing projection metadata."""
+        with self.lock:
+            rgb, _, _ = self._femto(rgb_only=True)
+            if self.fisheye is not None:
+                wrist = self._fisheye_rgb()
+            else:
+                color = self.wrist.wait_for_frames(5000).get_color_frame()
+                if not color:
+                    raise RuntimeError("Missing RealSense wrist color frame")
+                raw = np.asanyarray(color.get_data())
+                wrist = raw[self._indices(raw)]
+            return {
+                "main_images": wrist,
+                "extra_view_images": rgb[self._indices(rgb)][None],
+            }
+
+    def _fisheye_rgb(self):
+        return cv2.resize(
+            self.fisheye.capture(), (512, 512), interpolation=cv2.INTER_NEAREST_EXACT
+        )
 
     def capture(self) -> dict[str, Any]:
         """Capture the next camera observation."""
         with self.lock:
-            rgb, depth, meta = self._femto()
+            rgb, depth, meta = self._femto(rgb_only=False)
             external, ed, em = self._sample(
                 rgb, depth, meta["color_intrinsics"], meta["color_distortion"]
             )
             if self.fisheye is not None:
-                wrist = cv2.resize(
-                    self.fisheye.capture(),
-                    (512, 512),
-                    interpolation=cv2.INTER_NEAREST_EXACT,
-                )
+                wrist = self._fisheye_rgb()
                 wd, wm = None, {"image_only": True}
             else:
                 frames = self.align.process(self.wrist.wait_for_frames(5000))

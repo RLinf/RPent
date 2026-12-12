@@ -64,7 +64,7 @@ def backend():
     )
     arm.move_ee_motion = lambda matrix, duration: raw
     cam = SimpleNamespace(
-        capture=lambda: {"main_images": [1], "extra_view_images": [2]}
+        live_frames=lambda: {"main_images": [1], "extra_view_images": [2]}
     )
     return NativeBackend(
         arm,
@@ -428,3 +428,157 @@ def test_femto_bridge_rotation(tmp_path, monkeypatch, rotation, record):
     monkeypatch.setattr("robots.franka.native.cameras.subprocess.Popen", spawn)
     with pytest.raises(OSError, match="mock bridge"), ExitStack() as stack:
         NativeCameras(config, stack, tmp_path / "video.mkv" if record else None)
+
+
+@pytest.mark.parametrize("record", [False, True])
+def test_observer_and_planner_share_one_femto_stream(tmp_path, monkeypatch, record):
+    from contextlib import ExitStack
+    from unittest.mock import Mock
+
+    import cv2
+
+    from robots.franka.native.cameras import NativeCameras
+
+    config = {
+        "femto_bridge": tmp_path / "bridge",
+        "orbbec_sdk": tmp_path,
+        "camera_serial": "test",
+        "femto_rotation_deg": 0,
+        "wrist_camera_type": "xvisio_fisheye",
+    }
+    stream = Mock()
+    encoder = Mock()
+    encoder.wait.return_value = 0
+    processes = []
+
+    def spawn(cmd, **kwargs):
+        processes.append(cmd[0])
+        return encoder if cmd[0] == "ffmpeg" else stream
+
+    wrist = Mock()
+    wrist.capture.return_value = np.zeros((8, 8, 3), np.uint8)
+    monkeypatch.setattr("robots.franka.native.cameras.subprocess.Popen", spawn)
+    monkeypatch.setattr(
+        "robots.franka.native.fisheye.FisheyeCamera", lambda config: wrist
+    )
+    requests = []
+
+    def publish():
+        path = cameras.folder / "snapshot.request"
+        token, *fields = path.read_text().split()
+        path.unlink()
+        requests.append(fields)
+        folder = cameras.folder / token
+        frame = np.full((8, 8, 3), len(requests) * 10, np.uint8)
+        assert cv2.imwrite(str(folder / "femto.jpg"), frame)
+        meta = {}
+        if not fields:
+            np.full((8, 8), 500, "<u2").tofile(folder / "femto_sdk_d2c_u16.bin")
+            meta = {
+                "color_intrinsics": [1, 1, 4, 4],
+                "color_distortion": [],
+                "d2c_scale_mm": 1,
+            }
+        (folder / "femto_native.json").write_text(json.dumps(meta))
+        return None
+
+    stream.poll.side_effect = publish
+    with ExitStack() as stack:
+        cameras = NativeCameras(
+            config, stack, tmp_path / "demo.mkv" if record else None
+        )
+        env = backend()
+        env.cameras = cameras
+        facade = NativeFacade(env)
+        first = env.get_observation()
+        assert first["extra_view_depths"][0, 0, 0] == pytest.approx(0.5)
+        metadata = cameras.meta
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            frames = list(pool.map(lambda _: facade.get_live_frames(), range(3)))
+        assert cameras.meta is metadata
+        assert sorted(int(f["extra_view_images"][0, 0, 0, 0]) for f in frames) == [
+            20,
+            30,
+            40,
+        ]
+        assert env.get_observation()["extra_view_images"][0, 0, 0, 0] == 50
+        assert requests == [[], ["rgb"], ["rgb"], ["rgb"], []]
+        assert processes == (["ffmpeg"] if record else []) + [str(tmp_path / "bridge")]
+        stream.terminate.assert_not_called()
+    stream.terminate.assert_called_once()
+
+
+def test_femto_build_cache(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from robots.franka.native import cameras
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    lib = tmp_path / "lib/libOrbbecSDK.so"
+    lib.parent.mkdir()
+    lib.touch()
+    builds = []
+
+    def compile_bridge(cmd, *, check):
+        assert check
+        builds.append(cmd)
+        binary = Path(cmd[-1])
+        binary.touch(mode=0o755)
+
+    monkeypatch.setattr(cameras.subprocess, "run", compile_bridge)
+    bridge = cameras.femto_bridge(tmp_path)
+    assert bridge.is_file() and cameras.femto_bridge(tmp_path) == bridge
+    assert len(builds) == 1
+    bridge.unlink()
+    assert cameras.femto_bridge(tmp_path).is_file()
+    assert len(builds) == 2
+
+
+def test_native_template_without_prebuilt_bridge(tmp_path):
+    from pathlib import Path
+
+    import yaml
+
+    from robots.franka.native.server import load_config
+
+    cfg = yaml.safe_load(Path("robots/franka/config/native.yaml").read_text())
+    cfg["native"].update(robot_urdf="fr3.urdf", grasp_tcp_flange_xyz_m=[0, 0, 0.15])
+    cfg["robot"]["ip"] = "test"
+    cfg["robot"]["end_effector"]["connection"] = "test"
+    for device in cfg["cameras"]["devices"].values():
+        device["serial"] = "123"
+    cfg["workspace"].update(ee_pose_limit_min=[0] * 6, ee_pose_limit_max=[1] * 6)
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(cfg))
+    config, _ = load_config(path, None, None)
+    assert "femto_bridge" not in config
+    assert config["femto_rotation_deg"] == 0
+
+
+def test_camera_check_reads_both_rpc_paths_without_reset(monkeypatch, capsys):
+    import sys
+    from unittest.mock import Mock, call
+
+    from robots.franka.native import check_cameras
+
+    rgb = np.zeros((512, 512, 3), dtype=np.uint8)
+    frames = {"main_images": rgb, "extra_view_images": rgb[None]}
+    client = Mock()
+    client.call.side_effect = [
+        dict(frames, extra_view_depths=np.ones((1, 512, 512))),
+        frames,
+    ]
+    monkeypatch.setattr(check_cameras, "make_rpc_client", lambda _: client)
+    monkeypatch.setattr(
+        sys, "argv", ["check_cameras", "--env-endpoint", "http://localhost:9700"]
+    )
+    check_cameras.main()
+    assert client.call.call_args_list == [
+        call("env.get_observation", timeout_s=30),
+        call("env.get_live_frames", timeout_s=10),
+    ]
+    assert capsys.readouterr().out.count("[OK]") == 2
+    with pytest.raises(RuntimeError, match="depth"):
+        check_cameras.check_frames(
+            "planner", dict(frames, extra_view_depths=np.zeros((1, 512, 512)))
+        )
