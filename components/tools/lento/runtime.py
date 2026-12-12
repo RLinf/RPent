@@ -40,28 +40,53 @@ def inference_config_from_args(args: argparse.Namespace) -> InferenceConfig:
     return cfg if isinstance(cfg, InferenceConfig) else InferenceConfig.from_args(args)
 
 
+def connect_role_client(
+    dashboard_events: DashboardEventSink,
+    component: str,
+    role_client: Any,
+    *,
+    expected_role: str,
+    required_capability: str,
+) -> None:
+    """Verify a role service is ready and advertises ``required_capability``."""
+    dashboard_events.emit(RuntimeStatusEvent(component, "starting"))
+    try:
+        role_client.wait_for_ready(timeout_s=30.0)
+        info = role_client.describe()
+        if not isinstance(info, Mapping) or not info or set(info) == {"raw"}:
+            raise RuntimeError(
+                f"{component}: invalid {expected_role}.describe: {info!r}"
+            )
+        role, caps = info.get("role"), info.get("capabilities")
+        if role is not None and str(role) != expected_role:
+            raise RuntimeError(
+                f"{component}: reported role {role!r}, expected {expected_role!r}"
+            )
+        if role is None and caps is None:
+            raise RuntimeError(f"{component}: missing role and capabilities: {info!r}")
+        expected = {required_capability, f"{expected_role}.{required_capability}"}
+        ok_caps = isinstance(caps, (list, tuple, set, frozenset)) and bool(
+            expected & {str(c) for c in caps}
+        )
+        if caps is not None and not ok_caps:
+            raise RuntimeError(
+                f"{component}: invalid or incomplete capabilities {caps!r}"
+            )
+    except Exception as exc:
+        dashboard_events.emit(RuntimeStatusEvent(component, "failed", error=exc))
+        raise RuntimeError(f"[{component}] wait / role connect failed: {exc}") from exc
+    dashboard_events.emit(RuntimeStatusEvent(component, "ready"))
+
+
 def connect_grounder(dashboard_events: DashboardEventSink, grounder: Any) -> None:
     """Verify the grounder role service is ready and advertises ``ground``."""
-    dashboard_events.emit(RuntimeStatusEvent("molmo", "starting"))
-    try:
-        grounder.wait_for_ready(timeout_s=30.0)
-        info = grounder.describe()
-        if not isinstance(info, Mapping) or not info or set(info) == {"raw"}:
-            raise RuntimeError(f"molmo: invalid grounder.describe: {info!r}")
-        role, caps = info.get("role"), info.get("capabilities")
-        if role is not None and str(role) != "grounder":
-            raise RuntimeError(f"molmo: reported role {role!r}, expected 'grounder'")
-        if role is None and caps is None:
-            raise RuntimeError(f"molmo: missing role and capabilities: {info!r}")
-        valid_caps = isinstance(caps, (list, tuple, set, frozenset)) and bool(
-            {"ground", "grounder.ground"} & {str(c) for c in caps}
-        )
-        if caps is not None and not valid_caps:
-            raise RuntimeError(f"molmo: invalid or incomplete capabilities {caps!r}")
-    except Exception as exc:
-        dashboard_events.emit(RuntimeStatusEvent("molmo", "failed", error=exc))
-        raise RuntimeError(f"[molmo] wait / role connect failed: {exc}") from exc
-    dashboard_events.emit(RuntimeStatusEvent("molmo", "ready"))
+    connect_role_client(
+        dashboard_events,
+        "molmo",
+        grounder,
+        expected_role="grounder",
+        required_capability="ground",
+    )
 
 
 def evaluate_stop_eligibility(
