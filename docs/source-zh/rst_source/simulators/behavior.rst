@@ -72,8 +72,10 @@ RPent 使用 RLinf 发布的 Pi0.5 权重控制 R1Pro，在基于 Isaac Sim 5.1 
      - 说明
    * - 观测
      - 头部和双腕 RGB 图像、Pi0.5 使用的 61 维机器人状态，以及供规划器查询的场景状态。
-   * - 动作
-     - ``vla_act`` 预测并执行一段 23 维全身动作。安装 cuRobo 后，``move_to`` 可控制工具中心点（TCP）在世界坐标系中的位姿和夹爪开合。使用 ``--enable-navigate-to`` 可启用底盘导航。
+   * - 动作工具
+     - * ``vla_act`` 使用 Pi0.5 根据当前观测和指令预测并执行一段 23 维全身动作。
+       * ``move_to`` 通过 cuRobo 逆运动学将指定手臂的工具中心点（TCP）移到世界坐标系中的目标位姿，到位后按指令打开、闭合或保持夹爪。
+       * ``navigate_to`` 控制底盘靠近目标物体，或原地转向该物体。
    * - 奖励与成功判定
      - 只有仿真环境给出的原生 ``success: true`` 才表示任务达成。规划器调用 ``finish`` 结束规划。
    * - 任务指令
@@ -163,6 +165,7 @@ RPent 将相机图像和 ``states.json`` 保存在 ``--output-dir`` 下。查看
 
 * 如需切换任务，复制 ``$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml``，在副本中把 ``env.eval.omni_config.task.activity_name`` 改为目标任务（如 ``picking_up_trash``）。用 ``--env-config`` 指定副本路径，用 ``--instance-id`` 选取该任务的公开实例。切换场景时还需设置 ``env.eval.omni_config.scene.scene_model``。
 * 在 Dashboard 中运行收音机实例 303 时，先将 RLinf 默认评测配置复制为 ``DIR/turning_on_radio.yaml``，使用 ``--dashboard --env-config-dir DIR`` 启动 RPent，再在 Dashboard 中输入 ``/rpent-task radio 303``。详见 :doc:`Dashboard 指南 <../guides/dashboard>`\ 。
+* 在启动命令中加入 ``--enable-navigate-to`` 即可启用 ``navigate_to``。
 * ``--max-turns 768`` 限制规划器的工具调用次数。默认配置中 ``max_episode_steps`` 为 ``null``，RLinf 启动时根据所选任务的 2026 年元数据计算仿真步数上限。通用参数见 :doc:`../guides/cli`\ 。
 * Pi0.5 权重使用 2025 年训练演示的归一化统计，因此评测 2026 年实例时，``--pi05-norm-stats-path`` 也指向 ``2025-challenge-demos``。
 * 评测 301 至 310 时，逐次更换 ``--instance-id``，并为每个实例指定独立的 ``--output-dir``。
