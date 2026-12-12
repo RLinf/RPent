@@ -45,10 +45,16 @@ def env_runtime_contract(
     task_config: str,
     seed: int,
     max_episode_steps: int = 10000,
+    native_planner_backend: str = "curobo",
 ) -> dict[str, object]:
     """Return the identity required from a RoboTwin EnvServer."""
     return {
         "runtime": "rlinf_robotwin_env",
+        **(
+            {"native_planner_backend": native_planner_backend}
+            if native_planner_backend != "curobo"
+            else {}
+        ),
         "task_name": task_name,
         "task_config": task_config,
         "seed": int(seed),

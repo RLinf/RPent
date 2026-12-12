@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import uuid
 from copy import deepcopy
 from typing import Any, Literal
 
@@ -24,9 +25,20 @@ import torch
 from rlinf.envs.sim.robotwin.robotwin_env import RoboTwinEnv
 
 from components.sim.robotwin.contracts import RoboTwinActionType
+from components.sim.robotwin.lento.motion_sensors import (
+    calibrated_frame,
+    robot_model_state,
+)
+from components.sim.robotwin.lento.task_status import read_native_task_status
 from rpent.components.env.action_spec import box_action_spec
 
 __all__ = ["RoboTwinAgentEnv"]
+
+_CAMERA_KEYS = {
+    "head": "head_camera",
+    "left_wrist": "left_camera",
+    "right_wrist": "right_camera",
+}
 
 
 def _camera_depth(camera: Any) -> np.ndarray:
@@ -261,10 +273,47 @@ class RoboTwinAgentEnv(RoboTwinEnv):
         observation, info = super().reset(env_idx=env_idx, env_seeds=env_seeds)
         sub_env = self._sub_env(0)
         with sub_env.lock:
+            self._episode_id = "sim_" + uuid.uuid4().hex
             self._initialize_native_evaluator_state(sub_env.task)
             info["robot_state"] = self._robot_state(sub_env)
             info["episode_status"] = self._episode_status(sub_env)
         return observation, info
+
+    def sensor_snapshot(self, cameras: list[str]) -> dict[str, Any]:
+        """Capture registered RGB-D frames and both arms at one physics boundary."""
+        if not cameras or len(set(cameras)) != len(cameras):
+            raise ValueError("expected nonempty unique cameras")
+        sub = self._sub_env(0)
+        with sub.lock:
+            observation = sub.task.get_obs()["observation"]
+            frames = []
+            for name in cameras:
+                camera = self._get_camera(sub, name)
+                rgb = observation[_CAMERA_KEYS[name]]["rgb"]
+                frames.append(
+                    {
+                        "camera": name,
+                        **calibrated_frame(rgb, _camera_depth(camera), camera),
+                    }
+                )
+            return {
+                "episode_id": self._episode_id,
+                "observation_id": "sensor_" + uuid.uuid4().hex,
+                "cameras": frames,
+                "robot": {"model": robot_model_state(sub.task, self._episode_id)},
+            }
+
+    def robot_model_state(self) -> dict[str, Any]:
+        """Read a single measured start state for native path planning."""
+        sub = self._sub_env(0)
+        with sub.lock:
+            return robot_model_state(sub.task, self._episode_id)
+
+    def task_status(self) -> dict[str, Any]:
+        """Evaluate the current scene under the same lock used for actions."""
+        sub = self._sub_env(0)
+        with sub.lock:
+            return read_native_task_status(sub.task, self._episode_id)
 
     def _get_camera(self, sub_env: Any, camera_name: str) -> Any:
         """Resolve a native camera; the caller must hold ``sub_env.lock``."""
@@ -295,13 +344,8 @@ class RoboTwinAgentEnv(RoboTwinEnv):
         sub_env = self._sub_env(env_id)
         with sub_env.lock:
             native_observation = sub_env.task.get_obs()["observation"]
-            camera_keys = {
-                "head": "head_camera",
-                "left_wrist": "left_camera",
-                "right_wrist": "right_camera",
-            }
             camera = self._get_camera(sub_env, camera_name)
-            rgb = native_observation[camera_keys[camera_name]]["rgb"]
+            rgb = native_observation[_CAMERA_KEYS[camera_name]]["rgb"]
             if not depth:
                 return rgb
             return rgb, _camera_depth(camera)

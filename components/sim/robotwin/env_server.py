@@ -146,6 +146,21 @@ class RoboTwinEnvFacade(BaseEnvFacade):
     def _register_rpc(self) -> None:
         super()._register_rpc()
         self._rpc["env.plan_arm_path"] = self.plan_arm_path
+        self._rpc["env.sensor_snapshot"] = self.sensor_snapshot
+        self._rpc["env.robot_model_state"] = self.robot_model_state
+        self._rpc["env.task_status"] = self.task_status
+
+    def sensor_snapshot(self, cameras: list[str]) -> dict[str, Any]:
+        """Return a synchronized RGB-D and robot observation."""
+        return self._env.sensor_snapshot(cameras)
+
+    def robot_model_state(self) -> dict[str, Any]:
+        """Return measured arm and gripper state."""
+        return self._env.robot_model_state()
+
+    def task_status(self) -> dict[str, Any]:
+        """Return the native task verdict at the current physics boundary."""
+        return self._env.task_status()
 
     def get_action_spec(self) -> dict[str, Any]:
         """Delegate the native action layouts to the active runtime."""
@@ -267,6 +282,7 @@ def build_env_cfg(
     seed: int,
     assets_path: str,
     max_episode_steps: int = 10000,
+    native_planner_backend: str = "curobo",
 ) -> Any:
     """Build a single-env RLinf config from packaged RoboTwin resources."""
     native_task_config = OmegaConf.create(load_task_config(task_config))
@@ -276,7 +292,7 @@ def build_env_cfg(
     native_task_config.step_lim = step_limit
     native_task_config.ckpt_setting = "hybrid_lingbot"
     native_task_config.policy_name = "hybrid_lingbot"
-    native_task_config.planner_backend = "curobo"
+    native_task_config.planner_backend = native_planner_backend
     native_task_config.eval_video_log = False
     native_task_config.render_freq = 0
 
@@ -315,6 +331,7 @@ def make_env(
     seed: int,
     assets_path: str,
     max_episode_steps: int = 10000,
+    native_planner_backend: str = "curobo",
 ) -> RoboTwinAgentEnv:
     """Construct the only simulator owner used by an RPent run."""
     # Temporary workaround for the pinned RoboTwin place_fan reward-construction
@@ -335,6 +352,7 @@ def make_env(
         seed=seed,
         assets_path=str(resolved_assets_path),
         max_episode_steps=max_episode_steps,
+        native_planner_backend=native_planner_backend,
     )
     return RoboTwinAgentEnv(
         cfg=cfg,
@@ -367,15 +385,23 @@ def main() -> None:
         help="Episode action budget for the RPent RoboTwin agent runtime.",
     )
     parser.add_argument("--assets-path", required=True)
+    parser.add_argument(
+        "--native-planner-backend", choices=("curobo", "mplib"), default="curobo"
+    )
+    parser.add_argument("--render-device", help="SAPIEN render GPU, e.g. cuda:0")
     parser.add_argument("--parent-watch", action="store_true")
     args = parser.parse_args()
 
+    from components.sim.robotwin.render_device import configure_render_device
+
+    configure_render_device(args.render_device)
     env = make_env(
         args.task_name,
         args.task_config,
         args.seed,
         args.assets_path,
         args.max_episode_steps,
+        native_planner_backend=args.native_planner_backend,
     )
     from components.sim.robotwin.contracts import env_runtime_contract
 
@@ -386,6 +412,7 @@ def main() -> None:
             task_config=args.task_config,
             seed=args.seed,
             max_episode_steps=args.max_episode_steps,
+            native_planner_backend=args.native_planner_backend,
         ),
     )
     facade.serve(
