@@ -37,9 +37,8 @@ RoboTwin C2R with Opus-4.7.
    :align: center
    :width: 100%
 
-   Overview of the Harness VLA framework, benchmark results, primitive
-   composition, and dual-Franka real-world adaptations. Detailed scores and
-   model configurations are listed under Results below.
+   Overview of the Harness VLA framework. Updated scores and model
+   configurations are listed under Results below.
 
 Framework
 ---------
@@ -79,23 +78,18 @@ combines these memories with live observations to dynamically rebind targets
 and spatial parameters, allowing validated strategies to adapt to changes in
 target bindings and spatial layouts.
 
-For tasks with a fixed subgoal order, Flash Mode organizes validated execution
-workflows into object-anchored task cards (Flash plans), updating relative
-waypoints from visual localization at deployment time and replaying the
-sequence without online planning.
-
 Results
 -------
 
 Harness VLA is evaluated across standard and perturbed tabletop manipulation,
 household-kitchen long-horizon tasks, and clean-to-randomized bimanual
-manipulation. Representative paper results are summarized below; ongoing model
+manipulation. Representative paper results are summarized below; current model
 comparisons and updated reproduction results are in the
 :doc:`Leaderboard <../leaderboard/performance>`.
 
 .. list-table:: Representative Harness VLA results
    :header-rows: 1
-   :widths: 20 28 52
+   :widths: 24 34 42
 
    * - Benchmark
      - Evaluation setting
@@ -105,80 +99,51 @@ comparisons and updated reproduction results are in the
      - Harness VLA / Opus-4.7: **96.0%**; π\ :sub:`RLinf`: 95.3%
    * - LIBERO-PRO
      - Perturbed tabletop manipulation
-     - Harness VLA / GPT-6 Astra: **92.63%**; Opus-4.7: **82.4%**; GPT-5.5: **72.1%**; π\ :sub:`RLinf`: 50.0%
+     - Harness VLA / GPT-6 Astra: **92.63%**; Opus-4.7: **82.4%**; π\ :sub:`RLinf`: 50.0%
    * - RoboCasa365
      - Household-kitchen manipulation
-     - Harness VLA / GPT-6 Astra: **59.20%**; GPT-5.5: **57.2%**; Opus-4.7: **48.8%**; RLDX-1: 30.0%
+     - Harness VLA / GPT-6 Astra: **59.20%**; GPT-5.5: **57.2%**; RLDX-1: 30.0%
    * - RoboTwin C2R
      - Clean-to-randomized bimanual manipulation
-     - Harness VLA / Opus-4.7: **58.4%**; GPT-5.5: **58.0%**; LingBot-VLA: 50.4%
+     - Harness VLA / Opus-4.7: **58.4%**; LingBot-VLA: 50.4%
 
 Harness VLA / Opus-4.7 reaches 96.0% success on standard LIBERO, comparable to
-the 95.3% of π\ :sub:`RLinf`. On LIBERO-PRO, Opus-4.7 reaches 82.4% and GPT-6
-Astra (low reasoning) reaches 92.63% (741/800), outperforming π\ :sub:`RLinf`
-at 50.0%; Cap-X and RATS report only six suites, and their available suite
-scores are shown separately in the Leaderboard's full results table. Replaying
-task cards in Flash Mode without online planning reaches 72.63% (581/800) on
-LIBERO-PRO. On RoboCasa365 (250 rollouts across five held-out seeds per task),
-Harness VLA raises overall success from 30.0% with RLDX-1 to 57.2% with GPT-5.5
-and 59.20% (148/250) with GPT-6 Astra, including 42.50% on Composite-Unseen. On
-RoboTwin C2R, Harness VLA / Opus-4.7 reaches 58.4%, outperforming LingBot-VLA
-at 50.4%. These gains come from three complementary mechanisms: semantic
-re-grounding by the planner, sparse and targeted VLA retries after re-staging,
-and Analytic Primitives that isolate non-contact execution.
+the 95.3% of π\ :sub:`RLinf`, and 82.4% on LIBERO-PRO (**92.63%** with GPT-6
+Astra), outperforming π\ :sub:`RLinf` at 50.0%. Cap-X and RATS report only six
+suites; their available suite scores are shown separately in the Leaderboard's
+full results table. On RoboCasa365, Harness VLA raises the task-weighted overall
+success rate from 30.0% with RLDX-1 to 57.2% with GPT-5.5 and **59.20%** with
+GPT-6 Astra. On RoboTwin C2R, Harness VLA / Opus-4.7
+reaches 58.4%, outperforming LingBot-VLA at 50.4%. These gains come from three
+complementary mechanisms: semantic re-grounding by the planner, sparse and
+targeted VLA retries after restaging, and Analytic Primitives that isolate
+non-contact execution.
 
 Real-World Deployment
 ---------------------
 
-Harness VLA is also evaluated on dual-Franka hardware using base and wrist
-cameras for policy observations, a calibrated RealSense D455 for 3D
-localization, and Codex (GPT-5.5) to orchestrate a frozen π\ :sub:`0.5`
-desk-clearing policy trained on a fixed grasp–handoff–basket-placement routine.
-Across three online adaptation tasks (three trials per method per task),
-running the frozen VLA directly repeats its learned basket-placement routine in
-all nine trials, whereas Harness VLA adapts destination, placement order, and
-visual sorting rules and recovers from missed grasps using the same frozen
-contact skills.
-
-.. list-table:: Dual-Franka online adaptation results
-   :header-rows: 1
-   :widths: 24 42 34
-
-   * - Task
-     - Evaluation setting
-     - Successful trials
-   * - Target redirection
-     - Place bowls into a cardboard box
-     - Harness VLA: **3/3**; Frozen VLA: 0/3
-   * - Ordered placement
-     - Transfer the green plate before the blue plate
-     - Harness VLA: **2/3**; Frozen VLA: 0/3
-   * - Visual sorting
-     - Route marked dirty bowls to the basket and clean bowls to the box
-     - Harness VLA: **2/3**; Frozen VLA: 0/3
+On dual-Franka robots with a frozen π\ :sub:`0.5` desk-clearing policy, running
+the VLA directly repeats its learned grasp–handoff–basket-placement routine
+(0/3 across all three adaptation tasks), whereas online Harness VLA redirects
+bowls to a box (**3/3**), transfers plates in a specified order (**2/3**),
+sorts bowls by a visible dirty marker (**2/3**), and recovers from missed
+grasps.
 
 .. figure:: ../../../_static/harnessvla/dual_franka_online.png
-   :alt: Dual-Franka comparison between direct frozen VLA execution and online Harness VLA adaptation
+   :alt: Dual-Franka online adaptation results
    :align: center
    :width: 100%
 
-   Online adaptation on dual-Franka robots. Direct frozen-VLA execution repeats
-   grasp–handoff–basket placement (top row), while Harness VLA redirects bowls
-   to a box, transfers the green plate before the blue plate, sorts bowls by a
-   visible dirty marker, and inspects and retries a missed grasp.
-
-In Flash Mode, replaying task cards without online planning composes the same
-frozen contact skills into bimanual procedures for pouring steel beads into a
-receiving bowl and wiping a held plate with a sponge before stowing it.
+   Online adaptation on dual-Franka robots compared with direct frozen-VLA
+   execution (top row).
 
 .. figure:: ../../../_static/harnessvla/dual_franka_flash.png
-   :alt: Dual-Franka comparison between direct frozen VLA execution and Flash Mode task-card replay
+   :alt: Dual-Franka Flash Mode composition results
    :align: center
    :width: 100%
 
-   Flash Mode composition on dual-Franka robots. Direct frozen-VLA execution
-   repeats grasp–handoff–bin placement (top row), while Flash Mode replays task
-   cards to pour steel beads and wipe a held plate before stowing it.
+   Flash Mode task-card replay on dual-Franka robots for pouring steel beads
+   and wiping a held plate without online planning.
 
 Quick Start
 -----------
@@ -192,8 +157,6 @@ reproduction runs.
 * **RoboCasa:** :doc:`Tutorial <../simulators/robocasa>` — task-specific + global memory evaluation on ``main``
 * **RoboTwin:** :doc:`Tutorial <../simulators/robotwin>` —
   `reproduce/robotwin <https://github.com/RLinf/RPent/tree/reproduce/robotwin>`_
-* **Flash Mode:** :doc:`Tutorial <../guides/flash>` — task-card (Flash plan) generation and replay
-* **Dual-Arm Franka:** :doc:`Tutorial <../real_world_robots/dual_franka>` — real-robot deployment and :doc:`demos <../real_world_demos/franka>`
 
 The HF ``reproduce/memory`` branch preserves its historical layout. The LIBERO
 and RoboTwin branches above retain their own resource-loading code; these

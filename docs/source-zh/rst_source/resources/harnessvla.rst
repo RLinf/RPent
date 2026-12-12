@@ -13,14 +13,14 @@ Memory-Guided Agents*
 
 Harness VLA 将问题的重点从“如何训练更大的 VLA”转向“应该如何组织和调用已有的 VLA”。它把冻结的 VLA 封装为可重试的接触密集型 Action Primitive，并由 Agentic Planner 将其与一组规模较小且固定的 Analytic Primitives 组合。Planner 负责重新理解当前任务、为 VLA 创造合适的局部接管条件、检查实际执行结果，并在失败后重新组织后续操作；整个过程中，VLA 权重始终保持冻结。
 
-Harness VLA 是 RPent 的首篇论文。在部署阶段不更新 VLA、也不扩展 Action Primitive library 的条件下，它使用 Opus-4.7 在 LIBERO-PRO 上取得 **82.4%**\ （使用 GPT-6 Astra 达 **92.63%**），使用 GPT-5.5 在 RoboCasa365 上取得 **57.2%**\ （使用 GPT-6 Astra 达 **59.20%**），使用 Opus-4.7 在 RoboTwin C2R 上取得 **58.4%** 的成功率。
+Harness VLA 是 RPent 的首篇论文。在部署阶段不更新 VLA、也不扩展 Action Primitive library 的条件下，它使用 Opus-4.7 在 LIBERO-PRO 上取得 **82.4%**\ （GPT-6 Astra 为 **92.63%**），使用 GPT-5.5 在 RoboCasa365 上取得 **57.2%**\ （GPT-6 Astra 为 **59.20%**），使用 Opus-4.7 在 RoboTwin C2R 上取得 **58.4%** 的成功率。
 
 .. figure:: ../../../_static/harnessvla/scheme.png
    :alt: Harness VLA 框架概览
    :align: center
    :width: 100%
 
-   Harness VLA 框架概览，展示系统结构、基准成绩、Action Primitive 组合流程及双臂 Franka 真机适应效果。详细成绩与模型配置见下方“实验结果”。
+   Harness VLA 框架概览。更新后的成绩与模型配置见下方“实验结果”。
 
 框架
 ----
@@ -36,16 +36,14 @@ Harness VLA 将 Agentic Planner、Action Primitives 与两类记忆组织在同�
 
 在探索阶段，Agentic Planner 从一个 seed 任务实例出发，探索 Analytic Primitives 与 VLA 的合理分工，并将有效的执行策略和恢复经验沉淀到 Task-Specific Memory 与 Global Memory 中。部署时，Agentic Planner 将这些记忆与实时观测结合，动态重新绑定目标与空间参数，使经过验证的策略能够适应目标绑定和空间布局的变化。
 
-对于子目标顺序固定的任务，Flash Mode 还可将经过验证的执行流程整理为锚定目标物体的任务卡（Flash 计划），在部署时结合视觉定位更新相对路点并按序重放，无需在线规划。
-
 实验结果
 --------
 
-Harness VLA 的评估覆盖标准和扰动后的桌面操作、家庭厨房长时序任务，以及 RoboTwin C2R 双臂操作。代表性论文结果如下；最新模型对比与复现结果见 :doc:`排行榜 <../leaderboard/performance>`。
+Harness VLA 的评估覆盖标准和扰动后的桌面操作、家庭厨房长时序任务，以及 RoboTwin C2R 双臂操作。代表性论文结果如下；当前模型对比与更新的复现结果见 :doc:`排行榜 <../leaderboard/performance>`。
 
 .. list-table:: Harness VLA 代表性实验结果
    :header-rows: 1
-   :widths: 20 28 52
+   :widths: 24 34 42
 
    * - 基准
      - 评估设置
@@ -55,53 +53,34 @@ Harness VLA 的评估覆盖标准和扰动后的桌面操作、家庭厨房长�
      - Harness VLA / Opus-4.7：**96.0%**；π\ :sub:`RLinf`：95.3%
    * - LIBERO-PRO
      - 扰动后的桌面操作
-     - Harness VLA / GPT-6 Astra：**92.63%**；Opus-4.7：**82.4%**；GPT-5.5：**72.1%**；π\ :sub:`RLinf`：50.0%
+     - Harness VLA / GPT-6 Astra：**92.63%**；Opus-4.7：**82.4%**；π\ :sub:`RLinf`：50.0%
    * - RoboCasa365
      - 家庭厨房操作
-     - Harness VLA / GPT-6 Astra：**59.20%**；GPT-5.5：**57.2%**；Opus-4.7：**48.8%**；RLDX-1：30.0%
+     - Harness VLA / GPT-6 Astra：**59.20%**；GPT-5.5：**57.2%**；RLDX-1：30.0%
    * - RoboTwin C2R
      - 双臂操作（Clean to Random）
-     - Harness VLA / Opus-4.7：**58.4%**；GPT-5.5：**58.0%**；LingBot-VLA：50.4%
+     - Harness VLA / Opus-4.7：**58.4%**；LingBot-VLA：50.4%
 
-Harness VLA / Opus-4.7 在标准 LIBERO 上取得 96.0% 的成功率，与 π\ :sub:`RLinf` 的 95.3% 相当。在 LIBERO-PRO 上，Opus-4.7 达到 82.4%，GPT-6 Astra（low 推理强度）达到 92.63%（741/800），超过 π\ :sub:`RLinf` 的 50.0%；Cap-X 和 RATS 仅报告六项评测，其有效分项成绩在排行榜的完整结果表中单独列出。使用 Flash Mode 直接重放任务卡（无需在线规划）在 LIBERO-PRO 上取得 72.63%（581/800）的成功率。在 RoboCasa365（每项任务 5 个留出 seed，共 250 回合）上，Harness VLA 将总体成功率从 RLDX-1 的 30.0% 提升至 57.2%（GPT-5.5）和 59.20%（GPT-6 Astra，其中 Composite-Unseen 达 42.50%）。在 RoboTwin C2R 上，Harness VLA / Opus-4.7 达到 58.4%，超过 LingBot-VLA 的 50.4%。这些提升来自三种相互配合的机制：Planner 完成语义重新定位，在重新预置位后对 VLA 做稀疏且有针对性的重试，以及使用 Analytic Primitives 隔离非接触执行。
+Harness VLA / Opus-4.7 在标准 LIBERO 上取得 96.0% 的成功率，与 π\ :sub:`RLinf` 的 95.3% 相当；在 LIBERO-PRO 上达到 82.4%（GPT-6 Astra 为 **92.63%**），超过 π\ :sub:`RLinf` 的 50.0%。Cap-X 和 RATS 仅报告六项评测，其有效分项成绩在排行榜的完整结果表中单独列出。在 RoboCasa365 上，Harness VLA 将任务加权总体成功率从 RLDX-1 的 30.0% 提升至 GPT-5.5 的 57.2% 和 GPT-6 Astra 的 **59.20%**。在 RoboTwin C2R 上，Harness VLA / Opus-4.7 达到 58.4%，超过 LingBot-VLA 的 50.4%。这些提升来自三种相互配合的机制：Planner 完成语义重新定位，在重新预置位后对 VLA 做稀疏且有针对性的重试，以及使用 Analytic Primitives 隔离非接触执行。
 
 真机实验
 --------
 
-Harness VLA 还在双臂 Franka 真机平台上完成了验证：底座与腕部相机提供策略观测，标定后的 RealSense D455 提供三维定位，Planner（Codex / GPT-5.5）调度一个在固定“抓取—交接—放入金属篮”流程上训练的冻结 π\ :sub:`0.5` 桌面清理策略。在三项在线适应任务（每项每种方法各 3 次试验）中，直接运行冻结 VLA 在全部 9 次试验中均重复原有的放篮流程；使用同一套冻结接触技能，Harness VLA 能够按新要求调整放置目标、执行顺序与视觉分拣规则，并在漏抓后重新检测并再次抓取。
-
-.. list-table:: 双臂 Franka 在线适应实验结果
-   :header-rows: 1
-   :widths: 24 42 34
-
-   * - 任务
-     - 评估设置
-     - 成功次数
-   * - 目标重定向
-     - 将碗改放入纸箱
-     - Harness VLA：**3/3**；冻结 VLA：0/3
-   * - 按序放置
-     - 先转移绿盘、再转移蓝盘
-     - Harness VLA：**2/3**；冻结 VLA：0/3
-   * - 视觉分拣
-     - 按脏污标记将脏碗放入金属篮、干净碗放入纸箱
-     - Harness VLA：**2/3**；冻结 VLA：0/3
+在双臂 Franka 真机平台上，系统复用同一个冻结 π\ :sub:`0.5` 桌面清理策略：直接运行冻结 VLA 在三项在线适应任务中均仅重复原有的“抓取—交接—放入金属篮”流程（均为 0/3），而在线 Harness VLA 完成了碗具目标重定向（**3/3**）、绿盘先于蓝盘的按序放置（**2/3**）、按脏污标记视觉分拣（**2/3**）以及漏抓检测重试。
 
 .. figure:: ../../../_static/harnessvla/dual_franka_online.png
-   :alt: 双臂 Franka 真机上直接运行冻结 VLA 与在线 Harness VLA 的对比
+   :alt: 双臂 Franka 在线适应实验结果
    :align: center
    :width: 100%
 
-   双臂 Franka 在线适应结果。直接运行冻结 VLA 仅重复“抓取—交接—放入金属篮”流程（首行）；Harness VLA 可根据任务目标将碗改放入纸箱、按绿盘先于蓝盘的顺序放置、按可见脏污标记分拣，并在漏抓后重新检测和重试。
-
-在 Flash Mode 下，系统无需在线规划，直接重放任务卡即可组合同一批冻结接触技能，完成倾倒钢珠、持盘擦拭和收纳等双臂操作任务。
+   双臂 Franka 在线适应结果（首行为直接运行冻结 VLA 的原有流程）。
 
 .. figure:: ../../../_static/harnessvla/dual_franka_flash.png
-   :alt: 双臂 Franka 真机上直接运行冻结 VLA 与 Flash Mode 重放任务卡的对比
+   :alt: 双臂 Franka Flash Mode 组合执行结果
    :align: center
    :width: 100%
 
-   双臂 Franka Flash Mode 组合执行结果。直接运行冻结 VLA 仅重复“抓取—交接—放入收纳箱”流程（首行）；Flash Mode 重放任务卡即可完成倾倒钢珠、持盘擦拭和收纳。
+   双臂 Franka 在 Flash Mode 下无需在线规划，重放任务卡完成倾倒钢珠与持盘擦拭收纳。
 
 快速开始
 --------
@@ -111,8 +90,6 @@ Harness VLA 还在双臂 Franka 真机平台上完成了验证：底座与腕部
 * **LIBERO：** :doc:`教程 <../simulators/libero>` — `reproduce/libero <https://github.com/RLinf/RPent/tree/reproduce/libero>`_
 * **RoboCasa：** :doc:`教程 <../simulators/robocasa>` — ``main`` 上的 task-specific + global memory 评测流程
 * **RoboTwin：** :doc:`教程 <../simulators/robotwin>` — `reproduce/robotwin <https://github.com/RLinf/RPent/tree/reproduce/robotwin>`_
-* **Flash Mode：** :doc:`教程 <../guides/flash>` — 任务卡（Flash 计划）生成与重放
-* **Dual-Arm Franka：** :doc:`教程 <../real_world_robots/dual_franka>` — 双臂真机部署与 :doc:`真机演示 <../real_world_demos/franka>`
 
 HF ``reproduce/memory`` 分支保留历史目录布局。上面的 LIBERO、RoboTwin 分支各自保留原有资源加载代码；这些链接不代表已经针对该 HF 归档重新完成运行验证。
 
