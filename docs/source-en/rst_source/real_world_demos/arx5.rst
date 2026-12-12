@@ -53,21 +53,40 @@ Follow the :doc:`ARX5 setup guide <../real_world_robots/arx5>` to :ref:`calibrat
         -L 127.0.0.1:55283:127.0.0.1:55283 \
         -L 127.0.0.1:59295:127.0.0.1:59295 "$ROBOT_HOST"
 
-Check the Inference Services
-----------------------------
+Connect to Qwen and Molmo on RUAInfer
+-------------------------------------
 
-Use a Qwen vision model that supports OpenAI Chat Completions with tool calls and a Molmo Role RPC service that supports ``grounder.ground`` in surface mode. In ``station.yaml``, set ``molmo_endpoint`` to the address reachable from the planner. The template uses ``http://127.0.0.1:33683``.
+This example uses RUAInfer on a remote A800 to serve a Qwen vision model fine-tuned for Lento and a Molmo grounder. Qwen must support tool calls through the OpenAI-compatible Chat Completions API. RPent uses ``--planner-url`` and ``--planner-model`` to select the Qwen service and adds the ``openai-chat:`` protocol prefix automatically. No OpenAI account or key is required. Molmo must support ``grounder.ground`` in surface mode.
 
-Install and check the :ref:`PyRUA sandbox <pyrua-sandbox>`. Replace the example URL (including the scheme) and model ID with your Qwen settings. Uncomment the key setting if Qwen requires authentication. Set ``--grounder-url`` to the ``molmo_endpoint`` in ``station.yaml``. If a model service listens on another host’s loopback interface, forward its port to the planner host before running this check.
+.. dropdown:: Forward the Cloud Inference Ports over SSH
+
+   Open a separate terminal on the planner host. Replace the SSH user and GPU host, adjust the ports to your deployment and leave the connection open. This example forwards Qwen from remote port ``26793`` to local port ``26793`` and Molmo from remote port ``28320`` to local port ``33683`` to match ``molmo_endpoint`` in ``station.yaml``.
+
+   .. code-block:: bash
+
+      ssh -N -o ExitOnForwardFailure=yes -p 2222 \
+        -L 127.0.0.1:26793:127.0.0.1:26793 \
+        -L 127.0.0.1:33683:127.0.0.1:28320 "<user>@<gpu-host>"
+
+Install and check the :ref:`PyRUA sandbox <pyrua-sandbox>`. Back in the planner terminal, clear any existing OpenAI key for this shell and list the remote model IDs. Use ``EMPTY`` only for a service without authentication. Otherwise, use the key issued for your deployment. If you connect directly, use the remote service URLs and update ``molmo_endpoint`` in ``station.yaml`` to match.
 
 .. code-block:: bash
 
-   export BASE_URL="http://<qwen-host>:<port>/v1"
-   export MODEL_ID="<qwen-model-id>"
-   # export OPENAI_API_KEY="<api-key>"
-   rpent check-inference --roles planner grounder --planner-url "$BASE_URL" \
-     --planner-model "$MODEL_ID" --planner-api-key "${OPENAI_API_KEY:-}" \
-     --grounder-url http://127.0.0.1:33683
+   unset OPENAI_API_KEY
+   export RUAINFER_API_KEY=EMPTY
+   export QWEN_URL=http://127.0.0.1:26793/v1
+   export MOLMO_URL=http://127.0.0.1:33683
+   curl -fsS -H "Authorization: Bearer $RUAINFER_API_KEY" "$QWEN_URL/models" \
+     | python -m json.tool
+
+Find the Qwen model fine-tuned for Lento in the ``data`` list. Replace ``<qwen-model-id>`` with its exact ``id`` and use this terminal for all planner commands.
+
+.. code-block:: bash
+
+   export QWEN_MODEL_ID="<qwen-model-id>"
+   rpent check-inference --roles planner grounder --planner-url "$QWEN_URL" \
+     --planner-model "$QWEN_MODEL_ID" --planner-api-key "$RUAINFER_API_KEY" \
+     --grounder-url "$MOLMO_URL"
 
 An ``[OK]`` for each role confirms endpoint health. The grounding check and lift below exercise the models.
 
@@ -104,8 +123,8 @@ The lift and pick commands both use ``--no-async-observer`` to run synchronously
    rpent --robot arx5 --arx-config station.yaml --planner stateless \
      --stateless-backend api --stateless-tool-choice python \
      --no-async-observer \
-     --model "openai-chat:$MODEL_ID" --base-url "$BASE_URL" \
-     --planner-api-key "${OPENAI_API_KEY:-}" \
+     --planner-url "$QWEN_URL" --planner-model "$QWEN_MODEL_ID" \
+     --planner-api-key "$RUAINFER_API_KEY" \
      --task-language 'Record both TCP positions. Use move_delta once on the right arm with dxyz=[0,0,0.03] in table coordinates and fixed orientation. End the cell. Next turn, report final minus initial right TCP Z and check that the left TCP stayed still. Finish without another move.' \
      --output-dir runs/arx5-lift
 
@@ -144,8 +163,8 @@ Run the command below to move the right arm. Choose a new output directory for e
    rpent --robot arx5 --arx-config station.yaml \
      --planner stateless --stateless-backend api --stateless-tool-choice python \
      --no-async-observer \
-     --model "openai-chat:$MODEL_ID" --base-url "$BASE_URL" \
-     --planner-api-key "${OPENAI_API_KEY:-}" \
+     --planner-url "$QWEN_URL" --planner-model "$QWEN_MODEL_ID" \
+     --planner-api-key "$RUAINFER_API_KEY" \
      --task-language "$TASK" --output-dir runs/arx5-pick
 
 Verify the Pick

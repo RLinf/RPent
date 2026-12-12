@@ -53,21 +53,40 @@ ARX5
         -L 127.0.0.1:55283:127.0.0.1:55283 \
         -L 127.0.0.1:59295:127.0.0.1:59295 "$ROBOT_HOST"
 
-检查推理服务
-------------
+连接 RUAInfer 上的 Qwen 和 Molmo
+--------------------------------
 
-选用支持 OpenAI Chat Completions 工具调用的 Qwen 视觉模型。Molmo Role RPC 需支持 ``grounder.ground`` 表面点定位。将规划器可访问的 Molmo 地址填入 ``station.yaml`` 的 ``molmo_endpoint``，模板默认为 ``http://127.0.0.1:33683``。
+本例在云端 A800 上用 RUAInfer 运行 Lento 微调的 Qwen 视觉模型和 Molmo。Qwen 通过兼容 OpenAI Chat Completions 的接口接收图像并调用工具。RPent 根据 ``--planner-url`` 和 ``--planner-model`` 连接指定的 Qwen 服务，自动添加协议前缀 ``openai-chat:``，无需 OpenAI 账号或密钥。Molmo 需支持 ``grounder.ground`` 表面点定位。
 
-按\ :ref:`PyRUA 沙箱说明 <pyrua-sandbox>`\ 安装并检查沙箱。将示例中的 Qwen 地址和模型 ID 替换为实际值。如果服务需要密钥，取消密钥设置行的注释并填入实际值。将 ``--grounder-url`` 改为 ``station.yaml`` 中的 ``molmo_endpoint``。如果模型服务监听在其他主机的回环地址，先把端口转发至规划器主机。
+.. dropdown:: 通过 SSH 转发云端推理端口
+
+   在规划器主机另开终端，替换 SSH 用户名和 GPU 主机地址，按部署调整端口并保持连接。本例将云端 Qwen 的 ``26793`` 转发到本地 ``26793``，将 Molmo 的 ``28320`` 转发到本地 ``33683``，与 ``station.yaml`` 中的 ``molmo_endpoint`` 一致。
+
+   .. code-block:: bash
+
+      ssh -N -o ExitOnForwardFailure=yes -p 2222 \
+        -L 127.0.0.1:26793:127.0.0.1:26793 \
+        -L 127.0.0.1:33683:127.0.0.1:28320 "<user>@<gpu-host>"
+
+按\ :ref:`PyRUA 沙箱说明 <pyrua-sandbox>`\ 安装并检查沙箱。回到规划器终端，清除该终端已有的 OpenAI 密钥，查询云端模型 ID。示例中的 ``EMPTY`` 仅用于无需认证的服务。如果启用了认证，请使用部署方提供的密钥。若可直连云端，请改用实际服务地址，并同步更新 ``station.yaml`` 中的 ``molmo_endpoint``。
 
 .. code-block:: bash
 
-   export BASE_URL="http://<qwen-host>:<port>/v1"
-   export MODEL_ID="<qwen-model-id>"
-   # export OPENAI_API_KEY="<api-key>"
-   rpent check-inference --roles planner grounder --planner-url "$BASE_URL" \
-     --planner-model "$MODEL_ID" --planner-api-key "${OPENAI_API_KEY:-}" \
-     --grounder-url http://127.0.0.1:33683
+   unset OPENAI_API_KEY
+   export RUAINFER_API_KEY=EMPTY
+   export QWEN_URL=http://127.0.0.1:26793/v1
+   export MOLMO_URL=http://127.0.0.1:33683
+   curl -fsS -H "Authorization: Bearer $RUAINFER_API_KEY" "$QWEN_URL/models" \
+     | python -m json.tool
+
+在返回的 ``data`` 列表中找到 Lento 微调的 Qwen 模型，将它的 ``id`` 原样填入下方的 ``<qwen-model-id>``。后续规划命令都在同一终端运行。
+
+.. code-block:: bash
+
+   export QWEN_MODEL_ID="<qwen-model-id>"
+   rpent check-inference --roles planner grounder --planner-url "$QWEN_URL" \
+     --planner-model "$QWEN_MODEL_ID" --planner-api-key "$RUAINFER_API_KEY" \
+     --grounder-url "$MOLMO_URL"
 
 两个角色都显示 ``[OK]`` 表示服务可达。下文的定位和抬升任务会实际调用模型。
 
@@ -104,8 +123,8 @@ ARX5
    rpent --robot arx5 --arx-config station.yaml --planner stateless \
      --stateless-backend api --stateless-tool-choice python \
      --no-async-observer \
-     --model "openai-chat:$MODEL_ID" --base-url "$BASE_URL" \
-     --planner-api-key "${OPENAI_API_KEY:-}" \
+     --planner-url "$QWEN_URL" --planner-model "$QWEN_MODEL_ID" \
+     --planner-api-key "$RUAINFER_API_KEY" \
      --task-language 'Record both TCP positions. Use move_delta once on the right arm with dxyz=[0,0,0.03] in table coordinates and fixed orientation. End the cell. Next turn, report final minus initial right TCP Z and check that the left TCP stayed still. Finish without another move.' \
      --output-dir runs/arx5-lift
 
@@ -144,8 +163,8 @@ ARX5
    rpent --robot arx5 --arx-config station.yaml \
      --planner stateless --stateless-backend api --stateless-tool-choice python \
      --no-async-observer \
-     --model "openai-chat:$MODEL_ID" --base-url "$BASE_URL" \
-     --planner-api-key "${OPENAI_API_KEY:-}" \
+     --planner-url "$QWEN_URL" --planner-model "$QWEN_MODEL_ID" \
+     --planner-api-key "$RUAINFER_API_KEY" \
      --task-language "$TASK" --output-dir runs/arx5-pick
 
 确认抓取结果
