@@ -176,9 +176,21 @@ Reference Details
    coverage in the test logs. **Simulator CI** validates installation and GPU
    suites under the following rules:
 
-   - **Trigger and gate**: Runs on pushes to ``main`` and on non-draft PRs labeled
-     ``run-ci``. Draft or unlabeled PRs fail the selection gate until marked ready
-     and labeled (fork PRs require re-applying ``run-ci`` after new pushes).
+   - **Trigger and approval**: Simulator CI first determines which install and
+     GPU eval jobs the changed files affect (using the base branch's
+     ``tests/tooling/ci_targets.py`` on PRs), then applies:
+
+     - Changes affecting no install or GPU eval job pass without ``run-ci``
+       (CPU unit tests still run).
+     - Pushes to ``main`` run directly.
+     - Same-repository PRs and fork PRs from repository collaborators
+       (``OWNER``, ``MEMBER``, or ``COLLABORATOR``) must be ready for review
+       and carry ``run-ci``; once labeled, later pushes by that author rerun
+       automatically.
+     - Ready-for-review external fork PRs start as soon as a maintainer adds
+       ``run-ci``. Later pushes pause in the ``gpu-ci-approval`` environment
+       until a maintainer approves the run from the Actions tab; ``run-ci``
+       stays attached and does not need to be re-applied.
    - **Split install and eval**: Splits work into per-component ``install`` jobs
      (0 GPU slots; concurrency-limited via ``gpu_slots.py --kind install``) and
      per-case ``eval`` jobs (``<suite>:<case>``), allocating one or more GPU slots
@@ -187,9 +199,9 @@ Reference Details
      ``component.toml`` manifests run clean ``install`` jobs before ``eval``.
      Runtime-only code changes skip ``install`` and run ``eval`` against
      content-hashed cached virtual environments.
-   - **Path-based selection**: Once labeled, RLDX runtime changes trigger only
-     ``robocasa:rldx``, shared runtime changes trigger all eval cases, and
-     documentation-only changes skip GPU runs and pass.
+   - **Path-based selection**: RLDX runtime changes run only ``robocasa:rldx``,
+     shared runtime changes run all eval cases, and docs-only or unit-test-only
+     changes select no install or GPU eval jobs.
 
    Each selected GPU suite runs a bounded tool-coverage check (not native task
    success or environment ``terminated`` / evaluator pass), exercising every
