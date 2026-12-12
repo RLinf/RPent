@@ -475,8 +475,9 @@ def _run_dashboard_task(
                         if agent_error:
                             stats["planner_error_at_operator_verdict"] = agent_error
                     if robot_spec.supports_exploration:
-                        solved = bool(toolkit.solved())
-                        environment_success = solved
+                        raw = toolkit.solved()
+                        environment_success = None if raw is None else bool(raw)
+                        solved = bool(environment_success)
                         if (
                             getattr(task_args, "policy_mode", "tools") == "tools"
                             and solved
@@ -495,8 +496,9 @@ def _run_dashboard_task(
                     else:
                         if robot_spec.finalize_run is not None:
                             try:
-                                environment_success = bool(toolkit.solved())
-                                solved = environment_success
+                                raw = toolkit.solved()
+                                environment_success = None if raw is None else bool(raw)
+                                solved = bool(environment_success)
                                 environment_metrics = toolkit.evaluation_metrics(
                                     success=environment_success
                                 )

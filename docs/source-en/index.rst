@@ -121,6 +121,8 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    RoboDojo <rst_source/simulators/robodojo>
    RoboLab <rst_source/simulators/robolab>
    Embodied First Exam <rst_source/simulators/efe>
+   RoboPaint <rst_source/simulators/robopaint>
+   VLABench <rst_source/simulators/vlabench>
 
 .. toctree::
    :maxdepth: 2

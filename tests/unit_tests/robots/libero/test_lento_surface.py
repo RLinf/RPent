@@ -27,14 +27,13 @@ from PIL import Image
 from scipy.spatial.transform import Rotation
 
 from components.models.molmo.client import MolmoClient, MolmoResult
+from components.tools.lento.state_format import NDARRAY_WIRE_KEY, decode_ndarray_wire
 from robots.libero.lento.motion import pitch_of_quat, wrap_angle, yaw_of_quat
 from robots.libero.lento.observation import (
-    NDARRAY_WIRE_KEY,
     STATE_SCHEMA,
     ObservationRefs,
     backproject_depth_to_world,
     convert_libero_rgbd,
-    decode_ndarray_wire,
     opengl_depth_to_metric,
 )
 from robots.libero.lento.prompts import code_system_prompt

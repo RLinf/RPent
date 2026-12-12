@@ -125,6 +125,7 @@ def planner_policy(
                 timeout_s=args.code_timeout_s,
                 max_act_calls=args.code_max_calls,
                 max_cells=getattr(args, "max_cells", DEFAULT_MAX_CELLS),
+                max_data_bytes=policy.max_data_bytes,
             )
             limits_dict = limits.to_dict()
             extra_vars: dict[str, Any] = {

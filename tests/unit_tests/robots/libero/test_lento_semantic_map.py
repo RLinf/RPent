@@ -10,16 +10,16 @@ from typing import Any
 import numpy as np
 import pytest
 
+from components.tools.lento.semantic_map import (
+    LIBERO_ALLOWED_CATEGORIES,
+    SEMANTIC_MAP_SCHEMA,
+    SemanticMap,
+)
 from robots.libero.lento.prompts import (
     MAP_INPUT_GUIDANCE,
     SEMANTIC_MAP_DISABLED_GUIDANCE,
     SEMANTIC_MAP_ENABLED_GUIDANCE,
     code_system_prompt,
-)
-from robots.libero.lento.semantic_map import (
-    LIBERO_ALLOWED_CATEGORIES,
-    SEMANTIC_MAP_SCHEMA,
-    SemanticMap,
 )
 from tests.unit_tests.robots.libero.test_lento_surface import _make_toolkit
 

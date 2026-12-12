@@ -9,5 +9,6 @@ index-strategy = "unsafe-first-match"
 
 dependencies = [
   "opencv-python-headless==4.10.0.84",
+  "msgpack",
   "torch==2.6.0+cpu",
 ]

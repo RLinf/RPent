@@ -35,6 +35,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 from scipy.spatial.transform import Rotation
 
+from components.tools.lento.semantic_map import SemanticMap
 from robots.libero import tools as libero_tools
 from robots.libero.lento.motion import (
     MAX_DELTA_NORM_M,
@@ -58,7 +59,6 @@ from robots.libero.lento.observation import (
     ObservationRefs,
     PixelGrounding,
 )
-from robots.libero.lento.semantic_map import SemanticMap
 from robots.libero.toolkit import _capture_libero_call
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState

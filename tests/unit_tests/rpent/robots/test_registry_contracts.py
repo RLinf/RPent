@@ -40,15 +40,24 @@ EXPECTED_ROBOTS = (
     "robocasa",
     "robodojo",
     "robolab",
+    "robopaint",
     "robotwin",
+    "vlabench",
     "yam",
 )
 
 # These integrations provide CLI entry points for externally operated runs.
-ROBOTS_WITHOUT_DASHBOARD = ("arx5", "efe")
+ROBOTS_WITHOUT_DASHBOARD = ("arx5", "efe", "robopaint")
 
 PROMPT_VARIABLES = {
     "arx5": {"task_language": "Place the block on the plate."},
+    "robopaint": {"task_instruction": "Copy the calligraphy target."},
+    "vlabench": {
+        "task_name": "select_fruit",
+        "track": "track_1_in_distribution",
+        "episode_index": 0,
+        "seed": 42,
+    },
     "yam": {
         "task_id": 1,
         "seed": 0,
