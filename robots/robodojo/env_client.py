@@ -142,6 +142,8 @@ class RoboDojoEnvClient(BaseEnvClient):
         expected_meta: dict[str, Any],
         record_vpp2_history: bool = True,
     ):
+        self.episode_id: str | None = None
+        self.terminated = self.truncated = False
         self._execution = _ExecutionState()
         self._execution_lock = RLock()
         self.eval_fair = expected_meta.get("mode") == "eval-fair"
@@ -192,6 +194,8 @@ class RoboDojoEnvClient(BaseEnvClient):
                 status = self.get_status()
                 if status["step"] != 0:
                     raise RuntimeError("environment advanced after reset")
+                self.episode_id = None
+                self.terminated = self.truncated = False
                 monitor.initialize(obs, status, reset=True)
                 if self._rgb_history is not None:
                     self._record_policy_frame(obs)
@@ -280,7 +284,101 @@ class RoboDojoEnvClient(BaseEnvClient):
     def get_motion_state(self) -> dict[str, Any]:
         return self._client.call("env.get_motion_state")
 
-    def plan_arm_path(self, arm: str, target_pose: list[float]) -> dict[str, Any]:
+    @property
+    def control_steps(self) -> int:
+        """Return the last confirmed action counter."""
+        return self._execution.step
+
+    def control_spec(self) -> dict:
+        """Read native joint limits and link names."""
+        return self._client.call("env.control_spec")
+
+    def runtime_versions(self) -> dict:
+        """Read X5 asset fingerprints."""
+        return self._client.call("env.runtime_versions")
+
+    def _verify_boundary(self, payload: dict, step: int) -> None:
+        actual = payload["episode_id"], payload["episode_status"]["step"]
+        if actual != (self.episode_id, step):
+            raise self._execution.lost(
+                f"expected episode {self.episode_id} step {step}, got {actual}",
+                execution_uncertain=True,
+            )
+
+    def sensor_snapshot(self) -> dict:
+        """Bind the first capture after reset and reject later counter drift."""
+        with self._execution_lock:
+            self._execution.require_ready(allow_ended=True)
+            result = self._client.call("env.sensor_snapshot", timeout_s=120)
+            if self.episode_id is None:
+                self.episode_id = result["episode_id"]
+            self._verify_boundary(result, self.control_steps)
+            self.terminated, self.truncated = result["terminated"], result["truncated"]
+            self._execution.ended = self.terminated or self.truncated
+            return result
+
+    def task_status(self) -> dict:
+        """Read success and score at the last confirmed action boundary."""
+        with self._execution_lock:
+            result = self._client.call("env.task_status")
+            self._verify_boundary(result, self.control_steps)
+            return result
+
+    def step_dual_arm(
+        self, action14: list[float], *, episode_id: str, expected_step: int
+    ) -> dict:
+        """Accept only a single confirmed frame from the requested episode."""
+        with self._execution_lock:
+            self._execution.require_ready()
+            if (episode_id, expected_step) != (self.episode_id, self.control_steps):
+                raise ExecutionSyncError("stale X5 action boundary")
+            try:
+                result = self._client.call(
+                    "env.step_dual_arm",
+                    kwargs={
+                        "action14": action14,
+                        "episode_id": episode_id,
+                        "expected_step": expected_step,
+                    },
+                    timeout_s=120,
+                )
+                self._verify_boundary(result, expected_step + 1)
+                self.terminated, self.truncated = (
+                    result["terminated"],
+                    result["truncated"],
+                )
+                self._execution.step = expected_step + 1
+                self._execution.ended = self.terminated or self.truncated
+                return result
+            except BaseException:
+                self._execution.trusted = False
+                raise
+
+    def plan_arm_path(
+        self,
+        arm: str,
+        target_pose: list[float],
+        *,
+        start_joints: list[float] | None = None,
+        episode_id: str | None = None,
+        expected_step: int | None = None,
+    ) -> dict[str, Any]:
+        """Optionally bind a measured start to the current capture."""
+        if start_joints is not None:
+            with self._execution_lock:
+                result = self._client.call(
+                    "env.plan_arm_path",
+                    kwargs={
+                        "arm": arm,
+                        "target_pose": target_pose,
+                        "start_joints": start_joints,
+                        "episode_id": episode_id,
+                        "expected_step": expected_step,
+                    },
+                    timeout_s=120,
+                )
+                self._verify_boundary(result, self.control_steps)
+                return result
         return self._client.call(
             "env.plan_arm_path",
             kwargs={"arm": arm, "target_pose": target_pose},

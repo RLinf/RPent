@@ -26,7 +26,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from robots.robodojo.prompt_bundle import code_system_prompt, system_prompt, user_prompt
+from robots.robodojo.lento.prompts import build_robodojo_prompt_bundle
 from rpent.components.models.backends import (
     add_am_args,
     select_am,
@@ -41,7 +41,6 @@ from rpent.inference import (
     build_inference_context,
 )
 from rpent.memory import MemoryManager
-from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
@@ -198,17 +197,54 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def _lento(args: argparse.Namespace) -> bool:
+    return getattr(args, "code_api", "default") == "lento"
+
+
+def _dashboard(args: argparse.Namespace) -> DashboardSpec:
+    if not _lento(args):
+        return ROBODOJO_DASHBOARD_SPEC
+    from robots.robodojo.lento.prompts import LENTO_PRIMITIVE_NAMES
+
+    return {
+        **ROBODOJO_DASHBOARD_SPEC,
+        "runtime_components": (
+            {"name": "env", "label": "ENV", "scope": "unique"},
+            {"name": "molmo", "label": "Molmo", "scope": "shared"},
+            *(
+                ({"name": "semantic_map", "label": "Map", "scope": "shared"},)
+                if args.map
+                else ()
+            ),
+        ),
+        "frame_channels": tuple(
+            {"name": name, "label": name, "artifact": f"{name}_rgb.png"}
+            for name in ("head", "left_wrist", "right_wrist")
+        ),
+        "primitives": (*LENTO_PRIMITIVE_NAMES, "parallel"),
+    }
+
+
+def _prepare_prompt_vars(
+    args: argparse.Namespace, config: RunConfig, runtime_kwargs: dict[str, Any]
+) -> dict[str, Any]:
+    if not _lento(args):
+        return {}
+    language = runtime_kwargs["env"].get_task_language()
+    config.task_desc["instruction"] = language
+    return {"task_language": language}
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the RoboDojo robot identity, prompt bundle, and runner hooks."""
     return RobotSpec(
         name="robodojo",
-        prompts=PromptBundle(
-            system=system_prompt, user=user_prompt, code_system=code_system_prompt
-        ),
+        prompts=build_robodojo_prompt_bundle(),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,
-        resolve_dashboard=lambda args: ROBODOJO_DASHBOARD_SPEC,
+        resolve_dashboard=_dashboard,
+        prepare_prompt_vars=_prepare_prompt_vars,
         flywheel=FLYWHEEL_CONFIG,
         validate_args=_validate_args,
         finalize_run=finalize_run,
@@ -238,6 +274,36 @@ def finalize_run(context: RunFinalizationContext) -> Path:
         },
         "planner_timeout_s": context.planner_timeout_s,
     }
+    if context.task_desc.get("code_api") == "lento":
+        from components.tools.lento.runtime import evaluate_stop_eligibility
+
+        eligible, reason, _, stop = evaluate_stop_eligibility(
+            context, reject_agent_error=False
+        )
+        metrics = context.environment_metrics
+        verdict = metrics.get("sealed_verdict")
+        available = bool(
+            eligible
+            and verdict
+            and verdict["episode_id"] == metrics["episode_id"]
+            and isinstance(verdict["task_success"], bool)
+        )
+        score = verdict["score"] if available else None
+        record.update(
+            code_api="lento",
+            stop_info=stop,
+            stop_reason=reason,
+            success=verdict["task_success"] if available else None,
+            score=score,
+            score_available=score is not None,
+            environment_result_available=available,
+            execution_certain=bool(
+                stop
+                and stop["execution_certain"]
+                and not metrics.get("execution_interrupted")
+            ),
+            environment_metrics=metrics,
+        )
     if "score_error" in context.environment_metrics:
         record["score_error"] = context.environment_metrics["score_error"]
     return write_json_atomic(context.output_dir / "result.json", record)
@@ -254,6 +320,38 @@ def _validate_args(args: argparse.Namespace) -> None:
     for name in ("seed", "layout", "explore_attempts_per_session"):
         if getattr(args, name, 0) < 0:
             raise ValueError(f"{name} must be nonnegative")
+
+    if _lento(args):
+        from components.tools.lento.runtime import inference_config_from_args
+
+        if (
+            args.planner != "stateless"
+            or args.policy_mode != "code"
+            or getattr(args, "explore", False)
+        ):
+            raise ValueError(
+                "RoboDojo Lento requires --planner stateless --policy-mode code without exploration"
+            )
+        if args.env_cfg_type != DEFAULT_ENV_CFG or args.action_type not in (
+            None,
+            "joint",
+        ):
+            raise ValueError("RoboDojo Lento requires arx_x5 joint control")
+        if args.max_episode_steps < 1:
+            raise ValueError("--max-episode-steps must be positive")
+        inf = inference_config_from_args(args)
+        if not (inf.ruainfer_url or (inf.grounder and inf.grounder.url)):
+            raise ValueError("Molmo requires --ruainfer-url or --grounder-url")
+        perceive = inf.named_endpoints.get("perceive")
+        if args.map and not (
+            inf.ruainfer_url
+            or (inf.segmenter and inf.segmenter.url)
+            or (perceive and perceive.url)
+        ):
+            raise ValueError(
+                "--map requires a FastPerception endpoint or --ruainfer-url"
+            )
+        return
 
     if getattr(args, "no_am", False):
         if args.env_cfg_type != DEFAULT_ENV_CFG:
@@ -276,6 +374,15 @@ def get_toolkit(
     state_output_dir: Path | str | None = None,
 ):
     """Return the RoboDojo toolkit (common tools + RoboDojo primitives)."""
+    if config.prompt_vars.get("code_api") == "lento":
+        from robots.robodojo.lento.surface import LentoRoboDojoToolkit
+
+        return LentoRoboDojoToolkit(
+            runtime_kwargs=runtime_kwargs,
+            dashboard_events=dashboard_events,
+            default_arm=config.prompt_vars["default_arm"],
+            state_output_dir=state_output_dir or config.output_dir,
+        )
     from robots.robodojo.toolkit import RoboDojoToolkit
 
     memory = None
@@ -303,6 +410,10 @@ def get_toolkit(
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     add_cuda_device_arg(parser)
+    parser.add_argument("--code-api", choices=("default", "lento"), default="default")
+    parser.add_argument("--pointing-mode", choices=("molmo",), default="molmo")
+    parser.add_argument("--map", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--arm", choices=("left", "right"), default="right")
     required = not use_dashboard
     parser.add_argument(
         "--source-root",
@@ -379,7 +490,7 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
 
 
 def _parse_config(args: argparse.Namespace) -> RunConfig:
-    am = select_optional_am(args, "robodojo")
+    am = None if _lento(args) else select_optional_am(args, "robodojo")
     from components.sim.robodojo import tasks as robodojo_tasks
 
     source_root = getattr(args, "source_root", None)
@@ -403,10 +514,22 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     if output_dir is None:
         ts = datetime.now().strftime("%Y%m%d-%H:%M:%S")
         output_dir = get_repo_root() / "logs" / f"{ts}_robodojo_{recipe_tag}"
+    extra = (
+        {
+            "default_arm": args.arm,
+            "code_api": "lento",
+            "pointing_mode": "molmo",
+            "semantic_map_enabled": args.map,
+        }
+        if _lento(args)
+        else {}
+    )
     return RunConfig(
+        use_memory=not _lento(args),
         recipe_tag=recipe_tag,
         output_dir=Path(output_dir),
         prompt_vars={
+            **extra,
             "task": args.task,
             "layout": args.layout,
             "seed": seed,
@@ -433,6 +556,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             ),
         },
         task_desc={
+            **extra,
             "task": args.task,
             "layout": args.layout,
             "seed": seed,
@@ -546,16 +670,15 @@ def _init_runtime(
 ) -> tuple[list[ProcessDaemon], dict[str, Any]]:
     """Start default backend services or an explicitly requested component set."""
     _validate_args(args)
-    from components.models.sam3.client import Sam3Client
     from robots.robodojo.env_client import RoboDojoEnvClient
 
     selected = {
         component["name"]
         for component in select_runtime_components(
-            args, ROBODOJO_DASHBOARD_SPEC["runtime_components"], components
+            args, _dashboard(args)["runtime_components"], components
         )
     }
-    am = select_optional_am(args, "robodojo")
+    am = None if _lento(args) else select_optional_am(args, "robodojo")
     device = resolve_cuda_device(args, "env")
     starters = {
         "env": lambda: _spawn_env_server(args, output_dir),
@@ -632,7 +755,17 @@ def _init_runtime(
             )
             primitives_kwargs.update(component_kwargs)
 
+        if _lento(args):
+            try:
+                _connect_lento(args, selected, dashboard_events, primitives_kwargs)
+            except Exception:
+                stop_owned_daemons(owned_daemons, dashboard_events)
+                raise
+            return list(owned_daemons.values()), primitives_kwargs
+
         if "sam3" in selected:
+            from components.models.sam3.client import Sam3Client
+
             ctx = getattr(args, "inference_context", None)
             if not isinstance(ctx, InferenceContext):
                 cfg = getattr(args, "inference_config", None)
@@ -669,3 +802,40 @@ def _init_runtime(
     primitives_kwargs["task"] = args.task
     primitives_kwargs["vla_backend"] = am.backend if am else None
     return list(owned_daemons.values()), primitives_kwargs
+
+
+def _connect_lento(
+    args: argparse.Namespace,
+    selected: set[str],
+    events: DashboardEventSink,
+    kw: dict[str, Any],
+) -> None:
+    from components.tools.lento.runtime import (
+        connect_grounder,
+        connect_role_client,
+    )
+
+    if not selected.intersection({"molmo", "semantic_map"}):
+        return
+    ctx = args.inference_context
+    if "molmo" in selected:
+        from components.models.molmo.client import MolmoClient
+
+        if ctx.grounder is None:
+            raise ValueError("expected a configured Molmo grounder")
+        connect_grounder(events, ctx.grounder)
+        kw["molmo_client"] = MolmoClient(ctx.grounder, point_mode="surface")
+    if "semantic_map" in selected:
+        from components.models.fast_perception.client import FastPerceptionClient
+
+        seg = ctx.named_segmenter("perceive")
+        if seg is None:
+            raise ValueError("expected a configured FastPerception segmenter")
+        connect_role_client(
+            events,
+            "semantic_map",
+            seg,
+            expected_role="segmenter",
+            required_capability="perceive",
+        )
+        kw["semantic_map_frontend"] = FastPerceptionClient(seg)
