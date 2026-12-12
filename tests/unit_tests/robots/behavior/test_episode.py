@@ -65,6 +65,28 @@ def test_local_model_validation_and_service_devices(tmp_path, monkeypatch):
         spec.validate_args(args)
 
 
+def test_shared_env_endpoint_and_slot_validation(tmp_path, monkeypatch):
+    spec, parser = get_robot_spec(), ArgumentParser()
+    spec.add_cli_args(parser, use_dashboard=False)
+    config_path = tmp_path / "shared.yaml"
+    config_path.write_text("env_type: behavior2026\ntotal_num_envs: 2\n")
+    args = parser.parse_args(["--env-config", str(config_path)])
+    with pytest.raises(ValueError, match="requires --env-endpoint"):
+        spec.parse_config(args)
+
+    args.env_endpoint = "http://localhost:5100"
+    connect = Mock()
+    monkeypatch.setattr(robot_spec, "make_rpc_client", connect)
+    monkeypatch.setattr(robot_spec.ProcessDaemon, "start", pytest.fail)
+    daemon, rpc = robot_spec._spawn_env_server(args, config_path, tmp_path)
+    connect.assert_called_once_with(args.env_endpoint)
+    assert daemon is None and rpc is connect.return_value
+    for slot in (-1, 2):
+        args.env_slot = slot
+        with pytest.raises(ValueError, match="--env-slot"):
+            spec.parse_config(args)
+
+
 def test_build_config_composes_rlinf_evaluation(tmp_path, monkeypatch):
     root = tmp_path / "RLinf"
     monkeypatch.setenv("RPENT_RLINF_ROOT", str(root))
@@ -139,23 +161,29 @@ def test_build_config_rejects_auto_reset(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("ended", "error", "expected"),
-    [(False, "connection error", None), (True, None, False)],
+    ("metrics", "success", "error", "expected"),
+    [
+        ({}, False, "connection error", None),
+        ({"truncated": True}, False, None, False),
+        ({"terminated": True}, True, None, True),
+        ({"terminated": True}, False, None, False),
+        ({"terminated": True, "execution_unknown": True}, True, None, None),
+    ],
 )
-def test_only_native_terminal_is_scored(tmp_path, ended, error, expected):
+def test_only_native_terminal_is_scored(tmp_path, metrics, success, error, expected):
     context = Mock(
         output_dir=tmp_path,
         task_desc={},
         stats={},
         planner="api",
         model="test",
-        environment_metrics={"truncated": ended},
-        environment_success=False,
+        environment_metrics=metrics,
+        environment_success=success,
         agent_error=error,
     )
     result = json.loads(finalize_run(context).read_text())
     assert result["success"] is expected
-    assert result["environment_result_available"] is ended
+    assert result["environment_result_available"] is (expected is not None)
     assert result["agent_error_present"] is bool(error)
 
 
@@ -1011,7 +1039,7 @@ def test_unknown_execution_is_never_replayed():
 
 
 def test_shared_rpc_routes_each_round_to_its_own_slot():
-    envs = [Mock(task_description="turn on the radio") for _ in range(2)]
+    envs = [Mock(task_description=task) for task in ("turn on radio", "pick up trash")]
     for native in envs:
         native.reset.side_effect = lambda *, instance_ids: ({"id": instance_ids[0]}, {})
         native.chunk_step.return_value = (
@@ -1038,6 +1066,9 @@ def test_shared_rpc_routes_each_round_to_its_own_slot():
             for slot, instance in enumerate(instances)
         ]
         assert [client.last_obs["id"] for client in clients] == list(instances)
+        assert [client.get_task_language() for client in clients] == [
+            env.task_description for env in envs
+        ]
         clients[1].chunk_step(np.ones((1, 23)))
 
     envs[0].chunk_step.assert_not_called()

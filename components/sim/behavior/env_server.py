@@ -124,9 +124,9 @@ class BehaviorEnvFacade(BaseEnvFacade):
         self._ended[slot] = terminated or truncated
         return obs, reward, terminated, truncated, info
 
-    def get_task_language(self) -> str:
+    def get_task_language(self, *, slot: int = 0) -> str:
         """Read the current task instruction from RLinf."""
-        return self._envs[0].task_description
+        return self._get_env(slot).task_description
 
 
 # Both R1Pro USD gripper-to-EEF fixed joints have this translation and a

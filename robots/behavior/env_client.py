@@ -71,6 +71,14 @@ class BehaviorEnvClient(BaseEnvClient):
         self.terminated = self.truncated = self.execution_unknown = False
         return self.last_obs, self.last_info
 
+    def get_task_language(self) -> str:
+        """Read the task instruction for this client's environment slot."""
+        return self._client.call(
+            "env.get_task_language",
+            kwargs={"slot": self._slot},
+            timeout_s=self._TIMEOUT_S["default"],
+        )
+
     def get_scene_state(self, *, refresh: bool = False):
         """Reuse the slot's confirmed snapshot unless a fresh observation is requested."""
         with self.scene_lock:
