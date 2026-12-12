@@ -253,7 +253,7 @@ RealSense 腕部相机提供配准深度。若使用仅输出图像的 XVisio，
 运行并确认任务结果
 ~~~~~~~~~~~~~~~~~~
 
-移动机械臂或转动工具标定笔尖前，请按 :ref:`franka-hardware-safety` 检查工作区、相机画面和急停。将 API 地址和模型名换成实际部署值，并设置 OPENAI_API_KEY；仅当模型服务允许时才可使用占位值。在 Bash 中运行以下命令。
+移动机械臂或转动工具标定笔尖前，请按 :ref:`franka-hardware-safety` 检查工作区、相机画面和急停。将 API 地址和模型名换成实际部署值，并设置 OPENAI_API_KEY；使用占位值需模型服务支持。在 Bash 中运行以下命令。
 
 .. code-block:: bash
 
@@ -302,7 +302,7 @@ RealSense 腕部相机提供配准深度。若使用仅输出图像的 XVisio，
 
 让笔尖保持在同一固定点，在多个姿态下采样并求解工具坐标系中的笔尖偏移。标定 JSON 顶层的 ``grasp_tcp_flange_xyz_m`` 必须与配置中的指垫中心一致，嵌套字段 ``result.offset_tcp_m`` 保存实测的三个笔尖偏移分量，单位为米。另需实测板面在机械臂基座坐标系中的 Z 坐标，单位同为米。
 
-将 ``--franka-pen-calibration``（标定 JSON 路径）和 ``--franka-board-z-m``（实测板面高度）传给独立硬件服务；单机运行时将这两项传给 ``rpent --franka-native``。参考图路径 ``--franka-reference-image`` 始终传给 rpent 命令。运动目标和工作空间边界以笔尖为准，腕部相机投影仍使用控制器报告的末端位姿。
+将 ``--franka-pen-calibration`` 指定的标定 JSON 路径和 ``--franka-board-z-m`` 指定的实测板面高度传给独立硬件服务；单机运行时将这两项传给 ``rpent --franka-native``。参考图路径 ``--franka-reference-image`` 始终传给 rpent 命令。运动目标和工作空间边界以笔尖为准，腕部相机投影仍使用控制器报告的末端位姿。
 
 处理动作失败
 ~~~~~~~~~~~~
