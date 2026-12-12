@@ -26,7 +26,7 @@ from robots.yam.tasks import bind_task, classify_episode
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
-from rpent.utils.logging import get_output_dir
+from rpent.utils.logging import get_logger, get_output_dir
 
 if TYPE_CHECKING:
     from rpent.inference import InferenceContext
@@ -544,7 +544,10 @@ class YamToolkit(Toolkit):
 
     def close(self) -> None:
         super().close()
-        self._task.close()
+        try:
+            self._task.close()
+        except Exception:
+            get_logger(__name__).warning("YAM task cleanup failed", exc_info=True)
         stop_error = None
         try:
             self._primitives.env.request_stop()

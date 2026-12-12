@@ -308,9 +308,9 @@ class LentoTask(YamTask):
     _keyboard_fd: int | None = field(init=False, default=None)
 
     def close(self) -> None:
-        if self._keyboard_fd is not None:
-            os.close(self._keyboard_fd)
-            self._keyboard_fd = None
+        fd, self._keyboard_fd = self._keyboard_fd, None
+        if fd is not None:
+            os.close(fd)
 
     def keyboard_feedback(self, phase: Literal["begin", "finish"]) -> ToolResult:
         """Begin or finish recording a single LENTO attempt on the dedicated local keyboard."""
