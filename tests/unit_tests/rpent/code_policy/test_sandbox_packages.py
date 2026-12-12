@@ -62,6 +62,8 @@ def test_worker_command_exposes_scipy_when_installed_and_skips_when_missing(
                         assert str(target.parent) not in grant_paths
         assert "-s" in cmd
         assert "-S" in cmd
+        assert grant_paths["/dev/urandom"] == "read"
+        assert "/dev" not in grant_paths
         assert manifest["network"]["mode"] == "blocked"
 
     real_find_spec = importlib.util.find_spec
