@@ -110,6 +110,8 @@ def backproject_pixel_to_world(
     world_from_camera: np.ndarray,
     col: int,
     row: int,
+    *,
+    out_dtype: np.typing.DTypeLike = np.float32,
 ) -> tuple[list[float] | None, str | None]:
     """Back-project one ``(col, row)`` depth pixel to world XYZ meters."""
     h, w = depth_meters.shape[:2]
@@ -122,7 +124,7 @@ def backproject_pixel_to_world(
     x, y = (col + 0.5 - k[0, 2]) * z / k[0, 0], (row + 0.5 - k[1, 2]) * z / k[1, 1]
     xyz = (np.array([x, y, z, 1.0]) @ np.asarray(world_from_camera, float).T)[
         :3
-    ].astype(np.float32)
+    ].astype(out_dtype)
     if not np.isfinite(xyz).all():
         return None, "selected pixel has no valid measured depth"
     return [float(v) for v in xyz], None
@@ -225,6 +227,7 @@ def ground_on_step(
     molmo_client: Any,
     query: str,
     is_still_current: Callable[[], bool],
+    out_dtype: np.typing.DTypeLike = np.float32,
 ) -> dict[str, Any]:
     """Localize a visible surface point via Molmo on ``record``."""
     if camera not in cameras:
@@ -270,6 +273,7 @@ def ground_on_step(
         refs.get_array(step, camera, "world_from_camera"),
         col,
         row,
+        out_dtype=out_dtype,
     )
     if err is not None:
         return {**res, "found": False, "error": err}
