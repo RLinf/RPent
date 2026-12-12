@@ -175,8 +175,9 @@ class EnvState:
             with temporary.open("w") as file:
                 json.dump(manifest, file, indent=2, default=_json_default)
             os.replace(temporary, destination)
-        finally:
+        except BaseException:
             temporary.unlink(missing_ok=True)
+            raise
 
     # -- task lifecycle -------------------------------------------------
 
@@ -1070,46 +1071,62 @@ class EnvState:
         :meth:`save` without an explicit ``step`` attaches to it. If the block
         raises, the step and any artifacts written to it are rolled back.
         """
-        if self._step_open:
-            raise RuntimeError("a step record is already open")
-        record = StepRecord(
-            step_idx=len(self._steps),
-            state=copy.deepcopy(state),
-            terminated=terminated,
-            truncated=truncated,
-            command=copy.deepcopy(command),
-            result=copy.deepcopy(result),
-            elapsed_s=elapsed_s,
-            extras=copy.deepcopy(extras or {}),
-        )
-        self._steps.append(record)
-        self._step_open = True
+        with self._artifact_lock:
+            if self._step_open:
+                raise RuntimeError("a step record is already open")
+            record = StepRecord(
+                step_idx=len(self._steps),
+                state=copy.deepcopy(state),
+                terminated=terminated,
+                truncated=truncated,
+                command=copy.deepcopy(command),
+                result=copy.deepcopy(result),
+                elapsed_s=elapsed_s,
+                extras=copy.deepcopy(extras or {}),
+            )
+            self._steps.append(record)
+            self._step_open = True
         try:
             yield record.step_idx
-        except BaseException as e:
-            for name in record.artifacts:
-                try:
-                    self._artifact_file(name, record.step_idx).unlink(missing_ok=True)
-                except OSError as cleanup_error:
-                    logger.warning(
-                        "failed to remove artifact %s from discarded step %d: %s",
-                        name,
-                        record.step_idx,
-                        cleanup_error,
-                    )
-            if self._steps and self._steps[-1] is record:
-                self._steps.pop()
-            logger.warning(
-                "step %d is discarded due to exception during record: %s",
-                record.step_idx,
-                e,
-            )
-            if not isinstance(e, Exception):
+        except BaseException as exc:
+            with self._artifact_lock:
+                self._discard_step(record)
+                self._step_open = False
+                self._write_manifest()
+            if not isinstance(exc, Exception):
                 raise
-            raise RuntimeError(f"failed to record step {record.step_idx}: {e}") from e
-        finally:
-            self._step_open = False
-            self._write_manifest()
+            raise RuntimeError(
+                f"failed to record step {record.step_idx}: {exc}"
+            ) from exc
+        else:
+            # Never hold the artifact lock across the caller's save operations.
+            try:
+                with self._artifact_lock:
+                    self._step_open = False
+                    try:
+                        self._write_manifest()
+                    except Exception:
+                        # A regular failure precedes atomic replacement. Keep any
+                        # parallel saves to older steps in the restored manifest.
+                        self._discard_step(record)
+                        self._write_manifest()
+                        raise
+            finally:
+                # An interrupt waiting for the lock cannot leave admission open.
+                # Never discard artifacts after an interrupt at os.replace.
+                if self._step_open and self.latest_record() is record:
+                    self._step_open = False
+
+    def _discard_step(self, record: StepRecord) -> None:
+        if self._steps and self._steps[-1] is record:
+            self._steps.pop()
+        for name in record.artifacts:
+            try:
+                self._artifact_file(name, record.step_idx).unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning(
+                    "Failed to discard %s at step %d: %s", name, record.step_idx, exc
+                )
 
     def get(self, step: int = -1) -> StepRecord:
         resolved_step = self._resolve_read_step(step)
