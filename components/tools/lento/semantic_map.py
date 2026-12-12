@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Coarse object semantic map for LIBERO Lento mode.
+"""Coarse object semantic map for Lento mode.
 
 Small bounded current-object table built from calibrated RGB-D frames and a
 frozen region perception frontend (FastSAM-x + SigLIP2). Pure NumPy per episode
@@ -286,3 +286,22 @@ class SemanticMap:
                     }
                 )
         return relations
+
+
+def format_semantic_map_view(
+    semantic_map: SemanticMap | None, observation_id: str, map_error: str | None = None
+) -> dict[str, Any] | None:
+    """Format the model-visible ``semantic_map`` state entry without timing metadata."""
+    if semantic_map is None:
+        return None
+    view = {k: v for k, v in semantic_map.view().items() if k != "timing"}
+    view["status"] = (
+        "unavailable"
+        if view["observation_id"] is None
+        else "current"
+        if view["observation_id"] == observation_id
+        else "historical"
+    )
+    if map_error:
+        view["error"] = map_error
+    return view

@@ -121,6 +121,9 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
    RoboDojo <rst_source/simulators/robodojo>
    RoboLab <rst_source/simulators/robolab>
    Embodied First Exam <rst_source/simulators/efe>
+   RoboPaint <rst_source/simulators/robopaint>
+   VLABench <rst_source/simulators/vlabench>
+   RoboColiseum <rst_source/simulators/robocoliseum>
 
 .. toctree::
    :maxdepth: 2

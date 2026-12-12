@@ -1,0 +1,12 @@
+schema = 2
+name = "robot-robopaint"
+probe = "robots.robopaint"
+planner = true
+python = ">=3.10,<3.13"
+# RoboPaint attaches over HTTP to an external Embodied First Exam RoboPaint
+# eai-standard ManiSkill/SAPIEN service and optional Molmo grounding service.
+requires = ["tool-lento"]
+
+dependencies = [
+  "scipy",
+]

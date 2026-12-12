@@ -16,8 +16,6 @@
 
 from __future__ import annotations
 
-import base64
-import io
 import time
 import uuid
 from collections import OrderedDict
@@ -26,8 +24,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-from PIL import Image
 
+from components.tools.lento.state_format import (
+    encode_ndarray_wire,
+    encode_png_bytes,
+)
 from robots.libero.lento.contacts import format_contact_telemetry
 
 CAMERA_NAMES: tuple[str, str] = ("agentview", "wrist")
@@ -38,28 +39,6 @@ MUJOCO_CAMERA_MAP: dict[str, str] = {
 DEFAULT_IMAGE_SIZE = 512
 DEFAULT_MAX_DATA_BYTES = 256 * 1024 * 1024
 STATE_SCHEMA = "rpent.lento.current_state.v1"
-NDARRAY_WIRE_KEY = "__ndarray__"
-
-
-def encode_ndarray_wire(array: np.ndarray) -> dict[str, Any]:
-    """Encode a NumPy array into the stateless worker ndarray IPC envelope."""
-    contiguous = np.ascontiguousarray(array)
-    return {
-        NDARRAY_WIRE_KEY: {
-            "dtype": str(contiguous.dtype),
-            "shape": list(contiguous.shape),
-            "b64": base64.b64encode(contiguous.tobytes(order="C")).decode("ascii"),
-        }
-    }
-
-
-def decode_ndarray_wire(payload: dict[str, Any]) -> np.ndarray:
-    """Decode an ndarray IPC envelope back to an independent NumPy array."""
-    spec = payload[NDARRAY_WIRE_KEY]
-    raw = base64.b64decode(spec["b64"].encode("ascii"))
-    return (
-        np.frombuffer(raw, dtype=np.dtype(spec["dtype"])).reshape(spec["shape"]).copy()
-    )
 
 
 def opengl_depth_to_metric(
@@ -239,15 +218,13 @@ class LentoObservation:
             encoded: list[tuple[dict[str, Any], bytes]] = []
             for frame in self.frames:
                 height, width = frame.rgb.shape[:2]
-                buf = io.BytesIO()
-                Image.fromarray(frame.rgb).save(buf, format="PNG", compress_level=1)
                 meta = {
                     "camera": frame.camera,
                     "observation_id": self.observation_id,
                     "width": int(width),
                     "height": int(height),
                 }
-                encoded.append((meta, buf.getvalue()))
+                encoded.append((meta, encode_png_bytes(frame.rgb)))
             self._png_cache = tuple(encoded)
         metas = [dict(meta) for meta, _ in self._png_cache]
         pngs = [png for _, png in self._png_cache]
@@ -298,8 +275,6 @@ class LentoObservationCache:
                 else rendered
             )
             rgb = np.ascontiguousarray(np.asarray(rgb_raw, dtype=np.uint8)[::-1])
-            buf = io.BytesIO()
-            Image.fromarray(rgb).save(buf, format="PNG", compress_level=1)
             metas.append(
                 {
                     "camera": public_name,
@@ -309,7 +284,7 @@ class LentoObservationCache:
                     "live_poll": True,
                 }
             )
-            pngs.append(buf.getvalue())
+            pngs.append(encode_png_bytes(rgb))
         return metas, pngs
 
     def capture(self, *, control_steps: int | None = None) -> LentoObservation:
