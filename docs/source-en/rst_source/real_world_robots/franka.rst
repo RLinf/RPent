@@ -10,8 +10,7 @@ Single-Arm Franka
 
    Franka arm for real-world experiments.
 
-RPent can control one physical Franka arm through an RLinf ``RealWorldEnv``
-worker.
+RPent can control one physical Franka arm through an RLinf ``RealWorldEnv`` worker or the native FR3 backend.
 
 Install
 -------
@@ -75,7 +74,7 @@ environment objects. To use a different file, pass
 Start Ray
 ---------
 
-The native FR3 backend runs directly on the hardware host. Skip this Ray startup step when using ``--franka-native``.
+The native FR3 backend runs directly on the hardware host. For ``--franka-native``, continue to :ref:`franka-native-lento`.
 
 Set the node rank before starting Ray, because Ray captures the environment at
 startup:
@@ -85,6 +84,8 @@ startup:
    export RLINF_NODE_RANK=0
    ray stop --force
    ray start --head
+
+.. _franka-hardware-safety:
 
 Safety
 ------
@@ -259,12 +260,19 @@ Each attempt is saved in the step's ``flash_grounding.json``. Agent requests
 may incur model costs. The current request timeout is 90 seconds; tokens from
 agent point-selection requests are not included in the Flash planner's counts.
 
-Run Lento on a Native FR3
--------------------------
+.. _franka-native-lento:
 
-Install the Franka environment and calibrate the cameras as described above. The native backend requires a real-time hardware host, Franky, an activated Robotiq gripper, the Orbbec SDK, libjpeg development headers and a C++17 compiler. Recording also requires FFmpeg. Configure a planner endpoint using :doc:`../guides/configure_planner`.
+Run Lento on a native FR3
+--------------------------------------------------
 
-Build the bridge from the repository root. Set the SDK path to the installed directory. This bridge rotates both streams by 180 degrees for an inverted Femto mount.
+Lento is the stateless code planner. Each decision uses camera observations and recorded action feedback to plan the next moves. You can run it with the RLinf environment described above or use the native FR3 backend below.
+
+Prepare the hardware host
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use a host with a real-time kernel, Franky, an activated Robotiq gripper, the Orbbec SDK, libjpeg development headers and a C++17 compiler. Install FFmpeg for recording. On the host running RPent, set up the model API as described in :doc:`../guides/configure_planner` and install the nono Python sandbox following :doc:`../guides/pyrua`.
+
+From the repository root, build the capture program for the inverted Femto mount. Replace the SDK path with your installation directory. The program rotates both color and depth by 180 degrees.
 
 .. code-block:: bash
 
@@ -284,50 +292,74 @@ Edit the copy of the robot config. Set the controller IP, Robotiq serial port, F
      femto_bridge: ~/femto_record_stream
      grasp_tcp_flange_xyz_m: [<measured_x>, <measured_y>, <measured_z>]
 
-Use a RealSense wrist camera for registered depth. For an image-only XVisio wrist, set the wrist device type to ``xvisio_fisheye``, omit its depth calibration and set ``native.xvisio_bridge`` to the compiled binary. Build it with the XVisio SDK:
+The RealSense wrist camera provides registered depth. With the image-only XVisio wrist camera, use device type ``xvisio_fisheye``, omit the wrist hand-eye calibration entry ``perception.calibration.wrist``, and set ``native.xvisio_bridge`` to the executable built with the XVisio SDK below.
 
 .. code-block:: bash
 
    g++ -std=c++17 robots/franka/native/xvisio_capture.cpp -I/usr/include/xvsdk -lxvsdk -pthread -o "$HOME/xvisio_capture"
 
-Set the model name and API URL to your deployment, then run one task. The native environment attaches to the current pose.
+Both ``native.global_depth_offset_base_m`` and ``native.global_grasp_offset_base_m`` are translations [x, y, z] in robot-base coordinates, in metres. Both default to [0, 0, 0]. The former corrects projected global-camera points. The latter adds a translation only for global-camera pregrasp targets.
+
+Run and verify a task
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Before moving the arm or pivoting a pen for calibration, follow :ref:`franka-hardware-safety`. Check the workspace, camera views and emergency stop. Set the API URL and served model name for your deployment, and export its OPENAI_API_KEY (use a placeholder only for a server that accepts one). Run the following in Bash.
 
 .. code-block:: bash
 
-   MODEL="your-served-model"
+   MODEL="openai-chat:your-served-model"
    PLANNER_URL="http://localhost:8000/v1"
-   rpent --robot franka --robot-config "$FRANKA_CONFIG" --franka-native \
-     --planner stateless --policy-mode code --stateless-backend api --no-am \
-     --model "$MODEL" --base-url "$PLANNER_URL" \
-     --franka-task 'Lift the green block and put it back where it started.'
+   : "${OPENAI_API_KEY:?Set the model service API key}"
+   RUN_DIR="$HOME/franka-runs/$(date +%Y%m%d-%H%M%S)"
+   args=(--robot franka --robot-config "$FRANKA_CONFIG" --planner stateless
+         --policy-mode code --stateless-backend api --no-am --model "$MODEL"
+         --base-url "$PLANNER_URL" --output-dir "$RUN_DIR"
+         --franka-task "Lift the green block and put it back where it started.")
+   rpent "${args[@]}" --franka-native
 
-Optional settings
+Confirm that the observed starting pose and camera images match the scene. For this task, the block must visibly clear the table, return to its original position and remain there after release. Inspect the run directory for the action trace. Native motion diagnostics are written to ``native_motion.jsonl`` on the hardware host.
 
-* For image grounding, pass ``--grounder-url`` with the RPent grounder RPC URL. Optional ``native.global_depth_offset_base_m`` corrects external depth; ``native.global_grasp_offset_base_m`` applies only to external pregrasp points. Both default to zero.
-* For recording, add ``--franka-record-femto``. For a separately hosted environment, start ``python -m robots.franka.native.server --help`` on the hardware host for its options, then pass its HTTP URL via ``--env-endpoint`` on the planner. Configure recording and the pen on the hardware host.
+Grounding, recording and observation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-To attach a planner to an existing native service, run this on the hardware host. This example listens on loopback; use a reachable address on a trusted robot network for a separate planner host. Add the pen calibration and board-height flags here when writing. In the planner command replace ``--franka-native`` with ``--env-endpoint http://127.0.0.1:9700``, adapting the address to the deployment.
+Add ``--grounder-url`` with your grounder RPC URL to the RPent command for image grounding. Use ``--franka-record-femto`` on the process controlling the devices to save ``demo_raw.mkv``. To interrupt a move when the observer confirms a change, the following example uses the same model API and polls once per second. Run it as an alternative to the previous task command.
+
+.. code-block:: bash
+
+   rpent "${args[@]}" --franka-native --async-observer --observer-model "$MODEL" \
+     --observer-base-url "$PLANNER_URL" --observer-mid-act \
+     --observer-mid-act-poll-interval-s 1.0 --observer-mid-act-min-steps 1 \
+     --observer-mid-act-confirm-count 1
+
+Use a separate hardware service
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Start the service on the hardware host. Loopback is suitable for two terminals on one machine. On separate hosts, use a reachable address on the trusted robot network.
 
 .. code-block:: bash
 
    python -m robots.franka.native.server --robot-config "$FRANKA_CONFIG" \
      --host 127.0.0.1 --port 9700 --output-dir "$HOME/franka-runs/native"
 
-To monitor an action in flight, append these options to the task command. Set ``OBSERVER_MODEL`` and ``OBSERVER_URL`` to the observer model name and API base URL. This example polls once per second and can interrupt after one confirmed observation. Adjust the interval, minimum steps and consecutive confirmations to the motion duration and inference latency.
+In the RPent terminal, keep the same robot configuration and calibration files for workspace limits and camera projection. Substitute the hardware service address when running remotely.
 
 .. code-block:: bash
 
-   --async-observer --observer-model "$OBSERVER_MODEL" --observer-base-url "$OBSERVER_URL" \
-     --observer-mid-act --observer-mid-act-poll-interval-s 1.0 \
-     --observer-mid-act-min-steps 1 --observer-mid-act-confirm-count 1
+   rpent "${args[@]}" --env-endpoint http://127.0.0.1:9700
 
-For writing, pivot the pen about a fixed point at several orientations, solve the tool-frame offset and save the calibration JSON with ``result.offset_tcp_m`` and the matching ``grasp_tcp_flange_xyz_m``. Append ``--franka-pen-calibration /path/to/pen.json --franka-board-z-m HEIGHT --franka-reference-image /path/to/target.png``. Replace HEIGHT with the measured base-frame Z of the board surface in meters. Workspace limits and motion targets now refer to the tip; wrist projection uses the controller EE pose.
+Pen calibration and writing
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-After a failed grasp, read a fresh observation and check the gripper receipt before attempting another grasp. After a latched motion fault, inspect the controller and restart the native service before issuing another motion.
+Pivot the tip about a fixed point at several orientations and solve its offset in the tool frame. In the calibration JSON, the root key ``grasp_tcp_flange_xyz_m`` must match the configured pad center. The nested key ``result.offset_tcp_m`` contains the three measured tip offsets in metres. Measure board surface Z in the robot base frame, also in metres.
 
-If the controller reports a reflex, stop the task and inspect the hardware and controller fault before reconnecting. Inspect ``native_motion.jsonl`` in the output directory for feedback. Its jerk comparisons are diagnostic. Franky supplies the collision thresholds unless the hardware configuration explicitly sets ``default_force_threshold`` or ``default_torque_threshold``.
+Pass ``--franka-pen-calibration`` (JSON path) and ``--franka-board-z-m`` (measured height) to the hardware service, or to ``rpent --franka-native`` for local execution. Pass ``--franka-reference-image`` (image path) to the RPent command. Workspace limits and motion targets refer to the tip; wrist projection still uses the controller end-effector pose.
+
+Recover from a failed action
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+After a failed grasp, check a fresh camera image and measured gripper state before retrying. If a motion fault or reflex occurs, stop the task, inspect the hardware and controller fault, then restart the native backend after recovery. The motion trace compares observed jerk to nominal FR3 FCI limits for diagnosis. Collision thresholds come from Franky unless set explicitly in the hardware configuration.
 
 Stop the Run
 ------------
 
-Press Ctrl+C in the terminal to request RPent shutdown; use the hardware emergency stop for an emergency. Check the arm and gripper before shutting down services through the controller’s shutdown procedure.
+Press Ctrl+C in the terminal to request RPent shutdown; use the hardware emergency stop for an emergency. Check the arm and gripper before shutting down services through the controller's shutdown procedure.

@@ -174,14 +174,40 @@ def test_stateless_task_is_shared_by_prompt_and_environment():
 
 def test_physical_franka_prompt_has_measured_success_contract():
     import json
+    from types import SimpleNamespace
 
     from robots.franka.prompt_bundle import code_system_prompt
     from rpent.prompt.stateless_code import render_stateless_code_prompt
 
-    prompt = render_stateless_code_prompt(
-        code_system_prompt({"planner": "stateless"}),
-        variables={"_stateless_robot_tools": []},
+    ground = SimpleNamespace(
+        name="ground", input_schema={}, description="Locate an object"
     )
+    variables = {
+        "planner": "stateless",
+        "_stateless_robot_tools": [ground],
+        "_stateless_data_tools": [],
+    }
+    prompt = render_stateless_code_prompt(
+        code_system_prompt(variables), variables=variables
+    )
+    no_ground = {**variables, "_stateless_robot_tools": []}
+    fixed = render_stateless_code_prompt(
+        code_system_prompt(no_ground), variables=no_ground
+    )
+    fixed_contract, _ = json.JSONDecoder().raw_decode(
+        fixed.split("API REFERENCE: ", 1)[1]
+    )
+    assert "ground" not in fixed_contract["returns"]
+    assert "VISUAL TARGETS" not in fixed
+    for rule in (
+        "max_cells",
+        "max_act_calls",
+        "timeout_s",
+        "not rolled back",
+        "base frame",
+        "Stop immediately",
+    ):
+        assert rule in fixed
     contract, _ = json.JSONDecoder().raw_decode(prompt.split("API REFERENCE: ", 1)[1])
     assert "world_xyz" in contract["returns"]["ground"]
     assert "target_reached" in contract["returns"]["motion"]

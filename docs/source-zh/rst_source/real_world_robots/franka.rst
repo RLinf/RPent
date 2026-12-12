@@ -10,7 +10,7 @@
 
    用于真机实验的 Franka 机械臂。
 
-RPent 可以通过 RLinf 的 ``RealWorldEnv`` worker 控制单台 Franka 机械臂。
+RPent 可以通过 RLinf 的 ``RealWorldEnv`` 或 FR3 原生后端控制单台 Franka 机械臂。
 
 安装
 ----
@@ -56,7 +56,7 @@ RPent 会把这份机器人配置转换成内部的 RLinf cluster 和环境对�
 启动 Ray
 --------
 
-使用 ``--franka-native`` 时，硬件服务在本机直接运行，可跳过启动 Ray 的步骤。
+使用 ``--franka-native`` 时，硬件服务在本机直接运行，可跳至 :ref:`franka-native-lento`。
 
 Ray 在启动时会捕获环境变量，因此必须先设置 node rank 再启动：
 
@@ -65,6 +65,8 @@ Ray 在启动时会捕获环境变量，因此必须先设置 node rank 再启�
    export RLINF_NODE_RANK=0
    ray stop --force
    ray start --head
+
+.. _franka-hardware-safety:
 
 安全要求
 --------
@@ -208,12 +210,19 @@ Codex 复用已有的模型/provider 配置和文件登录，来加载介入的a
 每次尝试保存到对应步骤的 ``flash_grounding.json``。Agent 请求可能产生模型费用，
 当前设置的超时时间为 90 秒；Agent 选点请求产生的 token 不计入 Flash 规划器的统计。
 
-在 FR3 上运行 Lento
---------------------
+.. _franka-native-lento:
 
-先按上文安装 Franka 环境并标定相机，再按 :doc:`../guides/configure_planner` 配置规划服务。硬件主机需要实时内核、Franky、已激活的 Robotiq 夹爪、Orbbec SDK、libjpeg 开发头文件和 C++17 编译器。录像还需要 FFmpeg。
+在 FR3 上使用原生后端运行 Lento
+------------------------------------------
 
-在仓库根目录编译采集程序。将 SDK 路径换成本机安装目录。此程序适用于倒装 Femto，会同时将彩色图与深度图旋转 180 度。
+Lento 是一种无状态代码规划器，每轮根据相机画面和已有动作反馈规划下一步。它既可配合上文的 RLinf 环境使用，也可按以下步骤使用 FR3 原生后端。
+
+准备硬件主机
+~~~~~~~~~~~~
+
+硬件主机需要实时内核、Franky、已激活的 Robotiq 夹爪、Orbbec SDK、libjpeg 开发头文件和 C++17 编译器。录像还需安装 FFmpeg。在运行 RPent 的主机上，按 :doc:`../guides/configure_planner` 配置模型 API，并按 :doc:`../guides/pyrua` 安装 nono 沙箱。
+
+在仓库根目录编译倒装 Femto 的采集程序。将 SDK 路径换成实际安装目录。该程序会将彩色图和深度图同时旋转 180 度。
 
 .. code-block:: bash
 
@@ -233,50 +242,74 @@ Codex 复用已有的模型/provider 配置和文件登录，来加载介入的a
      femto_bridge: ~/femto_record_stream
      grasp_tcp_flange_xyz_m: [<measured_x>, <measured_y>, <measured_z>]
 
-使用 RealSense 腕部相机可获得对齐的深度图。使用仅输出图像的 XVisio 时，将腕部设备类型设为 ``xvisio_fisheye``，可省略腕部外参。用 XVisio SDK 编译以下程序，将生成文件的路径写入 ``native.xvisio_bridge``。
+RealSense 腕部相机提供配准深度。若使用仅输出图像的 XVisio，将设备类型设为 ``xvisio_fisheye``，可省略腕部手眼标定项 ``perception.calibration.wrist``。使用 XVisio SDK 编译采集程序，将生成文件的路径填入 ``native.xvisio_bridge``。
 
 .. code-block:: bash
 
    g++ -std=c++17 robots/franka/native/xvisio_capture.cpp -I/usr/include/xvsdk -lxvsdk -pthread -o "$HOME/xvisio_capture"
 
-把模型名和 API 地址换成实际部署值，再运行单个任务。原生环境会从机械臂当前位姿开始。
+``native.global_depth_offset_base_m`` 和 ``native.global_grasp_offset_base_m`` 均为基座系中的三维平移量 [x, y, z]，单位为米，默认值均为 [0, 0, 0]。前者修正全局相机的投影点，后者仅用于全局相机定位的预抓取点。
+
+运行并确认任务结果
+~~~~~~~~~~~~~~~~~~
+
+移动机械臂或转动工具标定笔尖前，请按 :ref:`franka-hardware-safety` 检查工作区、相机画面和急停。将 API 地址和模型名换成实际部署值，并设置 OPENAI_API_KEY；仅当模型服务允许时才可使用占位值。在 Bash 中运行以下命令。
 
 .. code-block:: bash
 
-   MODEL="your-served-model"
+   MODEL="openai-chat:your-served-model"
    PLANNER_URL="http://localhost:8000/v1"
-   rpent --robot franka --robot-config "$FRANKA_CONFIG" --franka-native \
-     --planner stateless --policy-mode code --stateless-backend api --no-am \
-     --model "$MODEL" --base-url "$PLANNER_URL" \
-     --franka-task 'Lift the green block and put it back where it started.'
+   : "${OPENAI_API_KEY:?Set the model service API key}"
+   RUN_DIR="$HOME/franka-runs/$(date +%Y%m%d-%H%M%S)"
+   args=(--robot franka --robot-config "$FRANKA_CONFIG" --planner stateless
+         --policy-mode code --stateless-backend api --no-am --model "$MODEL"
+         --base-url "$PLANNER_URL" --output-dir "$RUN_DIR"
+         --franka-task "Lift the green block and put it back where it started.")
+   rpent "${args[@]}" --franka-native
 
-可选设置
+确认起始位姿和相机画面与现场一致。本例中，木块应明显离开桌面、回到原位，并在松爪后保持稳定。动作记录保存在运行目录中，硬件主机的输出目录另有 ``native_motion.jsonl`` 可供诊断。
 
-* 需要图像定位时，用 ``--grounder-url`` 指定 RPent 定位服务的 RPC 地址。可选的 ``native.global_depth_offset_base_m`` 修正全局相机深度投影；``native.global_grasp_offset_base_m`` 只修正全局相机的预抓取点。两项默认都为零。
-* 录像加 ``--franka-record-femto``。单独部署硬件服务时，用 ``python -m robots.franka.native.server --help`` 查看启动参数，在规划端用 ``--env-endpoint`` 指定硬件服务的 HTTP 地址。录像和笔尖参数在硬件端设置。
+定位、录像和异步观察
+~~~~~~~~~~~~~~~~~~~~
 
-也可以先在硬件主机单独启动原生服务。以下示例监听本机回环地址；异机部署请改成受信机器人网络中规划端可访问的地址。写字时在此命令添加笔尖标定和板面高度参数。规划端将 ``--franka-native`` 换成 ``--env-endpoint http://127.0.0.1:9700``，按部署情况替换地址。
+图像定位需在 rpent 命令中添加 ``--grounder-url`` 并指定定位服务的 RPC 地址。给控制硬件的进程添加 ``--franka-record-femto`` 可保存 ``demo_raw.mkv``。如需在观察到变化后中断动作，可用以下命令替换上面的任务命令。示例复用同一模型 API，每秒轮询一次。
+
+.. code-block:: bash
+
+   rpent "${args[@]}" --franka-native --async-observer --observer-model "$MODEL" \
+     --observer-base-url "$PLANNER_URL" --observer-mid-act \
+     --observer-mid-act-poll-interval-s 1.0 --observer-mid-act-min-steps 1 \
+     --observer-mid-act-confirm-count 1
+
+单独部署原生后端
+~~~~~~~~~~~~~~~~
+
+先在硬件主机启动服务。同机两个终端可使用回环地址；分机部署时，应使用受信机器人网络中可达的地址。
 
 .. code-block:: bash
 
    python -m robots.franka.native.server --robot-config "$FRANKA_CONFIG" \
      --host 127.0.0.1 --port 9700 --output-dir "$HOME/franka-runs/native"
 
-需要在动作执行期间观察时，在任务命令后追加以下参数。``OBSERVER_MODEL`` 和 ``OBSERVER_URL`` 分别填观察模型名和 API 地址。示例每秒轮询一次，一次确认即可请求停止。可根据动作时长和推理延迟调整轮询间隔、最少步数和连续确认次数。
+在运行 RPent 的终端沿用同一机器人配置及标定文件，供工作空间检查和相机投影使用。异机运行时请替换硬件服务地址。
 
 .. code-block:: bash
 
-   --async-observer --observer-model "$OBSERVER_MODEL" --observer-base-url "$OBSERVER_URL" \
-     --observer-mid-act --observer-mid-act-poll-interval-s 1.0 \
-     --observer-mid-act-min-steps 1 --observer-mid-act-confirm-count 1
+   rpent "${args[@]}" --env-endpoint http://127.0.0.1:9700
 
-写字前，将笔尖固定在同一点，改变持笔姿态并采样，解出工具坐标系中的笔尖偏移。标定 JSON 需包含 ``result.offset_tcp_m`` 和对应的 ``grasp_tcp_flange_xyz_m``。追加 ``--franka-pen-calibration /path/to/pen.json --franka-board-z-m HEIGHT --franka-reference-image /path/to/target.png``，把 HEIGHT 换成板面在基座坐标系下的实测 Z 值，单位为米。运动目标和工作空间边界以笔尖为准，腕部相机投影仍使用控制器末端位姿。
+笔尖标定与书写
+~~~~~~~~~~~~~~
 
-抓取失败后，重新观察并检查夹爪回执，再决定是否重抓。运动故障锁存后，需先检查控制器并重启原生服务，再发出动作。
+让笔尖保持在同一固定点，在多个姿态下采样并求解工具坐标系中的笔尖偏移。标定 JSON 顶层的 ``grasp_tcp_flange_xyz_m`` 必须与配置中的指垫中心一致，嵌套字段 ``result.offset_tcp_m`` 保存实测的三个笔尖偏移分量，单位为米。另需实测板面在机械臂基座坐标系中的 Z 坐标，单位同为米。
 
-发生控制器反射保护时，先结束任务，在现场检查硬件和控制器故障，再重新连接。输出目录的 ``native_motion.jsonl`` 保存运动反馈，其中的 jerk 数值用于诊断。碰撞保护默认采用 Franky 的设置，现场配置可显式指定 ``default_force_threshold`` 和 ``default_torque_threshold``。
+将 ``--franka-pen-calibration``（标定 JSON 路径）和 ``--franka-board-z-m``（实测板面高度）传给独立硬件服务；单机运行时将这两项传给 ``rpent --franka-native``。参考图路径 ``--franka-reference-image`` 始终传给 rpent 命令。运动目标和工作空间边界以笔尖为准，腕部相机投影仍使用控制器报告的末端位姿。
+
+处理动作失败
+~~~~~~~~~~~~
+
+抓取失败后，先查看最新相机画面和夹爪实测状态，再决定是否重抓。若发生运动故障或触发反射保护，先停止任务并检查硬件和控制器故障；完成恢复后，再重启原生后端。运动记录中的加加速度与 FR3 FCI 标称值的对比用于诊断。碰撞阈值默认采用 Franky 设置，也可在硬件配置中显式指定。
 
 停止运行
 ------------
 
-在终端按 Ctrl+C 请求结束 RPent；紧急情况下使用硬件急停按钮。确认机械臂与夹爪状态后，再按控制节点的停机流程关闭服务。
+在终端按 Ctrl+C 请求结束 RPent；紧急情况下使用硬件急停按钮。确认机械臂与夹爪状态后，再按控制器的停机流程关闭服务。

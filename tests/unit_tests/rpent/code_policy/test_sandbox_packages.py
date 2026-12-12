@@ -184,6 +184,11 @@ def test_worker_command_does_not_grant_shared_parent_directories_for_symlinks(
     manifest = json.loads((scratch.parent / "nono.json").read_text(encoding="utf-8"))
     grants = {g["path"]: g for g in manifest["filesystem"]["grants"]}
 
+    assert grants["/dev/urandom"] == {
+        "path": "/dev/urandom",
+        "type": "file",
+        "access": "read",
+    }
     # Shared parent directory must NEVER be granted.
     assert str(shared_dir.resolve()) not in grants
     assert str(site.resolve()) not in grants
