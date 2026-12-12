@@ -30,7 +30,7 @@ RPent 使用 RLinf 发布的 Pi0.5 权重控制 R1Pro，在基于 Isaac Sim 5.1 
 
 2026 年 BEHAVIOR 挑战赛共有 100 项家务任务，分布在 7 个场景。其中 50 项沿用 2025 年的任务，另有 50 项为本届新增。各任务的目标、涉及的房间和演示视频见 `官方任务目录 <https://behavior.stanford.edu/challenge/tasks/index.html>`_\ 。
 
-下列三个任务均位于双层住宅的下层，对应场景 ``house_double_floor_lower``。
+下表以双层住宅下层（``house_double_floor_lower``）的三个任务为例。默认评测配置运行第一项 ``turning_on_radio``。
 
 .. list-table::
    :header-rows: 1
@@ -73,16 +73,16 @@ RPent 使用 RLinf 发布的 Pi0.5 权重控制 R1Pro，在基于 Isaac Sim 5.1 
    * - 观测
      - 头部和双腕 RGB 图像、Pi0.5 使用的 61 维机器人状态，以及供规划器查询的场景状态。
    * - 动作
-     - ``vla_act`` 预测并执行一段 23 维全身动作。``move_to`` 控制工具中心点（TCP）在世界坐标系中的位姿和夹爪开合。命令行参数 ``--enable-navigate-to`` 向规划器提供底盘导航工具 ``navigate_to``。
+     - ``vla_act`` 预测并执行一段 23 维全身动作。安装 cuRobo 后，``move_to`` 可控制工具中心点（TCP）在世界坐标系中的位姿和夹爪开合。使用 ``--enable-navigate-to`` 可启用底盘导航。
    * - 奖励与成功判定
-     - 仿真器判定任务目标是否达成。回合结束且取得原生结果后，RPent 将其写入 ``result.json``。
+     - 只有仿真环境给出的原生 ``success: true`` 才表示任务达成。规划器调用 ``finish`` 结束规划。
    * - 任务指令
      - 原始任务指令由环境提供。规划器也可以通过 ``vla_act`` 传入子任务。
 
 安装与资源准备
 --------------
 
-RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的 RLinf <https://github.com/RLinf/RLinf/tree/929abafb223cd058a88e9fe5066c8c4114eecd3e>`_ 提供第二套 Python 3.11 虚拟环境，供 OmniGibson 仿真器（``--sim-python``）与 OpenPI 推理服务（``--am-python``）使用。
+RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的 RLinf <https://github.com/RLinf/RLinf/tree/929abafb223cd058a88e9fe5066c8c4114eecd3e>`_ 提供第二套 Python 3.11 虚拟环境，供 OmniGibson 仿真环境（``--sim-python``）与 OpenPI 推理服务（``--am-python``）使用。
 
 安装前，请对照 `Isaac Sim 5.1 硬件和驱动要求 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_ 核对独占的 RTX GPU 及驱动版本。仅 `核心资产压缩包 <https://huggingface.co/datasets/behavior-1k/zipped-datasets/tree/main>`_ 就约为 32 GB，还需为解压文件、模型权重和两套虚拟环境预留磁盘空间。
 
@@ -97,8 +97,8 @@ RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的
    git clone --filter=blob:none --no-checkout https://github.com/RLinf/RLinf.git "$RPENT_BEHAVIOR_WORK/RLinf"
    git -C "$RPENT_BEHAVIOR_WORK/RLinf" fetch --depth 1 origin 929abafb223cd058a88e9fe5066c8c4114eecd3e
    git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach FETCH_HEAD
-   # 清除从其他 Isaac Sim 安装继承的环境变量。
    export OMNI_KIT_ACCEPT_EULA=YES
+   # 清除从其他 Isaac Sim 安装继承的环境变量。
    unset ISAAC_PATH EXP_PATH CARB_APP_PATH
    (
      cd "$RPENT_BEHAVIOR_WORK/RLinf"
@@ -122,16 +122,21 @@ RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的
    "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_2026_challenge_task_instances; download_2026_challenge_task_instances()'
 
    MODEL_DIR="$RPENT_BEHAVIOR_WORK/pi05-b1kpt50-cs32"
-   "$RPENT_BEHAVIOR_WORK/RLinf/.venv-behavior2026/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
+   "$RPENT_RLINF_ROOT/.venv-behavior2026/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
      --local-dir "$MODEL_DIR"
+
+启动 RPent 前，先确认仿真环境的 Python 能导入 OmniGibson 和 RLinf 的 BEHAVIOR 环境。
+
+.. code-block:: bash
+
    "$BEHAVIOR_PY" -c 'import omnigibson; from rlinf.envs.sim.behavior.behavior_env import BehaviorEnv'
 
 运行一个任务
 ------------
 
-使用 RLinf 的 2026 评测配置和已下载的公开任务实例。下方命令选择收音机实例 303。评测 301 至 310 时，依次传入对应的 ``--instance-id``，并为每个实例指定独立的 ``--output-dir``。
+下方命令使用 RLinf 默认的 2026 评测配置，运行打开收音机任务的公开实例 303。
 
-按照 :doc:`../guides/configure_planner` 配置支持图像输入的模型及其 API 凭据。将以下示例模型名换成账户可用的模型，验证连接后即可在 GPU 0 上启动任务。
+按照 :doc:`../guides/configure_planner` 设置支持图像输入的模型及其 API 凭据。将示例模型名换成账户可用的模型，验证连接后即可在 GPU 0 上启动任务。
 
 .. code-block:: bash
 
@@ -149,21 +154,21 @@ RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的
 查看结果
 --------
 
-运行结果位于 ``$RPENT_BEHAVIOR_WORK/radio303/result.json``。规划器调用 ``finish`` 会结束规划循环，任务是否达成由仿真器判定，成功时记录 ``success: true``。达到仿真步数上限会记录 ``truncated: true``。若 RPent 在取得原生结果前退出，``success`` 为 ``null``。
+打开 ``$RPENT_BEHAVIOR_WORK/radio303/result.json``。只有仿真环境给出的原生 ``success: true`` 才表示任务达成。达到仿真步数上限时记录 ``truncated: true``。若 RPent 在取得原生结果前退出，``success`` 为 ``null``。
 
-同目录下的 ``states.json`` 和保存的 RGB 图像可用于回看机器人动作。若 ``vla_act`` 返回的 ``executed_actions`` 大于零，说明仿真器已执行动作。``api``、``claude_code`` 和 ``codex`` 规划器启用 ``--record-trajectory`` 后，还会在 ``trajectories/<task_id>/`` 下保存任务、规划器和工具调用记录。YAML 的 ``env.eval.video_cfg.video_base_dir`` 指定 RLinf 视频录制器的输出目录。以上直接运行 RPent 的示例保存相机图像。
+RPent 将相机图像和 ``states.json`` 保存在 ``--output-dir`` 下。查看 ``states.json`` 中每次 ``vla_act`` 的 ``steps[].result.executed_actions``，即可得知仿真环境实际执行了多少步。启用 ``--record-trajectory`` 后，``api``、``claude_code`` 和 ``codex`` 还会在 ``trajectories/<task_id>/`` 下保存任务与工具调用记录。
 
 常用参数
 --------
 
-* RPent 默认读取 ``RPENT_RLINF_ROOT`` 下的 ``evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml``。要使用自定义配置，可传入 ``--env-config PATH``。
-* ``--max-turns 768`` 将整个任务的规划器工具调用总数限制为 768 次。仿真器根据 ``max_episode_steps`` 单独统计已执行的动作步数。
-* 本例通过 ``--disable-move-to`` 隐藏 TCP 运动工具，使用 Pi0.5 执行动作。使用 ``move_to`` 或主动查询候选抓取位姿时，需要在仿真器的 Python 环境中安装 cuRobo（见下文）。如需底盘导航，可以通过 ``--enable-navigate-to`` 启用。
-* 规划器和输出目录的通用选项见 :doc:`../guides/cli`。
+* 如需切换任务，复制 ``$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml``，在副本中把 ``env.eval.omni_config.task.activity_name`` 改为目标任务（如 ``picking_up_trash``）。用 ``--env-config`` 指定副本路径，用 ``--instance-id`` 选取该任务的公开实例。切换场景时还需设置 ``env.eval.omni_config.scene.scene_model``。
+* ``--max-turns 768`` 限制规划器的工具调用次数。默认配置中 ``max_episode_steps`` 为 ``null``，RLinf 启动时根据所选任务的 2026 年元数据计算仿真步数上限。通用参数见 :doc:`../guides/cli`\ 。
+* Pi0.5 权重使用 2025 年训练演示的归一化统计，因此评测 2026 年实例时，``--pi05-norm-stats-path`` 也指向 ``2025-challenge-demos``。
+* 评测 301 至 310 时，逐次更换 ``--instance-id``，并为每个实例指定独立的 ``--output-dir``。
 
 .. dropdown:: 为运动和抓取查询启用逆运动学
 
-   请先安装与 RLinf 环境中的 PyTorch 版本兼容的 CUDA 工具链和 C++ 编译器。求解器使用已下载的 R1Pro 机器人资产。
+   先安装与仿真环境中的 PyTorch 版本兼容的 CUDA 工具链和 C++ 编译器。执行下方命令后即可查询候选抓取位姿。移除启动命令中的 ``--disable-move-to`` 可启用 TCP 运动工具。
 
    .. code-block:: bash
 
@@ -172,15 +177,27 @@ RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的
 
 .. dropdown:: 在新终端中继续运行
 
-   回到 RPent 仓库根目录，按上文重新设置 ``RPENT_BEHAVIOR_WORK``、``RPENT_RLINF_ROOT``、``BEHAVIOR_PY``、四个 ``OMNIGIBSON_*`` 路径、``OMNI_KIT_ACCEPT_EULA``、``MODEL_DIR`` 以及规划器凭据和模型名。可直接复用已下载的资产。
+   回到 RPent 仓库根目录，恢复以下路径，按 :doc:`../guides/configure_planner` 设置 API 凭据，再用原来的模型运行任务。
+
+   .. code-block:: bash
+
+      export RPENT_BEHAVIOR_WORK="$HOME/rpent-behavior"
+      export RPENT_RLINF_ROOT="$RPENT_BEHAVIOR_WORK/RLinf"
+      export BEHAVIOR_PY="$RPENT_RLINF_ROOT/.venv-behavior2026/bin/python"
+      export MODEL_DIR="$RPENT_BEHAVIOR_WORK/pi05-b1kpt50-cs32"
+      export OMNI_KIT_ACCEPT_EULA=YES
+      export OMNIGIBSON_DATA_PATH="$RPENT_BEHAVIOR_WORK/assets"
+      export OMNIGIBSON_DATASET_PATH="$OMNIGIBSON_DATA_PATH/behavior-1k-assets"
+      export OMNIGIBSON_KEY_PATH="$OMNIGIBSON_DATA_PATH/omnigibson.key"
+      export OMNIGIBSON_ASSET_PATH="$OMNIGIBSON_DATA_PATH/omnigibson-robot-assets"
 
 任务记忆
 --------
 
-在工具模式下，规划器可按需列出和读取 ``memory/behavior/`` 中已有的笔记。使用自定义目录时传入 ``--memory-profile local --memory-dir PATH``。代码模式不使用任务记忆。
+工具模式下，规划器从 ``memory/behavior/`` 读取笔记。该目录初始为空。使用自己的笔记时，传入 ``--memory-profile local --memory-dir PATH``，详见 :doc:`../guides/memory`。代码模式（``--policy-mode code``）不使用任务记忆，详见 :doc:`../guides/pyrua`。
 
 问题排查
 --------
 
 * 若提示缺少缓存实例，请检查 ``$OMNIGIBSON_DATA_PATH/2026-challenge-task-instances/scene_test/public/`` 下是否有对应任务和编号的实例文件。任务与实例的配置方式见 `RLinf 的 BEHAVIOR 评测指南 <https://github.com/RLinf/RLinf/blob/929abafb223cd058a88e9fe5066c8c4114eecd3e/docs/source-zh/rst_source/evaluations/guides/behavior.rst>`_\ 。
-* 启动或推理失败时，规划器日志见 ``run.log``，仿真器导入与资产加载日志见 ``env_server.log``，模型权重及归一化统计加载日志见 ``vla_server.log``。
+* 启动或推理失败时，在 ``--output-dir`` 中查看日志。``run.log`` 记录规划过程，``env_server.log`` 记录仿真环境导入和资产加载，``vla_server.log`` 记录模型权重与归一化统计加载。

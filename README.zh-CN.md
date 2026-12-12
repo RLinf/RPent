@@ -47,7 +47,7 @@ RPent 面向以下四类用户：
 
 ## 最新动态
 
-- [2026/12] 🔥 RPent 现可使用 RLinf 的 Pi0.5 权重控制 R1Pro，在 OmniGibson 中执行 BEHAVIOR-1K 家务任务。安装方法与收音机公开实例示例见 [BEHAVIOR-1K 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/behavior.html)。
+- [2026/12] 🔥 RPent 支持使用 RLinf 的 Pi0.5 权重控制 R1Pro，在 OmniGibson 中执行 BEHAVIOR-1K 家务任务。安装与运行方法见 [BEHAVIOR-1K 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/behavior.html)。
 - [2026/12] 🔥 API 规划器（`--planner api`）新增分级上下文压缩：上下文占用达到窗口上限的 80% 时，先截断过长消息、去除重复文件读取并清理早期工具输出；若仍高于 80%，再总结前文。详见 [API 规划器指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-api)。
 - [2026/12] 🔥 新增 PyRUA 模式（`--policy-mode code`）：规划器可用 Python 根据工具返回结果动态编排后续动作，也可在支持的机器人上用 `--no-am` 跳过动作模型直接控制；搭配 DeepSeek V4.1 Flash 的 API 规划器在 LIBERO-PRO 上达到 **83.50%（668/800）** 成功率。详见 [PyRUA 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html)。
 - [2026/12] 🔥 统一 RoboTwin 2.0、LIBERO / LIBERO-PRO 与 RoboCasa365 的共享规划器提示词工作流。在每基准 20 cell（共 60 cell，API 规划器 + DeepSeek V4.1 Flash）评测中，任务成功率保持稳定（38/60 vs. 37/60），提示词总长度减少 **82.5%**，成功回合平均耗时降低 **18.5%**。详见[机器人提示词开发指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_robot.html#add-robot-prompts)。

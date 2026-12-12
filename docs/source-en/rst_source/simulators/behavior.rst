@@ -33,7 +33,7 @@ It includes 50 tasks from 2025 and 50 added in 2026. The
 `official task catalog <https://behavior.stanford.edu/challenge/tasks/index.html>`_
 lists the task descriptions, rooms, and demonstration videos.
 
-The three tasks below use the downstairs scene, ``house_double_floor_lower``.
+These three examples share the downstairs scene, ``house_double_floor_lower``. The default preset runs ``turning_on_radio``.
 
 .. list-table::
    :header-rows: 1
@@ -76,9 +76,9 @@ Observation and Action
    * - Observation
      - Head and both wrist RGB views, 61 robot state values for Pi0.5, and scene queries for the planner.
    * - Action
-     - ``vla_act`` predicts and executes a block of 23-value whole-body actions. ``move_to`` controls the tool center point (TCP) pose in world coordinates and the gripper opening. The CLI option ``--enable-navigate-to`` exposes the ``navigate_to`` base navigation tool.
+     - ``vla_act`` executes blocks of 23-value whole-body actions. With cuRobo installed, ``move_to`` controls the tool center point (TCP) pose in world coordinates and the gripper opening. Use ``--enable-navigate-to`` for base navigation.
    * - Reward / success
-     - The simulator evaluates the task goal. RPent records the native outcome in ``result.json`` when the episode ends.
+     - Only the simulator's native ``success: true`` confirms the goal. The planner uses ``finish`` to end planning.
    * - Task prompt
      - The environment supplies the task text. The planner may pass a subtask in ``vla_act``.
 
@@ -101,8 +101,8 @@ Run the following commands in one Bash session from the RPent checkout. The setu
    git clone --filter=blob:none --no-checkout https://github.com/RLinf/RLinf.git "$RPENT_BEHAVIOR_WORK/RLinf"
    git -C "$RPENT_BEHAVIOR_WORK/RLinf" fetch --depth 1 origin 929abafb223cd058a88e9fe5066c8c4114eecd3e
    git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach FETCH_HEAD
-   # Clear settings inherited from another Isaac Sim installation.
    export OMNI_KIT_ACCEPT_EULA=YES
+   # Clear settings inherited from another Isaac Sim installation.
    unset ISAAC_PATH EXP_PATH CARB_APP_PATH
    (
      cd "$RPENT_BEHAVIOR_WORK/RLinf"
@@ -128,14 +128,19 @@ The dataset download can prompt for license acceptance.
    "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_2026_challenge_task_instances; download_2026_challenge_task_instances()'
 
    MODEL_DIR="$RPENT_BEHAVIOR_WORK/pi05-b1kpt50-cs32"
-   "$RPENT_BEHAVIOR_WORK/RLinf/.venv-behavior2026/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
+   "$RPENT_RLINF_ROOT/.venv-behavior2026/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
      --local-dir "$MODEL_DIR"
+
+Check that the simulator interpreter can import OmniGibson and the RLinf environment before starting RPent.
+
+.. code-block:: bash
+
    "$BEHAVIOR_PY" -c 'import omnigibson; from rlinf.envs.sim.behavior.behavior_env import BehaviorEnv'
 
 Run a Task
 ----------
 
-Use RLinf's 2026 evaluation preset with the downloaded public task instances. The command below selects radio instance 303. To evaluate instances 301 through 310, run it once per instance with the corresponding ``--instance-id`` and a separate ``--output-dir``.
+Run public instance 303 of ``turning_on_radio`` with RLinf's default 2026 preset.
 
 Set the API credentials for an image-capable model as described in :doc:`../guides/configure_planner`. Replace the example model with one available to your provider and check access before launching on GPU 0.
 
@@ -157,19 +162,19 @@ View Results
 
 Open ``$RPENT_BEHAVIOR_WORK/radio303/result.json``. A planner call to ``finish`` ends planning. Only native ``success: true`` confirms the task goal. Reaching the simulator's step limit sets ``truncated: true``. If RPent exits before the simulator reports an outcome, ``success`` is ``null``.
 
-In the same directory, ``states.json`` and the saved RGB views show what the robot did. A positive ``executed_actions`` in a ``vla_act`` result confirms that the simulator executed actions. With ``--record-trajectory``, supported planners (``api``, ``claude_code`` and ``codex``) also write task and planner/tool records under ``trajectories/<task_id>/``. The YAML's ``env.eval.video_cfg.video_base_dir`` selects the destination when using RLinf's video recorder. The direct RPent run above saves camera frames.
+RPent saves RGB frames and ``states.json`` under ``--output-dir``. For each ``vla_act`` step, ``steps[].result.executed_actions`` in ``states.json`` gives the number of actions the simulator executed. With ``--record-trajectory``, the ``api``, ``claude_code`` and ``codex`` planners also save task and tool records under ``trajectories/<task_id>/``.
 
-Common options
+Common Options
 --------------
 
-* RPent loads ``evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml`` from ``RPENT_RLINF_ROOT`` by default. Use ``--env-config PATH`` to select another configuration.
-* ``--max-turns 768`` budgets 768 planner tool calls across the task. The simulator counts executed actions separately against ``max_episode_steps``.
-* ``--disable-move-to`` hides TCP motion for this Pi0.5 example. For ``move_to`` or explicit grasp-candidate queries, install cuRobo in the simulator environment (see below). Use ``--enable-navigate-to`` to offer the planner base waypoints.
-* See :doc:`../guides/cli` for shared planner and output options.
+* To switch tasks, copy ``$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml`` and set ``env.eval.omni_config.task.activity_name`` in the copy (for example, ``picking_up_trash``). Pass its path with ``--env-config`` and select a public instance of that task with ``--instance-id``. For a different scene, also set ``env.eval.omni_config.scene.scene_model``.
+* ``--max-turns 768`` limits planner tool calls. The preset sets ``max_episode_steps`` to ``null`` so RLinf derives the simulator's action budget from the selected task's 2026 metadata at startup. See :doc:`../guides/cli` for shared planner and output options.
+* ``--pi05-norm-stats-path`` points to ``2025-challenge-demos`` because the checkpoint uses normalization statistics from its 2025 training demonstrations, including when evaluating 2026 instances.
+* To evaluate instances 301–310, repeat the run command with each ``--instance-id`` and give each run its own ``--output-dir``.
 
 .. dropdown:: Enable inverse kinematics for motion and grasp queries
 
-   Install the CUDA toolkit and a C++ compiler compatible with the RLinf environment's PyTorch build. The solver uses the downloaded R1Pro robot assets.
+   Install the CUDA toolkit and a C++ compiler compatible with PyTorch in the simulator environment. Run the commands below to enable grasp queries, then remove ``--disable-move-to`` from the launch command to enable TCP motion.
 
    .. code-block:: bash
 
@@ -178,15 +183,27 @@ Common options
 
 .. dropdown:: Resume in a new terminal
 
-   From the RPent checkout, restore ``RPENT_BEHAVIOR_WORK``, ``RPENT_RLINF_ROOT``, ``BEHAVIOR_PY``, the four ``OMNIGIBSON_*`` paths, ``OMNI_KIT_ACCEPT_EULA``, ``MODEL_DIR`` and the planner settings using the assignments above. Reuse the downloaded assets.
+   From the RPent checkout, restore the paths below and the API credentials from :doc:`../guides/configure_planner`, then repeat the run command with your model.
+
+   .. code-block:: bash
+
+      export RPENT_BEHAVIOR_WORK="$HOME/rpent-behavior"
+      export RPENT_RLINF_ROOT="$RPENT_BEHAVIOR_WORK/RLinf"
+      export BEHAVIOR_PY="$RPENT_RLINF_ROOT/.venv-behavior2026/bin/python"
+      export MODEL_DIR="$RPENT_BEHAVIOR_WORK/pi05-b1kpt50-cs32"
+      export OMNI_KIT_ACCEPT_EULA=YES
+      export OMNIGIBSON_DATA_PATH="$RPENT_BEHAVIOR_WORK/assets"
+      export OMNIGIBSON_DATASET_PATH="$OMNIGIBSON_DATA_PATH/behavior-1k-assets"
+      export OMNIGIBSON_KEY_PATH="$OMNIGIBSON_DATA_PATH/omnigibson.key"
+      export OMNIGIBSON_ASSET_PATH="$OMNIGIBSON_DATA_PATH/omnigibson-robot-assets"
 
 Task Memory
 -----------
 
-In tool mode the planner can list and read notes from ``memory/behavior/`` when available. To use your own directory, pass ``--memory-profile local --memory-dir PATH``. Code mode runs without task memory.
+In tool mode the planner can read notes from ``memory/behavior/``, which starts empty. To use your own notes, pass ``--memory-profile local --memory-dir PATH`` (see :doc:`../guides/memory`). Code mode (``--policy-mode code``) runs without task memory. See :doc:`../guides/pyrua`.
 
 Troubleshooting
 ---------------
 
 * If a cached instance is missing, check for the selected instance under ``$OMNIGIBSON_DATA_PATH/2026-challenge-task-instances/scene_test/public/``. See the `RLinf BEHAVIOR evaluation guide <https://github.com/RLinf/RLinf/blob/929abafb223cd058a88e9fe5066c8c4114eecd3e/docs/source-en/rst_source/evaluations/guides/behavior.rst>`_ for task and instance settings.
-* For a startup or inference failure, use ``run.log`` for the planner, ``env_server.log`` for simulator imports and assets, and ``vla_server.log`` for the checkpoint and its normalization statistics.
+* For a startup or inference failure, check the logs under ``--output-dir``. Use ``run.log`` for the planner, ``env_server.log`` for simulator imports and assets, and ``vla_server.log`` for the checkpoint and normalization statistics.
