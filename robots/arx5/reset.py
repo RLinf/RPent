@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Preview or execute a configured joint home from an operator terminal."""
+"""Preview or execute a joint or tabletop reset from an operator terminal."""
 
 from __future__ import annotations
 
@@ -22,12 +22,81 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from robots.arx5.env_client import Arx5EnvClient
-from robots.arx5.observation import ARMS, ArxConfig
+from robots.arx5.motion import make_kinematics
+from robots.arx5.observation import ARMS, ArxConfig, PoseError
 from rpent.utils.logging import get_logger
 
 logger = get_logger("arx5.reset")
+
+
+def _tabletop_home(
+    before: dict, table_from_base: list[list[float]], pose: list[float]
+) -> list[float]:
+    """Solve a J6 home relative to this arm's base projected onto the table."""
+    x, y, height, down_deg = pose
+    if not np.isfinite(pose).all() or height <= 0 or not 0 <= down_deg <= 90:
+        raise ValueError(
+            "Expected finite offsets, positive height and 0–90° downward tilt"
+        )
+
+    table = np.asarray(table_from_base)
+    up = table[2, :3]
+    forward = np.array([1.0, 0.0, 0.0]) - up[0] * up
+    length = np.linalg.norm(forward)
+    if length < 1e-6:
+        raise ValueError("Base X has no usable projection onto the table")
+    forward /= length
+    axes = np.column_stack((forward, np.cross(up, forward), up))
+    xyz = axes @ [x, y, height - table[2, 3]]
+    wrist = Rotation.from_matrix(axes) * Rotation.from_euler(
+        "y", down_deg, degrees=True
+    )
+
+    model = make_kinematics(before["arm_type"])
+    start = np.asarray(before["state"]["joint_positions_rad"])
+    home, solved, _ = model.ik(
+        np.r_[xyz, wrist.as_euler("xyz")], q_init=start, eps=0.0005
+    )
+    if not solved or not np.isfinite(home).all():
+        raise ValueError(f"{before['arm']} cannot reach the requested tabletop pose")
+    actual = model.fk_xyzrpy(home)
+    error = Rotation.from_euler("xyz", actual[3:]) * wrist.inv()
+    if not (
+        np.linalg.norm(actual[:3] - xyz) <= 0.001 and error.magnitude() <= np.deg2rad(1)
+    ):
+        raise ValueError(f"{before['arm']} tabletop IK exceeds 1 mm or 1° error")
+    return home.tolist()
+
+
+def _recheck_home(
+    client: Arx5EnvClient, before: dict, result: dict, plan: dict
+) -> dict:
+    """Recheck only this reset's known timeout, without replaying the move."""
+    home = np.asarray(plan["home"])
+    offset = np.asarray(plan["tool_offset"])
+    goal = make_kinematics(before["arm_type"]).fk_xyzrpy(home)
+    orientation = Rotation.from_euler("xyz", goal[3:])
+    target = goal[:3] + orientation.apply(offset)
+
+    def reached(state: dict) -> bool:
+        # A nearby TCP alone does not establish the requested joint configuration.
+        residual = np.abs(state["joint_positions_rad"] - home)
+        return (
+            np.max(residual) <= np.deg2rad(1)
+            and abs(state["gripper_position_rad"] - before["gripper_open_rad"]) <= 0.10
+            and PoseError.measure(state, target, orientation, offset).within_tolerance
+        )
+
+    return client.recheck(
+        result,
+        pose_reached=reached,
+        gripper_mode="open",
+        opening_before=before["state"]["gripper_position_rad"],
+        gripper_limits=(before["gripper_open_rad"], before["gripper_closed_rad"]),
+    )
 
 
 def main() -> None:
@@ -35,6 +104,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--arm", choices=(*ARMS, "both"), default="both")
+    parser.add_argument(
+        "--tabletop",
+        nargs=4,
+        type=float,
+        metavar=("FORWARD_M", "LATERAL_M", "J6_HEIGHT_M", "DOWN_DEG"),
+        help="Override home_joints_rad with a table-relative J6 pose for each arm.",
+    )
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -48,15 +124,22 @@ def main() -> None:
         plans = {}
         starts = {}
         for side, client in clients.items():
-            home = config.arms[side].home_joints_rad
+            arm = config.arms[side]
+            before = client.observe()
+            if not before.get("joint_home_enabled"):
+                raise RuntimeError(f"{side} joint home is disabled on the arm service")
+            if not (before.get("control") or {}).get("ready"):
+                raise RuntimeError(
+                    f"{side} controller is not ready; check its last command and fault status"
+                )
+            home = arm.home_joints_rad
+            if args.tabletop is not None:
+                home = _tabletop_home(before, arm.table_from_base, args.tabletop)
             if home is None or not np.isfinite(home).all():
                 raise ValueError(f"Configure a measured joint home for {side}")
-            before = client.observe()
-            if not before.get("joint_home_enabled") or not before["control"]["ready"]:
-                raise RuntimeError(f"{side} joint home controller is not ready")
             params = {
                 "home": home,
-                "table_from_base": config.arms[side].table_from_base,
+                "table_from_base": arm.table_from_base,
                 "tool_offset": list(config.j6_to_tcp_m),
             }
             plans[side] = params
@@ -83,12 +166,19 @@ def main() -> None:
             opened = client.command("set_gripper", before, mode="open")
             if not opened["ok"]:
                 raise RuntimeError(f"{side} could not open gripper: {opened['status']}")
+            start = client.observe()
             homed = client.command(
                 "move_joint_home",
-                client.observe(),
+                start,
                 expected_start=starts[side],
                 **plans[side],
             )
+            if homed["status"] == "not_reached":
+                homed = _recheck_home(client, start, homed, plans[side])
+                if homed["ok"]:
+                    logger.info(
+                        "%s joint home timeout verified at rest within tolerance", side
+                    )
             if not homed["ok"]:
                 raise RuntimeError(
                     f"{side} joint home did not complete: {homed['status']}"

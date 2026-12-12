@@ -40,7 +40,7 @@ RPent (Recursive Physical Agent) is an open-source framework for building embodi
       :link: rst_source/real_world_demos/franka
       :link-type: doc
 
-      Watch dual-arm Franka tasks and follow the deployment guide.
+      Explore real-world demos for Franka, YAM and ARX5.
 
    .. grid-item-card:: Extend RPent
       :link: rst_source/development/architecture
@@ -80,6 +80,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
 
    Dual-Arm Franka <rst_source/real_world_demos/franka>
    YAM <rst_source/real_world_demos/yam>
+   ARX5 <rst_source/real_world_demos/arx5>
 
 .. toctree::
    :maxdepth: 2
@@ -132,7 +133,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    Single-Arm Franka <rst_source/real_world_robots/franka>
    Dual-Arm Franka <rst_source/real_world_robots/dual_franka>
    YAM <rst_source/real_world_robots/yam>
-   ARX5 <rst_source/real_world_robots/arx5>
+   Dual-Arm ARX5 <rst_source/real_world_robots/arx5>
    SO-101 <rst_source/real_world_robots/so101>
 
 .. toctree::
