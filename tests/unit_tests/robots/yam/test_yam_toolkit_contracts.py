@@ -5,6 +5,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -281,3 +282,135 @@ def test_recipe_keeps_issued_motion_unless_execution_was_refused(
     toolkit.execute_tool("render", {})
     text = Path(toolkit.write_recipe("solved")).read_text()
     assert ('"action": "move_to"' in text) == included
+
+
+def test_lento_rejects_autorepeat():
+    from robots.yam.tasks import LENTO_KEY_CODES, lento_verdict
+
+    events = [
+        {"code": key, "value": value} for key in LENTO_KEY_CODES for value in (1, 0)
+    ]
+    assert lento_verdict(events)["outcome"] == "verified"
+    events.insert(1, {"code": LENTO_KEY_CODES[0], "value": 2})
+    assert lento_verdict(events)["outcome"] == "mismatch"
+
+
+def test_keyboard_close_failure_still_stops_and_saves(
+    toolkit_factory, ready_client, monkeypatch
+):
+    ready_client.server_meta["task_id"] = 4
+    toolkit = toolkit_factory()
+    toolkit._task._keyboard_fd = -1  # os.close raises EBADF
+    stop, save = Mock(), Mock()
+    monkeypatch.setattr(ready_client, "request_stop", stop)
+    monkeypatch.setattr(toolkit, "_save_episode_video", save)
+    toolkit.close()
+    stop.assert_called_once()
+    save.assert_called_once()
+    assert toolkit._task._keyboard_fd is None
+
+
+@pytest.mark.parametrize("view", ["left", "right"])
+def test_wrist_segment_feedback(toolkit_factory, ready_client, view):
+    context = Mock()
+    segment = context.named_segmenter.return_value.segment
+    segment.return_value = SimpleNamespace(found=True, mask=np.ones((2, 3), bool))
+    toolkit = toolkit_factory(inference_context=context)
+    args = {"view": view, "step": 0, "point": [2, 1]}
+    invalid = toolkit.execute_tool("segment", args)
+    assert invalid.is_error and not invalid.execution_uncertain
+    segment.assert_not_called()
+    result = toolkit.execute_tool("segment", {**args, "point": [1, 2]})
+    segment.assert_called_once_with(
+        toolkit.state.load_bytes(f"{view}_rgb.png"), point_xy=(2, 1)
+    )
+    assert result.data["valid_depth_pixels"] == 6
+    world = toolkit.state.load(f"{view}_world_xyz.npy")
+    np.testing.assert_allclose(result.data["xyz_median"], np.median(world, axis=(0, 1)))
+    assert toolkit.state.exists(result.data["mask_artifact"])
+    assert result.images == [toolkit.state.load_bytes(result.data["overlay_artifact"])]
+
+
+@pytest.fixture
+def sorting_toolkit(toolkit_factory, ready_client):
+    ready_client.server_meta["task_id"] = 3
+    observer = SimpleNamespace(
+        url="http://localhost/v1", model_id="qwen", timeout_s=1, api_key=None
+    )
+    toolkit = toolkit_factory(inference_context=Mock(observer=observer))
+    for _ in range(3):
+        toolkit.execute_tool("set_gripper", {"arm": "right", "val": 0})
+        toolkit.execute_tool("release", {"arm": "right"})
+    return toolkit
+
+
+def test_sort_reset_discards_pending_verdict(
+    sorting_toolkit, client, receipt, monkeypatch, tmp_path
+):
+    def reset_during_request(_client, _request):
+        receipt("ready")
+        client.reset()
+        return Mock(json=lambda: {"choices": [{"message": {"content": "{}"}}]})
+
+    monkeypatch.setattr("httpx.Client.send", reset_during_request)
+    manifest = tmp_path / "state" / "states.json"
+    before = manifest.read_bytes()
+    result = sorting_toolkit.execute_tool("verify_sorted_blocks", {})
+    assert "episode changed" in result.data["error"]
+    assert manifest.read_bytes() == before
+    assert sorting_toolkit._task.result is None
+
+
+def test_sort_verdict_uses_one_recorded_wrist_frame(
+    sorting_toolkit, client, monkeypatch
+):
+    import base64
+    import hashlib
+    import json
+
+    toolkit = sorting_toolkit
+    observe = client.observe
+    captures = []
+
+    def changing_frame():
+        observation, info = observe()
+        wrist = observation["views"]["right"]["rgb"]
+        wrist[:] = len(captures) + 1
+        captures.append(wrist.copy())
+        return observation, info
+
+    monkeypatch.setattr(client, "observe", changing_frame)
+    response = Mock()
+    answer = (
+        '<think>checking</think>\n```json\n{"pink":"IN","green":"IN","blue":"IN"}\n```'
+    )
+    response.json.return_value = {"choices": [{"message": {"content": answer}}]}
+    send = Mock(return_value=response)
+    monkeypatch.setattr("httpx.Client.send", send)
+    emit = Mock()
+    monkeypatch.setattr(toolkit, "_dashboard_events", SimpleNamespace(emit=emit))
+    first = toolkit.execute_tool("verify_sorted_blocks", {})
+    assert not first.is_error, first.data
+    step = first.data["step"]
+    verdict = first.data["demo_result"]
+    assert verdict["outcome"] == "verified"
+    assert len(captures) == 1 and verdict["step"] == step
+    emit.assert_called_once()
+    event = emit.call_args.args[0]
+    assert event.record.step_idx == step
+    assert event.record.result["demo_result"] == verdict
+    wrist = event.env_state.load_bytes("right_rgb.png", step=step)
+    content = json.loads(send.call_args.args[0].content)["messages"][0]["content"]
+    sent = base64.b64decode(content[1]["image_url"]["url"].split(",", 1)[1])
+    assert sent == wrist == first.images[-1]
+    assert hashlib.sha256(wrist).hexdigest() == verdict["sha256"]
+
+    later = toolkit.execute_tool("render", {})
+    assert later.data["step"] > step and later.images[-1] != wrist
+    emit.reset_mock()
+    cached = toolkit.execute_tool("verify_sorted_blocks", {})
+    assert cached.data["step"] == step and cached.data["demo_result"] == verdict
+    assert cached.images == first.images
+    assert len(captures) == 2
+    send.assert_called_once()
+    emit.assert_not_called()
