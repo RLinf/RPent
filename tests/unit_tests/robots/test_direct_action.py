@@ -446,7 +446,9 @@ def test_libero_rpc_describes_active_controller(legacy, mode):
     if mode == "delta":
         assert "0.02" in description and "0.25" in description
         assert "normalized" in description
-    assert "env.get_action_spec" in facade._readonly_methods
+    # get_action_spec reads from the subprocess pipe and must acquire the exclusive lock.
+    assert "env.get_action_spec" in facade._rpc
+    assert "env.get_action_spec" not in facade._readonly_methods
 
 
 @pytest.mark.parametrize("base_first", [False, True])

@@ -1,0 +1,304 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Single-Franka observation and grounding tools for the stateless planner."""
+
+import base64
+from typing import Annotated, Any, Literal
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+
+from robots.franka.flash.common import localize, tcp_pose, vector
+from robots.franka.runtime_config import get_robot_config_path, load_mapping
+from robots.franka.toolkit import FrankaToolkit
+from robots.franka.tools import view_env_state
+from rpent.session import StepRecord
+from rpent.tools import ToolResult, tool
+
+XYZ = Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)]
+
+
+class VisualTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1)
+    camera: Literal["agentview", "wrist"] = "agentview"
+    intent: Literal["locate", "pregrasp"] = "locate"
+    offset_xyz: XYZ = Field(default_factory=lambda: [0.0, 0.0, 0.0])
+
+
+class StatelessFrankaToolkit(FrankaToolkit):
+    """Bind Lento turn boundaries to RPent step records and environment RPC."""
+
+    def __init__(
+        self,
+        *,
+        runtime_kwargs: dict[str, Any],
+        task_requirements: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self._task_requirements = task_requirements or {}
+        runtime = dict(runtime_kwargs)
+        reference = runtime.pop("reference_image", None)
+        self._native = runtime["env"].meta.get("backend") == "native_fr3"
+        self._grasp_offset = vector(
+            runtime["env"].meta.get("global_grasp_offset_base_m", [0, 0, 0])
+        )
+        self._gripper_failed = False
+        self._selector = runtime.pop("stateless_grounder")
+        self._workspace = load_mapping(get_robot_config_path())["workspace"]
+        super().__init__(runtime_kwargs=runtime, **kwargs)
+        if reference is not None:
+            from PIL import Image
+
+            with Image.open(reference.expanduser()) as img:
+                self.state.save(
+                    "reference.png", np.asarray(img.convert("RGB")), step=None
+                )
+
+    def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
+        """Replan before issuing further actuations after a failed native grasp."""
+        if self._gripper_failed and name in {
+            "finish",
+            "move_pose",
+            "move_delta",
+            "rotate_delta",
+            "set_gripper",
+            "open_gripper",
+            "close_gripper",
+        }:
+            return ToolResult(
+                data={
+                    "error": "Gripper command failed this turn; observe and replan.",
+                    "motion_attempted": False,
+                }
+            )
+        result = super().execute_tool(name, input_dict)
+        if name == "observe" and not result.is_error:
+            self._gripper_failed = False
+        if self._native and name in {"set_gripper", "open_gripper", "close_gripper"}:
+            receipt = result.data.get("result") or result.data
+            if (
+                not receipt.get("aborted")
+                and not receipt.get("interrupted")
+                and (result.is_error or receipt.get("ok") is False)
+            ):
+                self._gripper_failed = True
+        return result
+
+    def _register_tools(self) -> None:
+        super()._register_tools()
+        self.add_tool(self.set_gripper)
+        self.add_tool(
+            self.move_pose if self._selector is not None else self._move_pose_fixed
+        )
+        self.add_tool(self.observe)
+        self.add_tool(self.data_state)
+        self.add_tool(self.data_read)
+        if self._selector is not None:
+            self.add_tool(self.ground)
+
+    def snapshot_observation_images(self) -> tuple[list[dict], list[bytes]]:
+        """Return cached RGB views for asynchronous action monitoring."""
+        snapshot = view_env_state(state=self.state)
+        return snapshot.data["images"], snapshot.images
+
+    def _turn_state(self, record: StepRecord) -> dict[str, Any]:
+        pose = tcp_pose(record.state, "franka")
+        opened = record.state["raw_base_state"].get("gripper_open")
+        receipt = record.result or {}
+        return {
+            "task": self._primitives.task_description,
+            **self._task_requirements,
+            "step_idx": record.step_idx,
+            "observation_id": str(record.step_idx),
+            "robot": {
+                "eef_position_world_m": pose[:3].tolist(),
+                "eef_quaternion_xyzw": pose[3:].tolist(),
+                "gripper_open": None if opened is None else bool(opened),
+                **{
+                    key: record.state["raw_base_state"][key]
+                    for key in ("motion_reference", "gripper", "board_z_m")
+                    if key in record.state["raw_base_state"]
+                },
+            },
+            "observation_refs": [
+                f"{record.step_idx}/{name}"
+                for name in (
+                    "camera.png",
+                    "wrist.png",
+                    "camera_depth.npy",
+                    "wrist_depth.npy",
+                )
+                if name in record.artifacts
+            ]
+            + (
+                ["reference.png"]
+                if self.state.exists("reference.png", step=None)
+                else []
+            ),
+            "command": record.command,
+            "result": {
+                key: receipt[key]
+                for key in (
+                    "ok",
+                    "error",
+                    "aborted",
+                    "final_error_m",
+                    "command_completed",
+                    "target_reached",
+                    "final_error_rad",
+                    "pen_motion_warning",
+                    "gripper",
+                )
+                if key in receipt
+            },
+        }
+
+    @tool(readonly=True)
+    def observe(self) -> ToolResult:
+        """Read the last completed observation with its global and wrist views."""
+        record = self.state.get()
+        snapshot = view_env_state(record.step_idx, state=self.state)
+        metadata, images = snapshot.data["images"], snapshot.images
+        if not images:
+            raise RuntimeError(
+                f"Franka step {record.step_idx} contains no camera images"
+            )
+        if self.state.exists("reference.png", step=None):
+            metadata.append({"camera": "target", "role": "task_reference"})
+            images.append(self.state.load_bytes("reference.png", step=None))
+        return ToolResult(
+            data={"state": self._turn_state(record), "images": metadata}, images=images
+        )
+
+    @tool(readonly=True)
+    def data_state(self) -> ToolResult:
+        """Read the current recorded step including measured TCP pose and last action result."""
+        return ToolResult(data=self._turn_state(self.state.get()))
+
+    @tool(readonly=True)
+    def data_read(self, ref: str) -> ToolResult:
+        """Read a current observation_refs entry as a NumPy array; depth is in metres."""
+        record = self.state.get()
+        if ref not in self._turn_state(record)["observation_refs"]:
+            raise ValueError("Unknown or expired observation reference")
+        if ref == "reference.png":
+            array = self.state.load(ref, step=None)
+        else:
+            array = self.state.load(ref.split("/", 1)[1], step=record.step_idx)
+        value = np.ascontiguousarray(array)
+        return ToolResult(
+            data={
+                "__ndarray__": {
+                    "dtype": str(value.dtype),
+                    "shape": list(value.shape),
+                    "b64": base64.b64encode(value.tobytes()).decode("ascii"),
+                }
+            }
+        )
+
+    @tool(readonly=True)
+    def ground(
+        self,
+        query: str,
+        camera: Literal["agentview", "wrist"] = "agentview",
+        intent: Literal["locate", "pregrasp"] = "locate",
+    ) -> ToolResult:
+        """Locate a visible point in base metres. Use intent=pregrasp for a grasp target."""
+        if not query.strip():
+            raise ValueError("ground requires a nonempty query")
+        step = self.state.get().step_idx
+        xyz = localize(
+            self.state,
+            "franka",
+            {
+                "camera": "third_person" if camera == "agentview" else camera,
+                "phrase": query,
+            },
+            self._selector,
+            step=step,
+        )
+        offset = (
+            self._grasp_offset
+            if camera == "agentview" and intent == "pregrasp"
+            else np.zeros(3)
+        )
+        return ToolResult(
+            data={
+                "world_xyz": (xyz + offset).tolist(),
+                "raw_world_xyz": xyz.tolist(),
+                "applied_offset_base_m": offset.tolist(),
+                "frame": "base",
+                "units": "m",
+                "camera": camera,
+                "step_idx": step,
+            }
+        )
+
+    @tool
+    def set_gripper(self, open: bool) -> ToolResult:
+        """Open or close the gripper and wait for measured open/closed feedback."""
+        action = (
+            self._primitives.open_gripper if open else self._primitives.close_gripper
+        )
+        return action()
+
+    @tool(name="move_pose")
+    def _move_pose_fixed(self, position_xyz: XYZ) -> ToolResult:
+        """Translate to absolute base-frame XYZ in meters, preserving orientation."""
+        return self.move_pose(position_xyz=position_xyz)
+
+    @tool
+    def move_pose(
+        self,
+        position_xyz: XYZ | None = None,
+        target: VisualTarget | None = None,
+    ) -> ToolResult:
+        """Translate to absolute XYZ or freshly locate target.query and add its base-frame offset in metres."""
+        if (position_xyz is None) == (target is None):
+            raise ValueError("supply exactly one of position_xyz or target")
+        if target is not None:
+            if self._selector is None:
+                raise ValueError("a visual target requires a configured grounder")
+            record = self._tools_module.dump_state(
+                self._primitives,
+                self.state,
+                command={"action": "locate_move_target"},
+                result=None,
+                elapsed_s=None,
+            )
+            self._publish_step(record)
+            self.raise_if_cancelled()
+            grounding = self.ground(target.query, target.camera, target.intent).data
+            destination = vector(grounding["world_xyz"]) + vector(target.offset_xyz)
+        else:
+            destination = vector(position_xyz)
+        lower = vector(self._workspace["ee_pose_limit_min"][:3])
+        upper = vector(self._workspace["ee_pose_limit_max"][:3])
+        if np.any(destination < lower) or np.any(destination > upper):
+            raise ValueError("target is outside the configured arm workspace")
+        pose = tcp_pose(self._primitives.env.get_robot_state(), "franka")
+        result = self._primitives.move_delta((destination - pose[:3]).tolist())
+        if target is not None:
+            result.data.update(grounding=grounding, target_xyz=destination.tolist())
+        if result.data.get("ok") is not True:
+            result.data.setdefault("error", "Franka did not confirm target arrival")
+        return result
+
+    def refresh_observation_for_replan(self) -> bool:
+        """Capture the scene after a planning interruption."""
+        self.refresh_observation()
+        return True

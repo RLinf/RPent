@@ -80,6 +80,9 @@ def test_last_rotation_step_recomputes_error(worker_classes, dual, delta):
         worker.env = SimpleNamespace(step=step)
         result = worker.rotate_delta("left", [delta, 0, 0])
     else:
+        from robots.franka.env_server import _AbortState
+
+        worker._abort_state = _AbortState(None)
         worker._raw_tcp_pose = lambda: pose.copy()
 
         def step(*args, **kwargs):
@@ -95,6 +98,9 @@ def test_last_rotation_step_recomputes_error(worker_classes, dual, delta):
 @pytest.mark.parametrize("opened,expected", [(True, 1), (False, -1)])
 def test_single_arm_motion_preserves_gripper(worker_classes, opened, expected):
     worker = worker_classes[0].__new__(worker_classes[0])
+    from robots.franka.env_server import _LiveFrameSidecar
+
+    worker._live_frames = _LiveFrameSidecar(None)
     worker.action_dim = 7
     worker.action_scale = [1, 1, 1]
     worker.use_relative_frame = False

@@ -78,6 +78,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    :hidden:
    :caption: Real-World Demos
 
+   Single-Arm Franka <rst_source/real_world_demos/single_franka>
    Dual-Arm Franka <rst_source/real_world_demos/franka>
    YAM <rst_source/real_world_demos/yam>
 
@@ -130,6 +131,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    :caption: Real-World Robots
 
    Single-Arm Franka <rst_source/real_world_robots/franka>
+   Franka and Lento on Two Hosts <rst_source/real_world_robots/franka_lento>
    Dual-Arm Franka <rst_source/real_world_robots/dual_franka>
    YAM <rst_source/real_world_robots/yam>
    ARX5 <rst_source/real_world_robots/arx5>

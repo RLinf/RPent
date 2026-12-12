@@ -10,8 +10,9 @@ Single-Arm Franka
 
    Franka arm for real-world experiments.
 
-RPent can control one physical Franka arm through an RLinf ``RealWorldEnv``
-worker.
+RPent can control one physical Franka arm through an RLinf ``RealWorldEnv`` worker or the native FR3 backend.
+
+Using a remote GPU and a local FR3? See :doc:`franka_lento`. The Ray startup steps below apply only to the RLinf backend.
 
 Install
 -------
@@ -75,6 +76,8 @@ environment objects. To use a different file, pass
 Start Ray
 ---------
 
+For the native FR3 backend, see :ref:`Run Lento on a Franka arm <franka-native-lento>`.
+
 Set the node rank before starting Ray, because Ray captures the environment at
 startup:
 
@@ -83,6 +86,8 @@ startup:
    export RLINF_NODE_RANK=0
    ray stop --force
    ray start --head
+
+.. _franka-hardware-safety:
 
 Safety
 ------
@@ -142,7 +147,7 @@ Tools and Artifacts
 The extension exposes ``view_env_state``, ``view_camera_meta``, ``move_delta``,
 ``rotate_delta``, ``open_gripper``, ``close_gripper``, and ``vla_grasp``.
 Mutating tools capture robot state, wrist and external RGB images, optional
-aligned depth arrays, and camera metadata in RPent's central ``EnvState``.
+aligned depth arrays, and camera metadata.
 
 .. _franka-flash:
 
@@ -260,4 +265,4 @@ agent point-selection requests are not included in the Flash planner's counts.
 Stop the Run
 ------------
 
-Press Ctrl+C in the terminal to request RPent shutdown; use the hardware emergency stop for an emergency. Check the arm and gripper before shutting down services through the controller’s shutdown procedure.
+Press Ctrl+C in the terminal to request RPent shutdown; use the hardware emergency stop for an emergency. Check the arm and gripper before shutting down services through the controller's shutdown procedure.

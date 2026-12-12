@@ -20,6 +20,9 @@ Select a backend with ``--planner`` and follow its setup section:
    * - :ref:`api <planner-api>` (default)
      - Connect directly to a model API, choosing a prefix for its protocol.
      - Environment variables; ``--base-url`` overrides the endpoint.
+   * - :ref:`stateless <planner-stateless-api>`
+     - Generate a Python cell for each decision from the current observation and action history.
+     - Set the provider API key and use ``--base-url`` for a custom endpoint.
    * - :ref:`claude_code <planner-claude-code>`
      - Use Claude Code with an Anthropic Messages-compatible service.
      - Claude login, or ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``.
@@ -39,7 +42,7 @@ Select a backend with ``--planner`` and follow its setup section:
 
 Configuration depends on the backend:
 
-- ``--base-url`` is only for ``api``; passing it to another online planner is an error.
+- Use ``--base-url`` to override the model endpoint for ``--planner api`` or ``--planner stateless --stateless-backend api``. CLI planners and the stateless Codex backend reject this flag.
 - RPent starts and manages CLI backends automatically, so you do not need to
   start a background process yourself.
 
@@ -98,6 +101,21 @@ both the check and task commands. If both are set, ``--base-url`` takes preceden
 
 If the model supports only text, add ``--no-images``. The planner must then rely
 on textual state, which may reduce task performance. If you enable the narrator, its model must support images because it still receives them.
+
+.. _planner-stateless-api:
+
+Stateless Planning With a Model API
+-----------------------------------
+
+The model generates a Python cell each turn. RPent runs it in the :ref:`Python sandbox <pyrua-sandbox>`.
+For an OpenAI Chat Completions service, export ``OPENAI_API_KEY`` and replace
+the robot name, model ID and URL below. Append the task options for your robot.
+See :ref:`Run Lento on a Franka arm <franka-native-lento>` for a complete example.
+
+.. code-block:: bash
+
+   rpent --robot "$ROBOT" --planner stateless --policy-mode code \
+     --stateless-backend api --model "openai-chat:$MODEL" --base-url "$PLANNER_URL"
 
 .. _planner-claude-code:
 

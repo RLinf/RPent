@@ -59,7 +59,7 @@ def load_camera_meta(
     return state.load("camera_meta.json", step=step_idx)
 
 
-def load_calibration_bundle() -> dict[str, Any]:
+def load_calibration_bundle(*, require_wrist: bool = True) -> dict[str, Any]:
     """Load normalized hand-eye calibration for the Franka cameras.
 
     Reads the ``perception.calibration`` easy_handeye YAML mapping from the
@@ -84,10 +84,14 @@ def load_calibration_bundle() -> dict[str, Any]:
             ) from exc
         paths[key] = source_path
     external = _calibration_entry(data, "external")
-    wrist = _calibration_entry(data, "wrist")
+    wrist = _calibration_entry(data, "wrist") if require_wrist else data.get("wrist")
     return {
         "external": _normalize_calibration(paths["external"], external),
-        "wrist": _normalize_calibration(paths["wrist"], wrist),
+        **(
+            {"wrist": _normalize_calibration(paths["wrist"], wrist)}
+            if wrist is not None
+            else {}
+        ),
         "convention": (
             "The YAML transformation is interpreted as the camera pose in the "
             "YAML base-frame coordinate system. The resulting matrix maps "
@@ -104,7 +108,7 @@ def view_perception_setup(
 ) -> ToolResult:
     """Read calibrated camera geometry and projection conventions."""
     meta = load_camera_meta(state=state, step=step)
-    calibration = load_calibration_bundle()
+    calibration = load_calibration_bundle(require_wrist=False)
     return ToolResult(
         data={
             "camera_meta": meta,
@@ -134,7 +138,9 @@ def back_project(
         raise ValueError("state is required")
     step_idx, record_state = _resolve_step(state, step)
     meta = load_camera_meta(state=state, step=step)
-    calibration = load_calibration_bundle()
+    calibration = load_calibration_bundle(
+        require_wrist=_normalize_camera_alias(camera) == "wrist"
+    )
     tcp_pose = _tcp_pose(record_state)
     t_base_tcp = pose7_to_matrix(tcp_pose)
 
@@ -536,10 +542,39 @@ def _project_view_to_base(
                 f"invalid depth {z:.4f}m at {camera_key} pixel ({row},{col})"
             )
         pixel = np.array([float(col), float(row), 1.0], dtype=np.float64)
-        point_camera = k_inv @ pixel * z
+        if "native_size" in camera_meta:
+            width, height = camera_meta["native_size"]
+            k_matrix = np.asarray(camera_meta["native_intrinsic_K"], dtype=np.float64)
+            u, v = int((col + 0.5) * width / w), int((row + 0.5) * height / h)
+            if "rs_distortion_model" in camera_meta:
+                import pyrealsense2 as rs
+
+                intr = rs.intrinsics()
+                intr.width, intr.height = width, height
+                intr.fx, intr.fy = k_matrix[0, 0], k_matrix[1, 1]
+                intr.ppx, intr.ppy = k_matrix[0, 2], k_matrix[1, 2]
+                intr.coeffs = camera_meta["distortion"]
+                intr.model = getattr(
+                    rs.distortion, camera_meta["rs_distortion_model"].split(".")[-1]
+                )
+                point_camera = np.asarray(
+                    rs.rs2_deproject_pixel_to_point(intr, [u, v], z)
+                )
+            else:
+                import cv2
+
+                xy = cv2.undistortPoints(
+                    np.array([[[u, v]]], dtype=float),
+                    k_matrix,
+                    np.array(camera_meta["distortion"], dtype=float),
+                )[0, 0]
+                point_camera = np.array([*xy, 1.0]) * z
+        else:
+            point_camera = k_inv @ pixel * z
         point_target = t_camera_target @ np.array([*point_camera, 1.0])
         if target_frame == "base":
-            point_base_h = point_target
+            point_base_h = point_target.copy()
+            point_base_h[:3] += camera_meta.get("offset_base_m", [0, 0, 0])
         elif target_frame == "tcp":
             point_base_h = t_base_tcp @ point_target
         else:
@@ -754,7 +789,7 @@ def _load_cached_depth(
 
 def _tcp_pose(record_state: dict[str, Any]) -> list[float]:
     raw = (record_state or {}).get("raw_base_state") or {}
-    pose = raw.get("tcp_pose")
+    pose = raw.get("ee_pose", raw.get("tcp_pose"))
     if pose is None:
         raise ValueError("recorded state is missing raw_base_state.tcp_pose")
     return [float(v) for v in pose]

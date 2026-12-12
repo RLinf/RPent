@@ -79,21 +79,28 @@ class FrankaPrimitives:
         self._raise_if_aborted(data)
         return ToolResult(data=data)
 
-    @tool
-    def open_gripper(self) -> ToolResult:
-        """Open the Franka gripper and wait for the command to settle."""
+    def _set_gripper(self, *, open: bool) -> ToolResult:
         self._check_cancelled()
-        data = self.env.set_gripper(open=True)
+        data = self.env.set_gripper(open=open)
         self._raise_if_aborted(data)
+        if data.get("ok") is not True and not (
+            data.get("aborted") or data.get("interrupted")
+        ):
+            data = {
+                **data,
+                "error": data.get("error") or "Franka did not confirm gripper arrival",
+            }
         return ToolResult(data=data)
 
     @tool
+    def open_gripper(self) -> ToolResult:
+        """Open the gripper and wait for the command to settle."""
+        return self._set_gripper(open=True)
+
+    @tool
     def close_gripper(self) -> ToolResult:
-        """Close the Franka gripper and wait for the command to settle."""
-        self._check_cancelled()
-        data = self.env.set_gripper(open=False)
-        self._raise_if_aborted(data)
-        return ToolResult(data=data)
+        """Close the gripper and wait for the command to settle."""
+        return self._set_gripper(open=False)
 
     @tool(requires_action_model=True)
     def vla_grasp(
@@ -183,6 +190,7 @@ def view_env_state(
 ) -> ToolResult:
     """Read a Franka state snapshot and its synchronized RGB images."""
     images: list[bytes] = []
+    metadata = []
     record = state.get(step)
     output = record.to_blob()
     if state.exists("wrist.png", step=record.step_idx):
@@ -190,11 +198,16 @@ def view_env_state(
             state.artifact_path("wrist.png", step=record.step_idx)
         )
         images.append(state.load_bytes("wrist.png", step=record.step_idx))
+        metadata.append({"camera": "wrist", "observation_id": str(record.step_idx)})
     if state.exists("camera.png", step=record.step_idx):
         output["image_cam_path"] = str(
             state.artifact_path("camera.png", step=record.step_idx)
         )
         images.insert(0, state.load_bytes("camera.png", step=record.step_idx))
+        metadata.insert(
+            0, {"camera": "agentview", "observation_id": str(record.step_idx)}
+        )
+    output["images"] = metadata
     return ToolResult(data=output, images=images)
 
 

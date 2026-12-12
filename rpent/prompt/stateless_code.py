@@ -109,7 +109,7 @@ later calls, even inside `try ... except Exception`.
 STATELESS_HISTORY_GUIDANCE = """
 Full-feedback history is stored once: `session_history` contains prior Python
 source and cell outcomes; `state.step_feedback` contains all prior action attempts
-and full receipts. Each cell's `act_range=[start,end]` selects its zero-based,
+and projected receipts. Each cell's `act_range=[start,end]` selects its zero-based,
 end-exclusive slice in `step_feedback`. The final entry is the latest cell. There
 is no additional `cell_feedback` or `last_tool_result` copy. Raw execution
 archives retain their original complete structure.
@@ -270,8 +270,8 @@ SUPPORTED_FULL_FEEDBACK_LAYOUTS: frozenset[str] = frozenset({FULL_FEEDBACK_LAYOU
 
 LEGACY_HISTORY_INPUT_GUIDANCE = (
     "Full-feedback history is stored once: session_history contains prior Python "
-    "source and cell outcomes; state.step_feedback contains all prior ACT attempts "
-    "and full receipts. Each cell's act_range=[start,end] selects its zero-based, "
+    "source and cell outcomes; state.step_feedback contains retained ACT attempts "
+    "and projected receipts. Each cell's act_range=[start,end] selects its zero-based, "
     "end-exclusive slice in step_feedback. The final entry is the latest cell. "
     "There is no additional cell_feedback or last_tool_result copy. Raw execution "
     "archives retain their original complete structure."
@@ -289,8 +289,8 @@ STRUCTURED_HISTORY_GUIDANCE = LEGACY_HISTORY_INPUT_GUIDANCE
 STRUCTURED_HISTORY_FIRST_GUIDANCE = HISTORY_FIRST_INPUT_GUIDANCE
 
 STRUCTURED_FULL_FEEDBACK_HISTORY = (
-    "step_feedback contains ALL earlier ACTs and detailed execution results "
-    "chronologically, without summarization. Each request has fresh context with "
+    "step_feedback contains retained ACT attempts and their results "
+    "in chronological order. Repeated state and bulky fields are omitted. When the input budget requires compaction, compacted_history summarizes older cells. Each request has fresh context with "
     "ONLY current camera images and one current map snapshot if enabled. "
     "Historical feedback describes its own past observation. No old images or "
     "unreported model reasoning are retained."
@@ -340,6 +340,8 @@ class StatelessCodePrompt:
     compact_execution_limits: bool = True
     tool_presentations: Mapping[str, StatelessToolPresentation] | None = None
     full_feedback_layout: str | None = None
+    persistence_and_budget: str | None = None
+    return_contract: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -579,6 +581,7 @@ def stateless_code_json_api_reference(
     pointing_mode: str | None = None,
     include_explanation: bool = True,
     tool_presentations: Mapping[str, StatelessToolPresentation] | None = None,
+    return_contract: Mapping[str, str] | None = None,
 ) -> str:
     """Render registered ``robo.*`` and ``data.*`` tools as an XR3-aligned JSON contract.
 
@@ -624,7 +627,9 @@ def stateless_code_json_api_reference(
         contract["pointing_mode"] = pointing_mode
     if data_entries:
         contract["data"] = data_entries
-    contract["returns"] = dict(STATELESS_RETURN_CONTRACT)
+    contract["returns"] = dict(
+        STATELESS_RETURN_CONTRACT if return_contract is None else return_contract
+    )
     return json.dumps(contract, ensure_ascii=False)
 
 
@@ -650,7 +655,7 @@ def render_stateless_code_prompt(
     program_blocks = [
         header,
         robot_prompt.runtime_rules or STATELESS_RUNTIME_RULES.strip(),
-        STRUCTURED_PERSISTENCE_AND_BUDGET,
+        robot_prompt.persistence_and_budget or STRUCTURED_PERSISTENCE_AND_BUDGET,
     ]
     if robot_prompt.post_budget_guidance:
         program_blocks.append(robot_prompt.post_budget_guidance)
@@ -678,7 +683,10 @@ def render_stateless_code_prompt(
         robot_prompt.sections
     ):
         ordered_sections.append(
-            ("ACTION_EXPLANATION", CODE_EXPLANATION_GUIDANCE.strip())
+            (
+                "ACTION_EXPLANATION",
+                CODE_EXPLANATION_GUIDANCE.strip(),
+            )
         )
 
     section_text = "\n\n".join(f"{name}\n{body}" for name, body in ordered_sections)
@@ -718,6 +726,7 @@ def render_stateless_code_prompt(
             pointing_mode=str(pointing_mode) if pointing_mode is not None else None,
             include_explanation=bool(vars_.get("code_explanation", True)),
             tool_presentations=robot_prompt.tool_presentations,
+            return_contract=robot_prompt.return_contract,
         )
     else:
         raw_api = vars_.get("code_policy_api")

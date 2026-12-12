@@ -10,7 +10,9 @@
 
    用于真机实验的 Franka 机械臂。
 
-RPent 可以通过 RLinf 的 ``RealWorldEnv`` worker 控制单台 Franka 机械臂。
+RPent 可以通过 RLinf 的 ``RealWorldEnv`` 或 FR3 原生后端控制单台 Franka 机械臂。
+
+使用远端 GPU 和本地 FR3？请转到 :doc:`franka_lento`。下文启动 Ray 的步骤仅适用于 RLinf 后端。
 
 安装
 ----
@@ -31,7 +33,7 @@ RPent 可以通过 RLinf 的 ``RealWorldEnv`` worker 控制单台 Franka 机械�
 标定（Calibration）
 ----------------------
 
-手眼标定使用 ROS 的 `easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_ 完成。它为每台相机生成一个 YAML （外部相机为 eye-on-base，腕部相机为 eye-on-hand），默认保存在 ``~/.ros/easy_handeye/`` 下。
+手眼标定使用 ROS 的 `easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_ 完成。它为每台相机生成一个 YAML （全局相机固定在机械臂外部，采用 eye-on-base，腕部相机为 eye-on-hand），默认保存在 ``~/.ros/easy_handeye/`` 下。
 
 RPent 会直接加载这些 YAML 文件：在机器人配置的 ``perception.calibration`` 下，将每台相机映射到对应的 easy_handeye YAML 即可（仓库中的 ``robots/franka/config/example.yaml`` 已经包含该映射）：
 
@@ -56,6 +58,8 @@ RPent 会把这份机器人配置转换成内部的 RLinf cluster 和环境对�
 启动 Ray
 --------
 
+使用 FR3 原生后端时，请参见 :ref:`在 Franka 上运行 Lento <franka-native-lento>`。
+
 Ray 在启动时会捕获环境变量，因此必须先设置 node rank 再启动：
 
 .. code-block:: bash
@@ -63,6 +67,8 @@ Ray 在启动时会捕获环境变量，因此必须先设置 node rank 再启�
    export RLINF_NODE_RANK=0
    ray stop --force
    ray start --head
+
+.. _franka-hardware-safety:
 
 安全要求
 --------
@@ -104,7 +110,7 @@ RPent 提供了一个使用 VLA 抓取物品的演示。任务 ``1`` 提供 ``vl
 工具与状态产物
 --------------
 
-Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、 ``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_grasp``。所有会改变环境状态的工具都会把机器人状态、腕部与外部 RGB 图像、可选的对齐深度数组和相机元数据保存到 RPent 统一的 ``EnvState`` 中。
+Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、 ``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_grasp``。执行改变环境状态的动作后，RPent 会记录机器人状态、腕部相机与全局相机的 RGB 图像和相机元数据；相机提供配准深度时，也会记录深度图。
 
 .. _franka-flash:
 
@@ -209,4 +215,4 @@ Codex 复用已有的模型/provider 配置和文件登录，来加载介入的a
 停止运行
 ------------
 
-在终端按 Ctrl+C 请求结束 RPent；紧急情况下使用硬件急停按钮。确认机械臂与夹爪状态后，再按控制节点的停机流程关闭服务。
+在终端按 Ctrl+C 请求结束 RPent；紧急情况下使用硬件急停按钮。确认机械臂与夹爪状态后，再按控制器的停机流程关闭服务。
