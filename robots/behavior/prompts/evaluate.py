@@ -45,9 +45,9 @@ VLA_APPROACH = (
 
 NAVIGATION = (
     "Keep the base still while a hand is closing on an object or making contact. "
-    "Before a navigate_to assist, verify the object is supported and both hands are empty "
-    "and clear. State whether to turn or translate. face_target=true turns in place and "
-    "sweeps the hands with the base. face_target=false approaches a computed standoff. "
+    "Before calling navigate_to, state whether to turn or translate. "
+    "face_target=true turns in place and sweeps the hands with the base. "
+    "face_target=false approaches a computed standoff. "
     "The tool takes no approach-side argument. Check the hand-to-target gap after moving."
 )
 
