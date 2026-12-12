@@ -1092,7 +1092,7 @@ class EnvState:
             with self._artifact_lock:
                 self._discard_step(record)
                 self._step_open = False
-                self._write_manifest()
+                self._write_manifest_best_effort()
             if not isinstance(exc, Exception):
                 raise
             raise RuntimeError(
@@ -1109,7 +1109,7 @@ class EnvState:
                         # A regular failure precedes atomic replacement. Keep any
                         # parallel saves to older steps in the restored manifest.
                         self._discard_step(record)
-                        self._write_manifest()
+                        self._write_manifest_best_effort()
                         raise
             finally:
                 # An interrupt waiting for the lock cannot leave admission open.
@@ -1127,6 +1127,12 @@ class EnvState:
                 logger.warning(
                     "Failed to discard %s at step %d: %s", name, record.step_idx, exc
                 )
+
+    def _write_manifest_best_effort(self) -> None:
+        try:
+            self._write_manifest()
+        except OSError as exc:
+            logger.warning("Failed to restore step manifest: %s", exc)
 
     def get(self, step: int = -1) -> StepRecord:
         resolved_step = self._resolve_read_step(step)
