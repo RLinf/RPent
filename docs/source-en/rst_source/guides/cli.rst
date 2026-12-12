@@ -153,7 +153,7 @@ RPent does not yet use these outputs for planning.
 Local model deployment is supported by LIBERO, RoboTwin, RoboCasa, RoboDojo and
 dual-Franka. Franka and YAM connect to externally deployed VLA services;
 select their GPU when deploying the service.
-LIBERO, RoboTwin, RoboCasa, RoboDojo and VLABench use ``--env-cuda-device`` for the environment.
+LIBERO, RoboTwin, RoboCasa, RoboDojo, VLABench and RoboColiseum use ``--env-cuda-device`` for the environment.
 LIBERO, RoboDojo and dual-Franka use ``--sam3-cuda-device`` for local SAM3.
 These services may share a GPU when memory permits. External endpoints
 use the GPU configuration set when their services were started.

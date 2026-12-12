@@ -92,6 +92,9 @@ platform's guide for extra system prerequisites or asset downloads.
    * - VLABench
      - ``./rpent-install.sh install robot-vlabench --venv .venv-vlabench``
      - 3.10 · :doc:`../simulators/vlabench`
+   * - RoboColiseum
+     - ``./rpent-install.sh install robot-robocoliseum --venv .venv-robocoliseum``
+     - 3.12 · :doc:`../simulators/robocoliseum`
    * - Single-Arm Franka
      - ``./rpent-install.sh install robot-franka --venv .venv-franka-real``
      - 3.12 · :doc:`../real_world_robots/franka`
