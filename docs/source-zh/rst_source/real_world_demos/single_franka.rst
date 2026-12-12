@@ -15,7 +15,7 @@
 
 #. 按 :ref:`FR3 原生后端部署指南 <franka-native-lento>` 完成配置和 :ref:`硬件安全检查 <franka-hardware-safety>`，核对相机标定、工作空间边界和夹爪状态。录像使用倒装 Femto（``native.femto_rotation_deg`` 设为 ``180``）和 RealSense 腕部相机。
 #. 以全局画面为准，把空盘放在中间，玉米放在盘子右侧，两侧留出夹指空间。左侧红椒是可选的干扰物，应留在原位。
-#. 录像中规划器和观察器均使用 ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged``（端口 42693），定位使用 Molmo2-8B（端口 42820）。
+#. 录像中规划器和观察器均使用 ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged``，共用端口 42693。定位服务使用 Molmo2-8B，端口为 42820。
 
 运行任务
 --------
