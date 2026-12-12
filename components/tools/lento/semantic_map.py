@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Coarse object semantic map for LIBERO Lento mode.
+"""Coarse object semantic map for Lento mode.
 
 Small bounded current-object table built from calibrated RGB-D frames and a
 frozen region perception frontend (FastSAM-x + SigLIP2). Pure NumPy per episode
@@ -31,24 +31,9 @@ import numpy as np
 SEMANTIC_MAP_SCHEMA = "rpent.lento.semantic_map.v1"
 SEMANTIC_MAP_SCOPE = "measured coarse object map; no action qualification"
 
-# LIBERO Lento deployment semantic map constants.
-LIBERO_ALLOWED_CATEGORIES: tuple[str, ...] = (
-    "table",
-    "counter",
-    "cabinet",
-    "drawer",
-    "handle",
-    "stove",
-    "sink",
-    "cup",
-    "bowl",
-    "plate",
-    "bottle",
-    "box",
-    "unknown",
-)
-LIBERO_MIN_MASK_PIXELS = 24
-LIBERO_MAX_INSTANCES = 64
+# Default semantic map limits.
+DEFAULT_MIN_MASK_PIXELS = 24
+DEFAULT_MAX_INSTANCES = 64
 
 
 class SemanticMap:
@@ -59,8 +44,8 @@ class SemanticMap:
         frontend: Any,
         *,
         archive_dir: Path | str | None = None,
-        max_instances: int = LIBERO_MAX_INSTANCES,
-        min_mask_pixels: int = LIBERO_MIN_MASK_PIXELS,
+        max_instances: int = DEFAULT_MAX_INSTANCES,
+        min_mask_pixels: int = DEFAULT_MIN_MASK_PIXELS,
     ) -> None:
         self.frontend = frontend
         self.archive_dir = Path(archive_dir) if archive_dir is not None else None
@@ -286,3 +271,22 @@ class SemanticMap:
                     }
                 )
         return relations
+
+
+def format_semantic_map_view(
+    semantic_map: SemanticMap | None, observation_id: str, map_error: str | None = None
+) -> dict[str, Any] | None:
+    """Format the model-visible ``semantic_map`` state entry without timing metadata."""
+    if semantic_map is None:
+        return None
+    view = {k: v for k, v in semantic_map.view().items() if k != "timing"}
+    view["status"] = (
+        "unavailable"
+        if view["observation_id"] is None
+        else "current"
+        if view["observation_id"] == observation_id
+        else "historical"
+    )
+    if map_error:
+        view["error"] = map_error
+    return view
