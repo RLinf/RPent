@@ -12,7 +12,7 @@ Single-Arm Franka
 
 RPent can control one physical Franka arm through an RLinf ``RealWorldEnv`` worker or the native FR3 backend.
 
-Using a remote GPU and a local FR3? See :doc:`franka_lento`. The Ray startup steps below apply only to the RLinf backend.
+For the native FR3 backend, follow :doc:`franka_lento`. The Ray startup steps below apply only to the RLinf backend.
 
 Install
 -------
@@ -75,8 +75,6 @@ environment objects. To use a different file, pass
 
 Start Ray
 ---------
-
-For the native FR3 backend, see :ref:`Run Lento on a Franka arm <franka-native-lento>`.
 
 Set the node rank before starting Ray, because Ray captures the environment at
 startup:

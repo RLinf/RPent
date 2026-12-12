@@ -3,7 +3,7 @@
 用 Lento 部署单臂 Franka
 =============================
 
-先在机器人主机配置 FR3、Robotiq 和两台相机，再按规划器所在位置选择一种部署方式。
+Lento 是 RPent 的无状态代码规划器。先在机器人主机配置 FR3、Robotiq 和两台相机，再按规划器所在位置选择一种部署方式。
 
 - :ref:`在机器人主机上运行规划器 <franka-lento-rlark>`：SSH 直连和 RLark 均可使用。机器人主机运行 RPent，GPU 服务器运行 RUAInfer。
 - :ref:`在 GPU 服务器上运行规划器 <franka-lento-direct>`：通过 SSH 远程端口转发连接机器人主机上的独立硬件服务。
@@ -13,7 +13,13 @@
 
 按 :doc:`单臂 Franka <franka>` 安装 ``robot-franka`` 并完成双相机标定。运行 RPent 的主机还需安装 :ref:`Python 沙箱 <pyrua-sandbox>`，确保 ``nono`` 在命令搜索路径中。GPU 服务器按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 启动 Lento。下文使用 H100 示例的端口。
 
-在机器人主机准备实时内核、已激活的 Robotiq、Orbbec SDK、C++17 编译器和 libjpeg 开发包。录像还需要 FFmpeg。在仓库根目录激活环境并复制配置模板。
+在机器人主机上准备实时内核并激活 Robotiq 夹爪。从 `Orbbec SDK 发布页 <https://github.com/orbbec/OrbbecSDK_v2/releases>`_ 下载 Linux 版，将 ``native.orbbec_sdk`` 设为包含 ``include/`` 和 ``lib/libOrbbecSDK.so`` 的目录。在 Ubuntu 上安装 C++17 编译器、JPEG 开发包和录像所需的 FFmpeg。
+
+.. code-block:: bash
+
+   sudo apt install build-essential libjpeg-turbo8-dev ffmpeg
+
+在仓库根目录激活环境并复制配置模板。
 
 .. code-block:: bash
 
@@ -24,7 +30,7 @@
 
 - ``robot`` 和 ``cameras.devices`` 填写控制器 IP、夹爪串口和相机序列号。
 - ``workspace`` 填写现场测定的末端位姿上下界，单位为米和弧度。
-- ``native`` 填写 FR3 的 URDF 路径和指垫中心在法兰系中的实测坐标（米）。Femto 倒装时将 ``femto_rotation_deg`` 设为 ``180``，正装时设为 ``0``。SDK 同步旋转彩色和深度图，采集程序换算内参。调整支架后重新标定。
+- ``native`` 填写 FR3 的 URDF 路径和指垫中心在法兰系中的实测坐标（米）。``native.femto_rotation_deg`` 必须填整数。Femto 倒装时填 ``180``，正装时填 ``0``。SDK 同步旋转彩色和深度图，采集程序换算内参。调整支架后重新标定。
 
 在启动硬件服务前检查相机。首次检查会自动编译并缓存 Femto 采集程序。
 
@@ -138,7 +144,7 @@
 
 自行实现推理服务时，按 `RUAInfer 服务接口与角色契约 <https://rlinf.github.io/RUAInfer/zh/rst_source/architecture/protocol.html>`_ 对接下列接口。
 
-- **服务发现**　``GET /v1/ruainfer/manifest`` 返回 ``roles``。每个角色提供 ``url``、``protocol`` 和 ``model_id``。独立地址可通过 ``--planner-url``、``--planner-model``、``--observer-url``、``--observer-model`` 和 ``--grounder-url`` 指定。
+- **服务发现**　``GET /v1/ruainfer/manifest`` 返回 ``roles``。每个角色提供 ``url``、``protocol`` 和 ``model_id``。独立地址可通过 ``--planner-url``、``--planner-model``、``--observer-url``、``--observer-model`` 和 ``--grounder-url`` 指定。``--observer-model`` 直接填写模型 ID，省略 ``openai-chat:`` 前缀。
 - **规划与观察**　``openai_http`` 使用含 ``/v1`` 的基础地址，支持 ``POST /v1/chat/completions`` 多模态输入。规划器支持工具调用。健康检查查询 ``GET /health`` 或 ``GET /v1/models``。
 - **视觉定位**　``role_rpc`` 提供 ``GET /health`` 和 ``POST /rpc``。请求包含 ``method`` 和 ``kwargs``。``grounder.describe`` 返回服务信息，``grounder.ground`` 接收 ``image``、``query`` 和 ``mode=manipulation``。响应的 ``result`` 包含 ``found`` 和 ``point_xy``，像素按列、行排列。图像为 PNG 字节，MessagePack 直接传输二进制，JSON 使用 ``{"__bytes__": true, "data": "<base64>"}``。
 
@@ -151,7 +157,7 @@
 
 .. dropdown:: 可选的 XVisio 腕部相机
 
-   使用只输出图像的 XVisio 时，选择 ``xvisio_fisheye``，省略 ``perception.calibration.wrist``，并将 ``native.xvisio_bridge`` 设为编译后的程序路径。
+   使用仅输出 RGB 图像的 XVisio 时，将 ``cameras.devices.wrist_1.type`` 设为 ``xvisio_fisheye``，省略 ``perception.calibration.wrist``，并将 ``native.xvisio_bridge`` 设为编译后的程序路径。
 
 .. dropdown:: 笔尖标定与书写
 

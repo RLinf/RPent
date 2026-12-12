@@ -33,7 +33,7 @@
      - 为 ``--planner stateless`` 选择 ``api`` 或 ``codex``。
    * - ``--model``
      - ``—``
-     - ``api`` 要求服务提供方前缀；``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 未显式指定时使用各自默认值。
+     - ``--planner api`` 和 ``--planner stateless --stateless-backend api`` 都要求模型名带服务提供方前缀。``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 未显式指定时使用各自默认值。
    * - ``--max-turns``
      - ``100``
      - 整个任务的 RPent 工具调用上限，追加消息和中断均不重置额度。见 :ref:`planner-limits`。

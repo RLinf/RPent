@@ -94,14 +94,6 @@ class FrankaPrimitives:
 
     @tool
     def open_gripper(self) -> ToolResult:
-        """Open the gripper and wait for the command to settle."""
-        return self._set_gripper(open=True)
-
-    @tool
-    def close_gripper(self) -> ToolResult:
-        """Close the gripper and wait for the command to settle."""
-    @tool
-    def open_gripper(self) -> ToolResult:
         """Open the Franka gripper and wait for the command to settle."""
         return self._set_gripper(open=True)
 

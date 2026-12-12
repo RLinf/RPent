@@ -1,7 +1,7 @@
-Move Corn onto a Plate With a Single Franka Arm
+Move Corn Onto a Plate with a Single Franka Arm
 ================================================
 
-Use Lento to pick up an ear of corn, place it on a plate and withdraw the gripper while keeping its initial orientation. The example uses the native FR3 backend with an asynchronous observer.
+Use Lento, RPent’s stateless code planner, to pick up an ear of corn, place it on a plate and withdraw the gripper while keeping its initial orientation. The example uses the native FR3 backend with an asynchronous observer.
 
 .. figure:: ../../../_static/franka-corn.jpg
    :align: center
@@ -15,7 +15,7 @@ Prepare the Scene
 
 #. Follow the :ref:`native FR3 setup <franka-native-lento>` and :ref:`hardware safety checks <franka-hardware-safety>`. Confirm the calibrated camera view, workspace limits and gripper state. The recording used an inverted Femto (``native.femto_rotation_deg`` set to ``180``) and a RealSense wrist camera.
 #. In the global view, put an empty plate in the middle and the corn on its right. Leave both sides of the corn clear for the fingers. The red pepper on the left is optional and should stay in place.
-#. The recording used ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged`` for both planning and observation, and Molmo2-8B for grounding.
+#. The recording used ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged`` for planning and observation (port 42693) and Molmo2-8B for grounding (port 42820).
 
 Run the Task
 ------------

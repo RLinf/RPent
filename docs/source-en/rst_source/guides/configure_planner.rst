@@ -22,7 +22,7 @@ Select a backend with ``--planner`` and follow its setup section:
      - Environment variables; ``--base-url`` overrides the endpoint.
    * - :ref:`stateless <planner-stateless-api>`
      - Generate a Python cell for each decision from the current observation and action history.
-     - Set the provider API key and use ``--base-url`` for a custom endpoint.
+     - The default backend (``--stateless-backend codex``) uses Codex authentication. For ``--stateless-backend api``, set the provider API key and use ``--base-url`` for a custom endpoint.
    * - :ref:`claude_code <planner-claude-code>`
      - Use Claude Code with an Anthropic Messages-compatible service.
      - Claude login, or ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``.
@@ -104,18 +104,20 @@ on textual state, which may reduce task performance. If you enable the narrator,
 
 .. _planner-stateless-api:
 
-Stateless Planning With a Model API
+Stateless Planning with a Model API
 -----------------------------------
 
 The model generates a Python cell each turn. RPent runs it in the :ref:`Python sandbox <pyrua-sandbox>`.
-For an OpenAI Chat Completions service, export ``OPENAI_API_KEY`` and replace
-the robot name, model ID and URL below. Append the task options for your robot.
-See :ref:`Run Lento on a Franka arm <franka-native-lento>` for a complete example.
+For an OpenAI Chat Completions service, replace the API key, robot name,
+model ID and service URL below. Append the task options for your robot.
+See :ref:`Run the stateless planner on a Franka arm <franka-native-lento>` for a complete example.
 
 .. code-block:: bash
 
-   rpent --robot "$ROBOT" --planner stateless --policy-mode code \
-     --stateless-backend api --model "openai-chat:$MODEL" --base-url "$PLANNER_URL"
+   export OPENAI_API_KEY="<your-api-key>"
+   rpent --robot "<robot>" --planner stateless --policy-mode code \
+     --stateless-backend api --model "openai-chat:<model-id>" \
+     --base-url "http://localhost:8000/v1"
 
 .. _planner-claude-code:
 

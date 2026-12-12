@@ -3,7 +3,7 @@
 Set up Lento for a single Franka arm
 ====================================
 
-Configure the FR3, Robotiq and both cameras on the robot host. Choose a deployment based on where the planner runs.
+Lento is RPent’s stateless code planner. Configure the FR3, Robotiq and both cameras on the robot host. Choose a deployment based on where the planner runs.
 
 - :ref:`Run the planner on the robot host <franka-lento-rlark>` with either direct SSH or RLark. The robot host runs RPent and the GPU server runs RUAInfer.
 - :ref:`Run the planner on the GPU server <franka-lento-direct>` and use SSH remote port forwarding to reach a separate hardware service on the robot host.
@@ -13,7 +13,13 @@ Initial setup
 
 Install ``robot-franka`` and calibrate both cameras as described in :doc:`franka`. Install the :ref:`Python sandbox <pyrua-sandbox>` on the planner host and put ``nono`` on its executable search path. Follow the `RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_ to start Lento on the GPU server. The examples use the H100 profile ports.
 
-Prepare a real-time kernel, an activated Robotiq, the Orbbec SDK, a C++17 compiler and libjpeg headers on the robot host. Recording also requires FFmpeg. Activate the environment in the repository root and copy the configuration template.
+Prepare a real-time kernel and activate the Robotiq gripper on the robot host. Download the Linux package from the `Orbbec SDK releases <https://github.com/orbbec/OrbbecSDK_v2/releases>`_ page. Set ``native.orbbec_sdk`` to the directory containing ``include/`` and ``lib/libOrbbecSDK.so``. On Ubuntu, install the C++17 compiler, JPEG headers and FFmpeg for recording.
+
+.. code-block:: bash
+
+   sudo apt install build-essential libjpeg-turbo8-dev ffmpeg
+
+Activate the environment in the repository root and copy the configuration template.
 
 .. code-block:: bash
 
@@ -24,7 +30,7 @@ Fill in every ``null`` field in ``~/franka-native.yaml`` and verify the calibrat
 
 - Set the controller IP, gripper serial port and camera serial numbers under ``robot`` and ``cameras.devices``.
 - Enter the measured pose limits in ``workspace`` in meters and radians.
-- Set the FR3 URDF path and measured pad center in the flange frame (meters) under ``native``. Set ``femto_rotation_deg`` to ``180`` for an upside-down Femto or ``0`` for an upright one. The SDK rotates color and depth together and the bridge adjusts intrinsics. Recalibrate after repositioning the mount.
+- Set the FR3 URDF path and measured pad center in the flange frame (meters) under ``native``. ``native.femto_rotation_deg`` must be set to one of two integer values, ``180`` for an upside-down Femto or ``0`` for an upright one. The SDK rotates color and depth together and the bridge adjusts intrinsics. Recalibrate after repositioning the mount.
 
 Check the cameras before starting the hardware service. The first check builds and caches the Femto bridge.
 
@@ -138,7 +144,7 @@ Interfaces for custom inference services
 
 Implement the following interfaces using the `RUAInfer service and role contracts <https://rlinf.github.io/RUAInfer/en/rst_source/architecture/protocol.html>`_.
 
-- **Discovery.** ``GET /v1/ruainfer/manifest`` returns ``roles`` with ``url``, ``protocol`` and ``model_id`` for each role. Direct endpoints use ``--planner-url``, ``--planner-model``, ``--observer-url``, ``--observer-model`` and ``--grounder-url``.
+- **Discovery.** ``GET /v1/ruainfer/manifest`` returns ``roles`` with ``url``, ``protocol`` and ``model_id`` for each role. Direct endpoints use ``--planner-url``, ``--planner-model``, ``--observer-url``, ``--observer-model`` and ``--grounder-url``. Pass the plain model ID to ``--observer-model`` without the ``openai-chat:`` prefix.
 - **Planning and observation.** ``openai_http`` uses a base URL ending in ``/v1`` and accepts multimodal ``POST /v1/chat/completions`` requests. The planner supports tool calls. Health checks query ``GET /health`` or ``GET /v1/models``.
 - **Grounding.** ``role_rpc`` serves ``GET /health`` and ``POST /rpc``. Requests contain ``method`` and ``kwargs``. ``grounder.describe`` returns metadata. ``grounder.ground`` takes ``image``, ``query`` and ``mode=manipulation``. The response's ``result`` includes ``found`` and ``point_xy`` in pixel column, row order. PNG bytes travel as binary in MessagePack or as ``{"__bytes__": true, "data": "<base64>"}`` in JSON.
 
@@ -151,7 +157,7 @@ The output directory contains motion diagnostics in ``native_motion.jsonl``.
 
 .. dropdown:: Optional XVisio Wrist Camera
 
-   For RGB-only XVisio, select ``xvisio_fisheye``, omit ``perception.calibration.wrist`` and set ``native.xvisio_bridge`` to the compiled program.
+   For RGB-only XVisio, set ``cameras.devices.wrist_1.type`` to ``xvisio_fisheye``, omit ``perception.calibration.wrist`` and set ``native.xvisio_bridge`` to the compiled program.
 
 .. dropdown:: Pen Calibration and Writing
 

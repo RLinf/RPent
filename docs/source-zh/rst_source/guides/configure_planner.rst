@@ -17,7 +17,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
      - 环境变量；可用 ``--base-url`` 覆盖地址。
    * - :ref:`stateless <planner-stateless-api>`
      - 每轮根据当前观测和动作记录生成一段 Python 代码。
-     - 设置模型服务的 API 密钥。自定义地址用 ``--base-url`` 指定。
+     - 默认使用 ``--stateless-backend codex``，通过 Codex 认证。使用 ``--stateless-backend api`` 时，设置模型服务的 API 密钥。自定义地址用 ``--base-url`` 指定。
    * - :ref:`claude_code <planner-claude-code>`
      - 使用 Claude Code；支持 Anthropic Messages 兼容服务。
      - Claude 登录，或 ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``。
@@ -93,12 +93,14 @@ API 规划器（直接调用模型 API）
 用模型 API 执行无状态规划
 -----------------------------------
 
-模型每轮生成一段 Python 代码，由 RPent 在 :ref:`Python 沙箱 <pyrua-sandbox>` 中执行。使用兼容 OpenAI Chat Completions 的服务时，先导出 ``OPENAI_API_KEY``，再替换下方的机器人名称、模型名和服务地址，并补充该机器人的任务参数。完整示例见 :ref:`在 Franka 上运行 Lento <franka-native-lento>`。
+模型每轮生成一段 Python 代码，由 RPent 在 :ref:`Python 沙箱 <pyrua-sandbox>` 中执行。使用兼容 OpenAI Chat Completions 的服务时，替换下方的 API 密钥、机器人名称、模型名和服务地址，并补充该机器人的任务参数。完整示例见 :ref:`在 Franka 上使用无状态规划器 <franka-native-lento>`。
 
 .. code-block:: bash
 
-   rpent --robot "$ROBOT" --planner stateless --policy-mode code \
-     --stateless-backend api --model "openai-chat:$MODEL" --base-url "$PLANNER_URL"
+   export OPENAI_API_KEY="<your-api-key>"
+   rpent --robot "<robot>" --planner stateless --policy-mode code \
+     --stateless-backend api --model "openai-chat:<model-id>" \
+     --base-url "http://localhost:8000/v1"
 
 .. _planner-claude-code:
 

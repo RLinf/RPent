@@ -33,7 +33,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Choose ``api`` or ``codex`` for ``--planner stateless``.
    * - ``--model``
      - ``—``
-     - ``api`` requires a provider prefix; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their backend defaults unless overridden.
+     - Both ``--planner api`` and ``--planner stateless --stateless-backend api`` require a provider prefix. ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their backend defaults unless overridden.
    * - ``--max-turns``
      - ``100``
      - RPent tool-call budget for the whole task. Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
