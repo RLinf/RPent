@@ -47,6 +47,7 @@ RPent is built for four kinds of users:
 
 ## What's NEW!
 
+- [2026/12] 🔥 RPent supports VLABench Franka tabletop tasks with four RGB-D views, Molmo grounding, and optional semantic maps. See the [VLABench guide](https://rpent.readthedocs.io/en/latest/rst_source/simulators/vlabench.html).
 - [2026/12] 🔥 RPent supports calligraphy and painting with a simulated brush. See the [RoboPaint guide](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robopaint.html).
 - [2026/12] 🔥 RPent supports dual-arm ARX5 stations with RGB-D views from three cameras and Molmo grounding. See the [ARX5 guide](https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/arx5.html).
 - [2026/11] 🔥 In PyRUA Mode, the planner groups robot actions in Python. Inspect the saved code and tool calls after the run. See the [PyRUA guide](https://rpent.readthedocs.io/en/latest/rst_source/guides/pyrua.html).
@@ -116,6 +117,7 @@ RPent is built for four kinds of users:
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robolab.html">RoboLab</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/efe.html">EFE</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robopaint.html">RoboPaint</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/vlabench.html">VLABench</a> ✅</li>
         </ul>
       </td>
       <td>
