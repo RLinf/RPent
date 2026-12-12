@@ -684,8 +684,15 @@ class Toolkit:
         """Return a rule-checked continuation at an idle planner boundary."""
         return None
 
-    def solved(self) -> bool:
-        """Whether the env has reported the task complete.
+    @property
+    def max_data_bytes(self) -> int:
+        """Return the observation array retention budget in bytes."""
+        from rpent.stateless.contracts import DEFAULT_MAX_DATA_BYTES
+
+        return DEFAULT_MAX_DATA_BYTES
+
+    def solved(self) -> bool | None:
+        """Whether the env has reported the task complete, or ``None`` if deferred.
 
         Ground truth for the session loop: an agent may call ``finish`` with
         ``status="success"`` on a cell it did not actually finish, so the
