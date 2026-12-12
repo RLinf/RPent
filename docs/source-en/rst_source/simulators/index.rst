@@ -26,3 +26,5 @@ Choose a platform for installation and usage instructions.
      - Brush manipulation for calligraphy and painting against a RoboPaint HTTP service.
    * - :doc:`vlabench`
      - Franka tabletop manipulation with four RGB-D views, Molmo grounding, and optional semantic maps.
+   * - :doc:`robocoliseum`
+     - Dual-arm Genie Sim G2 tabletop manipulation in Isaac Sim 6.2 with Molmo grounding.

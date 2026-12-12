@@ -47,6 +47,7 @@ RPent 面向以下四类用户：
 
 ## 最新动态
 
+- [2026/12] 🔥 RPent 支持在 Isaac Sim 6.2 中运行智元 Genie Sim G2 双臂桌面任务，并结合 Molmo 三维定位控制。详见 [RoboColiseum 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robocoliseum.html)。
 - [2026/12] 🔥 RPent 支持 VLABench Franka 桌面操作任务，提供四路 RGB-D 观测、Molmo 定位与可选语义地图。详见 [VLABench 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/vlabench.html)。
 - [2026/12] 🔥 RPent 支持用 RoboPaint 仿真机械臂临摹书法和绘画作品。详见 [RoboPaint 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robopaint.html)。
 - [2026/12] 🔥 RPent 支持 ARX5 双臂，可用三路 RGB-D 图像和 Molmo 定位执行桌面任务。详见 [ARX5 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/real_world_robots/arx5.html)。
@@ -118,6 +119,7 @@ RPent 面向以下四类用户：
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/efe.html">EFE</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robopaint.html">RoboPaint</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/vlabench.html">VLABench</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robocoliseum.html">RoboColiseum</a> ✅</li>
         </ul>
       </td>
       <td>

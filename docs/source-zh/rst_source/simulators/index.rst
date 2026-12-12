@@ -26,3 +26,5 @@
      - 连接 RoboPaint HTTP 服务运行持笔书法与绘画任务。
    * - :doc:`vlabench`
      - 基于四路 RGB-D、Molmo 定位与可选语义地图的 Franka 桌面操作基准。
+   * - :doc:`robocoliseum`
+     - 在 Isaac Sim 6.2 中运行智元 Genie Sim G2 双臂桌面操作任务。

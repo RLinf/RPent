@@ -38,6 +38,7 @@ EXPECTED_ROBOTS = (
     "franka",
     "libero",
     "robocasa",
+    "robocoliseum",
     "robodojo",
     "robolab",
     "robopaint",
@@ -51,6 +52,7 @@ ROBOTS_WITHOUT_DASHBOARD = ("arx5", "efe", "robopaint")
 
 PROMPT_VARIABLES = {
     "arx5": {"task_language": "Place the block on the plate."},
+    "robocoliseum": {"task_language": "Pick up the red block."},
     "robopaint": {"task_instruction": "Copy the calligraphy target."},
     "vlabench": {
         "task_name": "select_fruit",
