@@ -163,22 +163,35 @@ Before installing, follow :doc:`../get_started/installation` to install ``uv`` a
 Run a Task
 ----------
 
-Run public instance 303 of ``turning_on_radio`` with RLinf's default 2026 preset.
+1. **Choose the planner model**
 
-Set the API credentials for an image-capable model as described in :doc:`../guides/configure_planner`. Replace the example model with one available to your provider and check access before launching on GPU 0.
+   Set your API credentials as described in :doc:`the planner configuration guide <../guides/configure_planner>`. Replace ``openai:gpt-5.5`` with a model your account can access that supports images and tool calls. The next two commands use this model name.
 
-.. code-block:: bash
+   .. code-block:: bash
 
-   export RPENT_BEHAVIOR_PLANNER_MODEL=openai:gpt-5.5
-   .venv-behavior/bin/rpent-check-llm --planner api --model "$RPENT_BEHAVIOR_PLANNER_MODEL"
+      export RPENT_BEHAVIOR_PLANNER_MODEL=openai:gpt-5.5
 
-   CUDA_VISIBLE_DEVICES=0 .venv-behavior/bin/rpent --robot behavior --planner api \
-     --model "$RPENT_BEHAVIOR_PLANNER_MODEL" \
-     --instance-id 303 \
-     --sim-python "$BEHAVIOR_PY" --am-backend pi05 --am-python "$BEHAVIOR_PY" \
-     --am-checkpoint "$MODEL_DIR" --disable-move-to \
-     --pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos" \
-     --max-turns 768 --record-trajectory --output-dir "$RPENT_BEHAVIOR_WORK/radio303"
+2. **Check the model API connection**
+
+   This command sends a short text request to the selected model. When the terminal displays ``OK``, the model has responded and you can start the simulator.
+
+   .. code-block:: bash
+
+      .venv-behavior/bin/rpent-check-llm --planner api --model "$RPENT_BEHAVIOR_PLANNER_MODEL"
+
+3. **Run public instance 303 of the radio task**
+
+   This command starts the radio simulation on GPU 0 with RLinf’s default 2026 evaluation preset and loads Pi0.5 from ``$MODEL_DIR``. The planner uses the camera views to select tools and can call Pi0.5 to predict the robot’s actions. When the run finishes, open ``$RPENT_BEHAVIOR_WORK/radio303/result.json`` to see the outcome.
+
+   .. code-block:: bash
+
+      CUDA_VISIBLE_DEVICES=0 .venv-behavior/bin/rpent --robot behavior --planner api \
+        --model "$RPENT_BEHAVIOR_PLANNER_MODEL" \
+        --instance-id 303 \
+        --sim-python "$BEHAVIOR_PY" --am-backend pi05 --am-python "$BEHAVIOR_PY" \
+        --am-checkpoint "$MODEL_DIR" --disable-move-to \
+        --pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos" \
+        --max-turns 768 --record-trajectory --output-dir "$RPENT_BEHAVIOR_WORK/radio303"
 
 View Results
 ------------
@@ -190,12 +203,30 @@ RPent saves RGB frames and ``states.json`` under ``--output-dir``. For each ``vl
 Common Options
 --------------
 
-* To switch tasks, copy ``$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml`` and set ``env.eval.omni_config.task.activity_name`` in the copy (for example, ``picking_up_trash``). Pass its path with ``--env-config`` and select a public instance of that task with ``--instance-id``. For a different scene, also set ``env.eval.omni_config.scene.scene_model``.
-* To run radio instance 303 in the Dashboard, copy the default RLinf preset to ``DIR/turning_on_radio.yaml``, start RPent with ``--dashboard --env-config-dir DIR``, then enter ``/rpent-task radio 303`` in the Dashboard. See the :doc:`Dashboard guide <../guides/dashboard>`.
-* Add ``--enable-navigate-to`` to the launch command to enable ``navigate_to``.
-* ``--max-turns 768`` limits planner tool calls. The preset sets ``max_episode_steps`` to ``null`` so RLinf derives the simulator's action budget from the selected task's 2026 metadata at startup. See :doc:`../guides/cli` for shared planner and output options.
-* ``--pi05-norm-stats-path`` points to ``2025-challenge-demos`` because the checkpoint uses normalization statistics from its 2025 training demonstrations, including when evaluating 2026 instances.
-* To evaluate instances 301–310, repeat the run command with each ``--instance-id`` and give each run its own ``--output-dir``.
+**Launch command options**
+
+* ``--instance-id 303`` — Select public instance 303 of the radio task. To evaluate instances 301–310, repeat the run with each ID.
+* ``--output-dir "$RPENT_BEHAVIOR_WORK/radio303"`` — Save the results to this directory. Use a separate directory for each instance, such as ``radio304`` for instance 304.
+* ``--record-trajectory`` — Save a trajectory for the API planner in this example, including planner messages and tool calls.
+* ``--max-turns 768`` — Allow up to 768 planner tool calls across the task. One action tool call can execute multiple simulation steps.
+* ``--enable-navigate-to`` — Allow the planner to move the base with ``navigate_to``.
+* ``--disable-move-to`` — Turn off the arm positioning tool ``move_to``. Remove this option after installing cuRobo to enable the tool.
+* ``--pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos"`` — Set the directory containing the normalization statistics for Pi0.5 inference. This checkpoint uses statistics from its 2025 training demonstrations when evaluating 2026 instances.
+* ``--env-config "$RPENT_BEHAVIOR_WORK/trash.yaml"`` — Load a custom evaluation preset. To run the trash task, copy ``$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml`` to this ``trash.yaml`` path and edit the task field described below.
+
+**Evaluation YAML fields**
+
+* ``env.eval.omni_config.task.activity_name`` — Select the task. For example, set this field to ``picking_up_trash`` in the copy to run the trash task.
+* ``env.eval.omni_config.scene.scene_model`` — Select the scene. When switching scenes, enter the target scene ID in the copied preset.
+* ``env.eval.max_episode_steps`` — Set the simulation step limit for one episode. The default is ``null``, so RLinf calculates the limit at startup from the selected task’s 2026 metadata.
+
+**Run from the Dashboard**
+
+* ``--dashboard`` — Start an interactive Dashboard session. Replace ``--instance-id 303`` in the launch command with this option and select the instance in the Dashboard.
+* ``--env-config-dir "$RPENT_BEHAVIOR_WORK"`` — Tell the Dashboard where to find task configurations. To run the radio task, copy RLinf’s default evaluation preset into this directory as ``turning_on_radio.yaml``.
+* ``/rpent-task radio 303`` — Enter this command in the Dashboard to start radio instance 303. See the :doc:`Dashboard guide <../guides/dashboard>`.
+
+For other launch options, see :doc:`../guides/cli`.
 
 .. dropdown:: Enable inverse kinematics for motion and grasp queries
 

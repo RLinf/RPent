@@ -160,22 +160,35 @@ RPent 使用 RLinf 发布的 Pi0.5 权重控制 R1Pro，在基于 Isaac Sim 5.1 
 运行一个任务
 ------------
 
-下方命令使用 RLinf 默认的 2026 评测配置，运行打开收音机任务的公开实例 303。
+1. **选择规划器模型**
 
-按照 :doc:`../guides/configure_planner` 设置支持图像输入的模型及其 API 凭据。将示例模型名换成账户可用的模型，验证连接后即可在 GPU 0 上启动任务。
+   按照 :doc:`规划器配置指南 <../guides/configure_planner>` 设置 API 凭据。把下面的 ``openai:gpt-5.5`` 换成你的账号可用、支持图像输入和工具调用的模型。后面两条命令会使用这里设置的模型名。
 
-.. code-block:: bash
+   .. code-block:: bash
 
-   export RPENT_BEHAVIOR_PLANNER_MODEL=openai:gpt-5.5
-   .venv-behavior/bin/rpent-check-llm --planner api --model "$RPENT_BEHAVIOR_PLANNER_MODEL"
+      export RPENT_BEHAVIOR_PLANNER_MODEL=openai:gpt-5.5
 
-   CUDA_VISIBLE_DEVICES=0 .venv-behavior/bin/rpent --robot behavior --planner api \
-     --model "$RPENT_BEHAVIOR_PLANNER_MODEL" \
-     --instance-id 303 \
-     --sim-python "$BEHAVIOR_PY" --am-backend pi05 --am-python "$BEHAVIOR_PY" \
-     --am-checkpoint "$MODEL_DIR" --disable-move-to \
-     --pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos" \
-     --max-turns 768 --record-trajectory --output-dir "$RPENT_BEHAVIOR_WORK/radio303"
+2. **检查模型 API 能否连接**
+
+   这条命令向所选模型发送一条简短的文本请求。终端显示 ``OK`` 表示模型已响应，可以继续启动仿真。
+
+   .. code-block:: bash
+
+      .venv-behavior/bin/rpent-check-llm --planner api --model "$RPENT_BEHAVIOR_PLANNER_MODEL"
+
+3. **运行“打开收音机”的公开实例 303**
+
+   这条命令使用 RLinf 默认的 2026 评测配置，在 GPU 0 上启动收音机仿真，并从 ``$MODEL_DIR`` 加载 Pi0.5。规划器根据相机画面选择工具，调用 Pi0.5 时由模型预测机器人动作。运行结束后，在 ``$RPENT_BEHAVIOR_WORK/radio303/result.json`` 查看结果。
+
+   .. code-block:: bash
+
+      CUDA_VISIBLE_DEVICES=0 .venv-behavior/bin/rpent --robot behavior --planner api \
+        --model "$RPENT_BEHAVIOR_PLANNER_MODEL" \
+        --instance-id 303 \
+        --sim-python "$BEHAVIOR_PY" --am-backend pi05 --am-python "$BEHAVIOR_PY" \
+        --am-checkpoint "$MODEL_DIR" --disable-move-to \
+        --pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos" \
+        --max-turns 768 --record-trajectory --output-dir "$RPENT_BEHAVIOR_WORK/radio303"
 
 查看结果
 --------
@@ -187,12 +200,30 @@ RPent 将相机图像和 ``states.json`` 保存在 ``--output-dir`` 下。查看
 常用参数
 --------
 
-* 如需切换任务，复制 ``$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml``，在副本中把 ``env.eval.omni_config.task.activity_name`` 改为目标任务（如 ``picking_up_trash``）。用 ``--env-config`` 指定副本路径，用 ``--instance-id`` 选取该任务的公开实例。切换场景时还需设置 ``env.eval.omni_config.scene.scene_model``。
-* 在 Dashboard 中运行收音机实例 303 时，先将 RLinf 默认评测配置复制为 ``DIR/turning_on_radio.yaml``，使用 ``--dashboard --env-config-dir DIR`` 启动 RPent，再在 Dashboard 中输入 ``/rpent-task radio 303``。详见 :doc:`Dashboard 指南 <../guides/dashboard>`\ 。
-* 在启动命令中加入 ``--enable-navigate-to`` 即可启用 ``navigate_to``。
-* ``--max-turns 768`` 限制规划器的工具调用次数。默认配置中 ``max_episode_steps`` 为 ``null``，RLinf 启动时根据所选任务的 2026 年元数据计算仿真步数上限。通用参数见 :doc:`../guides/cli`\ 。
-* Pi0.5 权重使用 2025 年训练演示的归一化统计，因此评测 2026 年实例时，``--pi05-norm-stats-path`` 也指向 ``2025-challenge-demos``。
-* 评测 301 至 310 时，逐次更换 ``--instance-id``，并为每个实例指定独立的 ``--output-dir``。
+**启动命令参数**
+
+* ``--instance-id 303`` — 选择收音机任务的公开实例 303。要评测 301 至 310，请逐次更换编号。
+* ``--output-dir "$RPENT_BEHAVIOR_WORK/radio303"`` — 将本次结果保存到指定目录。每个实例使用单独的目录，例如实例 304 使用 ``radio304``。
+* ``--record-trajectory`` — 为本例的 API 规划器保存任务轨迹，包括规划器消息和工具调用。
+* ``--max-turns 768`` — 将本次任务中规划器调用工具的总次数限制为 768 次。一次动作工具调用可以执行多个仿真步。
+* ``--enable-navigate-to`` — 允许规划器调用 ``navigate_to`` 移动底盘。
+* ``--disable-move-to`` — 关闭机械臂定位工具 ``move_to``。安装 cuRobo 后，可以移除此参数以启用该工具。
+* ``--pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos"`` — 指定 Pi0.5 推理使用的归一化统计文件目录。此模型使用 2025 年演示数据训练，评测 2026 年实例时也使用这份统计。
+* ``--env-config "$RPENT_BEHAVIOR_WORK/trash.yaml"`` — 加载自定义评测配置。要改跑“捡垃圾”，先把 ``$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml`` 复制为这里的 ``trash.yaml``，再按下方说明修改任务字段。
+
+**评测 YAML 中的字段**
+
+* ``env.eval.omni_config.task.activity_name`` — 选择任务。例如，在配置副本中填入 ``picking_up_trash`` 即可选择“捡垃圾”。
+* ``env.eval.omni_config.scene.scene_model`` — 选择场景。切换到另一个场景时，在配置副本中填写目标场景的标识。
+* ``env.eval.max_episode_steps`` — 设置单个实例最多运行多少个仿真步。默认值为 ``null``，RLinf 会在启动时根据该任务的 2026 年元数据计算上限。
+
+**在 Dashboard 中运行**
+
+* ``--dashboard`` — 启动交互面板。在上面的启动命令中，用此参数替换 ``--instance-id 303``，再在面板中选择实例。
+* ``--env-config-dir "$RPENT_BEHAVIOR_WORK"`` — 指定 Dashboard 查找任务配置的目录。运行收音机任务前，将 RLinf 默认评测配置复制到该目录，并命名为 ``turning_on_radio.yaml``。
+* ``/rpent-task radio 303`` — 在 Dashboard 的输入框中运行收音机实例 303。详见 :doc:`Dashboard 指南 <../guides/dashboard>`\ 。
+
+更多通用启动参数见 :doc:`../guides/cli`\ 。
 
 .. dropdown:: 为运动和抓取查询启用逆运动学
 
