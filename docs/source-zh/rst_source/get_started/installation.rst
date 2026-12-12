@@ -72,6 +72,9 @@ PyPI 镜像与 CUDA PyTorch 后端
    * - EFE（宿主机调试）
      - ``./rpent-install.sh install robot-efe --venv .venv-efe``
      - 3.12 · :doc:`../simulators/efe`\ （Harbor Trial 使用 ``$EFE_ROOT/.venv``）
+   * - RoboPaint
+     - ``./rpent-install.sh install robot-robopaint --venv .venv-robopaint``
+     - 3.12 · :doc:`../simulators/robopaint`
    * - 单臂 Franka
      - ``./rpent-install.sh install robot-franka --venv .venv-franka-real``
      - 3.12 · :doc:`../real_world_robots/franka`

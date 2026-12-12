@@ -86,6 +86,9 @@ platform's guide for extra system prerequisites or asset downloads.
    * - EFE (host debug)
      - ``./rpent-install.sh install robot-efe --venv .venv-efe``
      - 3.12 · :doc:`../simulators/efe` (Harbor trials use ``$EFE_ROOT/.venv``)
+   * - RoboPaint
+     - ``./rpent-install.sh install robot-robopaint --venv .venv-robopaint``
+     - 3.12 · :doc:`../simulators/robopaint`
    * - Single-Arm Franka
      - ``./rpent-install.sh install robot-franka --venv .venv-franka-real``
      - 3.12 · :doc:`../real_world_robots/franka`
