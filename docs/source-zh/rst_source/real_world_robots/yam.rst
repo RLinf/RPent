@@ -311,6 +311,8 @@ Codex 配置
 
 **运行积木分拣或键盘打字**
 
+推理服务可部署在云端，通过 `RLark <https://rlark.readthedocs.io/zh-cn/latest/architecture/>`_ 实现端云通信。
+
 使用 Codex 时，将 ``MODEL_ID`` 设为规划器模型名，``RUAINFER_URL`` 设为网关地址。Codex 从网关的服务清单读取终检模型名。下例中的任务 ID 要与 ENV 一致，分拣用 3，打字用 4。
 
 .. code-block:: bash

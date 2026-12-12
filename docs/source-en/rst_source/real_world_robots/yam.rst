@@ -377,6 +377,8 @@ and RPent, and replace the VLA endpoint argument in the RPent command with
 
 **Run block sorting or keyboard typing**
 
+Inference services can run in the cloud, with `RLark <https://rlark.readthedocs.io/en/latest/architecture/>`_ providing edge-to-cloud connectivity.
+
 For Codex, set ``MODEL_ID`` to the planner model and ``RUAINFER_URL`` to your gateway URL. Codex reads the observer model ID from the gateway manifest. Use the same task ID as ENV (3 for sorting or 4 for typing).
 
 .. code-block:: bash
