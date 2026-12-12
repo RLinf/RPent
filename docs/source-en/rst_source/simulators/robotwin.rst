@@ -8,7 +8,9 @@ RoboTwin
 
    RoboTwin 2.0 overview. Source: `RoboTwin project <https://robotwin-platform.github.io/>`_. The results in this figure are reported by RoboTwin.
 
-Run bimanual tabletop tasks with RPent in `RoboTwin <https://robotwin-platform.github.io/>`_, then reproduce the C2R experiment in randomized scenes. RPent connects to the simulator through RLinf and uses LingBot-VLA to generate actions.
+Run bimanual tabletop tasks with RPent in `RoboTwin <https://robotwin-platform.github.io/>`_, then reproduce the C2R experiment in randomized scenes. RPent connects to the simulator through RLinf and uses LingBot-VLA by default.
+
+RPent also supports :ref:`Lento mode <robotwin-lento>`, which needs no action model and controls both arms by planning joint motion from three RGB-D views.
 
 .. _robotwin-overview:
 
@@ -22,11 +24,11 @@ Check the model, task, and runtime requirements before following the installatio
 
    .. grid-item-card:: Action Models
 
-      LingBot-VLA (default), UniWAM, Fast-WAM.
+      LingBot-VLA (default), UniWAM, Fast-WAM. Lento needs no action model.
 
    .. grid-item-card:: Planners
 
-      ``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``
+      ``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``, ``stateless``
 
    .. grid-item-card:: Tasks
 
@@ -69,11 +71,20 @@ The table distinguishes planner tools, model inputs, and the environment’s suc
    * - Observation
      - Head and left/right wrist RGB views, depth/world coordinates for localization, and robot state. All three models use RGB views, robot state, and task text; UniWAM also uses recent joint-target feedback.
    * - Action
-     - The selected backend exposes ``lingbot_act`` or ``wam_act`` alongside motion primitives. The environment accepts 16-value end-effector actions (``ee``) or 14-value joint/gripper actions (``qpos``).
+     - With an action model, the planner calls ``lingbot_act`` or ``wam_act`` alongside motion primitives. The environment accepts 16-value end-effector actions (``ee``) or 14-value joint/gripper actions (``qpos``).
    * - Reward / success
-     - Evaluate success using native ``TASK_ENV.eval_success``. Planner completion and episode timeouts are separate outcomes.
+     - Success comes from RoboTwin's native ``TASK_ENV.eval_success``. Planner completion and timeouts are separate outcomes.
    * - Task prompt
      - Listed evaluation task/seed pairs use their verified ``task_language`` after reset; custom seeds use language from the native environment.
+
+.. note::
+
+   In :ref:`Lento mode <robotwin-lento>`, the code planner calls
+   ``robo.move_pose``, ``robo.move_delta``, ``robo.set_gripper``,
+   ``robo.ground``, ``robo.parallel`` and ``robo.finish`` instead of an action
+   model. As with an action model, success follows RoboTwin's native success
+   check. Lento runs the check after each motion, when ``robo.finish`` is
+   called, and again when the run ends.
 
 Installation
 ------------
@@ -124,7 +135,12 @@ directory already contains a complete RoboTwin asset set.
 Download the Model
 ------------------
 
-Download the LingBot checkpoint and set its location:
+.. note::
+
+   Lento needs no action model; skip the downloads below and go to
+   :ref:`robotwin-lento`.
+
+For LingBot-VLA, download the checkpoint and set its location:
 
 .. code-block:: bash
 
@@ -252,6 +268,58 @@ the complete option list.
    be initialized stably or did not pass the expert rollout were skipped.
    Other seeds can still be passed explicitly for custom runs.
 
+.. _robotwin-lento:
+
+Run Both Arms with Lento
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Lento needs no action model. Install ``nono`` on Linux (:ref:`pyrua-sandbox`)
+and keep ``ROBOTWIN_ASSETS_PATH`` set. Start a RUAInfer server
+(`RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_)
+that serves the API planner, async observer, Molmo grounder and FastPerception
+segmenter, then run ``pick_dual_bottles`` with a custom seed:
+
+.. code-block:: bash
+
+   export RUAINFER_URL=http://127.0.0.1:18080
+   rpent --robot robotwin --task-name pick_dual_bottles --seed 0 \
+     --planner stateless --stateless-backend api --policy-mode code \
+     --code-api lento --ruainfer-url "$RUAINFER_URL" --async-observer \
+     --env-cuda-device 0 --output-dir logs/robotwin-bottles
+
+Lento uses 512 × 512 RGB-D images from ``head``, ``left_wrist`` and
+``right_wrist``. Molmo grounding and the semantic map are on by default. The
+run stops at startup if no grounder is configured, or if the map is on and no
+segmenter is configured. Lento does not use Task Memory and does not support
+``--explore``, ``--enable-direct-action`` or ``--code-explanation``. Adjust the
+run with these flags:
+
+- **Default arm**: single-arm actions use the right arm; pass
+  ``--default-arm left`` to use the left arm.
+- **Semantic map**: pass ``--no-map`` to run without it.
+- **Motion planner**: cuRobo plans arm paths by default; pass
+  ``--native-planner-backend mplib`` to use MPLib.
+
+.. dropdown:: Optional: Direct Endpoints or No Async Observer
+
+   - **Direct endpoints**: replace ``--ruainfer-url "$RUAINFER_URL"`` with
+     ``--planner-url``, ``--planner-model``, ``--grounder-url`` and
+     ``--segmenter-url``. With ``--async-observer``, also pass
+     ``--observer-url`` and ``--observer-model``. Omit ``--segmenter-url`` with
+     ``--no-map``.
+   - **Observer**: to disable the async observer while keeping
+     ``--ruainfer-url``, replace ``--async-observer`` with
+     ``--no-async-observer``.
+
+For synchronized dual-arm motion, the code planner calls
+``robo.parallel(actions=[left, right])`` with two action dicts targeting
+distinct arms (one ``"arm": "left"`` and one ``"arm": "right"``), each setting
+``"primitive"`` to ``"move_pose"``, ``"move_delta"`` or ``"set_gripper"``.
+Both plans must succeed before either arm moves, and the arm with the shorter
+trajectory holds its final pose until the other finishes. The motion planner
+does not check arm-to-arm collisions, so the two trajectories must stay clear
+of each other.
+
 .. _view-the-result:
 
 View Results
@@ -266,10 +334,19 @@ checking a run:
 - ``robotwin_env_server.log`` and ``lingbot_vla_server.log`` contain simulator
   and model startup errors.
 - ``transcript_*.json`` contains the planner conversation and final response.
+- ``task_status.json`` (Lento only) contains the native success verdict.
+- ``stateless/system_prompt.txt`` and ``stateless/turn_0001.json`` (Lento only)
+  contain the first-turn prompt and inputs.
 
-RoboTwin's native ``TASK_ENV.eval_success`` value in the latest tool result is
-the task-success source. Calling ``finish`` ends the Planner loop; it does not
-define a second success condition.
+Both modes use the same native RoboTwin success check. For VLA and WAM runs,
+read ``TASK_ENV.eval_success`` in the latest tool result; calling ``finish``
+ends the planner loop and does not establish success.
+
+Lento records the same check as ``environment_success`` in
+``task_status.json`` and rejects ``robo.finish(status="success")`` until the
+check passes. ``valid`` shows whether the run stopped cleanly: if the operator
+cancels the run or cleanup fails, ``valid`` is ``false`` and
+``environment_success`` is ``null``, so the run has no verdict.
 
 Add ``--dashboard`` to watch the planner and the head and wrist camera views in
 a browser. The command prints the Dashboard URL after startup.
