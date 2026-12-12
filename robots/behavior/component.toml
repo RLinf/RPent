@@ -1,0 +1,6 @@
+schema = 2
+name = "robot-behavior"
+probe = "robots.behavior"
+planner = true
+dependencies = ["hydra-core>=1.3.2,<1.4"]
+python = ">=3.11,<3.12"

@@ -32,6 +32,7 @@ from rpent.robots import enumerate_robots, get_robot_spec
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 
 EXPECTED_ROBOTS = (
+    "behavior",
     "dual_franka",
     "efe",
     "franka",
@@ -44,10 +45,11 @@ EXPECTED_ROBOTS = (
     "yam",
 )
 
-# EFE drives one external episode and offers no task switch or reset.
+# EFE runs one CLI-configured episode.
 ROBOTS_WITHOUT_DASHBOARD = ("efe",)
 
 PROMPT_VARIABLES = {
+    "behavior": {"task": "turn on the radio", "instance": 301},
     "metaworld": {
         "instruction": "Reach the visible goal",
         "seed": 0,
