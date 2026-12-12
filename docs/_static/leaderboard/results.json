@@ -153,6 +153,14 @@
       "effort": "xhigh"
     },
     {
+      "id": "qwen4-35b-a3b-fp8-api-low",
+      "kind": "rpent",
+      "backend": "API",
+      "model": "Qwen4-35B-A3B-FP8",
+      "reasoning": true,
+      "effort": "low"
+    },
+    {
       "id": "opus-4-7-max",
       "kind": "rpent",
       "backend": "Claude Code",
@@ -549,6 +557,16 @@
             "zh": "C2R"
           }
         }
+      ],
+      "notes": [
+        {
+          "id": "robotwin-qwen4-timeout",
+          "configuration_ids": ["qwen4-35b-a3b-fp8-api-low"],
+          "text": {
+            "en": "Qwen4-35B-A3B-FP8 ran locally on four RTX 4090 GPUs with lower token throughput, so this run raised the per-episode planner timeout from 4,800 s (reproduce/robotwin) to 14,400 s while keeping the 100-turn and 10,000-step limits. Across the 250 episodes, 40 exceeded 4,800 s (including 2 successes); within 4,800 s, 154/250 (61.60%) succeeded.",
+            "zh": "Qwen4-35B-A3B-FP8 本地部署在 4 张 RTX 4090 上，输出吞吐（TPS）较低，因此本次评测将单回合规划器超时上限从 reproduce/robotwin 的 4,800 秒放宽至 14,400 秒，同时保持 100 轮规划和 10,000 步环境上限不变。全部 250 个回合中有 40 个超过 4,800 秒（含 2 个成功回合）；按 4,800 秒截断计算为 154/250（61.60%）。"
+          }
+        }
       ]
     },
     {
@@ -784,6 +802,7 @@
     {"id": "goal-swap--deepseek-v4-1-flash-xhigh-deepseek-memory", "view_id": "goal-swap", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "rate": "98.00", "successes": 98, "episodes": 100, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "protocol_id": "rpent-pro-deepseek-seed0-memory"},
     {"id": "long-task--deepseek-v4-1-flash-xhigh-deepseek-memory", "view_id": "long-task", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "rate": "70.00", "successes": 70, "episodes": 100, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "protocol_id": "rpent-pro-deepseek-seed0-memory"},
     {"id": "long-swap--deepseek-v4-1-flash-xhigh-deepseek-memory", "view_id": "long-swap", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "rate": "74.00", "successes": 74, "episodes": 100, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "protocol_id": "rpent-pro-deepseek-seed0-memory"},
+    {"id": "robotwin--qwen4-35b-a3b-fp8-api-low", "view_id": "robotwin", "configuration_id": "qwen4-35b-a3b-fp8-api-low", "rate": "62.40", "successes": 156, "episodes": 250, "source_ids": ["qwen4-robotwin-c2r-250-20261208"], "protocol_id": "rpent-robotwin-api-qwen4-c2r", "task_failures": 94, "episode_timeouts": 0},
     {"id": "robotwin--deepseek-v4-1-flash-api-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "rate": "65.60", "successes": 164, "episodes": 250, "source_ids": ["deepseek-robotwin-c2r-250-20261116"], "protocol_id": "rpent-robotwin-api-deepseek-c2r", "task_failures": 86, "episode_timeouts": 0},
     {"id": "robotwin--deepseek-v4-1-flash-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "rate": "63.60", "successes": 159, "episodes": 250, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"], "protocol_id": "rpent-robotwin-codex-deepseek-c2r", "task_failures": 91, "episode_timeouts": 0},
     {"id": "libero-pro--rpent-pyrua-mode", "view_id": "libero-pro", "configuration_id": "rpent-pyrua-mode", "rate": "83.50", "successes": 668, "episodes": 800, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
@@ -826,6 +845,7 @@
       {"id": "robotwin--gpt-6-astra-low", "benchmark_id": "robotwin", "configuration_id": "gpt-6-astra-low", "mean_elapsed_seconds": 1078.8, "total_output_tokens": 2763641},
       {"id": "libero-pro--deepseek-v4-1-flash-xhigh", "benchmark_id": "libero-pro", "configuration_id": "deepseek-v4-1-flash-xhigh", "mean_elapsed_seconds": 963.25, "source_ids": ["deepseek-libero-pro-800-20261001"], "mean_total_tokens": 5229711.52},
       {"id": "libero-pro--deepseek-v4-1-flash-xhigh-deepseek-memory", "benchmark_id": "libero-pro", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "mean_elapsed_seconds": 632.65, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "mean_total_tokens": 4309012.18},
+      {"id": "robotwin--qwen4-35b-a3b-fp8-api-low", "benchmark_id": "robotwin", "configuration_id": "qwen4-35b-a3b-fp8-api-low", "mean_elapsed_seconds": 2174.11, "total_output_tokens": 9422272, "source_ids": ["qwen4-robotwin-c2r-250-20261208"]},
       {"id": "robotwin--deepseek-v4-1-flash-api-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "mean_elapsed_seconds": 591.48, "total_output_tokens": 12535527, "source_ids": ["deepseek-robotwin-c2r-250-20261116"]},
       {"id": "robotwin--deepseek-v4-1-flash-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "mean_elapsed_seconds": 763.53, "total_output_tokens": 15179818, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"]},
       {"id": "libero-pro--rpent-pyrua-mode", "benchmark_id": "libero-pro", "configuration_id": "rpent-pyrua-mode", "mean_elapsed_seconds": 790.75, "source_ids": ["deepseek-pyrua-800-local"], "mean_total_tokens": 1804839.68},
@@ -1077,6 +1097,11 @@
       "id": "deepseek-libero-pro-seed0-memory-20261022",
       "type": "experiment_report",
       "note": "Infini deepseek-v4.1-flash with Codex xhigh, using its own frozen published seed-0 exploration memory (343 files). RPent main d3efb4fa and RLinf c52e780f. Eight LIBERO-PRO suites, tasks 0–9 and seeds 1–10: 709/800 native simulator successes, 91 unsolved, zero final errors or timeouts. A historical HTTP 500 cell was rerun; only final episodes count. Mean planner elapsed_s and input plus output tokens use all 800 final episodes; cached input and reasoning output are included within their parent totals."
+    },
+    {
+      "id": "qwen4-robotwin-c2r-250-20261208",
+      "type": "experiment_report",
+      "note": "On December 8–9, 2026, RPent 4d8d37c evaluated Qwen/Qwen4-35B-A3B-FP8 on 50 RoboTwin demo_randomized tasks with five verified seeds per task. A self-hosted SGLang server ran the model on four RTX 4090 GPUs (TP=4) with three-step NEXTN speculative decoding and MTP weights from model revision 4d35041. Because local serving on four RTX 4090 GPUs had lower token throughput than hosted APIs, the API planner raised planner_timeout_s from 4800 (reproduce/robotwin) to 14400 while keeping low reasoning effort, max_tokens=32768, max_turns=100, and max_episode_steps=10000. The run used frozen LingBot-VLA-RoboTwin-EEF-ckpt1500 (e727b46c) and the 107-file RoboTwin clean-scene corpus from RLinf/RPent-memory (47f301ef). All 250 episodes ran once with zero reruns; no earlier attempts were rerun or excluded. The simulator reported success in 156 of the 250 episodes (62.40%). Of the 94 task failures, 14 ended with a truncated model response. No episode ended in a tool-argument validation error (UnexpectedModelBehavior), an episode timeout, or an infrastructure error. Across all 250 episodes, 40 exceeded 4,800 s of recorded planner time, including 2 of the 156 successes; counting only successes within 4,800 s gives 154/250 (61.60%). Planner elapsed time averaged 2,174.11 s per episode, and total output across all 250 episodes was 9,422,272 tokens."
     },
     {
       "id": "deepseek-robotwin-c2r-250-20261116",
