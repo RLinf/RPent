@@ -159,4 +159,20 @@ def finalize_cell_result(context: RunFinalizationContext) -> Path:
         cell_timeout_seconds=context.planner_timeout_s,
         memory=memory,
     )
+    if task.get("code_api") == "lento":
+        from components.tools.lento.runtime import evaluate_stop_eligibility
+
+        eligible, reason, _, stop_info = evaluate_stop_eligibility(
+            context, reject_agent_error=False
+        )
+        available = eligible and context.environment_success is not None
+        record.update(
+            valid=available,
+            success=context.environment_success if available else None,
+            environment_result_available=available,
+            termination_reason=reason,
+            success_source="task_success",
+        )
+        if stop_info is not None:
+            record["stop_info"] = stop_info
     return write_json_atomic(context.output_dir / "result.json", record)

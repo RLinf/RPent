@@ -22,6 +22,7 @@ from robots.robocasa.prompts import code_policy as code_parts
 from robots.robocasa.prompts import evaluate as evaluate_parts
 from robots.robocasa.prompts import explore as explore_parts
 from rpent.prompt.utils import PromptNode
+from rpent.robots.prompt_bundle import PromptBundle
 
 
 def system_prompt(
@@ -61,3 +62,25 @@ def user_prompt(
         """,
         "Mode": mode,
     }
+
+
+class RoboCasaPromptBundle(PromptBundle):
+    """Use the student layout only for the mobile Lento API."""
+
+    def stateless_full_feedback_layout(
+        self, variables: Mapping[str, object] | None = None
+    ) -> str | None:
+        if (variables or {}).get("code_api") == "lento":
+            from rpent.prompt.stateless_code import FULL_FEEDBACK_LAYOUT
+
+            return FULL_FEEDBACK_LAYOUT
+        return super().stateless_full_feedback_layout(variables)
+
+    def render(
+        self, variant: str, *, variables: Mapping[str, object] | None = None
+    ) -> str:
+        if variant == "system" and variables and variables.get("code_api") == "lento":
+            from robots.robocasa.lento.prompts import render_lento_system
+
+            return render_lento_system(variables)
+        return super().render(variant, variables=variables)
