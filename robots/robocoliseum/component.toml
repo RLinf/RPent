@@ -1,0 +1,11 @@
+schema = 2
+name = "robot-robocoliseum"
+probe = "robots.robocoliseum"
+planner = true
+python = ">=3.12,<3.13"
+requires = ["sim-robocoliseum", "tool-lento"]
+
+dependencies = [
+  "pillow",
+  "scipy",
+]

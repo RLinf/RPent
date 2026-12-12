@@ -91,6 +91,8 @@ def connect_grounder(dashboard_events: DashboardEventSink, grounder: Any) -> Non
 
 def evaluate_stop_eligibility(
     context: RunFinalizationContext,
+    *,
+    reject_agent_error: bool = True,
 ) -> tuple[bool, str, str, dict[str, object] | None]:
     """Return clean stop evidence, reason, category and the public record."""
     b = (
@@ -122,7 +124,7 @@ def evaluate_stop_eligibility(
         and cat not in {"error", "cancelled", "unknown"}
         and b.get("process_interrupted") is False
         and all(b.get(k) is True for k in _BOOLS[:3])
-        and not context.agent_error
+        and (not reject_agent_error or not context.agent_error)
         and not context.cancelled_reason
         and context.environment_metrics.get("execution_interrupted") is not True
     )
