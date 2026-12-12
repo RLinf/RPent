@@ -12,6 +12,7 @@ requires = [
   "model-openpi",
   "model-sam3",
   "tool-flywheel",
+  "tool-lento",
   "tool-rgbd",
 ]
 env_conflicts = ["robot-franka", "robot-dual_franka", "robot-robotwin"]
