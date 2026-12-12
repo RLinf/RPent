@@ -84,54 +84,78 @@ RPent 使用 RLinf 发布的 Pi0.5 权重控制 R1Pro，在基于 Isaac Sim 5.1 
 安装与资源准备
 --------------
 
-RPent 在独立的 Python 3.11 虚拟环境中运行规划器。`指定版本的 RLinf <https://github.com/RLinf/RLinf/tree/929abafb223cd058a88e9fe5066c8c4114eecd3e>`_ 提供第二套 Python 3.11 虚拟环境，供 OmniGibson 仿真环境（``--sim-python``）与 OpenPI 推理服务（``--am-python``）使用。
+开始前，按 :doc:`../get_started/installation` 安装 ``uv``，并对照 `Isaac Sim 5.1 硬件要求 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_ 检查 RTX GPU 和驱动。`核心资产压缩包 <https://huggingface.co/datasets/behavior-1k/zipped-datasets/tree/main>`_ 约为 32 GB，还需为解压后的文件、模型权重和两个 Python 环境预留空间。
 
-安装前，请对照 `Isaac Sim 5.1 硬件和驱动要求 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_ 核对独占的 RTX GPU 及驱动版本。仅 `核心资产压缩包 <https://huggingface.co/datasets/behavior-1k/zipped-datasets/tree/main>`_ 就约为 32 GB，还需为解压文件、模型权重和两套虚拟环境预留磁盘空间。
+1. **安装 RPent 规划器**
 
-以下命令均在 RPent 仓库根目录的同一个 Bash 终端中执行。安装过程将以非交互方式接受 NVIDIA Omniverse Kit 许可，请先阅读 `许可条款 <https://docs.omniverse.nvidia.com/platform/latest/common/NVIDIA_Omniverse_License_Agreement.html>`_ 再继续。
+   在包含 ``rpent-install.sh`` 的 RPent 仓库目录打开 Bash。规划器根据观测选择下一步要调用的工具。安装脚本会把它装在独立的 Python 3.11 环境 ``.venv-behavior`` 中。下面用 ``~/rpent-behavior`` 存放 RLinf、仿真资源和模型权重，后续步骤会沿用这个终端里设置的路径。
 
-.. code-block:: bash
+   .. code-block:: bash
 
-   export RPENT_BEHAVIOR_WORK="$HOME/rpent-behavior"
-   mkdir -p "$RPENT_BEHAVIOR_WORK"
-   ./rpent-install.sh install robot-behavior --venv .venv-behavior
+      export RPENT_BEHAVIOR_WORK="$HOME/rpent-behavior"
+      mkdir -p "$RPENT_BEHAVIOR_WORK"
+      ./rpent-install.sh install robot-behavior --venv .venv-behavior
 
-   git clone --filter=blob:none --no-checkout https://github.com/RLinf/RLinf.git "$RPENT_BEHAVIOR_WORK/RLinf"
-   git -C "$RPENT_BEHAVIOR_WORK/RLinf" fetch --depth 1 origin 929abafb223cd058a88e9fe5066c8c4114eecd3e
-   git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach FETCH_HEAD
-   export OMNI_KIT_ACCEPT_EULA=YES
-   # 清除从其他 Isaac Sim 安装继承的环境变量。
-   unset ISAAC_PATH EXP_PATH CARB_APP_PATH
-   (
-     cd "$RPENT_BEHAVIOR_WORK/RLinf"
-     bash requirements/install.sh embodied --model openpi --env behavior2026
-   )
-   export RPENT_RLINF_ROOT="$RPENT_BEHAVIOR_WORK/RLinf"
-   BEHAVIOR_PY="$RPENT_RLINF_ROOT/.venv-behavior2026/bin/python"
+2. **下载本例使用的 RLinf 版本**
 
-下载机器人模型、场景、缓存任务实例和 `Pi0.5 权重 <https://huggingface.co/RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32>`_\ 。首次下载数据集时可能需要确认数据集许可。
+   RLinf 提供 BEHAVIOR 仿真环境的安装脚本和收音机评测配置。将 `本例使用的版本 <https://github.com/RLinf/RLinf/tree/929abafb223cd058a88e9fe5066c8c4114eecd3e>`_ 下载到工作目录，并用 ``RPENT_RLINF_ROOT`` 记录它的位置。
 
-.. code-block:: bash
+   .. code-block:: bash
 
-   export OMNIGIBSON_DATA_PATH="$RPENT_BEHAVIOR_WORK/assets"
-   export OMNIGIBSON_DATASET_PATH="$OMNIGIBSON_DATA_PATH/behavior-1k-assets"
-   export OMNIGIBSON_KEY_PATH="$OMNIGIBSON_DATA_PATH/omnigibson.key"
-   export OMNIGIBSON_ASSET_PATH="$OMNIGIBSON_DATA_PATH/omnigibson-robot-assets"
+      export RPENT_RLINF_ROOT="$RPENT_BEHAVIOR_WORK/RLinf"
+      git clone --filter=blob:none --no-checkout https://github.com/RLinf/RLinf.git "$RPENT_RLINF_ROOT"
+      git -C "$RPENT_RLINF_ROOT" fetch --depth 1 origin 929abafb223cd058a88e9fe5066c8c4114eecd3e
+      git -C "$RPENT_RLINF_ROOT" checkout --detach FETCH_HEAD
 
-   mkdir -p "$OMNIGIBSON_DATA_PATH"
-   "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_omnigibson_robot_assets; download_omnigibson_robot_assets()'
-   "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_behavior_1k_assets; download_behavior_1k_assets()'
-   "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_2026_challenge_task_instances; download_2026_challenge_task_instances()'
+3. **安装仿真环境和动作模型服务**
 
-   MODEL_DIR="$RPENT_BEHAVIOR_WORK/pi05-b1kpt50-cs32"
-   "$RPENT_RLINF_ROOT/.venv-behavior2026/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
-     --local-dir "$MODEL_DIR"
+   运行上一步下载的安装脚本，创建第二个 Python 3.11 环境。OmniGibson 用它模拟机器人和场景，OpenPI 用它运行 Pi0.5 来预测动作。将这个环境的 Python 路径记为 ``BEHAVIOR_PY``，后面下载资源和启动服务时都会用到。
 
-启动 RPent 前，先确认仿真环境的 Python 能导入 OmniGibson 和 RLinf 的 BEHAVIOR 环境。
+   .. code-block:: bash
 
-.. code-block:: bash
+      # YES 表示接受 NVIDIA Omniverse Kit 许可。
+      export OMNI_KIT_ACCEPT_EULA=YES
+      # 清除从其他 Isaac Sim 安装继承的环境变量。
+      unset ISAAC_PATH EXP_PATH CARB_APP_PATH
+      (
+        cd "$RPENT_RLINF_ROOT" &&
+          bash requirements/install.sh embodied --model openpi --env behavior2026
+      )
+      BEHAVIOR_PY="$RPENT_RLINF_ROOT/.venv-behavior2026/bin/python"
 
-   "$BEHAVIOR_PY" -c 'import omnigibson; from rlinf.envs.sim.behavior.behavior_env import BehaviorEnv'
+4. **下载机器人模型、场景和任务实例**
+
+   三条下载命令依次获取机器人模型、场景中的房间与物体，以及各个公开任务实例的初始布局。文件都保存在工作目录的 ``assets/`` 下。首次下载时可能会提示确认数据集许可。
+
+   .. code-block:: bash
+
+      export OMNIGIBSON_DATA_PATH="$RPENT_BEHAVIOR_WORK/assets"
+      export OMNIGIBSON_DATASET_PATH="$OMNIGIBSON_DATA_PATH/behavior-1k-assets"
+      export OMNIGIBSON_KEY_PATH="$OMNIGIBSON_DATA_PATH/omnigibson.key"
+      export OMNIGIBSON_ASSET_PATH="$OMNIGIBSON_DATA_PATH/omnigibson-robot-assets"
+      mkdir -p "$OMNIGIBSON_DATA_PATH"
+
+      "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_omnigibson_robot_assets; download_omnigibson_robot_assets()'
+      "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_behavior_1k_assets; download_behavior_1k_assets()'
+      "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_2026_challenge_task_instances; download_2026_challenge_task_instances()'
+
+5. **下载 Pi0.5 模型权重**
+
+   使用仿真环境中的 ``hf`` 将 `Pi0.5 权重 <https://huggingface.co/RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32>`_ 下载到 ``MODEL_DIR``。下一节启动 RPent 时，通过 ``--am-checkpoint`` 指定这个目录。
+
+   .. code-block:: bash
+
+      MODEL_DIR="$RPENT_BEHAVIOR_WORK/pi05-b1kpt50-cs32"
+      "$RPENT_RLINF_ROOT/.venv-behavior2026/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
+        --local-dir "$MODEL_DIR"
+
+6. **验证仿真环境**
+
+   用 ``BEHAVIOR_PY`` 导入 OmniGibson 和 RLinf 的 BEHAVIOR 环境。看到 ``BEHAVIOR imports OK`` 后，即可进入下一节运行收音机示例。
+
+   .. code-block:: bash
+
+      "$BEHAVIOR_PY" -c 'import omnigibson; from rlinf.envs.sim.behavior.behavior_env import BehaviorEnv; print("BEHAVIOR imports OK")'
 
 运行一个任务
 ------------

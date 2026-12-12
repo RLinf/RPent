@@ -87,57 +87,78 @@ Observation and Action
 Installation and Resources
 --------------------------
 
-RPent runs the planner in its own Python 3.11 environment. The `pinned RLinf revision <https://github.com/RLinf/RLinf/tree/929abafb223cd058a88e9fe5066c8c4114eecd3e>`_ provides a second Python 3.11 environment for OmniGibson (``--sim-python``) and OpenPI inference (``--am-python``).
+Before installing, follow :doc:`../get_started/installation` to install ``uv`` and check your RTX GPU and driver against the `Isaac Sim 5.1 requirements <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_. The `core asset archive <https://huggingface.co/datasets/behavior-1k/zipped-datasets/tree/main>`_ is about 32 GB. Allow additional space for the extracted files, model weights, and two Python environments.
 
-Before installing, check your dedicated RTX GPU and driver against the `Isaac Sim 5.1 requirements <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_.
-The `core asset archive <https://huggingface.co/datasets/behavior-1k/zipped-datasets/tree/main>`_ alone is about 32 GB. Allow extra space for extraction, the checkpoint and both environments.
+1. **Install the RPent planner**
 
-Run the following commands in one Bash session from the RPent checkout. The setup accepts the NVIDIA Omniverse Kit EULA noninteractively. Review the `license <https://docs.omniverse.nvidia.com/platform/latest/common/NVIDIA_Omniverse_License_Agreement.html>`_ before continuing.
+   Open Bash in the RPent checkout, in the directory containing ``rpent-install.sh``. The planner selects the next tool to call from the robot’s observations. The installer puts it in a dedicated Python 3.11 environment named ``.venv-behavior``. This example stores RLinf, simulation assets, and model weights under ``~/rpent-behavior``. Keep this terminal open for the remaining steps so the paths stay set.
 
-.. code-block:: bash
+   .. code-block:: bash
 
-   export RPENT_BEHAVIOR_WORK="$HOME/rpent-behavior"
-   mkdir -p "$RPENT_BEHAVIOR_WORK"
-   ./rpent-install.sh install robot-behavior --venv .venv-behavior
+      export RPENT_BEHAVIOR_WORK="$HOME/rpent-behavior"
+      mkdir -p "$RPENT_BEHAVIOR_WORK"
+      ./rpent-install.sh install robot-behavior --venv .venv-behavior
 
-   git clone --filter=blob:none --no-checkout https://github.com/RLinf/RLinf.git "$RPENT_BEHAVIOR_WORK/RLinf"
-   git -C "$RPENT_BEHAVIOR_WORK/RLinf" fetch --depth 1 origin 929abafb223cd058a88e9fe5066c8c4114eecd3e
-   git -C "$RPENT_BEHAVIOR_WORK/RLinf" checkout --detach FETCH_HEAD
-   export OMNI_KIT_ACCEPT_EULA=YES
-   # Clear settings inherited from another Isaac Sim installation.
-   unset ISAAC_PATH EXP_PATH CARB_APP_PATH
-   (
-     cd "$RPENT_BEHAVIOR_WORK/RLinf"
-     bash requirements/install.sh embodied --model openpi --env behavior2026
-   )
-   export RPENT_RLINF_ROOT="$RPENT_BEHAVIOR_WORK/RLinf"
-   BEHAVIOR_PY="$RPENT_RLINF_ROOT/.venv-behavior2026/bin/python"
+2. **Download the RLinf version used in this example**
 
-Download the robot models, scenes, cached task instances, and
-`Pi0.5 checkpoint <https://huggingface.co/RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32>`_.
-The dataset download can prompt for license acceptance.
+   RLinf provides the BEHAVIOR simulator installer and the radio evaluation preset. Fetch the `revision used in this guide <https://github.com/RLinf/RLinf/tree/929abafb223cd058a88e9fe5066c8c4114eecd3e>`_ into the working directory and set ``RPENT_RLINF_ROOT`` to the checkout path.
 
-.. code-block:: bash
+   .. code-block:: bash
 
-   export OMNIGIBSON_DATA_PATH="$RPENT_BEHAVIOR_WORK/assets"
-   export OMNIGIBSON_DATASET_PATH="$OMNIGIBSON_DATA_PATH/behavior-1k-assets"
-   export OMNIGIBSON_KEY_PATH="$OMNIGIBSON_DATA_PATH/omnigibson.key"
-   export OMNIGIBSON_ASSET_PATH="$OMNIGIBSON_DATA_PATH/omnigibson-robot-assets"
+      export RPENT_RLINF_ROOT="$RPENT_BEHAVIOR_WORK/RLinf"
+      git clone --filter=blob:none --no-checkout https://github.com/RLinf/RLinf.git "$RPENT_RLINF_ROOT"
+      git -C "$RPENT_RLINF_ROOT" fetch --depth 1 origin 929abafb223cd058a88e9fe5066c8c4114eecd3e
+      git -C "$RPENT_RLINF_ROOT" checkout --detach FETCH_HEAD
 
-   mkdir -p "$OMNIGIBSON_DATA_PATH"
-   "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_omnigibson_robot_assets; download_omnigibson_robot_assets()'
-   "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_behavior_1k_assets; download_behavior_1k_assets()'
-   "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_2026_challenge_task_instances; download_2026_challenge_task_instances()'
+3. **Install the simulator and action model service**
 
-   MODEL_DIR="$RPENT_BEHAVIOR_WORK/pi05-b1kpt50-cs32"
-   "$RPENT_RLINF_ROOT/.venv-behavior2026/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
-     --local-dir "$MODEL_DIR"
+   Run the installer from the RLinf checkout to create a second Python 3.11 environment. OmniGibson uses it to simulate the robot and scene. OpenPI uses it to run Pi0.5 and predict actions. Set ``BEHAVIOR_PY`` to this environment’s Python executable for the asset downloads and service launch.
 
-Check that the simulator interpreter can import OmniGibson and the RLinf environment before starting RPent.
+   .. code-block:: bash
 
-.. code-block:: bash
+      # YES accepts the NVIDIA Omniverse Kit license.
+      export OMNI_KIT_ACCEPT_EULA=YES
+      # Clear settings inherited from another Isaac Sim installation.
+      unset ISAAC_PATH EXP_PATH CARB_APP_PATH
+      (
+        cd "$RPENT_RLINF_ROOT" &&
+          bash requirements/install.sh embodied --model openpi --env behavior2026
+      )
+      BEHAVIOR_PY="$RPENT_RLINF_ROOT/.venv-behavior2026/bin/python"
 
-   "$BEHAVIOR_PY" -c 'import omnigibson; from rlinf.envs.sim.behavior.behavior_env import BehaviorEnv'
+4. **Download the robot models, scenes, and task instances**
+
+   The three downloads provide the robot models, the rooms and objects in each scene, and the initial layout for each public task instance. All three use the ``assets/`` directory in your workspace. You may be asked to accept the dataset license on the first download.
+
+   .. code-block:: bash
+
+      export OMNIGIBSON_DATA_PATH="$RPENT_BEHAVIOR_WORK/assets"
+      export OMNIGIBSON_DATASET_PATH="$OMNIGIBSON_DATA_PATH/behavior-1k-assets"
+      export OMNIGIBSON_KEY_PATH="$OMNIGIBSON_DATA_PATH/omnigibson.key"
+      export OMNIGIBSON_ASSET_PATH="$OMNIGIBSON_DATA_PATH/omnigibson-robot-assets"
+      mkdir -p "$OMNIGIBSON_DATA_PATH"
+
+      "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_omnigibson_robot_assets; download_omnigibson_robot_assets()'
+      "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_behavior_1k_assets; download_behavior_1k_assets()'
+      "$BEHAVIOR_PY" -c 'from omnigibson.utils.asset_utils import download_2026_challenge_task_instances; download_2026_challenge_task_instances()'
+
+5. **Download the Pi0.5 checkpoint**
+
+   Use the simulator environment’s ``hf`` command to download the `Pi0.5 checkpoint <https://huggingface.co/RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32>`_. When you start RPent in the next section, ``--am-checkpoint`` will load the weights from ``MODEL_DIR``.
+
+   .. code-block:: bash
+
+      MODEL_DIR="$RPENT_BEHAVIOR_WORK/pi05-b1kpt50-cs32"
+      "$RPENT_RLINF_ROOT/.venv-behavior2026/bin/hf" download RLinf/RLinf-Pi05-BEHAVIOR-1K-PT50-CS32 \
+        --local-dir "$MODEL_DIR"
+
+6. **Verify the simulator installation**
+
+   Use ``BEHAVIOR_PY`` to import OmniGibson and the RLinf BEHAVIOR environment. When the command prints ``BEHAVIOR imports OK``, continue to the next section to run the radio example.
+
+   .. code-block:: bash
+
+      "$BEHAVIOR_PY" -c 'import omnigibson; from rlinf.envs.sim.behavior.behavior_env import BehaviorEnv; print("BEHAVIOR imports OK")'
 
 Run a Task
 ----------
