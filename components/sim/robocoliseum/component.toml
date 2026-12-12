@@ -1,0 +1,10 @@
+schema = 2
+name = "sim-robocoliseum"
+probe = "components.sim.robocoliseum"
+python = ">=3.12,<3.13"
+# Genie Sim / Isaac Sim 6.2 runs in its own Python 3.12 runtime with external
+# assets supplied through GENIESIM_ASSETS_PATH, so it is not a pip dependency here.
+requires = []
+
+# motion_sensors.py and kinematics.py use scipy.spatial.transform.Rotation.
+dependencies = ["scipy"]
