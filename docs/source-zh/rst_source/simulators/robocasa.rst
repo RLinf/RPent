@@ -8,7 +8,7 @@ RoboCasa365
 
    RoboCasa365 的厨房场景、物体与任务。图片来源：`RoboCasa365 项目 <https://github.com/robocasa/robocasa>`_。
 
-使用 RPent 在 RoboCasa365 中运行厨房操作任务，并复现 Target50 实验。当前集成使用 PandaOmron 移动机械臂和 RLDX-1 动作模型，CLI 名称为 ``robocasa``。
+使用 RPent 在 RoboCasa365 中运行厨房操作任务，并复现 Target50 实验。指定 ``--robot robocasa``，用 RLDX-1 或 Lento 控制 PandaOmron 移动机械臂。
 
 .. _robocasa-overview:
 
@@ -22,11 +22,11 @@ RoboCasa365
 
    .. grid-item-card:: 动作模型
 
-      RLDX-1
+      RLDX-1；使用 Lento 时不需要动作模型，由规划器通过 Python 控制机器人。
 
    .. grid-item-card:: 规划器
 
-      ``api``、``claude_code``、``codex``、``gemini_cli``、``opencode``
+      ``api``、``claude_code``、``codex``、``gemini_cli``、``opencode``、``stateless``
 
    .. grid-item-card:: 任务
 
@@ -34,7 +34,7 @@ RoboCasa365
 
    .. grid-item-card:: 硬件
 
-      Linux、NVIDIA GPU；Python 3.10；CUDA 与 EGL。
+      Linux、NVIDIA GPU；CUDA 与 EGL。仿真和 RLDX-1 使用 Python 3.10，Lento 规划器需要 Python 3.11 或 3.12。
 
 任务
 ~~~~~~~~~~~~
@@ -70,11 +70,11 @@ Target50 包含以下任务类别，完整任务、seed 和运行限制见本页
    * - 项目
      - 说明
    * - 观测
-     - 相机图像、深度／世界坐标及底盘、末端、夹爪状态。RLDX-1 接收三路相机的历史帧、状态和任务文字。
+     - 相机图像、深度／世界坐标及底盘、末端、夹爪状态。RLDX-1 接收三路相机的历史帧、状态和任务文字。使用 Lento 时，规划器在 Python 中读取 RGB-D 图像和机器人状态（见 :ref:`robocasa-lento`）。
    * - 动作
-     - 规划器调用 ``rldx_skill`` 和动作原语；RLDX-1 预测末端、夹爪、底盘运动和控制模式指令。
+     - 规划器调用 ``rldx_skill`` 和动作原语；RLDX-1 预测末端、夹爪、底盘运动和控制模式指令。使用 Lento 时，规划器在 Python 中调用 ``robo.*`` 动作原语。
    * - 奖励与成功判定
-     - 任务成功以环境 ``_check_success()`` 返回的结果为准，该结果通过 ``state.success`` 提供。
+     - 任务成功以环境 ``_check_success()`` 返回的结果为准。RLDX-1 通过 ``state.success`` 提供该结果，Lento 通过 ``data.state()`` 中的 ``task_success`` 提供。
    * - 任务指令
      - 使用当前环境的完整 ``task_language``，历史记忆中的指令不能替代当前任务指令。
 
@@ -119,6 +119,10 @@ Target50 不需要数据集或遥操作配置，使用 ``--no-macros`` 即可。
 
 VLA 配置
 ------------
+
+.. note::
+
+   使用 Lento（见 :ref:`robocasa-lento`）时不需要 RLDX-1，可跳过本节。
 
 RLDX-1 需要微调权重和基础模型的支持文件，两项都要下载。模型和资源各自遵循其许可证。
 
@@ -166,15 +170,65 @@ RLDX-1 需要微调权重和基础模型的支持文件，两项都要下载。�
 
 也可使用 ``--planner api``、``--planner codex``、``--planner gemini_cli`` 或 ``--planner opencode``，配置方式见上述规划器指南。
 
+.. _robocasa-lento:
+
+用 Lento 运行任务
+~~~~~~~~~~~~~~~~~~
+
+选择 ``--code-api lento`` 后，规划器通过 Python 控制机械臂、底盘和躯干，不需要 RLDX-1 权重和任务记忆。默认的 ``--code-api default`` 沿用 RLDX-1 流程。
+
+规划器通过 ``data.state()`` 和 ``data.read(ref)`` 读取 ``agentview``、``wrist``、``navview`` 三路 RGB-D 图像和机器人状态，调用 ``robo.move_pose``、``robo.move_delta``、``robo.set_gripper``、``robo.move_base``、``robo.navigate_to``、``robo.move_torso``、``robo.ground``\ （Molmo）和 ``robo.finish``；``robo.parallel`` 可让机械臂、底盘、躯干中的两个或三个部件同时运动。
+
+仿真需要 Python 3.10，stateless 规划器的 API 后端需要 Python 3.11 或 3.12，因此要开两个终端：第一个运行仿真服务，第二个运行规划器。先按 :ref:`pyrua-sandbox` 安装 ``nono``，再按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署推理服务，提供规划模型、Molmo 定位和 FastPerception 语义地图。RUAInfer 单独运行，可以放在远端主机上，也可以放在第三个终端里。
+
+在第一个终端，用安装时创建的 Python 3.10 环境启动仿真服务：
+
+.. code-block:: bash
+
+   export ROBOCASA_ASSETS_PATH=~/.robocasa/assets
+   MUJOCO_GL=egl .venv-robocasa/bin/python -m components.sim.robocasa.env_server \
+     --task-name OpenDrawer --split target --seed 1 --deterministic-reset --port 8765
+
+``--deterministic-reset`` 可选，加上后每次复位都会重新应用随机种子。
+
+第二个终端使用 Python 3.12 环境：安装 Lento 后，先确认 RUAInfer 的规划、定位和分割服务已就绪，再用 ``--env-endpoint`` 连接仿真服务。任务名、数据划分和随机种子要与第一个终端一致：
+
+.. code-block:: bash
+
+   ./rpent-install.sh install tool-lento --python 3.12 --venv .venv-lento
+   source .venv-lento/bin/activate
+   rpent check-inference --ruainfer-url http://127.0.0.1:18080 --roles planner grounder segmenter
+   rpent --robot robocasa --planner stateless --stateless-backend api \
+     --policy-mode code --code-api lento --pointing-mode molmo --map \
+     --ruainfer-url http://127.0.0.1:18080 --no-async-observer \
+     --env-endpoint http://127.0.0.1:8765 --task-name OpenDrawer --split target --seed 1
+
+Molmo 定位（``--pointing-mode molmo``）和语义地图（``--map``）默认开启。只要 RUAInfer 提供观察器，异步观察器就会自动开启，在后台监控执行，必要时打断当前代码单元并触发重新规划。示例用 ``--no-async-observer`` 关闭了异步观察器。常用的调整如下：
+
+- **RUAInfer 服务**：把两条命令中的 ``http://127.0.0.1:18080`` 都换成实际的服务地址。
+- **语义地图**：没有 FastPerception 时，把 ``--map`` 换成 ``--no-map``，并从 ``rpent check-inference`` 的 ``--roles`` 中去掉 ``segmenter``。
+
+运行结束后，在第一个终端停止仿真服务。
+
+.. dropdown:: 可选：直连服务
+
+   用 ``--planner-url``、``--planner-model``、``--grounder-url`` 和 ``--segmenter-url`` 替换 ``--ruainfer-url``。使用 ``--no-map`` 时不要传 ``--segmenter-url``。
+
 查看结果
 ------------
 
-任务是否成功由环境的 ``_check_success()`` 判定，其布尔结果记录在 ``state.success`` 中。规划器调用 ``finish`` 会结束对话，但其中声明的状态不作为评测结果。查看输出目录中的 ``result.json``、``transcript_*.json`` 和 ``run.log``；服务启动问题分别记录在 ``env_server.log``、``vla_server.log``。
+默认输出目录为 ``logs/<timestamp>_<task_name>_<split>_s<seed>/``，可用 ``--output-dir`` 指定其他目录。
+
+任务是否成功由环境的 ``_check_success()`` 判定。RLDX-1 将结果记录在 ``state.success`` 中，Lento 记录在 ``data.state()`` 的 ``task_success`` 中。规划器调用 ``finish`` 会结束对话，但其中声明的状态不作为评测结果。查看输出目录中的 ``result.json``、``transcript_*.json`` 和 ``run.log``；服务启动问题分别记录在 ``env_server.log``、``vla_server.log``。
+
+Lento 运行同样以 ``result.json`` 中的 ``success`` 作为环境判定结果，对应的 ``success_source`` 为 ``"task_success"``。若任务被取消或控制步未获确认，``success`` 为 ``null``，``valid`` 为 ``false``，原因见 ``stop_info``。规划与代码片段的执行记录在 ``stateless/report.json`` 和 ``code_policy/`` 中（见 :ref:`pyrua-run-records`）。
 
 可使用 ``--dashboard`` 观察相机和规划器输出，通用操作见 :doc:`../guides/dashboard`。
 
 任务记忆
 ------------
+
+本节流程仅适用于默认的 RLDX-1 模式（``--code-api default``）。
 
 CLI 与 Dashboard 默认按规划器模型选择 HF 记忆：``gpt-5.5`` 使用
 ``robocasa/GPT_5.5_xhigh/``，``gpt-6-astra`` 使用
@@ -238,6 +292,8 @@ global 文件必须存在。任务记录（JSON）与动作序列（recipe）必
 探索模式
 ------------
 
+本节流程仅适用于默认的 RLDX-1 模式（``--code-api default``）。
+
 添加 ``--explore`` 后，规划器可复位并重试任务，将经验保存到本地。记忆目录可为空；默认最多 3 个规划会话，每个会话最多尝试 5 次：
 
 .. code-block:: bash
@@ -256,6 +312,8 @@ global 文件必须存在。任务记录（JSON）与动作序列（recipe）必
 
 实验复现（Target50）
 ----------------------
+
+本节流程仅适用于默认的 RLDX-1 模式（``--code-api default``）。
 
 Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GPT-5.5、xhigh，配合当前任务记忆与 global memory 完成评测。
 
