@@ -390,7 +390,9 @@ def _motion_state(env) -> dict:
     return state
 
 
-def _plan_arm_path(env, arm: str, target_pose) -> dict:
+def _plan_arm_path(
+    env, arm: str, target_pose, *, start_joints: list[float] | None = None
+) -> dict:
     """Plan one full world pose without executing or changing its orientation."""
     robot = _motion_robot(env, arm)
     target = _finite_vector(target_pose, 7, "target_pose").copy()
@@ -406,7 +408,9 @@ def _plan_arm_path(env, arm: str, target_pose) -> dict:
         origin = origin.detach().cpu().numpy()
     target[:3] -= np.asarray(origin)
     result = manager.planner[robot.robot_name].plan_path(
-        curr_joint_pos=manager.get_joint(robot, env_idx_list=[0])[0],
+        curr_joint_pos=manager.get_joint(robot, env_idx_list=[0])[0]
+        if start_joints is None
+        else _arm_target(env, robot, start_joints),
         target_ee_pose=target.tolist(),
         real_robot_pose=robot.entity_origin_pose,
     )

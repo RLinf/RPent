@@ -34,6 +34,11 @@ class RoboDojoEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         super()._register_rpc()
         self._rpc.update(
             {
+                "env.sensor_snapshot": self.sensor_snapshot,
+                "env.control_spec": self.control_spec,
+                "env.runtime_versions": self.runtime_versions,
+                "env.task_status": self.task_status,
+                "env.step_dual_arm": self.step_dual_arm,
                 "env.get_obs": self.get_obs,
                 "env.get_status": self.get_status,
                 "env.get_reward_details": self.get_reward_details,
@@ -53,6 +58,10 @@ class RoboDojoEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 "env.get_task_language",
                 "env.get_camera_meta",
                 "env.render_camera",
+                "env.sensor_snapshot",
+                "env.control_spec",
+                "env.runtime_versions",
+                "env.task_status",
                 "env.get_obs",
                 "env.get_status",
                 "env.get_reward_details",
@@ -69,6 +78,7 @@ class RoboDojoEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             for method in (
                 "env.get_reward_details",
                 "env.get_safety_status",
+                "env.task_status",
                 "env.is_success",
                 "env.get_score",
                 "env.reset",
@@ -118,8 +128,47 @@ class RoboDojoEnvFacade(MainThreadServeMixin, BaseEnvFacade):
     def get_motion_state(self) -> dict:
         return self.env.get_motion_state()
 
-    def plan_arm_path(self, arm: str, target_pose: list[float]) -> dict:
-        return self.env.plan_arm_path(arm, target_pose)
+    def sensor_snapshot(self) -> dict:
+        """Read a synchronized calibrated observation."""
+        return self.env.sensor_snapshot()
+
+    def control_spec(self) -> dict:
+        """Read X5 control limits."""
+        return self.env.control_spec()
+
+    def runtime_versions(self) -> dict:
+        """Read calibration asset fingerprints."""
+        return self.env.runtime_versions()
+
+    def task_status(self) -> dict:
+        """Read the native verdict and score together."""
+        return self.env.task_status()
+
+    def step_dual_arm(
+        self, action14: list[float], *, episode_id: str, expected_step: int
+    ) -> dict:
+        """Apply one synchronized X5 target."""
+        return self.env.step_dual_arm(
+            action14, episode_id=episode_id, expected_step=expected_step
+        )
+
+    def plan_arm_path(
+        self,
+        arm: str,
+        target_pose: list[float],
+        *,
+        start_joints: list[float] | None = None,
+        episode_id: str | None = None,
+        expected_step: int | None = None,
+    ) -> dict:
+        """Plan a path, optionally bound to a measured start state."""
+        return self.env.plan_arm_path(
+            arm,
+            target_pose,
+            start_joints=start_joints,
+            episode_id=episode_id,
+            expected_step=expected_step,
+        )
 
     def step_joint_update(
         self,

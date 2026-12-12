@@ -67,7 +67,7 @@ def test_validation_and_plan_failure_do_not_damage_history(boundary):
         b.env.step_joint_update("left", arm_qpos=[100.0] * 6)
     with pytest.raises(ActionRejected):
         b.env.step([1, 2])
-    b.agent.plan_arm_path = lambda *a: {"status": "Failed"}
+    b.agent.plan_arm_path = lambda *a, **kw: {"status": "Failed"}
     primitive = RoboDojoPrimitives(env=b.env, check_cancelled=lambda: None)
     result = primitive.move_to(arm="right", xyz=[0, 0, 1.01]).data
     assert result["stop_reason"] == "plan_failed"
