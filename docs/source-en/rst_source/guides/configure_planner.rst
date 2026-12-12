@@ -20,6 +20,9 @@ Select a backend with ``--planner`` and follow its setup section:
    * - :ref:`api <planner-api>` (default)
      - Connect directly to a model API, choosing a prefix for its protocol.
      - Environment variables; ``--base-url`` overrides the endpoint.
+   * - :ref:`stateless <planner-stateless-api>`
+     - Generate a Python cell for each decision from the current observation and action history.
+     - Select the model API with ``--stateless-backend api``.
    * - :ref:`claude_code <planner-claude-code>`
      - Use Claude Code with an Anthropic Messages-compatible service.
      - Claude login, or ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``.
@@ -39,7 +42,7 @@ Select a backend with ``--planner`` and follow its setup section:
 
 Configuration depends on the backend:
 
-- ``--base-url`` is only for ``api``; passing it to another online planner is an error.
+- ``--base-url`` sets the endpoint for the API planner and for the stateless planner with the API backend.
 - RPent starts and manages CLI backends automatically, so you do not need to
   start a background process yourself.
 
@@ -98,6 +101,19 @@ both the check and task commands. If both are set, ``--base-url`` takes preceden
 
 If the model supports only text, add ``--no-images``. The planner must then rely
 on textual state, which may reduce task performance. If you enable the narrator, its model must support images because it still receives them.
+
+.. _planner-stateless-api:
+
+Stateless planning with a model API
+-----------------------------------
+
+Use ``--planner stateless --policy-mode code --stateless-backend api`` together.
+The planner chooses the next Python cell, the API backend sends the request to
+the model, and RPent executes the returned cell in the :doc:`pyrua` sandbox.
+For an OpenAI Chat Completions endpoint, export ``OPENAI_API_KEY``, set
+``--model`` to ``openai-chat:`` followed by the served model ID, and pass the
+API base URL with ``--base-url``. See :ref:`franka-native-lento` for a complete
+Franka command and hardware setup.
 
 .. _planner-claude-code:
 

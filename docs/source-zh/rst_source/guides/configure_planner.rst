@@ -15,6 +15,9 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
    * - :ref:`api <planner-api>`\ （默认）
      - 直接连接模型 API，按服务协议选择模型前缀。
      - 环境变量；可用 ``--base-url`` 覆盖地址。
+   * - :ref:`stateless <planner-stateless-api>`
+     - 每轮根据当前观测和动作记录生成一段 Python 代码。
+     - 用 ``--stateless-backend api`` 指定通过模型 API 生成代码。
    * - :ref:`claude_code <planner-claude-code>`
      - 使用 Claude Code；支持 Anthropic Messages 兼容服务。
      - Claude 登录，或 ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``。
@@ -33,7 +36,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
 
 不同后端的配置方式如下：
 
-- ``--base-url`` 仅适用于 ``api``，传给其他在线规划器会报错。
+- ``--base-url`` 可指定 API 规划器的模型服务地址，也可用于采用 API 后端的无状态规划器。
 - 使用 CLI 后端时，RPent 会自动启动并管理对应的 CLI，因此无需手动启动后台进程。
 
 .. _planner-interaction:
@@ -84,6 +87,13 @@ API 规划器（直接调用模型 API）
 使用自定义服务时，设置表中的地址变量，或在检查和运行命令中都添加 ``--base-url``。两者同时设置时，以 ``--base-url`` 为准。
 
 如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。启用解说子智能体后，它仍会接收图像，因此所用模型必须支持图像输入。
+
+.. _planner-stateless-api:
+
+通过模型 API 运行无状态规划器
+------------------------------
+
+启动时同时传入 ``--planner stateless --policy-mode code --stateless-backend api``。无状态规划器负责每轮决策，API 后端向模型请求下一段 Python 代码，RPent 在 :doc:`pyrua` 沙箱中执行返回的代码。使用 OpenAI Chat Completions 兼容服务时，导出 ``OPENAI_API_KEY``，将 ``--model`` 设为带 ``openai-chat:`` 前缀的部署模型名，并用 ``--base-url`` 指定 API 地址。Franka 的完整启动命令和硬件准备步骤见 :ref:`franka-native-lento`。
 
 .. _planner-claude-code:
 

@@ -31,7 +31,7 @@ RPent 可以通过 RLinf 的 ``RealWorldEnv`` 或 FR3 原生后端控制单台 F
 标定（Calibration）
 ----------------------
 
-手眼标定使用 ROS 的 `easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_ 完成。它为每台相机生成一个 YAML （外部相机为 eye-on-base，腕部相机为 eye-on-hand），默认保存在 ``~/.ros/easy_handeye/`` 下。
+手眼标定使用 ROS 的 `easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_ 完成。它为每台相机生成一个 YAML （全局相机固定在机械臂外部，采用 eye-on-base，腕部相机为 eye-on-hand），默认保存在 ``~/.ros/easy_handeye/`` 下。
 
 RPent 会直接加载这些 YAML 文件：在机器人配置的 ``perception.calibration`` 下，将每台相机映射到对应的 easy_handeye YAML 即可（仓库中的 ``robots/franka/config/example.yaml`` 已经包含该映射）：
 
@@ -108,7 +108,7 @@ RPent 提供了一个使用 VLA 抓取物品的演示。任务 ``1`` 提供 ``vl
 工具与状态产物
 --------------
 
-Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、 ``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_grasp``。所有会改变环境状态的工具都会把机器人状态、腕部与外部 RGB 图像、可选的对齐深度数组和相机元数据保存到 RPent 统一的 ``EnvState`` 中。
+Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、 ``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_grasp``。执行改变环境状态的动作后，RPent 会记录机器人状态、腕部相机与全局相机的 RGB 图像和相机元数据；相机提供配准深度时，也会记录深度图。
 
 .. _franka-flash:
 
@@ -220,7 +220,7 @@ Lento 是一种无状态代码规划器，每轮根据相机画面和已有动�
 准备硬件主机
 ~~~~~~~~~~~~
 
-硬件主机需要实时内核、Franky、已激活的 Robotiq 夹爪、Orbbec SDK、libjpeg 开发头文件和 C++17 编译器。录像还需安装 FFmpeg。在运行 RPent 的主机上，按 :doc:`../guides/configure_planner` 配置模型 API，并按 :doc:`../guides/pyrua` 安装 nono 沙箱。
+硬件主机需要实时内核、Franky、已激活的 Robotiq 夹爪、Orbbec SDK、libjpeg 开发头文件和 C++17 编译器。录像还需安装 FFmpeg。在运行 RPent 的主机上，按 :ref:`planner-stateless-api` 配置模型 API，并按 :doc:`../guides/pyrua` 安装 nono 沙箱。
 
 在仓库根目录编译倒装 Femto 的采集程序。将 SDK 路径换成实际安装目录。该程序会将彩色图和深度图同时旋转 180 度。
 
@@ -242,11 +242,7 @@ Lento 是一种无状态代码规划器，每轮根据相机画面和已有动�
      femto_bridge: ~/femto_record_stream
      grasp_tcp_flange_xyz_m: [<measured_x>, <measured_y>, <measured_z>]
 
-RealSense 腕部相机提供配准深度。若使用仅输出图像的 XVisio，将设备类型设为 ``xvisio_fisheye``，可省略腕部手眼标定项 ``perception.calibration.wrist``。使用 XVisio SDK 编译采集程序，将生成文件的路径填入 ``native.xvisio_bridge``。
-
-.. code-block:: bash
-
-   g++ -std=c++17 robots/franka/native/xvisio_capture.cpp -I/usr/include/xvsdk -lxvsdk -pthread -o "$HOME/xvisio_capture"
+RealSense 腕部相机提供配准深度。
 
 ``native.global_depth_offset_base_m`` 和 ``native.global_grasp_offset_base_m`` 均为基座系中的三维平移量 [x, y, z]，单位为米，默认值均为 [0, 0, 0]。前者修正全局相机的投影点，后者仅用于全局相机定位的预抓取点。
 
@@ -280,6 +276,15 @@ RealSense 腕部相机提供配准深度。若使用仅输出图像的 XVisio，
      --observer-base-url "$PLANNER_URL" --observer-mid-act \
      --observer-mid-act-poll-interval-s 1.0 --observer-mid-act-min-steps 1 \
      --observer-mid-act-confirm-count 1
+
+可选配置：XVisio 腕部相机
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+若使用仅输出图像的 XVisio，将设备类型设为 ``xvisio_fisheye``，可省略腕部手眼标定项 ``perception.calibration.wrist``。使用 XVisio SDK 编译采集程序，将生成文件的路径填入 ``native.xvisio_bridge``。
+
+.. code-block:: bash
+
+   g++ -std=c++17 robots/franka/native/xvisio_capture.cpp -I/usr/include/xvsdk -lxvsdk -pthread -o "$HOME/xvisio_capture"
 
 单独部署原生后端
 ~~~~~~~~~~~~~~~~

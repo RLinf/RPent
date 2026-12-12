@@ -270,7 +270,7 @@ Lento is the stateless code planner. Each decision uses camera observations and 
 Prepare the hardware host
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Use a host with a real-time kernel, Franky, an activated Robotiq gripper, the Orbbec SDK, libjpeg development headers and a C++17 compiler. Install FFmpeg for recording. On the host running RPent, set up the model API as described in :doc:`../guides/configure_planner` and install the nono Python sandbox following :doc:`../guides/pyrua`.
+Use a host with a real-time kernel, Franky, an activated Robotiq gripper, the Orbbec SDK, libjpeg development headers and a C++17 compiler. Install FFmpeg for recording. On the host running RPent, set up the model API as described in :ref:`planner-stateless-api` and install the nono Python sandbox following :doc:`../guides/pyrua`.
 
 From the repository root, build the capture program for the inverted Femto mount. Replace the SDK path with your installation directory. The program rotates both color and depth by 180 degrees.
 
@@ -292,11 +292,7 @@ Edit the copy of the robot config. Set the controller IP, Robotiq serial port, F
      femto_bridge: ~/femto_record_stream
      grasp_tcp_flange_xyz_m: [<measured_x>, <measured_y>, <measured_z>]
 
-The RealSense wrist camera provides registered depth. With the image-only XVisio wrist camera, use device type ``xvisio_fisheye``, omit the wrist hand-eye calibration entry ``perception.calibration.wrist``, and set ``native.xvisio_bridge`` to the executable built with the XVisio SDK below.
-
-.. code-block:: bash
-
-   g++ -std=c++17 robots/franka/native/xvisio_capture.cpp -I/usr/include/xvsdk -lxvsdk -pthread -o "$HOME/xvisio_capture"
+The RealSense wrist camera provides registered depth.
 
 Both ``native.global_depth_offset_base_m`` and ``native.global_grasp_offset_base_m`` are translations [x, y, z] in robot-base coordinates, in metres. Both default to [0, 0, 0]. The former corrects projected global-camera points. The latter adds a translation only for global-camera pregrasp targets.
 
@@ -330,6 +326,15 @@ Add ``--grounder-url`` with your grounder RPC URL to the RPent command for image
      --observer-base-url "$PLANNER_URL" --observer-mid-act \
      --observer-mid-act-poll-interval-s 1.0 --observer-mid-act-min-steps 1 \
      --observer-mid-act-confirm-count 1
+
+Optional XVisio wrist camera
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With the image-only XVisio wrist camera, use device type ``xvisio_fisheye``, omit the wrist hand-eye calibration entry ``perception.calibration.wrist``, and set ``native.xvisio_bridge`` to the executable built with the XVisio SDK below.
+
+.. code-block:: bash
+
+   g++ -std=c++17 robots/franka/native/xvisio_capture.cpp -I/usr/include/xvsdk -lxvsdk -pthread -o "$HOME/xvisio_capture"
 
 Use a separate hardware service
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
