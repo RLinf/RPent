@@ -60,7 +60,15 @@ def finalize_robopaint_result(context: RunFinalizationContext) -> Path:
                     "category": "cancelled",
                     "process_interrupted": True,
                 },
-                environment_metrics={"grading_pending": True},
+                environment_metrics={
+                    **context.environment_metrics,
+                    "grading_pending": True,
+                    "native_verdict": None,
+                    "copied_artifacts": {
+                        "native_verdict": None,
+                        "episode_video": None,
+                    },
+                },
             )
         )
         raise

@@ -462,6 +462,26 @@ def test_manifest_write_failure_records_capture_failed_and_locks(
         assert len(steps) == 2 and steps[-1]["extras"]["capture_failed"]
 
 
+@pytest.mark.parametrize(
+    "exc", [json.JSONDecodeError("bad", "", 0), ValueError("malformed reply")]
+)
+def test_post_submit_value_error_locks_execution_state_unknown(
+    tmp_path: Path, exc: Exception
+) -> None:
+    tk, stub = _mk(tmp_path, "post_val")
+    with closing(tk):
+        stub.submit_exc = exc
+        res = tk.execute_tool("move_delta", _DELTA)
+        assert res.execution_uncertain and tk.is_state_unknown
+        assert res.data["result"]["status"] == "infrastructure_error"
+        assert res.data["stop_reason"] == "execution_state_unknown"
+        nxt = tk.execute_tool("move_delta", _DELTA)
+        assert (
+            nxt.execution_uncertain
+            and nxt.data["stop_reason"] == "execution_state_unknown"
+        )
+
+
 def _grader_env(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, Any]]:
     data = tmp_path / "efe"
     data.mkdir()
@@ -528,6 +548,7 @@ def test_deferred_grading_cross_episode_isolation(
             _fin(tmp_path, metrics)
         res = json.loads(out.read_text())
         assert res["termination_reason"] == "cancelled"
+        assert res["metrics"]["protocol"] == "eai-standard/2.2"
     else:
         if change == "before":
             swap()

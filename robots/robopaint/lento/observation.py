@@ -80,17 +80,10 @@ def execute_ee_pose_motion(
     env: Any,
     *,
     primitive: str,
-    observation: dict[str, Any],
+    path: np.ndarray,
     cameras: Sequence[str],
-    **kwargs: Any,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """Stream an interpolated brush-tip ``ee_pose`` chunk to an ``eai-standard`` server."""
-    path = build_ee_pose_trajectory(
-        start_xyz=observation["eef_position_world_m"],
-        start_quaternion_xyzw=observation["eef_quaternion_xyzw"],
-        primitive=primitive,
-        **kwargs,
-    )
     dt = 1.0 / CONTROL_HZ
     res = env.submit(
         "ee_pose",
@@ -151,7 +144,9 @@ def _resolve_cal(
     obs_cam: dict[str, Any],
     result_ext: dict[str, Any],
 ) -> tuple[np.ndarray, np.ndarray]:
-    raw_k = obs_cam.get("intrinsic_cv", spec_cam.get("intrinsic_cv"))
+    raw_k = obs_cam.get("intrinsic_cv")
+    if raw_k is None:
+        raw_k = spec_cam.get("intrinsic_cv")
     if raw_k is None:
         raise ValueError(f"camera {cam!r} missing intrinsic_cv")
     raw_ext = obs_cam.get("extrinsic_cv")
@@ -204,17 +199,12 @@ def prepare_step_capture(
         k, wfc = _resolve_cal(
             cam, spec["cameras"][cam], cam_meta.get(cam) or {}, res_ext
         )
-        if validate_depth:
-            if not np.isfinite(depth).all() or np.any(depth < 0):
-                raise ValueError("invalid top-down metric depth map")
-            if (
-                k.shape != (3, 3)
-                or not np.isfinite(k).all()
-                or min(k[0, 0], k[1, 1]) <= 0
-            ):
-                raise ValueError("invalid camera intrinsics matrix")
-            if not np.isfinite(wfc).all():
-                raise ValueError("invalid camera world_from_camera transform")
+        if validate_depth and (not np.isfinite(depth).all() or np.any(depth < 0)):
+            raise ValueError("invalid top-down metric depth map")
+        if k.shape != (3, 3) or not np.isfinite(k).all() or min(k[0, 0], k[1, 1]) <= 0:
+            raise ValueError("invalid camera intrinsics matrix")
+        if not np.isfinite(wfc).all():
+            raise ValueError("invalid camera world_from_camera transform")
         arrays[cam] = {
             "rgb": rgb,
             "depth": depth,

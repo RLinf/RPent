@@ -76,17 +76,25 @@ def get_toolkit(
     instr = str(
         config.prompt_vars.get("task_instruction") or td.get("task_instruction") or ""
     )
-    return LentoRoboPaintToolkit(
-        env=runtime_kwargs["env"],
-        target_image=td["target_image"],
-        dashboard_events=dashboard_events,
-        task_instruction=instr,
-        task_id=config.recipe_tag,
-        pointing_mode=td.get("pointing_mode", "molmo"),
-        molmo_client=runtime_kwargs.get("molmo_client"),
-        state_output_dir=state_output_dir or config.output_dir,
-        collect_python=td.get("collect_python"),
-    )
+    env = runtime_kwargs["env"]
+    try:
+        return LentoRoboPaintToolkit(
+            env=env,
+            target_image=td["target_image"],
+            dashboard_events=dashboard_events,
+            task_instruction=instr,
+            task_id=config.recipe_tag,
+            pointing_mode=td.get("pointing_mode", "molmo"),
+            molmo_client=runtime_kwargs.get("molmo_client"),
+            state_output_dir=state_output_dir or config.output_dir,
+            collect_python=td.get("collect_python"),
+        )
+    except BaseException:
+        try:
+            env.close()
+        except Exception:
+            pass
+        raise
 
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
@@ -103,6 +111,10 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     add("--robopaint-collect-python", default=None)
     add("--map", action=argparse.BooleanOptionalAction, default=False)
     parser.set_defaults(max_cells=ROBOPAINT_DEFAULT_MAX_CELLS)
+
+
+def _expand_python(py: str | None) -> str | None:
+    return str(Path(py).expanduser()) if py and py.startswith("~") else py
 
 
 def _validate_args(args: argparse.Namespace) -> None:
@@ -129,7 +141,7 @@ def _validate_args(args: argparse.Namespace) -> None:
     tn = args.task_name
     if tn and (Path(tn).name != tn or tn in {".", ".."} or "\\" in tn):
         raise ValueError("--task-name must be a single filename")
-    py = args.robopaint_collect_python
+    py = _expand_python(args.robopaint_collect_python)
     if py and not shutil.which(py):
         raise ValueError(f"grading interpreter not executable: {py}")
     validate_grading_args(
@@ -167,7 +179,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             "pointing_mode": args.pointing_mode,
             "task_instruction": instr,
             "max_cells": getattr(args, "max_cells", ROBOPAINT_DEFAULT_MAX_CELLS),
-            "collect_python": args.robopaint_collect_python,
+            "collect_python": _expand_python(args.robopaint_collect_python),
         },
         use_memory=False,
     )

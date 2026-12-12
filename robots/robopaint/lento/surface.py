@@ -367,7 +367,6 @@ class LentoRoboPaintToolkit(Toolkit):
                 exc, state_certain=self._recapture_after_cancel()
             )
         except Exception as exc:
-            self._actions_executed += 1
             err = f"{type(exc).__name__}: {exc}"
             return self._terminal_receipt(
                 "execution_state_unknown", err, err, None, started, self._safe_state()
@@ -377,13 +376,15 @@ class LentoRoboPaintToolkit(Toolkit):
         if self.is_state_unknown:
             return self._locked_unknown(started)
         fin = self._stop_reason == "finish_requested"
-        st = {} if fin else self._env.task_status()
-        if (
-            not fin
-            and not st.get("episode_done")
-            and self._stop_reason != "environment_terminal"
-        ):
-            return None
+        term = self._stop_reason == "environment_terminal"
+        if fin:
+            st: dict[str, Any] = {}
+        elif term:
+            st = {"episode_done": True}
+        else:
+            st = self._env.task_status()
+            if not st.get("episode_done"):
+                return None
         self._stop_reason = "finish_requested" if fin else "environment_terminal"
         err = (
             "episode already finished; no action executed"
@@ -592,11 +593,11 @@ class LentoRoboPaintToolkit(Toolkit):
     ) -> ToolResult:
         with self._state_lock:
             started, before = time.perf_counter(), self._frame.record
-            obs_id, counted = before.state["observation_id"], False
+            obs_id, attempted, counted = before.state["observation_id"], False, False
             try:
                 if (early := self._check_terminal(started)) is not None:
                     return early
-                self._acts_since_observe = True
+                attempted = self._acts_since_observe = True
                 try:
                     point = self._ground(before, target) if target else None
                 except (ValueError, TypeError) as exc:
@@ -635,6 +636,17 @@ class LentoRoboPaintToolkit(Toolkit):
                         args["xyz"] = (
                             np.asarray(point["world_xyz"], float) + target.offset_xyz
                         ).tolist()
+                    try:
+                        path = obs_mod.build_ee_pose_trajectory(
+                            start_xyz=before.state["robot"]["eef_position_world_m"],
+                            start_quaternion_xyzw=before.state["robot"][
+                                "eef_quaternion_xyzw"
+                            ],
+                            primitive=action,
+                            **args,
+                        )
+                    except (ValueError, TypeError) as exc:
+                        return self._arg_error(str(exc))
                     payload: dict[str, Any] = {
                         "motion_attempted": True,
                         "_started": started,
@@ -645,9 +657,8 @@ class LentoRoboPaintToolkit(Toolkit):
                         prim, native_args, execution = obs_mod.execute_ee_pose_motion(
                             self._env,
                             primitive=action,
-                            observation=before.state["robot"],
+                            path=path,
                             cameras=ROBOPAINT_CAMERAS,
-                            **args,
                         )
                         payload.update(
                             status="completed"
@@ -659,8 +670,6 @@ class LentoRoboPaintToolkit(Toolkit):
                         )
                     except ToolCancelled as exc:
                         payload.update(status="interrupted", error=str(exc))
-                    except (ValueError, TypeError) as exc:
-                        payload.update(status="execution_failed", error=str(exc))
                     except Exception as exc:
                         payload.update(
                             status="infrastructure_error",
@@ -688,7 +697,7 @@ class LentoRoboPaintToolkit(Toolkit):
                     exc, state_certain=self._recapture_after_cancel()
                 )
             except Exception as exc:
-                if not counted:
+                if attempted and not counted:
                     self._actions_executed += 1
                 err = f"{type(exc).__name__}: {exc}"
                 return self._terminal_receipt(
@@ -875,9 +884,11 @@ class LentoRoboPaintToolkit(Toolkit):
         return ToolResult(data={"state": st, "images": metas}, images=pngs)
 
     def close(self) -> None:
-        super().close()
-        self._closed = True
         try:
-            self._env.close()
-        except Exception as exc:
-            logger.warning("failed to close RoboPaint env client: %s", exc)
+            super().close()
+        finally:
+            self._closed = True
+            try:
+                self._env.close()
+            except Exception as exc:
+                logger.warning("failed to close RoboPaint env client: %s", exc)

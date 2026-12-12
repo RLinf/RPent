@@ -101,13 +101,19 @@ def _load_robot_class() -> Any:
     try:
         return importlib.import_module("rcb_client").Robot
     except ModuleNotFoundError as exc:
-        if not Path("/opt/tools").is_dir():
-            raise RuntimeError(
-                "rcb_client unavailable; add embodied_first_exam/standard to PYTHONPATH"
-            ) from exc
-        if "/opt/tools" not in sys.path:
-            sys.path.insert(0, "/opt/tools")
-        return importlib.import_module("rcb_client").Robot
+        if exc.name != "rcb_client":
+            raise
+        if Path("/opt/tools").is_dir():
+            if "/opt/tools" not in sys.path:
+                sys.path.insert(0, "/opt/tools")
+            try:
+                return importlib.import_module("rcb_client").Robot
+            except ModuleNotFoundError as fallback_exc:
+                if fallback_exc.name != "rcb_client":
+                    raise
+        raise RuntimeError(
+            "rcb_client unavailable; add embodied_first_exam/standard to PYTHONPATH"
+        ) from exc
 
 
 def _validate_live_verdict(final: Any) -> dict[str, Any]:
@@ -237,12 +243,14 @@ def collect_local_verdict(
                 )
             final = _validate_live_verdict(json.loads(fp.read_text(encoding="utf-8")))
         except BaseException as exc:
-            if (
-                isinstance(exc, subprocess.TimeoutExpired)
-                and (rec := _try_load_final(rdir)) is not None
-            ):
-                return store(rec, seed)
             slot.error = f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, subprocess.TimeoutExpired):
+                try:
+                    if (rec := _try_load_final(rdir)) is not None:
+                        return store(rec, seed)
+                except Exception as rec_exc:
+                    slot.error = f"{type(rec_exc).__name__}: {rec_exc}"
+                    raise
             raise
         return store(final, seed)
 
@@ -297,10 +305,21 @@ class RoboPaintEnvClient:
         self._collect_slot: _CollectSlot | None = None
         if dd is not None:
             fp = dd / "final.json"
-            if fp.is_file() and json.loads(fp.read_text("utf-8")).get("finalized"):
-                raise ValueError("data directory already contains a finalized episode")
+            if fp.is_file():
+                try:
+                    raw_final = json.loads(fp.read_text("utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise ValueError(
+                        f"data directory contains unreadable final.json: {exc}"
+                    ) from exc
+                if isinstance(raw_final, dict) and raw_final.get("finalized"):
+                    raise ValueError(
+                        "data directory already contains a finalized episode"
+                    )
             self.grading_episode = _episode_id(dd)
             self._collect_slot = _slot_for(dd, self.grading_episode)
+            if self._collect_slot.contaminated:
+                raise ValueError("RoboPaint data directory reused during grading")
             if self._collect_slot.attempted and _try_load_final(dd) is None:
                 raise ValueError(
                     "RoboPaint collect was already attempted for this episode"
