@@ -296,6 +296,7 @@ def _init_runtime(
     components: set[str] | None,
 ) -> tuple[list[ProcessDaemon], dict[str, Any]]:
     from components.models.openpi.client import Pi05VLAClient
+    from components.sim.behavior.env_server import build_config, env_config_meta
     from robots.behavior.env_client import BehaviorEnvClient
 
     starters = {
@@ -307,7 +308,11 @@ def _init_runtime(
         "env": lambda rpc: {
             "env": BehaviorEnvClient(
                 rpc,
-                expected_meta={"env_config": str(_env_config_path(args))},
+                expected_meta=env_config_meta(
+                    build_config(
+                        _env_config_path(args), single_env=not args.env_endpoint
+                    )
+                ),
                 slot=args.env_slot,
                 instance_id=args.instance_id,
             )

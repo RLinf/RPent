@@ -22,7 +22,11 @@ import numpy as np
 import pytest
 
 from components.models.openpi.client import Pi05VLAClient
-from components.sim.behavior.env_server import BehaviorEnvFacade, build_config
+from components.sim.behavior.env_server import (
+    BehaviorEnvFacade,
+    build_config,
+    env_config_meta,
+)
 from robots.behavior import robot_spec
 from robots.behavior.env_client import BehaviorEnvClient
 from robots.behavior.primitives import BehaviorPrimitives
@@ -105,6 +109,9 @@ def test_build_config_composes_rlinf_evaluation(tmp_path, monkeypatch):
     assert (
         cfg.omni_config.scene.scene_instance == f"{scene}_task_{activity}_0_0_template"
     )
+    external = tmp_path / evaluation.name
+    external.write_bytes(evaluation.read_bytes())
+    assert build_config(external, instance_id=303) == cfg
     assert cfg.env_type == "behavior2026"
     assert cfg.total_num_envs == 1
     assert cfg.video_cfg.video_base_dir == "eval_logs/video/eval"
@@ -193,7 +200,12 @@ def test_dashboard_command_selects_yaml_and_resets_instance(
     assert config.output_dir.name == f"0001_{alias}_i{instance}"
     native = Mock()
     native.reset.return_value = {}, {}
-    facade = BehaviorEnvFacade([native], env_config=path)
+    server_path = tmp_path / "server" / path.name
+    server_path.parent.mkdir()
+    server_path.write_bytes(path.read_bytes())
+    facade = BehaviorEnvFacade(
+        [native], env_meta=env_config_meta(build_config(server_path))
+    )
     rpc.call.side_effect = lambda method, args=(), kwargs=None, **opts: (
         facade._dispatch(method, args, kwargs or {})
     )
@@ -203,6 +215,9 @@ def test_dashboard_command_selects_yaml_and_resets_instance(
     spawn.assert_called_once_with(args, path, config.output_dir)
     native.reset.assert_called_once_with(instance_ids=[instance])
 
+    path.write_text(path.read_text().replace("seed: 0", "seed: 1"))
+    with pytest.raises(RuntimeError, match="env_meta mismatch"):
+        spec.init_runtime(args, config.output_dir, state, {"env"})
     path.write_text(path.read_text().replace(activity, "other_task"))
     with pytest.raises(ValueError, match=f"Expected {activity!r}"):
         spec.parse_config(args)
@@ -266,12 +281,12 @@ def test_toolkit_dispatches_vla_through_env_rpc_and_records_observation(
         np.array([[False, True]]),
         [{}, final],
     )
-    facade = BehaviorEnvFacade([native], env_config=tmp_path)
+    facade = BehaviorEnvFacade([native], env_meta={})
     rpc = Mock()
     rpc.call.side_effect = lambda method, args=(), kwargs=None, **opts: (
         facade._dispatch(method, args, kwargs or {})
     )
-    env = BehaviorEnvClient(rpc, expected_meta={"env_config": str(tmp_path)})
+    env = BehaviorEnvClient(rpc, expected_meta={})
     model_rpc = Mock()
     model_rpc.call.return_value = np.arange(69, dtype=np.float32).reshape(1, 3, 23)
     model = Pi05VLAClient(model_rpc, embodiment="behavior")
@@ -960,13 +975,13 @@ def test_navigate_turns_in_place_to_face_target(env, direction, outcome):
         env.chunk_step.assert_called_once()
 
 
-def test_ik_rpc_uses_supplied_seed_without_stepping(tmp_path, monkeypatch):
+def test_ik_rpc_uses_supplied_seed_without_stepping(monkeypatch):
     state = np.arange(61, dtype=np.float32)
     args = (state, "right", [0, 0, 0, 0, 0, 0, 1], [1, 2, 3], [90, 0, 0])
     solve = Mock(return_value=(state[28:35], None))
     monkeypatch.setattr("components.sim.behavior.env_server.solve_tcp_ik", solve)
     native = Mock()
-    facade = BehaviorEnvFacade([native], env_config=tmp_path)
+    facade = BehaviorEnvFacade([native], env_meta={})
     rpc = Mock()
     rpc.call.side_effect = lambda method, args=(), **kw: facade._dispatch(
         method, args, {}
@@ -981,11 +996,11 @@ def test_ik_rpc_uses_supplied_seed_without_stepping(tmp_path, monkeypatch):
     native.chunk_step.assert_not_called()
 
 
-def test_unknown_execution_is_never_replayed(tmp_path):
+def test_unknown_execution_is_never_replayed():
     env = Mock()
     env.reset.return_value = ({}, {})
     env.chunk_step.side_effect = TimeoutError("unknown execution")
-    facade = BehaviorEnvFacade([env], env_config=tmp_path)
+    facade = BehaviorEnvFacade([env], env_meta={})
     facade.reset()
     actions = np.zeros((2, 23))
     with pytest.raises(TimeoutError):
@@ -995,7 +1010,7 @@ def test_unknown_execution_is_never_replayed(tmp_path):
     env.chunk_step.assert_called_once()
 
 
-def test_shared_rpc_routes_each_round_to_its_own_slot(tmp_path):
+def test_shared_rpc_routes_each_round_to_its_own_slot():
     envs = [Mock(task_description="turn on the radio") for _ in range(2)]
     for native in envs:
         native.reset.side_effect = lambda *, instance_ids: ({"id": instance_ids[0]}, {})
@@ -1006,7 +1021,7 @@ def test_shared_rpc_routes_each_round_to_its_own_slot(tmp_path):
             np.zeros((1, 1)),
             [{}],
         )
-    facade = BehaviorEnvFacade(envs, env_config=tmp_path)
+    facade = BehaviorEnvFacade(envs, env_meta={})
     rpc = Mock()
     rpc.call.side_effect = lambda method, args=(), kwargs=None, **opts: (
         facade._dispatch(method, args, kwargs or {})
@@ -1016,7 +1031,7 @@ def test_shared_rpc_routes_each_round_to_its_own_slot(tmp_path):
         clients = [
             BehaviorEnvClient(
                 rpc,
-                expected_meta={"env_config": str(tmp_path)},
+                expected_meta={},
                 slot=slot,
                 instance_id=instance,
             )

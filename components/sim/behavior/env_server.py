@@ -32,6 +32,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from rpent.components.env.facade import BaseEnvFacade
+from rpent.utils.config import get_rlinf_repo_path
 from rpent.utils.serialization import to_numpy_tree
 
 if TYPE_CHECKING:
@@ -39,18 +40,29 @@ if TYPE_CHECKING:
     from rlinf.envs.sim.behavior.behavior_env import BehaviorEnv
 
 
+def env_config_meta(cfg: DictConfig) -> dict[str, str | int]:
+    """Identify a shared environment independently of host paths and instance IDs."""
+    return {
+        "env_type": cfg.env_type,
+        "task": cfg.omni_config.task.activity_name,
+        "task_id": int(cfg.omni_config.task.activity_definition_id),
+        "seed": int(cfg.seed),
+        "total_num_envs": int(cfg.total_num_envs),
+    }
+
+
 class BehaviorEnvFacade(BaseEnvFacade):
     """Expose shared RLinf environment slots through the RPent Env RPC contract."""
 
-    def __init__(self, envs: list[BehaviorEnv], *, env_config: Path) -> None:
+    def __init__(self, envs: list[BehaviorEnv], *, env_meta: dict[str, Any]) -> None:
         self._envs = envs
         self._ended = [True] * len(envs)
-        self._env_config = env_config
+        self._env_meta = env_meta
         super().__init__()
 
-    def get_env_meta(self) -> dict[str, str]:
+    def get_env_meta(self) -> dict[str, str | int]:
         """Return the configuration identity used by the client."""
-        return {"env_config": str(self._env_config)}
+        return self._env_meta
 
     def _register_rpc(self) -> None:
         super()._register_rpc()
@@ -195,7 +207,10 @@ def _evaluation_env(
     from omegaconf import OmegaConf
 
     # RLinf's evaluation YAML imports both its env and model from this directory.
-    config_dir = path.parents[2] / "examples/embodiment/config"
+    config_subdir = "examples/embodiment/config"
+    config_dir = path.parent.parent.parent / config_subdir
+    if not config_dir.is_dir():
+        config_dir = get_rlinf_repo_path() / config_subdir
     search_path = json.dumps(f"file://{config_dir}", ensure_ascii=False)
     with initialize_config_dir(config_dir=str(path.parent), version_base=None):
         evaluation = compose(
@@ -306,7 +321,7 @@ def main() -> None:
             )
             cleanup.callback(env.close)
             envs.append(env)
-        BehaviorEnvFacade(envs, env_config=path).serve(
+        BehaviorEnvFacade(envs, env_meta=env_config_meta(cfg)).serve(
             transport=args.transport,
             host=args.host,
             port=args.port,
