@@ -168,6 +168,7 @@ Common Options
 --------------
 
 * To switch tasks, copy ``$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml`` and set ``env.eval.omni_config.task.activity_name`` in the copy (for example, ``picking_up_trash``). Pass its path with ``--env-config`` and select a public instance of that task with ``--instance-id``. For a different scene, also set ``env.eval.omni_config.scene.scene_model``.
+* To run radio instance 303 in the Dashboard, copy the default RLinf preset to ``DIR/turning_on_radio.yaml``, start RPent with ``--dashboard --env-config-dir DIR``, then enter ``/rpent-task radio 303`` in the Dashboard. See the :doc:`Dashboard guide <../guides/dashboard>`.
 * ``--max-turns 768`` limits planner tool calls. The preset sets ``max_episode_steps`` to ``null`` so RLinf derives the simulator's action budget from the selected task's 2026 metadata at startup. See :doc:`../guides/cli` for shared planner and output options.
 * ``--pi05-norm-stats-path`` points to ``2025-challenge-demos`` because the checkpoint uses normalization statistics from its 2025 training demonstrations, including when evaluating 2026 instances.
 * To evaluate instances 301–310, repeat the run command with each ``--instance-id`` and give each run its own ``--output-dir``.

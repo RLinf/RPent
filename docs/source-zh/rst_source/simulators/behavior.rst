@@ -162,6 +162,7 @@ RPent 将相机图像和 ``states.json`` 保存在 ``--output-dir`` 下。查看
 --------
 
 * 如需切换任务，复制 ``$RPENT_RLINF_ROOT/evaluations/behavior/behavior_openpi_pi05_eval_2026.yaml``，在副本中把 ``env.eval.omni_config.task.activity_name`` 改为目标任务（如 ``picking_up_trash``）。用 ``--env-config`` 指定副本路径，用 ``--instance-id`` 选取该任务的公开实例。切换场景时还需设置 ``env.eval.omni_config.scene.scene_model``。
+* 在 Dashboard 中运行收音机实例 303 时，先将 RLinf 默认评测配置复制为 ``DIR/turning_on_radio.yaml``，使用 ``--dashboard --env-config-dir DIR`` 启动 RPent，再在 Dashboard 中输入 ``/rpent-task radio 303``。详见 :doc:`Dashboard 指南 <../guides/dashboard>`\ 。
 * ``--max-turns 768`` 限制规划器的工具调用次数。默认配置中 ``max_episode_steps`` 为 ``null``，RLinf 启动时根据所选任务的 2026 年元数据计算仿真步数上限。通用参数见 :doc:`../guides/cli`\ 。
 * Pi0.5 权重使用 2025 年训练演示的归一化统计，因此评测 2026 年实例时，``--pi05-norm-stats-path`` 也指向 ``2025-challenge-demos``。
 * 评测 301 至 310 时，逐次更换 ``--instance-id``，并为每个实例指定独立的 ``--output-dir``。
