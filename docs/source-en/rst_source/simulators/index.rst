@@ -22,3 +22,5 @@ Choose a platform for installation and usage instructions.
      - DROID manipulation tasks with Isaac Lab and Pi0.5.
    * - :doc:`efe`
      - EFE robot task benchmark; runs through Harbor and spans task simulators.
+   * - :doc:`robopaint`
+     - Brush manipulation for calligraphy and painting against a RoboPaint HTTP service.
