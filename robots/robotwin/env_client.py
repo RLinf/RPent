@@ -273,3 +273,25 @@ class RoboTwinEnvClient(BaseEnvClient):
             kwargs={"arm": arm, "target_pose": target_pose},
             timeout_s=ROBOTWIN_READ_TIMEOUT_S,
         )
+
+    def sensor_snapshot(self) -> dict[str, Any]:
+        """Read the three calibrated RGB-D cameras at one physics boundary."""
+        return self._client.call(
+            "env.sensor_snapshot",
+            kwargs={"cameras": list(ROBOTWIN_CAMERA_NAMES)},
+            timeout_s=ROBOTWIN_READ_TIMEOUT_S,
+        )
+
+    def robot_model_state(self) -> dict[str, Any]:
+        """Read both arms' measured TCP poses and joint positions."""
+        return self._client.call(
+            "env.robot_model_state", timeout_s=ROBOTWIN_READ_TIMEOUT_S
+        )
+
+    def task_status(self) -> dict[str, Any]:
+        """Read the native evaluator verdict independently of terminal flags."""
+        return self._client.call("env.task_status", timeout_s=ROBOTWIN_READ_TIMEOUT_S)
+
+    def close(self) -> None:
+        """Release the RPC session without stopping a borrowed EnvServer."""
+        self._client.close()

@@ -26,6 +26,8 @@ from rpent.utils.config import get_memory_dir
 
 def prepare_memory(args: Namespace, config: RunConfig) -> None:
     """Bind one corpus for CLI and Dashboard without changing local memory."""
+    if getattr(args, "code_api", "default") == "lento":
+        return
     validate_options(args)
     profile = getattr(args, "memory_profile", None) or (
         "local" if getattr(args, "explore", False) else "hf"
