@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from components.tools.lento.state_format import move_delta_guidance
 from rpent.prompt.stateless_code import (
     FULL_FEEDBACK_LAYOUT,
     StatelessCodePrompt,
@@ -228,29 +229,6 @@ MOTION_GUIDANCE = """Motion and contact guidance for the merged primitives:
   it is not automatically the object's center, container center or grasp pose.
   Multiple ground calls on visible points can help estimate a center; only
   single-point grounding is implemented here, not rectangular region sampling."""
-
-
-def move_delta_guidance(
-    reference_view: str = "agentview", *, python: bool = True
-) -> str:
-    """Shared camera-to-world displacement guidance (camera-to-world displacement helper)."""
-    guidance = (
-        f"Use {reference_view} as the primary visual reference for motion direction. "
-        "move_delta.dxyz is a displacement in this environment's world axes, in "
-        "meters, from the measured end-effector position at execution start. "
-        "Image directions depend on the camera orientation. Use the calibration "
-        "of the current view when converting image directions to world directions."
-    )
-    if python:
-        guidance += (
-            " Read the current camera's world_from_camera via data.read() and "
-            "state observation_refs. The first three columns of its rotation block "
-            "point image-right, image-down and optical-forward in world coordinates. "
-            "Multiply a metric camera-frame displacement by that rotation block. "
-            "For motion along a table or canvas, project the direction onto its "
-            "plane and normalize before scaling to the desired distance."
-        )
-    return guidance
 
 
 SEMANTIC_MAP_ENABLED_GUIDANCE = (
