@@ -26,7 +26,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from robots.arx5 import cameras, motion
+from robots.arx5 import cameras, motion, reset
 from robots.arx5.env_client import Arx5EnvClient
 from robots.arx5.env_server import Arx5StatusFacade
 from robots.arx5.observation import (
@@ -355,6 +355,8 @@ def test_native_code_policy_dispatches_and_refreshes_observation(
         )
         assert stale.is_error and not stale.execution_uncertain
         assert stale.data["command_sent"] is False and not arms["left"].commands
+        assert stale.data["status"] == "stale_observation"
+        assert stale.data["execution"]["ok"] is False
         assert (
             stale.data["state"]["observation_id"]
             != initial.data["state"]["observation_id"]
@@ -409,6 +411,7 @@ def test_native_code_policy_dispatches_and_refreshes_observation(
         )
         assert halfway.data["tool_result"]["status"] == "completed_ik_half_step"
         assert halfway.data["tool_result"]["goal_reached"] is False
+        assert "execution" not in halfway.data
         assert halfway.data["state"]["arms"]["right"]["tcp_xyz"] == pytest.approx(
             [
                 0.17,
@@ -418,6 +421,80 @@ def test_native_code_policy_dispatches_and_refreshes_observation(
         )
     finally:
         policy.close()
+
+
+def test_dual_reset_previews_both_arms_before_opening(station, tmp_path, monkeypatch):
+    config, arms, _ = station
+    for arm in arms.values():
+        arm.opening = 1.0
+    config.arms["left"].table_from_base[2][3] = 0.10
+    config.arms["left"].home_joints_rad = None
+    path = tmp_path / "station.yaml"
+    path.write_text(config.model_dump_json())
+    argv = ["reset", "--config", str(path), "--arm", "both"]
+    pose = ["--tabletop", "0.05", "0", "0.35", "45"]
+    monkeypatch.setattr(reset, "make_kinematics", lambda _: Model())
+    monkeypatch.setattr(sys, "argv", argv + pose)
+    reset.main()
+    assert all(not arm.commands and arm.opening == 1.0 for arm in arms.values())
+
+    monkeypatch.setattr(sys, "argv", argv + ["--execute"])
+    with pytest.raises(ValueError, match="joint home for left"):
+        reset.main()
+    assert all(not arm.commands and arm.opening == 1.0 for arm in arms.values())
+
+    monkeypatch.setattr(sys, "argv", argv + pose + ["--execute"])
+    models = iter([Model(), Model(x_limit=0.01)])
+    monkeypatch.setattr(reset, "make_kinematics", lambda _: next(models))
+    with pytest.raises(ValueError, match="left cannot reach"):
+        reset.main()
+    assert all(not arm.commands and arm.opening == 1.0 for arm in arms.values())
+
+    monkeypatch.setattr(reset, "make_kinematics", lambda _: Model())
+    reset.main()
+    for side, arm in arms.items():
+        assert arm.opening == arm.gripper_open
+        assert len(arm.commands) == 1
+        assert arm.xyz == pytest.approx([0.05, 0, 0.25 if side == "left" else 0.35])
+        assert arm.xyzrpy == pytest.approx([0, np.pi / 4, 0])
+
+
+@pytest.mark.parametrize(
+    ("j5", "dz", "accepted"),
+    [
+        (0.0164, 0.0, True),  # Small stationary residual seen on the right arm.
+        (0.0200, 0.0, False),  # TCP close, joint configuration outside 1 degree.
+        (0.0164, -0.004, False),  # J6 close, tool offset puts TCP outside 5 mm.
+    ],
+)
+def test_reset_timeout_rechecks_joints_and_tcp_without_replay(
+    station, tmp_path, monkeypatch, j5, dz, accepted
+):
+    config, arms, clients = station
+    arm = arms["right"]
+    command = arm.command_joint_position
+
+    def stop_short(target, duration):
+        command(target + np.array([0, 0, dz, 0, j5, 0]), duration)
+
+    path = tmp_path / "station.yaml"
+    path.write_text(config.model_dump_json())
+    monkeypatch.setattr(arm, "command_joint_position", stop_short)
+    monkeypatch.setattr(motion, "_SETTLE_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(reset, "make_kinematics", lambda _: Model())
+    monkeypatch.setattr(
+        sys, "argv", ["reset", "--config", str(path), "--arm", "right", "--execute"]
+    )
+    if accepted:
+        reset.main()
+    else:
+        with pytest.raises(RuntimeError, match="not_reached"):
+            reset.main()
+        with pytest.raises(RuntimeError, match="controller is not ready"):
+            reset.main()
+    assert clients["right"].observe()["control"]["ready"] is accepted
+    assert len(arm.commands) == 1
+    assert not arms["left"].commands
 
 
 def test_cancel_holds_active_arm_and_home_preview_sends_nothing(station):
@@ -510,6 +587,10 @@ def test_motion_timeout_rechecks_goal_before_unlock(
         assert bool(unlocked) == expected_ok
         assert receipt.data["goal_reached"] == expected_ok
         assert receipt.execution_uncertain != expected_ok
+        observed = toolkit.get_env_state(
+            command={"action": "move_delta"}, result=receipt.to_dict(), elapsed_s=0.0
+        )
+        assert "execution" not in observed.data
     finally:
         toolkit.close()
 

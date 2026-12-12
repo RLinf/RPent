@@ -40,7 +40,7 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
       :link: rst_source/real_world_demos/franka
       :link-type: doc
 
-      观看双臂 Franka 任务演示，并进入对应的部署文档。
+      查看 Franka、YAM 和 ARX5 的真机演示。
 
    .. grid-item-card:: 扩展 RPent
       :link: rst_source/development/architecture
@@ -80,6 +80,7 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
 
    双臂 Franka <rst_source/real_world_demos/franka>
    YAM <rst_source/real_world_demos/yam>
+   ARX5 <rst_source/real_world_demos/arx5>
 
 .. toctree::
    :maxdepth: 2
@@ -132,7 +133,7 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
    单臂 Franka <rst_source/real_world_robots/franka>
    双臂 Franka <rst_source/real_world_robots/dual_franka>
    YAM <rst_source/real_world_robots/yam>
-   ARX5 <rst_source/real_world_robots/arx5>
+   ARX5 双臂 <rst_source/real_world_robots/arx5>
    SO-101 <rst_source/real_world_robots/so101>
 
 .. toctree::

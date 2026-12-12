@@ -17,13 +17,20 @@
 from __future__ import annotations
 
 from threading import Lock
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
 from robots.arx5.motion import Position, Quaternion, Waypoints
-from robots.arx5.observation import ARMS, Arm, Camera, ground_surface, pose_matrix
+from robots.arx5.observation import (
+    ARMS,
+    Arm,
+    Camera,
+    PoseError,
+    ground_surface,
+    pose_matrix,
+)
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
 
@@ -34,19 +41,6 @@ if TYPE_CHECKING:
     from robots.arx5.env_client import Arx5EnvClient
     from robots.arx5.observation import ArxConfig, SnapshotClient
     from rpent.dashboard.events import DashboardEventSink
-
-
-class _PoseError(NamedTuple):
-    tcp_m: float
-    j6_m: float
-    angle_deg: float
-
-    @property
-    def within_tolerance(self) -> bool:
-        # Allow roundoff at inclusive limits after frame/quaternion conversion.
-        return (
-            max(self.tcp_m, self.j6_m) <= 0.005 + 1e-12 and self.angle_deg <= 3 + 1e-12
-        )
 
 
 class Arx5Toolkit(Toolkit):
@@ -175,18 +169,8 @@ class Arx5Toolkit(Toolkit):
         self.raise_if_cancelled()
         client = self._clients[arm]
 
-        def pose_error(state: dict) -> _PoseError:
-            measured = pose_matrix(state)
-            center = (measured @ [*self._offset, 1.0])[:3]
-            j6_target = target - orientation.apply(self._offset)
-            angle = (
-                Rotation.from_matrix(measured[:3, :3]) * orientation.inv()
-            ).magnitude()
-            return _PoseError(
-                float(np.linalg.norm(center - target)),
-                float(np.linalg.norm(measured[:3, 3] - j6_target)),
-                float(np.degrees(angle)),
-            )
+        def pose_error(state: dict) -> PoseError:
+            return PoseError.measure(state, target, orientation, self._offset)
 
         result = client.command(action, before, **params)
         if result["status"] == "not_reached":
@@ -374,10 +358,14 @@ class Arx5Toolkit(Toolkit):
         ) as step:
             for camera, frame in snapshot.frames.items():
                 self.state.save(f"{camera}.png", frame.rgb)
-        return ToolResult(
+        observed = ToolResult(
             data={"state": state, "images": meta, "step": step, "tool_result": result},
             images=images,
         )
+        # Suppress redundant observer replans only for confirmed pre-dispatch failures.
+        if result.get("ok") is False and result.get("command_sent") is False:
+            observed.data["execution"] = {"ok": False}
+        return observed
 
     def snapshot_observation_images(self) -> tuple[list[dict], list[bytes]]:
         """Return the images for the current Lento boundary."""
