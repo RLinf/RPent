@@ -27,7 +27,10 @@
      - 选择已发现的机器人或仿真环境。
    * - ``--planner``
      - ``api``
-     - 可选 ``api``、``claude_code``、``codex``、``gemini_cli``、``opencode`` 或 ``flash``。见 :doc:`configure_planner`。
+     - 可选 ``api``、``stateless``、``claude_code``、``codex``、``gemini_cli``、``opencode`` 或 ``flash``。见 :doc:`configure_planner`。
+   * - ``--stateless-backend``
+     - ``codex``
+     - 为 ``--planner stateless`` 选择 ``api`` 或 ``codex``。
    * - ``--model``
      - ``—``
      - ``api`` 要求服务提供方前缀；``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 未显式指定时使用各自默认值。
@@ -60,7 +63,7 @@
      - Codex Shell 沙箱，可选 ``read-only``、``workspace-write`` 或 ``full-access``。其他规划器会忽略此参数。
    * - ``--base-url``
      - ``—``
-     - 仅 ``api``：覆盖模型服务地址。``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 使用各自已有的后端配置，并拒绝此参数。
+     - ``--base-url`` 可覆盖 ``--planner api`` 或 ``--planner stateless --stateless-backend api`` 的模型服务地址。CLI 规划器和无状态规划器的 Codex 后端会拒绝此参数。
    * - ``--mcp-config``
      - ``—``
      - 外部 MCP 配置文件（YAML）路径，其中的 ``mcp_servers`` 会自动注册到当前机器人的 ``toolkit`` 中；支持在线规划器，``flash`` 会拒绝此参数。参见 :ref:`external-mcp-servers`。

@@ -105,10 +105,16 @@ void save_snapshot(const std::string &prefix, const std::shared_ptr<ob::FrameSet
 }
 
 int main(int argc, char **argv) {
-    const bool snapshot_only = argc == 5 && std::string(argv[4]) == "--snapshot";
-    const bool mjpeg = argc == 5 && std::string(argv[4]) == "--mjpeg";
-    const bool on_request = argc == 5 && std::string(argv[4]) == "--on-request";
-    if (argc != 4 && !snapshot_only && !mjpeg && !on_request) return 2;
+    if (argc != 4 && argc != 5 && argc != 7) return 2;
+    const std::string mode = argc >= 5 ? argv[4] : "";
+    const bool snapshot_only = mode == "--snapshot";
+    const bool mjpeg = mode == "--mjpeg";
+    const bool on_request = mode == "--on-request";
+    if (argc >= 5 && !snapshot_only && !mjpeg && !on_request) return 2;
+    if (argc == 7 && (std::string(argv[5]) != "--rotation-deg" ||
+                      (std::string(argv[6]) != "0" && std::string(argv[6]) != "180"))) return 2;
+    const bool inverted = argc == 7 && std::string(argv[6]) == "180";
+    const auto rotation = inverted ? OB_ROTATE_DEGREE_180 : OB_ROTATE_DEGREE_0;
     const auto parent = getppid();
     std::signal(SIGTERM, stop);
     prctl(PR_SET_PDEATHSIG, SIGTERM);
@@ -152,10 +158,12 @@ int main(int argc, char **argv) {
         // A half turn maps (u,v) to (width-1-u, height-1-v).
         auto k = color_profile->getIntrinsic();
         const auto d = color_profile->getDistortion();
-        k.fx = -k.fx;
-        k.fy = -k.fy;
-        k.cx = color_profile->getWidth() - 1 - k.cx;
-        k.cy = color_profile->getHeight() - 1 - k.cy;
+        if (inverted) {
+            k.fx = -k.fx;
+            k.fy = -k.fy;
+            k.cx = color_profile->getWidth() - 1 - k.cx;
+            k.cy = color_profile->getHeight() - 1 - k.cy;
+        }
         config->enableStream(color_profile);
         config->enableStream(depth_profile);
         config->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_ALL_TYPE_FRAME_REQUIRE);
@@ -165,9 +173,9 @@ int main(int argc, char **argv) {
                 throw std::runtime_error("Femto RGB-D rotation property unavailable: " + std::to_string(property));
         }
         for (auto property : {OB_PROP_COLOR_ROTATE_INT, OB_PROP_DEPTH_ROTATE_INT}) {
-            device->setIntProperty(property, OB_ROTATE_DEGREE_180);
-            if (device->getIntProperty(property) != OB_ROTATE_DEGREE_180)
-                throw std::runtime_error("Femto RGB-D 180-degree rotation readback failed");
+            device->setIntProperty(property, rotation);
+            if (device->getIntProperty(property) != rotation)
+                throw std::runtime_error("Femto RGB-D rotation readback failed");
         }
         pipeline.start(config);
         pipeline.enableFrameSync();

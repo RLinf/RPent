@@ -350,6 +350,10 @@ def test_stateless_observations_and_replan(tmp_path, monkeypatch):
         state_output_dir=tmp_path,
     )
     try:
+        monkeypatch.setattr("rpent.utils.logging._output_dir", tmp_path)
+        tools = {item.name: item for item in toolkit.list_tools()}
+        assert set(tools["move_pose"].input_schema["properties"]) == {"position_xyz"}
+        assert "query" not in tools["move_pose"].description
         initial = toolkit.execute_tool("observe", {})
         assert not initial.is_error
         assert initial.data["state"]["task"] == "lift"
@@ -380,7 +384,14 @@ def test_stateless_observations_and_replan(tmp_path, monkeypatch):
         assert not toolkit.execute_tool("set_gripper", {"open": False}).is_error
         assert env.gripper_open is False
         monkeypatch.setattr(env, "set_gripper", lambda **_: {"ok": False})
-        assert toolkit.execute_tool("set_gripper", {"open": True}).is_error
+        for name, args in (
+            ("set_gripper", {"open": True}),
+            ("open_gripper", {}),
+            ("close_gripper", {}),
+        ):
+            result = toolkit.execute_tool(name, args)
+            assert result.is_error
+            assert "did not confirm gripper arrival" in str(result.data)
         monkeypatch.setattr(env, "get_observation", lambda: {})
         toolkit.refresh_observation_for_replan()
         assert toolkit.execute_tool("observe", {}).is_error
@@ -419,6 +430,9 @@ def test_visual_move_reacquires_target_before_each_motion(tmp_path, monkeypatch)
         state_output_dir=tmp_path,
     )
     try:
+        monkeypatch.setattr("rpent.utils.logging._output_dir", tmp_path)
+        tools = {item.name: item for item in toolkit.list_tools()}
+        assert "target" in tools["move_pose"].input_schema["properties"]
         args = {"target": {"query": "corn", "offset_xyz": [0, 0, 0.05]}}
         for _ in range(2):
             assert not toolkit.execute_tool("move_pose", args).is_error

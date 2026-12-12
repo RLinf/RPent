@@ -79,21 +79,28 @@ class FrankaPrimitives:
         self._raise_if_aborted(data)
         return ToolResult(data=data)
 
-    @tool
-    def open_gripper(self) -> ToolResult:
-        """Open the Franka gripper and wait for the command to settle."""
+    def _set_gripper(self, *, open: bool) -> ToolResult:
         self._check_cancelled()
-        data = self.env.set_gripper(open=True)
+        data = self.env.set_gripper(open=open)
         self._raise_if_aborted(data)
+        if data.get("ok") is not True and not (
+            data.get("aborted") or data.get("interrupted")
+        ):
+            data = {
+                **data,
+                "error": data.get("error") or "Franka did not confirm gripper arrival",
+            }
         return ToolResult(data=data)
 
     @tool
+    def open_gripper(self) -> ToolResult:
+        """Open the gripper and wait for the command to settle."""
+        return self._set_gripper(open=True)
+
+    @tool
     def close_gripper(self) -> ToolResult:
-        """Close the Franka gripper and wait for the command to settle."""
-        self._check_cancelled()
-        data = self.env.set_gripper(open=False)
-        self._raise_if_aborted(data)
-        return ToolResult(data=data)
+        """Close the gripper and wait for the command to settle."""
+        return self._set_gripper(open=False)
 
     @tool(requires_action_model=True)
     def vla_grasp(

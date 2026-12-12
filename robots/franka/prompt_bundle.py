@@ -20,7 +20,7 @@ from collections.abc import Mapping
 
 from robots.franka.prompts import system as system_parts
 from robots.franka.prompts import user as user_parts
-from rpent.prompt.stateless_code import StatelessCodePrompt
+from rpent.prompt.stateless_code import STATELESS_RETURN_CONTRACT, StatelessCodePrompt
 from rpent.prompt.utils import Numbered, PromptNode
 
 
@@ -75,13 +75,13 @@ For the action you just issued, inspect its direct return r. A rejection can put
 error at the top level. An executed action can report an error inside r["result"].
 In the next decision request, state.step_feedback[i]["result"] is the projected
 receipt of a retained call. History is supplied in the request, not by data.state().
-For a native translation, check the receipt before issuing a dependent action:
+For a translation, check the receipt before issuing a dependent action:
 r = robo.move_delta(delta_xyz=delta)
 receipt = r.get("result", {})
 error = r.get("error") or receipt.get("error")
-arrived = not error and receipt.get("ok") is True and receipt.get("target_reached") is True
+arrived = not error and receipt.get("ok") is True and receipt.get("target_reached", True) is True
 Use the same arrival check for move_pose. Inspect failures before another action.
-Confirm object retention from the gripper feedback before lifting.""",
+Check images and available gripper feedback for object retention before lifting.""",
             },
             return_contract={
                 **(
@@ -91,8 +91,9 @@ Confirm object retention from the gripper feedback before lifting.""",
                     if has_ground
                     else {}
                 ),
-                "motion": "Native motion feedback is under r['result']. Read ok and target_reached for arrival, final_error_m and final_error_rad for measured error.",
-                "gripper": "A completed native gripper call provides r['result']['ok'] and r['result']['gripper']. On close, inspect the measured position_echo, fault and gOBJ.",
+                "terminal": STATELESS_RETURN_CONTRACT["terminal"],
+                "motion": "Check r['result']['ok'] and, when provided, target_reached. Inspect final_error_m or final_error_rad for measured error.",
+                "gripper": "Check r['result']['ok'] and the measured gripper_open state. Neither alone proves object retention. Inspect images and, when available, the native gripper fields position_echo, fault and gOBJ.",
                 "state": "Read the measured TCP position from data.state()['robot']['eef_position_world_m'].",
             },
             task=str((variables or {}).get("instruction") or "") or None,

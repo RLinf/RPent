@@ -52,6 +52,11 @@ def load_config(
                 raise ValueError(f"{path}: missing required setting {dotted}")
             node = node[key]
     config = dict(settings["native"])
+    rotation = config.setdefault("femto_rotation_deg", 0)
+    if type(rotation) is not int or rotation not in (0, 180):
+        raise ValueError(
+            f"native.femto_rotation_deg must be 0 or 180, got {rotation!r}"
+        )
     for key in ("default_force_threshold", "default_torque_threshold"):
         if key in config:
             value = config[key]

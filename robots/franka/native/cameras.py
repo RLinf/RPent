@@ -83,6 +83,8 @@ class NativeCameras:
                 config["camera_serial"],
                 str(self.folder),
                 "--mjpeg" if recording is not None else "--on-request",
+                "--rotation-deg",
+                str(config["femto_rotation_deg"]),
             ],
             env=env,
             stdout=output,

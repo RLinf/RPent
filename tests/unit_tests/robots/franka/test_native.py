@@ -281,6 +281,16 @@ def test_load_native_config_before_startup(tmp_path, monkeypatch):
     loaded, _ = load_config(path, Path("~/pen.json"), 0.25)
     assert loaded["pen_offset_tcp_m"] == [0, 0, 0.05]
     assert loaded["robot_urdf"] == tmp_path / "fr3.urdf"
+    assert loaded["femto_rotation_deg"] == 0
+    for rotation in (0, 180, 90, -180, False, 0.0, "180"):
+        cfg["native"]["femto_rotation_deg"] = rotation
+        path.write_text(yaml.safe_dump(cfg))
+        if type(rotation) is int and rotation in (0, 180):
+            assert load_config(path, None, None)[0]["femto_rotation_deg"] == rotation
+        else:
+            with pytest.raises(ValueError, match="femto_rotation_deg"):
+                load_config(path, None, None)
+    del cfg["native"]["femto_rotation_deg"]
     for key in ("default_force_threshold", "default_torque_threshold"):
         cfg["native"][key] = -1
         path.write_text(yaml.safe_dump(cfg))
@@ -388,3 +398,33 @@ def test_fisheye_decodes_bridge_frame(tmp_path, codec, width, height):
     rgb = cam.capture()
     assert rgb.shape == (height, width, 3)
     assert np.allclose(rgb[..., 0], rgb[..., 2], atol=1)
+
+
+@pytest.mark.parametrize("rotation", [0, 180])
+@pytest.mark.parametrize("record", [False, True])
+def test_femto_bridge_rotation(tmp_path, monkeypatch, rotation, record):
+    from contextlib import ExitStack
+    from unittest.mock import Mock
+
+    from robots.franka.native.cameras import NativeCameras
+
+    config = {
+        "femto_bridge": tmp_path / "bridge",
+        "orbbec_sdk": tmp_path,
+        "camera_serial": "test",
+        "femto_rotation_deg": rotation,
+    }
+
+    def spawn(cmd, **kwargs):
+        if cmd[0] == "ffmpeg":
+            return Mock()
+        assert cmd[4:] == [
+            "--mjpeg" if record else "--on-request",
+            "--rotation-deg",
+            str(rotation),
+        ]
+        raise OSError("mock bridge")
+
+    monkeypatch.setattr("robots.franka.native.cameras.subprocess.Popen", spawn)
+    with pytest.raises(OSError, match="mock bridge"), ExitStack() as stack:
+        NativeCameras(config, stack, tmp_path / "video.mkv" if record else None)

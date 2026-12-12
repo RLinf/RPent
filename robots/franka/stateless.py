@@ -101,7 +101,9 @@ class StatelessFrankaToolkit(FrankaToolkit):
     def _register_tools(self) -> None:
         super()._register_tools()
         self.add_tool(self.set_gripper)
-        self.add_tool(self.move_pose)
+        self.add_tool(
+            self.move_pose if self._selector is not None else self._move_pose_fixed
+        )
         self.add_tool(self.observe)
         self.add_tool(self.data_state)
         self.add_tool(self.data_read)
@@ -252,10 +254,12 @@ class StatelessFrankaToolkit(FrankaToolkit):
         action = (
             self._primitives.open_gripper if open else self._primitives.close_gripper
         )
-        result = action()
-        if result.data.get("ok") is not True:
-            result.data.setdefault("error", "Franka did not confirm gripper arrival")
-        return result
+        return action()
+
+    @tool(name="move_pose")
+    def _move_pose_fixed(self, position_xyz: XYZ) -> ToolResult:
+        """Translate to absolute base-frame XYZ in meters, preserving orientation."""
+        return self.move_pose(position_xyz=position_xyz)
 
     @tool
     def move_pose(

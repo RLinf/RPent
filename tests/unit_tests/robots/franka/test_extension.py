@@ -198,6 +198,9 @@ def test_physical_franka_prompt_has_measured_success_contract():
         fixed.split("API REFERENCE: ", 1)[1]
     )
     assert "ground" not in fixed_contract["returns"]
+    assert "stop_reason" in fixed_contract["returns"]["terminal"]
+    assert 'receipt.get("target_reached", True)' in fixed
+    assert "when available" in fixed_contract["returns"]["gripper"]
     assert "VISUAL TARGETS" not in fixed
     for rule in (
         "max_cells",
