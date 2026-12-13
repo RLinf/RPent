@@ -89,6 +89,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         camera_w=256,
         cameras=None,
         use_camera_obs=False,
+        horizon=None,
     ):
         super().__init__()
         import robocasa  # noqa: F401 — registers robocasa envs
@@ -123,6 +124,8 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             seed=seed,
             **_split_kwargs(split),
         )
+        if horizon is not None:
+            env_kwargs["horizon"] = int(horizon)
         self.env = robosuite.make(**env_kwargs)
         self._meta = {
             "task_name": self.task_name,
@@ -551,6 +554,7 @@ def main():
     p.add_argument("--task-name", default="OpenDrawer")
     p.add_argument("--split", default="target")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--max-episode-steps", type=int, default=None)
     p.add_argument("--deterministic-reset", action="store_true")
     args = p.parse_args()
 
@@ -591,6 +595,7 @@ def main():
         args.task_name,
         split=args.split,
         seed=args.seed,
+        horizon=args.max_episode_steps,
     )
     facade.serve(
         transport=args.transport,
