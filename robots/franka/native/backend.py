@@ -191,6 +191,23 @@ class NativeBackend:
         """Rotate about the active TCP by base-frame Euler increments in radians."""
         return self._move([0, 0, 0], delta_rpy)
 
+    def check_workspace(self, goal: np.ndarray, *, check_rotation: bool = True) -> None:
+        """Validate a base-frame TCP transform against the configured limits."""
+        lower, upper = (
+            self.workspace["ee_pose_limit_min"],
+            self.workspace["ee_pose_limit_max"],
+        )
+        if np.any(goal[:3, 3] < lower[:3]) or np.any(goal[:3, 3] > upper[:3]):
+            raise ValueError("TCP target outside configured workspace")
+        if check_rotation:
+            low_rpy = np.asarray(lower[3:], dtype=float)
+            high_rpy = np.asarray(upper[3:], dtype=float)
+            mid_rpy = 0.5 * (low_rpy + high_rpy)
+            angles = Rotation.from_matrix(goal[:3, :3]).as_euler("xyz")
+            angles = mid_rpy + (angles - mid_rpy + np.pi) % (2 * np.pi) - np.pi
+            if np.any(angles < low_rpy) or np.any(angles > high_rpy):
+                raise ValueError("TCP rotation outside configured workspace")
+
     def _move(self, delta_xyz, delta_rpy):
         with self._motions:
             self._check_available()
@@ -211,20 +228,7 @@ class NativeBackend:
             goal[:3, :3] = (
                 Rotation.from_euler("xyz", rotation).as_matrix() @ start[:3, :3]
             )
-            lower, upper = (
-                self.workspace["ee_pose_limit_min"],
-                self.workspace["ee_pose_limit_max"],
-            )
-            if np.any(goal[:3, 3] < lower[:3]) or np.any(goal[:3, 3] > upper[:3]):
-                raise ValueError("TCP target outside configured workspace")
-            if np.any(rotation):
-                low_rpy = np.asarray(lower[3:], dtype=float)
-                high_rpy = np.asarray(upper[3:], dtype=float)
-                mid_rpy = 0.5 * (low_rpy + high_rpy)
-                angles = Rotation.from_matrix(goal[:3, :3]).as_euler("xyz")
-                angles = mid_rpy + (angles - mid_rpy + np.pi) % (2 * np.pi) - np.pi
-                if np.any(angles < low_rpy) or np.any(angles > high_rpy):
-                    raise ValueError("TCP rotation outside configured workspace")
+            self.check_workspace(goal, check_rotation=bool(np.any(rotation)))
             try:
                 final = self.arm.move_ee_motion(
                     goal @ np.linalg.inv(ee_tcp), DEFAULT_DURATION_S

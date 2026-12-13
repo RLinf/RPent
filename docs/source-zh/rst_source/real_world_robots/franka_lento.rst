@@ -126,6 +126,37 @@ Lento 是 RPent 的无状态代码规划器。先在机器人主机配置 FR3、
 
 所有检查显示 ``[OK]`` 后，在当前 SSH 会话运行 :doc:`玉米搬运示例 <../real_world_demos/single_franka>`。任务结束后在机器人主机按 Ctrl+C 停止硬件服务，再退出 SSH。
 
+任务间手动操作
+----------------
+
+使用 ``--franka-native`` 时，任务退出后会自动释放设备，可直接在机器人主机上执行以下命令。使用 ``--env-endpoint`` 连接独立硬件服务时，先停止该服务。确认机械臂空闲，运动路径和夹指间无人、无障碍物，松爪前托稳负载。以下命令使用 ``~/franka-native.yaml``，可用 ``--robot-config`` 指定其他配置。无需启动相机或推理服务。
+
+先在现场确认初始姿态，执行一次保存命令。它记录当前七个关节角，默认写入配置文件旁的 ``franka-native.home.json``，已有文件会保留。
+
+.. code-block:: bash
+
+   python -m robots.franka.native.manual save-home
+
+按需选择一条夹爪命令。``status`` 读取反馈，``open`` 张开，``close`` 闭合。闭合后 ``gOBJ=2`` 表示检测到物体，``gOBJ=3`` 表示到达请求位置。
+
+.. code-block:: bash
+
+   python -m robots.franka.native.manual status
+   python -m robots.franka.native.manual open
+   python -m robots.franka.native.manual close
+
+回位采用关节运动，夹爪开合状态保持不变。核对当前和目标关节角，确认整个路径有足够净空后输入 ``HOME``。程序检查实测位姿，不规划避障路径。使用已有位姿时，给命令追加 ``--home-file ~/home.json``。文件中的 ``q`` 为七个关节角，``joint_unit`` 为 ``rad``。使用旧文件前核对所属机械臂。
+
+.. code-block:: bash
+
+   python -m robots.franka.native.manual home
+
+仓库提供了本实验室的 FR3 参考位姿。核对机械臂安装方式、末端工具和运动路径后，可在仓库根目录显式选用它，保留本地保存的初始位姿。
+
+.. code-block:: bash
+
+   python -m robots.franka.native.manual home --home-file robots/franka/config/fr3_home.json
+
 .. _franka-lento-observer:
 
 异步观察与动作中断

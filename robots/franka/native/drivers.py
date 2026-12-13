@@ -34,7 +34,7 @@ class NoRecoveryArm(FrankyArm):
         *,
         execution_bounds: np.ndarray,
         collision_settings: dict[str, float],
-        motion_log: Path,
+        motion_log: Path | None,
     ) -> None:
         super().__init__(robot_ip, realtime_config="enforce")
         self.execution_bounds = execution_bounds

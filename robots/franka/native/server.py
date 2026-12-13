@@ -125,6 +125,40 @@ class NativeFacade(FrankaEnvFacade):
         return self._backend.cameras.live_frames()
 
 
+def connect_devices(
+    stack: ExitStack,
+    config: dict[str, Any],
+    bounds: Any,
+    motion_log: Path | None,
+    *,
+    with_gripper: bool = True,
+) -> tuple[Any, Any]:
+    """Claim the selected devices and release them when the caller exits."""
+    from robots.franka.native.drivers import ExistingRobotiq, NoRecoveryArm
+
+    gripper = (
+        ExistingRobotiq(config["gripper_port"], max_width=0.085)
+        if with_gripper
+        else None
+    )
+    arm = NoRecoveryArm(
+        config["robot_ip"],
+        execution_bounds=bounds,
+        collision_settings={
+            key: config[key]
+            for key in ("default_force_threshold", "default_torque_threshold")
+            if key in config
+        },
+        motion_log=motion_log,
+    )
+    for part in (gripper, arm):
+        if part is None:
+            continue
+        part.connect()
+        stack.callback(part.disconnect)
+    return arm, gripper
+
+
 def main() -> None:
     """Serve native FR3 devices over the environment RPC interface."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -145,7 +179,6 @@ def main() -> None:
     )
     bounds = joint_bounds(config)
     from robots.franka.native.cameras import NativeCameras
-    from robots.franka.native.drivers import ExistingRobotiq, NoRecoveryArm
 
     with ExitStack() as stack:
         args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -156,20 +189,9 @@ def main() -> None:
             if args.franka_record_femto
             else None,
         )
-        gripper = ExistingRobotiq(config["gripper_port"], max_width=0.085)
-        arm = NoRecoveryArm(
-            config["robot_ip"],
-            execution_bounds=bounds,
-            collision_settings={
-                key: config[key]
-                for key in ("default_force_threshold", "default_torque_threshold")
-                if key in config
-            },
-            motion_log=args.output_dir / "native_motion.jsonl",
+        arm, gripper = connect_devices(
+            stack, config, bounds, args.output_dir / "native_motion.jsonl"
         )
-        for part in (gripper, arm):
-            part.connect()
-            stack.callback(part.disconnect)
         backend = NativeBackend(arm, gripper, cameras, config, workspace)
         facade = NativeFacade(backend)
         try:

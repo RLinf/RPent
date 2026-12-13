@@ -126,6 +126,37 @@ Run from the RPent root on the GPU server. The first check reads both cameras th
 
 Once all checks show ``[OK]``, run the :doc:`corn demo <../real_world_demos/single_franka>` in this SSH session. After the task, press Ctrl+C on the robot host to stop the service and then exit SSH.
 
+Manual controls between tasks
+--------------------------------
+
+With ``--franka-native``, RPent releases the devices on exit. Run the following commands on the robot host after the task ends. If you used ``--env-endpoint``, stop the standalone hardware service first. Check that the arm is idle, keep the path and fingers clear, and support any load before opening the gripper. The commands use ``~/franka-native.yaml`` by default. Pass ``--robot-config`` to select another configuration. Cameras and inference services can stay off.
+
+With the arm in the desired starting pose, save its seven measured joint angles once. The default file is ``franka-native.home.json`` beside the configuration. The command refuses to overwrite an existing file.
+
+.. code-block:: bash
+
+   python -m robots.franka.native.manual save-home
+
+Choose one command to read gripper feedback, open the gripper or close it. After closing, ``gOBJ=2`` indicates object detection and ``gOBJ=3`` indicates that the fingers reached the requested position.
+
+.. code-block:: bash
+
+   python -m robots.franka.native.manual status
+   python -m robots.franka.native.manual open
+   python -m robots.franka.native.manual close
+
+Homing moves the joints and leaves the gripper unchanged. Review the current and target angles, check clearance along the entire path and type ``HOME`` to move. The command checks measured poses without planning around obstacles. To use an existing file, append ``--home-file ~/home.json``. The file must contain seven angles in ``q`` and set ``joint_unit`` to ``rad``. Check that legacy files belong to this arm.
+
+.. code-block:: bash
+
+   python -m robots.franka.native.manual home
+
+The repository includes the FR3 reference pose from our lab. Check the mounting, tool and motion path for your setup. Run this command from the repository root to use the reference pose without changing your saved pose.
+
+.. code-block:: bash
+
+   python -m robots.franka.native.manual home --home-file robots/franka/config/fr3_home.json
+
 .. _franka-lento-observer:
 
 Asynchronous observation and motion interruption

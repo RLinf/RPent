@@ -25,6 +25,7 @@ from scipy.spatial.transform import Rotation
 
 from robots.franka.native.backend import NativeBackend
 from robots.franka.native.cartesian import ObserverStop, run_native
+from robots.franka.native.manual import operate, read_home
 from robots.franka.native.server import NativeFacade
 from robots.franka.native.tool_frames import pen_calibration
 
@@ -582,3 +583,61 @@ def test_camera_check_reads_both_rpc_paths_without_reset(monkeypatch, capsys):
         check_cameras.check_frames(
             "planner", dict(frames, extra_view_depths=np.zeros((1, 512, 512)))
         )
+
+
+@pytest.mark.parametrize(
+    "action,obj,target", [("open", 3, 0), ("close", 2, 255), ("close", 3, 255)]
+)
+def test_manual_gripper(tmp_path, action, obj, target):
+    env = backend()
+    env.gripper.obj = obj
+    path = tmp_path / "home.json"
+    assert operate(env, "status", path)["fault"] == 0
+    assert not env.gripper.calls
+    assert operate(env, action, path)["position_echo"] == target
+    assert env.gripper.calls == [target]
+
+
+def test_manual_home(tmp_path, monkeypatch):
+    env = backend()
+    env.config["robot_ip"] = "test"
+    env.arm.execution_bounds = np.tile([-1, 1], (7, 1))
+    path = tmp_path / "home.json"
+    operate(env, "save-home", path)
+    with pytest.raises(FileExistsError):
+        operate(env, "save-home", path)
+    with pytest.raises(ValueError, match="another controller"):
+        read_home(path, "other", env.arm.execution_bounds)
+    robot = env.arm._robot
+    robot.state.q = np.ones(7) * 0.2
+    monkeypatch.setattr("builtins.input", lambda _: "no")
+    with pytest.raises(SystemExit, match="Cancelled"):
+        operate(env, "home", path)
+    monkeypatch.setattr("builtins.input", lambda _: "HOME")
+    api = env.arm._franky
+    api.ReferenceType = SimpleNamespace(Absolute="absolute")
+    api.RelativeDynamicsFactor = float
+    api.JointMotion = lambda target, reference, dynamics: target
+    robot.move = lambda target, asynchronous: setattr(robot.state, "q", target)
+    robot.join_motion = lambda timeout: True
+    assert operate(env, "home", path)["max_joint_error_rad"] == 0
+    assert not env.gripper.calls
+    robot.state.robot_mode = "move"
+    with pytest.raises(RuntimeError, match="not idle"):
+        operate(env, "home", path)
+    robot.state.robot_mode = "idle"
+    robot.state.O_T_EE.matrix[0, 3] = 2
+    with pytest.raises(ValueError, match="workspace"):
+        operate(env, "home", path)
+
+
+def test_manual_legacy_home(tmp_path):
+    path = tmp_path / "home.json"
+    bounds = np.tile([-1, 1], (7, 1))
+    for q in [[0] * 7, [0] * 6, [float("nan")] * 7, [2] * 7]:
+        path.write_text(json.dumps({"q": q, "joint_unit": "rad"}))
+        if q == [0] * 7:
+            assert read_home(path, "test", bounds).tolist() == q
+        else:
+            with pytest.raises(ValueError):
+                read_home(path, "test", bounds)
