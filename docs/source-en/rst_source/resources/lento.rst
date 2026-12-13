@@ -1,125 +1,231 @@
 Lento 1.0
 =========
 
-*An open-weight 27B embodied brain built on RPent and RUAInfer for low-latency closed-loop robot control.*
-
-**Resources:**
-
-* Paper (Coming Soon)
-* Code Navigation: `RLinf/RPent (dev/rpent-lento) <https://github.com/RLinf/RPent/tree/dev/rpent-lento>`_
-* Serving Engine: `RLinf/RUAInfer <https://github.com/RLinf/RUAInfer>`_
+**Resources:** `Project Page <https://lento-1.github.io/>`__ | Paper (Coming Soon) | `Code (RPent) <https://github.com/RLinf/RPent/tree/dev/rpent-lento>`__ | `Code (RUAInfer) <https://github.com/RLinf/RUAInfer>`__
 
 Overview
 --------
 
-Lento 1.0 is an open-weight 27B embodied brain built on **Qwen3.8-27B** for Robot-Use Agents (RUAs), unifying the **RPent** execution framework with the **RUAInfer** serving engine. While frontier reasoning models and unconstrained code generation achieve strong semantic planning, long chain-of-thought (CoT) decoding and cloud API round-trips produce multi-second inter-action delays (up to ``10.25 s`` for GPT-6 Astra in simulation and ``11.10 s`` on real robots), leaving closed-loop policies vulnerable during continuous dynamic perturbations.
+Generalist robotic manipulation across diverse embodiments, unseen scenes, and open-world instructions remains difficult for specialist Vision-Language-Action (VLA) models bound to fixed action spaces. Pairing frontier Vision-Language Models (VLMs) with unconstrained code generation and external tools expands semantic generalization, yet long chain-of-thought decoding and cloud API round-trips introduce multi-second latency that disrupts closed-loop control under dynamic disturbances.
 
-Lento 1.0 addresses this latency-capability trade-off through three core capabilities:
+Directly swapping in a compact open-weight VLM fails to resolve this tension: without an agent-robot interface tailored to physical control, compact models struggle to translate general visual-language priors into grounded 3D motion and verification. Interface analysis reveals an inverted-U trade-off in interface complexity, where overly sparse primitives overload synthesis and sprawling tool suites fragment learning. Performance peaks at a **Minimal-Complete Agent-Robot Interface (Min ARI)** organized around three core capabilities: semantic-spatial grounding, 3D relative motion, and closed-loop verification with self-correction.
 
-* **Minimal Agent-Robot Interface (ARI)**: Contracts unconstrained Python synthesis into a compact typed skill interface calibrated at the expressivity saturation point.
-* **Closed-loop trajectory SFT & direct CoT-free inference**: Trains on roughly ``6.6k`` (``6,584``) closed-loop trajectories across four simulation benchmarks using a frozen ViT and rank-8 LoRA (``r=8``, ``α=8`` on ``q/k/v/o_proj``) with ``enable_thinking=False``, matching frontier generalization while cutting per-turn decode overhead.
-* **Asynchronous inference and stateless observation**: Pairs **RUAInfer** (NVFP4 quantization, DFlash2 speculative decoding, MPS co-location, and prefix-aware KV caching) with an ``O(1)`` stateless observer for fast physical fault detection and recovery.
-
-Across general multimodal and reasoning benchmarks relative to Base Qwen, Lento 1.0 preserves general capabilities (`RealWorldQA`: ``82.75%`` vs. ``83.01%``; `ERQA`: ``63.75%`` vs. ``64.25%``; `MMMU-Pro`: ``74.10%`` vs. ``76.18%``; `IFBench`: ``69.33%`` vs. ``72.33%``; `AIME 2026`: ``93.96%`` vs. ``98.33%``; `LiveCodeBench v6`: ``84.35%`` vs. ``88.93%``) while reaching ``76.8%`` on LIBERO, ``76.2%`` on LIBERO-Pro, and ``0.88 s`` real-world end-to-end turn latency (excluding communication).
+Built on RPent, **Lento 1.0** aligns capability-focused trajectory training with Min ARI, lifting the average score of ``Base Qwen`` across 8 simulation benchmarks (10 splits) from **7.04%** to **52.44%**, closely approaching ``GPT-6 Astra`` (**54.40%**) and exceeding all prior open Robot Universal Agents (RUAs). Paired with the **RUAInfer** serving engine, Lento 1.0 emits direct code actions without test-time chain-of-thought, cutting real-world end-to-end per-action latency to **0.89 s** (over **10×** faster than ``GPT-6 Astra``) while preserving strong general reasoning (**93.96%** on ``AIME 2026``).
 
 .. figure:: ../../../_static/lento/overview.png
+   :alt: Overview of Lento 1.0 across general retention, simulation benchmarks, inference speed, and physical robot deployment
    :align: center
    :width: 100%
 
-   Lento 1.0 overview, comparing real-world end-to-end execution speed (``0.88 s`` excluding communication vs. ``2.57 s`` Qwen and ``11.10 s`` Astra), zero-shot generalization, and cross-platform deployment.
+   Overview of Lento 1.0 across open-world general capability retention, cross-embodiment simulation benchmarks, inference speed, and real-world deployment (Franka, ARX X5, and YAM).
 
 Framework
 ---------
 
-Minimal Agent-Robot Interface
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Minimal-Complete Agent-Robot Interface
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Systematic ARI contraction across LIBERO-Pro, RoboTwin, and RoboCasa (weighted ``0.45 / 0.275 / 0.275``) exhibits an **inverted-U law of ARIs**:
+Lento 1.0 replaces sprawling heuristic toolkits with **Min ARI**, a minimal and complete Python control interface spanning single-arm, bimanual, and mobile manipulation through three core capabilities:
 
-* GPT-6 Astra retains most of its unconstrained coding accuracy (``65.2%``) under **Minimal ARI** (``61.3%``) at the **expressivity saturation point**, whereas dropping spatial or verification primitives collapses accuracy (``41.2%`` with relative motion only; ``5.6%`` with single-turn open-loop control).
-* Under Minimal ARI, Base Qwen scores ``2.3%``, demonstrating that closed-loop supervision is required to activate the compact skill vocabulary.
-* Semantic queries paired with MolmoPoint grounding outperform direct pixel coordinates ``<u, v>`` by ``+12.4 pp`` on LIBERO-Pro (``76.2%`` vs. ``63.8%``), and closed-loop interaction supervision outperforms offline compiled cells (``76.8%`` LIBERO / ``76.2%`` LIBERO-Pro vs. ``30.0%`` / ``21.3%``).
+- **Semantic-Spatial Grounding**: ``ground`` resolves target coordinates and bounding boxes on demand, while spatial memory retains reference frames across sequential interactions.
+- **3D Relative Motion**: ``move_pose``, ``move_delta``, ``set_gripper``, and ``finish`` parameterize target-relative and step-wise end-effector motion, extending cleanly to dual-arm primitives (``arm``, ``parallel``) and mobile base/torso control (``navigate_to``, ``move_base``, ``move_torso``).
+- **Closed-Loop Verification and Self-Correction**: Rather than committing an entire trajectory open-loop, the policy inspects intermediate observations, detects stalled progress or misalignment, and updates subsequent code actions.
+
+On the training side, capability-aligned trajectories combine MolmoPoint spatial queries, canonicalized relative motion targets, and closed-loop recovery traces. LoRA fine-tuning with a frozen vision encoder teaches the policy to emit direct code actions without chain-of-thought overhead.
 
 .. figure:: ../../../_static/lento/minimal_ari.png
+   :alt: Minimal-Complete Agent-Robot Interface primitives and capability alignment
    :align: center
    :width: 100%
 
-   Minimal ARI formulation and closed-loop trajectory SFT pipeline across ``6,584`` training episodes (`LIBERO-130`: ``1,649``; `RoboTwin`: ``2,296``; `RoboCasa Seen`: ``1,870``; `RoboPainter Seen`: ``769``).
+   Minimal-Complete Agent-Robot Interface (Min ARI) uniting semantic-spatial grounding, 3D relative motion, and closed-loop verification across single-arm, bimanual, and mobile embodiments.
 
-Asynchronous Serving and Stateless Control
+Real-Time Serving and Cloud-Edge Execution
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-To eliminate inference stalls under real-world dynamics, Lento 1.0 integrates **RUAInfer** with an ``O(1)`` stateless runtime:
+To sustain low latency during physical interaction, Lento 1.0 pairs with **RUAInfer** across two coordinated layers:
 
-* **Prefix-stable KV caching & co-location**: Stabilized prompt layouts raise cloud policy KV cache hit rates up to ``70%`` (exceeding ``61%`` across ``48``-turn physical disturbance episodes). On ``1×B300`` (`175.2 GiB` VRAM), MPS co-location executes policy inference and MolmoPoint grounding at ``259.5 ms`` cold-frame p50 turn latency (``451.1 ms`` full LIBERO-Pro turn p50, and ``399.1 ms`` on ``8×H100``).
-* **Cloud-edge execution overlap**: Overlapped robot execution and visual verification cut post-motion waiting from ``1.38 s`` down to ``97 ms`` (``14.2×`` speedup) at ``0.41–0.50 MB/step`` visual stream bandwidth.
-* **Stateless O(1) observer**: Independent state inspection runs in ``172.4 ms`` on ``1×B300`` (``416.8 ms`` on ``8×H100`` for Franka), triggering physical fault-to-replan recovery within ``1–2 s`` MTTR.
+- **Cloud Acceleration**: Reuses KV-cache prefixes through a shared observation buffer with replaceable live tails, runs a weight-sharing Observer for history-free pairwise state contrast and mid-motion stops, and pools grounding tools alongside asynchronous model inference.
+- **Cloud-Edge Overlap**: Replaces conservative post-motion waiting with pre-settling overlap so observation capture, visual grounding, and next-action inference begin before physical robot motion fully settles.
 
 .. figure:: ../../../_static/lento/async_serving.png
+   :alt: RUAInfer two-layer serving and cloud-edge pre-settling overlap architecture
    :align: center
    :width: 100%
 
-   RUAInfer asynchronous serving architecture, prefix KV cache reuse, and ``O(1)`` stateless physical observation loop.
+   RUAInfer two-layer architecture combining cloud KV-cache reuse and weight-sharing verification with cloud-edge pre-settling overlap.
 
 Results
 -------
 
-On strict 8-cell zero-shot LIBERO and LIBERO-Pro evaluation, Lento 1.0 narrows the gap to cloud frontier agents without test-time CoT generation (`PEAR-27B` consumes ``3.2k`` CoT tokens per step) while preserving ``99.2%`` accuracy retention (``-0.6 pp``) under out-of-distribution perturbations.
+Table 1 reports overall simulation performance across 8 benchmarks (10 splits, 3 evaluation seeds), covering both seen training embodiments and zero-shot unseen embodiments.
 
-.. list-table::
+.. list-table:: Overall performance across 8 simulation benchmarks (10 splits, 3 evaluation seeds)
    :header-rows: 1
-   :widths: 24 34 42
 
-   * - Model
-     - LIBERO / LIBERO-Pro
-     - Characteristics
-   * - OpenRUA (Claude Opus 5)
-     - ``-- / 87.0%``
-     - Closed frontier agent baseline
-   * - GPT-6 Astra
-     - ``80.0% / 84.0%``
-     - Cloud API (``10.25 s`` sim inter-action latency)
-   * - **Lento 1.0 (27B, CoT-free)**
-     - **76.8% / 76.2%**
-     - ``99.2%`` retention (``-0.6 pp``); ``0.57 s`` sim latency (``1×B300``)
-   * - PEAR-27B
-     - ``74.4% / 57.5%``
-     - ``62.1%`` 4-pert avg; ``3.2k`` CoT tokens, ``3.26 s`` sim latency
-   * - CaPtain-4B (SFT+RL)
-     - ``73.8% / 68.6%``
-     - Compact RL-tuned RUA baseline
-   * - FlashRobo-27B
-     - ``-- / 63.6%``
-     - 27B LIBERO-Pro baseline
-   * - π0.5
-     - ``96.9% / 10.8%``
-     - End-to-end VLA baseline
+   * - Benchmark
+     - Embodiment / Metric
+     - Prior Open RUAs (Best)
+     - Base Qwen
+     - GPT-6 Astra
+     - Lento 1.0
+   * - LIBERO
+     - Single-arm tabletop (SR %)
+     - 74.4 (PEAR)
+     - 5.38
+     - 80.00
+     - **84.87**
+   * - RoboTwin
+     - Bimanual tabletop (SR %)
+     - 22.6 (CaPtain)
+     - 1.33
+     - 54.00
+     - **64.00**
+   * - RoboCasa-Seen
+     - Wheeled mobile kitchen (SR %)
+     - /
+     - 0.00
+     - **55.88**
+     - 39.21
+   * - RoboPainter-Seen
+     - 3D brush trajectory (Mean IoU)
+     - /
+     - 0.00
+     - 25.25
+     - **39.50**
+   * - LIBERO-Pro
+     - Single-arm perturbed (SR %)
+     - 68.6 (CaPtain)
+     - 6.41
+     - **84.00**
+     - 76.67
+   * - RoboCasa-Unseen
+     - Wheeled mobile OOD (SR %)
+     - /
+     - 0.00
+     - 4.17
+     - **8.33**
+   * - RoboPainter-Unseen
+     - 3D brush, Caoshu & oil (Mean IoU)
+     - /
+     - 0.00
+     - 20.94
+     - **31.82**
+   * - VLABench
+     - 4-camera single-arm (SR %)
+     - --
+     - 14.00
+     - **79.80**
+     - 65.50
+   * - RoboLab
+     - DROID single-arm (SR %)
+     - 39.3 (RoMA)
+     - 10.56
+     - **63.89**
+     - 55.50
+   * - RoboColiseum
+     - Bimanual humanoid (Score)
+     - /
+     - 32.75
+     - **76.10**
+     - 59.00
+   * - **Seen Average**
+     - **4 in-distribution splits (Unified %)**
+     - **/**
+     - **1.68**
+     - **53.78**
+     - **56.90**
+   * - **Unseen Average**
+     - **6 zero-shot OOD splits (Unified %)**
+     - **/**
+     - **10.62**
+     - **54.82**
+     - **49.47**
+   * - **Average**
+     - **All 10 evaluation splits (Unified %)**
+     - **/**
+     - **7.04**
+     - **54.40**
+     - **52.44**
 
-On **LIBERO-Dynamic** (`0.03 m/s` moving targets, L1, 3 seeds × 40 = ``120`` episodes on ``1×B300`` with NVFP4 and DFlash2), **Lento-Async** reaches ``49.17%`` (``59/120``, ``±5.77 pp``, ``194.9 s`` mean wall time, ``42.5 s`` simulation latency) compared to **PEAR-Native** at ``36.67%`` (``44/120``, ``±9.46 pp``, ``468.8 s`` mean wall time, ``205.2 s`` simulation latency)—a ``+12.50 pp`` improvement and ``2.41×`` faster episode completion.
+.. note::
 
-Across hardware platforms, **Lento + RUAInfer** accelerates VLM policy decode from ``4.16 s`` to ``0.093 s`` (``44.7×``) on ``1×B300`` (vs. ``3.02 s`` for `PEAR-27B`), ``4.90 s`` to ``0.31 s`` (``15.9×``) on ``8×H100``, and ``5.71 s`` to ``0.55 s`` (``10.4×``) on ``8×A800``. End-to-end simulated inter-action latency drops from ``5.81 s`` to ``0.57 s`` (``10.3×``) on ``1×B300``, ``6.26 s`` to ``0.93 s`` (``6.7×``) on ``8×H100``, and ``7.75 s`` to ``1.92 s`` (``4.0×``) on ``8×A800`` (vs. ``3.26 s`` for `PEAR-27B` and ``10.25 s`` for `GPT-6 Astra Cloud API`).
+   ``Prior Open RUAs (Best)`` takes the pointwise best published score across PEAR, CaPtain, RoMA, MotorMind, and Guava. ``/`` marks unsupported embodiments or inapplicable full-suite averages; ``--`` marks unreported evaluations.
+
+Lento 1.0 lifts ``Base Qwen`` from **7.04%** to **52.44%** across all 10 evaluation splits, leads all models on the seen average (**56.90%** vs. **53.78%** for ``GPT-6 Astra``), and outperforms prior open RUA systems on every applicable benchmark (**84.87%** on ``LIBERO``, **64.00%** on ``RoboTwin``, **76.67%** on ``LIBERO-Pro``, and **55.50%** on ``RoboLab``). On zero-shot unseen embodiments including ``VLABench``, ``RoboLab``, and ``RoboColiseum``, it also sustains cross-embodiment generalization without platform-specific fine-tuning.
+
+Served with RUAInfer, Lento 1.0 reaches **0.57 s** median simulation inter-action latency on ``1×B300`` (**18.1×** faster than ``GPT-6 Astra`` at **10.25 s** and **5.7×** faster than ``PEAR-27B`` at **3.26 s**) and **0.93 s** on ``8×H100``. On ``LIBERO-Dynamic``, low-latency closed-loop execution raises overall success rate to **49.2%**, exceeding both ``GPT-6 Astra`` (**41.3%**) and ``PEAR-27B`` (**36.7%**), while retaining general reasoning performance (**93.96%** on ``AIME 2026``).
 
 .. figure:: ../../../_static/lento/latency_speedup.png
+   :alt: RUAInfer inference latency speedup and dynamic manipulation performance
    :align: center
    :width: 100%
 
-   VLM policy decode latency and end-to-end simulated inter-action latency speedups for Lento + RUAInfer across ``1×B300``, ``8×H100``, and ``8×A800``.
+   Inference latency across RUAInfer deployments and baselines alongside dynamic closed-loop responsiveness.
 
 Real-World Deployment
 ---------------------
 
-Lento 1.0 operates across three physical robot platforms: **single-arm Franka**, **bimanual ARX X5**, and **bimanual YAM ABC Box**.
+On a physical single-arm Franka setup, Lento 1.0 is evaluated across four manipulation suites (10 episodes per suite) against ``Base Qwen`` and ``GPT-6 Astra``.
 
-On physical deployments, CoT-free Minimal ARI prediction paired with RUAInfer reaches ``0.88 s`` real-world end-to-end per-turn inference latency (excluding communication), compared to ``2.57 s`` for Base Qwen and ``11.10 s`` for GPT-6 Astra. Under physical perturbations across multi-step episodes (up to ``48`` turns), the ``O(1)`` stateless observer verifies contact and task states in ``416.8 ms`` on ``8×H100`` (``172.4 ms`` on ``1×B300``) and triggers replanning with ``1–2 s`` fault-to-replan MTTR while preserving over ``61%`` KV cache hit rates.
+.. list-table:: Real-world evaluation on single-arm Franka across four suites (10 episodes per suite)
+   :header-rows: 1
+
+   * - Model
+     - Multi-Object
+     - Lighting Perturb.
+     - Tablecloth Perturb.
+     - Instruction Follow.
+     - Average (%)
+     - E2E Lat. (s)
+     - Episode Time (s)
+   * - Base Qwen
+     - 7/10
+     - 2/10
+     - 2/10
+     - 1/10
+     - 30.0
+     - 2.53
+     - 83.4
+   * - **Lento 1.0**
+     - **10/10**
+     - 7/10
+     - 8/10
+     - 8/10
+     - 82.5
+     - **0.89**
+     - **70.8**
+   * - GPT-6 Astra
+     - **10/10**
+     - **10/10**
+     - **10/10**
+     - **9/10**
+     - **97.5**
+     - 11.10
+     - 165.9
+
+Lento 1.0 achieves **82.5%** average success on single-arm Franka tasks—solving all multi-object trials (**10/10**) and holding steady under lighting perturbations (**7/10**), tablecloth changes (**8/10**), and instruction-following prompts (**8/10**)—far above ``Base Qwen`` (**30.0%**). Pre-settling cloud-edge overlap in RUAInfer reduces post-motion wait from **1,380 ms** to **97 ms**, delivering **0.89 s** steady-state end-to-end latency (**12.5×** faster than ``GPT-6 Astra``) and **70.8 s** average episode duration (**2.3×** faster than ``GPT-6 Astra``).
+
+Lento 1.0 also transfers zero-shot to heterogeneous real-world platforms including **ARX X5** and **YAM** dual-arm robots, maintaining closed-loop grasp recovery and open-world commonsense grounding without robot-specific tuning.
+
+.. figure:: ../../../_static/lento/real_zero_shot.jpg
+   :alt: Zero-shot Franka rollouts under multi-object clutter, lighting changes, textured tablecloths, and human disturbances
+   :align: center
+   :width: 100%
+
+   Zero-shot Franka rollouts across cluttered multi-object pick-and-place, lighting perturbation, textured-background generalization, and human disturbance recovery.
+
+.. figure:: ../../../_static/lento/real_world_knowledge.jpg
+   :alt: Open-world reasoning and cross-embodiment physical tasks across Franka, ARX X5, and YAM
+   :align: center
+   :width: 100%
+
+   Open-world reasoning, gesture-conditioned manipulation, and cross-embodiment physical deployment across Franka, ARX X5, and YAM.
 
 Quick Start
 -----------
 
-Explore the Lento 1.0 code and robot integrations on the `RLinf/RPent (dev/rpent-lento) <https://github.com/RLinf/RPent/tree/dev/rpent-lento>`_ branch and the `RLinf/RUAInfer <https://github.com/RLinf/RUAInfer>`_ repository:
-
-* **Code Policy & Minimal ARI**: `rpent/code_policy <https://github.com/RLinf/RPent/tree/dev/rpent-lento/rpent/code_policy>`_
-* **Stateless Observer & Recovery**: `rpent/stateless <https://github.com/RLinf/RPent/tree/dev/rpent-lento/rpent/stateless>`_
-* **Inference Integration**: `rpent/inference <https://github.com/RLinf/RPent/tree/dev/rpent-lento/rpent/inference>`_
-* **LIBERO Evaluation**: `robots/libero/lento <https://github.com/RLinf/RPent/tree/dev/rpent-lento/robots/libero/lento>`_
-* **Physical Robot Platforms**: `robots/franka <https://github.com/RLinf/RPent/tree/dev/rpent-lento/robots/franka>`_, `robots/arx5 <https://github.com/RLinf/RPent/tree/dev/rpent-lento/robots/arx5>`_ (`ARX5 Deployment Guide <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-en/rst_source/real_world_robots/arx5.rst>`_), and `robots/yam <https://github.com/RLinf/RPent/tree/dev/rpent-lento/robots/yam>`_
-* **RUAInfer Serving Engine**: `RLinf/RUAInfer <https://github.com/RLinf/RUAInfer>`_
+- **RPent Code Branch**: `RLinf/RPent (dev/rpent-lento) <https://github.com/RLinf/RPent/tree/dev/rpent-lento>`__
+- **Core Runtime Modules**: `code_policy <https://github.com/RLinf/RPent/tree/dev/rpent-lento/rpent/code_policy>`__ | `stateless <https://github.com/RLinf/RPent/tree/dev/rpent-lento/rpent/stateless>`__ | `inference <https://github.com/RLinf/RPent/tree/dev/rpent-lento/rpent/inference>`__
+- **Simulation and Robot Runners**: `LIBERO Lento <https://github.com/RLinf/RPent/tree/dev/rpent-lento/robots/libero/lento>`__ | `Franka <https://github.com/RLinf/RPent/tree/dev/rpent-lento/robots/franka>`__ | `ARX X5 <https://github.com/RLinf/RPent/tree/dev/rpent-lento/robots/arx5>`__ (`ARX X5 Docs <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-en/rst_source/real_world_robots/arx5.rst>`__) | `YAM <https://github.com/RLinf/RPent/tree/dev/rpent-lento/robots/yam>`__
+- **Serving Engine**: `RUAInfer <https://github.com/RLinf/RUAInfer>`__
