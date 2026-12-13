@@ -1916,9 +1916,9 @@ class ApiStatelessBackend:
         ctk = None
         if (
             self.model_overrides is not None
-            and isinstance(self.model_overrides.extra_body, Mapping)
+            and isinstance(self.model_overrides.extra_body, dict)
             and isinstance(
-                self.model_overrides.extra_body.get("chat_template_kwargs"), Mapping
+                self.model_overrides.extra_body.get("chat_template_kwargs"), dict
             )
         ):
             ctk = dict(self.model_overrides.extra_body["chat_template_kwargs"])
