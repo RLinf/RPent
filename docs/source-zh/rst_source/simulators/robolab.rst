@@ -11,11 +11,11 @@ RoboLab
 
    .. grid-item-card:: 动作模型
 
-      DROID 关节位置控制的 Pi0.5，或不使用模型直接执行原生动作。
+      DROID 关节位置控制的 Pi0.5、不使用模型直接执行原生动作，或在 Lento 模式下不使用动作模型（用 Python 原语控制，Molmo 负责定位）。
 
    .. grid-item-card:: 规划器
 
-      ``api``、``claude_code``、``codex``、``gemini_cli``、``opencode``。
+      ``api``、``claude_code``、``codex``、``gemini_cli``、``opencode``，以及 Lento 使用的 ``stateless``。
 
    .. grid-item-card:: 任务
 
@@ -61,6 +61,8 @@ RoboLab
 --------------
 
 在 Linux 主机上准备两个 Python 3.11 环境。RPent 和 Pi0.5 使用策略环境，Isaac Sim 5.0 和 Isaac Lab 2.2.0 使用仿真环境。两边依赖的 PyTorch 版本不同。
+
+仿真环境需要安装 RLinf ``main`` 和 Ray。RPent 随仿真服务启动本地 Ray 实例，退出时一并关闭。
 
 安装 RPent 和策略
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -144,6 +146,43 @@ RoboLab
 
 查看最后一次 ``view_env_state``：只有 RoboLab 报告成功时，``state.success`` 才为 ``true``。原生任务尚未结束时，该值为 ``null``；达到步数上限不代表成功。
 
+用 Lento 运行任务
+-----------------
+
+选择 ``--code-api lento`` 后，``stateless`` 规划器用 Python 控制机械臂，无需 Pi0.5 权重，也不读取任务记忆。可跳过权重下载。
+
+Lento 在沙箱中执行 Python 代码，需先按 :ref:`pyrua-sandbox` 安装 ``nono``。推理服务按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署。
+
+Molmo 的依赖与策略环境中的 OpenPI 冲突。请像 RUAInfer 那样，把 Molmo 和 FastPerception 各自部署在独立的环境中。以下示例假设本机 18080 端口的 RUAInfer 已接入 Lento 规划器、观察器、Molmo 定位服务和 FastPerception 分割服务。
+
+.. code-block:: bash
+
+   source .venv-robolab-policy/bin/activate
+   rpent --robot robolab --task BananaInBowlTask --seed 0 \
+     --sim-python "$SIM_PYTHON" --env-cuda-device 0 \
+     --planner stateless --stateless-backend api --policy-mode code \
+     --code-api lento --no-am --max-episode-steps 6000 --max-cells 60 \
+     --ruainfer-url http://127.0.0.1:18080 --map --async-observer \
+     --output-dir ./logs/robolab-lento
+
+常用的调整选项：
+
+- **语义地图**：把 ``--map`` 换成 ``--no-map`` 可关闭语义地图，此时不需要 FastPerception。
+- **观察器**：把 ``--async-observer`` 换成 ``--no-async-observer``，继续使用 RUAInfer，但不启用异步观察器。
+- **直连服务（不用 RUAInfer）**：去掉 ``--ruainfer-url`` 和 ``--async-observer``，改用 ``--planner-url``、``--planner-model`` 和 ``--grounder-url``；开启 ``--map`` 时再加 ``--segmenter-url``。
+- **预算**：Lento 模式下 ``--max-episode-steps`` 默认为 ``6000``；``--max-cells`` 限制每局的 Python cell 数（默认 ``120``，上面示例设为 ``60``）。
+- **复用仿真服务**：``--env-endpoint <url>`` 只能指向以 ``--lento-extensions`` 启动的 RoboLab 服务，且任务、种子和步数上限都要一致。
+
+外部肩部相机（``agentview``）和腕部相机（``wrist``）都提供 512 × 288 的 RGB-D 图像。Lento 提供以下原语：
+
+- ``ground`` 测量可见表面上的点。
+- ``move_pose`` 先用 Molmo 按文字描述定位表面，再把抓取点移到该点，可附加世界坐标偏移。同时给出绝对姿态四元数可指定朝向；只给四元数则原地转动。
+- ``move_delta`` 在世界坐标系中相对移动抓取点。
+- ``set_gripper`` 控制夹爪开合，并返回以弧度表示的夹爪实测角度。
+- ``finish`` 结束运行。只有 RoboLab 确认任务成功后，RPent 才接受 ``finish(status="success")``。
+
+查看 ``logs/robolab-lento/result.json`` 时，先检查 ``environment_result_available``。运行中断或动作执行状态不明时，``success`` 为 ``null``。结果可用时，``native_task_success`` 保留原生判定，尚无结论时为 ``null``，只有原生判定为 ``true`` 才算成功。停止原因见 ``stop_info``。
+
 任务记忆
 --------
 
@@ -157,3 +196,5 @@ RoboLab
 遇到 Vulkan 初始化错误或缺少 ``libGLU.so.1`` 时，检查 NVIDIA 驱动及图形运行库。在调度器或容器中，先省略示例中的 ``--cuda-device 0``，让服务继承分配的 GPU。若设备编号无效或渲染到了其他卡，请核对 Isaac 日志中的设备与容器可见的设备。
 
 下载 wheel 超时时，可使用相同的 ``--venv`` 路径和缓存重新运行 RLinf 安装器。依赖冲突应分别查看两个环境的 ``uv pip check`` 输出。进程正常退出本身不能证明原生任务成功。
+
+Lento 启动时若提示原生步数上限与 ``--max-episode-steps`` 不符，说明仿真环境中的 RLinf 版本与当前 RPent 不匹配。请按上文“首次安装仿真环境”从 RLinf ``main`` 重新安装仿真环境；仍不一致时，在 issue 中附上两边的版本号。
