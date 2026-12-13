@@ -40,7 +40,7 @@ from components.sim.vlabench.contracts import (
     VLABENCH_NATIVE_CAMERAS,
     env_identity,
 )
-from components.tools.lento.gripper_symmetry import (
+from components.sim.gripper_symmetry import (
     FRANKA_WRIST_JOINT_INDEX,
     FRANKA_WRIST_LIMITS_RAD,
     canonicalize_parallel_jaw_goal,
