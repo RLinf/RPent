@@ -238,6 +238,5 @@ Quick Start
 -----------
 
 - **RPent Code Branch**: `RLinf/RPent (dev/rpent-lento) <https://github.com/RLinf/RPent/tree/dev/rpent-lento>`__
-- **Core Runtime Modules**: `code_policy <https://github.com/RLinf/RPent/tree/dev/rpent-lento/rpent/code_policy>`__ | `stateless <https://github.com/RLinf/RPent/tree/dev/rpent-lento/rpent/stateless>`__ | `inference <https://github.com/RLinf/RPent/tree/dev/rpent-lento/rpent/inference>`__
-- **Simulation and Robot Runners**: `LIBERO Lento <https://github.com/RLinf/RPent/tree/dev/rpent-lento/robots/libero/lento>`__ | `Franka <https://github.com/RLinf/RPent/tree/dev/rpent-lento/robots/franka>`__ | `ARX X5 <https://github.com/RLinf/RPent/tree/dev/rpent-lento/robots/arx5>`__ (`ARX X5 Docs <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-en/rst_source/real_world_robots/arx5.rst>`__) | `YAM <https://github.com/RLinf/RPent/tree/dev/rpent-lento/robots/yam>`__
+- **Real-World Robots**: `Single-Arm Franka <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-en/rst_source/real_world_robots/franka.rst>`__ | `Dual-Arm Franka <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-en/rst_source/real_world_robots/dual_franka.rst>`__ | `YAM <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-en/rst_source/real_world_robots/yam.rst>`__ | `ARX5 <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-en/rst_source/real_world_robots/arx5.rst>`__
 - **Serving Engine**: `RUAInfer <https://github.com/RLinf/RUAInfer>`__
