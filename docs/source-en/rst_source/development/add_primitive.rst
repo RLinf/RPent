@@ -76,6 +76,17 @@ All online planners use the registered declarations. If your robot uses
 ``move_to`` or RGB-D perception, see :ref:`reuse-shared-primitives` below
 before writing custom implementations.
 
+Use ``@tool(background=True)`` for simulation actions that can run while the
+planner reasons over existing observations. In Dashboard API or Codex runs with
+``--async-tools``, the planner can submit a background action and prepare a
+follow-up for success while it runs. The executor checks the action's feedback
+against the success condition. If the condition fails or the feedback is
+inconclusive, the planner receives the result and observation for review. If the next decision already
+requires a fresh observation, the planner calls the ordinary action tool to
+receive both in its response. Use ``wait_for_action`` to collect a background
+action that was already started without a usable plan. Both paths use the
+Toolkit's scheduling, cancellation, and observation capture.
+
 .. _add-primitive-model-based:
 
 Model-backed Tools

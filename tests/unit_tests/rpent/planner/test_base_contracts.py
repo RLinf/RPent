@@ -326,6 +326,25 @@ def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
             )
 
 
+def test_async_tools_requires_default_context_strategy(tmp_path) -> None:
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import build_planner
+
+    with pytest.raises(
+        ValueError, match="--async-tools requires --context-strategy default"
+    ):
+        build_planner(
+            "api",
+            output_dir=tmp_path,
+            recipe_tag="tag",
+            robot_name="demo",
+            model="openai:gpt-5.4",
+            dashboard_events=NullDashboardEventSink(),
+            context_strategy="reconstructed_history",
+            async_tools=True,
+        )
+
+
 def test_planner_cancellation_run_pre_cancelled_leaves_no_stray_task_cancel() -> None:
     """Pre-cancelled PlannerCancellation._run raises synchronously without scheduling a stray task.cancel()."""
     import asyncio

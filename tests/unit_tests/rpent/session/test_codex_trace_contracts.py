@@ -18,6 +18,7 @@ import base64
 import json
 
 import pytest
+import zstandard
 
 from rpent.session import EnvState, Payload
 from rpent.session.codex_capture import import_codex_trace
@@ -37,6 +38,126 @@ def state(tmp_path):
 @pytest.fixture
 def native_trace(tmp_path):
     return make_trace(tmp_path / "native" / "bundle")
+
+
+def make_schema3_trace(root):
+    payload_dir = root / "payloads"
+    payload_dir.mkdir(parents=True)
+    (root / "manifest.json").write_text(
+        json.dumps({"schema_version": 3, "payloads_dir": "payloads"}),
+        encoding="utf-8",
+    )
+    payloads = {
+        "raw_payload:1": [
+            '{"input":[{"type":"input_image","image_url":',
+            "}]}",
+        ],
+        "raw_payload:3": "data:image/png;base64,AA==",
+        "raw_payload:2": {
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "call_id": "call-1",
+                    "name": "move",
+                    "arguments": "{}",
+                }
+            ]
+        },
+    }
+    records = []
+    for payload_id, data in payloads.items():
+        content = json.dumps(data).encode()
+        body = payload_id.encode() + content
+        records.append(b"\r\x00" + len(content).to_bytes(8, "little") + body)
+    (payload_dir / "000001.zst").write_bytes(
+        zstandard.ZstdCompressor().compress(b"".join(records))
+    )
+
+    def ref(payload_id, kind):
+        return {
+            "raw_payload_id": payload_id,
+            "kind": {"type": kind},
+            "shard": 1,
+        }
+
+    rows = [
+        {
+            "type": "inference_started",
+            "inference_call_id": "inference-1",
+            "thread_id": "thread-1",
+            "codex_turn_id": "turn-1",
+            "request_payload": {
+                **ref("raw_payload:1", "inference_request"),
+                "parts": [ref("raw_payload:3", "content_value")],
+            },
+        },
+        {
+            "type": "inference_completed",
+            "inference_call_id": "inference-1",
+            "response_id": "response-1",
+            "response_payload": ref("raw_payload:2", "inference_response"),
+        },
+        {
+            "type": "tool_call_started",
+            "tool_call_id": "native-call-1",
+            "model_visible_call_id": "call-1",
+            "requester": {"type": "model"},
+            "kind": {"type": "other", "name": "move"},
+            "summary": {"type": "generic", "label": "move"},
+        },
+        {
+            "type": "mcp_tool_call_correlation_assigned",
+            "tool_call_id": "native-call-1",
+            "mcp_call_id": "bridge-1",
+        },
+        {
+            "type": "tool_call_ended",
+            "tool_call_id": "native-call-1",
+            "status": "completed",
+        },
+    ]
+    with (root / "trace.jsonl").open("w", encoding="utf-8") as file:
+        for seq, payload in enumerate(rows, 1):
+            file.write(
+                json.dumps(
+                    {
+                        "schema_version": 3,
+                        "seq": seq,
+                        "wall_time_unix_ms": 1000 * seq,
+                        "rollout_id": "rollout-1",
+                        "thread_id": "thread-1",
+                        "codex_turn_id": "turn-1",
+                        "payload": payload,
+                    }
+                )
+                + "\n"
+            )
+    return root
+
+
+def test_import_schema3_decompresses_payloads_and_links_mcp_calls(state, tmp_path):
+    root = make_schema3_trace(tmp_path / "schema3" / "bundle")
+    tool_id = state.register_tool_call(
+        planner_id=None,
+        origin="unknown",
+        name="move",
+        arguments=Payload("mcp.tool_args", {}),
+        source_ids={"codex_bridge_mcp_call_id": "bridge-1"},
+    )
+
+    stats = import_codex_trace(state, root)
+
+    assert stats["errors"] == []
+    assert stats["linked_tool_calls"] == 1
+    (planner,) = state.planner_records()
+    assert planner.request.data == {
+        "input": [{"type": "input_image", "image_url": "data:image/png;base64,AA=="}]
+    }
+    assert planner.request.format_version == "3"
+    assert planner.response.data["output_items"][0]["call_id"] == "call-1"
+    call = state.get_tool_call(tool_id)
+    assert call.planner_id == planner.planner_id
+    assert call.origin == "model"
 
 
 @pytest.mark.parametrize("schema_version", [1, 3])

@@ -88,6 +88,7 @@ def _strip_mcp_prefix(name: str) -> str:
 def build_mcp_server(
     toolkit: Toolkit,
     on_tool_result: Callable[[str, dict[str, Any], ToolResult], None] | None = None,
+    conditional_session: Any | None = None,
 ) -> Server:
     """Expose native declarations through MCP, with Toolkit owning validation.
 
@@ -108,6 +109,11 @@ def build_mcp_server(
                     inputSchema=substitute(declaration.input_schema),
                 )
             )
+        if conditional_session is not None:
+            tools.extend(
+                types.Tool(name=name, description=description, inputSchema=schema)
+                for name, description, schema in conditional_session.list_tools()
+            )
         return tools
 
     @mcp_app.call_tool(validate_input=False)
@@ -120,7 +126,10 @@ def build_mcp_server(
             tr = ToolResult(data={"error": "The agent session has already finished."})
             result = types.CallToolResult(**mcp_result(tr))
         elif state is None or state.get_task() is None:
-            tr = await execute_tool(toolkit, lookup, arguments)
+            if conditional_session is None:
+                tr = await execute_tool(toolkit, lookup, arguments)
+            else:
+                tr = await _execute_conditional(conditional_session, lookup, arguments)
             result = types.CallToolResult(**mcp_result(tr))
         else:
             meta = mcp_app.request_context.meta
@@ -146,9 +155,21 @@ def build_mcp_server(
                 },
             )
             capture = ToolCallCapture(state, tool_id)
+            is_control = (
+                conditional_session is not None
+                and conditional_session.is_control(lookup)
+            )
             with capture.bind():
+                if is_control:
+                    capture.start()
                 try:
-                    tr = await execute_tool(toolkit, lookup, arguments)
+                    tr = (
+                        await _execute_conditional(
+                            conditional_session, lookup, arguments
+                        )
+                        if conditional_session is not None
+                        else await execute_tool(toolkit, lookup, arguments)
+                    )
                     result = types.CallToolResult(**mcp_result(tr))
                 except BaseException as exc:
                     if not capture.finished and not capture.deferred:
@@ -170,7 +191,14 @@ def build_mcp_server(
                     )
                     raise
                 if not capture.finished and not capture.deferred:
-                    capture.finish("failed", str(tr.data.get("error", "")))
+                    if is_control:
+                        capture.result(Payload("mcp.conditional_result", tr.to_dict()))
+                        capture.finish(
+                            "failed" if tr.is_error else "completed",
+                            str(tr.data.get("error", "")),
+                        )
+                    else:
+                        capture.finish("failed", str(tr.data.get("error", "")))
                 state.update_tool_call(
                     tool_id,
                     feedback=Payload(
@@ -196,13 +224,31 @@ def build_mcp_server(
     return mcp_app
 
 
+async def _execute_conditional(
+    conditional_session: Any, name: str, arguments: dict[str, Any]
+) -> ToolResult:
+    """Run a conditional-session call and drain it if MCP cancels its request."""
+    task = asyncio.create_task(
+        asyncio.to_thread(conditional_session.execute_tool, name, arguments)
+    )
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            await asyncio.to_thread(conditional_session.cancel_active_and_wait)
+        finally:
+            await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
 def _build_asgi_app(
     toolkit: Toolkit,
     on_tool_result: Callable[[str, dict[str, Any], ToolResult], None] | None = None,
+    conditional_session: Any | None = None,
 ) -> Any:
     """Build a raw ASGI3 app wrapping an MCP ``Server`` + streamable HTTP."""
     session_manager = StreamableHTTPSessionManager(
-        app=build_mcp_server(toolkit, on_tool_result),
+        app=build_mcp_server(toolkit, on_tool_result, conditional_session),
         stateless=True,
         json_response=True,
     )
@@ -281,9 +327,11 @@ class HttpMcpServer:
         port: int = 0,
         path: str = "/mcp",
         on_tool_result: Callable[[str, dict[str, Any], ToolResult], None] | None = None,
+        conditional_session: Any | None = None,
     ) -> None:
         self._toolkit = toolkit
         self._on_tool_result = on_tool_result
+        self._conditional_session = conditional_session
         self._host = host
         self._port = port or _pick_free_port(host)
         self._path = path if path.startswith("/") else f"/{path}"
@@ -299,7 +347,9 @@ class HttpMcpServer:
         if self._thread is not None:
             return self.url
 
-        app = _build_asgi_app(self._toolkit, self._on_tool_result)
+        app = _build_asgi_app(
+            self._toolkit, self._on_tool_result, self._conditional_session
+        )
 
         config = uvicorn.Config(
             app,
