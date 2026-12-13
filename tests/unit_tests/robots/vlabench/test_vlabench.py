@@ -211,7 +211,12 @@ def test_env_server_contacts_budget_and_physics_error() -> None:
     fac, raw = _fac(10)
     snap = fac.sensor_snapshot(cameras=VLABENCH_CAMERA_NAMES, height=32, width=32)
     assert len(snap["cameras"]) == 4
-    assert snap["robot"]["model"]["contacts"]["finger_contacts"]
+    contacts = snap["robot"]["model"]["contacts"]
+    assert contacts["schema_version"] == "rpent.pad_contacts.v1"
+    assert set(contacts["contacts"]) == {"left", "right"}
+    assert contacts["includes_object_pose_ground_truth"] is False
+    assert "other_body" not in str(contacts)
+    assert "other_geom" not in str(contacts)
     raw.ok = True
     ts = fac.task_status()
     assert ts["task_success"] and ts["terminated"] and not ts["episode_terminated"]
@@ -637,3 +642,95 @@ def test_zero_step_cancel_preserves_finger_target() -> None:
         assert "gripper_target" not in fac.robot_model_state()
     r_hold = fac.execute_pose(**pose, gripper="hold")
     assert r_hold["ok"] and np.allclose(raw.acts[0][7:9], [0.04, 0.04])
+
+
+def test_vlabench_closing_ramp_and_physics_recovery() -> None:
+    fac, raw = _fac(20)
+    raw.f[:] = 0.04
+    # Closing ramp interpolates finger width over min(8, steps) steps.
+    r_close = fac.execute_gripper(gripper=1.0, steps=10)
+    assert r_close["ok"] and len(raw.acts) == 10
+    assert raw.acts[0][7] == pytest.approx(0.035, abs=1e-6)
+    assert raw.acts[7][7] == pytest.approx(0.0, abs=1e-6)
+
+    # PhysicsError with MuJoCo-like rollback state recovers cleanly into stop_reason="stalled".
+    raw.physics.data.qpos = np.zeros(9, dtype=float)
+    raw.physics.data.qvel = np.zeros(9, dtype=float)
+    raw.physics.data.qacc = np.zeros(9, dtype=float)
+    raw.physics.data.time = 0.0
+    raw.physics.forward = lambda: None
+
+    calls = {"n": 0}
+    orig_step = raw.step
+
+    def _boom_once(action: np.ndarray):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PhysicsError("transient NaN")
+        return orig_step(action)
+
+    raw.step = _boom_once
+    r_rec = fac.execute_pose(
+        xyz=[0.15, 0.0, 0.4], quaternion_xyzw=[0.0, 0.0, 0.0, 1.0], max_steps=10
+    )
+    assert r_rec["ok"] is False
+    assert r_rec["stop_reason"] == "stalled"
+    assert r_rec["truncated"] is False
+    assert r_rec["diagnostics"]["physics_instability_recovered"] is True
+
+
+def test_vlabench_symmetry_hd_planner_sizes_and_prompt(tmp_path: Path) -> None:
+    tk, fac, _raw = _tk(tmp_path, mode="none")
+    try:
+        # 180-degree local-Z flip should be canonicalized and pass _pose_tol.
+        res = tk.execute_tool(
+            "move_pose",
+            {
+                "xyz": [0.11, 0.0, 0.4],
+                "quaternion_xyzw": [0.0, 0.0, 1.0, 0.0],
+                "max_steps": 4,
+            },
+        ).data["result"]
+        assert res["status"] == "completed"
+        assert res["native_arguments"].get("orientation_symmetry_flip_z_pi") is True
+    finally:
+        tk.close()
+
+    # Selective LANCZOS planner PNG downsampling from 960px frames.
+    fac_hd, _ = _fac(10)
+    tk_hd = VLABenchToolkit(
+        runtime_kwargs={"env": fac_hd},
+        dashboard_events=NullDashboardEventSink(),
+        pointing_mode="none",
+        image_size=960,
+        state_output_dir=tmp_path / "hd",
+    )
+    try:
+        metas, pngs = tk_hd.snapshot_observation_images()
+        sizes = {m["camera"]: (m["width"], m["height"]) for m in metas}
+        assert sizes == {
+            "agentview": (960, 960),
+            "left": (512, 512),
+            "right": (512, 512),
+            "wrist": (768, 768),
+        }
+        assert len(pngs) == 4
+        assert tk_hd.max_data_bytes >= 512 * 1024 * 1024
+    finally:
+        tk_hd.close()
+
+    # Prompt includes updated symmetry, stalled, and operating guide rules.
+    from robots.vlabench.lento.prompts import build_vlabench_prompt_bundle
+
+    text = build_vlabench_prompt_bundle().render(
+        "system",
+        variables={
+            "policy_mode": "code",
+            "planner": "stateless",
+            "pointing_mode": "molmo",
+            "task_language": "Select the painting.",
+        },
+    )
+    assert "180-degree symmetric" in text
+    assert "transparent glassware" in text
+    assert "thin upright objects" in text

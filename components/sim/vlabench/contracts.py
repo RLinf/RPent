@@ -106,6 +106,7 @@ MOTION_STOP_REASONS = frozenset(
         "reached",
         "max_steps",
         "ik_failed",
+        "stalled",
         "completed",
         "cancelled",
         "native_success",

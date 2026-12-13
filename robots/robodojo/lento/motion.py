@@ -26,6 +26,11 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from components.sim.robodojo.lento.sensors import ARMS, LAYOUT
+from components.tools.lento.gripper_symmetry import (
+    canonicalize_parallel_jaw_goal,
+    fold_parallel_jaw_rotvec_z,
+    min_parallel_jaw_orientation_error_rad,
+)
 from components.tools.lento.parallel import PreparedMotion
 from robots.robodojo.env_client import RoboDojoEnvClient
 
@@ -131,28 +136,44 @@ def _grip(command: StrictGripCommand, previous: float) -> float:
 
 def _goal(
     act: DojoMove | DojoDelta, xyz: np.ndarray | None, pose: list[float]
-) -> np.ndarray:
-    goal = tcp_from_native(pose)
+) -> tuple[np.ndarray, bool]:
+    start_pose = tcp_from_native(pose)
+    goal = start_pose.copy()
+    start_rot = Rotation.from_matrix(start_pose[:3, :3])
+    sym_flipped = False
     if isinstance(act, DojoDelta):
         goal[:3, 3] += act.dxyz
         if act.rotation_vector_world is not None:
-            goal[:3, :3] = (
-                Rotation.from_rotvec(act.rotation_vector_world).as_matrix()
-                @ goal[:3, :3]
+            rv, rv_flipped = fold_parallel_jaw_rotvec_z(
+                start_rot, act.rotation_vector_world
             )
+            raw_goal_rot = Rotation.from_rotvec(rv) * start_rot
+            sym_flipped = rv_flipped
+        else:
+            raw_goal_rot = start_rot
     else:
         if xyz is not None:
             goal[:3, 3] = xyz
-        if act.quaternion_xyzw is not None:
-            goal[:3, :3] = Rotation.from_quat(act.quaternion_xyzw).as_matrix()
-    return goal
+        raw_goal_rot = (
+            Rotation.from_quat(act.quaternion_xyzw)
+            if act.quaternion_xyzw is not None
+            else start_rot
+        )
+    canon_rot, canon_flipped = canonicalize_parallel_jaw_goal(start_rot, raw_goal_rot)
+    sym_flipped = sym_flipped or canon_flipped
+    goal[:3, :3] = canon_rot.as_matrix()
+    return goal, sym_flipped
 
 
 def pose_feedback(goal: np.ndarray, args: dict, arm: dict) -> dict:
     """Measure reachability at the nominal TCP, including orientation error."""
     distance = float(np.linalg.norm(goal[:3, 3] - arm["eef_position_world_m"]))
     measured = Rotation.from_quat(arm["eef_quaternion_xyzw"])
-    angle = float((Rotation.from_matrix(goal[:3, :3]) * measured.inv()).magnitude())
+    angle = min_parallel_jaw_orientation_error_rad(
+        measured,
+        Rotation.from_matrix(goal[:3, :3]),
+        symmetry_flipped=bool(args.get("orientation_symmetry_flip_z_pi")),
+    )
     return {
         "final_dist_m": distance,
         "orientation_error_rad": angle,
@@ -188,8 +209,8 @@ class X5Motion:
         self, act: DojoMove | DojoDelta, xyz: np.ndarray | None, model: dict, arm: str
     ) -> PreparedMotion:
         """Validate the full native path before subsampling it for control."""
-        goal = _goal(act, xyz, model[arm + "_eef_pose"])
-        args = {
+        goal, sym_flipped = _goal(act, xyz, model[arm + "_eef_pose"])
+        args: dict[str, Any] = {
             "arm": arm,
             "xyz": goal[:3, 3].tolist(),
             "quaternion_xyzw": Rotation.from_matrix(goal[:3, :3]).as_quat().tolist(),
@@ -199,6 +220,8 @@ class X5Motion:
             "ori_tol": act.ori_tol,
             "pose_reference": POSE_REFERENCE,
         }
+        if sym_flipped:
+            args["orientation_symmetry_flip_z_pi"] = True
         joints, index = _INDICES[arm]
         start = model["arm_qpos_real12"][joints]
         self.check_cancelled()

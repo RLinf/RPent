@@ -683,3 +683,30 @@ def test_init_runtime_connects_semantic_map_segmenter(tmp_path: Path) -> None:
     )
     with pytest.raises(RuntimeError, match="semantic_map"):
         spec.init_runtime(_args(["segment_only"]), tmp_path, sink, {"semantic_map"})
+
+
+def test_robocoliseum_state_task_success_non_leakage_and_parallel_budget_sanitization(
+    tmp_path: Path,
+) -> None:
+    tk, _env, rpc = _make_toolkit(tmp_path / "non_leak")
+    try:
+        # Oracle task_success while episode is NOT terminated must not leak into state.
+        rpc.facade.evaluation.result["E2E"] = 1
+        rpc.facade.native_done = False
+        ds = tk.execute_tool("data_state", {}).data
+        assert ds["task_success"] is False
+
+        # Parallel execution must never leak task_success inside execution.episode_status.
+        rpc.facade.evaluation.result["E2E"] = 0
+        par = tk.execute_tool(
+            "parallel",
+            {
+                "actions": [
+                    {"primitive": "set_gripper", "arm": "left", "gripper": 1.0, "steps": 2},
+                    {"primitive": "set_gripper", "arm": "right", "gripper": 1.0, "steps": 2},
+                ]
+            },
+        ).data["result"]
+        assert "task_success" not in (par.get("execution", {}).get("episode_status") or {})
+    finally:
+        tk.close()

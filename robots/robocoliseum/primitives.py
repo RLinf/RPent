@@ -24,6 +24,11 @@ from typing import Any
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from components.tools.lento.gripper_symmetry import (
+    canonicalize_parallel_jaw_goal,
+    fold_parallel_jaw_rotvec_z,
+)
+
 from components.sim.robocoliseum.kinematics import (
     ARMS,
     G2_GRIPPER_JOINT,
@@ -62,31 +67,55 @@ def _status_done(st: dict[str, Any]) -> bool:
 
 
 def motion_goal(
-    act: Any, xyz: Any, pose: np.ndarray, arm: str
+    act: Any,
+    xyz: Any,
+    pose: np.ndarray,
+    arm: str,
+    *,
+    allow_symmetry_flip: bool = True,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Resolve a public target against the measured start pose."""
     goal = pose.copy()
+    start_rot = Rotation.from_matrix(pose[:3, :3])
+    sym_flipped = False
     if act.primitive == "move_delta":
         goal[:3, 3] += act.dxyz
         if act.rotation_vector_world is not None:
-            goal[:3, :3] = (
-                Rotation.from_rotvec(act.rotation_vector_world).as_matrix()
-                @ pose[:3, :3]
+            rv, rv_flipped = fold_parallel_jaw_rotvec_z(
+                start_rot,
+                act.rotation_vector_world,
+                allow_fold=allow_symmetry_flip,
             )
+            raw_goal_rot = Rotation.from_rotvec(rv) * start_rot
+            sym_flipped = rv_flipped
+        else:
+            raw_goal_rot = start_rot
     else:
         if xyz is not None:
             goal[:3, 3] = xyz
-        if act.quaternion_xyzw is not None:
-            goal[:3, :3] = Rotation.from_quat(act.quaternion_xyzw).as_matrix()
-    args = {
+        raw_goal_rot = (
+            Rotation.from_quat(act.quaternion_xyzw)
+            if act.quaternion_xyzw is not None
+            else start_rot
+        )
+    canon_rot, canon_flipped = canonicalize_parallel_jaw_goal(
+        start_rot,
+        raw_goal_rot,
+        allow_flip=allow_symmetry_flip,
+    )
+    sym_flipped = sym_flipped or canon_flipped
+    goal[:3, :3] = canon_rot.as_matrix()
+    args: dict[str, Any] = {
         "arm": arm,
         "xyz": goal[:3, 3].tolist(),
-        "quaternion_xyzw": Rotation.from_matrix(goal[:3, :3]).as_quat().tolist(),
+        "quaternion_xyzw": canon_rot.as_quat().tolist(),
         "gripper": act.gripper,
         "max_steps": act.max_steps or 150,
         "tol": act.tol,
         "ori_tol": act.ori_tol or 0.05,
     }
+    if sym_flipped:
+        args["orientation_symmetry_flip_z_pi"] = True
     return goal, args
 
 
@@ -271,11 +300,18 @@ class RoboColiseumPrimitives:
         allow_wrist_tilt_fallback: bool = False,
     ) -> tuple[np.ndarray, dict[str, Any], dict[str, Any]]:
         start = np.array(model["arms"][arm]["world_from_tool"])
-        goal, args = motion_goal(act, xyz, start, arm)
+        holding = _is_holding_motion(act, model, arm, self.open_angle)
+        has_fixed_attachment = bool((model.get("fixed_attachments") or {}).get(arm))
+        goal, args = motion_goal(
+            act,
+            xyz,
+            start,
+            arm,
+            allow_symmetry_flip=(not holding and not has_fixed_attachment),
+        )
         dist = float(np.linalg.norm(goal[:3, 3] - start[:3, 3]))
         fields_set = getattr(act, "model_fields_set", ())
         explicit_clip = "step_clip" in fields_set
-        holding = _is_holding_motion(act, model, arm, self.open_angle)
         rot_step = _HOLD_ROT_STEP_RAD if holding else _FREE_ROT_STEP_RAD
         wp_kwargs: dict[str, Any] = {"rot_step": rot_step}
         free_ease = {
@@ -773,6 +809,8 @@ class RoboColiseumPrimitives:
                 and prepared_diag.get(key) is not False
             ):
                 raw[key] = prepared_diag[key]
+        if args.get("orientation_symmetry_flip_z_pi"):
+            raw["orientation_symmetry_flip_z_pi"] = True
         if "rejection" in progress:
             raw["native_rejection"] = progress["rejection"]
         if goal is not None:

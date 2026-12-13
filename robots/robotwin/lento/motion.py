@@ -23,6 +23,11 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from components.tools.lento import PreparedMotion
+from components.tools.lento.gripper_symmetry import (
+    canonicalize_parallel_jaw_goal,
+    fold_parallel_jaw_rotvec_z,
+    min_parallel_jaw_orientation_error_rad,
+)
 from robots.robotwin.primitives import RoboTwinPrimitives
 
 
@@ -83,28 +88,44 @@ class NativeMotion:
     ) -> PreparedMotion:
         """Resolve an absolute or relative TCP goal and validate the native path."""
         measured = model["arms"][arm]
-        goal = np.array(measured["world_from_native_tcp"])
+        start_pose = np.array(measured["world_from_native_tcp"])
+        goal = start_pose.copy()
+        start_rot = Rotation.from_matrix(start_pose[:3, :3])
+        sym_flipped = False
         if act.primitive == "move_delta":
             goal[:3, 3] += act.dxyz
             if act.rotation_vector_world is not None:
-                goal[:3, :3] = (
-                    Rotation.from_rotvec(act.rotation_vector_world).as_matrix()
-                    @ goal[:3, :3]
+                rv, rv_flipped = fold_parallel_jaw_rotvec_z(
+                    start_rot, act.rotation_vector_world
                 )
+                raw_goal_rot = Rotation.from_rotvec(rv) * start_rot
+                sym_flipped = rv_flipped
+            else:
+                raw_goal_rot = start_rot
         else:
             if xyz is not None:
                 goal[:3, 3] = xyz
-            if act.quaternion_xyzw is not None:
-                goal[:3, :3] = Rotation.from_quat(act.quaternion_xyzw).as_matrix()
-        args = {
+            raw_goal_rot = (
+                Rotation.from_quat(act.quaternion_xyzw)
+                if act.quaternion_xyzw is not None
+                else start_rot
+            )
+        canon_rot, canon_flipped = canonicalize_parallel_jaw_goal(
+            start_rot, raw_goal_rot
+        )
+        sym_flipped = sym_flipped or canon_flipped
+        goal[:3, :3] = canon_rot.as_matrix()
+        args: dict[str, Any] = {
             "arm": arm,
             "xyz": goal[:3, 3].tolist(),
-            "quaternion_xyzw": Rotation.from_matrix(goal[:3, :3]).as_quat().tolist(),
+            "quaternion_xyzw": canon_rot.as_quat().tolist(),
             "gripper": act.gripper,
             "max_steps": act.max_steps or 150,
             "tol": act.tol,
             "ori_tol": act.ori_tol or 0.05,
         }
+        if sym_flipped:
+            args["orientation_symmetry_flip_z_pi"] = True
         ee = goal @ self.tcp_from_ee[arm]
         quat = Rotation.from_matrix(ee[:3, :3]).as_quat()
         target = np.r_[ee[:3, 3], quat[[3, 0, 1, 2]]]
@@ -204,7 +225,13 @@ class NativeMotion:
         measured = self.env.robot_model_state() if updates else model
         actual = np.asarray(measured["arms"][arm]["world_from_native_tcp"])
         dist = float(np.linalg.norm(actual[:3, 3] - goal[:3, 3]))
-        angle = float(Rotation.from_matrix(goal[:3, :3] @ actual[:3, :3].T).magnitude())
+        angle = min_parallel_jaw_orientation_error_rad(
+            Rotation.from_matrix(actual[:3, :3]),
+            Rotation.from_matrix(goal[:3, :3]),
+            symmetry_flipped=bool(args.get("orientation_symmetry_flip_z_pi")),
+        )
+        if args.get("orientation_symmetry_flip_z_pi"):
+            raw["orientation_symmetry_flip_z_pi"] = True
         raw.update(
             ok=bool(
                 raw.get("completed", raw["success"])

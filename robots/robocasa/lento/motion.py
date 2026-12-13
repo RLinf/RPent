@@ -22,6 +22,12 @@ from typing import Any
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from components.tools.lento.gripper_symmetry import (
+    FRANKA_WRIST_JOINT_INDEX,
+    FRANKA_WRIST_LIMITS_RAD,
+    canonicalize_parallel_jaw_goal,
+    fold_parallel_jaw_rotvec_z,
+)
 from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.lento.kinematics_utils import (
     native_base_velocity_action,
@@ -144,21 +150,54 @@ def _arm_pose(env: RoboCasaEnvClient) -> tuple[np.ndarray, dict]:
     return np.array(model["probes"][0]["world_from_tcp"]), model
 
 
-def _goal(act: Any, xyz: np.ndarray | None, pose: np.ndarray) -> np.ndarray:
+def _wrist_joint_rad(model: dict | None) -> float | None:
+    if not isinstance(model, dict):
+        return None
+    qpos = model.get("arm_qpos") or model.get("q")
+    if qpos is None:
+        probes = model.get("probes")
+        if isinstance(probes, list) and probes and isinstance(probes[0], dict):
+            qpos = probes[0].get("q")
+    if qpos is not None and len(qpos) > FRANKA_WRIST_JOINT_INDEX:
+        return float(qpos[FRANKA_WRIST_JOINT_INDEX])
+    return None
+
+
+def _goal(
+    act: Any, xyz: np.ndarray | None, pose: np.ndarray, model: dict | None = None
+) -> tuple[np.ndarray, bool]:
     goal = pose.copy()
-    if act is not None and act.primitive == "move_delta":
+    if act is None or act.primitive not in {"move_delta", "move_pose"}:
+        return goal, False
+    start_rot = Rotation.from_matrix(pose[:3, :3])
+    sym_flipped = False
+    if act.primitive == "move_delta":
         goal[:3, 3] += act.dxyz
         if act.rotation_vector_world is not None:
-            goal[:3, :3] = (
-                Rotation.from_rotvec(act.rotation_vector_world).as_matrix()
-                @ pose[:3, :3]
+            rv, rv_flipped = fold_parallel_jaw_rotvec_z(
+                start_rot, act.rotation_vector_world
             )
-    elif act is not None and act.primitive == "move_pose":
+            raw_goal_rot = Rotation.from_rotvec(rv) * start_rot
+            sym_flipped = rv_flipped
+        else:
+            raw_goal_rot = start_rot
+    else:
         if xyz is not None:
             goal[:3, 3] = xyz
-        if act.quaternion_xyzw is not None:
-            goal[:3, :3] = Rotation.from_quat(act.quaternion_xyzw).as_matrix()
-    return goal
+        raw_goal_rot = (
+            Rotation.from_quat(act.quaternion_xyzw)
+            if act.quaternion_xyzw is not None
+            else start_rot
+        )
+    canon_rot, canon_flipped = canonicalize_parallel_jaw_goal(
+        start_rot,
+        raw_goal_rot,
+        wrist_joint_rad=_wrist_joint_rad(model),
+        wrist_limits_rad=FRANKA_WRIST_LIMITS_RAD,
+    )
+    sym_flipped = sym_flipped or canon_flipped
+    goal[:3, :3] = canon_rot.as_matrix()
+    return goal, sym_flipped
 
 
 def _arm_error(goal: np.ndarray, pose: np.ndarray) -> tuple[float, float]:
@@ -195,9 +234,10 @@ class Motion:
         limit = act.steps if grip else act.max_steps or 150
         progress["requested_actions"] = limit
         width = float(env.gripper_qpos[0])
+        sym_flipped = False
         if not grip:
             pose, model = _arm_pose(env)
-            goal = _goal(act, xyz, pose)
+            goal, sym_flipped = _goal(act, xyz, pose, model)
         while progress["executed_actions"] < limit and not env.motion_stopped:
             action = np.zeros(12)
             action[11] = -1
@@ -236,18 +276,19 @@ class Motion:
                 else "completed",
             }
         distance, angle = _arm_error(goal, pose)
-        return {
-            "native_arguments": {
-                "arm": "right",
-                "xyz": goal[:3, 3].tolist(),
-                "quaternion_xyzw": Rotation.from_matrix(goal[:3, :3])
-                .as_quat()
-                .tolist(),
-                "gripper": act.gripper,
-                "max_steps": limit,
-                "tol": act.tol,
-                "ori_tol": act.ori_tol or 0.05,
-            },
+        native_args: dict[str, Any] = {
+            "arm": "right",
+            "xyz": goal[:3, 3].tolist(),
+            "quaternion_xyzw": Rotation.from_matrix(goal[:3, :3]).as_quat().tolist(),
+            "gripper": act.gripper,
+            "max_steps": limit,
+            "tol": act.tol,
+            "ori_tol": act.ori_tol or 0.05,
+        }
+        if sym_flipped:
+            native_args["orientation_symmetry_flip_z_pi"] = True
+        out: dict[str, Any] = {
+            "native_arguments": native_args,
             "ok": distance <= act.tol and angle <= (act.ori_tol or 0.05),
             "control_steps": steps,
             "controller": "native_robocasa_osc",
@@ -255,6 +296,9 @@ class Motion:
             "final_dist_m": distance,
             "orientation_error_rad": angle,
         }
+        if sym_flipped:
+            out["orientation_symmetry_flip_z_pi"] = True
+        return out
 
     def _base_position(self) -> np.ndarray:
         return np.asarray(self.env.current_raw_obs["robot0_base_pos"], float)
@@ -347,7 +391,9 @@ class MobileArmControl:
         self.arm_act, self.base_act = arm_act, base_act
         if not self.base_only:
             self.pose, self.model = _arm_pose(self.env)
-            self.goal = _goal(arm_act, positions.get("arm"), self.pose)
+            self.goal, self.symmetry_flipped = _goal(
+                arm_act, positions.get("arm"), self.pose, self.model
+            )
             if arm_act is None:
                 self.mount_from_tcp = (
                     np.linalg.inv(self.model["world_from_base"]) @ self.pose

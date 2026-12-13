@@ -32,6 +32,13 @@ from scipy.spatial.transform import Rotation
 
 from components.sim.vlabench.contracts import VLABENCH_CAMERA_NAMES
 from components.tools.lento import state_format as sf
+from components.tools.lento.gripper_symmetry import (
+    FRANKA_WRIST_JOINT_INDEX,
+    FRANKA_WRIST_LIMITS_RAD,
+    canonicalize_parallel_jaw_goal,
+    fold_parallel_jaw_rotvec_z,
+    min_parallel_jaw_orientation_error_rad,
+)
 from components.tools.lento.semantic_map import SemanticMap, format_semantic_map_view
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState, StepRecord
@@ -54,10 +61,17 @@ _UNK_MSG = "Previous infrastructure error left physical state unknown."
 _UNK_ERR = (
     "previous infrastructure error left physical state unknown; no action executed"
 )
-DEFAULT_MOVE_POSE_MAX_STEPS, DEFAULT_MOVE_POSE_STEP_CLIP = 150, 0.02
-DEFAULT_MOVE_POSE_TOL, DEFAULT_ORI_TOL, DEFAULT_IMAGE_SIZE = 0.012, 0.05, 512
-DEFAULT_MOVE_DELTA_MAX_STEPS, DEFAULT_MOVE_DELTA_STEP_CLIP = 120, 0.008
-DEFAULT_MOVE_DELTA_TOL = 0.003
+DEFAULT_MOVE_POSE_MAX_STEPS, DEFAULT_MOVE_POSE_STEP_CLIP = 180, 0.025
+DEFAULT_MOVE_POSE_TOL, DEFAULT_ORI_TOL, DEFAULT_IMAGE_SIZE = 0.012, 0.05, 960
+DEFAULT_MOVE_DELTA_MAX_STEPS, DEFAULT_MOVE_DELTA_STEP_CLIP = 150, 0.008
+DEFAULT_MOVE_DELTA_TOL = 0.008
+DEFAULT_SET_GRIPPER_STEPS = 20
+DEFAULT_PLANNER_CAMERA_SIZES: dict[str, int] = {
+    "agentview": 960,
+    "wrist": 768,
+    "left": 512,
+    "right": 512,
+}
 
 PosFloat = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 Vec3 = Annotated[list[sf.FiniteFloat], Field(min_length=3, max_length=3)]
@@ -139,18 +153,29 @@ def format_robot_state(
     if pose.shape != (4, 4) or not np.isfinite(pose).all():
         raise ValueError(f"invalid world_from_eef matrix shape {pose.shape}")
     rc = model.get("contacts")
-    scope = "raw MuJoCo robot-environment contacts; not a finger-pad force sensor or holding certificate"
-    if isinstance(rc, dict):
+    if isinstance(rc, dict) and isinstance(rc.get("contacts"), dict):
         contact: dict[str, Any] = {
+            "available": True,
+            "schema_version": str(rc.get("schema_version") or "rpent.pad_contacts.v1"),
+            "contacts": rc["contacts"],
+            "control_steps": rc.get("control_steps"),
+            "arm_contacts": rc.get("arm_contacts", []),
+            "scope": (
+                "anonymized finger-pad force contacts and non-finger arm obstacles; "
+                "opaque per-episode tokens, not a holding certificate"
+            ),
+        }
+    elif isinstance(rc, dict):
+        contact = {
             "available": True,
             "finger_contacts": rc.get("finger_contacts", []),
             "arm_contacts": rc.get("arm_contacts", []),
-            "scope": scope,
+            "scope": "raw MuJoCo robot-environment contacts; not a holding certificate",
         }
     else:
         contact = {
             "available": False,
-            "reason": "VLABench exposes no finger-pad contact sensor",
+            "reason": "VLABench finger-pad contact telemetry unavailable",
         }
     st = int(control_steps) if control_steps is not None else model.get("control_steps")
     out: dict[str, Any] = {
@@ -178,6 +203,7 @@ class VLABenchToolkit(Toolkit):
         dashboard_events: DashboardEventSink,
         pointing_mode: Literal["molmo", "none"] = "molmo",
         image_size: int = DEFAULT_IMAGE_SIZE,
+        planner_camera_sizes: dict[str, int] | None = None,
         max_data_bytes: int = DEFAULT_MAX_DATA_BYTES,
         state_output_dir: Path | str | None = None,
         mode: str = "evaluation",
@@ -191,12 +217,22 @@ class VLABenchToolkit(Toolkit):
 
         self._lock = threading.RLock()
         self._mode, self._size = pointing_mode, image_size
+        self._planner_sizes = dict(
+            DEFAULT_PLANNER_CAMERA_SIZES
+            if planner_camera_sizes is None
+            else planner_camera_sizes
+        )
         self._cams, self._env = VLABENCH_CAMERA_NAMES, runtime_kwargs["env"]
         self._molmo = runtime_kwargs.get("molmo_client")
         fn = getattr(self._env, "get_task_language", None)
         self._lang = str(fn() or "") if callable(fn) else ""
         self._ep_id = f"sim_{uuid.uuid4().hex}"
-        self._refs = sf.StepArtifactRefs(max_bytes=max_data_bytes)
+        eff_max_bytes = (
+            max(max_data_bytes, 512 * 1024 * 1024)
+            if image_size > 512 and max_data_bytes == DEFAULT_MAX_DATA_BYTES
+            else max_data_bytes
+        )
+        self._refs = sf.StepArtifactRefs(max_bytes=eff_max_bytes)
         self._meas: list[dict[str, Any]] = []
         self._acts = self._native_acts = 0
         self._closed = self._solved = self._dirty = self._map_pending = False
@@ -346,20 +382,33 @@ class VLABenchToolkit(Toolkit):
         with self._lock:
             oid = self._frame_rec.state["observation_id"]
             if self._frame_pngs is None:
-                self._frame_pngs = [
-                    sf.encode_png_bytes(i) for i in self._frame_rgbs.values()
-                ]
-            metas = [
-                {
-                    "camera": c,
-                    "observation_id": oid,
-                    "width": i.shape[1],
-                    "height": i.shape[0],
-                    "label": f"Current camera: {c}",
-                }
-                for c, i in self._frame_rgbs.items()
-            ]
-            return metas, list(self._frame_pngs)
+                pngs: list[bytes] = []
+                metas: list[dict[str, Any]] = []
+                for c, img in self._frame_rgbs.items():
+                    h, w = img.shape[:2]
+                    tgt = self._planner_sizes.get(c)
+                    if tgt is not None and 0 < int(tgt) < min(h, w):
+                        sz = int(tgt)
+                        out_img = np.ascontiguousarray(
+                            Image.fromarray(img).resize(
+                                (sz, sz), Image.Resampling.LANCZOS
+                            )
+                        )
+                    else:
+                        out_img = img
+                    pngs.append(sf.encode_png_bytes(out_img))
+                    metas.append(
+                        {
+                            "camera": c,
+                            "observation_id": oid,
+                            "width": int(out_img.shape[1]),
+                            "height": int(out_img.shape[0]),
+                            "label": f"Current camera: {c}",
+                        }
+                    )
+                self._frame_pngs = pngs
+                self._frame_metas: list[dict[str, Any]] = metas
+            return deepcopy(self._frame_metas), list(self._frame_pngs)
 
     def _refresh_map(self, rec: StepRecord, res: dict[str, Any] | None = None) -> None:
         if self._smap is None:
@@ -626,12 +675,18 @@ class VLABenchToolkit(Toolkit):
         cur = np.asarray(rob["eef_position_world_m"], float)
         dist = float(np.linalg.norm(cur - chk["xyz"]))
         rot = Rotation.from_matrix(chk["rot"])
-        inv = Rotation.from_quat(rob["eef_quaternion_xyzw"]).inv()
-        geo = float((rot * inv).magnitude())
+        measured_rot = Rotation.from_quat(rob["eef_quaternion_xyzw"])
+        ex = act.get("execution")
+        sym_flipped = bool(
+            chk.get("sym_flipped")
+            or (isinstance(ex, dict) and ex.get("orientation_symmetry_flip_z_pi"))
+        )
+        geo = min_parallel_jaw_orientation_error_rad(
+            measured_rot, rot, symmetry_flipped=sym_flipped
+        )
         if not (math.isfinite(dist) and math.isfinite(geo)):
             raise ValueError(f"non-finite pose error: dist={dist!r}, geodesic={geo!r}")
         act["final_dist_m"], act["orientation_error_rad"] = dist, geo
-        ex = act.get("execution")
         nat = isinstance(ex, dict) and (
             ex.get("stop_reason") == "native_success"
             or (ex.get("terminated") is True and ex.get("truncated") is not True)
@@ -822,24 +877,40 @@ class VLABenchToolkit(Toolkit):
             g_xyz = np.asarray(gnd["world_xyz"], float) + np.asarray(
                 tgt.offset_xyz, float
             )
-        pose = np.asarray(self._env.robot_model_state()["world_from_eef"], float)
-        s_xyz, s_rot = pose[:3, 3], pose[:3, :3]
+        model_st = self._env.robot_model_state()
+        pose = np.asarray(model_st["world_from_eef"], float)
+        s_xyz, s_rot_mat = pose[:3, 3], pose[:3, :3]
+        s_rot = Rotation.from_matrix(s_rot_mat)
+        arm_qpos = model_st.get("arm_qpos")
+        wrist_j7 = (
+            float(arm_qpos[FRANKA_WRIST_JOINT_INDEX])
+            if arm_qpos is not None and len(arm_qpos) > FRANKA_WRIST_JOINT_INDEX
+            else None
+        )
+        sym_flipped = False
         if action == "move_delta":
             goal_xyz = s_xyz + np.asarray(kw["dxyz"], float)
             rv = kw.get("rotation_vector_world")
-            goal_rot = (
-                Rotation.from_rotvec(np.asarray(rv, float)).as_matrix() @ s_rot
-                if rv is not None
-                else s_rot.copy()
-            )
+            if rv is not None:
+                rv_folded, rv_flipped = fold_parallel_jaw_rotvec_z(s_rot, rv)
+                raw_goal_rot = Rotation.from_rotvec(rv_folded) * s_rot
+                sym_flipped = rv_flipped
+            else:
+                raw_goal_rot = s_rot
         else:
             goal_xyz = g_xyz if g_xyz is not None else s_xyz.copy()
-            goal_rot = (
-                Rotation.from_quat(uq).as_matrix() if uq is not None else s_rot.copy()
-            )
+            raw_goal_rot = Rotation.from_quat(uq) if uq is not None else s_rot
+        canon_rot, canon_flipped = canonicalize_parallel_jaw_goal(
+            s_rot,
+            raw_goal_rot,
+            wrist_joint_rad=wrist_j7,
+            wrist_limits_rad=FRANKA_WRIST_LIMITS_RAD,
+        )
+        sym_flipped = sym_flipped or canon_flipped
+        goal_rot = canon_rot.as_matrix()
         pargs = {
             "xyz": goal_xyz.tolist(),
-            "quaternion_xyzw": Rotation.from_matrix(goal_rot).as_quat().tolist(),
+            "quaternion_xyzw": canon_rot.as_quat().tolist(),
             "gripper": "hold" if kw["gripper"] == "hold" else float(kw["gripper"]),
             "max_steps": int(kw.get("max_steps") or DEFAULT_MOVE_POSE_MAX_STEPS),
             "tol": float(kw["tol"]),
@@ -851,11 +922,17 @@ class VLABenchToolkit(Toolkit):
             "rot": goal_rot,
             "tol": pargs["tol"],
             "ori_tol": pargs["ori_tol"],
+            "sym_flipped": sym_flipped,
         }
         init = {"grounding": gnd} if gnd is not None else None
+        nargs = {
+            "arm": "right",
+            **pargs,
+            **({"orientation_symmetry_flip_z_pi": True} if sym_flipped else {}),
+        }
         res = self._exec_motion(
             action,
-            {"arm": "right", **pargs},
+            nargs,
             t0,
             oid,
             self._env.execute_pose,
@@ -950,9 +1027,9 @@ class VLABenchToolkit(Toolkit):
             quaternion_xyzw: Absolute WORLD-from-native-TCP quaternion [x,y,z,w]. Not a Panda pitch/yaw target.
             arm: Optional arm selector; VLABench exposes only 'right'.
             gripper: Gripper command (-1 opens, +1 closes, 0/'hold' preserves target).
-            max_steps: Maximum control steps (1..1000, default 150).
+            max_steps: Maximum control steps (1..1000, default 180).
             tol: Position convergence tolerance in meters (default 0.012).
-            step_clip: Per-waypoint translation cap in meters (default 0.02).
+            step_clip: Per-waypoint translation cap in meters (default 0.025).
             ori_tol: Orientation convergence tolerance in radians (default 0.05).
             explanation: Optional brief English action intent (logged only).
         """
@@ -981,9 +1058,9 @@ class VLABenchToolkit(Toolkit):
             quaternion_xyzw: Absolute WORLD-from-native-TCP quaternion [x,y,z,w]. Not a Panda pitch/yaw target.
             arm: Optional arm selector; VLABench exposes only 'right'.
             gripper: Gripper command (-1 opens, +1 closes, 0/'hold' preserves target).
-            max_steps: Maximum control steps (1..1000, default 150).
+            max_steps: Maximum control steps (1..1000, default 180).
             tol: Position convergence tolerance in meters (default 0.012).
-            step_clip: Per-waypoint translation cap in meters (default 0.02).
+            step_clip: Per-waypoint translation cap in meters (default 0.025).
             ori_tol: Orientation convergence tolerance in radians (default 0.05).
             explanation: Optional brief English action intent (logged only).
         """
@@ -1013,9 +1090,9 @@ class VLABenchToolkit(Toolkit):
             ori_tol: Orientation tolerance in radians (default 0.05).
             arm: Optional arm selector; VLABench exposes only 'right'.
             gripper: Gripper command (-1 opens, +1 closes, 0/'hold' preserves target).
-            max_steps: Maximum control steps (1..1000, default 120).
+            max_steps: Maximum control steps (1..1000, default 150).
             step_clip: Per-waypoint translation cap in meters (default 0.008).
-            tol: Position tolerance in meters (default 0.003).
+            tol: Position tolerance in meters (default 0.008).
             explanation: Optional brief English action intent (logged only).
         """
         del arm, explanation
@@ -1027,7 +1104,7 @@ class VLABenchToolkit(Toolkit):
     def set_gripper(
         self,
         gripper: GripFloat,
-        steps: MaxSteps = 5,
+        steps: MaxSteps = DEFAULT_SET_GRIPPER_STEPS,
         arm: ArmName | None = None,
         explanation: sf.ExplanationText | None = None,
     ) -> ToolResult:
@@ -1035,7 +1112,7 @@ class VLABenchToolkit(Toolkit):
 
         Args:
             gripper: Gripper command (-1 opens, +1 closes, 0 holds target).
-            steps: Number of environment control steps (1..1000, default 5).
+            steps: Number of environment control steps (1..1000, default 20).
             arm: Optional arm selector; VLABench exposes only 'right'.
             explanation: Optional brief English action intent (logged only).
         """
@@ -1049,7 +1126,7 @@ class VLABenchToolkit(Toolkit):
         camera: CameraName = "agentview",
         explanation: sf.ExplanationText | None = None,
     ) -> ToolResult:
-        """Locate one visible surface point matching ``query`` in the current cached 512x512 RGB-D frame via Molmo and return world XYZ meters. Read-only.
+        """Locate one visible surface point matching ``query`` in the current cached RGB-D frame via Molmo and return world XYZ meters. Read-only.
 
         Args:
             query: Visual description of the target object/part.
@@ -1084,7 +1161,7 @@ class VLABenchToolkit(Toolkit):
 
         observation_id: str: current cached capture ID; historical nested evidence retains its own source ID.
         robot: Single Franka arm: measured world-frame EEF position and quaternion, gripper_qpos_m has two finger joint positions in meters; arm_qpos has seven measured arm joints; control_steps counts native env.step calls.
-        robot.contact: Finger-pad contact telemetry is unavailable; inspect current images and measured gripper positions.
+        robot.contact: Anonymized finger-pad force contacts (contacts.left/right with opaque per-episode token, world_contact_xyz, normal_force_n) and non-finger arm obstacle contacts when available; never exposes object names or certifies holding.
         semantic_map: None if disabled, otherwise dict with status current/historical/unavailable, observation_id, objects and relations. Optional error is diagnostic text. Object fields: id/category str, status observed/historical, observation_id str, center_world_m float[3], bounds_world_m float[2][3], identity_verified/label_verified bool, views dict. Centers and bounds estimate visible surfaces; IDs/labels are not verified. Relations near/above are estimates, not containment or success.
         measurements: list[dict]: accumulated successful grounding measurements; may be historical. Each has found bool, world_xyz float[3], pixel_xy int[2], camera/episode_id/observation_id str, frame world and units meter. Failed localization is in the ACT result, not this list. Filter by source ID when current evidence is required.
         observation_refs: list[dict]: ref str, episode_id/observation_id/camera/kind str, shape list[int], dtype str, units str or None. kind is rgb/depth/intrinsics/world_from_camera. Depth is meters; intrinsics use pixels; world_from_camera maps camera to world with dimensionless rotation and translation in meters.
@@ -1108,7 +1185,7 @@ class VLABenchToolkit(Toolkit):
 
     @tool(readonly=True)
     def observe(self) -> ToolResult:
-        """Host-only read-only snapshot of current cached Lento state and 512x512 RGB PNGs."""
+        """Host-only read-only snapshot of current cached Lento state and RGB PNGs."""
         with self._lock:
             unk_msg: str | None = _UNK_MSG if self.is_state_unknown else None
             if unk_msg is None:

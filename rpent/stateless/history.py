@@ -51,6 +51,8 @@ _BULKY_RESULT_KEYS = frozenset(
         "observation_refs",
         "semantic_map",
         "semantic_refresh_s",
+        "control_s",
+        "boundary_observation_s",
     }
 )
 
@@ -336,7 +338,7 @@ def _trim_state_for_budget(
                 for obj in smap["objects"]
                 if isinstance(obj, Mapping)
                 and (
-                    obj.get("status") == "current"
+                    obj.get("status") in {"observed", "current"}
                     or any(
                         isinstance(v, Mapping) and v.get("fresh") is True
                         for v in (obj.get("views") or {}).values()

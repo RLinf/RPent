@@ -190,8 +190,11 @@ def prepare_step_capture(
         if rgb.ndim != 3 or rgb.shape[-1] != 3:
             raise ValueError(f"expected RGB for {cam}, got shape {rgb.shape}")
         if cam not in last_depth:
-            raise ValueError(f"missing metric depth for {cam}")
-        depth = np.array(last_depth[cam], np.float32, order="C", copy=True)
+            if validate_depth:
+                raise ValueError(f"missing metric depth for {cam}")
+            depth = np.zeros(rgb.shape[:2], dtype=np.float32)
+        else:
+            depth = np.array(last_depth[cam], np.float32, order="C", copy=True)
         if depth.shape != rgb.shape[:2]:
             raise ValueError(
                 f"depth for {cam} has shape {depth.shape}, expected {rgb.shape[:2]}"
