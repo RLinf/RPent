@@ -505,7 +505,12 @@ class Toolkit:
                     )
                 )
 
-            if not tool.readonly and handler_started and self._capture_observations:
+            if (
+                not tool.readonly
+                and tool.capture_after
+                and handler_started
+                and self._capture_observations
+            ):
                 elapsed_s = round(time.perf_counter() - started, 2)
                 result_dict = native.to_dict()
                 command = {"action": name, **input_dict}

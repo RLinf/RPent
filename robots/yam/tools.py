@@ -10,13 +10,20 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+import hashlib
+import io
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Annotated, Any, Literal
+from uuid import uuid4
 
 import numpy as np
 from pydantic import Field
 
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
+
+if TYPE_CHECKING:
+    from rpent.inference import InferenceContext, Segmenter
 
 
 def _tool_error(code: str, message: str, **details: Any) -> dict[str, Any]:
@@ -275,6 +282,7 @@ def dump_observation(
     env_state: EnvState,
     status: dict[str, Any],
     log: dict[str, Any] | None,
+    evaluate: Callable[[int], dict] | None = None,
 ) -> StepRecord:
     step_idx = 0 if env_state.latest_step is None else env_state.latest_step + 1
     paths: dict[str, dict[str, str]] = {}
@@ -336,6 +344,11 @@ def dump_observation(
                         view[field],
                         step=recorded_step,
                     )
+        if evaluate is not None:
+            # Attach the verdict to the same step before its manifest is committed.
+            record = env_state.latest_record()
+            record.result = evaluate(recorded_step)
+            record.state["log"] = {**(log or {}), "result": record.result}
     return env_state.get(step_idx)
 
 
@@ -373,3 +386,133 @@ def view_env_state(
             except FileNotFoundError:
                 pass
     return ToolResult(data=result, images=images)
+
+
+@tool(readonly=True, exclude=("state", "context", "segmenter"))
+def segment(
+    step: int,
+    prompt: str | None = None,
+    point: Annotated[list[int], Field(min_length=2, max_length=2)] | None = None,
+    *,
+    view: Annotated[
+        Literal["left", "right"], Field(json_schema_extra={"default": "right"})
+    ] = "right",
+    state: EnvState,
+    context: InferenceContext,
+    segmenter: Segmenter,
+) -> ToolResult:
+    """Segment a recorded wrist image by text or [row, col]. Defaults to the right wrist.
+    Return the mask and overlay artifacts, inclusive xyxy bounds and median valid xyz in left_base (metres)."""
+    from PIL import Image
+
+    prompt = (prompt or "").strip()
+    if bool(prompt) == (point is not None):
+        return ToolResult(
+            data=_tool_error(
+                "invalid_arguments", "provide exactly one of prompt or point [row, col]"
+            )
+        )
+    try:
+        step = state.get(step).step_idx
+        png = state.load_bytes(_artifact_name(view, "rgb"), step=step)
+        with Image.open(io.BytesIO(png)) as image:
+            overlay = np.array(image.convert("RGB"))
+    except (LookupError, OSError, ValueError) as exc:
+        return ToolResult(
+            data=_tool_error("wrist_image_unavailable", str(exc), view=view, step=step)
+        )
+    height, width = overlay.shape[:2]
+    data = {
+        "step": step,
+        "camera": view,
+        "sha256": hashlib.sha256(png).hexdigest(),
+        "found": False,
+        "image_size_wh": [width, height],
+    }
+    if prompt:
+        if context.grounder is None:
+            return ToolResult(
+                data=_tool_error(
+                    "grounder_not_configured",
+                    "text segmentation requires a grounder endpoint",
+                )
+            )
+        answer = context.grounder.ground(png, prompt)
+        if not answer.found or answer.point_xy is None:
+            return ToolResult(data={**data, "reason": "target not located"})
+        if (
+            len(answer.point_xy) != 2
+            or answer.image_size != (width, height)
+            or not np.isfinite(answer.point_xy).all()
+        ):
+            return ToolResult(data={**data, "reason": "invalid source-image point"})
+        col, row = map(int, np.rint(answer.point_xy))
+    else:
+        if len(point) != 2 or any(type(v) is not int for v in point):
+            return ToolResult(
+                data=_tool_error("invalid_point", "expected integer [row, col]")
+            )
+        row, col = point
+    if not (0 <= row < height and 0 <= col < width):
+        if prompt:
+            return ToolResult(
+                data={**data, "reason": "grounded point outside wrist image"}
+            )
+        return ToolResult(
+            data=_tool_error(
+                "point_out_of_bounds",
+                "point outside wrist image",
+                point=point,
+                image_size_wh=[width, height],
+            )
+        )
+    region = segmenter.segment(png, point_xy=(col, row))
+    if not region.found or region.mask is None:
+        return ToolResult(data={**data, "reason": "no mask"})
+    mask = np.asarray(region.mask, dtype=bool)
+    if mask.shape != (height, width):
+        return ToolResult(
+            data=_tool_error("invalid_mask", "mask dimensions differ from wrist image")
+        )
+    if not mask[row, col]:
+        return ToolResult(data={**data, "reason": "selected point outside mask"})
+    rows, cols = np.nonzero(mask)
+    bounds = (cols.min(), rows.min(), cols.max(), rows.max())
+    overlay[mask] = overlay[mask] * 0.55 + np.array([255, 0, 0]) * 0.45
+    _, world, error = _load_world_xyz(state, view=view, step=step)
+    valid_xyz = np.empty((0, 3))
+    if world is not None and world.shape[:2] == mask.shape:
+        xyz = world[mask]
+        valid_xyz = xyz[np.isfinite(xyz).all(axis=1)]
+    if not len(valid_xyz):
+        data["world_error"] = (
+            error["error"]["message"] if error else "no aligned valid depth in mask"
+        )
+    prefix = f"{view}_segment_{uuid4().hex}"
+    mask_name = f"{prefix}_mask.png"
+    overlay_name = f"{prefix}_overlay.png"
+    data = {
+        **data,
+        "found": True,
+        "point_rc": [row, col],
+        "bbox_xyxy": [int(coord) for coord in bounds],
+        "mask_pixels": rows.size,
+        "mask_artifact": mask_name,
+        "overlay_artifact": overlay_name,
+        "coordinate_frame": "left_base",
+        "valid_depth_pixels": len(valid_xyz),
+        "xyz_median": np.median(valid_xyz, axis=0).tolist() if len(valid_xyz) else None,
+    }
+    # Once persistence starts, a failure can leave artifacts on disk.
+    try:
+        if state.save(mask_name, mask.astype(np.uint8) * 255, step=step) is None:
+            raise OSError(f"failed to save {mask_name}")
+        if state.save(overlay_name, overlay, step=step) is None:
+            raise OSError(f"failed to save {overlay_name}")
+        overlay_png = state.load_bytes(overlay_name, step=step)
+    except Exception as exc:
+        return ToolResult(
+            data=_tool_error("segment_artifact_error", str(exc)),
+            execution_uncertain=True,
+        )
+    return ToolResult(data=data, images=[overlay_png])

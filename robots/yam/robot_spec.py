@@ -119,6 +119,8 @@ def get_toolkit(
         runtime_kwargs = {
             key: value for key, value in runtime_kwargs.items() if key != "model"
         }
+    runtime_kwargs = runtime_kwargs.copy()
+    inference_context = runtime_kwargs.pop("inference_context", None)
     return YamToolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
@@ -128,6 +130,7 @@ def get_toolkit(
         state_output_dir=state_output_dir,
         run_output_dir=config.output_dir,
         operator_config_path=config.prompt_vars.get("operator_config_path"),
+        inference_context=inference_context,
         dashboard_language=config.prompt_vars.get("dashboard_language", "en"),
     )
 
@@ -288,6 +291,8 @@ def _init_runtime(
                 post_fn=lambda: _build_vla_runtime_kwargs(vla_rpc),
             )
         )
+    if (context := getattr(args, "inference_context", None)) is not None:
+        primitives_kwargs["inference_context"] = context
     return list(owned_daemons.values()), primitives_kwargs
 
 
