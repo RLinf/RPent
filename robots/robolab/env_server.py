@@ -17,8 +17,11 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
@@ -31,21 +34,28 @@ from rpent.components.env.action_spec import (  # noqa: E402
     validate_action,
 )
 from rpent.components.env.facade import BaseEnvFacade  # noqa: E402
-from rpent.utils.logging import init_output_dir  # noqa: E402
+from rpent.utils.logging import get_logger, init_output_dir  # noqa: E402
 from rpent.utils.rpc.main_thread_serve import MainThreadServeMixin  # noqa: E402
 from rpent.utils.serialization import to_numpy_tree  # noqa: E402
 
 
-def make_env(task: str, seed: int, device: str, output_dir: str) -> Any:
-    """Create one RLinf environment governed by the native task's time limit."""
+def make_env(
+    task: str,
+    seed: int,
+    device: str,
+    output_dir: str,
+    *,
+    max_episode_steps: int | None = None,
+) -> Any:
+    """Create one RoboLab actor, optionally with the Lento adapters."""
     from omegaconf import OmegaConf
-    from rlinf.envs.sim.robolab.robolab_env import RoboLabEnv
 
     cfg = OmegaConf.create(
         {
             "auto_reset": False,
             "ignore_terminations": False,
             "max_episode_steps": None,
+            "video_cfg": {"save_video": False},
             "seed": seed,
             "init_params": {
                 "task": task,
@@ -54,19 +64,36 @@ def make_env(task: str, seed: int, device: str, output_dir: str) -> Any:
                 "renderer": "realtime",
                 "kit_args": (
                     "--/renderer/multiGpu/enabled=false "
-                    "--/renderer/multiGpu/autoEnable=false"
+                    "--/renderer/multiGpu/autoEnable=false "
+                    # Let the actor return its close RPC before Ray reaps it.
+                    "--/app/fastShutdown=false"
                 ),
                 "enable_subtask": True,
             },
         }
     )
-    return RoboLabEnv(
+    if max_episode_steps is not None:
+        if max_episode_steps < 1:
+            raise ValueError("--max-episode-steps must be positive")
+        cfg.init_params.native_step_limit = max_episode_steps
+        from robots.robolab.lento.rlinf_env import AdaptedRoboLabEnv as RoboLabEnv
+    else:
+        from rlinf.envs.sim.robolab.robolab_env import RoboLabEnv
+    env = RoboLabEnv(
         cfg=cfg, num_envs=1, seed_offset=0, total_num_processes=1, worker_info=None
     )
+    if max_episode_steps is not None and env.max_episode_length != max_episode_steps:
+        env.close()
+        raise RuntimeError(
+            f"Expected {max_episode_steps} native RoboLab steps, found "
+            f"{env.max_episode_length}. Check that RLinf still creates RoboLab "
+            "through create_env."
+        )
+    return env
 
 
 class RoboLabEnvFacade(MainThreadServeMixin, BaseEnvFacade):
-    """Adapt batched RLinf observations and serialize access to its simulator socket."""
+    """Serialize state checks and actions against a single RoboLab actor."""
 
     def __init__(self, env: Any, meta: dict[str, Any]):
         self.env = env
@@ -77,6 +104,73 @@ class RoboLabEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         super()._register_rpc()
         self._rpc["env.get_status"] = self.get_status
         self._readonly_methods.add("env.get_status")
+
+        if "max_episode_steps" in self.meta:
+            readers = {
+                "env.task_status": self.task_status,
+                "env.sensor_snapshot": self.sensor_snapshot,
+                "env.motion_state": self.motion_state,
+                "env.solve_ik": self.solve_ik,
+            }
+            self._rpc.update(readers)
+            self._readonly_methods.update(readers)
+            self._rpc["env.apply_joint_target"] = self.apply_joint_target
+
+    def sensor_snapshot(self) -> dict:
+        """Capture the actor's current RGB-D frames and measured pose."""
+        return self.env.call_adapter("sensors", "capture")
+
+    def motion_state(self) -> dict:
+        """Read the native control state at the current step."""
+        return self.env.call_adapter("motion", "state")
+
+    def solve_ik(self, **request: Any) -> dict:
+        """Check freshness and solve IK in one actor call."""
+        return self.env.call_adapter("motion", "solve", request)
+
+    def task_status(self) -> dict:
+        """Read the verdict and its episode identity at the same boundary."""
+        state = self.motion_state()
+        return {
+            **state["task_status"],
+            "episode_id": state["episode_id"],
+            "control_steps": state["control_steps"],
+        }
+
+    def apply_joint_target(self, action: Any, *, expected_state_id: str) -> dict:
+        """Serialize state comparison and execution on the simulator thread."""
+        # This entire method is serialized by MainThreadServeMixin, including
+        # the freshness check and the existing official environment step.
+        state = self.motion_state()
+        status = state["task_status"]
+        reason = (
+            "episode_ended"
+            if status["terminated"] or status["truncated"]
+            else "stale_state"
+            if state["state_id"] != expected_state_id
+            else None
+        )
+        if reason is not None:
+            return {
+                "accepted": False,
+                "reason": reason,
+                "executed_steps": 0,
+                "state": state,
+            }
+        self.step(action)
+        after = self.motion_state()
+        if (
+            after["episode_id"] != state["episode_id"]
+            or after["control_steps"] != state["control_steps"] + 1
+        ):
+            raise RuntimeError(
+                "native step acknowledgement does not match the requested episode/step"
+            )
+        return {
+            "accepted": True,
+            "executed_steps": 1,
+            "state": after,
+        }
 
     def get_env_meta(self) -> dict[str, Any]:
         return dict(self.meta)
@@ -146,7 +240,7 @@ class RoboLabEnvFacade(MainThreadServeMixin, BaseEnvFacade):
 
 
 def main() -> None:
-    """Start the RPC facade; RLinf owns the Isaac simulator child process."""
+    """Serve one RoboLab actor and shut down only a locally owned Ray runtime."""
     parser = argparse.ArgumentParser(description="RoboLab RPent environment server")
     parser.add_argument("--task", required=True)
     parser.add_argument("--seed", type=int, default=0)
@@ -155,20 +249,54 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--parent-watch", action="store_true")
+    parser.add_argument("--lento-extensions", action="store_true")
+    parser.add_argument("--max-episode-steps", type=int, default=6000)
     args = parser.parse_args()
     init_output_dir(args.output_dir)
+    if args.lento_extensions:
+        # A standalone server must also expose the adapter modules to the Ray actor.
+        root = str(Path(__file__).resolve().parents[2])
+        paths = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+        if root not in paths:
+            os.environ["PYTHONPATH"] = os.pathsep.join([root, *filter(None, paths)])
 
-    env = make_env(args.task, args.seed, args.device, args.output_dir)
-    try:
-        facade = RoboLabEnvFacade(env, {"task": args.task, "seed": args.seed})
+    import ray
+
+    with ExitStack() as stack:
+        if not ray.is_initialized():
+            # Ray's Unix socket paths must fit the platform length limit.
+            tmp = stack.enter_context(
+                TemporaryDirectory(prefix="rpent_ray_", dir="/tmp")
+            )
+            stack.callback(ray.shutdown)
+            ray.init(
+                address="local",
+                num_cpus=1,
+                include_dashboard=False,
+                logging_level="ERROR",
+                _temp_dir=tmp,
+            )
+        env = make_env(
+            args.task,
+            args.seed,
+            args.device,
+            args.output_dir,
+            max_episode_steps=args.max_episode_steps if args.lento_extensions else None,
+        )
+        stack.callback(env.close)
+        meta = {"task": args.task, "seed": args.seed}
+        if args.lento_extensions:
+            meta["max_episode_steps"] = args.max_episode_steps
+            get_logger("robolab").info(
+                "RoboLab native step limit %d", env.max_episode_length
+            )
+        facade = RoboLabEnvFacade(env, meta)
         facade.serve(
             transport="http",
             host=args.host,
             port=args.port,
             parent_watch=args.parent_watch,
         )
-    finally:
-        env.close()
 
 
 if __name__ == "__main__":
