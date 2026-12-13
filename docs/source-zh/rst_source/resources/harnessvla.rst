@@ -20,7 +20,7 @@ Harness VLA 是 RPent 的首篇论文。在部署阶段不更新 VLA、也不扩
    :align: center
    :width: 100%
 
-   Harness VLA 框架概览。更新后的成绩与模型配置见下方“实验结果”。
+   Harness VLA 框架概览。成绩与模型配置见下方“实验结果”。
 
 框架
 ----

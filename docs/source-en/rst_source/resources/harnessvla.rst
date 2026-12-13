@@ -37,7 +37,7 @@ RoboTwin C2R with Opus-4.7.
    :align: center
    :width: 100%
 
-   Overview of the Harness VLA framework. Updated scores and model
+   Overview of the Harness VLA framework. Scores and model
    configurations are listed under Results below.
 
 Framework
