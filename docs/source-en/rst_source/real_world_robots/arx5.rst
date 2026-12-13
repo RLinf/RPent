@@ -1,7 +1,7 @@
 ARX5 Dual Arm
 =============
 
-Connect two ARX5 arms and three RealSense RGB-D cameras to RPent. Both arm services start in read-only mode by default.
+Connect two ARX5 arms and three RealSense RGB-D cameras to RPent.
 
 .. figure:: ../../../_static/arx5-dual-arm.jpg
    :alt: Two ARX5 arms mounted side by side with their grippers facing the work area
@@ -97,80 +97,31 @@ Check the file before connecting the hardware. This checks the configuration str
 
    python -c 'from pathlib import Path; from robots.arx5.observation import ArxConfig; ArxConfig.load(Path("station.yaml")); print("OK")'
 
+.. _arx5-arm-services:
+
 Start the Arm Services on the Robot Host
 ----------------------------------------
 
 .. warning::
 
-   Opening the SDK initializes the arm even in read-only mode. Clear the workspace and keep an operator at the hardware stop during startup and motion.
+   Starting these services initializes both arms and enables motion and reset commands. Clear the workspace around both arms and keep an operator at the hardware stop.
 
-Start the left service, then the right service in a second terminal on the robot host. Use the same lock directory for all RPent services that access these CAN interfaces. The right service opens all three cameras and combines aligned RGB-D with feedback from both arms.
+Use two terminals on the robot host. Run one service per arm with the same lock directory. Leave both services running for resets and the demo.
+
+Start the left arm service in the first terminal.
 
 .. code-block:: bash
 
    python -m robots.arx5.env_server --arm left --can-port can1 \
-     --port 55283 --lock-dir "$HOME"
+     --port 55283 --lock-dir "$HOME" --enable-motion --enable-joint-home
+
+Start the right arm service in the second terminal. It also collects all three RGB-D streams and feedback from both arms.
 
 .. code-block:: bash
 
    python -m robots.arx5.env_server --arm right --can-port can3 \
-     --port 59295 --lock-dir "$HOME" --station-config station.yaml
-
-.. _arx5-smoke-test:
-
-Run an RPent Smoke Test
------------------------
-
-Keep both services in read-only mode. In a third terminal, return to ``~/RPent`` and activate ``.venv-arx5``.
-
-.. dropdown:: Check All Three RGB-D Streams and Both Arm Poses Without a Model
-
-   .. code-block:: bash
-
-      python - <<'PY'
-      from contextlib import closing
-      from pathlib import Path
-      from robots.arx5.env_client import Arx5EnvClient
-      from robots.arx5.observation import ArxConfig, SnapshotClient
-
-      config = ArxConfig.load(Path("station.yaml"))
-      with closing(Arx5EnvClient("right", config.arms["right"])) as right:
-          obs = SnapshotClient(config, right).capture()
-      print(obs.observation_id)
-      for name, frame in obs.frames.items():
-          print(name, frame.rgb.shape, frame.depth_m.shape)
-      for side, state in obs.j6.items():
-          print(side, state["tcp_xyz_m"])
-      PY
-
-   Expect one observation ID, RGB and depth dimensions for all three cameras, and both J6 positions in meters in their respective SDK zero frames. The right service combines both arms and all cameras in one response.
-
-Follow the :ref:`API planner setup <planner-api>` and choose an OpenAI Chat Completions endpoint that supports images and tool calls. Replace the placeholders below. Run this check in an interactive terminal. It sends the three images and both arm poses to the selected model.
-
-.. code-block:: bash
-
-   export OPENAI_BASE_URL="http://<model-host>:<port>/v1"
-   export OPENAI_API_KEY="<api-key>"
-   export MODEL_ID="<model-id>"
-   rpent --robot arx5 --arx-config station.yaml \
-     --planner api --policy-mode tools --model "openai-chat:$MODEL_ID" \
-     --task-language 'Call observe once. Report the camera names and both TCP positions in the table frame. Then call finish. Do not move either arm or operate the grippers.'
-
-Open the ``transcript_*.json`` file printed in the terminal. Expect only ``observe`` followed by ``finish``. The ``observe`` result should include three image records and table-frame ``tcp_xyz`` for both arms. In read-only mode, both arms report ``controller_ready`` as ``false``.
-
-.. dropdown:: Optional: Raise the Right Gripper by 3 cm with RPent
-
-   This step moves the robot. Empty both grippers, clear the space above the right gripper and along the links, and keep an operator at the hardware stop. Support the right arm and stop its service normally. Once it exits, restart it with ``--enable-motion`` appended to the original command. Keep the left service read-only.
-
-   Run this command in the same RPent terminal. The planner chooses actions from the prompt, so supervise the motion.
-
-   .. code-block:: bash
-
-      rpent --robot arx5 --arx-config station.yaml \
-        --planner api --policy-mode tools --model "openai-chat:$MODEL_ID" \
-        --task-language 'Observe both arms. Call move_delta once with arm="right" and dxyz=[0,0,0.03]. Keep the wrist fixed. Report the measured change in right TCP Z, then finish. Do not retry or issue any other action.'
-
-   Check for exactly one right-arm ``move_delta`` and a receipt with ``goal_reached`` set to true. Compare ``tcp_xyz`` before and after the move. Right TCP Z should increase by about 0.03 m while the left arm stays still. If the receipt is missing or the result differs, inspect the robot and controller before issuing another command.
+     --port 59295 --lock-dir "$HOME" --station-config station.yaml \
+     --enable-motion --enable-joint-home
 
 .. _arx5-reset:
 
@@ -179,20 +130,7 @@ Reset Both Arms
 
 Run the reset on the robot host without a planner. This example positions each J6 5 cm forward of its own base origin, with zero lateral offset and a height of 35 cm above the table. Both grippers tilt 45° down.
 
-Stop the task, support both arms and shut down the existing services normally. Once they exit, start the left and right services in separate terminals. Keep the same CAN interfaces, arm models and lock directory.
-
-.. code-block:: bash
-
-   python -m robots.arx5.env_server --arm left --can-port can1 \
-     --port 55283 --lock-dir "$HOME" --enable-motion --enable-joint-home
-
-.. code-block:: bash
-
-   python -m robots.arx5.env_server --arm right --can-port can3 \
-     --port 59295 --lock-dir "$HOME" --station-config station.yaml \
-     --enable-motion --enable-joint-home
-
-In a third terminal, set ``PYTHONPATH`` as above and preview both paths. The preview leaves the arms and grippers stationary.
+Check that both services are ready. Before the first reset, open a third terminal on the robot host, enter ``~/RPent``, activate ``.venv-arx5`` and set ``PYTHONPATH`` as above. Preview both paths. The preview leaves the arms and grippers stationary.
 
 ``--tabletop`` takes the forward offset, lateral offset and J6 height above the table in meters, followed by the downward tilt in degrees. Each arm uses its own ``table_from_base`` to solve for joint angles. The base origin and +X axis projected onto the table define the origin and forward direction for that arm.
 
@@ -207,12 +145,14 @@ Check the minimum J6 and gripper center heights, joint travel and duration for b
 
    The preview does not check for collisions between arms or with obstacles. Empty both grippers and clear both paths. Keep everyone outside the range of motion and an operator at the hardware stop.
 
+End the current task, then run the command below. As long as both services remain ready, **use this command alone for subsequent resets**.
+
 .. code-block:: bash
 
    python -m robots.arx5.reset --config station.yaml --arm both \
      --tabletop 0.05 0 0.35 45 --execute
 
-The reset checks both paths again. If both pass, it opens the right gripper and returns the right arm home, then repeats the sequence on the left. Look for ``right reset complete`` followed by ``left reset complete``. If the sequence stops early, check both arms’ positions before proceeding.
+Each reset automatically checks both paths. If both pass, it opens the right gripper and returns the right arm home, then repeats the sequence on the left. Look for ``right reset complete`` followed by ``left reset complete``. If the sequence stops early, check both arms’ positions before proceeding.
 
 For one arm, replace ``both`` with ``left`` or ``right``. To return to the recorded ``home_joints_rad``, omit ``--tabletop`` and its four arguments from both commands.
 

@@ -24,12 +24,23 @@ ARX5
 
          右腕相机 · 下探前检查两指与躯干的位置
 
+在云端启动 Qwen 和 Molmo
+-------------------------
+
+在云端 GPU 服务器上安装\ `RUAInfer <https://github.com/RLinf/RUAInfer>`_，按\ `启动指南 <https://github.com/RLinf/RUAInfer/blob/main/docs/source-zh/rst_source/get_started/quickstart.rst>`_\ 准备模型权重并启动推理服务。已有可用服务时可跳过这一步。
+
+以 8 张 A800 为例，先在\ `Lento 配置文件 <https://github.com/RLinf/RUAInfer/blob/main/configs/lento/a800_8gpu.yaml>`_\ 中将 ``endpoints.qwen27b.model`` 设为 Lento 微调的 Qwen 权重路径，核对 ``endpoints.molmo.model``。该预设还会启动分割服务，请将 ``/path/to/models/FastSAM-x.pt`` 替换为实际路径。然后在 RUAInfer 仓库根目录运行以下命令。
+
+.. code-block:: bash
+
+   ruainfer serve --config configs/lento/a800_8gpu.yaml
+
 端云部署
 --------
 
-默认在机器人主机上运行 RPent Lento 规划器、双臂控制服务和三路相机采集。云端 GPU 服务器通过 RUAInfer 提供 Qwen 规划和 Molmo 定位服务。两台主机之间的通信可参考\ `RLark 跨集群网络配置 <https://rlark.readthedocs.io/zh-cn/latest/quickstart/>`_。
+本例通过\ `RLark <https://rlark.readthedocs.io/zh-cn/latest/quickstart/>`_\ 连接两端。**Local 宿主机**\ 运行 RPent Lento 规划器、双臂控制服务和三路相机采集。**Cloud 节点**\ 上的 Qwen 负责规划推理，Molmo 负责定位。
 
-按\ :doc:`ARX5 双臂配置指南 <../real_world_robots/arx5>`\ 完成\ :ref:`三台相机的标定 <arx5-camera-calibration>`，启动两个只读服务。在机器人主机上另开一个终端，运行以下命令。
+按\ :doc:`ARX5 双臂配置指南 <../real_world_robots/arx5>`\ 完成\ :ref:`三台相机的标定 <arx5-camera-calibration>`。把棕色小熊放在右臂可达范围内，白色腹部朝上。人员撤出工作区后再\ :ref:`启动机械臂服务 <arx5-arm-services>`。在机器人主机上另开一个终端，运行以下命令。
 
 .. code-block:: bash
 
@@ -45,7 +56,7 @@ ARX5
       export ROBOT_HOST="<user>@<robot-host>"
       scp "$ROBOT_HOST:RPent/station.yaml" station.yaml
 
-   保持 SSH 转发运行。在规划器主机另开一个终端，进入 ``~/RPent`` 并激活 ``.venv-arx5``，再继续下文的检查。
+   保持 SSH 转发运行。在规划器主机另开一个终端，进入 ``~/RPent`` 并激活 ``.venv-arx5``，再继续下文的检查。使用这种部署时，下文的云端 SSH 转发和规划命令都在这台独立主机上运行。
 
    .. code-block:: bash
 
@@ -56,19 +67,53 @@ ARX5
 连接 RUAInfer 上的 Qwen 和 Molmo
 --------------------------------
 
-本例在云端 A800 上用 RUAInfer 运行 Lento 微调的 Qwen 视觉模型和 Molmo。Qwen 通过兼容 OpenAI Chat Completions 的接口接收图像并调用工具。RPent 根据 ``--planner-url`` 和 ``--planner-model`` 连接指定的 Qwen 服务，自动添加协议前缀 ``openai-chat:``，无需 OpenAI 账号或密钥。Molmo 需支持 ``grounder.ground`` 表面点定位。
+本例在 **Local 宿主机**\ 上运行 SSH、RPent 和下方的服务检查。请在宿主机终端操作，不要进入 RLark 的 Local 容器。云端已添加该用户的 SSH 公钥，本地 SSH 代理需要加载对应的私钥。
 
-.. dropdown:: 通过 SSH 转发云端推理端口
+.. dropdown:: 通过 SSH 转发云端推理端口（RLark 示例）
+   :open:
 
-   在规划器主机另开终端，替换 SSH 用户名和 GPU 主机地址，按部署调整端口并保持连接。本例将云端 Qwen 的 ``26793`` 转发到本地 ``26793``，将 Molmo 的 ``28320`` 转发到本地 ``33683``，与 ``station.yaml`` 中的 ``molmo_endpoint`` 一致。
+   在 Local 宿主机上另开一个终端。先从当前 RLark 作业的 Cloud 节点复制 SSH 连接信息，用它替换示例中的跳板机、SSH 端口、用户名和节点名。确认云端服务端口后执行以下命令，保持该终端开启。
 
    .. code-block:: bash
 
-      ssh -N -o ExitOnForwardFailure=yes -p 2222 \
+      export SSH_AUTH_SOCK=/run/user/$(id -u)/gcr/ssh
+      ssh -N -o ExitOnForwardFailure=yes \
+        -J 8.145.38.113:8306 \
+        -p 2222 \
         -L 127.0.0.1:26793:127.0.0.1:26793 \
-        -L 127.0.0.1:33683:127.0.0.1:28320 "<user>@<gpu-host>"
+        -L 127.0.0.1:33683:127.0.0.1:28320 \
+        root@jo-89a4eb6709424d1c-cloud-0
 
-按\ :ref:`PyRUA 沙箱说明 <pyrua-sandbox>`\ 安装并检查沙箱。回到规划器终端，清除该终端已有的 OpenAI 密钥，查询云端模型 ID。示例中的 ``EMPTY`` 仅用于无需认证的服务。如果启用了认证，请使用部署方提供的密钥。若可直连云端，请改用实际服务地址，并同步更新 ``station.yaml`` 中的 ``molmo_endpoint``。
+   * ``SSH_AUTH_SOCK`` 指向本地 SSH 代理的套接字。``$(id -u)`` 取当前用户的数字 ID。第一行适用于使用该路径的 GNOME GCR 代理。已有可用代理时跳过第一行，可用 ``ssh-add -l`` 检查已加载的密钥。
+   * ``-N`` 只建立转发，不启动远程终端。连接后没有输出是正常现象。
+   * ``-o ExitOnForwardFailure=yes`` 让 SSH 在无法建立转发时退出，例如本地端口已被占用。模型是否可用仍需在下方检查。
+   * ``-J 8.145.38.113:8306`` 指定 RLark 跳板机的地址和 SSH 端口。
+   * ``-p 2222`` 指定 Cloud 节点的 SSH 端口。``root@jo-89a4eb6709424d1c-cloud-0`` 中的 ``root`` 是登录用户，``@`` 后面是该作业的 Cloud 节点名。
+   * 每个 ``-L`` 都按 ``本地监听地址:本地端口:云端目标地址:云端端口`` 填写。第一个 ``127.0.0.1`` 指 Local 宿主机，第二个指 Cloud 节点。
+
+回到 Local 宿主机的规划器终端，按\ :ref:`PyRUA 沙箱说明 <pyrua-sandbox>`\ 安装并检查沙箱。下面的地址使用 ``-L`` 左侧的本地端口。
+
+.. list-table::
+   :header-rows: 1
+
+   * - 服务
+     - Cloud 端口
+     - Local 端口
+     - 规划器配置
+   * - Qwen
+     - ``26793``
+     - ``26793``
+     - ``QWEN_URL=http://127.0.0.1:26793/v1``
+   * - Molmo
+     - ``28320``
+     - ``33683``
+     - ``MOLMO_URL=http://127.0.0.1:33683``
+
+``rpent check-inference`` 用 ``MOLMO_URL`` 检查服务，实际定位读取 ``station.yaml`` 的 ``molmo_endpoint``。两处都要填 ``http://127.0.0.1:33683``。如果修改本地转发端口，请同步更新这两处。
+
+Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 ``grounder.ground`` 表面点定位。RPent 根据 ``--planner-url`` 和 ``--planner-model`` 连接云端 Qwen，自动添加协议前缀 ``openai-chat:``，无需 OpenAI 账号。
+
+清除当前终端已有的 OpenAI 密钥，再查询云端模型 ID。仅在服务无需认证时使用 ``EMPTY``，否则请使用部署方提供的密钥。
 
 .. code-block:: bash
 
@@ -88,12 +133,12 @@ ARX5
      --planner-model "$QWEN_MODEL_ID" --planner-api-key "$RUAINFER_API_KEY" \
      --grounder-url "$MOLMO_URL"
 
-两个角色都显示 ``[OK]`` 表示服务可达。下文的定位和抬升任务会实际调用模型。
+两个角色都显示 ``[OK]`` 表示服务可达。下文的定位和抓取任务会实际调用模型。
 
-只读定位
+定位小熊
 --------
 
-把棕色小熊放在右臂可达范围内，白色腹部朝上。在规划器主机上运行以下命令，定位粉色蝴蝶结下方的白色腹部中心。
+在规划器主机上运行以下命令，定位粉色蝴蝶结下方的白色腹部中心。这条命令不会移动机械臂。
 
 .. code-block:: bash
 
@@ -104,51 +149,14 @@ ARX5
 
 将 ``xyz`` 与该点在桌面坐标系下的实测位置对照。如果腕部相机也能看到这个点，可用 ``--camera left_wrist`` 或 ``--camera right_wrist`` 复测。先看 ``depth_camera``，两次定位都可能使用头部深度。此时即使坐标一致，也无法单独验证腕部标定。
 
-空爪测试：右臂上移 3 cm
------------------------
-
-在机器人主机上，托稳右臂并停止右臂只读服务。等服务退出后，在同一终端用原来的 CAN 接口和机械臂型号启动运动服务。X5-2025 须加上 ``--arm-type 2``。左臂服务保持只读。
-
-.. code-block:: bash
-
-   python -m robots.arx5.env_server --arm right --can-port can3 \
-     --port 59295 --lock-dir "$HOME" --station-config station.yaml --enable-motion
-
-清空右夹爪上方和连杆运动路径。在规划器主机的交互终端运行抬升命令，远程登录可用 ``ssh -t``。每次运行使用新的输出目录。ARX5 不支持 ``--tui`` 或 ``--dashboard``。
-
-空爪抬升和抓取都采用同步模式。两条命令都用 ``--no-async-observer`` 关闭异步观察器，规划器根据上一轮的动作回执和新画面决定下一步。
-
-.. code-block:: bash
-
-   rpent --robot arx5 --arx-config station.yaml --planner stateless \
-     --stateless-backend api --stateless-tool-choice python \
-     --no-async-observer \
-     --planner-url "$QWEN_URL" --planner-model "$QWEN_MODEL_ID" \
-     --planner-api-key "$RUAINFER_API_KEY" \
-     --task-language 'Record both TCP positions. Use move_delta once on the right arm with dxyz=[0,0,0.03] in table coordinates and fixed orientation. End the cell. Next turn, report final minus initial right TCP Z and check that the left TCP stayed still. Finish without another move.' \
-     --output-dir runs/arx5-lift
-
-确认右夹爪上移约 3 cm，左臂保持静止，再开始抓取。
-
-.. dropdown:: 核对抬升回执和三路图像
-
-   用 ``runs/arx5-lift/`` 中的回执和图像核验本次抬升。
-
-   #. 打开 ``code_policy/calls.jsonl``，确认右臂只调用了一次 ``move_delta``，且 ``dxyz`` 为 ``[0, 0, 0.03]``。查看动作回执 ``result.tool_result``，其中的 ``goal_reached`` 应为真。夹爪中心和 J6 的位置误差（``tcp_error_mm`` 和 ``j6_error_mm``）均应不超过 5 mm，姿态误差 ``orientation_error_deg`` 应不超过 3°。
-   #. 核对动作后的 ``result.state.observation_id`` 与下一轮 ``stateless/turn_*.json`` 中三项 ``images[].observation_id`` 是否一致。根据桌面坐标 ``tcp_xyz`` 计算右夹爪终点与起点的 Z 坐标差，结果应约为 0.03 m。确认左夹爪的位置保持不变。
-   #. 按 ``result.step`` 在 ``head.png/``、``left_wrist.png/`` 和 ``right_wrist.png/`` 中找到同一步的图片。规划器调用 ``finish`` 后结束运行，操作员对照图片和现场验收。
-   #. 回执或图片缺失时，先用 ``run.log`` 排查控制器或观测错误，再决定下一步操作。
-
-.. dropdown:: 移动指令和单位
-
-   在桌面坐标系下，``move_pose`` 指定夹爪中心的位置，``move_delta`` 指定位移，``move_path`` 指定一系列夹爪中心路点，单位都是米。需要旋转时，``move_pose`` 可传入单位四元数 ``quaternion_xyzw``，``move_delta`` 可传入桌面坐标系下的旋转向量 ``rotation_vector_world``，单位为弧度。两者省略姿态参数时均保持实测腕姿。``move_path`` 全程保持腕姿。默认最小平移量为 2 mm。
-
 运行抓取任务
 ------------
 
-清空接近和抬升路径，安排现场操作员守在急停装置旁。
+.. warning::
 
-在规划器终端中设置任务提示词。可以根据实际场景替换目标描述。
+   本任务只要求右臂运动，但双臂都能接收运动指令。确认两爪为空，清空双臂运动路径，并安排现场操作员守在急停装置旁。
+
+在规划器主机的交互终端中设置任务提示词，远程登录可用 ``ssh -t``。可以根据实际场景替换目标描述。
 
 .. code-block:: bash
 
@@ -156,7 +164,7 @@ ARX5
    brown teddy bear, grasp it with the right arm, then lift it vertically by \
    5 cm. Stop and hold it in place once the lift is complete."
 
-运行下方命令会让右臂执行抓取任务。每次运行请使用新的输出目录。
+下方命令使用 ``--no-async-observer`` 以同步模式执行抓取。每次运行请使用新的输出目录。ARX5 不支持 ``--tui`` 或 ``--dashboard``。
 
 .. code-block:: bash
 
@@ -167,12 +175,9 @@ ARX5
      --planner-api-key "$RUAINFER_API_KEY" \
      --task-language "$TASK" --output-dir runs/arx5-pick
 
-确认抓取结果
-------------
+.. dropdown:: 移动指令和单位
 
-在 ``runs/arx5-pick/code_policy/calls.jsonl`` 中对比抬升前后右夹爪的桌面坐标 ``tcp_xyz``，Z 坐标应增加约 0.05 m。再查看同一步的 ``head.png/`` 和 ``right_wrist.png/`` 图像，确认小熊随夹爪升起，离开桌面后仍夹在两指之间。
-
-张爪或复位前，先托住小熊。
+   在桌面坐标系下，``move_pose`` 指定夹爪中心的位置，``move_delta`` 指定位移，``move_path`` 指定一系列夹爪中心路点，单位都是米。需要旋转时，``move_pose`` 可传入单位四元数 ``quaternion_xyzw``，``move_delta`` 可传入桌面坐标系下的旋转向量 ``rotation_vector_world``，单位为弧度。两者省略姿态参数时均保持实测腕姿。``move_path`` 全程保持腕姿。默认最小平移量为 2 mm。
 
 停止与恢复
 ----------
@@ -184,4 +189,4 @@ ARX5
 
 夹取任务中的 ``stationary_contact`` 表示夹爪在完全闭合前停止收拢，仍需从相机画面确认物体是否夹稳。
 
-取下小熊、清空两臂回程路径后，在机器人主机上按\ :ref:`双臂复位 <arx5-reset>`\ 的步骤预检并复位。
+取下小熊、清空两臂回程路径后，在机器人主机上执行\ :ref:`双臂复位 <arx5-reset>`。
