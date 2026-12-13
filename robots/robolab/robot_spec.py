@@ -25,17 +25,17 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from robots.robolab.prompt_bundle import code_system_prompt, system_prompt, user_prompt
+from robots.robolab.lento.prompts import PRIMITIVES, build_robolab_prompt_bundle
 from rpent.components.models.backends import add_am_args, select_am
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.memory import MemoryManager
 from rpent.memory.source import prepare_explicit_source
-from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
+    stop_owned_daemons,
     try_spawn_server,
     try_wait_server,
 )
@@ -73,11 +73,8 @@ def get_robot_spec() -> RobotSpec:
     return RobotSpec(
         name="robolab",
         supports_no_am=True,
-        prompts=PromptBundle(
-            system=system_prompt,
-            user=user_prompt,
-            code_system=code_system_prompt,
-        ),
+        prompts=build_robolab_prompt_bundle(),
+        prepare_prompt_vars=_prepare_prompt_vars,
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,
@@ -90,6 +87,24 @@ def get_robot_spec() -> RobotSpec:
 
 def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     """Expose only the components and tools enabled for this session."""
+    if args.code_api == "lento":
+        return {
+            **ROBOLAB_DASHBOARD_SPEC,
+            "runtime_components": (
+                ROBOLAB_DASHBOARD_SPEC["runtime_components"][0],
+                {"name": "molmo", "label": "Molmo", "scope": "shared"},
+                *(
+                    ({"name": "semantic_map", "label": "Map", "scope": "shared"},)
+                    if args.map
+                    else ()
+                ),
+            ),
+            "frame_channels": tuple(
+                {"name": n, "label": n, "artifact": f"{n}_rgb.png"}
+                for n in ("agentview", "wrist")
+            ),
+            "primitives": PRIMITIVES,
+        }
     if args.policy_backend == "pi05" and not getattr(args, "no_am", False):
         return ROBOLAB_DASHBOARD_SPEC
     return {
@@ -105,21 +120,52 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     }
 
 
+def _prepare_prompt_vars(
+    args: argparse.Namespace, config: RunConfig, runtime_kwargs: dict[str, Any]
+) -> dict:
+    if args.code_api != "lento":
+        return {}
+    return {"task_language": runtime_kwargs["env"].get_task_language()}
+
+
 def finalize_run(context: RunFinalizationContext) -> Path:
     """Record benchmark success separately from the planner's finish status."""
     native_success = context.environment_metrics.get("success")
-    return write_json_atomic(
-        context.output_dir / "result.json",
-        {
-            "task": context.task_desc["task"],
-            "seed": context.task_desc["seed"],
-            "success": native_success,
-            "environment_result_available": native_success is not None,
-            "agent_error_present": context.agent_error is not None,
-            "elapsed_s": round(context.elapsed_s, 1),
-            "planner": {"backend": context.planner, "model": context.model},
-        },
-    )
+    record = {
+        "task": context.task_desc["task"],
+        "seed": context.task_desc["seed"],
+        "success": native_success,
+        "environment_result_available": native_success is not None,
+        "agent_error_present": context.agent_error is not None,
+        "elapsed_s": round(context.elapsed_s, 1),
+        "planner": {"backend": context.planner, "model": context.model},
+    }
+    if context.task_desc.get("code_api") == "lento":
+        from components.tools.lento.runtime import evaluate_stop_eligibility
+
+        eligible, reason, _, stop = evaluate_stop_eligibility(
+            context, reject_agent_error=False
+        )
+        metrics = context.environment_metrics
+        verdict = metrics.get("sealed_verdict")
+        available = bool(
+            eligible and verdict and verdict["episode_id"] == metrics["episode_id"]
+        )
+        record.update(
+            code_api="lento",
+            stop_reason=reason,
+            stop_info=stop,
+            execution_certain=bool(
+                stop
+                and stop["execution_certain"]
+                and not metrics.get("execution_interrupted")
+            ),
+            environment_result_available=available,
+            success=(verdict["task_success"] is True) if available else None,
+            native_task_success=verdict["task_success"] if available else None,
+            environment_metrics=metrics,
+        )
+    return write_json_atomic(context.output_dir / "result.json", record)
 
 
 def get_toolkit(
@@ -129,6 +175,14 @@ def get_toolkit(
     config: RunConfig,
 ):
     """Build the RoboLab toolkit for one episode."""
+    if config.prompt_vars.get("code_api") == "lento":
+        from robots.robolab.lento.surface import LentoRoboLabToolkit
+
+        return LentoRoboLabToolkit(
+            runtime_kwargs=runtime_kwargs,
+            dashboard_events=dashboard_events,
+            state_output_dir=config.output_dir,
+        )
     from robots.robolab.toolkit import RoboLabToolkit
 
     return RoboLabToolkit(
@@ -165,6 +219,19 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         help="GPU ordinal for the local RoboLab environment. Defaults to "
         "--cuda-device, then the service environment/default.",
     )
+    parser.add_argument("--code-api", choices=("default", "lento"), default="default")
+    parser.add_argument(
+        "--map",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Refresh the Lento semantic map",
+    )
+    parser.add_argument(
+        "--max-episode-steps",
+        type=int,
+        default=6000,
+        help="Native control-step budget for Lento",
+    )
     add_am_args(parser, platform="robolab")
     parser.add_argument(
         "--policy-backend",
@@ -192,24 +259,63 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         if getattr(args, "memory_dir", None)
         else get_memory_dir("robolab")
     )
+    lento = args.code_api == "lento"
+    extra = (
+        {
+            "code_api": "lento",
+            "semantic_map_enabled": args.map,
+            "pointing_mode": "molmo",
+        }
+        if lento
+        else {}
+    )
     return RunConfig(
+        use_memory=not lento,
         recipe_tag=f"{args.task}_s{args.seed}",
         output_dir=Path(output_dir),
         prompt_vars={
+            **extra,
             "task": args.task,
             "seed": args.seed,
             "policy_backend": "none"
-            if getattr(args, "no_am", False)
+            if lento or getattr(args, "no_am", False)
             else args.policy_backend,
             "memory_dir": str(memory_dir),
             "output_dir": str(output_dir),
         },
-        task_desc={"task": args.task, "seed": args.seed},
-        enable_direct_action=True,
+        task_desc={"task": args.task, "seed": args.seed, **extra},
+        enable_direct_action=not lento,
     )
 
 
 def _validate_args(args: argparse.Namespace) -> None:
+    if args.code_api == "lento":
+        from components.tools.lento.runtime import inference_config_from_args
+
+        if (
+            args.planner != "stateless"
+            or args.policy_mode != "code"
+            or getattr(args, "explore", False)
+        ):
+            raise ValueError(
+                "RoboLab Lento requires --planner stateless --policy-mode code without exploration"
+            )
+        if args.max_episode_steps < 1:
+            raise ValueError("--max-episode-steps must be positive")
+        inf = inference_config_from_args(args)
+        if not (inf.ruainfer_url or (inf.grounder and inf.grounder.url)):
+            raise ValueError("Molmo requires --ruainfer-url or --grounder-url")
+        perceive = inf.named_endpoints.get("perceive")
+        if args.map and not (
+            inf.ruainfer_url
+            or (inf.segmenter and inf.segmenter.url)
+            or (perceive and perceive.url)
+        ):
+            raise ValueError(
+                "--map requires a FastPerception endpoint or --ruainfer-url"
+            )
+        return
+
     if getattr(args, "no_am", False):
         return
     if args.policy_backend == "none":
@@ -268,7 +374,14 @@ def _spawn_env(args: argparse.Namespace, output_dir: Path):
     if resolve_cuda_device(args, "env") is not None and device.startswith("cuda"):
         device = "cuda:0"
     host, port = "127.0.0.1", pick_free_port()
-    daemon = ProcessDaemon(
+
+    class RoboLabDaemon(ProcessDaemon):
+        """Allow RLinf's 30-second actor close before the normal shutdown grace period."""
+
+        def stop(self, timeout: float = 45.0) -> None:
+            super().stop(timeout=timeout)
+
+    daemon = RoboLabDaemon(
         name="env_server",
         cmd=[
             str(sim_python),
@@ -286,6 +399,15 @@ def _spawn_env(args: argparse.Namespace, output_dir: Path):
             "--port",
             str(port),
             "--parent-watch",
+            *(
+                [
+                    "--lento-extensions",
+                    "--max-episode-steps",
+                    str(args.max_episode_steps),
+                ]
+                if args.code_api == "lento"
+                else []
+            ),
         ],
         env_overrides=env_overrides,
         log_path=str(output_dir / "env_server.log"),
@@ -330,16 +452,13 @@ def _init_runtime(
     from components.models.openpi.client import Pi05VLAClient
     from robots.robolab.env_client import RoboLabEnvClient
 
-    if components is None and args.policy_backend == "none":
-        components = {"env"}
+    lento = args.code_api == "lento"
     selected = {
         component["name"]
         for component in select_runtime_components(
-            args, ROBOLAB_DASHBOARD_SPEC["runtime_components"], components
+            args, _resolve_dashboard(args)["runtime_components"], components
         )
     }
-    if "vla" in selected and args.policy_backend == "none":
-        raise ValueError("Pi0.5 is disabled")
     starters = {"env": _spawn_env, "vla": _spawn_vla}
     pending = {}
     owned: dict[str, ProcessDaemon] = {}
@@ -363,6 +482,7 @@ def _init_runtime(
                 expected_meta={
                     "task": args.task,
                     "seed": args.seed,
+                    **({"max_episode_steps": args.max_episode_steps} if lento else {}),
                 },
             )
         else:
@@ -377,4 +497,47 @@ def _init_runtime(
             post_fn=post,
         )
         runtime["env" if name == "env" else "model"] = connected
+    if lento:
+        try:
+            _connect_lento(args, selected, dashboard_events, runtime)
+        except BaseException:
+            stop_owned_daemons(owned, dashboard_events)
+            raise
     return list(owned.values()), runtime
+
+
+def _connect_lento(
+    args: argparse.Namespace,
+    selected: set[str],
+    events: DashboardEventSink,
+    kw: dict[str, Any],
+) -> None:
+    from components.tools.lento.runtime import (
+        connect_grounder,
+        connect_role_client,
+    )
+
+    if not selected.intersection({"molmo", "semantic_map"}):
+        return
+    ctx = args.inference_context
+    if "molmo" in selected:
+        from components.models.molmo.client import MolmoClient
+
+        if ctx.grounder is None:
+            raise ValueError("expected a configured Molmo grounder")
+        connect_grounder(events, ctx.grounder)
+        kw["molmo_client"] = MolmoClient(ctx.grounder, point_mode="surface")
+    if "semantic_map" in selected:
+        from components.models.fast_perception.client import FastPerceptionClient
+
+        seg = ctx.named_segmenter("perceive")
+        if seg is None:
+            raise ValueError("expected a configured FastPerception segmenter")
+        connect_role_client(
+            events,
+            "semantic_map",
+            seg,
+            expected_role="segmenter",
+            required_capability="perceive",
+        )
+        kw["semantic_map_frontend"] = FastPerceptionClient(seg)
