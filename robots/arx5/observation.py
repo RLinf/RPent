@@ -129,6 +129,37 @@ def pose_matrix(state: dict) -> np.ndarray:
     return result
 
 
+@dataclass(frozen=True)
+class PoseError:
+    """Errors at the grasp center and J6 relative to a base-frame TCP goal."""
+
+    tcp_m: float
+    j6_m: float
+    angle_deg: float
+
+    @property
+    def within_tolerance(self) -> bool:
+        # Allow roundoff at inclusive limits after frame/quaternion conversion.
+        return (
+            max(self.tcp_m, self.j6_m) <= 0.005 + 1e-12 and self.angle_deg <= 3 + 1e-12
+        )
+
+    @classmethod
+    def measure(
+        cls, state: dict, target: np.ndarray, orientation: Rotation, offset: np.ndarray
+    ) -> PoseError:
+        """Compare measured J6 feedback with the desired grasp center and rotation."""
+        measured = pose_matrix(state)
+        center = (measured @ [*offset, 1.0])[:3]
+        j6_target = target - orientation.apply(offset)
+        angle = (Rotation.from_matrix(measured[:3, :3]) * orientation.inv()).magnitude()
+        return cls(
+            float(np.linalg.norm(center - target)),
+            float(np.linalg.norm(measured[:3, 3] - j6_target)),
+            float(np.degrees(angle)),
+        )
+
+
 @dataclass
 class CameraFrame:
     """Raw colour and metric aligned depth in a calibrated optical frame."""
