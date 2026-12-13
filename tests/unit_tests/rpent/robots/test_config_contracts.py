@@ -32,8 +32,10 @@ from robots.franka.runtime_config import (
     get_robot_config_path,
     set_robot_config_path,
 )
+from rpent.components.models import backends as runtime
+from rpent.dashboard.events import NullDashboardEventSink
 from rpent.robots import get_robot_spec
-from rpent.robots.components import am_runtime
+from rpent.robots.runtime import select_runtime_components
 from rpent.utils.config import get_memory_dir
 
 
@@ -115,7 +117,7 @@ def test_local_vla_gpu_override_reaches_worker(
 
     module = importlib.import_module(f"robots.{robot_name}.robot_spec")
     factory = Mock()
-    monkeypatch.setattr(am_runtime, "ProcessDaemon", factory)
+    monkeypatch.setattr(runtime, "ProcessDaemon", factory)
     monkeypatch.setattr(daemon, "ProcessDaemon", factory)
     monkeypatch.setattr(daemon, "pick_free_port", lambda: 8116)
     if hasattr(module, "ProcessDaemon"):
@@ -169,7 +171,7 @@ def test_local_vla_gpu_override_reaches_worker(
         str(args.cuda_device) if args.cuda_device is not None else None
     ) == shared_device
     if robot_name == "robodojo":
-        assert "robots.robodojo.vpp2_server" in command
+        assert "components.models.vpp2.server" in command
     if robot_name != "dual_franka":
         args.seed = 0
         if robot_name == "libero":
@@ -321,7 +323,7 @@ def test_legacy_am_options_use_one_destination(alias, canonical, value):
 def test_inapplicable_am_options_fail_before_startup(platform, options, message):
     args = _parser(platform, dashboard=True).parse_args(options)
     with pytest.raises(ValueError, match=message):
-        am_runtime.select_am(args, platform)
+        runtime.select_am(args, platform)
 
 
 def test_backend_choices_are_scoped_to_platform():
@@ -337,11 +339,11 @@ def test_environment_defaults_do_not_become_explicit_launch_options(
     monkeypatch.setenv("PI05_CHECKPOINT_PATH", str(tmp_path))
     parser = _parser("libero", dashboard=True)
     args = parser.parse_args([])
-    selected = am_runtime.select_am(args, "libero")
+    selected = runtime.select_am(args, "libero")
     assert selected.checkpoint == str(tmp_path)
     assert args.am_checkpoint is None
     args.am_endpoint = "http://host:8000"
-    assert am_runtime.select_am(args, "libero").checkpoint is None
+    assert runtime.select_am(args, "libero").checkpoint is None
     assert selected.endpoint is None
 
 
@@ -362,7 +364,7 @@ def test_relative_model_python_is_resolved_before_changing_worker_directory(
             "model",
         ]
     )
-    selected = am_runtime.select_am(args, "libero")
+    selected = runtime.select_am(args, "libero")
     assert selected.python == str(interpreter)
     assert selected.root == worker_root
 
@@ -371,7 +373,7 @@ def test_relative_model_python_is_resolved_before_changing_worker_directory(
     "robot_name,default_backend", [("libero", "pi05"), ("robotwin", "lingbot")]
 )
 def test_am_backend_selects_one_model_category(robot_name, default_backend):
-    from rpent.robots.components.am_runtime import select_am
+    from rpent.components.models.backends import select_am
 
     parser = _parser(robot_name, dashboard=True)
     args = parser.parse_args(["--am-endpoint", "http://localhost:8116"])
@@ -386,7 +388,14 @@ def test_am_backend_selects_one_model_category(robot_name, default_backend):
         item
         for item in spec.resolve_dashboard(args)["runtime_components"]
         if item["name"] in {"vla", "wam"}
-    ] == [{"name": "vla", "label": "VLA", "scope": "shared"}]
+    ] == [
+        {
+            "name": "vla",
+            "label": "VLA",
+            "scope": "shared",
+            "role": "action_model",
+        }
+    ]
     args = parser.parse_args(
         ["--am-backend", "fast-wam", "--am-endpoint", "http://localhost:8117"]
     )
@@ -398,10 +407,114 @@ def test_am_backend_selects_one_model_category(robot_name, default_backend):
         item
         for item in dashboard["runtime_components"]
         if item["name"] in {"vla", "wam"}
-    ] == [{"name": "wam", "label": "WAM", "scope": "shared"}]
+    ] == [
+        {
+            "name": "wam",
+            "label": "WAM",
+            "scope": "shared",
+            "role": "action_model",
+        }
+    ]
     assert "wam_act" in dashboard["primitives"]
     assert "--vla-backend" not in parser.format_help()
     assert "--wam-backend" not in parser.format_help()
+
+
+@pytest.mark.parametrize(
+    ("robot_name", "variables", "guidance"),
+    [
+        ("franka", {}, ("fixed robot base frame", "stop instead of guessing")),
+        ("yam", {}, ("whole arm", "latched stops require stop")),
+        (
+            "efe",
+            {"end_episode": True},
+            ("Never resend a command that may have executed", "call `efe_end_episode`"),
+        ),
+    ],
+)
+def test_code_policy_retains_robot_operating_rules(robot_name, variables, guidance):
+    robot = get_robot_spec(robot_name)
+    prompt = robot.prompts.render(
+        "system",
+        variables={"policy_mode": "code", "code_policy_api": "", **variables},
+    )
+    for instruction in guidance:
+        assert instruction in prompt
+
+
+def test_am_backends_degrade_gracefully_without_components(monkeypatch):
+    import argparse
+
+    from rpent.components.models import backends
+
+    def _missing_components(name: str):
+        raise ModuleNotFoundError("No module named 'components'", name="components")
+
+    monkeypatch.setattr(backends.importlib, "import_module", _missing_components)
+
+    parser = argparse.ArgumentParser()
+    backends.add_am_args(parser, platform="libero")
+    args = parser.parse_args(["--am-endpoint", "http://localhost:8116"])
+    selected = backends.select_am(args, "libero")
+    assert selected.backend == "pi05"
+    assert not selected.is_wam
+
+    with pytest.raises(RuntimeError, match="core-only installation"):
+        backends._runtime_config("fast-wam")
+
+
+@pytest.mark.parametrize(
+    "robot_name, backend, component",
+    [
+        ("franka", "pi05", "vla"),
+        ("dual_franka", "pi05", "vla"),
+        ("yam", "pi05", "vla"),
+        ("robocasa", "rldx", "vla"),
+        ("robotwin", "lingbot", "vla"),
+        ("robotwin", "fast-wam", "wam"),
+    ],
+)
+def test_no_am_excludes_the_model_from_dashboard_and_runtime(
+    robot_name, backend, component, tmp_path
+):
+    robot = get_robot_spec(robot_name)
+    args = _parser(robot_name, dashboard=True).parse_args(
+        [
+            "--am-backend",
+            backend,
+            "--am-endpoint",
+            "http://localhost:8116",
+            "--am-checkpoint",
+            "/unused",
+        ]
+    )
+    args.no_am = True
+    assert robot.supports_no_am
+    dashboard = robot.resolve_dashboard(args)
+    selected = select_runtime_components(args, dashboard["runtime_components"])
+    assert "env" in {item["name"] for item in selected}
+    assert all(item.get("role") != "action_model" for item in selected)
+    assert robot.init_runtime(
+        args, tmp_path, NullDashboardEventSink(), {component}
+    ) == ([], {})
+
+
+@pytest.mark.parametrize("robot_name", ["franka", "dual_franka"])
+def test_no_am_rejects_tasks_that_require_a_model(robot_name):
+    args = _parser(robot_name).parse_args(["--task-id", "1"])
+    args.no_am = True
+    with pytest.raises(ValueError, match="--no-am cannot be used with task 1"):
+        get_robot_spec(robot_name).parse_config(args)
+
+
+def test_dual_franka_task_two_allows_direct_control_without_a_model(monkeypatch):
+    from robots.dual_franka import robot_spec as dual_franka
+
+    monkeypatch.setattr(dual_franka, "validate_calibration_sources", lambda: None)
+    args = _parser("dual_franka").parse_args(["--task-id", "2"])
+    args.no_am = True
+    config = get_robot_spec("dual_franka").parse_config(args)
+    assert config.task_desc["task_id"] == 2
 
 
 @pytest.mark.parametrize(
@@ -684,7 +797,7 @@ def test_robotwin_cli_defaults_can_come_from_environment(
     )
 
     assert args.robotwin_assets_path == "/offline/assets"
-    assert am_runtime.select_am(args, "robotwin").checkpoint == "/offline/model"
+    assert runtime.select_am(args, "robotwin").checkpoint == "/offline/model"
     from robots.robotwin.robot_spec import _resolve_lingbot_robot_config
 
     monkeypatch.setattr(Path, "is_file", lambda self: True)

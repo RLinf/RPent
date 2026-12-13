@@ -20,16 +20,18 @@ import asyncio
 import os
 import queue
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
-from typing import TYPE_CHECKING
+from threading import Lock
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.interaction import DashboardInteractionPort
-from rpent.tools.base import ToolResult
-from rpent.tools.toolkit import Toolkit
+from rpent.planner.stop import STOP_CATEGORIES as STOP_CATEGORIES
+from rpent.planner.stop import normalize_stop_info as normalize_stop_info
 from rpent.utils.config import (
     get_memory_dir,
     get_repo_root,
@@ -37,6 +39,12 @@ from rpent.utils.config import (
 
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
+
+    # These are contracts for the planner's own interfaces, not imports it
+    # executes; keeping them here lets the CLI read this module's constants
+    # without the planner packages installed.
+    from rpent.tools.base import ToolResult
+    from rpent.tools.toolkit import Toolkit
 
 #: MCP namespace prefix for RPent tools (``mcp__<server>__<tool>``).
 #: Toolkits expose plain tool names; planners add/strip this prefix.
@@ -133,7 +141,14 @@ class PlannerResult:
     planning without setting ``error``.
     """
 
-    __slots__ = ("finish_result", "messages", "stats", "error", "stop_reason")
+    __slots__ = (
+        "finish_result",
+        "messages",
+        "stats",
+        "error",
+        "stop_reason",
+        "stop_info",
+    )
 
     def __init__(
         self,
@@ -143,6 +158,7 @@ class PlannerResult:
         stats: dict | None = None,
         error: str | None = None,
         stop_reason: str | None = None,
+        stop_info: dict | None = None,
     ):
         """Initialize a serializable planner result."""
         self.finish_result = (
@@ -154,12 +170,80 @@ class PlannerResult:
         )  # {"total_input_tokens", "total_output_tokens", "turns_used", "tool_calls"}
         self.error = error  # str | None  — set when the planner raises
         self.stop_reason = stop_reason
+        self.stop_info = stop_info
 
 
 def is_recoverable_agent_error(agent_error: str | None) -> bool:
     """Whether the error allows a fresh exploration session."""
     lowered = (agent_error or "").lower()
     return "timed out" in lowered or "planner response truncated" in lowered
+
+
+def exploration_handoff(result: PlannerResult) -> Literal["next", "recover", "stop"]:
+    """Return next for a normal handoff, recover for an allowed retry, or stop."""
+    stop_info = getattr(result, "stop_info", None)
+    if stop_info is None:
+        stop_info = result.stats.get("stop_info")
+    if stop_info is not None:
+        if isinstance(stop_info, Mapping) and all(
+            stop_info.get(key) is True
+            for key in (
+                "execution_certain",
+                "result_delivery_complete",
+                "cleanup_complete",
+                "allow_new_session",
+            )
+        ):
+            return "recover"
+        return "stop"
+
+    reason = getattr(result, "stop_reason", None) or result.stats.get("stop_reason")
+    if reason == "response_truncated":
+        return "recover"
+    if normalize_stop_info(None, reason=reason)["category"] in {"cancelled", "error"}:
+        return "stop"
+    if result.error:
+        return "recover" if is_recoverable_agent_error(result.error) else "stop"
+    return "next"
+
+
+class PlannerCancellation:
+    """Cancel one planner run from its owning session thread."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._requested = False
+        self._cancel: Callable[[], None] | None = None
+
+    def cancel(self) -> None:
+        """Request cancellation before or during the planner loop."""
+        with self._lock:
+            if not self._requested and self._cancel is not None:
+                self._cancel()
+            self._requested = True
+
+    async def _run(self, solve: Coroutine[Any, Any, PlannerResult]) -> PlannerResult:
+        loop, task = asyncio.get_running_loop(), asyncio.current_task()
+        assert task is not None
+        with self._lock:
+            if self._requested:
+                raise asyncio.CancelledError
+            self._cancel = lambda: loop.call_soon_threadsafe(task.cancel)
+        try:
+            return await solve
+        finally:
+            with self._lock:
+                self._cancel = None
+
+
+def run_planner_loop(
+    solve: Coroutine[Any, Any, PlannerResult], cancellation: PlannerCancellation | None
+) -> PlannerResult:
+    """Run a planner loop with optional cancellation from another thread."""
+    if cancellation is None:
+        return asyncio.run(solve)
+    with closing(solve):
+        return asyncio.run(cancellation._run(solve))
 
 
 class Planner(ABC):
@@ -180,6 +264,7 @@ class Planner(ABC):
         max_turns: int,
         input_queue: queue.Queue[str | None] | None = None,
         dashboard_interaction: DashboardInteractionPort | None = None,
+        cancellation: PlannerCancellation | None = None,
     ) -> PlannerResult:
         """Run the multi-turn agent loop until completion or budget.
 
@@ -193,6 +278,7 @@ class Planner(ABC):
             max_turns: RPent tool-call budget for this task, shared by follow-ups.
             input_queue: Optional queue of user-typed lines for interactive steering.
             dashboard_interaction: Optional Dashboard interaction channel.
+            cancellation: Optional cancellation for the model loop.
 
         Returns:
             ``PlannerResult`` with finish status, conversation transcript,
@@ -268,7 +354,9 @@ def build_planner(
     base_url: str | None = None,
     model: str | None = None,
     memory_dir: str | Path | None = None,
+    use_memory: bool = True,
     max_tokens: int = 8192,
+    context_window: int | None = None,
     planner_timeout_s: int | None = None,
     reasoning_effort: str = "none",
     codex_sandbox: str = "full-access",
@@ -282,6 +370,8 @@ def build_planner(
     # codex / gemini_cli / opencode all import from this module (PlannerResult).
     from rpent.planner.check import ACP_PLANNERS
 
+    # CLI planners reach the memory corpus only through these extra directories.
+    memory_dirs = [str(memory_dir or get_memory_dir(robot_name))] if use_memory else []
     if planner_type == "api":
         from rpent.planner.api_loop import ApiAgentLoop
 
@@ -292,6 +382,7 @@ def build_planner(
         return ApiAgentLoop(
             model=api_model,
             max_tokens=max_tokens,
+            context_window=context_window,
             reasoning_effort=reasoning_effort,
             dashboard_events=dashboard_events,
             no_images=no_images,
@@ -313,7 +404,7 @@ def build_planner(
             model=model or "sonnet",
             timeout_s=cc_timeout_s,
             max_budget_usd=cc_budget,
-            extra_dirs=[str(memory_dir or get_memory_dir(robot_name))],
+            extra_dirs=memory_dirs,
             output_path=Path(output_dir) / f"claude_{recipe_tag}.txt",
             dashboard_events=dashboard_events,
             reasoning_effort=reasoning_effort,
@@ -334,7 +425,7 @@ def build_planner(
             repo_root=get_repo_root(),
             model=model,
             timeout_s=cx_timeout_s,
-            extra_dirs=[str(memory_dir or get_memory_dir(robot_name))],
+            extra_dirs=memory_dirs,
             output_path=Path(output_dir) / f"codex_{recipe_tag}.txt",
             dashboard_events=dashboard_events,
             reasoning_effort=reasoning_effort,

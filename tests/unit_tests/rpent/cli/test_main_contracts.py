@@ -108,6 +108,54 @@ def _run_cli_help(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+# Packages that only the planner layer installs. Blocking them in a subprocess
+# reproduces an environment that installed ``rpent`` without ``rpent[planner]``.
+PLANNER_ONLY_PACKAGES = (
+    "anthropic",
+    "fastapi",
+    "google",
+    "huggingface_hub",
+    "httpx",
+    "jsonschema",
+    "mcp",
+    "openai_codex",
+    "prompt_toolkit",
+    "pydantic_ai",
+    "pydantic_ai_harness",
+    "scipy",
+    "uvicorn",
+)
+
+
+def _run_core_only_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(REPO_ROOT), env.get("PYTHONPATH", "")]
+    ).rstrip(os.pathsep)
+    script = (
+        "import sys\n"
+        f"BLOCKED = {set(PLANNER_ONLY_PACKAGES)!r}\n"
+        "class Blocker:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name.split('.')[0] in BLOCKED:\n"
+        "            raise ModuleNotFoundError(f'No module named {name!r}', name=name)\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, Blocker())\n"
+        "from rpent.cli.main import main\n"
+        "sys.argv = ['rpent', *sys.argv[1:]]\n"
+        "raise SystemExit(main())\n"
+    )
+    return subprocess.run(
+        [sys.executable, "-c", script, *args],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+
+
 def _capture_validated_args(
     monkeypatch: pytest.MonkeyPatch,
     argv: list[str],
@@ -153,9 +201,134 @@ def _capture_validated_args(
     return captured["robot_name"], captured["args"]
 
 
+def test_a_core_only_environment_reports_the_missing_planner_layer(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli = _cli_module()
+    monkeypatch.setattr(sys, "argv", ["rpent", "--robot", "libero"])
+    monkeypatch.setattr(
+        cli, "_missing_planner_module", lambda: cli._PLANNER_CORE_MODULE
+    )
+
+    assert cli.main() == 1
+
+    message = capsys.readouterr().err
+    assert "needs the planner layer" in message
+    assert cli._PLANNER_CORE_MODULE in message
+    assert 'pip install "rpent[planner]"' in message
+
+
+def test_optional_planner_packages_do_not_block_a_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run without ``--tui`` or MCP needs only the planner core."""
+
+    cli = _cli_module()
+
+    def find_spec(name: str, *args: Any) -> object | None:
+        return object() if name == cli._PLANNER_CORE_MODULE else None
+
+    monkeypatch.setattr(cli, "find_spec", find_spec)
+
+    assert cli._missing_planner_module() is None
+
+
+def test_a_checkout_less_install_reports_the_missing_layer_before_argparse(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli = _cli_module()
+    monkeypatch.setattr(sys, "argv", ["rpent", "--robot", "libero"])
+    # A wheel install carries no ``robots`` package, so discovery finds none and
+    # ``--robot`` names a value outside the choice list.
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ())
+    monkeypatch.setattr(cli, "_missing_planner_module", lambda: "pydantic_ai")
+
+    assert cli.main() == 1
+
+    message = capsys.readouterr().err
+    assert "needs the planner layer" in message
+    assert "invalid choice" not in message
+
+
+def test_a_planner_install_without_a_checkout_reports_the_missing_robots(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli = _cli_module()
+    monkeypatch.setattr(sys, "argv", ["rpent", "--robot", "libero"])
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ())
+    # With the planner layer installed the layer guard passes, so the missing
+    # ``robots`` package is what ``--robot`` must explain.
+    monkeypatch.setattr(cli, "_missing_planner_module", lambda: None)
+
+    assert cli.main() == 1
+
+    message = capsys.readouterr().err
+    assert "found no robot components" in message
+    # The remedy is the installer that builds a robot environment, not an
+    # editable install of the core package.
+    assert "rpent-install.sh" in message
+    assert "RPENT_REPO_ROOT" in message
+    assert "invalid choice" not in message
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["rpent", "--robot", "libero", "--help"],
+        ["rpent", "--robot=libero", "-h"],
+    ],
+)
+def test_robot_help_without_a_checkout_reports_missing_robots_instead_of_invalid_choice(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+) -> None:
+    cli = _cli_module()
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ())
+    monkeypatch.setattr(cli, "_missing_planner_module", lambda: "pydantic_ai")
+
+    assert cli.main() == 1
+
+    message = capsys.readouterr().err
+    assert "found no robot components" in message
+    assert "rpent-install.sh" in message
+    assert "invalid choice" not in message
+
+
+def test_help_names_the_robot_dependency_that_is_missing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli = _cli_module()
+    monkeypatch.setattr(sys, "argv", ["rpent", "--robot", "robocasa", "--help"])
+
+    def missing(_name):
+        raise ModuleNotFoundError("No module named 'robosuite'", name="robosuite")
+
+    monkeypatch.setattr(cli, "get_robot_spec", missing)
+
+    assert cli.main() == 1
+
+    message = capsys.readouterr().err
+    assert "cannot load robot 'robocasa'" in message
+    assert "robosuite" in message
+
+
+def test_core_only_environment_keeps_help_working() -> None:
+    result = _run_core_only_cli("--help")
+
+    assert result.returncode == 0, result.stderr
+    assert "RPent: Agentic Infrastructure for the Physical World" in result.stdout
+
+    result = _run_core_only_cli("--robot", "libero")
+
+    assert result.returncode == 1
+    assert "needs the planner layer" in result.stderr
+    assert 'pip install "rpent[planner]"' in result.stderr
+
+
 def test_public_cli_help_runs_from_source_checkout_without_a_robot_runtime() -> None:
     result = _run_cli_help("--help")
-
     assert result.returncode == 0, result.stderr
     assert "RPent: Agentic Infrastructure for the Physical World" in result.stdout
     assert "with api, claude_code, or codex" in " ".join(result.stdout.split())
@@ -309,6 +482,31 @@ def test_robot_and_env_aliases_are_mutually_exclusive(
         ),
         (["--robot", "robocasa", "--explore"], "not supported for robot"),
         (
+            ["--robot", "libero", "--policy-mode", "code", "--explore"],
+            "cannot be used with --explore",
+        ),
+        (["--robot", "libero", "--no-am"], "--no-am requires --policy-mode code"),
+        (
+            ["--robot", "robocasa", "--policy-mode", "code", "--no-am"],
+            "--no-am is not supported for robot",
+        ),
+        (
+            ["--robot", "libero", "--policy-mode", "code", "--planner", "flash"],
+            "cannot be used with --planner flash",
+        ),
+        (
+            ["--robot", "libero", "--policy-mode", "code", "--code-timeout-s", "nan"],
+            "--code-timeout-s must be finite and greater than 0",
+        ),
+        (
+            ["--robot", "libero", "--policy-mode", "code", "--code-max-calls", "0"],
+            "--code-max-calls must be greater than 0",
+        ),
+        (
+            ["--robot", "libero", "--policy-mode", "code"],
+            "requires nono",
+        ),
+        (
             ["--robot", "libero", "--explore", "--memory-profile", "hf"],
             "cannot be used with --memory-profile hf",
         ),
@@ -335,8 +533,12 @@ def test_shared_cli_validation_stops_before_robot_runtime(
     argv: list[str],
     message: str,
 ) -> None:
+    from rpent.code_policy import sandbox
+
     cli = _cli_module()
     parse_called = False
+    executable = None if message == "requires nono" else "/usr/bin/nono"
+    monkeypatch.setattr(sandbox.shutil, "which", lambda _: executable)
 
     def add_cli_args(parser, use_dashboard: bool) -> None:
         del use_dashboard
@@ -358,6 +560,7 @@ def test_shared_cli_validation_stops_before_robot_runtime(
             add_cli_args=add_cli_args,
             parse_config=parse_config,
             supports_exploration=name == "libero",
+            supports_no_am=name == "libero",
             supports_human_interactive_exploration=False,
             is_real_robot=False,
         ),
@@ -411,6 +614,44 @@ def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
         cli.main()
 
     assert "uses its existing backend configuration" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_error"),
+    [
+        (["--planner", "api", "--context-window", "0"], "must be positive"),
+        (
+            ["--planner", "codex", "--context-window", "32768"],
+            "applies to the 'api' planner only",
+        ),
+    ],
+)
+def test_run_cli_validates_context_window(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+    expected_error: str,
+) -> None:
+    cli = _cli_module()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--suite",
+            "libero_object",
+            "--task",
+            "0",
+            *extra_args,
+        ],
+    )
+
+    with pytest.raises(SystemExit):
+        cli.main()
+
+    assert expected_error in capsys.readouterr().err
 
 
 def test_transcript_serialization_strips_nested_images_without_mutating_input() -> None:
@@ -757,8 +998,7 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
     monkeypatch.setattr(cli, "get_toolkit", get_toolkit)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(
-        cli,
-        "start_interactive_reader",
+        "rpent.cli.tui.start_interactive_reader",
         lambda *args, **kwargs: pytest.fail("API mode must use the native CLI"),
     )
     monkeypatch.setattr("rpent.memory.MemoryManager.sync", reject_memory_sync)
@@ -802,11 +1042,15 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
             task = store.get_task()
             assert task.ended_at is not None
             assert saved_tasks[task.task_id]["status"] == task.status
-        assert [store.get_task().status for store in stores] == (
-            ["failed", "completed"]
-            if outcome == "response_truncated"
-            else ["completed"] * len(stores)
-        )
+        assert all(store.get_task().status == "completed" for store in stores)
+        if outcome == "response_truncated":
+            assert len(stores) == 2
+            first_session = stores[0].get_task()
+            assert first_session.stop_reason == "response_truncated"
+            assert first_session.result.data["stop_info"]["category"] == "budget"
+            assert first_session.result.data["error"].startswith(
+                "planner response truncated"
+            )
         if outcome == "request_budget":
             assert all(store.get_task().stop_reason == "tool_limit" for store in stores)
     else:
@@ -896,9 +1140,11 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
     from rpent.planner.base import PlannerResult
     from rpent.robots import PromptBundle, RobotSpec, RunConfig
     from rpent.session import EnvState
+    from rpent.tools.common import CommonTools
 
     captured: list[RunFinalizationContext] = []
     capture_enabled = record_trajectory and planner_name != "flash"
+    stop_info = {"reason": "backend_done", "category": "unknown"}
 
     class FakeDaemon:
         stopped = False
@@ -911,6 +1157,11 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
         closed = False
         state = EnvState(tmp_path / "state")
         drained = False
+
+        def list_tools(self):
+            """Return the finish tool for CLI trajectory capture."""
+            assert capture_enabled
+            return (CommonTools.finish,)
 
         def cancel_active_and_wait(self) -> None:
             self.drained = True
@@ -928,10 +1179,12 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
 
     class FakePlanner:
         def solve(self, **kwargs: Any) -> PlannerResult:
-            del kwargs
             task = robot_toolkit.state.get_task()
             if capture_enabled:
                 assert task.status == "running"
+                assert task.config.data["system_prompt"] == kwargs["system_prompt"]
+                assert task.instruction == kwargs["user_message"]
+                assert task.config.data["tools"][0]["name"] == "finish"
             else:
                 assert task is None
             return PlannerResult(
@@ -939,6 +1192,8 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
                 messages=[],
                 stats={"tool_calls": 0},
                 error=planner_error,
+                stop_info=stop_info,
+                stop_reason="request_limit",
             )
 
     def add_cli_args(parser: Any, use_dashboard: bool) -> None:
@@ -970,6 +1225,15 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
             )["task"]
             assert saved_task["task_id"] == task.task_id
             assert saved_task["status"] == task.status
+            assert saved_task["config"]["data"]["system_prompt"] == "system\n"
+            assert saved_task["config"]["data"]["tools"] == [
+                {
+                    "name": "finish",
+                    "description": CommonTools.finish.description,
+                    "input_schema": CommonTools.finish.input_schema,
+                    "readonly": CommonTools.finish.readonly,
+                }
+            ]
         else:
             assert robot_toolkit.state.get_task() is None
             assert not (tmp_path / "state" / "trajectories").exists()
@@ -1048,6 +1312,8 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
     assert context.max_turns == 100
     assert context.planner_timeout_s == 1800
     assert context.stats == {"tool_calls": 0}
+    assert context.stop_info == stop_info
+    assert context.stop_reason == "request_limit"
     assert json.loads((tmp_path / "result.json").read_text(encoding="utf-8")) == {
         "robot": "testrobot",
         "task": {"task_name": "OpenDrawer", "seed": 1},
@@ -1057,6 +1323,67 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
     }
     assert robot_toolkit.closed is True
     assert daemon.stopped is True
+
+
+def test_full_cli_renders_code_prompt_with_the_robot_tool_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli = _cli_module()
+    from rpent.cli import policy
+    from rpent.planner.base import PlannerResult
+    from rpent.robots import PromptBundle, RobotSpec
+    from rpent.session import EnvState
+    from rpent.tools import Toolkit, ToolResult, tool
+
+    @tool(readonly=True)
+    def inspect_scene() -> ToolResult:
+        """Inspect the scene."""
+        return ToolResult(data={})
+
+    def make_toolkit(name, *, dashboard_events, config, runtime_kwargs):
+        assert not config.use_memory
+        assert runtime_kwargs == {"scene": "drawer"}
+        toolkit = Toolkit(
+            dashboard_events=dashboard_events,
+            state=EnvState(config.output_dir),
+            memory=None,
+        )
+        toolkit.add_tool(inspect_scene)
+        return toolkit
+
+    def solve(*, system_prompt, toolkit, **kwargs):
+        assert "Inspect the drawer." in system_prompt
+        assert "robo.inspect_scene(" in system_prompt
+        assert {item.name for item in toolkit.list_tools()} == {"python"}
+        return PlannerResult(finish_result=None, messages=[], stats={}, error=None)
+
+    spec = RobotSpec(
+        name="testrobot",
+        prompts=PromptBundle(
+            system=lambda variables: "tools mode",
+            user=lambda variables: "task",
+            code_system=lambda variables: "Inspect the {{scene}}.",
+        ),
+        add_cli_args=lambda parser, use_dashboard: None,
+        parse_config=lambda args: RunConfig("trial", tmp_path, {}, {}),
+        init_runtime=lambda *args: ([], {"scene": "drawer"}),
+        prepare_prompt_vars=lambda args, config, runtime: runtime,
+    )
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: (spec.name,))
+    monkeypatch.setattr(cli, "get_robot_spec", lambda name: spec)
+    monkeypatch.setattr(cli, "get_toolkit", make_toolkit)
+    monkeypatch.setattr(
+        cli, "build_planner", lambda *a, **kw: SimpleNamespace(solve=solve)
+    )
+    monkeypatch.setattr(policy, "nono", lambda: "nono")
+    monkeypatch.setattr(
+        sys, "argv", ["rpent", "--robot", spec.name, "--policy-mode", "code"]
+    )
+
+    assert cli.main() == 0
+    transcript = json.loads((tmp_path / "transcript_trial.json").read_text())
+    assert transcript["policy_mode"] == "code"
+    assert transcript["error"] is None
 
 
 def test_prompt_hook_failure_stops_the_started_runtime(

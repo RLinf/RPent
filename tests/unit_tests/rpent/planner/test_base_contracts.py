@@ -15,13 +15,15 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import httpx
 import pytest
 from pydantic_ai import ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
 
-from rpent.planner.base import build_api_model
+from rpent.planner.base import PlannerCancellation, build_api_model, run_planner_loop
 
 
 @pytest.mark.parametrize("source", ["argument", "environment", "override"])
@@ -108,3 +110,34 @@ def test_google_endpoint_rejects_conflicting_explicit_model(monkeypatch, source)
     assert result.status == "missing_config"
     assert result.model == "google:explicit-model"
     assert "does not match" in result.detail
+
+
+def test_pre_cancelled_planner_skips_solve():
+    async def solve():
+        pytest.fail("A cancelled planner started solving")
+
+    cancellation = PlannerCancellation()
+    cancellation.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        run_planner_loop(solve(), cancellation)
+
+
+def test_planner_cancellation_from_another_thread_finishes_solve():
+    started = Event()
+    finished = Event()
+    cancellation = PlannerCancellation()
+
+    async def solve():
+        started.set()
+        try:
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=5)
+        finally:
+            finished.set()
+
+    with ThreadPoolExecutor(1) as pool:
+        result = pool.submit(run_planner_loop, solve(), cancellation)
+        assert started.wait(timeout=3)
+        cancellation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            result.result(timeout=3)
+    assert finished.is_set()

@@ -350,7 +350,11 @@ def test_task_model_changes_resolve_root_again_without_changing_effort(
             "system", variables={**config.prompt_vars, "output_dir": config.output_dir}
         )
         assert str(root / "MEMORY.md") in prompt
-        assert ("MULTI-ATTEMPT EXPLORE MODE" in prompt) is explore
+        assert "|Δxy| <= 0.30 m" in prompt
+        assert ("wip/notes.md" in prompt) is explore
+        assert (f"{config.output_dir}/{config.recipe_tag}.json" in prompt) is explore
+        assert ('"libero_terminated": true' in prompt) is explore
+        assert ('"task_language"' in prompt) is explore
     assert len(hub.calls) == downloaded
 
 
@@ -433,7 +437,12 @@ def test_dashboard_selects_claimed_model_before_task_runtime(
         assert (root / "MEMORY.md").read_text() == ASTRA
         raise RuntimeError("stop after verifying selected root before task startup")
 
-    state = SimpleNamespace(task_replacement_requested=False)
+    state = SimpleNamespace(
+        task_replacement_requested=False,
+        task_finalization_cancelled=False,
+        session_state="task_starting",
+        operator_verdict=None,
+    )
     error = dashboard._run_dashboard_task(
         args=args,
         robot_spec=replace(spec, parse_config=parse_config, init_runtime=init_runtime),

@@ -11,8 +11,8 @@ Integration Guidelines
 - **Reuse RPent abstractions.** Prefer existing Env, VLA, runtime, and memory
   components such as ``BaseEnvClient``, ``BaseEnvFacade``,
   ``BaseVLAClient``, ``BaseVLAFacade``, and ``MemoryManager``.
-- **Prefer RLinf Env or VLA implementations.** If RLinf already supports the
-  required Env or VLA, keep RPent as a thin adapter where possible.
+- **Prefer RLinf Env, VLA, or WAM implementations.** If RLinf already supports
+  the required component, keep RPent as a thin adapter where possible.
 - **Stay consistent with existing robot integrations where possible.**
   Follow the existing ``RobotSpec``, Prompt, Toolkit, and runtime patterns
   instead of introducing a new shared mechanism for one robot.
@@ -29,7 +29,7 @@ extension points required to add a robot. Complete them in the following
 order:
 
 1. Register the ``RobotSpec`` and toolkit factory in the
-   :ref:`entry point <add-robot-entry>`.
+   :ref:`entry point <add-robot-entry>` and declare ``component.toml``.
 2. Implement :ref:`env_client and env_server <add-robot-env-rpc>`. To
    integrate a VLA service and model client, see :ref:`Add a VLA (or other
    model-based primitive) <add-primitive-model-based>`.
@@ -40,36 +40,118 @@ order:
 6. Implement the :ref:`runtime hook <add-robot-runtime>`. The same hook starts
    the complete runtime for normal CLI runs or a selected component subset for
    the Dashboard.
-7. Add :ref:`tests for the environment, its components, and the complete
-   policy chain <add-robot-testing>`.
+7. Add :ref:`offline CPU unit tests and a declarative GPU end-to-end suite
+   <add-robot-testing>` (``tests/e2e_tests/suites/<name>.toml``).
 
 .. _add-robot-entry:
 
-Entry Point
------------
+Entry Point and Component Manifest
+----------------------------------
 
-For a new robot named ``myrobot``, use the following directory layout:
+A robot is a component: a directory under ``robots/`` plus a ``component.toml``
+that tells ``rpent-install`` how to install it. For a new robot named
+``myrobot``, use this directory layout:
 
 .. code-block:: text
 
    robots/myrobot/
-       __init__.py            # package entry point; re-exports the factories
-       robot_spec.py          # RobotSpec, factories, Dashboard spec, runtime hooks
-       env_client.py          # MyEnvClient — agent-side RPC stub (§1)
-       prompt_bundle.py       # system()/user() prompt factories         (§2)
-       toolkit.py             # MyRobotToolkit + primitives + tool definitions (§3)
-       env_server.py          # server-side facade + RPC server (§1)
-       vla_server.py          # (optional) VLA model server
+       component.toml          # name, probe, python, requires, dependencies
+       __init__.py             # lazy package entry point
+       robot_spec.py           # RobotSpec, factories, Dashboard spec, runtime hooks
+       env_client.py           # MyEnvClient — agent-side RPC stub (§1)
+       prompt_bundle.py        # system_prompt()/user_prompt() factories (§2)
+       prompts/                # robot-specific prompt supplements (§2)
+       toolkit.py              # MyRobotToolkit + primitives + tool definitions (§3)
 
-``__init__.py`` is the robot package's entry point. Keep it small and
-re-export the factories implemented in ``robot_spec.py``. The registry in
-``rpent/robots/base.py`` lazily imports ``robots.<name>`` on demand and calls
-these two functions:
+   components/sim/mysim/       # shared simulator component (when adding a simulator)
+       component.toml          # name = "sim-mysim", simulator dependencies
+       env_server.py           # server-side facade + RPC server (§1)
+
+``robots/myrobot/component.toml`` declares what ``rpent-install`` reads:
+
+.. code-block:: toml
+
+   schema = 2
+   name = "robot-myrobot"
+   probe = "robots.myrobot"
+   planner = true
+   python = ">=3.10,<3.13"
+   requires = ["sim-mysim", "model-mymodel"]
+
+   dependencies = []
+
+Simulator packages (such as ``dependencies = ["my-simulator==1.2"]``) and
+``env_server.py`` belong in ``components/sim/<name>/`` so the simulator can be
+shared across robots; place ``env_server.py`` and hardware-specific
+``dependencies`` directly in ``robots/<name>/`` only for real-robot drivers
+that have no shared simulator component.
+
+Every environment targets Linux ``x86_64``, so manifests omit any platform
+field. The supported manifest fields are listed below:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 82
+
+   * - Field
+     - Purpose
+   * - ``schema``
+     - Manifest format version (``2``).
+   * - ``name``
+     - Must be ``robot-<dir>`` so the prefix identifies the component kind and
+       its directory location.
+   * - ``probe``
+     - Importable package checked by ``rpent-install install`` and ``doctor``
+       along with ``robot_spec`` and ``env_client`` to verify that runtime
+       dependencies are present.
+   * - ``planner``
+     - Set ``planner = true`` when the robot imports the planner layer so the
+       environment installs ``rpent[planner]`` on top of ``rpent``; omit it for
+       simulator or model services that run without the planner stack.
+   * - ``python``
+     - Supported Python version range (for example ``">=3.10,<3.13"``);
+       ``rpent-install`` selects the newest minor accepted by all components in
+       the environment.
+   * - ``requires``
+     - Other components installed into the same environment (typically the
+       robot's simulator, model services, and tools).
+   * - ``dependencies``
+     - Python requirements specific to this robot. Dependencies shared by
+       multiple components belong in ``components/infra/``.
+   * - ``imports``
+     - Optional list of sibling robots whose code this robot imports directly.
+       One of the two must declare the other in ``requires`` so both are
+       installed together. Toolkits and model services share a contract rather
+       than importing each other.
+
+``__init__.py`` is the package entry point and must stay lazy. Importing
+``robots.<name>`` during CLI argument parsing (``rpent --robot <name> --help``),
+component probing (``rpent-install doctor``), or layout checks must not eagerly
+pull in optional simulator or model packages. Export the factories through
+``__getattr__``:
 
 .. code-block:: python
 
    # robots/myrobot/__init__.py
-   from robots.myrobot.robot_spec import get_robot_spec, get_toolkit
+   from typing import TYPE_CHECKING, Any
+
+   if TYPE_CHECKING:
+       from robots.myrobot.robot_spec import get_robot_spec, get_toolkit
+
+   __all__ = ["get_robot_spec", "get_toolkit"]
+
+
+   def __getattr__(name: str) -> Any:
+       if name in __all__:
+           from robots.myrobot import robot_spec
+
+           return getattr(robot_spec, name)
+       raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+The registry in ``rpent/robots/base.py`` imports ``robots.<name>`` on demand
+and calls these two functions:
+
+.. code-block:: python
 
    # robots/myrobot/robot_spec.py
    from rpent.dashboard.events import DashboardEventSink
@@ -98,12 +180,15 @@ these two functions:
        config: RunConfig,
    ):
        from robots.myrobot.toolkit import MyRobotToolkit
+       memory = None
+       if config.use_memory:
+           memory = MemoryManager(
+               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
+           )
        return MyRobotToolkit(
            runtime_kwargs=runtime_kwargs,
            dashboard_events=dashboard_events,
-           memory=MemoryManager(
-               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
-           ),
+           memory=memory,
        )
 
    def _add_cli_args(parser, use_dashboard) -> None:
@@ -169,7 +254,7 @@ method calls into RPC requests, and ``env_server`` handles those requests.
 1.1 Env Client (agent Side)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Subclass :class:`rpent.robots.components.env_client_base.BaseEnvClient`. It already
+Subclass :class:`rpent.components.env.client.BaseEnvClient`. It already
 validates ``env.get_env_meta`` at startup, performs the initial reset, caches
 ``last_obs``, and implements the common ``reset``, ``step``, ``chunk_step``,
 ``render_camera``, ``get_camera_meta``, and ``get_task_language`` RPCs.
@@ -179,7 +264,7 @@ facade registers each name explicitly.
 
 .. code-block:: python
 
-   from rpent.robots.components.env_client_base import BaseEnvClient
+   from rpent.components.env.client import BaseEnvClient
 
    class MyEnvClient(BaseEnvClient):
        _TIMEOUT_S = {
@@ -201,7 +286,7 @@ facade registers each name explicitly.
 
 Mirror the client's API in a facade class on the server side (e.g.
 ``MyEnvFacade``). Subclass
-:class:`rpent.robots.components.env_facade_base.BaseEnvFacade`; it provides the common RPC
+:class:`rpent.components.env.facade.BaseEnvFacade`; it provides the common RPC
 routes and read/write dispatch locking. Implement the common environment
 methods and extend ``_register_rpc`` for environment-specific routes. Methods
 take the same positional / keyword arguments the client sends and return
@@ -210,7 +295,7 @@ import torch).
 
 .. code-block:: python
 
-   from rpent.robots.components.env_facade_base import BaseEnvFacade
+   from rpent.components.env.facade import BaseEnvFacade
 
    class MyEnvFacade(BaseEnvFacade):
        def __init__(self, env, meta):
@@ -244,48 +329,141 @@ other reads. The inherited ``RpcFacade.serve`` handles transport binding (HTTP
 or socket), ``healthz`` / ``shutdown``, parent-death detection, and clean
 teardown.
 
+1.3 Integrate an External Evaluator (Optional Alternative)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+This section applies only to simulators whose official evaluation client owns the episode loop; skip it if you drive the simulator with ``env_server.py``. In this mode, connect RPent as the policy side, following ``robots/robodojo/xpolicylab/`` (entry point ``__main__.py``, bridge ``bridge.py``): exchange observations and actions over the `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ WebSocket interface, and wait for the observed step counter to advance before reporting tool completion. When an episode ends, cancel pending planner work via ``PlannerCancellation`` so stale actions cannot spill into the next episode. In RoboDojo, the policy process runs only planning and local cuRobo motion planning, so start VPP2 and SAM3 ahead of time as standalone services; see :ref:`robodojo-experiment-reproduction` for the full setup.
+
 .. _add-robot-prompts:
 
 2. ``prompt_bundle.py``
 -----------------------
 
-Define two prompt factories, ``system_prompt()`` and ``user_prompt()``, and
-build a ``PromptBundle(system=system_prompt, user=user_prompt)`` in the
-robot's ``robot_spec.py`` (see the entry point above). Each factory returns an ordered
-``dict[str, PromptNode]`` of titled sections; ``PromptBundle.render`` assembles
-and fills them. One prompt serves every planner (API loop, Claude Code, Codex):
-refer to tools by their bare names (``move_to``, ...) and note once that the
-Claude Code and Codex SDKs show them as ``mcp__rpent__<name>``. Do not
-maintain separate prompt copies for CLI and API planners.
+This module builds the system and user prompts for each run mode and planner.
+Define ``system_prompt(variables)`` and ``user_prompt(variables)`` here, and
+register them with ``PromptBundle(system=system_prompt, user=user_prompt)`` in
+``robot_spec.py`` (see the entry point above). Every planner (API loop, Claude
+Code, Codex) shares one prompt: refer to tools by their bare names
+(``move_to``, ``view_env_state``) instead of maintaining separate CLI and API
+copies.
+
+For manipulation robots that use layered memory and observation-driven action
+loops, reuse the shared workflow in ``rpent/prompt/``: call
+``rpent/prompt/evaluate.py`` for evaluation, ``rpent/prompt/explore.py`` for
+exploration, and ``user_prompt`` from ``rpent/prompt/workflow.py`` for the user
+prompt (see ``robots/libero/``, ``robots/robocasa/``, and ``robots/robotwin/``).
+Omitting a section keyword argument keeps the shared default, passing a
+robot-specific ``PromptNode`` (a string, ``BulletList``, or ``Numbered``)
+appends it after the shared text, and passing ``None`` omits that section. The
+illustrative sketch below assumes the ``robots/<robot>/prompts/`` split
+described in the module-layout dropdown:
 
 .. code-block:: python
 
    # robots/myrobot/prompt_bundle.py
-   from robots.myrobot.prompts import system as system_parts
+   from collections.abc import Mapping
+
+   from robots.myrobot.prompts import evaluate as evaluate_parts
+   from robots.myrobot.prompts import explore as explore_parts
    from robots.myrobot.prompts import user as user_parts
+   from rpent.prompt import evaluate, explore, workflow
    from rpent.prompt.utils import PromptNode
 
-   def system_prompt() -> PromptNode:
-       return {
-           "INTRO": system_parts.PREAMBLE,
-           "GOAL": system_parts.GOAL,
-           "RULES": system_parts.RULES,
-           "WORKFLOW": system_parts.WORKFLOW,
-           "ENVIRONMENT": system_parts.ENVIRONMENT,
-           "OUTPUT": system_parts.OUTPUT,
-       }
+   def system_prompt(
+       variables: Mapping[str, object] | None = None,
+   ) -> dict[str, str]:
+       """Return the system prompt sections for the selected backend and run mode."""
+       variables = variables or {}
+       exploring = variables.get("mode") == "explore"
+       mode_workflow = explore if exploring else evaluate
+       backend = str(variables.get("policy_backend") or "default")
+       action = evaluate_parts.action_section(backend)
+       return mode_workflow.system_prompt(
+           role=evaluate_parts.ROLE,
+           perception=evaluate_parts.PERCEPTION,
+           action=action,
+           recovery=explore_parts.RECOVERY if exploring else evaluate_parts.RECOVERY,
+           success=explore_parts.SUCCESS if exploring else evaluate_parts.SUCCESS,
+       )
 
-   def user_prompt() -> PromptNode:
-       return {
-           "TASK": user_parts.TASK,
-           "BEGIN": user_parts.BEGIN,
-       }
+   def user_prompt(
+       variables: Mapping[str, object] | None = None,
+   ) -> dict[str, PromptNode]:
+       """Return the user prompt sections for the selected run mode."""
+       exploring = (variables or {}).get("mode") == "explore"
+       begin = explore_parts.BEGIN if exploring else user_parts.BEGIN
+       return workflow.user_prompt(user_parts.TASK, begin)
 
-Keep the prompt content under the robot package, for example in
-``robots/myrobot/prompts/system.py`` and ``user.py``. Section bodies are plain
-strings (or ``BulletList`` / ``Numbered``) with ``{{suite}}`` / ``{{task}}`` /
-``{{seed}}`` / ``{{output_dir}}`` / ``{{recipe_tag}}`` placeholders filled at
-render time.
+``PromptBundle.render`` passes merged render variables
+(``Mapping[str, object] | None``) to each factory, assembles the returned
+``dict[str, PromptNode]`` sections, and fills ``{{placeholder}}`` fields.
+Variables merge in three steps (later keys override earlier ones):
+
+- ``RunConfig.prompt_vars`` from ``parse_config``: robot-defined fields such as
+  ``mode`` (``"eval"`` or ``"explore"``), ``policy_backend``, ``task_name``,
+  ``seed``, ``memory_dir``, and ``recipe_tag``. In exploration mode, seed
+  initial ``session_number`` and ``session_max`` values here if templates
+  reference them: the CLI only injects updated values on continuation sessions
+  (``session_number > 1``), whereas the Dashboard injects them on every
+  ``system`` render.
+- Runner-injected fields: ``output_dir`` before rendering, plus the exploration
+  ``session_number`` and ``session_max`` updates above.
+- ``prepare_prompt_vars`` overrides returned by the robot's hook, if any.
+
+Undefined placeholders raise ``KeyError`` instead of rendering an empty string.
+
+.. dropdown:: Shared Workflow Sections and Keyword Arguments
+
+   ``rpent/prompt/workflow.py`` defines seven sections in order, each paired
+   with one keyword argument on ``system_prompt(...)``:
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 28 24 48
+
+      * - Section
+        - Keyword argument
+        - Purpose
+      * - ``ROLE AND TASK``
+        - ``role``
+        - Identify the goal and the evidence needed to establish success.
+      * - ``RUNTIME AND SAFETY``
+        - ``runtime``
+        - Restrict control to registered tools and authorized data.
+      * - ``INITIALIZATION AND MEMORY``
+        - ``initialization``
+        - Specify startup checks and memory read order.
+      * - ``PERCEPTION AND LOCALIZATION``
+        - ``perception``
+        - Explain how to identify and localize targets.
+      * - ``ACTION AND VERIFICATION``
+        - ``action``
+        - Choose an action and verify its physical effect.
+      * - ``RECOVERY AND BUDGET``
+        - ``recovery``
+        - Decide when to correct, retry, or stop within the remaining budget.
+      * - ``SUCCESS AND REPORTING``
+        - ``success``
+        - Check the environment verdict and record the outcome.
+
+.. dropdown:: Module Layout and Custom Section Dictionaries
+
+   Split robot-specific prompt text under ``robots/<robot>/prompts/`` by
+   responsibility:
+
+   - ``evaluate.py``: robot-specific role (``ROLE``), perception, action,
+     recovery, and evaluation close-out rules (plus per-backend action helpers
+     when the robot supports multiple action models).
+   - ``explore.py``: exploration recovery (``RECOVERY``), close-out
+     (``SUCCESS``), startup instructions (``BEGIN``), pre-reset handoff notes,
+     and arguments passed to ``proposal_frontmatter`` for memory proposals.
+   - ``user.py``: per-run ``TASK`` metadata and evaluation ``BEGIN`` startup
+     instructions.
+
+   If a robot does not fit ``rpent/prompt/workflow.py`` (for example, a compact
+   WAM prompt or a non-manipulation task), return a custom
+   ``dict[str, PromptNode]`` directly; custom trees can compose lists with
+   ``BulletList`` and ``Numbered`` from ``rpent.prompt.utils``.
 
 .. _add-robot-toolkit:
 
@@ -321,10 +499,10 @@ filenames rather than maintaining a parallel observation index.
 
 **Toolkit class** — subclass ``rpent.tools.toolkit.Toolkit``:
 
-- forward the required ``memory`` (a :class:`~rpent.memory.MemoryManager`) and ``state`` to
-  ``super().__init__(...)``. Configure ``memory_access`` and
-  ``inbox_cell_tag`` on the ``MemoryManager``; eval uses read-only access by
-  default.
+- Pass ``memory`` (``MemoryManager | None``) and ``state`` to
+  ``super().__init__(...)``. Construct the manager when ``config.use_memory``
+  is true. Configure ``memory_access`` and ``inbox_cell_tag`` on the manager.
+  Eval uses read-only memory by default.
 - build the primitives in ``__init__`` through a custom initialization
   helper (named ``init_primitives`` in LIBERO; it calls
   ``EnvState.reset()``, constructs the primitives, and dumps step 0),
@@ -350,12 +528,15 @@ restrict a server to specific tools or force ``sync_with_robot=True``, call
 .. code-block:: python
 
    def get_toolkit(*, runtime_kwargs, dashboard_events, config):
+       memory = None
+       if config.use_memory:
+           memory = MemoryManager(
+               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
+           )
        toolkit = MyRobotToolkit(
            runtime_kwargs=runtime_kwargs,
            dashboard_events=dashboard_events,
-           memory=MemoryManager(
-               root=config.prompt_vars.get("memory_dir") or get_memory_dir("myrobot"),
-           ),
+           memory=memory,
        )
        if any(server.name == "dock" for server in config.mcp_servers):
            toolkit.add_mcp_tools(
@@ -409,8 +590,9 @@ TaskRun after the requested fields have been copied to the task arguments. It
 validates those fields and returns a
 :class:`~rpent.robots.RunConfig`:
 
-- ``recipe_tag`` — robot's per-run tag, used in transcript filenames / recipe
-  path (LIBERO: ``f"{suite.replace('libero_', '')}_t{task}_s{seed}"``).
+- ``recipe_tag`` — robot's per-run tag, used in the recipe path, planner CLI
+  output files, and the transcript's ``recipe_tag`` field (LIBERO:
+  ``f"{suite.replace('libero_', '')}_t{task}_s{seed}"``).
 - ``output_dir`` — path to the working directory for this run (main.py then
   calls ``init_output_dir`` to create it and configure logging).
 - ``prompt_vars`` — dict passed to ``PromptBundle.render`` (typically the run
@@ -480,21 +662,24 @@ robots. The runners do not handle these environment details. See
 ``robots/libero/robot_spec.py`` and ``robots/robocasa/robot_spec.py`` for the
 reference pattern.
 
-Optional Run-result Finalizer
------------------------------
+Save a Run Result (Optional)
+----------------------------
 
-``RobotSpec.finalize_run`` is a universal, robot-agnostic end-of-run hook.
-RoboCasa is its current consumer and uses it to record per-cell evaluation
-results for later statistics and aggregation. Any robot that publishes
-machine-readable evaluation artifacts may register the hook. The default is
-``None`` and leaves the runner unchanged. When the hook is present, the normal
-terminal runner captures ``toolkit.solved()`` before closing the toolkit, then
-passes a structured ``RunFinalizationContext`` to the hook after runtime
-cleanup. The hook owns the artifact schema and filename; RPent only defines the
-lifecycle boundary.
+If your benchmark needs a result file for each run, register a callback with
+``RobotSpec.finalize_run``. The CLI and Dashboard runners call it after
+cleanup. Its ``RunFinalizationContext`` contains the environment verdict
+captured before the toolkit closed and the reasons the run stopped.
 
-Use ``write_json_atomic`` when the artifact is JSON so an interrupted write
-cannot leave a partial result:
+Choose which fields to write. Read the environment verdict from
+``context.environment_success``, the planner's reason from ``context.stop_reason``,
+and the runner's cancellation reason, if any, from ``context.cancelled_reason``.
+For cleanup failures, ``context.agent_error`` carries the diagnostic and
+``context.stop_info`` gives the ``error`` category. If your file includes that
+category, keep it alongside the planner's original stop reason.
+
+This callback writes the task, its outcome and the reasons it stopped to
+``result.json``. For a benchmark that also records accepted ``finish`` requests
+and operator decisions, see :doc:`../simulators/libero`.
 
 .. code-block:: python
 
@@ -507,24 +692,64 @@ cannot leave a partial result:
                "robot": context.robot_name,
                "task": dict(context.task_desc),
                "success": context.environment_success,
+               "stop_reason": context.stop_reason,
+               "cancelled_reason": context.cancelled_reason,
            },
        )
 
-Register the callback as ``RobotSpec(..., finalize_run=_finalize_run)``. This
-hook is currently limited to normal terminal runs; the Dashboard does not call
-it. Keep benchmark manifests, robot-specific runtime fields, and aggregation
-logic in the robot package rather than the shared CLI.
+Register the callback as ``RobotSpec(..., finalize_run=_finalize_run)``. Keep
+benchmark manifests, robot-specific runtime fields, and aggregation logic in
+the robot package.
+
+Add PyRUA Support (Optional)
+----------------------------
+
+The robot's existing tools work with ``--policy-mode code``. Set
+``PromptBundle.code_system`` to give the planner robot-specific instructions
+in PyRUA Mode.
+
+Separately, add support for ``--no-am`` if the robot can execute control
+commands and return observations without an action model.
+
+1. Set ``RobotSpec.supports_no_am=True``.
+2. Use ``rpent.components.models.backends.select_optional_am`` to resolve
+   the model configuration. Add ``"role": "action_model"`` to the model entry in
+   ``runtime_components`` in ``resolve_dashboard``. In the runtime hook, call
+   ``rpent.robots.runtime.select_runtime_components`` to select services.
+3. When constructing the robot's ``Toolkit`` (via ``super().__init__``), pass
+   ``action_model_available`` to indicate whether the run connected to an action
+   model. Mark tools that require the model with ``@tool(requires_action_model=True)``
+   so ``Toolkit`` hides them automatically when no action model is connected.
+
+.. code-block:: python
+
+   # robot_spec.py
+   def resolve_runtime(args, dashboard_spec):
+       am_config = select_optional_am(args, "myrobot")
+       selected = select_runtime_components(args, dashboard_spec["runtime_components"])
+       ...
+
+   # toolkit.py
+   class MyRobotToolkit(Toolkit):
+       def __init__(self, ..., am_client=None):
+           super().__init__(..., action_model_available=am_client is not None)
+
+       @tool(requires_action_model=True)
+       def vla_act(self, instruction: str) -> ToolResult:
+           ...
+
+Follow :doc:`../guides/pyrua` to run with ``--policy-mode code --no-am``.
+Verify that RPent skips model startup and that native controls and
+observations work. See ``robots/libero/robot_spec.py``,
+``robots/libero/toolkit.py``, and ``robots/robodojo/robot_spec.py`` for examples.
 
 .. _add-robot-testing:
 
 6. Tests to Add
 ---------------
 
-When adding a robot, test each runtime component it uses separately, then run
-one complete policy chain. For example, a robot using Env, Pi0.5, and SAM3
-needs an Env test, a Pi0.5 inference test, a SAM3 segmentation test, and a
-policy-chain test. Each component test must make a real request and check the
-result, beyond importing the module or checking server health.
+When adding a robot, provide offline CPU unit tests and a declarative GPU
+end-to-end suite that exercises every advertised tool through the public CLI.
 
 Test Locations
 ~~~~~~~~~~~~~~
@@ -534,49 +759,29 @@ Use ``myrobot`` below for the new robot's package name:
 - ``tests/unit_tests/robots/myrobot/``: offline tests for configuration,
   client argument handling, tool dispatch, and runtime startup/cleanup logic.
   Use fakes for simulators and models so these tests run on CPU.
-- ``tests/e2e_tests/myrobot/test_components.py``: one named test per real
-  component, such as ``test_environment_component``, ``test_pi05_component``,
-  and ``test_sam3_component``. Include only the components the robot uses.
-- ``tests/e2e_tests/myrobot/test_policy_chain.py``: one test connecting the
-  planner, toolkit, model, and environment.
-- Keep fixtures in the same directory's ``conftest.py`` and reusable scenario
-  setup/calls in ``scenario.py``. Reuse lifecycle and assertion helpers from
-  ``tests/e2e_tests/common.py``. See ``tests/e2e_tests/libero/`` for an example.
+- ``tests/e2e_tests/suites/myrobot.toml``: declarative GPU E2E suite listing
+  the install component, shared asset/model paths, sample tool arguments, and
+  one or more ``[[cases]]`` entries (one per action-model backend). See
+  ``tests/e2e_tests/suites/libero.toml`` for an example.
 
-What Each Component Test Should Check
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+What the GPU Suite Checks
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
-- **Env:** start the real environment, reset a fixed task/seed, and read an
-  observation. Check required camera images and state fields, including their
-  shapes and dtypes. Execute at least one valid action and check the next
-  observation and termination/success information.
-- **VLA or other action model:** load a real checkpoint and perform one
-  prediction using an observation and instruction in the robot's input format.
-  Check that the returned actions are nonempty, finite, and have the expected
-  dimensions for this environment.
-- **Perception or other services:** call each service with a known input and
-  validate its output. For example, ask SAM3 to segment a known object and
-  check that the mask matches the image dimensions and contains foreground.
+The shared E2E runner (``tests/e2e_tests/runner.py`` and
+``tests/e2e_tests/test_suites.py``) drives the public CLI with an offline
+tool-traversing ``FunctionModel`` against the real simulator and model
+services:
 
-Start each component through the supported runtime interface, and verify that
-its owned daemons exit after the test. Existing tests may cover a reused
-component; identify that coverage and test any new input/output adaptation.
+- Every advertised tool is called at least once without error, followed by
+  ``finish``; ``tool-coverage.json`` records executed, missing, and failed
+  calls.
+- At least one real environment action is executed and recorded in
+  ``states.json`` without errors, expected observation artifacts exist, and
+  owned daemons exit cleanly after the test.
+- Task success is not required for this bounded integration check. Missing
+  optional model checkpoints, interpreters, or endpoints automatically skip
+  only the affected case.
 
-Complete Policy-chain Test
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-After component tests pass, use ``run_scripted_policy_chain`` from
-``tests/e2e_tests/common.py`` to run the public CLI with a fixed task/seed and
-bounded action count. Its local ``OfflinePlannerServer`` requests a real
-action primitive followed by ``finish``, without an external LLM API. Keep the
-environment and model services real; do not monkeypatch CLI or runtime internals.
-
-Check that at least one environment action was executed, ``finish`` was
-recorded in the transcript, ``states.json`` contains the action without
-errors, expected observation artifacts exist, and owned daemons have exited.
-Task success is not required for this bounded integration check.
-
-Run offline tests with ``pytest tests/unit_tests/robots/myrobot -v``. After
-installing the robot extra and preparing its GPU/checkpoint/assets resources,
-run ``pytest tests/e2e_tests/myrobot -v``. See ``tests/README.md`` and
-``tests/e2e_tests/run_gpu_suite.sh`` for running GPU suites in clean environments.
+Run offline tests with ``pytest tests/unit_tests/robots/myrobot -v``. See
+:doc:`testing` and ``tests/e2e_tests/run_gpu_suite.sh`` for running GPU suites
+in clean environments.

@@ -1,0 +1,13 @@
+schema = 2
+name = "infra-unit_cpu"
+probe = "torch"
+# Full offline CPU unit-test env: dev tools + flywheel + CPU Torch + OpenCV 4.x
+# (OpenCV 5 changes ChArUco drawing assertions used in calibration preview tests).
+requires = ["infra-dev", "tool-flywheel"]
+extra-index-urls = ["https://download.pytorch.org/whl/cpu"]
+index-strategy = "unsafe-first-match"
+
+dependencies = [
+  "opencv-python-headless==4.10.0.84",
+  "torch==2.6.0+cpu",
+]

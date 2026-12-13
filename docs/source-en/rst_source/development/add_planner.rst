@@ -40,6 +40,8 @@ The following interface sketch omits model requests and the tool loop; it is not
                messages=messages,
                stats=stats,
                error=error,
+               stop_reason=stop_reason,
+               stop_info=stop_info,
            )
 
 Any planner must:
@@ -52,8 +54,22 @@ Any planner must:
    format expected by the model SDK.
 4. Detect ``ToolResult.data.get("_finish")`` and stop according to
    ``max_turns`` and any other limits.
-5. Return a ``PlannerResult`` containing the finish state, messages,
-   statistics, and an optional error.
+5. Return the finish state, messages, usage statistics, and any error in
+   ``PlannerResult``.
+
+A planner calls ``finish`` to request the end of a run. Record why
+it stopped in ``stop_reason`` and let the environment judge success.
+
+Exploration (``--explore``) reuses the same environment. If an action might
+still be running, the next session could repeat it or act on an outdated
+observation. After a cancellation or error, exploration can start another
+session only if your planner confirms all four conditions in ``stop_info``
+by setting each to ``True``.
+
+- You know the outcome of every action (``execution_certain``).
+- All tool results have been delivered (``result_delivery_complete``).
+- The previous session has finished cleanup (``cleanup_complete``).
+- The planner permits a new session (``allow_new_session``).
 
 Because the RPent tool schemas and prompt-rendering path stay the same,
 adding a planner does not require changes to tools or environment

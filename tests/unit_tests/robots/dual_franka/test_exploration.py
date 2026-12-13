@@ -77,7 +77,7 @@ def setup(tmp_path, monkeypatch, dual_franka_robot_config):
     env = FakeEnv()
     replies = []
     toolkit = DualFrankaToolkit(
-        runtime_kwargs={"env": env, "model": None, "task_description": "test"},
+        runtime_kwargs={"env": env, "model": object(), "task_description": "test"},
         dashboard_events=NullDashboardEventSink(),
         memory=MemoryManager(
             tmp_path / "memory",
@@ -592,7 +592,7 @@ def test_cli_direct_verdict_finalizes_and_merges_only_without_errors(
         handlers["line"] = kwargs["line_handler"]
         input_queue.put("test task")
 
-    monkeypatch.setattr(cli, "start_interactive_reader", reader)
+    monkeypatch.setattr("rpent.cli.tui.start_interactive_reader", reader)
 
     class Planner:
         def solve(self, *, toolkit, input_queue, **kwargs):

@@ -20,20 +20,40 @@ from collections.abc import Mapping
 
 from rpent.prompt.utils import PromptNode
 
+ROLE = "Control one RoboLab DROID simulation episode. Follow the current task language and preserve completed subgoals."
+OBSERVE = (
+    "Inspect the external and wrist camera images before acting and after each action."
+)
+RESULT = "Stop acting when terminated or truncated is true. Use state.success to judge the task, and report uncertainty without a terminal result."
+
 
 def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Describe the registered control and observation tools."""
     has_policy = (variables or {}).get("policy_backend", "pi05") == "pi05"
     return {
-        "ROLE": "Control one RoboLab DROID simulation episode using the registered RPent tools. Follow the current task language and preserve completed subgoals.",
-        "OBSERVE": "Start with view_env_state(step=0). Inspect the current external and wrist camera images before acting. Recheck them after each action; policy motion alone does not establish task success.",
+        "ROLE": ROLE,
+        "OBSERVE": f"Start with view_env_state(step=0). {OBSERVE}",
         "CONTROL": (
-            "Use pi05_act for a short policy chunk, or execute_action for one native 8-value DROID joint-position action. "
+            "Use pi05_act for a short policy chunk, or execute_action for one native 8-value DROID joint-position action."
             if has_policy
-            else "Use execute_action for one native 8-value DROID joint-position action. "
-        )
-        + "The environment reports success and step-limit termination. Stop acting once the episode ends.",
-        "RESULT": "Use the latest view_env_state status to decide whether the benchmark task succeeded. Report uncertainty if the environment has not returned a terminal result.",
+            else "Use execute_action for one native 8-value DROID joint-position action."
+        ),
+        "RESULT": RESULT,
+    }
+
+
+def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
+    """Describe the observations and controls used in RoboLab Python cells."""
+    has_policy = (variables or {}).get("policy_backend", "pi05") == "pi05"
+    return {
+        "ROLE": ROLE,
+        "OBSERVE": f"Start with robo.view_env_state(step=0) in its own cell. {OBSERVE} Yield after an action to inspect fresh images.",
+        "CONTROL": (
+            "Use robo.pi05_act for short policy chunks or robo.execute_action for one native 8-value DROID joint-position action."
+            if has_policy
+            else "Use robo.execute_action for one native 8-value DROID joint-position action."
+        ),
+        "RESULT": RESULT,
     }
 
 

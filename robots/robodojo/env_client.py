@@ -23,8 +23,8 @@ from typing import Any
 
 import numpy as np
 
-from robots.robodojo.access import CAMERAS, validate_rgb
-from rpent.robots.components.env_client_base import BaseEnvClient
+from components.sim.robodojo.access import CAMERAS, validate_rgb
+from rpent.components.env.client import BaseEnvClient
 
 
 def _validate_receipt(feedback: dict, expected_step: int | None) -> None:
@@ -147,6 +147,7 @@ class RoboDojoEnvClient(BaseEnvClient):
         self.eval_fair = expected_meta.get("mode") == "eval-fair"
         self._rgb_history = deque(maxlen=177) if record_vpp2_history else None
         self._history_valid = False
+        self._history_step = 0
         self._inference_index = 0
         super().__init__(
             client,
@@ -161,6 +162,16 @@ class RoboDojoEnvClient(BaseEnvClient):
                 )
             self._record_policy_frame(self.last_obs)
             self._history_valid = True
+
+    @property
+    def history_step(self) -> int:
+        """Return the latest recorded VPP2 RGB history step index."""
+        return self._history_step
+
+    @property
+    def inference_count(self) -> int:
+        """Return the number of VPP2 inference calls executed in this episode."""
+        return self._inference_index
 
     def _record_policy_frame(self, obs: dict) -> None:
         validate_rgb(obs)

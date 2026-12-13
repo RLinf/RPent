@@ -24,7 +24,7 @@
 # in `pyproject.toml`):
 #
 # ```bash
-# rpent --robot libero --suite libero_object_task --task 0 --seed 0 [...]
+# rpent --robot <name> --suite <suite> --task 0 --seed 0 [...]
 # ```
 #
 # ## Note
@@ -37,18 +37,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import queue
 import shlex
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
+from importlib.util import find_spec
 from pathlib import Path
 
-from rpent.cli.tui import (
-    start_first_prompt_resolver,
-    start_interactive_reader,
-)
+from rpent.cli.policy import configure_policy, planner_policy, validate_policy_options
 from rpent.dashboard.events import (
     NullDashboardEventSink,
     RunStartedEvent,
@@ -58,25 +57,46 @@ from rpent.memory import MemoryManager
 from rpent.planner.base import (
     CODEX_SANDBOX_CHOICES,
     REASONING_EFFORTS,
+    PlannerResult,
     build_planner,
-    is_recoverable_agent_error,
+    exploration_handoff,
+    resolve_model,
 )
 from rpent.planner.check import (
     CHECK_PLANNERS,
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
+from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
-from rpent.session.planner_capture import (
-    end_planner_task,
-    start_planner_task,
-    task_config_snapshot,
-)
 from rpent.utils.logging import get_logger, init_output_dir
 from rpent.utils.mcp_servers import (
     McpServerSpec,
     load_mcp_config,
     merge_mcp_servers,
 )
+
+# The ``rpent`` console script ships with the core wheel, but a run needs the
+# planner layer.
+_PLANNER_CORE_MODULE = "pydantic_ai"
+
+
+def _missing_planner_module() -> str | None:
+    """Return the planner-layer module this environment lacks, if any.
+
+    Probe it explicitly instead of importing planner modules at module import
+    time, so ``--help`` and argument validation work in a core-only environment
+    and every planner import stays at its use site. ``pydantic_ai`` is the one
+    module every run needs, because ``build_planner`` imports it; an optional
+    package (``--tui``, MCP) or a backend that is missing fails at its own
+    import, which names it.
+    """
+    try:
+        found = find_spec(_PLANNER_CORE_MODULE) is not None
+    except ModuleNotFoundError:
+        # A meta-path finder reports a blocked module the same way.
+        found = False
+    return None if found else _PLANNER_CORE_MODULE
+
 
 logger = get_logger("agent")
 
@@ -156,6 +176,29 @@ def _build_argparser() -> argparse.ArgumentParser:
         "each waypoint's anchor.",
     )
     ap.add_argument(
+        "--policy-mode",
+        choices=["tools", "code"],
+        default="tools",
+        help="Policy execution: direct tool calls or persistent Python cells.",
+    )
+    ap.add_argument(
+        "--no-am",
+        action="store_true",
+        help="Disable action-model services and tools with --policy-mode code.",
+    )
+    ap.add_argument(
+        "--code-timeout-s",
+        type=float,
+        default=120.0,
+        help="Wall-clock limit for each Python cell in code policy mode.",
+    )
+    ap.add_argument(
+        "--code-max-calls",
+        type=int,
+        default=100,
+        help="Maximum robot tool calls per Python cell in code policy mode.",
+    )
+    ap.add_argument(
         "--model",
         default=None,
         help="Model id. For the 'api' planner, prefix the provider "
@@ -181,6 +224,13 @@ def _build_argparser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--max-tokens", type=int, default=8192)
     ap.add_argument(
+        "--context-window",
+        type=int,
+        default=None,
+        help="Context window override in tokens (api planner only). "
+        "Use when the model registry is missing or inaccurate for your endpoint.",
+    )
+    ap.add_argument(
         "--reasoning-effort",
         choices=REASONING_EFFORTS,
         default="none",
@@ -192,10 +242,10 @@ def _build_argparser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--no-images",
         action="store_true",
-        help="Never send image bytes to the model (api planner only). "
-        "Use for text-only models that reject image input "
-        "(e.g. 400 \"message type 'image_url' is not supported\"); "
-        "read_image then returns the image name instead, with a notice.",
+        help="Omit images from API planner requests. With --policy-mode code, "
+        "omit tool images from Python cell replies for every supported planner. "
+        "Use for text-only models. The API planner's read_image then "
+        "returns the image name with a notice.",
     )
     ap.add_argument(
         "--planner-timeout-s",
@@ -367,21 +417,23 @@ def _start_continuation_session(
     output_dir,
     recipe_tag,
     dashboard_events,
-    prompt_bundle,
     prompt_vars,
     session_number: int,
     session_max: int,
 ):
-    """Build a fresh planner and prompts for an exploration handoff."""
+    """Build a fresh planner and task message for an exploration handoff."""
     logger.info("=== handing off to agent %d/%d ===", session_number, session_max)
     planner = build_planner(
         args.planner,
         output_dir=output_dir,
         recipe_tag=recipe_tag,
         robot_name=args.robot_name,
+        memory_dir=prompt_vars.get("memory_dir"),
+        use_memory=args.policy_mode == "tools",
         base_url=args.base_url,
         model=args.model,
         max_tokens=args.max_tokens,
+        context_window=args.context_window,
         planner_timeout_s=args.planner_timeout_s,
         reasoning_effort=args.reasoning_effort,
         codex_sandbox=args.codex_sandbox,
@@ -389,14 +441,6 @@ def _start_continuation_session(
         dashboard_events=dashboard_events,
         no_images=args.no_images,
         interactive=args.tui,
-    )
-    system_prompt = prompt_bundle.render(
-        "system",
-        variables={
-            **prompt_vars,
-            "session_number": session_number,
-            "session_max": session_max,
-        },
     )
     session_message = _handoff_message(
         output_dir,
@@ -408,11 +452,45 @@ def _start_continuation_session(
         session_message += "\n\nOriginal operator task instruction:\n" + str(
             prompt_vars["initial_user_message"]
         )
-    return planner, system_prompt, session_message
+    return planner, session_message
 
 
 def main() -> int:
     parser = _build_argparser()
+    help_requested = "-h" in sys.argv or "--help" in sys.argv
+    robot_requested = any(
+        arg in {"--robot", "--env"} or arg.startswith(("--robot=", "--env="))
+        for arg in sys.argv[1:]
+    )
+    # A run needs the planner layer; report it before argument validation runs:
+    # a core-only install also discovers no robots, so ``--robot <name>`` would
+    # otherwise fail the empty choice list instead of explaining what to
+    # install. ``--help`` stays available because it never needs a robot.
+    missing_planner = _missing_planner_module()
+    if missing_planner is not None and not help_requested:
+        print(
+            "the rpent CLI needs the planner layer, which this environment does "
+            f"not provide (missing {missing_planner!r}); install it with "
+            '`pip install "rpent[planner]"`, or run inside the environment '
+            "rpent-install created for the robot",
+            file=sys.stderr,
+        )
+        return 1
+    # The planner layer can be installed into a wheel-only environment too, and
+    # ``robots/`` still comes only from a checkout. Report that the same way:
+    # ``--robot <name>`` (including ``--robot <name> --help``) would otherwise
+    # fail the empty choice list.
+    if not enumerate_robots() and (not help_requested or robot_requested):
+        print(
+            "the rpent CLI found no robot components: robot packages live only "
+            "in a source checkout, which an installed wheel does not carry. "
+            "From a checkout, build the robot's environment with "
+            "`./rpent-install.sh install robot-<name> --venv <venv>` and run "
+            "the CLI inside it; RPENT_REPO_ROOT only adds a manual-run path "
+            "that no fingerprint or `doctor` check covers",
+            file=sys.stderr,
+        )
+        return 1
     # Two-phase argparse: first grab --robot / --env / --dashboard so we know
     # which robot's flags to add and whether to make its required flags optional.
     early, _ = parser.parse_known_args()
@@ -425,10 +503,18 @@ def main() -> int:
         logger.warning("--env is deprecated and will be removed; use --robot instead")
         early.robot_name = early.env_name
     if early.robot_name is None:
-        if "-h" not in sys.argv and "--help" not in sys.argv:
+        if not help_requested:
             parser.error("--robot is required")
     else:
-        robot_spec = get_robot_spec(early.robot_name)
+        try:
+            robot_spec = get_robot_spec(early.robot_name)
+        except ImportError as exc:
+            print(
+                f"cannot load robot {early.robot_name!r}: {exc}. Its environment "
+                "installs the packages it imports",
+                file=sys.stderr,
+            )
+            return 1
         robot_spec.add_cli_args(parser, use_dashboard=early.dashboard)
     parser.add_argument(
         "-h",
@@ -439,8 +525,16 @@ def main() -> int:
     )
     args = parser.parse_args()
     args.robot_name = early.robot_name
+    try:
+        validate_policy_options(args, robot_spec)
+    except ValueError as exc:
+        parser.error(str(exc))
     if "--interactive" in sys.argv or "-i" in sys.argv:
         logger.warning("--interactive is deprecated; use --tui instead")
+    if not math.isfinite(args.code_timeout_s) or args.code_timeout_s <= 0:
+        parser.error("--code-timeout-s must be finite and greater than 0")
+    if args.code_max_calls <= 0:
+        parser.error("--code-max-calls must be greater than 0")
     human_interactive_exploration = (
         args.explore and robot_spec.supports_human_interactive_exploration
     )
@@ -476,7 +570,17 @@ def main() -> int:
             "--base-url applies to the 'api' planner only; "
             f"{args.planner} uses its existing backend configuration instead"
         )
+    if args.context_window is not None:
+        if args.context_window < 1:
+            parser.error("--context-window must be positive")
+        if args.planner != "api":
+            parser.error(
+                "--context-window applies to the 'api' planner only; "
+                f"{args.planner} uses its own context configuration instead"
+            )
     if args.planner == "flash":
+        if args.policy_mode == "code":
+            parser.error("--policy-mode code cannot be used with --planner flash")
         if args.explore:
             parser.error("Flash Mode is evaluation-only; remove --explore")
         if args.mcp_config is not None:
@@ -503,7 +607,21 @@ def main() -> int:
             parser.error(
                 "Human-interactive exploration requires a TTY for operator reset/verdict feedback"
             )
-    if args.explore and args.memory_profile == "hf":
+    if args.policy_mode == "code":
+        if args.explore:
+            parser.error("--policy-mode code cannot be used with --explore")
+        if args.memory_dir or args.memory_repo or args.memory_profile:
+            logger.info(
+                "Code policy runs without task memory; memory options are unused."
+            )
+        args.memory_profile = "local"
+        args.memory_dir = None
+        args.memory_repo = None
+        args.auto_merge_memory = False
+        args.model = resolve_model(args.planner, args.model)
+        if hasattr(args, "memory_version"):
+            args.memory_version = "auto"
+    elif args.explore and args.memory_profile == "hf":
         parser.error("--explore cannot be used with --memory-profile hf")
     if args.explore and getattr(args, "explore_sessions", 1) <= 0:
         parser.error("--explore-sessions must be greater than 0")
@@ -529,9 +647,18 @@ def main() -> int:
 
         return run_dashboard_session(args, robot_spec, parser=parser)
 
+    from rpent.session.planner_capture import (
+        end_planner_task,
+        start_planner_task,
+        task_config_snapshot,
+    )
+
     try:
-        run_config = _with_shared_mcp_servers(
-            robot_spec.parse_config(args), args.shared_mcp_servers
+        run_config = configure_policy(
+            _with_shared_mcp_servers(
+                robot_spec.parse_config(args), args.shared_mcp_servers
+            ),
+            args,
         )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -546,7 +673,8 @@ def main() -> int:
     output_dir = init_output_dir(output_dir, verbose=args.verbose)
     logger.info("physical agent cmd: %s", shlex.join([sys.executable, *sys.argv]))
 
-    prepare_run_memory(args, robot_spec, run_config)
+    if args.policy_mode == "tools":
+        prepare_run_memory(args, robot_spec, run_config)
 
     dashboard_events = NullDashboardEventSink()
 
@@ -556,9 +684,11 @@ def main() -> int:
         recipe_tag=recipe_tag,
         robot_name=robot_name,
         memory_dir=prompt_vars.get("memory_dir"),
+        use_memory=run_config.use_memory,
         base_url=args.base_url,
         model=args.model,
         max_tokens=args.max_tokens,
+        context_window=args.context_window,
         planner_timeout_s=args.planner_timeout_s,
         reasoning_effort=args.reasoning_effort,
         codex_sandbox=args.codex_sandbox,
@@ -567,12 +697,9 @@ def main() -> int:
         no_images=args.no_images,
         interactive=args.tui,
     )
-    prompt_bundle = robot_spec.prompts
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
-    user_msg = prompt_bundle.render(
-        "user",
-        variables=prompt_vars,
-    )
+    prompt_bundle = robot_spec.prompts
+    user_msg = prompt_bundle.render("user", variables=prompt_vars)
 
     operator_input = None
     if human_interactive_exploration:
@@ -583,6 +710,11 @@ def main() -> int:
     input_queue: "queue.Queue[str | None] | None" = None
     await_first_prompt: "Callable[[], str | None] | None" = None
     if args.tui and not native_cli:
+        from rpent.cli.tui import (
+            start_first_prompt_resolver,
+            start_interactive_reader,
+        )
+
         input_queue = queue.Queue()
         queued_help = (
             "Messages queue until the current turn completes.\n"
@@ -626,8 +758,6 @@ def main() -> int:
         None,
     )
     try:
-        # Render the system prompt after the runtime so a robot can report the
-        # capabilities of the connected task, not only the requested options.
         if robot_spec.prepare_prompt_vars is not None:
             prompt_vars = {
                 **prompt_vars,
@@ -638,7 +768,6 @@ def main() -> int:
             # The interactive reader keeps the earlier render, which is only the
             # editable default.
             user_msg = prompt_bundle.render("user", variables=prompt_vars)
-        system_prompt = prompt_bundle.render("system", variables=prompt_vars)
     except BaseException:
         # The agent-loop ``finally`` below stops the daemons. A prompt or hook
         # failure happens before it and must not leak the runtime.
@@ -649,6 +778,8 @@ def main() -> int:
     # --- agent loop --------------------------------------------------------
     t0 = time.time()
     finish_result, messages, agent_error = None, [], None
+    stop_info: dict | None = None
+    stop_reason: str | None = None
     stats: dict = {}
     first_user_msg: str | None = user_msg
     if await_first_prompt is not None:
@@ -667,6 +798,26 @@ def main() -> int:
     environment_success: bool | None = None
     environment_metrics: dict = {}
     memory_manager: MemoryManager | None = None
+    task_state, result = None, None
+    task_exception: BaseException | None = None
+    cancelled_reason: str | None = None
+
+    def record_failure(exc: Exception, *, cleanup: bool = False) -> None:
+        nonlocal agent_error, stop_info, task_exception
+        diagnostic = f"{type(exc).__name__}: {exc}"
+        if not agent_error:
+            agent_error = diagnostic
+        elif diagnostic not in agent_error:
+            agent_error += f"; {diagnostic}"
+        task_exception = task_exception or exc
+        boundary = stop_info if stop_info is not None else stats.get("stop_info")
+        stop_info = {
+            **(boundary if isinstance(boundary, Mapping) else {}),
+            "category": "error",
+        }
+        if cleanup:
+            stop_info["cleanup_complete"] = False
+
     try:
         if first_user_msg is not None:
             dashboard_events.emit(RunStartedEvent())
@@ -674,18 +825,39 @@ def main() -> int:
         for session_number in range(1, sessions + 1):
             if session_msg is None:
                 break
+            end_planner_task(
+                task_state,
+                result,
+                finish_result=finish_result,
+                environment_success=environment_success,
+                exception=None,
+            )
+            task_state, result = None, None
+            agent_error = None
             environment_success, environment_metrics = None, {}
+            stop_info, stop_reason = None, None
+            stats = {
+                key: value
+                for key, value in stats.items()
+                if key not in ("stop_info", "stop_reason")
+            }
             if session_number > 1:
-                planner, system_prompt, session_msg = _start_continuation_session(
+                planner, session_msg = _start_continuation_session(
                     args,
                     output_dir=output_dir,
                     recipe_tag=recipe_tag,
                     dashboard_events=dashboard_events,
-                    prompt_bundle=prompt_bundle,
                     prompt_vars=prompt_vars,
                     session_number=session_number,
                     session_max=sessions,
                 )
+            session_prompt_vars = prompt_vars
+            if session_number > 1:
+                session_prompt_vars = {
+                    **prompt_vars,
+                    "session_number": session_number,
+                    "session_max": sessions,
+                }
             state_output_dir = output_dir
             if getattr(args, "explore", False):
                 state_output_dir = (
@@ -735,22 +907,34 @@ def main() -> int:
             finish_result = None
             environment_success = None
             try:
-                if args.record_trajectory and args.planner != "flash":
-                    task_state = start_planner_task(
-                        toolkit.state,
-                        instruction=session_msg,
-                        config=task_config_snapshot(vars(args), run_config),
+                with planner_policy(
+                    toolkit, args, Path(state_output_dir), session_prompt_vars
+                ) as (planner_tools, policy_prompt_vars):
+                    system_prompt = prompt_bundle.render(
+                        "system",
+                        variables=policy_prompt_vars,
                     )
-                result = planner.solve(
-                    system_prompt=system_prompt,
-                    user_message=session_msg,
-                    toolkit=toolkit,
-                    max_turns=args.max_turns,
-                    input_queue=input_queue,
-                )
+                    if args.record_trajectory and args.planner != "flash":
+                        task_state = start_planner_task(
+                            toolkit.state,
+                            instruction=session_msg,
+                            system_prompt=system_prompt,
+                            config=task_config_snapshot(vars(args), run_config),
+                            tools=planner_tools.list_tools(),
+                        )
+
+                    result = planner.solve(
+                        system_prompt=system_prompt,
+                        user_message=session_msg,
+                        toolkit=planner_tools,
+                        max_turns=args.max_turns,
+                        input_queue=input_queue,
+                    )
                 finish_result = result.finish_result
                 messages += result.messages
                 stats = result.stats
+                stop_info = getattr(result, "stop_info", None)
+                stop_reason = getattr(result, "stop_reason", None)
                 agent_error = result.error
                 if getattr(toolkit, "direct_verdict_requested", False):
                     finish_result = toolkit.finalize_direct_verdict()
@@ -766,72 +950,103 @@ def main() -> int:
                     solved = bool(solved_fn())
                     environment_success = solved
                     write_recipe = getattr(toolkit, "write_recipe", None)
-                    if solved and callable(write_recipe):
+                    if (
+                        args.policy_mode == "tools"
+                        and solved
+                        and callable(write_recipe)
+                    ):
                         recipe_path = write_recipe(recipe_tag) or recipe_path
             finally:
+                active_exception = sys.exc_info()[1]
+                if isinstance(active_exception, Exception):
+                    record_failure(active_exception)
                 if operator_input is not None and input_queue is not None:
                     operator_input.bind_verdict(None)
-                try:
-                    if robot_spec.finalize_run is not None:
-                        toolkit.cancel_active_and_wait()
-                        solved_fn = getattr(toolkit, "solved", None)
-                        environment_success = (
-                            bool(solved_fn()) if callable(solved_fn) else None
-                        )
-                        solved = bool(environment_success)
-                        environment_metrics = toolkit.evaluation_metrics(
-                            success=environment_success
-                        )
-                finally:
+                if robot_spec.finalize_run is not None:
                     try:
-                        toolkit.close()
-                    finally:
-                        end_planner_task(
-                            task_state,
-                            result,
-                            finish_result=finish_result,
-                            environment_success=environment_success,
-                            exception=sys.exc_info()[1],
-                        )
+                        toolkit.cancel_active_and_wait()
+                    except Exception as exc:
+                        record_failure(exc, cleanup=True)
+                    else:
+                        try:
+                            solved_fn = getattr(toolkit, "solved", None)
+                            environment_success = (
+                                bool(solved_fn()) if callable(solved_fn) else None
+                            )
+                            solved = bool(environment_success)
+                            environment_metrics = toolkit.evaluation_metrics(
+                                success=environment_success
+                            )
+                        except Exception as exc:
+                            record_failure(exc)
+                try:
+                    toolkit.close()
+                except Exception as exc:
+                    record_failure(exc, cleanup=True)
+            if task_exception is not None:
+                break
             if (
                 solved
                 or (finish_result or {}).get("operator_aborted")
                 or (finish_result or {}).get("operator_finished")
             ):
                 break
-            if agent_error:
-                if (
-                    getattr(args, "explore", False)
-                    and session_number < sessions
-                    and is_recoverable_agent_error(agent_error)
-                ):
-                    logger.warning(
-                        "session %d/%d ended with %s; continuing with a fresh handoff",
-                        session_number,
-                        sessions,
-                        agent_error,
-                    )
-                    continue
+            handoff = exploration_handoff(result)
+            if handoff == "stop":
                 break
+            if handoff == "recover" and session_number < sessions:
+                logger.warning(
+                    "session %d/%d ended with %s; continuing with a fresh handoff",
+                    session_number,
+                    sessions,
+                    agent_error
+                    or (stop_info or {}).get("reason")
+                    or stop_reason
+                    or "unknown",
+                )
+    except KeyboardInterrupt:
+        cancelled_reason = "operator"
+        logger.info("Interrupted by operator.")
     except Exception as exc:
-        agent_error = f"{type(exc).__name__}: {exc}"
+        record_failure(exc)
         logger.error("EXCEPTION in agent loop: %s", agent_error)
     finally:
         if operator_input is not None:
             operator_input.close()
         if recipe_path:
             logger.info("recipe: %s", recipe_path)
-        else:
+        elif args.policy_mode == "tools":
             logger.info("recipe: not written (cell unsolved)")
         for d in daemons:
-            d.stop()
+            try:
+                d.stop()
+            except Exception as exc:
+                record_failure(exc, cleanup=True)
 
+    capture_result = (
+        PlannerResult(
+            error=agent_error, stop_info=stop_info, stop_reason=stop_reason, stats=stats
+        )
+        if result is not None or agent_error is not None
+        else None
+    )
+    end_planner_task(
+        task_state,
+        capture_result,
+        finish_result=finish_result,
+        environment_success=environment_success,
+        exception=task_exception,
+        cancelled_reason=cancelled_reason,
+    )
     elapsed = time.time() - t0
 
     transcript_path = Path(output_dir) / f"transcript_{recipe_tag}.json"
     record = {
         **task_desc,
         "model": args.model,
+        "policy_mode": args.policy_mode,
+        "code_timeout_s": args.code_timeout_s,
+        "code_max_calls": args.code_max_calls,
         "elapsed_s": round(elapsed, 1),
         "finish": finish_result,
         "error": agent_error,
@@ -871,20 +1086,42 @@ def main() -> int:
                         dict(finish_result) if finish_result is not None else None
                     ),
                     stats=dict(stats),
+                    stop_info=stop_info,
+                    stop_reason=stop_reason,
+                    cancelled_reason=cancelled_reason,
                 )
             )
             if result_path:
                 logger.info("run result: %s", result_path)
         except Exception as exc:
-            agent_error = f"result finalization failed: {type(exc).__name__}: {exc}"
+            finalization_error = (
+                f"result finalization failed: {type(exc).__name__}: {exc}"
+            )
+            agent_error = (
+                f"{agent_error}; {finalization_error}"
+                if agent_error
+                else finalization_error
+            )
             logger.error("%s", agent_error)
+
+    outcome = resolve_stop_info(
+        stop_info,
+        reason=stop_reason,
+        stats=stats,
+        error=agent_error,
+        finish_result=finish_result,
+        cancelled_reason=cancelled_reason,
+    )
+    category = outcome["category"]
+    if category in ("error", "cancelled") and not agent_error:
+        logger.info("Planner stopped: %s", outcome["reason"])
 
     # Publish exploration artifacts into the corpus after the session loop.
     if (
-        getattr(args, "explore", False)
+        args.explore
         and getattr(args, "auto_merge_memory", False)
         and not agent_error
-        and not (finish_result or {}).get("operator_aborted")
+        and category not in ("error", "cancelled")
         and memory_manager is not None
     ):
         try:
@@ -899,7 +1136,11 @@ def main() -> int:
             agent_error = f"memory finalization failed: {type(exc).__name__}: {exc}"
             logger.error("%s", agent_error)
 
-    return 1 if agent_error else 0
+    if category == "error":
+        return 1
+    if category == "cancelled" and not (finish_result or {}).get("operator_aborted"):
+        return 1
+    return 1 if agent_error or cancelled_reason else 0
 
 
 if __name__ == "__main__":

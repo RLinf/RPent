@@ -22,9 +22,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
+from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
 from robots.robotwin import tools
 from robots.robotwin.primitives import RoboTwinPrimitives
-from robots.robotwin.robot_spec import ROBOTWIN_CAMERA_NAMES
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
@@ -98,7 +98,7 @@ class RoboTwinToolkit(Toolkit):
         *,
         runtime_kwargs: dict[str, Any],
         dashboard_events: DashboardEventSink,
-        memory: MemoryManager,
+        memory: MemoryManager | None,
         enable_direct_action: bool = False,
         mode: str = "evaluation",
         attempts_per_session: int = 0,
@@ -111,6 +111,7 @@ class RoboTwinToolkit(Toolkit):
             dashboard_events=dashboard_events,
             state=state,
             memory=memory,
+            action_model_available=runtime_kwargs.get("model") is not None,
         )
         self._mode = mode
         self._policy_kind = runtime_kwargs.get("policy_kind", "vla")
@@ -320,7 +321,6 @@ class RoboTwinToolkit(Toolkit):
         return self._primitives.status().get("eval_success") is True
 
     def _step(self, name: str, **kwargs) -> ToolResult:
-
         self.raise_if_cancelled()
         return getattr(self._primitives, name)(**kwargs)
 

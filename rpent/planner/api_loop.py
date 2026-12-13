@@ -21,9 +21,11 @@ RPent's runner saves the returned transcript through its existing output flow.
 
 import asyncio
 import json
+import re
 import threading
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext, suppress
+from dataclasses import replace
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -56,13 +58,37 @@ from pydantic_ai.agent import WrapperAgent
 from pydantic_ai.capabilities import AbstractCapability, Thinking, on_event
 from pydantic_ai.capabilities.abstract import AgentNode, NodeResult, WrapRunHandler
 from pydantic_ai.exceptions import (
+    FallbackExceptionGroup,
+    ModelAPIError,
     UnexpectedModelBehavior,
+    UsageLimitExceeded,
     UserError,
 )
-from pydantic_ai.messages import ModelMessage, UserContent, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    SystemPromptPart,
+    UserContent,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model, ModelRequestContext
+from pydantic_ai.result import FinalResult
 from pydantic_ai.run import AgentRun, AgentRunResult
-from pydantic_ai_harness.compaction import SlidingWindowCompaction
+from pydantic_ai_harness.compaction import (
+    DEFAULT_CONTEXT_WINDOW,
+    ClampOversizedMessages,
+    ClearToolResults,
+    ContextUsageEvent,
+    DeduplicateFileReads,
+    FallbackCompaction,
+    ReportContextUsage,
+    SlidingWindowCompaction,
+    SummarizingCompaction,
+    TieredCompaction,
+    drain_summary_events,
+    resolve_context_window,
+)
+from pydantic_graph import End
 
 from rpent.dashboard.events import DashboardEventSink, TranscriptEvent, UsageEvent
 from rpent.dashboard.interaction import DashboardInteractionPort, DashboardMessage
@@ -70,14 +96,21 @@ from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner.base import (
     REASONING_EFFORTS,
     Planner,
+    PlannerCancellation,
     PlannerResult,
     _wait_for_cleanup,
     cancel_and_wait,
     execute_tool,
+    run_planner_loop,
 )
-from rpent.prompt.api import API_PLANNER_INSTRUCTIONS, render_environment_context
+from rpent.prompt.api import (
+    API_COMPACTION_SUMMARY_PROMPT,
+    API_PLANNER_INSTRUCTIONS,
+    render_environment_context,
+)
 from rpent.session.env_capture import current_tool_call
 from rpent.session.planner_capture import CapturingModel, sdk_payload
+from rpent.tools.base import finish_payload
 from rpent.tools.toolkit import Toolkit, ToolLimitExceeded, ToolResult
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
@@ -100,6 +133,7 @@ class ApiAgentLoop(Planner):
         model: Model,
         dashboard_events: DashboardEventSink,
         max_tokens: int = 8192,
+        context_window: int | None = None,
         reasoning_effort: str = "none",
         no_images: bool = False,
         timeout_s: float = 1200,
@@ -109,9 +143,12 @@ class ApiAgentLoop(Planner):
             raise ValueError(f"unsupported reasoning effort: {reasoning_effort}")
         if max_tokens < 1 or timeout_s <= 0:
             raise ValueError("max_tokens and timeout_s must be positive")
+        if context_window is not None and context_window < 1:
+            raise ValueError("context_window must be positive")
         self.model = model
         self.dashboard_events = dashboard_events
         self.max_tokens = max_tokens
+        self.context_window = context_window
         self.reasoning_effort = reasoning_effort
         self.no_images = no_images
         self.timeout_s = timeout_s
@@ -126,6 +163,7 @@ class ApiAgentLoop(Planner):
         max_turns: int,
         input_queue=None,
         dashboard_interaction: DashboardInteractionPort | None = None,
+        cancellation: PlannerCancellation | None = None,
     ) -> PlannerResult:
         """Run a conversation and return its transcript for RPent to save."""
         if max_turns < 1:
@@ -135,14 +173,15 @@ class ApiAgentLoop(Planner):
         if self.interactive and dashboard_interaction is not None:
             raise ValueError("clai and Dashboard cannot run together")
         try:
-            return asyncio.run(
+            return run_planner_loop(
                 self._solve(
                     system_prompt,
                     user_message,
                     toolkit,
                     max_turns,
                     dashboard_interaction,
-                )
+                ),
+                cancellation,
             )
         finally:
             toolkit.set_tool_budget(None)
@@ -187,13 +226,20 @@ class ApiAgentLoop(Planner):
                 self.model, self.max_tokens, self.reasoning_effort
             ),
             capabilities=[
-                SlidingWindowCompaction(
-                    max_messages=80, max_fraction=0.8, keep_messages=40
+                # Enforce the tool-call budget before compaction can summarize.
+                session,
+                _build_compaction(
+                    self.model,
+                    max_tokens=self.max_tokens,
+                    context_window=self.context_window,
+                ),
+                ReportContextUsage(
+                    context_window=self.context_window,
+                    tokenizer=_estimate_tokens,
                 ),
                 Thinking(
                     False if self.reasoning_effort == "none" else self.reasoning_effort
                 ),
-                session,
             ],
         )
         if interaction is not None:
@@ -206,29 +252,39 @@ class ApiAgentLoop(Planner):
                 defer_message_ack=True,
                 submit_while_busy=True,
             )
+        run_task = asyncio.create_task(
+            session.run(_ConversationAgent(agent), user_message)
+        )
         try:
-            await asyncio.wait_for(
-                session.run(_ConversationAgent(agent), user_message),
-                timeout=None if self.interactive else self.timeout_s,
+            done, _ = await asyncio.wait(
+                (run_task,), timeout=None if self.interactive else self.timeout_s
             )
-        except asyncio.TimeoutError:
-            session.stop_reason = "timeout"
-            session.error = f"planner timed out after {self.timeout_s:g}s"
+            if not done:
+                session.stop_reason = "timeout"
+                session.diagnostics.append(
+                    f"planner timed out after {self.timeout_s:g}s"
+                )
+                session._closing = True
+                run_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await run_task
+            else:
+                await run_task
         except ToolLimitExceeded as exc:
-            session.stop_reason = "tool_limit"
-            session.error = None
+            if not session.diagnostics:
+                session.stop_reason = "tool_limit"
             logger.info("%s", exc)
         except Exception as exc:
-            session.stop_reason = "planner_error"
-            if isinstance(exc, UnexpectedModelBehavior) and _is_response_truncation(
-                exc
-            ):
-                session.error = f"planner response truncated (length): {exc}"
-                logger.warning("%s", session.error)
+            session.record_failure(exc)
+            if session.stop_reason == "response_truncated":
+                logger.warning("%s", session.diagnostics[-1])
             else:
-                session.error = f"{type(exc).__name__}: {exc}"
                 logger.exception("Harness planner failed")
         finally:
+            if not run_task.done():
+                run_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await _wait_for_cleanup(run_task)
             session.emit_usage()
         return PlannerResult(
             finish_result=adapter.finish_result,
@@ -240,8 +296,9 @@ class ApiAgentLoop(Planner):
                 "turns_used": toolkit.tool_calls_used,
                 "tool_calls": adapter.tool_calls,
             },
-            error=session.error,
+            error="; ".join(session.diagnostics) or None,
             stop_reason=session.stop_reason,
+            stop_info=session.stop_info,
         )
 
 
@@ -270,6 +327,167 @@ def _build_model_settings(
             ),
         )
     return ModelSettings(max_tokens=max_tokens, parallel_tool_calls=True)
+
+
+def _build_summary_model_settings(model: Model, max_tokens: int) -> ModelSettings:
+    """Cap summary output tokens and disable optional thinking."""
+    from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
+
+    summary_max_tokens = min(max_tokens, 4096)
+    if isinstance(model, OpenAIChatModel) and not model.profile.get(
+        "supports_thinking", False
+    ):
+        return OpenAIChatModelSettings(
+            max_tokens=summary_max_tokens,
+            openai_reasoning_effort="none",
+        )
+    return ModelSettings(max_tokens=summary_max_tokens, thinking=False)
+
+
+_IMAGE_REF_RE = re.compile(r"See file [0-9a-f]{6}\.")
+_ESTIMATED_IMAGE_TOKENS = 1_200
+
+
+def _estimate_tokens(text: str) -> int:
+    """Estimate text tokens while giving _ToolReturnImage refs realistic weight."""
+    stripped, images = _IMAGE_REF_RE.subn("", text)
+    return len(stripped) // 4 + images * _ESTIMATED_IMAGE_TOKENS
+
+
+def _read_file_key(call: ToolCallPart) -> str | None:
+    if call.tool_name != "read_text_file":
+        return None
+    path = call.args_as_dict().get("path")
+    return str(path) if path else None
+
+
+def _dedupe_leading_system_prompts(
+    messages: list[ModelMessage],
+) -> list[ModelMessage]:
+    """Strip duplicates of leading system prompts from later request messages."""
+    if len(messages) <= 1 or not isinstance(messages[0], ModelRequest):
+        return messages
+    leading = {
+        part.content for part in messages[0].parts if isinstance(part, SystemPromptPart)
+    }
+    if not leading:
+        return messages
+    cleaned = [messages[0]]
+    for msg in messages[1:]:
+        if isinstance(msg, ModelRequest) and any(
+            isinstance(part, SystemPromptPart) and part.content in leading
+            for part in msg.parts
+        ):
+            parts = [
+                part
+                for part in msg.parts
+                if not (isinstance(part, SystemPromptPart) and part.content in leading)
+            ]
+            if parts:
+                cleaned.append(replace(msg, parts=parts))
+        else:
+            cleaned.append(msg)
+    return cleaned
+
+
+class _SummarizingCompaction(SummarizingCompaction):
+    """Avoid repeating leading system prompts already copied into the summary."""
+
+    async def compact(
+        self, messages: list[ModelMessage], ctx: RunContext
+    ) -> list[ModelMessage]:
+        return _dedupe_leading_system_prompts(await super().compact(messages, ctx))
+
+
+class _SlidingWindowCompaction(SlidingWindowCompaction):
+    """Keep leading system prompts ahead of the receipt on fallback."""
+
+    async def compact(
+        self, messages: list[ModelMessage], ctx: RunContext
+    ) -> list[ModelMessage]:
+        leading_system: list[SystemPromptPart] = []
+        if messages and isinstance(messages[0], ModelRequest):
+            for part in messages[0].parts:
+                if not isinstance(part, SystemPromptPart):
+                    break
+                leading_system.append(part)
+        result = await super().compact(messages, ctx)
+        if not leading_system or result == messages:
+            return result
+        return _dedupe_leading_system_prompts(
+            [ModelRequest(parts=list(leading_system)), *result]
+        )
+
+
+def _build_compaction(
+    model: Model,
+    *,
+    max_tokens: int,
+    context_window: int | None = None,
+) -> TieredCompaction:
+    """Assemble tiered compaction: zero-LLM cleanup first, then incremental summary."""
+    effective_window = (
+        context_window
+        if context_window is not None
+        else resolve_context_window(model) or DEFAULT_CONTEXT_WINDOW
+    )
+    max_part_tokens = max(512, min(30_000, int(effective_window * 0.25)))
+    min_clear_tokens = max(1, min(12_000, int(effective_window * 0.05)))
+    keep_tokens = max(256, min(24_000, int(effective_window * 0.20)))
+    return TieredCompaction(
+        target_fraction=0.8,
+        context_window=context_window,
+        tokenizer=_estimate_tokens,
+        tiers=[
+            ClampOversizedMessages(
+                max_part_tokens=max_part_tokens,
+                tokenizer=_estimate_tokens,
+            ),
+            DeduplicateFileReads(
+                file_key=_read_file_key,
+                tokenizer=_estimate_tokens,
+            ),
+            ClearToolResults(
+                max_tokens=1,
+                keep_pairs=6,
+                min_clear_tokens=min_clear_tokens,
+                tokenizer=_estimate_tokens,
+            ),
+            FallbackCompaction(
+                fallback_on=(
+                    ModelAPIError,
+                    FallbackExceptionGroup,
+                    UsageLimitExceeded,
+                    UnexpectedModelBehavior,
+                ),
+                fallback_chain=[
+                    _SummarizingCompaction(
+                        model=model,
+                        model_settings=_build_summary_model_settings(model, max_tokens),
+                        max_messages=1,
+                        keep_messages=16,
+                        keep_tokens=keep_tokens,
+                        summary_prompt=API_COMPACTION_SUMMARY_PROMPT,
+                        incremental=True,
+                        receipts=True,
+                        preserve_first_user_message=True,
+                        keep_user_messages=False,
+                        tool_return_max_chars=1500,
+                        event_stream_handler=drain_summary_events,
+                        tokenizer=_estimate_tokens,
+                    ),
+                    _SlidingWindowCompaction(
+                        max_messages=1,
+                        keep_messages=16,
+                        keep_tokens=keep_tokens,
+                        receipts=True,
+                        preserve_first_user_message=True,
+                        tokenizer=_estimate_tokens,
+                    ),
+                ],
+            ),
+        ],
+    )
 
 
 class _ConversationAgent(WrapperAgent):
@@ -356,12 +574,13 @@ class _HarnessToolkit(FunctionToolset):
                 ) -> dict[str, Any]:
                     with self.capture.tool(ctx) if self.capture else nullcontext():
                         result = await self.execute("finish", arguments, ctx)
-                        if not result.data.get("_finish"):
+                        verdict = finish_payload("finish", result.data)
+                        if verdict is None:
                             raise ModelRetry(self._text(result))
-                        self.finish_result = result.to_dict()
+                        self.finish_result = verdict
                         if self.capture is not None:
-                            self.capture.feedback(ctx, "json", self.finish_result)
-                        return self.finish_result
+                            self.capture.feedback(ctx, "json", verdict)
+                        return verdict
 
                 self.output_types.append(
                     ToolOutput(
@@ -490,6 +709,8 @@ class _HarnessToolkit(FunctionToolset):
         """Return native multimodal content for an ordinary tool."""
         with self.capture.tool(ctx) if self.capture else nullcontext():
             result = await self.execute(name, arguments, ctx)
+            if verdict := finish_payload(name, result.data):
+                self.finish_result = self.finish_result or verdict
             content: list[str | BinaryContent] = [result.to_text()]
             for image in result.images:
                 content.append(
@@ -532,8 +753,10 @@ class _Session(AbstractCapability):
         self.limits = UsageLimits(request_limit=None)
         self.usage = RunUsage()
         self.interactive = interactive
-        self.error: str | None = None
-        self.stop_reason = "model_output"
+        self.diagnostics: list[str] = []
+        self.stop_info: dict[str, Any] | None = None
+        self.stop_reason = "stopped"
+        self._closing = False
         self.control: PlannerInteractionControl | None = None
         self.inbox: asyncio.Queue[DashboardMessage] = asyncio.Queue()
         self.enqueued: dict[str, DashboardMessage] = {}
@@ -542,39 +765,63 @@ class _Session(AbstractCapability):
         self.cancellation: CancellationToken | None = None
         self.completions = 0
 
+    def record_failure(self, exc: Exception, *, cleanup: bool = False) -> None:
+        """Keep independent diagnostics, including errors raised while stopping."""
+        if (
+            not cleanup
+            and isinstance(exc, UnexpectedModelBehavior)
+            and _is_response_truncation(exc)
+        ):
+            if self.stop_info is None:
+                self.stop_reason = "response_truncated"
+            diagnostic = f"planner response truncated (length): {exc}"
+        else:
+            self.stop_reason = "planner_error"
+            diagnostic = f"{type(exc).__name__}: {exc}"
+            self.stop_info = {
+                **(self.stop_info or {}),
+                "reason": "planner_error",
+                "category": "error",
+                "allow_new_session": False,
+            }
+            if cleanup:
+                self.stop_info["cleanup_complete"] = False
+        if diagnostic not in self.diagnostics:
+            self.diagnostics.append(diagnostic)
+
     async def wrap_run(
         self, ctx: RunContext, *, handler: WrapRunHandler
     ) -> AgentRunResult:
+        if self._closing:
+            raise asyncio.CancelledError
         if self.toolkit.finish_result is not None:
             raise UserError("The task has finished. Use /exit to close the session.")
         self.toolkit.toolkit.resume_calls()
         self.toolkit.stopping.clear()
+        self.stop_info = None
+        self.diagnostics.clear()
         if self.interactive and ctx.prompt:
             self.emit_user(ctx.prompt)
         try:
             result = await handler()
-            self.error = None
-            self.stop_reason = (
-                "finish" if self.toolkit.finish_result is not None else "model_output"
-            )
+            if not self._closing:
+                self.stop_reason = (
+                    "finish"
+                    if self.toolkit.finish_result is not None
+                    else "model_output"
+                )
             return result
         except ToolLimitExceeded:
             # The native CLI catches run exceptions before _solve can see them.
-            self.stop_reason = "tool_limit"
-            self.error = None
+            if not self._closing:
+                self.stop_reason = "tool_limit"
             raise
         except RunCancelled:
-            self.stop_reason = "cancelled"
-            self.error = None
+            if not self._closing:
+                self.stop_reason = "cancelled"
             raise
         except Exception as exc:
-            self.stop_reason = "planner_error"
-            if isinstance(exc, UnexpectedModelBehavior) and _is_response_truncation(
-                exc
-            ):
-                self.error = f"planner response truncated (length): {exc}"
-            else:
-                self.error = f"{type(exc).__name__}: {exc}"
+            self.record_failure(exc, cleanup=self._closing)
             raise
         finally:
             # clai also keeps its own per-run usage for /usage. Observe it without
@@ -648,6 +895,11 @@ class _Session(AbstractCapability):
             )
         if isinstance(node, (ModelRequestNode, CallToolsNode)):
             self.emit_usage(self.usage + ctx.usage)
+        if (
+            isinstance(result, ModelRequestNode)
+            and self.toolkit.finish_result is not None
+        ):
+            return End(FinalResult(self.toolkit.finish_result))
         return result
 
     @on_event(EnqueuedMessagesEvent)
@@ -672,6 +924,18 @@ class _Session(AbstractCapability):
         )
         if not self.interactive:
             logger.info("[%s] %s", kind, part.content)
+
+    @on_event(ContextUsageEvent)
+    async def log_context_usage(
+        self, ctx: RunContext, event: ContextUsageEvent
+    ) -> None:
+        logger.debug(
+            "context usage: %d/%d (%.0f%%, resolved=%s)",
+            event.used_tokens,
+            event.window_tokens,
+            event.fraction * 100,
+            event.resolved,
+        )
 
     def emit_user(self, text: str) -> None:
         self.toolkit.messages.append({"role": "user", "content": text})
@@ -749,19 +1013,29 @@ class _Session(AbstractCapability):
             ]
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
+                tasks.remove(task)
                 await task
         finally:
-            if self.control is not None:
-                self.control.end()
-            # Stop new physical work before cancelling the SDK task. Toolkit
-            # cancellation is cooperative, and must finish before solve returns.
+            self._closing = True
             self.toolkit.stopping.set()
             if self.cancellation is not None:
                 self.cancellation.cancel()
-            await cancel_and_wait(self.toolkit.cancel_active_and_wait)
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                if self.control is not None:
+                    self.control.end()
+            except Exception as exc:
+                self.record_failure(exc, cleanup=True)
+            try:
+                await cancel_and_wait(self.toolkit.cancel_active_and_wait)
+            except Exception as exc:
+                self.record_failure(exc, cleanup=True)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+                for outcome in outcomes:
+                    if isinstance(outcome, Exception):
+                        self.record_failure(outcome, cleanup=True)
 
     async def _run_conversation(self, agent: _ConversationAgent, prompt: str) -> None:
         """Run the SDK, then wait for Dashboard follow-ups in the same conversation."""
@@ -777,8 +1051,8 @@ class _Session(AbstractCapability):
                     cancellation_token=self.cancellation,
                 )
             except RunCancelled:
-                self.stop_reason = "cancelled"
-                self.error = None
+                if not self._closing:
+                    self.stop_reason = "cancelled"
             finally:
                 self.cancellation = None
                 self.run_done.set()
@@ -786,7 +1060,11 @@ class _Session(AbstractCapability):
                     for pending in self.enqueued.values():
                         self.control.message_discarded(pending.message_id)
                 self.enqueued.clear()
-            if self.toolkit.finish_result is not None or self.control is None:
+            if (
+                self._closing
+                or self.toolkit.finish_result is not None
+                or self.control is None
+            ):
                 return
             if self.toolkit.toolkit.tool_limit_reached:
                 self.stop_reason = "tool_limit"

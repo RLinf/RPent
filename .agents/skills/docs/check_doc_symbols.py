@@ -64,11 +64,10 @@ DOC_ROOTS = tuple(f"docs/source-{lang}/rst_source/development" for lang in ("en"
 CODE_ROOTS = (
     "rpent",
     "robots",
-    "toolkits",
-    "calibration_tools",
+    "components",
     "tests",
-    "requirements",
     "pyproject.toml",
+    ".github/workflows",
     "docs/source-en/conf.py",
     "docs/source-zh/conf.py",
 )
@@ -90,7 +89,10 @@ ALLOWED: set[str] = {
 }
 
 #: External project identifiers referenced in integration pages.
-EXTERNAL: set[str] = set()
+EXTERNAL: set[str] = {
+    "CUDA_HOME",
+    "manylinux_2_31",
+}
 
 #: Known drift waiting to be fixed in docs; delete entries once fixed.
 KNOWN_DRIFT: set[str] = set()

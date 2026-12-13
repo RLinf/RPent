@@ -28,11 +28,25 @@ from typing import Annotated, Any, Generic, Literal, ParamSpec, get_type_hints
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from pydantic.json_schema import GenerateJsonSchema
-from pydantic_ai import Tool as PydanticTool
 from pydantic_core import core_schema
 
 ParamsT = ParamSpec("ParamsT")
 MAX_TOOL_TEXT_BYTES = 60000
+FINISH_TOOLS = frozenset({"finish", "python"})
+
+
+def finish_payload(
+    name: str, data: dict[str, Any], *, is_error: bool = False
+) -> dict[str, Any] | None:
+    """Return the authoritative verdict from a finish tool or Python cell."""
+    if (
+        name in FINISH_TOOLS
+        and not is_error
+        and data.get("error") is None
+        and data.get("_finish") is True
+    ):
+        return dict(data)
+    return None
 
 
 @dataclass
@@ -41,6 +55,11 @@ class ToolResult:
 
     data: dict[str, Any] = field(default_factory=dict)
     images: list[bytes] = field(default_factory=list)
+    # Internal execution provenance, excluded from the model-facing payload.
+    # A failed handler may already have changed the environment or an explicitly
+    # declared persistent resource. Post-action capture exceptions are uncertain;
+    # a pure observation/cache handler failure alone does not imply side effects.
+    execution_uncertain: bool = False
 
     @property
     def is_error(self) -> bool:
@@ -135,6 +154,8 @@ class Tool(Generic[ParamsT]):
     preserve_result: bool = False
     _unbound_method: bool = False
     action_source: Literal["tool_computed", "direct"] = "tool_computed"
+    requires_action_model: bool = False
+    uncertain_on_error: bool | None = None
 
     @property
     def input_schema(self) -> dict[str, Any]:
@@ -164,6 +185,8 @@ def tool(
     *,
     name: str | None = None,
     readonly: bool = False,
+    requires_action_model: bool = False,
+    uncertain_on_error: bool | None = None,
     exclude: tuple[str, ...] = (),
     json_schema_extra: dict[str, Any] | None = None,
 ) -> Any:
@@ -175,10 +198,15 @@ def tool(
     self is bound by Python and excluded from model inputs. Use
     @tool(readonly=True) to allow concurrent readonly calls and skip Toolkit's
     automatic observation capture. Other calls execute exclusively.
+    uncertain_on_error declares whether a failed handler may leave side effects;
+    None defaults to not readonly. Explicitly enable it for readonly tools that
+    write persistent resources. This metadata does not affect scheduling or the
+    model's argument schema.
 
     name overrides the published tool name. exclude names internal resources
     supplied by the caller. Parameters without defaults are required.
-    json_schema_extra supplies root-level schema metadata.
+    json_schema_extra supplies root-level schema metadata. requires_action_model
+    gates registration when the toolkit has no action model.
     """
     namespace = dict(sys._getframe(1).f_locals)
     if function is None:
@@ -188,6 +216,8 @@ def tool(
             namespace,
             tool_name=name,
             readonly=readonly,
+            requires_action_model=requires_action_model,
+            uncertain_on_error=uncertain_on_error,
             json_schema_extra=json_schema_extra,
         )
     return _declare_tool(
@@ -196,6 +226,8 @@ def tool(
         namespace,
         tool_name=name,
         readonly=readonly,
+        requires_action_model=requires_action_model,
+        uncertain_on_error=uncertain_on_error,
         json_schema_extra=json_schema_extra,
     )
 
@@ -207,6 +239,8 @@ def _declare_tool(
     *,
     tool_name: str | None,
     readonly: bool,
+    requires_action_model: bool,
+    uncertain_on_error: bool | None,
     json_schema_extra: dict[str, Any] | None,
 ) -> Tool:
     parameters = dict(inspect.signature(function).parameters)
@@ -247,6 +281,11 @@ def _declare_tool(
             for name, parameter in parameters.items()
         ]
     )
+    # Only planner environments build model-facing tool definitions, so the
+    # runtime layer imports the planner-side schema builder here instead of at
+    # module import time.
+    from pydantic_ai import Tool as PydanticTool
+
     definition = PydanticTool(
         schema_function,
         name=tool_name,
@@ -281,6 +320,8 @@ def _declare_tool(
         handler=function,
         _input_schema=input_schema,
         readonly=readonly,
+        requires_action_model=requires_action_model,
+        uncertain_on_error=uncertain_on_error,
         _unbound_method=unbound_method,
     )
 

@@ -28,9 +28,10 @@ is not only deployed, but continuously built, expanded, and evolved.
 Leaderboard
 -----------
 
-Compare success rates on LIBERO, LIBERO-PRO, RoboCasa365 Target50, and RoboTwin
-C2R. Rankings apply to the methods and evaluation coverage shown; see
-:doc:`../leaderboard/index` for detailed results, configurations, and sources.
+Compare success rates on LIBERO, LIBERO-PRO, RoboCasa365 Target50, and RoboTwin C2R.
+The leaderboard also reports RPent's RoboDojo simulation results. Rankings apply
+to the methods and evaluation coverage shown. See :doc:`../leaderboard/index`
+for detailed results, configurations, and sources.
 
 .. raw:: html
 
@@ -54,18 +55,22 @@ Choose a Platform
      - RLDX-1, kitchen tasks, and Target50 reproduction.
    * - :doc:`RoboTwin <../simulators/robotwin>`
      - LingBot-VLA, dual-arm simulation tasks, and C2R reproduction.
+   * - :doc:`MetaWorld <../simulators/metaworld>`
+     - RGB-D tabletop tasks with scripted Cartesian motion and no VLA checkpoint.
    * - :doc:`RoboDojo <../simulators/robodojo>`
-     - Dual-arm ARX-X5 manipulation in Isaac Sim, with the RLinf Pi0.5 policy.
+     - Dual-arm ARX-X5 manipulation in Isaac Sim, with VPP2 and Awomo05 policies. See the :ref:`leaderboard reproduction guide <robodojo-experiment-reproduction>`.
    * - :doc:`RoboLab <../simulators/robolab>`
-     - RoboLab-120 Isaac Lab tasks with the RLinf Pi0.5 DROID policy.
+     - RoboLab-120 tasks in Isaac Lab with the RLinf Pi0.5 DROID policy.
+   * - :doc:`EFE <../simulators/efe>`
+     - Embodied First Exam (EFE) tasks via Harbor with Skills or native actions.
    * - :doc:`Single-Arm Franka <../real_world_robots/franka>`
      - Hardware preparation, calibration, motion checks, and operation.
    * - :doc:`Dual-Arm Franka <../real_world_robots/dual_franka>`
      - Two-node deployment, operation, and exploration with an operator.
    * - :doc:`YAM <../real_world_robots/yam>`
-     - Task demo available; installation and usage documentation is coming soon.
+     - Dual-arm two-machine deployment, manual skill checks, and task execution.
    * - :doc:`SO-101 <../real_world_robots/so101>`
-     - Coming soon.
+     - Planned (not yet supported).
 
 Choose ``api``, ``claude_code``, ``codex``, ``gemini_cli``, or ``opencode`` for online planning. LIBERO also supports :doc:`Flash Mode <../guides/flash>` for executing stored plans. See :doc:`../guides/configure_planner` for model-service configuration.
 

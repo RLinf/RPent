@@ -181,11 +181,12 @@ def test_dashboard_uses_each_claimed_model(tmp_path, monkeypatch, hub):
     from pathlib import Path
 
     from rpent.cli import dashboard
+    from rpent.cli.main import _build_argparser
     from rpent.dashboard.state import ClaimedTask
 
     monkeypatch.setenv("RPENT_REPO_ROOT", str(tmp_path))
-    args = args_for(tmp_path, model="gpt-5.5", task_name=None)
-    args.verbose = False
+    args = _build_argparser().parse_args([])
+    vars(args).update(vars(args_for(tmp_path, model="gpt-5.5", task_name=None)))
     spec = get_robot_spec()
 
     def init_runtime(task_args, *unused):
@@ -196,7 +197,12 @@ def test_dashboard_uses_each_claimed_model(tmp_path, monkeypatch, hub):
     error = dashboard._run_dashboard_task(
         args=args,
         robot_spec=replace(spec, init_runtime=init_runtime),
-        state=SimpleNamespace(task_replacement_requested=False),
+        state=SimpleNamespace(
+            task_replacement_requested=False,
+            task_finalization_cancelled=False,
+            session_state="task_starting",
+            operator_verdict=None,
+        ),
         claimed=ClaimedTask(
             number=1,
             request={

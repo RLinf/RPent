@@ -13,3 +13,7 @@
 # limitations under the License.
 
 """Cross-session, read-only prompt scaffolding."""
+
+from rpent.prompt.workflow import Workflow, user_prompt
+
+__all__ = ["Workflow", "user_prompt"]

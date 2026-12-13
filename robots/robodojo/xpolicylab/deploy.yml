@@ -1,0 +1,17 @@
+policy_name: RPent
+protocol: ws
+host: 127.0.0.1
+port: 19000
+bench_name: RoboDojo
+env_cfg_type: arx_x5
+action_type: joint
+eval_batch: false
+request_timeout_s: 300
+planner: codex
+model: gpt-6.2-astra
+reasoning_effort: high
+max_turns: 10000
+timeout: 4800
+record_trajectory: false
+memory_repository: RLinf/RPent-memory
+memory_revision: da70381c8b105a191d353acf9f5fcb095f89b5c8

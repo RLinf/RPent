@@ -26,8 +26,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
+from components.sim.robocasa.env_server import DEFAULT_CAMS
 from robots.robocasa import tools as robocasa_tools
-from robots.robocasa.env_server import DEFAULT_CAMS
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
@@ -51,7 +51,7 @@ class RoboCasaToolkit(Toolkit):
         *,
         runtime_kwargs: dict[str, Any],
         dashboard_events: DashboardEventSink,
-        memory: MemoryManager,
+        memory: MemoryManager | None,
         enable_direct_action: bool = False,
         mode: str = "evaluation",
         attempts_per_session: int = 0,
@@ -65,6 +65,7 @@ class RoboCasaToolkit(Toolkit):
             dashboard_events=dashboard_events,
             state=state,
             memory=memory,
+            action_model_available=runtime_kwargs.get("vla_client") is not None,
         )
         self._mode = mode
         self._attempt = 1

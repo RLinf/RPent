@@ -21,26 +21,31 @@ import os
 import socket
 import sys
 import time
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
+from components.models.lingbot.contracts import MODEL_SPEC, vla_runtime_contract
+from components.sim.robotwin.contracts import (
+    ROBOTWIN_TASK_CONFIGS,
+    env_runtime_contract,
+)
 from robots.robotwin.memory import prepare_memory, validate_options
-from robots.robotwin.observation import ROBOTWIN_CAMERAS
-from robots.robotwin.prompt_bundle import system_prompt, user_prompt
-from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
-from rpent.dashboard.spec import DashboardSpec
-from rpent.memory import MemoryManager
-from rpent.robots.components.am_runtime import (
+from robots.robotwin.prompt_bundle import code_system_prompt, system_prompt, user_prompt
+from rpent.components.models.backends import (
     WAM_BACKENDS,
     add_am_args,
     select_am,
+    select_optional_am,
     start_wam_service,
 )
+from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
+from rpent.dashboard.spec import DashboardSpec
+from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
+    select_runtime_components,
     stop_owned_daemons,
     try_spawn_server,
     try_wait_server,
@@ -55,20 +60,6 @@ from rpent.utils.config import (
 if TYPE_CHECKING:
     from rpent.utils.daemon import ProcessDaemon
 
-# Native RoboTwin task YAMLs exposed to the dashboard, the CLI, and the env
-# server -- defined once so every consumer shows the same choices.
-ROBOTWIN_TASK_CONFIGS = (
-    "demo_clean",
-    "demo_randomized",
-)
-
-#: Env-side camera names exposed by the RoboTwin EnvServer, in fixed order.
-#: Shared across the env client, primitives, and toolkit.
-ROBOTWIN_CAMERA_NAMES = ROBOTWIN_CAMERAS
-
-#: Supported native action representations for the RoboTwin agent runtime.
-RoboTwinActionType = Literal["qpos", "ee"]
-
 #: Episode-status keys the RoboTwin env client requires in every status mapping.
 ROBOTWIN_STATUS_KEYS = (
     "eval_success",
@@ -82,85 +73,6 @@ ROBOTWIN_READ_TIMEOUT_S = 120.0
 
 #: Per-call RPC timeout (seconds) for env calls that mutate episode state.
 ROBOTWIN_STATE_CHANGE_TIMEOUT_S = 600.0
-
-
-@dataclass(frozen=True)
-class RoboTwinModelSpec:
-    """Values required by the LingBot EEF runtime."""
-
-    policy_name: str
-    robot_config_relpath: str
-    norm_stats: str
-    qwen_base: str
-    camera_order: tuple[str, ...]
-    state_layout: str
-    action_layout: str
-    use_length: int
-
-
-MODEL_SPEC = RoboTwinModelSpec(
-    policy_name="robotwin_eef",
-    robot_config_relpath="configs/robot_configs/robotwin_eef.yaml",
-    norm_stats="norm_stats/robotwin_eef.json",
-    qwen_base="qwen_base",
-    camera_order=("cam_high", "cam_left_wrist", "cam_right_wrist"),
-    state_layout="eef16",
-    action_layout="eef16",
-    use_length=50,
-)
-
-
-def env_runtime_contract(
-    *,
-    task_name: str,
-    task_config: str,
-    seed: int,
-    max_episode_steps: int = 10000,
-) -> dict[str, object]:
-    """Return the identity required from a RoboTwin EnvServer."""
-    return {
-        "runtime": "rlinf_robotwin_env",
-        "task_name": task_name,
-        "task_config": task_config,
-        "seed": int(seed),
-        "seed_mode": "exact",
-        "action_layouts": ["qpos14", MODEL_SPEC.action_layout],
-        "execution": {
-            "reset": True,
-            "step": True,
-            "chunk_step": True,
-            "action_layouts": ["qpos14", MODEL_SPEC.action_layout],
-            "chunk_step_all_frames": True,
-            "chunk_step_frame_format": "robotwin.observation",
-            "step_limit": int(max_episode_steps),
-        },
-        "extensions": {
-            "render_camera": {
-                "camera_names": list(ROBOTWIN_CAMERA_NAMES),
-                "metric_depth": True,
-            },
-            "get_camera_meta": True,
-            "get_task_language": True,
-            "plan_arm_path": True,
-        },
-    }
-
-
-def vla_runtime_contract() -> dict[str, object]:
-    """Return the identity required from a LingBot RoboTwin server.
-
-    Only the hard contract fields that break inference input/output when
-    mismatched are kept; descriptive behaviour fields live with the
-    implementation (facade/transport), not in the runtime-equality check.
-    """
-    return {
-        "runtime": "lingbotvla",
-        "policy_name": MODEL_SPEC.policy_name,
-        "camera_order": list(MODEL_SPEC.camera_order),
-        "state_layout": MODEL_SPEC.state_layout,
-        "action_layout": MODEL_SPEC.action_layout,
-        "use_length": MODEL_SPEC.use_length,
-    }
 
 
 FLYWHEEL_CONFIG = {
@@ -234,7 +146,12 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
         },
         "runtime_components": (
             {"name": "env", "label": "ENV", "scope": "unique"},
-            {"name": kind, "label": kind.upper(), "scope": "shared"},
+            {
+                "name": kind,
+                "label": kind.upper(),
+                "scope": "shared",
+                "role": "action_model",
+            },
         ),
         "primitives": (
             "wam_act" if kind == "wam" else "lingbot_act",
@@ -249,13 +166,16 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
 def get_robot_spec() -> RobotSpec:
     return RobotSpec(
         name="robotwin",
-        prompts=PromptBundle(system=system_prompt, user=user_prompt),
+        prompts=PromptBundle(
+            system=system_prompt, user=user_prompt, code_system=code_system_prompt
+        ),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,
         resolve_dashboard=_resolve_dashboard,
         flywheel=FLYWHEEL_CONFIG,
         supports_exploration=True,
+        supports_no_am=True,
         validate_args=validate_options,
         prepare_memory=prepare_memory,
     )
@@ -273,11 +193,13 @@ def get_toolkit(
     """Return the RoboTwin toolkit for the current session."""
     from robots.robotwin.toolkit import RoboTwinToolkit
 
-    memory = MemoryManager(
-        root=config.prompt_vars.get("memory_dir") or get_memory_dir("robotwin"),
-        memory_access="inbox_write" if mode == "exploration" else "read_only",
-        inbox_cell_tag=config.recipe_tag if mode == "exploration" else None,
-    )
+    memory = None
+    if config.use_memory:
+        memory = MemoryManager(
+            root=config.prompt_vars.get("memory_dir") or get_memory_dir("robotwin"),
+            memory_access="inbox_write" if mode == "exploration" else "read_only",
+            inbox_cell_tag=config.recipe_tag if mode == "exploration" else None,
+        )
     return RoboTwinToolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
@@ -310,7 +232,7 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         help=(
             "Exact RoboTwin scene seed. For the standard demo_randomized "
             "evaluation, use a per-task seed from "
-            "robots/robotwin/eval/demo_randomized.json."
+            "components/sim/robotwin/eval/demo_randomized.json."
         ),
     )
     parser.add_argument(
@@ -365,9 +287,9 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
 def _parse_config(args: argparse.Namespace) -> RunConfig:
     if not args.task_name:
         raise ValueError("--task-name is required")
-    am = select_am(args, "robotwin")
-    wam = am if am.is_wam else None
-    if wam is not None and am.backend != "uniwam":
+    am = select_optional_am(args, "robotwin")
+    wam = am if am is not None and am.is_wam else None
+    if wam is not None and wam.backend != "uniwam":
         if getattr(args, "explore", False) or getattr(args, "planner", None) == "flash":
             raise ValueError("WAM supports evaluation without Flash Mode only")
         if getattr(args, "memory_profile", None) == "hf":
@@ -385,7 +307,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     output_dir = Path(output_dir)
     initial_seed = int(args.seed)
     default_memory_dir = get_memory_dir("robotwin")
-    if wam is not None and am.backend != "uniwam":
+    if wam is not None and wam.backend != "uniwam":
         default_memory_dir /= wam.backend
     memory_dir = (
         Path(args.memory_dir).expanduser().resolve()
@@ -401,9 +323,16 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         if memory_profile == "local"
         else f"{args.task_name}_s0"
     )
+    if wam is not None:
+        policy_kind, policy_name, action_layout = "wam", wam.backend, "negotiated"
+    elif am is not None:
+        policy_kind = "vla"
+        policy_name, action_layout = MODEL_SPEC.policy_name, MODEL_SPEC.action_layout
+    else:
+        policy_kind = policy_name = action_layout = None
     prompt_vars = {
-        "policy_kind": "wam" if wam else "vla",
-        "policy_backend": am.backend,
+        "policy_kind": policy_kind,
+        "policy_backend": am.backend if am else None,
         "task_name": args.task_name,
         "seed": args.seed,
         "task_config": task_config,
@@ -438,10 +367,10 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             "seed_mode": "exact",
             "task_config": task_config,
             "instruction": None,
-            "policy_name": wam.backend if wam else MODEL_SPEC.policy_name,
-            "action_layout": "negotiated" if wam else MODEL_SPEC.action_layout,
+            "policy_name": policy_name,
+            "action_layout": action_layout,
             "env_cuda_device": env_cuda_device,
-            "vla_cuda_device": vla_cuda_device,
+            "vla_cuda_device": vla_cuda_device if am is not None else None,
         },
     )
 
@@ -563,13 +492,13 @@ def _init_runtime(
     components: set[str] | None,
 ) -> tuple[list["ProcessDaemon"], dict[str, Any]]:
     """Initialize every RoboTwin component, or only ``components`` when given."""
-    am = select_am(args, "robotwin")
-    wam = am if am.is_wam else None
-    available = {"env", "wam" if wam else "vla"}
-    selected = available if components is None else components
-    unknown = selected.difference(available)
-    if unknown:
-        raise ValueError(f"unknown RoboTwin runtime components: {sorted(unknown)}")
+    am = select_optional_am(args, "robotwin")
+    selected = {
+        component["name"]
+        for component in select_runtime_components(
+            args, _resolve_dashboard(args)["runtime_components"], components
+        )
+    }
 
     owned_daemons: dict[str, ProcessDaemon] = {}
     env_pending: tuple[ProcessDaemon | None, Any] | None = None
@@ -597,11 +526,12 @@ def _init_runtime(
             raise RuntimeError(f"[vla] spawn failed: {exc}") from exc
 
     if "wam" in selected:
+        assert am is not None and am.is_wam
         wam_pending = try_spawn_server(
             owned_daemons,
             dashboard_events,
             "wam",
-            lambda: start_wam_service(wam, output_dir),
+            lambda: start_wam_service(am, output_dir),
         )
 
     runtime_kwargs: dict[str, Any] = {}
@@ -641,7 +571,7 @@ def _init_runtime(
         daemon, rpc = wam_pending
 
         def connect_wam():
-            from robots.robotwin.wam_client import RoboTwinWAMClient
+            from components.sim.robotwin.wam_client import RoboTwinWAMClient
 
             try:
                 client = RoboTwinWAMClient(rpc)
@@ -687,7 +617,13 @@ def _spawn_env_server(
             "robotwin_env_server",
             [
                 sys.executable,
-                str(get_repo_root() / "robots" / "robotwin" / "env_server.py"),
+                str(
+                    get_repo_root()
+                    / "components"
+                    / "sim"
+                    / "robotwin"
+                    / "env_server.py"
+                ),
                 "--task-name",
                 args.task_name,
                 "--task-config",
@@ -745,7 +681,7 @@ def _spawn_vla_server(
     qwen_path = model_path / MODEL_SPEC.qwen_base
     daemon = am.spawn_worker(
         [
-            str(get_repo_root() / "robots" / "robotwin" / "vla_server.py"),
+            str(get_repo_root() / "components" / "models" / "lingbot" / "server.py"),
             "--model-path",
             str(model_path),
             "--use-length",
@@ -791,7 +727,7 @@ def _build_env_runtime_kwargs(
 
 
 def _build_vla_runtime_kwargs(endpoint: tuple[str, int]) -> dict[str, Any]:
-    from robots.robotwin.vla_client import LingBotVLAClient
+    from components.models.lingbot.client import LingBotVLAClient
 
     host, port = endpoint
     model = LingBotVLAClient(host=host, port=port)
