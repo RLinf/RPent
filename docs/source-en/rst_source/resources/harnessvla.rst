@@ -32,7 +32,7 @@ LIBERO-PRO with Opus-4.7 (**92.63%** with GPT-6 Astra), **57.2%** on
 RoboCasa365 with GPT-5.5 (**59.20%** with GPT-6 Astra), and **58.4%** on
 RoboTwin C2R with Opus-4.7.
 
-.. figure:: ../../../_static/harnessvla/scheme.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/scheme.png
    :alt: Overview of the Harness VLA framework
    :align: center
    :width: 100%
@@ -129,7 +129,7 @@ bowls to a box (**3/3**), transfers plates in a specified order (**2/3**),
 sorts bowls by a visible dirty marker (**2/3**), and recovers from missed
 grasps.
 
-.. figure:: ../../../_static/harnessvla/dual_franka_online.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/dual_franka_online.png
    :alt: Dual-Franka online adaptation results
    :align: center
    :width: 100%
@@ -137,7 +137,7 @@ grasps.
    Online adaptation on dual-Franka robots compared with direct frozen-VLA
    execution (top row).
 
-.. figure:: ../../../_static/harnessvla/dual_franka_flash.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/dual_franka_flash.png
    :alt: Dual-Franka Flash Mode composition results
    :align: center
    :width: 100%

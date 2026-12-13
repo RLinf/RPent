@@ -12,7 +12,7 @@ Directly swapping in a compact open-weight VLM (such as Qwen) fails to resolve t
 
 Built on RPent, **Lento 1.0** aligns capability-focused trajectory training with Min ARI, lifting the average score of ``Base Qwen`` across 8 simulation benchmarks (10 splits) from **7.04%** to **52.44%**, closely approaching ``GPT-6 Astra`` (**54.40%**) and exceeding all prior open Robot Universal Agents (RUAs). Paired with the **RUAInfer** serving engine, Lento 1.0 emits direct code actions without test-time chain-of-thought, cutting real-world end-to-end per-action latency to **0.89 s** (over **10×** faster than ``GPT-6 Astra``) while preserving strong general reasoning (**93.96%** on ``AIME 2026``).
 
-.. figure:: ../../../_static/lento/overview.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/overview.png
    :alt: Overview of Lento 1.0 across general retention, simulation benchmarks, inference speed, and physical robot deployment
    :align: center
    :width: 100%
@@ -33,7 +33,7 @@ Lento 1.0 replaces sprawling heuristic toolkits with **Min ARI**, a minimal and 
 
 On the training side, capability-aligned trajectories combine MolmoPoint spatial queries, canonicalized relative motion targets, and closed-loop recovery traces. LoRA fine-tuning with a frozen vision encoder teaches the policy to emit direct code actions without chain-of-thought overhead.
 
-.. figure:: ../../../_static/lento/minimal_ari.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/minimal_ari.png
    :alt: Minimal-Complete Agent-Robot Interface primitives and capability alignment
    :align: center
    :width: 100%
@@ -48,7 +48,7 @@ To sustain low latency during physical interaction, Lento 1.0 pairs with **RUAIn
 - **Cloud Acceleration**: Reuses KV-cache prefixes through a shared observation buffer with replaceable live tails and pools visual perception tools alongside policy inference. Concurrently, a weight-sharing Observer monitors ongoing motion via history-free frame contrast, triggering an immediate mid-motion stop for replanning whenever object slip or external dynamic disturbances occur.
 - **Cloud-Edge Overlap**: Replaces conservative post-motion waiting with pre-settling overlap so observation streaming, visual encoding, and next-action inference start before the robot arm comes to a full stop.
 
-.. figure:: ../../../_static/lento/async_serving.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/async_serving.png
    :alt: RUAInfer two-layer serving and cloud-edge pre-settling overlap architecture
    :align: center
    :width: 100%
@@ -166,7 +166,7 @@ Lento 1.0 raises ``Base Qwen`` from **7.04%** to **52.44%** across all 10 evalua
 
 With RUAInfer co-acceleration and compact chain-of-thought-free code generation, median simulation end-to-end inter-action latency drops to **0.57 s** on ``1×B300`` (**18.1×** faster than ``GPT-6 Astra`` at **10.25 s** and **5.7×** faster than long-CoT ``PEAR-27B`` at **3.26 s**) and **0.93 s** on ``8×H100``.
 
-.. figure:: ../../../_static/lento/latency_speedup.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/latency_speedup.png
    :alt: VLM policy decode latency and simulation end-to-end inter-action latency across serving stacks
    :align: center
    :width: 100%
@@ -218,7 +218,7 @@ On the four physical Franka suites, simulation-trained Lento 1.0 achieves **82.5
 
 When target poses shift dynamically mid-motion, multi-second planning leaves the robot executing stale trajectories. RUAInfer avoids this failure mode with sub-second closed-loop control and Observer mid-motion stops that abort interrupted trajectories for immediate replanning. In live human disturbance trials on physical Franka—where an operator shifts both the corn cob and target plate mid-episode (bottom row below)—Lento 1.0 recovers in **8/10** episodes with **1.74 s** median edge-to-action latency including network transport; on the continuous-drift ``LIBERO-Dynamic`` benchmark, where simulated physics advances during inference, the same mechanism reaches **49.2%** overall success, exceeding ``GPT-6 Astra`` (41.3%) and ``PEAR-27B`` (36.7%).
 
-.. figure:: ../../../_static/lento/real_zero_shot.jpg
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/real_zero_shot.jpg
    :alt: Zero-shot Franka rollouts under multi-object clutter, lighting perturbations, textured tablecloths, and live human disturbances
    :align: center
    :width: 100%
@@ -227,7 +227,7 @@ When target poses shift dynamically mid-motion, multi-second planning leaves the
 
 Beyond tabletop pick-and-place and dynamic recovery, the same simulation-trained weights handle open-world reasoning tasks—including whiteboard drawing, linear equation solving, physical Sudoku, and gesture-conditioned manipulation—and transfer zero-shot to unseen bimanual **ARX X5** and **YAM** platforms below.
 
-.. figure:: ../../../_static/lento/real_world_knowledge.jpg
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/real_world_knowledge.jpg
    :alt: Open-world reasoning and cross-embodiment physical tasks across Franka, ARX X5, and YAM
    :align: center
    :width: 100%

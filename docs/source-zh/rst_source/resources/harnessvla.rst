@@ -15,7 +15,7 @@ Harness VLA 将问题的重点从“如何训练更大的 VLA”转向“应该�
 
 Harness VLA 是 RPent 的首篇论文。在部署阶段不更新 VLA、也不扩展 Action Primitive library 的条件下，它使用 Opus-4.7 在 LIBERO-PRO 上取得 **82.4%**\ （GPT-6 Astra 为 **92.63%**），使用 GPT-5.5 在 RoboCasa365 上取得 **57.2%**\ （GPT-6 Astra 为 **59.20%**），使用 Opus-4.7 在 RoboTwin C2R 上取得 **58.4%** 的成功率。
 
-.. figure:: ../../../_static/harnessvla/scheme.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/scheme.png
    :alt: Harness VLA 框架概览
    :align: center
    :width: 100%
@@ -68,14 +68,14 @@ Harness VLA / Opus-4.7 在标准 LIBERO 上取得 96.0% 的成功率，与 π\ :
 
 在双臂 Franka 真机平台上，系统复用同一个冻结 π\ :sub:`0.5` 桌面清理策略：直接运行冻结 VLA 在三项在线适应任务中均仅重复原有的“抓取—交接—放入金属篮”流程（均为 0/3），而在线 Harness VLA 完成了碗具目标重定向（**3/3**）、绿盘先于蓝盘的按序放置（**2/3**）、按脏污标记视觉分拣（**2/3**）以及漏抓检测重试。
 
-.. figure:: ../../../_static/harnessvla/dual_franka_online.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/dual_franka_online.png
    :alt: 双臂 Franka 在线适应实验结果
    :align: center
    :width: 100%
 
    双臂 Franka 在线适应结果（首行为直接运行冻结 VLA 的原有流程）。
 
-.. figure:: ../../../_static/harnessvla/dual_franka_flash.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/dual_franka_flash.png
    :alt: 双臂 Franka Flash Mode 组合执行结果
    :align: center
    :width: 100%

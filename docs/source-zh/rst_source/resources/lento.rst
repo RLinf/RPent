@@ -12,7 +12,7 @@ Lento 1.0
 
 基于 RPent 构建的 **Lento 1.0** 将能力对齐的轨迹训练与 Min ARI 深度结合，使基座模型 ``Base Qwen`` 在 8 个仿真基准（10 个评测分集）上的平均得分由 **7.04%** 提升至 **52.44%**，整体接近 ``GPT-6 Astra`` 的 54.40%，并超越已有开源具身智能体（RUA）。依托 **RUAInfer** 实时推理引擎，Lento 1.0 无需测试期思维链即可直接输出代码动作，将真机端到端单步延迟压低至 **0.89 s**\ （较 ``GPT-6 Astra`` 提速超过 **10×**），同时在 ``AIME 2026`` 上保持 **93.96%** 的通用推理水准。
 
-.. figure:: ../../../_static/lento/overview.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/overview.png
    :alt: Lento 1.0 在通用能力保持、跨构型仿真基准、推理速度与真机部署方面的整体概览
    :align: center
    :width: 100%
@@ -33,7 +33,7 @@ Lento 1.0
 
 在训练侧，Lento 1.0 采用融合物理空间查询（MolmoPoint）、归一化相对运动目标与闭环恢复过程的轨迹数据集，冻结视觉编码器并通过 LoRA 微调，使模型直接输出无思维链冗余的紧凑代码动作。
 
-.. figure:: ../../../_static/lento/minimal_ari.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/minimal_ari.png
    :alt: 极简完备智能体-机器人接口（Min ARI）原语设计与能力对齐示意
    :align: center
    :width: 100%
@@ -48,7 +48,7 @@ Lento 1.0
 - **云端推理加速**：通过共享观测缓冲区与可替换动态尾部的 KV-cache 前缀复用机制减少重复预填充，并将视觉定位工具与策略模型同机池化调度；同时复用策略权重的观测器（Observer）通过无历史前后帧对比实时监测执行过程，一旦发现物体滑落或外部动态干扰即触发运动中途截断，交由策略即时重规划。
 - **云边异步重叠**：以预稳态执行重叠取代保守的动作后等待，在机械臂完全静止前提前触发观测回传、视觉特征编码与下一步动作推理。
 
-.. figure:: ../../../_static/lento/async_serving.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/async_serving.png
    :alt: RUAInfer 双层加速与云边预稳态异步重叠架构图
    :align: center
    :width: 100%
@@ -166,7 +166,7 @@ Lento 1.0 将 ``Base Qwen`` 的 10 项总平均成绩从 **7.04%** 提升至 **5
 
 推理效率方面，结合无思维链的紧凑代码输出与 RUAInfer 多模型协同加速，Lento 1.0 在 ``1×B300`` 上的仿真端到端单步交互中位延迟降至 **0.57 s**\ （较 ``GPT-6 Astra`` 的 10.25 s 提速 **18.1×**，较同尺寸长思维链模型 ``PEAR-27B`` 的 3.26 s 提速 **5.7×**），在 ``8×H100`` 上亦达到 **0.93 s** 的亚秒级响应。
 
-.. figure:: ../../../_static/lento/latency_speedup.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/latency_speedup.png
    :alt: 不同推理栈下的 VLM 策略解码耗时与仿真端到端单步交互延迟对比
    :align: center
    :width: 100%
@@ -218,7 +218,7 @@ Lento 1.0 将 ``Base Qwen`` 的 10 项总平均成绩从 **7.04%** 提升至 **5
 
 在目标位置实时变化的动态干扰场景中，数秒级的规划延迟会导致机械臂按过期轨迹抓空，而 RUAInfer 的亚秒级闭环与观测器（Observer）运动中途截断机制可在干扰发生时即时中止旧动作并基于最新观测重规划。在单臂 Franka 真机动态人为干扰测试中——操作员在机械臂接近或搬运途中多次挪动玉米与目标餐盘（见下图末行）——Lento 1.0 取得 **8/10** 的恢复成功率，含云边网络传输的单步中位响应延迟为 **1.74 s**；在物体持续漂移、推理期间物理环境实时推进的 ``LIBERO-Dynamic`` 动态基准上，相同机制亦取得 **49.2%** 的总成功率，超过 ``GPT-6 Astra``\ （41.3%）与 ``PEAR-27B``\ （36.7%）。
 
-.. figure:: ../../../_static/lento/real_zero_shot.jpg
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/real_zero_shot.jpg
    :alt: Franka 在多物体杂乱桌面、光照扰动、印花桌布与动态人为干扰下的零样本真机测试
    :align: center
    :width: 100%
@@ -227,7 +227,7 @@ Lento 1.0 将 ``Base Qwen`` 的 10 项总平均成绩从 **7.04%** 提升至 **5
 
 除桌面拾放与动态抗干扰外，同一仿真训练权重还可零样本完成白板绘画、解方程、四宫数独与手势条件交互等开放世界常识任务，并直接迁移至 **ARX X5** 与 **YAM** 等未见双臂真机平台（见下图）。
 
-.. figure:: ../../../_static/lento/real_world_knowledge.jpg
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/real_world_knowledge.jpg
    :alt: 跨 Franka、ARX X5 与 YAM 真机平台的开放世界推理与跨构型操作展示
    :align: center
    :width: 100%
