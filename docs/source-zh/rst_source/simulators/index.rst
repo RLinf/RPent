@@ -23,4 +23,4 @@
    * - :doc:`efe`
      - EFE 机器人任务基准；通过 Harbor 运行，涵盖多个任务仿真环境。
    * - :doc:`robopaint`
-     - 连接 RoboPaint HTTP 服务运行持笔书法与绘画临摹任务。
+     - 连接 RoboPaint HTTP 服务运行持笔书法与绘画任务。

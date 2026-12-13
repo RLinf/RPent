@@ -26,7 +26,7 @@ Verify the Placement
 
 Watch the placement or review ``demo_raw.mkv``. The corn should clear the table, stay in the gripper during transfer and rest on the plate after release and withdrawal. Check that the plate and pepper stayed in place.
 
-Inspect ``code_policy/calls.jsonl`` in ``logs/<timestamp>_franka_custom/`` on the planner host. A ``success`` value in ``stateless/report.json`` is the planner’s assessment. Verify completion against the physical result.
+Inspect ``code_policy/calls.jsonl`` in ``logs/<timestamp>_franka_custom/`` on the GPU server. A ``success`` value in ``stateless/report.json`` is the planner’s assessment. Verify completion against the physical result.
 
 Recorded Run Conditions
 ------------------------

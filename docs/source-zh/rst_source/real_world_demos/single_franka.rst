@@ -26,7 +26,7 @@
 
 现场观察或回看 ``demo_raw.mkv``，确认玉米离开桌面、搬运途中没有滑落、松爪退开后稳放在盘中。检查盘子和红椒是否留在原位。
 
-在规划器主机的 ``logs/<timestamp>_franka_custom/`` 中查看 ``code_policy/calls.jsonl``。``stateless/report.json`` 中的 ``success`` 仅表示规划器报告成功，任务是否完成以实际放置结果为准。
+在 GPU 服务器的 ``logs/<timestamp>_franka_custom/`` 中查看 ``code_policy/calls.jsonl``。``stateless/report.json`` 中的 ``success`` 仅表示规划器报告成功，任务是否完成以实际放置结果为准。
 
 录像条件
 ------------------------

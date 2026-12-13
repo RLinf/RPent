@@ -193,7 +193,7 @@ Leave both arm services running. Open an interactive planner terminal (use ``ssh
         -L 127.0.0.1:55283:127.0.0.1:55283 \
         -L 127.0.0.1:59295:127.0.0.1:59295 "$ROBOT_HOST"
 
-   Keep the tunnel running in this terminal. In a second terminal on the planner host, return to ``~/RPent`` and activate ``.venv-arx5`` before continuing. In this setup, run the cloud SSH tunnel and all planner commands below on that separate host.
+   Keep the tunnel running in this terminal. In a second terminal on the planner host, return to ``~/RPent`` and activate ``.venv-arx5`` before continuing. In this setup, run the inference SSH tunnel and all planner commands below on that separate host.
 
 Start Qwen and Molmo on the Inference Server
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -229,13 +229,7 @@ Forward both ports directly to the inference server (replace ``<user>``, ``<infe
 
 .. dropdown:: Optional: Connect Through an RLark Jump Host
 
-   If your inference server runs on an `RLark <https://rlark.readthedocs.io/en/latest/quickstart/>`_ Cloud node behind a jump host, open the tunnel on the **Local host** outside the RLark Local container (or on your separate planner host). On the RLark job details page, copy the Cloud node's SSH login command, for example:
-
-   .. code-block:: text
-
-      ssh -J jump.example.org:8306 -p 2222 root@jo-example-cloud-0
-
-   Then forward both ports through ``-J "<jump-host>:<jump-port>"``:
+   If your inference server runs on an `RLark <https://rlark.readthedocs.io/en/latest/quickstart/>`_ Cloud node behind a jump host, open the tunnel on the robot host outside the RLark Local container (or on your separate planner host). Copy ``<jump-host>``, ``<jump-port>``, ``<cloud-port>``, ``<user>``, and ``<cloud-host>`` from the Cloud node's SSH login command on the RLark job details page, then forward both ports through ``-J``:
 
    .. code-block:: bash
 
@@ -246,7 +240,7 @@ Forward both ports directly to the inference server (replace ``<user>``, ``<infe
         -L 127.0.0.1:33683:127.0.0.1:28320 \
         "<user>@<cloud-host>"
 
-   Remove the ``-J`` line if the login command has no jump host, and re-check the values for each new job.
+   Re-check these connection values for each new job.
 
 Leave the tunnel running. Return to the planner terminal and use the local ports below.
 
@@ -363,7 +357,7 @@ The pick runs synchronously. To let a vision model review actions and request re
 .. code-block:: text
 
    --async-observer --observer-model "$QWEN_MODEL_ID" \
-     --observer-url "$QWEN_URL" --observer-api-key "$RUAINFER_API_KEY"
+     --observer-url "$QWEN_URL" --observer-api-key "$RUAINFER_API_KEY" \
 
 The observer can interrupt planning. Review its decisions in ``stateless/async_observer.jsonl`` under the run directory. Keep the operator at the hardware stop.
 

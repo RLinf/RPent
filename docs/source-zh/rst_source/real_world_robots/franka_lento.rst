@@ -37,7 +37,7 @@
 
 检查只打开相机。规划和观察两项都应显示 ``[OK]``，腕部图和全局图的尺寸均为 ``(512, 512, 3)``。规划帧还需包含有效的全局深度。
 
-准备云端 Worker
+准备 GPU 服务器
 ------------------------------------------------
 
 在 GPU 服务器的 ``~/RPent`` 检出与机器人主机相同的版本。将现场配置放在 GPU 用户的 ``~/franka-native.yaml``，核对工作空间与本机一致。将 ``perception.calibration`` 中引用的标定文件放到 GPU 上对应路径。硬件设备和 SDK 只在机器人主机使用。
@@ -71,7 +71,7 @@
    python -m robots.franka.native.cloud --worker gpu-host --async-observer \
      --franka-task "在桌面找到玉米，全程保持夹爪初始朝向。夹稳后竖直抬离桌面，放进红色盘子。放稳后松开夹爪，向上退开，结束任务。"
 
-云端仓库位置、配置和推理地址分别由 ``--worker-root``、``--worker-config``、``--ruainfer-url`` 指定。仓库路径使用绝对路径或相对远端登录目录的路径。
+GPU 服务器上的仓库位置、配置和推理地址分别由 ``--worker-root``、``--worker-config``、``--ruainfer-url`` 指定。仓库路径使用绝对路径或相对远端登录目录的路径。
 
 查看结果
 ------------------------
@@ -161,4 +161,4 @@
 
    固定笔尖并以多个姿态采样。标定 JSON 中的 ``grasp_tcp_flange_xyz_m`` 必须与配置的指垫中心一致，``result.offset_tcp_m`` 保存实测笔尖偏移。另需测量板面在基座坐标系中的高度，以上长度均以米为单位。
 
-   启动时同时传入本机的 ``--franka-pen-calibration`` 和 ``--franka-board-z-m``。``--franka-reference-image`` 指向云端参考图。运动目标和工作空间边界以笔尖为准。
+   启动时同时传入本机的 ``--franka-pen-calibration`` 和 ``--franka-board-z-m``。``--franka-reference-image`` 指向 GPU 服务器上的参考图。运动目标和工作空间边界以笔尖为准。

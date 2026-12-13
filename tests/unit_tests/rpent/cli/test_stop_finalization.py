@@ -676,8 +676,6 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
 def test_cli_supports_exploration_preserves_none_solved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    recorded: dict[str, object] = {}
-
     class NoneSolvedToolkit:
         direct_verdict_requested = False
         memory = None
@@ -685,18 +683,8 @@ def test_cli_supports_exploration_preserves_none_solved(
         def solved(self) -> None:
             return None
 
-        def evaluation_metrics(self, **kwargs):
-            recorded["evaluation_metrics"] = kwargs
-            return {}
-
-        def cancel_active_and_wait(self, *args, **kwargs) -> None:
-            pass
-
         def close(self) -> None:
             pass
-
-    def finalize(context):
-        recorded["environment_success"] = context.environment_success
 
     spec = RobotSpec(
         name="robopaint",
@@ -710,7 +698,7 @@ def test_cli_supports_exploration_preserves_none_solved(
             mcp_servers=(),
         ),
         init_runtime=lambda *args: ([], {}),
-        finalize_run=finalize,
+        finalize_run=None,
         supports_exploration=True,
         is_real_robot=False,
         supports_human_interactive_exploration=False,
@@ -752,4 +740,5 @@ def test_cli_supports_exploration_preserves_none_solved(
         ],
     )
     assert cli.main() == 0
-    assert recorded["environment_success"] is None
+    transcript = json.loads((tmp_path / "run" / "transcript_task.json").read_text())
+    assert transcript["environment_success"] is None
