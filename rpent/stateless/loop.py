@@ -64,6 +64,10 @@ from rpent.stateless.feedback_layout import (
     SUPPORTED_FULL_FEEDBACK_LAYOUTS,
 )
 from rpent.stateless.history import build_fitted_turn_context
+from rpent.stateless.working_memory import (
+    WorkingMemoryManager,
+    resolve_working_memory_mode,
+)
 from rpent.tools.base import ToolResult
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
@@ -392,6 +396,10 @@ class StatelessCodeLoop(Planner):
         inference_context: InferenceContext | None = None,
         evict_on_turn_end: bool = True,
         auto_bind_observer: bool = True,
+        robot_name: str | None = None,
+        working_memory_mode: str | None = None,
+        working_memory_soft_cells: int | None = None,
+        working_memory_hard_cells: int | None = None,
     ) -> None:
         if (
             full_feedback_layout is not None
@@ -456,6 +464,13 @@ class StatelessCodeLoop(Planner):
         self.inference_context = inference_context
         self.evict_on_turn_end = bool(evict_on_turn_end)
         self._standalone_evict_supported: bool | None = None
+        self.robot_name = str(robot_name or "").lower()
+        self.working_memory_mode = resolve_working_memory_mode(
+            explicit_mode=working_memory_mode,
+            default_mode="off",
+        )
+        self.working_memory_soft_cells = working_memory_soft_cells
+        self.working_memory_hard_cells = working_memory_hard_cells
         if (
             async_observer is None
             and auto_bind_observer
@@ -751,6 +766,14 @@ class StatelessCodeLoop(Planner):
         active_observer_alerts: list[dict[str, Any]] = []
         discovered_max_context: int | None = None
         compaction_start_idx = 0
+        working_memory = WorkingMemoryManager(
+            benchmark=self.robot_name,
+            task=user_message,
+            mode=self.working_memory_mode,
+            soft_cells=self.working_memory_soft_cells,
+            hard_cells=self.working_memory_hard_cells,
+            output_dir=self.output_dir,
+        )
         stale_measurements_cutoff = 0
         last_executed_cell: int | None = None
         cell_records: list[dict[str, Any]] = []
@@ -916,6 +939,24 @@ class StatelessCodeLoop(Planner):
                         ):
                             stale_measurements_cutoff = len(measurements)
 
+                    if working_memory.enabled:
+                        ep_fn = getattr(self.backend, "endpoint_info", None)
+                        wm_url, wm_key, wm_model, wm_ctk = (
+                            ep_fn() if callable(ep_fn) else (None, None, None, None)
+                        )
+                        if working_memory.maybe_compact(
+                            cell_records=cell_records,
+                            obs_state=obs_state,
+                            turn_images=turn_images,
+                            base_url=wm_url,
+                            api_key=wm_key,
+                            model=wm_model,
+                            chat_template_kwargs=wm_ctk,
+                        ):
+                            set_seed = getattr(self.backend, "set_completion_seed", None)
+                            if callable(set_seed):
+                                set_seed(working_memory.epoch)
+
                     def _assemble_user_text() -> tuple[str, int]:
                         nonlocal compaction_start_idx
                         target_budget = self._compaction_target_tokens(
@@ -935,7 +976,11 @@ class StatelessCodeLoop(Planner):
                             target_input_tokens=target_budget,
                             full_feedback_layout=self.full_feedback_layout,
                             ensure_ascii=(self.backend.transport_name == "api"),
-                            min_omitted_cells=compaction_start_idx,
+                            min_omitted_cells=max(
+                                compaction_start_idx, working_memory.anchor
+                            ),
+                            prior_attempts=working_memory.prior_attempts_payload(),
+                            working_memory_anchor=working_memory.anchor,
                         )
                         compacted_meta = ctx.get("compacted_history")
                         if isinstance(compacted_meta, Mapping):

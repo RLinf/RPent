@@ -249,6 +249,7 @@ def build_turn_context(
     observer_alerts: Sequence[Mapping[str, Any]] | None = None,
     total_cells_executed: int | None = None,
     compacted_history: Mapping[str, Any] | None = None,
+    prior_attempts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble and project the per-turn JSON context sent in the user message."""
     state_copy = project_state_map(state)
@@ -294,6 +295,8 @@ def build_turn_context(
     }
     if compacted_history:
         context["compacted_history"] = deepcopy(dict(compacted_history))
+    if prior_attempts:
+        context["prior_attempts"] = deepcopy(dict(prior_attempts))
     if observer_alerts:
         context["observer_alerts"] = deepcopy([dict(item) for item in observer_alerts])
     return project_history(context)
@@ -380,6 +383,8 @@ def build_fitted_turn_context(
     full_feedback_layout: str | None = None,
     ensure_ascii: bool = True,
     min_omitted_cells: int = 0,
+    prior_attempts: Mapping[str, Any] | None = None,
+    working_memory_anchor: int = 0,
 ) -> tuple[dict[str, Any], str, int]:
     """Build turn context and compact older history/measurements if over budget.
 
@@ -391,7 +396,8 @@ def build_fitted_turn_context(
     stable until the active suffix exceeds ``target_input_tokens`` again.
     """
     total_cells = len(cell_records)
-    start_idx = max(0, min(int(min_omitted_cells), total_cells))
+    wm_anchor = max(0, min(int(working_memory_anchor), total_cells))
+    start_idx = max(wm_anchor, min(int(min_omitted_cells), total_cells))
 
     def _attempt(
         kept_records: Sequence[Mapping[str, Any]],
@@ -402,7 +408,7 @@ def build_fitted_turn_context(
     ) -> tuple[dict[str, Any], str, int]:
         omitted_count = total_cells - len(kept_records)
         compacted: dict[str, Any] | None = None
-        if omitted_count > 0:
+        if omitted_count > 0 and not (prior_attempts and omitted_count <= wm_anchor):
             compacted = summarize_compacted_cells(
                 cell_records[:omitted_count],
                 include_recent_entries=include_recent_entries,
@@ -418,6 +424,7 @@ def build_fitted_turn_context(
             observer_alerts=observer_alerts,
             total_cells_executed=total_cells,
             compacted_history=compacted,
+            prior_attempts=prior_attempts,
         )
         text = _render_turn_text(
             ctx,
