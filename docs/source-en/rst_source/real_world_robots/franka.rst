@@ -10,9 +10,7 @@ Single-Arm Franka
 
    Franka arm for real-world experiments.
 
-RPent can control one physical Franka arm through an RLinf ``RealWorldEnv`` worker or the native FR3 backend.
-
-For the native FR3 backend, follow :doc:`franka_lento`. The Ray startup steps below apply only to the RLinf backend.
+Installation, calibration and safety checks apply to both single-arm Franka backends. For the native FR3 backend, follow :doc:`franka_lento`. The Ray setup and smoke test below cover the RLinf backend.
 
 Install
 -------
@@ -94,7 +92,7 @@ Safety
 
    Keep an operator at the hardware emergency stop (E-stop) whenever motion is
    enabled, and confirm the workspace is clear before starting any command.
-   Validate task ``0`` with very small motions before attempting a grasp. Stop
+   Before grasping, verify the direction and distance of a small motion in clear space. Stop
    immediately if camera and state results disagree, if a requested motion is
    not reached, or if any calibration is uncertain. After an E-stop or
    unexpected stop, inspect the physical scene, clear any obstruction, reset

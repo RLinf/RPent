@@ -226,7 +226,7 @@ class NativeCameras:
         return np.ix_(rows, cols)
 
     @staticmethod
-    def _sample(rgb, depth, intrinsics, distortion):
+    def _sample(rgb, depth, intrinsics, distortion, *, downsample_depth: bool = True):
         height, width = depth.shape
         size = 512
         indices = NativeCameras._indices(rgb, size)
@@ -239,9 +239,11 @@ class NativeCameras:
                 [0, 0, 1],
             ],
             "native_size": [width, height],
+            "rgb_size": [size, size],
             "distortion": list(distortion),
         }
-        return rgb[indices], depth[indices], meta
+        sampled_depth = depth[indices] if downsample_depth else depth.copy()
+        return rgb[indices], sampled_depth, meta
 
     def live_frames(self) -> dict[str, Any]:
         """Read observer RGB from the open pipelines without replacing projection metadata."""
@@ -270,7 +272,11 @@ class NativeCameras:
         with self.lock:
             rgb, depth, meta = self._femto(rgb_only=False)
             external, ed, em = self._sample(
-                rgb, depth, meta["color_intrinsics"], meta["color_distortion"]
+                rgb,
+                depth,
+                meta["color_intrinsics"],
+                meta["color_distortion"],
+                downsample_depth=False,
             )
             if self.fisheye is not None:
                 wrist = self._fisheye_rgb()
@@ -287,7 +293,11 @@ class NativeCameras:
                 )
                 k = self.intr
                 wrist, wd, wm = self._sample(
-                    rgb, depth, [k.fx, k.fy, k.ppx, k.ppy], k.coeffs
+                    rgb,
+                    depth,
+                    [k.fx, k.fy, k.ppx, k.ppy],
+                    k.coeffs,
+                    downsample_depth=False,
                 )
                 wm["rs_distortion_model"] = str(k.model)
             em["offset_base_m"] = self.offset

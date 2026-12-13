@@ -25,6 +25,13 @@ from typing import Any
 import numpy as np
 
 DEFAULT_DURATION_S = 5.0
+DEFAULT_STATIONARY_TIMEOUT_S = 2.0
+OBSERVER_STOP_MIN_DYNAMICS = 0.15
+# Decoupled (velocity, acceleration, jerk) relative dynamics ratios to prevent
+# grasp-breakaway slip and FR3 joint-jerk (9000 rad/s^3) reflex faults.
+DEFAULT_ACCEL_TO_VEL_RATIO = 0.6
+DEFAULT_JERK_TO_VEL_RATIO = 0.35
+HOLDING_DYNAMICS_SCALE = 0.70
 
 
 class ObserverStop(InterruptedError):
@@ -83,10 +90,14 @@ def require_stationary(raw: Any, idle_mode: Any) -> None:
 
 
 def wait_for_stationary(
-    robot: Any, check: Callable[[Any], None], idle_mode: Any
+    robot: Any,
+    check: Callable[[Any], None],
+    idle_mode: Any,
+    *,
+    timeout_s: float = DEFAULT_STATIONARY_TIMEOUT_S,
 ) -> Any:
     """Confirm the measured endpoint before acknowledging the trajectory."""
-    deadline = time.monotonic() + 0.5
+    deadline = time.monotonic() + timeout_s
     while True:
         state = robot.state
         check(state)
@@ -95,7 +106,7 @@ def wait_for_stationary(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise RuntimeError(
-                f"FR3 is not idle after 0.5 s: "
+                f"FR3 is not idle after {timeout_s:g} s: "
                 f"mode={state.robot_mode}, dq_rad_s={list(state.dq)}"
             )
         time.sleep(min(0.01, remaining))
@@ -139,7 +150,12 @@ def run_native(
                         robot.stop()
                     robot.join_motion()
                 if isinstance(cause, ObserverStop):
-                    wait_for_stationary(robot, lambda _: None, idle_mode)
+                    wait_for_stationary(
+                        robot,
+                        lambda _: None,
+                        idle_mode,
+                        timeout_s=DEFAULT_STATIONARY_TIMEOUT_S,
+                    )
             except Exception as stop_error:
                 if isinstance(cause, ObserverStop):
                     raise RuntimeError(
@@ -152,6 +168,29 @@ def run_native(
             signal.signal(sig, previous)
 
 
+def make_relative_dynamics(
+    api: Any,
+    vel_factor: float,
+    *,
+    accel_factor: float | None = None,
+    jerk_factor: float | None = None,
+) -> Any:
+    """Build a Franky RelativeDynamicsFactor with decoupled vel/acc/jerk when supported."""
+    vel = float(vel_factor)
+    acc = (
+        vel * DEFAULT_ACCEL_TO_VEL_RATIO
+        if accel_factor is None
+        else float(accel_factor)
+    )
+    jerk = (
+        vel * DEFAULT_JERK_TO_VEL_RATIO if jerk_factor is None else float(jerk_factor)
+    )
+    try:
+        return api.RelativeDynamicsFactor(vel, acc, jerk)
+    except TypeError:
+        return api.RelativeDynamicsFactor(vel)
+
+
 def move_cartesian(
     arm: Any,
     command: np.ndarray,
@@ -159,10 +198,18 @@ def move_cartesian(
     check: Callable[[Any], None],
     *,
     motion_log: Path | None = None,
+    holding: bool = False,
 ) -> Any:
     """Execute one absolute controller-frame Cartesian trajectory."""
     api = arm._franky
-    dynamics = api.RelativeDynamicsFactor(dynamics_factor(duration_s))
+    motion_vel = dynamics_factor(duration_s) * (
+        HOLDING_DYNAMICS_SCALE if holding else 1.0
+    )
+    dynamics = make_relative_dynamics(api, motion_vel)
+    stop_vel = max(motion_vel, OBSERVER_STOP_MIN_DYNAMICS)
+    stop_dynamics = make_relative_dynamics(
+        api, stop_vel, accel_factor=stop_vel, jerk_factor=stop_vel
+    )
     motion = api.CartesianMotion(
         api.CartesianState(api.RobotPose(api.Affine(command))),
         api.ReferenceType.Absolute,
@@ -175,7 +222,7 @@ def move_cartesian(
             motion,
             check_state,
             api.RobotMode.Idle,
-            observer_stop_motion=lambda: api.CartesianStopMotion(dynamics),
+            observer_stop_motion=lambda: api.CartesianStopMotion(stop_dynamics),
         )
 
     if motion_log is None:

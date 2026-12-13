@@ -12,6 +12,8 @@
      - 内容
    * - :doc:`franka`
      - 单臂 Franka 的部署与运行。
+   * - :doc:`franka_lento`
+     - 在两台主机上部署 Lento 和原生 FR3 后端。
    * - :doc:`dual_franka`
      - 双臂 Franka 的安装、标定与运行。
    * - :doc:`yam`

@@ -28,6 +28,11 @@ from robots.franka.native.cartesian import (
     ObserverStop,
     require_stationary,
 )
+from robots.franka.native.symmetry import (
+    FRANKA_WRIST_JOINT_INDEX,
+    FRANKA_WRIST_LIMITS_RAD,
+    canonicalize_parallel_jaw_goal,
+)
 from robots.franka.native.tool_frames import ee_to_grasp_tcp
 from robots.franka.runtime_config import CONTROL
 
@@ -177,19 +182,58 @@ class NativeBackend:
                 status = self._wait_gripper(target)
             except ObserverStop:
                 return {"ok": False, "aborted": True, "status": "aborted"}
+            obj = status["gOBJ"]
+            if open:
+                opening_obstructed = obj == 1
+                return {
+                    "ok": obj == 3,
+                    "command_completed": True,
+                    "opening_obstructed": opening_obstructed,
+                    "gripper": status,
+                    "target_gripper_open": True,
+                }
+            object_detected = obj == 2
             return {
-                "ok": status["gOBJ"] == (3 if open else 2),
+                "ok": object_detected,
+                "command_completed": True,
+                "object_detected": object_detected,
                 "gripper": status,
-                "target_gripper_open": open,
+                "target_gripper_open": False,
             }
+
+    def _rotation_within_workspace(self, rotation: Rotation) -> bool:
+        low_rpy = np.asarray(self.workspace["ee_pose_limit_min"][3:], dtype=float)
+        high_rpy = np.asarray(self.workspace["ee_pose_limit_max"][3:], dtype=float)
+        mid_rpy = 0.5 * (low_rpy + high_rpy)
+        angles = rotation.as_euler("xyz")
+        angles = mid_rpy + (angles - mid_rpy + np.pi) % (2 * np.pi) - np.pi
+        return bool(np.all((angles >= low_rpy) & (angles <= high_rpy)))
+
+    def _wrist_joint_state(
+        self, raw: Any
+    ) -> tuple[float | None, tuple[float, float] | None]:
+        q = getattr(raw, "q", None)
+        if q is None or len(q) <= FRANKA_WRIST_JOINT_INDEX:
+            return None, None
+        wrist_q = float(q[FRANKA_WRIST_JOINT_INDEX])
+        bounds = getattr(self.arm, "execution_bounds", None)
+        if bounds is not None and len(bounds) > FRANKA_WRIST_JOINT_INDEX:
+            row = bounds[FRANKA_WRIST_JOINT_INDEX]
+            return wrist_q, (float(row[0]), float(row[1]))
+        return wrist_q, FRANKA_WRIST_LIMITS_RAD
 
     def move_delta(self, delta_xyz: Sequence[float]) -> dict[str, Any]:
         """Translate the active TCP by a base-frame displacement in meters."""
         return self._move(delta_xyz, [0, 0, 0])
 
-    def rotate_delta(self, delta_rpy: Sequence[float]) -> dict[str, Any]:
+    def rotate_delta(
+        self,
+        delta_rpy: Sequence[float],
+        *,
+        allow_symmetry_flip: bool | None = None,
+    ) -> dict[str, Any]:
         """Rotate about the active TCP by base-frame Euler increments in radians."""
-        return self._move([0, 0, 0], delta_rpy)
+        return self._move([0, 0, 0], delta_rpy, allow_symmetry_flip=allow_symmetry_flip)
 
     def check_workspace(self, goal: np.ndarray, *, check_rotation: bool = True) -> None:
         """Validate a base-frame TCP transform against the configured limits."""
@@ -199,16 +243,36 @@ class NativeBackend:
         )
         if np.any(goal[:3, 3] < lower[:3]) or np.any(goal[:3, 3] > upper[:3]):
             raise ValueError("TCP target outside configured workspace")
-        if check_rotation:
-            low_rpy = np.asarray(lower[3:], dtype=float)
-            high_rpy = np.asarray(upper[3:], dtype=float)
-            mid_rpy = 0.5 * (low_rpy + high_rpy)
-            angles = Rotation.from_matrix(goal[:3, :3]).as_euler("xyz")
-            angles = mid_rpy + (angles - mid_rpy + np.pi) % (2 * np.pi) - np.pi
-            if np.any(angles < low_rpy) or np.any(angles > high_rpy):
-                raise ValueError("TCP rotation outside configured workspace")
+        if check_rotation and not self._rotation_within_workspace(
+            Rotation.from_matrix(goal[:3, :3])
+        ):
+            raise ValueError("TCP rotation outside configured workspace")
 
-    def _move(self, delta_xyz, delta_rpy):
+    def move_pose(
+        self,
+        position_xyz: Sequence[float],
+        quaternion_xyzw: Sequence[float] | None = None,
+        *,
+        allow_symmetry_flip: bool | None = None,
+    ) -> dict[str, Any]:
+        """Move the active TCP to an absolute base-frame position and optional orientation."""
+        return self._move(
+            [0, 0, 0],
+            [0, 0, 0],
+            target_xyz=position_xyz,
+            target_quaternion_xyzw=quaternion_xyzw,
+            allow_symmetry_flip=allow_symmetry_flip,
+        )
+
+    def _move(
+        self,
+        delta_xyz,
+        delta_rpy,
+        *,
+        target_xyz: Sequence[float] | None = None,
+        target_quaternion_xyzw: Sequence[float] | None = None,
+        allow_symmetry_flip: bool | None = None,
+    ):
         with self._motions:
             self._check_available()
             self._abort.clear()
@@ -216,22 +280,56 @@ class NativeBackend:
                 status = self.gripper.checked_status()
                 if status["gGTO"] == 1 and status["gOBJ"] == 0:
                     try:
-                        self._wait_gripper(status["position_echo"])
+                        status = self._wait_gripper(status["position_echo"])
                     except ObserverStop:
                         return {"ok": False, "aborted": True, "status": "aborted"}
             raw = self.arm._robot.state
             ee_tcp = self._transform(raw)
             start = np.asarray(raw.O_T_EE.matrix) @ ee_tcp
+            start_rot = Rotation.from_matrix(start[:3, :3])
             goal = start.copy()
-            goal[:3, 3] += vector(delta_xyz)
+            if target_xyz is not None:
+                goal[:3, 3] = vector(target_xyz)
+            else:
+                goal[:3, 3] += vector(delta_xyz)
             rotation = vector(delta_rpy)
-            goal[:3, :3] = (
-                Rotation.from_euler("xyz", rotation).as_matrix() @ start[:3, :3]
-            )
-            self.check_workspace(goal, check_rotation=bool(np.any(rotation)))
+            has_rotation = target_quaternion_xyzw is not None or bool(np.any(rotation))
+            symmetry_flipped = False
+            if target_quaternion_xyzw is not None:
+                quat = np.asarray(target_quaternion_xyzw, dtype=float)
+                if quat.shape != (4,) or not np.isfinite(quat).all():
+                    raise ValueError("quaternion_xyzw must contain 4 finite values")
+                norm = float(np.linalg.norm(quat))
+                if abs(norm - 1.0) > 0.05 or norm < 1e-6:
+                    raise ValueError("quaternion_xyzw must be a unit quaternion")
+                goal_rot = Rotation.from_quat(quat / norm)
+            elif np.any(rotation):
+                goal_rot = Rotation.from_euler("xyz", rotation) * start_rot
+            else:
+                goal_rot = start_rot
+            holding_object = status.get("gOBJ") == 2
+            if has_rotation:
+                allow_flip = (
+                    status.get("gOBJ") == 3
+                    and status["position"] <= 3
+                    and self.config.get("pen_offset_tcp_m") is None
+                    and allow_symmetry_flip is not False
+                )
+                wrist_q, wrist_limits = self._wrist_joint_state(raw)
+                goal_rot, symmetry_flipped = canonicalize_parallel_jaw_goal(
+                    start_rot,
+                    goal_rot,
+                    wrist_joint_rad=wrist_q,
+                    wrist_limits_rad=wrist_limits,
+                    allow_flip=allow_flip,
+                    is_within_workspace=self._rotation_within_workspace,
+                )
+                goal[:3, :3] = goal_rot.as_matrix()
+            self.check_workspace(goal, check_rotation=has_rotation)
+            ee_cmd = goal @ np.linalg.inv(ee_tcp)
             try:
                 final = self.arm.move_ee_motion(
-                    goal @ np.linalg.inv(ee_tcp), DEFAULT_DURATION_S
+                    ee_cmd, DEFAULT_DURATION_S, holding=holding_object
                 )
             except ObserverStop:
                 return {"ok": False, "aborted": True, "status": "aborted"}
@@ -250,6 +348,7 @@ class NativeBackend:
                     error <= CONTROL["move"]["tolerance_m"]
                     and angle_error <= CONTROL["rotate"]["tolerance_rad"]
                 ),
+                "symmetry_flipped": bool(symmetry_flipped),
                 "final_error_rad": float(angle_error),
                 "final_error_m": float(error),
                 "start_tcp_pose": pose7(start),

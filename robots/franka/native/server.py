@@ -16,7 +16,7 @@
 
 import argparse
 import math
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -172,6 +172,18 @@ def main() -> None:
     parser.add_argument("--franka-record-femto", action="store_true")
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
+    with open_native(args) as facade:
+        facade.serve(
+            transport=args.transport,
+            host=args.host,
+            port=args.port,
+            parent_watch=args.parent_watch,
+        )
+
+
+@contextmanager
+def open_native(args):
+    """Own the cameras and arm for exactly one environment session."""
     config, workspace = load_config(
         args.robot_config.expanduser(),
         args.franka_pen_calibration,
@@ -195,12 +207,7 @@ def main() -> None:
         backend = NativeBackend(arm, gripper, cameras, config, workspace)
         facade = NativeFacade(backend)
         try:
-            facade.serve(
-                transport=args.transport,
-                host=args.host,
-                port=args.port,
-                parent_watch=args.parent_watch,
-            )
+            yield facade
         finally:
             backend.shutdown()
 

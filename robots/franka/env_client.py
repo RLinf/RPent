@@ -33,6 +33,7 @@ class FrankaEnvClient(BaseEnvClient):
         "default": 30.0,
         "env.reset": 180.0,
         "env.move_delta": 120.0,
+        "env.move_pose": 120.0,
         "env.rotate_delta": 120.0,
         "env.set_gripper": 120.0,
         "env.chunk_step": 300.0,
@@ -112,6 +113,28 @@ class FrankaEnvClient(BaseEnvClient):
             "env.move_delta",
             kwargs={"delta_xyz": np.asarray(delta_xyz, dtype=np.float32)},
             timeout_s=self._TIMEOUT_S["env.move_delta"],
+        )
+        self._remember_states(result.get("states"))
+        return result
+
+    def move_pose(
+        self,
+        position_xyz: np.ndarray | list[float],
+        quaternion_xyzw: np.ndarray | list[float] | None = None,
+        *,
+        allow_symmetry_flip: bool | None = None,
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "position_xyz": np.asarray(position_xyz, dtype=np.float32)
+        }
+        if quaternion_xyzw is not None:
+            kwargs["quaternion_xyzw"] = np.asarray(quaternion_xyzw, dtype=np.float32)
+        if allow_symmetry_flip is not None:
+            kwargs["allow_symmetry_flip"] = bool(allow_symmetry_flip)
+        result = self._client.call(
+            "env.move_pose",
+            kwargs=kwargs,
+            timeout_s=self._TIMEOUT_S["env.move_pose"],
         )
         self._remember_states(result.get("states"))
         return result

@@ -313,6 +313,10 @@ def _spawn_env_server(
     endpoint was attached (the caller must not own it).
     """
     if args.env_endpoint is not None:
+        if args.env_endpoint.startswith("unix:"):
+            from robots.franka.native.stream import WorkerClient
+
+            return None, WorkerClient(args.env_endpoint.removeprefix("unix:"))
         return None, make_rpc_client(args.env_endpoint)
     host, port = "127.0.0.1", pick_free_port()
     command = _env_server_command(args, host=host, port=port)

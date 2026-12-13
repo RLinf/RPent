@@ -15,19 +15,28 @@
 """Single-Franka observation and grounding tools for the stateless planner."""
 
 import base64
+from functools import partial
 from typing import Annotated, Any, Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from scipy.spatial.transform import Rotation
 
+from robots.franka import perception as franka_perception
 from robots.franka.flash.common import localize, tcp_pose, vector
+from robots.franka.native.symmetry import canonicalize_parallel_jaw_goal
 from robots.franka.runtime_config import get_robot_config_path, load_mapping
 from robots.franka.toolkit import FrankaToolkit
 from robots.franka.tools import view_env_state
 from rpent.session import StepRecord
-from rpent.tools import ToolResult, tool
+from rpent.tools import ToolResult, iter_tools, tool
 
 XYZ = Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)]
+Quaternion = Annotated[list[FiniteFloat], Field(min_length=4, max_length=4)]
+
+
+def _wrap_angle(angle: float) -> float:
+    return float((angle + np.pi) % (2 * np.pi) - np.pi)
 
 
 class VisualTarget(BaseModel):
@@ -99,7 +108,17 @@ class StatelessFrankaToolkit(FrankaToolkit):
         return result
 
     def _register_tools(self) -> None:
-        super()._register_tools()
+        # Register only the clean Lento/stateless Franka tool surface (avoiding
+        # duplicate open_gripper/close_gripper and raw-pixel back_project tools
+        # that conflict with set_gripper/ground).
+        for definition in iter_tools(self._primitives):
+            if definition.name in {"move_delta", "rotate_delta"}:
+                self.add_tool(definition)
+        for definition in iter_tools(franka_perception):
+            if definition.name == "view_perception_setup":
+                self.add_tool(
+                    definition.with_handler(partial(definition, state=self._state))
+                )
         self.add_tool(self.set_gripper)
         self.add_tool(
             self.move_pose if self._selector is not None else self._move_pose_fixed
@@ -159,6 +178,9 @@ class StatelessFrankaToolkit(FrankaToolkit):
                     "final_error_m",
                     "command_completed",
                     "target_reached",
+                    "symmetry_flipped",
+                    "object_detected",
+                    "opening_obstructed",
                     "final_error_rad",
                     "pen_motion_warning",
                     "gripper",
@@ -249,27 +271,51 @@ class StatelessFrankaToolkit(FrankaToolkit):
         )
 
     @tool
-    def set_gripper(self, open: bool) -> ToolResult:
-        """Open or close the gripper and wait for measured open/closed feedback."""
+    def set_gripper(
+        self,
+        open: bool | None = None,
+        mode: Literal["open", "close"] | None = None,
+    ) -> ToolResult:
+        """Open or close the gripper (accepts open=True/False or mode='open'/'close') and wait for feedback."""
+        if open is None and mode is None:
+            raise ValueError("set_gripper requires either open or mode")
+        if open is not None and mode is not None and bool(open) != (mode == "open"):
+            raise ValueError("open and mode disagree")
+        target_open = bool(open) if open is not None else (mode == "open")
         action = (
-            self._primitives.open_gripper if open else self._primitives.close_gripper
+            self._primitives.open_gripper
+            if target_open
+            else self._primitives.close_gripper
         )
         return action()
 
     @tool(name="move_pose")
-    def _move_pose_fixed(self, position_xyz: XYZ) -> ToolResult:
-        """Translate to absolute base-frame XYZ in meters, preserving orientation."""
-        return self.move_pose(position_xyz=position_xyz)
+    def _move_pose_fixed(
+        self,
+        position_xyz: XYZ,
+        quaternion_xyzw: Quaternion | None = None,
+        target_yaw: FiniteFloat | None = None,
+    ) -> ToolResult:
+        """Move to absolute base-frame XYZ in meters with optional orientation (quaternion_xyzw or target_yaw)."""
+        return self.move_pose(
+            position_xyz=position_xyz,
+            quaternion_xyzw=quaternion_xyzw,
+            target_yaw=target_yaw,
+        )
 
     @tool
     def move_pose(
         self,
         position_xyz: XYZ | None = None,
         target: VisualTarget | None = None,
+        quaternion_xyzw: Quaternion | None = None,
+        target_yaw: FiniteFloat | None = None,
     ) -> ToolResult:
-        """Translate to absolute XYZ or freshly locate target.query and add its base-frame offset in metres."""
+        """Move to absolute XYZ or freshly locate target.query, with optional orientation (quaternion_xyzw or target_yaw; parallel-jaw 180-deg symmetry canonicalized when open)."""
         if (position_xyz is None) == (target is None):
             raise ValueError("supply exactly one of position_xyz or target")
+        if quaternion_xyzw is not None and target_yaw is not None:
+            raise ValueError("supply at most one of quaternion_xyzw or target_yaw")
         if target is not None:
             if self._selector is None:
                 raise ValueError("a visual target requires a configured grounder")
@@ -290,8 +336,49 @@ class StatelessFrankaToolkit(FrankaToolkit):
         upper = vector(self._workspace["ee_pose_limit_max"][:3])
         if np.any(destination < lower) or np.any(destination > upper):
             raise ValueError("target is outside the configured arm workspace")
-        pose = tcp_pose(self._primitives.env.get_robot_state(), "franka")
-        result = self._primitives.move_delta((destination - pose[:3]).tolist())
+        robot_state = self._primitives.env.get_robot_state()
+        pose = tcp_pose(robot_state, "franka")
+        current_rot = Rotation.from_quat(pose[3:])
+
+        goal_quat: list[float] | None = None
+        if quaternion_xyzw is not None:
+            q_arr = np.asarray(quaternion_xyzw, dtype=float)
+            norm = float(np.linalg.norm(q_arr))
+            if not np.isfinite(q_arr).all() or abs(norm - 1.0) > 0.05 or norm < 1e-6:
+                raise ValueError("quaternion_xyzw must be a finite unit quaternion")
+            goal_quat = (q_arr / norm).tolist()
+        elif target_yaw is not None:
+            current_yaw = float(current_rot.as_euler("xyz")[2])
+            delta_z = _wrap_angle(float(target_yaw) - current_yaw)
+            goal_rot = Rotation.from_euler("z", delta_z) * current_rot
+            goal_quat = goal_rot.as_quat().tolist()
+
+        self.raise_if_cancelled()
+        if self._native:
+            data = self._primitives.env.move_pose(
+                destination.tolist(), quaternion_xyzw=goal_quat
+            )
+            self._primitives._raise_if_aborted(data)
+            result = ToolResult(data=data)
+        else:
+            result = self._primitives.move_delta((destination - pose[:3]).tolist())
+            if goal_quat is not None and result.data.get("ok") is True:
+                raw_state = (robot_state or {}).get("raw_base_state") or {}
+                gripper_open = raw_state.get("gripper_open")
+                allow_flip = bool(gripper_open)
+                goal_rot, flipped = canonicalize_parallel_jaw_goal(
+                    current_rot,
+                    Rotation.from_quat(goal_quat),
+                    allow_flip=allow_flip,
+                )
+                delta_rpy = (goal_rot * current_rot.inv()).as_euler("xyz")
+                self.raise_if_cancelled()
+                rot_res = self._primitives.rotate_delta(delta_rpy.tolist())
+                merged = dict(result.data)
+                merged.update(rot_res.data)
+                merged["symmetry_flipped"] = bool(flipped)
+                result = ToolResult(data=merged)
+
         if target is not None:
             result.data.update(grounding=grounding, target_xyz=destination.tolist())
         if result.data.get("ok") is not True:

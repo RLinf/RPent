@@ -63,7 +63,7 @@ def backend():
         _franky=SimpleNamespace(RobotMode=SimpleNamespace(Idle="idle")),
         check_motion_state=lambda _: None,
     )
-    arm.move_ee_motion = lambda matrix, duration: raw
+    arm.move_ee_motion = lambda matrix, duration, *, holding=False: raw
     cam = SimpleNamespace(
         live_frames=lambda: {"main_images": [1], "extra_view_images": [2]}
     )
@@ -101,7 +101,7 @@ def test_native_tcp_roundtrip_and_workspace():
     np.testing.assert_allclose(state["tcp_pose"][:3], expected)
     commands = []
 
-    def move(cmd, duration):
+    def move(cmd, duration, *, holding=False):
         commands.append(cmd)
         raw.O_T_EE.matrix = cmd.copy()
         return raw
@@ -148,7 +148,7 @@ def test_live_rpc_during_motion_and_controlled_stop():
     facade = NativeFacade(env)
     started, release = Event(), Event()
 
-    def wait_for_stop(*_):
+    def wait_for_stop(*_, holding=False):
         started.set()
         assert release.wait(3)
         if env.arm.observer_stop_requested():
@@ -233,11 +233,11 @@ def test_native_camera_intrinsics_match_each_resolution():
 
 def test_command_completion_reports_measured_error_and_latches_control_failure():
     env = backend()
-    env.arm.move_ee_motion = lambda *_: env.arm._robot.state
+    env.arm.move_ee_motion = lambda *_, holding=False: env.arm._robot.state
     result = env.move_delta([0.02, 0, 0])
     assert result["command_completed"] and not result["target_reached"]
 
-    def fault(*_):
+    def fault(*_, holding=False):
         raise RuntimeError("controller reflex")
 
     env.arm.move_ee_motion = fault
@@ -321,7 +321,7 @@ def test_rotation_crossing_pi_stays_within_interval():
     raw.O_T_EE.matrix[:3, :3] = Rotation.from_euler("x", 3.13).as_matrix()
     env.workspace["ee_pose_limit_min"][3] = 3.0
     env.workspace["ee_pose_limit_max"][3] = 3.3
-    env.arm.move_ee_motion = lambda *_: raw
+    env.arm.move_ee_motion = lambda *_, holding=False: raw
     assert env.rotate_delta([0.04, 0, 0])["ok"]
     with pytest.raises(ValueError, match="rotation"):
         env.rotate_delta([0.4, 0, 0])
@@ -641,3 +641,195 @@ def test_manual_legacy_home(tmp_path):
         else:
             with pytest.raises(ValueError):
                 read_home(path, "test", bounds)
+
+
+def test_parallel_jaw_180_symmetry_open_vs_holding_and_workspace_and_wrist():
+    env = backend()
+    raw = env.arm._robot.state
+    commands = []
+
+    def move(cmd, duration, *, holding=False):
+        commands.append(cmd.copy())
+        raw.O_T_EE.matrix = cmd.copy()
+        return raw
+
+    env.arm.move_ee_motion = move
+    env.arm.execution_bounds = np.column_stack(
+        [np.full(7, -2.8973), np.full(7, 2.8973)]
+    )
+
+    # 1) Open gripper (gOBJ=3): +2.8 rad (~160 deg) local-Z twist folds by pi to ~-0.34 rad.
+    env.gripper.obj = 3
+    res_open = env.rotate_delta([0, 0, 2.8])
+    assert res_open["ok"] and res_open["symmetry_flipped"] is True
+    executed_rot = Rotation.from_matrix(commands[-1][:3, :3])
+    assert executed_rot.magnitude() < 0.4
+
+    # 2) Holding object (gOBJ=2): never flips even on >100 deg twist.
+    raw.O_T_EE.matrix = np.eye(4)
+    env.gripper.obj = 2
+    res_hold = env.rotate_delta([0, 0, 2.8])
+    assert res_hold["ok"] and res_hold["symmetry_flipped"] is False
+    assert Rotation.from_matrix(commands[-1][:3, :3]).magnitude() == pytest.approx(
+        2.8, abs=1e-4
+    )
+
+    # 3) Near 90 deg with Joint 7 close to upper limit: flips to move away from limit.
+    raw.O_T_EE.matrix = np.eye(4)
+    raw.q = np.array([0, 0, 0, 0, 0, 0, 2.5], dtype=float)
+    env.gripper.obj = 3
+    res_wrist = env.rotate_delta([0, 0, np.pi / 2])
+    assert res_wrist["ok"] and res_wrist["symmetry_flipped"] is True
+    assert Rotation.from_matrix(commands[-1][:3, :3]).as_euler("xyz")[
+        2
+    ] == pytest.approx(-np.pi / 2, abs=1e-4)
+
+    # 4) Narrow 180-deg yaw workspace (matching real FR3 [-0.83, 2.33] window):
+    # target outside bounds is rescued via 180-deg flip when open.
+    raw.O_T_EE.matrix = np.eye(4)
+    raw.O_T_EE.matrix[:3, :3] = Rotation.from_euler(
+        "xyz", [np.pi, 0.0, 0.5]
+    ).as_matrix()
+    raw.q = np.zeros(7)
+    env.workspace["ee_pose_limit_min"][3:] = [3.05, -0.10, -0.83]
+    env.workspace["ee_pose_limit_max"][3:] = [3.25, 0.10, 2.33]
+    res_ws = env.move_pose(
+        [0.05, 0.0, 0.15],
+        quaternion_xyzw=Rotation.from_euler("xyz", [np.pi, 0.0, -2.0])
+        .as_quat()
+        .tolist(),
+    )
+    assert res_ws["ok"] and res_ws["symmetry_flipped"] is True
+    assert len(commands) == 4
+
+
+def test_obstructed_open_is_not_a_release():
+    env = backend()
+    env.gripper.checked_status = lambda: {
+        "gGTO": 1,
+        "position_echo": 0,
+        "position": 40,
+        "gOBJ": 1,
+    }
+    result = env.set_gripper(open=True)
+    assert result["opening_obstructed"] and not result["ok"]
+
+
+def test_driver_type_error_does_not_repeat_motion():
+    env = backend()
+    commands = []
+
+    def fail(command, duration, *, holding=False):
+        commands.append(command)
+        raise TypeError("driver error")
+
+    env.arm.move_ee_motion = fail
+    with pytest.raises(TypeError, match="driver error"):
+        env.move_delta([0.01, 0, 0])
+    assert len(commands) == 1
+
+
+def test_observer_stop_dynamics(monkeypatch):
+    from robots.franka.native import cartesian
+
+    created_dynamics = []
+
+    class FakeFranky:
+        RobotMode = SimpleNamespace(Idle="idle", Move="move")
+        ReferenceType = SimpleNamespace(Absolute="abs")
+
+        @staticmethod
+        def RelativeDynamicsFactor(val):
+            created_dynamics.append(val)
+            return val
+
+        @staticmethod
+        def Affine(mat):
+            return mat
+
+        @staticmethod
+        def RobotPose(aff):
+            return aff
+
+        @staticmethod
+        def CartesianState(pose):
+            return pose
+
+        @staticmethod
+        def CartesianMotion(state, ref, dyn):
+            return ("move", dyn)
+
+        @staticmethod
+        def CartesianStopMotion(dyn):
+            return ("stop", dyn)
+
+    moves = []
+    raw = SimpleNamespace(robot_mode="idle", dq=[0] * 7)
+    robot = SimpleNamespace(state=raw, is_in_control=True)
+    robot.move = lambda cmd, asynchronous: moves.append(cmd)
+    robot.join_motion = lambda timeout=None: timeout is None
+    arm = SimpleNamespace(_franky=FakeFranky, _robot=robot)
+
+    def stop_immediately(_):
+        if moves:
+            raise ObserverStop("mid-act stop")
+
+    with pytest.raises(ObserverStop):
+        cartesian.move_cartesian(arm, np.eye(4), 5.0, stop_immediately)
+
+    # Normal motion uses 0.05; observer stop uses crisper >= 0.15 dynamics.
+    assert created_dynamics == [0.05, 0.15]
+    assert moves == [("move", 0.05), ("stop", 0.15)]
+
+
+def test_decoupled_vel_acc_jerk_and_holding_dynamics():
+    from robots.franka.native import cartesian
+
+    captured = []
+
+    class FakeFranky3:
+        RobotMode = SimpleNamespace(Idle="idle", Move="move")
+        ReferenceType = SimpleNamespace(Absolute="abs")
+
+        @staticmethod
+        def RelativeDynamicsFactor(vel, acc, jerk):
+            captured.append((vel, acc, jerk))
+            return (vel, acc, jerk)
+
+        @staticmethod
+        def Affine(mat):
+            return mat
+
+        @staticmethod
+        def RobotPose(aff):
+            return aff
+
+        @staticmethod
+        def CartesianState(pose):
+            return pose
+
+        @staticmethod
+        def CartesianMotion(state, ref, dyn):
+            return ("move", dyn)
+
+        @staticmethod
+        def CartesianStopMotion(dyn):
+            return ("stop", dyn)
+
+    raw = SimpleNamespace(robot_mode="idle", dq=[0] * 7)
+    robot = SimpleNamespace(
+        state=raw,
+        is_in_control=False,
+        move=lambda cmd, asynchronous: None,
+        join_motion=lambda timeout=None: True,
+    )
+    arm = SimpleNamespace(_franky=FakeFranky3, _robot=robot)
+
+    cartesian.move_cartesian(arm, np.eye(4), 5.0, lambda _: None, holding=False)
+    empty_vel, empty_acc, empty_jerk = captured[0]
+    assert empty_acc < empty_vel and empty_jerk < empty_acc
+
+    captured.clear()
+    cartesian.move_cartesian(arm, np.eye(4), 5.0, lambda _: None, holding=True)
+    hold_vel, hold_acc, hold_jerk = captured[0]
+    assert hold_vel < empty_vel and hold_acc < empty_acc and hold_jerk < empty_jerk

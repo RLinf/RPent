@@ -134,6 +134,8 @@ class FrankaEnvFacade(BaseEnvFacade):
     def _register_rpc(self) -> None:
         for name in self._METHODS:
             self._rpc[f"env.{name}"] = getattr(self._backend, name)
+        if hasattr(self._backend, "move_pose"):
+            self._rpc["env.move_pose"] = self._backend.move_pose
         self._rpc["env.abort_motion"] = self.abort_motion
         self._rpc["env.get_live_frames"] = self.get_live_frames
         self._readonly_methods.update(

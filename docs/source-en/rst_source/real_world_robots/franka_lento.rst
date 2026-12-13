@@ -1,17 +1,14 @@
 .. _franka-native-lento:
 
-Set up Lento for a single Franka arm
+Set Up Lento for a Single Franka Arm
 ====================================
 
-Lento is RPent’s stateless code planner. Configure the FR3, Robotiq and both cameras on the robot host. Choose a deployment based on where the planner runs.
+Start the task on the robot host. It owns the cameras, arm and gripper. It launches a GPU worker over SSH and exchanges observations and actions with it. The worker runs the Lento planner, observer and grounding client alongside RUAInfer.
 
-- :ref:`Run the planner on the robot host <franka-lento-rlark>` with either direct SSH or RLark. The robot host runs RPent and the GPU server runs RUAInfer.
-- :ref:`Run the planner on the GPU server <franka-lento-direct>` and use SSH remote port forwarding to reach a separate hardware service on the robot host.
-
-Initial setup
+Initial Setup
 ---------------
 
-Install ``robot-franka`` and calibrate both cameras as described in :doc:`franka`. Install the :ref:`Python sandbox <pyrua-sandbox>` on the planner host and put ``nono`` on its executable search path. Follow the `RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_ to start Lento on the GPU server. The examples use the H100 profile ports.
+Install ``robot-franka`` and calibrate both cameras as described in :doc:`franka`. Install the :ref:`Python sandbox <pyrua-sandbox>` on the planner host and put ``nono`` on its executable search path. Follow the `RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_ to start the inference services on the GPU server. The examples use the H100 profile ports.
 
 Prepare a real-time kernel and activate the Robotiq gripper on the robot host. Download the Linux package from the `Orbbec SDK releases <https://github.com/orbbec/OrbbecSDK_v2/releases>`_ page. Set ``native.orbbec_sdk`` to the directory containing ``include/`` and ``lib/libOrbbecSDK.so``. On Ubuntu, install the C++17 compiler, JPEG headers and FFmpeg for recording.
 
@@ -40,109 +37,81 @@ Check the cameras before starting the hardware service. The first check builds a
 
 The check opens only the cameras. Look for ``[OK]`` for both planner and observer, each with wrist and global images of shape ``(512, 512, 3)``. The planner check also requires valid global depth.
 
-.. dropdown:: Network settings for the planner terminal
+Prepare the GPU Worker
+------------------------------------------------
 
-   These examples use unauthenticated loopback endpoints. If the shell inherits proxy settings, run the following once in the planner terminal.
-
-   .. code-block:: bash
-
-      unset ALL_PROXY all_proxy HTTP_PROXY http_proxy HTTPS_PROXY https_proxy
-
-.. _franka-lento-rlark:
-
-Run the planner on the robot host
---------------------------------------
-
-Complete the initial setup on the robot host and forward the GPU server’s inference ports over SSH. Reuse the tunnel across tasks.
-
-- **Direct SSH**. Replace ``rlark-cloud`` below with ``user@gpu-host`` or the SSH alias of the GPU server.
-- **RLark**. Local is the robot host and Cloud is the GPU server. Set ``HostName`` for the ``rlark-cloud`` SSH alias to the private IPv4 address of Cloud. Check the route with ``ip route get <Cloud-IP>`` and look for ``dev gnet0``.
-
-.. dropdown:: Open a persistent SSH tunnel for multiple tasks
-
-   On the robot host, forward the discovery, Qwen and Molmo ports. Match the ports to the role URLs advertised by Cloud. The planner and observer share Qwen.
-
-   .. code-block:: bash
-
-      ssh -MNf -S ~/.ssh/rpent-rlark.sock -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 \
-        -L 127.0.0.1:8080:127.0.0.1:8080 \
-        -L 127.0.0.1:26793:127.0.0.1:26793 \
-        -L 127.0.0.1:28320:127.0.0.1:28320 rlark-cloud
-
-   Check the connection with ``ssh -S ~/.ssh/rpent-rlark.sock -O check rlark-cloud``. Close it after the last task with ``ssh -S ~/.ssh/rpent-rlark.sock -O exit rlark-cloud``.
-
-Prepare the planner terminal in the RPent root on the robot host. Check that all three roles show ``[OK]``.
+Check out the same revision in ``~/RPent`` on the GPU server. Place the site configuration at ``~/franka-native.yaml`` there, with matching workspace limits and copies of the files referenced by ``perception.calibration`` at their GPU paths. Only the robot host uses the devices and SDK.
 
 .. code-block:: bash
 
+   cd "$HOME/RPent"
+   ./rpent-install.sh install robot-franka --venv .venv-franka-real
    source .venv-franka-real/bin/activate
-   export OPENAI_API_KEY=EMPTY
    rpent check-inference --ruainfer-url http://127.0.0.1:8080 --roles planner observer grounder
 
-Set up the :doc:`corn demo <../real_world_demos/single_franka>` and complete the :ref:`hardware safety checks <franka-hardware-safety>`. Run this command for each task. With ``--franka-native``, RPent starts the hardware service and stops it on exit.
-
-.. code-block:: bash
-
-   rpent --robot franka --franka-native --robot-config ~/franka-native.yaml \
-     --planner stateless --policy-mode code --stateless-backend api --no-am \
-     --ruainfer-url http://127.0.0.1:8080 \
-     --franka-task "在桌面找到玉米，全程保持夹爪初始朝向。夹稳后竖直抬离桌面，放进红色盘子。放稳后松开夹爪，向上退开，结束任务。"
-
-To record video, add ``--franka-record-femto`` to the ``rpent`` command above. Both cameras keep streaming with recording off.
-
-.. _franka-lento-direct:
-
-Run the planner on the GPU server
-----------------------------------------
-
-Use the same RPent revision on both hosts. Copy the configuration and both calibration files to the GPU server and update its ``perception.calibration`` paths. Complete the :ref:`hardware safety checks <franka-hardware-safety>` and start the service on the robot host. Use a fresh output directory for each session.
-
-.. code-block:: bash
-
-   HW_DIR="$(mktemp -d "$HOME/franka-hw.XXXXXXXX")" && \
-   python -m robots.franka.native.server --robot-config ~/franka-native.yaml \
-     --port 9700 --output-dir "$HW_DIR"
-
-In another terminal on the robot host, log in to the GPU server with an account that permits remote forwarding.
-
-.. code-block:: bash
-
-   ssh -tt -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 \
-     -R 127.0.0.1:9700:127.0.0.1:9700 user@gpu-host
+Check for ``[OK]`` for all three roles. Install ``nono`` in the GPU user’s ``~/.local/bin`` or on the non-interactive SSH path. Set ``OPENAI_API_KEY`` in the GPU session environment if required.
 
 .. _franka-lento-check:
 
-Check the two-host connection
--------------------------------
+Start from the Robot Host
+------------------------------------------------
 
-Run from the RPent root on the GPU server. The first check reads both cameras through the tunnel. The second verifies the three RUAInfer roles.
+Configure ``gpu-host`` in the robot host’s ``~/.ssh/config``. Verify the host key on first login. Check that the account supports key-based commands and terminal allocation. The launcher opens two SSH sessions, one for the operator terminal and one for data.
+
+Prepare the :doc:`corn example <../real_world_demos/single_franka>` and complete the :ref:`hardware safety checks <franka-hardware-safety>`. Run the following in the activated environment on the robot host.
 
 .. code-block:: bash
 
-   source .venv-franka-real/bin/activate
-   export OPENAI_API_KEY=EMPTY
-   python -m robots.franka.native.check_cameras --env-endpoint http://127.0.0.1:9700
-   rpent check-inference --ruainfer-url http://127.0.0.1:8080 --roles planner observer grounder
+   python -m robots.franka.native.cloud --worker gpu-host --async-observer \
+     --franka-task "在桌面找到玉米，全程保持夹爪初始朝向。夹稳后竖直抬离桌面，放进红色盘子。放稳后松开夹爪，向上退开，结束任务。"
 
-Once all checks show ``[OK]``, run the :doc:`corn demo <../real_world_demos/single_franka>` in this SSH session. After the task, press Ctrl+C on the robot host to stop the service and then exit SSH.
+Override the GPU checkout, configuration and inference address with ``--worker-root``, ``--worker-config`` and ``--ruainfer-url``. Use an absolute checkout path or one relative to the SSH home directory.
 
-Manual controls between tasks
---------------------------------
+View Results
+------------------------
 
-With ``--franka-native``, RPent releases the devices on exit. Run the following commands on the robot host after the task ends. If you used ``--env-endpoint``, stop the standalone hardware service first. Check that the arm is idle, keep the path and fingers clear, and support any load before opening the gripper. The commands use ``~/franka-native.yaml`` by default. Pass ``--robot-config`` to select another configuration. Cameras and inference services can stay off.
+On the planner host, open ``logs/<timestamp>_franka_custom/``. Inspect tool calls in ``code_policy/calls.jsonl``, planner status in ``stateless/report.json`` and observations in ``stateless/async_observer.jsonl``. Verify the physical placement even if the planner reports ``success``.
 
-With the arm in the desired starting pose, save its seven measured joint angles once. The default file is ``franka-native.home.json`` beside the configuration. The command refuses to overwrite an existing file.
+The robot host writes motion logs to ``logs/<timestamp>_franka_native/``. Override it with ``--output-dir``. Add ``--franka-record-femto`` to save ``demo_raw.mkv`` there. Cameras stream even when recording is off.
+
+Stop and Recover
+------------------------
+
+Press Ctrl+C in the launch terminal to interrupt the task. On exit the launcher releases devices and closes the SSH sessions.
+
+After an unexpected stop, follow the :ref:`hardware safety checks <franka-hardware-safety>`. Inspect the scene, the controller and ``native_motion.jsonl`` in the hardware output directory. Resolve the fault before starting a new task.
+
+Manual Controls Between Tasks
+-----------------------------
+
+.. warning::
+
+   Complete the :ref:`hardware safety checks <franka-hardware-safety>`. Confirm the arm is idle. Keep an operator outside the workspace at the hardware emergency stop. Clear the motion path and fingers, and support any load before opening the gripper.
+
+Run these commands on the robot host after the task exits. Use ``--robot-config`` to override ``~/franka-native.yaml``. Cameras and inference can stay off.
+
+Save the seven joint angles at the starting pose. The default file is ``franka-native.home.json`` beside the configuration. The command refuses to overwrite it.
 
 .. code-block:: bash
 
    python -m robots.franka.native.manual save-home
 
-Choose one command to read gripper feedback, open the gripper or close it. After closing, ``gOBJ=2`` indicates object detection and ``gOBJ=3`` indicates that the fingers reached the requested position.
+Read the gripper status.
 
 .. code-block:: bash
 
    python -m robots.franka.native.manual status
+
+Support the load before opening the gripper.
+
+.. code-block:: bash
+
    python -m robots.franka.native.manual open
+
+Clear the fingers before closing. Feedback ``gOBJ=2`` means object detection and ``gOBJ=3`` means the fingers reached the requested position.
+
+.. code-block:: bash
+
    python -m robots.franka.native.manual close
 
 Homing moves the joints and leaves the gripper unchanged. Review the current and target angles, check clearance along the entire path and type ``HOME`` to move. The command checks measured poses without planning around obstacles. To use an existing file, append ``--home-file ~/home.json``. The file must contain seven angles in ``q`` and set ``joint_unit`` to ``rad``. Check that legacy files belong to this arm.
@@ -159,27 +128,19 @@ The repository includes the FR3 reference pose from our lab. Check the mounting,
 
 .. _franka-lento-observer:
 
-Asynchronous observation and motion interruption
+Asynchronous Observation and Motion Interruption
 ------------------------------------------------
 
-With ``--planner stateless``, choose one of the following modes for either direct SSH or RLark.
+The launcher defaults to synchronous execution. With ``--async-observer``, it polls every 0.5 seconds during planning and every 0.1 seconds during motion. Checks start at the first motion sample. Two confirmations in the last three checks request an interruption.
 
-- **No asynchronous observation** (default). Omit all observer flags or pass ``--no-async-observer``.
-- **Observe during planning and after actions**. Pass ``--async-observer --no-observer-mid-act``. The observer can request replanning when it detects an anomaly.
-- **Also poll during motion**. Pass ``--async-observer --observer-mid-act-poll-interval-s 0.5 --observer-mid-act-min-steps 1``. Enabling the observer enables ``--observer-mid-act`` by default, but the polling interval defaults to zero. Set a positive interval to poll the cameras during blocking Franka motions.
+Use ``--async-observer --no-observer-mid-act`` for observation during planning and between actions only. Tune motion polling with ``--observer-mid-act-poll-interval-s`` and ``--observer-mid-act-min-steps``.
 
-With these flags, the observer polls every 0.5 seconds and checks the first sample. With the default ``--observer-mid-act-confirm-count`` of 2, two confirmed anomalies in the last three checks trigger an interruption request. The separate ``--observer-planning-poll-interval-s`` setting defaults to 0.5 seconds. Inspect ``stateless/async_observer.jsonl`` in the run directory for observer results.
+Custom Inference Services
+-------------------------
 
-Interfaces for custom inference services
-----------------------------------------
+Follow the `RUAInfer service and role contracts <https://rlinf.github.io/RUAInfer/en/rst_source/architecture/protocol.html>`_.
 
-Implement the following interfaces using the `RUAInfer service and role contracts <https://rlinf.github.io/RUAInfer/en/rst_source/architecture/protocol.html>`_.
-
-- **Discovery.** ``GET /v1/ruainfer/manifest`` returns ``roles`` with ``url``, ``protocol`` and ``model_id`` for each role. Direct endpoints use ``--planner-url``, ``--planner-model``, ``--observer-url``, ``--observer-model`` and ``--grounder-url``. Pass the plain model ID to ``--observer-model`` without the ``openai-chat:`` prefix.
-- **Planning and observation.** ``openai_http`` uses a base URL ending in ``/v1`` and accepts multimodal ``POST /v1/chat/completions`` requests. The planner supports tool calls. Health checks query ``GET /health`` or ``GET /v1/models``.
-- **Grounding.** ``role_rpc`` serves ``GET /health`` and ``POST /rpc``. Requests contain ``method`` and ``kwargs``. ``grounder.describe`` returns metadata. ``grounder.ground`` takes ``image``, ``query`` and ``mode=manipulation``. The response's ``result`` includes ``found`` and ``point_xy`` in pixel column, row order. PNG bytes travel as binary in MessagePack or as ``{"__bytes__": true, "data": "<base64>"}`` in JSON.
-
-Native backend reference
+Native Backend Reference
 ------------------------
 
 ``native.global_depth_offset_base_m`` adjusts global projections. ``native.global_grasp_offset_base_m`` adjusts global pre-grasp targets only. Both are base-frame translations in meters and default to ``[0, 0, 0]``.
@@ -194,4 +155,4 @@ The output directory contains motion diagnostics in ``native_motion.jsonl``.
 
    Pivot the pen about a fixed tip at several orientations. In the calibration JSON, ``grasp_tcp_flange_xyz_m`` must match the configured pad center. Store the measured tip offset in ``result.offset_tcp_m``. Measure the board height in the robot base frame. Use meters throughout.
 
-   Pass ``--franka-pen-calibration`` and ``--franka-board-z-m`` together on the hardware service command line or on ``rpent --franka-native``. Pass ``--franka-reference-image`` to ``rpent``. Motion targets and workspace limits refer to the tip. Wrist projection uses the controller end-effector pose.
+   Supply ``--franka-pen-calibration`` and ``--franka-board-z-m`` together on the robot host. Use a GPU-side path for ``--franka-reference-image``. Motion targets and workspace limits refer to the pen tip.

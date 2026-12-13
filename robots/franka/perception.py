@@ -191,6 +191,7 @@ def back_project(
         "world_xyz": projection["point_base"],
         "coordinate_frame": "franka_base",
         "depth_m": projection.get("depth_m"),
+        "depth_source": projection.get("depth_source"),
         "step": step_idx,
         "source": "single_view_rgbd",
         "source_artifact": projection.get("depth_path"),
@@ -497,6 +498,99 @@ def _pixel_correspondence(
     }
 
 
+_DEPTH_WINDOW_RADII = (2, 5, 10)
+_DEPTH_BIMODAL_JUMP_M = 0.04
+_DEPTH_FOREGROUND_BAND_M = 0.03
+
+
+def _robust_window_depth(
+    depth: np.ndarray,
+    row: int,
+    col: int,
+    *,
+    radii: tuple[int, ...] = _DEPTH_WINDOW_RADII,
+    min_depth_m: float = 0.0,
+    max_depth_m: float = 10.0,
+) -> tuple[float | None, int, str]:
+    """Return a robust foreground-aware depth median via progressive window expansion.
+
+    Tries ``5x5 -> 11x11 -> 21x21`` windows to handle ToF/stereo zero holes and
+    flying pixels at object silhouettes:
+    - Ignores non-finite, zero, and out-of-range pixels inside each patch.
+    - When a patch spans a depth discontinuity (>4 cm between p15 and p85, e.g.
+      an object rim over the table), selects the median of the foreground cluster
+      (requiring >=2 pixels so a single near flying pixel cannot dominate).
+    - Returns ``(None, 0, "missing")`` if even the widest window has no valid depth.
+    """
+    h, w = depth.shape
+    for idx, radius in enumerate(radii):
+        r0 = max(0, row - radius)
+        r1 = min(h, row + radius + 1)
+        c0 = max(0, col - radius)
+        c1 = min(w, col + radius + 1)
+        patch = np.asarray(depth[r0:r1, c0:c1], dtype=np.float64)
+        valid = patch[
+            np.isfinite(patch) & (patch > min_depth_m) & (patch <= max_depth_m)
+        ]
+        if valid.size == 0:
+            continue
+        source = (
+            "window_5x5"
+            if idx == 0
+            else f"expanded_window_{2 * radius + 1}x{2 * radius + 1}"
+        )
+        if valid.size >= 4:
+            p15 = float(np.percentile(valid, 15))
+            p85 = float(np.percentile(valid, 85))
+            if p85 - p15 > _DEPTH_BIMODAL_JUMP_M:
+                foreground = valid[valid <= p15 + _DEPTH_FOREGROUND_BAND_M]
+                if foreground.size >= 2:
+                    return float(np.median(foreground)), int(valid.size), source
+        return float(np.median(valid)), int(valid.size), source
+    return None, 0, "missing"
+
+
+def _camera_ray_unit_z(
+    *,
+    row: int,
+    col: int,
+    rgb_h: int,
+    rgb_w: int,
+    k_inv: np.ndarray,
+    camera_meta: dict[str, Any],
+) -> np.ndarray:
+    """Return the camera-frame ray vector ``[x/z, y/z, 1.0]`` for RGB pixel ``(row, col)``."""
+    if "native_size" in camera_meta:
+        width, height = camera_meta["native_size"]
+        k_matrix = np.asarray(camera_meta["native_intrinsic_K"], dtype=np.float64)
+        u = int((col + 0.5) * width / rgb_w)
+        v = int((row + 0.5) * height / rgb_h)
+        if "rs_distortion_model" in camera_meta:
+            import pyrealsense2 as rs
+
+            intr = rs.intrinsics()
+            intr.width, intr.height = width, height
+            intr.fx, intr.fy = k_matrix[0, 0], k_matrix[1, 1]
+            intr.ppx, intr.ppy = k_matrix[0, 2], k_matrix[1, 2]
+            intr.coeffs = camera_meta["distortion"]
+            intr.model = getattr(
+                rs.distortion, camera_meta["rs_distortion_model"].split(".")[-1]
+            )
+            return np.asarray(
+                rs.rs2_deproject_pixel_to_point(intr, [u, v], 1.0), dtype=np.float64
+            )
+        import cv2
+
+        xy = cv2.undistortPoints(
+            np.array([[[u, v]]], dtype=float),
+            k_matrix,
+            np.array(camera_meta["distortion"], dtype=float),
+        )[0, 0]
+        return np.array([*xy, 1.0], dtype=np.float64)
+    pixel = np.array([float(col), float(row), 1.0], dtype=np.float64)
+    return k_inv @ pixel
+
+
 def _project_view_to_base(
     *,
     meta: dict[str, Any],
@@ -531,46 +625,47 @@ def _project_view_to_base(
         )
         if depth.ndim != 2:
             raise ValueError(f"expected 2D depth for {camera_key}, got {depth.shape}")
-        h, w = depth.shape
-        if row < 0 or row >= h or col < 0 or col >= w:
-            raise ValueError(
-                f"pixel ({row},{col}) out of bounds for {camera_key} depth {h}x{w}"
-            )
-        z = float(depth[int(row), int(col)])
-        if not np.isfinite(z) or z <= 0.0 or z > 10.0:
-            raise ValueError(
-                f"invalid depth {z:.4f}m at {camera_key} pixel ({row},{col})"
-            )
-        pixel = np.array([float(col), float(row), 1.0], dtype=np.float64)
-        if "native_size" in camera_meta:
-            width, height = camera_meta["native_size"]
-            k_matrix = np.asarray(camera_meta["native_intrinsic_K"], dtype=np.float64)
-            u, v = int((col + 0.5) * width / w), int((row + 0.5) * height / h)
-            if "rs_distortion_model" in camera_meta:
-                import pyrealsense2 as rs
-
-                intr = rs.intrinsics()
-                intr.width, intr.height = width, height
-                intr.fx, intr.fy = k_matrix[0, 0], k_matrix[1, 1]
-                intr.ppx, intr.ppy = k_matrix[0, 2], k_matrix[1, 2]
-                intr.coeffs = camera_meta["distortion"]
-                intr.model = getattr(
-                    rs.distortion, camera_meta["rs_distortion_model"].split(".")[-1]
-                )
-                point_camera = np.asarray(
-                    rs.rs2_deproject_pixel_to_point(intr, [u, v], z)
-                )
-            else:
-                import cv2
-
-                xy = cv2.undistortPoints(
-                    np.array([[[u, v]]], dtype=float),
-                    k_matrix,
-                    np.array(camera_meta["distortion"], dtype=float),
-                )[0, 0]
-                point_camera = np.array([*xy, 1.0]) * z
+        dh, dw = depth.shape
+        rgb_size = camera_meta.get("rgb_size")
+        if (
+            isinstance(rgb_size, (list, tuple))
+            and len(rgb_size) == 2
+            and int(rgb_size[0]) > 0
+            and int(rgb_size[1]) > 0
+        ):
+            rgb_w, rgb_h = int(rgb_size[0]), int(rgb_size[1])
         else:
-            point_camera = k_inv @ pixel * z
+            rgb_w, rgb_h = dw, dh
+        if row < 0 or row >= rgb_h or col < 0 or col >= rgb_w:
+            raise ValueError(
+                f"pixel ({row},{col}) out of bounds for {camera_key} view {rgb_h}x{rgb_w}"
+            )
+        # Map RGB pixel onto native-resolution depth when depth was preserved un-downsampled.
+        d_row = (
+            int(row)
+            if dh == rgb_h
+            else min(dh - 1, max(0, int((row + 0.5) * dh / rgb_h)))
+        )
+        d_col = (
+            int(col)
+            if dw == rgb_w
+            else min(dw - 1, max(0, int((col + 0.5) * dw / rgb_w)))
+        )
+        ray_camera = _camera_ray_unit_z(
+            row=int(row),
+            col=int(col),
+            rgb_h=rgb_h,
+            rgb_w=rgb_w,
+            k_inv=k_inv,
+            camera_meta=camera_meta,
+        )
+        z, valid_depth_pixels, depth_source = _robust_window_depth(depth, d_row, d_col)
+        if z is None:
+            raise ValueError(
+                f"no valid depth at {camera_key} RGB pixel ({row},{col}) "
+                f"near depth pixel ({d_row},{d_col}) after neighborhood search"
+            )
+        point_camera = ray_camera * z
         point_target = t_camera_target @ np.array([*point_camera, 1.0])
         if target_frame == "base":
             point_base_h = point_target.copy()
@@ -585,6 +680,8 @@ def _project_view_to_base(
             "camera_name": camera_name,
             "pixel": [int(row), int(col)],
             "depth_m": round(z, 5),
+            "depth_source": depth_source,
+            "depth_window_valid_pixels": valid_depth_pixels,
             "depth_path": str(depth_path),
             "point_camera": _round_vec(point_camera),
             "point_target": _round_vec(point_target[:3]),
