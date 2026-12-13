@@ -3,13 +3,6 @@ ARX5 Dual Arm
 
 Connect two ARX5 arms and three RealSense cameras to RPent, then use the right arm to :doc:`pick up a teddy bear <../real_world_demos/arx5>` and lift it 5 cm.
 
-.. figure:: ../../../_static/arx5-dual-arm.jpg
-   :alt: Two ARX5 arms mounted side by side with their grippers facing the work area
-   :figclass: rpent-robot-figure
-   :align: center
-
-   ARX5 dual-arm workstation.
-
 Installation
 ------------
 

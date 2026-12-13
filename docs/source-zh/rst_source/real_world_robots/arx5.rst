@@ -3,13 +3,6 @@ ARX5 双臂
 
 将双臂和三台 RealSense 相机接入 RPent，再用右臂\ :doc:`抓起小熊 <../real_world_demos/arx5>`\ 并竖直抬高 5 cm。
 
-.. figure:: ../../../_static/arx5-dual-arm.jpg
-   :alt: 两台 ARX5 机械臂并排安装在桌边，夹爪朝向工作区
-   :figclass: rpent-robot-figure
-   :align: center
-
-   ARX5 双臂工作站实拍。
-
 安装
 ----
 
