@@ -329,6 +329,11 @@ other reads. The inherited ``RpcFacade.serve`` handles transport binding (HTTP
 or socket), ``healthz`` / ``shutdown``, parent-death detection, and clean
 teardown.
 
+1.3 Integrate an External Evaluator (Optional Alternative)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+This section applies only to simulators whose official evaluation client owns the episode loop; skip it if you drive the simulator with ``env_server.py``. In this mode, connect RPent as the policy side, following ``robots/robodojo/xpolicylab/`` (entry point ``__main__.py``, bridge ``bridge.py``): exchange observations and actions over the `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ WebSocket interface, and wait for the observed step counter to advance before reporting tool completion. When an episode ends, cancel pending planner work via ``PlannerCancellation`` so stale actions cannot spill into the next episode. In RoboDojo, the policy process runs only planning and local cuRobo motion planning, so start VPP2 and SAM3 ahead of time as standalone services; see :ref:`robodojo-experiment-reproduction` for the full setup.
+
 .. _add-robot-prompts:
 
 2. ``prompt_bundle.py``

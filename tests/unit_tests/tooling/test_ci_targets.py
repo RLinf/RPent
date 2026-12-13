@@ -32,6 +32,7 @@ def test_docs_only_skips_all_install_and_eval_jobs() -> None:
             "docs/source-en/rst_source/development/testing.rst",
             "README.md",
             "tests/unit_tests/rpent/install/test_installer.py",
+            ".agents/skills/code/SKILL.md",
         ],
         REPO_ROOT,
         environ={},
@@ -39,6 +40,18 @@ def test_docs_only_skips_all_install_and_eval_jobs() -> None:
     assert plan["install_jobs"] == []
     assert plan["eval_jobs"] == []
     assert plan["suites"] == []
+
+
+def test_ci_targets_and_workflow_edits_trigger_gpu_jobs() -> None:
+    targets_plan = plan_ci(["tests/tooling/ci_targets.py"], REPO_ROOT, environ={})
+    assert targets_plan["install_jobs"] == []
+    assert targets_plan["eval_jobs"]
+
+    workflow_plan = plan_ci(
+        [".github/workflows/embodied-gpu-e2e.yml"], REPO_ROOT, environ={}
+    )
+    assert workflow_plan["install_jobs"]
+    assert workflow_plan["eval_jobs"]
 
 
 def test_single_model_runtime_change_runs_only_matching_eval_case_cached() -> None:

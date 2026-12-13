@@ -385,6 +385,7 @@ def _run_dashboard_task(
                         memory_dir=run_config.prompt_vars.get("memory_dir"),
                         use_memory=run_config.use_memory,
                         max_tokens=args.max_tokens,
+                        context_window=args.context_window,
                         planner_timeout_s=args.planner_timeout_s,
                         reasoning_effort=args.reasoning_effort,
                         codex_sandbox=args.codex_sandbox,
