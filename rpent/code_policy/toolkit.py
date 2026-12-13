@@ -327,6 +327,11 @@ class CodePolicyTools(Toolkit):
         """Return the per-cell ``robo.*`` call limit."""
         return self._max_calls
 
+    @property
+    def max_data_bytes(self) -> int:
+        """Return the observation retention budget declared by the wrapped toolkit."""
+        return self._toolkit.max_data_bytes
+
     @tool
     def python(self, code: str) -> ToolResult:
         """Execute Python with the robot API `robo` in a persistent session.

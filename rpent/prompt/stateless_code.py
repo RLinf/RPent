@@ -579,6 +579,7 @@ def stateless_code_json_api_reference(
     pointing_mode: str | None = None,
     include_explanation: bool = True,
     tool_presentations: Mapping[str, StatelessToolPresentation] | None = None,
+    return_contract: Mapping[str, str] | None = None,
 ) -> str:
     """Render registered ``robo.*`` and ``data.*`` tools as an XR3-aligned JSON contract.
 
@@ -624,7 +625,9 @@ def stateless_code_json_api_reference(
         contract["pointing_mode"] = pointing_mode
     if data_entries:
         contract["data"] = data_entries
-    contract["returns"] = dict(STATELESS_RETURN_CONTRACT)
+    contract["returns"] = dict(
+        STATELESS_RETURN_CONTRACT if return_contract is None else return_contract
+    )
     return json.dumps(contract, ensure_ascii=False)
 
 

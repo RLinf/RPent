@@ -47,6 +47,7 @@ RPent 面向以下四类用户：
 
 ## 最新动态
 
+- [2026/12] 🔥 RPent 支持用 RoboPaint 仿真机械臂临摹书法和绘画作品。详见 [RoboPaint 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robopaint.html)。
 - [2026/12] 🔥 RPent 支持 ARX5 双臂，可用三路 RGB-D 图像和 Molmo 定位执行桌面任务。详见 [ARX5 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/real_world_robots/arx5.html)。
 - [2026/11] 🔥 PyRUA 模式下，规划器用 Python 编排机器人动作。运行结束后，可查看代码和工具调用记录。详见 [PyRUA 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html)。
 - [2026/11] 🔥 新增按组件隔离的环境安装与诊断工具 `./rpent-install.sh`（`rpent-install`），替代原有的 `pyproject.toml` extras。详见 [安装与迁移指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
@@ -114,6 +115,7 @@ RPent 面向以下四类用户：
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html">RoboDojo</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robolab.html">RoboLab</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/efe.html">EFE</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robopaint.html">RoboPaint</a> ✅</li>
         </ul>
       </td>
       <td>

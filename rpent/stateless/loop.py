@@ -81,7 +81,21 @@ def _select_observer_reference_images(
     return select_observer_reference_images(turn_images)
 
 
+def _is_worker_cancelled(meta: Mapping[str, Any]) -> bool:
+    exc = meta.get("exception")
+    return (
+        bool(meta.get("interrupted"))
+        and not meta.get("timed_out")
+        and not meta.get("observer_interrupted")
+        and isinstance(exc, Mapping)
+        and exc.get("type") == "InterruptedError"
+    )
+
+
 def _format_camera_label(meta: Mapping[str, Any], index: int) -> str:
+    label = meta.get("label")
+    if isinstance(label, str) and label.strip():
+        return label
     camera = str(meta.get("camera") or f"camera_{index}")
     obs_id = meta.get("observation_id")
     width = meta.get("width")
@@ -566,6 +580,7 @@ class StatelessCodeLoop(Planner):
             timeout_s=toolkit.timeout_s,
             max_act_calls=toolkit.max_calls,
             max_cells=effective_max_cells,
+            max_data_bytes=toolkit.max_data_bytes,
         )
 
         effective_system_prompt = adapt_stateless_system_prompt(
@@ -744,6 +759,7 @@ class StatelessCodeLoop(Planner):
         stop_reason: str | None = None
         stop_detail: str | None = None
         error: str | None = None
+        error_preceded_cancel = False
         execution_certain = True
         process_interrupted = False
         cleanup_complete = True
@@ -799,12 +815,15 @@ class StatelessCodeLoop(Planner):
                 user_text = ""
                 turn_images: list[TurnImage] = []
                 abort_episode_early = False
+                cancelled_at_attempt = False
 
                 observer_replan_idx = 0
                 context_overflow_retries = 0
                 while True:
                     if toolkit.has_underlying_tool("observe"):
                         obs_result = toolkit.execute_host_tool("observe", {})
+                        if obs_result.execution_uncertain:
+                            execution_certain = False
                         if stop_event.is_set() or (
                             isinstance(obs_result.data, Mapping)
                             and obs_result.data.get("code") == "tool_cancelled"
@@ -815,6 +834,7 @@ class StatelessCodeLoop(Planner):
                         if obs_result.is_error:
                             stop_reason = "host_error"
                             error = f"observe failed: {obs_result.data.get('error')}"
+                            error_preceded_cancel = True
                             abort_episode_early = True
                             break
                         if (
@@ -825,6 +845,8 @@ class StatelessCodeLoop(Planner):
                             stop_reason = str(
                                 finish_result.get("stop_reason") or "finish"
                             )
+                            if stop_reason == "execution_state_unknown":
+                                error_preceded_cancel = True
                             abort_episode_early = True
                             break
                         obs_state, turn_images = _extract_observation(
@@ -993,7 +1015,7 @@ class StatelessCodeLoop(Planner):
                                 break
                         self.async_observer.begin_planning(
                             turn,
-                            reference_images=turn_images if not self.no_images else (),
+                            reference_images=turn_images,
                             allow_interrupt=(observer_replan_idx < 2),
                         )
 
@@ -1002,10 +1024,12 @@ class StatelessCodeLoop(Planner):
                         status="error",
                         error="no submission attempt executed",
                     )
+                    cancelled_at_attempt = False
                     attempt_index = 0
                     while True:
                         attempt_index += 1
                         if stop_event.is_set():
+                            cancelled_at_attempt = True
                             turn_result = BackendTurnResult(
                                 code=None,
                                 status="cancelled",
@@ -1047,6 +1071,7 @@ class StatelessCodeLoop(Planner):
                                 images=turn_images,
                                 timeout_s=attempt_timeout_s,
                             )
+                            cancelled_at_attempt = stop_event.is_set()
                         except InputTokenBudgetExceeded as exc:
                             budget_exceeded = exc
                             break
@@ -1168,6 +1193,7 @@ class StatelessCodeLoop(Planner):
                             retry_kind,
                         )
                         if backoff_s > 0 and stop_event.wait(backoff_s):
+                            cancelled_at_attempt = True
                             turn_result = BackendTurnResult(
                                 code=None,
                                 status="cancelled",
@@ -1297,8 +1323,20 @@ class StatelessCodeLoop(Planner):
                     )
                 )
 
-                if turn_result.status == "cancelled" or stop_event.is_set():
+                pre_cancel_err = not cancelled_at_attempt and (
+                    turn_result.status == "error"
+                    or (
+                        turn_result.code is None
+                        and turn_result.error is not None
+                        and result_meta.get("no_code_reason") != "response_truncated"
+                    )
+                )
+                if turn_result.status == "cancelled" or (
+                    stop_event.is_set() and not pre_cancel_err
+                ):
                     stop_reason = "cancelled"
+                    if turn_result.error and turn_result.error != "cancelled":
+                        stop_detail = turn_result.error
                     self._write_turn_artifact(
                         turn=turn,
                         payload={
@@ -1316,6 +1354,7 @@ class StatelessCodeLoop(Planner):
                             "timeout_or_other_retries": turn_other_retries_used,
                             "turn_attempts": turn_attempts,
                             "stop_reason": stop_reason,
+                            "stop_detail": stop_detail,
                             "error": turn_result.error,
                             "elapsed_s": round(time.monotonic() - turn_started, 4),
                         },
@@ -1327,6 +1366,7 @@ class StatelessCodeLoop(Planner):
                         stop_reason = "retry_wall_budget_exhausted"
                         stop_detail = wall_exhausted_detail
                         error = turn_result.error or "backend submission failed"
+                        error_preceded_cancel = not cancelled_at_attempt
                     else:
                         stop_reason = "wall_budget_exhausted"
                         stop_detail = wall_exhausted_detail
@@ -1364,6 +1404,7 @@ class StatelessCodeLoop(Planner):
                     if exhausted_detail is not None:
                         stop_detail = exhausted_detail
                     error = turn_result.error or "backend submission failed"
+                    error_preceded_cancel = not cancelled_at_attempt
                     self._write_turn_artifact(
                         turn=turn,
                         payload={
@@ -1399,6 +1440,7 @@ class StatelessCodeLoop(Planner):
                         stop_detail = turn_result.error
                         if turn_result.error is not None:
                             error = turn_result.error
+                            error_preceded_cancel = not cancelled_at_attempt
                     self._write_turn_artifact(
                         turn=turn,
                         payload={
@@ -1451,6 +1493,7 @@ class StatelessCodeLoop(Planner):
                 exec_started = time.monotonic()
                 try:
                     exec_result = toolkit.execute_tool("python", {"code": code})
+                    cancelled_at_cell_return = stop_event.is_set()
                 finally:
                     if self.async_observer is not None:
                         self.async_observer.end_cell(predicted_cell)
@@ -1500,13 +1543,26 @@ class StatelessCodeLoop(Planner):
                     and not exec_result.is_error
                 ):
                     verdict = dict(exec_result.data)
+                worker_cancelled = _is_worker_cancelled(cell_meta)
+                if verdict and verdict.get("stop_reason") == "execution_state_unknown":
+                    execution_certain = False
+                    error_preceded_cancel = not (
+                        cancelled_at_cell_return or worker_cancelled
+                    )
+                host_cancelled = stop_event.is_set() and not error_preceded_cancel
+                if host_cancelled or worker_cancelled:
+                    verdict = None
 
                 cells_executed += 1
                 total_tool_calls += len(cell_calls)
                 cell_id = (turn_result.accepted_cell or {}).get(
                     "cell_id"
                 ) or f"cell_{cell_meta.get('cell', cells_executed):06d}"
-                cell_stop = _classify_cell_stop_reason(cell_meta, verdict)
+                cell_stop = (
+                    "cancelled"
+                    if host_cancelled
+                    else _classify_cell_stop_reason(cell_meta, verdict)
+                )
 
                 current_cell_num = int(cell_meta.get("cell", cells_executed))
                 last_executed_cell = current_cell_num
@@ -1634,21 +1690,12 @@ class StatelessCodeLoop(Planner):
                     },
                 )
 
+                if worker_cancelled or host_cancelled:
+                    stop_reason = "cancelled"
+                    break
                 if verdict is not None:
                     finish_result = verdict
                     stop_reason = str(verdict.get("stop_reason") or "finish")
-                    break
-                cell_exc = cell_record.get("exception")
-                cancelled_mid_cell = stop_event.is_set() or (
-                    cell_record["interrupted"]
-                    and not cell_record["timed_out"]
-                    and not cell_record["observer_interrupted"]
-                    and isinstance(cell_exc, Mapping)
-                    and cell_exc.get("type") == "InterruptedError"
-                )
-                if cancelled_mid_cell:
-                    stop_reason = "cancelled"
-                    process_interrupted = True
                     break
                 if cells_executed >= effective_max_cells:
                     stop_reason = "cell_budget"
@@ -1661,9 +1708,13 @@ class StatelessCodeLoop(Planner):
             process_interrupted = True
             raise
         except Exception as exc:
-            stop_reason = "host_error"
             error = f"{type(exc).__name__}: {exc}"
-            logger.exception("Stateless code loop failed")
+            if stop_event.is_set() and not error_preceded_cancel:
+                logger.info("Stateless code loop interrupted after cancel: %s", error)
+            else:
+                error_preceded_cancel = True
+                stop_reason = "host_error"
+                logger.exception("Stateless code loop failed")
         finally:
             watcher_done.set()
             if watcher_thread is not None:
@@ -1699,8 +1750,13 @@ class StatelessCodeLoop(Planner):
                 except Exception:
                     logger.debug("Episode session eviction failed", exc_info=True)
 
+            if stop_event.is_set() and not error_preceded_cancel:
+                if error is not None:
+                    stop_detail = f"{stop_detail}; {error}" if stop_detail else error
+                    error = None
+                stop_reason = "cancelled"
             if stop_reason == "cancelled":
-                process_interrupted = True
+                finish_result, process_interrupted = None, True
             stop_info = _build_stateless_stop_info(
                 stop_reason=stop_reason,
                 finish_result=finish_result,
@@ -1772,6 +1828,8 @@ class StatelessCodeLoop(Planner):
                 {"async_observer": observer_stats} if observer_stats is not None else {}
             ),
         }
+        if stop_reason == "cancelled" and stop_detail:
+            stats["stop_detail"] = stop_detail
         return PlannerResult(
             finish_result=finish_result,
             messages=transcript_messages,

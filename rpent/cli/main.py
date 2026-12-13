@@ -1041,9 +1041,8 @@ def main() -> int:
                     else:
                         try:
                             solved_fn = getattr(toolkit, "solved", None)
-                            environment_success = (
-                                bool(solved_fn()) if callable(solved_fn) else None
-                            )
+                            raw = solved_fn() if callable(solved_fn) else None
+                            environment_success = None if raw is None else bool(raw)
                             solved = bool(environment_success)
                             environment_metrics = toolkit.evaluation_metrics(
                                 success=environment_success

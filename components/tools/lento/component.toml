@@ -1,0 +1,8 @@
+schema = 2
+name = "tool-lento"
+probe = "components.tools.lento"
+python = ">=3.10,<3.13"
+# Shared code-policy EnvState formatting, ndarray IPC, grounding, prompt, and runtime helpers.
+planner = true
+
+dependencies = ["pillow>=10"]
