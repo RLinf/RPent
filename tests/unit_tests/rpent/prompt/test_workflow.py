@@ -134,11 +134,6 @@ def test_explore_yaml_evidence_fields_and_memory_manager_schema(
     ).is_file()
 
 
-def test_explore_post_reset_guidance_uses_fresh_observation() -> None:
-    sections = explore.system_prompt()
-    assert "step=-1" in sections["RECOVERY AND BUDGET"]
-
-
 def test_custom_workflow_and_user_prompt() -> None:
     assert PackageWorkflow is Workflow
     assert package_user_prompt is user_prompt

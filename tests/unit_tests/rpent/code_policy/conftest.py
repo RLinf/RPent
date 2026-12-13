@@ -79,7 +79,7 @@ def make_policy(
         *,
         timeout_s: float = 30.0,
         include_images: bool = True,
-        max_calls: int | None = None,
+        max_calls: int = 100,
     ) -> tuple[CodePolicyTools, BlockingToolkit]:
         robot = BlockingToolkit(tmp_path / f"robot_{len(created)}")
         provider = CodePolicyTools(

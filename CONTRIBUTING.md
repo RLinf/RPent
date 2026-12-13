@@ -107,8 +107,7 @@ Follow these conventions while developing:
   update the tests and explain why. Unit tests must run offline on an ordinary
   CPU machine without silent skips in CI; use fakes only at external boundaries.
   See [Testing and CI](docs/source-en/rst_source/development/testing.rst) for
-  test layers, directory layout (`tests/unit_tests/rpent/install/`,
-  `tests/unit_tests/tooling/`), and `static` CI checks.
+  test layers, directory layout, unit-test guidelines, and `static` CI checks.
 - **Follow the project style.** Pre-commit handles Ruff formatting and linting.
   Public Python APIs should have type hints and Google-style docstrings, and
   runtime messages should use the project logger rather than `print`.

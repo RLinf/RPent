@@ -1,20 +1,12 @@
 # Copyright 2026 The RPent Authors.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     https://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# SPDX-License-Identifier: Apache-2.0
 
-"""MetaWorld platform adapter through the real HTTP/socket model boundary."""
+"""Unit tests for MetaWorld WAM adapter over loopback HTTP and socket transports."""
+
+from __future__ import annotations
 
 import argparse
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
@@ -25,7 +17,10 @@ from robots.metaworld import robot_spec
 from robots.metaworld.toolkit import MetaWorldToolkit
 from rpent.components.models.contracts import WAMModelMeta
 from rpent.components.models.facade import BaseWAMFacade
-from tests.unit_tests.robots.metaworld.test_wam import metadata, observation
+from rpent.dashboard.events import NullDashboardEventSink
+from rpent.memory import MemoryManager
+
+from .conftest import make_wam_metadata, make_wam_observation
 
 
 class _SawyerWAM(BaseWAMFacade):
@@ -35,7 +30,7 @@ class _SawyerWAM(BaseWAMFacade):
         super().__init__(
             WAMModelMeta(
                 **{
-                    **metadata(),
+                    **make_wam_metadata(),
                     "backend": "test",
                     "checkpoint": "test",
                     "uses_sessions": uses_sessions,
@@ -68,7 +63,7 @@ def test_model_transport_reset_and_session_release(
             rpc._base_url if transport == "http" else f"socket://{rpc.host}:{rpc.port}"
         )
         model = MetaWorldWAMClient.connect(endpoint)
-        result = model.predict(observation())
+        result = model.predict(make_wam_observation())
         assert result["actions"].shape == (2, 4)
         assert facade.requests[0]["instruction"] == "reach"
         assert set(facade.requests[0]["state"]) == {"eef_position", "gripper_opening"}
@@ -147,13 +142,11 @@ def test_dashboard_lists_wam_component_only_with_endpoint(endpoint, tmp_path):
 
 
 def test_toolkit_releases_worker_when_construction_fails(tmp_path):
-    from rpent.dashboard.events import NullDashboardEventSink
-    from rpent.memory import MemoryManager
-    from tests.unit_tests.robots.metaworld.test_toolkit import toolkit
-
-    env = toolkit().env
-    env.last_obs = {**observation(), "steps": 0, "camera": {}}
-    env.get_obs = Mock(side_effect=RuntimeError("state capture failed"))
+    env = SimpleNamespace(
+        last_obs={**make_wam_observation(), "steps": 0, "camera": {}},
+        get_obs=Mock(side_effect=RuntimeError("state capture failed")),
+        step=Mock(),
+    )
     wam = Mock()
     with pytest.raises(RuntimeError, match="state capture failed"):
         MetaWorldToolkit(

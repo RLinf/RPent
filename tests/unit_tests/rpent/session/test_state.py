@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -259,9 +260,15 @@ def test_env_state_frame_video_supplies_a_supported_encoder(
 def test_env_state_frame_video_encodes_and_decodes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, step: int | None
 ) -> None:
-    av = pytest.importorskip("av")
-    if backend == "FFMPEG":
-        pytest.importorskip("imageio_ffmpeg")
+    if sys.platform == "linux":
+        import av
+
+        if backend == "FFMPEG":
+            import imageio_ffmpeg  # noqa: F401
+    else:
+        av = pytest.importorskip("av")
+        if backend == "FFMPEG":
+            pytest.importorskip("imageio_ffmpeg")
     import rpent.session.base as state_module
 
     writer = state_module.imageio.mimwrite

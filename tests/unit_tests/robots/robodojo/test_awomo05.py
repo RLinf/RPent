@@ -13,6 +13,13 @@ from components.sim.robodojo.access import ARX_X5_JOINT_FIELDS, CAMERAS
 from robots.robodojo.primitives import RoboDojoPrimitives
 from rpent.tools.toolkit import ToolCancelled
 
+from .conftest import EpisodePolicy
+
+
+@pytest.fixture
+def episode_policy():
+    return EpisodePolicy
+
 
 def test_native_payload_keeps_camera_colors_and_named_joint_order():
     calls = []

@@ -31,7 +31,30 @@ from robots.dual_franka.runtime_config import DEFAULT_CONFIG
 from robots.franka.runtime_config import set_robot_config_path
 from rpent.cli import main as cli
 
-_FIXTURES = Path(__file__).resolve().parents[2] / "robots" / "dual_franka" / "fixtures"
+
+def _write_eye_on_base_calib(path: Path, tracking_frame: str) -> str:
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "parameters": {
+                    "eye_on_hand": False,
+                    "robot_base_frame": "right_base",
+                    "tracking_base_frame": tracking_frame,
+                },
+                "transformation": {
+                    "qw": 1.0,
+                    "qx": 0.0,
+                    "qy": 0.0,
+                    "qz": 0.0,
+                    "x": 0.2,
+                    "y": 0.3,
+                    "z": 0.8,
+                },
+            },
+            sort_keys=False,
+        )
+    )
+    return str(path)
 
 
 class _FakeEnv:
@@ -73,8 +96,12 @@ class _FakeEnv:
 def dual_franka_robot_config(tmp_path: Path):
     config = yaml.safe_load(DEFAULT_CONFIG.read_text())
     config["perception"]["calibration"] = {
-        "base_camera": str(_FIXTURES / "third_to_right_base_calib_eye_on_base.yaml"),
-        "d455_camera": str(_FIXTURES / "d455_to_right_base_eye_on_base.yaml"),
+        "base_camera": _write_eye_on_base_calib(
+            tmp_path / "base_calib.yaml", "third_camera_color_optical_frame"
+        ),
+        "d455_camera": _write_eye_on_base_calib(
+            tmp_path / "d455_calib.yaml", "d455_color_optical_frame"
+        ),
     }
     path = tmp_path / "dual_franka.yaml"
     path.write_text(yaml.safe_dump(config, sort_keys=False))

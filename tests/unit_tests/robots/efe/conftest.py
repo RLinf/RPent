@@ -21,8 +21,6 @@ from collections.abc import Iterator
 
 import pytest
 
-from tests.unit_tests.robots.efe.efe_support import FakeEfeClient
-
 
 @pytest.fixture(autouse=True)
 def _restore_efe_environment() -> Iterator[None]:
@@ -37,9 +35,3 @@ def _restore_efe_environment() -> Iterator[None]:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
-
-
-@pytest.fixture
-def efe_client() -> FakeEfeClient:
-    """Return a service double with the public spec and proprioception."""
-    return FakeEfeClient()

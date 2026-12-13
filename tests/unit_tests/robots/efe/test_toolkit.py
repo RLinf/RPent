@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from argparse import Namespace
 
+import pytest
+
 from robots.efe.robot_spec import get_toolkit
 from robots.efe.toolkit import EfeToolkit
 from rpent.cli.policy import configure_policy
@@ -25,6 +27,14 @@ from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory.manager import MemoryManager
 from rpent.robots.robot_spec import RunConfig
 from rpent.utils.logging import init_output_dir
+from tests.unit_tests.robots.efe.efe_support import FakeEfeClient
+
+
+@pytest.fixture
+def efe_client() -> FakeEfeClient:
+    """Return a service double with the public spec and proprioception."""
+    return FakeEfeClient()
+
 
 READ_ONLY_EFE_TOOLS = [
     "efe_spec",

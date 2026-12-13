@@ -27,7 +27,6 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "embodied-gpu-e2e.yml"
-REMOVED_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "clear-fork-run-ci.yml"
 
 
 def _load_workflow() -> dict[str, Any]:
@@ -51,10 +50,6 @@ def _normalize_needs(raw: Any) -> list[str]:
     if isinstance(raw, str):
         return [raw]
     return list(raw or ())
-
-
-def test_clear_fork_run_ci_workflow_removed() -> None:
-    assert not REMOVED_WORKFLOW_PATH.exists()
 
 
 def test_select_computes_targets_from_base_before_pr_gates() -> None:

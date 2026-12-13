@@ -22,7 +22,10 @@ import pytest
 from components.tools.flywheel.cli import main
 from components.tools.flywheel.export import load_dataset
 
-pytest.importorskip("lerobot")
+if sys.platform == "linux":
+    import lerobot  # noqa: F401
+else:
+    pytest.importorskip("lerobot")
 
 
 def test_cli_exports_images_with_requested_threads(trajectory, tmp_path, monkeypatch):

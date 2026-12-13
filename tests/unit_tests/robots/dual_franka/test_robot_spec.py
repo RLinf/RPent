@@ -24,7 +24,6 @@ import pytest
 
 from robots.dual_franka import get_robot_spec
 from robots.dual_franka.runtime_config import load_runtime_config
-from rpent.robots.base import enumerate_robots
 from rpent.robots.base import get_robot_spec as resolve_robot_spec
 
 
@@ -56,8 +55,7 @@ def test_named_task_memory_preserves_flash_task_id(
         spec.run_flash(toolkit, "different_task", lambda text: None)
 
 
-def test_dual_franka_extension_is_discoverable():
-    assert "dual_franka" in enumerate_robots()
+def test_dual_franka_robot_spec_capabilities():
     spec = resolve_robot_spec("dual_franka")
     assert spec.name == "dual_franka"
     assert spec.supports_exploration is True

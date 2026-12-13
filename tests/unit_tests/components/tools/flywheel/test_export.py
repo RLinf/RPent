@@ -14,6 +14,7 @@
 
 import json
 import shutil
+import sys
 import threading
 
 import numpy as np
@@ -21,7 +22,10 @@ import pytest
 
 from components.tools.flywheel.export import export_dataset, load_dataset
 
-pytest.importorskip("lerobot")
+if sys.platform == "linux":
+    import lerobot  # noqa: F401
+else:
+    pytest.importorskip("lerobot")
 
 
 @pytest.mark.parametrize("trajectory", [38], indirect=True)
