@@ -1784,7 +1784,7 @@ def test_post_action_snapshot_error_and_readonly_boundaries_fail_closed(tmp_path
     assert res_snap.data["stop_reason"] == "execution_state_unknown"
     assert res_snap.data["state"]["observation_id"] is not None
 
-    # 2. ground() (pixel & molmo) and finish() fail closed on env check_success failure.
+    # 2. ground() (pixel & molmo) fails closed on snapshot failure and finish() on env check_success failure.
     class BrokenCheckEnv(FakeLiberoEnv):
         def __init__(self, **kw: Any) -> None:
             super().__init__(**kw)
@@ -1795,11 +1795,9 @@ def test_post_action_snapshot_error_and_readonly_boundaries_fail_closed(tmp_path
                 raise ConnectionError("env_server lost")
             return super().check_success()
 
-    tk_g, env_g = _make_toolkit(
-        tmp_path / "ground_fail", env=BrokenCheckEnv(image_size=16), image_size=16
-    )
+    tk_g, _ = _make_toolkit(tmp_path / "ground_fail", image_size=16)
     obs_id = tk_g.execute_tool("data_state", {}).data["observation_id"]
-    env_g.fail_check = True
+    tk_g._refs.capture = _boom_capture  # type: ignore[method-assign]
     g_res = tk_g.execute_tool(
         "ground", {"pixel_xy": [5, 2], "observation_id": obs_id, "camera": "agentview"}
     )
@@ -1826,14 +1824,13 @@ def test_post_action_snapshot_error_and_readonly_boundaries_fail_closed(tmp_path
             h, w = image.shape[:2]
             return MolmoResult(found=True, point_xy=(5.0, 2.0), image_size=(w, h))
 
-    tk_m, env_m = _make_toolkit(
+    tk_m, _ = _make_toolkit(
         tmp_path / "molmo_snap_fail",
-        env=BrokenCheckEnv(image_size=16),
         pointing_mode="molmo",
         molmo_client=StaticMolmo(),
         image_size=16,
     )
-    env_m.fail_check = True
+    tk_m._refs.capture = _boom_capture  # type: ignore[method-assign]
     m_res = tk_m.execute_tool("ground", {"query": "mug", "camera": "agentview"})
     assert not m_res.is_error
     assert m_res.data["result"]["status"] == "infrastructure_error"
@@ -1977,7 +1974,7 @@ def test_post_motion_boundary_queries_native_success_exactly_once(tmp_path: Path
     assert pre_checks == 1
     assert pre_res.data["_finish"] is True
     assert pre_res.data["stop_reason"] == "native_task_success"
-    assert pre_res.data["state"]["task_success"] is True
+    assert pre_res.data["state"]["task_success"] is False
 
 
 @pytest.mark.parametrize(
@@ -2202,3 +2199,69 @@ def test_lento_step_observer_hook_emits_raw_top_down_frames_and_telemetry(
     count_before = len(captured)
     assert not tk.execute_tool("set_gripper", {"gripper": -1.0, "steps": 2}).is_error
     assert len(captured) == count_before
+
+
+@pytest.mark.parametrize(
+    ("native_success", "terminated", "truncated", "expected"),
+    [
+        (True, False, False, False),
+        (False, False, False, False),
+        (False, True, False, True),
+        (True, True, False, True),
+        (True, False, True, False),
+        (True, True, True, False),
+    ],
+)
+def test_state_task_success_tracks_env_termination_not_oracle(
+    tmp_path: Path,
+    native_success: bool,
+    terminated: bool,
+    truncated: bool,
+    expected: bool,
+) -> None:
+    """Model-visible state['task_success'] reflects terminated and not truncated, never the oracle."""
+    check_calls = 0
+
+    class CountingEnv(FakeLiberoEnv):
+        def check_success(self) -> bool:
+            nonlocal check_calls
+            check_calls += 1
+            return super().check_success()
+
+    tk, env = _make_toolkit(tmp_path, env=CountingEnv(image_size=16), image_size=16)
+    env.native_success = native_success
+    env.terminated = terminated
+    env.truncated = truncated
+    if native_success:
+        tk._solved = True
+
+    before = check_calls
+    state = tk.execute_tool("data_state", {}).data
+    obs_state = tk.execute_tool("observe", {}).data["state"]
+    assert check_calls == before
+    assert state["task_success"] is expected
+    assert obs_state["task_success"] is expected
+
+
+def test_finish_and_fallback_snapshot_keep_oracle_out_of_state(tmp_path: Path) -> None:
+    """finish() keeps native grading while state['task_success'] and fallback snapshot avoid oracle leakage."""
+    tk, env = _make_toolkit(tmp_path, image_size=16)
+    env.native_success = True
+    env.terminated = False
+    env.truncated = False
+
+    done = tk.execute_tool("finish", {"status": "success", "summary": "done"})
+    assert done.data["result"]["status"] == "completed"
+    assert done.data["result"]["task_success"] is True
+    assert done.data["_finish"] is True
+    assert done.data["state"]["task_success"] is False
+
+    # Fallback snapshot after a snapshot error also does not leak _solved.
+    def _boom(_obs: Any) -> list[dict[str, Any]]:
+        raise RuntimeError("snapshot unavailable")
+
+    tk._refs.capture = _boom  # type: ignore[method-assign]
+    fallback = tk._safe_snapshot_state(fallback_observation_id="obs_0")
+    assert tk._solved is True
+    assert fallback["task_success"] is False
+    assert fallback["environment_terminal"] is False
