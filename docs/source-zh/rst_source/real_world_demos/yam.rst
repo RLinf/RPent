@@ -33,7 +33,7 @@ YAM
        </video>
        <div class="rpent-demo-caption">
          <h2>用实体键盘输入 LENTO</h2>
-         <p>YAM 用右臂依次按下 L、E、N、T、O。日志还记录了按键连发和 N 后多出的一个空格。</p>
+         <p>YAM 用右臂依次按下 L、E、N、T、O，并根据实体键盘的反馈核对按键顺序。</p>
        </div>
      </article>
    </div>

@@ -33,7 +33,7 @@ Watch task execution on YAM. :doc:`YAM Installation and Usage <../real_world_rob
        </video>
        <div class="rpent-demo-caption">
          <h2>Typing LENTO on a Physical Keyboard</h2>
-         <p>YAM presses L, E, N, T, and O in order with its right arm. The keyboard also registers auto-repeats and an extra space after N.</p>
+         <p>YAM presses L, E, N, T, and O with its right arm and checks the sequence using feedback from the physical keyboard.</p>
        </div>
      </article>
    </div>
