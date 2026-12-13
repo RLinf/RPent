@@ -425,6 +425,23 @@ def test_restricted_sandboxes_approve_the_planner_owned_mcp_tools(
     ) == ['mcp_servers.rpent.url="http://fake.invalid/mcp/"']
 
 
+def test_conditional_tools_disable_shell_and_extend_mcp_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CODEX_MODEL_CONTEXT_WINDOW", raising=False)
+    monkeypatch.delenv("CODEX_AUTO_COMPACT_TOKEN_LIMIT", raising=False)
+
+    assert _codex_mcp_config_overrides(
+        mcp_url="http://fake.invalid/mcp/",
+        base_url=None,
+        async_tools=True,
+    ) == [
+        'mcp_servers.rpent.url="http://fake.invalid/mcp/"',
+        "mcp_servers.rpent.tool_timeout_sec=180",
+        "features.shell_tool=false",
+    ]
+
+
 def test_config_overrides_include_optional_context_limits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

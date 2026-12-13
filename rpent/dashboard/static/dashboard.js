@@ -115,6 +115,7 @@ const COPY = {
     actionReplayTitle: "Click to replay this action",
     episodeReplayTitle: "Click to replay the full episode",
     thinking: (count) => `thinking · ${count.toLocaleString()} chars`,
+    backgroundStatus: { queued: "Queued", running: "Running", completed: "Completed", failed: "Failed", cancelled: "Cancelled", uncertain: "Outcome uncertain" },
     toolCalls: "tool calls",
     eventCount: (count) => `${count} events`,
     actionCaption: (step, action) => `action #${step} ${action}`,
@@ -222,6 +223,7 @@ const COPY = {
     actionReplayTitle: "点击回放该动作",
     episodeReplayTitle: "点击回放完整过程",
     thinking: (count) => `思考 · ${count.toLocaleString()} 字符`,
+    backgroundStatus: { queued: "排队中", running: "执行中", completed: "已完成", failed: "执行失败", cancelled: "已取消", uncertain: "结果未确认" },
     toolCalls: "次工具调用",
     eventCount: (count) => `${count} 条事件`,
     actionCaption: (step, action) => `动作 #${step} ${action}`,
@@ -1023,6 +1025,9 @@ function appendEvents(events, animateNew = false) {
         if (ev.type === "initial_prompt") {
           div.classList.add("meta");
           div.textContent = copy.initialTaskSubmitted;
+        } else if (ev.type === "background_action") {
+          div.classList.add("meta");
+          div.textContent = `${ev.tool} · ${copy.backgroundStatus[ev.status]}`;
         } else if (ev.type === "meta") div.textContent = `[${ev.tag}] ${ev.text}`;
         else {
           div.textContent = ev.text;

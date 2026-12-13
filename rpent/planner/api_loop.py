@@ -110,7 +110,14 @@ from rpent.prompt.api import (
 )
 from rpent.session.env_capture import current_tool_call
 from rpent.session.planner_capture import CapturingModel, sdk_payload
+from rpent.tools.action_plan import ConditionalActionPlan
 from rpent.tools.base import finish_payload
+from rpent.tools.conditional_session import (
+    BACKGROUND_ACTION_DESCRIPTION,
+    BACKGROUND_INSTRUCTIONS,
+    ConditionalActionError,
+    ConditionalToolSession,
+)
 from rpent.tools.toolkit import Toolkit, ToolLimitExceeded, ToolResult
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
@@ -138,6 +145,7 @@ class ApiAgentLoop(Planner):
         no_images: bool = False,
         timeout_s: float = 1200,
         interactive: bool = False,
+        async_tools: bool = False,
     ) -> None:
         if reasoning_effort not in REASONING_EFFORTS:
             raise ValueError(f"unsupported reasoning effort: {reasoning_effort}")
@@ -153,6 +161,7 @@ class ApiAgentLoop(Planner):
         self.no_images = no_images
         self.timeout_s = timeout_s
         self.interactive = interactive
+        self.async_tools = async_tools
 
     def solve(
         self,
@@ -210,12 +219,14 @@ class ApiAgentLoop(Planner):
             dashboard_events=self.dashboard_events,
             no_images=self.no_images,
             capture=capture,
+            async_tools=self.async_tools,
         )
         session = _Session(adapter, conversation_id, interactive=self.interactive)
         agent = Agent(
             capture if capture is not None else self.model,
             name="rpent_api",
-            system_prompt=(API_PLANNER_INSTRUCTIONS, system_prompt),
+            system_prompt=(API_PLANNER_INSTRUCTIONS, system_prompt)
+            + ((BACKGROUND_INSTRUCTIONS,) if adapter.conditional is not None else ()),
             output_type=adapter.output_types,
             toolsets=[adapter],
             # Accepted finish skips sibling tool calls in the same response.
@@ -242,11 +253,13 @@ class ApiAgentLoop(Planner):
                 ),
             ],
         )
+        if adapter.conditional is not None:
+            agent.output_validator(adapter.require_action_result)
         if interaction is not None:
             session.control = PlannerInteractionControl(
                 interaction=interaction,
                 cancel_active_and_wait=adapter.cancel_active_and_wait,
-                resume_calls=toolkit.resume_calls,
+                resume_calls=adapter.resume_calls,
                 emit_user=session.emit_user,
                 emit_initial_user=lambda: session.emit_user(user_message),
                 defer_message_ack=True,
@@ -541,6 +554,7 @@ class _HarnessToolkit(FunctionToolset):
         dashboard_events: DashboardEventSink,
         no_images: bool,
         capture: CapturingModel | None = None,
+        async_tools: bool = False,
     ) -> None:
         super().__init__(id="rpent")
         self.toolkit = toolkit
@@ -553,8 +567,20 @@ class _HarnessToolkit(FunctionToolset):
         self.stopping = threading.Event()
         self.validators: dict[str, Draft202012Validator] = {}
         self.output_types: list[Any] = [str]
+        declarations = toolkit.list_tools()
+        self.background_names = {tool.name for tool in declarations if tool.background}
+        if async_tools and not self.background_names:
+            raise ValueError("--async-tools requires a toolkit with background actions")
         self.add_tool(Tool(self.read_image, takes_ctx=True, sequential=True))
-        for declaration in toolkit.list_tools():
+        if async_tools:
+            for control in (
+                self.plan_after_action,
+                self.action_status,
+                self.wait_for_action,
+                self.cancel_action,
+            ):
+                self.add_tool(Tool(control, takes_ctx=True, sequential=True))
+        for declaration in declarations:
             spec = {
                 "name": declaration.name,
                 "description": declaration.description,
@@ -595,13 +621,124 @@ class _HarnessToolkit(FunctionToolset):
                         description=spec.get("description"),
                         json_schema=spec["input_schema"],
                         takes_ctx=True,
+                        sequential=async_tools,
                     )
                 )
+                if async_tools and name in self.background_names:
+                    self.add_tool(
+                        Tool.from_schema(
+                            partial(self.start_action, name),
+                            name=f"start_{name}",
+                            description=f"{BACKGROUND_ACTION_DESCRIPTION}{spec['description']}",
+                            json_schema=spec["input_schema"],
+                            takes_ctx=True,
+                            sequential=True,
+                        )
+                    )
+
+        self.conditional = (
+            ConditionalToolSession(
+                toolkit, dashboard_events, capture.state if capture else None
+            )
+            if async_tools
+            else None
+        )
+
+    def _control_result(
+        self, name: str, ctx: RunContext, result: ToolResult
+    ) -> ToolReturn:
+        response = self._tool_return(result)
+        self._record_result(name, ctx, self._text(result))
+        if self.capture is not None:
+            with self.capture.tool(ctx) as call:
+                call.start()
+                self.capture.feedback(ctx, "pydantic_ai.tool_return", response)
+                call.finish("failed" if result.is_error else "completed")
+        return response
+
+    async def start_action(
+        self, name: str, ctx: RunContext, /, **arguments: Any
+    ) -> ToolReturn:
+        """Start an allowlisted action using the same arguments as its sync tool."""
+        assert self.conditional is not None
+        alias = f"start_{name}"
+        if self.awaiting_action_result:
+            raise ModelRetry("Collect the previous result with wait_for_action first.")
+        self._validate_arguments(name, arguments)
+        self._record_call(alias, arguments, ctx)
+        try:
+            result = self.conditional.start(name, arguments, ctx.tool_call_id)
+        except ConditionalActionError as exc:
+            raise ModelRetry(str(exc)) from exc
+        return self._control_result(alias, ctx, result)
+
+    async def plan_after_action(
+        self, ctx: RunContext, job_id: str, plan: ConditionalActionPlan
+    ) -> ToolReturn:
+        """Attach actions for confirmed success and return the completed feedback."""
+        assert self.conditional is not None
+        return await self._job_control(
+            ctx,
+            "plan_after_action",
+            self.conditional.plan,
+            job_id,
+            plan,
+            ctx.tool_call_id,
+        )
+
+    async def action_status(self, ctx: RunContext, job_id: str) -> ToolReturn:
+        """Check an action's status. Use wait_for_action to collect its result."""
+        assert self.conditional is not None
+        return await self._job_control(
+            ctx, "action_status", self.conditional.status, job_id
+        )
+
+    async def wait_for_action(
+        self, ctx: RunContext, job_id: str, timeout_s: int = 10
+    ) -> ToolReturn:
+        """Return the action result and observation, or its status if still pending."""
+        assert self.conditional is not None
+        return await self._job_control(
+            ctx, "wait_for_action", self.conditional.wait, job_id, timeout_s
+        )
+
+    async def cancel_action(self, ctx: RunContext, job_id: str) -> ToolReturn:
+        """Cancel a queued action. An action that has started must be awaited."""
+        assert self.conditional is not None
+        return await self._job_control(
+            ctx, "cancel_action", self.conditional.cancel, job_id
+        )
+
+    async def _job_control(
+        self, ctx: RunContext, name: str, handler: Any, *args: Any
+    ) -> ToolReturn:
+        try:
+            result = await asyncio.to_thread(handler, *args)
+        except ConditionalActionError as exc:
+            raise ModelRetry(str(exc)) from exc
+        return self._control_result(name, ctx, result)
+
+    @property
+    def awaiting_action_result(self) -> bool:
+        """Return whether the planner still needs to collect its last action."""
+        return self.conditional is not None and self.conditional.awaiting_action_result
+
+    def require_action_result(self, output: Any) -> Any:
+        """Keep the planner active until it has collected the action result."""
+        if self.awaiting_action_result:
+            raise ModelRetry(
+                "Collect the background action result with wait_for_action first."
+            )
+        return output
 
     async def read_image(
         self, ctx: RunContext, name: str, step: int = -1
     ) -> ToolReturn:
         """Read a saved image by artifact filename and step (-1 selects the latest)."""
+        if self.awaiting_action_result:
+            raise ModelRetry(
+                "Collect the background action result before reading an image."
+            )
         with self.capture.tool(ctx) if self.capture else nullcontext():
             self._record_call("read_image", {"name": name, "step": step}, ctx)
             worker = asyncio.create_task(
@@ -662,9 +799,11 @@ class _HarnessToolkit(FunctionToolset):
         self, name: str, arguments: dict[str, Any], ctx: RunContext
     ) -> ToolResult:
         """Validate and run one physical operation, retaining cancellation ownership."""
-        error = next(self.validators[name].iter_errors(arguments), None)
-        if error is not None:
-            raise ModelRetry(f"Invalid arguments for {name}: {error.message}")
+        if self.awaiting_action_result:
+            raise ModelRetry(
+                "Collect the background action result before calling this tool."
+            )
+        self._validate_arguments(name, arguments)
         self._record_call(name, arguments, ctx)
         try:
             result = await execute_tool(self.toolkit, name, arguments)
@@ -678,6 +817,11 @@ class _HarnessToolkit(FunctionToolset):
             ctx.cancel()
             raise asyncio.CancelledError
         return result
+
+    def _validate_arguments(self, name: str, arguments: dict[str, Any]) -> None:
+        error = next(self.validators[name].iter_errors(arguments), None)
+        if error is not None:
+            raise ModelRetry(f"Invalid arguments for {name}: {error.message}")
 
     def _record_call(
         self, name: str, arguments: dict[str, Any], ctx: RunContext
@@ -711,22 +855,44 @@ class _HarnessToolkit(FunctionToolset):
             result = await self.execute(name, arguments, ctx)
             if verdict := finish_payload(name, result.data):
                 self.finish_result = self.finish_result or verdict
-            content: list[str | BinaryContent] = [result.to_text()]
-            for image in result.images:
-                content.append(
-                    "[Image omitted: --no-images is enabled.]"
-                    if self.no_images
-                    else _ToolReturnImage(data=image, media_type="image/png")
-                )
-            result = ToolReturn(return_value=content)
+            response = self._tool_return(result)
             if self.capture is not None:
-                self.capture.feedback(ctx, "pydantic_ai.tool_return", result)
-            return result
+                self.capture.feedback(ctx, "pydantic_ai.tool_return", response)
+            return response
+
+    def _tool_return(self, result: ToolResult) -> ToolReturn:
+        content: list[str | BinaryContent] = [result.to_text()]
+        for image in result.images:
+            content.append(
+                "[Image omitted: --no-images is enabled.]"
+                if self.no_images
+                else _ToolReturnImage(data=image, media_type="image/png")
+            )
+        return ToolReturn(return_value=content)
 
     def cancel_active_and_wait(self) -> None:
         """Stop admitting tools before requesting physical cancellation."""
         self.stopping.set()
-        self.toolkit.cancel_active_and_wait()
+        if self.conditional is not None:
+            self.conditional.cancel_active_and_wait()
+        else:
+            self.toolkit.cancel_active_and_wait()
+
+    def resume_calls(self) -> None:
+        """Resume action admission when a new planner turn begins."""
+        if self.conditional is not None:
+            self.conditional.resume_calls()
+        else:
+            self.toolkit.resume_calls()
+        self.stopping.clear()
+
+    def close(self) -> None:
+        """Drain physical calls before releasing the background worker."""
+        self.stopping.set()
+        if self.conditional is not None:
+            self.conditional.close()
+        else:
+            self.toolkit.cancel_active_and_wait()
 
     @staticmethod
     def _text(result: ToolResult) -> str:
@@ -796,8 +962,7 @@ class _Session(AbstractCapability):
             raise asyncio.CancelledError
         if self.toolkit.finish_result is not None:
             raise UserError("The task has finished. Use /exit to close the session.")
-        self.toolkit.toolkit.resume_calls()
-        self.toolkit.stopping.clear()
+        self.toolkit.resume_calls()
         self.stop_info = None
         self.diagnostics.clear()
         if self.interactive and ctx.prompt:
@@ -836,7 +1001,10 @@ class _Session(AbstractCapability):
     async def before_model_request(
         self, ctx: RunContext, request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        if self.toolkit.toolkit.tool_limit_reached:
+        if (
+            self.toolkit.toolkit.tool_limit_reached
+            and not self.toolkit.awaiting_action_result
+        ):
             message = "RPent tool-call budget exhausted."
             if self.interactive:
                 message += " Use /exit to close the session."
@@ -1026,7 +1194,7 @@ class _Session(AbstractCapability):
             except Exception as exc:
                 self.record_failure(exc, cleanup=True)
             try:
-                await cancel_and_wait(self.toolkit.cancel_active_and_wait)
+                await cancel_and_wait(self.toolkit.close)
             except Exception as exc:
                 self.record_failure(exc, cleanup=True)
             finally:
@@ -1066,7 +1234,10 @@ class _Session(AbstractCapability):
                 or self.control is None
             ):
                 return
-            if self.toolkit.toolkit.tool_limit_reached:
+            if (
+                self.toolkit.toolkit.tool_limit_reached
+                and not self.toolkit.awaiting_action_result
+            ):
                 self.stop_reason = "tool_limit"
                 return
             for _ in range(self.completions):

@@ -172,6 +172,7 @@ async def run_agent(
     label: str,
     input_queue: queue.Queue[str | None] | None,
     interaction: DashboardInteractionPort | None,
+    async_tools: bool = False,
     redact: Callable[[str], str] = str,
     tool_event: Callable[[str, dict[str, Any], ToolResult], dict[str, Any]]
     | None = None,
@@ -186,6 +187,17 @@ async def run_agent(
     cleanup is False. Provider errors alone leave that evidence unknown.
     """
     toolkit.set_tool_budget(max_turns)
+    conditional_session = None
+    if async_tools:
+        from rpent.tools.conditional_session import ConditionalToolSession
+
+        try:
+            capture_state = toolkit.state
+        except RuntimeError:
+            capture_state = None
+        conditional_session = ConditionalToolSession(
+            toolkit, events, capture_state=capture_state
+        )
     terminal = TerminalInteraction(input_queue) if input_queue is not None else None
     port = terminal if terminal is not None else interaction
     error: str | None = None
@@ -219,8 +231,16 @@ async def run_agent(
         control = (
             PlannerInteractionControl(
                 interaction=port,
-                cancel_active_and_wait=toolkit.cancel_active_and_wait,
-                resume_calls=toolkit.resume_calls,
+                cancel_active_and_wait=(
+                    conditional_session.cancel_active_and_wait
+                    if conditional_session is not None
+                    else toolkit.cancel_active_and_wait
+                ),
+                resume_calls=(
+                    conditional_session.resume_calls
+                    if conditional_session is not None
+                    else toolkit.resume_calls
+                ),
                 emit_user=emit_user,
                 emit_initial_user=emit_user,
                 queue_until_complete=True,
@@ -249,7 +269,13 @@ async def run_agent(
                 emit_event(tool_event(name, args, result))
             if verdict := finish_payload(name, result.data, is_error=result.is_error):
                 recorder.finish_result = recorder.finish_result or verdict
-            if recorder.finish_result is not None or toolkit.tool_limit_reached:
+            if recorder.finish_result is not None or (
+                toolkit.tool_limit_reached
+                and not (
+                    conditional_session is not None
+                    and conditional_session.awaiting_action_result
+                )
+            ):
                 finished.set()
                 if control is not None:
                     control.end()
@@ -257,12 +283,19 @@ async def run_agent(
         def observe_tool(name, args, result):
             loop.call_soon_threadsafe(record_tool, name, args, result)
 
-        server = HttpMcpServer(toolkit, on_tool_result=observe_tool)
+        server_options = {"on_tool_result": observe_tool}
+        if conditional_session is not None:
+            server_options["conditional_session"] = conditional_session
+        server = HttpMcpServer(toolkit, **server_options)
         try:
             url = await asyncio.to_thread(server.start)
             session = create_session(url, control, emit_event)
             if terminal is not None:
                 reader = asyncio.create_task(terminal.read_input())
+            if conditional_session is not None:
+                from rpent.tools.conditional_session import BACKGROUND_INSTRUCTIONS
+
+                prompt = f"{prompt}\n\n{BACKGROUND_INSTRUCTIONS}"
             session_task = asyncio.create_task(session.run(prompt))
             finish_waiter = asyncio.create_task(finished.wait())
             done, _ = await asyncio.wait(
@@ -301,10 +334,22 @@ async def run_agent(
                 cleanup_complete = False
                 failures.append(redact(f"Interaction cleanup failed: {exc}"))
             try:
-                await cancel_and_wait(toolkit.cancel_active_and_wait)
+                await cancel_and_wait(
+                    conditional_session.cancel_active_and_wait
+                    if conditional_session is not None
+                    else toolkit.cancel_active_and_wait
+                )
             except Exception as exc:
                 cleanup_complete = False
                 failures.append(redact(f"Toolkit cleanup failed: {exc}"))
+            if conditional_session is not None:
+                try:
+                    await asyncio.to_thread(conditional_session.close)
+                except Exception as exc:
+                    cleanup_complete = False
+                    failures.append(
+                        redact(f"Conditional session cleanup failed: {exc}")
+                    )
             close_error = None
             try:
                 if session is not None:

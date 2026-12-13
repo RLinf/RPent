@@ -116,6 +116,25 @@ retry. A successful ``finish`` ends the task without sending pending messages.
 services remain supported. Use ``--dashboard-language zh-cn`` for the
 Chinese UI.
 
+Plan During LIBERO Actions
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a LIBERO simulation evaluation in the Dashboard, launch with
+``--async-tools`` and either ``--planner api`` with a configured API model
+or ``--planner codex`` with a working Codex login. The transcript shows when RPent queues, starts, and finishes a
+background action. With the flag omitted, the planner receives each action result before its
+next request.
+
+While a grasp or supported motion runs, the planner can prepare the next
+action for a successful result. Once the result and plan are available, RPent
+checks the success condition and dispatches the next action if it matches.
+If the condition fails or the feedback is inconclusive, RPent returns the
+result and latest observation so the planner can decide how to proceed.
+
+RPent also stops a plan when a continuation check fails or the task ends.
+Interrupting or switching tasks cancels queued work and waits for the active
+action to stop.
+
 Inspect Results and End the Session
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
