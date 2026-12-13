@@ -2216,7 +2216,7 @@ def test_lento_step_observer_hook_emits_raw_top_down_frames_and_telemetry(
         (False, True, False, True),
         (True, True, False, True),
         (True, False, True, False),
-        (True, True, True, False),
+        (True, True, True, True),
     ],
 )
 def test_state_task_success_tracks_env_termination_not_oracle(
@@ -2226,7 +2226,7 @@ def test_state_task_success_tracks_env_termination_not_oracle(
     truncated: bool,
     expected: bool,
 ) -> None:
-    """Model-visible state['task_success'] reflects terminated and not truncated, never the oracle."""
+    """Model-visible state['task_success'] reflects env.terminated, never the oracle."""
     check_calls = 0
 
     class CountingEnv(FakeLiberoEnv):

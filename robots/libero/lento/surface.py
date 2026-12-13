@@ -464,10 +464,10 @@ class LentoLiberoToolkit(Toolkit):
         return bool(env.terminated or env.truncated)
 
     def _state_task_success(self) -> bool:
-        # Derive model-visible task_success purely from whether the episode
-        # terminated without truncation rather than reading the success oracle.
+        # Derive model-visible task_success from env.terminated rather than
+        # reading the success oracle.
         env = self._primitives.env
-        return bool(env.terminated and not env.truncated)
+        return bool(env.terminated)
 
     def solved(self) -> bool:
         return self._solved or self._check_native_success()
@@ -1953,7 +1953,7 @@ class LentoLiberoToolkit(Toolkit):
         semantic_map: None if disabled, otherwise dict with status current/historical/unavailable, observation_id, objects and relations. Optional error is diagnostic text. Object fields: id/category str, status observed/historical, observation_id str, center_world_m float[3], bounds_world_m float[2][3], identity_verified/label_verified bool, views dict. Centers and bounds estimate visible surfaces; IDs/labels are not verified. Relations near/above are estimates, not containment or success.
         measurements: list[dict]: accumulated successful grounding measurements; may be historical. Each has found bool, world_xyz float[3], pixel_xy int[2], camera/episode_id/observation_id str, frame world and units meter. Failed localization is in the ACT result, not this list. Filter by source ID when current evidence is required.
         observation_refs: list[dict]: ref str, episode_id/observation_id/camera/kind str, shape list[int], dtype str, units str or None. kind is rgb/depth/intrinsics/world_from_camera. Depth is meters; intrinsics use pixels; world_from_camera maps camera to world with dimensionless rotation and translation in meters.
-        progress_fields: Top-level keys (not a nested progress object): actions_executed int, task_success bool (native environment verdict), environment_terminal bool, available_primitives list[str], pointing_mode str. Task text and native action history are also retained, not parsed as control evidence.
+        progress_fields: Top-level keys (not a nested progress object): actions_executed int, task_success bool (derived from env.terminated rather than the oracle), environment_terminal bool, available_primitives list[str], pointing_mode str. Task text and native action history are also retained, not parsed as control evidence.
         """
         return ToolResult(data=self._snapshot_state())
 

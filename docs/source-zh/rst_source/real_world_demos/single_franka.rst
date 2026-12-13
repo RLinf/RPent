@@ -13,7 +13,7 @@
 准备场景
 --------
 
-#. 核对相机标定、工作空间边界和夹爪状态，完成 :ref:`硬件安全检查 <franka-hardware-safety>`。
+#. 按 :doc:`../real_world_robots/franka_lento` 核对相机标定、工作空间边界和夹爪状态，并完成 :ref:`硬件安全检查 <franka-hardware-safety>`。
 #. 以全局画面为准，把空盘放在中间，玉米放在盘子右侧，两侧留出夹指空间。左侧红椒是可选的干扰物，应留在原位。
 
 运行任务
@@ -31,4 +31,4 @@
 录像条件
 ------------------------
 
-图中为一次实验，使用倒装 Femto 和 RealSense 腕部相机。规划与观察共用 ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged``，定位使用 Molmo2-8B。该微调权重由实验环境提供。未核实拍摄时的 RPent 和 RUAInfer 提交。
+图中为一次实验，使用倒装 Femto 和 RealSense 腕部相机。规划与观察共用 ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged``，定位使用 Molmo2-8B。该微调权重由实验室提供。未核实拍摄时的 RPent 和 RUAInfer 提交。

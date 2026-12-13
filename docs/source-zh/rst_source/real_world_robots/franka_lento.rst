@@ -1,9 +1,9 @@
 .. _franka-native-lento:
 
-用 Lento 部署单臂 Franka
-=============================
+单臂 Franka（原生 FR3）
+=======================
 
-在机器人主机启动任务。主机负责相机采集、机械臂和夹爪控制，云端 Worker 运行 Lento 规划器、观察器和定位客户端，就近调用 RUAInfer。主机通过 SSH 启动 Worker，并在任务期间传输观测和动作。
+在机器人主机启动任务。主机负责相机采集、机械臂和夹爪控制，GPU 服务器运行 Lento 规划器、观察器和定位客户端，就近调用 RUAInfer。主机通过 SSH 启动 GPU 服务器上的进程，并在任务期间传输观测和动作。
 
 首次配置
 ---------------
@@ -58,7 +58,13 @@
 
 在机器人主机的 ``~/.ssh/config`` 中配置 GPU 主机别名 ``gpu-host``。首次登录时核验主机密钥，确认可以免密执行命令并分配终端。启动器自动建立两个 SSH 会话，一个连接操作终端，一个传输数据。
 
-按 :doc:`玉米搬运示例 <../real_world_demos/single_franka>` 布置场景，完成 :ref:`硬件安全检查 <franka-hardware-safety>` 后，在本机已激活的环境中运行。
+按 :doc:`玉米搬运示例 <../real_world_demos/single_franka>` 布置场景，完成 :ref:`硬件安全检查 <franka-hardware-safety>`。
+
+.. warning::
+
+   下发任何真机运动指令前，请先核对并填写 ``~/franka-native.yaml`` 中的所有 ``null`` 项、工作空间上下界和标定路径。
+
+在本机已激活的环境中运行。
 
 .. code-block:: bash
 
@@ -70,7 +76,7 @@
 查看结果
 ------------------------
 
-在规划器主机的 ``logs/<timestamp>_franka_custom/`` 中查看 ``code_policy/calls.jsonl`` 的工具调用、``stateless/report.json`` 的规划结果和 ``stateless/async_observer.jsonl`` 的观察记录。规划器报告 ``success`` 后，仍需现场核对放置结果。
+在 GPU 服务器的 ``logs/<timestamp>_franka_custom/`` 中查看 ``code_policy/calls.jsonl`` 的工具调用、``stateless/report.json`` 的规划结果和 ``stateless/async_observer.jsonl`` 的观察记录。规划器报告 ``success`` 后，仍需现场核对放置结果。
 
 机器人主机将运动日志保存到 ``logs/<timestamp>_franka_native/``，可用 ``--output-dir`` 更换。添加 ``--franka-record-femto`` 可在该目录保存 ``demo_raw.mkv``。关闭录像时相机仍持续取流。
 

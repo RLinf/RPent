@@ -32,6 +32,7 @@ from robots.franka.native.symmetry import (
     FRANKA_WRIST_JOINT_INDEX,
     FRANKA_WRIST_LIMITS_RAD,
     canonicalize_parallel_jaw_goal,
+    rotation_within_workspace,
 )
 from robots.franka.native.tool_frames import ee_to_grasp_tcp
 from robots.franka.runtime_config import CONTROL
@@ -202,12 +203,7 @@ class NativeBackend:
             }
 
     def _rotation_within_workspace(self, rotation: Rotation) -> bool:
-        low_rpy = np.asarray(self.workspace["ee_pose_limit_min"][3:], dtype=float)
-        high_rpy = np.asarray(self.workspace["ee_pose_limit_max"][3:], dtype=float)
-        mid_rpy = 0.5 * (low_rpy + high_rpy)
-        angles = rotation.as_euler("xyz")
-        angles = mid_rpy + (angles - mid_rpy + np.pi) % (2 * np.pi) - np.pi
-        return bool(np.all((angles >= low_rpy) & (angles <= high_rpy)))
+        return rotation_within_workspace(rotation, self.workspace)
 
     def _wrist_joint_state(
         self, raw: Any

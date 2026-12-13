@@ -152,6 +152,8 @@ class RoboPaintPromptBundle(PromptBundle):
         rt = v.get("_stateless_robot_tools")
         if isinstance(rt, Iterable) and not isinstance(rt, (str, bytes)):
             dt = v.get("_stateless_data_tools")
+            # Frozen for training parity: keep "astra" label, STATELESS_RETURN_CONTRACT,
+            # include_explanation=False, and the Task:/API:/limits tail format.
             returns = {
                 **STATELESS_RETURN_CONTRACT,
                 "motion": "execution reports requested and executed rows, tracking errors and service stop status.",

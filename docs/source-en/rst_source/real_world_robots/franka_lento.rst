@@ -1,14 +1,14 @@
 .. _franka-native-lento:
 
-Set Up Lento for a Single Franka Arm
-====================================
+Single-Arm Franka (Native FR3)
+===============================
 
 Start the task on the robot host. It owns the cameras, arm and gripper. It launches a GPU worker over SSH and exchanges observations and actions with it. The worker runs the Lento planner, observer and grounding client alongside RUAInfer.
 
 Initial Setup
 ---------------
 
-Install ``robot-franka`` and calibrate both cameras as described in :doc:`franka`. Install the :ref:`Python sandbox <pyrua-sandbox>` on the planner host and put ``nono`` on its executable search path. Follow the `RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_ to start the inference services on the GPU server. The examples use the H100 profile ports.
+Install ``robot-franka`` and calibrate both cameras as described in :doc:`franka`. Install the :ref:`Python sandbox <pyrua-sandbox>` on the GPU server and put ``nono`` on its executable search path. Follow the `RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_ to start the inference services on the GPU server. The examples use the H100 profile ports.
 
 Prepare a real-time kernel and activate the Robotiq gripper on the robot host. Download the Linux package from the `Orbbec SDK releases <https://github.com/orbbec/OrbbecSDK_v2/releases>`_ page. Set ``native.orbbec_sdk`` to the directory containing ``include/`` and ``lib/libOrbbecSDK.so``. On Ubuntu, install the C++17 compiler, JPEG headers and FFmpeg for recording.
 
@@ -58,19 +58,25 @@ Start from the Robot Host
 
 Configure ``gpu-host`` in the robot host’s ``~/.ssh/config``. Verify the host key on first login. Check that the account supports key-based commands and terminal allocation. The launcher opens two SSH sessions, one for the operator terminal and one for data.
 
-Prepare the :doc:`corn example <../real_world_demos/single_franka>` and complete the :ref:`hardware safety checks <franka-hardware-safety>`. Run the following in the activated environment on the robot host.
+Prepare the :doc:`corn example <../real_world_demos/single_franka>` and complete the :ref:`hardware safety checks <franka-hardware-safety>`.
+
+.. warning::
+
+   Verify and customize all ``null`` fields, workspace limits, and calibration paths in ``~/franka-native.yaml`` before issuing any live motion command.
+
+Run the following in the activated environment on the robot host.
 
 .. code-block:: bash
 
    python -m robots.franka.native.cloud --worker gpu-host --async-observer \
-     --franka-task "在桌面找到玉米，全程保持夹爪初始朝向。夹稳后竖直抬离桌面，放进红色盘子。放稳后松开夹爪，向上退开，结束任务。"
+     --franka-task "Find the corn on the table and keep the initial gripper orientation throughout. Grasp it firmly, lift vertically off the table, and place it into the red plate. After placing it stably, open the gripper, retreat upward, and finish the task."
 
 Override the GPU checkout, configuration and inference address with ``--worker-root``, ``--worker-config`` and ``--ruainfer-url``. Use an absolute checkout path or one relative to the SSH home directory.
 
 View Results
 ------------------------
 
-On the planner host, open ``logs/<timestamp>_franka_custom/``. Inspect tool calls in ``code_policy/calls.jsonl``, planner status in ``stateless/report.json`` and observations in ``stateless/async_observer.jsonl``. Verify the physical placement even if the planner reports ``success``.
+On the GPU server, open ``logs/<timestamp>_franka_custom/``. Inspect tool calls in ``code_policy/calls.jsonl``, planner status in ``stateless/report.json`` and observations in ``stateless/async_observer.jsonl``. Verify the physical placement even if the planner reports ``success``.
 
 The robot host writes motion logs to ``logs/<timestamp>_franka_native/``. Override it with ``--output-dir``. Add ``--franka-record-femto`` to save ``demo_raw.mkv`` there. Cameras stream even when recording is off.
 

@@ -300,6 +300,7 @@ class LentoRoboPaintToolkit(Toolkit):
                 "schema": sf.STATE_SCHEMA,
                 "task": self._task_instruction,
                 "available_primitives": list(self._available_primitives),
+                # Keep "astra" (training-parity label for the default ground-free mode).
                 "pointing_mode": "molmo" if self._pointing_mode == "molmo" else "astra",
                 "observation_id": obs_id,
                 "robot": robot,
@@ -788,7 +789,9 @@ class LentoRoboPaintToolkit(Toolkit):
             max_steps: Number of 20 Hz interpolated tip targets; at most 200 per call.
             explanation: Optional brief English action intent (logged only).
         """
-        if not any(dxyz) and rotation_vector_world is None:
+        if not any(dxyz) and (
+            rotation_vector_world is None or not any(rotation_vector_world)
+        ):
             return self._arg_error("provide a nonzero dxyz or rotation_vector_world")
         return self._run_action(
             "move_delta",

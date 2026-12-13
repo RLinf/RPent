@@ -24,7 +24,10 @@ from scipy.spatial.transform import Rotation
 
 from robots.franka import perception as franka_perception
 from robots.franka.flash.common import localize, tcp_pose, vector
-from robots.franka.native.symmetry import canonicalize_parallel_jaw_goal
+from robots.franka.native.symmetry import (
+    canonicalize_parallel_jaw_goal,
+    rotation_within_workspace,
+)
 from robots.franka.runtime_config import get_robot_config_path, load_mapping
 from robots.franka.toolkit import FrankaToolkit
 from robots.franka.tools import view_env_state
@@ -370,6 +373,9 @@ class StatelessFrankaToolkit(FrankaToolkit):
                     current_rot,
                     Rotation.from_quat(goal_quat),
                     allow_flip=allow_flip,
+                    is_within_workspace=lambda rot: rotation_within_workspace(
+                        rot, self._workspace
+                    ),
                 )
                 delta_rpy = (goal_rot * current_rot.inv()).as_euler("xyz")
                 self.raise_if_cancelled()

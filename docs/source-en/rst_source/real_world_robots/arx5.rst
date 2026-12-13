@@ -1,7 +1,14 @@
-ARX5 Dual Arm
+Dual-Arm ARX5
 =============
 
 Connect two ARX5 arms and three RealSense cameras to RPent, then use the right arm to :doc:`pick up a teddy bear <../real_world_demos/arx5>` and lift it 5 cm.
+
+.. figure:: https://arx-global.us/assets/img/x5.webp
+   :alt: ARX X5 robot arm
+   :figclass: rpent-robot-figure
+   :align: center
+
+   ARX X5 product image from ARX.
 
 Installation
 ------------
@@ -54,7 +61,7 @@ Configure the Station
 
 Enter the measured calibration in ``station.yaml``. Use meters for translations and verify that table +Z points up.
 
-* **Arms.** Set each ``endpoint`` to its local service address. For each ``table_from_base``, enter the rigid 4×4 transform from that arm's base into table coordinates. For a joint reset, set each arm’s ``home_joints_rad`` to its six measured joint angles in radians. Leave it blank for a tabletop reset.
+* **Arms.** Set each ``endpoint`` to its local service address. For each ``table_from_base``, enter the rigid 4×4 transform from that arm's base into table coordinates. For a joint reset, set each arm's ``home_joints_rad`` to its six measured joint angles in radians. Leave it blank for a tabletop reset.
 * **Cameras.** Match each quoted ``serial`` to its physical camera. Choose a ``size`` supported by both color and depth. The template uses 1280×720 for the head and 640×480 for each wrist.
 * **Gripper.** Measure ``j6_to_tcp_m`` from J6 to the gripper center in J6 coordinates (the template uses 0.12 m along local +X).
 * **Grounding.** Set the top-level ``molmo_endpoint`` to the address the planner uses to reach Molmo. For the SSH tunnel below, keep this setting in ``station.yaml``.
@@ -91,11 +98,7 @@ For each wrist, keep the board fixed and pair images from several wrist orientat
 
 For a transform named ``A_from_B``, multiply a point in frame B by the matrix to express it in frame A. Each matrix has four rows. Put the 3×3 rotation in the upper left, the translation in meters in the last column, and ``[0, 0, 0, 1]`` in the last row. Use the inverse if your calibration tool reports the opposite direction.
 
-Before starting the arm services, validate the structure, camera serials and transforms in ``station.yaml``. Look for ``OK``.
-
-.. code-block:: bash
-
-   python -c 'from pathlib import Path; from robots.arx5.observation import ArxConfig; ArxConfig.load(Path("station.yaml")); print("OK")'
+Before starting the arm services, review ``station.yaml`` to verify its YAML syntax, camera serials, and 4×4 transform matrices.
 
 .. _arx5-arm-services:
 
@@ -169,7 +172,7 @@ For one arm, replace ``both`` with ``left`` or ``right``. To return to the recor
 Deployment Setup
 ----------------
 
-This example uses `RLark <https://rlark.readthedocs.io/en/latest/quickstart/>`_ to connect the two hosts. The **Local host** runs the RPent Lento planner, both arm services and camera capture. The **Cloud node** serves Qwen for planning and Molmo for grounding.
+This guide uses a **robot host** and an **inference server**. The **robot host** runs the RPent planner, both arm services and camera capture. The **inference server** (for example a GPU node) serves Qwen for planning and Molmo for grounding.
 
 Leave both arm services running. Open an interactive planner terminal (use ``ssh -t`` for remote login). Activate the environment here and use this shell for service checks, grounding and the pick.
 
@@ -180,7 +183,7 @@ Leave both arm services running. Open an interactive planner terminal (use ``ssh
 
 .. dropdown:: Optional: Connect from a Separate Planner Host
 
-   On a separate Linux x86_64 planner host, install the same RPent revision and the PyRUA sandbox as described above. The arm services listen on the robot host’s loopback interface. From the planner host’s RPent checkout, replace the SSH destination, copy the calibration file and forward both ports.
+   On a separate Linux x86_64 planner host, install the same RPent revision and the PyRUA sandbox as described above. The arm services listen on the robot host's loopback interface. From the planner host's RPent checkout, replace the SSH destination, copy the calibration file and forward both ports.
 
    .. code-block:: bash
 
@@ -192,10 +195,10 @@ Leave both arm services running. Open an interactive planner terminal (use ``ssh
 
    Keep the tunnel running in this terminal. In a second terminal on the planner host, return to ``~/RPent`` and activate ``.venv-arx5`` before continuing. In this setup, run the cloud SSH tunnel and all planner commands below on that separate host.
 
-Start Qwen and Molmo on the GPU Server
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Start Qwen and Molmo on the Inference Server
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-If your deployment already serves Qwen and Molmo, skip to the SSH tunnel. Otherwise, install `RUAInfer <https://github.com/RLinf/RUAInfer>`_ on the Cloud node and follow its `quick start guide <https://github.com/RLinf/RUAInfer/blob/main/docs/source-en/rst_source/get_started/quickstart.rst>`_.
+If your deployment already serves Qwen and Molmo, skip to the SSH tunnel. Otherwise, install `RUAInfer <https://github.com/RLinf/RUAInfer>`_ on the inference server and follow its `quick start guide <https://github.com/RLinf/RUAInfer/blob/main/docs/source-en/rst_source/get_started/quickstart.rst>`_.
 
 The demo used a Qwen checkpoint fine-tuned by the Lento team. Obtain the checkpoint or a hosted endpoint from the model provider. RPent and the RUAInfer preset do not include these weights. You can use another Qwen vision model with tool calling, but its actions may differ.
 
@@ -205,39 +208,45 @@ For eight A800 GPUs, set ``endpoints.qwen27b.model`` to your Qwen checkpoint and
 
    ruainfer serve --config configs/lento/a800_8gpu.yaml
 
-Forward the Cloud Ports over SSH
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Forward the Inference Ports over SSH
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Open another terminal on the planner host. By default, use the **Local host** outside the RLark Local container. If you chose a separate planner host, open the tunnel there. Register your public key on the Cloud node and make sure SSH can use the matching private key locally.
+Open another terminal on the planner host (or on the robot host when running the planner there). Register your public key on the inference server and make sure SSH can use the matching private key locally.
 
-On the RLark job details page, copy the SSH login command for the Cloud node running RUAInfer. The following example uses fictional hostnames.
-
-.. code-block:: text
-
-   ssh -J jump.example.org:8306 -p 2222 root@jo-example-cloud-0
-
-Replace the placeholders in the tunnel command below with values from your login command. Remove the angle brackets and check the values again for each new job.
-
-* ``<jump-host>`` is the jump host name or IP before the colon in the ``-J`` argument, here ``jump.example.org``. Keep the ``username@`` prefix if the jump host includes one.
-* ``<jump-port>`` is the SSH port after the colon in the ``-J`` argument, here ``8306``.
-* ``<cloud-port>`` is the Cloud node’s SSH port after ``-p``, here ``2222``.
-* ``<user>`` is the Cloud login name before ``@`` in the destination, here ``root``.
-* ``<cloud-host>`` is the entire Cloud hostname after ``@`` in the destination, here ``jo-example-cloud-0``. Keep the node suffix, such as ``-cloud-0``.
-
-If the login command has no ``-J`` option, remove the entire ``-J`` line below.
+Forward both ports directly to the inference server (replace ``<user>``, ``<inference-server>``, and ``<ssh-port>``):
 
 .. code-block:: bash
 
    ssh -N -o ExitOnForwardFailure=yes \
-     -J "<jump-host>:<jump-port>" \
-     -p "<cloud-port>" \
+     -p "<ssh-port>" \
      -L 127.0.0.1:26793:127.0.0.1:26793 \
      -L 127.0.0.1:33683:127.0.0.1:28320 \
-     "<user>@<cloud-host>"
+     "<user>@<inference-server>"
 
 * ``-N`` keeps the tunnel open without starting a remote shell. A successful connection can stay silent.
 * ``-o ExitOnForwardFailure=yes`` makes SSH exit if it cannot set up a forward, for example if a local port is busy. Check model availability separately below.
-* Each ``-L`` takes ``local_address:local_port:remote_address:remote_port``. The first ``127.0.0.1`` refers to the Local host and the second to the Cloud node.
+* Each ``-L`` takes ``local_address:local_port:remote_address:remote_port``. The first ``127.0.0.1`` refers to the planner host and the second to the inference server.
+
+.. dropdown:: Optional: Connect Through an RLark Jump Host
+
+   If your inference server runs on an `RLark <https://rlark.readthedocs.io/en/latest/quickstart/>`_ Cloud node behind a jump host, open the tunnel on the **Local host** outside the RLark Local container (or on your separate planner host). On the RLark job details page, copy the Cloud node's SSH login command, for example:
+
+   .. code-block:: text
+
+      ssh -J jump.example.org:8306 -p 2222 root@jo-example-cloud-0
+
+   Then forward both ports through ``-J "<jump-host>:<jump-port>"``:
+
+   .. code-block:: bash
+
+      ssh -N -o ExitOnForwardFailure=yes \
+        -J "<jump-host>:<jump-port>" \
+        -p "<cloud-port>" \
+        -L 127.0.0.1:26793:127.0.0.1:26793 \
+        -L 127.0.0.1:33683:127.0.0.1:28320 \
+        "<user>@<cloud-host>"
+
+   Remove the ``-J`` line if the login command has no jump host, and re-check the values for each new job.
 
 Leave the tunnel running. Return to the planner terminal and use the local ports below.
 
@@ -245,7 +254,7 @@ Leave the tunnel running. Return to the planner terminal and use the local ports
    :header-rows: 1
 
    * - Service
-     - Cloud port
+     - Remote port
      - Local port
      - Planner setting
    * - Qwen
@@ -312,7 +321,7 @@ Run the Pick
 
 .. warning::
 
-   The task requests motion only from the right arm, but both arms can accept commands. Empty both grippers, clear both arms’ paths and keep an operator at the hardware stop.
+   The task requests motion only from the right arm, but both arms can accept commands. Empty both grippers, clear both arms' paths and keep an operator at the hardware stop.
 
 Set the task in the same shell you used to check the inference services. You can change the object description to match your scene.
 
@@ -342,7 +351,7 @@ View Results
 
 The planner calls ``finish`` to end the run. Verify the physical outcome separately in the workspace and in ``runs/arx5-pick/``.
 
-#. In ``code_policy/calls.jsonl``, check that ``result.tool_result.goal_reached`` is ``true`` for the lift and compare the right arm’s ``tcp_xyz`` before and after it. Table-frame Z should increase by about 0.05 m.
+#. In ``code_policy/calls.jsonl``, check that ``result.tool_result.goal_reached`` is ``true`` for the lift and compare the right arm's ``tcp_xyz`` before and after it. Table-frame Z should increase by about 0.05 m.
 #. Match ``result.state.observation_id`` with the three image IDs in the next ``stateless/turn_*.json``. Use ``result.step`` to find the corresponding frames in ``head.png/`` and ``right_wrist.png/``. Confirm that the bear rose with the gripper and stayed between the fingers.
 #. If the receipt or frames are missing, check ``run.log`` and the actual arm positions before issuing another command.
 
@@ -354,7 +363,7 @@ The pick runs synchronously. To let a vision model review actions and request re
 .. code-block:: text
 
    --async-observer --observer-model "$QWEN_MODEL_ID" \
-     --observer-url "$QWEN_URL" --observer-api-key "$RUAINFER_API_KEY" \
+     --observer-url "$QWEN_URL" --observer-api-key "$RUAINFER_API_KEY"
 
 The observer can interrupt planning. Review its decisions in ``stateless/async_observer.jsonl`` under the run directory. Keep the operator at the hardware stop.
 

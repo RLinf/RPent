@@ -13,7 +13,7 @@ Use Lento, RPent’s stateless code planner, to pick up an ear of corn, place it
 Prepare the Scene
 -----------------
 
-#. Check camera calibration, workspace limits and gripper state. Complete the :ref:`hardware safety checks <franka-hardware-safety>`.
+#. Check camera calibration, workspace limits and gripper state following :doc:`../real_world_robots/franka_lento`. Complete the :ref:`hardware safety checks <franka-hardware-safety>`.
 #. In the global view, put an empty plate in the middle and the corn on its right. Leave both sides of the corn clear for the fingers. The red pepper on the left is optional and should stay in place.
 
 Run the Task

@@ -3,6 +3,13 @@ ARX5 双臂
 
 将双臂和三台 RealSense 相机接入 RPent，再用右臂\ :doc:`抓起小熊 <../real_world_demos/arx5>`\ 并竖直抬高 5 cm。
 
+.. figure:: https://arx-global.us/assets/img/x5.webp
+   :alt: ARX X5 机械臂
+   :figclass: rpent-robot-figure
+   :align: center
+
+   ARX X5 机械臂产品图（来自 ARX）。
+
 安装
 ----
 
@@ -91,11 +98,7 @@ ARX5 双臂
 
 矩阵 ``A_from_B`` 将 B 坐标系中的点变换到 A 坐标系。把 3×3 旋转矩阵放在左上角，平移量以米为单位填在最后一列，最后一行填 ``[0, 0, 0, 1]``。如果标定工具输出的变换方向相反，先求逆。
 
-启动机械臂服务前，检查 ``station.yaml`` 的配置结构、相机序列号和刚体变换矩阵。通过后会输出 ``OK``。
-
-.. code-block:: bash
-
-   python -c 'from pathlib import Path; from robots.arx5.observation import ArxConfig; ArxConfig.load(Path("station.yaml")); print("OK")'
+启动机械臂服务前，请先核对 ``station.yaml`` 的 YAML 语法、相机序列号和 4×4 刚体变换矩阵。
 
 .. _arx5-arm-services:
 
@@ -169,7 +172,7 @@ ARX5 双臂
 端云部署
 --------
 
-本例通过\ `RLark <https://rlark.readthedocs.io/zh-cn/latest/quickstart/>`_\ 连接两端。**Local 宿主机**\ 运行 RPent Lento 规划器、双臂控制服务和三路相机采集。**Cloud 节点**\ 上的 Qwen 负责规划推理，Molmo 负责定位。
+本例包含\ **机器人主机**\ 和\ **推理服务器**\ 。**机器人主机**\ 运行 RPent 规划器、双臂控制服务和三路相机采集；**推理服务器**\ （如 GPU 节点）上的 Qwen 负责规划推理，Molmo 负责定位。
 
 保持两臂服务运行。另开一个交互终端作为规划器终端，远程登录可用 ``ssh -t``。在此终端激活环境，后续的服务检查、定位和抓取都在这里运行。
 
@@ -192,10 +195,10 @@ ARX5 双臂
 
    保持 SSH 转发运行。在规划器主机另开一个终端，进入 ``~/RPent`` 并激活 ``.venv-arx5``，再继续下文的检查。使用这种部署时，下文的云端 SSH 转发和规划命令都在这台独立主机上运行。
 
-在云端启动 Qwen 和 Molmo
-~~~~~~~~~~~~~~~~~~~~~~~~
+在推理服务器启动 Qwen 和 Molmo
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-如果已有 Qwen 和 Molmo 服务，可直接配置下文的 SSH 转发。自行部署时，在 Cloud 节点安装\ `RUAInfer <https://github.com/RLinf/RUAInfer>`_，参考\ `启动指南 <https://github.com/RLinf/RUAInfer/blob/main/docs/source-zh/rst_source/get_started/quickstart.rst>`_。
+如果已有 Qwen 和 Molmo 服务，可直接配置下文的 SSH 转发。自行部署时，在推理服务器安装\ `RUAInfer <https://github.com/RLinf/RUAInfer>`_\ ，参考\ `启动指南 <https://github.com/RLinf/RUAInfer/blob/main/docs/source-zh/rst_source/get_started/quickstart.rst>`_\ 。
 
 演示使用 Lento 团队微调的 Qwen。请向模型提供方获取该权重或已部署的推理服务地址。RPent 和 RUAInfer 的配置文件均不包含这份权重。也可使用其他支持工具调用的 Qwen 视觉模型，规划结果可能不同。
 
@@ -205,39 +208,45 @@ ARX5 双臂
 
    ruainfer serve --config configs/lento/a800_8gpu.yaml
 
-通过 SSH 转发云端推理端口
-~~~~~~~~~~~~~~~~~~~~~~~~~
+通过 SSH 转发推理端口
+~~~~~~~~~~~~~~~~~~~~~
 
-在规划器主机上另开终端。默认部署请使用 **Local 宿主机**\ 的终端，勿进入 RLark Local 容器。若规划器独立部署，请在该主机上建立隧道。先确认 Cloud 节点已添加本机的 SSH 公钥，本机可使用对应私钥。
+在规划器主机（若规划器运行在机器人主机上，即在该主机）另开终端，确认推理服务器已添加本机的 SSH 公钥，且本机可使用对应私钥。
 
-在 RLark 作业详情页找到运行 RUAInfer 的 Cloud 节点，复制它的 SSH 登录命令。下面用虚构的主机名演示如何取值。
-
-.. code-block:: text
-
-   ssh -J jump.example.org:8306 -p 2222 root@jo-example-cloud-0
-
-从复制的登录命令中取出以下五个值，替换转发命令中的对应占位符，去掉尖括号。新建作业后请重新核对这些值。
-
-* ``<jump-host>`` 是跳板机的域名或 IP，取 ``-J`` 后冒号前的部分，示例为 ``jump.example.org``。如果还带有跳板机用户名，请保留 ``用户名@`` 前缀。
-* ``<jump-port>`` 是跳板机的 SSH 端口，取 ``-J`` 参数中冒号后的数字，示例为 ``8306``。
-* ``<cloud-port>`` 是 Cloud 节点的 SSH 端口，取 ``-p`` 后的数字，示例为 ``2222``。
-* ``<user>`` 是 Cloud 节点的登录用户名，取目标地址中 ``@`` 前的部分，示例为 ``root``。
-* ``<cloud-host>`` 是 Cloud 节点的完整主机名，取目标地址中 ``@`` 后的全部内容，示例为 ``jo-example-cloud-0``。保留 ``-cloud-0`` 等节点后缀。
-
-如果登录命令中没有 ``-J``，删掉下方含 ``-J`` 的整行。
+直接将两个端口转发到推理服务器（替换 ``<user>``、``<inference-server>`` 与 ``<ssh-port>``）：
 
 .. code-block:: bash
 
    ssh -N -o ExitOnForwardFailure=yes \
-     -J "<jump-host>:<jump-port>" \
-     -p "<cloud-port>" \
+     -p "<ssh-port>" \
      -L 127.0.0.1:26793:127.0.0.1:26793 \
      -L 127.0.0.1:33683:127.0.0.1:28320 \
-     "<user>@<cloud-host>"
+     "<user>@<inference-server>"
 
 * ``-N`` 只建立转发，不启动远程终端。连接后没有输出是正常现象。
 * ``-o ExitOnForwardFailure=yes`` 让 SSH 在无法建立转发时退出，例如本地端口已被占用。模型是否可用仍需在下方检查。
-* 每个 ``-L`` 都按 ``本地监听地址:本地端口:云端目标地址:云端端口`` 填写。第一个 ``127.0.0.1`` 指 Local 宿主机，第二个指 Cloud 节点。
+* 每个 ``-L`` 都按 ``本地监听地址:本地端口:远端目标地址:远端端口`` 填写。第一个 ``127.0.0.1`` 指规划器主机，第二个指推理服务器。
+
+.. dropdown:: 可选：通过 RLark 跳板机连接
+
+   如果推理服务部署在需要跳板机登录的 `RLark <https://rlark.readthedocs.io/zh-cn/latest/quickstart/>`_ Cloud 节点上，请在 **Local 宿主机**\ （勿进入 RLark Local 容器）或独立规划器主机上建立隧道。在 RLark 作业详情页复制 Cloud 节点的 SSH 登录命令，例如：
+
+   .. code-block:: text
+
+      ssh -J jump.example.org:8306 -p 2222 root@jo-example-cloud-0
+
+   然后使用 ``-J "<jump-host>:<jump-port>"`` 建立端口转发：
+
+   .. code-block:: bash
+
+      ssh -N -o ExitOnForwardFailure=yes \
+        -J "<jump-host>:<jump-port>" \
+        -p "<cloud-port>" \
+        -L 127.0.0.1:26793:127.0.0.1:26793 \
+        -L 127.0.0.1:33683:127.0.0.1:28320 \
+        "<user>@<cloud-host>"
+
+   如果登录命令中没有 ``-J``，删掉含 ``-J`` 的整行；新建作业后请重新核对这些值。
 
 保持转发终端开启。回到规划器终端，使用下表中的本地端口。
 
@@ -245,7 +254,7 @@ ARX5 双臂
    :header-rows: 1
 
    * - 服务
-     - Cloud 端口
+     - 远端端口
      - Local 端口
      - 规划器配置
    * - Qwen
@@ -291,8 +300,8 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 运行任务
 --------
 
-定位小熊
-~~~~~~~~
+定位小熊（不移动机械臂）
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 在双臂静止时将小熊放在右臂可达范围内，白色腹部朝上。人员撤出工作区后继续。
 
@@ -354,7 +363,7 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 .. code-block:: text
 
    --async-observer --observer-model "$QWEN_MODEL_ID" \
-     --observer-url "$QWEN_URL" --observer-api-key "$RUAINFER_API_KEY" \
+     --observer-url "$QWEN_URL" --observer-api-key "$RUAINFER_API_KEY"
 
 观察器可能中断当前规划。可在任务输出目录的 ``stateless/async_observer.jsonl`` 中查看事件。现场操作员仍需守在急停装置旁。
 
