@@ -439,7 +439,7 @@ another new directory. Check:
 * ``episode_*.mp4``: saved episode videos. Per-session exploration states are under
   ``sessions/session_<NNN>/``.
 
-For tasks 3 and 4, inspect ``demo_result`` in the tool output. Sorting reports a verdict for each color and the wrist-image step and SHA-256. Typing reports the recorded key events and whether the sequence matched. The operator confirms episode success below.
+For tasks 3 and 4, inspect ``demo_result`` in the tool output. Sorting reports whether each block is on the matching plate. Typing reports the recorded key events and whether the sequence matched. The operator confirms episode success below.
 
 After confirming task completion on site, use ``status`` to read the current
 ``episode_id``, replace ``CURRENT_ID`` below and submit the success result:

@@ -27,9 +27,9 @@ YAM
        </div>
      </article>
      <article class="rpent-demo">
-       <video controls playsinline preload="metadata" aria-label="用实体键盘输入 LENTO" poster="https://raw.githubusercontent.com/RLinf/misc/879c8a93c83024911f55896c31dfdca6071372d8/rpent/demo/real-world-demo05-poster.jpg">
-         <source src="https://raw.githubusercontent.com/RLinf/misc/879c8a93c83024911f55896c31dfdca6071372d8/rpent/demo/real-world-demo05.mp4" type="video/mp4">
-         <a href="https://raw.githubusercontent.com/RLinf/misc/879c8a93c83024911f55896c31dfdca6071372d8/rpent/demo/real-world-demo05.mp4">下载视频</a>
+       <video controls playsinline preload="metadata" aria-label="用实体键盘输入 LENTO" poster="https://raw.githubusercontent.com/RLinf/misc/3efdd98968b01b4975222875370b94a605568294/rpent/demo/real-world-demo05-poster.jpg">
+         <source src="https://raw.githubusercontent.com/RLinf/misc/3efdd98968b01b4975222875370b94a605568294/rpent/demo/real-world-demo05.mp4" type="video/mp4">
+         <a href="https://raw.githubusercontent.com/RLinf/misc/3efdd98968b01b4975222875370b94a605568294/rpent/demo/real-world-demo05.mp4">下载视频</a>
        </video>
        <div class="rpent-demo-caption">
          <h2>用实体键盘输入 LENTO</h2>
