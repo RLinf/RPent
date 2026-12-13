@@ -1880,7 +1880,7 @@ class ApiStatelessBackend:
         self._active_task: asyncio.Task[Any] | None = None
         self._turn_in_progress = False
         self._run_lock = threading.Lock()
-        self._runner: asyncio.Runner | None = None
+        self._submission_loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
 
     def attach_capture(self, state: EnvState | None, conversation_id: str) -> None:
@@ -1898,13 +1898,6 @@ class ApiStatelessBackend:
         if "qwen" in self.model_name.lower():
             return "auto"
         return "python"
-
-    def _ensure_runner(self) -> asyncio.Runner:
-        if self._runner is None:
-            runner = asyncio.Runner()
-            runner.__enter__()
-            self._runner = runner
-        return self._runner
 
     def cancel(self) -> None:
         self._cancel_event.set()
@@ -1947,11 +1940,23 @@ class ApiStatelessBackend:
         self.cancel()
         self._submission.close()
         with self._run_lock:
-            runner = self._runner
-            self._runner = None
-            if runner is not None:
-                with contextlib.suppress(Exception):
-                    runner.close()
+            loop = self._submission_loop
+            self._submission_loop = None
+            if loop is not None:
+                try:
+                    pending = asyncio.all_tasks(loop)
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+
+                        async def drain_tasks() -> None:
+                            await asyncio.gather(*pending, return_exceptions=True)
+
+                        loop.run_until_complete(drain_tasks())
+                    loop.run_until_complete(loop.shutdown_asyncgens())
+                    loop.run_until_complete(loop.shutdown_default_executor())
+                finally:
+                    loop.close()
 
     def submit_turn(
         self,
@@ -1985,8 +1990,9 @@ class ApiStatelessBackend:
                 self._turn_cancel_event.clear()
                 self._turn_in_progress = True
             try:
-                runner = self._ensure_runner()
-                return runner.run(
+                if self._submission_loop is None:
+                    self._submission_loop = asyncio.new_event_loop()
+                return self._submission_loop.run_until_complete(
                     self._submit_turn_async(
                         turn=turn,
                         next_cell_index=next_cell_index,

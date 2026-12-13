@@ -195,32 +195,32 @@ def test_local_vla_gpu_override_reaches_worker(
 
 
 @pytest.mark.parametrize("robot_name", ["libero", "robodojo", "dual_franka"])
-@pytest.mark.parametrize(
-    "device,shared_device", [(None, None), (None, 1), (0, None), (0, 1)]
-)
-def test_sam3_gpu_override_reaches_worker(
-    monkeypatch, tmp_path, robot_name, device, shared_device
+@pytest.mark.parametrize("configured", [False, True])
+def test_sam3_uses_shared_segmenter_without_spawning_worker(
+    tmp_path, robot_name, configured
 ):
+    from rpent.inference.clients import SegmenterClient
+    from rpent.inference.discovery import InferenceContext
+
     module = importlib.import_module(f"robots.{robot_name}.robot_spec")
-    factory = Mock()
-    monkeypatch.setattr(module, "ProcessDaemon", factory)
-    args = _parser(robot_name, dashboard=True).parse_args(
-        ([] if device is None else ["--sam3-cuda-device", str(device)])
-        + ([] if shared_device is None else ["--cuda-device", str(shared_device)])
+    args = _parser(robot_name, dashboard=True).parse_args([])
+    args._flash_options = None
+    args.am_endpoint = None
+    args.no_am = True
+    args.planner = "structured"
+    args.inference_context = Mock(spec=InferenceContext)
+    segmenter = Mock(spec=SegmenterClient) if configured else None
+    args.inference_context.named_segmenter.return_value = segmenter
+    daemons, runtime = module._init_runtime(
+        args, tmp_path, NullDashboardEventSink(), {"sam3"}
     )
-    device = device if device is not None else shared_device
-    args.am_cuda_device = str(device) if device is not None else None
-    args.env_cuda_device = device
-    if robot_name == "dual_franka":
-        monkeypatch.setenv("SAM3_CHECKPOINT_PATH", str(tmp_path / "sam3.pt"))
-    _, rpc = module._spawn_sam3_server(args, tmp_path)
-    try:
-        command = factory.call_args.kwargs["cmd"]
-        assert ("--cuda-device" in command) == (device is not None)
-        if device is not None:
-            assert command[command.index("--cuda-device") + 1] == str(device)
-    finally:
-        rpc.close()
+    args.inference_context.named_segmenter.assert_called_once_with("sam3")
+    assert not daemons
+    if configured:
+        segmenter.wait_for_ready.assert_called_once()
+        assert runtime["sam3_client"].segmenter is segmenter
+    else:
+        assert runtime["sam3_client"] is None
 
 
 @pytest.mark.parametrize(

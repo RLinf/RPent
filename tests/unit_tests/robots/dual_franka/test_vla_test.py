@@ -172,9 +172,14 @@ def test_console_reset_uses_operator_confirmation_on_same_env(
 def test_dual_client_uses_live_state_instead_of_cached_reset():
     from robots.dual_franka.env_client import DualFrankaEnvClient
 
-    client = object.__new__(DualFrankaEnvClient)
-    client._last_states = np.zeros(20)
-    client._client = SimpleNamespace(call=lambda *a, **k: {"states": np.ones(20)})
+    responses = {
+        "env.get_env_meta": {},
+        "env.reset": {"states": np.zeros(20)},
+        "env.get_observation": {"states": np.ones(20)},
+    }
+    client = DualFrankaEnvClient(
+        SimpleNamespace(call=lambda method, **_: responses[method])
+    )
     np.testing.assert_array_equal(client.get_observation()["states"], np.ones(20))
 
 

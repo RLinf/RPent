@@ -12,6 +12,8 @@ Choose a platform for installation and usage instructions.
      - Contents
    * - :doc:`franka`
      - Single-arm Franka deployment and operation.
+   * - :doc:`franka_lento`
+     - Deploy Lento with the native FR3 backend across two hosts.
    * - :doc:`dual_franka`
      - Dual-arm Franka installation, calibration, and operation.
    * - :doc:`yam`
