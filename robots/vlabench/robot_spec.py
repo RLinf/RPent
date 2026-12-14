@@ -59,6 +59,8 @@ if TYPE_CHECKING:
     from rpent.utils.rpc import RpcClient
 
 LAUNCHED_SERVER_TIMEOUT_S, EXTERNAL_SERVER_TIMEOUT_S = 900.0, 300.0
+# (planner, policy_mode): Python cells, or direct tool calls to the same primitives.
+_SUPPORTED_MODES = frozenset((("stateless", "code"), ("api", "tools")))
 _GRADEABLE = frozenset(
     (
         "finish_requested",
@@ -91,11 +93,11 @@ def add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
 
 
 def _validate_policy_and_roles(args: argparse.Namespace) -> None:
-    if getattr(args, "policy_mode", "tools") != "code":
-        raise ValueError("--code-api lento requires --policy-mode code")
-    if getattr(args, "explore", False) or getattr(args, "planner", None) != "stateless":
+    mode = (getattr(args, "planner", None), getattr(args, "policy_mode", "tools"))
+    if getattr(args, "explore", False) or mode not in _SUPPORTED_MODES:
         raise ValueError(
-            "--code-api lento supports evaluation with --planner stateless"
+            "VLABench supports evaluation with --planner stateless --policy-mode "
+            f"code or --planner api --policy-mode tools, got {mode}"
         )
     cfg = inference_config_from_args(args)
     exp_g = bool(cfg.grounder and cfg.grounder.url)
