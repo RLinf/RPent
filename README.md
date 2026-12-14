@@ -102,7 +102,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
     <tr>
       <td>
         <ul style="margin-left: 0; padding-left: 16px;">
-          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/resources/lento.html">Lento 1.0</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/resources/lento.html">Lento 1.0</a> (<code>dev/rpent-lento</code>) ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-api">API Planner</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-claude-code">Claude Code</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-codex">Codex</a> ✅</li>
