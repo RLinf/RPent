@@ -380,7 +380,7 @@ def build_panels(rates: dict[tuple[str, str], float]) -> list[dict]:
                     "role": "frontier",
                 },
                 {
-                    "label": "DS-V4.1",
+                    "label": "DS-V4.1-1017",
                     "val": get("robocasa", "deepseek-v4-1-flash-api-xhigh"),
                     "role": "open",
                 },
@@ -403,7 +403,7 @@ def build_panels(rates: dict[tuple[str, str], float]) -> list[dict]:
                     "role": "open",
                 },
                 {
-                    "label": "DS-V4.1",
+                    "label": "DS-V4.1-1017",
                     "val": get("robotwin", "deepseek-v4-1-flash-api-xhigh"),
                     "role": "open",
                 },

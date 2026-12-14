@@ -48,7 +48,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 - [2026/12] 🎉 发布我们的首个开源 System 2 具身大脑 **Lento 1.0**，基于 RPent 构建，结合极简完备智能体-机器人接口（Min ARI）与 [RUAInfer](https://github.com/RLinf/RUAInfer) 推理引擎。仅用纯仿真轨迹微调，Lento 1.0 将 Base Qwen 在 8 个仿真基准（10 个分集、3 组随机种子）上的平均得分从 **7.04%** 提升至 **52.44%**（AIME 2026 保持 **93.96%**），并零样本迁移至 Franka、ARX X5 与 YAM 真机（单臂 Franka 四类套件平均成功率 **82.5%**、33/40，稳态端到端单步延迟 **0.89 s**，较 GPT-6 Astra 提速 **12.5×**）。资源：[Lento 1.0 文档](https://rpent.readthedocs.io/zh-cn/latest/rst_source/resources/lento.html) · [项目主页](https://lento-1.github.io/) · [模型权重](https://huggingface.co/RLinf/Lento-1.0) · [`dev/rpent-lento`](https://github.com/RLinf/RPent/tree/dev/rpent-lento)。
 - [2026/12] 🔥 数据飞轮新增 VLM 训练样本导出（`rpent-flywheel --vlm`）。用导出轨迹微调 Qwen3.8-27B 后，RoboTwin 50 个任务-种子组合的成功率从 **16%**（8/50）提升至 **30%**（15/50），未见组合从 **7.5%**（3/40）提升至 **17.5%**（7/40）。文档：[数据飞轮指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/flywheel.html)。
-- [2026/12] 🔥 新增沙箱化 Python Code as Policy 执行（`--policy-mode code`）与无动作模型直控模式（`--no-am`），规划器可在单轮内根据实时工具返回动态分支与循环；搭配 DeepSeek V4.1 Flash 的 API 规划器在 LIBERO-PRO 上达到 **83.50%（668/800）** 成功率。文档：[命令行参考](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/cli.html)。
+- [2026/12] 🔥 新增沙箱化 Python Code as Policy 执行（`--policy-mode code`）与无动作模型直控模式（`--no-am`），规划器可在单轮内根据实时工具返回动态分支与循环；搭配 DeepSeek V4.1 Flash (1017) 的 API 规划器在 LIBERO-PRO 上达到 **83.50%（668/800）** 成功率。文档：[命令行参考](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/cli.html)。
 - [2026/12] 🔥 统一 RoboTwin 2.0、LIBERO / LIBERO-PRO 与 RoboCasa365 的共享规划器提示词工作流，在保持任务成功率稳定的前提下，将提示词总长度压缩 **82.5%**，成功回合平均耗时降低 **18.5%**。文档：[机器人提示词开发指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_robot.html#add-robot-prompts)。
 - [2026/12] 🔥 [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)新增 RoboDojo 双臂仿真成绩：Codex 搭配 GPT-6.2 Astra 在 46 个 ARX-X5 任务变体上取得 **74.44%** 总体成功率（1,236/1,700 回合）。文档：[RoboDojo 复现指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html#robodojo-experiment-reproduction)。
 - [2026/11] 🎉 新增按组件隔离的环境安装与诊断工具 `./rpent-install.sh`（`rpent-install`），替代原有的 `pyproject.toml` extras。文档：[安装与迁移指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
@@ -58,7 +58,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 - [2026/12] 🔥 API 规划器（`--planner api`）新增分级上下文压缩：上下文占用达到窗口上限 80% 时，先截断过长消息、去除重复文件读取并清理早期工具输出，仍超限时再总结前文。文档：[API 规划器](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-api)。
 - [2026/11] 🔥 RPent 支持 MetaWorld 任务，提供 RGB-D 观测和笛卡尔运动工具，无需 VLA 模型权重。文档：[MetaWorld](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/metaworld.html)。
-- [2026/11] 🔥 优化 API 规划器提示词对齐；搭配 DeepSeek V4.1 Flash 在 RoboTwin C2R 上取得 **65.6%（164/250）** 成功率。见[排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)。
+- [2026/11] 🔥 优化 API 规划器提示词对齐；搭配 DeepSeek V4.1 Flash (1017) 在 RoboTwin C2R 上取得 **65.6%（164/250）** 成功率。见[排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)。
 - [2026/11] 🔥 RPent 支持通过 Harbor 运行 Embodied First Exam（EFE）任务，可使用 Skills 或任务原生动作。文档：[EFE](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/efe.html)。
 - [2026/11] 🔥 新增[具身 RGB-D 工具包](https://rpent.readthedocs.io/zh-cn/latest/rst_source/toolkits/rgbd.html)，可从相机观测中读取三维坐标、分割物体并测量指定部位尺寸。
 - [2026/11] 🔥 RPent 支持通过 `--mcp-config` 接入外部 Streamable HTTP MCP 服务，在所有在线规划器中调用第三方工具。文档：[外部 MCP 工具](https://rpent.readthedocs.io/zh-cn/latest/rst_source/toolkits/mcp.html)。

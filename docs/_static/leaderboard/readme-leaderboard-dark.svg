@@ -93,7 +93,7 @@
     <rect x="1085.0" y="267.6" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
     <use href="#rpent-star-bar" x="1088.0" y="270.6"/>
     <text x="1102.0" y="246.6" text-anchor="middle" class="val">41.8</text>
-    <text x="1102.0" y="393.0" text-anchor="middle" class="bar-label">DS-V4.1</text>
+    <text x="1102.0" y="393.0" text-anchor="middle" class="bar-label">DS-V4.1-1017</text>
     <path d="M 1148.00 375.00 V 216.00 A 5.00 5.00 0 0 1 1153.00 211.00 H 1207.00 A 5.00 5.00 0 0 1 1212.00 216.00 V 375.00 Z" fill="#4F5B6E"/>
     <text x="1180.0" y="202.0" text-anchor="middle" class="val-base">57.4</text>
     <text x="1180.0" y="393.0" text-anchor="middle" class="bar-label">Xiaomi-R1</text>
@@ -117,7 +117,7 @@
     <rect x="165.0" y="558.8" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
     <use href="#rpent-star-bar" x="168.0" y="561.8"/>
     <text x="182.0" y="537.8" text-anchor="middle" class="val">65.6</text>
-    <text x="182.0" y="733.0" text-anchor="middle" class="bar-label">DS-V4.1</text>
+    <text x="182.0" y="733.0" text-anchor="middle" class="bar-label">DS-V4.1-1017</text>
     <path d="M 228.00 715.00 V 560.00 A 5.00 5.00 0 0 1 233.00 555.00 H 287.00 A 5.00 5.00 0 0 1 292.00 560.00 V 715.00 Z" fill="url(#grad-frontier)"/>
     <rect x="243.0" y="567.0" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
     <use href="#rpent-star-bar" x="246.0" y="570.0"/>

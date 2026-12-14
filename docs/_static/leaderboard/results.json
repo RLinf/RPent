@@ -57,7 +57,15 @@
       "id": "deepseek-v4-1-flash-api-xhigh",
       "kind": "rpent",
       "backend": "API",
-      "model": "DeepSeek V4.1 Flash",
+      "model": "DeepSeek V4.1 Flash (1017)",
+      "reasoning": true,
+      "effort": "xhigh"
+    },
+    {
+      "id": "deepseek-v4-1-flash-1017-xhigh",
+      "kind": "rpent",
+      "backend": "Codex",
+      "model": "DeepSeek V4.1 Flash (1017)",
       "reasoning": true,
       "effort": "xhigh"
     },
@@ -289,9 +297,9 @@
     {
       "id": "rpent-pyrua-mode",
       "kind": "rpent",
-      "display_name": "RPent / DeepSeek V4.1 Flash",
+      "display_name": "RPent / DeepSeek V4.1 Flash (1017)",
       "backend": "API",
-      "model": "DeepSeek V4.1 Flash",
+      "model": "DeepSeek V4.1 Flash (1017)",
       "reasoning": true,
       "effort": "high",
       "description": {
@@ -531,8 +539,8 @@
           "id": "robocasa-deepseek-gpt55-memory",
           "configuration_ids": ["deepseek-v4-1-flash-api-xhigh"],
           "text": {
-            "en": "DeepSeek V4.1 Flash evaluated with memory explored by GPT-5.5.",
-            "zh": "DeepSeek V4.1 Flash 使用 GPT-5.5 探索的 memory 评测。"
+            "en": "DeepSeek V4.1 Flash (1017) evaluated with memory explored by GPT-5.5.",
+            "zh": "DeepSeek V4.1 Flash (1017) 使用 GPT-5.5 探索的 memory 评测。"
           }
         }
       ]
@@ -804,7 +812,7 @@
     {"id": "long-swap--deepseek-v4-1-flash-xhigh-deepseek-memory", "view_id": "long-swap", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "rate": "74.00", "successes": 74, "episodes": 100, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "protocol_id": "rpent-pro-deepseek-seed0-memory"},
     {"id": "robotwin--qwen4-35b-a3b-fp8-api-low", "view_id": "robotwin", "configuration_id": "qwen4-35b-a3b-fp8-api-low", "rate": "62.40", "successes": 156, "episodes": 250, "source_ids": ["qwen4-robotwin-c2r-250-20261208"], "protocol_id": "rpent-robotwin-api-qwen4-c2r", "task_failures": 94, "episode_timeouts": 0},
     {"id": "robotwin--deepseek-v4-1-flash-api-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "rate": "65.60", "successes": 164, "episodes": 250, "source_ids": ["deepseek-robotwin-c2r-250-20261116"], "protocol_id": "rpent-robotwin-api-deepseek-c2r", "task_failures": 86, "episode_timeouts": 0},
-    {"id": "robotwin--deepseek-v4-1-flash-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "rate": "63.60", "successes": 159, "episodes": 250, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"], "protocol_id": "rpent-robotwin-codex-deepseek-c2r", "task_failures": 91, "episode_timeouts": 0},
+    {"id": "robotwin--deepseek-v4-1-flash-xhigh", "view_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-1017-xhigh", "rate": "63.60", "successes": 159, "episodes": 250, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"], "protocol_id": "rpent-robotwin-codex-deepseek-c2r", "task_failures": 91, "episode_timeouts": 0},
     {"id": "libero-pro--rpent-pyrua-mode", "view_id": "libero-pro", "configuration_id": "rpent-pyrua-mode", "rate": "83.50", "successes": 668, "episodes": 800, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
     {"id": "spatial-task--rpent-pyrua-mode", "view_id": "spatial-task", "configuration_id": "rpent-pyrua-mode", "rate": "96.00", "successes": 96, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
     {"id": "spatial-swap--rpent-pyrua-mode", "view_id": "spatial-swap", "configuration_id": "rpent-pyrua-mode", "rate": "88.00", "successes": 88, "episodes": 100, "source_ids": ["deepseek-pyrua-800-local"], "protocol_id": "rpent-pro-code-policy"},
@@ -847,7 +855,7 @@
       {"id": "libero-pro--deepseek-v4-1-flash-xhigh-deepseek-memory", "benchmark_id": "libero-pro", "configuration_id": "deepseek-v4-1-flash-xhigh-deepseek-memory", "mean_elapsed_seconds": 632.65, "source_ids": ["deepseek-libero-pro-seed0-memory-20261022"], "mean_total_tokens": 4309012.18},
       {"id": "robotwin--qwen4-35b-a3b-fp8-api-low", "benchmark_id": "robotwin", "configuration_id": "qwen4-35b-a3b-fp8-api-low", "mean_elapsed_seconds": 2174.11, "total_output_tokens": 9422272, "source_ids": ["qwen4-robotwin-c2r-250-20261208"]},
       {"id": "robotwin--deepseek-v4-1-flash-api-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "mean_elapsed_seconds": 591.48, "total_output_tokens": 12535527, "source_ids": ["deepseek-robotwin-c2r-250-20261116"]},
-      {"id": "robotwin--deepseek-v4-1-flash-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-xhigh", "mean_elapsed_seconds": 763.53, "total_output_tokens": 15179818, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"]},
+      {"id": "robotwin--deepseek-v4-1-flash-xhigh", "benchmark_id": "robotwin", "configuration_id": "deepseek-v4-1-flash-1017-xhigh", "mean_elapsed_seconds": 763.53, "total_output_tokens": 15179818, "source_ids": ["deepseek-codex-robotwin-c2r-250-20261117"]},
       {"id": "libero-pro--rpent-pyrua-mode", "benchmark_id": "libero-pro", "configuration_id": "rpent-pyrua-mode", "mean_elapsed_seconds": 790.75, "source_ids": ["deepseek-pyrua-800-local"], "mean_total_tokens": 1804839.68},
       {"id": "robotwin--mimo-v2-6-pro-api-high", "benchmark_id": "robotwin", "configuration_id": "mimo-v2-6-pro-api-high", "mean_elapsed_seconds": 1910.14, "total_output_tokens": 22405128, "source_ids": ["mimo-robotwin-c2r-250-20261129"]},
       {"id": "robocasa--deepseek-v4-1-flash-api-xhigh", "benchmark_id": "robocasa", "configuration_id": "deepseek-v4-1-flash-api-xhigh", "mean_elapsed_seconds": 913.58, "total_output_tokens": 19930615, "source_ids": ["deepseek-robocasa-target50-340-20261129"]},
