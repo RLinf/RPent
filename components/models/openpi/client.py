@@ -212,10 +212,27 @@ def _encode_obs_yam(env_obs: dict) -> dict:
     }
 
 
+def _encode_obs_behavior(obs: dict) -> dict:
+    """Forward one RLinf observation with its camera, state and instruction axes."""
+    states = np.asarray(obs["states"])
+    if states.shape != (1, 61) or not np.isfinite(states).all():
+        raise ValueError("Expected one BEHAVIOR observation with 61 state values.")
+    encoded = {
+        key: obs[key]
+        for key in ("main_images", "wrist_images", "states", "task_descriptions")
+    }
+    if any(len(field) != len(states) for field in encoded.values()):
+        raise ValueError(
+            "BEHAVIOR cameras, states and instructions must have matching row counts."
+        )
+    return encoded
+
+
 # NOTE: an embodiment registered here must also exist in the server's
 # ``PI05_EMBODIMENTS`` (and ``PI05_ROBOT_PLATFORMS`` if it sets ROBOT_PLATFORM);
 # the two registries are kept in sync manually.
 _ENCODE_OBS: dict[str, Any] = {
+    "behavior": _encode_obs_behavior,
     "libero": _encode_obs_libero,
     "robolab": _encode_obs_robolab,
     "robodojo": _encode_obs_robodojo,

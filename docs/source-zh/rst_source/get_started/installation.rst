@@ -42,7 +42,7 @@ PyPI 镜像与 CUDA PyTorch 后端
 常用环境
 --------
 
-安装 ``robot-*`` 组件时，会自动将规划器依赖、工具、仿真环境和所需模型服务装入同一个虚拟环境。各平台的系统前置依赖和资源下载见对应指南。
+安装 ``robot-*`` 组件可以为对应平台准备 RPent 环境。额外的系统依赖、独立运行环境和资源下载步骤见各平台指南。
 
 .. list-table::
    :header-rows: 1
@@ -72,6 +72,9 @@ PyPI 镜像与 CUDA PyTorch 后端
    * - RoboDojo
      - ``./rpent-install.sh install robot-robodojo --venv .venv-robodojo``
      - 3.11 · :doc:`../simulators/robodojo`
+   * - BEHAVIOR-1K
+     - ``./rpent-install.sh install robot-behavior --venv .venv-behavior``
+     - 3.11 · :doc:`../simulators/behavior`
    * - EFE（宿主机调试）
      - ``./rpent-install.sh install robot-efe --venv .venv-efe``
      - 3.12 · :doc:`../simulators/efe`\ （Harbor Trial 使用 ``$EFE_ROOT/.venv``）

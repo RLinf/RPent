@@ -66,6 +66,10 @@ def test_suite_case(
     if resolved["missing"]:
         pytest.skip("; ".join(resolved["missing"]))
 
+    for name, content in (case.get("files") or {}).items():
+        case_output.mkdir(parents=True, exist_ok=True)
+        (case_output / name).write_text(content, encoding="utf-8")
+
     sidecar = resolved["sidecar"]
     sidecar_ctx = (
         run_sidecar(sidecar, output_dir=case_output)
