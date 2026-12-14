@@ -409,11 +409,18 @@ def _init_runtime(
         runtime_kwargs["model"] = None
 
     if getattr(args, "planner", None) == "stateless" and "env" in selected:
-        inference = getattr(args, "inference_context", None)
+        molmo_endpoint = getattr(args, "molmo_endpoint", None)
+        stateless_grounder = None
+        if molmo_endpoint:
+            from components.models.molmo.client import MolmoClient
+
+            stateless_grounder = MolmoClient(
+                make_rpc_client(molmo_endpoint), point_mode="surface"
+            )
         runtime_kwargs["reference_image"] = getattr(
             args, "franka_reference_image", None
         )
-        runtime_kwargs["stateless_grounder"] = inference.grounder if inference else None
+        runtime_kwargs["stateless_grounder"] = stateless_grounder
     if getattr(args, "_flash_options", None) is not None:
         runtime_kwargs["flash_options"] = args._flash_options
     return list(owned_daemons.values()), runtime_kwargs

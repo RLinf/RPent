@@ -2522,3 +2522,22 @@ def test_api_backend_timeout_setting_captured_and_capped(
     assert planner_rows[1]["request"]["data"]["model_settings"][
         "timeout"
     ] == pytest.approx(1795.0)
+
+
+def test_api_backend_accepts_standard_openai_config_and_requires_model(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="requires model"):
+        ApiStatelessBackend()
+
+    backend = ApiStatelessBackend(
+        model="Qwen3.5-27B",
+        base_url="http://127.0.0.1:8000/v1",
+        api_key="test-openai-key",
+        output_dir=tmp_path,
+    )
+    try:
+        assert backend.model_name == "Qwen3.5-27B"
+        assert not hasattr(backend, "set_session_id")
+    finally:
+        backend.close()

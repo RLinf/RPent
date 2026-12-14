@@ -28,7 +28,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from rpent.cli.inference import snapshot_args
 from rpent.cli.main import (
     _handoff_message,
     _serialize_messages,
@@ -389,7 +388,7 @@ def _run_dashboard_task(
                             toolkit.state,
                             instruction=session_message,
                             config=task_config_snapshot(
-                                snapshot_args(task_args), run_config
+                                dict(vars(task_args)), run_config
                             ),
                         )
                     layout_resolver = getattr(

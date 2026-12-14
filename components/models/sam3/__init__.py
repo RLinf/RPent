@@ -12,4 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""SAM 3.0 segmentation capability: role-based RPC client."""
+"""SAM 3.0 segmentation capability: RPC client and model-owning server."""

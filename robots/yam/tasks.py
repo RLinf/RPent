@@ -10,9 +10,11 @@ import json
 import os
 import re
 import struct
+import urllib.parse
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import partial
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -21,7 +23,6 @@ if TYPE_CHECKING:
 
     from robots.yam.primitives import YamPrimitives
     from robots.yam.toolkit import YamToolkit
-    from rpent.inference import InferenceContext, RoleEndpointConfig
     from rpent.tools import ToolResult
 
 SORT_BLOCKS = 3
@@ -167,9 +168,55 @@ class YamTask:
         return {"demo_result": result["demo_result"]} if "demo_result" in result else {}
 
 
+def _is_loopback_url(url: str) -> bool:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme in {"unix", "http+unix"}:
+        return True
+    return (parsed.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+
+
+@dataclass(frozen=True)
+class ObserverEndpointConfig:
+    """OpenAI-compatible observer endpoint for final YAM block-sorting inspection."""
+
+    url: str
+    model_id: str
+    api_key: str | None = None
+    timeout_s: float = 60.0
+
+
+def _resolve_observer(observer: Any) -> ObserverEndpointConfig:
+    if isinstance(observer, ObserverEndpointConfig):
+        url, model_id = observer.url, observer.model_id
+        api_key, timeout_s = observer.api_key, observer.timeout_s
+    elif isinstance(observer, Mapping):
+        url = observer.get("url") or observer.get("base_url")
+        model_id = observer.get("model_id") or observer.get("model")
+        api_key = observer.get("api_key")
+        timeout_s = observer.get("timeout_s") or 60.0
+    elif observer is not None:
+        url = getattr(observer, "url", None) or getattr(observer, "base_url", None)
+        model_id = getattr(observer, "model_id", None) or getattr(
+            observer, "model", None
+        )
+        api_key = getattr(observer, "api_key", None)
+        timeout_s = getattr(observer, "timeout_s", None) or 60.0
+    else:
+        url = model_id = api_key = None
+        timeout_s = 60.0
+    if not url or not model_id:
+        raise ValueError("configure an observer URL and model ID for final inspection")
+    return ObserverEndpointConfig(
+        url=str(url),
+        model_id=str(model_id),
+        api_key=str(api_key) if api_key else None,
+        timeout_s=float(timeout_s),
+    )
+
+
 @dataclass
 class SortBlocksTask(YamTask):
-    inference: InferenceContext | None
+    observer: Any | None = None
     _pick_release_cycles: int = field(init=False, default=0)
     _awaiting_release: bool = field(init=False, default=False)
     _inspection_sent: bool = field(init=False, default=False)
@@ -222,19 +269,15 @@ class SortBlocksTask(YamTask):
             raise ValueError(
                 "three completed right-arm close/release cycles are required"
             )
-        observer = self.inference.observer if self.inference else None
-        if not observer or not observer.url or not observer.model_id:
-            raise ValueError(
-                "configure an observer URL and model ID for final inspection"
-            )
-        url = httpx.URL(observer.url.rstrip("/") + "/chat/completions")
+        obs = _resolve_observer(self.observer)
+        url = httpx.URL(obs.url.rstrip("/") + "/chat/completions")
         if url.scheme not in ("http", "https") or not url.host:
             raise ValueError("observer requires an absolute HTTP(S) URL")
         view = self.toolkit.get_env_state(
             command={"action": "verify_sorted_blocks"},
             result={},
             elapsed_s=0.0,
-            evaluate=partial(self._inspect_step, status["episode_id"], observer, url),
+            evaluate=partial(self._inspect_step, status["episode_id"], obs, url),
         )
 
         self.result = view.data["demo_result"]
@@ -245,11 +288,13 @@ class SortBlocksTask(YamTask):
         return view
 
     def _inspect_step(
-        self, episode: str, observer: RoleEndpointConfig, url: httpx.URL, step: int
+        self,
+        episode: str,
+        observer: ObserverEndpointConfig,
+        url: httpx.URL,
+        step: int,
     ) -> dict:
         import httpx
-
-        from rpent.inference.transport import is_same_host_url
 
         if self.episode_id != episode:
             raise ValueError("episode changed during final observation")
@@ -266,7 +311,7 @@ class SortBlocksTask(YamTask):
         ]
         message = {"role": "user", "content": content}
         with httpx.Client(
-            timeout=observer.timeout_s or 60, trust_env=not is_same_host_url(str(url))
+            timeout=observer.timeout_s or 60, trust_env=not _is_loopback_url(str(url))
         ) as client:
             request = client.build_request(
                 "POST",
@@ -347,13 +392,13 @@ class LentoTask(YamTask):
 def bind_task(
     task_id: int,
     toolkit: YamToolkit,
-    inference: InferenceContext | None,
+    observer: Any | None,
     operator_config_path: Path | str | None,
 ) -> YamTask:
     from rpent.tools import tool
 
     if task_id == SORT_BLOCKS:
-        task = SortBlocksTask(toolkit, inference)
+        task = SortBlocksTask(toolkit, observer)
         toolkit.add_tool(
             tool(
                 task.verify_sorted_blocks, capture_after=False, uncertain_on_error=False

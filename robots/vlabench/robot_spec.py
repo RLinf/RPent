@@ -30,10 +30,8 @@ from components.sim.vlabench.contracts import (
     VLABENCH_ROBOT,
 )
 from components.tools.lento.runtime import (
-    connect_grounder,
-    connect_role_client,
+    connect_rpc_endpoint,
     evaluate_stop_eligibility,
-    inference_config_from_args,
 )
 from robots.vlabench.env_client import VLABenchEnvClient
 from robots.vlabench.lento.prompts import (
@@ -86,7 +84,17 @@ def add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     add("--env-cuda-device", default=None, help="CUDA_VISIBLE_DEVICES for env server.")
     add("--code-api", choices=["lento"], default="lento")
     add("--pointing-mode", choices=["molmo", "none"], default="molmo")
+    add(
+        "--molmo-endpoint",
+        default=None,
+        help="Existing Molmo RPC endpoint ([protocol://]host:port).",
+    )
     add("--map", action=argparse.BooleanOptionalAction, default=True)
+    add(
+        "--fast-perception-endpoint",
+        default=None,
+        help="Existing FastPerception RPC endpoint ([protocol://]host:port).",
+    )
     add_cuda_device_arg(parser, device_type=str)
 
 
@@ -97,22 +105,16 @@ def _validate_policy_and_roles(args: argparse.Namespace) -> None:
         raise ValueError(
             "--code-api lento supports evaluation with --planner stateless"
         )
-    cfg = inference_config_from_args(args)
-    exp_g = bool(cfg.grounder and cfg.grounder.url)
-    exp_p = bool(
-        "perceive" in cfg.named_endpoints and cfg.named_endpoints["perceive"].url
-    )
-    if args.pointing_mode == "molmo" and not (cfg.ruainfer_url or exp_g):
-        raise ValueError(
-            "--pointing-mode molmo requires --ruainfer-url or --grounder-url"
-        )
-    if args.pointing_mode == "none" and exp_g:
-        raise ValueError("--grounder-url requires --pointing-mode molmo")
-    if not args.map and exp_p:
-        raise ValueError("--segmenter-perceive-url cannot be combined with --no-map")
-    has_seg = bool(cfg.ruainfer_url or (cfg.segmenter and cfg.segmenter.url) or exp_p)
-    if args.map and not has_seg:
-        raise ValueError("--map requires --ruainfer-url, --segmenter-url, or --no-map")
+    molmo_ep = getattr(args, "molmo_endpoint", None)
+    fp_ep = getattr(args, "fast_perception_endpoint", None)
+    if args.pointing_mode == "molmo" and not molmo_ep:
+        raise ValueError("--pointing-mode molmo requires --molmo-endpoint")
+    if args.pointing_mode == "none" and molmo_ep:
+        raise ValueError("--molmo-endpoint requires --pointing-mode molmo")
+    if not args.map and fp_ep:
+        raise ValueError("--fast-perception-endpoint cannot be combined with --no-map")
+    if args.map and not fp_ep:
+        raise ValueError("--map requires --fast-perception-endpoint or --no-map")
 
 
 def validate_args(args: argparse.Namespace) -> None:
@@ -284,18 +286,23 @@ def init_runtime(
 
     specs = _runtime_component_specs(args)
     selected = {c["name"] for c in select_runtime_components(args, specs, components)}
-    roles, grounder, seg = selected & {"molmo", "semantic_map"}, None, None
-    if roles:
-        ctx = getattr(args, "inference_context", None)
-        if ctx is None:
-            raise ValueError("inference_context not configured; pass --ruainfer-url")
-        if "molmo" in roles and (grounder := ctx.grounder) is None:
-            raise ValueError("grounder endpoint not configured; pass --grounder-url")
-        if "semantic_map" in roles and (seg := ctx.named_segmenter("perceive")) is None:
-            raise ValueError("segmenter endpoint not configured; pass --segmenter-url")
+    molmo_ep = getattr(args, "molmo_endpoint", None) if "molmo" in selected else None
+    fp_ep = (
+        getattr(args, "fast_perception_endpoint", None)
+        if "semantic_map" in selected
+        else None
+    )
+    if "molmo" in selected and not molmo_ep:
+        raise ValueError("molmo endpoint not configured; pass --molmo-endpoint")
+    if "semantic_map" in selected and not fp_ep:
+        raise ValueError(
+            "fast perception endpoint not configured; pass --fast-perception-endpoint"
+        )
     owned: dict[str, ProcessDaemon] = {}
     kw: dict[str, Any] = {}
     ev = dashboard_events
+    molmo_rpc: RpcClient | None = None
+    fp_rpc: RpcClient | None = None
     try:
         if "env" in selected:
             d, rpc = try_spawn_server(
@@ -315,19 +322,17 @@ def init_runtime(
                 return {"env": VLABenchEnvClient(rpc, **ec_kw)}
 
             kw.update(try_wait_server(owned, ev, "env", rpc, d, t, post_fn=_mk_env))
-        if grounder is not None:
-            connect_grounder(ev, grounder)
-            kw["molmo_client"] = MolmoClient(grounder, point_mode="surface")
-        if seg is not None:
-            connect_role_client(
-                ev,
-                "semantic_map",
-                seg,
-                expected_role="segmenter",
-                required_capability="perceive",
-            )
-            kw["semantic_map_frontend"] = FastPerceptionClient(seg)
+        if molmo_ep is not None:
+            molmo_rpc = connect_rpc_endpoint(ev, "molmo", str(molmo_ep))
+            kw["molmo_client"] = MolmoClient(molmo_rpc, point_mode="surface")
+        if fp_ep is not None:
+            fp_rpc = connect_rpc_endpoint(ev, "semantic_map", str(fp_ep))
+            kw["semantic_map_frontend"] = FastPerceptionClient(fp_rpc)
     except BaseException:
+        for rpc_client in (fp_rpc, molmo_rpc):
+            if rpc_client is not None:
+                with suppress(Exception):
+                    rpc_client.close()
         if "env" in kw:
             with suppress(Exception):
                 kw["env"].close()

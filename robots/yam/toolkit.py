@@ -29,7 +29,8 @@ from rpent.tools import Toolkit, ToolResult, tool
 from rpent.utils.logging import get_logger, get_output_dir
 
 if TYPE_CHECKING:
-    from rpent.inference import InferenceContext
+    from components.models.molmo.client import MolmoClient
+    from components.models.sam3.client import Sam3Client
     from rpent.memory.manager import MemoryManager
 
 
@@ -76,19 +77,28 @@ class YamToolkit(Toolkit):
         run_output_dir: Path | str | None = None,
         operator_config_path: Path | str | None = None,
         dashboard_language: str = "en",
-        inference_context: InferenceContext | None = None,
+        sam3_client: Sam3Client | None = None,
+        molmo_client: MolmoClient | None = None,
+        observer: Any | None = None,
     ) -> None:
         if mode not in {"evaluation", "exploration"}:
             raise ValueError(f"unsupported YAM toolkit mode: {mode!r}")
         self._state_output_dir = Path(state_output_dir or get_output_dir())
         state = EnvState(self._state_output_dir)
+        rt = dict(runtime_kwargs)
+        self._sam3_client = (
+            sam3_client if sam3_client is not None else rt.pop("sam3_client", None)
+        )
+        self._molmo_client = (
+            molmo_client if molmo_client is not None else rt.pop("molmo_client", None)
+        )
+        self._observer = observer if observer is not None else rt.pop("observer", None)
         super().__init__(
             dashboard_events=dashboard_events,
             state=state,
             memory=memory,
-            action_model_available=runtime_kwargs.get("model") is not None,
+            action_model_available=rt.get("model") is not None,
         )
-        self._inference = inference_context
         self._mode = mode
         self._dashboard_language = dashboard_language
         self._attempt = 1
@@ -106,13 +116,13 @@ class YamToolkit(Toolkit):
             operator_supervised=tracking_hold_operator_supervised(
                 mode, operator_config_path
             ),
-            **runtime_kwargs,
+            **rt,
         )
         self._register_yam_tools()
         self._task = bind_task(
             self._primitives.env.server_meta["task_id"],
             self,
-            inference_context,
+            self._observer,
             operator_config_path,
         )
         self.get_env_state(
@@ -131,13 +141,12 @@ class YamToolkit(Toolkit):
 
     def _register_yam_tools(self) -> None:
         self.add_tool(self.status)
-        segmenter = self._inference.named_segmenter("sam3") if self._inference else None
-        if segmenter is not None:
+        if self._sam3_client is not None:
             handler = partial(
                 tools.segment,
                 state=self._state,
-                context=self._inference,
-                segmenter=segmenter,
+                sam3_client=self._sam3_client,
+                molmo_client=self._molmo_client,
             )
             self.add_tool(tools.segment.with_handler(handler))
         for definition in (

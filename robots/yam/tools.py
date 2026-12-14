@@ -23,7 +23,8 @@ from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 
 if TYPE_CHECKING:
-    from rpent.inference import InferenceContext, Segmenter
+    from components.models.molmo.client import MolmoClient
+    from components.models.sam3.client import Sam3Client
 
 
 def _tool_error(code: str, message: str, **details: Any) -> dict[str, Any]:
@@ -388,7 +389,7 @@ def view_env_state(
     return ToolResult(data=result, images=images)
 
 
-@tool(readonly=True, exclude=("state", "context", "segmenter"))
+@tool(readonly=True, exclude=("state", "sam3_client", "molmo_client"))
 def segment(
     step: int,
     prompt: str | None = None,
@@ -398,8 +399,8 @@ def segment(
         Literal["left", "right"], Field(json_schema_extra={"default": "right"})
     ] = "right",
     state: EnvState,
-    context: InferenceContext,
-    segmenter: Segmenter,
+    sam3_client: Sam3Client,
+    molmo_client: MolmoClient | None = None,
 ) -> ToolResult:
     """Segment a recorded wrist image by text or [row, col]. Defaults to the right wrist.
     Return the mask and overlay artifacts, inclusive xyxy bounds and median valid xyz in left_base (metres)."""
@@ -430,14 +431,14 @@ def segment(
         "image_size_wh": [width, height],
     }
     if prompt:
-        if context.grounder is None:
+        if molmo_client is None:
             return ToolResult(
                 data=_tool_error(
-                    "grounder_not_configured",
-                    "text segmentation requires a grounder endpoint",
+                    "molmo_not_configured",
+                    "text segmentation requires a Molmo endpoint",
                 )
             )
-        answer = context.grounder.ground(png, prompt)
+        answer = molmo_client.ground(png, prompt)
         if not answer.found or answer.point_xy is None:
             return ToolResult(data={**data, "reason": "target not located"})
         if (
@@ -466,9 +467,9 @@ def segment(
                 image_size_wh=[width, height],
             )
         )
-    region = segmenter.segment(png, point_xy=(col, row))
+    region = sam3_client.segment(png, point=[row, col])
     if not region.found or region.mask is None:
-        return ToolResult(data={**data, "reason": "no mask"})
+        return ToolResult(data={**data, "reason": region.reason or "no mask"})
     mask = np.asarray(region.mask, dtype=bool)
     if mask.shape != (height, width):
         return ToolResult(

@@ -144,21 +144,10 @@ def test_no_am_runtime_starts_only_environment_and_sam3(tmp_path, monkeypatch, b
     parser.add_argument("--memory-dir")
     parser.add_argument("--policy-mode", default="code")
     parser.add_argument("--no-am", action="store_true")
-    parser.add_argument("--segmenter-url", default=None)
     spec = robot_spec.get_robot_spec()
     spec.add_cli_args(parser, False)
     args = parser.parse_args(
-        [
-            "--suite",
-            "libero_object",
-            "--task",
-            "0",
-            "--no-am",
-            "--am-backend",
-            backend,
-            "--segmenter-url",
-            "http://127.0.0.1:8119",
-        ]
+        ["--suite", "libero_object", "--task", "0", "--no-am", "--am-backend", backend]
     )
     config = spec.parse_config(args)
     assert config.task_desc["policy_kind"] is None
@@ -180,14 +169,8 @@ def test_no_am_runtime_starts_only_environment_and_sam3(tmp_path, monkeypatch, b
 
     monkeypatch.setattr(robot_spec, "try_spawn_server", spawn)
     monkeypatch.setattr(robot_spec, "try_wait_server", lambda *a, **kw: {})
-    from rpent.inference.clients import SegmenterClient
-
-    monkeypatch.setattr(
-        SegmenterClient, "wait_for_ready", lambda self, timeout_s=30.0: {"ok": True}
-    )
-    _, runtime = spec.init_runtime(args, tmp_path, NullDashboardEventSink(), None)
-    assert started == ["env"]
-    assert runtime["sam3_client"] is not None
+    spec.init_runtime(args, tmp_path, NullDashboardEventSink(), None)
+    assert started == ["env", "sam3"]
 
 
 def test_toolkit_factory_configures_memory_access_by_mode(
@@ -349,8 +332,6 @@ def test_generic_tools_and_geometry_are_opt_in(
     parser.add_argument("--memory-profile")
     parser.add_argument("--memory-dir")
     parser.add_argument("--output-dir")
-    parser.add_argument("--grounder-url", default=None)
-    parser.add_argument("--segmenter-url", default=None)
     spec = robot_spec.get_robot_spec()
     spec.add_cli_args(parser, False)
     primitives = fake_single_arm_primitives.for_robot(
@@ -371,18 +352,8 @@ def test_generic_tools_and_geometry_are_opt_in(
     for flags, generic, geometry in [
         ([], False, False),
         (["--no-rgbd-tools", "--no-geometry"], False, False),
-        (["--rgbd-tools", "--segmenter-url", "http://localhost:8119"], True, False),
-        (
-            [
-                "--geometry",
-                "--grounder-url",
-                "http://localhost:8118",
-                "--segmenter-url",
-                "http://localhost:8119",
-            ],
-            True,
-            True,
-        ),
+        (["--rgbd-tools"], True, False),
+        (["--geometry", "--molmo-endpoint", "http://localhost:8118"], True, True),
     ]:
         args = parser.parse_args(arguments + flags)
         config = spec.parse_config(args)

@@ -25,7 +25,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -60,10 +60,6 @@ from rpent.stateless.observer_prompts import (
     select_observer_reference_images,
 )
 from rpent.utils.logging import get_logger
-
-if TYPE_CHECKING:
-    from rpent.inference.config import RoleEndpointConfig
-    from rpent.inference.discovery import InferenceContext
 
 logger = get_logger("async_observer")
 
@@ -220,41 +216,6 @@ class AsyncObserverConfig:
         defaults.update(overrides)
         return cls(base_url=base_url, model=model, **defaults)
 
-    @classmethod
-    def from_endpoint(
-        cls,
-        endpoint: RoleEndpointConfig,
-        **overrides: Any,
-    ) -> "AsyncObserverConfig":
-        """Build an observer config from a resolved :class:`RoleEndpointConfig`."""
-        base_url = overrides.pop("base_url", None) or endpoint.url
-        model = overrides.pop("model", None) or endpoint.model_id
-        if not base_url or not str(base_url).strip():
-            raise ValueError("observer endpoint must define a non-empty url")
-        if not model or not str(model).strip():
-            raise ValueError("observer endpoint must define a non-empty model_id")
-        api_key = overrides.pop("api_key", None) or endpoint.api_key or "EMPTY"
-        if endpoint.timeout_s is not None and "timeout_s" not in overrides:
-            overrides["timeout_s"] = endpoint.timeout_s
-        return cls(
-            base_url=str(base_url),
-            model=str(model),
-            api_key=str(api_key),
-            **overrides,
-        )
-
-    @classmethod
-    def from_inference_context(
-        cls,
-        context: InferenceContext,
-        **overrides: Any,
-    ) -> "AsyncObserverConfig":
-        """Build an observer config from ``context.observer``."""
-        endpoint = context.observer
-        if endpoint is None:
-            raise ValueError("InferenceContext does not define an 'observer' endpoint")
-        return cls.from_endpoint(endpoint, **overrides)
-
 
 @dataclass(frozen=True)
 class ActObservationEvent:
@@ -344,20 +305,23 @@ class AsyncEnvironmentObserver:
         self,
         config: AsyncObserverConfig | None = None,
         *,
-        inference_context: InferenceContext | None = None,
+        observer_base_url: str | None = None,
+        observer_model: str | None = None,
+        observer_api_key: str | None = None,
         output_dir: str | Path | None = None,
         infer_fn: Callable[[ActObservationEvent], str] | None = None,
     ) -> None:
         if config is None:
-            if inference_context is None:
+            if not observer_base_url or not observer_model:
                 raise ValueError(
-                    "AsyncEnvironmentObserver requires config or inference_context"
+                    "AsyncEnvironmentObserver requires config or observer_base_url and observer_model"
                 )
-            config = AsyncObserverConfig.from_inference_context(inference_context)
+            config = AsyncObserverConfig(
+                base_url=observer_base_url,
+                model=observer_model,
+                api_key=observer_api_key or "EMPTY",
+            )
         self.config = config
-        self._inference_context = inference_context
-        self._session_id: str | None = None
-        self._obs_seq = 0
         self._trigger_acts = frozenset(config.trigger_acts)
         self._mid_act_skip_tools = frozenset(config.mid_act_skip_tools)
         self._model_name = _strip_model_prefix(config.model)
@@ -438,19 +402,6 @@ class AsyncEnvironmentObserver:
             max_workers=config.max_concurrency,
             thread_name_prefix="async-observer",
         )
-
-    @classmethod
-    def from_inference_context(
-        cls,
-        context: InferenceContext,
-        *,
-        output_dir: str | Path | None = None,
-        infer_fn: Callable[[ActObservationEvent], str] | None = None,
-        **config_overrides: Any,
-    ) -> "AsyncEnvironmentObserver":
-        """Construct an observer bound to ``context.observer`` with all 3 stages enabled."""
-        config = AsyncObserverConfig.from_inference_context(context, **config_overrides)
-        return cls(config, output_dir=output_dir, infer_fn=infer_fn)
 
     def set_output_dir(self, output_dir: str | Path) -> None:
         """Set or update the directory where ``async_observer.jsonl`` is written."""
@@ -1107,45 +1058,6 @@ class AsyncEnvironmentObserver:
                 )
             return self._client
 
-    def set_session_id(self, session_id: str | None) -> None:
-        """Bind current episode/session ID for RUAInfer frame store & stale control."""
-        with self._lock:
-            self._session_id = session_id
-
-    def _register_frame_refs(
-        self, images: Sequence[TurnImage], *, observation_id: str | None = None
-    ) -> None:
-        ctx = self._inference_context
-        if ctx is None or not getattr(ctx, "supports_observation_store", False):
-            return
-        sid = self._session_id or "default"
-        missing: list[tuple[int, TurnImage]] = [
-            (i, img)
-            for i, img in enumerate(images)
-            if not img.meta.get("frame_ref") and img.png_bytes
-        ]
-        if not missing:
-            return
-        frames_payload = [
-            {
-                "camera": str(
-                    img.meta.get("camera") or img.meta.get("camera_id") or f"cam_{idx}"
-                ),
-                "bytes": img.png_bytes,
-                "meta": dict(img.meta),
-            }
-            for idx, img in missing
-        ]
-        res = ctx.put_observation(
-            sid, frames=frames_payload, observation_id=observation_id
-        )
-        if not res or not isinstance(res.get("frames"), list):
-            return
-        for (_, img), entry in zip(missing, res["frames"], strict=False):
-            ref = entry.get("frame_ref")
-            if ref:
-                img.meta["frame_ref"] = str(ref)
-
     def _encode_image_parts(
         self, prefix: str, images: Sequence[TurnImage]
     ) -> list[dict[str, Any]]:
@@ -1161,36 +1073,22 @@ class AsyncEnvironmentObserver:
         self, event: ActObservationEvent
     ) -> list[dict[str, Any]]:
         """Build the multimodal user message for an IN-PROGRESS mid-ACT check."""
-        use_refs = bool(
-            self._inference_context is not None
-            and getattr(self._inference_context, "supports_media_ingress", False)
-        )
-        if use_refs:
-            self._register_frame_refs([*event.reference_images, *event.images])
         return build_mid_act_user_message(
             event,
             max_side=self.config.image_max_side,
             image_format=self.config.image_format,
             jpeg_quality=self.config.jpeg_quality,
-            use_frame_refs=use_refs,
         )
 
     def _build_act_user_message(
         self, event: ActObservationEvent
     ) -> list[dict[str, Any]]:
         """Build the multimodal user message for post-ACT or planning observation."""
-        use_refs = bool(
-            self._inference_context is not None
-            and getattr(self._inference_context, "supports_media_ingress", False)
-        )
-        if use_refs:
-            self._register_frame_refs([*event.reference_images, *event.images])
         return build_act_user_message(
             event,
             max_side=self.config.image_max_side,
             image_format=self.config.image_format,
             jpeg_quality=self.config.jpeg_quality,
-            use_frame_refs=use_refs,
         )
 
     def _call_openai(self, event: ActObservationEvent) -> str:
@@ -1213,17 +1111,6 @@ class AsyncEnvironmentObserver:
         if "qwen" in self._model_name.lower():
             kwargs["extra_body"] = {
                 "chat_template_kwargs": {"enable_thinking": self.config.enable_thinking}
-            }
-        ctx = self._inference_context
-        if ctx is not None and getattr(ctx, "supports_session_control", False):
-            with self._lock:
-                self._obs_seq += 1
-                seq_num = self._obs_seq
-                sid = self._session_id or "default"
-            kwargs["extra_headers"] = {
-                "X-RUAInfer-Session-Id": sid,
-                "X-RUAInfer-Supersede-Group": f"observer_{event.mode}",
-                "X-RUAInfer-Observation-Seq": str(seq_num),
             }
         response = client.chat.completions.create(**kwargs)
         choice = response.choices[0] if response.choices else None
@@ -1280,27 +1167,6 @@ class AsyncEnvironmentObserver:
                 raise ValueError("observer response did not contain valid verdict JSON")
             anomaly, severity, summary, recommended_action = parsed
         except Exception as exc:
-            status_code = getattr(exc, "status_code", None)
-            if status_code == 409 or "stale_dropped" in str(exc):
-                verdict = ObserverVerdict(
-                    request_id=event.request_id,
-                    cell_index=event.cell_index,
-                    act_index=event.act_index,
-                    tool_name=event.tool_name,
-                    observation_id=observation_id,
-                    status="stale",
-                    anomaly=False,
-                    severity="none",
-                    summary="Dropped as stale by RUAInfer session control (409)",
-                    recommended_action="",
-                    raw_response="",
-                    latency_s=round(time.monotonic() - started, 4),
-                )
-                with self._lock:
-                    self._stats["completed"] += 1
-                    self._stats["stale"] += 1
-                self._record_verdict(verdict)
-                return verdict
             logger.warning(
                 "Async observer request %s (%s) failed: %s",
                 event.request_id,
@@ -1659,20 +1525,6 @@ class AsyncEnvironmentObserver:
             if planner_cb is not None:
                 try:
                     if planner_cb(verdict):
-                        if (
-                            self._inference_context is not None
-                            and self._session_id is not None
-                            and getattr(
-                                self._inference_context,
-                                "supports_session_control",
-                                False,
-                            )
-                        ):
-                            self._inference_context.abort_session(
-                                self._session_id,
-                                role="planner",
-                                reason="observer_interrupt",
-                            )
                         verdict.triggered_interrupt = True
                         with self._lock:
                             self._stats["planner_interrupts"] += 1

@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, Protocol
 from uuid import uuid4
 
 import numpy as np
@@ -30,9 +30,26 @@ from components.tools.rgbd.observation import (
     ObservationProvider,
     Size,
 )
-from rpent.inference.contracts import Segmenter
 from rpent.session import EnvState
 from rpent.tools import ToolResult, tool
+
+if TYPE_CHECKING:
+    from components.models.sam3.client import Sam3Result
+
+
+class Segmenter(Protocol):
+    """Produce masks using text or a positive row/column point prompt."""
+
+    def segment(
+        self,
+        image: bytes,
+        *,
+        text_prompt: str | None = None,
+        point: list[int] | None = None,
+        min_score: float = 0.2,
+    ) -> Sam3Result:
+        """Return a mask at the supplied RGB resolution, or no candidate."""
+        ...
 
 
 class SegmentTool:
@@ -141,11 +158,10 @@ class SegmentTool:
             pixels, _ = selection.native(observation)
             point = list(pixels[0])
         check_text_mask = prompt is not None and point is not None
-        point_xy = None if (prompt or point is None) else [point[1], point[0]]
         result = self._segmenter.segment(
             image,
             text_prompt=prompt,
-            point_xy=point_xy,
+            point=None if prompt else point,
             min_score=min_score,
         )
         mask = np.asarray(result.mask) if result.found else None
@@ -195,9 +211,7 @@ class SegmentTool:
                 valid = mask & observation.valid_mask
                 n_valid = int(valid.sum())
                 data.update(
-                    box=getattr(result, "box_xyxy", None)
-                    if getattr(result, "box_xyxy", None) is not None
-                    else getattr(result, "box", None),
+                    box=getattr(result, "box", None),
                     n_valid=n_valid,
                     definition="visible_mask_coordinate_median",
                 )

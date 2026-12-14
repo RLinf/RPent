@@ -33,20 +33,18 @@ from PIL import Image
 from scipy.spatial.transform import Rotation
 
 from components.models.molmo.client import MolmoClient
+from components.tools.lento import runtime as lento_runtime
 from components.tools.lento.state_format import backproject_pixel_to_world
 from robots.robopaint import env_client
 from robots.robopaint import result as result_mod
 from robots.robopaint.lento import observation as ro
 from robots.robopaint.lento.surface import LentoRoboPaintToolkit
-from rpent.cli.inference import add_inference_cli_args
 from rpent.cli.policy import planner_policy
 from rpent.cli.stateless import add_stateless_cli_args
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.code_policy.worker import _decode_ndarray_markers
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.evaluation import RunFinalizationContext
-from rpent.inference import InferenceConfig, build_inference_context
-from rpent.inference.transport import RoleRpcTransport
 from rpent.prompt.stateless_code import (
     FULL_FEEDBACK_LAYOUT,
     adapt_stateless_system_prompt,
@@ -263,7 +261,6 @@ def _parse_cli(
     spec = get_robot_spec("robopaint")
     p = argparse.ArgumentParser()
     add_stateless_cli_args(p)
-    add_inference_cli_args(p)
     spec.add_cli_args(p, use_dashboard=False)
     argv = ["--env-endpoint", _EP, "--target-image", str(_target(tmp_path)), *extra]
     a = p.parse_args(argv)
@@ -274,11 +271,18 @@ def _parse_cli(
 def test_cli_init_runtime_and_prompt_contract(tmp_path: Path) -> None:
     spec = get_robot_spec("robopaint")
     for extra, pl, msg in (
-        (["--grounder-url", _GURL, "--map"], "stateless", "--no-map"),
+        (["--molmo-endpoint", _GURL, "--map"], "stateless", "--no-map"),
         (["--pointing-mode", "none"], "api", "only supports --planner stateless"),
+        (["--pointing-mode", "molmo"], "stateless", "--molmo-endpoint"),
+        (
+            ["--pointing-mode", "none", "--molmo-endpoint", _GURL],
+            "stateless",
+            "--pointing-mode molmo",
+        ),
     ):
         with pytest.raises(ValueError, match=msg):
             spec.validate_args(_parse_cli(tmp_path, extra, pl))
+    spec.validate_args(_parse_cli(tmp_path, ["--molmo-endpoint", _GURL]))
 
 
 def test_rejects_pixel_pointing_mode(tmp_path: Path) -> None:
@@ -295,37 +299,41 @@ def test_init_runtime_role_check_rollback_and_prompt_vars(
     client.close = Mock(wraps=client.close)
     connect = Mock(return_value=client)
     monkeypatch.setattr(env_client, "_load_robot_class", lambda: connect)
-    monkeypatch.setattr(RoleRpcTransport, "wait_for_ready", lambda s, **k: {"ok": True})
-    desc: dict[str, Any] = {"role": "segmenter", "capabilities": ["perceive"]}
-    monkeypatch.setattr(RoleRpcTransport, "call", lambda s, m, **k: dict(desc))
-    ctx = build_inference_context(
-        InferenceConfig.from_args(argparse.Namespace(grounder_url=_GURL))
-    )
+    rpc_client = SimpleNamespace(close=Mock())
+    monkeypatch.setattr(lento_runtime, "make_rpc_client", lambda ep: rpc_client)
+
+    def fail_ready(_c: Any, **_k: Any) -> None:
+        raise TimeoutError("molmo down")
+
+    monkeypatch.setattr(lento_runtime, "wait_for_ready", fail_ready)
     ns = argparse.Namespace(
-        env_endpoint=_EP, pointing_mode="molmo", inference_context=ctx
+        env_endpoint=_EP, pointing_mode="molmo", molmo_endpoint=_GURL
     )
-    try:
-        with pytest.raises(RuntimeError, match="reported role 'segmenter'"):
-            spec.init_runtime(ns, tmp_path, NullDashboardEventSink(), None)
-        client.close.assert_called_once()
-        assert not ctx._closed
-        connect.return_value, desc = (
-            _Stub(),
-            {"role": "grounder", "capabilities": ["ground"]},
+    with pytest.raises(ValueError, match="--molmo-endpoint"):
+        spec.init_runtime(
+            argparse.Namespace(env_endpoint=_EP, pointing_mode="molmo"),
+            tmp_path,
+            NullDashboardEventSink(),
+            None,
         )
-        daemons, kw = spec.init_runtime(ns, tmp_path, NullDashboardEventSink(), None)
-        try:
-            assert daemons == [] and not ctx._closed
-            assert isinstance(kw["molmo_client"], MolmoClient)
-            cfg = spec.parse_config(ns_cfg)
-            pv0 = spec.prepare_prompt_vars(
-                argparse.Namespace(task_instruction=""), cfg, kw
-            )
-            assert pv0 == {"task_instruction": "Copy target"}
-        finally:
-            kw["env"].close()
+    with pytest.raises(RuntimeError, match="wait / client connect failed"):
+        spec.init_runtime(ns, tmp_path, NullDashboardEventSink(), None)
+    client.close.assert_called_once()
+    rpc_client.close.assert_called_once()
+
+    connect.return_value = _Stub()
+    rpc_client.close.reset_mock()
+    monkeypatch.setattr(lento_runtime, "wait_for_ready", lambda _c, **_k: None)
+    daemons, kw = spec.init_runtime(ns, tmp_path, NullDashboardEventSink(), None)
+    try:
+        assert daemons == []
+        assert isinstance(kw["molmo_client"], MolmoClient)
+        assert kw["molmo_client"]._point_mode == "surface"
+        cfg = spec.parse_config(ns_cfg)
+        pv0 = spec.prepare_prompt_vars(argparse.Namespace(task_instruction=""), cfg, kw)
+        assert pv0 == {"task_instruction": "Copy target"}
     finally:
-        ctx.close()
+        kw["env"].close()
 
 
 def test_robopaint_stateless_prompt_and_api_contract(tmp_path: Path) -> None:

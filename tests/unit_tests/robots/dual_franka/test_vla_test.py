@@ -264,7 +264,7 @@ def test_diagnostic_runtime_ignores_configured_sam3(monkeypatch, tmp_path):
 
     monkeypatch.setenv("SAM3_CHECKPOINT_PATH", "/unused/checkpoint")
     args = build_parser().parse_args([])
-    args.segmenter_url = "http://unused:9999"
+    args.sam3_endpoint = "http://unused:9999"
     assert not hasattr(args, "task_id") and args._flash_options is None
     started, waited = [], []
     monkeypatch.setattr(

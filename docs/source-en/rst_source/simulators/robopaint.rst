@@ -56,7 +56,7 @@ Observation and Action
 Installation and Resources
 --------------------------
 
-Use Linux with Python 3.10–3.12, install ``nono`` (:ref:`pyrua-sandbox`), configure planner credentials (:doc:`../guides/configure_planner`) or start a RUAInfer server (`RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_), and start a Vulkan RoboPaint ``eai-standard/2.x`` service from `Embodied First Exam <https://github.com/mll-lab-nu/embodied-first-exam>`_ with a fresh episode data directory.
+Use Linux with Python 3.10–3.12, install ``nono`` (:ref:`pyrua-sandbox`), configure an OpenAI-compatible planner/observer service (:doc:`../guides/configure_planner`) and optional Molmo service (if you serve models with RUAInfer, run the optional ``python -m components.models.ruainfer.server`` bridge to expose standard RPent endpoints), and start a Vulkan RoboPaint ``eai-standard/2.x`` service from `Embodied First Exam <https://github.com/mll-lab-nu/embodied-first-exam>`_ with a fresh episode data directory.
 
 .. code-block:: bash
 
@@ -64,7 +64,11 @@ Use Linux with Python 3.10–3.12, install ``nono`` (:ref:`pyrua-sandbox`), conf
    export ROBOPAINT_URL=http://127.0.0.1:8000
    export TARGET_IMAGE=/path/to/task/target.png
    export RCB_DATA=/path/to/fresh-robopaint-data
-   export RUAINFER_URL=http://127.0.0.1:18080
+   export PLANNER_BASE_URL=http://127.0.0.1:8001/v1
+   export PLANNER_MODEL="openai-chat:<planner-model-id>"
+   export OBSERVER_MODEL="<observer-model-id>"
+   export MOLMO_URL=http://127.0.0.1:20703
+   export OPENAI_API_KEY="${OPENAI_API_KEY:-EMPTY}"
 
    mkdir -p "$RCB_DATA"
    ./rpent-install.sh install robot-robopaint --venv .venv-robopaint && source .venv-robopaint/bin/activate
@@ -78,12 +82,15 @@ Attach RPent to the running RoboPaint service with Molmo grounding, the async ob
 .. code-block:: bash
 
    rpent --robot robopaint --planner stateless --stateless-backend api --policy-mode code --code-api lento --no-am --no-map \
-     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --env-endpoint "$ROBOPAINT_URL" --target-image "$TARGET_IMAGE" \
+     --base-url "$PLANNER_BASE_URL" --model "$PLANNER_MODEL" \
+     --async-observer --observer-model "$OBSERVER_MODEL" --observer-base-url "$PLANNER_BASE_URL" \
+     --pointing-mode molmo --molmo-endpoint "$MOLMO_URL" \
+     --env-endpoint "$ROBOPAINT_URL" --target-image "$TARGET_IMAGE" \
      --robopaint-collect-script "$EFE_ROOT/embodied_first_exam/standard/rcb_limited.py" --robopaint-data-dir "$RCB_DATA"
 
 - **Local grading**: pass ``--robopaint-collect-script`` and ``--robopaint-data-dir`` together; ``RCB_DATA`` must exist and contain no finalized ``final.json`` from an earlier run. Pass ``--robopaint-collect-python`` if grading needs a separate venv, or omit both flags to skip local grading.
-- **Backend and budget**: use ``--stateless-backend codex`` for Codex instead of the API backend; adjust the cell cap with ``--max-cells`` (default ``800``).
-- **Observer and grounding**: to disable the async observer while keeping ``--ruainfer-url``, replace ``--async-observer`` with ``--no-async-observer`` (omitting ``--async-observer`` alone leaves it enabled whenever RUAInfer advertises an observer role). To run without RUAInfer, replace ``--ruainfer-url "$RUAINFER_URL"`` and ``--async-observer`` with ``--planner-url``, ``--planner-model``, and ``--grounder-url`` (omitting ``--async-observer`` keeps it disabled unless ``--observer-url`` and ``--observer-model`` are also set). Pass ``--pointing-mode none`` (without ``--grounder-url``) to run without Molmo. Semantic maps, exploration, and Dashboard are unsupported.
+- **Backend and budget**: use ``--stateless-backend codex`` for Codex instead of the API backend (and omit ``--base-url``); adjust the cell cap with ``--max-cells`` (default ``800``).
+- **Observer and grounding**: omit ``--async-observer``, ``--observer-model``, and ``--observer-base-url`` (or pass ``--no-async-observer``) to disable the async observer; omit ``--observer-base-url`` when the observer shares ``--base-url``. Pass ``--pointing-mode none`` (without ``--molmo-endpoint``) to run without Molmo. Semantic maps, exploration, and Dashboard are unsupported.
 
 View Results
 ------------

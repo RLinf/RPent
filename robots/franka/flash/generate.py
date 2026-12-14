@@ -161,14 +161,13 @@ def main() -> None:
         "--task", required=True, help="CLI cell tag, e.g. dual_franka_t1"
     )
     parser.add_argument("--robot-config", required=True)
-    parser.add_argument("--ruainfer-url", default=None)
-    parser.add_argument("--grounder-url", default=None)
+    parser.add_argument("--molmo-endpoint", required=True)
     parser.add_argument("--destination", required=True, type=Path)
     args = parser.parse_args()
     from components.models.molmo.client import MolmoClient
     from robots.franka.flash.replay import ask_human
     from robots.franka.runtime_config import set_robot_config_path
-    from rpent.inference import InferenceConfig, build_inference_context
+    from rpent.utils.rpc import make_rpc_client
 
     if args.destination.exists():
         parser.error("destination already exists; select a new card path")
@@ -177,20 +176,18 @@ def main() -> None:
         ("success", "failure"),
     )
     set_robot_config_path(args.robot_config)
-    ctx = build_inference_context(InferenceConfig.from_args(args))
+    rpc = make_rpc_client(args.molmo_endpoint)
     try:
-        if ctx.grounder is None:
-            parser.error("requires --ruainfer-url or --grounder-url")
         card = generate(
             args.run_dir,
             json.loads(args.annotations.read_text()),
             robot=args.robot,
             task=args.task,
-            molmo=MolmoClient(ctx.grounder),
+            molmo=MolmoClient(rpc),
             human_verdict=verdict,
         )
     finally:
-        ctx.close()
+        rpc.close()
     args.destination.parent.mkdir(parents=True, exist_ok=True)
     with args.destination.open("x") as file:
         json.dump(card, file, indent=2, allow_nan=False)

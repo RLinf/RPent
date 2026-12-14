@@ -3262,3 +3262,22 @@ def test_open_retreat_skips_mid_act_and_close_hold_checks_destination(
         seen_requests[2]["messages"][1]["content"][0]["text"]
     )
     assert "transport_check" in post_hold_payload
+
+
+def test_async_observer_accepts_standard_openai_kwargs(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="observer_base_url and observer_model"):
+        AsyncEnvironmentObserver()
+
+    observer = AsyncEnvironmentObserver(
+        observer_base_url="http://127.0.0.1:8001/v1",
+        observer_model="Qwen3.8-27B-observer",
+        observer_api_key="obs-secret",
+        output_dir=tmp_path,
+    )
+    try:
+        assert observer.config.base_url == "http://127.0.0.1:8001/v1"
+        assert observer.config.model == "Qwen3.8-27B-observer"
+        assert observer.config.api_key == "obs-secret"
+        assert not hasattr(observer, "from_inference_context")
+    finally:
+        observer.close()

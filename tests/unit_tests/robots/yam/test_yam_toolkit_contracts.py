@@ -312,17 +312,18 @@ def test_keyboard_close_failure_still_stops_and_saves(
 
 @pytest.mark.parametrize("view", ["left", "right"])
 def test_wrist_segment_feedback(toolkit_factory, ready_client, view):
-    context = Mock()
-    segment = context.named_segmenter.return_value.segment
-    segment.return_value = SimpleNamespace(found=True, mask=np.ones((2, 3), bool))
-    toolkit = toolkit_factory(inference_context=context)
+    sam3_client = Mock()
+    sam3_client.segment.return_value = SimpleNamespace(
+        found=True, mask=np.ones((2, 3), bool)
+    )
+    toolkit = toolkit_factory(sam3_client=sam3_client)
     args = {"view": view, "step": 0, "point": [2, 1]}
     invalid = toolkit.execute_tool("segment", args)
     assert invalid.is_error and not invalid.execution_uncertain
-    segment.assert_not_called()
+    sam3_client.segment.assert_not_called()
     result = toolkit.execute_tool("segment", {**args, "point": [1, 2]})
-    segment.assert_called_once_with(
-        toolkit.state.load_bytes(f"{view}_rgb.png"), point_xy=(2, 1)
+    sam3_client.segment.assert_called_once_with(
+        toolkit.state.load_bytes(f"{view}_rgb.png"), point=[1, 2]
     )
     assert result.data["valid_depth_pixels"] == 6
     world = toolkit.state.load(f"{view}_world_xyz.npy")
@@ -337,7 +338,7 @@ def sorting_toolkit(toolkit_factory, ready_client):
     observer = SimpleNamespace(
         url="http://localhost/v1", model_id="qwen", timeout_s=1, api_key=None
     )
-    toolkit = toolkit_factory(inference_context=Mock(observer=observer))
+    toolkit = toolkit_factory(observer=observer)
     for _ in range(3):
         toolkit.execute_tool("set_gripper", {"arm": "right", "val": 0})
         toolkit.execute_tool("release", {"arm": "right"})

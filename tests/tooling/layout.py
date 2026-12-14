@@ -50,6 +50,7 @@ GROUP_PACKAGES = (
 )
 COMPONENT_MODULE_KINDS = {"sim": "sim", "models": "model", "tools": "tool"}
 CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
+OPTIONAL_INFERENCE_ADAPTERS = frozenset({"ruainfer", "apxinf"})
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
 
 ERROR = "error"
@@ -207,6 +208,16 @@ def _declared_imports(root: Path) -> dict[str, set[str]]:
 def check_components(root: Path) -> list[Finding]:
     """Verify component manifests and package-group ``__init__.py`` files."""
     findings: list[Finding] = []
+    inference_dir = root / "rpent" / "inference"
+    if inference_dir.exists():
+        findings.append(
+            Finding(
+                inference_dir,
+                0,
+                "rpent/inference/ is forbidden; external inference stacks must live as "
+                "optional adapters under components/models/, not in rpent/ core",
+            )
+        )
     for relative in GROUP_PACKAGES:
         directory = root / relative
         if directory.is_dir() and not (directory / "__init__.py").is_file():
@@ -217,6 +228,21 @@ def check_components(root: Path) -> list[Finding]:
         components = discover_components(root)
     except InstallConfigError as exc:
         return [*findings, Finding(root / "component.toml", 0, str(exc))]
+
+    forbidden_adapters = frozenset(
+        f"model-{adapter}" for adapter in OPTIONAL_INFERENCE_ADAPTERS
+    )
+    for comp in components.values():
+        if comp.kind == "robot":
+            for req in comp.requires:
+                if req in forbidden_adapters:
+                    findings.append(
+                        Finding(
+                            comp.manifest,
+                            0,
+                            f"{comp.name} must not require optional inference adapter {req!r}",
+                        )
+                    )
 
     declared = {comp.path.resolve() for comp in components.values()}
     for kind, rel_dir in COMPONENT_DIRECTORIES.items():
@@ -253,9 +279,21 @@ def check_imports(root: Path) -> list[Finding]:
             target = _component_target(module)
             if kind == "core":
                 if _under(module, "components.models"):
-                    findings.append(
-                        Finding(path, line, "core must not import components.models")
-                    )
+                    if target is not None and target[1] in OPTIONAL_INFERENCE_ADAPTERS:
+                        findings.append(
+                            Finding(
+                                path,
+                                line,
+                                "core must not import components.models "
+                                f"(optional inference adapter {target[1]!r})",
+                            )
+                        )
+                    else:
+                        findings.append(
+                            Finding(
+                                path, line, "core must not import components.models"
+                            )
+                        )
                 elif _under(module, "components.sim"):
                     findings.append(
                         Finding(path, line, "core must not import components.sim")
@@ -278,7 +316,18 @@ def check_imports(root: Path) -> list[Finding]:
                 continue
             target_kind, target_name = target
             if kind == "robot":
-                if target_kind == "robot" and target_name not in declared_imports.get(
+                if (
+                    target_kind == "model"
+                    and target_name in OPTIONAL_INFERENCE_ADAPTERS
+                ):
+                    findings.append(
+                        Finding(
+                            path,
+                            line,
+                            f"robot {name!r} must not import optional inference adapter {target_name!r}",
+                        )
+                    )
+                elif target_kind == "robot" and target_name not in declared_imports.get(
                     name, set()
                 ):
                     findings.append(
@@ -299,7 +348,18 @@ def check_imports(root: Path) -> list[Finding]:
                         )
                     )
             elif kind == "tool":
-                if target_kind != "model":
+                if (
+                    target_kind == "model"
+                    and target_name in OPTIONAL_INFERENCE_ADAPTERS
+                ):
+                    findings.append(
+                        Finding(
+                            path,
+                            line,
+                            f"tool {name!r} must not import optional inference adapter {target_name!r}",
+                        )
+                    )
+                elif target_kind != "model":
                     findings.append(
                         Finding(
                             path,
@@ -308,13 +368,25 @@ def check_imports(root: Path) -> list[Finding]:
                         )
                     )
             else:
-                findings.append(
-                    Finding(
-                        path,
-                        line,
-                        f"{kind} {name!r} must not import {target_kind} {target_name!r}",
+                if (
+                    target_kind == "model"
+                    and target_name in OPTIONAL_INFERENCE_ADAPTERS
+                ):
+                    findings.append(
+                        Finding(
+                            path,
+                            line,
+                            f"{kind} {name!r} must not import optional inference adapter {target_name!r}",
+                        )
                     )
-                )
+                else:
+                    findings.append(
+                        Finding(
+                            path,
+                            line,
+                            f"{kind} {name!r} must not import {target_kind} {target_name!r}",
+                        )
+                    )
     return findings
 
 

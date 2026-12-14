@@ -1,0 +1,8 @@
+schema = 2
+name = "model-ruainfer"
+probe = "components.models.ruainfer"
+python = ">=3.10,<3.13"
+# The external RUAInfer inference server and optional msgpack/httpx
+# accelerations live outside core RPent dependencies.
+
+dependencies = []

@@ -24,7 +24,7 @@ from __future__ import annotations
 import time
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -36,12 +36,22 @@ DEFAULT_MIN_MASK_PIXELS = 24
 DEFAULT_MAX_INSTANCES = 64
 
 
+class SemanticMapFrontend(Protocol):
+    """Region perception frontend producing per-frame regions and timing stats."""
+
+    def perceive(
+        self, frames: Any
+    ) -> tuple[list[tuple[Any, list[dict[str, Any]]]], dict[str, Any]]:
+        """Segment and label same-observation camera frames."""
+        ...
+
+
 class SemanticMap:
     """Bounded per-episode coarse semantic object & relation table."""
 
     def __init__(
         self,
-        frontend: Any,
+        frontend: SemanticMapFrontend,
         *,
         archive_dir: Path | str | None = None,
         max_instances: int = DEFAULT_MAX_INSTANCES,
@@ -66,48 +76,8 @@ class SemanticMap:
         if self.episode_id != observation.episode_id:
             self.objects, self.next_id = {}, 1
             self.episode_id = observation.episode_id
-        from rpent.inference.contracts import (
-            PerceiveFrame,
-            PerceiveResult,
-            Segmenter,
-        )
-
         start = time.perf_counter()
-        if isinstance(self.frontend, Segmenter):
-            perceive_frames = [
-                PerceiveFrame(
-                    camera=frame.camera,
-                    rgb=frame.rgb,
-                    valid_depth=np.isfinite(frame.world_xyz).all(axis=2),
-                )
-                for frame in observation.frames
-            ]
-            result = self.frontend.perceive(observation.observation_id, perceive_frames)
-            if not isinstance(result, PerceiveResult):
-                raise TypeError(
-                    f"expected PerceiveResult from Segmenter, got {type(result).__name__}"
-                )
-            rows = [
-                (
-                    frame,
-                    [
-                        {
-                            "score": float(region.score),
-                            "valid_mask": region.valid_mask,
-                            "label": dict(region.label),
-                            "matching": dict(region.matching),
-                            "image_sector": dict(region.image_sector),
-                        }
-                        for region in region_tuple
-                    ],
-                )
-                for frame, region_tuple in zip(
-                    observation.frames, result.frames, strict=True
-                )
-            ]
-            frontend_timing = dict(result.stats)
-        else:
-            rows, frontend_timing = self.frontend.perceive(observation.frames)
+        rows, frontend_timing = self.frontend.perceive(observation.frames)
         frontend_end = time.perf_counter()
 
         previous = self.objects

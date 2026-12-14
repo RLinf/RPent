@@ -379,7 +379,7 @@ and RPent, and replace the VLA endpoint argument in the RPent command with
 
 Inference services can run in the cloud, with `RLark <https://rlark.readthedocs.io/en/latest/architecture/>`_ providing edge-to-cloud connectivity.
 
-For Codex, set ``MODEL_ID`` to the planner model and ``RUAINFER_URL`` to your gateway URL. Codex reads the observer model ID from the gateway manifest. Use the same task ID as ENV (3 for sorting or 4 for typing).
+For Codex, set ``MODEL_ID`` to the planner model and ``MOLMO_URL`` and ``SAM3_URL`` to the vision RPC endpoints (for RUAInfer deployments, start the optional ``python -m components.models.ruainfer.server`` bridge to expose standard RPent endpoints). Use the same task ID as ENV (3 for sorting or 4 for typing).
 
 .. code-block:: bash
 
@@ -387,9 +387,9 @@ For Codex, set ``MODEL_ID`` to the planner model and ``RUAINFER_URL`` to your ga
      --planner codex --model "$MODEL_ID" --without-vla \
      --robot-config robots/yam/config/example.yaml \
      --env-endpoint socket://127.0.0.1:8110 --max-episode-steps 1000 \
-     --ruainfer-url "$RUAINFER_URL"
+     --molmo-endpoint "$MOLMO_URL" --sam3-endpoint "$SAM3_URL"
 
-For a Stateless sorting run with separate endpoints, set ``GROUNDER_URL`` and ``SAM3_URL`` to the vision RPC endpoints and ``OBSERVER_URL`` to the observer's OpenAI-compatible base URL including ``/v1``. The explicit observer model selects the deployed sorting checkpoint. Stateless enables mid-action observation when it resolves an observer URL and model. Use ``--no-async-observer`` to call Qwen only for the final sorting check.
+For a Stateless sorting run, set ``MOLMO_URL`` and ``SAM3_URL`` to the vision RPC endpoints and ``OBSERVER_URL`` to the observer's OpenAI-compatible base URL including ``/v1``. The explicit observer model selects the deployed sorting checkpoint. Stateless enables mid-action observation when it resolves an observer URL and model. Use ``--no-async-observer`` to call Qwen only for the final sorting check.
 
 .. code-block:: bash
 
@@ -397,8 +397,8 @@ For a Stateless sorting run with separate endpoints, set ``GROUNDER_URL`` and ``
      --planner stateless --model "$MODEL_ID" --without-vla \
      --robot-config robots/yam/config/example.yaml \
      --env-endpoint socket://127.0.0.1:8110 --max-episode-steps 1000 \
-     --grounder-url "$GROUNDER_URL" --segmenter-sam3-url "$SAM3_URL" \
-     --observer-url "$OBSERVER_URL" --observer-model Qwen3.8-27B-Robotwin-Robocasa \
+     --molmo-endpoint "$MOLMO_URL" --sam3-endpoint "$SAM3_URL" \
+     --observer-base-url "$OBSERVER_URL" --observer-model Qwen3.8-27B-Robotwin-Robocasa \
      --no-async-observer
 
 .. dropdown:: Model revisions used for wrist-image verification

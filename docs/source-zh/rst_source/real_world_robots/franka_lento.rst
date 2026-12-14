@@ -3,12 +3,12 @@
 用 Lento 部署单臂 Franka
 =============================
 
-在机器人主机启动任务。主机负责相机采集、机械臂和夹爪控制，云端 Worker 运行 Lento 规划器、观察器和定位客户端，就近调用 RUAInfer。主机通过 SSH 启动 Worker，并在任务期间传输观测和动作。
+在机器人主机启动任务。主机负责相机采集、机械臂和夹爪控制，云端 Worker 运行 Lento 规划器、观察器和定位客户端，就近连接规划、观察与 Molmo 端点。主机通过 SSH 启动 Worker，并在任务期间传输观测和动作。
 
 首次配置
 ---------------
 
-按 :doc:`单臂 Franka <franka>` 安装 ``robot-franka`` 并完成双相机标定。GPU 服务器还需安装 :ref:`Python 沙箱 <pyrua-sandbox>`，确保 ``nono`` 在命令搜索路径中。GPU 服务器按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 启动推理服务。下文使用 H100 示例的端口。
+按 :doc:`单臂 Franka <franka>` 安装 ``robot-franka`` 并完成双相机标定。GPU 服务器还需安装 :ref:`Python 沙箱 <pyrua-sandbox>`，确保 ``nono`` 在命令搜索路径中。在 GPU 服务器启动 OpenAI 兼容的规划器/观察器服务与 Molmo 服务（若使用 RUAInfer 部署推理栈，可运行可选的 ``python -m components.models.ruainfer.server`` 桥接服务将其暴露为标准 RPent 端点）。
 
 在机器人主机上准备实时内核并激活 Robotiq 夹爪。从 `Orbbec SDK 发布页 <https://github.com/orbbec/OrbbecSDK_v2/releases>`_ 下载 Linux 版，将 ``native.orbbec_sdk`` 设为包含 ``include/`` 和 ``lib/libOrbbecSDK.so`` 的目录。在 Ubuntu 上安装 C++17 编译器、JPEG 开发包和录像所需的 FFmpeg。
 
@@ -47,9 +47,10 @@
    cd "$HOME/RPent"
    ./rpent-install.sh install robot-franka --venv .venv-franka-real
    source .venv-franka-real/bin/activate
-   rpent check-inference --ruainfer-url http://127.0.0.1:8080 --roles planner observer grounder
+   export OPENAI_API_KEY="${OPENAI_API_KEY:-EMPTY}"
+   rpent-check-llm --planner api --model "openai-chat:<planner-model-id>" --base-url http://127.0.0.1:8000/v1
 
-确认三个角色均显示 ``[OK]``。将 ``nono`` 放在 GPU 用户的 ``~/.local/bin`` 或 SSH 非交互会话的 PATH 中。需要鉴权时，在 GPU 会话环境配置 ``OPENAI_API_KEY``。
+确认规划器（以及独立 ``--observer-base-url`` 部署的观察器）均通过 ``rpent-check-llm`` 检查，并确认 ``--molmo-endpoint`` 指向的 Molmo 服务正常响应。将 ``nono`` 放在 GPU 用户的 ``~/.local/bin`` 或 SSH 非交互会话的 PATH 中。需要鉴权时，在 GPU 会话环境配置 ``OPENAI_API_KEY``。
 
 .. _franka-lento-check:
 
@@ -65,7 +66,7 @@
    python -m robots.franka.native.cloud --worker gpu-host --async-observer \
      --franka-task "在桌面找到玉米，全程保持夹爪初始朝向。夹稳后竖直抬离桌面，放进红色盘子。放稳后松开夹爪，向上退开，结束任务。"
 
-云端仓库位置、配置和推理地址分别由 ``--worker-root``、``--worker-config``、``--ruainfer-url`` 指定。仓库路径使用绝对路径或相对远端登录目录的路径。
+云端仓库位置和配置分别由 ``--worker-root``、``--worker-config`` 指定，规划器、观察器与定位服务通过标准 RPent 端点（``--base-url``、``--observer-base-url``、``--molmo-endpoint``）配置。仓库路径使用绝对路径或相对远端登录目录的路径。
 
 查看结果
 ------------------------
@@ -138,7 +139,7 @@
 自部署推理服务
 ------------------------
 
-按 `RUAInfer 服务接口与角色契约 <https://rlinf.github.io/RUAInfer/zh/rst_source/architecture/protocol.html>`_ 部署。
+规划器与观察器使用 OpenAI 兼容 ``/v1`` 端点（``--base-url``、``--observer-base-url``，见 :doc:`../guides/configure_planner`\ ），定位使用 ``--molmo-endpoint``。如需桥接已有的 RUAInfer 服务，可运行可选的 ``python -m components.models.ruainfer.server`` 适配层。
 
 原生后端配置参考
 ------------------------

@@ -257,3 +257,89 @@ def test_layout_main_returns_nonzero_on_violation(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "core must not import concrete robot 'alpha'" in captured.out
     assert "1 layout violation(s)" in captured.err
+
+
+def test_check_components_forbids_rpent_inference_package(tmp_path):
+    _write(tmp_path, "rpent/inference/__init__.py", "")
+
+    findings = layout.check_components(tmp_path)
+    assert len(findings) == 1
+    assert findings[0].level == layout.ERROR
+    assert findings[0].path == tmp_path / "rpent" / "inference"
+    assert "components/models/" in findings[0].message
+
+
+def test_check_components_forbids_robot_requiring_optional_inference_adapter(tmp_path):
+    _write(tmp_path, "robots/__init__.py", "")
+    _write(tmp_path, "components/__init__.py", "")
+    _write(tmp_path, "components/models/__init__.py", "")
+    _write(
+        tmp_path,
+        "components/models/ruainfer/component.toml",
+        'schema = 2\nname = "model-ruainfer"\nprobe = "components.models.ruainfer"\n',
+    )
+    _write(
+        tmp_path,
+        "components/models/apxinf/component.toml",
+        'schema = 2\nname = "model-apxinf"\nprobe = "components.models.apxinf"\n',
+    )
+    _write(
+        tmp_path,
+        "robots/alpha/component.toml",
+        'schema = 2\nname = "robot-alpha"\nprobe = "robots.alpha"\n'
+        'requires = ["model-ruainfer"]\n',
+    )
+    _write(
+        tmp_path,
+        "robots/beta/component.toml",
+        'schema = 2\nname = "robot-beta"\nprobe = "robots.beta"\n'
+        'requires = ["model-apxinf"]\n',
+    )
+
+    findings = layout.check_components(tmp_path)
+    messages = {f.message for f in findings}
+    assert {
+        "robot-alpha must not require optional inference adapter 'model-ruainfer'",
+        "robot-beta must not require optional inference adapter 'model-apxinf'",
+    } == messages
+    assert all(f.level == layout.ERROR for f in findings)
+
+
+def test_check_imports_forbids_optional_inference_adapters(tmp_path):
+    _write(
+        tmp_path,
+        "rpent/core_bad.py",
+        "import components.models.ruainfer\nfrom components.models.apxinf import server\n",
+    )
+    _write(
+        tmp_path,
+        "robots/alpha/bad.py",
+        "import components.models.ruainfer\nfrom components.models.apxinf import server\n",
+    )
+    _write(
+        tmp_path,
+        "components/sim/s1/bad.py",
+        "import components.models.ruainfer\nimport components.models.apxinf\n",
+    )
+    _write(
+        tmp_path,
+        "components/tools/t1/bad.py",
+        "import components.models.ruainfer\nfrom components.models.apxinf import server\n",
+    )
+    _write(
+        tmp_path,
+        "components/models/ruainfer/server.py",
+        "from components.models.ruainfer import helper\n",
+    )
+
+    messages = {f.message for f in layout.check_imports(tmp_path)}
+    assert {
+        "core must not import components.models (optional inference adapter 'ruainfer')",
+        "core must not import components.models (optional inference adapter 'apxinf')",
+        "robot 'alpha' must not import optional inference adapter 'ruainfer'",
+        "robot 'alpha' must not import optional inference adapter 'apxinf'",
+        "sim 's1' must not import optional inference adapter 'ruainfer'",
+        "sim 's1' must not import optional inference adapter 'apxinf'",
+        "tool 't1' must not import optional inference adapter 'ruainfer'",
+        "tool 't1' must not import optional inference adapter 'apxinf'",
+    } == messages

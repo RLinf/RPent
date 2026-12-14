@@ -123,8 +123,8 @@ def segment(
         return ToolResult(
             data={
                 "error": (
-                    "SAM3/segmenter client is not configured. Start RPent with "
-                    "--ruainfer-url, --segmenter-url, or --segmenter-sam3-url."
+                    "SAM3 client is not configured. Start RPent with --sam3-endpoint "
+                    "or set SAM3_CHECKPOINT_PATH for local SAM3 auto-start."
                 ),
                 "ok": False,
                 "found": False,
@@ -163,11 +163,10 @@ def segment(
         if not state.exists(depth_name, step=step_idx):
             raise ValueError(f"{camera} depth artifact is missing")
         image_bytes = state.load_bytes(image_name, step=step_idx)
-        point_xy = [point[1], point[0]] if has_point and point is not None else None
         data = sam3_client.segment(
             image_bytes,
             text_prompt=text_prompt if has_prompt else None,
-            point_xy=point_xy,
+            point=point,
             min_score=float(min_score),
         )
     except ValueError as exc:
@@ -226,9 +225,7 @@ def segment(
         "depth_artifact": depth_name,
         "min_score": float(min_score),
         "score": round(float(data.score), 3) if data.score is not None else None,
-        "box": list(data.box_xyxy)
-        if getattr(data, "box_xyxy", None) is not None
-        else getattr(data, "box", None),
+        "box": data.box,
         "mask_shape": list(data.mask_shape) if data.mask_shape else None,
         "coordinate_frame": "right_base",
         "coordinate_contract": (

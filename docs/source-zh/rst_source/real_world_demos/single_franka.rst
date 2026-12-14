@@ -31,4 +31,4 @@
 录像条件
 ------------------------
 
-图中为一次实验，使用倒装 Femto 和 RealSense 腕部相机。规划与观察共用 ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged``，定位使用 Molmo2-8B。该微调权重由实验环境提供。未核实拍摄时的 RPent 和 RUAInfer 提交。
+图中为一次实验，使用倒装 Femto 和 RealSense 腕部相机。规划与观察共用 ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged``，定位使用 Molmo2-8B。该微调权重由实验环境提供。未核实拍摄时的 RPent 和推理服务提交。

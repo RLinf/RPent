@@ -355,7 +355,6 @@ def build_planner(
     observer_mid_act_min_steps: int | None = None,
     observer_mid_act_confirm_count: int | None = None,
     observer_planning_poll_interval_s: float | None = None,
-    inference_context: Any | None = None,
 ) -> Planner:
     """Build a planner and optional subagent sharing its model and credentials."""
     from rpent.planner.subagents import validate_subagent
@@ -431,7 +430,6 @@ def build_planner(
                 no_images=no_images,
                 timeout_s=turn_timeout_s,
                 output_dir=stateless_dir,
-                inference_context=inference_context,
             )
         else:
             raise ValueError(f"unknown stateless_backend: {stateless_backend}")
@@ -474,7 +472,6 @@ def build_planner(
             observer_instance = AsyncEnvironmentObserver(
                 AsyncObserverConfig(**obs_kwargs),
                 output_dir=stateless_dir,
-                inference_context=inference_context,
             )
         return StatelessCodeLoop(
             backend=backend,
@@ -491,7 +488,6 @@ def build_planner(
             no_images=no_images,
             full_feedback_layout=full_feedback_layout,
             async_observer=observer_instance,
-            inference_context=inference_context,
         )
     if planner_type == "claude_code":
         from rpent.planner.claude_code import ClaudeCodePlanner

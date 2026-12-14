@@ -12,4 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Molmo visual-grounding capability: role-based RPC client and grounding agent."""
+"""Molmo visual-grounding capability: RPC client and model-owning server."""

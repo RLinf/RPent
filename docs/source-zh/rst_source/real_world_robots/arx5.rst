@@ -195,15 +195,16 @@ ARX5 双臂
 在云端启动 Qwen 和 Molmo
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-如果已有 Qwen 和 Molmo 服务，可直接跳到下文的推理服务检查。自行部署时，在推理服务器安装\ `RUAInfer <https://github.com/RLinf/RUAInfer>`_，参考\ `启动指南 <https://github.com/RLinf/RUAInfer/blob/main/docs/source-zh/rst_source/get_started/quickstart.rst>`_。
+如果已有 OpenAI 兼容的 Qwen 服务与 Molmo 服务，可直接跳到下文的推理服务检查。自行部署时，可启动标准 OpenAI 兼容 Qwen 服务与 Molmo RPent RPC 服务，或在推理服务器安装\ `RUAInfer <https://github.com/RLinf/RUAInfer>`_\ （参考\ `启动指南 <https://github.com/RLinf/RUAInfer/blob/main/docs/source-zh/rst_source/get_started/quickstart.rst>`_\ ）并通过可选的 ``python -m components.models.ruainfer.server`` 桥接暴露标准 RPent 端点。
 
 演示使用 Lento 团队微调的 Qwen。请向模型提供方获取该权重或已部署的推理服务地址。RPent 和 RUAInfer 的配置文件均不包含这份权重。也可使用其他支持工具调用的 Qwen 视觉模型，规划结果可能不同。
 
-以 8 张 A800 为例，先在\ `Lento 配置文件 <https://github.com/RLinf/RUAInfer/blob/main/configs/lento/a800_8gpu.yaml>`_\ 中将 ``endpoints.qwen27b.model`` 设为实际的 Qwen 权重路径，核对 ``endpoints.molmo.model``。该预设还会启动分割服务，请将 ``/path/to/models/FastSAM-x.pt`` 替换为实际路径。然后在 RUAInfer 仓库根目录运行以下命令。
+以 8 张 A800 上使用 RUAInfer 为例，先在\ `Lento 配置文件 <https://github.com/RLinf/RUAInfer/blob/main/configs/lento/a800_8gpu.yaml>`_\ 中将 ``endpoints.qwen27b.model`` 设为实际的 Qwen 权重路径，核对 ``endpoints.molmo.model``。该预设还会启动分割服务，请将 ``/path/to/models/FastSAM-x.pt`` 替换为实际路径。在 RUAInfer 仓库根目录启动服务后，在 RPent 侧启动可选桥接服务：
 
 .. code-block:: bash
 
    ruainfer serve --config configs/lento/a800_8gpu.yaml
+   python -m components.models.ruainfer.server --ruainfer-url http://127.0.0.1:8080
 
 .. dropdown:: 可选：通过 SSH 转发推理端口
 
@@ -222,19 +223,17 @@ ARX5 双臂
 检查两项推理服务
 ~~~~~~~~~~~~~~~~
 
-``rpent check-inference`` 用 ``MOLMO_URL`` 检查服务，实际定位读取 ``station.yaml`` 的 ``molmo_endpoint``。两处需保持一致（使用可选 SSH 转发时均填 ``http://127.0.0.1:33683``）。
+实际定位读取 ``station.yaml`` 中的 ``molmo_endpoint``\ （使用可选 SSH 转发时填 ``http://127.0.0.1:33683``）。检查 Qwen 前先核对 ``station.yaml`` 与运行中的 Molmo 地址一致。
 
-Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 ``grounder.ground`` 表面点定位。RPent 根据 ``--planner-url`` 和 ``--planner-model`` 连接远端 Qwen，自动添加协议前缀 ``openai-chat:``，无需 OpenAI 账号。
+Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持表面点定位。RPent 使用 ``--base-url`` 和 ``--model "openai-chat:<qwen-model-id>"`` 连接远端 Qwen，无需 OpenAI 账号。
 
-清除当前终端已有的 OpenAI 密钥，再查询远端模型 ID。仅在服务无需认证时使用 ``EMPTY``，否则请使用部署方提供的密钥。
+设置 API 密钥并查询远端模型 ID。仅在服务无需认证时使用 ``EMPTY``，否则使用部署方提供的密钥。
 
 .. code-block:: bash
 
-   unset OPENAI_API_KEY
-   export RUAINFER_API_KEY=EMPTY
+   export OPENAI_API_KEY=EMPTY
    export QWEN_URL=http://<inference-server>:26793/v1
-   export MOLMO_URL=http://<inference-server>:28320
-   curl -fsS -H "Authorization: Bearer $RUAINFER_API_KEY" "$QWEN_URL/models" \
+   curl -fsS -H "Authorization: Bearer $OPENAI_API_KEY" "$QWEN_URL/models" \
      | python -m json.tool
 
 在返回的 ``data`` 列表中找到实际部署的 Qwen 模型，将它的 ``id`` 原样填入下方的 ``<qwen-model-id>``。后续规划命令都在同一终端运行。
@@ -242,11 +241,10 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 .. code-block:: bash
 
    export QWEN_MODEL_ID="<qwen-model-id>"
-   rpent check-inference --roles planner grounder --planner-url "$QWEN_URL" \
-     --planner-model "$QWEN_MODEL_ID" --planner-api-key "$RUAINFER_API_KEY" \
-     --grounder-url "$MOLMO_URL"
+   rpent-check-llm --planner api --model "openai-chat:$QWEN_MODEL_ID" \
+     --base-url "$QWEN_URL"
 
-两个角色都显示 ``[OK]`` 表示服务可达。下文的定位和抓取任务会实际调用模型。
+确认 ``rpent-check-llm`` 通过检查。下文的定位和抓取任务会实际调用 Molmo 和 Qwen。
 
 .. _arx5-run-task:
 
@@ -291,8 +289,7 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
    rpent --robot arx5 --arx-config station.yaml \
      --planner stateless --stateless-backend api --stateless-tool-choice python \
      --no-async-observer \
-     --planner-url "$QWEN_URL" --planner-model "$QWEN_MODEL_ID" \
-     --planner-api-key "$RUAINFER_API_KEY" \
+     --base-url "$QWEN_URL" --model "openai-chat:$QWEN_MODEL_ID" \
      --task-language "$TASK" --output-dir runs/arx5-pick
 
 .. dropdown:: 移动指令和单位
@@ -316,7 +313,7 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 .. code-block:: text
 
    --async-observer --observer-model "$QWEN_MODEL_ID" \
-     --observer-url "$QWEN_URL" --observer-api-key "$RUAINFER_API_KEY" \
+     --observer-base-url "$QWEN_URL" --observer-api-key "$OPENAI_API_KEY" \
 
 观察器可能中断当前规划。可在任务输出目录的 ``stateless/async_observer.jsonl`` 中查看事件。现场操作员仍需守在急停装置旁。
 

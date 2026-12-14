@@ -12,18 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared role-client connection and stop-eligibility helpers for robot specs."""
+"""Shared RPC endpoint connection and stop-eligibility helpers for robot specs."""
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Mapping
-from typing import Any
 
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.evaluation import RunFinalizationContext
-from rpent.inference import InferenceConfig
 from rpent.planner.stop import resolve_stop_info
+from rpent.utils.rpc import RpcClient, make_rpc_client, wait_for_ready
 
 _BOOLS = (
     "execution_certain",
@@ -34,59 +32,31 @@ _BOOLS = (
 )
 
 
-def inference_config_from_args(args: argparse.Namespace) -> InferenceConfig:
-    """Return an injected ``InferenceConfig`` or derive one from CLI ``args``."""
-    cfg = getattr(args, "inference_config", None)
-    return cfg if isinstance(cfg, InferenceConfig) else InferenceConfig.from_args(args)
-
-
-def connect_role_client(
+def connect_rpc_endpoint(
     dashboard_events: DashboardEventSink,
     component: str,
-    role_client: Any,
+    endpoint: str,
     *,
-    expected_role: str,
-    required_capability: str,
-) -> None:
-    """Verify a role service is ready and advertises ``required_capability``."""
+    timeout_s: float = 30.0,
+) -> RpcClient:
+    """Connect to an RPC endpoint, wait for readiness, and emit dashboard status."""
     dashboard_events.emit(RuntimeStatusEvent(component, "starting"))
+    client: RpcClient | None = None
     try:
-        role_client.wait_for_ready(timeout_s=30.0)
-        info = role_client.describe()
-        if not isinstance(info, Mapping) or not info or set(info) == {"raw"}:
-            raise RuntimeError(
-                f"{component}: invalid {expected_role}.describe: {info!r}"
-            )
-        role, caps = info.get("role"), info.get("capabilities")
-        if role is not None and str(role) != expected_role:
-            raise RuntimeError(
-                f"{component}: reported role {role!r}, expected {expected_role!r}"
-            )
-        if role is None and caps is None:
-            raise RuntimeError(f"{component}: missing role and capabilities: {info!r}")
-        expected = {required_capability, f"{expected_role}.{required_capability}"}
-        ok_caps = isinstance(caps, (list, tuple, set, frozenset)) and bool(
-            expected & {str(c) for c in caps}
-        )
-        if caps is not None and not ok_caps:
-            raise RuntimeError(
-                f"{component}: invalid or incomplete capabilities {caps!r}"
-            )
+        client = make_rpc_client(endpoint)
+        wait_for_ready(client, timeout_s=timeout_s)
     except Exception as exc:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
         dashboard_events.emit(RuntimeStatusEvent(component, "failed", error=exc))
-        raise RuntimeError(f"[{component}] wait / role connect failed: {exc}") from exc
+        raise RuntimeError(
+            f"[{component}] wait / client connect failed: {exc}"
+        ) from exc
     dashboard_events.emit(RuntimeStatusEvent(component, "ready"))
-
-
-def connect_grounder(dashboard_events: DashboardEventSink, grounder: Any) -> None:
-    """Verify the grounder role service is ready and advertises ``ground``."""
-    connect_role_client(
-        dashboard_events,
-        "molmo",
-        grounder,
-        expected_role="grounder",
-        required_capability="ground",
-    )
+    return client
 
 
 def evaluate_stop_eligibility(

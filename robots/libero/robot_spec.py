@@ -34,19 +34,13 @@ from rpent.components.models.backends import (
     select_optional_am,
     start_wam_service,
 )
-from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
+from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
-from rpent.inference import (
-    InferenceConfig,
-    InferenceContext,
-    build_inference_context,
-)
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
-    stop_owned_daemons,
     try_spawn_server,
     try_wait_server,
 )
@@ -379,11 +373,45 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         "implies --rgbd-tools. Defaults to disabled.",
     )
     parser.add_argument(
+        "--molmo-endpoint",
+        default=None,
+        help="[protocol://]host:port of an existing Molmo server "
+        "(protocol=http|socket, defaults to http). "
+        "If unset when Molmo is needed, a local Molmo server is spawned.",
+    )
+    parser.add_argument(
+        "--molmo-cuda-device",
+        type=int,
+        default=None,
+        help="GPU ordinal for the local Molmo service; may share GPUs with other "
+        "services. Defaults to --cuda-device, then inherits CUDA_VISIBLE_DEVICES.",
+    )
+    parser.add_argument(
+        "--sam3-endpoint",
+        default=None,
+        help="[protocol://]host:port of an existing SAM3 server "
+        "(protocol=http|socket, defaults to http). "
+        "If unset, a local SAM3 server is spawned.",
+    )
+    parser.add_argument(
+        "--fast-perception-endpoint",
+        default=None,
+        help="[protocol://]host:port of an existing FastPerception server "
+        "(protocol=http|socket, defaults to http). Required by --code-api lento with --map.",
+    )
+    parser.add_argument(
         "--env-cuda-device",
         type=int,
         default=None,
         help="GPU ordinal for the local LIBERO environment; may share GPUs with "
         "other services. Defaults to --cuda-device, then the service default.",
+    )
+    parser.add_argument(
+        "--sam3-cuda-device",
+        type=int,
+        default=None,
+        help="GPU ordinal for the local SAM3 service; may share GPUs with other "
+        "services. Defaults to --cuda-device, then inherits CUDA_VISIBLE_DEVICES.",
     )
     parser.add_argument(
         "--reset-protocol",
@@ -405,7 +433,7 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         choices=["pixel", "molmo"],
         default="pixel",
         help="Grounding mode for --code-api lento: pixel (direct [col,row] depth lookup) "
-        "or molmo (surface pointing via --ruainfer-url / --grounder-url).",
+        "or molmo (surface pointing via --molmo-endpoint or local Molmo server).",
     )
     parser.add_argument(
         "--map",
@@ -458,28 +486,8 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     code_api = getattr(args, "code_api", "default")
     pointing_mode = getattr(args, "pointing_mode", "pixel")
     no_am = getattr(args, "no_am", False)
-    inf_cfg = _inference_config(args)
-    has_grounder = bool(
-        inf_cfg.ruainfer_url or (inf_cfg.grounder and inf_cfg.grounder.url)
-    )
-    has_sam3 = bool(
-        inf_cfg.ruainfer_url
-        or (inf_cfg.segmenter and inf_cfg.segmenter.url)
-        or ("sam3" in inf_cfg.named_endpoints and inf_cfg.named_endpoints["sam3"].url)
-    )
-    has_perceive = bool(
-        inf_cfg.ruainfer_url
-        or (inf_cfg.segmenter and inf_cfg.segmenter.url)
-        or (
-            "perceive" in inf_cfg.named_endpoints
-            and inf_cfg.named_endpoints["perceive"].url
-        )
-    )
-    explicit_perceive = bool(
-        "perceive" in inf_cfg.named_endpoints
-        and inf_cfg.named_endpoints["perceive"].url
-    )
-    explicit_grounder = bool(inf_cfg.grounder and inf_cfg.grounder.url)
+    molmo_endpoint = getattr(args, "molmo_endpoint", None)
+    fast_perception_endpoint = getattr(args, "fast_perception_endpoint", None)
 
     if code_api == "lento":
         if args.libero_type not in ("standard", "pro"):
@@ -502,30 +510,26 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             raise ValueError(
                 "--code-api lento cannot be combined with --enable-direct-action"
             )
-        if pointing_mode == "molmo" and not has_grounder:
+        if pointing_mode == "pixel" and molmo_endpoint is not None:
             raise ValueError(
-                "--code-api lento --pointing-mode molmo requires --ruainfer-url or --grounder-url"
+                "--molmo-endpoint requires --planner flash, --geometry, or --code-api lento --pointing-mode molmo"
             )
-        if pointing_mode == "pixel" and explicit_grounder:
+        if not getattr(args, "map", True) and fast_perception_endpoint is not None:
             raise ValueError(
-                "--grounder-url requires --planner flash, --geometry, or --code-api lento --pointing-mode molmo"
+                "--fast-perception-endpoint cannot be combined with --no-map"
             )
-        if not getattr(args, "map", True) and explicit_perceive:
+        if getattr(args, "map", True) and not fast_perception_endpoint:
             raise ValueError(
-                "--segmenter-perceive-url cannot be combined with --no-map"
-            )
-        if getattr(args, "map", True) and not has_perceive:
-            raise ValueError(
-                "--code-api lento with --map requires --ruainfer-url, --segmenter-url, "
-                "or --segmenter-perceive-url (or pass --no-map to disable semantic map)"
+                "--code-api lento with --map requires --fast-perception-endpoint "
+                "(or pass --no-map to disable semantic map)"
             )
         am = None
         wam = None
         policy_kind = None
         policy_backend = None
     else:
-        if explicit_perceive:
-            raise ValueError("--segmenter-perceive-url requires --code-api lento")
+        if fast_perception_endpoint is not None:
+            raise ValueError("--fast-perception-endpoint requires --code-api lento")
         if no_am and args.libero_type != "standard":
             raise ValueError("--no-am supports standard LIBERO")
         am = select_optional_am(args, "libero")
@@ -550,22 +554,8 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
                     f"--planner flash does not support --suite {args.suite!r}; "
                     f"supported suites: {supported}"
                 )
-            if not has_grounder:
-                raise ValueError(
-                    "--planner flash requires --ruainfer-url or --grounder-url"
-                )
-        elif getattr(args, "geometry", False):
-            if not has_grounder:
-                raise ValueError("--geometry requires --ruainfer-url or --grounder-url")
-        elif explicit_grounder:
-            raise ValueError("--grounder-url requires --planner flash or --geometry")
-        if (
-            getattr(args, "rgbd_tools", False) or getattr(args, "geometry", False)
-        ) and not has_sam3:
-            raise ValueError(
-                "--rgbd-tools and --geometry require --ruainfer-url, --segmenter-url, "
-                "or --segmenter-sam3-url"
-            )
+        elif not getattr(args, "geometry", False) and molmo_endpoint is not None:
+            raise ValueError("--molmo-endpoint requires --planner flash or --geometry")
 
     recipe_tag = f"{args.suite.replace('libero_', '')}_t{args.task}_s{args.seed}"
     explore = bool(getattr(args, "explore", False))
@@ -691,18 +681,14 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     )
 
 
-def _inference_config(args: argparse.Namespace) -> InferenceConfig:
-    existing = getattr(args, "inference_config", None)
-    if isinstance(existing, InferenceConfig):
-        return existing
-    return InferenceConfig.from_args(args)
+def _sam3_cuda_args(args: argparse.Namespace) -> list[str]:
+    device = resolve_cuda_device(args, "sam3")
+    return ["--cuda-device", str(device)] if device is not None else []
 
 
-def _inference_context(args: argparse.Namespace) -> InferenceContext:
-    existing = getattr(args, "inference_context", None)
-    if isinstance(existing, InferenceContext):
-        return existing
-    return build_inference_context(_inference_config(args))
+def _molmo_cuda_args(args: argparse.Namespace) -> list[str]:
+    device = resolve_cuda_device(args, "molmo")
+    return ["--cuda-device", str(device)] if device is not None else []
 
 
 def _resolve_dynamic_motion_config(args: argparse.Namespace) -> Any:
@@ -827,43 +813,93 @@ def _spawn_env_server(
     return daemon, HttpRpcClient(f"http://{host}:{port}")
 
 
-def _molmo_clients(args: argparse.Namespace, grounder: Any) -> dict[str, Any]:
+def _spawn_sam3_server(
+    args: argparse.Namespace,
+    output_dir: Path,
+) -> tuple[ProcessDaemon | None, RpcClient]:
+    if getattr(args, "sam3_endpoint", None) is not None:
+        return None, make_rpc_client(args.sam3_endpoint)
+
+    host, port = "127.0.0.1", pick_free_port()
+    daemon = ProcessDaemon(
+        name="sam3_server",
+        cmd=[
+            sys.executable,
+            str(get_repo_root() / "components" / "models" / "sam3" / "server.py"),
+            "--transport",
+            "http",
+            "--host",
+            host,
+            "--port",
+            str(port),
+            "--parent-watch",
+            *_sam3_cuda_args(args),
+        ],
+        log_path=str(output_dir / "sam3_server.log"),
+    )
+    daemon.start()
+    return daemon, HttpRpcClient(f"http://{host}:{port}")
+
+
+def _spawn_molmo_server(
+    args: argparse.Namespace,
+    output_dir: Path,
+) -> tuple[ProcessDaemon | None, RpcClient]:
+    """Attach to an existing Molmo server or spawn a local Molmo daemon."""
+    if getattr(args, "molmo_endpoint", None) is not None:
+        return None, make_rpc_client(args.molmo_endpoint)
+
+    host, port = "127.0.0.1", pick_free_port()
+    daemon = ProcessDaemon(
+        name="molmo_server",
+        cmd=[
+            sys.executable,
+            str(get_repo_root() / "components" / "models" / "molmo" / "server.py"),
+            "--transport",
+            "http",
+            "--host",
+            host,
+            "--port",
+            str(port),
+            "--parent-watch",
+            *_molmo_cuda_args(args),
+        ],
+        log_path=str(output_dir / "molmo_server.log"),
+    )
+    daemon.start()
+    return daemon, HttpRpcClient(f"http://{host}:{port}")
+
+
+def _connect_fast_perception_server(
+    args: argparse.Namespace,
+) -> tuple[ProcessDaemon | None, RpcClient]:
+    """Attach to the FastPerception service used by Lento semantic mapping."""
+    endpoint = getattr(args, "fast_perception_endpoint", None)
+    if not endpoint:
+        raise ValueError(
+            "--code-api lento with --map requires --fast-perception-endpoint"
+        )
+    return None, make_rpc_client(endpoint)
+
+
+def _molmo_clients(args: argparse.Namespace, rpc: RpcClient) -> dict[str, Any]:
     from components.models.molmo.client import MolmoClient
 
     clients: dict[str, Any] = {}
     if getattr(args, "planner", None) == "flash":
-        clients["molmo_client"] = MolmoClient(grounder)
+        clients["molmo_client"] = MolmoClient(rpc)
     elif (
         getattr(args, "code_api", "default") == "lento"
         and getattr(args, "pointing_mode", "pixel") == "molmo"
     ):
-        clients["molmo_client"] = MolmoClient(grounder, point_mode="surface")
+        clients["molmo_client"] = MolmoClient(rpc, point_mode="surface")
     if getattr(args, "geometry", False):
         from components.tools.rgbd.geometry.local_point_agent import LocalPointAgent
 
         clients["geometry_grounder"] = LocalPointAgent(
-            MolmoClient(grounder, point_mode="native")
+            MolmoClient(rpc, point_mode="native")
         )
     return clients
-
-
-def _connect_role_client(
-    owned_daemons: dict[str, ProcessDaemon],
-    dashboard_events: DashboardEventSink,
-    component: str,
-    role_client: Any,
-    build_kwargs: Any,
-) -> dict[str, Any]:
-    dashboard_events.emit(RuntimeStatusEvent(component, "starting"))
-    try:
-        role_client.wait_for_ready(timeout_s=30.0)
-        result = build_kwargs(role_client)
-    except Exception as exc:
-        stop_owned_daemons(owned_daemons, dashboard_events)
-        dashboard_events.emit(RuntimeStatusEvent(component, "failed", error=exc))
-        raise RuntimeError(f"[{component}] wait / role connect failed: {exc}") from exc
-    dashboard_events.emit(RuntimeStatusEvent(component, "ready"))
-    return result
 
 
 def _init_runtime(
@@ -880,6 +916,9 @@ def _init_runtime(
 
     starters = {
         "env": lambda: _spawn_env_server(args, output_dir),
+        "sam3": lambda: _spawn_sam3_server(args, output_dir),
+        "molmo": lambda: _spawn_molmo_server(args, output_dir),
+        "semantic_map": lambda: _connect_fast_perception_server(args),
     }
     is_lento = getattr(args, "code_api", "default") == "lento"
     is_local_env = getattr(args, "env_endpoint", None) is None
@@ -903,6 +942,11 @@ def _init_runtime(
                 required_reset_protocol=required_reset_protocol,
             )
         },
+        "sam3": lambda rpc: {"sam3_client": Sam3Client(rpc)},
+        "molmo": lambda rpc: _molmo_clients(args, rpc),
+        "semantic_map": lambda rpc: {
+            "semantic_map_frontend": FastPerceptionClient(rpc)
+        },
     }
     selected = {
         component["name"]
@@ -910,7 +954,7 @@ def _init_runtime(
             args, _resolve_dashboard(args)["runtime_components"], components
         )
     }
-    wait_order = ["env"]
+    wait_order = ["env", "sam3", "molmo", "semantic_map"]
     if selected.intersection({"vla", "wam"}):
         am = select_am(args, "libero")
         wam = am if am.is_wam else None
@@ -947,59 +991,5 @@ def _init_runtime(
             post_fn=partial(connectors[component], rpc),
         )
         runtime_kwargs.update(component_kwargs)
-
-    role_components = selected & {"sam3", "molmo", "semantic_map"}
-    if role_components:
-        ctx = _inference_context(args)
-        if "sam3" in role_components:
-            sam3_seg = ctx.named_segmenter("sam3")
-            if sam3_seg is None:
-                dashboard_events.emit(RuntimeStatusEvent("sam3", "ready"))
-                runtime_kwargs["sam3_client"] = None
-            else:
-                runtime_kwargs.update(
-                    _connect_role_client(
-                        owned_daemons,
-                        dashboard_events,
-                        "sam3",
-                        sam3_seg,
-                        lambda client: {"sam3_client": Sam3Client(client)},
-                    )
-                )
-        if "molmo" in role_components:
-            grounder = ctx.grounder
-            if grounder is None:
-                stop_owned_daemons(owned_daemons, dashboard_events)
-                raise ValueError(
-                    "grounder endpoint not configured; pass --ruainfer-url or --grounder-url"
-                )
-            runtime_kwargs.update(
-                _connect_role_client(
-                    owned_daemons,
-                    dashboard_events,
-                    "molmo",
-                    grounder,
-                    lambda client: _molmo_clients(args, client),
-                )
-            )
-        if "semantic_map" in role_components:
-            perceive_seg = ctx.named_segmenter("perceive")
-            if perceive_seg is None:
-                stop_owned_daemons(owned_daemons, dashboard_events)
-                raise ValueError(
-                    "segmenter endpoint not configured for semantic map; pass "
-                    "--ruainfer-url, --segmenter-url, or --segmenter-perceive-url"
-                )
-            runtime_kwargs.update(
-                _connect_role_client(
-                    owned_daemons,
-                    dashboard_events,
-                    "semantic_map",
-                    perceive_seg,
-                    lambda client: {
-                        "semantic_map_frontend": FastPerceptionClient(client)
-                    },
-                )
-            )
 
     return list(owned_daemons.values()), runtime_kwargs

@@ -2525,3 +2525,27 @@ def test_stateless_loop_recovers_from_server_400_context_length_exceeded(
     assert len(turn6_calls) == 2
     assert len(turn6_calls[1]["user_text"]) < len(turn6_calls[0]["user_text"])
     assert "compacted_history" in turn6_calls[1]["user_text"]
+
+
+def test_stateless_loop_binds_observer_from_standard_openai_config(
+    tmp_path: Path,
+) -> None:
+    backend = _FakeBackend([])
+    loop = StatelessCodeLoop(
+        backend=backend,
+        output_dir=tmp_path,
+        observer_base_url="http://127.0.0.1:8001/v1",
+        observer_model="Qwen3.8-27B-observer",
+        observer_api_key="obs-key",
+    )
+    try:
+        assert loop.async_observer is not None
+        assert loop.async_observer.config.base_url == "http://127.0.0.1:8001/v1"
+        assert loop.async_observer.config.model == "Qwen3.8-27B-observer"
+        assert loop.async_observer.config.api_key == "obs-key"
+        assert not hasattr(loop, "inference_context")
+        assert not hasattr(loop, "evict_on_turn_end")
+    finally:
+        if loop.async_observer is not None:
+            loop.async_observer.close()
+        backend.close()

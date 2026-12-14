@@ -49,6 +49,7 @@ def ask_human(question: str, choices: tuple[str, ...]) -> str:
 def add_cli_args(parser: argparse.ArgumentParser) -> None:
     """Add Franka Flash replay options."""
     parser.add_argument("--flash-plan", help="Generated Franka Flash JSON")
+    parser.add_argument("--molmo-endpoint", help="Live Molmo grounding endpoint")
     parser.add_argument(
         "--grounding-agent-model",
         help="Optional fallback: codex:model or provider:model",
@@ -73,11 +74,8 @@ def prepare(args: argparse.Namespace, robot: str) -> dict[str, Any] | None:
     if not getattr(args, "flash_plan", None):
         raise ValueError("Franka flash requires --flash-plan")
     card = validate_card(json.loads(Path(args.flash_plan).read_text()))
-    from rpent.inference import InferenceConfig
-
-    inf_cfg = getattr(args, "inference_config", None) or InferenceConfig.from_args(args)
-    if not (inf_cfg.ruainfer_url or (inf_cfg.grounder and inf_cfg.grounder.url)):
-        raise ValueError("visual flash requires --ruainfer-url or --grounder-url")
+    if not getattr(args, "molmo_endpoint", None):
+        raise ValueError("visual flash requires --molmo-endpoint")
     if card["robot"] != robot or card["task"] != f"{robot}_t{args.task_id}":
         raise ValueError("card robot/task does not match requested robot/task")
     if card["requirements"] != fingerprint():
@@ -88,7 +86,7 @@ def prepare(args: argparse.Namespace, robot: str) -> dict[str, Any] | None:
         "grounding_agent_model": getattr(args, "grounding_agent_model", None),
         "grounding_agent_base_url": getattr(args, "grounding_agent_base_url", None),
         "card": card,
-        "inference_config": inf_cfg,
+        "endpoint": args.molmo_endpoint,
     }
 
 
@@ -288,10 +286,10 @@ def replay(
 
 
 def replay_card(toolkit: Any, cell_tag: str, note: Callable[[str], None]) -> dict:
-    """Run the robot-owned Flash hook and close its grounder connection."""
+    """Run the robot-owned Flash hook and close its Molmo connection."""
     from components.models.molmo.client import MolmoClient
     from robots.franka.runtime_config import get_robot_config_path, load_mapping
-    from rpent.inference import InferenceConfig, build_inference_context
+    from rpent.utils.rpc import make_rpc_client
 
     options = toolkit.flash_options
     if not options or options["card"]["task"] != cell_tag:
@@ -307,23 +305,16 @@ def replay_card(toolkit: Any, cell_tag: str, note: Callable[[str], None]) -> dic
         if options.get("grounding_agent_model")
         else None
     )
-    inf_cfg = options.get("inference_config")
-    if not isinstance(inf_cfg, InferenceConfig):
-        endpoint = options.get("endpoint")
-        if not endpoint:
-            raise ValueError("visual flash requires --ruainfer-url or --grounder-url")
-        inf_cfg = InferenceConfig.from_args({"grounder_url": endpoint})
-    ctx = build_inference_context(inf_cfg)
+    rpc = make_rpc_client(options["endpoint"])
     try:
-        if ctx.grounder is None:
-            raise ValueError("visual flash requires --ruainfer-url or --grounder-url")
         return replay(
             toolkit,
             options["card"],
-            MolmoClient(ctx.grounder),
+            MolmoClient(rpc),
             load_mapping(get_robot_config_path())["workspace"],
             note=note,
             grounding_agent=agent,
         )
     finally:
-        ctx.close()
+        if rpc:
+            rpc.close()

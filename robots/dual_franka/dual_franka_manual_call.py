@@ -56,7 +56,6 @@ from robots.franka.runtime_config import (
 )
 from robots.franka.tools import view_camera_meta
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.inference import InferenceConfig, build_inference_context
 from rpent.memory.manager import MemoryManager
 from rpent.session import EnvState
 from rpent.utils.config import get_repo_root
@@ -272,9 +271,6 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Run one manual Dual-Franka RPent primitive/tool call."
     )
     _add_runtime_cli_args(parser)
-    parser.add_argument("--ruainfer-url", default=None)
-    parser.add_argument("--segmenter-url", default=None)
-    parser.add_argument("--segmenter-sam3-url", default=None)
     parser.set_defaults(
         robot_config=os.environ.get("RPENT_ROBOT_CONFIG", str(DEFAULT_CONFIG))
     )
@@ -492,6 +488,8 @@ def _connect_components(
         components.add("env")
     if primitive in _VLA_PRIMITIVES and args.am_endpoint is None:
         components.add("vla")
+    if primitive in _SAM3_PRIMITIVES and args.sam3_endpoint is None:
+        components.add("sam3")
     daemons, runtime = _init_runtime(
         args,
         output_dir,
@@ -500,7 +498,6 @@ def _connect_components(
         task_description="",
         vla_instruction=args.instruction if primitive in _VLA_PRIMITIVES else None,
     )
-    inf_ctx = None
     try:
         if args.env_endpoint is None:
             env = runtime["env"]
@@ -518,13 +515,11 @@ def _connect_components(
                 wait_for_ready(rpc, timeout_s=min(args.timeout_s, 60.0))
             model = Pi05VLAClient(rpc, embodiment="dual_franka")
         sam3 = runtime.get("sam3_client")
-        if primitive in _SAM3_PRIMITIVES and sam3 is None:
-            inf_ctx = build_inference_context(InferenceConfig.from_args(args))
-            seg = inf_ctx.named_segmenter("sam3")
-            if seg is not None:
-                if not args.no_ready_check:
-                    seg.wait_for_ready(timeout_s=min(args.timeout_s, 60.0))
-                sam3 = Sam3Client(seg)
+        if primitive in _SAM3_PRIMITIVES and args.sam3_endpoint is not None:
+            rpc = make_rpc_client(args.sam3_endpoint)
+            if not args.no_ready_check:
+                wait_for_ready(rpc, timeout_s=min(args.timeout_s, 60.0))
+            sam3 = Sam3Client(rpc)
         if (
             args.env_endpoint is None
             and primitive not in {"reset", "request_scene_reset"}
@@ -550,8 +545,6 @@ def _connect_components(
                 raise RuntimeError(f"Manual startup reset not completed: {result}")
         yield env, model, sam3
     finally:
-        if inf_ctx is not None:
-            inf_ctx.close()
         for daemon in reversed(daemons):
             daemon.stop()
 

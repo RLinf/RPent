@@ -22,15 +22,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from components.tools.lento.runtime import (
-    connect_grounder,
-    inference_config_from_args,
-)
+from components.tools.lento.runtime import connect_rpc_endpoint
 from robots.robopaint.env_client import DEFAULT_COLLECT_TIMEOUT_S, validate_grading_args
 from robots.robopaint.lento.prompts import build_robopaint_prompt_bundle
 from robots.robopaint.result import finalize_robopaint_result
 from rpent.dashboard.events import DashboardEventSink
-from rpent.inference import InferenceContext
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.utils.config import get_repo_root
 
@@ -105,6 +101,11 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     add("--task-instruction", default="", help="Override /spec task_text.")
     add("--task-name", default=None, help="Task label for output dir.")
     add("--pointing-mode", choices=["molmo", "none"], default="molmo")
+    add(
+        "--molmo-endpoint",
+        default=None,
+        help="Existing Molmo RPC endpoint ([protocol://]host:port).",
+    )
     add("--robopaint-collect-script", type=Path, default=None)
     add("--robopaint-data-dir", type=Path, default=None)
     add("--robopaint-collect-timeout", type=int, default=DEFAULT_COLLECT_TIMEOUT_S)
@@ -128,14 +129,11 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise ValueError(
             f"RoboPaint only supports --planner stateless, got {getattr(args, 'planner', None)!r}"
         )
-    inf = inference_config_from_args(args)
-    has_g = bool(inf.grounder and inf.grounder.url)
-    if args.pointing_mode == "molmo" and not (inf.ruainfer_url or has_g):
-        raise ValueError(
-            "--pointing-mode molmo requires --ruainfer-url or --grounder-url"
-        )
-    if args.pointing_mode != "molmo" and has_g:
-        raise ValueError("--grounder-url requires --pointing-mode molmo")
+    molmo_ep = getattr(args, "molmo_endpoint", None)
+    if args.pointing_mode == "molmo" and not molmo_ep:
+        raise ValueError("--pointing-mode molmo requires --molmo-endpoint")
+    if args.pointing_mode != "molmo" and molmo_ep:
+        raise ValueError("--molmo-endpoint requires --pointing-mode molmo")
     if args.target_image and not Path(args.target_image).expanduser().is_file():
         raise ValueError(f"target image missing: {args.target_image}")
     tn = args.task_name
@@ -195,13 +193,13 @@ def _init_runtime(
     from robots.robopaint.env_client import RoboPaintEnvClient
 
     env: Any = None
+    molmo_rpc: Any = None
     try:
-        grounder: Any = None
+        molmo_endpoint: str | None = None
         if getattr(args, "pointing_mode", "molmo") == "molmo":
-            ctx = getattr(args, "inference_context", None)
-            grounder = ctx.grounder if isinstance(ctx, InferenceContext) else None
-            if grounder is None:
-                raise ValueError("grounder endpoint not configured")
+            molmo_endpoint = getattr(args, "molmo_endpoint", None)
+            if not molmo_endpoint:
+                raise ValueError("molmo endpoint not configured; pass --molmo-endpoint")
         env = RoboPaintEnvClient(
             base_url=str(args.env_endpoint),
             collect_script=getattr(args, "robopaint_collect_script", None),
@@ -211,12 +209,19 @@ def _init_runtime(
             ),
         )
         kw: dict[str, Any] = {"env": env}
-        if grounder is not None:
+        if molmo_endpoint is not None:
             from components.models.molmo.client import MolmoClient
 
-            connect_grounder(dashboard_events, grounder)
-            kw["molmo_client"] = MolmoClient(grounder, point_mode="surface")
+            molmo_rpc = connect_rpc_endpoint(
+                dashboard_events, "molmo", str(molmo_endpoint)
+            )
+            kw["molmo_client"] = MolmoClient(molmo_rpc, point_mode="surface")
     except BaseException:
+        if molmo_rpc is not None:
+            try:
+                molmo_rpc.close()
+            except Exception:
+                pass
         if env is not None:
             try:
                 env.close()
