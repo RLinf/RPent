@@ -116,10 +116,12 @@ VISUAL_DIFF_SYSTEM_PROMPT = (
     "BEFORE_VS_AFTER: Concrete visual changes between BEFORE and AFTER (what "
     "moved, whether an object is currently held/suspended in the gripper, where "
     "it landed, door/drawer/switch state, or what did not move).\n"
-    "EXCLUDED_CANDIDATES: Only wrong-identity candidates already tested in "
-    "multi-candidate scenes or specific grasp points that slipped/missed. NEVER "
-    "exclude the task's required target container/destination (bin/plate/bowl/box) "
-    "or the sole matching target object.\n"
+    "EXCLUDED_CANDIDATES: Only clearly wrong-identity distractor objects already "
+    "tested in ambiguous multi-candidate scenes, or a specific failing grasp point. "
+    "NEVER exclude any object whose appearance or label matches the specific target "
+    "named in the task instruction (if a grasp slipped, dropped, or knocked it over, "
+    "state that in BEFORE_VS_AFTER rather than excluding it), and NEVER exclude "
+    "the task's required target container/destination (bin/plate/bowl/box).\n"
     "UNTRIED_IN_SCENE: Other visible candidate objects, graspable parts, or "
     "nearby interactive controls (buttons/switches/levers/handles) in AFTER not yet tried."
 )
@@ -141,6 +143,24 @@ def _pair_has_bilateral_contact(contacts: Any) -> bool:
     return bool(left_tokens & right_tokens)
 
 
+def _pair_has_strong_unilateral_contact(
+    contacts: Any, *, min_force_n: float = 1.0
+) -> bool:
+    if not isinstance(contacts, Mapping):
+        return False
+    for side in ("left", "right"):
+        for item in contacts.get(side) or ():
+            if not isinstance(item, Mapping):
+                continue
+            force = item.get("normal_force_n")
+            try:
+                if force is not None and float(force) >= min_force_n:
+                    return True
+            except (TypeError, ValueError):
+                continue
+    return False
+
+
 def _revolute_gripper_holding(arm_state: Mapping[str, Any]) -> bool:
     """Detect held object on revolute grippers (e.g. Robotiq 2F-85: 0 open, ~0.785 closed)."""
     jpos = arm_state.get("gripper_joint_positions_rad")
@@ -160,6 +180,8 @@ def _arm_appears_holding(arm_state: Any) -> bool:
     if isinstance(c_info, Mapping):
         contacts = c_info.get("contacts") or {}
         if _pair_has_bilateral_contact(contacts):
+            return True
+        if _pair_has_strong_unilateral_contact(contacts):
             return True
         if c_info.get("available"):
             return False
@@ -718,7 +740,8 @@ def request_visual_diff_compaction(
     image_camera: str = "overview",
     chat_template_kwargs: Mapping[str, Any] | None = None,
     epoch_index: int = 0,
-    timeout_s: float = 25.0,
+    timeout_s: float = 90.0,
+    max_attempts: int = 2,
 ) -> tuple[str | None, str | None]:
     """Ask the VLM for a strictly factual Before-vs-After visual diff; returns (text, error)."""
     if not base_url or not model:
@@ -748,21 +771,31 @@ def request_visual_diff_compaction(
             if chat_template_kwargs is not None
             else {"enable_thinking": False}
         )
-    try:
-        req = Request(
-            base_url.rstrip("/") + "/chat/completions",
-            data=json.dumps(body, ensure_ascii=False).encode(),
-            headers={
-                "Authorization": "Bearer " + str(api_key or "EMPTY"),
-                "Content-Type": "application/json",
-            },
-        )
-        with urlopen(req, timeout=timeout_s) as resp:
-            payload = json.load(resp)
-        choices = payload.get("choices") or []
-        raw = (choices[0].get("message") or {}).get("content") if choices else None
-    except (HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
-        return None, str(exc)
+    attempts = max(1, int(max_attempts))
+    raw = None
+    last_err: str | None = None
+    encoded = json.dumps(body, ensure_ascii=False).encode()
+    headers = {
+        "Authorization": "Bearer " + str(api_key or "EMPTY"),
+        "Content-Type": "application/json",
+    }
+    for _attempt in range(attempts):
+        try:
+            req = Request(
+                base_url.rstrip("/") + "/chat/completions",
+                data=encoded,
+                headers=headers,
+            )
+            with urlopen(req, timeout=timeout_s) as resp:
+                payload = json.load(resp)
+            choices = payload.get("choices") or []
+            raw = (choices[0].get("message") or {}).get("content") if choices else None
+            last_err = None
+            break
+        except (HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
+            last_err = str(exc)
+    if last_err is not None:
+        return None, last_err
 
     summary = sanitize_visual_diff_text(raw)
     if not summary:

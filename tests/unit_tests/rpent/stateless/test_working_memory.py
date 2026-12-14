@@ -273,6 +273,7 @@ def test_estimate_window_chars_ignores_huge_raw_state_blobs() -> None:
 
 def test_visual_diff_prompt_guards_destination_containers_and_sanitizer() -> None:
     assert "NEVER exclude the task's required target container/destination" in VISUAL_DIFF_SYSTEM_PROMPT
+    assert "NEVER exclude any object whose appearance or label matches the specific target" in VISUAL_DIFF_SYSTEM_PROMPT
     assert sanitize_visual_diff_text("```python\nrobo.move_pose()\n```") is None
     cleaned = sanitize_visual_diff_text(
         "BEFORE_VS_AFTER: Mug moved left.\n"
@@ -284,3 +285,81 @@ def test_visual_diff_prompt_guards_destination_containers_and_sanitizer() -> Non
     assert "NEW_HYPOTHESIS" not in cleaned
     assert "BEFORE_VS_AFTER:" in cleaned
     assert json.dumps({"s": cleaned})
+
+
+def test_unilateral_high_force_pad_contact_defers_holding_compaction() -> None:
+    thin_card_state = {
+        "robot": {
+            "contact": {
+                "available": True,
+                "contacts": {
+                    "left": [],
+                    "right": [{"token": "card_tok", "normal_force_n": 2.9}],
+                },
+            }
+        }
+    }
+    assert robot_appears_holding(thin_card_state)
+    noise_only_state = {
+        "robot": {
+            "contact": {
+                "available": True,
+                "contacts": {
+                    "left": [],
+                    "right": [{"token": "card_tok", "normal_force_n": 0.2}],
+                },
+            }
+        }
+    }
+    assert not robot_appears_holding(noise_only_state)
+
+
+def test_visual_diff_compaction_retries_once_on_timeout(monkeypatch) -> None:
+    from rpent.stateless import working_memory as wm_mod
+
+    calls = {"n": 0, "timeouts": []}
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    "BEFORE_VS_AFTER: Card shifted slightly.\n"
+                                    "EXCLUDED_CANDIDATES: None.\n"
+                                    "UNTRIED_IN_SCENE: Ace of hearts on table."
+                                )
+                            }
+                        }
+                    ]
+                }
+            ).encode()
+
+    def _fake_urlopen(req, timeout=None):
+        calls["n"] += 1
+        calls["timeouts"].append(timeout)
+        if calls["n"] == 1:
+            raise TimeoutError("timed out")
+        return _FakeResp()
+
+    monkeypatch.setattr(wm_mod, "urlopen", _fake_urlopen)
+    text, err = wm_mod.request_visual_diff_compaction(
+        base_url="http://127.0.0.1:8000/v1",
+        api_key="EMPTY",
+        model="Qwen3.8-27B",
+        task="Pick ace of hearts",
+        benchmark="vlabench",
+        epoch_digest="digest",
+    )
+    assert err is None
+    assert text is not None and "BEFORE_VS_AFTER:" in text
+    assert calls["n"] == 2
+    assert calls["timeouts"] == [90.0, 90.0]
