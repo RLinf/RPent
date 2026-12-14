@@ -263,5 +263,4 @@ rpent --robot libero --dashboard --dashboard-language zh-cn \
 }
 ```
 
-**致谢**
-RPent 构建于 [RLinf](https://github.com/RLinf/RLinf) 的仿真器、动作模型与后训练基础设施以及 [RUAInfer](https://github.com/RLinf/RUAInfer) 的实时推理栈之上，并受益于更广泛开源社区的智能体 SDK 与机器人工具链 —— 包括 [pydantic-ai](https://ai.pydantic.dev/)、[Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview)、OpenAI Codex SDK、LIBERO、RoboCasa、RoboTwin、robosuite、MuJoCo 与 OpenPI。如果不慎遗漏了你的项目或贡献，请提交 issue 或 pull request，以便我们补充致谢。
+RPent 构建于 [RLinf](https://github.com/RLinf/RLinf) 的仿真器、动作模型与后训练基础设施以及 RUAInfer 的实时推理栈之上，并受益于更广泛开源社区的智能体 SDK 与机器人工具链 —— 包括 pydantic-ai、Claude Agent SDK、OpenAI Codex SDK、LIBERO、RoboCasa、RoboTwin、robosuite、MuJoCo 与 OpenPI。如果不慎遗漏了你的项目或贡献，请提交 issue 或 pull request，以便我们补充致谢。

@@ -263,5 +263,4 @@ If you use **Lento 1.0** or the **Minimal-Complete Agent-Robot Interface (Min AR
 }
 ```
 
-**Acknowledgements**
-RPent builds on the simulators, action models, and post-training infrastructure of [RLinf](https://github.com/RLinf/RLinf) and the real-time serving stack of [RUAInfer](https://github.com/RLinf/RUAInfer), and benefits from the agent SDKs and robotics toolkits of the broader open-source community — including [pydantic-ai](https://ai.pydantic.dev/), the [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview), the OpenAI Codex SDK, LIBERO, RoboCasa, RoboTwin, robosuite, MuJoCo, and OpenPI. If we have inadvertently missed your project or contribution, please open an issue or a pull request so we can properly credit you.
+RPent builds on the simulators, action models, and post-training infrastructure of [RLinf](https://github.com/RLinf/RLinf) and the real-time serving stack of RUAInfer, and benefits from the agent SDKs and robotics toolkits of the broader open-source community — including pydantic-ai, the Claude Agent SDK, the OpenAI Codex SDK, LIBERO, RoboCasa, RoboTwin, robosuite, MuJoCo, and OpenPI. If we have inadvertently missed your project or contribution, please open an issue or a pull request so we can properly credit you.
