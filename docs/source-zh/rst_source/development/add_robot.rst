@@ -466,6 +466,66 @@ toolkit 模块通常包含四部分：
 
    2. 在 ``tests/unit_tests/robots/<name>/`` 下添加离线单元测试，覆盖 ``move_to`` 的到达判定、回合结束和取消操作。闭环伺服还需测试步数上限，运动规划还需测试路点数量上限。参考 ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` 和 ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``。
 
+接入工具评测（可选）
+~~~~~~~~~~~~~~~~~~~~
+
+修改 ``move_to`` 后，可以用历史轨迹复测失败的调用。每条用例开始时，RPent 先重置环境，再回放轨迹中从上次重置完成到原调用之前的所有动作。随后，RPent 用原参数执行当前的 ``move_to``。工具须同时返回 ``move_status="reached"`` 和 ``reached=True``，表明末端执行器已到达目标，用例才能通过。
+
+.. dropdown:: 为 ``move_to`` 配置 ``RobotSpec.replay``
+
+   在 ``robots/<name>/robot_spec.py`` 中构造 ``ReplaySpec``，用 ``RobotSpec(..., replay=replay)`` 注册。下面的示例使用 ``robots/libero/robot_spec.py`` 中定义的回调函数。
+
+   .. code-block:: python
+
+      from components.tools.move_to.eval_spec import MoveToReplay
+      from rpent.robots import ReplaySpec
+
+      replay = ReplaySpec(
+          replay_actions=replay_libero_actions,
+          is_terminal_action=_is_terminal_action,
+          tools={
+              "move_to": MoveToReplay(
+                  bind=_bind_move_to,
+                  read_xyz=lambda env, _arm: env.last_obs["states"][:3],
+                  observation_xyz_path=("states",),
+              ),
+          },
+          scene_arg_keys=(
+              "suite", "task", "seed", "libero_type", "max_episode_steps",
+          ),
+      )
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 32 68
+
+      * - ``ReplaySpec`` 字段
+        - 配置方法
+      * - ``scene_arg_keys``
+        - 列出复现场景所需的参数名。回放时，轨迹中记录的值会覆盖同名命令行参数。
+      * - ``replay_actions``
+        - 在 ``replay_actions(env, actions)`` 中，按顺序读取每个动作的 ``format`` 和 ``data`` 并执行。若无法完整回放，抛出异常。
+      * - ``tools``
+        - 按工具名注册回放配置。在 ``bind(runtime)`` 中，将机器人的 ``move_to`` 绑定到 ``runtime.env`` 并返回，绑定时不要重置环境。
+      * - ``is_terminal_action``
+        - 判断动作是否结束了回合。LIBERO 检查 ``terminated`` 和 ``truncated``，导出时跳过回合结束后到下次重置完成前的调用。
+      * - ``respawn_env_per_case``
+        - 若重置环境会重新采样场景（如 RoboCasa365），设为 ``True``，为每条用例单独启动环境进程。
+      * - ``unsupported_scene_flags``
+        - 把导致场景无法复现的开关名同时填入此字段和 ``scene_arg_keys``。RoboDojo 配置 ``("random",)`` 后，导出时会跳过启用 ``--random`` 的轨迹，回放时也会拒绝启用该选项的场景。
+
+   在 ``MoveToReplay`` 中，以观测记录的 ``payload.data`` 为起点填写 ``observation_xyz_path``。导出时取该路径下数组的前三项，作为末端在世界坐标系中的位置，单位为米。回放时，``read_xyz(env, arm)`` 应按相同的坐标系和单位返回末端当前位置。双臂机器人可在路径中用 ``{arm}`` 指定本次调用的机械臂。
+
+以 :doc:`LIBERO <../simulators/libero>` 为例，先安装仿真环境，将包含 ``move_to`` 调用的轨迹保存到 ``outputs/`` 下。第一条命令导出失败用例，如有成功用例，还会抽取一条作对照。第二条命令回放这些用例并保存报告。
+
+.. code-block:: bash
+
+   rpent-tool-cases move_to --robot libero --input outputs/ \
+       --good-sample 1 --output cases.json
+   rpent-tool-eval move_to --cases cases.json --output report.json
+
+如果轨迹记录了调用前的末端位置，``report.json`` 中的 ``replay_before_error_m`` 表示此时回放位置与记录位置相差多少米。
+
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~
 

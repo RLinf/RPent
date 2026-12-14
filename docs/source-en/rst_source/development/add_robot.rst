@@ -643,6 +643,91 @@ calculations in NumPy.
       See ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` and
       ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``.
 
+Add Tool Evaluation (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+After changing ``move_to``, rerun failed calls from recorded trajectories.
+For each case, RPent resets the environment and replays the actions between
+the last completed reset and the original call. It then runs the robot's
+current ``move_to`` with the recorded arguments. To pass, the tool must
+report arrival with both ``move_status="reached"`` and ``reached=True``.
+
+.. dropdown:: Configure ``RobotSpec.replay`` for ``move_to``
+
+   In ``robots/<name>/robot_spec.py``, create a ``ReplaySpec`` and register it
+   with ``RobotSpec(..., replay=replay)``. This example uses the callbacks
+   defined in ``robots/libero/robot_spec.py``.
+
+   .. code-block:: python
+
+      from components.tools.move_to.eval_spec import MoveToReplay
+      from rpent.robots import ReplaySpec
+
+      replay = ReplaySpec(
+          replay_actions=replay_libero_actions,
+          is_terminal_action=_is_terminal_action,
+          tools={
+              "move_to": MoveToReplay(
+                  bind=_bind_move_to,
+                  read_xyz=lambda env, _arm: env.last_obs["states"][:3],
+                  observation_xyz_path=("states",),
+              ),
+          },
+          scene_arg_keys=(
+              "suite", "task", "seed", "libero_type", "max_episode_steps",
+          ),
+      )
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 32 68
+
+      * - ``ReplaySpec`` field
+        - What to supply
+      * - ``scene_arg_keys``
+        - List the arguments needed to recreate the scene. Recorded values
+          override the corresponding CLI arguments on replay.
+      * - ``replay_actions``
+        - In ``replay_actions(env, actions)``, use each action's ``format`` and
+          ``data`` to replay the sequence in order. Raise an exception if
+          you cannot replay the full sequence.
+      * - ``tools``
+        - Map each tool name to its replay binding. For ``move_to``,
+          ``bind(runtime)`` must return the robot's tool bound to
+          ``runtime.env`` without resetting it.
+      * - ``is_terminal_action``
+        - Identify actions that end the episode. LIBERO checks ``terminated``
+          and ``truncated`` so the exporter skips subsequent calls until the
+          next completed reset.
+      * - ``respawn_env_per_case``
+        - If a reset samples a new scene, as in RoboCasa365, set this to
+          ``True`` to start a fresh environment process for each case.
+      * - ``unsupported_scene_flags``
+        - Include flags that prevent scene reconstruction here and in
+          ``scene_arg_keys``. RoboDojo sets ``("random",)`` to skip trajectories
+          recorded with ``--random`` and reject replay with that flag enabled.
+
+   In ``MoveToReplay``, set ``observation_xyz_path`` relative to the recorded
+   observation's ``payload.data``. The exporter reads the first three values
+   at that path as the end-effector position in world coordinates (meters).
+   Return the live position in the same frame and units from ``read_xyz(env, arm)``.
+   For dual-arm robots, use ``{arm}`` in the path to select the requested arm.
+
+To test the LIBERO integration, :doc:`install LIBERO <../simulators/libero>`
+and record ``move_to`` calls under ``outputs/``. The first command exports
+failed calls and samples one successful call if available. The second
+replays the cases and saves the report.
+
+.. code-block:: bash
+
+   rpent-tool-cases move_to --robot libero --input outputs/ \
+       --good-sample 1 --output cases.json
+   rpent-tool-eval move_to --cases cases.json --output report.json
+
+If the trajectory includes the end-effector position before the call,
+``replay_before_error_m`` in ``report.json`` gives the distance in meters
+between the recorded and replayed positions at that point.
+
 Customizing External MCP Registration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
