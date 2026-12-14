@@ -1,4 +1,18 @@
 #!/usr/bin/env python3
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Generate Light and Dark 2x3 vertical bar chart SVGs for RPent's README.
 
 Dynamically fetches (or reads via ``--logo``) the official RPent logo PNG,
@@ -24,7 +38,9 @@ from pathlib import Path
 
 ASSETS_DIR = Path(__file__).resolve().parents[1] / "_static" / "leaderboard"
 DEFAULT_RESULTS = ASSETS_DIR / "results.json"
-DEFAULT_LOGO_URL = "https://raw.githubusercontent.com/RLinf/misc/main/pic/rpent_logo.png"
+DEFAULT_LOGO_URL = (
+    "https://raw.githubusercontent.com/RLinf/misc/main/pic/rpent_logo.png"
+)
 
 THEMES = {
     "light": {
@@ -97,7 +113,9 @@ def _decode_rgba_png(raw: bytes) -> tuple[int, int, bytearray]:
         if ctype == b"IHDR":
             w, h, bit_depth, color_type = struct.unpack(">IIBB", chunk[:10])
             if bit_depth != 8 or color_type != 6:
-                raise ValueError(f"Expected 8-bit RGBA PNG, got depth={bit_depth} type={color_type}")
+                raise ValueError(
+                    f"Expected 8-bit RGBA PNG, got depth={bit_depth} type={color_type}"
+                )
         elif ctype == b"IDAT":
             idat.extend(chunk)
         pos += 12 + length
@@ -130,9 +148,12 @@ def _decode_rgba_png(raw: bytes) -> tuple[int, int, bytearray]:
 
 def _encode_rgba_png(w: int, h: int, pixels: bytes) -> bytes:
     """Encode 8-bit RGBA pixels into a PNG byte stream using only the stdlib."""
+
     def chunk(ctype: bytes, payload: bytes) -> bytes:
         crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
-        return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+        return (
+            struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+        )
 
     stride = w * 4
     raw_rows = bytearray()
@@ -178,7 +199,9 @@ def _star_crop_box(w: int, h: int, recon: bytearray) -> tuple[int, int, int]:
 def crop_star_icon_b64(logo_source: str, target_size: int = 120) -> str:
     """Load the RPent logo PNG (local path or URL), crop the star emblem, and return base64 PNG."""
     if logo_source.startswith(("http://", "https://")):
-        req = urllib.request.Request(logo_source, headers={"User-Agent": "RPent-README-Generator/1.0"})
+        req = urllib.request.Request(
+            logo_source, headers={"User-Agent": "RPent-README-Generator/1.0"}
+        )
         with urllib.request.urlopen(req, timeout=20) as resp:
             raw = resp.read()
     else:
@@ -208,7 +231,18 @@ def crop_star_icon_b64(logo_source: str, target_size: int = 120) -> str:
             out = Path(tmp) / "star.png"
             src.write_bytes(raw)
             subprocess.run(
-                ["sips", "--cropOffset", str(y0), str(x0), "--cropToHeightWidth", str(side), str(side), str(src), "--out", str(out)],
+                [
+                    "sips",
+                    "--cropOffset",
+                    str(y0),
+                    str(x0),
+                    "--cropToHeightWidth",
+                    str(side),
+                    str(side),
+                    str(src),
+                    "--out",
+                    str(out),
+                ],
                 check=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -248,7 +282,9 @@ def crop_star_icon_b64(logo_source: str, target_size: int = 120) -> str:
                 out_px[dst + 1] = g_sum // a_sum
                 out_px[dst + 2] = b_sum // a_sum
                 out_px[dst + 3] = a_sum // cnt
-    return base64.b64encode(_encode_rgba_png(target_size, target_size, bytes(out_px))).decode("ascii")
+    return base64.b64encode(
+        _encode_rgba_png(target_size, target_size, bytes(out_px))
+    ).decode("ascii")
 
 
 def load_rates(results_path: Path) -> dict[tuple[str, str], float]:
@@ -284,10 +320,26 @@ def build_panels(rates: dict[tuple[str, str], float]) -> list[dict]:
             "title": "LIBERO-PRO",
             "max_val": 108.0,
             "bars": [
-                {"label": "GPT-6 Astra", "val": get("libero-pro", "gpt-6-astra-low"), "role": "frontier"},
-                {"label": "DS-V4.1", "val": get("libero-pro", "deepseek-v4-1-flash-xhigh"), "role": "open"},
-                {"label": "ASPIRE", "val": get("libero-pro", "aspire"), "role": "base0"},
-                {"label": "π_RLinf", "val": get("libero-pro", "pi-rlinf"), "role": "base1"},
+                {
+                    "label": "GPT-6 Astra",
+                    "val": get("libero-pro", "gpt-6-astra-low"),
+                    "role": "frontier",
+                },
+                {
+                    "label": "DS-V4.1",
+                    "val": get("libero-pro", "deepseek-v4-1-flash-xhigh"),
+                    "role": "open",
+                },
+                {
+                    "label": "ASPIRE",
+                    "val": get("libero-pro", "aspire"),
+                    "role": "base0",
+                },
+                {
+                    "label": "π_RLinf",
+                    "val": get("libero-pro", "pi-rlinf"),
+                    "role": "base1",
+                },
                 {"label": "π₀.₅", "val": get("libero-pro", "pi0-5"), "role": "base2"},
             ],
         },
@@ -295,20 +347,48 @@ def build_panels(rates: dict[tuple[str, str], float]) -> list[dict]:
             "title": "LIBERO",
             "max_val": 112.0,
             "bars": [
-                {"label": "Opus-4.7", "val": get("standard-libero", "opus-4-7-max"), "role": "frontier"},
-                {"label": "AtomVLA", "val": get("standard-libero", "atomvla"), "role": "base0"},
-                {"label": "π_RLinf", "val": get("standard-libero", "pi-rlinf"), "role": "base1"},
+                {
+                    "label": "Opus-4.7",
+                    "val": get("standard-libero", "opus-4-7-max"),
+                    "role": "frontier",
+                },
+                {
+                    "label": "AtomVLA",
+                    "val": get("standard-libero", "atomvla"),
+                    "role": "base0",
+                },
+                {
+                    "label": "π_RLinf",
+                    "val": get("standard-libero", "pi-rlinf"),
+                    "role": "base1",
+                },
                 {"label": "π₀", "val": get("standard-libero", "pi0"), "role": "base2"},
-                {"label": "OpenVLA", "val": get("standard-libero", "openvla"), "role": "base3"},
+                {
+                    "label": "OpenVLA",
+                    "val": get("standard-libero", "openvla"),
+                    "role": "base3",
+                },
             ],
         },
         {
             "title": "RoboCasa365 (Target50)",
             "max_val": 70.0,
             "bars": [
-                {"label": "GPT-6 Astra", "val": get("robocasa", "gpt-6-astra-high"), "role": "frontier"},
-                {"label": "DS-V4.1", "val": get("robocasa", "deepseek-v4-1-flash-api-xhigh"), "role": "open"},
-                {"label": "Xiaomi-R1", "val": get("robocasa", "xiaomi-robotics-1"), "role": "base0"},
+                {
+                    "label": "GPT-6 Astra",
+                    "val": get("robocasa", "gpt-6-astra-high"),
+                    "role": "frontier",
+                },
+                {
+                    "label": "DS-V4.1",
+                    "val": get("robocasa", "deepseek-v4-1-flash-api-xhigh"),
+                    "role": "open",
+                },
+                {
+                    "label": "Xiaomi-R1",
+                    "val": get("robocasa", "xiaomi-robotics-1"),
+                    "role": "base0",
+                },
                 {"label": "RLDX-1", "val": get("robocasa", "rldx-1"), "role": "base1"},
                 {"label": "π₀.₅", "val": get("robocasa", "pi0-5"), "role": "base2"},
             ],
@@ -317,10 +397,26 @@ def build_panels(rates: dict[tuple[str, str], float]) -> list[dict]:
             "title": "RoboTwin 2.0 (C2R)",
             "max_val": 78.0,
             "bars": [
-                {"label": "MiMo-V2.6", "val": get("robotwin", "mimo-v2-6-pro-api-high"), "role": "open"},
-                {"label": "DS-V4.1", "val": get("robotwin", "deepseek-v4-1-flash-api-xhigh"), "role": "open"},
-                {"label": "GPT-5.5", "val": get("robotwin", "gpt-5-5-xhigh"), "role": "frontier"},
-                {"label": "LingBot", "val": get("robotwin", "lingbot-vla"), "role": "base0"},
+                {
+                    "label": "MiMo-V2.6",
+                    "val": get("robotwin", "mimo-v2-6-pro-api-high"),
+                    "role": "open",
+                },
+                {
+                    "label": "DS-V4.1",
+                    "val": get("robotwin", "deepseek-v4-1-flash-api-xhigh"),
+                    "role": "open",
+                },
+                {
+                    "label": "GPT-5.5",
+                    "val": get("robotwin", "gpt-5-5-xhigh"),
+                    "role": "frontier",
+                },
+                {
+                    "label": "LingBot",
+                    "val": get("robotwin", "lingbot-vla"),
+                    "role": "base0",
+                },
                 {"label": "π₀.₅", "val": get("robotwin", "pi0-5"), "role": "base1"},
             ],
         },
@@ -328,18 +424,48 @@ def build_panels(rates: dict[tuple[str, str], float]) -> list[dict]:
             "title": "Lento 1.0 · 8 Sim Benchmarks",
             "max_val": 66.0,
             "bars": [
-                {"label": "Lento 1.0", "sub": "8-Bench Avg", "val": 52.44, "role": "open"},
-                {"label": "GPT-6 Astra", "sub": "8-Bench Avg", "val": 54.40, "role": "base0"},
-                {"label": "Base Qwen", "sub": "8-Bench Avg", "val": 7.04, "role": "base2"},
+                {
+                    "label": "Lento 1.0",
+                    "sub": "8-Bench Avg",
+                    "val": 52.44,
+                    "role": "open",
+                },
+                {
+                    "label": "GPT-6 Astra",
+                    "sub": "8-Bench Avg",
+                    "val": 54.40,
+                    "role": "base0",
+                },
+                {
+                    "label": "Base Qwen",
+                    "sub": "8-Bench Avg",
+                    "val": 7.04,
+                    "role": "base2",
+                },
             ],
         },
         {
             "title": "Lento 1.0 · Real Franka",
             "max_val": 114.0,
             "bars": [
-                {"label": "Lento 1.0", "sub": "0.89 s / act", "val": 82.5, "role": "open"},
-                {"label": "GPT-6 Astra", "sub": "11.1 s / act", "val": 97.5, "role": "base0"},
-                {"label": "Base Qwen", "sub": "2.53 s / act", "val": 30.0, "role": "base2"},
+                {
+                    "label": "Lento 1.0",
+                    "sub": "0.89 s / act",
+                    "val": 82.5,
+                    "role": "open",
+                },
+                {
+                    "label": "GPT-6 Astra",
+                    "sub": "11.1 s / act",
+                    "val": 97.5,
+                    "role": "base0",
+                },
+                {
+                    "label": "Base Qwen",
+                    "sub": "2.53 s / act",
+                    "val": 30.0,
+                    "role": "base2",
+                },
             ],
         },
     ]
@@ -374,14 +500,14 @@ def render_svg(panels: list[dict], star_b64: str, theme: dict[str, str]) -> str:
         "  </defs>",
         "  <style>",
         '    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Helvetica Neue", Arial, sans-serif; }',
-        f'    .title {{ font-size: 34px; font-weight: 700; fill: {theme["title"]}; letter-spacing: -0.4px; }}',
-        f'    .subtitle {{ font-size: 14.5px; font-weight: 400; fill: {theme["subtitle"]}; }}',
-        f'    .legend {{ font-size: 15px; font-weight: 500; fill: {theme["legend"]}; }}',
-        f'    .val {{ font-size: 16px; font-weight: 600; fill: {theme["val"]}; }}',
-        f'    .val-base {{ font-size: 15.5px; font-weight: 500; fill: {theme["val_base"]}; }}',
-        f'    .bar-label {{ font-size: 12px; font-weight: 500; fill: {theme["bar_label"]}; }}',
-        f'    .bar-sub {{ font-size: 11.5px; font-weight: 400; fill: {theme["bar_sub"]}; }}',
-        f'    .pill-text {{ font-size: 13.5px; font-weight: 500; fill: {theme["pill_text"]}; }}',
+        f"    .title {{ font-size: 34px; font-weight: 700; fill: {theme['title']}; letter-spacing: -0.4px; }}",
+        f"    .subtitle {{ font-size: 14.5px; font-weight: 400; fill: {theme['subtitle']}; }}",
+        f"    .legend {{ font-size: 15px; font-weight: 500; fill: {theme['legend']}; }}",
+        f"    .val {{ font-size: 16px; font-weight: 600; fill: {theme['val']}; }}",
+        f"    .val-base {{ font-size: 15.5px; font-weight: 500; fill: {theme['val_base']}; }}",
+        f"    .bar-label {{ font-size: 12px; font-weight: 500; fill: {theme['bar_label']}; }}",
+        f"    .bar-sub {{ font-size: 11.5px; font-weight: 400; fill: {theme['bar_sub']}; }}",
+        f"    .pill-text {{ font-size: 13.5px; font-weight: 500; fill: {theme['pill_text']}; }}",
         "  </style>",
         f'  <rect x="1" y="1" width="{width - 2}" height="{height - 2}" rx="16" fill="{theme["bg"]}" fill-opacity="{theme["bg_opacity"]}" stroke="{theme["border"]}" stroke-opacity="{theme["border_opacity"]}" stroke-width="1.5"/>',
         '  <text x="56" y="64" class="title">RPent Performance Evaluation</text>',
@@ -433,9 +559,7 @@ def render_svg(panels: list[dict], star_b64: str, theme: dict[str, str]) -> str:
         )
 
         row_has_sub = any(
-            "sub" in b
-            for p in panels[row * 3 : (row + 1) * 3]
-            for b in p["bars"]
+            "sub" in b for p in panels[row * 3 : (row + 1) * 3] for b in p["bars"]
         )
 
         for i, b in enumerate(bars):
@@ -446,7 +570,9 @@ def render_svg(panels: list[dict], star_b64: str, theme: dict[str, str]) -> str:
             fill = fill_map[b["role"]]
             val_cls = "val" if b["role"] in ("frontier", "open") else "val-base"
 
-            parts.append(f'    <path d="{rounded_top_rect(bx, by, bar_w, bh, r=5.0)}" fill="{fill}"/>')
+            parts.append(
+                f'    <path d="{rounded_top_rect(bx, by, bar_w, bh, r=5.0)}" fill="{fill}"/>'
+            )
             if b["role"] in ("frontier", "open") and bh >= 52.0:
                 badge_size = 34.0
                 badge_x = cx - badge_size / 2.0
