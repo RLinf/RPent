@@ -15,8 +15,8 @@
 """Convert recorded Codex code-policy episodes to VLM training samples."""
 
 import json
-from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
+from datetime import datetime
 from typing import Any
 
 from components.tools.flywheel.vlm import (
@@ -153,12 +153,28 @@ def is_codex_code_episode(
     return found
 
 
+def _require_object(value: Any, field: str) -> dict[str, Any]:
+    """Reject malformed JSON containers at the record boundary."""
+    if not isinstance(value, dict):
+        raise ValueError(f"Expected an object for {field}, got {type(value).__name__}")
+    return value
+
+
+def _payload_data(record: dict[str, Any], field: str) -> dict[str, Any]:
+    """Read an optional payload without treating a malformed object as absent."""
+    payload = record.get(field)
+    if payload is None:
+        return {}
+    data = _require_object(payload, field).get("data")
+    return {} if data is None else _require_object(data, f"{field}.data")
+
+
 def _task_setup(
     task: dict[str, Any],
 ) -> tuple[str, str, list[VLMToolDefinition], str | None]:
     """Extract the prompts, tool declarations, and fallback model from task.json."""
-    config = (task.get("config") or {}).get("data")
-    if not isinstance(config, dict):
+    config = _payload_data(task, "config")
+    if not config:
         raise ValueError("Missing task config payload in task.json")
     instruction = task.get("instruction")
     system_prompt = config.get("system_prompt")
@@ -191,11 +207,95 @@ def _task_setup(
     return system_prompt, instruction, tools, fallback_model
 
 
-def _assistant_text(planner: dict[str, Any]) -> list[VLMText]:
+def _unlinked_call_error(calls: Iterable[dict[str, Any]]) -> str | None:
+    """Only internal waits and child calls may lack a planner link."""
+    unlinked_count = 0
+    for call in calls:
+        ids = call.get("source_ids", {}) if isinstance(call, dict) else None
+        if not isinstance(ids, dict) or (
+            call.get("name") != "wait" and not ids.get("rpent.parent_tool_call_id")
+        ):
+            unlinked_count += 1
+    if unlinked_count:
+        return (
+            f"Episode has {unlinked_count} unlinked tool call(s) "
+            "that break conversation history"
+        )
+    return None
+
+
+def _conversation_id(planner: dict[str, Any]) -> tuple[str, str, str]:
+    """Identify the single conversation that the task prompt can reconstruct."""
+    ids = _require_object(planner.get("source_ids"), "source_ids")
+    key = (
+        ids.get("codex.rollout_id"),
+        ids.get("codex.thread_id"),
+        ids.get("codex.codex_turn_id"),
+    )
+    if not all(isinstance(value, str) and value.strip() for value in key):
+        raise ValueError("Expected nonempty Codex rollout, thread and turn IDs")
+    return key
+
+
+def _rpent_calls(
+    planner: dict[str, Any], declared_tools: set[str]
+) -> list[dict[str, Any]]:
+    """Keep standalone waits internal and reject calls that cannot be replayed."""
+    calls = planner.get("tool_calls")
+    if not isinstance(calls, list):
+        raise ValueError(f"Expected a list for tool_calls, got {type(calls).__name__}")
+    names = set()
+    cells = set()
+    for call in calls:
+        name = _require_object(call, "tool_calls entry").get("name")
+        if not isinstance(name, str):
+            raise ValueError("Expected a tool name in each tool_calls entry")
+        names.add(name)
+        ids = _require_object(call.get("source_ids", {}), "tool call source_ids")
+        cell = ids.get("codex.runtime_cell_id")
+        if call.get("origin") == "program" and isinstance(cell, str):
+            if cell in cells:
+                raise ValueError(
+                    "Multiple tool calls in one Codex cell cannot be replayed"
+                )
+            cells.add(cell)
+
+    if names == {"wait"} and "wait" not in declared_tools:
+        return []
+    other = names - declared_tools
+    if other:
+        raise ValueError(f"Cannot replay non-RPent tool(s): {', '.join(sorted(other))}")
+    return calls
+
+
+def _recorded_time(value: Any, field: str) -> datetime:
+    """Compare tool and inference timestamps at Codex's millisecond precision."""
+    if not isinstance(value, str):
+        raise ValueError(f"Expected a timestamp for {field}, got {value!r}")
+    timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if timestamp.tzinfo is None:
+        raise ValueError(f"Expected a time zone for {field}, got {value!r}")
+    return timestamp.replace(microsecond=timestamp.microsecond // 1000 * 1000)
+
+
+def _validate_feedback_timing(
+    previous_tool_ends: Sequence[str | None], started_at: str | None
+) -> None:
+    """All previous tools must finish before their results enter a model request."""
+    if not previous_tool_ends:
+        return
+    start = _recorded_time(started_at, "planner.started_at")
+    last_end = max(_recorded_time(end, "tool.ended_at") for end in previous_tool_ends)
+    if last_end > start:
+        raise ValueError(
+            f"Model request at {start.isoformat()} started before "
+            f"the previous tools finished at {last_end.isoformat()}"
+        )
+
+
+def _assistant_text(response: dict[str, Any]) -> list[VLMText]:
     """Extract visible assistant commentary text while dropping reasoning items."""
-    output_items = ((planner.get("response") or {}).get("data") or {}).get(
-        "output_items"
-    ) or []
+    output_items = response.get("output_items") or []
     texts: list[VLMText] = []
     for item in output_items:
         if (
@@ -218,8 +318,21 @@ def _is_accepted_finish_call(call: dict[str, Any]) -> bool:
     """Return whether a completed tool call produced an accepted finish verdict."""
     if call.get("status") != "completed":
         return False
-    raw = ((call.get("raw_result") or {}).get("data") or {}).get("data")
+    raw = _payload_data(call, "raw_result").get("data")
     return isinstance(raw, dict) and finish_payload(call["name"], raw) is not None
+
+
+def _response_error(planner: dict[str, Any], calls: list[dict[str, Any]]) -> str | None:
+    """Allow cancellation when RPent interrupted Codex after an accepted finish."""
+    status = planner.get("status")
+    if status == "cancelled" and any(_is_accepted_finish_call(call) for call in calls):
+        return None
+    if status != "completed":
+        return f"Codex planner turn ended with status {status!r}"
+    response = planner.get("response")
+    if response is None or response.get("completeness") != "complete":
+        return "Codex planner turn has a missing or partial response payload"
+    return None
 
 
 def _tool_call(call: dict[str, Any]) -> VLMToolCall:
@@ -278,10 +391,10 @@ def _tool_feedback(call: dict[str, Any]) -> VLMMessage:
 
 
 def _turn_model(
-    planner: dict[str, Any], fallback_model: str | None
+    request: dict[str, Any], fallback_model: str | None
 ) -> dict[str, str] | None:
     """Read the model name recorded on the Codex request, falling back to task config."""
-    model = ((planner.get("request") or {}).get("data") or {}).get("model")
+    model = request.get("model")
     name = model if isinstance(model, str) and model else fallback_model
     return (
         {"provider": "codex", "name": name} if isinstance(name, str) and name else None
@@ -314,20 +427,9 @@ def iter_codex_code_turns(
     ):
         raise ValueError("context_window must be a positive integer")
     episode_id = task["task_id"]
-    unlinked_count = sum(
-        1
-        for call in unlinked_tool_calls
-        if isinstance(call, dict)
-        and not (call.get("source_ids") or {}).get("rpent.parent_tool_call_id")
-        and call.get("name") != "wait"
-    )
+    history_broken = _unlinked_call_error(unlinked_tool_calls)
     try:
         system_prompt, instruction, tools, fallback_model = _task_setup(task)
-        if unlinked_count:
-            raise ValueError(
-                f"Episode has {unlinked_count} unlinked tool call(s) "
-                "that break conversation history"
-            )
     except (ValueError, KeyError, TypeError) as exc:
         for planner in planners:
             yield {
@@ -345,8 +447,8 @@ def iter_codex_code_turns(
     ]
     history_compacted = False
     history_dropped_turns = False
-    history_broken: str | None = None
-    first_codex_turn_id: str | None = None
+    conversation: tuple[str, str, str] | None = None
+    previous_tool_ends: list[str | None] = []
 
     for planner in planners:
         source = {"episode_id": episode_id, "turn_id": planner["planner_id"]}
@@ -354,105 +456,43 @@ def iter_codex_code_turns(
             yield {**source, "reason": "invalid_turn", "detail": history_broken}
             continue
 
-        source_ids = planner.get("source_ids")
-        codex_turn_id = (
-            source_ids.get("codex.codex_turn_id")
-            if isinstance(source_ids, dict)
-            else None
-        )
-        if isinstance(codex_turn_id, str):
-            if first_codex_turn_id is None:
-                first_codex_turn_id = codex_turn_id
-            elif codex_turn_id != first_codex_turn_id:
-                history_broken = (
-                    f"Follow-up Codex turn {codex_turn_id!r} cannot be "
-                    "reconstructed from task.json alone"
+        try:
+            current = _conversation_id(planner)
+            if conversation is None:
+                conversation = current
+            elif current != conversation:
+                raise ValueError(
+                    f"Expected Codex conversation {conversation!r}, got {current!r}"
                 )
-                yield {**source, "reason": "invalid_turn", "detail": history_broken}
+
+            rpent_calls = _rpent_calls(planner, declared_tools)
+            request = _payload_data(planner, "request")
+            response = _payload_data(planner, "response")
+            error = _response_error(planner, rpent_calls)
+            if error:
+                # A failed request without tool calls can be retried without a gap.
+                if planner.get("status") == "completed" or rpent_calls:
+                    history_broken = f"Incomplete turn {planner['planner_id']} broke conversation history"
+                yield {**source, "reason": "incomplete_response", "detail": error}
+                continue
+            if not rpent_calls:
+                yield {
+                    **source,
+                    "reason": "internal_turn",
+                    "detail": "Turn issued no declared RPent tool call",
+                }
                 continue
 
-        raw_calls = [
-            call for call in (planner.get("tool_calls") or []) if isinstance(call, dict)
-        ]
-        rpent_calls = [call for call in raw_calls if call.get("name") in declared_tools]
-        other_calls = [
-            call
-            for call in raw_calls
-            if call.get("name") not in declared_tools
-            and not (call.get("name") == "wait" and not rpent_calls)
-        ]
-        if other_calls:
-            names = ", ".join(sorted({str(call.get("name")) for call in other_calls}))
-            history_broken = (
-                f"Turn {planner['planner_id']} called non-RPent tool(s) ({names}) "
-                "that cannot be replayed in clean RPent history"
-            )
-            yield {**source, "reason": "invalid_turn", "detail": history_broken}
-            continue
-        status = planner.get("status")
-        response_complete = (
-            isinstance(planner.get("response"), dict)
-            and planner["response"].get("completeness") == "complete"
-        )
-        # RPent interrupts the active Codex turn immediately after an accepted
-        # finish verdict, so the final python(robo.finish) turn may be cancelled
-        # even though its tool call completed cleanly.
-        accepted_finish_cancel = status == "cancelled" and any(
-            _is_accepted_finish_call(call) for call in rpent_calls
-        )
-        if (
-            status != "completed" or not response_complete
-        ) and not accepted_finish_cancel:
-            yield {
-                **source,
-                "reason": "incomplete_response",
-                "detail": (
-                    f"Codex planner turn ended with status {status!r}"
-                    if status != "completed"
-                    else "Codex planner turn has a missing or partial response payload"
-                ),
-            }
-            # Failed requests without tool calls can be retried without a gap.
-            if status == "completed":
-                history_broken = (
-                    f"Missing or partial response payload on {planner['planner_id']} "
-                    "broke conversation history"
-                )
-            elif rpent_calls:
-                history_broken = f"Incomplete turn {planner['planner_id']} broke conversation history"
-            continue
-        if not rpent_calls:
-            yield {
-                **source,
-                "reason": "internal_turn",
-                "detail": "Turn issued no declared RPent tool call",
-            }
-            continue
-
-        cell_counts = Counter(
-            (call.get("source_ids") or {}).get("codex.runtime_cell_id")
-            for call in rpent_calls
-            if call.get("origin") == "program"
-            and isinstance(
-                (call.get("source_ids") or {}).get("codex.runtime_cell_id"), str
-            )
-        )
-        if any(count > 1 for count in cell_counts.values()):
-            history_broken = (
-                f"Turn {planner['planner_id']} issued multiple RPent calls inside one "
-                "Codex code cell and cannot be replayed without causal leakage"
-            )
-            yield {**source, "reason": "invalid_turn", "detail": history_broken}
-            continue
-
-        try:
-            tool_calls = [_tool_call(call) for call in rpent_calls]
+            # Wait requests can start while the previous tool is still running.
+            _validate_feedback_timing(previous_tool_ends, planner.get("started_at"))
             target = VLMMessage(
                 "assistant",
-                content=_assistant_text(planner),
-                tool_calls=tool_calls,
+                content=_assistant_text(response),
+                tool_calls=[_tool_call(call) for call in rpent_calls],
             )
+            model = _turn_model(request, fallback_model)
         except (ValueError, KeyError, TypeError) as exc:
+            history_broken = f"Invalid turn {planner['planner_id']}: {exc}"
             yield {
                 **source,
                 "reason": exc.reason
@@ -460,9 +500,6 @@ def iter_codex_code_turns(
                 else "invalid_turn",
                 "detail": str(exc),
             }
-            history_broken = (
-                f"Invalid turn {planner['planner_id']} broke conversation history"
-            )
             continue
 
         over_window = False
@@ -483,7 +520,8 @@ def iter_codex_code_turns(
                 target=target,
                 metadata={
                     "backend": "codex",
-                    "model": _turn_model(planner, fallback_model),
+                    "model": model,
+                    "dropped_turns": history_dropped_turns,
                 },
             ),
             compacted=history_compacted,
@@ -498,6 +536,7 @@ def iter_codex_code_turns(
         else:
             history.append(target)
             history.extend(feedback_messages)
+            previous_tool_ends = [call.get("ended_at") for call in rpent_calls]
 
 
 def codex_code_episode_to_samples(

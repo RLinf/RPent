@@ -647,6 +647,11 @@ def test_vlm_export_selects_confirmed_episodes_and_counts_rejections(
         "invalid_turn": 2,
     }
     assert report["skipped_backend_counts"] == {"codex": 1, "claude_code": 1}
+    assert [
+        item["turn_id"]
+        for item in report["excluded"]
+        if item["episode_id"] == "success"
+    ] == ["P2", "P3", "P4", "P5", "P6", "P7", "P9", "P10"]
     assert (
         sum(report["excluded_turn_counts"].values()) + report["sample_count"]
         == report["turn_count"]

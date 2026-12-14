@@ -187,25 +187,25 @@ VLM export rules:
 - Trajectory selection: By default, ``environment_success`` in the task result
   must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
   runs or runs without an environment success verdict.
-- Each ``api`` turn must finish normally, without truncation, content filtering,
-  or errors. Both the request and response must be complete. The response must
-  contain visible text or a tool call, and tool arguments must be valid JSON
-  objects.
+- Each qualifying planner turn produces one training sample. The input contains
+  the conversation history and tool definitions. The target is the assistant
+  response for that turn. The exporter removes thinking from earlier replies
+  and the target, keeping visible text and tool calls. In PyRUA Mode, the
+  full ``python(code)`` call remains a single target even if the code calls
+  ``robo.*`` multiple times.
+- For ``api``, the exporter reads the conversation history and tool definitions
+  from the recorded request. Tool arguments must be valid JSON objects.
 - For ``codex`` in PyRUA Mode, only turns that call RPent tools and have a
   complete conversation history qualify for export. The exporter excludes
   internal turns, such as checking available tools or waiting for a tool call
   to finish, and counts them under ``internal_turn``.
-- Each training sample pairs the conversation history and tool definitions
-  with one target assistant response. The exporter removes thinking from
-  earlier assistant replies and the target response, leaving only visible
-  text and tool calls in those replies.
 - For ``codex``, the exporter reconstructs the conversation from the recorded
   system prompt, task instruction, tool definitions, and RPent tool calls
-  and results. It omits the JavaScript wrappers and does not reproduce
+  and results. It omits Codex's tool-call wrappers and does not reproduce
   Codex's own context compaction. The training input can therefore differ
   from what the model saw during recording.
-- Context compaction is off by default and applies only to ``codex`` in PyRUA
-  Mode. Pass ``--context-window <tokens>`` to enable it.
+- Context compaction during export is off by default and applies only to
+  ``codex`` in PyRUA Mode. Pass ``--context-window <tokens>`` to enable it.
 - Image deduplication: Each distinct referenced image is copied once into
   ``images/`` (named by content hash) and referenced by its relative path in
   ``samples.jsonl`` so the output directory is self-contained. Turns with
@@ -224,9 +224,13 @@ Output layout:
 still creates an empty ``samples.jsonl`` and ``images/`` directory when zero
 turns qualify.
 
-Check the terminal summary after export. If no samples were exported or too
-many turns were excluded, inspect ``excluded_turn_counts`` and ``excluded[].reason``
-in ``report.json``.
+Check the terminal summary and ``report.json`` after export.
+
+- If ``turn_count`` is ``0`` and ``excluded`` is empty, check ``planners.jsonl`` in the
+  trajectory directory for model calls. For ``codex`` runs, also check
+  ``task.result.data.stats.codex_trace.errors`` in ``task.json`` for trace import errors.
+- If ``turn_count`` is positive but the exporter wrote few or no samples, check
+  ``excluded_turn_counts`` and ``excluded[].reason``.
 
 .. dropdown:: Optional: Compact Codex Conversation History
 
@@ -250,6 +254,11 @@ in ``report.json``.
    2. If still above the threshold, replace tool results within those 6 turns,
       starting with the oldest and leaving the latest turn intact.
    3. If still above the threshold, drop whole turns starting with the oldest.
+
+   In PyRUA Mode, Python variables, functions, and imports persist across
+   turns. Step 3 can remove definitions or imports that later code still uses.
+   To find samples that lost whole turns, filter ``samples.jsonl`` for records
+   where ``metadata.dropped_turns`` is ``true``.
 
    The exporter keeps the system prompt, task instruction, and latest turn
    intact. It writes the sample even if the estimated input still exceeds the
@@ -387,18 +396,22 @@ in ``report.json``.
           checking available tools or waiting for a running tool call in a
           ``codex`` PyRUA Mode trajectory).
       * - ``incomplete_response``
-        - The turn ended abnormally, the request or response was incomplete,
-          or the response had no visible text or tool calls. The exporter
-          keeps a ``codex`` turn cancelled because RPent accepted ``finish``.
+        - The ``api`` turn ended abnormally, the request or response was
+          incomplete, or the response contained neither visible text nor
+          tool calls.
+
+          The ``codex`` turn ended abnormally, or the response was missing or
+          incomplete. If RPent cancels the turn after accepting ``finish``,
+          the exporter keeps it as long as it meets all other export criteria.
       * - ``invalid_tool_arguments``
         - A tool call contains arguments that are not a valid JSON object.
       * - ``missing_images``
         - One or more referenced image artifact files are missing.
       * - ``invalid_turn``
-        - Turn structure or content format is unsupported or malformed, or
-          ``codex`` conversation history is incomplete or cannot be exported
-          cleanly (for example, missing tool results, non-RPent tool calls, or
-          a follow-up user message).
+        - The turn has an invalid structure or content format, or the exporter
+          cannot reconstruct a continuous ``codex`` history. Examples include
+          missing tool results or required timestamps, non-RPent tool calls,
+          missing or changed conversation IDs, and follow-up user messages.
 
 Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 

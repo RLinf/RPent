@@ -411,8 +411,6 @@ def export_vlm_samples(
                     report["selected_episode_count"] += 1
                 samples_before = report["sample_count"]
                 source_paths = {}
-                # Report missing images after conversion exclusions for this episode.
-                missing_images = []
                 for turn in _iter_episode_turns(
                     root, task, selected=selected, context_window=context_window
                 ):
@@ -426,7 +424,7 @@ def export_vlm_samples(
                         row, root, output, source_paths, images_by_digest
                     )
                     if missing:
-                        missing_images.append(
+                        report["excluded"].append(
                             {
                                 "episode_id": sample.episode_id,
                                 "turn_id": sample.turn_id,
@@ -442,7 +440,6 @@ def export_vlm_samples(
                     report["compacted_sample_count"] += turn.compacted
                     report["dropped_turn_sample_count"] += turn.dropped_turns
                     report["over_window_sample_count"] += turn.over_window
-                report["excluded"].extend(missing_images)
                 if report["sample_count"] > samples_before:
                     report["exported_episode_count"] += 1
         report["image_count"] = len(images_by_digest)
