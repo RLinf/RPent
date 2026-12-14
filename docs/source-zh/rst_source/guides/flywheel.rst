@@ -10,7 +10,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 ``rpent-flywheel`` 支持导出 VLA 或 VLM 训练数据：
 
 - ``--vla``\ （默认）：从确认成功的轨迹中导出 VLA 动作片段，保存为 LeRobot 数据集供 RLinf 监督微调（SFT）。
-- ``--vlm`` 将记录的对话轮次导出为 VLM 训练样本，保存到 ``samples.jsonl``，图像去重后保存在 ``images/`` 目录中。支持 ``api``\ （Pydantic AI）和 ``codex`` 下的 :doc:`PyRUA 模式 <pyrua>`\ （``--policy-mode code``），不支持 ``claude_code``。
+- ``--vlm``：将记录的对话轮次导出为 VLM 训练样本，保存到 ``samples.jsonl``，图像去重后保存在 ``images/`` 目录中。支持 ``api``\ （Pydantic AI）和 ``codex`` 下的 :doc:`PyRUA 模式 <pyrua>`\ （``--policy-mode code``），不支持 ``claude_code``。
 
 在对照评测中，使用导出数据微调后的任务成功率提升如下（完整配置与结果见 :ref:`flywheel-sft-results`）：
 
@@ -40,7 +40,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 轨迹采集默认关闭，使用时传入 ``--record-trajectory``。不同训练数据的采集要求如下：
 
 - **VLA 训练数据**：LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仅在默认的评测模式下（不传 ``--explore``）采集实际执行的动作及观测。
-- **VLM 训练数据**\ 可用 ``--planner api`` 或 ``--planner codex --policy-mode code`` 采集。使用 :doc:`PyRUA 模式 <pyrua>` 采集轨迹时，需先在启用 Landlock 和 seccomp 的 Linux 系统上配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>`。
+- **VLM 训练数据**：可用 ``--planner api`` 或 ``--planner codex --policy-mode code`` 采集。使用 :doc:`PyRUA 模式 <pyrua>` 采集轨迹时，需先在启用 Landlock 和 seccomp 的 Linux 系统上配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>`。
 
 开启采集并指定运行目录（``api`` 规划器）：
 
@@ -52,7 +52,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
      --record-trajectory \
      --output-dir /path/to/run
 
-使用 ``codex`` 采集时，需启用 PyRUA 模式（``--policy-mode code``）才能将轨迹导出为 VLM 训练样本。
+使用 ``codex`` 采集时，需启用 PyRUA 模式（``--policy-mode code``）才能将轨迹导出为 VLM 训练样本：
 
 .. code-block:: bash
 
@@ -135,13 +135,13 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 导出 VLM 样本时按以下规则筛选和整理：
 
-- **轨迹筛选**\ 默认要求任务结果中的 ``environment_success`` 明确为 ``true``。传入 ``--include-unsuccessful`` 后，失败或缺少环境成功判定的轨迹也会纳入导出。
-- 每个符合导出条件的规划器轮次生成一条\ **训练样本**。输入包括对话历史和工具定义，监督目标是本轮助手回复。导出器会移除本轮及此前各轮助手回复中的思考过程（thinking），只保留可见文本和工具调用。PyRUA 模式下，即使一段代码多次调用 ``robo.*``，完整的 ``python(code)`` 调用仍保留在同一条样本的监督目标中。
-- 导出器从 ``api`` 请求中读取对话历史和工具定义。工具调用参数须为合法的 JSON 对象。
-- ``codex`` 轮次须在 PyRUA 模式下采集。导出器仅保留调用了 RPent 工具且对话历史完整的轮次，将查询可用工具、等待工具执行等内部轮次计入 ``internal_turn``。
-- 导出器根据记录的系统提示词、任务指令、工具定义以及 RPent 工具调用和返回结果重建 ``codex`` 对话历史。导出时会去掉 Codex 的工具调用包装，也不会复现运行时的上下文压缩。因此，训练输入可能与采集时模型看到的内容不同。
-- 导出时的\ **上下文压缩**\ 默认关闭，仅适用于 ``codex`` 下的 PyRUA 模式。传入 ``--context-window <tokens>`` 即可启用。
-- 导出器按内容哈希对\ **图像去重**，每张图像只复制一份到 ``images/``，并将 ``samples.jsonl`` 中的图像路径改写为相对路径，使输出目录可独立迁移。若引用的图像文件缺失，导出器会排除对应轮次。
+- **轨迹筛选**：默认要求任务结果中的 ``environment_success`` 明确为 ``true``。传入 ``--include-unsuccessful`` 后，失败或缺少环境成功判定的轨迹也会纳入导出。
+- **样本组织**：每个符合导出条件的规划器轮次生成一条训练样本。输入包括对话历史和工具定义，监督目标是本轮助手回复。导出器会移除本轮及此前各轮助手回复中的思考过程（thinking），只保留可见文本和工具调用。PyRUA 模式下，即使一段代码多次调用 ``robo.*``，完整的 ``python(code)`` 调用仍保留在同一条样本的监督目标中。
+- **API 轨迹**：导出器从记录的请求中读取对话历史和工具定义。工具调用参数须为合法的 JSON 对象。
+- **Codex 轮次筛选**：轨迹须在 PyRUA 模式下采集。导出器仅保留调用了 RPent 工具且对话历史完整的轮次，将查询可用工具、等待工具执行等内部轮次计入 ``internal_turn``。
+- **Codex 历史重建**：导出器根据记录的系统提示词、任务指令、工具定义以及 RPent 工具调用和返回结果重建对话历史。导出时会去掉工具调用包装，也不会复现 Codex 运行时的上下文压缩。因此，训练输入可能与采集时模型看到的内容不同。
+- **上下文压缩**：导出时默认关闭，仅适用于 ``codex`` 下的 PyRUA 模式。传入 ``--context-window <tokens>`` 即可启用。
+- **图像去重**：导出器按内容哈希去重，每张图像只复制一份到 ``images/``，并将 ``samples.jsonl`` 中的图像路径改写为相对路径，使输出目录可独立迁移。若引用的图像文件缺失，导出器会排除对应轮次。
 
 输出目录结构如下：
 
@@ -154,14 +154,14 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 ``--vlm`` 支持合并多个机器人的轨迹一起导出。即使没有符合条件的轮次，仍会创建空的 ``samples.jsonl`` 和 ``images/`` 目录。
 
-导出完成后，查看终端汇总计数和 ``report.json``。
+导出完成后，查看终端汇总计数和 ``report.json``：
 
 - 若 ``turn_count`` 为 ``0`` 且 ``excluded`` 为空，先检查轨迹目录中的 ``planners.jsonl`` 是否记录了模型调用。使用 ``codex`` 采集时，还可查看 ``task.json`` 中的 ``task.result.data.stats.codex_trace.errors``，排查轨迹导入错误。
-- 若已读到轮次，但没有导出样本或排除的轮次过多，检查 ``excluded_turn_counts`` 和 ``excluded[].reason``。
+- 若 ``turn_count`` 大于 ``0``，但导出的样本很少或没有导出样本，检查 ``excluded_turn_counts`` 和 ``excluded[].reason``。
 
 .. dropdown:: 可选：压缩 Codex 对话历史
 
-   使用 ``--context-window`` 指定上下文窗口大小，单位为 token，取值须为正整数。以下示例将窗口设为 65536 个 token。
+   使用 ``--context-window`` 指定上下文窗口大小，单位为 token，取值须为正整数。以下示例将窗口设为 65536 个 token：
 
    .. code-block:: bash
 
@@ -171,7 +171,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
         --input-root /path/to/run \
         --output-dir /path/to/vlm/goal-task-00-64k
 
-   导出器根据对话历史和工具定义估算输入的 token 数，不计入作为监督目标的本轮助手回复。估算值超过窗口的 80% 时，导出器按以下顺序压缩对话历史。
+   导出器根据对话历史和工具定义估算输入的 token 数，不计入作为监督目标的本轮助手回复。估算值超过窗口的 80% 时，导出器按以下顺序压缩对话历史：
 
    1. 将最近 6 轮之前的工具结果替换为 ``[tool result cleared]``。
    2. 若仍超过阈值，按从旧到新的顺序继续替换最近 6 轮中的工具结果，保留最新一轮的完整内容。
@@ -201,7 +201,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``target``
         - 用于监督训练的单条 ``assistant`` 回复，包含可见文本或工具调用。
       * - ``metadata``
-        - 本轮的来源信息，包含 ``backend``\ （``api`` 或 ``codex``）和 ``model``。
+        - 本轮的来源信息，包含 ``backend``\ （``api`` 或 ``codex``）和 ``model``。``codex`` 样本还包含布尔字段 ``dropped_turns``，表示压缩过程中是否丢弃过完整的历史轮次。
 
    单条样本示例（``samples.jsonl`` 中每条记录占一行）：
 

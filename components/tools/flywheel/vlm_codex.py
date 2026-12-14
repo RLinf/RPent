@@ -21,7 +21,6 @@ from typing import Any
 
 from components.tools.flywheel.vlm import (
     ConvertedSample,
-    EpisodeSamples,
     TurnConversionError,
     VLMImage,
     VLMMessage,
@@ -537,41 +536,3 @@ def iter_codex_code_turns(
             history.append(target)
             history.extend(feedback_messages)
             previous_tool_ends = [call.get("ended_at") for call in rpent_calls]
-
-
-def codex_code_episode_to_samples(
-    task: dict[str, Any],
-    planners: Iterable[dict[str, Any]],
-    *,
-    unlinked_tool_calls: Iterable[dict[str, Any]] = (),
-    context_window: int | None = None,
-) -> EpisodeSamples:
-    """Collect one episode in memory for callers that need all samples together."""
-    samples = []
-    excluded = []
-    compacted_turn_ids = set()
-    dropped_turn_ids = set()
-    over_window_turn_ids = set()
-    for turn in iter_codex_code_turns(
-        task,
-        planners,
-        unlinked_tool_calls=unlinked_tool_calls,
-        context_window=context_window,
-    ):
-        if isinstance(turn, dict):
-            excluded.append(turn)
-            continue
-        samples.append(turn.sample)
-        if turn.compacted:
-            compacted_turn_ids.add(turn.sample.turn_id)
-        if turn.dropped_turns:
-            dropped_turn_ids.add(turn.sample.turn_id)
-        if turn.over_window:
-            over_window_turn_ids.add(turn.sample.turn_id)
-    return EpisodeSamples(
-        samples=samples,
-        excluded=excluded,
-        compacted_turn_ids=frozenset(compacted_turn_ids),
-        dropped_turn_ids=frozenset(dropped_turn_ids),
-        over_window_turn_ids=frozenset(over_window_turn_ids),
-    )

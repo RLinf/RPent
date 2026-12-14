@@ -17,7 +17,7 @@ the robot executes, and the corresponding observations.
 - ``--vla`` (default): Exports executed VLA action segments from confirmed
   successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
   with RLinf.
-- ``--vlm`` exports recorded turns to ``samples.jsonl`` and saves deduplicated
+- ``--vlm``: Exports recorded turns to ``samples.jsonl`` and saves deduplicated
   images in ``images/`` for VLM training. It supports ``api`` (Pydantic AI) and
   accepts ``codex`` trajectories only if recorded in :doc:`PyRUA Mode <pyrua>`
   (``--policy-mode code``). ``claude_code`` is not supported.
@@ -64,7 +64,7 @@ it. Mode-specific requirements:
 - **VLA training data**: LIBERO, RoboCasa365, RoboTwin, and RoboDojo record
   executed actions and observations only in evaluation mode (the default,
   without ``--explore``).
-- Record **VLM training data** with ``--planner api`` or
+- **VLM training data**: Record with ``--planner api`` or
   ``--planner codex --policy-mode code``. Recording in :doc:`PyRUA Mode <pyrua>`
   requires the :ref:`PyRUA sandbox <pyrua-sandbox>` on Linux with Landlock and
   seccomp enabled.
@@ -80,7 +80,7 @@ Enable recording and choose a run directory (``api`` planner):
      --output-dir /path/to/run
 
 To export ``codex`` trajectories as VLM training samples, record them in
-PyRUA Mode (``--policy-mode code``).
+PyRUA Mode (``--policy-mode code``):
 
 .. code-block:: bash
 
@@ -184,29 +184,29 @@ Export recorded trajectories to ``samples.jsonl`` and deduplicated images:
 
 VLM export rules:
 
-- Trajectory selection: By default, ``environment_success`` in the task result
+- **Trajectory selection**: By default, ``environment_success`` in the task result
   must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
   runs or runs without an environment success verdict.
-- Each qualifying planner turn produces one training sample. The input contains
-  the conversation history and tool definitions. The target is the assistant
-  response for that turn. The exporter removes thinking from earlier replies
-  and the target, keeping visible text and tool calls. In PyRUA Mode, the
-  full ``python(code)`` call remains a single target even if the code calls
-  ``robo.*`` multiple times.
-- For ``api``, the exporter reads the conversation history and tool definitions
-  from the recorded request. Tool arguments must be valid JSON objects.
-- For ``codex`` in PyRUA Mode, only turns that call RPent tools and have a
-  complete conversation history qualify for export. The exporter excludes
-  internal turns, such as checking available tools or waiting for a tool call
-  to finish, and counts them under ``internal_turn``.
-- For ``codex``, the exporter reconstructs the conversation from the recorded
-  system prompt, task instruction, tool definitions, and RPent tool calls
-  and results. It omits Codex's tool-call wrappers and does not reproduce
-  Codex's own context compaction. The training input can therefore differ
-  from what the model saw during recording.
-- Context compaction during export is off by default and applies only to
+- **Sample layout**: Each qualifying planner turn produces one training sample.
+  The input contains the conversation history and tool definitions. The target
+  is the assistant response for that turn. The exporter removes thinking from
+  earlier replies and the target, keeping visible text and tool calls. In
+  PyRUA Mode, the full ``python(code)`` call remains a single target even if
+  the code calls ``robo.*`` multiple times.
+- **API trajectories**: The recorded request provides the conversation history
+  and tool definitions. Tool arguments must be valid JSON objects.
+- **Codex turn selection**: Only turns recorded in PyRUA Mode that call RPent
+  tools and have a complete conversation history qualify for export. The
+  exporter excludes internal turns, such as checking available tools or
+  waiting for a tool call to finish, and counts them under ``internal_turn``.
+- **Codex history reconstruction**: The exporter reconstructs the conversation
+  from the recorded system prompt, task instruction, tool definitions, and
+  RPent tool calls and results. It omits Codex's tool-call wrappers and does
+  not reproduce Codex's own context compaction. The training input can
+  therefore differ from what the model saw during recording.
+- **Context compaction**: This option is off by default and applies only to
   ``codex`` in PyRUA Mode. Pass ``--context-window <tokens>`` to enable it.
-- Image deduplication: Each distinct referenced image is copied once into
+- **Image deduplication**: Each distinct referenced image is copied once into
   ``images/`` (named by content hash) and referenced by its relative path in
   ``samples.jsonl`` so the output directory is self-contained. Turns with
   missing image files are excluded.
@@ -224,7 +224,7 @@ Output layout:
 still creates an empty ``samples.jsonl`` and ``images/`` directory when zero
 turns qualify.
 
-Check the terminal summary and ``report.json`` after export.
+Check the terminal summary and ``report.json`` after export:
 
 - If ``turn_count`` is ``0`` and ``excluded`` is empty, check ``planners.jsonl`` in the
   trajectory directory for model calls. For ``codex`` runs, also check
@@ -235,7 +235,7 @@ Check the terminal summary and ``report.json`` after export.
 .. dropdown:: Optional: Compact Codex Conversation History
 
    Pass ``--context-window`` to specify the context window size as a positive
-   integer in tokens. This example uses a window of 65536 tokens.
+   integer in tokens. This example uses a window of 65536 tokens:
 
    .. code-block:: bash
 
@@ -247,7 +247,7 @@ Check the terminal summary and ``report.json`` after export.
 
    The exporter estimates input tokens from the conversation history and tool
    definitions, excluding the target response. If the estimate exceeds 80% of
-   the window, the exporter compacts the history in this order.
+   the window, the exporter compacts the history in this order:
 
    1. Replace tool results older than the latest 6 turns with
       ``[tool result cleared]``.
@@ -293,6 +293,8 @@ Check the terminal summary and ``report.json`` after export.
       * - ``metadata``
         - Source metadata for the turn, containing ``backend`` (``api`` or
           ``codex``) and ``model``.
+          Each ``codex`` sample also includes ``dropped_turns``, a boolean indicating
+          whether compaction removed any whole turns from the conversation history.
 
    Example record (stored on a single line in ``samples.jsonl``):
 
