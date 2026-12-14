@@ -225,11 +225,11 @@ rpent --robot libero --dashboard --dashboard-language zh-cn \
 
 我们很高兴看到 RPent 已被领先企业和科研机构采用，用户与合作伙伴包括 NVIDIA、华为、腾讯、老板电器、Z-Trans AI（Zetta 项目）、清华大学、北京大学和新加坡国立大学等。
 
+✨ 如果你的组织正在使用 RPent 开展具身智能研究或机器人应用开发，欢迎联系我们或提交 PR 将你的组织加入列表。
+
 <div align="center">
   <img src="https://cdn.jsdelivr.net/gh/RLinf/misc@beb75d9289a0dee012004c26436f8fb1c688f310/rpent/adoption/adoption.png" alt="RPent 社区：上方为含 Z-Trans AI（Zetta 项目）和老板电器在内的 10 家企业，下方为 22 所高校和 8 家科研机构"/>
 </div>
-
-✨ 如果你的组织正在使用 RPent 开展具身智能研究或机器人应用开发，欢迎联系我们或提交 PR 将你的组织加入列表。
 
 ## 参与贡献
 
