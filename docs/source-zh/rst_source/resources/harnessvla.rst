@@ -13,14 +13,14 @@ Memory-Guided Agents*
 
 Harness VLA 将问题的重点从“如何训练更大的 VLA”转向“应该如何组织和调用已有的 VLA”。它把冻结的 VLA 封装为可重试的接触密集型 Action Primitive，并由 Agentic Planner 将其与一组规模较小且固定的 Analytic Primitives 组合。Planner 负责重新理解当前任务、为 VLA 创造合适的局部接管条件、检查实际执行结果，并在失败后重新组织后续操作；整个过程中，VLA 权重始终保持冻结。
 
-Harness VLA 是 RPent 的首篇论文。在部署阶段不更新 VLA、也不扩展 Action Primitive library 的条件下，它使用 Opus-4.7 在 LIBERO-PRO 上取得 **82.4%**，使用 GPT-5.5 在 RoboCasa365 上取得 **57.1%**，使用 Opus-4.7 在 RoboTwin C2R 上取得 **58.4%** 的成功率。
+Harness VLA 是 RPent 的首篇论文。在部署阶段不更新 VLA、也不扩展 Action Primitive library 的条件下，它使用 Opus-4.7 在 LIBERO-PRO 上取得 **82.4%**\ （GPT-6 Astra 为 **92.63%**），使用 GPT-5.5 在 RoboCasa365 上取得 **57.2%**\ （GPT-6 Astra 为 **59.20%**），使用 Opus-4.7 在 RoboTwin C2R 上取得 **58.4%** 的成功率。
 
-.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/pic/harnessvla_scheme.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/scheme.png
    :alt: Harness VLA 框架概览
    :align: center
    :width: 100%
 
-   早期报告中的框架示意图。更新后的成绩与模型配置见下方“实验结果”。
+   Harness VLA 框架概览。成绩与模型配置见下方“实验结果”。
 
 框架
 ----
@@ -53,15 +53,34 @@ Harness VLA 的评估覆盖标准和扰动后的桌面操作、家庭厨房长�
      - Harness VLA / Opus-4.7：**96.0%**；π\ :sub:`RLinf`：95.3%
    * - LIBERO-PRO
      - 扰动后的桌面操作
-     - Harness VLA / Opus-4.7：**82.4%**；π\ :sub:`RLinf`：50.0%
+     - Harness VLA / GPT-6 Astra：**92.63%**；Opus-4.7：**82.4%**；π\ :sub:`RLinf`：50.0%
    * - RoboCasa365
      - 家庭厨房操作
-     - Harness VLA / GPT-5.5：**57.1%**；RLDX-1：30.0%
+     - Harness VLA / GPT-6 Astra：**59.20%**；GPT-5.5：**57.2%**；RLDX-1：30.0%
    * - RoboTwin C2R
      - 双臂操作（Clean to Random）
      - Harness VLA / Opus-4.7：**58.4%**；LingBot-VLA：50.4%
 
-Harness VLA / Opus-4.7 在标准 LIBERO 上取得 96.0% 的成功率，与 π\ :sub:`RLinf` 的 95.3% 相当；在 LIBERO-PRO 上达到 82.4%，超过 π\ :sub:`RLinf` 的 50.0%。Cap-X 和 RATS 仅报告六项评测，其有效分项成绩在排行榜的完整结果表中单独列出。在 RoboCasa365 上，Harness VLA / GPT-5.5 将任务加权总体成功率从 RLDX-1 的 30.0% 提升至 57.1%。在 RoboTwin C2R 上，Harness VLA / Opus-4.7 达到 58.4%，超过 LingBot-VLA 的 50.4%。这些提升来自三种相互配合的机制：Planner 完成语义重新定位，在重新预置位后对 VLA 进行稀疏且有针对性的重试，以及使用 Analytic Primitives 隔离非接触执行。
+Harness VLA / Opus-4.7 在标准 LIBERO 上取得 96.0% 的成功率，与 π\ :sub:`RLinf` 的 95.3% 相当；在 LIBERO-PRO 上达到 82.4%（GPT-6 Astra 为 **92.63%**），超过 π\ :sub:`RLinf` 的 50.0%。Cap-X 和 RATS 仅报告六项评测，其有效分项成绩在排行榜的完整结果表中单独列出。在 RoboCasa365 上，Harness VLA 将任务加权总体成功率从 RLDX-1 的 30.0% 提升至 GPT-5.5 的 57.2% 和 GPT-6 Astra 的 **59.20%**。在 RoboTwin C2R 上，Harness VLA / Opus-4.7 达到 58.4%，超过 LingBot-VLA 的 50.4%。这些提升来自三种相互配合的机制：Planner 完成语义重新定位，在重新预置位后对 VLA 做稀疏且有针对性的重试，以及使用 Analytic Primitives 隔离非接触执行。
+
+真机实验
+--------
+
+在双臂 Franka 真机平台上，系统复用同一个冻结 π\ :sub:`0.5` 桌面清理策略：直接运行冻结 VLA 在三项在线适应任务中均仅重复原有的“抓取—交接—放入金属篮”流程（均为 0/3），而在线 Harness VLA 完成了将碗重定向放入盒子（**3/3**）、绿盘先于蓝盘的按序放置（**2/3**）、按脏污标记视觉分拣（**2/3**）以及漏抓检测重试。
+
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/dual_franka_online.png
+   :alt: 双臂 Franka 在线适应实验结果
+   :align: center
+   :width: 100%
+
+   双臂 Franka 在线适应结果（首行为直接运行冻结 VLA 的原有流程）。
+
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/dual_franka_flash.png
+   :alt: 双臂 Franka Flash Mode 组合执行结果
+   :align: center
+   :width: 100%
+
+   双臂 Franka 在 :doc:`Flash Mode <../guides/flash>` 下无需在线规划，重放任务卡完成倾倒钢珠与持盘擦拭收纳。
 
 快速开始
 --------
