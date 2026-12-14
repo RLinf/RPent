@@ -434,7 +434,7 @@ def build_panels(rates: dict[tuple[str, str], float]) -> list[dict]:
                     "label": "GPT-6 Astra",
                     "sub": "8-Bench Avg",
                     "val": 54.40,
-                    "role": "base0",
+                    "role": "frontier",
                 },
                 {
                     "label": "Base Qwen",
@@ -458,7 +458,7 @@ def build_panels(rates: dict[tuple[str, str], float]) -> list[dict]:
                     "label": "GPT-6 Astra",
                     "sub": "11.1 s / act",
                     "val": 97.5,
-                    "role": "base0",
+                    "role": "frontier",
                 },
                 {
                     "label": "Base Qwen",
@@ -495,8 +495,7 @@ def render_svg(panels: list[dict], star_b64: str, theme: dict[str, str]) -> str:
         f'      <stop offset="0%" stop-color="{theme["open_top"]}"/>',
         f'      <stop offset="100%" stop-color="{theme["open_bot"]}"/>',
         "    </linearGradient>",
-        f'    <image id="rpent-star-bar" width="28" height="28" href="data:image/png;base64,{star_b64}"/>',
-        f'    <image id="rpent-star-header" width="76" height="76" href="data:image/png;base64,{star_b64}"/>',
+        f'    <image id="rpent-star" width="120" height="120" href="data:image/png;base64,{star_b64}"/>',
         "  </defs>",
         "  <style>",
         '    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Helvetica Neue", Arial, sans-serif; }',
@@ -512,8 +511,8 @@ def render_svg(panels: list[dict], star_b64: str, theme: dict[str, str]) -> str:
         f'  <rect x="1" y="1" width="{width - 2}" height="{height - 2}" rx="16" fill="{theme["bg"]}" fill-opacity="{theme["bg_opacity"]}" stroke="{theme["border"]}" stroke-opacity="{theme["border_opacity"]}" stroke-width="1.5"/>',
         '  <text x="56" y="64" class="title">RPent Performance Evaluation</text>',
         '  <text x="56" y="92" class="subtitle">6 benchmarks (%): LIBERO-PRO, LIBERO, RoboCasa365 (Target50), RoboTwin 2.0 (C2R), Lento 1.0 Sim (8-Bench Avg), Lento 1.0 Real Franka</text>',
-        '  <g transform="translate(1310,26)">',
-        '    <use href="#rpent-star-header"/>',
+        '  <g transform="translate(1310,26) scale(0.6333)">',
+        '    <use href="#rpent-star"/>',
         "  </g>",
         '  <g transform="translate(56,114)">',
         '    <rect x="0" y="0" width="15" height="15" rx="3.5" fill="url(#grad-frontier)"/>',
@@ -581,7 +580,7 @@ def render_svg(panels: list[dict], star_b64: str, theme: dict[str, str]) -> str:
                     f'    <rect x="{badge_x:.1f}" y="{badge_y:.1f}" width="{badge_size:.1f}" height="{badge_size:.1f}" rx="8" fill="{theme["badge_bg"]}" fill-opacity="{theme["badge_opacity"]}"/>'
                 )
                 parts.append(
-                    f'    <use href="#rpent-star-bar" x="{badge_x + 3.0:.1f}" y="{badge_y + 3.0:.1f}"/>'
+                    f'    <use href="#rpent-star" transform="translate({badge_x + 3.0:.1f},{badge_y + 3.0:.1f}) scale(0.2333)"/>'
                 )
             parts.append(
                 f'    <text x="{cx:.1f}" y="{by - 9:.1f}" text-anchor="middle" class="{val_cls}">{b["val"]:.1f}</text>'
