@@ -29,6 +29,12 @@ from pydantic import Field
 
 from components.models.molmo.client import MolmoClient
 from components.models.sam3.client import Sam3Client
+from components.tools.move_to.controller import positive_finite, servo_move_to
+from components.tools.move_to.orientation import (
+    to_wxyz,
+    wrap_angle_rad,
+    yaw_from_quat_wxyz,
+)
 from robots.libero.env_client import LiberoEnvClient
 from rpent.session import EnvState, StepRecord
 from rpent.session.env_capture import CapturingEnvClient
@@ -357,13 +363,6 @@ class LiberoPrimitives:
             yaw_step_clip: Per-step yaw clip, rad (default 0.10)
             yaw_tol: Positive finite yaw tolerance, rad (default 0.02)
         """
-        from components.tools.move_to.controller import positive_finite, servo_move_to
-        from components.tools.move_to.orientation import (
-            to_wxyz,
-            wrap_angle_rad,
-            yaw_from_quat_wxyz,
-        )
-
         target = _normalize_xyz(xyz)
         step_clip = positive_finite(step_clip, "step_clip_m")
         action_scale = positive_finite(action_scale, "action_scale")

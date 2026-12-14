@@ -129,13 +129,21 @@ def planned_move_to(
     plan_path: Callable[[np.ndarray], dict[str, Any]],
     execute_path: Callable[[np.ndarray], tuple[ToolResult, bool]],
     check_cancelled: Callable[[], None],
+    pos_tol: float = 0.02,
+    rot_tol: float = 0.1,
 ) -> ToolResult:
     """Plan, execute and measure a world-frame move.
 
     execute_path returns the native receipt and episode-ended flag. Its data
     must include completed. Once returned, the receipt survives cancellation.
+
+    A completed move counts as reached if the final position error is at most
+    pos_tol (default 0.02 m) and the orientation error is at most rot_tol
+    (default 0.1 rad). Both tolerances must be finite and positive.
     """
     position = _normalize_xyz(xyz)
+    pos_tol = positive_finite(pos_tol, "pos_tol")
+    rot_tol = positive_finite(rot_tol, "rot_tol")
     if isinstance(substeps, bool) or int(substeps) != substeps or substeps < 0:
         raise ValueError("substeps must be non-negative")
     check_cancelled()
@@ -174,7 +182,7 @@ def planned_move_to(
             final_dist_m=distance,
             orientation_error_rad=angle,
         )
-        reached = data["completed"] and distance <= 0.02 and angle <= 0.1
+        reached = data["completed"] and distance <= pos_tol and angle <= rot_tol
     data["reached"] = reached
     data["move_status"] = (
         "reached" if reached else "episode_ended" if episode_ended else "not_reached"

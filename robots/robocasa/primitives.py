@@ -20,6 +20,8 @@ from typing import Annotated
 import numpy as np
 from pydantic import Field
 
+from components.tools.move_to.controller import positive_finite, servo_move_to
+from components.tools.move_to.orientation import quat_to_rotmat, to_wxyz
 from robots.robocasa.rldx_skill import RLDXSkill
 from rpent.tools import ToolResult, tool
 
@@ -167,9 +169,6 @@ class RoboCasaPrimitives:
             max_steps: Step budget (default 200)
             tol: Position tolerance, m (default 0.012)
         """
-        from components.tools.move_to.controller import positive_finite, servo_move_to
-        from components.tools.move_to.orientation import quat_to_rotmat, to_wxyz
-
         self._vla_desync = True
         step_clip = positive_finite(step_clip, "step_clip_m")
         target_q = float(self.env.gripper_qpos[0])

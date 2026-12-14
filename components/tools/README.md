@@ -1,13 +1,13 @@
 # Tools
 
-Installable tool components live in `components/tools/<name>/`. Each one has its
-own `component.toml` and owns the implementation, the input contract, the
-internal primitives, and the tools it exposes to the planner. Two shapes exist:
+Installable tool components live in `components/tools/<name>/`. Each component
+has its own `component.toml` and owns its implementation and input contract.
 
-- a process tool (for example `flywheel/`) with a `cli.py` that runs outside a
-  robot or model environment;
-- a tool capability (for example `rgbd/`) that a robot slice registers, so it
-  runs in the RPent process family beside the planner.
+- A process tool such as `flywheel/` provides a CLI that runs outside a robot
+  or model environment.
+- A tool capability provides functionality that multiple robots share.
+  It can expose tools that robots register directly, as in `rgbd/`, or provide
+  controllers that robots call from their own tool handlers, as in `move_to/`.
 
 A capability may depend on core contracts and on the model components' client
 modules, but must not import `robots.*`, `components/sim`, or another tool; the

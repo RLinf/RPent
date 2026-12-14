@@ -165,16 +165,19 @@ def test_failed_or_empty_plan_skips_execution(plan):
 
 
 @pytest.mark.parametrize(
-    "completed,ended,angle,expected",
+    "completed,ended,distance,angle,tolerances,expected",
     [
-        (True, True, 0.09, "reached"),
-        (True, False, 0.11, "not_reached"),
-        (False, True, 0.0, "episode_ended"),
-        (False, False, 0.0, "not_reached"),
+        (True, True, 0.02, 0.09, {}, "reached"),
+        (True, False, 0.021, 0.09, {}, "not_reached"),
+        (True, False, 0.02, 0.11, {}, "not_reached"),
+        (True, False, 0.02, 0.09, {"pos_tol": 0.01}, "not_reached"),
+        (True, False, 0.02, 0.11, {"rot_tol": 0.12}, "reached"),
+        (False, True, 0.02, 0.0, {}, "episode_ended"),
+        (False, False, 0.02, 0.0, {}, "not_reached"),
     ],
 )
-def test_planned_arrival(completed, ended, angle, expected):
-    pose = np.array([0.02, 0, 0, np.cos(angle / 2), 0, 0, np.sin(angle / 2)])
+def test_planned_arrival(completed, ended, distance, angle, tolerances, expected):
+    pose = np.array([distance, 0, 0, np.cos(angle / 2), 0, 0, np.sin(angle / 2)])
     receipt = ToolResult(data={"completed": completed})
     result = planned_move_to(
         [0, 0, 0],
@@ -184,15 +187,33 @@ def test_planned_arrival(completed, ended, angle, expected):
         plan_path=lambda target: {"status": "Success", "position": [[1]]},
         execute_path=lambda path: (receipt, ended),
         check_cancelled=lambda: None,
+        **tolerances,
     )
     assert result is receipt
     assert result.data["move_status"] == expected and result.data["reached"] == (
         expected == "reached"
     )
-    assert result.data["final_eef_xyz"] == [0.02, 0, 0]
-    assert result.data["final_dist_m"] == 0.02 and result.data[
-        "orientation_error_rad"
-    ] == pytest.approx(angle)
+    assert result.data["final_eef_xyz"] == [distance, 0, 0]
+    assert result.data["final_dist_m"] == distance
+    assert result.data["orientation_error_rad"] == pytest.approx(angle)
+
+
+@pytest.mark.parametrize("name", ["pos_tol", "rot_tol"])
+@pytest.mark.parametrize("value", [0.0, -0.01, np.inf, np.nan])
+def test_planned_move_rejects_invalid_tolerance_before_planning(
+    name: str, value: float
+) -> None:
+    with pytest.raises(ValueError, match=name):
+        planned_move_to(
+            [0, 0, 0],
+            None,
+            substeps=1,
+            read_pose=pytest.fail,
+            plan_path=pytest.fail,
+            execute_path=pytest.fail,
+            check_cancelled=pytest.fail,
+            **{name: value},
+        )
 
 
 def test_cancellation_during_planning_prevents_execution():

@@ -26,6 +26,7 @@ from pydantic import Field
 
 from components.sim.robodojo.access import public_episode_budget
 from components.sim.robodojo.tasks import validate_instruction
+from components.tools.move_to import planned_move_to
 from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
@@ -376,8 +377,6 @@ class RoboDojoPrimitives:
         substeps: Annotated[int, Field(ge=0)] = 25,
     ) -> ToolResult:
         """Plan a world-metre xyz and wxyz orientation. Omitted orientation/opening is held. Use substeps=25 by default; choose only 1, 5, 10 or 25 using the motion guidance. Each executed waypoint consumes one native action step; completion does not guarantee arrival. Sampling can skip detours, and the native planner does not model every scene obstacle."""
-        from components.tools.move_to import planned_move_to
-
         if arm not in ("left", "right"):
             raise ValueError(f"arm must be 'left' or 'right', got {arm!r}")
         if type(substeps) is not int or substeps < 0:

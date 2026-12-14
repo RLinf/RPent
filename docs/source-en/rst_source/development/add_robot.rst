@@ -521,63 +521,130 @@ the toolkit passes verbatim to your primitives' ``__init__`` — typically
 Shared ``move_to`` Controller (Optional)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-For ``move_to`` primitives driven by closed-loop Cartesian servoing or
-joint-space motion planning, reuse ``components/tools/move_to/`` for target
-validation, arrival grading, and consistent ``reached`` / ``move_status``
-reporting. Use ``servo_move_to`` for servoing, ``planned_move_to`` for
-motion-planned arms, and ``components/tools/move_to/orientation.py`` for
-pure-NumPy quaternion and yaw math.
+Your ``move_to`` method can use the controllers in ``components/tools/move_to/``
+to validate the target and check whether the end effector reached it.
+Report the result in ``reached`` and ``move_status``.
+
+Use ``servo_move_to`` for closed-loop Cartesian servoing and
+``planned_move_to`` for joint-space motion planning. See
+``components/tools/move_to/orientation.py`` for quaternion and yaw
+calculations in NumPy.
 
 .. dropdown:: Wire ``tool-move_to``
 
    1. Add ``"tool-move_to"`` to ``requires`` in
       ``robots/<name>/component.toml``.
-   2. Call ``servo_move_to`` or ``planned_move_to`` inside your ``move_to``
-      tool method with robot-specific callbacks:
+   2. In your robot's ``move_to`` method, choose a controller and supply
+      the callbacks for that mode.
 
-      - **Servo** (see ``robots/libero/tools.py`` and
-        ``robots/robocasa/primitives.py``): pass ``read_position`` and
-        ``step_towards(error, yaw_error)`` (plus optional ``is_done`` and
-        ``read_yaw_error``). Your ``step_towards`` callback owns step clipping,
-        frame transforms, cancellation checks, and ``env.step``. Map the
-        returned ``ServoResult`` fields into ``ToolResult.data``.
-      - **Planned** (see ``robots/robotwin/primitives.py`` and
-        ``robots/robodojo/primitives.py``): pass ``read_pose``, ``plan_path``,
-        ``execute_path``, and ``check_cancelled``. ``execute_path(waypoints)``
-        returns ``(ToolResult, episode_ended)`` with ``completed`` in ``data``.
-        Once ``execute_path`` returns, ``planned_move_to`` keeps that
-        ``ToolResult`` even if a cancellation arrives and populates the
-        planning status, waypoints, final pose errors, ``reached``, and
-        ``move_status``.
+      **Closed-loop servoing**
 
-      Illustrative servo ``move_to`` skeleton:
+      Pass the world-frame target ``xyz``, step limit ``max_steps`` and
+      position tolerance ``pos_tol`` to ``servo_move_to``. Use metres for
+      both ``xyz`` and ``pos_tol``.
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 38 62
+
+         * - Callback
+           - Contract
+         * - ``read_position()``
+           - Return the end effector's world position ``[x, y, z]`` in metres.
+         * - ``step_towards(error, yaw_error)``
+           - Convert the position and optional yaw errors into one action.
+             Handle step clipping, frame transforms, cancellation checks
+             and ``env.step`` here.
+         * - ``is_done()`` (optional)
+           - Return ``True`` if the episode has ended.
+         * - ``read_yaw_error()`` (optional)
+           - Return the signed yaw error in radians or ``None`` if yaw is
+             undefined.
+
+      Copy ``ServoResult.reached`` and ``ServoResult.status`` into
+      ``ToolResult.data`` as ``reached`` and ``move_status``. See
+      ``robots/libero/tools.py`` and ``robots/robocasa/primitives.py``.
+
+      This example assumes your primitives class already provides
+      ``self.env`` and ``self.step_towards``.
 
       .. code-block:: python
 
          from components.tools.move_to import servo_move_to
+         from rpent.tools import ToolResult, tool
 
-         outcome = servo_move_to(
-             xyz,
-             read_position=lambda: self.env.eef_pos,
-             step_towards=step_towards,
-             max_steps=max_steps,
-             pos_tol=tol,
-             is_done=lambda: self.env.terminated or self.env.truncated,
-         )
-         return ToolResult(
-             data={
-                 "reached": outcome.reached,
-                 "move_status": outcome.status,
-                 "steps_used": outcome.steps_used,
-                 "final_dist_m": outcome.position_error_m,
-             }
-         )
+         class MyRobotPrimitives:
+             @tool
+             def move_to(
+                 self,
+                 xyz: list[float],
+                 *,
+                 max_steps: int = 80,
+                 tol: float = 0.012,
+             ) -> ToolResult:
+                 """Move the end effector to a world-frame XYZ target in metres."""
+                 outcome = servo_move_to(
+                     xyz,
+                     read_position=lambda: self.env.eef_pos,
+                     step_towards=self.step_towards,
+                     max_steps=max_steps,
+                     pos_tol=tol,
+                     is_done=lambda: self.env.terminated or self.env.truncated,
+                 )
+                 return ToolResult(
+                     data={
+                         "reached": outcome.reached,
+                         "move_status": outcome.status,
+                         "steps_used": outcome.steps_used,
+                         "final_dist_m": outcome.position_error_m,
+                     }
+                 )
 
-   Add offline unit tests under ``tests/unit_tests/robots/<name>/`` covering
-   convergence, step limits, episode end, and cancellation through your
-   ``move_to`` entry point (for examples, see
-   ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` and
-   ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``).
+      **Motion planning**
+
+      Call ``planned_move_to`` with the world-frame target ``xyz`` in metres
+      and orientation ``quat`` in ``[qw, qx, qy, qz]`` order. Pass ``None``
+      for ``quat`` to keep the current orientation.
+
+      The required keyword argument ``substeps`` limits the number of
+      waypoints sent for execution. Set it to ``0`` to keep the full path.
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 38 62
+
+         * - Callback
+           - Contract
+         * - ``read_pose()``
+           - Return the end effector's world pose as a NumPy array
+             ``[x, y, z, qw, qx, qy, qz]``.
+         * - ``plan_path(target_pose)``
+           - Return a dictionary with ``status``. If ``status`` is
+             ``"Success"``, include ``position``, an ``[N, D]`` array
+             of N waypoints with D joint positions each.
+         * - ``execute_path(waypoints)``
+           - Execute the sampled path and return ``(ToolResult, episode_ended)``.
+             Set ``ToolResult.data["completed"]`` to indicate whether the
+             entire path ran.
+         * - ``check_cancelled()``
+           - Raise if cancellation was requested. The controller calls this
+             before and after planning.
+
+      Once ``execute_path`` returns, the controller keeps its ``ToolResult``
+      even if a cancellation arrives later. It adds the planning status,
+      sampled waypoint count (``waypoints``), final pose errors, ``reached``
+      and ``move_status``.
+
+      The position tolerance ``pos_tol`` defaults to 0.02 m and the
+      orientation tolerance ``rot_tol`` to 0.1 rad. Both must be finite and
+      positive. The controller sets ``reached`` to ``True`` only if the
+      entire path ran and both final errors are within tolerance.
+      See ``robots/robotwin/primitives.py`` and ``robots/robodojo/primitives.py``.
+
+   3. Add offline unit tests under ``tests/unit_tests/robots/<name>/`` for
+      arrival, step limits, episode end and cancellation through ``move_to``.
+      See ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` and
+      ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``.
 
 Customizing External MCP Registration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

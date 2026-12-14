@@ -378,40 +378,96 @@ toolkit 模块通常包含四部分：
 共享 ``move_to`` 控制器（可选）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-机器人提供闭环笛卡尔伺服或关节空间规划执行类 ``move_to`` 原语时，可复用 ``components/tools/move_to/`` 完成目标校验、到点判定以及统一的 ``reached`` 与 ``move_status`` 状态上报。闭环伺服调用 ``servo_move_to``，规划执行调用 ``planned_move_to``，纯 NumPy 四元数与偏航角计算见 ``components/tools/move_to/orientation.py``。
+机器人的 ``move_to`` 方法可以复用 ``components/tools/move_to/`` 中的控制器，校验目标并判断末端执行器是否到达目标。用 ``reached`` 和 ``move_status`` 报告结果。
+
+闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。``components/tools/move_to/orientation.py`` 提供用 NumPy 计算四元数和偏航角的函数。
 
 .. dropdown:: 接入 ``tool-move_to``
 
    1. 在 ``robots/<name>/component.toml`` 的 ``requires`` 中加入 ``"tool-move_to"``。
-   2. 在机器人的 ``move_to`` 工具方法内传入回调函数，按控制模式调用对应入口：
+   2. 在机器人的 ``move_to`` 方法中选择对应的控制器，传入所需的回调函数。
 
-      - **伺服模式**\ （参考 ``robots/libero/tools.py`` 与 ``robots/robocasa/primitives.py``）：传入 ``read_position`` 和 ``step_towards(error, yaw_error)``\ （可选 ``is_done``、``read_yaw_error``）。机器人侧的 ``step_towards`` 负责步长裁剪、坐标系变换、取消检查与 ``env.step``；将返回的 ``ServoResult`` 字段写入 ``ToolResult.data``。
-      - **规划执行模式**\ （参考 ``robots/robotwin/primitives.py`` 与 ``robots/robodojo/primitives.py``）：传入 ``read_pose``、``plan_path``、``execute_path`` 和 ``check_cancelled``。``execute_path(waypoints)`` 返回 ``(ToolResult, episode_ended)``，并在 ``data`` 中提供 ``completed``。``execute_path`` 返回后，即使收到取消信号，``planned_move_to`` 也会保留该 ``ToolResult``，并补全规划状态、路点、最终位姿误差，以及 ``reached`` 与 ``move_status``。
+      **闭环伺服**
 
-      伺服模式 ``move_to`` 示例骨架：
+      调用 ``servo_move_to`` 时，传入世界坐标系下的目标位置 ``xyz``、最大步数 ``max_steps`` 和位置容差 ``pos_tol``。位置和容差均以米为单位。
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 38 62
+
+         * - 回调函数
+           - 说明
+         * - ``read_position()``
+           - 返回末端执行器在世界坐标系中的位置 ``[x, y, z]``，单位为米。
+         * - ``step_towards(error, yaw_error)``
+           - 根据位置误差和可选的偏航角误差执行一步动作。在这里裁剪步长、转换坐标系、检查取消请求并调用 ``env.step``。
+         * - ``is_done()``\ （可选）
+           - 回合已结束时返回 ``True``。
+         * - ``read_yaw_error()``\ （可选）
+           - 返回带符号的偏航角误差，单位为弧度。无法确定偏航角时返回 ``None``。
+
+      将 ``ServoResult.reached`` 和 ``ServoResult.status`` 分别写入 ``ToolResult.data`` 的 ``reached`` 和 ``move_status`` 字段。参考 ``robots/libero/tools.py`` 和 ``robots/robocasa/primitives.py``。
+
+      以下示意代码假设原语类已有 ``self.env`` 和 ``self.step_towards``。
 
       .. code-block:: python
 
          from components.tools.move_to import servo_move_to
+         from rpent.tools import ToolResult, tool
 
-         outcome = servo_move_to(
-             xyz,
-             read_position=lambda: self.env.eef_pos,
-             step_towards=step_towards,
-             max_steps=max_steps,
-             pos_tol=tol,
-             is_done=lambda: self.env.terminated or self.env.truncated,
-         )
-         return ToolResult(
-             data={
-                 "reached": outcome.reached,
-                 "move_status": outcome.status,
-                 "steps_used": outcome.steps_used,
-                 "final_dist_m": outcome.position_error_m,
-             }
-         )
+         class MyRobotPrimitives:
+             @tool
+             def move_to(
+                 self,
+                 xyz: list[float],
+                 *,
+                 max_steps: int = 80,
+                 tol: float = 0.012,
+             ) -> ToolResult:
+                 """Move the end effector to a world-frame XYZ target in metres."""
+                 outcome = servo_move_to(
+                     xyz,
+                     read_position=lambda: self.env.eef_pos,
+                     step_towards=self.step_towards,
+                     max_steps=max_steps,
+                     pos_tol=tol,
+                     is_done=lambda: self.env.terminated or self.env.truncated,
+                 )
+                 return ToolResult(
+                     data={
+                         "reached": outcome.reached,
+                         "move_status": outcome.status,
+                         "steps_used": outcome.steps_used,
+                         "final_dist_m": outcome.position_error_m,
+                     }
+                 )
 
-   在 ``tests/unit_tests/robots/<name>/`` 下补充离线单元测试，验证 ``move_to`` 入口的收敛、步数上限、回合结束与取消行为（参考 ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` 与 ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``）。
+      **运动规划**
+
+      调用 ``planned_move_to`` 时，传入世界坐标系下的目标位置 ``xyz`` 和目标姿态 ``quat``。位置以米为单位，四元数按 ``[qw, qx, qy, qz]`` 排列。要保持当前姿态，将 ``quat`` 设为 ``None``。
+
+      必填的关键字参数 ``substeps`` 限制传给执行器的路点数量，设为 ``0`` 时保留全部路点。
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 38 62
+
+         * - 回调函数
+           - 说明
+         * - ``read_pose()``
+           - 返回末端执行器在世界坐标系中的七维位姿，用 NumPy 数组 ``[x, y, z, qw, qx, qy, qz]`` 表示。
+         * - ``plan_path(target_pose)``
+           - 返回包含 ``status`` 的字典。规划成功时，``status`` 为 ``"Success"``，``position`` 是形状为 ``[N, D]`` 的数组。每行对应一个路点，记录 D 个关节的位置。
+         * - ``execute_path(waypoints)``
+           - 执行采样后的路径，返回 ``(ToolResult, episode_ended)``。用 ``ToolResult.data["completed"]`` 表示路径是否执行完毕。
+         * - ``check_cancelled()``
+           - 控制器在规划前后各调用一次。收到取消请求时抛出异常。
+
+      控制器在 ``execute_path`` 返回的 ``ToolResult`` 中补充规划状态、采样后的路点数（``waypoints``）、最终位姿误差、``reached`` 和 ``move_status``。即使随后收到取消请求，控制器也会保留这份结果。
+
+      位置容差 ``pos_tol`` 默认为 0.02 m，姿态容差 ``rot_tol`` 默认为 0.1 rad，两者都必须是有限正数。只有整条路径执行完毕，且最终位置和姿态误差均在各自的容差范围内，``reached`` 才为 ``True``。参考 ``robots/robotwin/primitives.py`` 和 ``robots/robodojo/primitives.py``。
+
+   3. 在 ``tests/unit_tests/robots/<name>/`` 下添加离线单元测试，覆盖 ``move_to`` 的到达判定、步数上限、回合结束和取消操作。参考 ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` 和 ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``。
 
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~
