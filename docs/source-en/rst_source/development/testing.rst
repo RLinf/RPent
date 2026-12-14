@@ -12,8 +12,8 @@ Run Tests Locally
 Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Set up the :ref:`PyRUA sandbox <pyrua-sandbox>` before running the full
-offline suite; PyRUA unit tests require Linux with ``nono`` and fail if
+Set up the :ref:`Code as Policy sandbox <code-as-policy-sandbox>` before running the full
+offline suite; Code as Policy unit tests require Linux with ``nono`` and fail if
 ``nono`` is missing. Single-robot offline subsets (such as
 ``tests/unit_tests/robots/<name>``) run without ``nono``.
 
