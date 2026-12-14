@@ -159,5 +159,6 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    :caption: Resources
 
    Harness VLA <rst_source/resources/harnessvla>
+   Lento 1.0 <rst_source/resources/lento>
    Contributing <rst_source/resources/contributing>
    v0.1 Release Notes <rst_source/resources/release_v0.1>
