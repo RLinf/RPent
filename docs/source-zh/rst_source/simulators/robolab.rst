@@ -1,7 +1,7 @@
 RoboLab
 =======
 
-通过 RPent 的观测和动作工具，调用 RLinf 的 RoboLab 环境运行 Isaac Lab 任务，每次运行连接一个 DROID 关节位置控制环境。任务成功由 RoboLab 原生评估器判定。
+通过 RPent 的观测与动作工具，在 Isaac Lab 中运行 RoboLab 基准任务。
 
 概览
 ----
@@ -19,29 +19,31 @@ RoboLab
 
    .. grid-item-card:: 任务
 
-      RoboLab 基准任务类，例如 ``BananaInBowlTask``。
+      RoboLab-120，共 120 个任务，由已安装的 RoboLab 版本提供。
 
    .. grid-item-card:: 硬件
 
-      Linux、NVIDIA GPU、Python 3.11、Isaac Sim 5.0 / Isaac Lab 2.2.0。
+      Ubuntu 22.04 及以上、带可用 Vulkan 驱动的 NVIDIA GPU（推荐 48 GB 以上显存）；Python 3.11；Isaac Sim 5.0 / Isaac Lab 2.2.0。
 
 任务
 ~~~~
 
+从 `RoboLab 任务目录 <https://github.com/NVlabs/RoboLab/blob/main/robolab/tasks/README.md>`_ 选择任务类名，例如 ``--task BananaInBowlTask``。每个任务都有自己的回合时长上限。
+
 .. list-table::
    :header-rows: 1
 
-   * - 选项
-     - 作用
-   * - ``--task BananaInBowlTask``
-     - 从已安装的 RoboLab 中选择一个基准任务，创建一个仿真环境。
-   * - ``--seed 0``
-     - 将种子传入原生环境配置。
-
-任务类由已安装的 RoboLab 版本提供。RPent 不包含其任务定义或场景资产。
+   * - 套件
+     - 任务数
+     - 回合时长上限
+     - 任务类型
+   * - RoboLab-120
+     - 120
+     - 20–300 秒
+     - 抓放、堆叠、重排、工具使用
 
 观测与动作
-~~~~~~~~~~
+~~~~~~~~~~~~~~~
 
 .. list-table::
    :header-rows: 1
@@ -49,61 +51,86 @@ RoboLab
    * - 项目
      - 说明
    * - 观测
-     - 外部与腕部 RGB 图像、八个 DROID 关节/夹爪状态值和任务指令。策略使用 224 像素图像；保存给规划器的图像保持相机原始分辨率。
+     - 外部相机和腕部相机的 RGB 图像，以及 7 个臂关节的位置和 1 个夹爪状态。Pi0.5 接收 224×224 图像，规划器看到的图像保留相机原始分辨率。
    * - 动作
-     - ``pi05_act`` 执行一次 Pi0.5 预测中的 1–15 个动作。``execute_action`` 执行一个八维 DROID 关节位置动作。
+     - ``pi05_act`` 每次执行预测序列中的 1–15 个动作，默认执行 5 个。``execute_action`` 一次发送 7 个臂关节和夹爪的目标位置。
    * - 奖励与成功判定
-     - RoboLab 的原生环境结果写入 ``view_env_state`` 的 ``state.success``；规划器的 ``finish`` 状态与其分开。
+     - 规划器调用 ``finish`` 结束尝试，任务是否成功由 RoboLab 判定。详见 :ref:`robolab-view-results`。
    * - 任务指令
-     - 当前环境的任务指令，也会传给 Pi0.5。
+     - Pi0.5 也会收到当前任务的指令。
 
 安装与资源准备
---------------
+---------------------
 
-在 Linux 主机上准备两个 Python 3.11 环境。RPent 和 Pi0.5 使用策略环境，Isaac Sim 5.0 和 Isaac Lab 2.2.0 使用仿真环境。两边依赖的 PyTorch 版本不同。
+Pi0.5 与 Isaac Sim 需要不同版本的 PyTorch，因此要创建两个 Python 3.11 环境。策略环境运行 RPent 和 Pi0.5，仿真环境运行 Isaac Sim 5.0 和 Isaac Lab 2.2.0。
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 78
+
+   * - 项目
+     - 要求
+   * - 操作系统
+     - Ubuntu 22.04 及以上。
+   * - GPU 与驱动
+     - 使用支持 Vulkan 的 NVIDIA GPU。RoboLab 推荐显存至少为 48 GB 的 RTX 显卡。RLinf 的实测配置为 A800 80 GB 和 570.172.08 驱动。
+   * - 磁盘
+     - 约 8 GB，其中资产约 7 GB，不含 Isaac Sim 和两个 Python 环境。
+   * - 软件
+     - Python 3.11、``uv``、Git LFS、ffmpeg，以及 EGL、GLU、OpenGL、Vulkan 运行库。
+
+在 Ubuntu 上安装系统软件包和 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_：
+
+.. code-block:: bash
+
+   sudo apt update
+   sudo apt install -y git-lfs ffmpeg \
+     libegl1 libglu1-mesa libgl1 libvulkan1 vulkan-tools
+   git lfs install
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+
+NVIDIA 专有驱动按 Isaac Sim 5.0 的系统要求单独安装，见 `RLinf RoboLab 指南 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/evaluations/guides/robolab.html>`_。
 
 安装 RPent 和策略
 ~~~~~~~~~~~~~~~~~~~~~~
 
-从 RPent 仓库根目录执行：
+从 RPent 仓库根目录安装 ``robot-robolab`` 组件，创建包含 RPent 和 Pi0.5 的策略环境。
 
 .. code-block:: bash
 
    ./rpent-install.sh install robot-robolab --venv .venv-robolab-policy
    source .venv-robolab-policy/bin/activate
 
-复用已有仿真环境
-~~~~~~~~~~~~~~~~~~~~~~~~
+.. dropdown:: 复用已有仿真环境
 
-如果已有按 RLinf 流程安装、能运行 RoboLab 任务的环境，将下面的路径换成该环境的 Python。后续运行命令通过 ``--sim-python`` 使用它。设置后可直接跳到“模型权重”。
+   如果已有可用的 RLinf RoboLab 仿真环境，将下例中的路径换成该环境的 Python 解释器路径，设置后跳到 :ref:`robolab-model-weights`。
+
+   .. code-block:: bash
+
+      export SIM_PYTHON=/path/to/robolab-env/bin/python
+
+安装仿真环境
+~~~~~~~~~~~~~~~~~~
+
+RLinf 安装脚本在 RLinf 仓库下创建 ``.venv``，并安装指定版本的 RoboLab。如果本地已有 RoboLab 源码，可先将源码目录的绝对路径导出为 ``ROBOLAB_PATH``。这样可以跳过克隆和版本切换，仍需运行安装脚本创建仿真环境。
+
+以下命令用 ``git lfs pull`` 下载场景资产。最后的导入检查成功时没有输出，退出码为 0。
 
 .. code-block:: bash
 
-   export SIM_PYTHON=/path/to/robolab-env/bin/python
-
-首次安装仿真环境
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-首次安装需要兼容的 NVIDIA 驱动、Git LFS、ffmpeg 和 EGL、GLU、OpenGL、Vulkan 运行库。按 `RLinf RoboLab 指南 <https://rlinf.readthedocs.io/zh-cn/latest/rst_source/evaluations/guides/robolab.html>`_ 准备系统依赖，然后从 RPent 根目录运行：
-
-.. code-block:: bash
-
-   git lfs install
    git clone https://github.com/RLinf/RLinf.git "$HOME/RLinf"
    cd "$HOME/RLinf"
    bash requirements/install.sh embodied --env robolab --install-rlinf
-   git -C .venv/robolab lfs pull
+   ROBOLAB_DIR="${ROBOLAB_PATH:-$PWD/.venv/robolab}"
+   git -C "$ROBOLAB_DIR" lfs pull
    export SIM_PYTHON="$PWD/.venv/bin/python"
    cd -
-
-示例将 RLinf 放在主目录下，安装器默认在该源码目录内创建 ``.venv``。请保留源码目录。若已设置 ``ROBOLAB_PATH``，在该目录拉取 LFS 资产。系统依赖已装好时，可给安装器加 ``--no-root``。检查仿真环境能否导入适配器：
-
-.. code-block:: bash
-
    "$SIM_PYTHON" -c 'from rlinf.envs.sim.robolab.robolab_env import RoboLabEnv'
 
+.. _robolab-model-weights:
+
 模型权重
-~~~~~~~~
+--------
 
 在已激活的策略环境中，从 Hugging Face 下载公开的 `RLinf-Pi05-RoboLab-droid-jointpos 权重 <https://huggingface.co/RLinf/RLinf-Pi05-RoboLab-droid-jointpos>`_：
 
@@ -113,12 +140,12 @@ RoboLab
    hf download RLinf/RLinf-Pi05-RoboLab-droid-jointpos \
      --local-dir "$PI05_CHECKPOINT_PATH"
 
-目录包含 ``model.safetensors``、``config.json`` 和 ``assets/droid/norm_stats.json``，请保持目录结构完整。策略使用 RLinf 的 ``pi05_droid_polaris`` 配置：两路图像、10 步去噪、15 步预测长度和八维环境动作。加载器接收 PyTorch 权重，不能直接使用 JAX checkpoint。在新终端中重新设置 ``PI05_CHECKPOINT_PATH``，或通过 ``--am-checkpoint`` 指定该目录。
+确认 ``$PI05_CHECKPOINT_PATH`` 下有 ``model.safetensors``、``config.json`` 和 ``assets/droid/norm_stats.json``。请使用 RLinf 转换的 PyTorch 权重，加载器不支持 JAX 权重。由于 ``export`` 只对当前终端生效，新开终端后需重新设置权重路径，或通过 ``--am-checkpoint`` 指定目录。
 
 运行一个任务
-------------
+------------------
 
-按照 :doc:`../guides/configure_planner` 配置规划器。示例使用当前用户的 Codex 登录和已配置的模型，此登录方式无需 API Key。在设置好 ``SIM_PYTHON`` 和 ``PI05_CHECKPOINT_PATH`` 的终端中，从 RPent 仓库根目录运行：
+按 :doc:`../guides/configure_planner` 配置规划器。示例使用本机已登录的 Codex，无需 API Key。确认当前终端已设置 ``SIM_PYTHON`` 和 ``PI05_CHECKPOINT_PATH`` 后，从 RPent 仓库根目录运行以下命令。
 
 .. code-block:: bash
 
@@ -129,31 +156,69 @@ RoboLab
      --cuda-device 0 --planner codex \
      --output-dir ./logs/first-robolab
 
-动作模型部署使用共享的 ``--am-checkpoint``、``--am-python``、``--am-root`` 和 ``--am-cuda-device`` 参数。复用已有模型服务时，传入 ``--am-endpoint``，不要同时传入本地部署参数。
+确认 ``rpent-check-llm`` 的退出码为 0 后再启动任务。如果显示 ``FAILED``，请检查规划器配置。
 
-示例中仿真和模型共用 GPU 0。若要让模型用 GPU 0、仿真用 GPU 1，使用 ``--cuda-device 0 --env-cuda-device 1``。连接已有仿真服务时，使用 ``--env-endpoint`` 并指定与服务匹配的任务和 seed。
+Isaac Sim 首次初始化渲染可能需要几分钟，因此 RPent 最多等待仿真服务 900 秒、模型服务 1800 秒。超时提示会指出哪个服务未能连接。完整参数见 :doc:`../guides/cli`。
 
-不加载模型权重、仅使用环境动作时，加入 ``--policy-backend none``。此时可使用 ``execute_action`` 和 ``view_env_state``，但没有 ``pi05_act``。
+.. list-table::
+   :header-rows: 1
 
-要使用 Dashboard，将 ``--task BananaInBowlTask --seed 0`` 改为 ``--dashboard``，再通过 ``/rpent-task BananaInBowlTask 0`` 创建任务。Dashboard 在多个任务间共用 Pi0.5，并为每个任务创建新环境；传入 ``--policy-backend none`` 时，仅启动环境并提供原生动作，不显示 VLA 组件或 ``pi05_act``。
+   * - 参数
+     - 作用
+   * - ``--task`` / ``--seed``
+     - 任务类名和仿真环境的随机种子。种子默认为 ``0``，更换种子是否改变场景布局取决于任务。
+   * - ``--sim-python``
+     - RLinf 仿真环境的 Python 解释器。
+   * - ``--output-dir``
+     - 日志与结果目录，默认为 ``<repo>/logs/<timestamp>_robolab_<task>_s<seed>``。
+   * - ``--device``
+     - Isaac 设备，默认为 ``cuda:0``。显式选卡后，Isaac 使用可见范围内的 ``cuda:0``。
+   * - ``--cuda-device`` / ``--env-cuda-device``
+     - ``--cuda-device`` 为模型与仿真环境选卡，``--env-cuda-device`` 单独指定仿真环境的 GPU。例如 ``--cuda-device 0 --env-cuda-device 1`` 让模型使用 GPU 0，仿真环境使用 GPU 1。
+
+.. dropdown:: 复用服务、直接执行动作与 Dashboard
+
+   - 用 ``--env-endpoint`` 连接已有仿真服务，任务与随机种子须与服务一致。用 ``--am-endpoint`` 连接已有模型服务时，省略本地部署参数 ``--am-checkpoint``、``--am-python``、``--am-root`` 和 ``--am-cuda-device``。
+   - 使用 ``--policy-backend none`` 可跳过模型权重下载。此时可以调用 ``execute_action`` 和 ``view_env_state``，无法调用 ``pi05_act``。
+   - 使用 :doc:`../guides/dashboard` 时，将 ``--task BananaInBowlTask --seed 0`` 换成 ``--dashboard``，再输入 ``/rpent-task BananaInBowlTask 0``。Dashboard 在任务间共用 Pi0.5，每个任务启动独立的仿真环境。指定 ``--policy-backend none`` 时仅启动仿真服务。
+
+.. _robolab-view-results:
 
 查看结果
---------
+------------
 
-``logs/first-robolab/states.json`` 保存 RPent 步骤记录；``main.png`` 和 ``wrist.png`` 目录保存观测图像。``result.json`` 单独记录原生任务成功状态；RoboLab 尚未返回终止结果时，``success`` 为 ``null``。``env_server.log`` 保存环境日志，启动本地模型时还会生成 ``vla_server.log``。RoboLab 原生输出位于 ``logs/first-robolab/native/``。
+先打开 ``--output-dir`` 下的 ``result.json``，示例目录为 ``./logs/first-robolab``。``environment_result_available`` 表示是否已有 RoboLab 判定结果，``agent_error_present`` 表示规划器是否报错。
 
-查看最后一次 ``view_env_state``：只有 RoboLab 报告成功时，``state.success`` 才为 ``true``。原生任务尚未结束时，该值为 ``null``；达到步数上限不代表成功。
+只有 ``success`` 为 ``true`` 才算成功。``false`` 表示失败，``null`` 表示尚无判定结果。达到步数上限或进程正常退出都不能说明任务成功。运行中可查看 ``view_env_state`` 返回的 ``state.success``。
+
+.. list-table::
+   :header-rows: 1
+
+   * - 路径
+     - 内容
+   * - ``result.json``
+     - 任务、随机种子、结果、耗时及规划器配置。
+   * - ``states.json``
+     - 每一步的工具调用和结果。
+   * - ``main.png/`` 和 ``wrist.png/``
+     - 分别按步保存外部相机和腕部相机图像的目录。
+   * - ``native/``
+     - 本地 RoboLab 的回合输出。
+   * - ``env_server.log`` 和 ``vla_server.log``
+     - 分别记录本地启动的仿真服务和模型服务日志。
+   * - ``run.log`` 和 ``transcript_*.json``
+     - 运行日志和规划器对话记录。
 
 任务记忆
---------
+------------
 
-目前没有公开提供的 RoboLab 任务记忆库。RPent 会创建本地 RoboLab 记忆目录，全新安装时该目录为空，默认不下载记忆库。传入 ``--memory-profile local --memory-dir /path/to/memory`` 可复用自己的任务笔记。也可通过 ``--memory-repo owner/repo@revision``，将指定 Hugging Face 数据集的 ``robolab/`` 子目录下载到 RPent 记忆缓存；不要与 ``--memory-profile local`` 或 ``--memory-dir`` 同时使用。RoboLab 暂不支持 RPent 探索模式。
+RoboLab 尚无公开的任务记忆库，因此 RPent 默认在仓库根目录创建空的 ``memory/robolab/`` 目录并从中读取记忆。使用自己的记录时，传入 ``--memory-profile local --memory-dir /path/to/memory``。如需下载 Hugging Face 数据集中的 ``robolab/`` 子目录，改用 ``--memory-repo owner/repo@revision``。两种来源只能选一种。文件结构见 :doc:`../guides/memory`。RoboLab 暂不支持探索模式。
 
-问题排查
---------
+常见问题
+------------
 
-若环境启动失败，查看 ``env_server.log``，确认 ``--sim-python`` 指向通过 RLinf 安装器创建的仿真环境，能够导入 ``rlinf.envs.sim.robolab.robolab_env``，并以 editable 模式安装了带完整 ``assets/`` 的 RoboLab。若策略启动失败，查看 ``vla_server.log`` 和 checkpoint 路径。
-
-遇到 Vulkan 初始化错误或缺少 ``libGLU.so.1`` 时，检查 NVIDIA 驱动及图形运行库。在调度器或容器中，先省略示例中的 ``--cuda-device 0``，让服务继承分配的 GPU。若设备编号无效或渲染到了其他卡，请核对 Isaac 日志中的设备与容器可见的设备。
-
-下载 wheel 超时时，可使用相同的 ``--venv`` 路径和缓存重新运行 RLinf 安装器。依赖冲突应分别查看两个环境的 ``uv pip check`` 输出。进程正常退出本身不能证明原生任务成功。
+- **仿真服务启动失败**。查看 ``env_server.log``，用 ``--sim-python`` 指定的解释器重新执行导入检查。
+- **模型服务启动失败**。查看 ``vla_server.log``，核对 ``PI05_CHECKPOINT_PATH`` 或 ``--am-checkpoint`` 指定的路径。
+- **Vulkan 报错或缺少** ``libGLU.so.1``。检查 NVIDIA 驱动和上文列出的图形库。在调度器或容器中省略 ``--cuda-device 0``，让服务使用分配的 GPU。
+- **下载超时**。策略环境在 RPent 仓库重试 ``./rpent-install.sh install robot-robolab --venv .venv-robolab-policy``。仿真环境在 RLinf 仓库重试 ``bash requirements/install.sh embodied --env robolab --install-rlinf``。系统依赖已安装时，可在 RLinf 命令末尾加上 ``--no-root``。
+- **依赖冲突**。分别激活两个环境并运行 ``uv pip check``。

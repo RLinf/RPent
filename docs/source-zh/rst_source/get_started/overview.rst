@@ -43,7 +43,7 @@ RPent 的三条核心设计原则是服务化、标准化和可组合（service-
    * - :doc:`RoboDojo <../simulators/robodojo>`
      - Isaac Sim 双臂 ARX-X5 操作，支持 VPP2 与 Awomo05 策略。参见 :ref:`排行榜复现指南 <robodojo-experiment-reproduction>`。
    * - :doc:`RoboLab <../simulators/robolab>`
-     - RLinf RoboLab Isaac Sim 仿真环境与策略部署。
+     - 使用 RLinf Pi0.5 DROID 策略在 Isaac Lab 中运行 RoboLab-120 任务。
    * - :doc:`EFE <../simulators/efe>`
      - 通过 Harbor 运行 Embodied First Exam（EFE）任务，支持 Skills 或原生动作。
    * - :doc:`单臂 Franka <../real_world_robots/franka>`

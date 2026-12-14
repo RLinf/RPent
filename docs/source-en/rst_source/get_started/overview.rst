@@ -60,7 +60,7 @@ Choose a Platform
    * - :doc:`RoboDojo <../simulators/robodojo>`
      - Dual-arm ARX-X5 manipulation in Isaac Sim, with VPP2 and Awomo05 policies. See the :ref:`leaderboard reproduction guide <robodojo-experiment-reproduction>`.
    * - :doc:`RoboLab <../simulators/robolab>`
-     - RLinf RoboLab Isaac Sim environment and policy deployment.
+     - RoboLab-120 tasks in Isaac Lab with the RLinf Pi0.5 DROID policy.
    * - :doc:`EFE <../simulators/efe>`
      - Embodied First Exam (EFE) tasks via Harbor with Skills or native actions.
    * - :doc:`Single-Arm Franka <../real_world_robots/franka>`
