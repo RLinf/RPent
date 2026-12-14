@@ -57,6 +57,8 @@ def system_prompt(
     mode_workflow = explore if exploring else evaluate
     read_order = exploration.READ_ORDER if exploring else system.READ_ORDER
     action = f"{system.CONTROL}\n\n{guidance}" if guidance else system.CONTROL
+    if backend == "lingbot" and variables.get("generic_tools"):
+        action += f"\n\n{action_models.LINGBOT_RGBD}"
     extra = {"proposal": exploration.PROPOSAL} if exploring else {}
     return mode_workflow.system_prompt(
         role=system.ROLE,

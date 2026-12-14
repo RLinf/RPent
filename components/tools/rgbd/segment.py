@@ -80,12 +80,12 @@ class SegmentTool:
         | None = None,
         min_score: Annotated[float, Field(ge=0, le=1)] = 0.2,
     ) -> ToolResult:
-        """Get a candidate mask, overlay, detection score and optional world median from a recorded camera frame.
+        """Isolate a visible object when you need its mask or cannot pick reliable interior pixels.
 
-        Supply exactly one prompt. Use text in prompt or a positive point as
-        [row, col]. For a point, give the image_shape [height, width] of the
-        image used to select it. Confirm the object in the overlay before
-        using the candidate's coordinates.
+        For known pixels use back_project. For a mask supply exactly one of
+        prompt (text) or point [row, col] with image_shape [height, width].
+        Check the overlay before using world_xyz, the visible surface median
+        when enough valid depths are available.
         """
         try:
             prompt = prompt.strip()

@@ -28,9 +28,9 @@ target and destination by appearance and relation, then the wrist to refine
 the same candidate. `object_names` supplies no pose.
 
 Use `segment` (SAM3) and inspect `found`, `score` and `world_xyz`. The point
-is a visible surface. Use `back_project` on several interior pixels or a
-window with `row_range` and `col_range` for a container. Read table height
-from the scene. Re-localize after contact. Open with gripper=-1, close and
+is a visible surface. Use `back_project` on several interior pixels or read
+`center_xyz` from a box when locating a container. Read table height from
+the scene. Re-localize after contact. Open with gripper=-1, close and
 carry with gripper=1 on every move, including `move_pose`. The sum of the
 absolute finger positions is about 0.08 open, 0 closed on air and 0.01–0.05
 when holding.

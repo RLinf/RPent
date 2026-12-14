@@ -62,9 +62,8 @@ Pass its camera, step and `image_shape` [height, width]. For a 1024x1024
 agentview image, sample 3-8 interior pixels via
 `back_project({"camera": "agentview", "step": NN, "selection": {"image_shape": [1024, 1024], "points_rc": [[ROW, COL]]}})`
 and take median `samples_xyz`. For a box, supply `box_rc` [top, left, bottom, right]
-with exclusive bottom and right edges. The returned `points` include `pixel` and
-`xyz` for each sample. `max_points` defaults to 32 and accepts 1–256.
-`n_valid` and `visible_bounds_xyz` describe all valid pixels in the box.
+with exclusive bottom and right edges. `center_xyz` gives the midpoint of the
+world XY bounds with the median Z. `median_xyz` gives the median on each axis.
 For `segment`, pass either a visual `prompt` or one `point`. For a point,
 include the inspected image's `image_shape`.
 `segment({"camera": "agentview", "step": NN, "point": [ROW, COL], "image_shape": [1024, 1024]})`.

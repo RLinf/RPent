@@ -26,10 +26,6 @@ from components.tools.rgbd.observation import (
     ObservationProvider,
 )
 from rpent.tools import ToolResult, tool
-from rpent.tools.world_coordinates import sample_world_map_region
-
-_DEFAULT_MAX_POINTS = 32
-_MAX_POINTS = 256
 
 
 @tool(readonly=True, exclude=("observations",))
@@ -38,23 +34,18 @@ def back_project(
     selection: ImageSelection,
     step: Annotated[int, Field(ge=-1)] = -1,
     *,
-    max_points: Annotated[
-        int, Field(strict=True, ge=1, le=_MAX_POINTS)
-    ] = _DEFAULT_MAX_POINTS,
     observations: ObservationProvider,
 ) -> ToolResult:
-    """Read metric surface coordinates at known pixels without model inference.
+    """Read visible surface coordinates in meters from one recorded RGB-D frame.
 
-    Set image_shape to the [height, width] of the recorded RGB image used to
-    pick the coordinates. The camera and step must have a matching RGB-D
-    observation at that size. Supply either points_rc (up to 16 [row, col]
-    pairs in order) or a half-open box_rc [top, left, bottom, right]. The
-    exclusive bottom and right edges may equal the image height and width.
-    Invalid point queries keep their slot as null. A box returns up to
-    max_points valid pixel/XYZ pairs in row-major order. The default is 32
-    and the limit is 256. Larger sets are sampled evenly in that order.
-    n_valid and visible_bounds_xyz describe all valid pixels. Confirm the
-    intended object before using its coordinates.
+    Match camera, step and selection.image_shape [height, width]. Batch up to
+    16 interior [row, col] pixels in points_rc. Each samples_xyz entry matches
+    its input pixel, with null for invalid depth.
+
+    Alternatively, use a tight half-open box_rc [top, left, bottom, right].
+    All valid pixels count, including background. With n_valid >= 8, median_xyz
+    gives axis medians and center_xyz uses the XY bounds midpoint with median Z.
+    Verify object identity in the image before acting.
     """
     try:
         selection = ImageSelection.model_validate(selection)
@@ -66,18 +57,13 @@ def back_project(
             observation = observations.get_observation(camera=camera, step=step)
         if observation.camera != camera or (step >= 0 and observation.step != step):
             raise ValueError("Provider returned a different camera or step.")
-        data = measure_selection(observation, selection, max_points=max_points)
+        data = measure_selection(observation, selection)
     except (ValueError, LookupError, OSError, RuntimeError) as exc:
         return ToolResult(data={"status": "error", "error": str(exc)})
     return ToolResult(data=data)
 
 
-def measure_selection(
-    obs: GeometryObservation,
-    selection: ImageSelection,
-    *,
-    max_points: int = _DEFAULT_MAX_POINTS,
-) -> dict:
+def measure_selection(obs: GeometryObservation, selection: ImageSelection) -> dict:
     """Read the world map at the recorded pixels supplied by the caller."""
     image_shape = list(obs.rgb.shape[:2])
     if selection.image_shape != image_shape:
@@ -97,32 +83,24 @@ def measure_selection(
         "units": "m",
     }
     if box is not None:
-        if not 1 <= max_points <= _MAX_POINTS:
-            raise ValueError(f"max_points must be between 1 and {_MAX_POINTS}.")
         top, left, bottom, right = box
         window = (slice(top, bottom), slice(left, right))
-        xyz, box_points = sample_world_map_region(
-            obs.world_xyz[window],
-            obs.valid_mask[window],
-            row_start=top,
-            col_start=left,
-            max_points=max_points,
-        )
+        xyz = obs.world_xyz[window][obs.valid_mask[window]]
+        result.update(box_rc=box, n_valid=len(xyz))
+        if len(xyz) < 8:
+            result.update(
+                status="need_observation", reason="insufficient_valid_surface_samples"
+            )
+            return result
+
+        xy = xyz[:, :2]
+        center_xy = (xy.min(axis=0) + xy.max(axis=0)) / 2.0
+        median_xyz = np.median(xyz, axis=0).round(4).tolist()
         result.update(
-            box_rc=box,
-            points=box_points,
-            n_valid=len(xyz),
-            returned_points=len(box_points),
+            status="sampled",
+            center_xyz=[*center_xy.round(4).tolist(), median_xyz[2]],
+            median_xyz=median_xyz,
         )
-        if len(xyz):
-            result.update(
-                status="sampled",
-                visible_bounds_xyz=[xyz.min(axis=0).tolist(), xyz.max(axis=0).tolist()],
-            )
-        else:
-            result.update(
-                status="need_observation", reason="no_valid_3d_in_selected_box"
-            )
         return result
 
     assert points is not None

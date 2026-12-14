@@ -16,8 +16,12 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
+from components.tools.rgbd.back_project import back_project
+from components.tools.rgbd.segment import SegmentTool
 from robots.robotwin.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.prompt.utils import format_prompt
 
@@ -51,7 +55,7 @@ def test_prompts_render_with_memory_relative_paths():
 
 
 @pytest.mark.parametrize("generic_tools", [False, True])
-@pytest.mark.parametrize("policy_mode", ["tool", "code"])
+@pytest.mark.parametrize("policy_mode", ["tools", "code"])
 def test_coordinate_guidance_matches_registered_tool_mode(generic_tools, policy_mode):
     variables = {
         "policy_kind": "vla",
@@ -64,14 +68,30 @@ def test_coordinate_guidance_matches_registered_tool_mode(generic_tools, policy_
         "reference_tag": "place_empty_cup_s0",
     }
     system = code_system_prompt if policy_mode == "code" else system_prompt
-    prompt = format_prompt(system(variables), variables=variables) + format_prompt(
-        user_prompt(variables), variables=variables
-    )
+    guidance = format_prompt(system(variables), variables=variables)
+    user = format_prompt(user_prompt(variables), variables=variables)
+    prompt = guidance + user
 
     for name in ("back_project", "segment"):
         assert (f"`{name}`" in prompt) is generic_tools
+        assert (f"`{name}`" in guidance) is (generic_tools and policy_mode == "tools")
     for name in ("sample_world_xyz", "query_world_map"):
         assert (f"`{name}`" in prompt) is not generic_tools
+
+    examples = re.findall(r"- `(back_project|segment)`[^\n]*\n +`(\{.+\})`", user)
+    if not generic_tools:
+        assert not examples
+        return
+
+    assert [name for name, _ in examples] == ["back_project", "back_project", "segment"]
+    batch_args, box_args, point_args = (args for _, args in examples)
+    batch = back_project.args_schema.model_validate_json(batch_args, strict=True)
+    box = back_project.args_schema.model_validate_json(box_args, strict=True)
+    point = SegmentTool.segment.args_schema.model_validate_json(point_args, strict=True)
+    assert len(batch.selection.points_rc) > 1
+    assert box.selection.box_rc is not None
+    assert point.point is not None and not point.prompt
+    assert point.image_shape == box.selection.image_shape == batch.selection.image_shape
 
 
 @pytest.mark.parametrize("mode", ["eval", "explore"])

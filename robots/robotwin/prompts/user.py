@@ -27,10 +27,12 @@ WORLD_MAP_TOOLS = """Use `sample_world_xyz` for a neighborhood median around
 each selected pixel and `query_world_map` for valid points and bounds in a
 box. Pass the recorded view and step for the image used to pick the pixels."""
 
-RGBD_TOOLS = """Use `back_project` on a recorded head, left_wrist, or right_wrist
-image. Pass its camera, step, and `image_shape` [height, width] with pixels from
-that image. For a box, read `points` with their `pixel` and `xyz`.
-`max_points` defaults to 32 and accepts 1–256.
-Use the registered tool schemas when applying recipe examples.
-For `segment`, give a text prompt or one [row, col] point with `image_shape`.
-Check the returned mask overlay before using `world_xyz`."""
+RGBD_TOOLS = """Group independent reads in one turn. Match camera (head,
+left_wrist, right_wrist), step and [height, width]. Choose one lookup.
+
+- `back_project` batches [row, col] pixels. Read `samples_xyz` in order.
+  `{"camera":"head","step":0,"selection":{"image_shape":[240,320],"points_rc":[[120,160],[98,210]]}}`
+- `back_project` with a tight box gives `median_xyz` and `center_xyz`.
+  `{"camera":"head","step":0,"selection":{"image_shape":[240,320],"box_rc":[116,156,125,165]}}`
+- `segment` takes text or a point. Check the overlay before using `world_xyz`.
+  `{"camera":"head","step":0,"point":[120,160],"image_shape":[240,320]}`"""

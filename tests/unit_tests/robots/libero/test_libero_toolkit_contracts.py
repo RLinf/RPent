@@ -299,36 +299,30 @@ def test_generic_localization_is_registered_with_libero_observations(
         data={**view.data, "agent_elapsed_s": 0.5}, images=view.images
     )
 
-    def project(camera, image_shape, *, max_points=32, **selection):
+    def project(camera, image_shape, **selection):
         return tk.execute_tool(
             "back_project",
             {
                 "camera": camera,
                 "step": step,
                 "selection": {"image_shape": image_shape, **selection},
-                "max_points": max_points,
             },
         ).data
 
-    for size, world in ((4, high_points), (3, low_points)):
+    for size, world, center, median in (
+        (4, high_points, [0.625, 0.75, 1.0], [1.0, 1.0, 1.0]),
+        (3, low_points, [1.375, 1.125, 2.0], [2.0, 2.0, 2.0]),
+    ):
         selected = project("agentview", [size, size], points_rc=[[1, 0]])
         assert selected["image_shape"] == [size, size]
         assert selected["points_rc"] == [[1, 0]]
         assert selected["samples_xyz"] == [world[1, 0].tolist()]
 
         box_rc = [0, 0, size, size]
-        boxed = project("agentview", [size, size], box_rc=box_rc, max_points=2)
-        flattened = world.reshape(-1, 3)
+        boxed = project("agentview", [size, size], box_rc=box_rc)
         assert boxed["box_rc"] == box_rc and boxed["n_valid"] == size**2
-        assert boxed["returned_points"] == 2
-        assert boxed["points"] == [
-            {"pixel": [0, 0], "xyz": world[0, 0].tolist()},
-            {"pixel": [size - 1, size - 1], "xyz": world[-1, -1].tolist()},
-        ]
-        assert boxed["visible_bounds_xyz"] == [
-            flattened.min(axis=0).tolist(),
-            flattened.max(axis=0).tolist(),
-        ]
+        assert boxed["center_xyz"] == center
+        assert boxed["median_xyz"] == median
 
     wrist = project(
         "wrist", view.data["view_specs"]["wrist"]["image_shape"], points_rc=[[1, 2]]
@@ -417,6 +411,7 @@ def test_generic_tools_and_geometry_are_opt_in(
             "system", variables={**config.prompt_vars, "output_dir": str(tmp_path)}
         )
         assert ("points_rc" in prompt and "box_rc" in prompt) is generic
+        assert ("`center_xyz`" in prompt and "`median_xyz`" in prompt) is generic
         assert ('back_project({"row":' in prompt) is not generic
         assert ("mutually exclusive" in prompt) is not generic
         assert ("accepted `geometry` measurements" in prompt) is geometry
@@ -425,6 +420,17 @@ def test_generic_tools_and_geometry_are_opt_in(
         assert "strict_hybrid_guide.md" not in prompt
         assert "env_calibration.md" not in prompt
         assert "{{" not in prompt
+
+        code_prompt = spec.prompts.render(
+            "system",
+            variables={
+                **config.prompt_vars,
+                "policy_mode": "code",
+                "code_policy_api": "",
+            },
+        )
+        assert "`center_xyz` from a box" in code_prompt
+        assert "row_range" not in code_prompt and "col_range" not in code_prompt
 
         tk = robot_spec.get_toolkit(
             config=config,

@@ -19,6 +19,21 @@ from components.models.uniwam import ACTION_CHUNK_SIZE
 DEFAULT_WAM_GUIDANCE = """Use wam_act for one chunk and inspect the new state and images.
 Omit prompt for the native task or supply a grounded subtask when needed."""
 
+LINGBOT_RGBD = """Decide first whether the next action needs coordinates.
+`lingbot_act` sees the scene. Use it directly for a clear target and phase.
+Check progress and grip in its returned images and status. Tracking the
+object there is enough to continue a productive grasp, handover or tool use.
+
+For a coordinate move, batch the relevant interior pixels in one
+`back_project` call on the latest frame. Use `segment` only if ambiguity
+would change that move. Reuse a verified measurement while the scene is
+unchanged. If still uncertain, change the view or use the action model.
+
+Apply a recipe's manual correction only for the same observed problem.
+After a failed plan or stalled correction, check grip and clearance. Once
+safe, resume `lingbot_act` for contact or re-grasp instead of chaining
+speculative waypoints."""
+
 GUIDANCE = {
     "fast-wam": DEFAULT_WAM_GUIDANCE,
     "lingbot": """Call `lingbot_act` with the exact complete current `task_language`

@@ -34,7 +34,9 @@ def test_back_project_reads_recorded_pixels_without_claiming_identity():
 
     h, w = 24, 32
     rr, cc = np.indices((h, w))
-    xyz = np.stack((cc / 100, 1 + rr / 100, np.zeros_like(rr)), axis=-1)
+    xyz = np.stack((cc / 100, 1 + rr / 100, cc / 100 - 0.08), axis=-1)
+    xyz[3, 5] = [2.0, 3.0, 6.0]
+    xyz[11, 19] = [0.64, 1.90, 3.0]
     valid = np.ones((h, w), bool)
     valid[3, 5] = False
     obs = GeometryObservation(
@@ -47,13 +49,12 @@ def test_back_project_reads_recorded_pixels_without_claiming_identity():
     )
     source = SimpleNamespace(get_observation=lambda *, camera, step: obs)
 
-    def run(selection, **options):
+    def run(selection):
         return back_project(
             camera="overhead",
             step=0,
             selection=selection,
             observations=source,
-            **options,
         ).data
 
     points = {"image_shape": [h, w], "points_rc": [[3, 5], [7, 9], [11, 13]]}
@@ -61,7 +62,6 @@ def test_back_project_reads_recorded_pixels_without_claiming_identity():
     assert result["status"] == "sampled" and "world_xyz" not in result
     assert result["points_rc"] == points["points_rc"]
     assert result["samples_xyz"] == [None, xyz[7, 9].tolist(), xyz[11, 13].tolist()]
-    assert "height_m" in run({**points, "height_m": [1.07, 1.07]})["error"]
 
     empty_points = run({"image_shape": [h, w], "points_rc": [[3, 5]]})
     assert empty_points["reason"] == "no_valid_3d_at_selected_pixels"
@@ -80,32 +80,24 @@ def test_back_project_reads_recorded_pixels_without_claiming_identity():
         assert "image_shape [24, 32]" in missing_pair["error"]
 
     box = {"image_shape": [h, w], "box_rc": [2, 4, 12, 20]}
-    sampled = run(box, max_points=3)
+    sampled = run(box)
     assert sampled["status"] == "sampled"
     assert sampled["box_rc"] == box["box_rc"]
-    assert sampled["n_valid"] == 159 and sampled["returned_points"] == 3
-    assert sampled["points"] == [
-        {"pixel": [r, c], "xyz": xyz[r, c].tolist()}
-        for r, c in ((2, 4), (7, 4), (11, 19))
-    ]
-    assert sampled["visible_bounds_xyz"] == [xyz[2, 4].tolist(), xyz[11, 19].tolist()]
-    for invalid_limit in (0, 257):
-        assert "max_points" in run(box, max_points=invalid_limit)["error"]
+    assert sampled["n_valid"] == 159
+    assert sampled["center_xyz"] == [0.34, 1.46, 0.04]
+    assert sampled["median_xyz"] == [0.12, 1.07, 0.04]
+    assert "points" not in sampled
+    assert "max_points" not in back_project.input_schema["properties"]
+    assert "height_m" in run({**box, "height_m": [0.2, 0.7]})["error"]
 
-    full_box = {"image_shape": [h, w], "box_rc": [0, 0, h, w]}
-    default = run(full_box)
-    assert default["n_valid"] == h * w - 1 and default["returned_points"] == 32
-    assert default["points"][-1]["pixel"] == [h - 1, w - 1]
-    capped = run(full_box, max_points=256)
-    assert capped["returned_points"] == 256
-    assert capped["visible_bounds_xyz"] == default["visible_bounds_xyz"]
-
-    single = run({"image_shape": [h, w], "box_rc": [3, 6, 4, 7]})
-    assert single["status"] == "sampled"
-    assert single["points"] == [{"pixel": [3, 6], "xyz": xyz[3, 6].tolist()}]
-    empty = run({"image_shape": [h, w], "box_rc": [3, 5, 4, 6]})
-    assert empty["status"] == "need_observation" and empty["points"] == []
-    assert empty["n_valid"] == empty["returned_points"] == 0
+    eight = run({"image_shape": [h, w], "box_rc": [4, 4, 6, 8]})
+    assert eight["status"] == "sampled" and eight["n_valid"] == 8
+    for box_rc, count in (([2, 4, 4, 8], 7), ([3, 5, 4, 6], 0)):
+        insufficient = run({"image_shape": [h, w], "box_rc": box_rc})
+        assert insufficient["status"] == "need_observation"
+        assert insufficient["reason"] == "insufficient_valid_surface_samples"
+        assert insufficient["n_valid"] == count
+        assert {"center_xyz", "median_xyz"}.isdisjoint(insufficient)
 
 
 def test_segment_routes_text_and_scaled_point_prompts(tmp_path):
