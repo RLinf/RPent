@@ -1,17 +1,30 @@
 #!/usr/bin/env python3
-"""Generate Light and Dark 2x3 vertical bar chart SVGs for RPent's README."""
+"""Generate Light and Dark 2x3 vertical bar chart SVGs for RPent's README.
+
+Dynamically fetches (or reads via ``--logo``) the official RPent logo PNG,
+auto-crops the 5-pointed star icon in memory, and embeds it as a reusable
+data URI in both generated SVGs so no intermediate PNG asset needs to be
+tracked in the repository.
+"""
 
 from __future__ import annotations
 
 import argparse
 import base64
 import html
+import io
 import json
+import shutil
+import struct
+import subprocess
+import tempfile
+import urllib.request
+import zlib
 from pathlib import Path
 
 ASSETS_DIR = Path(__file__).resolve().parents[1] / "_static" / "leaderboard"
 DEFAULT_RESULTS = ASSETS_DIR / "results.json"
-DEFAULT_STAR_ICON = ASSETS_DIR / "rpent-star-icon.png"
+DEFAULT_LOGO_URL = "https://raw.githubusercontent.com/RLinf/misc/main/pic/rpent_logo.png"
 
 THEMES = {
     "light": {
@@ -71,6 +84,171 @@ THEMES = {
         "open_bot": "#10B981",
     },
 }
+
+
+def _decode_rgba_png(raw: bytes) -> tuple[int, int, bytearray]:
+    """Decode an 8-bit RGBA PNG into raw scanlines using only the stdlib."""
+    pos = 8
+    idat = bytearray()
+    w = h = 0
+    while pos < len(raw):
+        length, ctype = struct.unpack(">I4s", raw[pos : pos + 8])
+        chunk = raw[pos + 8 : pos + 8 + length]
+        if ctype == b"IHDR":
+            w, h, bit_depth, color_type = struct.unpack(">IIBB", chunk[:10])
+            if bit_depth != 8 or color_type != 6:
+                raise ValueError(f"Expected 8-bit RGBA PNG, got depth={bit_depth} type={color_type}")
+        elif ctype == b"IDAT":
+            idat.extend(chunk)
+        pos += 12 + length
+    data = zlib.decompress(bytes(idat))
+    stride = w * 4
+    recon = bytearray(h * stride)
+    for y in range(h):
+        ft = data[y * (stride + 1)]
+        row = data[y * (stride + 1) + 1 : (y + 1) * (stride + 1)]
+        out_off = y * stride
+        for x in range(stride):
+            val = row[x]
+            a = recon[out_off + x - 4] if x >= 4 else 0
+            b = recon[out_off - stride + x] if y > 0 else 0
+            c = recon[out_off - stride + x - 4] if (y > 0 and x >= 4) else 0
+            if ft == 1:
+                val = (val + a) & 0xFF
+            elif ft == 2:
+                val = (val + b) & 0xFF
+            elif ft == 3:
+                val = (val + ((a + b) >> 1)) & 0xFF
+            elif ft == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                val = (val + pr) & 0xFF
+            recon[out_off + x] = val
+    return w, h, recon
+
+
+def _encode_rgba_png(w: int, h: int, pixels: bytes) -> bytes:
+    """Encode 8-bit RGBA pixels into a PNG byte stream using only the stdlib."""
+    def chunk(ctype: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+
+    stride = w * 4
+    raw_rows = bytearray()
+    for y in range(h):
+        raw_rows.append(0)  # filter type 0
+        raw_rows.extend(pixels[y * stride : (y + 1) * stride])
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(bytes(raw_rows), 9))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _star_crop_box(w: int, h: int, recon: bytearray) -> tuple[int, int, int]:
+    """Find a centered square crop (x0, y0, size) around the left RPent star emblem."""
+    stride = w * 4
+    x_limit = int(w * 0.42)
+    min_x, max_x, min_y, max_y = w, 0, h, 0
+    for y in range(h):
+        for x in range(x_limit):
+            if recon[y * stride + x * 4 + 3] > 20:
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+    if max_x <= min_x or max_y <= min_y:
+        raise ValueError("Could not locate RPent star emblem in logo PNG")
+    pad = 10
+    side = max(max_x - min_x + 1, max_y - min_y + 1) + pad * 2
+    cx = (min_x + max_x) // 2
+    cy = (min_y + max_y) // 2
+    x0 = max(0, min(w - side, cx - side // 2))
+    y0 = max(0, min(h - side, cy - side // 2))
+    return x0, y0, side
+
+
+def crop_star_icon_b64(logo_source: str, target_size: int = 120) -> str:
+    """Load the RPent logo PNG (local path or URL), crop the star emblem, and return base64 PNG."""
+    if logo_source.startswith(("http://", "https://")):
+        req = urllib.request.Request(logo_source, headers={"User-Agent": "RPent-README-Generator/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read()
+    else:
+        raw = Path(logo_source).read_bytes()
+
+    w, h, recon = _decode_rgba_png(raw)
+    x0, y0, side = _star_crop_box(w, h, recon)
+
+    # Prefer Pillow for high-quality Lanczos downsampling if installed
+    try:
+        from PIL import Image  # type: ignore
+
+        img = Image.open(io.BytesIO(raw)).convert("RGBA")
+        cropped = img.crop((x0, y0, x0 + side, y0 + side)).resize(
+            (target_size, target_size), Image.Resampling.LANCZOS
+        )
+        buf = io.BytesIO()
+        cropped.save(buf, format="PNG", optimize=True)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    except ImportError:
+        pass
+
+    # Fallback 1: macOS sips (zero Python deps, crisp native resampling)
+    if shutil.which("sips"):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "logo.png"
+            out = Path(tmp) / "star.png"
+            src.write_bytes(raw)
+            subprocess.run(
+                ["sips", "--cropOffset", str(y0), str(x0), "--cropToHeightWidth", str(side), str(side), str(src), "--out", str(out)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                ["sips", "-Z", str(target_size), str(out)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return base64.b64encode(out.read_bytes()).decode("ascii")
+
+    # Fallback 2: pure-Python area-averaging downsampler (works anywhere)
+    stride = w * 4
+    out_px = bytearray(target_size * target_size * 4)
+    scale = side / target_size
+    for dy in range(target_size):
+        sy0 = int(y0 + dy * scale)
+        sy1 = max(sy0 + 1, min(h, int(y0 + (dy + 1) * scale)))
+        for dx in range(target_size):
+            sx0 = int(x0 + dx * scale)
+            sx1 = max(sx0 + 1, min(w, int(x0 + (dx + 1) * scale)))
+            r_sum = g_sum = b_sum = a_sum = cnt = 0
+            for sy in range(sy0, sy1):
+                row_off = sy * stride
+                for sx in range(sx0, sx1):
+                    p = row_off + sx * 4
+                    a = recon[p + 3]
+                    r_sum += recon[p] * a
+                    g_sum += recon[p + 1] * a
+                    b_sum += recon[p + 2] * a
+                    a_sum += a
+                    cnt += 1
+            dst = (dy * target_size + dx) * 4
+            if a_sum > 0:
+                out_px[dst] = r_sum // a_sum
+                out_px[dst + 1] = g_sum // a_sum
+                out_px[dst + 2] = b_sum // a_sum
+                out_px[dst + 3] = a_sum // cnt
+    return base64.b64encode(_encode_rgba_png(target_size, target_size, bytes(out_px))).decode("ascii")
 
 
 def load_rates(results_path: Path) -> dict[tuple[str, str], float]:
@@ -313,13 +491,17 @@ def render_svg(panels: list[dict], star_b64: str, theme: dict[str, str]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results", type=Path, default=DEFAULT_RESULTS)
-    parser.add_argument("--star-icon", type=Path, default=DEFAULT_STAR_ICON)
+    parser.add_argument(
+        "--logo",
+        default=DEFAULT_LOGO_URL,
+        help="Path or URL to the official RPent logo PNG (cropped dynamically in memory).",
+    )
     parser.add_argument("--out-dir", type=Path, default=ASSETS_DIR)
     args = parser.parse_args()
 
     rates = load_rates(args.results)
     panels = build_panels(rates)
-    star_b64 = base64.b64encode(args.star_icon.read_bytes()).decode("ascii")
+    star_b64 = crop_star_icon_b64(args.logo)
     for name, theme in THEMES.items():
         out_path = args.out_dir / f"readme-leaderboard-{name}.svg"
         svg = render_svg(panels, star_b64, theme)
