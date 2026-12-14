@@ -34,17 +34,9 @@
 
 ## Leaderboard
 
-RPent substantially lifts task success over standalone frozen VLA/WAM policies across tabletop, household, and bimanual benchmarks. Explore the **[Interactive Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html)** for full model rankings, suite breakdowns, evaluation protocols, and time/token costs.
+RPent substantially lifts task success over standalone frozen VLA/WAM policies across tabletop, household, bimanual, and real-world benchmarks. Explore the **[Interactive Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html)** for full model rankings, RoboDojo results (**74.4%** across 46 task variants), evaluation protocols, and time/token costs.
 
-| Benchmark | Evaluation Scale | Standalone Action Policy | RPent (Open-Weight Brain) | RPent (Frontier Brain) |
-| :--- | :--- | :--- | :--- | :--- |
-| **[LIBERO-PRO](https://rpent.readthedocs.io/en/latest/rst_source/simulators/libero.html)** | 8 suites · 800 eps | `π₀.₅`: 11.0% · `π_RLinf`: 50.0% | **90.0%** (`DeepSeek V4.1 Flash`) | **92.6%** (`GPT-6 Astra`, 741/800) |
-| **[LIBERO](https://rpent.readthedocs.io/en/latest/rst_source/simulators/libero.html)** | 4 suites · 400 eps | `OpenVLA`: 76.5% · `π_RLinf`: 95.3% | — | **96.0%** (`Claude Opus 4.7`, 384/400) |
-| **[RoboCasa365](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robocasa.html)** (Target50) | 50 tasks · 340 eps | `π₀.₅`: 16.9% · `RLDX-1`: 30.0% | **41.8%** (`DeepSeek V4.1 Flash`) | **59.2%** (`GPT-6 Astra`, 201/340) |
-| **[RoboTwin 2.0](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robotwin.html)** (C2R) | 50 tasks · 250 eps | `π₀.₅`: 47.9% · `LingBot-VLA`: 50.4% | **66.8%** (`MiMo-V2.6-Pro`) · **65.6%** (`DeepSeek V4.1 Flash`) · **62.4%** (`Qwen4-35B-A3B`) | **62.4%** (`GPT-5.5`, 156/250) |
-| **[RoboDojo](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robodojo.html#robodojo-experiment-reproduction)** | 46 variants · 1,700 eps | Frozen `VPP2` primitive | — | **74.4%** (`GPT-6.2 Astra`, 1,236/1,700) |
-
-- **Open-Source System 2 Brain ([Lento 1.0](https://rpent.readthedocs.io/en/latest/rst_source/resources/lento.html))**: Fine-tuned solely on simulation trajectories over Min ARI, Lento 1.0 raises Base Qwen from **7.04%** to **52.44%** across 8 simulation benchmarks (10 splits, vs. **54.40%** for unconstrained GPT-6 Astra) while retaining **93.96%** on AIME 2026, and reaches **82.5% (33/40)** zero-shot success on physical single-arm Franka at **0.89 s** steady-state latency.
+[![RPent Performance Evaluation](docs/_static/leaderboard/readme-leaderboard.svg)](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html)
 
 ## What's NEW!
 

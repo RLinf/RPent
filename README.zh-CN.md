@@ -34,17 +34,9 @@
 
 ## 排行榜
 
-RPent 在桌面长程操作、家庭厨房与双臂协同基准上均较冻结 VLA/WAM 单模型取得显著提升。完整模型排名、分套件成绩、评测协议及耗时/Token 开销请访问 **[交互式排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)**。
+RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均较独立冻结 VLA/WAM 模型取得显著提升。完整模型排名、RoboDojo 仿真成绩（46 个任务变体 **74.4%**）、评测协议及耗时/Token 开销请访问 **[交互式排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)**。
 
-| 评测基准 | 评测规模 | 独立动作模型基线 | RPent（开源权重规划大脑） | RPent（前沿闭源规划大脑） |
-| :--- | :--- | :--- | :--- | :--- |
-| **[LIBERO-PRO](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/libero.html)** | 8 套件 · 800 回合 | `π₀.₅`: 11.0% · `π_RLinf`: 50.0% | **90.0%** (`DeepSeek V4.1 Flash`) | **92.6%** (`GPT-6 Astra`, 741/800) |
-| **[LIBERO](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/libero.html)** | 4 套件 · 400 回合 | `OpenVLA`: 76.5% · `π_RLinf`: 95.3% | — | **96.0%** (`Claude Opus 4.7`, 384/400) |
-| **[RoboCasa365](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robocasa.html)** (Target50) | 50 任务 · 340 回合 | `π₀.₅`: 16.9% · `RLDX-1`: 30.0% | **41.8%** (`DeepSeek V4.1 Flash`) | **59.2%** (`GPT-6 Astra`, 201/340) |
-| **[RoboTwin 2.0](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robotwin.html)** (C2R) | 50 任务 · 250 回合 | `π₀.₅`: 47.9% · `LingBot-VLA`: 50.4% | **66.8%** (`MiMo-V2.6-Pro`) · **65.6%** (`DeepSeek V4.1 Flash`) · **62.4%** (`Qwen4-35B-A3B`) | **62.4%** (`GPT-5.5`, 156/250) |
-| **[RoboDojo](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html#robodojo-experiment-reproduction)** | 46 变体 · 1,700 回合 | 冻结 `VPP2` 原语 | — | **74.4%** (`GPT-6.2 Astra`, 1,236/1,700) |
-
-- **开源 System 2 具身大脑（[Lento 1.0](https://rpent.readthedocs.io/zh-cn/latest/rst_source/resources/lento.html)）**：基于 Min ARI 仅用纯仿真轨迹微调，将 Base Qwen 在 8 个仿真基准（10 个分集）上的平均得分从 **7.04%** 提升至 **52.44%**（逼近无约束 GPT-6 Astra 的 **54.40%**），在 AIME 2026 上保持 **93.96%**，并在单臂 Franka 真机上取得 **82.5%（33/40）** 零样本成功率与 **0.89 s** 稳态单步延迟。
+[![RPent Performance Evaluation](docs/_static/leaderboard/readme-leaderboard.svg)](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)
 
 ## 最新动态
 
