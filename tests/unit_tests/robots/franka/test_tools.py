@@ -874,5 +874,16 @@ def test_stateless_move_pose_non_native_uses_workspace_bounds(
         assert not res.is_error
         assert res.data["result"]["symmetry_flipped"] is True
         assert -2.5 <= float(env.rotations[0][2]) <= 0.5
+
+        from robots.franka.native.symmetry import rotation_within_workspace
+
+        np_workspace = {
+            "ee_pose_limit_min": np.array([-1.0, -1.0, -1.0, -3.14, -3.14, -2.5]),
+            "ee_pose_limit_max": np.array([1.0, 1.0, 1.0, 3.14, 3.14, 0.5]),
+        }
+        assert not rotation_within_workspace(
+            Rotation.from_euler("z", 1.2), np_workspace
+        )
+        assert rotation_within_workspace(Rotation.from_euler("z", -1.94), np_workspace)
     finally:
         toolkit.close()

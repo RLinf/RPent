@@ -1,14 +1,7 @@
-Dual-Arm ARX5
+ARX5 Dual Arm
 =============
 
 Connect two ARX5 arms and three RealSense cameras to RPent, then use the right arm to :doc:`pick up a teddy bear <../real_world_demos/arx5>` and lift it 5 cm.
-
-.. figure:: https://arx-global.us/assets/img/x5.webp
-   :alt: ARX X5 robot arm
-   :figclass: rpent-robot-figure
-   :align: center
-
-   ARX X5 product image from ARX.
 
 Installation
 ------------
@@ -61,14 +54,14 @@ Configure the Station
 
 Enter the measured calibration in ``station.yaml``. Use meters for translations and verify that table +Z points up.
 
-* **Arms.** Set each ``endpoint`` to its local service address. For each ``table_from_base``, enter the rigid 4×4 transform from that arm's base into table coordinates. For a joint reset, set each arm's ``home_joints_rad`` to its six measured joint angles in radians. Leave it blank for a tabletop reset.
+* **Arms.** Set each ``endpoint`` to its local service address. For each ``table_from_base``, enter the rigid 4×4 transform from that arm's base into table coordinates. For a joint reset, set each arm’s ``home_joints_rad`` to its six measured joint angles in radians. Leave it blank for a tabletop reset.
 * **Cameras.** Match each quoted ``serial`` to its physical camera. Choose a ``size`` supported by both color and depth. The template uses 1280×720 for the head and 640×480 for each wrist.
 * **Gripper.** Measure ``j6_to_tcp_m`` from J6 to the gripper center in J6 coordinates (the template uses 0.12 m along local +X).
-* **Grounding.** Set the top-level ``molmo_endpoint`` to the address the planner uses to reach Molmo. For the SSH tunnel below, keep this setting in ``station.yaml``.
+* **Grounding.** Set the top-level ``molmo_endpoint`` to the address the planner uses to reach Molmo (for example ``http://<inference-server>:28320``, or ``http://127.0.0.1:33683`` when using the optional SSH tunnel below).
 
 .. code-block:: yaml
 
-   molmo_endpoint: http://127.0.0.1:33683
+   molmo_endpoint: http://<inference-server>:28320
 
 .. _arx5-camera-calibration:
 
@@ -98,7 +91,11 @@ For each wrist, keep the board fixed and pair images from several wrist orientat
 
 For a transform named ``A_from_B``, multiply a point in frame B by the matrix to express it in frame A. Each matrix has four rows. Put the 3×3 rotation in the upper left, the translation in meters in the last column, and ``[0, 0, 0, 1]`` in the last row. Use the inverse if your calibration tool reports the opposite direction.
 
-Before starting the arm services, review ``station.yaml`` to verify its YAML syntax, camera serials, and 4×4 transform matrices.
+Before starting the arm services, validate the structure, camera serials and transforms in ``station.yaml``. Look for ``OK``.
+
+.. code-block:: bash
+
+   python -c 'from pathlib import Path; from robots.arx5.observation import ArxConfig; ArxConfig.load(Path("station.yaml")); print("OK")'
 
 .. _arx5-arm-services:
 
@@ -172,7 +169,7 @@ For one arm, replace ``both`` with ``left`` or ``right``. To return to the recor
 Deployment Setup
 ----------------
 
-This guide uses a **robot host** and an **inference server**. The **robot host** runs the RPent planner, both arm services and camera capture. The **inference server** (for example a GPU node) serves Qwen for planning and Molmo for grounding.
+This guide connects the **robot host** (running the RPent planner, both arm services and camera capture) to an **inference server** (serving Qwen for planning and Molmo for grounding).
 
 Leave both arm services running. Open an interactive planner terminal (use ``ssh -t`` for remote login). Activate the environment here and use this shell for service checks, grounding and the pick.
 
@@ -183,7 +180,7 @@ Leave both arm services running. Open an interactive planner terminal (use ``ssh
 
 .. dropdown:: Optional: Connect from a Separate Planner Host
 
-   On a separate Linux x86_64 planner host, install the same RPent revision and the PyRUA sandbox as described above. The arm services listen on the robot host's loopback interface. From the planner host's RPent checkout, replace the SSH destination, copy the calibration file and forward both ports.
+   On a separate Linux x86_64 planner host, install the same RPent revision and the PyRUA sandbox as described above. The arm services listen on the robot host’s loopback interface. From the planner host’s RPent checkout, replace the SSH destination, copy the calibration file and forward both ports.
 
    .. code-block:: bash
 
@@ -193,12 +190,12 @@ Leave both arm services running. Open an interactive planner terminal (use ``ssh
         -L 127.0.0.1:55283:127.0.0.1:55283 \
         -L 127.0.0.1:59295:127.0.0.1:59295 "$ROBOT_HOST"
 
-   Keep the tunnel running in this terminal. In a second terminal on the planner host, return to ``~/RPent`` and activate ``.venv-arx5`` before continuing. In this setup, run the inference SSH tunnel and all planner commands below on that separate host.
+   Keep the tunnel running in this terminal. In a second terminal on the planner host, return to ``~/RPent`` and activate ``.venv-arx5`` before continuing. In this setup, run all planner commands (and any optional inference SSH tunnel) below on that separate host.
 
-Start Qwen and Molmo on the Inference Server
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Start Qwen and Molmo on the GPU Server
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-If your deployment already serves Qwen and Molmo, skip to the SSH tunnel. Otherwise, install `RUAInfer <https://github.com/RLinf/RUAInfer>`_ on the inference server and follow its `quick start guide <https://github.com/RLinf/RUAInfer/blob/main/docs/source-en/rst_source/get_started/quickstart.rst>`_.
+If your deployment already serves Qwen and Molmo, skip to checking the inference services. Otherwise, install `RUAInfer <https://github.com/RLinf/RUAInfer>`_ on the inference server and follow its `quick start guide <https://github.com/RLinf/RUAInfer/blob/main/docs/source-en/rst_source/get_started/quickstart.rst>`_.
 
 The demo used a Qwen checkpoint fine-tuned by the Lento team. Obtain the checkpoint or a hosted endpoint from the model provider. RPent and the RUAInfer preset do not include these weights. You can use another Qwen vision model with tool calling, but its actions may differ.
 
@@ -208,62 +205,24 @@ For eight A800 GPUs, set ``endpoints.qwen27b.model`` to your Qwen checkpoint and
 
    ruainfer serve --config configs/lento/a800_8gpu.yaml
 
-Forward the Inference Ports over SSH
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. dropdown:: Optional: Forward Inference Ports over SSH
 
-Open another terminal on the planner host (or on the robot host when running the planner there). Register your public key on the inference server and make sure SSH can use the matching private key locally.
-
-Forward both ports directly to the inference server (replace ``<user>``, ``<inference-server>``, and ``<ssh-port>``):
-
-.. code-block:: bash
-
-   ssh -N -o ExitOnForwardFailure=yes \
-     -p "<ssh-port>" \
-     -L 127.0.0.1:26793:127.0.0.1:26793 \
-     -L 127.0.0.1:33683:127.0.0.1:28320 \
-     "<user>@<inference-server>"
-
-* ``-N`` keeps the tunnel open without starting a remote shell. A successful connection can stay silent.
-* ``-o ExitOnForwardFailure=yes`` makes SSH exit if it cannot set up a forward, for example if a local port is busy. Check model availability separately below.
-* Each ``-L`` takes ``local_address:local_port:remote_address:remote_port``. The first ``127.0.0.1`` refers to the planner host and the second to the inference server.
-
-.. dropdown:: Optional: Connect Through an RLark Jump Host
-
-   If your inference server runs on an `RLark <https://rlark.readthedocs.io/en/latest/quickstart/>`_ Cloud node behind a jump host, open the tunnel on the robot host outside the RLark Local container (or on your separate planner host). Copy ``<jump-host>``, ``<jump-port>``, ``<cloud-port>``, ``<user>``, and ``<cloud-host>`` from the Cloud node's SSH login command on the RLark job details page, then forward both ports through ``-J``:
+   Direct HTTP services need no SSH tunnel. Only forward ports if your inference server is not directly reachable over HTTP (for example, behind a firewall or an `RLark <https://rlark.readthedocs.io/en/latest/quickstart/>`_ jump host). Register your SSH public key on the inference server, then run on the planner host (or on the robot host outside any RLark Local container):
 
    .. code-block:: bash
 
       ssh -N -o ExitOnForwardFailure=yes \
-        -J "<jump-host>:<jump-port>" \
-        -p "<cloud-port>" \
+        -p "<ssh-port>" \
         -L 127.0.0.1:26793:127.0.0.1:26793 \
         -L 127.0.0.1:33683:127.0.0.1:28320 \
-        "<user>@<cloud-host>"
+        "<user>@<inference-server>"
 
-   Re-check these connection values for each new job.
-
-Leave the tunnel running. Return to the planner terminal and use the local ports below.
-
-.. list-table::
-   :header-rows: 1
-
-   * - Service
-     - Remote port
-     - Local port
-     - Planner setting
-   * - Qwen
-     - ``26793``
-     - ``26793``
-     - ``QWEN_URL=http://127.0.0.1:26793/v1``
-   * - Molmo
-     - ``28320``
-     - ``33683``
-     - ``MOLMO_URL=http://127.0.0.1:33683``
+   If connecting through a jump host, add ``-J "<jump-host>:<jump-port>"`` (taking ``<jump-host>``, ``<jump-port>``, ``<ssh-port>``, ``<user>``, and ``<inference-server>`` from your login command). Leave the tunnel running and use ``http://127.0.0.1:26793/v1`` for ``QWEN_URL`` and ``http://127.0.0.1:33683`` for both ``MOLMO_URL`` and ``molmo_endpoint`` in ``station.yaml``.
 
 Check Both Inference Services
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``rpent check-inference`` checks ``MOLMO_URL``, while grounding reads ``molmo_endpoint`` from ``station.yaml``. Set both to ``http://127.0.0.1:33683``. If you change the local port, update both settings.
+``rpent check-inference`` checks ``MOLMO_URL``, while grounding reads ``molmo_endpoint`` from ``station.yaml``. Keep both set to the same Molmo address (using ``http://127.0.0.1:33683`` when tunneling over SSH).
 
 Qwen must support tool calls through the OpenAI-compatible Chat Completions API. Molmo must support ``grounder.ground`` in surface mode. RPent uses ``--planner-url`` and ``--planner-model`` to select the remote Qwen service and adds the ``openai-chat:`` protocol prefix automatically. No OpenAI account is required.
 
@@ -273,8 +232,8 @@ Clear any existing OpenAI key in this shell and list the remote model IDs. Use `
 
    unset OPENAI_API_KEY
    export RUAINFER_API_KEY=EMPTY
-   export QWEN_URL=http://127.0.0.1:26793/v1
-   export MOLMO_URL=http://127.0.0.1:33683
+   export QWEN_URL=http://<inference-server>:26793/v1
+   export MOLMO_URL=http://<inference-server>:28320
    curl -fsS -H "Authorization: Bearer $RUAINFER_API_KEY" "$QWEN_URL/models" \
      | python -m json.tool
 
@@ -315,7 +274,7 @@ Run the Pick
 
 .. warning::
 
-   The task requests motion only from the right arm, but both arms can accept commands. Empty both grippers, clear both arms' paths and keep an operator at the hardware stop.
+   The task requests motion only from the right arm, but both arms can accept commands. Empty both grippers, clear both arms’ paths and keep an operator at the hardware stop.
 
 Set the task in the same shell you used to check the inference services. You can change the object description to match your scene.
 
@@ -345,7 +304,7 @@ View Results
 
 The planner calls ``finish`` to end the run. Verify the physical outcome separately in the workspace and in ``runs/arx5-pick/``.
 
-#. In ``code_policy/calls.jsonl``, check that ``result.tool_result.goal_reached`` is ``true`` for the lift and compare the right arm's ``tcp_xyz`` before and after it. Table-frame Z should increase by about 0.05 m.
+#. In ``code_policy/calls.jsonl``, check that ``result.tool_result.goal_reached`` is ``true`` for the lift and compare the right arm’s ``tcp_xyz`` before and after it. Table-frame Z should increase by about 0.05 m.
 #. Match ``result.state.observation_id`` with the three image IDs in the next ``stateless/turn_*.json``. Use ``result.step`` to find the corresponding frames in ``head.png/`` and ``right_wrist.png/``. Confirm that the bear rose with the gripper and stayed between the fingers.
 #. If the receipt or frames are missing, check ``run.log`` and the actual arm positions before issuing another command.
 

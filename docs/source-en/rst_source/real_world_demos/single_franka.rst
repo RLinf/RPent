@@ -13,7 +13,7 @@ Use Lento, RPent’s stateless code planner, to pick up an ear of corn, place it
 Prepare the Scene
 -----------------
 
-#. Check camera calibration, workspace limits and gripper state following :doc:`../real_world_robots/franka_lento`. Complete the :ref:`hardware safety checks <franka-hardware-safety>`.
+#. Check camera calibration, workspace limits and gripper state. Complete the :ref:`hardware safety checks <franka-hardware-safety>`.
 #. In the global view, put an empty plate in the middle and the corn on its right. Leave both sides of the corn clear for the fingers. The red pepper on the left is optional and should stay in place.
 
 Run the Task
@@ -26,7 +26,7 @@ Verify the Placement
 
 Watch the placement or review ``demo_raw.mkv``. The corn should clear the table, stay in the gripper during transfer and rest on the plate after release and withdrawal. Check that the plate and pepper stayed in place.
 
-Inspect ``code_policy/calls.jsonl`` in ``logs/<timestamp>_franka_custom/`` on the GPU server. A ``success`` value in ``stateless/report.json`` is the planner’s assessment. Verify completion against the physical result.
+Inspect ``code_policy/calls.jsonl`` in ``logs/<timestamp>_franka_custom/`` on the planner host. A ``success`` value in ``stateless/report.json`` is the planner’s assessment. Verify completion against the physical result.
 
 Recorded Run Conditions
 ------------------------

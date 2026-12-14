@@ -3,13 +3,6 @@ ARX5 双臂
 
 将双臂和三台 RealSense 相机接入 RPent，再用右臂\ :doc:`抓起小熊 <../real_world_demos/arx5>`\ 并竖直抬高 5 cm。
 
-.. figure:: https://arx-global.us/assets/img/x5.webp
-   :alt: ARX X5 机械臂
-   :figclass: rpent-robot-figure
-   :align: center
-
-   ARX X5 机械臂产品图（来自 ARX）。
-
 安装
 ----
 
@@ -64,11 +57,11 @@ ARX5 双臂
 * **双臂**：``endpoint`` 填各自的本地服务地址。``table_from_base`` 填该臂从基座坐标系到桌面坐标系的 4×4 刚体变换矩阵。按关节角复位时，在各自的 ``home_joints_rad`` 中填入实测的六个关节角（弧度）。按桌面位姿复位时可留空。
 * **相机**：逐台核对安装位置和序列号，给 ``serial`` 的值加上引号。``size`` 要选彩色和深度流都支持的分辨率。模板中头部为 1280×720，两腕为 640×480。
 * **夹爪**：``j6_to_tcp_m`` 填从 J6 到夹爪中心的实测向量，用 J6 坐标表示。模板值沿局部 +X 方向 0.12 m。
-* **定位**：在 ``station.yaml`` 顶层设置 ``molmo_endpoint``，填写规划器访问 Molmo 的地址。使用下文的 SSH 转发时，保留以下配置。
+* **定位**：在 ``station.yaml`` 顶层设置 ``molmo_endpoint``，填写规划器访问 Molmo 的地址（例如 ``http://<inference-server>:28320``；若使用下文可选的 SSH 转发则填 ``http://127.0.0.1:33683``）。
 
 .. code-block:: yaml
 
-   molmo_endpoint: http://127.0.0.1:33683
+   molmo_endpoint: http://<inference-server>:28320
 
 .. _arx5-camera-calibration:
 
@@ -98,7 +91,11 @@ ARX5 双臂
 
 矩阵 ``A_from_B`` 将 B 坐标系中的点变换到 A 坐标系。把 3×3 旋转矩阵放在左上角，平移量以米为单位填在最后一列，最后一行填 ``[0, 0, 0, 1]``。如果标定工具输出的变换方向相反，先求逆。
 
-启动机械臂服务前，请先核对 ``station.yaml`` 的 YAML 语法、相机序列号和 4×4 刚体变换矩阵。
+启动机械臂服务前，检查 ``station.yaml`` 的配置结构、相机序列号和刚体变换矩阵。通过后会输出 ``OK``。
+
+.. code-block:: bash
+
+   python -c 'from pathlib import Path; from robots.arx5.observation import ArxConfig; ArxConfig.load(Path("station.yaml")); print("OK")'
 
 .. _arx5-arm-services:
 
@@ -169,10 +166,10 @@ ARX5 双臂
 
 .. _arx5-inference:
 
-部署配置
+端云部署
 --------
 
-本例包含\ **机器人主机**\ 和\ **推理服务器**\ 。**机器人主机**\ 运行 RPent 规划器、双臂控制服务和三路相机采集；**推理服务器**\ （如 GPU 节点）上的 Qwen 负责规划推理，Molmo 负责定位。
+本例将\ **机器人主机**\ （运行 RPent 规划器、双臂控制服务和三路相机采集）连接到\ **推理服务器**\ （运行 Qwen 规划与 Molmo 定位）。
 
 保持两臂服务运行。另开一个交互终端作为规划器终端，远程登录可用 ``ssh -t``。在此终端激活环境，后续的服务检查、定位和抓取都在这里运行。
 
@@ -193,12 +190,12 @@ ARX5 双臂
         -L 127.0.0.1:55283:127.0.0.1:55283 \
         -L 127.0.0.1:59295:127.0.0.1:59295 "$ROBOT_HOST"
 
-   保持 SSH 转发运行。在规划器主机另开一个终端，进入 ``~/RPent`` 并激活 ``.venv-arx5``，再继续下文的检查。使用这种部署时，下文的推理 SSH 转发和规划命令都在这台独立主机上运行。
+   保持 SSH 转发运行。在规划器主机另开一个终端，进入 ``~/RPent`` 并激活 ``.venv-arx5``，再继续下文的检查。使用这种部署时，下文的推理服务检查、可选 SSH 转发和规划命令都在这台独立主机上运行。
 
-在推理服务器启动 Qwen 和 Molmo
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+在云端启动 Qwen 和 Molmo
+~~~~~~~~~~~~~~~~~~~~~~~~
 
-如果已有 Qwen 和 Molmo 服务，可直接配置下文的 SSH 转发。自行部署时，在推理服务器安装\ `RUAInfer <https://github.com/RLinf/RUAInfer>`_\ ，参考\ `启动指南 <https://github.com/RLinf/RUAInfer/blob/main/docs/source-zh/rst_source/get_started/quickstart.rst>`_\ 。
+如果已有 Qwen 和 Molmo 服务，可直接跳到下文的推理服务检查。自行部署时，在推理服务器安装\ `RUAInfer <https://github.com/RLinf/RUAInfer>`_，参考\ `启动指南 <https://github.com/RLinf/RUAInfer/blob/main/docs/source-zh/rst_source/get_started/quickstart.rst>`_。
 
 演示使用 Lento 团队微调的 Qwen。请向模型提供方获取该权重或已部署的推理服务地址。RPent 和 RUAInfer 的配置文件均不包含这份权重。也可使用其他支持工具调用的 Qwen 视觉模型，规划结果可能不同。
 
@@ -208,73 +205,35 @@ ARX5 双臂
 
    ruainfer serve --config configs/lento/a800_8gpu.yaml
 
-通过 SSH 转发推理端口
-~~~~~~~~~~~~~~~~~~~~~
+.. dropdown:: 可选：通过 SSH 转发推理端口
 
-在规划器主机（若规划器运行在机器人主机上，即在该主机）另开终端，确认推理服务器已添加本机的 SSH 公钥，且本机可使用对应私钥。
-
-直接将两个端口转发到推理服务器（替换 ``<user>``、``<inference-server>`` 与 ``<ssh-port>``）：
-
-.. code-block:: bash
-
-   ssh -N -o ExitOnForwardFailure=yes \
-     -p "<ssh-port>" \
-     -L 127.0.0.1:26793:127.0.0.1:26793 \
-     -L 127.0.0.1:33683:127.0.0.1:28320 \
-     "<user>@<inference-server>"
-
-* ``-N`` 只建立转发，不启动远程终端。连接后没有输出是正常现象。
-* ``-o ExitOnForwardFailure=yes`` 让 SSH 在无法建立转发时退出，例如本地端口已被占用。模型是否可用仍需在下方检查。
-* 每个 ``-L`` 都按 ``本地监听地址:本地端口:远端目标地址:远端端口`` 填写。第一个 ``127.0.0.1`` 指规划器主机，第二个指推理服务器。
-
-.. dropdown:: 可选：通过 RLark 跳板机连接
-
-   如果推理服务部署在需要跳板机登录的 `RLark <https://rlark.readthedocs.io/zh-cn/latest/quickstart/>`_ Cloud 节点上，请在机器人主机（勿进入 RLark Local 容器）或独立规划器主机上建立隧道。从 RLark 作业详情页中 Cloud 节点的 SSH 登录命令提取 ``<jump-host>``、``<jump-port>``、``<cloud-port>``、``<user>`` 和 ``<cloud-host>``，再通过 ``-J`` 建立端口转发：
+   如果规划器主机可以直接通过 HTTP 访问推理服务，无需配置 SSH 转发。仅在推理服务器无法直连时（例如位于防火墙或 `RLark <https://rlark.readthedocs.io/zh-cn/latest/quickstart/>`_ 跳板机后）使用端口转发。确认推理服务器已添加本机 SSH 公钥后，在规划器主机（或 RLark Local 容器外的宿主机）运行：
 
    .. code-block:: bash
 
       ssh -N -o ExitOnForwardFailure=yes \
-        -J "<jump-host>:<jump-port>" \
-        -p "<cloud-port>" \
+        -p "<ssh-port>" \
         -L 127.0.0.1:26793:127.0.0.1:26793 \
         -L 127.0.0.1:33683:127.0.0.1:28320 \
-        "<user>@<cloud-host>"
+        "<user>@<inference-server>"
 
-   新建作业后请重新核对这些值。
-
-保持转发终端开启。回到规划器终端，使用下表中的本地端口。
-
-.. list-table::
-   :header-rows: 1
-
-   * - 服务
-     - 远端端口
-     - 本地端口
-     - 规划器配置
-   * - Qwen
-     - ``26793``
-     - ``26793``
-     - ``QWEN_URL=http://127.0.0.1:26793/v1``
-   * - Molmo
-     - ``28320``
-     - ``33683``
-     - ``MOLMO_URL=http://127.0.0.1:33683``
+   如需经过跳板机，可补充 ``-J "<jump-host>:<jump-port>"``\ （``<jump-host>``、``<jump-port>``、``<ssh-port>``、``<user>`` 与 ``<inference-server>`` 取自登录命令）。保持转发开启，并将下方 ``QWEN_URL`` 设为 ``http://127.0.0.1:26793/v1``，将 ``MOLMO_URL`` 与 ``station.yaml`` 中的 ``molmo_endpoint`` 均设为 ``http://127.0.0.1:33683``。
 
 检查两项推理服务
 ~~~~~~~~~~~~~~~~
 
-``rpent check-inference`` 用 ``MOLMO_URL`` 检查服务，实际定位读取 ``station.yaml`` 的 ``molmo_endpoint``。两处都要填 ``http://127.0.0.1:33683``。如果修改本地转发端口，请同步更新这两处。
+``rpent check-inference`` 用 ``MOLMO_URL`` 检查服务，实际定位读取 ``station.yaml`` 的 ``molmo_endpoint``。两处需保持一致（使用可选 SSH 转发时均填 ``http://127.0.0.1:33683``）。
 
-Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 ``grounder.ground`` 表面点定位。RPent 根据 ``--planner-url`` 和 ``--planner-model`` 连接云端 Qwen，自动添加协议前缀 ``openai-chat:``，无需 OpenAI 账号。
+Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 ``grounder.ground`` 表面点定位。RPent 根据 ``--planner-url`` 和 ``--planner-model`` 连接远端 Qwen，自动添加协议前缀 ``openai-chat:``，无需 OpenAI 账号。
 
-清除当前终端已有的 OpenAI 密钥，再查询云端模型 ID。仅在服务无需认证时使用 ``EMPTY``，否则请使用部署方提供的密钥。
+清除当前终端已有的 OpenAI 密钥，再查询远端模型 ID。仅在服务无需认证时使用 ``EMPTY``，否则请使用部署方提供的密钥。
 
 .. code-block:: bash
 
    unset OPENAI_API_KEY
    export RUAINFER_API_KEY=EMPTY
-   export QWEN_URL=http://127.0.0.1:26793/v1
-   export MOLMO_URL=http://127.0.0.1:33683
+   export QWEN_URL=http://<inference-server>:26793/v1
+   export MOLMO_URL=http://<inference-server>:28320
    curl -fsS -H "Authorization: Bearer $RUAINFER_API_KEY" "$QWEN_URL/models" \
      | python -m json.tool
 
@@ -294,8 +253,8 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 运行任务
 --------
 
-定位小熊（不移动机械臂）
-~~~~~~~~~~~~~~~~~~~~~~~~
+定位小熊
+~~~~~~~~
 
 在双臂静止时将小熊放在右臂可达范围内，白色腹部朝上。人员撤出工作区后继续。
 

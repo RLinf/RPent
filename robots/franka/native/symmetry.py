@@ -40,7 +40,7 @@ def rotation_within_workspace(rotation: Rotation, workspace: Mapping[str, Any]) 
     """Return True if ``rotation`` lies within ``workspace`` ee_pose_limit bounds."""
     low = workspace.get("ee_pose_limit_min")
     high = workspace.get("ee_pose_limit_max")
-    if not low or not high or len(low) < 6 or len(high) < 6:
+    if low is None or high is None or len(low) < 6 or len(high) < 6:
         return True
     low_rpy = np.asarray(low[3:6], dtype=float)
     high_rpy = np.asarray(high[3:6], dtype=float)

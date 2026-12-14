@@ -300,7 +300,6 @@ class LentoRoboPaintToolkit(Toolkit):
                 "schema": sf.STATE_SCHEMA,
                 "task": self._task_instruction,
                 "available_primitives": list(self._available_primitives),
-                # Keep "astra" (training-parity label for the default ground-free mode).
                 "pointing_mode": "molmo" if self._pointing_mode == "molmo" else "astra",
                 "observation_id": obs_id,
                 "robot": robot,
