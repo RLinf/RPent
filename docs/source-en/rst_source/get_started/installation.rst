@@ -89,6 +89,9 @@ platform's guide for extra system prerequisites or asset downloads.
    * - RoboPaint
      - ``./rpent-install.sh install robot-robopaint --venv .venv-robopaint``
      - 3.12 · :doc:`../simulators/robopaint`
+   * - VLABench
+     - ``./rpent-install.sh install robot-vlabench --venv .venv-vlabench``
+     - 3.10 · :doc:`../simulators/vlabench`
    * - Single-Arm Franka
      - ``./rpent-install.sh install robot-franka --venv .venv-franka-real``
      - 3.12 · :doc:`../real_world_robots/franka`

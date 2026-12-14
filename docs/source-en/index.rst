@@ -48,7 +48,7 @@ RPent (Recursive Physical Agent) is an open-source framework for building embodi
 
       Understand the execution flow and add robots, tools, or planners.
 
-See :doc:`Installation <rst_source/get_started/installation>` for component setup, or jump to a simulator (:doc:`LIBERO <rst_source/simulators/libero>`, :doc:`RoboCasa365 <rst_source/simulators/robocasa>`, :doc:`RoboTwin <rst_source/simulators/robotwin>`, :doc:`RoboDojo <rst_source/simulators/robodojo>`, :doc:`RoboLab <rst_source/simulators/robolab>`, :doc:`EFE <rst_source/simulators/efe>`, :doc:`RoboPaint <rst_source/simulators/robopaint>`) or real robot (:doc:`Single-Arm Franka <rst_source/real_world_robots/franka>`, :doc:`Dual-Arm Franka <rst_source/real_world_robots/dual_franka>`, :doc:`YAM <rst_source/real_world_robots/yam>`, :doc:`ARX5 <rst_source/real_world_robots/arx5>`).
+See :doc:`Installation <rst_source/get_started/installation>` for component setup, or jump to a simulator (:doc:`LIBERO <rst_source/simulators/libero>`, :doc:`RoboCasa365 <rst_source/simulators/robocasa>`, :doc:`RoboTwin <rst_source/simulators/robotwin>`, :doc:`RoboDojo <rst_source/simulators/robodojo>`, :doc:`RoboLab <rst_source/simulators/robolab>`, :doc:`EFE <rst_source/simulators/efe>`, :doc:`RoboPaint <rst_source/simulators/robopaint>`, :doc:`VLABench <rst_source/simulators/vlabench>`) or real robot (:doc:`Single-Arm Franka <rst_source/real_world_robots/franka>`, :doc:`Dual-Arm Franka <rst_source/real_world_robots/dual_franka>`, :doc:`YAM <rst_source/real_world_robots/yam>`, :doc:`ARX5 <rst_source/real_world_robots/arx5>`).
 
 .. toctree::
    :maxdepth: 2
@@ -124,6 +124,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    RoboLab <rst_source/simulators/robolab>
    Embodied First Exam <rst_source/simulators/efe>
    RoboPaint <rst_source/simulators/robopaint>
+   VLABench <rst_source/simulators/vlabench>
 
 .. toctree::
    :maxdepth: 2

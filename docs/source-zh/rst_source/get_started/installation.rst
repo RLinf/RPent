@@ -75,6 +75,9 @@ PyPI 镜像与 CUDA PyTorch 后端
    * - RoboPaint
      - ``./rpent-install.sh install robot-robopaint --venv .venv-robopaint``
      - 3.12 · :doc:`../simulators/robopaint`
+   * - VLABench
+     - ``./rpent-install.sh install robot-vlabench --venv .venv-vlabench``
+     - 3.10 · :doc:`../simulators/vlabench`
    * - 单臂 Franka
      - ``./rpent-install.sh install robot-franka --venv .venv-franka-real``
      - 3.12 · :doc:`../real_world_robots/franka`

@@ -24,3 +24,5 @@
      - EFE 机器人任务基准；通过 Harbor 运行，涵盖多个任务仿真环境。
    * - :doc:`robopaint`
      - 连接 RoboPaint HTTP 服务运行持笔书法与绘画任务。
+   * - :doc:`vlabench`
+     - Franka 桌面操作任务，提供四路 RGB-D 观测，可选用 Molmo 定位和语义地图。

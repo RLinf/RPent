@@ -35,6 +35,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 from scipy.spatial.transform import Rotation
 
+from components.tools.lento.semantic_map import SemanticMap, format_semantic_map_view
 from robots.libero import tools as libero_tools
 from robots.libero.lento.motion import (
     MAX_DELTA_NORM_M,
@@ -58,7 +59,6 @@ from robots.libero.lento.observation import (
     ObservationRefs,
     PixelGrounding,
 )
-from robots.libero.lento.semantic_map import SemanticMap
 from robots.libero.toolkit import _capture_libero_call
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
@@ -478,19 +478,9 @@ class LentoLiberoToolkit(Toolkit):
             refs = self._refs.capture(obs)
             task_success = self._state_task_success()
             env_terminal = self._environment_terminal()
-            map_view: dict[str, Any] | None = None
-            if self._semantic_map is not None:
-                raw_map = self._semantic_map.view()
-                map_view = {k: v for k, v in raw_map.items() if k != "timing"}
-                map_view["status"] = (
-                    "unavailable"
-                    if map_view["observation_id"] is None
-                    else "current"
-                    if map_view["observation_id"] == obs.observation_id
-                    else "historical"
-                )
-                if self._map_error:
-                    map_view["error"] = self._map_error
+            map_view = format_semantic_map_view(
+                self._semantic_map, obs.observation_id, self._map_error
+            )
             return {
                 "schema": STATE_SCHEMA,
                 "task": self._task_language,
