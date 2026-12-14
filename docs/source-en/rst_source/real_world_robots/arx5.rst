@@ -195,15 +195,16 @@ Leave both arm services running. Open an interactive planner terminal (use ``ssh
 Start Qwen and Molmo on the GPU Server
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-If your deployment already serves Qwen and Molmo, skip to checking the inference services. Otherwise, install `RUAInfer <https://github.com/RLinf/RUAInfer>`_ on the inference server and follow its `quick start guide <https://github.com/RLinf/RUAInfer/blob/main/docs/source-en/rst_source/get_started/quickstart.rst>`_.
+If your deployment already serves an OpenAI-compatible Qwen endpoint and a Molmo RPent RPC endpoint, skip to checking the inference services. Otherwise, start an OpenAI-compatible Qwen service and a Molmo service, or install `RUAInfer <https://github.com/RLinf/RUAInfer>`_ on the inference server (following its `quick start guide <https://github.com/RLinf/RUAInfer/blob/main/docs/source-en/rst_source/get_started/quickstart.rst>`_) and expose standard RPent endpoints via the optional ``python -m components.models.ruainfer.server`` bridge.
 
 The demo used a Qwen checkpoint fine-tuned by the Lento team. Obtain the checkpoint or a hosted endpoint from the model provider. RPent and the RUAInfer preset do not include these weights. You can use another Qwen vision model with tool calling, but its actions may differ.
 
-For eight A800 GPUs, set ``endpoints.qwen27b.model`` to your Qwen checkpoint and check ``endpoints.molmo.model`` in the `Lento configuration <https://github.com/RLinf/RUAInfer/blob/main/configs/lento/a800_8gpu.yaml>`_. This preset also starts the segmenter, so replace ``/path/to/models/FastSAM-x.pt`` with the actual checkpoint path. Run this command from the RUAInfer repository root.
+For eight A800 GPUs with RUAInfer, set ``endpoints.qwen27b.model`` to your Qwen checkpoint and check ``endpoints.molmo.model`` in the `Lento configuration <https://github.com/RLinf/RUAInfer/blob/main/configs/lento/a800_8gpu.yaml>`_. This preset also starts the segmenter, so replace ``/path/to/models/FastSAM-x.pt`` with the actual checkpoint path. Run RUAInfer from its repository root, then run the optional bridge from RPent:
 
 .. code-block:: bash
 
    ruainfer serve --config configs/lento/a800_8gpu.yaml
+   python -m components.models.ruainfer.server --ruainfer-url http://127.0.0.1:8080
 
 .. dropdown:: Optional: Forward Inference Ports over SSH
 
@@ -222,19 +223,17 @@ For eight A800 GPUs, set ``endpoints.qwen27b.model`` to your Qwen checkpoint and
 Check Both Inference Services
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``rpent check-inference`` checks ``MOLMO_URL``, while grounding reads ``molmo_endpoint`` from ``station.yaml``. Keep both set to the same Molmo address (using ``http://127.0.0.1:33683`` when tunneling over SSH).
+Grounding reads ``molmo_endpoint`` from ``station.yaml`` (use ``http://127.0.0.1:33683`` when tunneling over SSH). Verify that ``station.yaml`` matches the running Molmo endpoint before checking Qwen.
 
-Qwen must support tool calls through the OpenAI-compatible Chat Completions API. Molmo must support ``grounder.ground`` in surface mode. RPent uses ``--planner-url`` and ``--planner-model`` to select the remote Qwen service and adds the ``openai-chat:`` protocol prefix automatically. No OpenAI account is required.
+Qwen must support tool calls through the OpenAI-compatible Chat Completions API. Molmo must support surface-mode pointing. RPent uses ``--base-url`` and ``--model "openai-chat:<qwen-model-id>"`` to select the remote Qwen service. No OpenAI account is required.
 
-Clear any existing OpenAI key in this shell and list the remote model IDs. Use ``EMPTY`` only for a service without authentication. Otherwise, use the key issued for your deployment.
+Set the API key and list the remote model IDs. Use ``EMPTY`` only for a service without authentication. Otherwise, use the key issued for your deployment.
 
 .. code-block:: bash
 
-   unset OPENAI_API_KEY
-   export RUAINFER_API_KEY=EMPTY
+   export OPENAI_API_KEY=EMPTY
    export QWEN_URL=http://<inference-server>:26793/v1
-   export MOLMO_URL=http://<inference-server>:28320
-   curl -fsS -H "Authorization: Bearer $RUAINFER_API_KEY" "$QWEN_URL/models" \
+   curl -fsS -H "Authorization: Bearer $OPENAI_API_KEY" "$QWEN_URL/models" \
      | python -m json.tool
 
 Find your deployed Qwen model in the ``data`` list. Replace ``<qwen-model-id>`` with its exact ``id`` and use this terminal for all planner commands.
@@ -242,11 +241,10 @@ Find your deployed Qwen model in the ``data`` list. Replace ``<qwen-model-id>`` 
 .. code-block:: bash
 
    export QWEN_MODEL_ID="<qwen-model-id>"
-   rpent check-inference --roles planner grounder --planner-url "$QWEN_URL" \
-     --planner-model "$QWEN_MODEL_ID" --planner-api-key "$RUAINFER_API_KEY" \
-     --grounder-url "$MOLMO_URL"
+   rpent-check-llm --planner api --model "openai-chat:$QWEN_MODEL_ID" \
+     --base-url "$QWEN_URL"
 
-An ``[OK]`` for each role confirms endpoint health. The grounding check and pick below exercise the models.
+Confirm ``rpent-check-llm`` succeeds for Qwen. The grounding check and pick below exercise Molmo and Qwen against the station.
 
 .. _arx5-run-task:
 
@@ -291,8 +289,7 @@ The command below uses ``--no-async-observer`` to run the pick synchronously. Ch
    rpent --robot arx5 --arx-config station.yaml \
      --planner stateless --stateless-backend api --stateless-tool-choice python \
      --no-async-observer \
-     --planner-url "$QWEN_URL" --planner-model "$QWEN_MODEL_ID" \
-     --planner-api-key "$RUAINFER_API_KEY" \
+     --base-url "$QWEN_URL" --model "openai-chat:$QWEN_MODEL_ID" \
      --task-language "$TASK" --output-dir runs/arx5-pick
 
 .. dropdown:: Motion Commands and Units
@@ -316,7 +313,7 @@ The pick runs synchronously. To let a vision model review actions and request re
 .. code-block:: text
 
    --async-observer --observer-model "$QWEN_MODEL_ID" \
-     --observer-url "$QWEN_URL" --observer-api-key "$RUAINFER_API_KEY" \
+     --observer-base-url "$QWEN_URL" --observer-api-key "$OPENAI_API_KEY" \
 
 The observer can interrupt planning. Review its decisions in ``stateless/async_observer.jsonl`` under the run directory. Keep the operator at the hardware stop.
 

@@ -66,8 +66,6 @@ from rpent.utils.logging import get_logger
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
-    from rpent.inference.config import RoleEndpointConfig
-    from rpent.inference.discovery import InferenceContext
     from rpent.session import EnvState
 
 logger = get_logger("stateless.backends")
@@ -1784,29 +1782,33 @@ def _parse_context_length_error(err_text: str) -> dict[str, Any] | None:
     return meta
 
 
-def _build_model_from_planner_endpoint(endpoint: RoleEndpointConfig) -> Model:
-    """Build a Pydantic AI model from a resolved ``planner`` endpoint config."""
-    if not endpoint.model_id:
-        raise ValueError("planner endpoint must specify model_id")
-    model_id = endpoint.model_id
-    if ":" not in model_id and endpoint.url:
+def _build_api_model_from_openai_config(
+    model: str,
+    *,
+    base_url: str | None = None,
+    api_key: str | None = None,
+) -> Model:
+    """Build a Pydantic AI model from standard OpenAI config (model, base_url, api_key)."""
+    model_id = model.strip()
+    if not model_id:
+        raise ValueError("ApiStatelessBackend requires a non-empty model")
+    if ":" not in model_id and base_url:
         model_id = f"openai-chat:{model_id}"
-    if endpoint.api_key and model_id.startswith(
+    if api_key and model_id.startswith(
         ("openai:", "openai-chat:", "openai-responses:")
     ):
         from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
         from pydantic_ai.providers.openai import OpenAIProvider
 
-        provider = OpenAIProvider(base_url=endpoint.url, api_key=endpoint.api_key)
-        if model_id.startswith("openai-responses:") or model_id.startswith("openai:"):
-            raw_name = model_id.split(":", 1)[1]
-            return OpenAIResponsesModel(raw_name, provider=provider)
+        provider = OpenAIProvider(base_url=base_url, api_key=api_key)
         raw_name = model_id.split(":", 1)[1]
+        if model_id.startswith(("openai-responses:", "openai:")):
+            return OpenAIResponsesModel(raw_name, provider=provider)
         return OpenAIChatModel(raw_name, provider=provider)
 
     from rpent.planner.base import build_api_model
 
-    return build_api_model(model_id, endpoint.url)
+    return build_api_model(model_id, base_url)
 
 
 class ApiStatelessBackend:
@@ -1817,9 +1819,9 @@ class ApiStatelessBackend:
     def __init__(
         self,
         *,
-        model: Model | None = None,
-        inference_context: InferenceContext | None = None,
-        planner_endpoint: RoleEndpointConfig | None = None,
+        model: Model | str | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
         max_tokens: int = 8192,
         reasoning_effort: str = "none",
         tool_choice: str | None = None,
@@ -1845,19 +1847,14 @@ class ApiStatelessBackend:
         if type(max_repair_attempts) is not int or max_repair_attempts < 1:
             raise ValueError("max_repair_attempts must be a positive integer")
 
-        resolved_endpoint = planner_endpoint or (
-            inference_context.planner if inference_context is not None else None
-        )
         if model is None:
-            if resolved_endpoint is None:
-                raise ValueError(
-                    "ApiStatelessBackend requires model, planner_endpoint, or "
-                    "inference_context with a planner endpoint"
-                )
-            model = _build_model_from_planner_endpoint(resolved_endpoint)
-        self.planner_endpoint = resolved_endpoint
-        self._inference_context = inference_context
-        self._session_id: str | None = None
+            raise ValueError("ApiStatelessBackend requires model")
+        if isinstance(model, str):
+            model = _build_api_model_from_openai_config(
+                model,
+                base_url=base_url,
+                api_key=api_key,
+            )
         self.model = model
         self.model_name = str(getattr(model, "model_name", "") or "")
         self.max_tokens = max_tokens
@@ -1908,10 +1905,6 @@ class ApiStatelessBackend:
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(task.cancel)
 
-    def set_session_id(self, session_id: str | None) -> None:
-        """Bind current episode/session ID for upstream RUAInfer abort propagation."""
-        self._session_id = session_id
-
     def cancel_turn(self) -> bool:
         """Cancel only the active submission turn, leaving future turns usable."""
         with self._active_lock:
@@ -1925,14 +1918,6 @@ class ApiStatelessBackend:
             if loop is not None and task is not None and not loop.is_closed():
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(task.cancel)
-            ctx = self._inference_context
-            sid = self._session_id
-            if (
-                ctx is not None
-                and sid
-                and getattr(ctx, "supports_session_control", False)
-            ):
-                ctx.abort_session(sid, role="planner", reason="cancel_turn")
             return True
 
     def close(self) -> None:
@@ -2097,14 +2082,6 @@ class ApiStatelessBackend:
             parallel_tool_calls=False,
             overrides=effective_overrides,
         )
-        if (
-            self._session_id
-            and self._inference_context is not None
-            and getattr(self._inference_context, "supports_session_control", False)
-        ):
-            existing_headers = dict(model_settings.get("extra_headers") or {})
-            existing_headers.setdefault("X-RUAInfer-Session-Id", self._session_id)
-            model_settings["extra_headers"] = existing_headers
         if tool_choice_mode == "auto":
             model_settings["tool_choice"] = "auto"
         elif tool_choice_mode == "required":

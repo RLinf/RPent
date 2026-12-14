@@ -47,11 +47,6 @@ from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
 
-from rpent.cli.inference import (
-    add_inference_cli_args,
-    resolve_cli_inference,
-    snapshot_args,
-)
 from rpent.cli.policy import (
     build_model_overrides,
     configure_policy,
@@ -160,8 +155,9 @@ def _build_argparser() -> argparse.ArgumentParser:
     known_robots_text = ", ".join(known_robots) if known_robots else "none"
     ap = argparse.ArgumentParser(
         description="RPent: Agentic Infrastructure for the Physical World",
-        epilog="To verify inference endpoints before starting a run, use "
-        "rpent check-inference (or rpent-check-llm for LLM backends).",
+        epilog="To verify the LLM backend before starting a run, use "
+        "rpent-check-llm (e.g. rpent-check-llm --planner api "
+        "--model anthropic:claude-opus-4-8).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         add_help=False,
     )
@@ -192,7 +188,6 @@ def _build_argparser() -> argparse.ArgumentParser:
         "each waypoint's anchor.",
     )
     add_stateless_cli_args(ap)
-    add_inference_cli_args(ap)
     ap.add_argument(
         "--policy-mode",
         choices=["tools", "code"],
@@ -485,11 +480,6 @@ def _start_continuation_session(
 
 
 def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] == "check-inference":
-        from rpent.cli.check_inference import main as check_inference_main
-
-        return check_inference_main(sys.argv[2:])
-
     parser = _build_argparser()
     help_requested = "-h" in sys.argv or "--help" in sys.argv
     robot_requested = any(
@@ -560,11 +550,6 @@ def main() -> int:
     )
     args = parser.parse_args()
     args.robot_name = early.robot_name
-    inference_context = None
-    try:
-        _, inference_context = resolve_cli_inference(args, argv=sys.argv[1:])
-    except (OSError, ValueError, RuntimeError) as exc:
-        parser.error(str(exc))
     try:
         validate_stateless_args(args, argv=sys.argv[1:])
         validate_policy_options(args, robot_spec)
@@ -765,11 +750,7 @@ def main() -> int:
         observer_mid_act_min_steps=args.observer_mid_act_min_steps,
         observer_mid_act_confirm_count=args.observer_mid_act_confirm_count,
         observer_planning_poll_interval_s=args.observer_planning_poll_interval_s,
-        inference_context=inference_context,
     )
-    if inference_context is not None and hasattr(planner, "inference_context"):
-        if getattr(planner, "inference_context", None) is None:
-            planner.inference_context = inference_context
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
     prompt_bundle = robot_spec.prompts
     user_msg = prompt_bundle.render("user", variables=prompt_vars)
@@ -984,7 +965,7 @@ def main() -> int:
                     task_state = start_planner_task(
                         toolkit.state,
                         instruction=session_msg,
-                        config=task_config_snapshot(snapshot_args(args), run_config),
+                        config=task_config_snapshot(dict(vars(args)), run_config),
                     )
                 with planner_policy(
                     toolkit, args, Path(state_output_dir), session_prompt_vars
@@ -1093,11 +1074,6 @@ def main() -> int:
         for d in daemons:
             try:
                 d.stop()
-            except Exception as exc:
-                record_failure(exc, cleanup=True)
-        if inference_context is not None:
-            try:
-                inference_context.close()
             except Exception as exc:
                 record_failure(exc, cleanup=True)
 

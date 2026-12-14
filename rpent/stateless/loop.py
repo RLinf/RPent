@@ -25,7 +25,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import uuid4
 
 from rpent.code_policy.toolkit import CodePolicyTools
@@ -42,6 +42,7 @@ from rpent.planner.stop import normalize_stop_info
 from rpent.prompt.stateless_code import adapt_stateless_system_prompt
 from rpent.stateless.async_observer import (
     AsyncEnvironmentObserver,
+    AsyncObserverConfig,
     ObserverVerdict,
     select_observer_reference_images,
 )
@@ -67,9 +68,6 @@ from rpent.stateless.history import build_fitted_turn_context
 from rpent.tools.base import ToolResult
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
-
-if TYPE_CHECKING:
-    from rpent.inference.discovery import InferenceContext
 
 logger = get_logger("stateless")
 
@@ -389,9 +387,9 @@ class StatelessCodeLoop(Planner):
         no_images: bool = False,
         full_feedback_layout: str | None = None,
         async_observer: AsyncEnvironmentObserver | None = None,
-        inference_context: InferenceContext | None = None,
-        evict_on_turn_end: bool = True,
-        auto_bind_observer: bool = True,
+        observer_base_url: str | None = None,
+        observer_model: str | None = None,
+        observer_api_key: str | None = None,
     ) -> None:
         if (
             full_feedback_layout is not None
@@ -453,19 +451,13 @@ class StatelessCodeLoop(Planner):
         self.dashboard_events = dashboard_events or NullDashboardEventSink()
         self.no_images = no_images
         self.full_feedback_layout = full_feedback_layout
-        self.inference_context = inference_context
-        self.evict_on_turn_end = bool(evict_on_turn_end)
-        self._standalone_evict_supported: bool | None = None
-        if (
-            async_observer is None
-            and auto_bind_observer
-            and inference_context is not None
-            and inference_context.observer is not None
-            and inference_context.observer.url
-            and inference_context.observer.model_id
-        ):
-            async_observer = AsyncEnvironmentObserver.from_inference_context(
-                inference_context,
+        if async_observer is None and observer_base_url and observer_model:
+            async_observer = AsyncEnvironmentObserver(
+                AsyncObserverConfig(
+                    base_url=observer_base_url,
+                    model=observer_model,
+                    api_key=observer_api_key or "EMPTY",
+                ),
                 output_dir=self.output_dir,
             )
         self.async_observer = async_observer
@@ -493,50 +485,6 @@ class StatelessCodeLoop(Planner):
         elif budget >= 16384 and 0 < backend_max_tokens < budget // 2:
             budget = min(budget, budget - backend_max_tokens)
         return max(1, int(budget * 0.94)) if budget >= 4096 else budget
-
-    def _evict_planner_turn(self, *, episode_id: str, turn: int) -> None:
-        """Send best-effort turn-end ``POST /v1/ruainfer/evict`` to the planner."""
-        if not self.evict_on_turn_end:
-            return
-        if self.inference_context is not None:
-            self.inference_context.evict_planner(
-                episode_id=episode_id,
-                turn=turn,
-                session_id=episode_id,
-                mode="whole_round",
-                keep_latest=16,
-            )
-            return
-        if self._standalone_evict_supported is False:
-            return
-        planner_ep = getattr(self.backend, "planner_endpoint", None)
-        planner_url = (
-            getattr(planner_ep, "url", None) if planner_ep is not None else None
-        )
-        if not planner_url:
-            return
-        from rpent.inference.discovery import _openai_origin_url
-        from rpent.inference.transport import http_post_json
-
-        evict_url = f"{_openai_origin_url(str(planner_url))}/v1/ruainfer/evict"
-        headers: dict[str, str] = {}
-        api_key = getattr(planner_ep, "api_key", None)
-        if api_key and api_key != "EMPTY":
-            headers["Authorization"] = f"Bearer {api_key}"
-        try:
-            status, _ = http_post_json(
-                evict_url,
-                {"episode_id": episode_id, "turn": int(turn)},
-                headers=headers,
-                timeout_s=1.0,
-            )
-        except Exception as exc:
-            logger.debug("Best-effort planner evict skipped (%s): %s", evict_url, exc)
-            return
-        if status in {404, 405, 501}:
-            self._standalone_evict_supported = False
-        elif 200 <= status < 300:
-            self._standalone_evict_supported = True
 
     def _remaining_wall_s(self, started: float) -> float | None:
         if self.wall_timeout_s is None:
@@ -572,7 +520,6 @@ class StatelessCodeLoop(Planner):
             raise ValueError("max_turns must be positive")
 
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        episode_id = self.output_dir.parent.name or uuid4().hex[:12]
         effective_max_cells = (
             self.max_cells if self.max_cells is not None else max_turns
         )
@@ -852,36 +799,6 @@ class StatelessCodeLoop(Planner):
                         obs_state, turn_images = _extract_observation(
                             obs_result, no_images=self.no_images
                         )
-                        if (
-                            self.inference_context is not None
-                            and self.inference_context.supports_observation_store
-                            and turn_images
-                        ):
-                            put_res = self.inference_context.put_observation(
-                                episode_id,
-                                frames=[
-                                    {
-                                        "camera": str(
-                                            img.meta.get("camera")
-                                            or img.meta.get("camera_id")
-                                            or f"cam_{idx}"
-                                        ),
-                                        "bytes": img.png_bytes,
-                                        "meta": dict(img.meta),
-                                    }
-                                    for idx, img in enumerate(turn_images)
-                                    if img.png_bytes
-                                ],
-                                state=obs_state,
-                            )
-                            if put_res and isinstance(put_res.get("frames"), list):
-                                for img, f_entry in zip(
-                                    turn_images, put_res["frames"], strict=False
-                                ):
-                                    if f_entry.get("frame_ref"):
-                                        img.meta["frame_ref"] = str(
-                                            f_entry["frame_ref"]
-                                        )
                     else:
                         obs_state = {"task": user_message}
                         turn_images = []
@@ -1204,7 +1121,6 @@ class StatelessCodeLoop(Planner):
 
                     if self.async_observer is not None:
                         self.async_observer.end_planning(turn)
-                    self._evict_planner_turn(episode_id=episode_id, turn=turn)
                     if budget_exceeded is not None:
                         break
                     meta_after = (
@@ -1737,18 +1653,6 @@ class StatelessCodeLoop(Planner):
             except Exception:
                 cleanup_complete = False
                 logger.exception("Failed to close stateless backend")
-            if self.inference_context is not None and getattr(
-                self.inference_context, "supports_session_control", False
-            ):
-                try:
-                    self.inference_context.evict_planner(
-                        episode_id=episode_id,
-                        session_id=episode_id,
-                        mode="episode",
-                        keep_latest=0,
-                    )
-                except Exception:
-                    logger.debug("Episode session eviction failed", exc_info=True)
 
             if stop_event.is_set() and not error_preceded_cancel:
                 if error is not None:

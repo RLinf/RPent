@@ -51,11 +51,15 @@ def worker_command(args, path):
         "--stateless-backend",
         "api",
         "--no-am",
-        "--ruainfer-url",
-        args.ruainfer_url,
         "--franka-task=" + args.franka_task,
         "--async-observer" if args.async_observer else "--no-async-observer",
     ]
+    if args.base_url:
+        command.extend(["--base-url", args.base_url])
+    if args.observer_base_url:
+        command.extend(["--observer-base-url", args.observer_base_url])
+    if args.molmo_endpoint:
+        command.extend(["--molmo-endpoint", args.molmo_endpoint])
     if args.async_observer:
         if args.observer_mid_act:
             command.extend(
@@ -194,7 +198,9 @@ def parse_args(argv=None):
         type=Path,
         default=Path("logs") / datetime.now().strftime("%Y%m%d-%H%M%S_franka_native"),
     )
-    parser.add_argument("--ruainfer-url", default="http://127.0.0.1:8080")
+    parser.add_argument("--base-url", default=None)
+    parser.add_argument("--observer-base-url", default=None)
+    parser.add_argument("--molmo-endpoint", default=None)
     parser.add_argument("--franka-task", required=True)
     parser.add_argument("--franka-record-femto", action="store_true")
     parser.add_argument("--franka-pen-calibration", type=Path)

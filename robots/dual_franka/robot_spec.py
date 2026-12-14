@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Callable
 from datetime import datetime
@@ -43,17 +44,11 @@ from rpent.components.models.backends import (
 )
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import DashboardSpec
-from rpent.inference import (
-    InferenceConfig,
-    InferenceContext,
-    build_inference_context,
-)
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
-    stop_owned_daemons,
     try_spawn_server,
     try_wait_server,
 )
@@ -61,6 +56,7 @@ from rpent.utils.config import (
     add_cuda_device_arg,
     get_memory_dir,
     get_repo_root,
+    resolve_cuda_device,
 )
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
 from rpent.utils.rpc import make_rpc_client
@@ -179,7 +175,23 @@ def _add_runtime_cli_args(parser: argparse.ArgumentParser) -> None:
     parser.set_defaults(_flash_options=None)
     parser.add_argument("--env-endpoint", default=None)
     add_am_args(parser, platform="dual_franka")
+    parser.add_argument(
+        "--sam3-endpoint",
+        default=None,
+        help=(
+            "[protocol://]host:port of an existing SAM3 server "
+            "(protocol=http|socket, defaults to http). If unset, local SAM3 "
+            "auto-start is used only when SAM3_CHECKPOINT_PATH is set."
+        ),
+    )
     parser.add_argument("--robot-config", default=None)
+    parser.add_argument(
+        "--sam3-cuda-device",
+        type=int,
+        default=None,
+        help="GPU ordinal for the local SAM3 service; may share GPUs with other "
+        "services. Defaults to --cuda-device, then inherits CUDA_VISIBLE_DEVICES.",
+    )
 
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
@@ -261,6 +273,14 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             "session_max": max(1, args.explore_sessions) if explore else 1,
         },
         task_desc={"task_id": args.task_id, "task_name": task.name},
+    )
+
+
+def _sam3_cuda_args(args: argparse.Namespace) -> list[str]:
+    return (
+        ["--cuda-device", str(resolve_cuda_device(args, "sam3"))]
+        if resolve_cuda_device(args, "sam3") is not None
+        else []
     )
 
 
@@ -369,14 +389,37 @@ def _spawn_vla_server(
     return daemon, HttpRpcClient(f"http://{host}:{port}")
 
 
-def _inference_context(args: argparse.Namespace) -> InferenceContext:
-    existing = getattr(args, "inference_context", None)
-    if isinstance(existing, InferenceContext):
-        return existing
-    cfg = getattr(args, "inference_config", None)
-    if not isinstance(cfg, InferenceConfig):
-        cfg = InferenceConfig.from_args(args)
-    return build_inference_context(cfg)
+def _spawn_sam3_server(
+    args: argparse.Namespace,
+    output_dir: Path,
+) -> tuple[ProcessDaemon | None, RpcClient]:
+    """Spawn (or attach to) the shared SAM3 segmentation service."""
+    if args.sam3_endpoint is not None:
+        return None, make_rpc_client(args.sam3_endpoint)
+    if not os.environ.get("SAM3_CHECKPOINT_PATH"):
+        raise ValueError(
+            "dual-Franka SAM3 auto-start requires SAM3_CHECKPOINT_PATH, "
+            "or pass --sam3-endpoint to attach to an existing SAM3 server"
+        )
+    host, port = "127.0.0.1", pick_free_port()
+    daemon = ProcessDaemon(
+        name="sam3_server",
+        cmd=[
+            sys.executable,
+            str(get_repo_root() / "components" / "models" / "sam3" / "server.py"),
+            "--transport",
+            "http",
+            "--host",
+            host,
+            "--port",
+            str(port),
+            "--parent-watch",
+            *_sam3_cuda_args(args),
+        ],
+        log_path=str(output_dir / "sam3_server.log"),
+    )
+    daemon.start()
+    return daemon, HttpRpcClient(f"http://{host}:{port}")
 
 
 def _init_runtime(
@@ -390,8 +433,8 @@ def _init_runtime(
 ) -> tuple[list[ProcessDaemon], dict[str, Any]]:
     """Initialize every dual-Franka component, or only ``components`` when given.
 
-    Each server can be spawned or attached-to independently; SAM3 segmentation
-    connects over the shared ``segmenter`` inference role. Manual calls can
+    Each server can be spawned or attached-to independently: pass an endpoint
+    to attach, or leave it unset to spawn a local subprocess. Manual calls can
     supply descriptions directly instead of selecting a registered task.
     """
     select_optional_am(args, "dual_franka")
@@ -422,6 +465,9 @@ def _init_runtime(
         needs_vla = args.am_endpoint is not None or any(
             entry["action"] in VLA_ACTIONS for entry in options["card"]["plan"]
         )
+    needs_sam3 = getattr(args, "sam3_endpoint", None) is not None or bool(
+        os.environ.get("SAM3_CHECKPOINT_PATH")
+    )
 
     from robots.franka.flash.replay import authorize_runtime
 
@@ -432,6 +478,7 @@ def _init_runtime(
             args, output_dir, task_description=task_description
         ),
         "vla": lambda: _spawn_vla_server(args, output_dir),
+        "sam3": lambda: _spawn_sam3_server(args, output_dir),
     }
     connectors = {
         "env": lambda rpc: {
@@ -444,6 +491,7 @@ def _init_runtime(
             else get_dual_franka_task(args.task_id).vla_instruction,
         },
         "vla": lambda rpc: {"model": Pi05VLAClient(rpc, embodiment="dual_franka")},
+        "sam3": lambda rpc: {"sam3_client": Sam3Client(rpc)},
     }
 
     owned_daemons: dict[str, ProcessDaemon] = {}
@@ -453,12 +501,14 @@ def _init_runtime(
             continue
         if component == "vla" and not needs_vla:
             continue
+        if component == "sam3" and not needs_sam3:
+            continue
         pending[component] = try_spawn_server(
             owned_daemons, dashboard_events, component, starter
         )
 
     runtime_kwargs: dict[str, Any] = {}
-    wait_order = ("env", "vla")
+    wait_order = ("env", "sam3", "vla")
     for component in (name for name in wait_order if name in pending):
         daemon, rpc = pending[component]
         component_kwargs = try_wait_server(
@@ -475,23 +525,9 @@ def _init_runtime(
     if "vla" in selected and not needs_vla:
         dashboard_events.emit(RuntimeStatusEvent("vla", "ready"))
         runtime_kwargs["model"] = None
-
-    if "sam3" in selected:
-        ctx = _inference_context(args)
-        seg = ctx.named_segmenter("sam3")
-        if seg is None:
-            dashboard_events.emit(RuntimeStatusEvent("sam3", "ready"))
-            runtime_kwargs["sam3_client"] = None
-        else:
-            dashboard_events.emit(RuntimeStatusEvent("sam3", "starting"))
-            try:
-                seg.wait_for_ready(timeout_s=30.0)
-                runtime_kwargs["sam3_client"] = Sam3Client(seg)
-            except Exception as exc:
-                stop_owned_daemons(owned_daemons, dashboard_events)
-                dashboard_events.emit(RuntimeStatusEvent("sam3", "failed", error=exc))
-                raise RuntimeError(f"[sam3] wait / role connect failed: {exc}") from exc
-            dashboard_events.emit(RuntimeStatusEvent("sam3", "ready"))
+    if "sam3" in selected and not needs_sam3:
+        dashboard_events.emit(RuntimeStatusEvent("sam3", "ready"))
+        runtime_kwargs["sam3_client"] = None
 
     if args._flash_options is not None:
         runtime_kwargs["flash_options"] = args._flash_options

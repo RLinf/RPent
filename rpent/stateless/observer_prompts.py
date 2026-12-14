@@ -672,29 +672,13 @@ def encode_observer_image_parts(
     max_side: int,
     image_format: str,
     jpeg_quality: int,
-    use_frame_refs: bool = False,
 ) -> list[dict[str, Any]]:
-    """Format labeled image parts for multimodal chat payloads or ``ruainfer://frame/`` refs."""
+    """Format labeled image parts for multimodal chat payloads."""
     parts: list[dict[str, Any]] = []
     for img in images:
         parts.append(
             {"type": "text", "text": _format_observer_image_label(prefix, img)}
         )
-        frame_ref = img.meta.get("frame_ref")
-        if use_frame_refs and isinstance(frame_ref, str) and frame_ref.strip():
-            parts.append(
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": (
-                            f"ruainfer://frame/{frame_ref.strip()}"
-                            f"?max_side={int(max_side)}&format={image_format}"
-                            f"&quality={int(jpeg_quality)}"
-                        )
-                    },
-                }
-            )
-            continue
         if img.meta.get("encoded_format") == image_format:
             mime_sub = image_format
             b64 = base64.b64encode(img.png_bytes).decode("ascii")
@@ -720,7 +704,6 @@ def build_mid_act_user_message(
     max_side: int,
     image_format: str,
     jpeg_quality: int,
-    use_frame_refs: bool = False,
 ) -> list[dict[str, Any]]:
     """Build the multimodal user message for an IN-PROGRESS mid-ACT check (<=4 images)."""
     step_index = event.receipt.get("step_index")
@@ -802,7 +785,6 @@ def build_mid_act_user_message(
             max_side=max_side,
             image_format=image_format,
             jpeg_quality=jpeg_quality,
-            use_frame_refs=use_frame_refs,
         )
     )
     user_content.extend(
@@ -812,7 +794,6 @@ def build_mid_act_user_message(
             max_side=max_side,
             image_format=image_format,
             jpeg_quality=jpeg_quality,
-            use_frame_refs=use_frame_refs,
         )
     )
     return user_content
@@ -824,7 +805,6 @@ def build_act_user_message(
     max_side: int,
     image_format: str,
     jpeg_quality: int,
-    use_frame_refs: bool = False,
 ) -> list[dict[str, Any]]:
     """Build the multimodal user message for post-ACT or planning observation (<=4 images)."""
     payload_text = json.dumps(
@@ -846,7 +826,6 @@ def build_act_user_message(
             max_side=max_side,
             image_format=image_format,
             jpeg_quality=jpeg_quality,
-            use_frame_refs=use_frame_refs,
         )
     )
     user_content.extend(
@@ -856,7 +835,6 @@ def build_act_user_message(
             max_side=max_side,
             image_format=image_format,
             jpeg_quality=jpeg_quality,
-            use_frame_refs=use_frame_refs,
         )
     )
     return user_content

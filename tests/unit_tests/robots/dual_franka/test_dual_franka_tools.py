@@ -143,7 +143,7 @@ def test_manual_startup_reset_before_action(
         monkeypatch.setenv(f"RPENT_{component}_ENDPOINT", "http://unused.invalid:9999")
 
     def start_runtime(args, output, events, components, **kwargs):
-        assert args.env_endpoint is args.am_endpoint is args.segmenter_url is None
+        assert args.env_endpoint is args.am_endpoint is args.sam3_endpoint is None
         assert components == {"env"}
         assert kwargs["task_description"] == ""
         return [], {"env": env}
@@ -236,18 +236,9 @@ class FakeModel:
 
 
 class FakeSam3Client:
-    def segment(
-        self,
-        image,
-        *,
-        text_prompt=None,
-        point_xy=None,
-        box_xyxy=None,
-        min_score=0.2,
-    ):
-        del box_xyxy, min_score
+    def segment(self, image, *, text_prompt=None, point=None, min_score=0.2):
         assert text_prompt == "white cardboard box interior"
-        assert point_xy is None
+        assert point is None
         mask = np.zeros((8, 8), dtype=bool)
         mask[3:6, 3:6] = True
         return type(
@@ -256,7 +247,7 @@ class FakeSam3Client:
             {
                 "found": True,
                 "score": 0.91,
-                "box_xyxy": (3.0, 3.0, 5.0, 5.0),
+                "box": [3.0, 3.0, 5.0, 5.0],
                 "mask": mask,
                 "mask_shape": mask.shape,
                 "reason": None,
@@ -898,7 +889,7 @@ def test_segment_without_sam3_client_falls_back(tmp_path: Path):
     result = result_native.data
 
     assert not result["ok"]
-    assert "SAM3/segmenter client is not configured" in result["error"]
+    assert "SAM3 client is not configured" in result["error"]
     assert "back_project" in result["fallback"]
 
 

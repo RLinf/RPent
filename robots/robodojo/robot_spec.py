@@ -32,14 +32,9 @@ from rpent.components.models.backends import (
     select_am,
     select_optional_am,
 )
-from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
+from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
-from rpent.inference import (
-    InferenceConfig,
-    InferenceContext,
-    build_inference_context,
-)
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
@@ -366,6 +361,13 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         "other services. Defaults to --cuda-device, then the service default.",
     )
     parser.add_argument(
+        "--sam3-cuda-device",
+        type=int,
+        default=None,
+        help="GPU ordinal for the local SAM3 service; may share GPUs with other "
+        "services. Defaults to --cuda-device, then inherits CUDA_VISIBLE_DEVICES.",
+    )
+    parser.add_argument(
         "--random",
         action="store_true",
         help="Sample a fresh random scene per episode (ignores --layout)",
@@ -376,6 +378,11 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         help="[protocol://]host:port of an existing env_server",
     )
     add_am_args(parser, platform="robodojo")
+    parser.add_argument(
+        "--sam3-endpoint",
+        default=None,
+        help="[protocol://]host:port of an existing SAM3 server",
+    )
 
 
 def _parse_config(args: argparse.Namespace) -> RunConfig:
@@ -441,6 +448,14 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     )
 
 
+def _sam3_cuda_args(args: argparse.Namespace) -> list[str]:
+    return (
+        ["--cuda-device", str(resolve_cuda_device(args, "sam3"))]
+        if resolve_cuda_device(args, "sam3") is not None
+        else []
+    )
+
+
 def _spawn_env_server(
     args: argparse.Namespace, output_dir: Path
 ) -> tuple["ProcessDaemon | None", RpcClient]:
@@ -503,6 +518,34 @@ def _spawn_env_server(
     return daemon, HttpRpcClient(f"http://{host}:{port}")
 
 
+def _spawn_sam3_server(
+    args: argparse.Namespace, output_dir: Path
+) -> tuple["ProcessDaemon | None", RpcClient]:
+    """Spawn (or attach to) the env-agnostic SAM3 server."""
+    if args.sam3_endpoint is not None:
+        return None, make_rpc_client(args.sam3_endpoint)
+
+    host, port = "127.0.0.1", pick_free_port()
+    daemon = ProcessDaemon(
+        name="sam3_server",
+        cmd=[
+            sys.executable,
+            str(get_repo_root() / "components" / "models" / "sam3" / "server.py"),
+            "--transport",
+            "http",
+            "--host",
+            host,
+            "--port",
+            str(port),
+            "--parent-watch",
+        ]
+        + _sam3_cuda_args(args),
+        log_path=str(Path(output_dir) / "sam3_server.log"),
+    )
+    daemon.start()
+    return daemon, HttpRpcClient(f"http://{host}:{port}")
+
+
 def _spawn_model_server(
     args: argparse.Namespace,
     output_dir: Path,
@@ -559,6 +602,7 @@ def _init_runtime(
     device = resolve_cuda_device(args, "env")
     starters = {
         "env": lambda: _spawn_env_server(args, output_dir),
+        "sam3": lambda: _spawn_sam3_server(args, output_dir),
     }
     connectors = {
         "env": lambda rpc: {
@@ -583,9 +627,10 @@ def _init_runtime(
                 },
             )
         },
+        "sam3": lambda rpc: {"sam3_client": Sam3Client(rpc)},
     }
-    timeouts = {"env": 900.0, "vla": 1800.0}
-    wait_order = ("env", "vla")
+    timeouts = {"env": 900.0, "sam3": 300.0, "vla": 1800.0}
+    wait_order = ("env", "sam3", "vla")
     if am is not None and "vla" in selected:
         if am.backend == "awomo05":
             from components.models.awomo05.client import Awomo05Client as VLAClient
@@ -609,7 +654,7 @@ def _init_runtime(
     pending: dict[str, tuple[ProcessDaemon | None, RpcClient]] = {}
     owned_daemons: dict[str, ProcessDaemon] = {}
     try:
-        for component in ("env", "vla"):
+        for component in ("env", "vla", "sam3"):
             if component in selected:
                 pending[component] = try_spawn_server(
                     owned_daemons,
@@ -631,32 +676,6 @@ def _init_runtime(
                 post_fn=partial(connectors[component], rpc),
             )
             primitives_kwargs.update(component_kwargs)
-
-        if "sam3" in selected:
-            ctx = getattr(args, "inference_context", None)
-            if not isinstance(ctx, InferenceContext):
-                cfg = getattr(args, "inference_config", None)
-                if not isinstance(cfg, InferenceConfig):
-                    cfg = InferenceConfig.from_args(args)
-                ctx = build_inference_context(cfg)
-            seg = ctx.named_segmenter("sam3")
-            if seg is None:
-                dashboard_events.emit(RuntimeStatusEvent("sam3", "ready"))
-                primitives_kwargs["sam3_client"] = None
-            else:
-                dashboard_events.emit(RuntimeStatusEvent("sam3", "starting"))
-                try:
-                    seg.wait_for_ready(timeout_s=30.0)
-                    primitives_kwargs["sam3_client"] = Sam3Client(seg)
-                except Exception as exc:
-                    stop_owned_daemons(owned_daemons, dashboard_events)
-                    dashboard_events.emit(
-                        RuntimeStatusEvent("sam3", "failed", error=exc)
-                    )
-                    raise RuntimeError(
-                        f"[sam3] wait / role connect failed: {exc}"
-                    ) from exc
-                dashboard_events.emit(RuntimeStatusEvent("sam3", "ready"))
     except BaseException as exc:
         # Shared helpers clean up ordinary failures; interruption is owned here.
         if not isinstance(exc, Exception):

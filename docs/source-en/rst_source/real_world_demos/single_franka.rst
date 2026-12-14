@@ -31,4 +31,4 @@ Inspect ``code_policy/calls.jsonl`` in ``logs/<timestamp>_franka_custom/`` on th
 Recorded Run Conditions
 ------------------------
 
-The images show one run with an inverted Femto and a RealSense wrist camera. Planning and observation shared ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged``, a fine-tuned checkpoint supplied by the lab. Grounding used Molmo2-8B. The exact RPent and RUAInfer revisions for this recording are unverified.
+The images show one run with an inverted Femto and a RealSense wrist camera. Planning and observation shared ``Qwen3.8-27B-all-bench-r64-history-first-epoch5-step3230-merged``, a fine-tuned checkpoint supplied by the lab. Grounding used Molmo2-8B. The exact RPent and model service revisions for this recording are unverified.

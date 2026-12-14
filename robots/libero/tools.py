@@ -848,8 +848,8 @@ class LiberoPrimitives:
             return ToolResult(
                 data={
                     "error": (
-                        "SAM3/segmenter client is not configured. Start RPent with "
-                        "--ruainfer-url, --segmenter-url, or --segmenter-sam3-url."
+                        "SAM3 client is not configured. Start RPent with "
+                        "--sam3-endpoint or local SAM3 server enabled."
                     ),
                     "step": nn,
                     "camera": camera,
@@ -858,12 +858,11 @@ class LiberoPrimitives:
                 }
             )
 
-        point_xy = [point[1], point[0]] if has_point and point is not None else None
         try:
             data = self._sam3_client.segment(
                 state.load_bytes(image_name, step=nn),
                 text_prompt=prompt if has_prompt else None,
-                point_xy=point_xy,
+                point=point if has_point else None,
                 min_score=min_score,
             )
         except ValueError as e:
@@ -928,9 +927,7 @@ class LiberoPrimitives:
             "image_artifact": image_name,
             "min_score": min_score,
             "score": round(float(data.score), 3) if data.score is not None else None,
-            "box": list(data.box_xyxy)
-            if getattr(data, "box_xyxy", None) is not None
-            else getattr(data, "box", None),
+            "box": data.box,
             "mask_shape": list(data.mask_shape) if data.mask_shape else None,
         }
         if has_prompt:

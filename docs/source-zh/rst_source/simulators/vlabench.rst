@@ -56,7 +56,7 @@ VLABench
 安装与资源准备
 --------------
 
-需要 Linux、支持 EGL 的 NVIDIA GPU 和 Python 3.10（VLABench 的要求）。按 :ref:`pyrua-sandbox` 安装 ``nono``，按 :doc:`../guides/configure_planner` 配置规划器凭据，或按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署推理服务。然后在 RPent 仓库根目录安装 VLABench 机器人组件：
+需要 Linux、支持 EGL 的 NVIDIA GPU 和 Python 3.10（VLABench 的要求）。按 :ref:`pyrua-sandbox` 安装 ``nono``，按 :doc:`../guides/configure_planner` 配置规划器凭据，并准备 Molmo 和 FastPerception 服务（若通过 RUAInfer 部署推理栈，可运行可选的 ``python -m components.models.ruainfer.server`` 桥接服务将其暴露为标准 RPent 端点）。然后在 RPent 仓库根目录安装 VLABench 机器人组件：
 
 .. code-block:: bash
 
@@ -75,24 +75,32 @@ VLABench
 运行一个任务
 ------------
 
-先启动 RUAInfer，确保它提供 API 规划器、异步观察器、Molmo 定位和 FastPerception 分割服务，再运行 ``select_painting`` 任务：
+先启动 OpenAI 兼容的规划器/观察器服务、Molmo 定位服务和 FastPerception 分割服务，再运行 ``select_painting`` 任务：
 
 .. code-block:: bash
 
-   export RUAINFER_URL=http://127.0.0.1:18080
+   export PLANNER_BASE_URL=http://127.0.0.1:8000/v1
+   export PLANNER_MODEL="openai-chat:<planner-model-id>"
+   export OBSERVER_MODEL="<observer-model-id>"
+   export MOLMO_URL=http://127.0.0.1:20703
+   export FAST_PERCEPTION_URL=http://127.0.0.1:20704
+   export OPENAI_API_KEY="${OPENAI_API_KEY:-EMPTY}"
    rpent --robot vlabench --planner stateless --stateless-backend api --policy-mode code --code-api lento \
-     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --map \
+     --base-url "$PLANNER_BASE_URL" --model "$PLANNER_MODEL" \
+     --async-observer --observer-model "$OBSERVER_MODEL" --observer-base-url "$PLANNER_BASE_URL" \
+     --pointing-mode molmo --molmo-endpoint "$MOLMO_URL" \
+     --map --fast-perception-endpoint "$FAST_PERCEPTION_URL" \
      --task-name select_painting --vlabench-root "$VLABENCH_ROOT" --vlabench-asset-root "$VLABENCH_ASSET_ROOT"
 
 Molmo 定位（``--pointing-mode molmo``）和语义地图（``--map``）默认开启；没有配置定位或分割服务时，运行会在启动阶段报错退出。常用的调整如下：
 
-- **规划器后端**：改用 Codex 时，传入 ``--stateless-backend codex``。
-- **观察器**：保留 ``--ruainfer-url`` 又想关闭异步观察器时，要把 ``--async-observer`` 换成 ``--no-async-observer``。只删掉 ``--async-observer`` 不够，只要 RUAInfer 提供观察器，它仍会自动开启。
-- **定位与地图**：不用 Molmo 时，把 ``--pointing-mode molmo`` 换成 ``--pointing-mode none``；不用语义地图时，把 ``--map`` 换成 ``--no-map``。
+- **规划器后端**：改用 Codex 时，传入 ``--stateless-backend codex``\ （并省略 ``--base-url``）。
+- **观察器**：省略 ``--async-observer``、``--observer-model`` 和 ``--observer-base-url``\ （或传入 ``--no-async-observer``）即可关闭异步观察器；观察器与规划器共用服务时可省略 ``--observer-base-url``。
+- **定位与地图**：不用 Molmo 时，把 ``--pointing-mode molmo`` 换成 ``--pointing-mode none``\ （并省略 ``--molmo-endpoint``）；不用语义地图时，把 ``--map`` 换成 ``--no-map``\ （并省略 ``--fast-perception-endpoint``）。
 
-.. dropdown:: 可选：直连服务、独立规划器环境或连接已有仿真服务
+.. dropdown:: 可选：独立观察器、RUAInfer 桥接、独立规划器环境或连接已有仿真服务
 
-   - **直连服务**：用 ``--planner-url``、``--planner-model``、``--grounder-url`` 和 ``--segmenter-url`` 替换 ``--ruainfer-url "$RUAINFER_URL"``。保留 ``--async-observer`` 时，还要传入 ``--observer-url`` 和 ``--observer-model``。使用 ``--pointing-mode none`` 时不要传 ``--grounder-url``。
+   - **独立观察器或 RUAInfer 桥接**：观察器运行在独立服务上时，传入对应的 ``--observer-base-url``。如需接入 RUAInfer，可启动可选的 ``python -m components.models.ruainfer.server`` 桥接服务并传入暴露出的标准 RPent 端点。
    - **独立规划器环境**：规划器运行在 Python 3.11 或 3.12 环境中时，用 ``--vlabench-python`` 指定上面准备的 Python 3.10 解释器，RPent 会用它启动仿真服务。
    - **连接已有仿真服务**：VLABench 仿真服务已在 ``<url>`` 运行时，传入 ``--env-endpoint <url>``，不再需要 ``--vlabench-root`` 和 ``--vlabench-asset-root``。该服务启动时的任务、赛道、回合、种子和已见/未见物体划分必须与本次运行一致，否则 RPent 在启动阶段报错。
 

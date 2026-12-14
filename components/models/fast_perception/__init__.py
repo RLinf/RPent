@@ -12,4 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""FastSAM + frozen SigLIP2 region perception capability: role-based RPC client."""
+"""FastSAM + frozen SigLIP2 region perception capability: RPC client."""

@@ -46,11 +46,6 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--policy-mode", default="code")
     parser.add_argument("--no-am", action="store_true")
     parser.add_argument("--explore", action="store_true")
-    parser.add_argument("--ruainfer-url", default=None)
-    parser.add_argument("--grounder-url", default=None)
-    parser.add_argument("--segmenter-url", default=None)
-    parser.add_argument("--segmenter-sam3-url", default=None)
-    parser.add_argument("--segmenter-perceive-url", default=None)
     robot_spec.get_robot_spec().add_cli_args(parser, False)
     return parser
 
@@ -81,7 +76,7 @@ def test_lento_code_api_supports_standard_and_pro_without_am_or_sam3(
             "0",
             "--code-api",
             "lento",
-            "--segmenter-perceive-url",
+            "--fast-perception-endpoint",
             "http://127.0.0.1:28325",
             *extra_flags,
         ]
@@ -103,35 +98,49 @@ def test_lento_code_api_supports_standard_and_pro_without_am_or_sam3(
     assert components == {"env", "semantic_map"}
 
     started: list[str] = []
-    connected: list[str] = []
     monkeypatch.setattr(
         robot_spec,
         "try_spawn_server",
         lambda daemons, events, component, starter: (
-            started.append(component) or (None, object())
+            started.append(component) or starter()
         ),
     )
-    monkeypatch.setattr(robot_spec, "try_wait_server", lambda *a, **kw: {})
     monkeypatch.setattr(
         robot_spec,
-        "_connect_role_client",
-        lambda owned, events, component, client, build_kwargs: (
-            connected.append(component) or build_kwargs(client)
+        "try_wait_server",
+        lambda daemons, events, component, rpc, daemon, timeout_s, *, post_fn=None: (
+            post_fn() if post_fn is not None and component == "semantic_map" else {}
         ),
     )
     _, rt = spec.init_runtime(args, tmp_path, NullDashboardEventSink(), None)
-    assert started == ["env"]
-    assert connected == ["semantic_map"]
+    assert started == ["env", "semantic_map"]
     assert "semantic_map_frontend" in rt
 
 
-def test_lento_molmo_pointing_mode_requires_endpoint_and_selects_molmo(tmp_path):
-    from rpent.inference.clients import GrounderClient
+def test_lento_molmo_pointing_mode_and_fast_perception_wiring(tmp_path):
+    from rpent.utils.rpc.http_rpc import HttpRpcClient
 
     parser = _build_parser()
     spec = robot_spec.get_robot_spec()
 
-    args_missing = parser.parse_args(
+    # --map (default) requires --fast-perception-endpoint.
+    args_missing_fp = parser.parse_args(
+        [
+            "--suite",
+            "libero_10_task",
+            "--task",
+            "0",
+            "--code-api",
+            "lento",
+            "--pointing-mode",
+            "molmo",
+        ]
+    )
+    with pytest.raises(ValueError, match="--fast-perception-endpoint"):
+        spec.parse_config(args_missing_fp)
+
+    # --pointing-mode molmo with --no-map allows local Molmo spawn (no --molmo-endpoint).
+    args_local_molmo = parser.parse_args(
         [
             "--suite",
             "libero_10_task",
@@ -144,8 +153,15 @@ def test_lento_molmo_pointing_mode_requires_endpoint_and_selects_molmo(tmp_path)
             "--no-map",
         ]
     )
-    with pytest.raises(ValueError, match="--grounder-url"):
-        spec.parse_config(args_missing)
+    cfg_local_molmo = spec.parse_config(args_local_molmo)
+    assert cfg_local_molmo.prompt_vars["pointing_mode"] == "molmo"
+    assert {
+        c["name"]
+        for c in select_runtime_components(
+            args_local_molmo,
+            spec.resolve_dashboard(args_local_molmo)["runtime_components"],
+        )
+    } == {"env", "molmo"}
 
     args_ok = parser.parse_args(
         [
@@ -157,9 +173,9 @@ def test_lento_molmo_pointing_mode_requires_endpoint_and_selects_molmo(tmp_path)
             "lento",
             "--pointing-mode",
             "molmo",
-            "--grounder-url",
+            "--molmo-endpoint",
             "http://127.0.0.1:28320",
-            "--segmenter-perceive-url",
+            "--fast-perception-endpoint",
             "http://127.0.0.1:28325",
         ]
     )
@@ -185,7 +201,7 @@ def test_lento_molmo_pointing_mode_requires_endpoint_and_selects_molmo(tmp_path)
             "lento",
             "--pointing-mode",
             "molmo",
-            "--grounder-url",
+            "--molmo-endpoint",
             "http://127.0.0.1:28320",
             "--no-map",
         ]
@@ -200,7 +216,7 @@ def test_lento_molmo_pointing_mode_requires_endpoint_and_selects_molmo(tmp_path)
     }
     assert components_no_map == {"env", "molmo"}
 
-    # --segmenter-perceive-url cannot be combined with --no-map or default code-api.
+    # --fast-perception-endpoint cannot be combined with --no-map or default code-api.
     args_bad = parser.parse_args(
         [
             "--suite",
@@ -210,7 +226,7 @@ def test_lento_molmo_pointing_mode_requires_endpoint_and_selects_molmo(tmp_path)
             "--code-api",
             "lento",
             "--no-map",
-            "--segmenter-perceive-url",
+            "--fast-perception-endpoint",
             "http://127.0.0.1:28325",
         ]
     )
@@ -224,7 +240,7 @@ def test_lento_molmo_pointing_mode_requires_endpoint_and_selects_molmo(tmp_path)
             "--task",
             "0",
             "--no-am",
-            "--segmenter-perceive-url",
+            "--fast-perception-endpoint",
             "http://127.0.0.1:28325",
         ]
     )
@@ -233,7 +249,7 @@ def test_lento_molmo_pointing_mode_requires_endpoint_and_selects_molmo(tmp_path)
 
     # _molmo_clients wires MolmoClient with point_mode="surface" for Lento Molmo mode.
     clients = robot_spec._molmo_clients(
-        args_ok, GrounderClient("http://127.0.0.1:28320")
+        args_ok, HttpRpcClient("http://127.0.0.1:28320")
     )
     assert set(clients) == {"molmo_client"}
     assert clients["molmo_client"]._point_mode == "surface"
@@ -285,7 +301,7 @@ def test_lento_dynamic_opt_cli_flags_wire_to_toolkit(
         (["--enable-direct-action"], "--enable-direct-action"),
         (["--planner", "flash"], "--planner flash"),
         (["--explore"], "--explore"),
-        (["--grounder-url", "http://127.0.0.1:28320"], "--grounder-url"),
+        (["--molmo-endpoint", "http://127.0.0.1:28320"], "--molmo-endpoint"),
     ],
 )
 def test_lento_rejects_incompatible_cli_flags(extra_flags: list[str], match: str):

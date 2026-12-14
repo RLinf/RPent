@@ -30,9 +30,6 @@ from rpent.tools import Tool, iter_tools
 
 def _args(*flags):
     parser = argparse.ArgumentParser()
-    parser.add_argument("--ruainfer-url", default=None)
-    parser.add_argument("--segmenter-url", default=None)
-    parser.add_argument("--segmenter-sam3-url", default=None)
     robot_spec._add_cli_args(parser, False)
     return parser.parse_args(["--task", "put_bottles_into_dustbin", *flags])
 
@@ -134,7 +131,7 @@ def test_local_spawn_uses_packaged_source_root(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("inherited", [None, "", "2", "2,3", "GPU-example"])
 @pytest.mark.parametrize("explicit", [None, 0, 3])
-@pytest.mark.parametrize("component", ["env", "vla"])
+@pytest.mark.parametrize("component", ["env", "sam3", "vla"])
 @pytest.mark.parametrize("backend", ["vpp2", "awomo05"])
 def test_cuda_selection_is_only_overridden_explicitly(
     monkeypatch, tmp_path, inherited, explicit, component, backend
@@ -162,11 +159,12 @@ def test_cuda_selection_is_only_overridden_explicitly(
     else:
         getattr(robot_spec, f"_spawn_{component}_server")(args, tmp_path)
     overrides = recorded.get("env_overrides", {})
-    assert ("CUDA_VISIBLE_DEVICES" in overrides) == (explicit is not None)
-    child_env = dict(os.environ, **overrides)
-    assert child_env.get("CUDA_VISIBLE_DEVICES") == (
-        inherited if explicit is None else str(explicit)
-    )
+    if component != "sam3":
+        assert ("CUDA_VISIBLE_DEVICES" in overrides) == (explicit is not None)
+        child_env = dict(os.environ, **overrides)
+        assert child_env.get("CUDA_VISIBLE_DEVICES") == (
+            inherited if explicit is None else str(explicit)
+        )
     flag = "--cuda-device"
     cmd = recorded["cmd"]
     if component != "vla":
@@ -623,7 +621,7 @@ def test_default_runtime_starts_env_sam3_and_model(monkeypatch, tmp_path, backen
 
     started = []
     waited = []
-    for name in ("env", "vla"):
+    for name in ("env", "sam3", "vla"):
 
         def spawn(*args, component=name, **kwargs):
             started.append(component)
@@ -634,7 +632,7 @@ def test_default_runtime_starts_env_sam3_and_model(monkeypatch, tmp_path, backen
         )
 
     def wait(daemons, events, component, *args, **kwargs):
-        assert started == ["env", "vla"]
+        assert started == ["env", "vla", "sam3"]
         waited.append(component)
         return {}
 
@@ -645,9 +643,8 @@ def test_default_runtime_starts_env_sam3_and_model(monkeypatch, tmp_path, backen
         NullDashboardEventSink(),
         None,
     )
-    assert started == ["env", "vla"]
-    assert waited == ["env", "vla"]
-    assert kwargs["sam3_client"] is None
+    assert started == ["env", "vla", "sam3"]
+    assert waited == ["env", "sam3", "vla"]
     assert daemons == []
     assert "vla_client" not in kwargs
     assert "vla" in {
@@ -675,7 +672,7 @@ def test_no_am_skips_routing_and_history(
     assert {"env", "sam3_client"} <= runtime_kwargs.keys()
     assert runtime_kwargs["vla_backend"] is None
     assert "vla_client" not in runtime_kwargs
-    assert [name for phase, name in events if phase == "spawn"] == ["env"]
+    assert [name for phase, name in events if phase == "spawn"] == ["env", "sam3"]
     assert ("vpp2_history", False) in events
 
 
@@ -727,15 +724,9 @@ def runtime_services(monkeypatch):
         )
         return daemon, rpc
 
-    from rpent.inference.clients import SegmenterClient
-
-    monkeypatch.setattr(
-        SegmenterClient,
-        "wait_for_ready",
-        lambda self, timeout_s=30.0: events.append(("connect", "sam3")) or {"ok": True},
-    )
     for component, suffix in (
         ("env", "env"),
+        ("sam3", "sam3"),
         ("vla", "model"),
     ):
         monkeypatch.setattr(
@@ -834,13 +825,13 @@ def test_backends_accept_shared_sam3_endpoint(runtime_services, tmp_path, backen
     from rpent.dashboard.events import NullDashboardEventSink
 
     events, _ = runtime_services
-    config = _args("--vla-backend", backend, "--segmenter-url", "http://sam3")
+    config = _args("--vla-backend", backend, "--sam3-endpoint", "http://sam3")
     robot_spec._validate_args(config)
     _, runtime = robot_spec._init_runtime(
         config, tmp_path, NullDashboardEventSink(), {"sam3"}
     )
-    assert runtime["sam3_client"] is not None
-    assert ("connect", "sam3") in events
+    assert "sam3_client" in runtime
+    assert ("spawn", "sam3") in events
     assert not any(name == "vla" for _, name in events)
 
 
@@ -873,7 +864,7 @@ def test_missing_model_resources_fail_before_any_service_starts(
     def unexpected_start(*args, **kwargs):
         pytest.fail("service started before resource validation")
 
-    for name in ("env", "model"):
+    for name in ("env", "sam3", "model"):
         monkeypatch.setattr(robot_spec, f"_spawn_{name}_server", unexpected_start)
     config = _args(
         "--vla-backend", backend, "--vla-model-path", str(tmp_path / "missing")
@@ -949,7 +940,7 @@ def test_policy_rejects_incompatible_robot_or_action_type(
     def unexpected_start(*args, **kwargs):
         pytest.fail("service started before policy configuration validation")
 
-    for name in ("env", "model"):
+    for name in ("env", "sam3", "model"):
         monkeypatch.setattr(robot_spec, f"_spawn_{name}_server", unexpected_start)
     with pytest.raises(ValueError, match=f"{backend} requires arx_x5"):
         robot_spec._init_runtime(
@@ -1037,7 +1028,7 @@ def test_missing_model_path_fails_before_services_start(
     with pytest.raises(SystemExit):
         _args("--vla-backend", "unknown")
     robot_spec._validate_args(config)
-    for name in ("env", "model"):
+    for name in ("env", "sam3", "model"):
         monkeypatch.setattr(
             robot_spec,
             f"_spawn_{name}_server",

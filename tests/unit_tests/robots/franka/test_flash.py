@@ -188,7 +188,7 @@ def test_card_prepare_checks_fingerprint_before_runtime(scene, monkeypatch, tmp_
     module = importlib.import_module("robots.franka.flash.replay")
     monkeypatch.setattr(module, "fingerprint", lambda: {"robot_config": "changed"})
     args = argparse.Namespace(
-        planner="flash", flash_plan=path, grounder_url="http://localhost:1", task_id=0
+        planner="flash", flash_plan=path, molmo_endpoint="http://localhost:1", task_id=0
     )
     with pytest.raises(ValueError, match="configuration or calibration changed"):
         prepare(args, scene.robot)
@@ -198,10 +198,9 @@ def test_hook_registered_for_both_robots(scene):
     spec = importlib.import_module(f"robots.{scene.robot}.robot_spec").get_robot_spec()
     assert callable(spec.run_flash)
     parser = argparse.ArgumentParser()
-    parser.add_argument("--grounder-url", default=None)
     spec.add_cli_args(parser, False)
     args = parser.parse_args(
-        ["--flash-plan", "plan.json", "--grounder-url", "http://localhost:1"]
+        ["--flash-plan", "plan.json", "--molmo-endpoint", "http://localhost:1"]
     )
     assert args.flash_plan == "plan.json"
 

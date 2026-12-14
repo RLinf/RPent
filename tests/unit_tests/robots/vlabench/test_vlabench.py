@@ -34,7 +34,8 @@ from components.sim.vlabench.contracts import (
     env_identity,
 )
 from components.sim.vlabench.env_server import VLABenchEnvFacade, make_env
-from components.tools.lento.runtime import connect_role_client
+from components.tools.lento import runtime as lento_runtime
+from components.tools.lento.runtime import connect_rpc_endpoint
 from robots.vlabench.env_client import VLABenchEnvClient
 from robots.vlabench.lento.prompts import build_vlabench_prompt_bundle
 from robots.vlabench.lento.surface import VLABenchToolkit
@@ -200,7 +201,8 @@ def _args(**ov: Any) -> argparse.Namespace:
     add_cli_args(p, use_dashboard=False)
     ns = p.parse_args(["--task-name", "select_painting"])
     ns.policy_mode, ns.planner, ns.explore = "code", "stateless", False
-    ns.ruainfer_url = "http://127.0.0.1:18080"
+    ns.molmo_endpoint = "http://127.0.0.1:18080"
+    ns.fast_perception_endpoint = "http://127.0.0.1:18081"
     ns.vlabench_root, ns.vlabench_asset_root = "/tmp/vl", "/tmp/va"
     for k, v in ov.items():
         setattr(ns, k, v)
@@ -375,9 +377,13 @@ def test_env_client_loopback_identity_and_cancel(tmp_path: Path) -> None:
     [
         ({"policy_mode": "tools"}, "policy-mode code"),
         ({"planner": "api"}, "planner stateless"),
-        ({"ruainfer_url": None}, "ruainfer-url or --grounder-url"),
-        ({"pointing_mode": "none", "grounder_url": "http://127.0.0.1:1"}, "molmo"),
-        ({"map": False, "segmenter_perceive_url": "http://127.0.0.1:2"}, "--no-map"),
+        ({"molmo_endpoint": None}, "--molmo-endpoint"),
+        ({"pointing_mode": "none", "molmo_endpoint": "http://127.0.0.1:1"}, "molmo"),
+        ({"map": False, "fast_perception_endpoint": "http://127.0.0.1:2"}, "--no-map"),
+        (
+            {"map": True, "fast_perception_endpoint": None},
+            "--fast-perception-endpoint",
+        ),
         ({"vlabench_root": None}, "required to launch"),
         ({"episode_index": -1}, "nonnegative"),
     ],
@@ -393,7 +399,9 @@ def test_parse_config_dashboard_spawn_and_injected_ctx(
     ns = _args(
         output_dir=str(tmp_path),
         pointing_mode="none",
+        molmo_endpoint=None,
         map=False,
+        fast_perception_endpoint=None,
         eval_unseen=True,
         max_episode_steps=50,
     )
@@ -407,8 +415,20 @@ def test_parse_config_dashboard_spawn_and_injected_ctx(
     d, _ = spawn_env_server(ns, tmp_path)
     assert d and "--eval-unseen" in d.cmd and "--max-episode-steps" in d.cmd
     sink = NullDashboardEventSink()
-    with pytest.raises(ValueError, match="inference_context not configured"):
-        init_runtime(_args(output_dir=str(tmp_path)), tmp_path, sink, {"molmo"})
+    with pytest.raises(ValueError, match="--molmo-endpoint"):
+        init_runtime(
+            _args(output_dir=str(tmp_path), molmo_endpoint=None),
+            tmp_path,
+            sink,
+            {"molmo"},
+        )
+    with pytest.raises(ValueError, match="--fast-perception-endpoint"):
+        init_runtime(
+            _args(output_dir=str(tmp_path), fast_perception_endpoint=None),
+            tmp_path,
+            sink,
+            {"semantic_map"},
+        )
 
 
 def test_runtime_closes_env_on_role_failure(tmp_path: Path, monkeypatch: Any) -> None:
@@ -416,13 +436,19 @@ def test_runtime_closes_env_on_role_failure(tmp_path: Path, monkeypatch: Any) ->
     closed = threading.Event()
     rpc = NS(call=lambda method, **kw: fac._dispatch(method, (), {}), close=closed.set)
     monkeypatch.setattr("rpent.utils.rpc.make_rpc_client", lambda url: rpc)
-    grounder = NS(
-        wait_for_ready=lambda timeout_s: None, describe=lambda: {"role": "wrong"}
-    )
-    ns = _args(env_endpoint="http://127.0.0.1", inference_context=NS(grounder=grounder))
-    with pytest.raises(RuntimeError, match="role connect failed"):
+    molmo_closed = threading.Event()
+    molmo_rpc = NS(close=molmo_closed.set)
+    monkeypatch.setattr(lento_runtime, "make_rpc_client", lambda url: molmo_rpc)
+
+    def fail_ready(_c: Any, **_k: Any) -> None:
+        raise TimeoutError("down")
+
+    monkeypatch.setattr(lento_runtime, "wait_for_ready", fail_ready)
+    ns = _args(env_endpoint="http://127.0.0.1:19000")
+    with pytest.raises(RuntimeError, match="client connect failed"):
         init_runtime(ns, tmp_path, NullDashboardEventSink(), {"env", "molmo"})
     assert closed.is_set()
+    assert molmo_closed.is_set()
 
 
 def test_prompt_bundle_variants_and_no_code_explanation() -> None:
@@ -603,23 +629,34 @@ def test_toolkit_cancel_recapture_and_capture_failure_lock(tmp_path: Path) -> No
     assert tk.solved() is None and tk.evaluation_metrics()["execution_interrupted"]
 
 
-def test_connect_role_client_validates_role_and_capability() -> None:
-    sink = NullDashboardEventSink()
-    kw = {"expected_role": "segmenter", "required_capability": "perceive"}
-    ok = NS(
-        wait_for_ready=lambda timeout_s=30.0: None,
-        describe=lambda: {"role": "segmenter", "capabilities": ["segmenter.perceive"]},
+def test_connect_rpc_endpoint_emits_status_and_closes_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, str]] = []
+    sink = NS(enabled=True, emit=lambda ev: events.append((ev.component, ev.status)))
+    closed = threading.Event()
+    ok_rpc = NS(close=closed.set)
+    monkeypatch.setattr(lento_runtime, "make_rpc_client", lambda _ep: ok_rpc)
+    monkeypatch.setattr(
+        lento_runtime, "wait_for_ready", lambda _c, timeout_s=30.0: None
     )
-    connect_role_client(sink, "semantic_map", ok, **kw)
-    for d in (
-        {"role": "grounder", "capabilities": ["perceive"]},
-        {"role": "segmenter", "capabilities": ["ground"]},
-        {"raw": "text"},
-        {},
-    ):
-        bad = NS(wait_for_ready=lambda timeout_s=30.0: None, describe=lambda x=d: x)
-        with pytest.raises(RuntimeError, match="wait / role connect failed"):
-            connect_role_client(sink, "semantic_map", bad, **kw)
+    assert (
+        connect_rpc_endpoint(sink, "semantic_map", "http://127.0.0.1:18081") is ok_rpc
+    )
+    assert events == [("semantic_map", "starting"), ("semantic_map", "ready")]
+    assert not closed.is_set()
+
+    events.clear()
+
+    def fail_ready(_c: Any, timeout_s: float = 30.0) -> None:
+        del timeout_s
+        raise TimeoutError("unreachable")
+
+    monkeypatch.setattr(lento_runtime, "wait_for_ready", fail_ready)
+    with pytest.raises(RuntimeError, match="wait / client connect failed"):
+        connect_rpc_endpoint(sink, "semantic_map", "http://127.0.0.1:18081")
+    assert closed.is_set()
+    assert events == [("semantic_map", "starting"), ("semantic_map", "failed")]
 
 
 def test_zero_step_cancel_preserves_finger_target() -> None:

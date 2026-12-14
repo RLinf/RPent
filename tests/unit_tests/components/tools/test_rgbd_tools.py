@@ -99,8 +99,8 @@ def test_text_segmentation_checks_the_positive_point_on_the_native_mask(tmp_path
     mask[2:, 4:] = True
     prompts = []
 
-    def infer(image, *, text_prompt, point_xy, min_score):
-        prompts.append((text_prompt, point_xy))
+    def infer(image, *, text_prompt, point, min_score):
+        prompts.append((text_prompt, point))
         return Sam3Result(found=text_prompt == "cup", score=0.9, mask=mask)
 
     tool = SegmentTool(

@@ -120,7 +120,9 @@ def get_toolkit(
             key: value for key, value in runtime_kwargs.items() if key != "model"
         }
     runtime_kwargs = runtime_kwargs.copy()
-    inference_context = runtime_kwargs.pop("inference_context", None)
+    sam3_client = runtime_kwargs.pop("sam3_client", None)
+    molmo_client = runtime_kwargs.pop("molmo_client", None)
+    observer = runtime_kwargs.pop("observer", None)
     return YamToolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
@@ -130,7 +132,9 @@ def get_toolkit(
         state_output_dir=state_output_dir,
         run_output_dir=config.output_dir,
         operator_config_path=config.prompt_vars.get("operator_config_path"),
-        inference_context=inference_context,
+        sam3_client=sam3_client,
+        molmo_client=molmo_client,
+        observer=observer,
         dashboard_language=config.prompt_vars.get("dashboard_language", "en"),
     )
 
@@ -158,6 +162,16 @@ def _add_runtime_args(parser: argparse.ArgumentParser, *, required: bool) -> Non
         choices=tuple(TASK_INSTRUCTIONS),
         required=required,
         default=None,
+    )
+    parser.add_argument(
+        "--sam3-endpoint",
+        default=None,
+        help="Optional SAM3 RPC service endpoint URL.",
+    )
+    parser.add_argument(
+        "--molmo-endpoint",
+        default=None,
+        help="Optional Molmo RPC service endpoint URL.",
     )
     parser.add_argument("--task-language", default=None)
     parser.add_argument("--seed", type=int, default=0)
@@ -291,8 +305,28 @@ def _init_runtime(
                 post_fn=lambda: _build_vla_runtime_kwargs(vla_rpc),
             )
         )
-    if (context := getattr(args, "inference_context", None)) is not None:
-        primitives_kwargs["inference_context"] = context
+    sam3_endpoint = getattr(args, "sam3_endpoint", None)
+    if sam3_endpoint:
+        from components.models.sam3.client import Sam3Client
+
+        sam3_rpc = make_rpc_client(sam3_endpoint)
+        primitives_kwargs["sam3_client"] = Sam3Client(sam3_rpc)
+    molmo_endpoint = getattr(args, "molmo_endpoint", None)
+    if molmo_endpoint:
+        from components.models.molmo.client import MolmoClient
+
+        molmo_rpc = make_rpc_client(molmo_endpoint)
+        primitives_kwargs["molmo_client"] = MolmoClient(molmo_rpc)
+    observer_url = getattr(args, "observer_base_url", None)
+    observer_model = getattr(args, "observer_model", None)
+    if observer_url:
+        from robots.yam.tasks import ObserverEndpointConfig
+
+        primitives_kwargs["observer"] = ObserverEndpointConfig(
+            url=observer_url,
+            model_id=observer_model,
+            api_key=getattr(args, "observer_api_key", None),
+        )
     return list(owned_daemons.values()), primitives_kwargs
 
 

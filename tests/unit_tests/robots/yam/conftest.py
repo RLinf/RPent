@@ -173,7 +173,14 @@ def toolkit_factory(client, tmp_path):
 
     created = []
 
-    def make(mode="exploration", model=None, *, inference_context=None):
+    def make(
+        mode="exploration",
+        model=None,
+        *,
+        sam3_client=None,
+        molmo_client=None,
+        observer=None,
+    ):
         memory = MemoryManager(
             tmp_path / "memory",
             memory_access="inbox_write" if mode == "exploration" else "read_only",
@@ -183,7 +190,9 @@ def toolkit_factory(client, tmp_path):
             runtime_kwargs={"env": client, "model": model},
             dashboard_events=NullDashboardEventSink(),
             memory=memory,
-            inference_context=inference_context,
+            sam3_client=sam3_client,
+            molmo_client=molmo_client,
+            observer=observer,
             mode=mode,
             attempts_per_session=2,
             state_output_dir=tmp_path / "state",

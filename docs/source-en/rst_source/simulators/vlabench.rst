@@ -56,7 +56,7 @@ Observation and Action
 Installation and Resources
 --------------------------
 
-Use Linux with an NVIDIA GPU that supports EGL and Python 3.10, which VLABench requires. Install ``nono`` (:ref:`pyrua-sandbox`), configure planner credentials (:doc:`../guides/configure_planner`) or start a RUAInfer server (`RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_), and install the VLABench robot component from the RPent checkout.
+Use Linux with an NVIDIA GPU that supports EGL and Python 3.10, which VLABench requires. Install ``nono`` (:ref:`pyrua-sandbox`), configure planner credentials (:doc:`../guides/configure_planner`), prepare the Molmo and FastPerception services (if you serve models with RUAInfer, run the optional ``python -m components.models.ruainfer.server`` bridge to expose standard RPent endpoints), and install the VLABench robot component from the RPent checkout.
 
 .. code-block:: bash
 
@@ -75,24 +75,32 @@ To share one asset copy across checkouts, set ``VLABENCH_ASSET_ROOT`` to the sha
 Run a Task
 ----------
 
-Start a RUAInfer server that serves the API planner, async observer, Molmo grounder and FastPerception segmenter, then run ``select_painting``:
+Start an OpenAI-compatible planner/observer service, a Molmo grounder, and a FastPerception segmenter, then run ``select_painting``:
 
 .. code-block:: bash
 
-   export RUAINFER_URL=http://127.0.0.1:18080
+   export PLANNER_BASE_URL=http://127.0.0.1:8000/v1
+   export PLANNER_MODEL="openai-chat:<planner-model-id>"
+   export OBSERVER_MODEL="<observer-model-id>"
+   export MOLMO_URL=http://127.0.0.1:20703
+   export FAST_PERCEPTION_URL=http://127.0.0.1:20704
+   export OPENAI_API_KEY="${OPENAI_API_KEY:-EMPTY}"
    rpent --robot vlabench --planner stateless --stateless-backend api --policy-mode code --code-api lento \
-     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --map \
+     --base-url "$PLANNER_BASE_URL" --model "$PLANNER_MODEL" \
+     --async-observer --observer-model "$OBSERVER_MODEL" --observer-base-url "$PLANNER_BASE_URL" \
+     --pointing-mode molmo --molmo-endpoint "$MOLMO_URL" \
+     --map --fast-perception-endpoint "$FAST_PERCEPTION_URL" \
      --task-name select_painting --vlabench-root "$VLABENCH_ROOT" --vlabench-asset-root "$VLABENCH_ASSET_ROOT"
 
 Molmo grounding (``--pointing-mode molmo``) and the semantic map (``--map``) are on by default, and the run stops at startup if no grounder or segmenter is configured. Adjust the run with these flags:
 
-- **Planner backend**: use ``--stateless-backend codex`` for Codex instead of the API backend.
-- **Observer**: to disable the async observer while keeping ``--ruainfer-url``, replace ``--async-observer`` with ``--no-async-observer``. Omitting ``--async-observer`` alone leaves it enabled whenever RUAInfer serves an observer.
-- **Grounding and map**: replace ``--pointing-mode molmo`` with ``--pointing-mode none`` to run without Molmo, and ``--map`` with ``--no-map`` to run without the semantic map.
+- **Planner backend**: use ``--stateless-backend codex`` for Codex instead of the API backend (and omit ``--base-url``).
+- **Observer**: omit ``--async-observer``, ``--observer-model``, and ``--observer-base-url`` (or pass ``--no-async-observer``) to disable the async observer; omit ``--observer-base-url`` when the observer shares ``--base-url``.
+- **Grounding and map**: replace ``--pointing-mode molmo`` with ``--pointing-mode none`` (and omit ``--molmo-endpoint``) to run without Molmo, and ``--map`` with ``--no-map`` (and omit ``--fast-perception-endpoint``) to run without the semantic map.
 
-.. dropdown:: Optional: Direct Endpoints, a Separate Planner Environment, or a Running Server
+.. dropdown:: Optional: Separate Observer, RUAInfer Bridge, a Separate Planner Environment, or a Running Server
 
-   - **Direct endpoints**: replace ``--ruainfer-url "$RUAINFER_URL"`` with ``--planner-url``, ``--planner-model``, ``--grounder-url`` and ``--segmenter-url``. With ``--async-observer``, also pass ``--observer-url`` and ``--observer-model``. Omit ``--grounder-url`` with ``--pointing-mode none``.
+   - **Separate observer or RUAInfer bridge**: pass a distinct ``--observer-base-url`` when the observer runs on its own server. To bridge a RUAInfer stack, start ``python -m components.models.ruainfer.server`` and pass the exposed standard RPent endpoints above.
    - **Separate planner environment**: if the planner runs on Python 3.11 or 3.12, set ``--vlabench-python`` to the Python 3.10 interpreter of the environment prepared above. RPent launches the environment server with that interpreter.
    - **Running environment server**: pass ``--env-endpoint <url>`` to connect to a VLABench environment server that is already running at ``<url>``, and omit ``--vlabench-root`` and ``--vlabench-asset-root``. RPent stops at startup unless the server was launched with the same task, track, episode, seed and seen or unseen split.
 

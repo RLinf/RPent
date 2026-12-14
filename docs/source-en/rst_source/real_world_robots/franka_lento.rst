@@ -3,12 +3,12 @@
 Set Up Lento for a Single Franka Arm
 ====================================
 
-Start the task on the robot host. It owns the cameras, arm and gripper. It launches a GPU worker over SSH and exchanges observations and actions with it. The worker runs the Lento planner, observer and grounding client alongside RUAInfer.
+Start the task on the robot host. It owns the cameras, arm and gripper. It launches a GPU worker over SSH and exchanges observations and actions with it. The worker runs the Lento planner, observer and grounding client against the configured planner, observer and Molmo endpoints.
 
 Initial Setup
 ---------------
 
-Install ``robot-franka`` and calibrate both cameras as described in :doc:`franka`. Install the :ref:`Python sandbox <pyrua-sandbox>` on the planner host and put ``nono`` on its executable search path. Follow the `RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_ to start the inference services on the GPU server. The examples use the H100 profile ports.
+Install ``robot-franka`` and calibrate both cameras as described in :doc:`franka`. Install the :ref:`Python sandbox <pyrua-sandbox>` on the planner host and put ``nono`` on its executable search path. Start an OpenAI-compatible planner/observer service and a Molmo service on the GPU server (if you serve models with RUAInfer, run the optional ``python -m components.models.ruainfer.server`` bridge to expose standard RPent endpoints).
 
 Prepare a real-time kernel and activate the Robotiq gripper on the robot host. Download the Linux package from the `Orbbec SDK releases <https://github.com/orbbec/OrbbecSDK_v2/releases>`_ page. Set ``native.orbbec_sdk`` to the directory containing ``include/`` and ``lib/libOrbbecSDK.so``. On Ubuntu, install the C++17 compiler, JPEG headers and FFmpeg for recording.
 
@@ -47,9 +47,10 @@ Check out the same revision in ``~/RPent`` on the GPU server. Place the site con
    cd "$HOME/RPent"
    ./rpent-install.sh install robot-franka --venv .venv-franka-real
    source .venv-franka-real/bin/activate
-   rpent check-inference --ruainfer-url http://127.0.0.1:8080 --roles planner observer grounder
+   export OPENAI_API_KEY="${OPENAI_API_KEY:-EMPTY}"
+   rpent-check-llm --planner api --model "openai-chat:<planner-model-id>" --base-url http://127.0.0.1:8000/v1
 
-Check for ``[OK]`` for all three roles. Install ``nono`` in the GPU user’s ``~/.local/bin`` or on the non-interactive SSH path. Set ``OPENAI_API_KEY`` in the GPU session environment if required.
+Confirm ``rpent-check-llm`` passes for the planner (and observer if served at a separate ``--observer-base-url``), and verify that the Molmo service at ``--molmo-endpoint`` responds. Install ``nono`` in the GPU user’s ``~/.local/bin`` or on the non-interactive SSH path. Set ``OPENAI_API_KEY`` in the GPU session environment if required.
 
 .. _franka-lento-check:
 
@@ -65,7 +66,7 @@ Prepare the :doc:`corn example <../real_world_demos/single_franka>` and complete
    python -m robots.franka.native.cloud --worker gpu-host --async-observer \
      --franka-task "Find the corn on the table and keep the initial gripper orientation throughout. Grasp it firmly, lift vertically off the table, and place it into the red plate. After placing it stably, open the gripper, retreat upward, and finish the task."
 
-Override the GPU checkout, configuration and inference address with ``--worker-root``, ``--worker-config`` and ``--ruainfer-url``. Use an absolute checkout path or one relative to the SSH home directory.
+Override the GPU checkout and configuration with ``--worker-root`` and ``--worker-config``, and configure the planner, observer, and grounding services with standard RPent endpoints (``--base-url``, ``--observer-base-url``, and ``--molmo-endpoint``). Use an absolute checkout path or one relative to the SSH home directory.
 
 View Results
 ------------------------
@@ -138,7 +139,7 @@ Use ``--async-observer --no-observer-mid-act`` for observation during planning a
 Custom Inference Services
 -------------------------
 
-Follow the `RUAInfer service and role contracts <https://rlinf.github.io/RUAInfer/en/rst_source/architecture/protocol.html>`_.
+Serve the planner and observer via OpenAI-compatible ``/v1`` endpoints (``--base-url``, ``--observer-base-url``; see :doc:`../guides/configure_planner`) and grounding via ``--molmo-endpoint``. To bridge an existing RUAInfer deployment, run ``python -m components.models.ruainfer.server`` as an optional protocol adapter.
 
 Native Backend Reference
 ------------------------

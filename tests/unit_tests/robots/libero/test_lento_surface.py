@@ -40,9 +40,9 @@ from robots.libero.lento.observation import (
 from robots.libero.lento.prompts import code_system_prompt
 from robots.libero.lento.surface import LentoLiberoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.inference.transport import RoleRpcTransport
 from rpent.prompt.utils import format_prompt
 from rpent.utils import templates
+from rpent.utils.rpc.http_rpc import HttpRpcClient
 
 
 @pytest.fixture(autouse=True)
@@ -1320,7 +1320,7 @@ def test_molmo_surface_grounding_end_to_end_loopback(tmp_path):
             length = int(self.headers.get("Content-Length", "0"))
             req = json.loads(self.rfile.read(length).decode("utf-8"))
             requests_seen.append(req)
-            body = json.dumps({"result": responses.pop(0)}).encode("utf-8")
+            body = json.dumps({"ok": True, "result": responses.pop(0)}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -1332,24 +1332,21 @@ def test_molmo_surface_grounding_end_to_end_loopback(tmp_path):
     thread.start()
     try:
         url = f"http://127.0.0.1:{server.server_address[1]}"
-        client = MolmoClient(
-            RoleRpcTransport(url, prefer_msgpack=False, allow_shm=False),
-            point_mode="surface",
-        )
+        client = MolmoClient(HttpRpcClient(url), point_mode="surface")
         try:
             tk, _ = _make_toolkit(
                 tmp_path, pointing_mode="molmo", molmo_client=client, image_size=16
             )
 
-            # 1. ground() delegates to grounder.ground with mode="surface".
+            # 1. ground() delegates to molmo.ground with point_mode="surface".
             g = tk.execute_tool(
                 "ground", {"query": "red mug rim", "camera": "agentview"}
             )
             assert g.data["result"]["status"] == "completed"
             assert g.data["result"]["found"] is True
             assert g.data["result"]["pixel_xy"] == [8, 8]
-            assert requests_seen[0]["method"] == "grounder.ground"
-            assert requests_seen[0]["kwargs"]["mode"] == "surface"
+            assert requests_seen[0]["method"] == "molmo.ground"
+            assert requests_seen[0]["kwargs"].get("point_mode") == "surface"
 
             # 2. move_pose(target={query, offset_xyz}) grounds and executes motion.
             mv = tk.execute_tool(
@@ -1378,7 +1375,7 @@ def test_molmo_surface_grounding_end_to_end_loopback(tmp_path):
             assert bad.data["result"]["status"] == "localization_failed"
             assert bad.data["result"]["found"] is False
         finally:
-            client.grounder.transport.close()
+            client._client.close()
     finally:
         server.shutdown()
         server.server_close()
