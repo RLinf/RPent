@@ -327,7 +327,13 @@ def render_lento_system(v: Mapping) -> str:
             + "\nRead the success requirements before acting. After each cell, inspect\n"
             + "state.task_feedback and state.task_progress for satisfied, unmet and unknown\n"
             + "conditions. Preserve satisfied conditions while addressing unmet requirements.\n"
-            + "Unknown does not mean false; a partial condition is not whole-task success."
+            + "Unknown does not mean false; a partial condition is not whole-task success.\n"
+            + "When move_base returns stop_reason='base_blocked_or_stalled', inspect\n"
+            + "actual_delta_in_start_frame to see which direction hit an obstacle and detour\n"
+            + "around it rather than repeating the blocked delta. When move_pose/move_delta\n"
+            + "fails or stalls, inspect target_dist_from_arm_mount_m (arm reach ~0.78 m) and\n"
+            + "target_in_base_frame_xyz ([forward, lateral, height] in current base frame) to\n"
+            + "reposition the base or torso cleanly."
         )
     sections = {
         **core_sections,

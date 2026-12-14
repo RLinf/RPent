@@ -846,11 +846,17 @@ def resolve_working_memory_thresholds(
     )
     if resolved_soft > 0 and resolved_hard < resolved_soft:
         resolved_hard = resolved_soft
+    env_soft_chars = os.environ.get("RPENT_WORKING_MEMORY_SOFT_CHARS")
+    env_hard_chars = os.environ.get("RPENT_WORKING_MEMORY_HARD_CHARS")
     resolved_soft_chars = int(
-        soft_chars if soft_chars is not None else DEFAULT_SOFT_TEXT_CHARS
+        soft_chars
+        if soft_chars is not None
+        else (env_soft_chars if env_soft_chars is not None else DEFAULT_SOFT_TEXT_CHARS)
     )
     resolved_hard_chars = int(
-        hard_chars if hard_chars is not None else DEFAULT_HARD_TEXT_CHARS
+        hard_chars
+        if hard_chars is not None
+        else (env_hard_chars if env_hard_chars is not None else DEFAULT_HARD_TEXT_CHARS)
     )
     return resolved_soft, resolved_hard, resolved_soft_chars, resolved_hard_chars
 

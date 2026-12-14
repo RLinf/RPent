@@ -250,3 +250,70 @@ def test_osc_scaling_and_orientation_clip():
     model["native_composite"]["action_dim"] = 11
     with pytest.raises(ValueError, match="layout"):
         arm_command(np.eye(4), goal, model)
+
+
+def test_wrist_limit_only_symmetry_and_stall_diagnostics():
+    from robots.robocasa.lento.motion import _goal
+
+    pose = np.eye(4)
+    # 135 deg rotation with wrist at 0.0 rad -> NO flip even when open!
+    act_open = SimpleNamespace(
+        primitive="move_delta",
+        dxyz=[0.0, 0.0, 0.0],
+        rotation_vector_world=[0.0, 0.0, 2.35],
+        gripper=-1.0,
+    )
+    _, flipped = _goal(act_open, None, pose, {"arm_qpos": [0.0] * 7})
+    assert not flipped
+
+    # Same rotation near positive wrist limit (2.6 rad) while open -> flips to save wrist
+    _, flipped_near_lim = _goal(act_open, None, pose, {"arm_qpos": [0.0] * 6 + [2.6]})
+    assert flipped_near_lim
+
+    # Near limit while holding (gripper=1.0) -> NEVER flips held object
+    act_hold = SimpleNamespace(
+        primitive="move_delta",
+        dxyz=[0.0, 0.0, 0.0],
+        rotation_vector_world=[0.0, 0.0, 2.35],
+        gripper=1.0,
+    )
+    _, flipped_hold = _goal(act_hold, None, pose, {"arm_qpos": [0.0] * 6 + [2.6]})
+    assert not flipped_hold
+
+    # Base early stall detection on blocked move_base
+    class BlockedEnv(FakeEnv):
+        def step_lento(self, action):
+            self.actions.append(action.copy())
+            self.control_steps += 1
+
+    benv = BlockedEnv()
+    bact = SimpleNamespace(
+        primitive="move_base", relative_delta=(0.5, 0.0, 0.0), steps=150, gripper="hold"
+    )
+    bm = MobileArmControl(Motion(benv, lambda: None), {"base": bact}, {}).run(
+        {"executed_actions": 0}
+    )["base"]
+    assert not bm["ok"] and bm["stalled"] is True
+    assert bm["stop_reason"] == "base_blocked_or_stalled"
+    assert bm["steps"] < 40
+    assert bm["actual_delta_in_start_frame"] == [0.0, 0.0, 0.0]
+
+    # Arm early stall detection + kinematic reach diagnostics
+    aenv = BlockedEnv()
+    aact = SimpleNamespace(
+        primitive="move_pose",
+        quaternion_xyzw=None,
+        gripper=-1.0,
+        max_steps=150,
+        tol=0.01,
+        ori_tol=0.05,
+        step_clip=0.02,
+    )
+    am = Motion(aenv, lambda: None).arm(
+        aact, np.array([1.0, -0.2, 0.5]), {"executed_actions": 0}
+    )
+    assert not am["ok"] and am["stalled"] is True
+    assert am["stop_reason"] == "arm_stalled_or_unreachable"
+    assert am["control_steps"] < 40
+    assert am["target_dist_from_arm_mount_m"] > 0.9
+    assert am["target_in_base_frame_xyz"][0] == pytest.approx(1.0, abs=1e-3)
