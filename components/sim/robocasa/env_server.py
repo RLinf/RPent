@@ -144,6 +144,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         self._rpc["env.reassemble_env_action"] = self.reassemble_env_action
         self._rpc["env.get_success_criteria_text"] = self.get_success_criteria_text
         self._rpc["env.get_task_progress"] = self.get_task_progress
+        self._rpc["env.get_task_feedback"] = self.get_task_feedback
         for method in (
             self.robot_model_state,
             self.mobile_model_state,
@@ -161,6 +162,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 "env.grasp_contact",
                 "env.get_success_criteria_text",
                 "env.get_task_progress",
+                "env.get_task_feedback",
             ]
         )
 
@@ -422,10 +424,22 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             env_action.append(a)
         return np.concatenate(env_action)
 
+    def get_task_feedback(self):
+        """Read reviewed native conditions without invoking _check_success."""
+        from robots.robocasa.task_feedback import inspect_task
+
+        return inspect_task(self.task_name, self.env)
+
     def get_success_criteria_text(self):
         """Return the success_criteria.md text for this task."""
+        from robots.robocasa.task_feedback import registry, render_rules
+
         env = self.env
-        out = []
+        out = (
+            [render_rules(self.get_task_feedback())]
+            if self.task_name in registry()
+            else []
+        )
         try:
             src = inspect.getsource(type(env)._check_success)
             out.append(

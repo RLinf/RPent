@@ -637,3 +637,61 @@ def test_lento_runtime_stops_owned_env_when_perception_fails(tmp_path, monkeypat
             _lento_args(tmp_path), tmp_path, NullDashboardEventSink(), None
         )
     assert stopped == ["env"]
+
+
+def test_task_feedback_and_success_criteria_prompt(tmp_path):
+    toolkit, env = build(tmp_path)
+    tools = list(iter_tools(toolkit))
+    raw = render_lento_system(
+        {
+            "task_language": "Scrub the cutting board",
+            "success_criteria": "# Manually reviewed native success requirements\n- Scrub board",
+            "semantic_map_enabled": True,
+            "_stateless_robot_tools": [
+                t for t in tools if t.name in (*PRIMITIVES, "parallel")
+            ],
+            "_stateless_data_tools": [
+                t for t in tools if t.name.startswith("data_")
+            ],
+            "_stateless_limits": {
+                "timeout_s": 600.0,
+                "max_act_calls": 32,
+                "max_cells": 800,
+                "max_data_bytes": 268435456,
+            },
+        }
+    )
+    assert "Success requirements" in raw
+    assert "state.task_feedback and state.task_progress" in raw
+    assert "# Manually reviewed native success requirements" in raw
+
+    calls = {"n": 0}
+    env.task_name = "ScrubCuttingBoard"
+
+    def fake_feedback():
+        calls["n"] += 1
+        return {
+            "schema": "rpent.robocasa.manual_feedback.v1",
+            "task": "ScrubCuttingBoard",
+            "conditions": [
+                {"id": "enough_distinct_contacts", "text": "c1", "satisfied": False},
+                {"id": "enough_scrubbing_coverage", "text": "c2", "satisfied": False},
+                {"id": "gripper_clear_of_sponge", "text": "c3", "satisfied": True},
+            ],
+            "diagnostic_conditions": [],
+            "counters": [
+                {"id": "distinct_contact_locations", "text": "cnt", "value": 2, "threshold": 5}
+            ],
+            "guidance": [],
+            "rule_notes": "",
+        }
+
+    env.get_task_feedback = fake_feedback
+    toolkit._task_feedback_enabled = True
+    s1 = toolkit._snapshot_state()
+    s2 = toolkit._snapshot_state()
+    assert calls["n"] == 1
+    assert s1["task_feedback"]["task"] == "ScrubCuttingBoard"
+    assert s1["task_progress"]["distinct_contact_locations"] == 2
+    assert s1["task_progress"]["gripper_clear_of_sponge"] is True
+    assert s2["task_progress"] == s1["task_progress"]

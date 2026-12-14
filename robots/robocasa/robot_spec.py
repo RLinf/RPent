@@ -380,9 +380,20 @@ def _prepare_prompt_vars(
 ) -> dict:
     if not _lento(args):
         return {}
-    text = runtime_kwargs["env_client"].get_task_language() or args.task_name
+    env_client = runtime_kwargs["env_client"]
+    text = env_client.get_task_language() or args.task_name
     config.task_desc["instruction"] = text
-    return {"task_language": text}
+    out: dict[str, Any] = {"task_language": text}
+    from robots.robocasa.task_feedback import registry
+
+    task_name = getattr(env_client, "task_name", None) or getattr(
+        args, "task_name", None
+    )
+    if task_name in registry() and callable(
+        getattr(env_client, "get_success_criteria_text", None)
+    ):
+        out["success_criteria"] = env_client.get_success_criteria_text()
+    return out
 
 
 def _validate_args(args: argparse.Namespace) -> None:
