@@ -788,7 +788,9 @@ class LentoRoboPaintToolkit(Toolkit):
             max_steps: Number of 20 Hz interpolated tip targets; at most 200 per call.
             explanation: Optional brief English action intent (logged only).
         """
-        if not any(dxyz) and rotation_vector_world is None:
+        if not any(dxyz) and (
+            rotation_vector_world is None or not any(rotation_vector_world)
+        ):
             return self._arg_error("provide a nonzero dxyz or rotation_vector_world")
         return self._run_action(
             "move_delta",

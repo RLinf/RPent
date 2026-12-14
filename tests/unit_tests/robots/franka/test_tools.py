@@ -797,6 +797,10 @@ def test_stateless_move_pose_with_orientation_and_symmetry(tmp_path, monkeypatch
         state_output_dir=tmp_path,
     )
     try:
+        toolkit._workspace = {
+            "ee_pose_limit_min": [-1.0, -1.0, -1.0, -3.14, -3.14, -3.14],
+            "ee_pose_limit_max": [1.0, 1.0, 1.0, 3.14, 3.14, 3.14],
+        }
         monkeypatch.setattr("rpent.utils.logging._output_dir", tmp_path)
         res = toolkit.execute_tool(
             "move_pose",
@@ -816,5 +820,70 @@ def test_stateless_move_pose_with_orientation_and_symmetry(tmp_path, monkeypatch
             },
         )
         assert bad.is_error
+    finally:
+        toolkit.close()
+
+
+def test_stateless_move_pose_non_native_uses_workspace_bounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from scipy.spatial.transform import Rotation
+
+    from robots.franka.stateless import StatelessFrankaToolkit
+    from rpent.dashboard.events import NullDashboardEventSink
+
+    env = FakeEnv()
+    env.move_pose = lambda *args, **kwargs: pytest.fail("Unsupported RPC")
+    monkeypatch.setattr("robots.franka.toolkit.fingerprint", lambda: {})
+    monkeypatch.setattr(
+        env,
+        "get_robot_state",
+        lambda: {
+            "raw_base_state": {
+                "tcp_pose": [0.5, 0.0, 0.2, 0.0, 0.0, 0.0, 1.0],
+                "gripper_open": True,
+            }
+        },
+    )
+    toolkit = StatelessFrankaToolkit(
+        runtime_kwargs={
+            "env": env,
+            "task_description": "align within yaw bounds",
+            "stateless_grounder": None,
+        },
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path,
+    )
+    try:
+        # Restrict yaw to [-2.5, 0.5] and pass yaw=1.2 rad (~69 deg < 100 deg threshold)
+        # so Rule 2 does not fire and only Rule 1 (is_within_workspace) triggers the flip
+        # to 1.2 - pi (~-1.94 rad), which is inside [-2.5, 0.5].
+        toolkit._workspace = {
+            "ee_pose_limit_min": [-1.0, -1.0, -1.0, -3.14, -3.14, -2.5],
+            "ee_pose_limit_max": [1.0, 1.0, 1.0, 3.14, 3.14, 0.5],
+        }
+        monkeypatch.setattr("rpent.utils.logging._output_dir", tmp_path)
+        res = toolkit.execute_tool(
+            "move_pose",
+            {
+                "position_xyz": [0.52, 0.0, 0.2],
+                "quaternion_xyzw": Rotation.from_euler("z", 1.2).as_quat().tolist(),
+            },
+        )
+        assert not res.is_error
+        assert res.data["result"]["symmetry_flipped"] is True
+        assert -2.5 <= float(env.rotations[0][2]) <= 0.5
+
+        from robots.franka.native.symmetry import rotation_within_workspace
+
+        np_workspace = {
+            "ee_pose_limit_min": np.array([-1.0, -1.0, -1.0, -3.14, -3.14, -2.5]),
+            "ee_pose_limit_max": np.array([1.0, 1.0, 1.0, 3.14, 3.14, 0.5]),
+        }
+        assert not rotation_within_workspace(
+            Rotation.from_euler("z", 1.2), np_workspace
+        )
+        assert rotation_within_workspace(Rotation.from_euler("z", -1.94), np_workspace)
     finally:
         toolkit.close()

@@ -113,3 +113,43 @@ def test_live_channel(disconnect):
                 assert running.result(timeout=5) == 0
             assert stop.is_set()
             arm.shutdown.assert_called_once()
+
+
+def test_worker_client_close_ignores_enotconn_and_call_handles_future_timeout():
+    import errno
+    from concurrent.futures import TimeoutError as FutureTimeoutError
+    from unittest.mock import MagicMock, patch
+
+    class StubSock:
+        def __init__(self):
+            self.closed = False
+
+        def shutdown(self, how):
+            raise OSError(errno.ENOTCONN, "not connected")
+
+        def close(self):
+            self.closed = True
+
+        def sendall(self, data):
+            pass
+
+    client = WorkerClient.__new__(WorkerClient)
+    from rpent.utils.rpc.rpc_client import RpcClient
+
+    RpcClient.__init__(client)
+    client.sock = StubSock()
+    client.lock = threading.Lock()
+    client.pending = {}
+    client.seq = 0
+
+    with patch("robots.franka.native.stream.Future") as mock_future_cls:
+        mock_future = MagicMock()
+        mock_future.result.side_effect = FutureTimeoutError()
+        mock_future.done.return_value = False
+        mock_future_cls.return_value = mock_future
+        with pytest.raises(FutureTimeoutError):
+            client.call("healthz", timeout_s=0.01)
+
+    assert client.sock.closed is True
+    assert client.pending == {}
+    mock_future.set_exception.assert_called_once()

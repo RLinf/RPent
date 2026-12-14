@@ -22,6 +22,7 @@ import socket
 import tempfile
 import threading
 from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 
 from rpent.utils.rpc.http_rpc import _from_json, _NumpyEncoder
@@ -46,7 +47,9 @@ class WorkerClient(RpcClient):
                 for line in reader:
                     seq, response = json.loads(line)
                     with self.lock:
-                        self.pending.pop(seq).set_result(response)
+                        future = self.pending.pop(seq, None)
+                    if future is not None and not future.done():
+                        future.set_result(response)
         finally:
             self.close()
 
@@ -58,10 +61,13 @@ class WorkerClient(RpcClient):
             super().close()
             try:
                 self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             finally:
                 self.sock.close()
                 for future in self.pending.values():
-                    future.set_exception(ConnectionError("Franka channel closed"))
+                    if not future.done():
+                        future.set_exception(ConnectionError("Franka channel closed"))
                 self.pending.clear()
 
     def call(self, method, args=(), kwargs=None, *, timeout_s=None):
@@ -78,7 +84,7 @@ class WorkerClient(RpcClient):
                 self.pending[self.seq] = future
                 self.sock.sendall(data.encode() + b"\n")
             response = future.result(timeout=timeout_s or 30)
-        except (OSError, TimeoutError):
+        except (OSError, TimeoutError, FutureTimeoutError):
             self.close()
             raise
         return _from_json(check_response(response, method))

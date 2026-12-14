@@ -671,3 +671,74 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
         assert context.stop_info["execution_certain"] is True
         assert original_result.stats == {"stop_info": original_stop}
     assert original_stop["category"] == "timeout"
+
+
+def test_cli_supports_exploration_preserves_none_solved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class NoneSolvedToolkit:
+        direct_verdict_requested = False
+        memory = None
+
+        def solved(self) -> None:
+            return None
+
+        def close(self) -> None:
+            pass
+
+    spec = RobotSpec(
+        name="robopaint",
+        prompts=PromptBundle(system=lambda variables: "S", user=lambda variables: "U"),
+        add_cli_args=lambda *a, **kw: None,
+        parse_config=lambda args: RunConfig(
+            recipe_tag="task",
+            output_dir=Path(args.output_dir),
+            prompt_vars={},
+            task_desc={},
+            mcp_servers=(),
+        ),
+        init_runtime=lambda *args: ([], {}),
+        finalize_run=None,
+        supports_exploration=True,
+        is_real_robot=False,
+        supports_human_interactive_exploration=False,
+    )
+    monkeypatch.setattr(cli, "get_robot_spec", lambda name: spec)
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("robopaint",))
+    monkeypatch.setattr(cli, "get_toolkit", lambda *a, **kw: NoneSolvedToolkit())
+    monkeypatch.setattr(
+        cli,
+        "build_planner",
+        lambda *a, **kw: SimpleNamespace(
+            solve=lambda **k: SimpleNamespace(
+                messages=[],
+                stats={},
+                stop_info=None,
+                stop_reason="done",
+                error=None,
+                finish_result=None,
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "robopaint",
+            "--planner",
+            "api",
+            "--model",
+            "test",
+            "--memory-profile",
+            "local",
+            "--memory-dir",
+            str(tmp_path / "memory"),
+            "--output-dir",
+            str(tmp_path / "run"),
+        ],
+    )
+    assert cli.main() == 0
+    transcript = json.loads((tmp_path / "run" / "transcript_task.json").read_text())
+    assert transcript["environment_success"] is None

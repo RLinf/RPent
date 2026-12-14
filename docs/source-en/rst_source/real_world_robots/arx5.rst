@@ -57,11 +57,11 @@ Enter the measured calibration in ``station.yaml``. Use meters for translations 
 * **Arms.** Set each ``endpoint`` to its local service address. For each ``table_from_base``, enter the rigid 4×4 transform from that arm's base into table coordinates. For a joint reset, set each arm’s ``home_joints_rad`` to its six measured joint angles in radians. Leave it blank for a tabletop reset.
 * **Cameras.** Match each quoted ``serial`` to its physical camera. Choose a ``size`` supported by both color and depth. The template uses 1280×720 for the head and 640×480 for each wrist.
 * **Gripper.** Measure ``j6_to_tcp_m`` from J6 to the gripper center in J6 coordinates (the template uses 0.12 m along local +X).
-* **Grounding.** Set the top-level ``molmo_endpoint`` to the address the planner uses to reach Molmo. For the SSH tunnel below, keep this setting in ``station.yaml``.
+* **Grounding.** Set the top-level ``molmo_endpoint`` to the address the planner uses to reach Molmo (for example ``http://<inference-server>:28320``, or ``http://127.0.0.1:33683`` when using the optional SSH tunnel below).
 
 .. code-block:: yaml
 
-   molmo_endpoint: http://127.0.0.1:33683
+   molmo_endpoint: http://<inference-server>:28320
 
 .. _arx5-camera-calibration:
 
@@ -169,7 +169,7 @@ For one arm, replace ``both`` with ``left`` or ``right``. To return to the recor
 Deployment Setup
 ----------------
 
-This example uses `RLark <https://rlark.readthedocs.io/en/latest/quickstart/>`_ to connect the two hosts. The **Local host** runs the RPent Lento planner, both arm services and camera capture. The **Cloud node** serves Qwen for planning and Molmo for grounding.
+This guide connects the **robot host** (running the RPent planner, both arm services and camera capture) to an **inference server** (serving Qwen for planning and Molmo for grounding).
 
 Leave both arm services running. Open an interactive planner terminal (use ``ssh -t`` for remote login). Activate the environment here and use this shell for service checks, grounding and the pick.
 
@@ -190,12 +190,12 @@ Leave both arm services running. Open an interactive planner terminal (use ``ssh
         -L 127.0.0.1:55283:127.0.0.1:55283 \
         -L 127.0.0.1:59295:127.0.0.1:59295 "$ROBOT_HOST"
 
-   Keep the tunnel running in this terminal. In a second terminal on the planner host, return to ``~/RPent`` and activate ``.venv-arx5`` before continuing. In this setup, run the cloud SSH tunnel and all planner commands below on that separate host.
+   Keep the tunnel running in this terminal. In a second terminal on the planner host, return to ``~/RPent`` and activate ``.venv-arx5`` before continuing. In this setup, run all planner commands (and any optional inference SSH tunnel) below on that separate host.
 
 Start Qwen and Molmo on the GPU Server
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-If your deployment already serves Qwen and Molmo, skip to the SSH tunnel. Otherwise, install `RUAInfer <https://github.com/RLinf/RUAInfer>`_ on the Cloud node and follow its `quick start guide <https://github.com/RLinf/RUAInfer/blob/main/docs/source-en/rst_source/get_started/quickstart.rst>`_.
+If your deployment already serves Qwen and Molmo, skip to checking the inference services. Otherwise, install `RUAInfer <https://github.com/RLinf/RUAInfer>`_ on the inference server and follow its `quick start guide <https://github.com/RLinf/RUAInfer/blob/main/docs/source-en/rst_source/get_started/quickstart.rst>`_.
 
 The demo used a Qwen checkpoint fine-tuned by the Lento team. Obtain the checkpoint or a hosted endpoint from the model provider. RPent and the RUAInfer preset do not include these weights. You can use another Qwen vision model with tool calling, but its actions may differ.
 
@@ -205,62 +205,24 @@ For eight A800 GPUs, set ``endpoints.qwen27b.model`` to your Qwen checkpoint and
 
    ruainfer serve --config configs/lento/a800_8gpu.yaml
 
-Forward the Cloud Ports over SSH
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. dropdown:: Optional: Forward Inference Ports over SSH
 
-Open another terminal on the planner host. By default, use the **Local host** outside the RLark Local container. If you chose a separate planner host, open the tunnel there. Register your public key on the Cloud node and make sure SSH can use the matching private key locally.
+   Direct HTTP services need no SSH tunnel. Only forward ports if your inference server is not directly reachable over HTTP (for example, behind a firewall or an `RLark <https://rlark.readthedocs.io/en/latest/quickstart/>`_ jump host). Register your SSH public key on the inference server, then run on the planner host (or on the robot host outside any RLark Local container):
 
-On the RLark job details page, copy the SSH login command for the Cloud node running RUAInfer. The following example uses fictional hostnames.
+   .. code-block:: bash
 
-.. code-block:: text
+      ssh -N -o ExitOnForwardFailure=yes \
+        -p "<ssh-port>" \
+        -L 127.0.0.1:26793:127.0.0.1:26793 \
+        -L 127.0.0.1:33683:127.0.0.1:28320 \
+        "<user>@<inference-server>"
 
-   ssh -J jump.example.org:8306 -p 2222 root@jo-example-cloud-0
-
-Replace the placeholders in the tunnel command below with values from your login command. Remove the angle brackets and check the values again for each new job.
-
-* ``<jump-host>`` is the jump host name or IP before the colon in the ``-J`` argument, here ``jump.example.org``. Keep the ``username@`` prefix if the jump host includes one.
-* ``<jump-port>`` is the SSH port after the colon in the ``-J`` argument, here ``8306``.
-* ``<cloud-port>`` is the Cloud node’s SSH port after ``-p``, here ``2222``.
-* ``<user>`` is the Cloud login name before ``@`` in the destination, here ``root``.
-* ``<cloud-host>`` is the entire Cloud hostname after ``@`` in the destination, here ``jo-example-cloud-0``. Keep the node suffix, such as ``-cloud-0``.
-
-If the login command has no ``-J`` option, remove the entire ``-J`` line below.
-
-.. code-block:: bash
-
-   ssh -N -o ExitOnForwardFailure=yes \
-     -J "<jump-host>:<jump-port>" \
-     -p "<cloud-port>" \
-     -L 127.0.0.1:26793:127.0.0.1:26793 \
-     -L 127.0.0.1:33683:127.0.0.1:28320 \
-     "<user>@<cloud-host>"
-
-* ``-N`` keeps the tunnel open without starting a remote shell. A successful connection can stay silent.
-* ``-o ExitOnForwardFailure=yes`` makes SSH exit if it cannot set up a forward, for example if a local port is busy. Check model availability separately below.
-* Each ``-L`` takes ``local_address:local_port:remote_address:remote_port``. The first ``127.0.0.1`` refers to the Local host and the second to the Cloud node.
-
-Leave the tunnel running. Return to the planner terminal and use the local ports below.
-
-.. list-table::
-   :header-rows: 1
-
-   * - Service
-     - Cloud port
-     - Local port
-     - Planner setting
-   * - Qwen
-     - ``26793``
-     - ``26793``
-     - ``QWEN_URL=http://127.0.0.1:26793/v1``
-   * - Molmo
-     - ``28320``
-     - ``33683``
-     - ``MOLMO_URL=http://127.0.0.1:33683``
+   If connecting through a jump host, add ``-J "<jump-host>:<jump-port>"`` (taking ``<jump-host>``, ``<jump-port>``, ``<ssh-port>``, ``<user>``, and ``<inference-server>`` from your login command). Leave the tunnel running and use ``http://127.0.0.1:26793/v1`` for ``QWEN_URL`` and ``http://127.0.0.1:33683`` for both ``MOLMO_URL`` and ``molmo_endpoint`` in ``station.yaml``.
 
 Check Both Inference Services
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``rpent check-inference`` checks ``MOLMO_URL``, while grounding reads ``molmo_endpoint`` from ``station.yaml``. Set both to ``http://127.0.0.1:33683``. If you change the local port, update both settings.
+``rpent check-inference`` checks ``MOLMO_URL``, while grounding reads ``molmo_endpoint`` from ``station.yaml``. Keep both set to the same Molmo address (using ``http://127.0.0.1:33683`` when tunneling over SSH).
 
 Qwen must support tool calls through the OpenAI-compatible Chat Completions API. Molmo must support ``grounder.ground`` in surface mode. RPent uses ``--planner-url`` and ``--planner-model`` to select the remote Qwen service and adds the ``openai-chat:`` protocol prefix automatically. No OpenAI account is required.
 
@@ -270,8 +232,8 @@ Clear any existing OpenAI key in this shell and list the remote model IDs. Use `
 
    unset OPENAI_API_KEY
    export RUAINFER_API_KEY=EMPTY
-   export QWEN_URL=http://127.0.0.1:26793/v1
-   export MOLMO_URL=http://127.0.0.1:33683
+   export QWEN_URL=http://<inference-server>:26793/v1
+   export MOLMO_URL=http://<inference-server>:28320
    curl -fsS -H "Authorization: Bearer $RUAINFER_API_KEY" "$QWEN_URL/models" \
      | python -m json.tool
 

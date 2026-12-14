@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import Any
 
+import numpy as np
 from scipy.spatial.transform import Rotation
 
 FRANKA_WRIST_JOINT_INDEX = 6
@@ -32,6 +34,20 @@ _FLIP_LOCAL_Z_PI = Rotation.from_euler("z", math.pi)
 def _wrist_margin(q_rad: float, limits_rad: tuple[float, float]) -> float:
     low, high = float(limits_rad[0]), float(limits_rad[1])
     return min(q_rad - low, high - q_rad)
+
+
+def rotation_within_workspace(rotation: Rotation, workspace: Mapping[str, Any]) -> bool:
+    """Return True if ``rotation`` lies within ``workspace`` ee_pose_limit bounds."""
+    low = workspace.get("ee_pose_limit_min")
+    high = workspace.get("ee_pose_limit_max")
+    if low is None or high is None or len(low) < 6 or len(high) < 6:
+        return True
+    low_rpy = np.asarray(low[3:6], dtype=float)
+    high_rpy = np.asarray(high[3:6], dtype=float)
+    mid_rpy = 0.5 * (low_rpy + high_rpy)
+    angles = rotation.as_euler("xyz")
+    angles = mid_rpy + (angles - mid_rpy + np.pi) % (2 * np.pi) - np.pi
+    return bool(np.all((angles >= low_rpy) & (angles <= high_rpy)))
 
 
 def canonicalize_parallel_jaw_goal(

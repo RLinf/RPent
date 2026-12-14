@@ -230,7 +230,14 @@ class Arx5Toolkit(Toolkit):
         if quaternion_xyzw is not None and not np.isclose(
             np.linalg.norm(quaternion_xyzw), 1.0, rtol=0, atol=1e-6
         ):
-            return ToolResult(data={"error": "quaternion_xyzw must be unit length"})
+            return ToolResult(
+                data={
+                    "error": "quaternion_xyzw must be unit length",
+                    "status": "invalid_quaternion",
+                    "command_sent": False,
+                    "ok": False,
+                }
+            )
         before = self._before(arm)
         if isinstance(before, ToolResult):
             return before
@@ -280,7 +287,12 @@ class Arx5Toolkit(Toolkit):
             limits = before.get("motion_limits", {})
             if 1e-9 < distance < limits.get("min_step_m", 0.002) - 1e-9:
                 return ToolResult(
-                    data={"error": "Translation is outside the controller limits"}
+                    data={
+                        "error": "Translation is outside the controller limits",
+                        "status": "below_minimum_translation",
+                        "command_sent": False,
+                        "ok": False,
+                    }
                 )
             orientation = (
                 Rotation.from_rotvec(base_rotation @ rotation_vector_world)

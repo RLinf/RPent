@@ -663,3 +663,47 @@ def test_pre_cancelled_command_leaves_next_token_usable(station, monkeypatch):
         receipt = client.command("move_delta", before, dxyz=[0, 0, 0.03])
     assert receipt["status"] == "operator_cancelled" and not receipt["command_sent"]
     assert client.command("move_delta", before, dxyz=[0, 0, 0.03])["ok"]
+
+
+def test_toolkit_pre_dispatch_rejections_include_structured_status(
+    station, tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    config, arms, clients = station
+    snapshots = SnapshotClient(config, clients["right"])
+    toolkit = Arx5Toolkit(
+        clients=clients,
+        snapshots=snapshots,
+        molmo=Molmo(),
+        config=config,
+        task_language="Check pre-dispatch rejections.",
+        output_dir=tmp_path,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    policy = CodePolicyTools(toolkit, output_dir=tmp_path, exclude_tools=("observe",))
+    try:
+        policy.execute_host_tool("observe", {})
+        bad_quat = policy.execute_host_tool(
+            "move_pose",
+            {"arm": "left", "xyz": [0.15, 0.0, 0.20], "quaternion_xyzw": [0, 0, 0, 0]},
+        )
+        assert bad_quat.is_error and not bad_quat.execution_uncertain
+        assert bad_quat.data["status"] == "invalid_quaternion"
+        assert bad_quat.data["command_sent"] is False
+        assert bad_quat.data["execution"]["ok"] is False
+
+        small_delta = policy.execute_host_tool(
+            "move_delta",
+            {
+                "arm": "left",
+                "dxyz": [0.001, 0.0, 0.0],
+                "rotation_vector_world": [0.0, 0.0, 0.05],
+            },
+        )
+        assert small_delta.is_error and not small_delta.execution_uncertain
+        assert small_delta.data["status"] == "below_minimum_translation"
+        assert small_delta.data["command_sent"] is False
+        assert small_delta.data["execution"]["ok"] is False
+        assert not arms["left"].commands
+    finally:
+        toolkit.close()

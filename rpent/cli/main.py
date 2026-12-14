@@ -1018,8 +1018,11 @@ def main() -> int:
                 if getattr(robot_spec, "supports_exploration", False) and callable(
                     solved_fn
                 ):
-                    solved = bool(solved_fn())
-                    environment_success = solved
+                    raw_solved = solved_fn()
+                    environment_success = (
+                        None if raw_solved is None else bool(raw_solved)
+                    )
+                    solved = bool(environment_success)
                     write_recipe = getattr(toolkit, "write_recipe", None)
                     if (
                         args.policy_mode == "tools"

@@ -63,7 +63,7 @@ Prepare the :doc:`corn example <../real_world_demos/single_franka>` and complete
 .. code-block:: bash
 
    python -m robots.franka.native.cloud --worker gpu-host --async-observer \
-     --franka-task "在桌面找到玉米，全程保持夹爪初始朝向。夹稳后竖直抬离桌面，放进红色盘子。放稳后松开夹爪，向上退开，结束任务。"
+     --franka-task "Find the corn on the table and keep the initial gripper orientation throughout. Grasp it firmly, lift vertically off the table, and place it into the red plate. After placing it stably, open the gripper, retreat upward, and finish the task."
 
 Override the GPU checkout, configuration and inference address with ``--worker-root``, ``--worker-config`` and ``--ruainfer-url``. Use an absolute checkout path or one relative to the SSH home directory.
 

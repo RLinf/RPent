@@ -641,3 +641,15 @@ def test_stateless_solve_motion_interruption_and_grading(
     )
     assert rec["valid"] is valid and cnt.exists() is valid
     assert rec["environment_success"] is (True if valid else None)
+
+
+def test_move_delta_rejects_all_zero_rotation_vector(tmp_path: Path) -> None:
+    tk, _ = _mk(tmp_path, "r_zero", _Stub())
+    with closing(tk):
+        res = tk.execute_tool(
+            "move_delta",
+            {"dxyz": [0.0, 0.0, 0.0], "rotation_vector_world": [0.0, 0.0, 0.0]},
+        )
+        assert res.data["result"]["status"] == "argument_error"
+        assert res.data["result"]["motion_attempted"] is False
+        assert "nonzero" in res.data["result"]["error"]
