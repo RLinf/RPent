@@ -36,7 +36,13 @@
 
 RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均较独立冻结 VLA/WAM 模型取得显著提升。完整模型排名、RoboDojo 仿真成绩（46 个任务变体 **74.4%**）、评测协议及耗时/Token 开销请访问 **[交互式排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)**。
 
-[![RPent Performance Evaluation](docs/_static/leaderboard/readme-leaderboard.svg)](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)
+<a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/_static/leaderboard/readme-leaderboard-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/_static/leaderboard/readme-leaderboard-light.svg">
+    <img alt="RPent Performance Evaluation" src="docs/_static/leaderboard/readme-leaderboard-light.svg">
+  </picture>
+</a>
 
 ## 最新动态
 

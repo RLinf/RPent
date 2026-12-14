@@ -36,7 +36,13 @@
 
 RPent substantially lifts task success over standalone frozen VLA/WAM policies across tabletop, household, bimanual, and real-world benchmarks. Explore the **[Interactive Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html)** for full model rankings, RoboDojo results (**74.4%** across 46 task variants), evaluation protocols, and time/token costs.
 
-[![RPent Performance Evaluation](docs/_static/leaderboard/readme-leaderboard.svg)](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html)
+<a href="https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/_static/leaderboard/readme-leaderboard-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/_static/leaderboard/readme-leaderboard-light.svg">
+    <img alt="RPent Performance Evaluation" src="docs/_static/leaderboard/readme-leaderboard-light.svg">
+  </picture>
+</a>
 
 ## What's NEW!
 
