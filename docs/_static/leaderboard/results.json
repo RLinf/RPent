@@ -563,8 +563,8 @@
           "id": "robotwin-qwen4-timeout",
           "configuration_ids": ["qwen4-35b-a3b-fp8-api-low"],
           "text": {
-            "en": "Qwen4-35B-A3B-FP8 ran locally on four RTX 4090 GPUs with lower token throughput, so this run raised the per-episode planner timeout from 4,800 s (reproduce/robotwin) to 14,400 s while keeping the 100-turn and 10,000-step limits. Across the 250 episodes, 40 exceeded 4,800 s (including 2 successes); within 4,800 s, 154/250 (61.60%) succeeded.",
-            "zh": "Qwen4-35B-A3B-FP8 本地部署在 4 张 RTX 4090 上，输出吞吐（TPS）较低，因此本次评测将单回合规划器超时上限从 reproduce/robotwin 的 4,800 秒放宽至 14,400 秒，同时保持 100 轮规划和 10,000 步环境上限不变。全部 250 个回合中有 40 个超过 4,800 秒（含 2 个成功回合）；按 4,800 秒截断计算为 154/250（61.60%）。"
+            "en": "Qwen4-35B-A3B-FP8 ran locally on four RTX 4090 GPUs with lower token throughput than hosted APIs, so this run raised the per-episode planner timeout from 4,800 s (reproduce/robotwin) to 14,400 s while keeping the 100-turn and 10,000-step limits. Across the 250 episodes, 40 exceeded 4,800 s (including 2 successes); within 4,800 s, 154/250 (61.60%) succeeded.",
+            "zh": "Qwen4-35B-A3B-FP8 本地部署在 4 张 RTX 4090 上，token 生成速度低于托管 API。因此，本次评测将单回合规划器超时上限从 reproduce/robotwin 的 4,800 秒放宽至 14,400 秒，同时保持 100 轮规划和 10,000 步环境上限不变。全部 250 个回合中有 40 个超过 4,800 秒（含 2 个成功回合）；按 4,800 秒截断，成功率为 154/250（61.60%）。"
           }
         }
       ]
