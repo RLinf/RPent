@@ -289,14 +289,14 @@
     {
       "id": "rpent-pyrua-mode",
       "kind": "rpent",
-      "display_name": "RPent PyRUA Mode",
+      "display_name": "RPent / DeepSeek V4.1 Flash",
       "backend": "API",
       "model": "DeepSeek V4.1 Flash",
       "reasoning": true,
       "effort": "high",
       "description": {
-        "en": "DeepSeek V4.1 Flash · API · high · reasoning",
-        "zh": "DeepSeek V4.1 Flash · API · high · reasoning"
+        "en": "API · code policy · high · reasoning",
+        "zh": "API · 代码策略 · high · reasoning"
       }
     }
   ],
@@ -436,8 +436,8 @@
           "id": "libero-pro-pyrua",
           "configuration_ids": ["rpent-pyrua-mode"],
           "text": {
-            "en": "PyRUA uses Pi0.5 for actions and runs without task memory. Success rates include all 800 episodes. Mean time and tokens use 795 complete records (668 successes and 127 failures), excluding 5 timeouts. Time excludes service startup and includes cleanup.",
-            "zh": "PyRUA 使用 Pi0.5 执行动作，运行时不加载任务记忆。成功率按全部 800 回合计算。平均耗时和 Token 用量按 795 条完整记录计算，其中 668 条成功、127 条失败。5 次超时不计入平均值。耗时从服务就绪后计起，包含清理时间。"
+            "en": "Code policy mode (--policy-mode code) uses Pi0.5 for actions and runs without task memory. Success rates include all 800 episodes. Mean time and tokens use 795 complete records (668 successes and 127 failures), excluding 5 timeouts. Time excludes service startup and includes cleanup.",
+            "zh": "代码策略模式（--policy-mode code）使用 Pi0.5 执行动作，运行时不加载任务记忆。成功率按全部 800 回合计算。平均耗时和 Token 用量按 795 条完整记录计算，其中 668 条成功、127 条失败。5 次超时不计入平均值。耗时从服务就绪后计起，包含清理时间。"
           }
         }
       ]
