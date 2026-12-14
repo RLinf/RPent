@@ -16,10 +16,11 @@
 
 import json
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any
 
 from components.tools.flywheel.vlm import (
+    ConvertedSample,
     EpisodeSamples,
     TurnConversionError,
     VLMImage,
@@ -74,9 +75,9 @@ def _compact_history(
     history: list[VLMMessage],
     tools: Sequence[VLMToolDefinition],
     *,
-    target_tokens: int,
-) -> tuple[list[VLMMessage], bool, bool]:
-    """Compact reconstructed history to fit target_tokens without an LLM.
+    context_window: int,
+) -> tuple[list[VLMMessage], bool, bool, int]:
+    """Compact history toward the token target while preserving the latest turn.
 
     Clears tool results older than the latest ``_KEEP_TOOL_RESULT_PAIRS`` turns
     first, then clears older remaining tool results down to the latest turn if
@@ -84,10 +85,12 @@ def _compact_history(
     keeping ``[system, user]`` and the latest turn intact.
 
     Returns:
-        ``(compacted_history, compacted_any, dropped_turns)``.
+        History, whether it changed, whether it lost turns, and estimated input tokens.
     """
-    if len(history) <= 2 or _estimate_tokens(history, tools) <= target_tokens:
-        return history, False, False
+    target_tokens = max(1, int(context_window * _COMPACTION_TARGET_FRACTION))
+    tokens = _estimate_tokens(history, tools)
+    if len(history) <= 2 or tokens <= target_tokens:
+        return history, False, False, tokens
 
     prefix = history[:2]
     groups: list[list[VLMMessage]] = []
@@ -109,8 +112,9 @@ def _compact_history(
             groups[idx] = cleared
             compacted_any = True
     compacted = _flatten()
-    if _estimate_tokens(compacted, tools) <= target_tokens:
-        return compacted, compacted_any, dropped_turns
+    tokens = _estimate_tokens(compacted, tools)
+    if tokens <= target_tokens:
+        return compacted, compacted_any, dropped_turns, tokens
 
     for idx in range(clear_until, max(0, len(groups) - 1)):
         cleared = _clear_group_tool_results(groups[idx])
@@ -118,24 +122,35 @@ def _compact_history(
             groups[idx] = cleared
             compacted_any = True
         compacted = _flatten()
-        if _estimate_tokens(compacted, tools) <= target_tokens:
-            return compacted, compacted_any, dropped_turns
+        tokens = _estimate_tokens(compacted, tools)
+        if tokens <= target_tokens:
+            return compacted, compacted_any, dropped_turns, tokens
 
-    while len(groups) > 1 and _estimate_tokens(compacted, tools) > target_tokens:
+    while len(groups) > 1 and tokens > target_tokens:
         groups.pop(0)
         compacted_any = True
         dropped_turns = True
         compacted = _flatten()
-    return compacted, compacted_any, dropped_turns
+        tokens = _estimate_tokens(compacted, tools)
+    return compacted, compacted_any, dropped_turns, tokens
 
 
-def is_codex_code_episode(task: dict[str, Any], planners: list[dict[str, Any]]) -> bool:
-    """Return whether an episode is a Codex run recorded in code-policy mode."""
-    if not planners or any(planner.get("backend") != "codex" for planner in planners):
+def is_codex_code_episode(
+    task: dict[str, Any], planners: Iterable[dict[str, Any]]
+) -> bool:
+    """Check for a nonempty, exclusively Codex trajectory in code-policy mode."""
+    try:
+        policy_mode = task["config"]["data"]["arguments"]["policy_mode"]
+    except (KeyError, TypeError):
         return False
-    config = (task.get("config") or {}).get("data") or {}
-    arguments = config.get("arguments") or {}
-    return arguments.get("policy_mode") == "code"
+    if policy_mode != "code":
+        return False
+    found = False
+    for planner in planners:
+        if planner.get("backend") != "codex":
+            return False
+        found = True
+    return found
 
 
 def _task_setup(
@@ -273,14 +288,14 @@ def _turn_model(
     )
 
 
-def codex_code_episode_to_samples(
+def iter_codex_code_turns(
     task: dict[str, Any],
-    planners: list[dict[str, Any]],
+    planners: Iterable[dict[str, Any]],
     *,
-    unlinked_tool_calls: Sequence[dict[str, Any]] = (),
+    unlinked_tool_calls: Iterable[dict[str, Any]] = (),
     context_window: int | None = None,
-) -> EpisodeSamples:
-    """Reconstruct clean multi-turn VLM samples for one Codex code-policy episode.
+) -> Iterator[ConvertedSample | dict[str, Any]]:
+    """Yield a sample or exclusion for each turn in a Codex code-policy episode.
 
     Only ``policy_mode == "code"`` is supported because Codex's JS ``exec``
     harness can compose or branch across multiple robot tools in ``tools`` mode
@@ -298,62 +313,36 @@ def codex_code_episode_to_samples(
         or context_window < 1
     ):
         raise ValueError("context_window must be a positive integer")
-    target_tokens = (
-        max(1, int(context_window * _COMPACTION_TARGET_FRACTION))
-        if context_window is not None
-        else None
-    )
     episode_id = task["task_id"]
-    try:
-        system_prompt, instruction, tools, fallback_model = _task_setup(task)
-    except (ValueError, KeyError, TypeError) as exc:
-        return EpisodeSamples(
-            samples=[],
-            excluded=[
-                {
-                    "episode_id": episode_id,
-                    "turn_id": planner["planner_id"],
-                    "reason": "invalid_turn",
-                    "detail": str(exc),
-                }
-                for planner in planners
-            ],
-        )
-
-    declared_tools = {tool["name"] for tool in tools}
-    unlinked_top_level = [
-        call
+    unlinked_count = sum(
+        1
         for call in unlinked_tool_calls
         if isinstance(call, dict)
         and not (call.get("source_ids") or {}).get("rpent.parent_tool_call_id")
         and call.get("name") != "wait"
-    ]
-    if unlinked_top_level:
-        detail = (
-            f"Episode has {len(unlinked_top_level)} unlinked tool call(s) "
-            "that break conversation history"
-        )
-        return EpisodeSamples(
-            samples=[],
-            excluded=[
-                {
-                    "episode_id": episode_id,
-                    "turn_id": planner["planner_id"],
-                    "reason": "invalid_turn",
-                    "detail": detail,
-                }
-                for planner in planners
-            ],
-        )
+    )
+    try:
+        system_prompt, instruction, tools, fallback_model = _task_setup(task)
+        if unlinked_count:
+            raise ValueError(
+                f"Episode has {unlinked_count} unlinked tool call(s) "
+                "that break conversation history"
+            )
+    except (ValueError, KeyError, TypeError) as exc:
+        for planner in planners:
+            yield {
+                "episode_id": episode_id,
+                "turn_id": planner["planner_id"],
+                "reason": "invalid_turn",
+                "detail": str(exc),
+            }
+        return
 
+    declared_tools = {tool["name"] for tool in tools}
     history: list[VLMMessage] = [
         VLMMessage("system", content=[{"type": "text", "text": system_prompt}]),
         VLMMessage("user", content=[{"type": "text", "text": instruction}]),
     ]
-    samples: list[VLMSample] = []
-    excluded: list[dict[str, Any]] = []
-    compacted_turn_ids: set[str] = set()
-    dropped_turn_ids: set[str] = set()
     history_compacted = False
     history_dropped_turns = False
     history_broken: str | None = None
@@ -362,9 +351,7 @@ def codex_code_episode_to_samples(
     for planner in planners:
         source = {"episode_id": episode_id, "turn_id": planner["planner_id"]}
         if history_broken is not None:
-            excluded.append(
-                {**source, "reason": "invalid_turn", "detail": history_broken}
-            )
+            yield {**source, "reason": "invalid_turn", "detail": history_broken}
             continue
 
         source_ids = planner.get("source_ids")
@@ -381,9 +368,7 @@ def codex_code_episode_to_samples(
                     f"Follow-up Codex turn {codex_turn_id!r} cannot be "
                     "reconstructed from task.json alone"
                 )
-                excluded.append(
-                    {**source, "reason": "invalid_turn", "detail": history_broken}
-                )
+                yield {**source, "reason": "invalid_turn", "detail": history_broken}
                 continue
 
         raw_calls = [
@@ -402,60 +387,46 @@ def codex_code_episode_to_samples(
                 f"Turn {planner['planner_id']} called non-RPent tool(s) ({names}) "
                 "that cannot be replayed in clean RPent history"
             )
-            excluded.append(
-                {**source, "reason": "invalid_turn", "detail": history_broken}
-            )
+            yield {**source, "reason": "invalid_turn", "detail": history_broken}
             continue
         status = planner.get("status")
         response_complete = (
             isinstance(planner.get("response"), dict)
             and planner["response"].get("completeness") == "complete"
         )
-        if not rpent_calls:
-            if status != "completed" or not response_complete:
-                excluded.append(
-                    {
-                        **source,
-                        "reason": "incomplete_response",
-                        "detail": (
-                            f"Codex planner turn ended with status {status!r}"
-                            if status != "completed"
-                            else "Codex planner turn has a missing or partial response payload"
-                        ),
-                    }
-                )
-                if status == "completed":
-                    history_broken = (
-                        f"Missing or partial response payload on {planner['planner_id']} "
-                        "broke conversation history"
-                    )
-            else:
-                excluded.append(
-                    {
-                        **source,
-                        "reason": "internal_turn",
-                        "detail": "Turn issued no declared RPent tool call",
-                    }
-                )
-            continue
-
         # RPent interrupts the active Codex turn immediately after an accepted
         # finish verdict, so the final python(robo.finish) turn may be cancelled
         # even though its tool call completed cleanly.
         accepted_finish_cancel = status == "cancelled" and any(
             _is_accepted_finish_call(call) for call in rpent_calls
         )
-        if status != "completed" and not accepted_finish_cancel:
-            excluded.append(
-                {
-                    **source,
-                    "reason": "incomplete_response",
-                    "detail": f"Codex planner turn ended with status {status!r}",
-                }
-            )
-            history_broken = (
-                f"Incomplete turn {planner['planner_id']} broke conversation history"
-            )
+        if (
+            status != "completed" or not response_complete
+        ) and not accepted_finish_cancel:
+            yield {
+                **source,
+                "reason": "incomplete_response",
+                "detail": (
+                    f"Codex planner turn ended with status {status!r}"
+                    if status != "completed"
+                    else "Codex planner turn has a missing or partial response payload"
+                ),
+            }
+            # Failed requests without tool calls can be retried without a gap.
+            if status == "completed":
+                history_broken = (
+                    f"Missing or partial response payload on {planner['planner_id']} "
+                    "broke conversation history"
+                )
+            elif rpent_calls:
+                history_broken = f"Incomplete turn {planner['planner_id']} broke conversation history"
+            continue
+        if not rpent_calls:
+            yield {
+                **source,
+                "reason": "internal_turn",
+                "detail": "Turn issued no declared RPent tool call",
+            }
             continue
 
         cell_counts = Counter(
@@ -471,9 +442,7 @@ def codex_code_episode_to_samples(
                 f"Turn {planner['planner_id']} issued multiple RPent calls inside one "
                 "Codex code cell and cannot be replayed without causal leakage"
             )
-            excluded.append(
-                {**source, "reason": "invalid_turn", "detail": history_broken}
-            )
+            yield {**source, "reason": "invalid_turn", "detail": history_broken}
             continue
 
         try:
@@ -484,34 +453,29 @@ def codex_code_episode_to_samples(
                 tool_calls=tool_calls,
             )
         except (ValueError, KeyError, TypeError) as exc:
-            excluded.append(
-                {
-                    **source,
-                    "reason": exc.reason
-                    if isinstance(exc, TurnConversionError)
-                    else "invalid_turn",
-                    "detail": str(exc),
-                }
-            )
+            yield {
+                **source,
+                "reason": exc.reason
+                if isinstance(exc, TurnConversionError)
+                else "invalid_turn",
+                "detail": str(exc),
+            }
             history_broken = (
                 f"Invalid turn {planner['planner_id']} broke conversation history"
             )
             continue
 
-        if target_tokens is not None:
-            history, compacted_now, dropped_now = _compact_history(
-                history, tools, target_tokens=target_tokens
+        over_window = False
+        if context_window is not None:
+            history, compacted_now, dropped_now, tokens = _compact_history(
+                history, tools, context_window=context_window
             )
             history_compacted |= compacted_now
             history_dropped_turns |= dropped_now
+            over_window = tokens > context_window
 
-        if history_compacted:
-            compacted_turn_ids.add(planner["planner_id"])
-        if history_dropped_turns:
-            dropped_turn_ids.add(planner["planner_id"])
-
-        samples.append(
-            VLMSample(
+        yield ConvertedSample(
+            sample=VLMSample(
                 episode_id=episode_id,
                 turn_id=planner["planner_id"],
                 messages=list(history),
@@ -521,7 +485,10 @@ def codex_code_episode_to_samples(
                     "backend": "codex",
                     "model": _turn_model(planner, fallback_model),
                 },
-            )
+            ),
+            compacted=history_compacted,
+            dropped_turns=history_dropped_turns,
+            over_window=over_window,
         )
 
         try:
@@ -532,9 +499,40 @@ def codex_code_episode_to_samples(
             history.append(target)
             history.extend(feedback_messages)
 
+
+def codex_code_episode_to_samples(
+    task: dict[str, Any],
+    planners: Iterable[dict[str, Any]],
+    *,
+    unlinked_tool_calls: Iterable[dict[str, Any]] = (),
+    context_window: int | None = None,
+) -> EpisodeSamples:
+    """Collect one episode in memory for callers that need all samples together."""
+    samples = []
+    excluded = []
+    compacted_turn_ids = set()
+    dropped_turn_ids = set()
+    over_window_turn_ids = set()
+    for turn in iter_codex_code_turns(
+        task,
+        planners,
+        unlinked_tool_calls=unlinked_tool_calls,
+        context_window=context_window,
+    ):
+        if isinstance(turn, dict):
+            excluded.append(turn)
+            continue
+        samples.append(turn.sample)
+        if turn.compacted:
+            compacted_turn_ids.add(turn.sample.turn_id)
+        if turn.dropped_turns:
+            dropped_turn_ids.add(turn.sample.turn_id)
+        if turn.over_window:
+            over_window_turn_ids.add(turn.sample.turn_id)
     return EpisodeSamples(
         samples=samples,
         excluded=excluded,
         compacted_turn_ids=frozenset(compacted_turn_ids),
         dropped_turn_ids=frozenset(dropped_turn_ids),
+        over_window_turn_ids=frozenset(over_window_turn_ids),
     )

@@ -84,6 +84,16 @@ class VLMSample:
 
 
 @dataclass(frozen=True)
+class ConvertedSample:
+    """A sample and its report flags, kept separate from the training data."""
+
+    sample: VLMSample
+    compacted: bool = False
+    dropped_turns: bool = False
+    over_window: bool = False
+
+
+@dataclass(frozen=True)
 class EpisodeSamples:
     """Converted samples, excluded turns, and compaction markers for one episode."""
 
@@ -91,6 +101,7 @@ class EpisodeSamples:
     excluded: list[dict[str, Any]]
     compacted_turn_ids: frozenset[str] = frozenset()
     dropped_turn_ids: frozenset[str] = frozenset()
+    over_window_turn_ids: frozenset[str] = frozenset()
 
 
 def artifact_image(data: Any, media_type: Any) -> VLMImage:

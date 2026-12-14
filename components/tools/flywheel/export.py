@@ -20,6 +20,7 @@ import json
 import mimetypes
 import shutil
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
@@ -44,7 +45,7 @@ from rpent.robots import get_robot_spec
 if TYPE_CHECKING:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-    from components.tools.flywheel.vlm import EpisodeSamples, VLMSample
+    from components.tools.flywheel.vlm import ConvertedSample
 
 
 def export_dataset(
@@ -305,61 +306,59 @@ def _copy_images(
     return []
 
 
-def _convert_episode(
+def _iter_episode_turns(
     root: Path,
     task: dict[str, Any],
-    planners: list[dict[str, Any]],
     *,
+    selected: bool,
     context_window: int | None,
-) -> EpisodeSamples:
-    """Convert one selected episode using its backend exporter."""
-    from components.tools.flywheel.vlm import EpisodeSamples, TurnConversionError
+) -> Iterator[ConvertedSample | dict[str, Any]]:
+    """Yield one sample or exclusion per planner record in the episode."""
+    from components.tools.flywheel.vlm import ConvertedSample, TurnConversionError
     from components.tools.flywheel.vlm_api import api_turn_to_sample
     from components.tools.flywheel.vlm_codex import (
-        codex_code_episode_to_samples,
         is_codex_code_episode,
+        iter_codex_code_turns,
     )
 
-    if is_codex_code_episode(task, planners):
+    path = root / "planners.jsonl"
+    # Check the whole backend sequence before replaying any Codex history.
+    if selected and is_codex_code_episode(task, iter_jsonl(path)):
         unlinked_path = root / "unlinked_tool_calls.jsonl"
-        unlinked = list(iter_jsonl(unlinked_path)) if unlinked_path.is_file() else ()
-        return codex_code_episode_to_samples(
+        yield from iter_codex_code_turns(
             task,
-            planners,
-            unlinked_tool_calls=unlinked,
+            iter_jsonl(path),
+            unlinked_tool_calls=iter_jsonl(unlinked_path)
+            if unlinked_path.is_file()
+            else (),
             context_window=context_window,
         )
+        return
 
-    samples: list[VLMSample] = []
-    excluded: list[dict[str, Any]] = []
-    for planner in planners:
+    for planner in iter_jsonl(path):
         source = {
             "episode_id": task["task_id"],
             "turn_id": planner["planner_id"],
         }
+        if not selected:
+            yield {**source, "reason": "no_confirmed_environment_success"}
+            continue
         backend = planner["backend"]
         if backend != "api":
-            excluded.append(
-                {
-                    **source,
-                    "reason": "unsupported_backend",
-                    "backend": backend,
-                }
-            )
+            yield {**source, "reason": "unsupported_backend", "backend": backend}
             continue
         try:
-            samples.append(api_turn_to_sample(task, planner))
+            sample = api_turn_to_sample(task, planner)
         except (ValueError, KeyError, TypeError) as exc:
-            excluded.append(
-                {
-                    **source,
-                    "reason": exc.reason
-                    if isinstance(exc, TurnConversionError)
-                    else "invalid_turn",
-                    "detail": str(exc),
-                }
-            )
-    return EpisodeSamples(samples=samples, excluded=excluded)
+            yield {
+                **source,
+                "reason": exc.reason
+                if isinstance(exc, TurnConversionError)
+                else "invalid_turn",
+                "detail": str(exc),
+            }
+        else:
+            yield ConvertedSample(sample)
 
 
 def export_vlm_samples(
@@ -392,6 +391,7 @@ def export_vlm_samples(
         "sample_count": 0,
         "compacted_sample_count": 0,
         "dropped_turn_sample_count": 0,
+        "over_window_sample_count": 0,
         "skipped_backend_counts": Counter(),
         "excluded": [],
     }
@@ -411,29 +411,22 @@ def export_vlm_samples(
                     report["selected_episode_count"] += 1
                 samples_before = report["sample_count"]
                 source_paths = {}
-                planners = list(iter_jsonl(root / "planners.jsonl"))
-                report["turn_count"] += len(planners)
-                if not selected:
-                    for planner in planners:
-                        report["excluded"].append(
-                            {
-                                "episode_id": task["task_id"],
-                                "turn_id": planner["planner_id"],
-                                "reason": "no_confirmed_environment_success",
-                            }
-                        )
-                    continue
-                converted = _convert_episode(
-                    root, task, planners, context_window=context_window
-                )
-                report["excluded"].extend(converted.excluded)
-                for sample in converted.samples:
+                # Report missing images after conversion exclusions for this episode.
+                missing_images = []
+                for turn in _iter_episode_turns(
+                    root, task, selected=selected, context_window=context_window
+                ):
+                    report["turn_count"] += 1
+                    if isinstance(turn, dict):
+                        report["excluded"].append(turn)
+                        continue
+                    sample = turn.sample
                     row = asdict(sample)
                     missing = _copy_images(
                         row, root, output, source_paths, images_by_digest
                     )
                     if missing:
-                        report["excluded"].append(
+                        missing_images.append(
                             {
                                 "episode_id": sample.episode_id,
                                 "turn_id": sample.turn_id,
@@ -446,10 +439,10 @@ def export_vlm_samples(
                         json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n"
                     )
                     report["sample_count"] += 1
-                    if sample.turn_id in converted.compacted_turn_ids:
-                        report["compacted_sample_count"] += 1
-                    if sample.turn_id in converted.dropped_turn_ids:
-                        report["dropped_turn_sample_count"] += 1
+                    report["compacted_sample_count"] += turn.compacted
+                    report["dropped_turn_sample_count"] += turn.dropped_turns
+                    report["over_window_sample_count"] += turn.over_window
+                report["excluded"].extend(missing_images)
                 if report["sample_count"] > samples_before:
                     report["exported_episode_count"] += 1
         report["image_count"] = len(images_by_digest)

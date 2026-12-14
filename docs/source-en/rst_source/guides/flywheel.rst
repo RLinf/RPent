@@ -193,15 +193,17 @@ VLM export rules:
   RPent tools with an intact conversation history; internal turns such as
   checking available tools or waiting for a running tool call are excluded
   under ``internal_turn``.
-- Sample layout and thinking removal: Each row pairs the recorded conversation
-  history and tool definitions sent to the model with one assistant response to
-  supervise. Internal thinking content is removed from both earlier assistant
-  messages and the target response, leaving only visible text and tool calls.
-- Context compaction (``codex`` in PyRUA Mode): Disabled by default; applies
-  only to ``codex`` turns (``api`` turns are unchanged). Pass
-  ``--context-window <tokens>`` to compact ``codex`` conversation history once
-  its estimated size exceeds 80% of the window while keeping the system prompt,
-  task instruction, and latest turn intact (see the compaction steps below).
+- Each training sample pairs the conversation history and tool definitions
+  with one target assistant response. The exporter removes thinking from
+  earlier assistant replies and the target response, leaving only visible
+  text and tool calls in those replies.
+- For ``codex``, the exporter reconstructs the conversation from the recorded
+  system prompt, task instruction, tool definitions, and RPent tool calls
+  and results. It omits the JavaScript wrappers and does not reproduce
+  Codex's own context compaction. The training input can therefore differ
+  from what the model saw during recording.
+- Context compaction is off by default and applies only to ``codex`` in PyRUA
+  Mode. Pass ``--context-window <tokens>`` to enable it.
 - Image deduplication: Each distinct referenced image is copied once into
   ``images/`` (named by content hash) and referenced by its relative path in
   ``samples.jsonl`` so the output directory is self-contained. Turns with
@@ -239,13 +241,25 @@ dropped.
 
 .. dropdown:: ``codex`` three-step context compaction
 
+   The exporter estimates input tokens from the conversation history and tool
+   definitions, excluding the target response. If the estimate exceeds 80% of
+   the window, the exporter compacts the history in this order.
+
    1. Replace tool results older than the latest 6 turns with
       ``[tool result cleared]``.
-   2. If still over budget, replace tool results within those 6 turns (oldest
-      first) while keeping the latest turn intact.
-   3. If still over budget, drop whole turns starting from the earliest
-      remaining turn while keeping the system prompt, task instruction, and
-      latest turn.
+   2. If still above the threshold, replace tool results within those 6 turns,
+      starting with the oldest and leaving the latest turn intact.
+   3. If still above the threshold, drop whole turns starting with the oldest.
+
+   The exporter keeps the system prompt, task instruction, and latest turn
+   intact. It writes the sample even if the estimated input still exceeds the
+   window. Before training, check the full sample length with the target
+   model's tokenizer and image processor.
+
+   In ``report.json``, ``compacted_sample_count`` counts samples with compacted
+   history and ``dropped_turn_sample_count`` counts those that lost whole turns.
+   Check ``over_window_sample_count`` for samples whose estimated input still
+   exceeds the full window.
 
 .. dropdown:: ``samples.jsonl`` main fields
 
@@ -259,11 +273,11 @@ dropped.
       * - ``turn_id``
         - Planner turn ID (``planner_id``) within the trajectory.
       * - ``messages``
-        - Conversation history sent to the model for this turn, containing
-          ``system``, ``user``, ``assistant``, and ``tool`` messages with text,
-          image references under ``images/``, and prior tool calls.
+        - Messages in conversation order. Each message has a ``system``,
+          ``user``, ``assistant``, or ``tool`` role and can include text, image
+          references under ``images/``, or earlier tool calls.
       * - ``tools``
-        - Tool definitions exposed to the model on this turn.
+        - Tool definitions included in the training input.
       * - ``target``
         - The single ``assistant`` response to supervise, containing visible text
           or tool calls.
@@ -336,6 +350,9 @@ dropped.
         - Exported samples whose reconstructed ``codex`` history dropped one or
           more earlier turns in compaction step 3 (``0`` when disabled or only
           tool results were cleared).
+      * - ``over_window_sample_count``
+        - Exported ``codex`` samples whose estimated input exceeds
+          ``--context-window`` after compaction (``0`` when disabled).
       * - ``image_count``
         - Unique deduplicated image files copied to ``images/``.
       * - ``skipped_backend_counts``
@@ -370,9 +387,9 @@ dropped.
           checking available tools or waiting for a running tool call in a
           ``codex`` PyRUA Mode trajectory).
       * - ``incomplete_response``
-        - Turn did not finish cleanly (not ``completed``, missing or incomplete
-          request/response, abnormal finish reason, or no visible text or tool
-          calls).
+        - The turn ended abnormally, the request or response was incomplete,
+          or the response had no visible text or tool calls. The exporter
+          keeps a ``codex`` turn cancelled because RPent accepted ``finish``.
       * - ``invalid_tool_arguments``
         - A tool call contains arguments that are not a valid JSON object.
       * - ``missing_images``

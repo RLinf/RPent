@@ -25,7 +25,11 @@ from pathlib import Path
 import pytest
 
 from components.tools.flywheel.export import export_vlm_samples
-from components.tools.flywheel.vlm_codex import codex_code_episode_to_samples
+from components.tools.flywheel.reader import iter_jsonl
+from components.tools.flywheel.vlm_codex import (
+    codex_code_episode_to_samples,
+    iter_codex_code_turns,
+)
 from rpent.session import EnvState, Payload
 from rpent.session.codex_capture import import_codex_trace
 from rpent.session.planner_capture import start_planner_task
@@ -340,7 +344,8 @@ def test_export_codex_code_episode_replays_history_and_keeps_cancelled_finish(tm
     assert (
         report["compacted_sample_count"],
         report["dropped_turn_sample_count"],
-    ) == (0, 0)
+        report["over_window_sample_count"],
+    ) == (0, 0, 0)
     assert (report["turn_count"], report["sample_count"], report["image_count"]) == (
         5,
         3,
@@ -399,6 +404,31 @@ def test_export_codex_code_episode_replays_history_and_keeps_cancelled_finish(tm
     ]
 
 
+def test_codex_replay_yields_before_reading_the_next_turn(tmp_path):
+    """The first sample needs no later model response or tool feedback."""
+    root = _record_codex_episode(tmp_path / "run")
+    task = json.loads((root / "task.json").read_text())["task"]
+    planners = iter_jsonl(root / "planners.jsonl")
+    turns = iter_codex_code_turns(task, planners)
+    assert next(turns)["reason"] == "internal_turn"
+    first = next(turns).sample
+    assert first.turn_id == "P2"
+    assert [m.role for m in first.messages] == ["system", "user"]
+    assert next(planners)["planner_id"] == "P3"
+
+
+def test_codex_replay_rejects_mixed_backends_before_writing(tmp_path):
+    """A later backend change disqualifies the whole episode for Codex replay."""
+    root = _record_codex_episode(tmp_path / "run")
+    path = root / "planners.jsonl"
+    turns = [json.loads(line) for line in path.read_text().splitlines()]
+    turns[-1]["backend"] = "claude_code"
+    path.write_text("".join(json.dumps(p) + "\n" for p in turns))
+    report = export_vlm_samples(root, tmp_path / "dataset")
+    assert report["sample_count"] == 0
+    assert report["skipped_backend_counts"] == {"codex": 4, "claude_code": 1}
+
+
 def test_codex_tools_mode_is_skipped_as_unsupported_backend(tmp_path):
     """Codex episodes outside code-policy mode stay unsupported."""
     trajectory = _record_codex_episode(tmp_path / "run", policy_mode="tools")
@@ -407,6 +437,31 @@ def test_codex_tools_mode_is_skipped_as_unsupported_backend(tmp_path):
     assert report["sample_count"] == 0
     assert report["skipped_backend_counts"] == {"codex": 5}
     assert report["excluded_turn_counts"]["unsupported_backend"] == 5
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["partial", "missing"])
+def test_codex_incomplete_response_with_linked_call_stops_replay(tmp_path, missing):
+    """A linked Python call cannot restore an incomplete model response."""
+    trajectory = _record_codex_episode(tmp_path / "run")
+    path = trajectory / "planners.jsonl"
+    planners = [json.loads(line) for line in path.read_text().splitlines()]
+    turn = planners[3]
+    assert turn["status"] == "completed" and turn["tool_calls"]
+    if missing:
+        turn["response"] = None
+    else:
+        turn["response"]["completeness"] = "partial"
+    path.write_text("".join(json.dumps(p) + "\n" for p in planners))
+
+    report = export_vlm_samples(trajectory, tmp_path / "dataset")
+    assert report["sample_count"] == 1
+    assert [(e["turn_id"], e["reason"]) for e in report["excluded"]] == [
+        ("P1", "internal_turn"),
+        ("P3", "internal_turn"),
+        ("P4", "incomplete_response"),
+        ("P5", "invalid_turn"),
+    ]
+    assert "partial" in report["excluded"][2]["detail"]
 
 
 def test_codex_code_rejects_missing_metadata_non_finish_cancel_and_broken_feedback(
@@ -568,6 +623,32 @@ def test_codex_code_rejects_unlinked_top_level_calls_and_followup_turns(tmp_path
     ]
 
 
+def test_codex_counts_only_written_samples_over_the_full_window(tmp_path):
+    """Count unavoidable input overflow without changing sample selection."""
+    trajectory = _record_codex_episode(tmp_path / "run")
+    output = tmp_path / "tiny"
+    report = export_vlm_samples(trajectory, output, context_window=1)
+    assert report["sample_count"] == report["over_window_sample_count"] == 3
+    assert report["dropped_turn_sample_count"] == 1
+    assert json.loads((output / "report.json").read_text()) == report
+
+    # P4's two images exceed 80% of 2800 tokens, but its input fits the window.
+    report = export_vlm_samples(trajectory, tmp_path / "fits", context_window=2800)
+    assert report["compacted_sample_count"] == 1
+    assert report["over_window_sample_count"] == 0
+
+    path = trajectory / "planners.jsonl"
+    planners = [json.loads(line) for line in path.read_text().splitlines()]
+    first_call = planners[1]["tool_calls"][0]
+    first_call["feedback"]["data"]["content"][1]["data"]["path"] = (
+        "artifacts/missing.bin"
+    )
+    path.write_text("".join(json.dumps(p) + "\n" for p in planners))
+    report = export_vlm_samples(trajectory, tmp_path / "missing", context_window=1)
+    assert report["excluded_turn_counts"]["missing_images"] == 1
+    assert report["sample_count"] == report["over_window_sample_count"] == 2
+
+
 def test_codex_code_compaction_clears_old_tool_results_and_falls_back_to_window(
     tmp_path,
 ):
@@ -600,6 +681,7 @@ def test_codex_code_compaction_clears_old_tool_results_and_falls_back_to_window(
     two_turns = codex_code_episode_to_samples(task, turns[:2], context_window=1)
     assert two_turns.compacted_turn_ids == frozenset()
     assert two_turns.dropped_turn_ids == frozenset()
+    assert two_turns.over_window_turn_ids == {"P1", "P2"}
 
     # Tier 1 (keep last 6 full tool results): P8 stays uncompacted, P9 clears T1-T2
     # without mutating P8's snapshot, and P10 carries the compacted prefix forward.
@@ -663,6 +745,7 @@ def test_codex_code_compaction_clears_old_tool_results_and_falls_back_to_window(
     )
     assert tier1_report["compacted_sample_count"] == 2
     assert tier1_report["dropped_turn_sample_count"] == 0
+    assert tier1_report["over_window_sample_count"] == 0
 
     (trajectory / "planners.jsonl").write_text(
         "".join(json.dumps(turn) + "\n" for turn in padded_turns), encoding="utf-8"

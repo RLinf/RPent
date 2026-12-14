@@ -18,6 +18,7 @@ import asyncio
 import json
 import subprocess
 import sys
+import weakref
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
@@ -500,6 +501,34 @@ def test_cli_rejects_mismatched_mode_flags(
         main()
     assert exc.value.code == 2
     assert expected_flag in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_vlm_export_releases_earlier_api_inputs(
+    api_opening, tmp_path, monkeypatch, selected
+):
+    """Release old request text before finishing even a skipped episode."""
+    root = tmp_path / "source"
+    _write_vlm_episode(root, {"data": {"environment_success": selected}}, [])
+
+    class Prompt(str):
+        """Track the lifetime of a prompt shared by a record and its sample."""
+
+    def planners(path):
+        first = Prompt("First prompt")
+        ref = weakref.ref(first)
+        record = deepcopy(api_opening)
+        record["request"]["data"]["messages"][0]["parts"][0]["content"] = first
+        yield record
+        del first, record
+        yield dict(api_opening, planner_id="P2")
+        assert ref() is None
+
+    monkeypatch.setattr("components.tools.flywheel.export.iter_jsonl", planners)
+    report = export_vlm_samples(root, tmp_path / "dataset", context_window=1)
+    assert report["turn_count"] == 2
+    assert report["sample_count"] == (2 if selected else 0)
+    assert report["over_window_sample_count"] == 0
 
 
 def test_vlm_export_selects_confirmed_episodes_and_counts_rejections(
