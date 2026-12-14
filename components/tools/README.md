@@ -19,10 +19,10 @@ robot slice installs a tool by naming it in its `requires`, or
 a world position, segments an object, and measures target parts from recorded
 camera views, over the `GeometryObservation` contract that each robot adapts.
 
-`move_to/` is the shared end-effector positioning capability: it provides
-pure-NumPy `servo_move_to` and `planned_move_to` controllers, plus quaternion
-and yaw helpers in `orientation.py`, driven by robot-specific callbacks from a
-robot's `move_to` handler.
+`move_to/` provides two pure-NumPy controllers for end-effector positioning.
+Each robot's `move_to` handler calls `servo_move_to` or `planned_move_to`
+with robot-specific callbacks. `orientation.py` provides quaternion and
+yaw helpers.
 
 Add another tool here only when it has an independent consumer; a capability one
 robot needs stays in that slice.
