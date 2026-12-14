@@ -1,7 +1,7 @@
 Lento 1.0
 =========
 
-**相关资源：** `项目主页 <https://lento-1.github.io/>`__ | 论文（即将发布） | `代码（RPent） <https://github.com/RLinf/RPent/tree/dev/rpent-lento>`__ | `代码（RUAInfer） <https://github.com/RLinf/RUAInfer>`__
+**相关资源：** `项目主页 <https://lento-1.github.io/>`__ | `论文（arXiv） <https://arxiv.org/abs/2612.18627>`__ | `HF 论文 <https://huggingface.co/papers/2612.18627>`__ | `模型权重（HF） <https://huggingface.co/RLinf/Lento-1.0>`__ | `代码（RPent） <https://github.com/RLinf/RPent/tree/dev/rpent-lento>`__ | `代码（RUAInfer） <https://github.com/RLinf/RUAInfer>`__ | `RLark <https://github.com/RLinf/RLark>`__
 
 概述
 ----
@@ -178,7 +178,7 @@ Lento 1.0 将 Base Qwen 在全部 10 个评测分集上的平均得分从 **7.04
 
 在单臂 Franka 物理平台上，Lento 1.0 在 4 组操作测试套件（每组 10 次试验）上与 Base Qwen、GPT-6 Astra 进行了对比评测。
 
-.. list-table:: 单臂 Franka 真机四类任务套件评测（每套 10 次试验）
+.. list-table:: 单臂 Franka 真机四类任务套件评测（每套 10 次试验；稳态端到端延迟不含网络传输）
    :header-rows: 1
 
    * - 模型
@@ -188,7 +188,7 @@ Lento 1.0 将 Base Qwen 在全部 10 个评测分集上的平均得分从 **7.04
      - 指令遵循
      - 平均成功率（%）
      - 端到端延迟（s）
-     - 单轮耗时（s）
+     - 单回合耗时（s）
    * - Base Qwen
      - 7/10
      - 2/10
@@ -214,9 +214,9 @@ Lento 1.0 将 Base Qwen 在全部 10 个评测分集上的平均得分从 **7.04
      - 11.10
      - 165.9
 
-在单臂 Franka 四类桌面套件上，仅用仿真轨迹微调的 Lento 1.0 零样本取得 **82.5%** 的平均成功率（多物体操作 **10/10**），远超 Base Qwen（**30.0%**）。借助 RUAInfer 的预稳态云边异步重叠，机械臂停止后的观测等待耗时由 **1,380 ms** 压缩至 **97 ms**，使稳态端到端单步延迟降至 **0.89 s**\ （较 GPT-6 Astra 提速 **12.5×**），单轮任务平均总耗时缩短至 **70.8 s**\ （提速 **2.3×**）。
+在单臂 Franka 四类桌面套件上，仅用仿真轨迹微调的 Lento 1.0 零样本取得 **82.5%** 的平均成功率（多物体操作 **10/10**），远超 Base Qwen（**30.0%**）。借助 RUAInfer 的预稳态云边异步重叠，机械臂停止后的观测等待耗时由 **1,380 ms** 压缩至 **97 ms**，使稳态端到端单步延迟降至 **0.89 s**\ （不含网络传输，较 GPT-6 Astra 提速 **12.5×**），单回合平均总耗时缩短至 **70.8 s**\ （提速 **2.3×**）。
 
-目标位置在运动途中动态变化时，数秒级规划延迟会导致机械臂按过期轨迹抓空。RUAInfer 通过亚秒级闭环控制与观测器（Observer）中途截断机制避免这一问题：在干扰发生时即刻中止旧动作并基于最新观测重规划。在单臂 Franka 真机动态人为干扰测试中，操作员在执行途中多次挪动玉米与目标餐盘（见下图末行），Lento 1.0 的恢复成功率达到 **8/10**，含网络传输的单步中位响应延迟为 **1.74 s**。在物体持续漂移、推理期间物理环境实时推进的 LIBERO-Dynamic 仿真基准上，同一机制取得 **49.2%** 的总成功率，高于 GPT-6 Astra（41.3%）与 PEAR-27B（36.7%）。
+目标位置在运动途中动态变化时，数秒级规划延迟会导致机械臂按过期轨迹抓空。RUAInfer 通过亚秒级闭环控制与观测器（Observer）中途截断机制避免这一问题：在干扰发生时即刻中止旧动作并基于最新观测重规划。在单臂 Franka 真机动态人为干扰测试中，操作员在执行途中挪动玉米或目标餐盘（见下图末行），Lento 1.0 的恢复成功率达到 **8/10**，含网络传输的单步中位响应延迟为 **1.74 s**。在物体持续漂移、推理期间物理环境实时推进的 LIBERO-Dynamic 仿真基准上，同一机制取得 **49.2%** 的总成功率，高于 GPT-6 Astra（41.3%）与 PEAR-27B（36.7%）。
 
 .. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/lento/real_zero_shot.jpg
    :alt: Franka 在多物体杂乱桌面、光照扰动、印花桌布与动态人为干扰下的零样本真机测试
@@ -237,6 +237,7 @@ Lento 1.0 将 Base Qwen 在全部 10 个评测分集上的平均得分从 **7.04
 快速开始
 --------
 
+- **模型权重**：`RLinf/Lento-1.0（Hugging Face） <https://huggingface.co/RLinf/Lento-1.0>`__
 - **RPent 代码分支**：`RLinf/RPent (dev/rpent-lento) <https://github.com/RLinf/RPent/tree/dev/rpent-lento>`__
 - **真机部署入口**：`单臂 Franka <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-zh/rst_source/real_world_robots/franka.rst>`__ | `双臂 Franka <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-zh/rst_source/real_world_robots/dual_franka.rst>`__ | `YAM <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-zh/rst_source/real_world_robots/yam.rst>`__ | `ARX X5 <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-zh/rst_source/real_world_robots/arx5.rst>`__
-- **实时推理引擎**：`RUAInfer <https://github.com/RLinf/RUAInfer>`__
+- **推理与云边协同**：`RUAInfer <https://github.com/RLinf/RUAInfer>`__ | `RLark <https://github.com/RLinf/RLark>`__
