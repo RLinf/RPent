@@ -70,6 +70,7 @@ class CodeSession:
         self._interruption: str | None = None
         self._timed_out = False
         self._cell = 0
+        self._namespace_epoch = 0
         self._draining = False
         self._drain_thread: int | None = None
         self._drain_error: BaseException | None = None
@@ -79,6 +80,12 @@ class CodeSession:
         """Return the current cell number used by source and result artifacts."""
         with self._condition:
             return self._cell
+
+    @property
+    def namespace_epoch(self) -> int:
+        """Return how many times the worker namespace has been reset."""
+        with self._condition:
+            return self._namespace_epoch
 
     def _start(self, diagnostics_path: Path) -> tuple[subprocess.Popen[bytes], int]:
         # Called under the state lock so cancel cannot miss a newly started worker.
@@ -113,6 +120,8 @@ class CodeSession:
                 self._state = _State.STOPPING
             elif self._state is _State.IDLE:
                 self._state = _State.STOPPED
+                if self._process is not None:
+                    self._namespace_epoch += 1
             else:
                 if not timeout and self._drain_thread != threading.get_ident():
                     self._condition.wait_for(lambda: not self._draining)
@@ -268,6 +277,7 @@ class CodeSession:
                     self._reap(process)
                 with self._condition:
                     self._state = _State.STOPPED
+                    self._namespace_epoch += 1
                     self._condition.notify_all()
             result.update(
                 interrupted=interrupted,

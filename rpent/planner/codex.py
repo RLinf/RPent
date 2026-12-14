@@ -55,7 +55,14 @@ from rpent.planner.utils.agent_runtime import (
     short_json,
 )
 from rpent.planner.utils.agent_session import run_agent
-from rpent.planner.utils.sdk import get_field, int_field, json_object, jsonable, unwrap
+from rpent.planner.utils.sdk import (
+    get_field,
+    int_field,
+    json_object,
+    jsonable,
+    unwrap,
+)
+from rpent.planner.utils.sdk import status_field as _status
 from rpent.session.codex_capture import finalize_codex_capture
 from rpent.tools.base import FINISH_TOOLS, finish_payload
 from rpent.tools.toolkit import Toolkit
@@ -874,11 +881,6 @@ def _is_tool_item(item: Any) -> bool:
         "commandExecution",
         "fileChange",
     }
-
-
-def _status(item: Any) -> str:
-    value = get_field(item, "status", "")
-    return str(getattr(value, "value", value))
 
 
 def _summarise_item(item: Any) -> dict[str, Any]:
