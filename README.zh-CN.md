@@ -47,6 +47,7 @@ RPent 面向以下四类用户：
 
 ## 最新动态
 
+- [2026/12] 🔥 发布我们的首个开源 System 2 具身大脑 **Lento 1.0**，基于 RPent 构建，结合极简完备智能体-机器人接口（Min ARI）与 [RUAInfer](https://github.com/RLinf/RUAInfer) 推理引擎。仅用仿真轨迹微调，Lento 1.0 将 Base Qwen 在 8 个仿真基准（10 个分集、3 组随机种子）上的平均得分从 **7.04%** 提升至 **52.44%**，同时在 AIME 2026 上保持 **93.96%**。该模型可零样本迁移至 Franka、ARX X5 与 YAM 真机，在 4 个单臂 Franka 套件上取得 **82.5%（33/40）** 平均成功率，稳态端到端单步延迟降至 **0.89 s**（较 GPT-6 Astra 提速 **12.5×**）。详见 [Lento 1.0 文档](https://rpent.readthedocs.io/zh-cn/latest/rst_source/resources/lento.html)、[项目主页](https://lento-1.github.io/)与 [`dev/rpent-lento` 代码分支](https://github.com/RLinf/RPent/tree/dev/rpent-lento)。
 - [2026/12] 🔥 API 规划器（`--planner api`）新增分级上下文压缩：上下文占用达到窗口上限的 80% 时，先截断过长消息、去除重复文件读取并清理早期工具输出；若仍高于 80%，再总结前文。详见 [API 规划器指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-api)。
 - [2026/12] 🔥 新增 PyRUA 模式（`--policy-mode code`）：规划器可用 Python 根据工具返回结果动态编排后续动作，也可在支持的机器人上用 `--no-am` 跳过动作模型直接控制；搭配 DeepSeek V4.1 Flash 的 API 规划器在 LIBERO-PRO 上达到 **83.50%（668/800）** 成功率。详见 [PyRUA 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/pyrua.html)。
 - [2026/12] 🔥 统一 RoboTwin 2.0、LIBERO / LIBERO-PRO 与 RoboCasa365 的共享规划器提示词工作流。在每基准 20 cell（共 60 cell，API 规划器 + DeepSeek V4.1 Flash）评测中，任务成功率保持稳定（38/60 vs. 37/60），提示词总长度减少 **82.5%**，成功回合平均耗时降低 **18.5%**。详见[机器人提示词开发指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_robot.html#add-robot-prompts)。
