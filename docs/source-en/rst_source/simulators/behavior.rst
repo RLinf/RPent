@@ -1,7 +1,7 @@
 BEHAVIOR-1K
 ===========
 
-Use RPent to control the R1Pro robot on `BEHAVIOR-1K <https://behavior.stanford.edu/>`_ household tasks in OmniGibson on Isaac Sim 5.1. The example runs the released RLinf Pi0.5 checkpoint on public radio instance 303.
+Use RPent to control the R1Pro robot on `BEHAVIOR-1K <https://behavior.stanford.edu/>`_ household tasks in OmniGibson on Isaac Sim 5.1. The example runs the released RLinf Pi0.5 checkpoint on public radio instance 301.
 
 Overview
 --------
@@ -179,24 +179,24 @@ Run a Task
 
       .venv-behavior/bin/rpent-check-llm --planner api --model "$RPENT_BEHAVIOR_PLANNER_MODEL"
 
-3. **Run public instance 303 of the radio task**
+3. **Run public instance 301 of the radio task**
 
-   This command starts the radio simulation on GPU 0 with RLinf’s default 2026 evaluation preset and loads Pi0.5 from ``$MODEL_DIR``. The planner uses the camera views to select tools and can call Pi0.5 to predict the robot’s actions. When the run finishes, open ``$RPENT_BEHAVIOR_WORK/radio303/result.json`` to see the outcome.
+   This command starts the radio simulation on GPU 0 with RLinf’s default 2026 evaluation preset and loads Pi0.5 from ``$MODEL_DIR``. The planner uses the camera views to select tools and can call Pi0.5 to predict the robot’s actions. When the run finishes, open ``$RPENT_BEHAVIOR_WORK/radio301/result.json`` to see the outcome.
 
    .. code-block:: bash
 
       CUDA_VISIBLE_DEVICES=0 .venv-behavior/bin/rpent --robot behavior --planner api \
         --model "$RPENT_BEHAVIOR_PLANNER_MODEL" \
-        --instance-id 303 \
+        --instance-id 301 \
         --sim-python "$BEHAVIOR_PY" --am-backend pi05 --am-python "$BEHAVIOR_PY" \
         --am-checkpoint "$MODEL_DIR" --disable-move-to \
         --pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos" \
-        --max-turns 768 --record-trajectory --output-dir "$RPENT_BEHAVIOR_WORK/radio303"
+        --max-turns 768 --record-trajectory --output-dir "$RPENT_BEHAVIOR_WORK/radio301"
 
 View Results
 ------------
 
-Open ``$RPENT_BEHAVIOR_WORK/radio303/result.json``. A planner call to ``finish`` ends planning. Only native ``success: true`` confirms the task goal. Reaching the simulator's step limit sets ``truncated: true``. If RPent exits before the simulator reports an outcome, ``success`` is ``null``.
+Open ``$RPENT_BEHAVIOR_WORK/radio301/result.json``. A planner call to ``finish`` ends planning. Only native ``success: true`` confirms the task goal. Reaching the simulator's step limit sets ``truncated: true``. If RPent exits before the simulator reports an outcome, ``success`` is ``null``.
 
 RPent saves RGB frames and ``states.json`` under ``--output-dir``. For each ``vla_act`` step, ``steps[].result.executed_actions`` in ``states.json`` gives the number of actions the simulator executed. With ``--record-trajectory``, the ``api``, ``claude_code`` and ``codex`` planners also save task and tool records under ``trajectories/<task_id>/``.
 
@@ -205,8 +205,8 @@ Common Options
 
 **Launch command options**
 
-* ``--instance-id 303`` — Select public instance 303 of the radio task. To evaluate instances 301–310, repeat the run with each ID.
-* ``--output-dir "$RPENT_BEHAVIOR_WORK/radio303"`` — Save the results to this directory. Use a separate directory for each instance, such as ``radio304`` for instance 304.
+* ``--instance-id 301`` — Select public instance 301 of the radio task. To evaluate instances 301–310, repeat the run with each ID.
+* ``--output-dir "$RPENT_BEHAVIOR_WORK/radio301"`` — Save the results to this directory. Use a separate directory for each instance, such as ``radio304`` for instance 304.
 * ``--record-trajectory`` — Save a trajectory for the API planner in this example, including planner messages and tool calls.
 * ``--max-turns 768`` — Allow up to 768 planner tool calls across the task. One action tool call can execute multiple simulation steps.
 * ``--enable-navigate-to`` — Allow the planner to move the base with ``navigate_to``.
@@ -222,9 +222,9 @@ Common Options
 
 **Run from the Dashboard**
 
-* ``--dashboard`` — Start an interactive Dashboard session. Replace ``--instance-id 303`` in the launch command with this option and select the instance in the Dashboard.
+* ``--dashboard`` — Start an interactive Dashboard session. Replace ``--instance-id 301`` in the launch command with this option and select the instance in the Dashboard.
 * ``--env-config-dir "$RPENT_BEHAVIOR_WORK"`` — Tell the Dashboard where to find task configurations. To run the radio task, copy RLinf’s default evaluation preset into this directory as ``turning_on_radio.yaml``.
-* ``/rpent-task radio 303`` — Enter this command in the Dashboard to start radio instance 303. See the :doc:`Dashboard guide <../guides/dashboard>`.
+* ``/rpent-task radio 301`` — Enter this command in the Dashboard to start radio instance 301. See the :doc:`Dashboard guide <../guides/dashboard>`.
 
 For other launch options, see :doc:`../guides/cli`.
 

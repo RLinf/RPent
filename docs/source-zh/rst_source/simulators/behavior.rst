@@ -1,7 +1,7 @@
 BEHAVIOR-1K
 ===========
 
-RPent 使用 RLinf 发布的 Pi0.5 权重控制 R1Pro，在基于 Isaac Sim 5.1 的 OmniGibson 中执行 `BEHAVIOR-1K <https://behavior.stanford.edu/>`_ 家务任务。下文以打开收音机的公开实例 303 为例。
+RPent 使用 RLinf 发布的 Pi0.5 权重控制 R1Pro，在基于 Isaac Sim 5.1 的 OmniGibson 中执行 `BEHAVIOR-1K <https://behavior.stanford.edu/>`_ 家务任务。下文以打开收音机的公开实例 301 为例。
 
 概览
 ----
@@ -176,24 +176,24 @@ RPent 使用 RLinf 发布的 Pi0.5 权重控制 R1Pro，在基于 Isaac Sim 5.1 
 
       .venv-behavior/bin/rpent-check-llm --planner api --model "$RPENT_BEHAVIOR_PLANNER_MODEL"
 
-3. **运行“打开收音机”的公开实例 303**
+3. **运行“打开收音机”的公开实例 301**
 
-   这条命令使用 RLinf 默认的 2026 评测配置，在 GPU 0 上启动收音机仿真，并从 ``$MODEL_DIR`` 加载 Pi0.5。规划器根据相机画面选择工具，调用 Pi0.5 时由模型预测机器人动作。运行结束后，在 ``$RPENT_BEHAVIOR_WORK/radio303/result.json`` 查看结果。
+   这条命令使用 RLinf 默认的 2026 评测配置，在 GPU 0 上启动收音机仿真，并从 ``$MODEL_DIR`` 加载 Pi0.5。规划器根据相机画面选择工具，调用 Pi0.5 时由模型预测机器人动作。运行结束后，在 ``$RPENT_BEHAVIOR_WORK/radio301/result.json`` 查看结果。
 
    .. code-block:: bash
 
       CUDA_VISIBLE_DEVICES=0 .venv-behavior/bin/rpent --robot behavior --planner api \
         --model "$RPENT_BEHAVIOR_PLANNER_MODEL" \
-        --instance-id 303 \
+        --instance-id 301 \
         --sim-python "$BEHAVIOR_PY" --am-backend pi05 --am-python "$BEHAVIOR_PY" \
         --am-checkpoint "$MODEL_DIR" --disable-move-to \
         --pi05-norm-stats-path "$MODEL_DIR/assets/behavior-1k/2025-challenge-demos" \
-        --max-turns 768 --record-trajectory --output-dir "$RPENT_BEHAVIOR_WORK/radio303"
+        --max-turns 768 --record-trajectory --output-dir "$RPENT_BEHAVIOR_WORK/radio301"
 
 查看结果
 --------
 
-打开 ``$RPENT_BEHAVIOR_WORK/radio303/result.json``。只有仿真环境给出的原生 ``success: true`` 才表示任务达成。达到仿真步数上限时记录 ``truncated: true``。若 RPent 在取得原生结果前退出，``success`` 为 ``null``。
+打开 ``$RPENT_BEHAVIOR_WORK/radio301/result.json``。只有仿真环境给出的原生 ``success: true`` 才表示任务达成。达到仿真步数上限时记录 ``truncated: true``。若 RPent 在取得原生结果前退出，``success`` 为 ``null``。
 
 RPent 将相机图像和 ``states.json`` 保存在 ``--output-dir`` 下。查看 ``states.json`` 中每次 ``vla_act`` 的 ``steps[].result.executed_actions``，即可得知仿真环境实际执行了多少步。启用 ``--record-trajectory`` 后，``api``、``claude_code`` 和 ``codex`` 还会在 ``trajectories/<task_id>/`` 下保存任务与工具调用记录。
 
@@ -202,8 +202,8 @@ RPent 将相机图像和 ``states.json`` 保存在 ``--output-dir`` 下。查看
 
 **启动命令参数**
 
-* ``--instance-id 303`` — 选择收音机任务的公开实例 303。要评测 301 至 310，请逐次更换编号。
-* ``--output-dir "$RPENT_BEHAVIOR_WORK/radio303"`` — 将本次结果保存到指定目录。每个实例使用单独的目录，例如实例 304 使用 ``radio304``。
+* ``--instance-id 301`` — 选择收音机任务的公开实例 301。要评测 301 至 310，请逐次更换编号。
+* ``--output-dir "$RPENT_BEHAVIOR_WORK/radio301"`` — 将本次结果保存到指定目录。每个实例使用单独的目录，例如实例 304 使用 ``radio304``。
 * ``--record-trajectory`` — 为本例的 API 规划器保存任务轨迹，包括规划器消息和工具调用。
 * ``--max-turns 768`` — 将本次任务中规划器调用工具的总次数限制为 768 次。一次动作工具调用可以执行多个仿真步。
 * ``--enable-navigate-to`` — 允许规划器调用 ``navigate_to`` 移动底盘。
@@ -219,9 +219,9 @@ RPent 将相机图像和 ``states.json`` 保存在 ``--output-dir`` 下。查看
 
 **在 Dashboard 中运行**
 
-* ``--dashboard`` — 启动交互面板。在上面的启动命令中，用此参数替换 ``--instance-id 303``，再在面板中选择实例。
+* ``--dashboard`` — 启动交互面板。在上面的启动命令中，用此参数替换 ``--instance-id 301``，再在面板中选择实例。
 * ``--env-config-dir "$RPENT_BEHAVIOR_WORK"`` — 指定 Dashboard 查找任务配置的目录。运行收音机任务前，将 RLinf 默认评测配置复制到该目录，并命名为 ``turning_on_radio.yaml``。
-* ``/rpent-task radio 303`` — 在 Dashboard 的输入框中运行收音机实例 303。详见 :doc:`Dashboard 指南 <../guides/dashboard>`\ 。
+* ``/rpent-task radio 301`` — 在 Dashboard 的输入框中运行收音机实例 301。详见 :doc:`Dashboard 指南 <../guides/dashboard>`\ 。
 
 更多通用启动参数见 :doc:`../guides/cli`\ 。
 
