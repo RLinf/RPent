@@ -72,6 +72,17 @@ class ReplaySpec:
     respawn_env_per_case: bool = False
     #: Replay bindings keyed by tool name. Each tool component defines its contract.
     tools: Mapping[str, object] = field(default_factory=dict)
+    #: Whether a recorded action ended the episode before the next tool call.
+    is_terminal_action: Callable[[dict[str, Any]], bool] | None = None
+    #: Boolean scene arguments that prevent replay when enabled.
+    unsupported_scene_flags: tuple[str, ...] = ()
+
+    def unsupported_scene_flag(self, config: Mapping[str, Any]) -> str | None:
+        """Return the first enabled flag that prevents replay of this scene."""
+        for flag in self.unsupported_scene_flags:
+            if config.get(flag) is True:
+                return flag
+        return None
 
 
 @dataclass(frozen=True)

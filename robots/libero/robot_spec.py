@@ -167,6 +167,18 @@ def _bind_move_to(runtime: EvalRuntime) -> Tool:
     return primitive.move_to
 
 
+def _is_terminal_action(action: dict[str, Any]) -> bool:
+    result = action.get("result") or {}
+    if result.get("format") != "libero.step_result":
+        return False
+    data = result.get("data") or {}
+    missing = result.get("missing", {})
+    return "" not in missing and any(
+        data.get(key) is True and f"/{key}" not in missing
+        for key in ("terminated", "truncated")
+    )
+
+
 def replay_libero_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
     """Replay recorded ``libero.action`` entries via batched ``chunk_step``."""
     if not actions:
@@ -210,6 +222,7 @@ def get_robot_spec() -> RobotSpec:
         flywheel=FLYWHEEL_CONFIG,
         replay=ReplaySpec(
             replay_actions=replay_libero_actions,
+            is_terminal_action=_is_terminal_action,
             tools={
                 "move_to": MoveToReplay(
                     bind=_bind_move_to,

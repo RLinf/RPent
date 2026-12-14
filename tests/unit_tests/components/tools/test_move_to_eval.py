@@ -197,6 +197,92 @@ def test_export_orders_sampled_and_failed_calls_with_the_same_prefix(
     assert [case.source["tool_call_id"] for case in cases] == call_ids
 
 
+def test_export_skips_dynamic_robodojo_scenes_before_sampling(tmp_path):
+    for task, dynamic in (("stack_blocks", True), ("stack_blocks_random", False)):
+        state = EnvState(tmp_path / task)
+        args = {"robot_name": "robodojo", "task": task, "random": dynamic}
+        state.start_task(
+            instruction="Move",
+            config=Payload("robodojo.config", {"arguments": args}),
+        )
+        planner = state.register_planner(backend="api")
+        for status in ("reached", "plan_failed"):
+            call = state.register_tool_call(
+                planner_id=planner,
+                name="move_to",
+                arguments=Payload("json", {"arm": "right", "xyz": [0.1, 0, 0.2]}),
+            )
+            receipt = {"move_status": status, "reached": status == "reached"}
+            state.update_tool_call(
+                call,
+                status="completed",
+                raw_result=Payload("rpent.tool_result", {"data": receipt}),
+            )
+        state.end_task(status="completed", stop_reason="finish")
+        state.save_planner_trajectory()
+
+    output = tmp_path / "cases.json"
+    argv = ["move_to", "--input", str(tmp_path), "--output", str(output)]
+    assert tool_cases.main([*argv, "--good-sample", "1"]) == 0
+    summary = json.loads(output.read_text())["summary"]
+    assert summary["trajectories"] == 2
+    assert summary["skipped_trajectories"] == {"random": 1}
+    assert summary["good_cases_total"] == summary["bad_cases"] == 1
+    bundle = load_replay_bundle(output)
+    assert len(bundle.cases) == 2
+    (episode,) = bundle.episodes.values()
+    assert episode["env_config"]["task"] == "stack_blocks_random"
+    assert episode["env_config"]["random"] is False
+
+
+@pytest.mark.parametrize("flag", ["terminated", "truncated"])
+def test_export_skips_calls_after_libero_episode_end(tmp_path, flag):
+    state = EnvState(tmp_path / "run")
+    state.start_task(
+        instruction="Move",
+        config=Payload("libero.config", {"arguments": {"robot_name": "libero"}}),
+    )
+    planner = state.register_planner(backend="api")
+
+    def move(status, receipt):
+        call = state.register_tool_call(
+            planner_id=planner,
+            name="move_to",
+            arguments=Payload("json", {"xyz": [0.1, 0, 0]}),
+        )
+        state.update_tool_call(
+            call,
+            status=status,
+            raw_result=Payload("rpent.tool_result", {"data": receipt}),
+        )
+        return call
+
+    last = move("completed", {"move_status": "reached", "reached": True})
+    state.register_action(
+        tool_call_id=last,
+        source="tool_computed",
+        action=Payload("libero.action", [0.0] * 7),
+        result=Payload("libero.step_result", {flag: True}),
+        before_observation_id=None,
+        after_observation_id=None,
+    )
+    move("failed", {"error": "Episode already ended"})
+    reset = state.register_tool_call(
+        planner_id=planner, name="reset_episode", arguments=Payload("json", {})
+    )
+    state.update_tool_call(reset, status="completed")
+    after_reset = move("failed", {"error": "Controller failed"})
+    state.end_task(status="completed", stop_reason="finish")
+
+    output = tmp_path / "cases.json"
+    args = ["move_to", "--input", str(state.save_planner_trajectory())]
+    assert tool_cases.main([*args, "--output", str(output), "--good-sample", "1"]) == 0
+    bundle = json.loads(output.read_text())
+    assert bundle["summary"]["ignored_breakdown"] == {"episode_ended": 1}
+    assert bundle["summary"]["bad_breakdown"] == {"call_failed": 1}
+    assert [c["source"]["tool_call_id"] for c in bundle["cases"]] == [last, after_reset]
+
+
 def test_cli_exports_and_replays_libero_case(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

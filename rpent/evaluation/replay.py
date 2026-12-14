@@ -20,8 +20,9 @@ import argparse
 import json
 import random
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -29,7 +30,8 @@ from rpent.evaluation.result import write_json_atomic
 from rpent.evaluation.tool import EvalCase
 from rpent.session.trajectory_reader import (
     decode_recorded_value,
-    iter_trajectories,
+    iter_jsonl,
+    iter_tasks,
     read_tool_calls,
 )
 
@@ -152,8 +154,9 @@ def _slice_prefix_actions(
     call_order: dict[str, int],
     actions: Sequence[dict[str, Any]],
     target_call_id: str,
-) -> tuple[int, int]:
-    """Return ``(prefix_start, prefix_len)`` since the last completed reset."""
+    is_terminal_action: Callable[[dict[str, Any]], bool] | None,
+) -> tuple[int, int] | None:
+    """Return the prefix since the last completed reset, or None if it ended the episode."""
     target_pos = call_order[target_call_id]
     last_reset_pos = -1
     for idx in range(target_pos):
@@ -166,6 +169,8 @@ def _slice_prefix_actions(
     for action_index, action in enumerate(actions):
         pos = call_order.get(action.get("tool_call_id", ""), -1)
         if last_reset_pos < pos < target_pos:
+            if is_terminal_action is not None and is_terminal_action(action):
+                return None
             if prefix_start is None:
                 prefix_start = action_index
             prefix_len += 1
@@ -187,23 +192,20 @@ def _parse_tool_args(call: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
-def _discover_trajectories(
+def _iter_unique_tasks(
     input_roots: Path | str | Sequence[Path | str],
     pattern: str,
-) -> list[dict[str, Any]]:
+) -> Iterator[tuple[Path, dict[str, Any]]]:
     roots = [input_roots] if isinstance(input_roots, (Path, str)) else list(input_roots)
     if not roots:
         raise ValueError("at least one input_root is required")
     seen: set[Path] = set()
-    trajectories: list[dict[str, Any]] = []
     for root in roots:
-        for trajectory in iter_trajectories(root, pattern=pattern):
-            resolved = Path(trajectory["root"]).resolve()
-            if resolved in seen:
+        for traj_root, task in iter_tasks(root, pattern):
+            if traj_root in seen:
                 continue
-            seen.add(resolved)
-            trajectories.append(trajectory)
-    return trajectories
+            seen.add(traj_root)
+            yield traj_root, task
 
 
 def export_replay_cases(
@@ -231,22 +233,19 @@ def export_replay_cases(
     from rpent.robots import get_robot_spec
 
     robot_spec = get_robot_spec(robot) if robot is not None else None
-    trajectories = _discover_trajectories(input_roots, pattern)
 
     bad_cases: list[dict[str, Any]] = []
     good_cases: list[dict[str, Any]] = []
     bad_breakdown: Counter[str] = Counter()
     ignored_breakdown: Counter[str] = Counter()
+    skipped_trajectories: Counter[str] = Counter()
     case_call_order: dict[str, int] = {}
     matched_trajectories = 0
     total_calls = 0
 
     raw_episodes: dict[str, dict[str, Any]] = {}
-    episode_actions_raw: dict[str, tuple[Path, list[dict[str, Any]]]] = {}
 
-    for trajectory in trajectories:
-        traj_root = Path(trajectory["root"]).resolve()
-        task = trajectory["task"]
+    for traj_root, task in _iter_unique_tasks(input_roots, pattern):
         task_id = str(task["task_id"])
         arguments = ((task.get("config") or {}).get("data") or {}).get(
             "arguments"
@@ -265,15 +264,13 @@ def export_replay_cases(
             )
 
         matched_trajectories += 1
-        ordered_calls = read_tool_calls(traj_root)
-        call_order = {
-            str(call["tool_call_id"]): idx
-            for idx, call in enumerate(ordered_calls)
-            if call.get("tool_call_id") is not None
-        }
-        actions = trajectory["actions"]
-        scene_arg_keys = robot_spec.replay.scene_arg_keys if robot_spec.replay else ()
+        replay = robot_spec.replay
+        scene_arg_keys = replay.scene_arg_keys if replay else ()
         env_config, task_desc = _extract_env_config(task, scene_arg_keys)
+        if replay and (flag := replay.unsupported_scene_flag(env_config)):
+            skipped_trajectories[flag] += 1
+            continue
+
         run_cfg = ((task.get("config") or {}).get("data") or {}).get("run") or {}
         recipe_tag = str(run_cfg.get("recipe_tag") or task_id[:12])
         task_label = str(
@@ -294,8 +291,14 @@ def export_replay_cases(
             "env_config": env_config,
             "task_desc": task_desc,
         }
-        episode_actions_raw[task_id] = (traj_root, actions)
 
+        ordered_calls = read_tool_calls(traj_root)
+        call_order = {
+            str(call["tool_call_id"]): idx
+            for idx, call in enumerate(ordered_calls)
+            if call.get("tool_call_id") is not None
+        }
+        actions: list[dict[str, Any]] | None = None
         for call in ordered_calls:
             if call.get("name") != tool_name:
                 continue
@@ -311,9 +314,19 @@ def export_replay_cases(
                 continue
             tool_call_id = str(raw_call_id)
             tool_args = _parse_tool_args(call)
-            prefix_start, prefix_len = _slice_prefix_actions(
-                ordered_calls, call_order, actions, tool_call_id
+            if actions is None:
+                actions = list(iter_jsonl(traj_root / "actions.jsonl"))
+            prefix = _slice_prefix_actions(
+                ordered_calls,
+                call_order,
+                actions,
+                tool_call_id,
+                replay.is_terminal_action if replay else None,
             )
+            if prefix is None:
+                ignored_breakdown["episode_ended"] += 1
+                continue
+            prefix_start, prefix_len = prefix
 
             case_id = f"{recipe_tag}__{tool_call_id}"
             if case_id in case_call_order:
@@ -394,9 +407,11 @@ def export_replay_cases(
         max_needed_end[ep_id] = max(max_needed_end.get(ep_id, 0), needed)
 
     episodes: dict[str, dict[str, Any]] = {}
-    for ep_id in sorted(max_needed_end):
-        traj_root, actions = episode_actions_raw[ep_id]
-        needed_actions = actions[: max_needed_end[ep_id]]
+    for ep_id, end in sorted(max_needed_end.items()):
+        episode = raw_episodes[ep_id]
+        traj_root = Path(episode["source_dir"])
+        # Re-read only selected prefixes so the scan can release each episode's observations.
+        needed_actions = islice(iter_jsonl(traj_root / "actions.jsonl"), end)
         decoded_actions = [
             {
                 "format": (action.get("action") or {}).get("format"),
@@ -407,7 +422,7 @@ def export_replay_cases(
             for action in needed_actions
         ]
         episodes[ep_id] = {
-            **raw_episodes[ep_id],
+            **episode,
             "actions": decoded_actions,
         }
 
@@ -418,6 +433,7 @@ def export_replay_cases(
         "tool_name": tool_name,
         "robot": detected_robot,
         "trajectories": matched_trajectories,
+        "skipped_trajectories": dict(sorted(skipped_trajectories.items())),
         "total_calls": total_calls,
         "bad_cases": len(bad_cases),
         "good_cases_total": len(good_cases),

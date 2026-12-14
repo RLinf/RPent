@@ -19,6 +19,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import tracemalloc
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -40,6 +42,7 @@ from rpent.evaluation import (
     run_tool_eval,
     summarize_report,
 )
+from rpent.robots import get_robot_spec
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import ReplaySpec, RobotSpec, RunConfig
 from rpent.session import EnvState, Payload
@@ -118,6 +121,7 @@ def _record_trajectory(
     robot_name: str = "libero",
     recipe_tag: str = "ep",
     include_reset: bool = False,
+    observation: int | str = 1,
 ) -> Path:
     state = EnvState(root)
     state.start_task(
@@ -138,7 +142,7 @@ def _record_trajectory(
         ),
     )
     planner = state.register_planner(backend="api")
-    obs = state.register_observation(payload=Payload("demo.obs", {"v": 1}))
+    obs = state.register_observation(payload=Payload("demo.obs", {"v": observation}))
 
     def _step(name: str, vec: list[float]) -> None:
         cid = state.register_tool_call(
@@ -213,6 +217,54 @@ def test_summarize_report_aggregates_finite_metrics_and_saves_json(
 
     saved = json.loads(report.save(tmp_path / "r" / "report.json").read_text())
     assert saved["metadata"] == {"robot": "libero"} and len(saved["cases"]) == 2
+
+
+def test_export_releases_observations_between_trajectories(tmp_path: Path) -> None:
+    get_robot_spec("libero")  # Exclude one-time robot imports from the comparison.
+    roots = [
+        _record_trajectory(tmp_path / str(i), observation="x" * 128_000)
+        for i in range(12)
+    ]
+
+    def peak_bytes(inputs: list[Path]) -> int:
+        tracemalloc.start()
+        try:
+            export_replay_cases(
+                inputs,
+                tmp_path / "cases.json",
+                tool_name="demo_tool",
+                classify_call=lambda _: ("bad_case", "fail"),
+            )
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    single = peak_bytes(roots[:1])
+    assert peak_bytes(roots) < 3 * single
+
+
+def test_export_only_reads_relevant_trajectory_records(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    selected = _record_trajectory(runs / "a")
+    filtered = _record_trajectory(runs / "b", robot_name="robocasa")
+    (selected / "predictions.jsonl").unlink()
+    (filtered / "actions.jsonl").unlink()
+
+    output = tmp_path / "cases.json"
+    summary = export_replay_cases(
+        [runs, selected],
+        output,
+        robot="libero",
+        tool_name="demo_tool",
+        classify_call=lambda _: ("bad_case", "fail"),
+    )
+    assert summary["trajectories"] == 1
+    assert summary["total_calls"] == 2
+    bundle = load_replay_bundle(output)
+    assert [case.prefix_actions[0]["data"] for case in bundle.cases] == [
+        [1.0, 2.0],
+        [1.0, 2.0],
+    ]
 
 
 def test_export_and_load_replay_bundle_contracts(tmp_path: Path) -> None:
@@ -499,6 +551,34 @@ def test_episode_overrides_only_declared_scene_arguments(scene_keys, expected_se
     runtime_args = vars(init.call_args.args[0])
     assert {key: runtime_args[key] for key in host_keys} == local_paths
     assert runtime_args["seed"] == expected_seed
+
+
+@pytest.mark.parametrize(
+    ("recorded", "cli_random", "remedy"),
+    [({"random": True}, False, "Re-export"), ({}, True, "Omit")],
+)
+def test_rejects_effective_random_scene_before_any_runtime_starts(
+    recorded, cli_random, remedy
+):
+    init = Mock(return_value=([], {"env": _FakeEnv("env", [])}))
+    robot = replace(get_robot_spec("robodojo"), init_runtime=init)
+    bundle = ReplayBundle(
+        "demo",
+        "robodojo",
+        {
+            "fixed": {"env_config": {"random": False}},
+            "dynamic": {"env_config": recorded},
+        },
+        (EvalCase("c1", {}, "fixed"), EvalCase("c2", {}, "dynamic")),
+    )
+    with pytest.raises(ValueError, match=f"robodojo.*dynamic.*--random.*{remedy}"):
+        run_tool_eval(
+            _make_spec(Mock(), runtime_components=("sam3", "env")),
+            bundle,
+            robot_spec=robot,
+            args=argparse.Namespace(random=cli_random),
+        )
+    init.assert_not_called()
 
 
 def test_report_files_use_independent_temporary_workdirs(tmp_path):

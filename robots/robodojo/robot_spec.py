@@ -246,6 +246,7 @@ def get_robot_spec() -> RobotSpec:
                 "max_episode_steps",
                 "random",
             ),
+            unsupported_scene_flags=("random",),
         ),
         validate_args=_validate_args,
         finalize_run=finalize_run,

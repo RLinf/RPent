@@ -193,15 +193,32 @@ def run_tool_eval(
         )
 
     needs_env = "env" in spec.runtime_components
+    active_episodes = {
+        case.episode_id for case in bundle.cases if case.episode_id is not None
+    }
+    if needs_env and replay_spec and replay_spec.unsupported_scene_flags:
+        for episode_id, episode in bundle.episodes.items():
+            if episode_id not in active_episodes:
+                continue
+            env_config = episode.get("env_config") or {}
+            ep_args = _overlay_scene_args(base_args, env_config, scene_arg_keys)
+            if flag := replay_spec.unsupported_scene_flag(vars(ep_args)):
+                remedy = (
+                    "Re-export the cases to exclude unsupported trajectories."
+                    if env_config.get(flag) is True
+                    else "Omit the flag from the replay command."
+                )
+                raise ValueError(
+                    f"{robot_spec.name} episode {episode_id!r} cannot be replayed "
+                    f"with --{flag.replace('_', '-')} enabled. {remedy}"
+                )
+
     if needs_env and vars(args).get("env_endpoint") is not None:
         if respawn_env_per_case:
             raise ValueError(
                 f"--env-endpoint is not supported for {robot_spec.name!r} replay "
                 "evaluation because each case requires respawning a fresh env process"
             )
-        active_episodes = {
-            case.episode_id for case in bundle.cases if case.episode_id is not None
-        }
         if len(active_episodes) > 1:
             raise ValueError(
                 "--env-endpoint cannot be used with a multi-episode replay bundle "
