@@ -38,9 +38,9 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 
 <a href="https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/_static/leaderboard/readme-leaderboard-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/_static/leaderboard/readme-leaderboard-light.svg">
-    <img alt="RPent Performance Evaluation" src="docs/_static/leaderboard/readme-leaderboard-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/RLinf/RPent/main/docs/_static/leaderboard/readme-leaderboard-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/RLinf/RPent/main/docs/_static/leaderboard/readme-leaderboard-light.svg">
+    <img alt="RPent Performance Evaluation" src="https://raw.githubusercontent.com/RLinf/RPent/main/docs/_static/leaderboard/readme-leaderboard-light.svg">
   </picture>
 </a>
 

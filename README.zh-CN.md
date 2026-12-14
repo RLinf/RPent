@@ -38,9 +38,9 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 <a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/_static/leaderboard/readme-leaderboard-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/_static/leaderboard/readme-leaderboard-light.svg">
-    <img alt="RPent 评测表现" src="docs/_static/leaderboard/readme-leaderboard-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/RLinf/RPent/main/docs/_static/leaderboard/readme-leaderboard-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/RLinf/RPent/main/docs/_static/leaderboard/readme-leaderboard-light.svg">
+    <img alt="RPent 评测表现" src="https://raw.githubusercontent.com/RLinf/RPent/main/docs/_static/leaderboard/readme-leaderboard-light.svg">
   </picture>
 </a>
 
@@ -102,8 +102,8 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
     <tr>
       <td>
         <ul style="margin-left: 0; padding-left: 16px;">
-          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/resources/lento.html">Lento 1.0</a> ✅</li>
-          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-api">API Planner</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/resources/lento.html">Lento 1.0</a>（<code>dev/rpent-lento</code>）✅</li>
+          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-api">API 规划器</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-claude-code">Claude Code</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-codex">Codex</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-gemini-cli">Gemini CLI</a> ✅</li>
