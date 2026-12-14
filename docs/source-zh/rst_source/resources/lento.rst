@@ -241,3 +241,23 @@ Lento 1.0 将 Base Qwen 在全部 10 个评测分集上的平均得分从 **7.04
 - **RPent 代码分支**：`RLinf/RPent (dev/rpent-lento) <https://github.com/RLinf/RPent/tree/dev/rpent-lento>`__
 - **真机部署入口**：`单臂 Franka <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-zh/rst_source/real_world_robots/franka.rst>`__ | `双臂 Franka <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-zh/rst_source/real_world_robots/dual_franka.rst>`__ | `YAM <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-zh/rst_source/real_world_robots/yam.rst>`__ | `ARX X5 <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-zh/rst_source/real_world_robots/arx5.rst>`__
 - **推理与云边协同**：`RUAInfer <https://github.com/RLinf/RUAInfer>`__ | `RLark <https://github.com/RLinf/RLark>`__
+
+引用
+----
+
+.. code-block:: bibtex
+
+   @article{zhang2026lento,
+     title={Lento 1.0: Unlocking Real-time Generalist Robot-Use Agents via Minimal-Complete Interfaces},
+     author={Zhang, Yixian and Nie, Yi and Li, Zuojun and Zhang, Huanming and
+             Wei, Jing and Hu, Zhipeng and Li, Wenbo and Zhou, Jiakai and
+             Cheng, Ke and Fu, Xu and Chen, Zhijun and Zhu, Chunyang and
+             Xu, Xin and Rao, Jiaji and Luo, Xi and Ke, Lei and Tang, Wenhao and
+             Gu, Qiuyi and Chen, Xu and Ao, Rui and Li, Kangyu and
+             Huang, Minhang and Chen, Chao and Miao, Yuzhuo and Zhang, Jialin and
+             Wu, Baodong and Zhang, Quanlu and Li, Boxun and Ding, Wenbo and
+             Wang, Yu and Gao, Feng and Yu, Chao},
+     journal={arXiv preprint arXiv:2612.18627},
+     year={2026},
+     url={https://arxiv.org/abs/2612.18627}
+   }
