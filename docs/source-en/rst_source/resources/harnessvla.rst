@@ -125,7 +125,7 @@ Real-World Deployment
 On dual-Franka robots with a frozen π\ :sub:`0.5` desk-clearing policy, running
 the VLA directly repeats its learned grasp–handoff–basket-placement routine
 (0/3 across all three adaptation tasks), whereas online Harness VLA redirects
-bowls to a box (**3/3**), transfers plates in a specified order (**2/3**),
+bowls to a box (**3/3**), places the green plate before the blue plate (**2/3**),
 sorts bowls by a visible dirty marker (**2/3**), and recovers from missed
 grasps.
 
@@ -142,8 +142,8 @@ grasps.
    :align: center
    :width: 100%
 
-   Flash Mode task-card replay on dual-Franka robots for pouring steel beads
-   and wiping a held plate without online planning.
+   :doc:`Flash Mode <../guides/flash>` task-card replay on dual-Franka robots for pouring steel beads
+   and wiping and storing a held plate without online planning.
 
 Quick Start
 -----------

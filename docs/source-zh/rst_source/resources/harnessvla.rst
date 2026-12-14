@@ -66,7 +66,7 @@ Harness VLA / Opus-4.7 在标准 LIBERO 上取得 96.0% 的成功率，与 π\ :
 真机实验
 --------
 
-在双臂 Franka 真机平台上，系统复用同一个冻结 π\ :sub:`0.5` 桌面清理策略：直接运行冻结 VLA 在三项在线适应任务中均仅重复原有的“抓取—交接—放入金属篮”流程（均为 0/3），而在线 Harness VLA 完成了碗具目标重定向（**3/3**）、绿盘先于蓝盘的按序放置（**2/3**）、按脏污标记视觉分拣（**2/3**）以及漏抓检测重试。
+在双臂 Franka 真机平台上，系统复用同一个冻结 π\ :sub:`0.5` 桌面清理策略：直接运行冻结 VLA 在三项在线适应任务中均仅重复原有的“抓取—交接—放入金属篮”流程（均为 0/3），而在线 Harness VLA 完成了将碗重定向放入盒子（**3/3**）、绿盘先于蓝盘的按序放置（**2/3**）、按脏污标记视觉分拣（**2/3**）以及漏抓检测重试。
 
 .. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/dual_franka_online.png
    :alt: 双臂 Franka 在线适应实验结果
@@ -80,7 +80,7 @@ Harness VLA / Opus-4.7 在标准 LIBERO 上取得 96.0% 的成功率，与 π\ :
    :align: center
    :width: 100%
 
-   双臂 Franka 在 Flash Mode 下无需在线规划，重放任务卡完成倾倒钢珠与持盘擦拭收纳。
+   双臂 Franka 在 :doc:`Flash Mode <../guides/flash>` 下无需在线规划，重放任务卡完成倾倒钢珠与持盘擦拭收纳。
 
 快速开始
 --------
