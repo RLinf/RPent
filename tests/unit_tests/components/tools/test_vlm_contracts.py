@@ -470,19 +470,25 @@ def test_vlm_export_excludes_nan_tool_arguments_instead_of_crashing(
 
 
 @pytest.mark.parametrize(
-    ("extra_args", "expected_flag"),
+    ("extra_args", "expected_error"),
     [
-        (["--vla", "--include-unsuccessful"], "--include-unsuccessful"),
-        (["--vla", "--context-window", "65536"], "--context-window"),
-        (["--vlm", "--horizon", "20"], "--horizon"),
-        (["--vlm", "--repo-id", "x"], "--repo-id"),
-        (["--vlm", "--image-writer-threads", "0"], "--image-writer-threads"),
+        (["--vla", "--include-unsuccessful"], "--include-unsuccessful requires --vlm"),
+        (["--vla", "--context-window", "65536"], "--context-window requires --vlm"),
+        (["--context-window", "1"], "--context-window requires --vlm"),
+        (["--vlm", "--context-window", "0"], "--context-window must be positive"),
+        (["--vlm", "--context-window", "-1"], "--context-window must be positive"),
+        (["--vlm", "--horizon", "20"], "--horizon cannot be used with --vlm"),
+        (["--vlm", "--repo-id", "x"], "--repo-id cannot be used with --vlm"),
+        (
+            ["--vlm", "--image-writer-threads", "0"],
+            "--image-writer-threads cannot be used with --vlm",
+        ),
     ],
 )
-def test_cli_rejects_mismatched_mode_flags(
-    extra_args, expected_flag, tmp_path, monkeypatch, capsys
+def test_cli_rejects_invalid_export_flags(
+    extra_args, expected_error, tmp_path, monkeypatch, capsys
 ):
-    """Verify that mode-specific flags fail fast when combined with the other mode."""
+    """Reject incompatible export flags and invalid context windows at parse time."""
     from components.tools.flywheel.cli import main
 
     monkeypatch.setattr(
@@ -500,7 +506,7 @@ def test_cli_rejects_mismatched_mode_flags(
     with pytest.raises(SystemExit) as exc:
         main()
     assert exc.value.code == 2
-    assert expected_flag in capsys.readouterr().err
+    assert expected_error in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("selected", [False, True])

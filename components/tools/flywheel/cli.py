@@ -98,8 +98,11 @@ def main() -> int:
     args = parser.parse_args()
     if args.include_unsuccessful and not args.vlm:
         parser.error("--include-unsuccessful requires --vlm")
-    if args.context_window is not None and not args.vlm:
-        parser.error("--context-window requires --vlm")
+    if args.context_window is not None:
+        if not args.vlm:
+            parser.error("--context-window requires --vlm")
+        if args.context_window < 1:
+            parser.error("--context-window must be positive")
     vla_only = [
         flag
         for flag, value in (

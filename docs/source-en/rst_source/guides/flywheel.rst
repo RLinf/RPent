@@ -17,10 +17,10 @@ the robot executes, and the corresponding observations.
 - ``--vla`` (default): Exports executed VLA action segments from confirmed
   successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
   with RLinf.
-- ``--vlm``: Exports recorded turns from ``api`` (Pydantic AI) and ``codex`` in
-  :doc:`PyRUA Mode <pyrua>` (``--policy-mode code``) to ``samples.jsonl`` and a
-  deduplicated ``images/`` directory for VLM training. ``claude_code`` and
-  ``codex`` without ``--policy-mode code`` are not supported.
+- ``--vlm`` exports recorded turns to ``samples.jsonl`` and saves deduplicated
+  images in ``images/`` for VLM training. It supports ``api`` (Pydantic AI) and
+  accepts ``codex`` trajectories only if recorded in :doc:`PyRUA Mode <pyrua>`
+  (``--policy-mode code``). ``claude_code`` is not supported.
 
 In controlled evaluations, fine-tuning on exported trajectories improved task
 success (see :ref:`flywheel-sft-results` for full setups and results):
@@ -64,10 +64,10 @@ it. Mode-specific requirements:
 - **VLA training data**: LIBERO, RoboCasa365, RoboTwin, and RoboDojo record
   executed actions and observations only in evaluation mode (the default,
   without ``--explore``).
-- **VLM training data**: Record with ``--planner api``, or with
-  ``--planner codex --policy-mode code`` in :doc:`PyRUA Mode <pyrua>`
-  (recording requires the :ref:`PyRUA sandbox <pyrua-sandbox>` on Linux with
-  Landlock and seccomp, plus :ref:`Codex <planner-codex>` setup).
+- Record **VLM training data** with ``--planner api`` or
+  ``--planner codex --policy-mode code``. Recording in :doc:`PyRUA Mode <pyrua>`
+  requires the :ref:`PyRUA sandbox <pyrua-sandbox>` on Linux with Landlock and
+  seccomp enabled.
 
 Enable recording and choose a run directory (``api`` planner):
 
@@ -79,7 +79,8 @@ Enable recording and choose a run directory (``api`` planner):
      --record-trajectory \
      --output-dir /path/to/run
 
-Or record ``codex`` in PyRUA Mode:
+To export ``codex`` trajectories as VLM training samples, record them in
+PyRUA Mode (``--policy-mode code``).
 
 .. code-block:: bash
 
@@ -186,13 +187,14 @@ VLM export rules:
 - Trajectory selection: By default, ``environment_success`` in the task result
   must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
   runs or runs without an environment success verdict.
-- Turn validity: Each exported ``api`` turn must finish normally (not
-  truncated, content-filtered, or errored) with complete request and response
-  payloads, valid JSON-object tool arguments, and visible text or a tool call.
-  For ``codex`` in PyRUA Mode, ``rpent-flywheel`` exports turns that call
-  RPent tools with an intact conversation history; internal turns such as
-  checking available tools or waiting for a running tool call are excluded
-  under ``internal_turn``.
+- Each ``api`` turn must finish normally, without truncation, content filtering,
+  or errors. Both the request and response must be complete. The response must
+  contain visible text or a tool call, and tool arguments must be valid JSON
+  objects.
+- For ``codex`` in PyRUA Mode, only turns that call RPent tools and have a
+  complete conversation history qualify for export. The exporter excludes
+  internal turns, such as checking available tools or waiting for a tool call
+  to finish, and counts them under ``internal_turn``.
 - Each training sample pairs the conversation history and tool definitions
   with one target assistant response. The exporter removes thinking from
   earlier assistant replies and the target response, leaving only visible
@@ -222,24 +224,22 @@ Output layout:
 still creates an empty ``samples.jsonl`` and ``images/`` directory when zero
 turns qualify.
 
-Optional: to compact ``codex`` conversation history in PyRUA Mode to a target
-context length, pass ``--context-window``:
+Check the terminal summary after export. If no samples were exported or too
+many turns were excluded, inspect ``excluded_turn_counts`` and ``excluded[].reason``
+in ``report.json``.
 
-.. code-block:: bash
+.. dropdown:: Optional: Compact Codex Conversation History
 
-   rpent-flywheel \
-     --vlm \
-     --context-window 65536 \
-     --input-root /path/to/run \
-     --output-dir /path/to/vlm/goal-task-00-64k
+   Pass ``--context-window`` to specify the context window size as a positive
+   integer in tokens. This example uses a window of 65536 tokens.
 
-Check the terminal summary counts after export. If zero samples are exported or
-exclusions are higher than expected, inspect ``excluded_turn_counts`` and
-``excluded[].reason`` in ``report.json``; when ``--context-window`` is set,
-also check ``dropped_turn_sample_count`` to see whether early turns were
-dropped.
+   .. code-block:: bash
 
-.. dropdown:: ``codex`` three-step context compaction
+      rpent-flywheel \
+        --vlm \
+        --context-window 65536 \
+        --input-root /path/to/run \
+        --output-dir /path/to/vlm/goal-task-00-64k
 
    The exporter estimates input tokens from the conversation history and tool
    definitions, excluding the target response. If the estimate exceeds 80% of
@@ -344,12 +344,12 @@ dropped.
       * - ``sample_count``
         - Supervised samples written to ``samples.jsonl``.
       * - ``compacted_sample_count``
-        - Exported samples whose reconstructed ``codex`` history was compacted
-          under ``--context-window`` (``0`` when disabled or not triggered).
+        - Exported samples whose ``codex`` conversation history was compacted
+          (``0`` when disabled or not triggered).
       * - ``dropped_turn_sample_count``
-        - Exported samples whose reconstructed ``codex`` history dropped one or
-          more earlier turns in compaction step 3 (``0`` when disabled or only
-          tool results were cleared).
+        - Exported ``codex`` samples whose conversation history lost one or more
+          earlier turns during compaction (``0`` when disabled or only tool
+          results were cleared).
       * - ``over_window_sample_count``
         - Exported ``codex`` samples whose estimated input exceeds
           ``--context-window`` after compaction (``0`` when disabled).
@@ -363,7 +363,7 @@ dropped.
         - Counts of unselected trajectories (keyed by
           ``no_confirmed_environment_success``).
       * - ``excluded_turn_counts``
-        - Counts of excluded turns grouped by the seven ``reason`` values below.
+        - Number of turns excluded for each reason listed below.
       * - ``excluded``
         - Per-turn exclusion records with ``episode_id``, ``turn_id``, ``reason``,
           and optional diagnostic fields (``backend``, ``detail``, or ``paths``).
