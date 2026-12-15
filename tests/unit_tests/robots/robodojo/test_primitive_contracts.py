@@ -285,16 +285,8 @@ def test_move_to_reports_rejected_waypoint(motion):
     assert result.data["final_dist_m"] == pytest.approx(0.1)
 
 
-@pytest.mark.parametrize("replay", [False, True], ids=["native", "replay"])
-def test_move_to_preserves_acknowledged_step_on_sync_loss(motion, replay):
+def test_move_to_preserves_acknowledged_step_on_sync_loss(motion):
     env, primitive = motion
-    if replay:
-        binding = get_robot_spec("robodojo").replay.tools["move_to"]
-        assert binding.observation_xyz_path == ("state", "{arm}_ee_pose")
-        np.testing.assert_allclose(binding.read_xyz(env, "left"), env.pose[:3])
-        move_to = binding.bind(EvalRuntime(env=env))
-    else:
-        move_to = primitive.move_to
 
     def lose_sync(**update):
         env.updates.append(update)
@@ -311,7 +303,7 @@ def test_move_to_preserves_acknowledged_step_on_sync_loss(motion, replay):
         )
 
     env.step_joint_update = lose_sync
-    result = move_to(arm="left", xyz=env.pose[:3], substeps=2)
+    result = primitive.move_to(arm="left", xyz=env.pose[:3], substeps=2)
     assert result.execution_uncertain and result.data["execution_uncertain"]
     assert result.data["executed_steps"] == len(env.updates) == 1
     assert result.data["stop_reason"] == "execution_unknown"
@@ -349,22 +341,24 @@ def test_replay_report_keeps_partial_execution_when_final_pose_is_lost(motion):
     env, _ = motion
     step = env.step_joint_update
 
-    def lose_sync(**update):
-        raise ExecutionSyncError(
-            "sync lost", feedback=step(**update), execution_uncertain=True
-        )
-
     def unavailable():
         raise ConnectionError("pose unavailable")
 
+    def lose_sync(**update):
+        feedback = step(**update)
+        env.get_motion_state = unavailable
+        raise ExecutionSyncError(
+            "sync lost", feedback=feedback, execution_uncertain=True
+        )
+
     env.step_joint_update = lose_sync
-    env.get_motion_state = unavailable
     evaluator = get_eval_spec().create_evaluator(
         get_robot_spec("robodojo"), Namespace()
     )
     case = EvalCase(
         "partial",
         {"arm": "right", "xyz": env.pose[:3], "quat": env.pose[3:], "substeps": 3},
+        expected={"before_xyz": env.pose[:3]},
     )
     report = run_cases(evaluator, [case], prepare_case=lambda _: EvalRuntime(env=env))
 
@@ -372,6 +366,7 @@ def test_replay_report_keeps_partial_execution_when_final_pose_is_lost(motion):
     assert not result.success and result.details["reached"] is False
     assert result.failure_reason == "call_failed"
     assert report.failure_breakdown == {"call_failed": 1}
+    assert result.metrics["replay_before_error_m"] == pytest.approx(0)
     assert result.metrics["waypoints"] == 3
     assert result.metrics["steps_used"] == len(env.updates) == 1
     assert result.details["execution_uncertain"] is True

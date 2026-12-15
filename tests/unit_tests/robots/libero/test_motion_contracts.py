@@ -62,25 +62,14 @@ def primitives(env, *, check_cancelled=lambda: None):
     return driver
 
 
-def test_replay_move_to_starts_from_latest_observation():
-    env = MotionEnv()
-    env.step(np.array([1, 0, 0, 0, 0, 0, -1]))
-    binding = get_robot_spec("libero").replay.tools["move_to"]
-    assert binding.observation_xyz_path == ("states",)
-    np.testing.assert_allclose(binding.read_xyz(env, None), [0.05, 0, 0])
-    move_to = binding.bind(EvalRuntime(env=env))
-    receipt = move_to(xyz=[0.05, 0, 0], target_yaw=0.1, max_steps=1)
-    assert receipt.data["reached"] and receipt.data["steps_used"] == 1
-    np.testing.assert_allclose(env.actions[-1][:3], 0, atol=1e-7)
-    assert env.actions[-1][5] > 0
-
-
 def test_replay_evaluator_reports_absolute_yaw_error_only_for_yaw_targets():
     evaluator = get_eval_spec().create_evaluator(get_robot_spec("libero"), Namespace())
-    args = {"xyz": [0, 0, 0], "target_yaw": -0.8, "max_steps": 1}
-    result = evaluator.evaluate_case(
-        EvalCase("yaw", args), EvalRuntime(env=MotionEnv())
-    )
+    env = MotionEnv()
+    env.step(np.array([1, 0, 0, 0, 0, 0, -1]))
+    args = {"xyz": [0.05, 0, 0], "target_yaw": -0.8, "max_steps": 1}
+    result = evaluator.evaluate_case(EvalCase("yaw", args), EvalRuntime(env=env))
+    np.testing.assert_allclose(env.actions[-1][:3], 0, atol=1e-7)
+    assert env.actions[-1][5] < 0
     signed_error = result.details["final_yaw_error_rad"]
     assert signed_error < 0
     assert result.metrics["yaw_error_rad"] == pytest.approx(-signed_error)

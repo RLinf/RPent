@@ -257,9 +257,6 @@ def test_read_tool_calls_merges_planner_and_unlinked_calls_in_numeric_order(
 
     calls = reader.read_tool_calls(root)
     assert [call["tool_call_id"] for call in calls] == expected_ids
-    # Numeric ordering places T2 ahead of T10 rather than sorting lexicographically.
-    assert calls[1]["tool_call_id"] == "T2"
-    assert calls[9]["tool_call_id"] == "T10"
 
 
 def test_decode_recorded_value_restores_arrays_floats_and_escaped_dicts(

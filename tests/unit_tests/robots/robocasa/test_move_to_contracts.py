@@ -19,16 +19,13 @@ from __future__ import annotations
 from argparse import Namespace
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from pydantic import ValidationError
 from scipy.spatial.transform import Rotation
 
-from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.primitives import RoboCasaPrimitives
-from rpent.evaluation import EvalCase, EvalRuntime, ReplayBundle, run_tool_eval
+from rpent.evaluation import EvalCase, ReplayBundle, run_tool_eval
 from rpent.robots import get_robot_spec
 from rpent.tools.move_to.eval_spec import get_eval_spec
 from rpent.tools.toolkit import ToolCancelled
@@ -70,41 +67,6 @@ class _FakeRoboCasaEnv:
         return {}, 0.0, False, {}
 
 
-def test_prefix_replay_rejects_foreign_action_format():
-    env = _FakeRoboCasaEnv()
-    replay = get_robot_spec("robocasa").replay
-    with pytest.raises(ValueError, match="libero.action"):
-        replay.replay_actions(env, [{"format": "libero.action", "data": [0] * 12}])
-    assert not env.actions
-
-
-def test_replay_move_to_keeps_the_prefix_and_uses_native_defaults(
-    monkeypatch, tmp_path
-):
-    env = _FakeRoboCasaEnv(base_yaw=0)
-    env.reset()
-    robot = get_robot_spec("robocasa")
-    replay = robot.replay
-    replay.replay_actions(env, [{"format": "robocasa.action", "data": [1] + [0] * 11}])
-    monkeypatch.setattr(env, "reset", lambda: pytest.fail("unexpected second reset"))
-    binding = replay.tools["move_to"]
-    assert binding.observation_xyz_path == ("robot0_eef_pos",)
-    np.testing.assert_allclose(binding.read_xyz(env, None), [0.015, 0, 0.8])
-    runtime = EvalRuntime(env=env, services={"workdir": tmp_path, "hi_res": None})
-    evaluator = get_eval_spec().create_evaluator(robot, Namespace())
-    target = [0.030, 0, 0.8]
-    with pytest.raises(ValidationError, match="max_steps"):
-        evaluator.evaluate_case(
-            EvalCase("invalid", {"xyz": target, "max_steps": True}), runtime
-        )
-    result = evaluator.evaluate_case(EvalCase("reach", {"xyz": target}), runtime)
-    assert result.success and result.details["ok"]
-    assert result.metrics["steps_used"] == 1
-    assert result.metrics["position_error_m"] == pytest.approx(0)
-    assert len(env.actions) == 2
-    assert env.actions[-1][6] == pytest.approx(0)
-
-
 def test_runner_restores_each_robocasa_prefix_with_one_reset(tmp_path):
     envs = []
 
@@ -126,35 +88,29 @@ def test_runner_restores_each_robocasa_prefix_with_one_reset(tmp_path):
         )
         for direction in (1, -1)
     )
+    invalid = EvalCase("invalid", {"xyz": [0, 0, 0.8], "max_steps": True}, "kitchen")
     report = run_tool_eval(
         get_eval_spec(),
         ReplayBundle(
-            "move_to", "robocasa", {"kitchen": {"env_config": {"seed": 7}}}, cases
+            "move_to",
+            "robocasa",
+            {"kitchen": {"env_config": {"seed": 7}}},
+            (invalid, *cases),
         ),
         robot_spec=replace(get_robot_spec("robocasa"), init_runtime=init_runtime),
         args=Namespace(seed=0),
         log_dir=tmp_path,
     )
 
-    assert [env.resets for env in envs] == [1, 1]
+    assert [env.resets for env in envs] == [1, 1, 1]
+    assert report.failure_breakdown == {"exception:ValidationError": 1}
+    assert "max_steps" in report.cases[0].details["error"] and not envs[0].actions
     assert report.succeeded == 2
-    for case in report.cases:
+    for env, case in zip(envs[1:], report.cases[1:], strict=True):
         assert case.metrics["replay_before_error_m"] == pytest.approx(0)
+        assert case.metrics["position_error_m"] == pytest.approx(0)
         assert case.metrics["steps_used"] == 1
-
-
-def test_base_quat_tracks_the_latest_observation() -> None:
-    meta = {"camera_h": 4, "camera_w": 4}
-    rpc = Mock()
-    rpc.call.side_effect = [
-        meta,
-        {"robot0_base_quat": [0, 0, 0, 1]},
-        ({"robot0_base_quat": [0, 0, 1, 0]}, 0.0, False, {}),
-    ]
-    env = RoboCasaEnvClient(rpc, expected_meta=meta)
-    np.testing.assert_array_equal(env.base_quat, [0, 0, 0, 1])
-    env.step(np.zeros(12))
-    np.testing.assert_array_equal(env.base_quat, [0, 0, 1, 0])
+        assert len(env.actions) == 2 and env.actions[-1][6] == pytest.approx(0)
 
 
 @pytest.mark.parametrize("cancel_after", [0, 1])

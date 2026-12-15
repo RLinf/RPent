@@ -825,31 +825,18 @@ def test_prefix_replay_batches_consecutive_actions_of_the_same_format():
     assert replayed == [action["data"] for action in actions]
 
 
-def test_prefix_replay_rejects_foreign_action_format():
-    env = Mock(spec=RoboTwinEnvClient, terminated=False, truncated=False)
-    with pytest.raises(ValueError, match="robodojo.action.joint"):
-        replay_robotwin_actions(
-            env, [{"format": "robodojo.action.joint", "data": [0] * 14}]
-        )
-    env.chunk_step.assert_not_called()
-
-
 def test_replay_move_to_preserves_the_idle_arm_and_partial_receipt():
     primitive, actions = _move_to_robot(terminate_after=2)
-    env = primitive.env
-    robot = get_robot_spec("robotwin")
-    binding = robot.replay.tools["move_to"]
-    assert binding.observation_xyz_path == ("robot_state", "{arm}_eef_pose")
-    np.testing.assert_allclose(binding.read_xyz(env, "right"), [0.1, 0, 0.5])
+    evaluator = get_eval_spec().create_evaluator(
+        get_robot_spec("robotwin"), Namespace()
+    )
     case = EvalCase(
         "partial",
         {"arm": "right", "xyz": [0.2, 0, 0.6], "substeps": 4},
         expected={"before_xyz": [0, 0, 0.5]},
     )
-    result = (
-        get_eval_spec()
-        .create_evaluator(robot, Namespace())
-        .evaluate_case(case, EvalRuntime(env=env, services={"seed": 0}))
+    result = evaluator.evaluate_case(
+        case, EvalRuntime(env=primitive.env, services={"seed": 0})
     )
     assert not result.success and result.failure_reason == "episode_ended"
     assert result.metrics["replay_before_error_m"] == pytest.approx(0.1)

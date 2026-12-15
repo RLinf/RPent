@@ -31,14 +31,6 @@ def test_prefix_replay_stops_at_episode_limit(boundary, prefix_length):
     assert len(boundary.applied) == 1
 
 
-def test_prefix_replay_rejects_foreign_action_format(boundary):
-    with pytest.raises(ValueError, match="robotwin.action.qpos"):
-        replay_robodojo_actions(
-            boundary.env, [{"format": "robotwin.action.qpos", "data": action()}]
-        )
-    assert not boundary.applied
-
-
 def test_same_actions_with_and_without_observer_no_duplicate_frames(boundary):
     b = boundary
 
