@@ -22,8 +22,8 @@ from pydantic import Field
 from components.tools.rgbd.observation import (
     GeometryObservation,
     ImageSelection,
-    MultiResolutionObservationProvider,
     ObservationProvider,
+    recorded_observation,
 )
 from rpent.tools import ToolResult, tool
 
@@ -49,14 +49,9 @@ def back_project(
     """
     try:
         selection = ImageSelection.model_validate(selection)
-        if isinstance(observations, MultiResolutionObservationProvider):
-            observation = observations.get_observation_at_shape(
-                camera=camera, step=step, image_shape=selection.image_shape
-            )
-        else:
-            observation = observations.get_observation(camera=camera, step=step)
-        if observation.camera != camera or (step >= 0 and observation.step != step):
-            raise ValueError("Provider returned a different camera or step.")
+        observation = recorded_observation(
+            observations, camera=camera, step=step, image_shape=selection.image_shape
+        )
         data = measure_selection(observation, selection)
     except (ValueError, LookupError, OSError, RuntimeError) as exc:
         return ToolResult(data={"status": "error", "error": str(exc)})
@@ -66,11 +61,6 @@ def back_project(
 def measure_selection(obs: GeometryObservation, selection: ImageSelection) -> dict:
     """Read the world map at the recorded pixels supplied by the caller."""
     image_shape = list(obs.rgb.shape[:2])
-    if selection.image_shape != image_shape:
-        raise ValueError(
-            f"Use image_shape {image_shape} for the recorded {obs.camera} image "
-            f"at step {obs.step}. Got {selection.image_shape}."
-        )
     points, box = selection.points_rc, selection.box_rc
     result: dict[str, Any] = {
         "definition": "selected_surface_only",

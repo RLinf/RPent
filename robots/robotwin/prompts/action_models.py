@@ -25,14 +25,15 @@ Check progress and grip in its returned images and status. Tracking the
 object there is enough to continue a productive grasp, handover or tool use.
 
 For a coordinate move, batch the relevant interior pixels in one
-`back_project` call on the latest frame. Use `segment` only if ambiguity
-would change that move. Reuse a verified measurement while the scene is
+`back_project` call on the latest frame. {segmentation}Reuse a verified measurement while the scene is
 unchanged. If still uncertain, change the view or use the action model.
 
 Apply a recipe's manual correction only for the same observed problem.
 After a failed plan or stalled correction, check grip and clearance. Once
 safe, resume `lingbot_act` for contact or re-grasp instead of chaining
 speculative waypoints."""
+
+LINGBOT_SEGMENT = "Use `segment` only if ambiguity would change that move. "
 
 GUIDANCE = {
     "fast-wam": DEFAULT_WAM_GUIDANCE,

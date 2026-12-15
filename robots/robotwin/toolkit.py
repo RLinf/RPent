@@ -109,8 +109,6 @@ class RoboTwinToolkit(Toolkit):
             raise ValueError(f"unsupported RoboTwin toolkit mode: {mode!r}")
         runtime_kwargs = runtime_kwargs.copy()
         sam3 = runtime_kwargs.pop("sam3_client", None)
-        if generic_tools and sam3 is None:
-            raise ValueError("RoboTwin --rgbd-tools requires a SAM3 client.")
         state = EnvState(Path(state_output_dir or get_output_dir()))
         super().__init__(
             dashboard_events=dashboard_events,
@@ -147,7 +145,6 @@ class RoboTwinToolkit(Toolkit):
         self._register_robotwin_tools(generic_tools=generic_tools)
         if generic_tools:
             from components.tools.rgbd.back_project import back_project
-            from components.tools.rgbd.segment import SegmentTool
 
             observations = tools.RoboTwinObservations(state)
             self.add_tool(
@@ -155,11 +152,14 @@ class RoboTwinToolkit(Toolkit):
                     partial(back_project, observations=observations)
                 )
             )
-            self.add_tool(
-                SegmentTool(
-                    observations=observations, state=state, segmenter=sam3
-                ).segment
-            )
+            if sam3 is not None:
+                from components.tools.rgbd.segment import SegmentTool
+
+                self.add_tool(
+                    SegmentTool(
+                        observations=observations, state=state, segmenter=sam3
+                    ).segment
+                )
         if enable_direct_action:
             self.add_tool(
                 direct_action_tool(

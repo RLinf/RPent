@@ -202,6 +202,7 @@ def test_local_vla_gpu_override_reaches_worker(
 def test_rgbd_runtime_selects_sam3_gpu(
     monkeypatch, tmp_path, robot_name, device, shared_device
 ):
+    monkeypatch.setenv("SAM3_CHECKPOINT_PATH", str(tmp_path / "sam3.pt"))
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,5")
     monkeypatch.setattr(ProcessDaemon, "start", lambda self: None)
     monkeypatch.setattr(

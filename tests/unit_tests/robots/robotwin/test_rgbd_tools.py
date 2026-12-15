@@ -76,6 +76,10 @@ class _CameraEnv:
             "--sam3-cuda-device requires --rgbd-tools",
         ),
         (
+            ["--rgbd-tools", "--sam3-cuda-device", "0"],
+            "--sam3-cuda-device requires SAM3_CHECKPOINT_PATH",
+        ),
+        (
             [
                 "--rgbd-tools",
                 "--sam3-endpoint",
@@ -87,7 +91,8 @@ class _CameraEnv:
         ),
     ],
 )
-def test_sam3_options_reject_conflicts(options, message):
+def test_sam3_options_reject_conflicts(options, message, monkeypatch):
+    monkeypatch.delenv("SAM3_CHECKPOINT_PATH", raising=False)
     spec = get_robot_spec()
     parser = ArgumentParser()
     spec.add_cli_args(parser, use_dashboard=True)
@@ -131,9 +136,8 @@ def test_dashboard_sam3_failure_precedes_lingbot_connection(tmp_path, monkeypatc
     lingbot_handshake.assert_not_called()
 
 
-def test_registered_tools_use_the_recorded_camera_and_step(
-    tmp_path, monkeypatch, make_server_and_client
-):
+def test_rgbd_without_sam3_reads_depth_only(tmp_path, monkeypatch):
+    monkeypatch.delenv("SAM3_CHECKPOINT_PATH", raising=False)
     spec = get_robot_spec()
     parser = ArgumentParser()
     spec.add_cli_args(parser, False)
@@ -143,10 +147,43 @@ def test_registered_tools_use_the_recorded_camera_and_step(
     )
     spec.validate_args(args)
     config = spec.parse_config(args)
-    assert config.prompt_vars["generic_tools"]
-    assert "sam3" in {
+    assert not config.prompt_vars["sam3_enabled"]
+    assert "sam3" not in {
         item["name"] for item in spec.resolve_dashboard(args)["runtime_components"]
     }
+    init_output_dir(tmp_path)
+    toolkit = get_toolkit(
+        config=config,
+        dashboard_events=NullDashboardEventSink(),
+        runtime_kwargs={"env": _CameraEnv(), "model": Mock(), "seed": 7},
+        state_output_dir=tmp_path,
+    )
+    try:
+        names = {definition.name for definition in toolkit.list_tools()}
+        assert {"sample_world_xyz", "query_world_map", "segment"}.isdisjoint(names)
+        result = toolkit.execute_tool(
+            "back_project",
+            {
+                "camera": "head",
+                "selection": {"image_shape": [4, 6], "points_rc": [[3, 5]]},
+            },
+        )
+        assert result.data["samples_xyz"] == [[2, 7, 2]]
+    finally:
+        toolkit.close()
+
+
+def test_registered_tools_use_the_recorded_camera_and_step(
+    tmp_path, monkeypatch, make_server_and_client
+):
+    monkeypatch.delenv("SAM3_CHECKPOINT_PATH", raising=False)
+    spec = get_robot_spec()
+    parser = ArgumentParser()
+    spec.add_cli_args(parser, False)
+    parser.set_defaults(output_dir=tmp_path, memory_dir=tmp_path / "memory")
+    args = parser.parse_args(
+        ["--task-name", "place_object", "--seed", "7", "--rgbd-tools"]
+    )
     init_output_dir(tmp_path)
     env = _CameraEnv()
     events = NullDashboardEventSink()
@@ -164,6 +201,14 @@ def test_registered_tools_use_the_recorded_camera_and_step(
     monkeypatch.setattr(Sam3Facade, "_segment_bytes", infer)
     with make_server_and_client(Sam3Facade("offline"), "socket") as rpc:
         args.sam3_endpoint = f"socket://{rpc.host}:{rpc.port}"
+        spec.validate_args(args)
+        config = spec.parse_config(args)
+        assert (
+            config.prompt_vars["generic_tools"] and config.prompt_vars["sam3_enabled"]
+        )
+        assert "sam3" in {
+            item["name"] for item in spec.resolve_dashboard(args)["runtime_components"]
+        }
         owned, clients = spec.init_runtime(args, tmp_path, events, {"sam3"})
         assert owned == [] and set(clients) == {"sam3_client"}
         toolkit = get_toolkit(
@@ -194,7 +239,7 @@ def test_registered_tools_use_the_recorded_camera_and_step(
 
         result = toolkit.execute_tool(
             "segment",
-            {"camera": "left_wrist", "step": 0, "image_shape": [2, 3], "point": [1, 2]},
+            {"camera": "left_wrist", "step": 0, "image_shape": [4, 6], "point": [3, 5]},
         )
         assert infer.call_args.kwargs["point"] == [3, 5]
         assert Image.open(io.BytesIO(infer.call_args.args[0])).getpixel((0, 0)) == (

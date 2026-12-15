@@ -127,6 +127,12 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def _sam3_enabled(args: argparse.Namespace) -> bool:
+    return getattr(args, "rgbd_tools", False) and (
+        args.sam3_endpoint is not None or bool(os.environ.get("SAM3_CHECKPOINT_PATH"))
+    )
+
+
 def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     """Build the Dashboard configuration for the selected action model."""
     kind = "wam" if getattr(args, "am_backend", None) in WAM_BACKENDS else "vla"
@@ -139,7 +145,7 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
             "role": "action_model",
         },
     )
-    if getattr(args, "rgbd_tools", False):
+    if _sam3_enabled(args):
         components += ({"name": "sam3", "label": "SAM3", "scope": "shared"},)
     return {
         "task": {
@@ -284,8 +290,10 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         "--rgbd-tools",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="Enable back_project and segment on recorded RoboTwin camera views. "
-        "Required when using --sam3-endpoint or --sam3-cuda-device.",
+        help="Replace sample_world_xyz and query_world_map with back_project "
+        "on recorded RoboTwin camera views. Add segment by setting "
+        "SAM3_CHECKPOINT_PATH or passing --sam3-endpoint. "
+        "Required for --sam3-endpoint and --sam3-cuda-device.",
     )
     add_sam3_args(parser)
     parser.add_argument(
@@ -306,6 +314,8 @@ def _validate_args(args: argparse.Namespace) -> None:
             raise ValueError("--sam3-cuda-device requires --rgbd-tools on RoboTwin")
     elif args.sam3_endpoint is not None and args.sam3_cuda_device is not None:
         raise ValueError("--sam3-cuda-device cannot be used with --sam3-endpoint")
+    elif args.sam3_cuda_device is not None and not _sam3_enabled(args):
+        raise ValueError("--sam3-cuda-device requires SAM3_CHECKPOINT_PATH on RoboTwin")
 
 
 def _parse_config(args: argparse.Namespace) -> RunConfig:
@@ -356,6 +366,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         policy_kind = policy_name = action_layout = None
     prompt_vars = {
         "generic_tools": getattr(args, "rgbd_tools", False),
+        "sam3_enabled": _sam3_enabled(args),
         "policy_kind": policy_kind,
         "policy_backend": am.backend if am else None,
         "task_name": args.task_name,

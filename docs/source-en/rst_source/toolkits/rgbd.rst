@@ -16,7 +16,7 @@ With sufficient observations, ``geometry`` can fit the rim to find its center an
 radius, or estimate the cup's height from its rim and base centers. The
 ``world_frame_id`` in the result identifies the world frame for the surface
 point and the rim center. The coordinate components, rim radius and cup height
-are all in metres.
+are all in meters.
 
 Choose a Tool
 -------------
@@ -35,15 +35,17 @@ Choose a Tool
      - Produces a candidate mask from a text description or a pixel on the target.
      - When the tool returns a candidate mask, it lists the filenames for the mask and overlay and attaches the overlay for review. If at least 10 pixels in the mask have valid depth, ``world_xyz`` gives the medians of their X, Y and Z coordinates.
    * - ``geometry``
-     - Describe the target in ``query``. You can request the 3D coordinates of a point on its visible surface or the bounds of its visible region. To measure the position or size of a specific part, list the measurements in ``required_geometry``.
-     - The tool selects image points internally and checks whether they lie on the target object. If needed, it also examines images recorded by other cameras at the same step. It returns a numerical value for a fitted quantity only if the fit passes its quality checks.
+     - Locates the object described in ``query`` and checks that selected points lie on it. In LIBERO, list part measurements in ``required_geometry``.
+     - Returns a surface point, visible bounds or measurements that pass quality checks. The tool can use other cameras at the same step.
 
 Use the Tools in a Simulator
 ----------------------------
 
 Specify the ``camera`` and recorded ``step`` for each tool. Use ``step=-1``
-for the latest record. Check the image height and width in ``view_specs``
-from ``view_env_state``. Give pixels in row, column order.
+for the latest record. Pick pixels in row, column order. Copy the recorded
+[height, width] from ``view_specs`` in ``view_env_state`` into
+``selection.image_shape`` for ``back_project`` or ``image_shape`` for a
+``segment`` point prompt. Neither tool rescales pixels.
 
 LIBERO
 ~~~~~~
@@ -83,18 +85,18 @@ To segment an object, call ``segment`` with exactly one of ``prompt`` or
 
    {"camera": "agentview", "step": 0, "prompt": "white cup"}
 
-Or give one pixel on the target. Set ``image_shape`` to the height and width
-of the image you clicked. ``segment`` can map a point from a resized preview
-back to the original image if the preview preserves the full frame and aspect ratio.
+For a point prompt, pass ``image_shape`` alongside ``point``. If the camera
+recorded more than one resolution, the tool selects the matching RGB-D pair.
+An unrecorded size returns an error before SAM3 runs.
 
 .. code-block:: json
 
    {"camera": "agentview", "step": 0, "point": [200, 240],
     "image_shape": [1024, 1024]}
 
-``geometry`` is experimental and requires a Molmo service that supports native
-pointing and target verification (``molmo.verify``). For startup instructions,
-see `Configure Molmo <../guides/flash.html#configure-molmo>`_.
+In LIBERO, the experimental ``geometry`` tool requires a Molmo service with
+native pointing and target verification (``molmo.verify``). For setup, see
+:doc:`../guides/flash`.
 
 Set ``MOLMO_ENDPOINT`` to the service address and add
 ``--geometry --molmo-endpoint "$MOLMO_ENDPOINT"`` to the LIBERO run command.
@@ -110,7 +112,7 @@ in one ``geometry`` call.
 
 If both fits pass, the status is ``usable``. If the rim can be fitted but the base
 is hidden in every recorded view, the planner gets ``partial`` with the rim radius
-in metres and ``height`` in ``missing_geometry``. If both quantities
+in meters and ``height`` in ``missing_geometry``. If both quantities
 can be estimated but one fails a quality check, ``warning`` includes only the
 accepted value. If neither passes, ``insufficient_evidence`` lets the planner
 choose another action.
@@ -119,31 +121,30 @@ RoboTwin
 ~~~~~~~~
 
 Add ``--rgbd-tools`` to a :doc:`RoboTwin run <../simulators/robotwin>` to
-replace ``sample_world_xyz`` and ``query_world_map`` with ``back_project``
-and ``segment``. By default, ``sample_world_xyz`` takes the median over a
-3×3 neighborhood for up to 256 pixels. ``back_project`` reads up to 16 exact
-pixels per call. For a box, it returns a summary without the individual samples
-available from ``query_world_map``. Both shared tools use recorded
-``head``, ``left_wrist`` or ``right_wrist`` images. For example, this call
-segments the object under a pixel in a 240×320 head image.
+replace ``sample_world_xyz`` and ``query_world_map`` with ``back_project``.
+This works without SAM3 on recorded ``head``, ``left_wrist`` and ``right_wrist``
+images. The default ``sample_world_xyz`` takes a 3×3 neighborhood median for
+up to 256 pixels. ``back_project`` reads the 3D coordinates at up to 16
+individual pixels or summarizes a box. Configuring SAM3 also enables
+``segment``. This example selects an object in a 240×320 head image.
 
 .. code-block:: json
 
    {"camera": "head", "step": 0, "point": [120, 160], "image_shape": [240, 320]}
 
-For a local SAM3 worker, install SAM3 in the same Python 3.11 environment
-as RoboTwin. Use ``rpent-install.sh`` to install ``robot-robotwin`` and
-``model-sam3`` together, then activate the environment. Follow the RoboTwin
-guide to configure the assets, LingBot checkpoint and planner. Download ``sam3.pt``
-from `facebook/sam3 <https://huggingface.co/facebook/sam3>`_ and set
-``SAM3_CHECKPOINT_PATH`` to its local path. Use ``--sam3-cuda-device`` to
-choose the local GPU.
+For local segmentation, install both components in one Python 3.11 environment
+with ``./rpent-install.sh install robot-robotwin model-sam3 --venv .venv-robotwin``.
+Activate it with ``source .venv-robotwin/bin/activate`` and follow the RoboTwin
+guide for assets, LingBot and planner setup. Download ``sam3.pt`` from
+`facebook/sam3 <https://huggingface.co/facebook/sam3>`_ into ``$HOME/checkpoints/sam3``
+and run ``export SAM3_CHECKPOINT_PATH="$HOME/checkpoints/sam3/sam3.pt"``.
+Use ``--sam3-cuda-device`` to select the local GPU.
 
-If a SAM3 service is already running, run the task in the standard RoboTwin
-environment and pass the service's actual address and port with
-``--sam3-endpoint``. Both SAM3 options require ``--rgbd-tools`` on RoboTwin.
-Use either ``--sam3-endpoint`` or ``--sam3-cuda-device``, never both.
-See :doc:`../guides/advanced_deployment` for service setup.
+To reuse a :doc:`running SAM3 service <../guides/advanced_deployment>`,
+pass its address with ``--sam3-endpoint``. This skips local SAM3 startup.
+``--sam3-cuda-device`` and ``--sam3-endpoint`` require ``--rgbd-tools``
+and cannot be combined. To use only ``back_project``, leave
+``SAM3_CHECKPOINT_PATH`` unset and omit both options.
 
 .. _generic-toolkit-registration:
 
@@ -161,12 +162,13 @@ the tools on the robot's toolkit.
    on the platform's observation adapter. The method returns a
    ``components.tools.rgbd.observation.GeometryObservation`` containing the RGB image and its
    3D data for that camera and step. The adapter can supply an
-   aligned world XYZ map giving each pixel's surface coordinates in metres, or an
-   aligned optical-axis depth map in metres together with the camera intrinsics
+   aligned world XYZ map giving each pixel's surface coordinates in meters, or an
+   aligned optical-axis depth map in meters together with the camera intrinsics
    and the camera-to-world transform.
 
    If a camera records multiple resolutions, return the frame that matches
-   ``selection.image_shape`` exactly for ``back_project``. For ``geometry``,
+   ``selection.image_shape`` for ``back_project`` or ``image_shape`` for
+   ``segment``. Use the exact recorded pixel grid. For ``geometry``,
    supply the world up direction (``up_direction``) and camera pose
    (``camera_to_world``).
    For platforms with multiple calibrated cameras, the adapter can implement

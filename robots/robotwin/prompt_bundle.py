@@ -58,7 +58,11 @@ def system_prompt(
     read_order = exploration.READ_ORDER if exploring else system.READ_ORDER
     action = f"{system.CONTROL}\n\n{guidance}" if guidance else system.CONTROL
     if backend == "lingbot" and variables.get("generic_tools"):
-        action += f"\n\n{action_models.LINGBOT_RGBD}"
+        action += "\n\n" + action_models.LINGBOT_RGBD.format(
+            segmentation=action_models.LINGBOT_SEGMENT
+            if variables.get("sam3_enabled")
+            else ""
+        )
     extra = {"proposal": exploration.PROPOSAL} if exploring else {}
     return mode_workflow.system_prompt(
         role=system.ROLE,
@@ -90,9 +94,12 @@ def user_prompt(
         prompt = workflow.user_prompt(user.WAM_TASK, user.WAM_BEGIN)
     else:
         prompt = workflow.user_prompt(user.TASK, user.BEGIN)
-    prompt["COORDINATE TOOLS"] = (
-        user.RGBD_TOOLS if variables.get("generic_tools") else user.WORLD_MAP_TOOLS
-    )
+    coordinates = user.WORLD_MAP_TOOLS
+    if variables.get("generic_tools"):
+        coordinates = user.RGBD_TOOLS
+        if variables.get("sam3_enabled"):
+            coordinates += f"\n{user.SEGMENT}"
+    prompt["COORDINATE TOOLS"] = coordinates
     return prompt
 
 

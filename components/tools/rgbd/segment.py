@@ -29,6 +29,7 @@ from components.tools.rgbd.observation import (
     Index,
     ObservationProvider,
     Size,
+    recorded_observation,
 )
 from rpent.session import EnvState
 from rpent.tools import ToolResult, tool
@@ -83,7 +84,8 @@ class SegmentTool:
         """Isolate a visible object when you need its mask or cannot pick reliable interior pixels.
 
         For known pixels use back_project. For a mask supply exactly one of
-        prompt (text) or point [row, col] with image_shape [height, width].
+        prompt (text) or point [row, col] with the exact recorded image_shape
+        [height, width]. Use the same camera, step and pixel grid as back_project.
         Check the overlay before using world_xyz, the visible surface median
         when enough valid depths are available.
         """
@@ -95,16 +97,15 @@ class SegmentTool:
                 raise ValueError(
                     "Give the image_shape of the image where the point was selected."
                 )
-            observation = self._observations.get_observation(camera=camera, step=step)
-            if observation.camera != camera or (step >= 0 and observation.step != step):
-                raise ValueError("Provider returned a different camera or step.")
+            observation = recorded_observation(
+                self._observations, camera=camera, step=step, image_shape=image_shape
+            )
             return self.segment_observation(
                 observation,
                 observation.png_bytes(),
                 tag=self._namespace,
                 prompt=prompt or None,
                 point=point,
-                image_shape=image_shape,
                 min_score=min_score,
                 summarize=True,
                 prefix="segment",
@@ -129,7 +130,6 @@ class SegmentTool:
         tag: str,
         prompt: str | None = None,
         point: list[int] | None = None,
-        image_shape: list[int] | None = None,
         min_score: float = 0.2,
         summarize: bool = False,
         prefix: str = "geometry_segment",
@@ -145,23 +145,9 @@ class SegmentTool:
         if self._segmenter is None:
             raise ValueError("segment requires an injected segmenter")
         if point is not None:
-            native_height, native_width = observation.rgb.shape[:2]
-            selection = ImageSelection(
-                image_shape=[native_height, native_width]
-                if image_shape is None
-                else image_shape,
-                points_rc=[point],
+            ImageSelection(
+                image_shape=list(observation.rgb.shape[:2]), points_rc=[point]
             )
-            height, width = selection.image_shape
-            if height * native_width != width * native_height:
-                raise ValueError(
-                    "Selection must use the full calibrated image at its original aspect ratio."
-                )
-            row, col = point
-            point = [
-                (2 * row + 1) * native_height // (2 * height),
-                (2 * col + 1) * native_width // (2 * width),
-            ]
         result = self._segmenter.segment(
             image,
             text_prompt=prompt,

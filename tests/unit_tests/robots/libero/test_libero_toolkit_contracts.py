@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import threading
@@ -28,6 +29,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from components.models.sam3.client import Sam3Result
 from robots.libero import robot_spec, toolkit
@@ -222,10 +224,13 @@ def test_generic_localization_is_registered_with_libero_observations(
     monkeypatch.setattr(
         templates, "default_variables", lambda: {"output_dir": str(tmp_path)}
     )
-    mask = np.ones((4, 4), dtype=bool)
-    sam = SimpleNamespace(
-        segment=lambda *a, **kw: Sam3Result(found=True, mask=mask, score=0.9)
-    )
+
+    def segment(image, **kwargs):
+        with Image.open(io.BytesIO(image)) as rgb:
+            mask = np.ones((rgb.height, rgb.width), dtype=bool)
+        return Sam3Result(found=True, mask=mask, score=0.9)
+
+    sam = SimpleNamespace(segment=segment)
     tk = toolkit.LiberoToolkit(
         runtime_kwargs={"env": object(), "sam3_client": sam},
         generic_tools=True,
@@ -317,6 +322,21 @@ def test_generic_localization_is_registered_with_libero_observations(
         assert selected["image_shape"] == [size, size]
         assert selected["points_rc"] == [[1, 0]]
         assert selected["samples_xyz"] == [world[1, 0].tolist()]
+        segmented = tk.execute_tool(
+            "segment",
+            {
+                "camera": "agentview",
+                "step": step,
+                "image_shape": [size, size],
+                "point": [1, 0],
+            },
+        ).data
+        assert segmented["image_shape"] == selected["image_shape"]
+        assert segmented["point"] == [1, 0]
+        assert tk.state.load(segmented["mask_artifact"], step=step).shape == (
+            size,
+            size,
+        )
 
         box_rc = [0, 0, size, size]
         boxed = project("agentview", [size, size], box_rc=box_rc)
@@ -331,6 +351,11 @@ def test_generic_localization_is_registered_with_libero_observations(
     unavailable = project("agentview", [2, 2], points_rc=[[1, 0]])
     assert unavailable["status"] == "error"
     assert "Available shapes: [[4, 4], [3, 3]]" in unavailable["error"]
+    missing = tk.execute_tool(
+        "segment",
+        {"camera": "agentview", "step": step, "image_shape": [2, 2], "point": [1, 0]},
+    ).data
+    assert missing["error"] == unavailable["error"]
 
     segmented = tk.execute_tool(
         "segment", {"camera": "agentview", "step": step, "prompt": "cup"}

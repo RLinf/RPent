@@ -54,13 +54,18 @@ def test_prompts_render_with_memory_relative_paths():
     assert "{{" not in system + user
 
 
-@pytest.mark.parametrize("generic_tools", [False, True])
+@pytest.mark.parametrize(
+    "generic_tools,sam3_enabled", [(False, False), (True, False), (True, True)]
+)
 @pytest.mark.parametrize("policy_mode", ["tools", "code"])
-def test_coordinate_guidance_matches_registered_tool_mode(generic_tools, policy_mode):
+def test_coordinate_guidance_matches_registered_tool_mode(
+    generic_tools, sam3_enabled, policy_mode
+):
     variables = {
         "policy_kind": "vla",
         "policy_mode": policy_mode,
         "generic_tools": generic_tools,
+        "sam3_enabled": sam3_enabled,
         "task_name": "place_empty_cup",
         "task_config": "demo_randomized",
         "seed": 100000,
@@ -72,9 +77,9 @@ def test_coordinate_guidance_matches_registered_tool_mode(generic_tools, policy_
     user = format_prompt(user_prompt(variables), variables=variables)
     prompt = guidance + user
 
-    for name in ("back_project", "segment"):
-        assert (f"`{name}`" in prompt) is generic_tools
-        assert (f"`{name}`" in guidance) is (generic_tools and policy_mode == "tools")
+    for name, enabled in (("back_project", generic_tools), ("segment", sam3_enabled)):
+        assert (f"`{name}`" in prompt) is enabled
+        assert (f"`{name}`" in guidance) is (enabled and policy_mode == "tools")
     for name in ("sample_world_xyz", "query_world_map"):
         assert (f"`{name}`" in prompt) is not generic_tools
 
@@ -83,15 +88,20 @@ def test_coordinate_guidance_matches_registered_tool_mode(generic_tools, policy_
         assert not examples
         return
 
-    assert [name for name, _ in examples] == ["back_project", "back_project", "segment"]
-    batch_args, box_args, point_args = (args for _, args in examples)
+    expected = ["back_project", "back_project"] + (["segment"] if sam3_enabled else [])
+    assert [name for name, _ in examples] == expected
+    batch_args, box_args = (args for _, args in examples[:2])
     batch = back_project.args_schema.model_validate_json(batch_args, strict=True)
     box = back_project.args_schema.model_validate_json(box_args, strict=True)
-    point = SegmentTool.segment.args_schema.model_validate_json(point_args, strict=True)
     assert len(batch.selection.points_rc) > 1
     assert box.selection.box_rc is not None
-    assert point.point is not None and not point.prompt
-    assert point.image_shape == box.selection.image_shape == batch.selection.image_shape
+    assert box.selection.image_shape == batch.selection.image_shape
+    if sam3_enabled:
+        point = SegmentTool.segment.args_schema.model_validate_json(
+            examples[2][1], strict=True
+        )
+        assert point.point is not None and not point.prompt
+        assert point.image_shape == batch.selection.image_shape
 
 
 @pytest.mark.parametrize("mode", ["eval", "explore"])

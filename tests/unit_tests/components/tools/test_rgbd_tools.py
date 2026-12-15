@@ -100,7 +100,7 @@ def test_back_project_reads_recorded_pixels_without_claiming_identity():
         assert {"center_xyz", "median_xyz"}.isdisjoint(insufficient)
 
 
-def test_segment_routes_text_and_scaled_point_prompts(tmp_path):
+def test_segment_routes_text_and_recorded_point_prompts(tmp_path):
     from jsonschema import Draft202012Validator
 
     from components.tools.rgbd.segment import SegmentTool
@@ -126,7 +126,7 @@ def test_segment_routes_text_and_scaled_point_prompts(tmp_path):
     tool = SegmentTool(
         observations=source, state=state, segmenter=SimpleNamespace(segment=infer)
     )
-    args = {"camera": frame.camera, "image_shape": [3, 4]}
+    args = {"camera": frame.camera, "image_shape": [6, 8]}
     for schema in (
         tool.segment.input_schema,
         tool.segment.args_schema.model_json_schema(),
@@ -141,11 +141,11 @@ def test_segment_routes_text_and_scaled_point_prompts(tmp_path):
         ):
             validator.validate({"camera": frame.camera, **valid})
     text_only = tool.segment(camera=frame.camera, prompt="cup").data
-    point_only = tool.segment(**args, point=[1, 2]).data
+    point_only = tool.segment(**args, point=[3, 5]).data
     assert text_only["mode"] == "text" and text_only["point"] is None
     assert point_only["mode"] == "point" and point_only["point"] == [3, 5]
     assert point_only["segment_artifact"].startswith("segment_")
-    for shape in ({}, {"image_shape": None}):
+    for shape in ({}, {"image_shape": None}, {"image_shape": [3, 4]}):
         unscaled = tool.segment(camera=frame.camera, point=[1, 2], **shape).data
         assert unscaled["status"] == "error" and "image_shape" in unscaled["error"]
     assert point_only["world_xyz"] == text_only["world_xyz"] == [1.0, 1.0, 1.0]
@@ -155,8 +155,8 @@ def test_segment_routes_text_and_scaled_point_prompts(tmp_path):
     assert missing.data["reason"] == "segmenter found no mask"
     assert missing.data["mask_artifact"] is None and missing.data["world_xyz"] is None
     assert not missing.images
-    invalid = tool.segment(**args, point=[3, 2]).data
-    assert invalid["status"] == "error" and "rows 0..2" in invalid["error"]
+    invalid = tool.segment(**args, point=[6, 2]).data
+    assert invalid["status"] == "error" and "rows 0..5" in invalid["error"]
     assert prompts == [("cup", None), (None, [3, 5]), ("unseen object", None)]
 
 
@@ -181,7 +181,13 @@ def test_segment_rejects_combined_or_empty_prompts_before_observation(
     assert result["status"] == "error" and "exactly one" in result["error"]
     frame = _obs("overhead")
     with pytest.raises(ValueError, match="Supply exactly one of prompt or point"):
-        tool.segment_observation(frame, frame.png_bytes(), tag="test", **prompts)
+        tool.segment_observation(
+            frame,
+            frame.png_bytes(),
+            tag="test",
+            prompt=prompts.get("prompt"),
+            point=prompts.get("point"),
+        )
 
 
 @pytest.mark.parametrize(

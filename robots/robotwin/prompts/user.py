@@ -33,6 +33,7 @@ left_wrist, right_wrist), step and [height, width]. Choose one lookup.
 - `back_project` batches [row, col] pixels. Read `samples_xyz` in order.
   `{"camera":"head","step":0,"selection":{"image_shape":[240,320],"points_rc":[[120,160],[98,210]]}}`
 - `back_project` with a tight box gives `median_xyz` and `center_xyz`.
-  `{"camera":"head","step":0,"selection":{"image_shape":[240,320],"box_rc":[116,156,125,165]}}`
-- `segment` takes text or a point. Check the overlay before using `world_xyz`.
+  `{"camera":"head","step":0,"selection":{"image_shape":[240,320],"box_rc":[116,156,125,165]}}`"""
+
+SEGMENT = """- `segment` takes text or a point. Check the overlay before using `world_xyz`.
   `{"camera":"head","step":0,"point":[120,160],"image_shape":[240,320]}`"""

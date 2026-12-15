@@ -171,6 +171,33 @@ class MultiResolutionObservationProvider(ObservationProvider, Protocol):
         ...
 
 
+def recorded_observation(
+    provider: ObservationProvider,
+    *,
+    camera: str,
+    step: int,
+    image_shape: list[int] | None,
+) -> GeometryObservation:
+    """Load a recorded frame without rescaling the caller's pixel coordinates."""
+    if image_shape is not None and isinstance(
+        provider, MultiResolutionObservationProvider
+    ):
+        obs = provider.get_observation_at_shape(
+            camera=camera, step=step, image_shape=image_shape
+        )
+    else:
+        obs = provider.get_observation(camera=camera, step=step)
+    if obs.camera != camera or (step >= 0 and obs.step != step):
+        raise ValueError("Provider returned a different camera or step.")
+    recorded_shape = list(obs.rgb.shape[:2])
+    if image_shape is not None and image_shape != recorded_shape:
+        raise ValueError(
+            f"Use image_shape {recorded_shape} for the recorded {camera} image "
+            f"at step {obs.step}. Got {image_shape}."
+        )
+    return obs
+
+
 class MultiViewObservationProvider(ObservationProvider, Protocol):
     """Optionally enumerate additional calibrated snapshots; acquisition belongs to the caller."""
 
