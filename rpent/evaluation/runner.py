@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rpent.evaluation.replay import ReplayBundle
+from rpent.evaluation.result import write_json_atomic
 from rpent.evaluation.tool import (
     CaseResult,
     EvalCase,
@@ -103,6 +104,47 @@ def _stop_daemons(daemons: list[Any]) -> None:
             logger.warning("Failed to stop owned daemon", exc_info=True)
 
 
+def _save_partial_report(
+    output_path: Path | str,
+    evaluator: ToolEvaluator,
+    results: Sequence[CaseResult],
+    *,
+    planned_total: int,
+    aborted_case_id: str,
+    error: EvalInfrastructureError,
+) -> None:
+    """Save completed cases without masking the infrastructure error."""
+    try:
+        path = Path(output_path).with_suffix(".partial.json")
+        report = summarize_report(
+            evaluator.tool_name, results, metadata=evaluator.metadata()
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(
+            path,
+            {
+                "status": "aborted",
+                "planned_total": planned_total,
+                "aborted_case_id": aborted_case_id,
+                "error": str(error),
+                "report": report.to_dict(),
+            },
+        )
+    except Exception:
+        logger.warning(
+            "Failed to save partial evaluation report for %s",
+            output_path,
+            exc_info=True,
+        )
+        return
+    logger.warning(
+        "Saved partial evaluation report to %s (%d/%d cases completed)",
+        path,
+        report.total,
+        planned_total,
+    )
+
+
 def run_cases(
     evaluator: ToolEvaluator,
     cases: Sequence[EvalCase],
@@ -110,7 +152,11 @@ def run_cases(
     prepare_case: Callable[[EvalCase], EvalRuntime] | None = None,
     output_path: Path | str | None = None,
 ) -> EvalReport:
-    """Run ``evaluator`` across ``cases``, aggregate metrics, and optionally save JSON."""
+    """Evaluate cases and optionally save a JSON report.
+
+    On infrastructure failure, save any completed cases to a separate
+    ``.partial.json`` file when an output path was supplied, then re-raise.
+    """
     results: list[CaseResult] = []
     total = len(cases)
     for index, case in enumerate(cases, start=1):
@@ -127,7 +173,16 @@ def run_cases(
                 tags=result.tags or dict(case.tags),
                 details=details,
             )
-        except EvalInfrastructureError:
+        except EvalInfrastructureError as exc:
+            if output_path is not None and results:
+                _save_partial_report(
+                    output_path,
+                    evaluator,
+                    results,
+                    planned_total=total,
+                    aborted_case_id=case.case_id,
+                    error=exc,
+                )
             raise
         except Exception as exc:
             details = {"error": str(exc)}

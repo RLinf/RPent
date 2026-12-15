@@ -24,6 +24,7 @@ from components.tools.move_to.eval_spec import get_eval_spec
 from robots.libero.tools import LiberoPrimitives
 from rpent.evaluation import EvalCase, EvalRuntime
 from rpent.robots import get_robot_spec
+from rpent.tools.toolkit import ToolCancelled
 
 
 class MotionEnv:
@@ -53,9 +54,9 @@ class MotionEnv:
         return self.last_obs, 0, self.terminated, self.truncated, {}
 
 
-def primitives(env):
+def primitives(env, *, check_cancelled=lambda: None):
     driver = LiberoPrimitives(
-        env=env, model=None, sam3_client=None, check_cancelled=lambda: None
+        env=env, model=None, sam3_client=None, check_cancelled=check_cancelled
     )
     driver.set_obs(env.observation())
     return driver
@@ -123,6 +124,20 @@ def test_position_only_move_does_not_read_orientation(target_x, steps):
     assert result["steps_used"] == len(env.actions) == steps
     assert all(action[5] == 0 for action in env.actions)
     assert "final_yaw_error_rad" not in result
+
+
+@pytest.mark.parametrize("cancel_after", [0, 1])
+def test_move_to_checks_cancellation_before_each_step(cancel_after):
+    env = MotionEnv()
+
+    def check_cancelled():
+        if len(env.actions) == cancel_after:
+            raise ToolCancelled("move cancelled")
+
+    driver = primitives(env, check_cancelled=check_cancelled)
+    with pytest.raises(ToolCancelled, match="move cancelled"):
+        driver.move_to([0.2, 0, 0], max_steps=4)
+    assert len(env.actions) == cancel_after
 
 
 @pytest.mark.parametrize("terminal", ["terminated", "truncated"])

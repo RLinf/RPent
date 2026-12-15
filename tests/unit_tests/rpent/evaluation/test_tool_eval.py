@@ -399,7 +399,11 @@ def test_load_bundle_rejects_invalid_case_fields(
         load_replay_bundle(path)
 
 
-def test_run_cases_distinguishes_case_exception_from_infrastructure_error() -> None:
+def test_run_cases_distinguishes_case_exception_from_infrastructure_error(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
     def evaluate(case: EvalCase, _rt: EvalRuntime) -> CaseResult:
         if case.case_id == "boom":
             raise ValueError("bad arg")
@@ -419,7 +423,71 @@ def test_run_cases_distinguishes_case_exception_from_infrastructure_error() -> N
     }
 
     with pytest.raises(EvalInfrastructureError, match="daemon crashed"):
-        run_cases(evaluator, [EvalCase(case_id="fatal", tool_args={})])
+        run_cases(evaluator, [EvalCase("ok", {}), EvalCase("fatal", {})])
+    assert not list(tmp_path.iterdir())
+
+
+def test_partial_report_includes_only_completed_cases(tmp_path, caplog):
+    output = tmp_path / "experiment.v2.json"
+    output.write_text('{"previous": true}')
+    error = EvalInfrastructureError("daemon crashed")
+    evaluator = Mock(tool_name="demo")
+    evaluator.metadata.return_value = {"robot": "demo"}
+    evaluator.evaluate_case.side_effect = [
+        CaseResult("ok", True, metrics={"distance": 0.01}),
+        ValueError("bad argument"),
+        error,
+    ]
+    cases = [
+        EvalCase("ok", {}, tags={"bucket": "good"}),
+        EvalCase("bad", {}, source={"call": 2}),
+        EvalCase("fatal", {}),
+        EvalCase("pending", {}),
+    ]
+
+    with pytest.raises(EvalInfrastructureError) as exc:
+        run_cases(evaluator, cases, output_path=str(output))
+
+    assert exc.value is error
+    assert output.read_text() == '{"previous": true}'
+    partial = tmp_path / "experiment.v2.partial.json"
+    assert str(partial) in caplog.text and "2/4" in caplog.text
+    saved = json.loads(partial.read_text())
+    report = saved.pop("report")
+    assert saved == {
+        "status": "aborted",
+        "planned_total": 4,
+        "aborted_case_id": "fatal",
+        "error": "daemon crashed",
+    }
+    assert report["tool_name"] == "demo"
+    assert report["metadata"] == {"robot": "demo"}
+    assert report["total"] == 2 and report["success_rate"] == 0.5
+    assert report["failure_breakdown"] == {"exception:ValueError": 1}
+    assert report["metrics_summary"]["distance"]["mean"] == 0.01
+    assert report["by_tag"]["bucket"]["good"]["total"] == 1
+    assert [case["case_id"] for case in report["cases"]] == ["ok", "bad"]
+    assert report["cases"][1]["details"]["source"] == {"call": 2}
+
+
+def test_partial_report_write_failure_preserves_infrastructure_error(tmp_path, caplog):
+    partial = tmp_path / "report.partial.json"
+    partial.mkdir()
+    error = EvalInfrastructureError("env disconnected")
+    evaluate = Mock(side_effect=[CaseResult("ok", True), error])
+    evaluator = _make_spec(evaluate).create_evaluator(
+        _make_robot_spec(), argparse.Namespace()
+    )
+    with pytest.raises(EvalInfrastructureError) as exc:
+        run_cases(
+            evaluator,
+            [EvalCase("ok", {}), EvalCase("fatal", {})],
+            output_path=tmp_path / "report.json",
+        )
+
+    assert exc.value is error
+    assert "Failed to save partial evaluation report" in caplog.text
+    assert list(tmp_path.iterdir()) == [partial]
 
 
 def test_run_tool_eval_offline_shared_unique_and_whitelist_isolation() -> None:
@@ -637,6 +705,7 @@ def test_startup_failure_preserves_only_explicit_logs(tmp_path, monkeypatch, kee
     else:
         assert not log.parent.exists()
     assert not Path("reports/a.json").exists()
+    assert not Path("reports/a.partial.json").exists()
 
 
 def test_shared_startup_failure_aborts_before_episode_setup(tmp_path):
@@ -681,7 +750,7 @@ def test_case_preparation_failure_aborts_the_run(tmp_path, failure_at):
         EvalCase("c2", {}, "ep1", ({"format": "a", "data": [1]},)),
         EvalCase("c3", {}, "ep1"),
     )
-    output = tmp_path / "report.json"
+    output = tmp_path / "reports" / "report.json"
     with pytest.raises(EvalInfrastructureError, match="demo.*ep1.*c2") as exc:
         run_tool_eval(
             _make_spec(evaluate),
@@ -698,6 +767,48 @@ def test_case_preparation_failure_aborts_the_run(tmp_path, failure_at):
     env.close.assert_called_once_with()
     daemon.stop.assert_called_once_with()
     assert not output.exists()
+    partial = json.loads((output.parent / "report.partial.json").read_text())
+    assert partial["aborted_case_id"] == "c2"
+    assert partial["error"] == str(exc.value)
+    assert [case["case_id"] for case in partial["report"]["cases"]] == ["c1"]
+
+
+def test_fatal_evaluation_closes_env_then_stops_daemons_in_reverse_order() -> None:
+    events: list[str] = []
+
+    def init_runtime(_args, _log_dir, _sink, components):
+        if components == {"sam3"}:
+            return [_FakeDaemon("shared1", events), _FakeDaemon("shared2", events)], {}
+        assert components == {"env"}
+        daemons = [_FakeDaemon("unique1", events), _FakeDaemon("unique2", events)]
+        return daemons, {"env": _FakeEnv("env", events)}
+
+    def evaluate(case, _runtime):
+        events.append(f"eval:{case.case_id}")
+        if case.case_id == "c2":
+            raise EvalInfrastructureError("service disconnected")
+        return CaseResult(case.case_id, True)
+
+    cases = tuple(EvalCase(name, {}, "ep") for name in ("c1", "c2", "c3"))
+    with pytest.raises(EvalInfrastructureError, match="service disconnected"):
+        run_tool_eval(
+            _make_spec(evaluate, runtime_components=("sam3", "env")),
+            ReplayBundle("demo", "demo", {"ep": {}}, cases),
+            robot_spec=_make_robot_spec(init_runtime=init_runtime),
+            args=argparse.Namespace(),
+        )
+
+    assert events == [
+        "reset:env",
+        "eval:c1",
+        "reset:env",
+        "eval:c2",
+        "close:env",
+        "stop:unique2",
+        "stop:unique1",
+        "stop:shared2",
+        "stop:shared1",
+    ]
 
 
 def test_run_tool_eval_respawn_borrowed_endpoint_and_failure_rollback() -> None:

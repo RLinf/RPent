@@ -74,6 +74,10 @@ RPent 可以从轨迹中导出工具调用作为评测用例。修改工具后�
 
 排查 ``move_to`` 失败用例时，若有位置数据，先看 ``cases[].metrics`` 中的 ``replay_before_error_m``，检查调用前的末端位置与原记录相差多少米。再看 ``position_error_m``，了解调用结束后末端距目标还有多少米。
 
+若评测因环境重置失败等服务故障中止，命令会以退出码 ``1`` 结束。指定 ``--output report.json`` 时，RPent 会保留已有的 ``report.json``，仅在至少完成一条用例时写入 ``report.partial.json``。
+
+在 ``report.partial.json`` 中，``planned_total`` 是计划评测的用例总数，``report.total`` 是已完成的用例数。``report`` 只统计已完成的用例。``aborted_case_id`` 和 ``error`` 分别记录中止时的用例 ID 和中止原因。
+
 用例筛选规则
 ------------
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 from argparse import Namespace
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -26,9 +27,11 @@ from pydantic import ValidationError
 from scipy.spatial.transform import Rotation
 
 from components.tools.move_to.eval_spec import get_eval_spec
+from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.primitives import RoboCasaPrimitives
 from rpent.evaluation import EvalCase, EvalRuntime, ReplayBundle, run_tool_eval
 from rpent.robots import get_robot_spec
+from rpent.tools.toolkit import ToolCancelled
 
 
 class _FakeRoboCasaEnv:
@@ -138,6 +141,38 @@ def test_runner_restores_each_robocasa_prefix_with_one_reset(tmp_path):
     for case in report.cases:
         assert case.metrics["replay_before_error_m"] == pytest.approx(0)
         assert case.metrics["steps_used"] == 1
+
+
+def test_base_quat_tracks_the_latest_observation() -> None:
+    meta = {"camera_h": 4, "camera_w": 4}
+    rpc = Mock()
+    rpc.call.side_effect = [
+        meta,
+        {"robot0_base_quat": [0, 0, 0, 1]},
+        ({"robot0_base_quat": [0, 0, 1, 0]}, 0.0, False, {}),
+    ]
+    env = RoboCasaEnvClient(rpc, expected_meta=meta)
+    np.testing.assert_array_equal(env.base_quat, [0, 0, 0, 1])
+    env.step(np.zeros(12))
+    np.testing.assert_array_equal(env.base_quat, [0, 0, 1, 0])
+
+
+@pytest.mark.parametrize("cancel_after", [0, 1])
+def test_move_to_checks_cancellation_before_each_step(
+    tmp_path: Path, cancel_after: int
+) -> None:
+    env = _FakeRoboCasaEnv()
+
+    def check_cancelled() -> None:
+        if len(env.actions) == cancel_after:
+            raise ToolCancelled("move cancelled")
+
+    prim = RoboCasaPrimitives(
+        env, str(tmp_path), False, check_cancelled=check_cancelled
+    )
+    with pytest.raises(ToolCancelled, match="move cancelled"):
+        prim.move_to([0.2, 0, 0.8], max_steps=4)
+    assert len(env.actions) == cancel_after
 
 
 def test_robocasa_move_to_tracks_live_base_orientation_without_probing(

@@ -456,6 +456,54 @@ def test_cli_exports_and_replays_libero_case(
     )
 
 
+def test_cli_exports_robocasa_start_position_and_final_distance(tmp_path):
+    state = EnvState(tmp_path / "run")
+    state.start_task(
+        instruction="Move",
+        config=Payload("robocasa.config", {"arguments": {"robot_name": "robocasa"}}),
+    )
+    call = state.register_tool_call(
+        planner_id=state.register_planner(backend="api"),
+        name="move_to",
+        arguments=Payload("json", {"xyz": [0.15, -0.2, 0.8], "max_steps": 1}),
+    )
+    start = np.array([0.1, -0.2, 0.8])
+    before = state.register_observation(
+        payload=Payload(
+            "robocasa.observation",
+            {"robot0_eef_pos": start},
+            inline_array_paths=("/robot0_eef_pos",),
+        )
+    )
+    state.register_action(
+        tool_call_id=call,
+        source="tool_computed",
+        action=Payload("robocasa.action", [1.0] + [0.0] * 11),
+        before_observation_id=before,
+        after_observation_id=None,
+    )
+    receipt = {"move_status": "not_reached", "reached": False, "final_dist": 0.035}
+    state.update_tool_call(
+        call,
+        status="completed",
+        raw_result=Payload("rpent.tool_result", {"data": receipt}),
+    )
+    state.end_task(status="completed", stop_reason="finish")
+
+    output = tmp_path / "cases.json"
+    args = [
+        "move_to",
+        "--robot",
+        "robocasa",
+        "--input",
+        str(state.save_planner_trajectory()),
+    ]
+    assert tool_cases.main([*args, "--output", str(output)]) == 0
+    (case,) = load_replay_bundle(output, expected_tool="move_to").cases
+    assert case.expected["before_xyz"] == pytest.approx(start)
+    assert case.source["orig_final_dist_m"] == 0.035
+
+
 def test_cli_samples_reached_calls_with_the_selected_arms_start_pose(tmp_path):
     state = EnvState(tmp_path)
     state.start_task(

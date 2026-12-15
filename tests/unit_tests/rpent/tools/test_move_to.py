@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
+
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
@@ -107,6 +109,19 @@ def test_position_servo_stops_at_budget_or_episode_end(
     assert not result.reached and result.status == status
     assert result.steps_used == expected_steps and steps == [None] * expected_steps
     assert result.yaw_error_rad is None
+
+
+def test_servo_propagates_cancellation_without_retrying_the_step() -> None:
+    step = Mock(side_effect=ToolCancelled("cancelled before step"))
+    with pytest.raises(ToolCancelled, match="cancelled before step"):
+        servo_move_to(
+            [0.2, 0, 0],
+            read_position=lambda: np.zeros(3),
+            step_towards=step,
+            max_steps=3,
+            pos_tol=0.01,
+        )
+    step.assert_called_once()
 
 
 def test_servo_rejects_invalid_pos_tol_before_reading_position() -> None:

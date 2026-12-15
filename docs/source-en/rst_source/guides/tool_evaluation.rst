@@ -99,6 +99,16 @@ the end effector was from its recorded position just before the call.
 Then check ``position_error_m`` for the final distance to the target.
 Both distances are in meters.
 
+If a service error such as a failed environment reset stops the evaluation,
+the command exits with code ``1``. With ``--output report.json``, RPent leaves
+any existing ``report.json`` untouched and writes ``report.partial.json`` only
+if at least one case finished.
+
+In the partial report, ``planned_total`` counts all planned cases and
+``report.total`` counts completed cases. The statistics under ``report`` cover
+only completed cases. Check ``aborted_case_id`` and ``error`` to see where
+the run stopped and why.
+
 Case Selection
 --------------
 
