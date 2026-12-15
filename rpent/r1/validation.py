@@ -23,7 +23,8 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-READONLY_MEASUREMENT_TOOLS: frozenset[str] = frozenset({"segment", "back_project"})
+DEFAULT_MAX_PARALLEL_READ_CALLS = 8
+READONLY_MEASUREMENT_TOOLS = frozenset({"segment", "back_project"})
 
 
 def rejected_response(finish_reason: str | None) -> str | None:
@@ -130,21 +131,16 @@ def validate_tool_calls_batch(
     calls: Sequence[dict[str, Any]],
     validators: Mapping[str, Draft202012Validator],
     *,
-    max_parallel_read_calls: int = 8,
+    max_parallel_read_calls: int = DEFAULT_MAX_PARALLEL_READ_CALLS,
     seen_views: set[tuple[int, str]] | None = None,
     known_mask_ids: Mapping[str, tuple[int, str]] | None = None,
     latest_step: int = 0,
     default_camera: str | None = None,
 ) -> tuple[str | None, str | None, list[dict[str, Any]] | None]:
-    """Atomically validate 1..K tool calls under the 3-tier parallel tool protocol.
-
-    Returns ``(error_kind, error_message, validated_args_list)``. If any call in
-    ``calls`` fails tier, schema, relational, ``seen_views``, or ``known_mask_ids``
-    validation, the entire batch fails with ``validated_args_list = None`` without
-    mutating any conversation state.
-    """
+    """Return an error kind and feedback or all validated arguments, in order."""
     if not calls:
         return None, None, None
+    names = [str(call.get("name") or "") for call in calls]
     if len(calls) > 1:
         if max_parallel_read_calls <= 1:
             return (
@@ -152,7 +148,6 @@ def validate_tool_calls_batch(
                 "Use one tool call per response. No tool executed.",
                 None,
             )
-        names = [str(call.get("name") or "") for call in calls]
         if not all(name in READONLY_MEASUREMENT_TOOLS for name in names):
             return (
                 "tool_parallel_violation",
@@ -170,8 +165,7 @@ def validate_tool_calls_batch(
             )
 
     validated_list: list[dict[str, Any]] = []
-    for call in calls:
-        name = str(call.get("name") or "")
+    for name, call in zip(names, calls, strict=True):
         if not name or name not in validators:
             return "tool_name", f"Unknown tool name: {name}. No tool executed.", None
         raw_args = call.get("arguments")

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -102,26 +102,34 @@ def find_safe_cutoff(messages: Sequence[LogicalMessage], keep_messages: int) -> 
     return cutoff
 
 
+def _text_chunks(
+    messages: Sequence[LogicalMessage],
+    tools: Sequence[dict[str, Any]] | None = None,
+) -> Iterator[str]:
+    if tools:
+        yield json.dumps(tools, ensure_ascii=False)
+    for msg in messages:
+        for item in msg.wire:
+            content = item.get("content")
+            if isinstance(content, str):
+                yield content
+            elif isinstance(content, list):
+                for part in content:
+                    if part.get("type") == "text":
+                        yield str(part.get("text", ""))
+            if item.get("reasoning_content"):
+                yield item["reasoning_content"]
+            if item.get("tool_calls"):
+                yield json.dumps(item["tool_calls"], ensure_ascii=False)
+
+
 def estimate_logical_tokens(
     messages: Sequence[LogicalMessage],
     tools: Sequence[dict[str, Any]] | None = None,
     count_text: Callable[[str], int] | None = None,
 ) -> int:
     """Estimate the Qwen prompt, counting merged image patches separately."""
-    text = [json.dumps(tools, ensure_ascii=False)] if tools else []
-    for msg in messages:
-        for item in msg.wire:
-            content = item.get("content")
-            if isinstance(content, str):
-                text.append(content)
-            elif isinstance(content, list):
-                text.extend(
-                    str(p.get("text", "")) for p in content if p.get("type") == "text"
-                )
-            if item.get("reasoning_content"):
-                text.append(item["reasoning_content"])
-            if item.get("tool_calls"):
-                text.append(json.dumps(item["tool_calls"], ensure_ascii=False))
+    text = _text_chunks(messages, tools)
     tokens = (
         count_text("\n".join(text))
         if count_text
@@ -136,13 +144,17 @@ def next_prompt_tokens(
     last_usage: int = 0,
 ) -> int:
     """Add the new observations to the last completed turn's measured length."""
-    estimate = estimate_logical_tokens(messages, tools)
     if last_usage:
         for end in range(len(messages), 0, -1):
             if messages[end - 1].kind == "assistant":
-                previous = estimate_logical_tokens(messages[:end], tools)
-                return last_usage + max(0, estimate - previous)
-    return estimate
+                # Round before subtracting so a one-token delta at the boundary
+                # cannot trigger compaction early. Usage already includes old images.
+                prefix = sum(map(len, _text_chunks(messages[:end], tools)))
+                results = messages[end:]
+                added = sum(map(len, _text_chunks(results)))
+                delta = math.ceil((prefix + added) / 4) - math.ceil(prefix / 4)
+                return last_usage + delta + sum(m.image_tokens for m in results)
+    return estimate_logical_tokens(messages, tools)
 
 
 def _prune(messages: dict[int, LogicalMessage], cfg: CompactionConfig) -> bool:

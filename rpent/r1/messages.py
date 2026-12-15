@@ -183,6 +183,15 @@ def opening_message(
     )
 
 
+def function_call(call_id: str, name: str, arguments: Any) -> dict[str, Any]:
+    """Keep the original arguments intact for validation and prompt replay."""
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": arguments},
+    }
+
+
 def assistant_message(
     *,
     content: str | None,
