@@ -1,0 +1,21 @@
+component = "robot-vlabench"
+base_args = [
+  "--task-name", "select_painting", "--episode-index", "0", "--seed", "0",
+  "--pointing-mode", "none", "--no-map",
+  "--vlabench-root", "assets/vlabench/VLABench/VLABench",
+  "--vlabench-asset-root", "assets/vlabench/assets",
+  "--env-cuda-device", "{gpu}",
+]
+
+[setup]
+post_install_cmd = [
+  "uv", "pip", "install", "--python", "{python}", "--no-deps",
+  "-e", "assets/vlabench/VLABench", "-e", "assets/vlabench/rrt-algorithms",
+]
+
+[[cases]]
+name = "lento-tools"
+action_tool = "move_delta"
+# Observation refs are per-capture UUID tokens, so no static argument is valid.
+skip_tools = ["data_read"]
+tool_args = { move_delta = { dxyz = [0.0, 0.0, 0.01], max_steps = 5 }, move_pose = { xyz = [0.0, -0.17, 1.23], max_steps = 5 }, set_gripper = { gripper = -1.0, steps = 2 } }
