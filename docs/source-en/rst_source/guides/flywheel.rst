@@ -19,7 +19,7 @@ the robot executes, and the corresponding observations.
   with RLinf.
 - ``--vlm``: Exports recorded turns to ``samples.jsonl`` and saves deduplicated
   images in ``images/`` for VLM training. It supports ``api`` (Pydantic AI) and
-  accepts ``codex`` trajectories only if recorded in :doc:`PyRUA Mode <pyrua>`
+  accepts ``codex`` trajectories only if recorded in :doc:`code_as_policy` mode
   (``--policy-mode code``). ``claude_code`` is not supported.
 
 In controlled evaluations, fine-tuning on exported trajectories improved task
@@ -65,9 +65,9 @@ it. Mode-specific requirements:
   executed actions and observations only in evaluation mode (the default,
   without ``--explore``).
 - **VLM training data**: Record with ``--planner api`` or
-  ``--planner codex --policy-mode code``. Recording in :doc:`PyRUA Mode <pyrua>`
-  requires the :ref:`PyRUA sandbox <pyrua-sandbox>` on Linux with Landlock and
-  seccomp enabled.
+  ``--planner codex --policy-mode code``. Before recording in
+  :doc:`code_as_policy` mode, set up the :ref:`sandbox <code-as-policy-sandbox>`
+  on Linux with Landlock and seccomp enabled.
 
 Enable recording and choose a run directory (``api`` planner):
 
@@ -80,7 +80,7 @@ Enable recording and choose a run directory (``api`` planner):
      --output-dir /path/to/run
 
 To export ``codex`` trajectories as VLM training samples, record them in
-PyRUA Mode (``--policy-mode code``):
+Code as Policy mode (``--policy-mode code``).
 
 .. code-block:: bash
 
@@ -191,11 +191,11 @@ VLM export rules:
   The input contains the conversation history and tool definitions. The target
   is the assistant response for that turn. The exporter removes thinking from
   earlier replies and the target, keeping visible text and tool calls. In
-  PyRUA Mode, the full ``python(code)`` call remains a single target even if
-  the code calls ``robo.*`` multiple times.
-- **Codex turn selection**: Only turns recorded in PyRUA Mode that call RPent
-  tools and have a complete conversation history qualify for export. The
-  exporter excludes internal turns, such as checking available tools or
+  Code as Policy mode, the full ``python(code)`` call remains a single target
+  even if the code calls ``robo.*`` multiple times.
+- **Codex turn selection**: Only turns recorded in Code as Policy mode qualify.
+  Each turn must call an RPent tool and have a complete conversation history.
+  The exporter excludes internal turns, such as checking available tools or
   waiting for a tool call to finish, and counts them under ``internal_turn``.
 - **Codex history reconstruction**: The exporter reconstructs the conversation
   from the recorded system prompt, task instruction, tool definitions, and
@@ -204,7 +204,7 @@ VLM export rules:
   therefore differ from what the model saw during recording.
 - **Context compaction**: Pass ``--context-window <tokens>`` to enable
   context compaction, which is off by default and applies only to ``codex``
-  in PyRUA Mode.
+  in Code as Policy mode.
 - **Image deduplication**: Each distinct referenced image is copied once into
   ``images/`` (named by content hash) and referenced by its relative path in
   ``samples.jsonl`` so the output directory is self-contained. Turns with
@@ -246,8 +246,8 @@ turns qualify.
       starting with the oldest and leaving the latest turn intact.
    3. If still above the threshold, drop whole turns starting with the oldest.
 
-   In PyRUA Mode, Python variables, functions, and imports persist across
-   turns. Step 3 can remove definitions or imports that later code still uses.
+   In Code as Policy mode, Python variables, functions, and imports persist
+   across turns. Step 3 can remove definitions or imports that later code uses.
    To find samples that lost whole turns, filter ``samples.jsonl`` for records
    where ``metadata.dropped_turns`` is ``true``.
 
@@ -333,7 +333,8 @@ turns qualify.
         - Whether ``--include-unsuccessful`` was enabled for this export.
       * - ``context_window``
         - Positive token budget passed via ``--context-window`` for compacting
-          ``codex`` conversation history in PyRUA Mode, or ``null`` when disabled.
+          ``codex`` conversation history in Code as Policy mode, or ``null`` when
+          disabled.
       * - ``episode_count``
         - Total trajectories read under ``--input-root``.
       * - ``selected_episode_count``
@@ -389,8 +390,8 @@ turns qualify.
           ``claude_code`` or ``codex`` without ``--policy-mode code``).
       * - ``internal_turn``
         - Internal planner turn that did not call any RPent tool (for example,
-          checking available tools or waiting for a running tool call in a
-          ``codex`` PyRUA Mode trajectory).
+          checking available tools or waiting for a tool call to finish while
+          running ``codex`` in Code as Policy mode).
       * - ``incomplete_response``
         - The ``api`` turn ended abnormally, the request or response was
           incomplete, or the response contained neither visible text nor

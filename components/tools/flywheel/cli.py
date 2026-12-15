@@ -37,7 +37,9 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--vlm",
         action="store_true",
-        help="Export API or Codex PyRUA (--policy-mode code) planner turns from environment-confirmed successes to samples.jsonl.",
+        help="Export API or Codex planner turns from environment-confirmed successes "
+        "to samples.jsonl. Codex turns must be recorded in Code as Policy mode "
+        "(--policy-mode code).",
     )
     parser.add_argument(
         "--include-unsuccessful",
@@ -48,8 +50,9 @@ def _parser() -> argparse.ArgumentParser:
         "--context-window",
         type=int,
         default=None,
-        help="Positive token budget for compacting reconstructed Codex PyRUA history "
-        "at 80%% of the window (VLM only, default: disabled).",
+        help="Positive token budget for Codex runs recorded in Code as Policy mode. "
+        "Compact reconstructed history when the estimated input exceeds 80%% "
+        "of the budget (VLM only, default: disabled).",
     )
     parser.add_argument(
         "--input-root",

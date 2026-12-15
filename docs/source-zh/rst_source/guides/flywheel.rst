@@ -10,7 +10,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 ``rpent-flywheel`` 支持导出 VLA 或 VLM 训练数据：
 
 - ``--vla``\ （默认）：从确认成功的轨迹中导出 VLA 动作片段，保存为 LeRobot 数据集供 RLinf 监督微调（SFT）。
-- ``--vlm``：将记录的对话轮次导出为 VLM 训练样本，保存到 ``samples.jsonl``，图像去重后保存在 ``images/`` 目录中。支持 ``api``\ （Pydantic AI）和 ``codex`` 下的 :doc:`PyRUA 模式 <pyrua>`\ （``--policy-mode code``），不支持 ``claude_code``。
+- ``--vlm``：将记录的对话轮次导出为 VLM 训练样本，保存到 ``samples.jsonl``，图像去重后保存在 ``images/`` 目录中。支持 ``api``\ （Pydantic AI）和 ``codex`` 下的 :doc:`code_as_policy`\ （``--policy-mode code``），不支持 ``claude_code``。
 
 在对照评测中，使用导出数据微调后的任务成功率提升如下（完整配置与结果见 :ref:`flywheel-sft-results`）：
 
@@ -40,7 +40,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 轨迹采集默认关闭，使用时传入 ``--record-trajectory``。不同训练数据的采集要求如下：
 
 - **VLA 训练数据**：LIBERO、RoboCasa365、RoboTwin 和 RoboDojo 仅在默认的评测模式下（不传 ``--explore``）采集实际执行的动作及观测。
-- **VLM 训练数据**：可用 ``--planner api`` 或 ``--planner codex --policy-mode code`` 采集。使用 :doc:`PyRUA 模式 <pyrua>` 采集轨迹时，需先在启用 Landlock 和 seccomp 的 Linux 系统上配置 :ref:`PyRUA 沙箱 <pyrua-sandbox>`。
+- **VLM 训练数据**：可用 ``--planner api`` 或 ``--planner codex --policy-mode code`` 采集。若使用 :doc:`code_as_policy`，需先在启用 Landlock 和 seccomp 的 Linux 系统上配置\ :ref:`沙箱 <code-as-policy-sandbox>`。
 
 开启采集并指定运行目录（``api`` 规划器）：
 
@@ -52,7 +52,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
      --record-trajectory \
      --output-dir /path/to/run
 
-使用 ``codex`` 采集时，需启用 PyRUA 模式（``--policy-mode code``）才能将轨迹导出为 VLM 训练样本：
+使用 ``codex`` 采集时，需启用 Code as Policy 模式（``--policy-mode code``）才能将轨迹导出为 VLM 训练样本。
 
 .. code-block:: bash
 
@@ -136,10 +136,10 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 导出 VLM 样本时按以下规则筛选和整理：
 
 - **轨迹筛选**：默认要求任务结果中的 ``environment_success`` 明确为 ``true``。传入 ``--include-unsuccessful`` 后，失败或缺少环境成功判定的轨迹也会纳入导出。
-- **样本组织**：每个符合导出条件的规划器轮次生成一条训练样本。输入包括对话历史和工具定义，监督目标是本轮助手回复。导出器会移除本轮及此前各轮助手回复中的思考过程（thinking），只保留可见文本和工具调用。PyRUA 模式下，即使一段代码多次调用 ``robo.*``，完整的 ``python(code)`` 调用仍保留在同一条样本的监督目标中。
-- **Codex 轮次筛选**：轨迹须在 PyRUA 模式下采集。导出器仅保留调用了 RPent 工具且对话历史完整的轮次，将查询可用工具、等待工具执行等内部轮次计入 ``internal_turn``。
+- **样本组织**：每个符合导出条件的规划器轮次生成一条训练样本。输入包括对话历史和工具定义，监督目标是本轮助手回复。导出器会移除本轮及此前各轮助手回复中的思考过程（thinking），只保留可见文本和工具调用。Code as Policy 模式下，即使一段代码多次调用 ``robo.*``，完整的 ``python(code)`` 调用仍保留在同一条样本的监督目标中。
+- **Codex 轮次筛选**：轨迹须在 Code as Policy 模式下采集。导出器仅保留调用了 RPent 工具且对话历史完整的轮次，将查询可用工具、等待工具执行等内部轮次计入 ``internal_turn``。
 - **Codex 历史重建**：导出器根据记录的系统提示词、任务指令、工具定义以及 RPent 工具调用和返回结果重建对话历史。导出时会去掉 Codex 对工具调用的封装，也不会复现 Codex 运行时的上下文压缩。因此，训练输入可能与采集时模型看到的内容不同。
-- **上下文压缩**：导出时默认关闭，仅适用于 ``codex`` 下的 PyRUA 模式。传入 ``--context-window <tokens>`` 即可启用。
+- **上下文压缩**：导出时默认关闭，仅适用于 ``codex`` 下的 Code as Policy 模式。传入 ``--context-window <tokens>`` 即可启用。
 - **图像去重**：导出器按内容哈希去重，每张图像只复制一份到 ``images/``，并将 ``samples.jsonl`` 中的图像路径改写为相对路径，使输出目录可独立迁移。若引用的图像文件缺失，导出器会排除对应轮次。
 
 输出目录结构如下：
@@ -171,7 +171,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
    2. 若仍超过阈值，按从旧到新的顺序继续替换最近 6 轮中的工具结果，保留最新一轮的完整内容。
    3. 若仍超过阈值，从最早一轮开始逐轮丢弃。
 
-   PyRUA 模式下，Python 变量、函数和导入的模块可跨轮次使用。第 3 步可能删掉后续代码仍依赖的定义或导入语句。要找出压缩时丢弃过整轮对话的样本，筛选 ``samples.jsonl`` 中 ``metadata.dropped_turns`` 为 ``true`` 的记录。
+   Code as Policy 模式下，Python 变量、函数和导入的模块可跨轮次使用。第 3 步可能删掉后续代码仍依赖的定义或导入语句。要找出压缩时丢弃过整轮对话的样本，筛选 ``samples.jsonl`` 中 ``metadata.dropped_turns`` 为 ``true`` 的记录。
 
    压缩始终保留系统提示词、任务指令和最新一轮的完整内容。即使压缩后估算的输入长度仍超过窗口，样本也会导出。训练前，请用目标模型的分词器和图像处理器检查完整样本的长度。
 
@@ -242,7 +242,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``include_unsuccessful``
         - 本次导出是否开启了 ``--include-unsuccessful``。
       * - ``context_window``
-        - 由 ``--context-window`` 指定的正整数 token 预算，仅用于 ``codex`` 下的 PyRUA 模式。未启用压缩时为 ``null``。
+        - 由 ``--context-window`` 指定的正整数 token 预算，仅用于 ``codex`` 下的 Code as Policy 模式。未启用压缩时为 ``null``。
       * - ``episode_count``
         - 从 ``--input-root`` 读取到的轨迹总数。
       * - ``selected_episode_count``
@@ -282,7 +282,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``unsupported_backend``
         - 轮次来自不受支持的规划器后端或模式（如 ``claude_code`` 或未启用 ``--policy-mode code`` 的 ``codex``）。
       * - ``internal_turn``
-        - 未调用 RPent 工具的内部轮次（例如 ``codex`` 在 PyRUA 模式下查询可用工具或等待工具执行）。
+        - 未调用 RPent 工具的内部轮次（例如 ``codex`` 在 Code as Policy 模式下查询可用工具或等待工具执行）。
       * - ``incomplete_response``
         - ``api`` 轮次未正常结束、请求或回复不完整，或回复既无可见文本也无工具调用。
 
