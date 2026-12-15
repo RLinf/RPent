@@ -26,3 +26,5 @@
      - 连接 RoboPaint HTTP 服务运行持笔书法与绘画任务。
    * - :doc:`vlabench`
      - Franka 桌面操作任务，提供四路 RGB-D 观测，可选用 Molmo 定位和语义地图。
+   * - :doc:`robocoliseum`
+     - 在 Isaac Sim 6.2 中运行智元 Genie Sim G2 双臂桌面操作任务，使用 Molmo 定位。

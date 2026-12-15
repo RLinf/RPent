@@ -491,6 +491,7 @@ def build_planner(
             no_images=no_images,
             full_feedback_layout=full_feedback_layout,
             async_observer=observer_instance,
+            auto_bind_observer=async_observer,
             inference_context=inference_context,
         )
     if planner_type == "claude_code":
