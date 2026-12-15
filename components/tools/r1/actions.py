@@ -243,6 +243,9 @@ class ActionBatch:
         if reason is not None:
             tk.workflow_stats["batch_pauses"] += 1
         final_state = {"step": robot.latest_step, **tk._robot_state(measured)}
+        # A native limit may end the current step without producing a new frame.
+        if final_state.get("truncated"):
+            robot.latest_snapshot.truncated = True
         data: dict[str, Any] = {
             "status": "completed" if reason is None else "stopped",
             "results": results,
