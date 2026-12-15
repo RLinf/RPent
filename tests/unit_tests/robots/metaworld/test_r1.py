@@ -14,7 +14,9 @@
 
 """MetaWorld replay, gripper calibration, TCP control, and last-step precedence."""
 
+import hashlib
 import json
+import platform
 
 import numpy as np
 import pytest
@@ -44,18 +46,49 @@ def scene(request):
         instance.close()
 
 
+def test_seeded_reset_matches_native_mt1(scene):
+    import metaworld
+    import mujoco
+
+    # MT1 sampling can differ by one ULP across architectures. Require exact
+    # equality to an independent native reset on every supported platform.
+    benchmark = metaworld.MT1("pick-place-v3", seed=0)
+    env = benchmark.train_classes["pick-place-v3"]()
+    try:
+        env.set_task(benchmark.train_tasks[49])
+        env.seed(49)
+        env.reset(seed=49)
+        np.testing.assert_array_equal(scene.env._last_rand_vec, env._last_rand_vec)
+        np.testing.assert_array_equal(scene.data.qpos, env.data.qpos)
+        assert scene.identity == {
+            "task_index": 49,
+            "rand_vec_sha256": hashlib.sha256(
+                env._last_rand_vec.astype("<f8").tobytes()
+            ).hexdigest(),
+            "init_qpos_sha256": hashlib.sha256(
+                env.data.qpos.astype("<f8").tobytes()
+            ).hexdigest(),
+        }
+    finally:
+        env.close()
+
+    # The original byte-level fixture was recorded with this simulator build.
+    if (
+        platform.system() == "Linux"
+        and platform.machine() == "x86_64"
+        and mujoco.__version__ == "3.16.0"
+    ):
+        assert scene.identity == {
+            "task_index": 49,
+            "rand_vec_sha256": "39062a007434a0e5876dadebafbd1e06252f78462a2abcb174aa8ce167ec4641",
+            "init_qpos_sha256": "dccaa738d2d526e2b1b8831dd2c6f8be4544f2cc11e5074598a3e10f09cc2703",
+        }
+
+
 def test_initial_state_and_frame(scene):
     replay = IndexedScene("pick-place-v3", 49)
     try:
-        assert (
-            scene.identity
-            == replay.identity
-            == {
-                "task_index": 49,
-                "rand_vec_sha256": "39062a007434a0e5876dadebafbd1e06252f78462a2abcb174aa8ce167ec4641",
-                "init_qpos_sha256": "dccaa738d2d526e2b1b8831dd2c6f8be4544f2cc11e5074598a3e10f09cc2703",
-            }
-        )
+        assert scene.identity == replay.identity
     finally:
         replay.close()
     assert scene.env.curr_path_length == 0
