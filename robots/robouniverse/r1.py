@@ -98,8 +98,6 @@ class RoboUniversePrimitives(RecordedPerception):
     finalize_on_exit = True
     merge_action_result_fields = True
     defer_unrecorded_capture = True
-    native_joint_actions = False
-    rgb_only_segmentation = False
 
     @staticmethod
     def joint_system_prompt(variables: Mapping[str, object]) -> str:
@@ -135,37 +133,21 @@ class RoboUniversePrimitives(RecordedPerception):
             "verdict stops the remaining items."
         )
 
-    @classmethod
-    def tool_profile(
-        cls, toolkit: R1Toolkit | None, perception: RoboUniversePrimitives | None
-    ) -> tuple[Tool, tuple[tuple[str, ...], ...]]:
-        """Select the batch and RGB-D cameras exposed by this case."""
-        if perception is None:
-            return ActionBatch(toolkit).execute_actions, (
-                cls.cameras,
-                cls.cameras,
-                cls.cameras,
-            )
-        calibration = perception.kinematics
-        segmentation_cameras = cls.cameras if perception._sam3 is not None else ()
-        if calibration is None:
+    def tool_profile(self, toolkit: R1Toolkit | None) -> tuple[Tool, tuple[str, ...]]:
+        """Choose actions from the loaded case and depth views from camera calibration."""
+        if self.kinematics is None:
             batch = JointActionBatch(toolkit).execute_actions
             schema = batch.input_schema
             positions = schema["$defs"]["JointPositionsAction"]["properties"][
                 "positions"
             ]
-            positions.update(
-                minItems=perception.joint_count, maxItems=perception.joint_count
-            )
+            positions.update(minItems=self.joint_count, maxItems=self.joint_count)
             batch = replace(batch, _input_schema=schema)
-            depth_cameras = cls.cameras if perception._has_rgbd() else ()
-            return batch, (cls.cameras, segmentation_cameras, depth_cameras)
-        if len(calibration.arms) == 2:
+        elif len(self.kinematics.arms) == 2:
             batch = DualArmBatch(toolkit).execute_actions
         else:
             batch = ActionBatch(toolkit).execute_actions
-        depth_cameras = cls.cameras if perception._has_rgbd() else ()
-        return batch, (cls.cameras, segmentation_cameras, depth_cameras)
+        return batch, () if self.rgb_only_segmentation else self.cameras
 
     def __init__(
         self,
@@ -480,9 +462,6 @@ class RoboUniversePrimitives(RecordedPerception):
             result.update(arms)
         return result
 
-    def _display_shape(self, native_shape: tuple[int, int]) -> tuple[int, int]:
-        return self._aspect_display_shape(native_shape)
-
     def _fetch_rgbd(self) -> dict[str, dict[str, Any]]:
         if self._rgbd_cache is not None and self._rgbd_cache[0] == self.env_steps:
             return self._rgbd_cache[1]
@@ -504,12 +483,6 @@ class RoboUniversePrimitives(RecordedPerception):
             and data[role].get("depth_m") is not None
             for role in self.cameras
         )
-
-    def capture_all(
-        self,
-    ) -> dict[str, tuple[np.ndarray, np.ndarray | None, dict[str, Any]]]:
-        self._fetch_rgbd()
-        return {camera: self.capture(camera) for camera in self.cameras}
 
     def capture(
         self, camera: str

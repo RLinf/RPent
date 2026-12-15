@@ -48,13 +48,11 @@ from rpent.robots import get_robot_spec
 )
 def test_schema_follows_active_robot(profile, allowed, rejected):
     perception = object.__new__(ManiSkillPrimitives)
-    perception.tool_capabilities = {
-        "rgb_cameras": ("base", "wrist"),
-        "depth_cameras": ("base",),
-        "segment": False,
-        "gripper": profile != "stick",
-        "dual_arm": profile == "dual",
-    }
+    perception.cameras = ("base", "wrist")
+    perception.depth_cameras = ("base",)
+    perception._sam3 = None
+    perception.has_gripper = profile != "stick"
+    perception.dual_arm = profile == "dual"
     tools = {t.name: t for t in episode_tools(None, perception, 4)}
     assert set(tools) == {"view_env", "back_project", "execute_actions"}
     assert tools["view_env"].input_schema["properties"]["camera"]["enum"] == [
@@ -76,6 +74,38 @@ def test_schema_follows_active_robot(profile, allowed, rejected):
     batch.args_schema.model_validate({"actions": [allowed], "observe": "wrist"})
     with pytest.raises(ValueError):
         batch.args_schema.model_validate({"actions": [rejected]})
+
+
+@pytest.mark.parametrize("distance", [0.009, 0.011])
+def test_five_axis_arm_reports_rotation_but_converges_on_position(distance):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from components.tools.r1.geometry import Coordinates
+    from components.tools.r1.servo import ControlConfig, Measurement
+    from robots.maniskill.r1 import ManiSkillArm
+
+    arm = ManiSkillArm.__new__(ManiSkillArm)
+    arm.arm_dof = 5
+    arm._config = ControlConfig()
+    arm.tool_rotation = np.eye(3)
+    arm.episode = SimpleNamespace(
+        ended=False, coordinates=Coordinates(np.zeros(3), np.eye(3))
+    )
+    arm._measure_native = lambda: Measurement(np.zeros(3), np.eye(3), 0.5)
+
+    def unreachable(current, target, goal):
+        arm._ik_failed = True
+        return np.zeros(6), distance, 1.5
+
+    arm._pose_action = unreachable
+    result = arm.move_to([distance, 0, 0], [0, 0, 1.5]).data
+    assert result["env_steps"] == 0 and result["rotation_error_rad"] == 1.5
+    if distance < 0.01:
+        assert result["status"] == "reached"
+    else:
+        assert result["status"] == "partial" and result["reason"] == "ik_failed"
 
 
 @pytest.mark.skipif(

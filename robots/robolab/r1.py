@@ -53,6 +53,7 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
 
     cameras = CAMERAS
     defer_unrecorded_capture = True
+    private_state_fields = ("finger_gap_m",)
 
     def __init__(
         self,
@@ -162,21 +163,6 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
     def _tcp_world(self) -> np.ndarray:
         return np.asarray(self._motion["tcp_world_xyz"], dtype=np.float64)
 
-    def _site_target(
-        self, target: np.ndarray, rotation: np.ndarray, current: _Measurement
-    ) -> np.ndarray:
-        # Use step-clipped intermediate rotation so large pure rotations pivot
-        # around the TCP rather than swinging along a 3-4 cm chord.
-        rotvec = Rotation.from_matrix(rotation @ current.rotation.T).as_rotvec()
-        step_rot = (
-            Rotation.from_rotvec(
-                _clip_norm(rotvec, self._config.rotation_step_rad)
-            ).as_matrix()
-            @ current.rotation
-        )
-        offset = current.rotation.T @ (self._tcp_world() - current.xyz)
-        return target - step_rot @ offset
-
     def measure(self) -> _Measurement:
         """Read the pad midpoint and grasp orientation in general coordinates."""
         current = self._measure_native()
@@ -200,11 +186,6 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
     def jaw_mm(self) -> float:
         pads = np.asarray(self._motion["pad_centres_world_m"], dtype=np.float64)
         return round(float(np.linalg.norm(pads[0] - pads[1])) * 1000.0, 1)
-
-    def model_robot_state(self) -> dict[str, Any]:
-        state = self.robot_state()
-        state.pop("finger_gap_m", None)
-        return state
 
     def robot_state(self) -> dict[str, Any]:
         pads = np.asarray(self._motion["pad_centres_world_m"])
@@ -243,29 +224,24 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
     def _pose_action(
         self, current: _Measurement, xyz: np.ndarray, rotation: np.ndarray
     ) -> tuple[np.ndarray, float, float]:
-        offset = xyz - current.xyz
+        # Rotate about the pad midpoint, recomputing the flange offset at each step.
+        tcp = self._tcp_world()
         rotvec = Rotation.from_matrix(rotation @ current.rotation.T).as_rotvec()
-        target_xyz = current.xyz + _clip_norm(offset, self._config.position_step_m)
         axes = (
             Rotation.from_rotvec(
                 _clip_norm(rotvec, self._config.rotation_step_rad)
             ).as_matrix()
             @ current.rotation
         )
+        pad_offset = current.rotation.T @ (tcp - current.xyz)
+        flange_target = xyz - axes @ pad_offset
+        target_xyz = current.xyz + _clip_norm(
+            flange_target - current.xyz, self._config.position_step_m
+        )
         return (
             np.r_[target_xyz, quaternion_wxyz(Rotation.from_matrix(axes))],
-            float(np.linalg.norm(offset)),
+            float(np.linalg.norm(xyz - tcp)),
             float(np.linalg.norm(rotvec)),
-        )
-
-    def _move_world_pose(self, target: np.ndarray, goal: np.ndarray) -> ToolResult:
-        """Servo the pad midpoint by recomputing the flange target each step."""
-        return self._run_world_pose_servo(
-            target,
-            goal,
-            check_ended_first=True,
-            tcp_world_fn=self._tcp_world,
-            site_target_fn=self._site_target,
         )
 
     def move_to(
@@ -292,7 +268,7 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
             )
             @ self.tool_rotation.T
         )
-        return self._move_world_pose(target, goal)
+        return self._run_world_pose_servo(target, goal, check_ended_first=True)
 
     def set_gripper(self, opening: float) -> ToolResult:
         """Hold the TCP pose and drive the binary gripper."""
@@ -318,11 +294,7 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
                 reason = self._ended_reason()
                 break
             current = self._measure_native()
-            action, _, _ = self._pose_action(
-                current,
-                self._site_target(target, start.rotation, current),
-                start.rotation,
-            )
+            action, _, _ = self._pose_action(current, target, start.rotation)
             self._step(action)
             if self.ended:
                 reason = self._ended_reason()

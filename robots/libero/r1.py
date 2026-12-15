@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from scipy.spatial.transform import Rotation
 
 from components.sim.libero.suites import resolve_libero_type
 from components.tools.r1.geometry import Coordinates, grasp_axes
@@ -32,7 +31,6 @@ from components.tools.r1.servo import (
     CartesianServoMixin,
     ControlConfig,
     Measurement,
-    _clip_norm,
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.libero.env_client import LiberoEnvClient, metric_depth
@@ -49,6 +47,7 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
 
     cameras = tuple(SIM_CAMERAS)
     defer_unrecorded_capture = True
+    private_state_fields = ("finger_gap_m",)
 
     def __init__(
         self,
@@ -88,9 +87,6 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
     def native_success(self) -> bool:
         return bool(self.env.terminated)
 
-    def _ended_reason(self) -> str:
-        return "terminated" if self.env.terminated else "truncated"
-
     def _finger_gap(self) -> float:
         return self.env.last_obs["control_state"]["finger_gap_m"]
 
@@ -111,9 +107,6 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
             "terminated": bool(self.env.terminated),
             "truncated": bool(self.env.truncated),
         }
-
-    def model_robot_state(self) -> dict[str, Any]:
-        return {**self.measure().state(), "env_steps": self.env_steps}
 
     def robot_state(self) -> dict[str, Any]:
         return {
@@ -153,17 +146,13 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
     def _pose_action(
         self, current: Measurement, xyz: np.ndarray, rotation: np.ndarray
     ) -> tuple[np.ndarray, float, float]:
-        position_error = xyz - current.xyz
-        rotation_error = Rotation.from_matrix(rotation @ current.rotation.T).as_rotvec()
+        position, angle, distance, rotation_error = self._bounded_pose_step(
+            current, xyz, rotation
+        )
         action = np.zeros(7)
         control = self.env.last_obs["control_state"]
         frame = np.asarray(control["control_to_world_rotation"], dtype=np.float64)
-        delta = np.concatenate(
-            [
-                frame.T @ _clip_norm(position_error, self._config.position_step_m),
-                frame.T @ _clip_norm(rotation_error, self._config.rotation_step_rad),
-            ]
-        )
+        delta = np.concatenate([frame.T @ position, frame.T @ angle])
         low, high = np.asarray(control["output_min"]), np.asarray(control["output_max"])
         input_low, input_high = (
             np.asarray(control["input_min"]),
@@ -178,19 +167,7 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
             action[:6] > input_high + 1e-8
         ):
             raise ValueError("servo step exceeds the native controller bounds")
-        return (
-            action,
-            float(np.linalg.norm(position_error)),
-            float(np.linalg.norm(rotation_error)),
-        )
-
-    def move_to(
-        self,
-        xyz: list[float] | None = None,
-        orientation_rpy: list[float] | None = None,
-    ) -> ToolResult:
-        """Servo the grip_site toward an absolute world pose, without collision avoidance."""
-        return self._run_move_to(xyz=xyz, orientation_rpy=orientation_rpy)
+        return action, distance, rotation_error
 
     def set_gripper(self, opening: float) -> ToolResult:
         """Drive the gripper to a normalized opening while holding the end-effector pose."""

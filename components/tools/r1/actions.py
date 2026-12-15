@@ -52,7 +52,7 @@ class MoveAction(BaseModel):
     action: Literal["move_to"]
     xyz: Vector3 | None = Field(
         default=None,
-        description="Absolute grasp TCP xyz in the selected world frame, metres.",
+        description="Absolute grasp TCP xyz in the selected general frame, metres.",
     )
     orientation_rpy: Vector3 | None = Field(
         default=None,
@@ -133,13 +133,24 @@ def _compact_action_result(
     return item
 
 
-_GRIPPER_NON_BLOCKING_PARTIAL_REASONS = frozenset(
-    {
-        "blocked",
-        "opening_differs",
-        "binary_gripper",
-    }
-)
+def _stop_reason(name: str, data: dict[str, Any]) -> str | None:
+    """A contact-limited close may be followed by a lift in the same batch."""
+    if data.get("terminated"):
+        return "terminated"
+    if data.get("truncated"):
+        return "truncated"
+    reason = data.get("reason")
+    if data.get("status") == "error":
+        return data.get("error") or reason or "error"
+    if data.get("status") == "partial":
+        if name == "set_gripper" and reason in {
+            "blocked",
+            "opening_differs",
+            "binary_gripper",
+        }:
+            return None
+        return reason or data.get("error") or "partial"
+    return None
 
 
 class ActionBatch:
@@ -167,11 +178,12 @@ class ActionBatch:
     ) -> ToolResult:
         tk = self.toolkit
         assert tk is not None
-        results, reason, stopped_at = [], None, None
-        tk.workflow_stats["batch_calls"] = tk.workflow_stats.get("batch_calls", 0) + 1
+        robot = tk._primitives
+        results, reason, measured = [], None, None
+        tk.workflow_stats["batch_calls"] += 1
         for index, item in enumerate(actions):
             tk.raise_if_cancelled()
-            if tk._primitives.ended:
+            if robot.ended:
                 if tk.finalize_on_exit:
                     reason = (
                         "infrastructure_error"
@@ -179,108 +191,99 @@ class ActionBatch:
                         else ("truncated" if tk.truncated else "terminated")
                     )
                 else:
-                    reason = "terminated" if tk.solved() else "truncated"
+                    reason = robot._ended_reason()
                 break
             command = item.model_dump(exclude_none=True)
             name = command.pop("action")
+            previous_step = robot.latest_step
             begin = time.perf_counter()
-            start_version = tk.frame_version()
             try:
-                start_version = tk.frame_version(refresh=True)
-                native = getattr(tk._primitives, name)(**command)
-                result = tk.get_env_state(
+                if not robot.native_joint_actions:
+                    robot.refresh_coordinates()
+                start_version = robot.frame_version
+                native = getattr(robot, name)(**command)
+                outcome = tk.get_env_state(
                     command={"action": name, **command},
                     result=native.to_dict(),
                     elapsed_s=time.perf_counter() - begin,
                     start_frame_version=start_version,
-                )
+                ).data
             except ToolCancelled:
                 raise
             except Exception as exc:
                 logger.exception("Native action %s failed", name)
-                tk.action_error = {"action": name, "message": str(exc)}
-                if tk.finalize_on_exit:
-                    tk._primitives.infrastructure_error = tk.action_error
-                tk._primitives._save_artifact(
-                    "infrastructure_error.json", tk.action_error, None
-                )
-                result = ToolResult(
-                    data={
-                        "status": "error",
-                        "error": "native action outcome is uncertain",
-                        "step": tk._primitives.latest_step,
-                        "state_stale": True,
-                        "start_frame_version": start_version,
-                    }
-                )
-            tk.workflow_stats["atomic_actions"] = (
-                tk.workflow_stats.get("atomic_actions", 0) + 1
+                if robot.infrastructure_error is None:
+                    robot.infrastructure_error = {"action": name, "message": str(exc)}
+                    robot._save_artifact(
+                        "infrastructure_error.json", robot.infrastructure_error, None
+                    )
+                outcome = {
+                    "status": "error",
+                    "error": "native action outcome is uncertain",
+                    "step": robot.latest_step,
+                    "state_stale": True,
+                }
+            tk.workflow_stats["atomic_actions"] += 1
+            results.append(_compact_action_result(index, name, outcome))
+            measured = (
+                robot.latest_snapshot.state
+                if robot.latest_step != previous_step
+                else None
             )
-            results.append(_compact_action_result(index, name, result.data))
-            stopped_at = index
-            if result.data.get("terminated") or result.data.get("truncated"):
-                reason = "terminated" if result.data.get("terminated") else "truncated"
-            elif result.data.get("status") == "error":
-                reason = (
-                    result.data.get("error") or result.data.get("reason") or "error"
-                )
-            elif result.data.get("status") == "partial":
-                partial_reason = result.data.get("reason")
-                if not (
-                    name == "set_gripper"
-                    and partial_reason in _GRIPPER_NON_BLOCKING_PARTIAL_REASONS
-                ):
-                    reason = partial_reason or result.data.get("error") or "partial"
+            reason = _stop_reason(name, outcome)
             if reason is not None:
                 break
-        if results and tk.infrastructure_error is None and not tk._primitives.ended:
-            after_batch = getattr(tk._primitives, "after_action_batch", None)
-            if callable(after_batch):
-                after_batch()
-                if tk.infrastructure_error is not None:
-                    reason = reason or "infrastructure_error"
-                elif tk.solved():
-                    reason = "terminated"
-                elif tk._primitives.ended and reason is None:
-                    reason = "truncated"
+
+        after_batch = getattr(robot, "after_action_batch", None)
+        if (
+            results
+            and tk.infrastructure_error is None
+            and not robot.ended
+            and callable(after_batch)
+        ):
+            after_batch()
+            measured = None  # Settling can move the robot after the last action.
+            if tk.infrastructure_error is not None:
+                reason = reason or "infrastructure_error"
+            elif tk.solved():
+                reason = "terminated"
+            elif robot.ended:
+                reason = reason or "truncated"
         if reason is not None:
-            tk.workflow_stats["batch_pauses"] = (
-                tk.workflow_stats.get("batch_pauses", 0) + 1
-            )
-        final_step = tk._primitives.latest_step
-        final_state = (
-            {"step": final_step, **tk._primitives.latest_snapshot.state}
-            if tk.infrastructure_error is not None
-            else {"step": final_step, **tk._robot_state()}
-        )
+            tk.workflow_stats["batch_pauses"] += 1
+        final_state = {"step": robot.latest_step, **tk._robot_state(measured)}
         data: dict[str, Any] = {
             "status": "completed" if reason is None else "stopped",
             "results": results,
             "executed_count": len(results),
-            "stopped_at": stopped_at,
+            "stopped_at": len(results) - 1 if results else None,
             "stop_reason": reason,
             "final_state": final_state,
         }
-        obs_images: list[bytes] = []
+        result = ToolResult(
+            data=data, execution_uncertain=tk.infrastructure_error is not None
+        )
+        return self._with_observation(result, observe)
+
+    def _with_observation(self, result: ToolResult, camera: str) -> ToolResult:
+        """Attach a batch's requested view only while the scene is still active."""
+        assert self.toolkit is not None
+        robot = self.toolkit._primitives
+        state = result.data.get("final_state", {})
         if (
-            observe != "none"
-            and tk.infrastructure_error is None
-            and not tk._primitives.ended
-            and not final_state.get("terminated")
-            and not final_state.get("truncated")
+            camera != "none"
+            and robot.infrastructure_error is None
+            and not robot.ended
+            and not state.get("terminated")
+            and not state.get("truncated")
         ):
-            obs_step = tk._primitives.latest_step
-            obs_images, summaries = tk._collect_views(observe, obs_step)
-            data["observation"] = {
-                "step": obs_step,
-                "camera": observe,
+            result.images, summaries = robot.collect_views(camera)
+            result.data["observation"] = {
+                "step": robot.latest_step,
+                "camera": camera,
                 "images": summaries,
             }
-        return ToolResult(
-            data=data,
-            images=obs_images,
-            execution_uncertain=tk.infrastructure_error is not None,
-        )
+        return result
 
 
 class DualArmBatch(ActionBatch):

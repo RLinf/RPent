@@ -876,3 +876,32 @@ def test_dense_arm_rejects_invalid_path_before_motion(facade, invalid):
     with pytest.raises(ValueError):
         facade._env.step_dense_arm("left", invalid, invalid)
     assert facade._env.venv.envs[0].task.take_action_cnt == 0
+
+
+@pytest.mark.parametrize("limit,steps", [(2, 2), (8, 8), (100, 34)])
+def test_dense_motion_does_not_settle_beyond_native_limit(facade, limit, steps):
+    from robots.robotwin.r1 import ArmClient
+    from robots.robotwin.r1 import RoboTwinPrimitives as R1Arms
+
+    task = facade._env.venv.envs[0].task
+    task.step_lim = limit
+    task.check_success = lambda: False
+    task.take_dense_action = lambda *args, **kwargs: None
+    client = ArmClient(facade._env, facade.get_env_meta())
+    path = np.zeros((4, 6))
+    client.plan_arm_path = lambda *_: {
+        "status": "Success",
+        "position": path,
+        "velocity": path,
+    }
+    arms = R1Arms.__new__(R1Arms)
+
+    def check_active():
+        assert not client.truncated, "attempted motion after native truncation"
+
+    arms._init_perception(env=client, sam3_client=None, check_cancelled=check_active)
+    result = arms._move_arm("left", np.eye(4))
+    assert result.data["status"] == "partial"
+    assert task.take_action_cnt == arms.env_steps == result.data["env_steps"] == steps
+    assert result.data["settling_steps"] == max(0, steps - len(path))
+    assert arms.ended == client.truncated == (steps == limit)

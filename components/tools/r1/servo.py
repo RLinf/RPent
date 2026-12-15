@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import itertools
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -81,7 +81,7 @@ def _clip_norm(vector: np.ndarray, limit: float) -> np.ndarray:
 
 
 def _stalled(
-    errors: Sequence[tuple[float, float]] | deque[tuple[float, float]],
+    errors: deque[tuple[float, float]],
     config: ControlConfig,
 ) -> bool:
     if len(errors) <= config.stall_steps:
@@ -107,6 +107,7 @@ class CartesianServoMixin:
     _config: ControlConfig
     coordinates: geometry.Coordinates
     tool_rotation: np.ndarray
+    _ik_failed = False
 
     def measure(self) -> Measurement:
         native = self._measure_native()  # type: ignore[attr-defined]
@@ -116,50 +117,54 @@ class CartesianServoMixin:
             native.opening,
         )
 
+    def _bounded_pose_step(
+        self, current: Measurement, xyz: np.ndarray, rotation: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, float, float]:
+        """Clip world-frame increments, keeping the true errors for convergence."""
+        position = xyz - current.xyz
+        angle = Rotation.from_matrix(rotation @ current.rotation.T).as_rotvec()
+        return (
+            _clip_norm(position, self._config.position_step_m),
+            _clip_norm(angle, self._config.rotation_step_rad),
+            float(np.linalg.norm(position)),
+            float(np.linalg.norm(angle)),
+        )
+
     def _run_world_pose_servo(
         self,
         target: np.ndarray,
         goal: np.ndarray,
         *,
         check_ended_first: bool = False,
-        tcp_world_fn: Callable[[], np.ndarray] | None = None,
-        site_target_fn: Callable[[np.ndarray, np.ndarray, Measurement], np.ndarray]
-        | None = None,
+        position_only_tol_m: float | None = None,
     ) -> ToolResult:
         """Servo native end-effector toward world ``(target, goal)`` pose."""
         config = self._config
         errors: deque[tuple[float, float]] = deque(maxlen=config.stall_steps + 1)
         reason: str | None = None
         previous = self._measure_native()  # type: ignore[attr-defined]
-        distance = 0.0
-        angle = 0.0
-        steps = 0
         for steps in itertools.count():
             current = self._measure_native()  # type: ignore[attr-defined]
-            pose_target = (
-                site_target_fn(target, goal, current)
-                if site_target_fn is not None
-                else target
-            )
-            action, raw_distance, angle = self._pose_action(current, pose_target, goal)  # type: ignore[attr-defined]
-            distance = (
-                float(np.linalg.norm(target - tcp_world_fn()))
-                if tcp_world_fn is not None
-                else raw_distance
-            )
-            errors.append((distance, angle))
-            settled = (
-                np.linalg.norm(current.xyz - previous.xyz) < config.settle_speed_m
-                and Rotation.from_matrix(
-                    current.rotation @ previous.rotation.T
-                ).magnitude()
-                < config.settle_speed_rad
-            )
+            action, distance, angle = self._pose_action(current, target, goal)  # type: ignore[attr-defined]
+            settled = np.linalg.norm(current.xyz - previous.xyz) < config.settle_speed_m
+            if position_only_tol_m is None:
+                errors.append((distance, angle))
+                settled = (
+                    settled
+                    and Rotation.from_matrix(
+                        current.rotation @ previous.rotation.T
+                    ).magnitude()
+                    < config.settle_speed_rad
+                )
+                within = (
+                    distance < config.position_tolerance_m
+                    and angle < config.rotation_tolerance_rad
+                )
+            else:
+                # Underactuated arms report orientation error, but cannot control all axes.
+                errors.append((distance, 0.0))
+                within = distance < position_only_tol_m
             previous = current
-            within = (
-                distance < config.position_tolerance_m
-                and angle < config.rotation_tolerance_rad
-            )
             stalled = _stalled(errors, config)
             reached = within and (
                 settled or stalled or steps >= config.max_motion_steps
@@ -170,6 +175,8 @@ class CartesianServoMixin:
                 reason = self._ended_reason()  # type: ignore[attr-defined]
             elif reached:
                 break
+            elif position_only_tol_m is not None and self._ik_failed and not within:
+                reason = "ik_failed"
             elif steps >= config.max_motion_steps:
                 reason = "max_steps"
             elif stalled:
@@ -187,7 +194,7 @@ class CartesianServoMixin:
             }
         )
 
-    def _run_move_to(
+    def move_to(
         self,
         xyz: list[float] | None = None,
         orientation_rpy: list[float] | None = None,
@@ -201,13 +208,12 @@ class CartesianServoMixin:
         target = self.coordinates.world_position(
             start.xyz if xyz is None else np.asarray(xyz, dtype=np.float64)
         )
-        goal = (
-            self.coordinates.world_orientation(start.rotation)
+        rotation = (
+            start.rotation
             if orientation_rpy is None
-            else self.coordinates.world_orientation(
-                Rotation.from_euler("xyz", orientation_rpy).as_matrix()
-            )
-        ) @ self.tool_rotation.T
+            else Rotation.from_euler("xyz", orientation_rpy).as_matrix()
+        )
+        goal = self.coordinates.world_orientation(rotation) @ self.tool_rotation.T
         return self._run_world_pose_servo(target, goal)
 
     def _run_set_gripper(
@@ -215,7 +221,6 @@ class CartesianServoMixin:
         opening: float,
         *,
         apply_gripper: Callable[[np.ndarray, float, float, bool], None] | None = None,
-        extra_result_fn: Callable[[], dict[str, Any]] | None = None,
     ) -> ToolResult:
         """Continuous check-first gripper servo loop holding the current TCP pose."""
         if self.ended:  # type: ignore[attr-defined]
@@ -226,8 +231,6 @@ class CartesianServoMixin:
         previous = float(hold.opening)
         still = 0
         reason: str | None = None
-        error = 0.0
-        steps = 0
         for steps in itertools.count():
             current = self._measure_native()  # type: ignore[attr-defined]
             cur_open = float(current.opening)
@@ -259,6 +262,4 @@ class CartesianServoMixin:
             "env_steps": steps,
             "opening_error": round(error, 3),
         }
-        if extra_result_fn is not None:
-            data.update(extra_result_fn())
         return ToolResult(data=data)

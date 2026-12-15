@@ -78,6 +78,20 @@ class FakeRoboUniverse:
         self.closed = True
 
 
+class RGBDRoboUniverse(FakeRoboUniverse):
+    def get_camera_rgbd(self):
+        pose = np.eye(4)
+        pose[:3, 3] = [0.3, 0.0, 1.5]
+        return {
+            name: {
+                "depth_m": np.ones((24, 32), dtype=np.float32),
+                "intrinsic_K": [[32, 0, 16], [0, 32, 12], [0, 0, 1]],
+                "camera_to_world": pose,
+            }
+            for name in ("external", "wrist")
+        }
+
+
 def _host(
     env, *, budget=20, sam3=None, image_size=16, include_jaw_mm=False, **task_options
 ):
@@ -123,6 +137,26 @@ def _assert_ended(host):
 
 def _action(joints, value=0.0):
     return {"action": "set_joint_positions", "positions": [value] * joints}
+
+
+def test_joint_control_uses_world_metres_without_an_arm_frame():
+    env = RGBDRoboUniverse()
+    mask = np.zeros((24, 32), dtype=bool)
+    mask[10:15, 14:19] = True
+    seg = SimpleNamespace(found=True, mask=mask, box=None)
+    host, opened = _host(
+        env, image_size=32, sam3=SimpleNamespace(segment=lambda *a, **kw: seg)
+    )
+    try:
+        assert "joint_position" in json.loads(opened["initial_observation"])["state"]
+        pixel = _call(host, "back_project", pixel=[12, 16], camera="external", step=0)
+        surface = _call(host, "segment", prompt="target", camera="external")
+        for reply in (pixel, surface):
+            result = json.loads(reply["text"])
+            assert result["position_unit"] == "m"
+            np.testing.assert_allclose(result["world_xyz"], [0.3, 0.0, 0.5])
+    finally:
+        host.close()
 
 
 def test_rgb_segmentation_returns_pixels_without_fabricating_depth():
@@ -455,28 +489,11 @@ def test_model_cannot_call_finish_while_evaluator_finalize_works_and_auto_probe_
         staticmethod(lambda _meta, _joints: Calibration()),
     )
 
-    class AutoProbeEnv(FakeRoboUniverse):
+    class AutoProbeEnv(RGBDRoboUniverse):
         def __init__(self):
             super().__init__(verdict="success")
             self.probes = 0
             self.ready_to_succeed = False
-
-        def get_camera_rgbd(self):
-            depth = np.full((24, 32), 1.0, dtype=np.float32)
-            K = [[32.0, 0.0, 16.0], [0.0, 32.0, 12.0], [0.0, 0.0, 1.0]]
-            # USD camera at (0.3, 0.0, 1.5) looking straight down (-Z_usd = -Z_world):
-            # local +X_usd = +X_world, +Y_usd = -Y_world, +Z_usd = +Z_world -> det = -1? No, right-handed:
-            # +X_usd = [1, 0, 0], +Y_usd = [0, 1, 0], +Z_usd = [0, 0, 1] -> -Z_usd looks down -Z_world!
-            c2w = [
-                [1.0, 0.0, 0.0, 0.3],
-                [0.0, 1.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0, 1.5],
-                [0.0, 0.0, 0.0, 1.0],
-            ]
-            return {
-                cam: {"depth_m": depth, "intrinsic_K": K, "camera_to_world": c2w}
-                for cam in ("external", "wrist")
-            }
 
         def probe_success(self):
             self.probes += 1

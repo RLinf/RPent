@@ -270,7 +270,7 @@ class PaintPrimitives(RecordedPerception):
                 "Otherwise increase duration_s."
             )
         self.record_observation(
-            command={"action": name}, result={"status": status, **feedback}
+            state=state, command={"action": name}, result={"status": status, **feedback}
         )
         payload = {
             "status": status,
@@ -382,20 +382,9 @@ class PaintBatch(ActionBatch):
         """
         tk = self.toolkit
         assert tk is not None
-        result = tk._primitives.execute_waypoints(actions)
-        if (
-            observe != "none"
-            and not tk._primitives.ended
-            and tk.infrastructure_error is None
-        ):
-            step = tk._primitives.latest_step
-            result.images, summaries = tk._collect_views(observe, step)
-            result.data["observation"] = {
-                "step": step,
-                "camera": observe,
-                "images": summaries,
-            }
-        return result
+        return self._with_observation(
+            tk._primitives.execute_waypoints(actions), observe
+        )
 
     @tool
     def submit_painting(self) -> ToolResult:
@@ -409,31 +398,26 @@ class PaintingToolkit(R1Toolkit):
 
     def _episode_tools(self) -> list[Tool]:
         owner = self._primitives
-        max_actions = self.max_actions_per_call
         paint = PaintBatch(self)
-        batch = paint.execute_actions
-        schema = batch.input_schema
-        schema["properties"]["actions"]["maxItems"] = max_actions
-        batch = replace(
-            batch,
-            _input_schema=schema,
-            description=batch.description.replace("1..K", f"1..{max_actions}"),
-        )
         view = replace(
             owner.view_env,
             description="Read the latest RGB from overhead, side, or all cameras, with image height and width. This costs zero native actions.",
         )
-        declarations = [view, batch, paint.submit_painting]
+        declarations = [view, paint.execute_actions, paint.submit_painting]
         return [
-            publish_tool_schema(decl, cameras=owner.cameras) for decl in declarations
+            publish_tool_schema(
+                decl, cameras=owner.cameras, max_actions=self.max_actions_per_call
+            )
+            for decl in declarations
         ]
 
-    def _opening_views(self, step: int):
-        opening_items = super()._opening_views(step)
+    def _opening_views(self):
+        images, summaries = super()._opening_views()
         reference = self._primitives.env.reference
         frame, shape = _painting_reference_view(reference, self.image_size)
-        opening_items.insert(0, (frame, {"camera": "reference", "size": shape}))
-        return opening_items
+        images.insert(0, frame)
+        summaries.insert(0, {"camera": "reference", "size": shape})
+        return images, summaries
 
     def render_prompts(self, **options: object) -> tuple[str, str]:
         batch_limit = self.max_actions_per_call

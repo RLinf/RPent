@@ -253,18 +253,7 @@ def rpy_of(rotation: np.ndarray) -> list[float]:
     return [round(float(value), 3) for value in angles]
 
 
-def valid_points(points: np.ndarray, *, zero_is_invalid: bool = True) -> np.ndarray:
-    """Keep finite points; optionally reject the legacy zero-depth sentinel."""
-    flat = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-    keep = np.isfinite(flat).all(axis=1)
-    if zero_is_invalid:
-        keep &= np.abs(flat).sum(axis=1) > 1e-6
-    return flat[keep]
-
-
-def surface_geometry(
-    points: np.ndarray, *, center: np.ndarray | None = None
-) -> dict[str, Any] | None:
+def surface_geometry(points: np.ndarray) -> dict[str, Any] | None:
     """Summarize visible surface points, or return None when too few exist."""
     if len(points) < MIN_SURFACE_POINTS:
         return None
@@ -276,7 +265,7 @@ def surface_geometry(
         heading = math.atan2(axes[1, 1], axes[0, 1])
         axis_yaw = round((heading + math.pi / 2) % math.pi - math.pi / 2, 3)
     return {
-        "world_xyz": _rounded(np.median(points, axis=0) if center is None else center),
+        "world_xyz": _rounded(np.median(points, axis=0)),
         "top_z_m": round(float(high[2]), 4),
         "size_xyz_m": _rounded(high - low),
         "axis_yaw": axis_yaw,
@@ -314,16 +303,20 @@ def display_shape(native_shape: tuple[int, int], size: int | None) -> tuple[int,
 
 
 def encode_png(
-    image: np.ndarray, *, size: int | tuple[int, int] | None = None
+    image: np.ndarray | bytes, *, size: tuple[int, int] | None = None
 ) -> bytes:
-    """Encode RGB as PNG, optionally resizing to a square or (width, height)."""
-    pil = Image.fromarray(np.asarray(image, dtype=np.uint8))
-    dimensions = (size, size) if isinstance(size, int) else size
-    if dimensions is not None and pil.size != dimensions:
-        pil = pil.resize(dimensions, Image.Resampling.LANCZOS)
-    buf = io.BytesIO()
-    pil.save(buf, format="PNG", compress_level=1)
-    return buf.getvalue()
+    """Resize a live or losslessly compressed capture to (width, height)."""
+    source = (
+        Image.open(io.BytesIO(image))
+        if isinstance(image, bytes)
+        else Image.fromarray(np.asarray(image, dtype=np.uint8))
+    )
+    with source:
+        if size is not None and source.size != size:
+            source = source.resize(size, Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        source.save(buf, format="PNG", compress_level=1)
+        return buf.getvalue()
 
 
 def _rounded(values: np.ndarray) -> list[float]:

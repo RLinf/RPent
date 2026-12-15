@@ -16,8 +16,8 @@
 
 from __future__ import annotations
 
-import threading
 import time
+from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
@@ -33,9 +33,7 @@ from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.units import (
     CENTIMETERS,
     EPISODE_CONTRACT_VERSION,
-    checked_tool,
     publish_tool_schema,
-    strict_tool,
 )
 from rpent.dashboard.events import DashboardEventSink, NullDashboardEventSink
 from rpent.memory import MemoryManager
@@ -50,24 +48,17 @@ logger = get_logger(__name__)
 
 
 def episode_tools(
-    toolkit: R1Toolkit,
+    toolkit: R1Toolkit | None,
     owner: RecordedPerception,
     max_actions: int,
 ) -> list[Tool]:
     """Apply limits and measurement selectors to the bound robot tools."""
     profile = getattr(owner, "tool_profile", None)
     if profile is not None:
-        batch, camera_groups = profile(toolkit, owner)
+        batch, depth = profile(toolkit)
     else:
         batch = getattr(owner, "action_batch", ActionBatch)(toolkit).execute_actions
-        camera_groups = (owner.cameras,) * 3
-    schema = batch.input_schema
-    schema["properties"]["actions"]["maxItems"] = max_actions
-    batch = replace(
-        batch,
-        _input_schema=schema,
-        description=batch.description.replace("1..K", f"1..{max_actions}"),
-    )
+        depth = owner.cameras
     segment = owner.segment
     if owner.rgb_only_segmentation:
         segment = replace(
@@ -78,24 +69,22 @@ def episode_tools(
                 "box [row_min, col_min, row_max, col_max] in image pixels."
             ),
         )
-    perception_tools = zip(
-        (owner.view_env, segment, owner.back_project), camera_groups, strict=True
-    )
-    declarations = [
-        (decl, cameras)
-        for decl, cameras in perception_tools
-        if cameras and (decl.name != "segment" or owner.has_segmenter)
+    tools = [
+        (owner.view_env, owner.cameras),
+        (segment, owner.cameras if owner.has_segmenter else ()),
+        (owner.back_project, depth),
+        (batch, owner.cameras),
     ]
-    tools = []
-    for declaration, cameras in (*declarations, (batch, camera_groups[0])):
-        if owner.native_joint_actions:
-            declaration = checked_tool(
-                strict_tool(declaration, cameras=cameras), centimeters=False
-            )
-        else:
-            declaration = publish_tool_schema(declaration, cameras=cameras)
-        tools.append(declaration)
-    return tools
+    return [
+        publish_tool_schema(
+            tool,
+            cameras=cameras,
+            max_actions=max_actions,
+            centimeters=not owner.native_joint_actions,
+        )
+        for tool, cameras in tools
+        if cameras or tool is batch
+    ]
 
 
 def openai_tool_schemas(tools: Sequence[Tool]) -> list[dict[str, Any]]:
@@ -158,7 +147,7 @@ class R1Toolkit(Toolkit):
         self._last_sent_frame_version: int | None = None
         self.record_artifacts = record_artifacts and output_dir is not None
         self.output_dir = Path(output_dir) if output_dir is not None else None
-        self.workflow_stats: dict[str, Any] = {"perception_seconds": 0.0}
+        self.workflow_stats: dict[str, Any] = defaultdict(int, perception_seconds=0.0)
         self._started = time.perf_counter()
         self._native_success_seconds: float | None = None
         state = EnvState(self.output_dir) if self.record_artifacts else None
@@ -169,8 +158,6 @@ class R1Toolkit(Toolkit):
             action_model_available=False,
         )
         self._images_sent = 0
-        self._images_lock = threading.Lock()
-        self.action_error: dict[str, Any] | None = None
         if sam3_endpoint:
             from components.models.sam3.client import Sam3Client
             from rpent.utils.rpc import make_rpc_client
@@ -224,13 +211,6 @@ class R1Toolkit(Toolkit):
     def _register_common_tools(self) -> None:
         """Register no filesystem tools; rollouts use only robot tools."""
 
-    def frame_version(self, *, refresh: bool = False) -> int:
-        if self._primitives.native_joint_actions:
-            return 0
-        if refresh:
-            self._primitives.refresh_coordinates()
-        return self._primitives.coordinates.version
-
     @property
     def finalize_on_exit(self) -> bool:
         """Return whether the evaluator must collect a terminal verdict."""
@@ -241,7 +221,7 @@ class R1Toolkit(Toolkit):
         if not native_joints:
             result.data = CENTIMETERS.payload(result.data)
             result.data.pop("position_unit", None)
-        current_version = self.frame_version()
+        current_version = self._primitives.frame_version
         if self._last_sent_frame_version != current_version:
             if native_joints:
                 result.data["coordinates"] = self._primitives.coordinate_description()
@@ -253,23 +233,27 @@ class R1Toolkit(Toolkit):
             self._last_sent_frame_version = current_version
         return result
 
-    def _robot_state(self) -> dict[str, Any]:
-        raw_state = self._primitives.model_robot_state()
-        state = {**raw_state, **self._primitives.terminal_flags(raw_state)}
-        if self.include_jaw_mm:
-            jaw_fn = getattr(self._primitives, "jaw_mm", None)
-            if callable(jaw_fn):
-                jaw = jaw_fn()
-                if isinstance(jaw, Mapping):
-                    for arm, value in jaw.items():
-                        if isinstance(state.get(arm), Mapping):
-                            state[arm] = {
-                                **state[arm],
-                                "jaw_mm": round(float(value), 1),
-                            }
-                elif jaw is not None:
-                    state["jaw_mm"] = round(float(jaw), 1)
-                    state.pop("finger_gap_m", None)
+    def _robot_state(self, measured: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Build public feedback without modifying the recorded measurement."""
+        robot = self._primitives
+        if robot.infrastructure_error is not None:
+            # A failed command may have moved the robot. Never query it again.
+            state = robot.latest_snapshot.state.copy()
+        else:
+            if measured is None:
+                measured = robot.robot_state()
+            state = {**measured, **robot.terminal_flags(measured)}
+        for key in robot.private_state_fields:
+            state.pop(key, None)
+        if self.include_jaw_mm and robot.infrastructure_error is None:
+            jaw = robot.jaw_mm()
+            if isinstance(jaw, Mapping):
+                for arm, value in jaw.items():
+                    if isinstance(state.get(arm), Mapping):
+                        state[arm] = {**state[arm], "jaw_mm": round(float(value), 1)}
+            elif jaw is not None:
+                state["jaw_mm"] = round(float(jaw), 1)
+                state.pop("finger_gap_m", None)
         else:
             state.pop("jaw_mm", None)
             for arm in ("left", "right"):
@@ -279,37 +263,27 @@ class R1Toolkit(Toolkit):
                     state[arm] = arm_state
         return state
 
-    def _collect_views(
-        self, camera: str, step: int
-    ) -> tuple[list[bytes], list[dict[str, Any]]]:
-        names = self._primitives.cameras if camera == "all" else (camera,)
-        images: list[bytes] = []
-        summaries: list[dict[str, Any]] = []
-        for name in names:
-            _, _, cap, _, displayed, metadata = self._primitives._query_view(name, step)
-            images.append(cap.annotated_png(displayed))
-            summaries.append({"camera": name, "size": metadata["size"]})
-        return images, summaries
-
-    def _opening_views(self, step: int) -> list[tuple[bytes, dict[str, Any]]]:
-        images, summaries = self._collect_views("all", step)
-        return list(zip(images, summaries, strict=True))
+    def _opening_views(self) -> tuple[list[bytes], list[dict[str, Any]]]:
+        return self._primitives.collect_views("all")
 
     def initial_observation(self) -> ToolResult:
         """Return the task, measured initial state, and step=0 camera views."""
         self._started = time.perf_counter()
         step = self._primitives.latest_step
-        opening_items = self._opening_views(step)
+        images, summaries = self._opening_views()
         obs = ToolResult(
             data={
                 "task": self._task,
-                "state": {"step": step, **self._robot_state()},
-                "images": [summary for _, summary in opening_items],
+                "state": {
+                    "step": step,
+                    **self._robot_state(self._primitives.latest_snapshot.state),
+                },
+                "images": summaries,
             },
-            images=[frame for frame, _ in opening_items],
+            images=images,
         )
         obs = self._model_feedback(obs)
-        self._count_images(obs)
+        self._images_sent += len(obs.images)
         return obs
 
     def _execute_validated_tool(
@@ -324,8 +298,15 @@ class R1Toolkit(Toolkit):
         started = time.perf_counter()
         result = super()._execute_validated_tool(tool, input_dict, parameters)
         if result.execution_uncertain and self.infrastructure_error is None:
-            self.action_error = {"action": name, "message": "native outcome uncertain"}
-        if self.solved() and self._native_success_seconds is None:
+            self._primitives.infrastructure_error = {
+                "action": name,
+                "message": "native outcome uncertain",
+            }
+        if (
+            self._native_success_seconds is None
+            and self.infrastructure_error is None
+            and self.solved()
+        ):
             self._native_success_seconds = time.perf_counter() - self._started
         elapsed = time.perf_counter() - started
         with self._primitives._perception_lock:
@@ -335,7 +316,7 @@ class R1Toolkit(Toolkit):
                 self.workflow_stats["perception_seconds"] += elapsed
             if not result.is_error:
                 result = self._model_feedback(result)
-        self._count_images(result)
+            self._images_sent += len(result.images)
         return result
 
     def execute_readonly_batch(
@@ -349,7 +330,11 @@ class R1Toolkit(Toolkit):
             for name, args in calls:
                 tool = self._tools[name]
                 checked.append(
-                    (tool, args, tool.args_schema.model_validate(args, strict=True))
+                    (
+                        tool,
+                        args,
+                        tool.args_schema.model_validate(args, strict=True),
+                    )
                 )
         except (ValueError, KeyError):
             return [
@@ -360,10 +345,6 @@ class R1Toolkit(Toolkit):
             ]
         with self._primitives.group_text_queries(calls):
             return [self._execute_validated_tool(*call) for call in checked]
-
-    def _count_images(self, result: ToolResult) -> None:
-        with self._images_lock:
-            self._images_sent += len(result.images)
 
     def get_env_state(
         self,
@@ -384,46 +365,44 @@ class R1Toolkit(Toolkit):
                     "step": self._primitives.latest_step,
                 }
             )
-        advanced = self._primitives.env_steps > self._recorded_env_steps
-        step = (
-            self._primitives.latest_step + 1
-            if advanced
-            else self._primitives.latest_step
-        )
+        robot = self._primitives
+        advanced = robot.env_steps > self._recorded_env_steps
         if "error" in result:
             data: dict[str, Any] = {"status": "error", "error": result["error"]}
         else:
             data = {"status": result["status"]}
             if "reason" in result:
                 data["reason"] = result["reason"]
-        if self._primitives.merge_action_result_fields:
+        if robot.merge_action_result_fields:
             data.update(result)
-        for key in (
-            "position_error_m",
-            "rotation_error_rad",
-            "opening_error",
-            "env_steps",
-        ):
-            if key in result:
-                data[key] = result[key]
-        data["step"] = step
+        else:
+            for key in (
+                "position_error_m",
+                "rotation_error_rad",
+                "opening_error",
+                "env_steps",
+            ):
+                if key in result:
+                    data[key] = result[key]
+        data["step"] = robot.latest_step + int(advanced)
+        measured = None
         if advanced or data["status"] != "error":
-            data.update(self._robot_state())
-        data["start_frame_version"] = start_frame_version
-        data["frame_version"] = self.frame_version()
+            measured = robot.robot_state()
+            data.update(self._robot_state(measured))
+        data.update(
+            start_frame_version=start_frame_version, frame_version=robot.frame_version
+        )
         if advanced:
             capture_started = time.perf_counter()
-            record = self._primitives.record_observation(
-                command=command, result=data, elapsed_s=elapsed_s
+            record = robot.record_observation(
+                state=measured, command=command, result=data, elapsed_s=elapsed_s
             )
             if record is not None:
                 self._publish_step(record)
-            self.workflow_stats["observation_capture_seconds"] = (
-                self.workflow_stats.get("observation_capture_seconds", 0.0)
-                + time.perf_counter()
-                - capture_started
+            self.workflow_stats["observation_capture_seconds"] += (
+                time.perf_counter() - capture_started
             )
-            self._recorded_env_steps = self._primitives.env_steps
+            self._recorded_env_steps = robot.env_steps
         return ToolResult(data=data)
 
     def finalize_episode(self) -> ToolResult:
@@ -445,7 +424,7 @@ class R1Toolkit(Toolkit):
 
     @property
     def infrastructure_error(self) -> dict[str, Any] | None:
-        return self._primitives.infrastructure_error or self.action_error
+        return self._primitives.infrastructure_error
 
     @property
     def sam3_service_errors(self) -> list[dict[str, Any]]:

@@ -43,8 +43,6 @@ from components.tools.r1.servo import (
     CartesianServoMixin,
     ControlConfig,
     Measurement,
-    _clip_norm,
-    _stalled,
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from rpent.r1.scene import SceneCache
@@ -317,19 +315,6 @@ class ManiSkillArm(CartesianServoMixin):
             relative[:3, 3], Rotation.from_matrix(relative[:3, :3]).as_euler("XYZ")
         ]
 
-    def _bounded_pose_step(
-        self, current: Measurement, xyz: np.ndarray, rotation: np.ndarray
-    ):
-        """World-frame translation and rotation increments, plus unclipped errors."""
-        position = xyz - current.xyz
-        angle = Rotation.from_matrix(rotation @ current.rotation.T).as_rotvec()
-        return (
-            _clip_norm(position, self._config.position_step_m),
-            _clip_norm(angle, self._config.rotation_step_rad),
-            float(np.linalg.norm(position)),
-            float(np.linalg.norm(angle)),
-        )
-
     def _pose_action(self, current, xyz, rotation):
         position, rotation_step, distance, angle = self._bounded_pose_step(
             current, xyz, rotation
@@ -476,12 +461,8 @@ class ManiSkillArm(CartesianServoMixin):
     ) -> ToolResult:
         """Servo the native TCP, keeping omitted components at their measured values."""
         if self.arm_dof >= 6:
-            return self._run_move_to(xyz=xyz, orientation_rpy=orientation_rpy)
-        # Underactuated (<6-DoF, e.g. 5-DoF SO-100) motion loop:
-        # 1) When orientation_rpy is omitted, rotate start.rotation by the base
-        #    azimuth delta so translating to a new (x, y) stays on the 5-DoF manifold.
-        # 2) Converge primarily on TCP position within position_tolerance_m and
-        #    fail fast with reason="ik_failed" if the target xyz is unreachable.
+            return super().move_to(xyz=xyz, orientation_rpy=orientation_rpy)
+        # A five-axis arm follows the change in base azimuth when rotation is omitted.
         if self.ended:
             return ToolResult(data={"error": "episode_ended"})
         if xyz is None and orientation_rpy is None:
@@ -501,56 +482,14 @@ class ManiSkillArm(CartesianServoMixin):
                     - np.arctan2(start_xy[1], start_xy[0])
                 )
                 rot_gen = Rotation.from_euler("z", d_az).as_matrix() @ start.rotation
-            goal = self.coordinates.world_orientation(rot_gen) @ self.tool_rotation.T
         else:
-            goal = (
-                self.coordinates.world_orientation(
-                    Rotation.from_euler("xyz", orientation_rpy).as_matrix()
-                )
-                @ self.tool_rotation.T
-            )
-        config = self._config
-        from collections import deque
-
-        errors: deque[tuple[float, float]] = deque(maxlen=config.stall_steps + 1)
-        previous = self._measure_native()
-        reason: str | None = None
-        distance = 0.0
-        angle = 0.0
-        steps = 0
+            rot_gen = Rotation.from_euler("xyz", orientation_rpy).as_matrix()
+        goal = self.coordinates.world_orientation(rot_gen) @ self.tool_rotation.T
         self._ik_failed = False
-        import itertools
-
-        pos_tol = max(config.position_tolerance_m, 0.010)
-        for steps in itertools.count():
-            current = self._measure_native()
-            action, distance, angle = self._pose_action(current, target, goal)
-            errors.append((distance, 0.0))
-            settled = np.linalg.norm(current.xyz - previous.xyz) < config.settle_speed_m
-            previous = current
-            within = distance < pos_tol
-            stalled = _stalled(errors, config)
-            if within and (settled or stalled or steps >= config.max_motion_steps):
-                break
-            if self.ended:
-                reason = self._ended_reason()
-            elif self._ik_failed and distance >= pos_tol:
-                reason = "ik_failed"
-            elif steps >= config.max_motion_steps:
-                reason = "max_steps"
-            elif stalled:
-                reason = "stalled"
-            if reason is not None:
-                break
-            self._step(action)
-        return ToolResult(
-            data={
-                "status": "reached" if reason is None else "partial",
-                **({} if reason is None else {"reason": reason}),
-                "env_steps": steps,
-                "position_error_m": round(distance, 4),
-                "rotation_error_rad": round(angle, 3),
-            }
+        return self._run_world_pose_servo(
+            target,
+            goal,
+            position_only_tol_m=max(self._config.position_tolerance_m, 0.010),
         )
 
     def set_gripper(self, opening: float) -> ToolResult:
@@ -571,20 +510,12 @@ class ManiSkillPrimitives(RecordedPerception):
 
     defer_unrecorded_capture = True
 
-    @staticmethod
-    def tool_profile(toolkit, perception):
-        """Select the shared action batch and cameras supported by this robot."""
-        capabilities = perception.tool_capabilities
-        batch_type = DualArmBatch if capabilities["dual_arm"] else ActionBatch
-        if not capabilities["gripper"]:
+    def tool_profile(self, toolkit):
+        """Select a batch for this arm and expose only calibrated depth views."""
+        batch_type = DualArmBatch if self.dual_arm else ActionBatch
+        if not self.has_gripper:
             batch_type = ToolTipBatch
-        batch = batch_type(toolkit).execute_actions
-        rgb = capabilities["rgb_cameras"]
-        return batch, (
-            rgb,
-            rgb if capabilities["segment"] else (),
-            capabilities["depth_cameras"],
-        )
+        return batch_type(toolkit).execute_actions, self.depth_cameras
 
     def __init__(
         self,
@@ -644,13 +575,7 @@ class ManiSkillPrimitives(RecordedPerception):
         else:
             self.arms = {"arm": ManiSkillArm(self, native.agent)}
         self.dual_arm = len(self.arms) == 2
-        self.tool_capabilities = {
-            "rgb_cameras": list(self.cameras),
-            "depth_cameras": list(self.depth_cameras),
-            "segment": bool(self.cameras) and self._sam3 is not None,
-            "dual_arm": self.dual_arm,
-            "gripper": all(arm.has_gripper for arm in self.arms.values()),
-        }
+        self.has_gripper = all(arm.has_gripper for arm in self.arms.values())
         table = getattr(getattr(native, "table_scene", None), "table", None)
         mesh = table.get_first_collision_mesh() if table is not None else None
         self.surface_kind = "table" if mesh is not None else "floor"
@@ -686,7 +611,7 @@ class ManiSkillPrimitives(RecordedPerception):
         return bool(success)
 
     def jaw_mm(self):
-        if not self.tool_capabilities["gripper"]:
+        if not self.has_gripper:
             return None
         widths = {side: arm.jaw_mm() for side, arm in self.arms.items()}
         return widths if self.dual_arm else widths["arm"]
@@ -722,32 +647,7 @@ class ManiSkillPrimitives(RecordedPerception):
             arm_obj = self.arms["arm"]
             mount = transform(arm_obj.mount.pose)
             base_rotation = mount[:3, :3]
-            agent_uid = str(
-                getattr(getattr(arm_obj, "agent", None), "uid", "")
-                or getattr(
-                    getattr(
-                        getattr(
-                            getattr(getattr(self, "env", None), "scene", None),
-                            "unwrapped",
-                            None,
-                        ),
-                        "agent",
-                        None,
-                    ),
-                    "uid",
-                    "",
-                )
-                or getattr(
-                    getattr(
-                        getattr(getattr(self, "scene", None), "unwrapped", None),
-                        "agent",
-                        None,
-                    ),
-                    "uid",
-                    "",
-                )
-            ).lower()
-            if agent_uid.startswith("so100"):
+            if str(arm_obj.agent.uid).lower().startswith("so100"):
                 base_rotation = (
                     base_rotation @ Rotation.from_euler("z", -np.pi / 2).as_matrix()
                 )
@@ -757,9 +657,7 @@ class ManiSkillPrimitives(RecordedPerception):
                 f"{self.surface_kind}_top_xyz": self.surface,
             }
         calibration["tcp"] = (
-            "native_grasp_tcp"
-            if self.tool_capabilities["gripper"]
-            else "native_tool_tip"
+            "native_grasp_tcp" if self.has_gripper else "native_tool_tip"
         )
         coords = Coordinates.from_control({"coordinate_calibration": calibration})
         self.coordinates = (

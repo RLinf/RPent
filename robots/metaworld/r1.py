@@ -41,7 +41,7 @@ class PositionMoveAction(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     action: Literal["move_to"]
     xyz: Vector3 = Field(
-        description="Absolute grasp TCP xyz in the selected world frame, metres."
+        description="Absolute grasp TCP xyz in the selected general frame, metres."
     )
     orientation_rpy: None = Field(
         default=None,
@@ -80,6 +80,8 @@ class MetaWorldPrimitives(RecordedPerception):
     def episode_options(self):
         return {"include_orientation_cheatsheet": False}
 
+    private_state_fields = ("finger_gap_m",)
+
     def __init__(self, *, max_episode_steps: int | None = None, **kwargs):
         env = kwargs.get("env")
         resolved = (
@@ -106,11 +108,6 @@ class MetaWorldPrimitives(RecordedPerception):
 
     def jaw_mm(self) -> float:
         return self.env.state()["jaw_mm"]
-
-    def model_robot_state(self):
-        state = self.robot_state()
-        state.pop("finger_gap_m", None)
-        return state
 
     def robot_state(self):
         state = self.env.state()
