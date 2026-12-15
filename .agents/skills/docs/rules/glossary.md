@@ -25,6 +25,7 @@ One term per concept across English and Chinese documentation. Code identifiers,
 | Resources | 项目资源 | sidebar group name |
 | Data Flywheel | 数据飞轮 | |
 | Flash Mode | Flash Mode | |
+| Code as Policy | Code as Policy 模式 | externally facing name for `--policy-mode code`; do not use `PyRUA` for RPent's mode |
 | Dashboard | Dashboard | |
 | endpoint, worker | endpoint, worker | keep familiar English technical terms |
 | GPU memory | 显存 | never "video memory" in English |

@@ -36,10 +36,10 @@
      - 整个任务的 RPent 工具调用上限，追加消息和中断均不重置额度。见 :ref:`planner-limits`。
    * - ``--policy-mode``
      - ``tools``
-     - 设为 ``code`` 后，规划器可用 Python 调用机器人工具。不支持与 ``--explore`` 或 ``--planner flash`` 同用。安装要求和支持的规划器见 :doc:`pyrua`。
+     - 设为 ``code`` 后，规划器可用 Python 调用机器人工具。不支持与 ``--explore`` 或 ``--planner flash`` 同用。安装要求和支持的规划器见 :doc:`code_as_policy`。
    * - ``--no-am``
      - ``false``
-     - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ （单独传入会报错）。支持的机器人和仿真环境见 :doc:`pyrua`\ 。
+     - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ （单独传入会报错）。支持的机器人和仿真环境见 :doc:`code_as_policy`\ 。
    * - ``--code-timeout-s``
      - ``120``
      - 仅适用于 ``--policy-mode code``\ 。每段 Python 代码的时间上限，单位为秒，包含工具调用耗时。
@@ -235,7 +235,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
    * - ``transcript_*.json``
      - 规划器对话、工具调用及结束信息。
    * - ``code_policy/``
-     - PyRUA 保存的代码、执行结果和日志。详见 :ref:`pyrua-run-records`。
+     - Code as Policy 模式保存的代码、执行结果和日志。详见 :ref:`code-as-policy-run-records`。
    * - ``trajectories/<task_id>/``
      - ``--record-trajectory`` 保存的任务记录及附件。探索模式的记录位于各 ``sessions/session_*/`` 目录下。详见 :doc:`flywheel`。
    * - ``episode.mp4``
