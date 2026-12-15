@@ -296,46 +296,6 @@ def test_cancel_during_reset_releases_only_the_abandoned_session():
     assert kit.closed == 2
 
 
-def test_main_thread_owns_reset_actions_and_close():
-    import signal
-    import threading
-
-    from rpent.cli.r1 import _SimulatorThread
-
-    kit = Episode()
-    ident = threading.get_ident()
-    previous = signal.getsignal(signal.SIGTERM)
-    owner = _SimulatorThread()
-    app = create_app("arm", kit.open, executor=owner)
-
-    async def request():
-        assert ident != threading.get_ident()
-        async with (
-            app.router.lifespan_context(app),
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://worker"
-            ) as http,
-        ):
-            client = EpisodeClient(http)
-            async with client.session("http://worker", {}) as (start, _):
-                await client.execute(
-                    "http://worker", start["session_id"], "back_project", {}
-                )
-            assert kit.closed == 1
-        assert await asyncio.wrap_future(owner.submit(threading.get_ident)) == ident
-
-    class Server:
-        def run(self):
-            asyncio.run(request())
-
-        def handle_exit(self, *args):
-            raise AssertionError
-
-    owner.serve(Server())
-    assert kit.threads == [ident, ident, ident]
-    assert signal.getsignal(signal.SIGTERM) == previous
-
-
 def recording_kit():
     kit = Episode()
     kit.tool_schemas = lambda: [
@@ -537,7 +497,11 @@ def test_recorded_replies_share_the_online_contract(tmp_path):
     assert "invalid_image_path" in rejected["exclusions"]
 
 
-def test_truncated_response_never_moves_and_finalization_is_idempotent():
+@pytest.mark.parametrize(
+    "finish,reason",
+    [("length", "response_truncated"), ("content_filter", "content_filter")],
+)
+def test_rejected_response_never_moves_and_finalization_is_idempotent(finish, reason):
     from rpent.r1.episode import Episode as ModelEpisode
 
     kit = Episode()
@@ -550,15 +514,48 @@ def test_truncated_response_never_moves_and_finalization_is_idempotent():
             episode = ModelEpisode(client, "http://test", *opening)
             await episode.step(
                 {"tool_calls": [{"function": {"name": "solve", "arguments": {}}}]},
-                finish_reason="length",
+                finish_reason=finish,
             )
             first = await episode.finish()
             assert first == await episode.finish()
-            assert (
-                not first["success"]
-                and first["termination_reason"] == "response_truncated"
-            )
+            assert not first["success"] and first["termination_reason"] == reason
             assert not kit.calls
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "finish, expected", [("tool_calls", 1), ("length", 0), ("content_filter", 0)]
+)
+def test_open_verifier_runs_once_only_at_a_normal_limit(finish, expected):
+    from rpent.r1.episode import Episode as ModelEpisode
+
+    kit = recording_kit()
+    kit.finalize_on_exit = True
+
+    def grade():
+        kit.ended = True
+        return ToolResult(data={"verdict": "success", "env_steps": 1})
+
+    kit.finalize_episode = Mock(side_effect=grade)
+
+    async def run():
+        async with (
+            connected(kit) as (_, client),
+            client.session("http://test", {}) as opening,
+        ):
+            episode = ModelEpisode(client, "http://test", *opening)
+            await episode.step(
+                {"tool_calls": [{"function": {"name": "view_env", "arguments": "{}"}}]},
+                finish_reason=finish,
+            )
+            first = await episode.finish()
+            assert first == await episode.finish()
+            assert first["success"] is bool(expected)
+            assert kit.finalize_episode.call_count == expected
+            if expected:
+                assert first["verdict"] == "success"
+                assert first["env_steps"] == 1
 
     asyncio.run(run())
 

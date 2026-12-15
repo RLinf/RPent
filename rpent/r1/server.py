@@ -50,7 +50,6 @@ class OpenRequest(BaseModel):
     max_parallel_read_calls: PositiveInt = 8
     reasoning: bool = True
     include_jaw_mm: bool = False
-    sim2real: dict[str, Any] | None = None
     # Older clients send these two disabled fields even for in-memory runs.
     record_artifacts: Literal[False] = False
     output_dir: None = None

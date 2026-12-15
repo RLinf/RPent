@@ -24,6 +24,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel
+
 from components.tools.r1 import prompts
 from components.tools.r1.actions import ActionBatch
 from components.tools.r1.geometry import NATIVE_SIZE
@@ -134,8 +136,6 @@ class R1Toolkit(Toolkit):
         native_image_size: bool = False,
         reasoning: bool = True,
         include_jaw_mm: bool = False,
-        sim2real: Any = None,
-        sim2real_seed: int | None = None,
     ) -> None:
         self.init_state_id = init_state_id
         self._instructions = instructions
@@ -187,8 +187,6 @@ class R1Toolkit(Toolkit):
             record_artifacts=self.record_artifacts,
             **runtime_kwargs,
         )
-        if sim2real is not None or sim2real_seed is not None:
-            self._primitives.configure_sim2real(sim2real, episode_seed=sim2real_seed)
         if resolved_image_size is not None and resolved_image_size != NATIVE_SIZE:
             self._primitives.display_size = resolved_image_size
         self._task = self._primitives.env.get_task_language()
@@ -314,14 +312,17 @@ class R1Toolkit(Toolkit):
         self._count_images(obs)
         return obs
 
-    def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
-        """Run through RPent's validation, cancellation and exclusive action guard."""
+    def _execute_validated_tool(
+        self, tool: Tool, input_dict: dict[str, Any], parameters: BaseModel
+    ) -> ToolResult:
+        """Record simulator results for single and batched tools."""
+        name = tool.name
         if self.infrastructure_error is not None:
             return ToolResult(
                 data={"error": "episode is no longer usable"}, execution_uncertain=True
             )
         started = time.perf_counter()
-        result = super().execute_tool(name, input_dict)
+        result = super()._execute_validated_tool(tool, input_dict, parameters)
         if result.execution_uncertain and self.infrastructure_error is None:
             self.action_error = {"action": name, "message": "native outcome uncertain"}
         if self.solved() and self._native_success_seconds is None:
@@ -344,8 +345,12 @@ class R1Toolkit(Toolkit):
         if any(name not in READONLY_MEASUREMENT_TOOLS for name, _ in calls):
             raise ValueError("Only segment and back_project may share a turn")
         try:
+            checked = []
             for name, args in calls:
-                self._tools[name].args_schema.model_validate(args, strict=True)
+                tool = self._tools[name]
+                checked.append(
+                    (tool, args, tool.args_schema.model_validate(args, strict=True))
+                )
         except (ValueError, KeyError):
             return [
                 ToolResult(
@@ -354,7 +359,7 @@ class R1Toolkit(Toolkit):
                 for _ in calls
             ]
         with self._primitives.group_text_queries(calls):
-            return [self.execute_tool(name, arguments) for name, arguments in calls]
+            return [self._execute_validated_tool(*call) for call in checked]
 
     def _count_images(self, result: ToolResult) -> None:
         with self._images_lock:
@@ -508,8 +513,6 @@ def bind_episode(
     **options: Any,
 ) -> Iterator[R1Toolkit]:
     """Create fresh tool history for a reset scene. Drop the scene on an uncertain action."""
-    if options.get("sim2real") is not None:
-        options.setdefault("sim2real_seed", init_state_id)
     kit = toolkit_type(
         primitives=primitives,
         init_state_id=init_state_id,

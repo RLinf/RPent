@@ -89,35 +89,8 @@ class ArmGripper(GripperAction):
     arm: Literal["left", "right"]
 
 
-class BaseMove(BaseModel):
-    """Drive the chassis at a bounded local velocity, then stop."""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    action: Literal["move_base"]
-    vx: Annotated[float, Field(ge=-0.35, le=0.35, description="Forward speed in m/s.")]
-    vy: Annotated[float, Field(ge=-0.35, le=0.35, description="Leftward speed in m/s.")]
-    yaw_rate: Annotated[
-        float, Field(ge=-0.5, le=0.5, description="Counterclockwise speed in rad/s.")
-    ]
-    duration_s: Annotated[float, Field(ge=0.1, le=2)]
-
-
-class LiftMove(BaseModel):
-    """Move only the arm mounting lift."""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    action: Literal["move_lift"]
-    delta_m: Annotated[
-        float, Field(ge=-0.25, le=0.25, description="Relative lift height in metres.")
-    ]
-    duration_s: Annotated[float, Field(ge=0.1, le=5)] = 3
-
-
 Action = Annotated[MoveAction | GripperAction, Field(discriminator="action")]
 ArmAction = Annotated[ArmMove | ArmGripper, Field(discriminator="action")]
-MobileAction = Annotated[
-    MoveAction | GripperAction | BaseMove | LiftMove, Field(discriminator="action")
-]
 
 
 def _compact_action_result(
@@ -212,40 +185,12 @@ class ActionBatch:
             name = command.pop("action")
             begin = time.perf_counter()
             start_version = tk.frame_version()
-            action_seq = int(tk.workflow_stats.get("atomic_actions", 0))
-            perturber = getattr(tk._primitives, "_perturber", None)
-            exec_command = dict(command)
-            if (
-                perturber is not None
-                and perturber.config.enabled
-                and name == "move_to"
-                and exec_command.get("xyz") is not None
-            ):
-                residual = perturber.sample_tcp_residual(action_seq)
-                exec_command["xyz"] = [
-                    float(val) + float(delta)
-                    for val, delta in zip(exec_command["xyz"], residual, strict=True)
-                ]
             try:
                 start_version = tk.frame_version(refresh=True)
-                native = getattr(tk._primitives, name)(**exec_command)
-                native_dict = native.to_dict()
-                if (
-                    perturber is not None
-                    and perturber.config.enabled
-                    and name == "set_gripper"
-                    and native_dict.get("status") in {"ok", "reached"}
-                    and float(command.get("opening", 1.0)) < 0.5
-                    and perturber.should_inject_gripper_delay(action_seq)
-                ):
-                    native_dict = {
-                        **native_dict,
-                        "status": "partial",
-                        "reason": "opening_differs",
-                    }
+                native = getattr(tk._primitives, name)(**command)
                 result = tk.get_env_state(
                     command={"action": name, **command},
-                    result=native_dict,
+                    result=native.to_dict(),
                     elapsed_s=time.perf_counter() - begin,
                     start_frame_version=start_version,
                 )
@@ -338,41 +283,6 @@ class ActionBatch:
         )
 
 
-class PositionMoveAction(BaseModel):
-    """Translate the TCP with a fixed wrist orientation."""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    action: Literal["move_to"]
-    xyz: Vector3 = Field(
-        description="Absolute grasp TCP xyz in the selected world frame, metres."
-    )
-    orientation_rpy: None = Field(
-        default=None,
-        description="Fixed wrist orientation; omit or pass null.",
-    )
-
-
-PositionAction = Annotated[
-    PositionMoveAction | GripperAction, Field(discriminator="action")
-]
-
-
-class PositionActionBatch(ActionBatch):
-    @tool
-    def execute_actions(
-        self,
-        actions: Annotated[list[PositionAction], Field(min_length=1)],
-        observe: str = "none",
-    ) -> ToolResult:
-        """Execute 1..K move_to/set_gripper actions strictly in list order. The entire list is validated before any movement. Each item finishes and is measured before the next begins. Stop immediately on native success, truncation, error, motion partial or gripper timeout; set_gripper contact partial (blocked/opening_differs/binary_gripper) is recorded and continues to the next item (e.g. lifting). Returns compact per-item outcomes, executed_count, zero-based stopped_at, stop_reason and final_state. Set observe to a camera name or "all" to capture RGB immediately after the batch, or use view_env without moving. Example: {"actions":[{"action":"move_to","xyz":[0.1,0,0.3]},{"action":"set_gripper","opening":0}],"observe":"gripperPOV"}.
-
-        Args:
-            actions: Ordered list, at most the configured K; each item is move_to with xyz only (fixed wrist orientation) or set_gripper with opening from 0 to 1. The list contains only physical actions.
-            observe: Optional post-batch camera capture ("none", "all", or one declared camera name). Defaults to "none".
-        """
-        return self._execute_actions(actions, observe=observe)
-
-
 class DualArmBatch(ActionBatch):
     @tool
     def execute_actions(
@@ -384,22 +294,6 @@ class DualArmBatch(ActionBatch):
 
         Args:
             actions: Ordered list, at most the configured K; each item specifies arm ("left" or "right").
-            observe: Optional post-batch camera capture ("none", "all", or one declared camera name). Defaults to "none".
-        """
-        return self._execute_actions(actions, observe=observe)
-
-
-class MobileBatch(ActionBatch):
-    @tool
-    def execute_actions(
-        self,
-        actions: Annotated[list[MobileAction], Field(min_length=1)],
-        observe: str = "none",
-    ) -> ToolResult:
-        """Execute 1..K ordered move_base, move_lift, move_to or set_gripper items. Each item controls one component. An arm target uses the selected coordinate convention at the start of its item. In general coordinates the mount follows the base and lift; supply the target for the frame after each preceding item. Motion partial, gripper timeout, error, success or truncation stops the remaining list, while set_gripper contact partial (blocked/opening_differs/binary_gripper) continues to the next item. Set observe to a camera name or "all" to capture RGB after the batch (default "none").
-
-        Args:
-            actions: Ordered list, at most the configured K.
             observe: Optional post-batch camera capture ("none", "all", or one declared camera name). Defaults to "none".
         """
         return self._execute_actions(actions, observe=observe)

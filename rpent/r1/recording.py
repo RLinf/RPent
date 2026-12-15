@@ -37,28 +37,16 @@ def split_inline_thinking(
     content: str | None, reasoning_content: str | None
 ) -> tuple[str | None, str | None]:
     """Extract inline ``<think>...</think>`` when a server omits ``reasoning_content``."""
-    clean_rc = (
-        reasoning_content.strip()
-        if isinstance(reasoning_content, str) and reasoning_content.strip()
+    content = content.strip() or None if isinstance(content, str) else None
+    reasoning = (
+        reasoning_content.strip() or None
+        if isinstance(reasoning_content, str)
         else None
     )
-    if clean_rc is not None:
-        clean_c = (
-            content.strip() if isinstance(content, str) and content.strip() else None
-        )
-        return clean_c, clean_rc
-    if not isinstance(content, str):
-        return None, None
-    if "</think>" not in content:
-        clean_c = content.strip() or None
-        return clean_c, None
+    if reasoning or not content or "</think>" not in content:
+        return content, reasoning
     before, _, after = content.partition("</think>")
-    if "<think>" in before:
-        reasoning = before.rsplit("<think>", 1)[-1].strip()
-    else:
-        reasoning = before.strip()
-    rest = after.strip()
-    return (rest or None), (reasoning or None)
+    return after.strip() or None, before.rsplit("<think>", 1)[-1].strip() or None
 
 
 def save_episode(
@@ -227,9 +215,6 @@ async def collect_episode(
                 message.get("content"),
                 message.get("reasoning_content") or message.get("reasoning"),
             )
-            if choice.get("finish_reason") == "content_filter":
-                episode.reason = "content_filter"
-                break
             await episode.step(message, finish_reason=choice.get("finish_reason"))
         outcome = await episode.finish()
     outcome.update(
