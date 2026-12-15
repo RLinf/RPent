@@ -52,7 +52,7 @@
 
 参数类型注解和 docstring 生成模型可见的 schema。Toolkit 校验参数，并在执行后通过 ``get_env_state`` 采集状态。``view_env_state``、``back_project`` 等读取工具使用 ``@tool(readonly=True)``。模块级工具可用 ``@tool(exclude=("state",))`` 排除内部资源参数，再通过 ``Tool.with_handler`` 绑定。在线 planner 共用注册后的工具声明。
 
-如果 ``move_to`` 原语采用闭环笛卡尔伺服或关节空间运动规划，可以复用 ``components/tools/move_to/`` 中的共享控制器。接入方法见 :ref:`add-robot-move-to`。
+如果 ``move_to`` 原语采用闭环笛卡尔伺服或关节空间运动规划，可以复用 ``rpent/tools/move_to/`` 中的控制器。接入方法见 :ref:`add-robot-move-to`。
 
 .. _add-primitive-model-based:
 

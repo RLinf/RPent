@@ -378,14 +378,13 @@ toolkit 模块通常包含四部分：
 共享 ``move_to`` 控制器（可选）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-机器人的 ``move_to`` 方法可以复用 ``components/tools/move_to/`` 中的控制器，校验目标并判断末端执行器是否到达目标。用 ``reached`` 和 ``move_status`` 报告结果。
+``rpent/tools/move_to/`` 中的控制器校验输入参数并判断末端执行器是否到位。机器人的 ``move_to`` 工具通过 ``ToolResult.data`` 中的 ``reached`` 和 ``move_status`` 字段报告结果。
 
-闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。``components/tools/move_to/orientation.py`` 提供用 NumPy 计算四元数和偏航角的函数。
+闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。``rpent/tools/move_to/orientation.py`` 提供用 NumPy 计算四元数和偏航角的函数。
 
-.. dropdown:: 接入 ``tool-move_to``
+.. dropdown:: 实现和测试 ``move_to``
 
-   1. 在 ``robots/<name>/component.toml`` 的 ``requires`` 中加入 ``"tool-move_to"``。
-   2. 在机器人的 ``move_to`` 方法中选择对应的控制器，传入所需的回调函数。
+   1. 在机器人的 ``move_to`` 方法中调用对应的控制器，传入所需的回调函数。
 
       **闭环伺服**
 
@@ -406,14 +405,12 @@ toolkit 模块通常包含四部分：
          * - ``read_yaw_error()``\ （可选）
            - 返回带符号的偏航角误差，单位为弧度。无法确定偏航角时返回 ``None``。
 
-      将 ``ServoResult.reached`` 和 ``ServoResult.status`` 分别写入 ``ToolResult.data`` 的 ``reached`` 和 ``move_status`` 字段。参考 ``robots/libero/tools.py`` 和 ``robots/robocasa/primitives.py``。
-
-      以下示意代码假设 primitives 类已有 ``self.env`` 和 ``self.step_towards``。
+      以下示例将 ``ServoResult`` 中的字段写入 ``ToolResult.data``，假设原语类已定义 ``self.env`` 和 ``self.step_towards``。完整实现见 ``robots/libero/tools.py`` 和 ``robots/robocasa/primitives.py``。
 
       .. code-block:: python
 
-         from components.tools.move_to import servo_move_to
          from rpent.tools import ToolResult, tool
+         from rpent.tools.move_to import servo_move_to
 
          class MyRobotPrimitives:
              @tool
@@ -446,7 +443,7 @@ toolkit 模块通常包含四部分：
 
       调用 ``planned_move_to`` 时，传入世界坐标系下的目标位置 ``xyz`` 和目标姿态 ``quat``。位置以米为单位，四元数按 ``[qw, qx, qy, qz]`` 排列。要保持当前姿态，将 ``quat`` 设为 ``None``。
 
-      必填的关键字参数 ``substeps`` 限制传给执行器的路点数量，设为 ``0`` 时保留全部路点。
+      必填的关键字参数 ``substeps`` 限制传给 ``execute_path`` 的路点数量，设为 ``0`` 时保留全部路点。
 
       .. list-table::
          :header-rows: 1
@@ -467,7 +464,7 @@ toolkit 模块通常包含四部分：
 
       位置容差 ``pos_tol`` 默认为 0.02 m，姿态容差 ``rot_tol`` 默认为 0.1 rad，两者都必须是有限正数。只有整条路径执行完毕，且最终位置和姿态误差均在各自的容差范围内，``reached`` 才为 ``True``。参考 ``robots/robotwin/primitives.py`` 和 ``robots/robodojo/primitives.py``。
 
-   3. 在 ``tests/unit_tests/robots/<name>/`` 下添加离线单元测试，覆盖 ``move_to`` 的到达判定、步数上限、回合结束和取消操作。参考 ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` 和 ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``。
+   2. 在 ``tests/unit_tests/robots/<name>/`` 下添加离线单元测试，覆盖 ``move_to`` 的到达判定、回合结束和取消操作。闭环伺服还需测试步数上限，运动规划还需测试路点数量上限。参考 ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` 和 ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``。
 
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~

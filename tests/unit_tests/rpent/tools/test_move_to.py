@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline CPU contracts for ``components.tools.move_to``."""
+"""Offline CPU contracts for ``rpent.tools.move_to``."""
 
 from __future__ import annotations
 
@@ -20,15 +20,15 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from components.tools.move_to import planned_move_to, servo_move_to
-from components.tools.move_to.orientation import (
+from rpent.tools import ToolResult
+from rpent.tools.move_to import planned_move_to, servo_move_to
+from rpent.tools.move_to.orientation import (
     quat_angle_rad,
     quat_to_rotmat,
     to_wxyz,
     wrap_angle_rad,
     yaw_from_quat_wxyz,
 )
-from rpent.tools import ToolResult
 from rpent.tools.toolkit import ToolCancelled
 
 

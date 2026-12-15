@@ -26,10 +26,10 @@ from pydantic import Field
 
 from components.sim.robodojo.access import public_episode_budget
 from components.sim.robodojo.tasks import validate_instruction
-from components.tools.move_to import planned_move_to
 from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
+from rpent.tools.move_to import planned_move_to
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.logging import get_logger
 

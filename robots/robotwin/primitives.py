@@ -27,10 +27,10 @@ from components.models.lingbot.client import LingBotVLAClient
 from components.models.lingbot.contracts import MODEL_SPEC
 from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
 from components.sim.robotwin.wam_client import RoboTwinWAMClient
-from components.tools.move_to import planned_move_to
 from robots.robotwin.env_client import RoboTwinEnvClient
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
+from rpent.tools.move_to import planned_move_to
 
 
 def _qmult(left: np.ndarray, right: np.ndarray) -> np.ndarray:

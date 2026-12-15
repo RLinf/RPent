@@ -518,24 +518,22 @@ the toolkit passes verbatim to your primitives' ``__init__`` — typically
 
 .. _add-robot-move-to:
 
-Shared ``move_to`` Controller (Optional)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Shared ``move_to`` Controllers (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Your ``move_to`` method can use the controllers in ``components/tools/move_to/``
-to validate the target and check whether the end effector reached it.
-Report the result in ``reached`` and ``move_status``.
+The controllers in ``rpent/tools/move_to/`` validate the target and check
+whether the end effector reached it. Your robot's ``move_to`` tool reports
+the outcome in ``ToolResult.data`` under ``reached`` and ``move_status``.
 
 Use ``servo_move_to`` for closed-loop Cartesian servoing and
 ``planned_move_to`` for joint-space motion planning. See
-``components/tools/move_to/orientation.py`` for quaternion and yaw
+``rpent/tools/move_to/orientation.py`` for quaternion and yaw
 calculations in NumPy.
 
-.. dropdown:: Wire ``tool-move_to``
+.. dropdown:: Implement and test ``move_to``
 
-   1. Add ``"tool-move_to"`` to ``requires`` in
-      ``robots/<name>/component.toml``.
-   2. In your robot's ``move_to`` method, choose a controller and supply
-      the callbacks for that mode.
+   1. In your robot's ``move_to`` method, call the controller with the
+      callbacks it needs.
 
       **Closed-loop servoing**
 
@@ -561,17 +559,15 @@ calculations in NumPy.
            - Return the signed yaw error in radians or ``None`` if yaw is
              undefined.
 
-      Copy ``ServoResult.reached`` and ``ServoResult.status`` into
-      ``ToolResult.data`` as ``reached`` and ``move_status``. See
+      This example maps the ``ServoResult`` fields to ``ToolResult.data`` and
+      assumes your primitives class provides ``self.env`` and
+      ``self.step_towards``. For working implementations, see
       ``robots/libero/tools.py`` and ``robots/robocasa/primitives.py``.
-
-      This illustrative sketch assumes your primitives class already provides
-      ``self.env`` and ``self.step_towards``.
 
       .. code-block:: python
 
-         from components.tools.move_to import servo_move_to
          from rpent.tools import ToolResult, tool
+         from rpent.tools.move_to import servo_move_to
 
          class MyRobotPrimitives:
              @tool
@@ -607,7 +603,7 @@ calculations in NumPy.
       for ``quat`` to keep the current orientation.
 
       The required keyword argument ``substeps`` limits the number of
-      waypoints sent for execution. Set it to ``0`` to keep the full path.
+      waypoints passed to ``execute_path``. Set it to ``0`` to keep the full path.
 
       .. list-table::
          :header-rows: 1
@@ -630,10 +626,10 @@ calculations in NumPy.
            - Raise if cancellation was requested. The controller calls this
              before and after planning.
 
-      Once ``execute_path`` returns, the controller keeps its ``ToolResult``
-      even if a cancellation arrives later. It adds the planning status,
-      sampled waypoint count (``waypoints``), final pose errors, ``reached``
-      and ``move_status``.
+      The controller adds the planning status, sampled waypoint count
+      (``waypoints``), final pose errors, ``reached`` and ``move_status`` to the
+      ``ToolResult`` returned by ``execute_path``. The controller keeps this
+      result even if a cancellation arrives later.
 
       The position tolerance ``pos_tol`` defaults to 0.02 m and the
       orientation tolerance ``rot_tol`` to 0.1 rad. Both must be finite and
@@ -641,8 +637,9 @@ calculations in NumPy.
       entire path ran and both final errors are within tolerance.
       See ``robots/robotwin/primitives.py`` and ``robots/robodojo/primitives.py``.
 
-   3. Add offline unit tests under ``tests/unit_tests/robots/<name>/`` for
-      arrival, step limits, episode end and cancellation through ``move_to``.
+   2. Add offline unit tests under ``tests/unit_tests/robots/<name>/`` for
+      arrival, episode termination and cancellation through ``move_to``.
+      Test the step limit for servoing or the waypoint limit for planning.
       See ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` and
       ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``.
 

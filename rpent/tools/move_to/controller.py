@@ -22,8 +22,8 @@ from typing import Any, Literal
 
 import numpy as np
 
-from components.tools.move_to.orientation import quat_angle_rad, to_wxyz
 from rpent.tools import ToolResult
+from rpent.tools.move_to.orientation import quat_angle_rad, to_wxyz
 
 
 def _normalize_xyz(xyz: Sequence[float] | np.ndarray) -> np.ndarray:

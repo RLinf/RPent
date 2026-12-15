@@ -64,7 +64,7 @@ All online planners use the registered declarations.
 
 If your ``move_to`` primitive uses closed-loop Cartesian servoing or
 joint-space motion planning, you can reuse the controllers in
-``components/tools/move_to/``. See :ref:`add-robot-move-to`.
+``rpent/tools/move_to/``. See :ref:`add-robot-move-to`.
 
 .. _add-primitive-model-based:
 

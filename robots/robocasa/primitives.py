@@ -20,10 +20,10 @@ from typing import Annotated
 import numpy as np
 from pydantic import Field
 
-from components.tools.move_to.controller import positive_finite, servo_move_to
-from components.tools.move_to.orientation import quat_to_rotmat, to_wxyz
 from robots.robocasa.rldx_skill import RLDXSkill
 from rpent.tools import ToolResult, tool
+from rpent.tools.move_to.controller import positive_finite, servo_move_to
+from rpent.tools.move_to.orientation import quat_to_rotmat, to_wxyz
 
 OSC_POS_SCALE = 0.05  # action 1.0 -> 0.05 m target delta
 OSC_ROT_SCALE = 0.5  # action 1.0 -> 0.5 rad
