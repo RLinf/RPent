@@ -849,7 +849,8 @@ class LiberoPrimitives:
                 data={
                     "error": (
                         "SAM3/segmenter client is not configured. Start RPent with "
-                        "--ruainfer-url, --segmenter-url, or --segmenter-sam3-url."
+                        "--ruainfer-url, --segmenter-url, --segmenter-sam3-url, "
+                        "--sam3-endpoint, or export SAM3_CHECKPOINT_PATH."
                     ),
                     "step": nn,
                     "camera": camera,

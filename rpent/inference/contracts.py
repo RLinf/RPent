@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -70,6 +71,27 @@ def parse_model_role(role: str | ModelRole) -> ModelRole:
         raise ValueError(
             f"unknown model role {role!r}; expected one of: {valid}"
         ) from exc
+
+
+_VARIANT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+def split_model_role(role: str | ModelRole) -> tuple[ModelRole, str | None]:
+    """Split ``role``, ``role.<variant>``, or ``role:<variant>`` into ``(ModelRole, variant)``."""
+    if isinstance(role, ModelRole):
+        return role, None
+    if not isinstance(role, str):
+        raise ValueError(f"model role must be a string or ModelRole, got {role!r}")
+    raw = role.strip().lower()
+    if "." in raw and ":" in raw:
+        raise ValueError(f"ambiguous role variant separator in {role!r}")
+    for sep in (".", ":"):
+        if sep in raw:
+            base_raw, _, variant = raw.partition(sep)
+            if not _VARIANT_RE.match(variant):
+                raise ValueError(f"invalid role variant {variant!r} in {role!r}")
+            return parse_model_role(base_raw), variant
+    return parse_model_role(raw), None
 
 
 @dataclass(frozen=True)

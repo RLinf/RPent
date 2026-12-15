@@ -38,6 +38,19 @@ def _clean_url(value: Any) -> str | None:
     return text.rstrip("/")
 
 
+def _normalize_endpoint_url(value: Any, *, flag_name: str) -> str | None:
+    text = _clean_optional_str(value)
+    if text is None:
+        return None
+    if "://" not in text:
+        text = f"http://{text}"
+    if text.lower().startswith("socket://"):
+        raise ValueError(
+            f"{flag_name} Role-RPC endpoints must use HTTP (http://host:port), got {text!r}"
+        )
+    return text.rstrip("/")
+
+
 @dataclass(frozen=True)
 class RoleEndpointConfig:
     """Connection settings for one inference role or named override endpoint."""
@@ -269,11 +282,15 @@ class InferenceConfig:
         )
 
         named_endpoints: dict[str, RoleEndpointConfig] = {}
-        for name, attr in (
-            ("sam3", "segmenter_sam3_url"),
-            ("perceive", "segmenter_perceive_url"),
+        sam3_url = _clean_url(getter("segmenter_sam3_url"))
+        if sam3_url is None:
+            sam3_url = _normalize_endpoint_url(
+                getter("sam3_endpoint"), flag_name="--sam3-endpoint"
+            )
+        for name, named_url in (
+            ("sam3", sam3_url),
+            ("perceive", _clean_url(getter("segmenter_perceive_url"))),
         ):
-            named_url = _clean_url(getter(attr))
             if named_url is not None:
                 named_endpoints[name] = RoleEndpointConfig(
                     role=ModelRole.SEGMENTER,

@@ -89,3 +89,192 @@ def test_sam3_client_validates_inputs() -> None:
         client.segment(b"png-bytes", point_xy=[1])
     with pytest.raises(ValueError, match="min_score"):
         client.segment(b"png-bytes", text_prompt="cup", min_score=1.5)
+
+
+class _StubSam3Processor:
+    def __init__(self) -> None:
+        self.set_image_calls = 0
+        self.last_text_prompt: str | None = None
+
+    def set_image(self, image: Any) -> dict[str, Any]:
+        self.set_image_calls += 1
+        return {"original_height": image.height, "original_width": image.width}
+
+    def set_text_prompt(self, *, prompt: str, state: dict[str, Any]) -> dict[str, Any]:
+        self.last_text_prompt = prompt
+        h, w = int(state["original_height"]), int(state["original_width"])
+        if prompt == "missing":
+            return {
+                "masks": np.zeros((0, h, w)),
+                "scores": np.zeros((0,)),
+                "boxes": None,
+            }
+        if prompt == "low score":
+            mask = np.ones((1, h, w), dtype=bool)
+            return {
+                "masks": mask,
+                "scores": np.asarray([0.1], dtype=np.float32),
+                "boxes": np.asarray([[1.0, 2.0, 5.0, 6.0]], dtype=np.float32),
+            }
+        mask = np.zeros((1, h, w), dtype=bool)
+        mask[0, 2:6, 3:8] = True
+        return {
+            "masks": mask,
+            "scores": np.asarray([0.88], dtype=np.float32),
+            "boxes": np.asarray([[3.0, 2.0, 8.0, 6.0]], dtype=np.float32),
+        }
+
+
+class _StubSam3Model:
+    def __init__(self) -> None:
+        self.inst_interactive_predictor = object()
+        self.last_predict_kwargs: dict[str, Any] | None = None
+
+    def predict_inst(
+        self, state: dict[str, Any], **kwargs: Any
+    ) -> tuple[Any, Any, None]:
+        self.last_predict_kwargs = kwargs
+        h, w = int(state["original_height"]), int(state["original_width"])
+        mask = np.zeros((2, h, w), dtype=bool)
+        if "point_coords" in kwargs:
+            col = int(kwargs["point_coords"][0, 0])
+            row = int(kwargs["point_coords"][0, 1])
+            mask[1, row, col] = True
+        elif "box" in kwargs:
+            x1, y1, x2, y2 = (int(v) for v in kwargs["box"][0])
+            mask[1, y1:y2, x1:x2] = True
+        scores = np.asarray([0.2, 0.93], dtype=np.float32)
+        return mask, scores, None
+
+
+def _make_stub_sam3_service() -> tuple[Any, _StubSam3Processor, _StubSam3Model]:
+    from components.models.sam3.server import Sam3Service
+
+    service = Sam3Service("/tmp/stub_sam3.pt", load=False)
+    processor = _StubSam3Processor()
+    model = _StubSam3Model()
+    service._processor = processor
+    service._model = model
+    service._device = "cpu"
+    service._loaded = True
+    return service, processor, model
+
+
+@pytest.mark.parametrize("prefer_msgpack", [False, True])
+def test_sam3_service_role_rpc_roundtrips_and_caches_image(
+    prefer_msgpack: bool,
+) -> None:
+    from components.models.sam3.server import create_server
+    from rpent.inference.transport import RoleRpcError
+
+    service, processor, model = _make_stub_sam3_service()
+    rgb = np.full((12, 16, 3), 64, dtype=np.uint8)
+    with create_server(service, enable_shm_responses=prefer_msgpack) as server:
+        transport = RoleRpcTransport(
+            server.url,
+            prefer_msgpack=prefer_msgpack,
+            allow_shm=prefer_msgpack,
+        )
+        client = Sam3Client(SegmenterClient(transport))
+        try:
+            meta = client.describe()
+            assert meta["role"] == "segmenter"
+            assert meta["variant"] == "sam3"
+
+            text_res = client.segment(rgb, text_prompt="cup", min_score=0.2)
+            assert text_res.found is True
+            assert text_res.score == pytest.approx(0.88)
+            assert text_res.box_xyxy == (3.0, 2.0, 8.0, 6.0)
+            assert text_res.mask is not None and text_res.mask.shape == (12, 16)
+            assert processor.set_image_calls == 1
+
+            # point_xy = [x, y] ([col, row]) must be forwarded without swapping axes.
+            pt_res = client.segment(rgb, point_xy=[11, 4], min_score=0.2)
+            assert pt_res.found is True
+            assert pt_res.score == pytest.approx(0.93)
+            assert model.last_predict_kwargs is not None
+            coords = model.last_predict_kwargs["point_coords"]
+            assert coords.shape == (1, 2)
+            assert coords[0, 0] == pytest.approx(11.0)
+            assert coords[0, 1] == pytest.approx(4.0)
+            assert bool(pt_res.mask[4, 11]) is True
+            assert processor.set_image_calls == 1
+
+            box_res = client.segment(rgb, box_xyxy=[2, 3, 9, 8], min_score=0.2)
+            assert box_res.found is True
+            assert box_res.box_xyxy == (2.0, 3.0, 9.0, 8.0)
+
+            low_res = client.segment(rgb, text_prompt="low score", min_score=0.5)
+            assert low_res.found is False
+            assert "below min_score" in (low_res.reason or "")
+
+            empty_res = client.segment(rgb, text_prompt="missing", min_score=0.2)
+            assert empty_res.found is False
+
+            with pytest.raises(RoleRpcError, match="outside image bounds"):
+                transport.call(
+                    "segmenter.segment",
+                    kwargs={"image": rgb, "point_xy": [20.0, 2.0]},
+                )
+            with pytest.raises(RoleRpcError, match="cannot be combined"):
+                transport.call(
+                    "segmenter.segment",
+                    kwargs={"image": rgb, "text_prompt": "cup", "point_xy": [1, 2]},
+                )
+        finally:
+            client.close()
+
+
+def test_spawn_sam3_server_requires_checkpoint_and_fails_fast(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from components.models.sam3 import server as sam3_server
+    from rpent.inference.transport import RoleRpcError
+
+    monkeypatch.delenv("SAM3_CHECKPOINT_PATH", raising=False)
+    with pytest.raises(RuntimeError, match="SAM3_CHECKPOINT_PATH"):
+        sam3_server.spawn_sam3_server(tmp_path)
+
+    captured: dict[str, Any] = {}
+
+    class _ExitedDaemon:
+        name = "sam3_server"
+
+        def __init__(self, name: str, cmd: list[str], **kwargs: Any) -> None:
+            captured["name"] = name
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+
+        def start(self) -> None:
+            captured["started"] = True
+
+        def poll(self) -> int:
+            return 2
+
+        def stop(self) -> None:
+            captured["stopped"] = True
+
+    monkeypatch.setattr(sam3_server, "ProcessDaemon", _ExitedDaemon)
+    daemon, client = sam3_server.spawn_sam3_server(
+        tmp_path, cuda_device=3, checkpoint="/tmp/sam3.pt", port=41234
+    )
+    try:
+        assert captured["started"] is True
+        assert captured["cmd"][1:9] == [
+            "-u",
+            "-m",
+            "components.models.sam3.server",
+            "--transport",
+            "http",
+            "--host",
+            "127.0.0.1",
+            "--port",
+        ]
+        assert "41234" in captured["cmd"]
+        assert "--parent-watch" in captured["cmd"]
+        assert "--cuda-device" in captured["cmd"] and "3" in captured["cmd"]
+        assert captured["kwargs"]["env_overrides"]["CUDA_VISIBLE_DEVICES"] == "3"
+        with pytest.raises(RoleRpcError, match="exited"):
+            client.wait_for_ready(timeout_s=5.0, daemon=daemon)
+    finally:
+        client.close()

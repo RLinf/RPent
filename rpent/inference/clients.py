@@ -206,11 +206,17 @@ class _BaseRoleClient:
         return self._transport.health(timeout_s=timeout_s)
 
     def wait_for_ready(
-        self, *, timeout_s: float = 30.0, poll_interval_s: float = 0.25
+        self,
+        *,
+        timeout_s: float = 30.0,
+        poll_interval_s: float = 0.25,
+        daemon: Any | None = None,
     ) -> dict[str, Any]:
         """Poll endpoint health until ready."""
         return self._transport.wait_for_ready(
-            timeout_s=timeout_s, poll_interval_s=poll_interval_s
+            timeout_s=timeout_s,
+            poll_interval_s=poll_interval_s,
+            daemon=daemon,
         )
 
     def close(self) -> None:

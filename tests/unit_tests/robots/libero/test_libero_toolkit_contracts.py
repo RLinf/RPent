@@ -662,3 +662,81 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
     result = robot_toolkit.execute_tool("segment", {"prompt": "next"})
     assert result.data["segment_artifact"] == f"segment_{calls + 1:02d}.json"
     assert state.load(result.data["segment_artifact"], step=0)["prompt"] == "next"
+
+
+@pytest.mark.parametrize(
+    ("extra_flags", "expect_spawn", "expected_cuda"),
+    [
+        (
+            [
+                "--segmenter-sam3-url",
+                "http://127.0.0.1:8123",
+                "--sam3-endpoint",
+                "http://127.0.0.1:9999",
+            ],
+            False,
+            None,
+        ),
+        (["--sam3-endpoint", "http://127.0.0.1:8124"], False, None),
+        (["--rgbd-tools", "--sam3-cuda-device", "2"], True, 2),
+    ],
+)
+def test_libero_sam3_endpoint_and_local_autospawn_precedence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    extra_flags: list[str],
+    expect_spawn: bool,
+    expected_cuda: int | None,
+) -> None:
+    import argparse
+
+    from components.models.sam3 import server as sam3_server
+    from rpent.inference.clients import SegmenterClient
+
+    monkeypatch.setenv("SAM3_CHECKPOINT_PATH", "/tmp/sam3.pt")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output-dir")
+    parser.add_argument("--memory-profile")
+    parser.add_argument("--memory-dir")
+    parser.add_argument("--planner", default="api")
+    parser.add_argument("--policy-mode", default="tools")
+    parser.add_argument("--no-am", action="store_true")
+    parser.add_argument("--explore", action="store_true")
+    parser.add_argument("--ruainfer-url", default=None)
+    parser.add_argument("--grounder-url", default=None)
+    parser.add_argument("--segmenter-url", default=None)
+    parser.add_argument("--segmenter-sam3-url", default=None)
+    parser.add_argument("--segmenter-perceive-url", default=None)
+    spec = robot_spec.get_robot_spec()
+    spec.add_cli_args(parser, False)
+    args = parser.parse_args(
+        ["--suite", "libero_object", "--task", "0", "--no-am", *extra_flags]
+    )
+    spec.parse_config(args)
+
+    spawned: list[tuple[Path, Any]] = []
+    ready_calls: list[dict[str, Any]] = []
+    fake_daemon = SimpleNamespace(stop=lambda: None)
+
+    def _fake_spawn(output_dir: Path, *, cuda_device: Any = None, **_: Any):
+        spawned.append((output_dir, cuda_device))
+        return fake_daemon, SegmenterClient("http://127.0.0.1:8114")
+
+    monkeypatch.setattr(sam3_server, "spawn_sam3_server", _fake_spawn)
+    monkeypatch.setattr(
+        SegmenterClient,
+        "wait_for_ready",
+        lambda self, **kw: ready_calls.append(kw) or {"ok": True},
+    )
+    daemons, runtime_kwargs = spec.init_runtime(
+        args, tmp_path, NullDashboardEventSink(), {"sam3"}
+    )
+    assert runtime_kwargs["sam3_client"] is not None
+    if expect_spawn:
+        assert spawned == [(tmp_path, expected_cuda)]
+        assert daemons == [fake_daemon]
+        assert ready_calls == [{"timeout_s": 300.0, "daemon": fake_daemon}]
+    else:
+        assert spawned == []
+        assert daemons == []
+        assert ready_calls == [{"timeout_s": 30.0}]

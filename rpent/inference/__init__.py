@@ -37,6 +37,7 @@ from rpent.inference.contracts import (
     SegmentResult,
     VerifyResult,
     parse_model_role,
+    split_model_role,
 )
 from rpent.inference.discovery import (
     MANIFEST_PATH,
@@ -46,6 +47,7 @@ from rpent.inference.discovery import (
     build_inference_context,
     fetch_ruainfer_manifest,
 )
+from rpent.inference.server import RoleRpcServer
 from rpent.inference.transport import (
     DEFAULT_RPC_TIMEOUT_S,
     JSON_MEDIA_TYPE,
@@ -79,6 +81,7 @@ __all__ = [
     "RUAInferManifest",
     "RoleEndpointConfig",
     "RoleRpcError",
+    "RoleRpcServer",
     "RoleRpcTransport",
     "SegmentResult",
     "Segmenter",
@@ -87,4 +90,5 @@ __all__ = [
     "build_inference_context",
     "fetch_ruainfer_manifest",
     "parse_model_role",
+    "split_model_role",
 ]

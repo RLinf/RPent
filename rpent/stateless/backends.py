@@ -1791,13 +1791,19 @@ def _build_model_from_planner_endpoint(endpoint: RoleEndpointConfig) -> Model:
     model_id = endpoint.model_id
     if ":" not in model_id and endpoint.url:
         model_id = f"openai-chat:{model_id}"
-    if endpoint.api_key and model_id.startswith(
+    api_key = endpoint.api_key
+    if api_key is None and endpoint.url and not os.environ.get("OPENAI_API_KEY"):
+        from rpent.inference.transport import is_same_host_url
+
+        if is_same_host_url(endpoint.url):
+            api_key = "EMPTY"
+    if api_key and model_id.startswith(
         ("openai:", "openai-chat:", "openai-responses:")
     ):
         from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
         from pydantic_ai.providers.openai import OpenAIProvider
 
-        provider = OpenAIProvider(base_url=endpoint.url, api_key=endpoint.api_key)
+        provider = OpenAIProvider(base_url=endpoint.url, api_key=api_key)
         if model_id.startswith("openai-responses:") or model_id.startswith("openai:"):
             raw_name = model_id.split(":", 1)[1]
             return OpenAIResponsesModel(raw_name, provider=provider)

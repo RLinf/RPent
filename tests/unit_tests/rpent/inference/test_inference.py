@@ -47,6 +47,7 @@ from rpent.inference import (
     PerceiveResult,
     RoleEndpointConfig,
     RoleRpcError,
+    RoleRpcServer,
     RoleRpcTransport,
     Segmenter,
     SegmenterClient,
@@ -54,6 +55,7 @@ from rpent.inference import (
     VerifyResult,
     build_inference_context,
     parse_model_role,
+    split_model_role,
 )
 from rpent.inference.transport import _prepare_wire_value, _restore_wire_value
 
@@ -511,3 +513,140 @@ def test_inference_context_health_and_planner_evict() -> None:
             assert ctx2.evict_planner(episode_id="ep2", turn=1) is False
             assert ctx2._planner_evict_supported is False
             assert ctx2.evict_planner(episode_id="ep2", turn=2) is False
+
+
+def test_split_model_role_and_dotted_variant_manifest_discovery() -> None:
+    assert split_model_role("segmenter") == (ModelRole.SEGMENTER, None)
+    assert split_model_role("segmenter.sam3") == (ModelRole.SEGMENTER, "sam3")
+    assert split_model_role("segmenter:sam3") == (ModelRole.SEGMENTER, "sam3")
+    for bad in ("", "unknown", "segmenter.", ".sam3", "segmenter:bad:extra"):
+        with pytest.raises(ValueError):
+            split_model_role(bad)
+
+    def _sam3_handler(
+        method: str, path: str, headers: dict[str, str], body: bytes
+    ) -> tuple[int, dict[str, str], bytes]:
+        del headers, body
+        if method == "GET" and path == "/health":
+            return 200, {"Content-Type": JSON_MEDIA_TYPE}, b'{"ok":true,"model":"sam3"}'
+        return 404, {"Content-Type": JSON_MEDIA_TYPE}, b"{}"
+
+    with _http_server(_sam3_handler) as sam3_url:
+        manifest_payload = {
+            "protocol_version": "1.0",
+            "stack": "lento",
+            "hardware": "rtx5090",
+            "roles": {
+                "segmenter.sam3": {
+                    "url": sam3_url,
+                    "protocol": "role_rpc",
+                    "model_id": "sam3",
+                    "capabilities": ["segment"],
+                }
+            },
+        }
+
+        def _manifest_handler(
+            method: str, path: str, headers: dict[str, str], body: bytes
+        ) -> tuple[int, dict[str, str], bytes]:
+            del headers, body
+            if method == "GET" and path == "/v1/ruainfer/manifest":
+                return (
+                    200,
+                    {"Content-Type": JSON_MEDIA_TYPE},
+                    json.dumps(manifest_payload).encode("utf-8"),
+                )
+            return 404, {"Content-Type": JSON_MEDIA_TYPE}, b"{}"
+
+        with _http_server(_manifest_handler) as base_url:
+            cfg = InferenceConfig.from_args(
+                Namespace(ruainfer_url=base_url, sam3_endpoint="http://127.0.0.1:9")
+            )
+            # --sam3-endpoint fills named_endpoints["sam3"]; without --segmenter-sam3-url it overrides manifest variant.
+            with build_inference_context(cfg) as overridden_ctx:
+                assert overridden_ctx.named_endpoint("sam3").url == "http://127.0.0.1:9"
+
+            # --segmenter-sam3-url wins over --sam3-endpoint; socket:// is rejected.
+            cfg_seg = InferenceConfig.from_args(
+                Namespace(
+                    segmenter_sam3_url="http://127.0.0.1:18888",
+                    sam3_endpoint="http://127.0.0.1:9",
+                )
+            )
+            assert cfg_seg.named_endpoints["sam3"].url == "http://127.0.0.1:18888"
+            with pytest.raises(ValueError, match="--sam3-endpoint"):
+                InferenceConfig.from_args(
+                    Namespace(sam3_endpoint="socket://127.0.0.1:8114")
+                )
+
+            # Variant-only manifest check_health(roles=None and roles=["segmenter"]) probes segmenter.sam3 cleanly.
+            with build_inference_context(InferenceConfig(ruainfer_url=base_url)) as ctx:
+                assert ctx.named_segmenter("sam3") is not None
+                all_health = ctx.check_health()
+                assert set(all_health) == {"segmenter.sam3"}
+                assert all_health["segmenter.sam3"]["ok"] is True
+
+                seg_health = ctx.check_health(roles=["segmenter"])
+                assert set(seg_health) == {"segmenter.sam3"}
+                assert seg_health["segmenter.sam3"]["ok"] is True
+
+                exact_health = ctx.check_health(roles=["segmenter.sam3"])
+                assert exact_health["segmenter.sam3"]["ok"] is True
+
+
+def test_role_rpc_server_roundtrip_errors_and_daemon_fail_fast() -> None:
+    def _echo(value: int, array: np.ndarray | None = None) -> dict[str, Any]:
+        if value < 0:
+            raise ValueError("value must be non-negative")
+        if value == 999:
+            raise RuntimeError("boom")
+        return {"value": value, "array": array}
+
+    server = RoleRpcServer("custom", enable_shm_responses=True)
+    server.register(
+        "custom.describe", lambda: {"ok": True, "role": "custom"}, readonly=True
+    )
+    server.register("custom.echo", _echo)
+
+    with server:
+        for use_msgpack in (False, True):
+            transport = RoleRpcTransport(
+                server.url,
+                prefer_msgpack=use_msgpack,
+                allow_shm=use_msgpack,
+            )
+            try:
+                assert transport.health()["ok"] is True
+                arr = np.full((64, 64, 4), 5, dtype=np.uint8)
+                res = transport.call("custom.echo", {"value": 7, "array": arr})
+                assert res["value"] == 7
+                assert np.array_equal(res["array"], arr)
+
+                with pytest.raises(RoleRpcError, match="non-negative") as bad_arg:
+                    transport.call("custom.echo", {"value": -1})
+                assert bad_arg.value.status_code == 400
+
+                with pytest.raises(RoleRpcError, match="unknown RPC method") as missing:
+                    transport.call("custom.missing")
+                assert missing.value.status_code == 404
+
+                with pytest.raises(RoleRpcError, match="boom") as internal:
+                    transport.call("custom.echo", {"value": 999})
+                assert internal.value.status_code == 500
+            finally:
+                transport.close()
+
+        class _CrashedDaemon:
+            name = "custom"
+
+            def poll(self) -> int:
+                return 3
+
+        dead_transport = RoleRpcTransport("http://127.0.0.1:9")
+        try:
+            with pytest.raises(
+                RoleRpcError, match="exited with code 3 before becoming ready"
+            ):
+                dead_transport.wait_for_ready(timeout_s=5.0, daemon=_CrashedDaemon())
+        finally:
+            dead_transport.close()

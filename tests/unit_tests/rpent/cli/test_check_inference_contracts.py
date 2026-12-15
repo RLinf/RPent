@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -208,3 +209,141 @@ def test_cli_resolves_ruainfer_manifest_into_stateless_args() -> None:
             assert args.async_observer is True
         finally:
             ctx.close()
+
+
+def test_check_inference_describes_dotted_variant_roles(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def _sam3_handler(
+        method: str, path: str, headers: dict[str, str], body: bytes
+    ) -> tuple[int, dict[str, str], bytes]:
+        if method == "GET" and path == "/health":
+            return 200, {"Content-Type": JSON_MEDIA_TYPE}, b'{"ok": true}'
+        if method == "POST" and path in {"/rpc", "/"}:
+            if not headers.get("content-type", "").startswith(JSON_MEDIA_TYPE):
+                return 415, {"Content-Type": JSON_MEDIA_TYPE}, b'{"error":"json only"}'
+            req = json.loads(body.decode("utf-8"))
+            if req["method"] == "segmenter.describe":
+                return (
+                    200,
+                    {"Content-Type": JSON_MEDIA_TYPE},
+                    b'{"result":{"role":"segmenter","variant":"sam3","capabilities":["segment"]}}',
+                )
+        return 404, {"Content-Type": JSON_MEDIA_TYPE}, b"{}"
+
+    with _http_server(_sam3_handler) as sam3_url:
+
+        def _manifest_handler(
+            method: str, path: str, headers: dict[str, str], body: bytes
+        ) -> tuple[int, dict[str, str], bytes]:
+            del headers, body
+            if method == "GET" and path == "/v1/ruainfer/manifest":
+                payload = {
+                    "protocol_version": "1.0",
+                    "stack": "lento",
+                    "hardware": "b300",
+                    "roles": {
+                        "segmenter.sam3": {
+                            "url": sam3_url,
+                            "protocol": "role_rpc",
+                            "model_id": "sam3",
+                        }
+                    },
+                }
+                return (
+                    200,
+                    {"Content-Type": JSON_MEDIA_TYPE},
+                    json.dumps(payload).encode("utf-8"),
+                )
+            return 404, {"Content-Type": JSON_MEDIA_TYPE}, b"{}"
+
+        with _http_server(_manifest_handler) as manifest_url:
+            monkeypatch.setattr(
+                sys,
+                "argv",
+                ["rpent", "check-inference", "--ruainfer-url", manifest_url, "--json"],
+            )
+            assert cli_main.main() == 0
+            out = json.loads(capsys.readouterr().out)
+            assert out["ok"] is True
+            assert out["roles"]["segmenter.sam3"]["describe"]["variant"] == "sam3"
+
+
+def test_ruainfer_manifest_sets_empty_api_key_without_weakening_remote_urls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rpent.inference import ModelRole, RoleEndpointConfig
+    from rpent.stateless import backends as stateless_backends
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    def _manifest_handler(
+        method: str, path: str, headers: dict[str, str], body: bytes
+    ) -> tuple[int, dict[str, str], bytes]:
+        del headers, body
+        if method == "GET" and path == "/v1/ruainfer/manifest":
+            payload = {
+                "protocol_version": "1.0",
+                "stack": "lento",
+                "hardware": "b300",
+                "roles": {
+                    "planner": {
+                        "url": "http://10.0.0.5:18000/v1",
+                        "protocol": "openai_http",
+                        "model_id": "Qwen3.8-27B",
+                    }
+                },
+            }
+            return (
+                200,
+                {"Content-Type": JSON_MEDIA_TYPE},
+                json.dumps(payload).encode("utf-8"),
+            )
+        return 404, {"Content-Type": JSON_MEDIA_TYPE}, b"{}"
+
+    parser = cli_main._build_argparser()
+    args_remote = parser.parse_args(
+        ["--planner", "api", "--planner-url", "https://api.example.com/v1"]
+    )
+    _, ctx_remote = resolve_cli_inference(args_remote)
+    ctx_remote.close()
+    assert "OPENAI_API_KEY" not in os.environ
+
+    with _http_server(_manifest_handler) as manifest_url:
+        args_manifest = parser.parse_args(
+            ["--planner", "api", "--ruainfer-url", manifest_url]
+        )
+        _, ctx_manifest = resolve_cli_inference(args_manifest)
+        ctx_manifest.close()
+        assert os.environ.get("OPENAI_API_KEY") == "EMPTY"
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    # Loopback planner endpoint without api_key builds OpenAI model with api_key="EMPTY".
+    local_ep = RoleEndpointConfig(
+        role=ModelRole.PLANNER,
+        url="http://127.0.0.1:18000/v1",
+        protocol="openai_http",
+        model_id="Qwen3.8-27B",
+    )
+    local_model = stateless_backends._build_model_from_planner_endpoint(local_ep)
+    assert local_model.model_name == "Qwen3.8-27B"
+
+    # Non-local planner endpoint without api_key still delegates to build_api_model (checks OPENAI_API_KEY).
+    remote_calls: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        "rpent.planner.base.build_api_model",
+        lambda model_id, base_url=None: (
+            remote_calls.append((model_id, base_url)) or "delegated"
+        ),
+    )
+    remote_ep = RoleEndpointConfig(
+        role=ModelRole.PLANNER,
+        url="https://api.example.com/v1",
+        protocol="openai_http",
+        model_id="gpt-5",
+    )
+    assert (
+        stateless_backends._build_model_from_planner_endpoint(remote_ep) == "delegated"
+    )
+    assert remote_calls == [("openai-chat:gpt-5", "https://api.example.com/v1")]

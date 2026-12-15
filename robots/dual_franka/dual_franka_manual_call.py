@@ -492,6 +492,15 @@ def _connect_components(
         components.add("env")
     if primitive in _VLA_PRIMITIVES and args.am_endpoint is None:
         components.add("vla")
+    if (
+        primitive in _SAM3_PRIMITIVES
+        and getattr(args, "sam3_endpoint", None) is None
+        and getattr(args, "segmenter_sam3_url", None) is None
+        and getattr(args, "segmenter_url", None) is None
+        and getattr(args, "ruainfer_url", None) is None
+        and os.environ.get("SAM3_CHECKPOINT_PATH")
+    ):
+        components.add("sam3")
     daemons, runtime = _init_runtime(
         args,
         output_dir,

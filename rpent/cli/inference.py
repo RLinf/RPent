@@ -206,8 +206,13 @@ def resolve_cli_inference(
         ):
             model_id = context.planner.model_id
             args.model = model_id if ":" in model_id else f"openai-chat:{model_id}"
-        if context.planner.api_key is not None and not os.environ.get("OPENAI_API_KEY"):
-            os.environ["OPENAI_API_KEY"] = context.planner.api_key
+        effective_api_key = context.planner.api_key or (
+            "EMPTY"
+            if context.manifest is not None and context.planner.url is not None
+            else None
+        )
+        if effective_api_key is not None and not os.environ.get("OPENAI_API_KEY"):
+            os.environ["OPENAI_API_KEY"] = effective_api_key
 
     if context.observer is not None:
         if (

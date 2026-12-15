@@ -23,7 +23,12 @@ from typing import Any
 
 from rpent.cli.inference import add_inference_cli_args
 from rpent.inference.config import InferenceConfig
-from rpent.inference.contracts import ALL_MODEL_ROLES, ModelRole, parse_model_role
+from rpent.inference.contracts import (
+    ALL_MODEL_ROLES,
+    ModelRole,
+    parse_model_role,
+    split_model_role,
+)
 from rpent.inference.discovery import ManifestDiscoveryError, build_inference_context
 
 
@@ -106,24 +111,24 @@ def run_check_inference(args: argparse.Namespace) -> tuple[bool, dict[str, Any]]
             for role_name, info in health.items():
                 if not info.get("ok") or info.get("protocol") != "role_rpc":
                     continue
-                role = parse_model_role(role_name)
+                role, variant = split_model_role(role_name)
                 try:
-                    if role == ModelRole.GROUNDER and context.grounder is not None:
-                        info["describe"] = context.grounder.describe(
-                            timeout_s=args.timeout_s
-                        )
-                    elif role == ModelRole.SEGMENTER and context.segmenter is not None:
-                        info["describe"] = context.segmenter.describe(
-                            timeout_s=args.timeout_s
-                        )
-                    elif role == ModelRole.AM_ACTOR and context.am_actor is not None:
-                        info["describe"] = context.am_actor.describe(
-                            timeout_s=args.timeout_s
-                        )
-                    elif role == ModelRole.CUSTOM and context.custom is not None:
-                        info["describe"] = context.custom.describe(
-                            timeout_s=args.timeout_s
-                        )
+                    client: Any = None
+                    if variant is not None:
+                        if role == ModelRole.GROUNDER:
+                            client = context.named_grounder(variant)
+                        elif role == ModelRole.SEGMENTER:
+                            client = context.named_segmenter(variant)
+                    elif role == ModelRole.GROUNDER:
+                        client = context.grounder
+                    elif role == ModelRole.SEGMENTER:
+                        client = context.segmenter
+                    elif role == ModelRole.AM_ACTOR:
+                        client = context.am_actor
+                    elif role == ModelRole.CUSTOM:
+                        client = context.custom
+                    if client is not None:
+                        info["describe"] = client.describe(timeout_s=args.timeout_s)
                 except Exception as exc:
                     info["describe_error"] = str(exc)
 

@@ -1002,3 +1002,76 @@ def test_code_policy_preserves_dual_franka_operator_gates(
             provider.close()
     finally:
         toolkit.close()
+
+
+@pytest.mark.parametrize(
+    ("extra_flags", "expect_spawn", "expected_cuda"),
+    [
+        (["--sam3-cuda-device", "1"], True, 1),
+        (["--sam3-endpoint", "http://127.0.0.1:8124"], False, None),
+    ],
+)
+def test_dual_franka_sam3_autospawn_and_manual_call_wiring(
+    monkeypatch,
+    tmp_path,
+    dual_franka_robot_config,
+    extra_flags,
+    expect_spawn,
+    expected_cuda,
+):
+    from components.models.sam3 import server as sam3_server
+    from robots.dual_franka import robot_spec
+    from rpent.inference.clients import SegmenterClient
+
+    monkeypatch.setenv("SAM3_CHECKPOINT_PATH", "/tmp/sam3.pt")
+    parser = manual._build_parser()
+    if "--segmenter-sam3-url" not in parser._option_string_actions:
+        parser.add_argument("--segmenter-sam3-url", default=None)
+    args = parser.parse_args(
+        ["--robot-config", str(dual_franka_robot_config), *extra_flags]
+    )
+    spawned = []
+    fake_daemon = type("_FakeDaemon", (), {"stop": lambda self: None})()
+
+    monkeypatch.setattr(
+        sam3_server,
+        "spawn_sam3_server",
+        lambda out, *, cuda_device=None, **_: (
+            spawned.append((out, cuda_device))
+            or (fake_daemon, SegmenterClient("http://127.0.0.1:8114"))
+        ),
+    )
+    monkeypatch.setattr(
+        SegmenterClient,
+        "wait_for_ready",
+        lambda self, **kw: {"ok": True},
+    )
+    daemons, runtime_kwargs = robot_spec._init_runtime(
+        args, tmp_path, NullDashboardEventSink(), {"sam3"}, task_description=""
+    )
+    assert runtime_kwargs["sam3_client"] is not None
+    if expect_spawn:
+        assert spawned == [(tmp_path, expected_cuda)]
+        assert daemons == [fake_daemon]
+    else:
+        assert spawned == []
+        assert daemons == []
+
+    # dual_franka_manual_call adds "sam3" when primitive is segment and no external URL is set.
+    manual_calls = []
+
+    def _fake_init_runtime(a, out, events, components, **kw):
+        manual_calls.append(set(components))
+        return [], {"env": FakeEnv(), "sam3_client": "local-sam3"}
+
+    monkeypatch.setattr(robot_spec, "_init_runtime", _fake_init_runtime)
+    monkeypatch.setattr(
+        "robots.dual_franka.dual_franka_manual_call.wait_for_ready",
+        lambda *a, **kw: {"ok": True},
+    )
+    with manual._connect_components(args, tmp_path, "segment") as (_, _, sam3_client):
+        if expect_spawn:
+            assert "sam3" in manual_calls[-1]
+            assert sam3_client == "local-sam3"
+        else:
+            assert "sam3" not in manual_calls[-1]
