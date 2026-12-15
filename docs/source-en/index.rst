@@ -93,7 +93,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    Command-Line Reference <rst_source/guides/cli>
    Interactive Usage <rst_source/guides/dashboard>
    Flash Mode <rst_source/guides/flash>
-   PyRUA Mode <rst_source/guides/pyrua>
+   Code as Policy <rst_source/guides/code_as_policy>
    Trajectory Collection and Data Flywheel <rst_source/guides/flywheel>
    Remote Services and Parallel Runs <rst_source/guides/advanced_deployment>
 
@@ -159,5 +159,6 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    :caption: Resources
 
    Harness VLA <rst_source/resources/harnessvla>
+   Lento 1.0 <rst_source/resources/lento>
    Contributing <rst_source/resources/contributing>
    v0.1 Release Notes <rst_source/resources/release_v0.1>

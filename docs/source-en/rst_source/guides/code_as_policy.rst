@@ -1,20 +1,21 @@
 .. _pyrua-mode:
+.. _code-as-policy-mode:
 
-PyRUA Mode
-==========
+Code as Policy
+==============
 
-Add ``--policy-mode code`` to enable PyRUA Mode so the planner can submit
+Add ``--policy-mode code`` to enable Code as Policy mode so the planner can submit
 a Python cell that calls multiple robot tools, inspects each result, and
 branches or loops before returning. Variables persist across cells until a
 timeout or cancellation clears them. In contrast, the default ``tools`` mode
 can issue multiple calls in one turn, but cannot keep Python state or branch
-on one call's result before issuing the next. For the method, see the
-`PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
+on one call's result before issuing the next. For a related code-as-policy
+approach, see the `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
-The CLI and :doc:`Dashboard <dashboard>` support PyRUA with ``api``,
+The CLI and :doc:`Dashboard <dashboard>` support Code as Policy mode with ``api``,
 ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``.
 
-PyRUA Mode does not support task memory, action sequence export,
+Code as Policy mode does not support task memory, action sequence export,
 ``--explore``, or ``--planner flash``; use the default ``tools`` mode when
 you need those features.
 
@@ -22,11 +23,12 @@ Tool images are returned in cell replies by default; pass ``--no-images`` to
 omit them. See the :doc:`CLI reference <cli>` for all options.
 
 .. _pyrua-sandbox:
+.. _code-as-policy-sandbox:
 
 Set Up the Sandbox
 ------------------
 
-PyRUA uses ``nono`` on the RPent host to restrict Python cells' access to
+Code as Policy mode uses ``nono`` on the RPent host to restrict Python cells' access to
 host files and the network. This requires Linux with Landlock and seccomp
 enabled.
 
@@ -54,7 +56,7 @@ archive from the
 Run a Task (LIBERO-PRO Example)
 -------------------------------
 
-PyRUA works with any RPent robot or simulator—add ``--policy-mode code`` to
+Code as Policy mode works with any RPent robot or simulator—add ``--policy-mode code`` to
 its usual command. The walkthrough below uses LIBERO-PRO as an example.
 
 Check the GPU requirements in :doc:`../get_started/quickstart` and follow
@@ -64,7 +66,7 @@ In the same environment, configure :ref:`Codex <planner-codex>` and run
 
 This command runs Object Swap task 2 with seed 0. RPent starts the
 LIBERO-PRO, Pi0.5, and SAM3 services automatically and writes submitted
-Python cells and tool calls under ``./runs/pyrua/code_policy/``. Choose a
+Python cells and tool calls under ``./runs/code-as-policy/code_policy/``. Choose a
 new ``--output-dir`` for each run.
 
 .. code-block:: bash
@@ -72,9 +74,10 @@ new ``--output-dir`` for each run.
    rpent --robot libero --libero-type pro \
      --suite libero_object_swap --task 2 --seed 0 \
      --planner codex --reasoning-effort low \
-     --policy-mode code --output-dir ./runs/pyrua
+     --policy-mode code --output-dir ./runs/code-as-policy
 
 .. _pyrua-run-records:
+.. _code-as-policy-run-records:
 
 Inspect a Run
 -------------
@@ -100,6 +103,7 @@ The ``code_policy/`` directory contains the Python execution records.
           robo.finish(status="success", summary="Task completed.")
 
 .. _pyrua-no-am:
+.. _code-as-policy-no-am:
 
 Run Without an Action Model
 ---------------------------
@@ -128,7 +132,7 @@ backend's guide for environment, perception, operator, and safety setup:
 The walkthrough below uses standard LIBERO as an example. If you already
 installed ``robot-libero`` for LIBERO-PRO above, reuse that environment. For a
 fresh setup, install ``robot-libero`` in step 1 of
-:doc:`../get_started/quickstart` and configure the :ref:`sandbox <pyrua-sandbox>`,
+:doc:`../get_started/quickstart` and configure the :ref:`sandbox <code-as-policy-sandbox>`,
 :ref:`SAM3 <libero-sam3>`, and :ref:`Codex <planner-codex>`.
 
 Download the standard LIBERO assets, then run Object task 0 with seed 0:
@@ -140,12 +144,13 @@ Download the standard LIBERO assets, then run Object task 0 with seed 0:
    rpent --robot libero --libero-type standard \
      --suite libero_object --task 0 --seed 0 \
      --planner codex --reasoning-effort low \
-     --policy-mode code --no-am --output-dir ./runs/pyrua-no-am
+     --policy-mode code --no-am --output-dir ./runs/code-as-policy-no-am
 
 With ``--no-am``, standard LIBERO actions return state without images.
 The planner calls ``view_env_state`` when it needs an image after a move.
 
 .. _pyrua-troubleshooting:
+.. _code-as-policy-troubleshooting:
 
 Troubleshoot a Run
 ------------------
@@ -169,7 +174,7 @@ actions still take effect. Check the robot state before continuing.
 LIBERO-PRO Evaluation
 ---------------------
 
-With PyRUA, LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). See
+With Code as Policy, LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). See
 :doc:`Performance <../leaderboard/performance>` and
 :doc:`Time & Token Costs <../leaderboard/time-token-costs>`.
 
@@ -198,7 +203,7 @@ With PyRUA, LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). See
    This record does not pin the RPent commit or Pi0.5 checkpoint revision
    required for an exact rerun.
 
-   .. list-table:: PyRUA evaluation on LIBERO-PRO (800 cases)
+   .. list-table:: Code as Policy evaluation on LIBERO-PRO (800 cases)
       :header-rows: 1
 
       * - Suite
