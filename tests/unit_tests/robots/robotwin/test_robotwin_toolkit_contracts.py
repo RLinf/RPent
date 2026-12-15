@@ -899,7 +899,11 @@ def test_dense_motion_does_not_settle_beyond_native_limit(facade, limit, steps):
     def check_active():
         assert not client.truncated, "attempted motion after native truncation"
 
-    arms._init_perception(env=client, sam3_client=None, check_cancelled=check_active)
+    from components.tools.r1.perception import RecordedPerception
+
+    RecordedPerception.__init__(
+        arms, env=client, sam3_client=None, check_cancelled=check_active
+    )
     result = arms._move_arm("left", np.eye(4))
     assert result.data["status"] == "partial"
     assert task.take_action_cnt == arms.env_steps == result.data["env_steps"] == steps
@@ -1009,7 +1013,11 @@ def test_r1_partial_motion_without_a_terminal_signal_stops_the_path(facade):
     client = ArmClient(facade._env, facade.get_env_meta())
     client.step_dense_arm = Mock(return_value=3)
     arms = RoboTwinPrimitives.__new__(RoboTwinPrimitives)
-    arms._init_perception(env=client, sam3_client=None, check_cancelled=lambda: None)
+    from components.tools.r1.perception import RecordedPerception
+
+    RecordedPerception.__init__(
+        arms, env=client, sam3_client=None, check_cancelled=lambda: None
+    )
     path = np.zeros((65, 6))
     with pytest.raises(RuntimeError, match="Invalid dense motion"):
         arms._execute_arm_path("left", path, path)
@@ -1128,3 +1136,32 @@ def test_r1_reports_which_arm_executed_each_action(facade):
         assert [item["arm"] for item in result.data["results"]] == list(sides)
     finally:
         kit.close()
+
+
+@pytest.mark.parametrize(
+    "method,kind,value",
+    [
+        ("step", "ee", np.zeros(14)),
+        ("step", "qpos", np.full(14, np.nan)),
+        ("chunk_step", "ee", np.zeros((0, 16))),
+        ("chunk_step", "qpos", np.full((2, 14), np.inf)),
+        ("chunk_step", "other", np.zeros((1, 16))),
+    ],
+)
+def test_invalid_targets_never_reach_the_native_task(facade, method, kind, value):
+    from rpent.r1.scene import LocalClient
+
+    client = RoboTwinEnvClient(LocalClient(facade), expected_meta=facade.get_env_meta())
+    for endpoint in (client, facade, facade._env):
+        with pytest.raises(ValueError):
+            getattr(endpoint, method)(value, action_type=kind)
+    assert not facade._env.venv.envs[0].task.executed
+    assert len(client.qpos_history) == 1
+
+
+def test_rpc_preserves_distinct_single_and_chunk_layouts(facade):
+    with pytest.raises(ValueError):
+        facade.step(np.zeros((1, 14)))
+    with pytest.raises(ValueError):
+        facade.chunk_step(np.zeros(14))
+    assert not facade._env.venv.envs[0].task.executed

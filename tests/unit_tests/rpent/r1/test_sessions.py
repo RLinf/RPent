@@ -138,8 +138,11 @@ def test_exclusive_session_and_ordered_receipts():
                 with pytest.raises(EpisodeError, match="422"):
                     await client.execute_batch(endpoint, sid, [calls[0], ("move", {})])
                 assert not kit.calls
+                scores = iter([0.25, 0.5, 1.0])
+                kit.progress = lambda: next(scores)
                 receipts = await client.execute_batch(endpoint, sid, calls)
                 assert kit.calls == calls
+                assert [r["progress_score"] for r, _ in receipts] == [0.25, 0.25]
                 assert [imgs for _, imgs in receipts] == [
                     [b"segment"],
                     [b"back_project"],
@@ -182,6 +185,27 @@ def test_unknown_action_outcome_closes_session_without_replay():
                 assert not exc.value.retryable
                 assert kit.closed == 1
                 assert kit.calls == [("lose_control", {})]
+
+    asyncio.run(run())
+
+
+def test_session_opening_sets_the_parallel_read_limit():
+    from rpent.r1.conversation import EpisodeConversation
+
+    kit = Episode()
+    kit.tool_schemas = lambda: [
+        {"type": "function", "function": {"name": "segment", "parameters": {}}}
+    ]
+
+    async def run():
+        async with (
+            connected(kit) as (_, client),
+            client.session("http://test", {}, max_parallel_read_calls=2) as opening,
+        ):
+            conv = EpisodeConversation.from_session(*opening)
+            call = {"name": "segment", "arguments": {"prompt": "cup"}}
+            assert conv.validate_batch([call] * 2)[0] is None
+            assert conv.validate_batch([call] * 3)[0] == "tool_parallel_violation"
 
     asyncio.run(run())
 
@@ -258,17 +282,29 @@ def test_binary_protocol_rejects_partial_and_ambiguous_frames():
             )
 
 
-def test_cancel_during_reset_releases_only_the_abandoned_session():
+@pytest.mark.parametrize("phase", ["reset", "execute"])
+def test_cancel_during_native_work_releases_only_the_abandoned_session(phase):
     entered = threading.Event()
     resume = threading.Event()
     kit = Episode()
 
+    def pause():
+        entered.set()
+        assert resume.wait(5)
+
     @contextmanager
     def delayed(*args, **kwargs):
         with kit.open(*args, **kwargs) as episode:
-            entered.set()
-            assert resume.wait(5)
+            if phase == "reset":
+                pause()
             yield episode
+
+    def delayed_action(name, arguments):
+        result = Episode.execute_tool(kit, name, arguments)
+        pause()
+        return result
+
+    kit.execute_tool = delayed_action
 
     async def run():
         app = create_app("arm", delayed)
@@ -278,9 +314,13 @@ def test_cancel_during_reset_releases_only_the_abandoned_session():
                 transport=httpx.ASGITransport(app=app), base_url="http://test"
             ) as http,
         ):
-            pending = asyncio.create_task(
-                http.post("/sessions/open", json={"task": {}})
-            )
+            client = EpisodeClient(http)
+            if phase == "reset":
+                request = client.open_session("http://test", {})
+            else:
+                meta, _ = await client.open_session("http://test", {})
+                request = client.execute("http://test", meta["session_id"], "move", {})
+            pending = asyncio.create_task(request)
             assert await asyncio.to_thread(entered.wait, 5)
             assert (await http.get("/health")).json()["busy"]
             pending.cancel()
@@ -288,6 +328,8 @@ def test_cancel_during_reset_releases_only_the_abandoned_session():
             with pytest.raises(asyncio.CancelledError):
                 await pending
             assert kit.closed == 1
+            assert kit.calls == ([("move", {})] if phase == "execute" else [])
+            assert len(set(kit.threads)) == 1
             assert (
                 await http.post("/sessions/open", json={"task": {}})
             ).status_code == 200

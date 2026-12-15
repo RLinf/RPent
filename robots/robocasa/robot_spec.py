@@ -46,6 +46,7 @@ from rpent.components.models.backends import (
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.memory import MemoryManager
+from rpent.r1 import episode_provider
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
@@ -208,12 +209,6 @@ FLYWHEEL_CONFIG = {
 }
 
 
-def _open_episode(*args, **kwargs):
-    from robots.robocasa.r1 import open_episode
-
-    return open_episode(*args, **kwargs)
-
-
 def get_robot_spec() -> RobotSpec:
     """Return the RoboCasa robot identity, prompt bundle, and runner hooks.
 
@@ -221,7 +216,7 @@ def get_robot_spec() -> RobotSpec:
     the RoboCasa toolkit (see :func:`get_toolkit`).
     """
     return RobotSpec(
-        open_episode=_open_episode,
+        open_episode=episode_provider(__package__),
         name="robocasa",
         prompts=PromptBundle(
             system=system_prompt,

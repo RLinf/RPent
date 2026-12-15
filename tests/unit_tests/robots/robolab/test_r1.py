@@ -125,7 +125,6 @@ def test_robolab_fast_render_cfg_preserves_nrd_denoiser_and_shrinks_dlss_and_vie
 
 def test_robolab_reset_scene_restores_ik_lambda_and_resets_recorders() -> None:
     rt = RoboLabEpisodeRuntime.__new__(RoboLabEpisodeRuntime)
-    rt._defer_render = False
     rt._render_dirty = False
     calls: list[tuple[str, Any]] = []
     ik_params = {"lambda_val": 0.25}
@@ -204,7 +203,6 @@ def test_robolab_reset_scene_restores_articulation_targets_ik_controller_and_pre
     monkeypatch.setitem(sys.modules, "robolab.core.world.world_state", fake_ws_mod)
 
     rt = RoboLabEpisodeRuntime.__new__(RoboLabEpisodeRuntime)
-    rt._defer_render = False
     rt._render_dirty = False
     rt._scene = SimpleNamespace(
         scene=SimpleNamespace(articulations={"robot": fake_art}),
@@ -282,3 +280,29 @@ def test_requires_accepted_isaac_terms(monkeypatch):
             pytest.fail("opened without acceptance")
     monkeypatch.setenv("OMNI_KIT_ACCEPT_EULA", "Y")
     require_isaac_eula()
+
+
+def test_release_scene_closes_all_resources_on_teardown_error(monkeypatch):
+    calls = []
+    rt = RoboLabEpisodeRuntime.__new__(RoboLabEpisodeRuntime)
+    rt._scene = SimpleNamespace(close=lambda: calls.append("close"))
+    rt._scratch = SimpleNamespace(cleanup=lambda: calls.append("scratch"))
+
+    def end_episode(env):
+        calls.append("end")
+        raise RuntimeError("native cleanup failed")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "robolab.core.environments.runtime",
+        SimpleNamespace(end_episode=end_episode),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "robolab.core.world.world_state",
+        SimpleNamespace(clear_world_cache=lambda: calls.append("world")),
+    )
+    with pytest.raises(RuntimeError, match="native cleanup failed"):
+        rt._release_scene()
+    rt._release_scene()
+    assert calls == ["end", "close", "world", "scratch"]

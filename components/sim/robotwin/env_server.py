@@ -86,7 +86,10 @@ from omegaconf import OmegaConf  # noqa: E402
 from robotwin.assets import validate_root  # noqa: E402
 from robotwin.config import load_task_config  # noqa: E402
 
-from components.sim.robotwin.contracts import RoboTwinActionType  # noqa: E402
+from components.sim.robotwin.contracts import (  # noqa: E402
+    RoboTwinActionType,
+    validate_actions,
+)
 from components.sim.robotwin.reward_compat import (  # noqa: E402
     install_native_reward_compat,
 )
@@ -203,14 +206,9 @@ class RoboTwinEnvFacade(BaseEnvFacade):
     def step(
         self, action, *, action_type: RoboTwinActionType = "qpos"
     ) -> tuple[Any, Any, Any, Any, dict[str, Any]]:
-        expected_dim = 14 if action_type == "qpos" else 16
-        array = np.asarray(action, dtype=np.float64)
-        if array.shape != (expected_dim,):
-            raise ValueError(
-                f"RoboTwin common action must have shape ({expected_dim},)"
-            )
-        if not np.isfinite(array).all():
-            raise ValueError("RoboTwin common action must contain only finite values")
+        if np.ndim(action) != 1:
+            raise ValueError("RoboTwin step expects one action vector")
+        array = validate_actions(action, action_type=action_type)[0]
         observation, reward, terminated, truncated, info = self._env.step(
             array, action_type=action_type
         )
@@ -229,14 +227,9 @@ class RoboTwinEnvFacade(BaseEnvFacade):
         action_type: RoboTwinActionType = "qpos",
         return_all_frames: bool = False,
     ) -> tuple[Any, Any, Any, Any, dict[str, Any]]:
-        expected_dim = 14 if action_type == "qpos" else 16
-        array = np.asarray(actions, dtype=np.float64)
-        if array.ndim != 2 or array.shape[0] < 1 or array.shape[1] != expected_dim:
-            raise ValueError(
-                f"RoboTwin common actions must have shape [N,{expected_dim}], N >= 1"
-            )
-        if not np.isfinite(array).all():
-            raise ValueError("RoboTwin common actions must contain only finite values")
+        if np.ndim(actions) != 2:
+            raise ValueError("RoboTwin chunk_step expects an action matrix")
+        array = validate_actions(actions, action_type=action_type)
         observation_list, rewards, terminated, truncated, info_list = (
             self._env.chunk_step(
                 array,

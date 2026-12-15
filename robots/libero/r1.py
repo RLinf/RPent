@@ -25,7 +25,7 @@ from typing import Any
 import numpy as np
 
 from components.sim.libero.suites import resolve_libero_type
-from components.tools.r1.geometry import Coordinates, grasp_axes
+from components.tools.r1.geometry import Coordinates, grasp_axes, mask_clipped_depth
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.servo import (
     CartesianServoMixin,
@@ -52,27 +52,14 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
     def __init__(
         self,
         *,
-        env: Any,
-        sam3_client: Any = None,
-        state: Any = None,
-        check_cancelled,
         config: ControlConfig = ControlConfig(),
-        max_episode_steps: int = 10000,
         render_size: int = FAST_IMAGE_SIZE,
-        record_artifacts: bool = False,
+        **kwargs: Any,
     ) -> None:
-        self._init_perception(
-            env=env,
-            sam3_client=sam3_client,
-            state=state,
-            check_cancelled=check_cancelled,
-            max_episode_steps=max_episode_steps,
-            record_artifacts=record_artifacts,
-            segment_min_score=config.segment_min_score,
-        )
+        super().__init__(segment_min_score=config.segment_min_score, **kwargs)
         self._config = config
         self._render_size = render_size
-        control = env.last_obs["control_state"]
+        control = self.env.last_obs["control_state"]
         self.coordinates = Coordinates.from_control(control)
         self.tool_rotation = grasp_axes(
             control["jaw_slide_axes_site"][0], control["wrist_to_site_in_site"]
@@ -125,18 +112,12 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
         # robosuite returns bottom-up OpenGL RGB and NDC depth.
         rgb_out = np.asarray(rgb)[::-1]
         metric = metric_depth(depth, meta, dtype=np.float64)[::-1].astype(np.float32)
-        valid = (
-            np.isfinite(metric)
-            & (metric > meta["depth_near"] * (1 + 1e-4))
-            & (metric < meta["depth_far"] * (1 - 1e-5))
-        )
-        depth_m = np.where(valid, metric, np.nan).astype(np.float32)
         calibration = {
             **meta,
             "coordinates": self.coordinates.metadata(),
             "tool_rotation_to_native": self.tool_rotation.tolist(),
         }
-        return rgb_out, depth_m, calibration
+        return rgb_out, mask_clipped_depth(metric, meta), calibration
 
     def _step(self, action: np.ndarray) -> None:
         self._check_cancelled()

@@ -19,9 +19,8 @@ from __future__ import annotations
 import gc
 import os
 import sys
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import lru_cache
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
@@ -96,19 +95,6 @@ _IK_DAMPING_STRAIGHT = 0.05
 # Multiple render passes after suppressed stepping flush DLAA/TAA temporal history
 # cleanly on moving wrist cameras and eliminate first-frame speckle noise.
 _RENDER_FLUSH_FRAMES = 3
-
-
-def _resolve_render_quality(render_quality: str | None) -> str:
-    value = (
-        (render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast")
-        .strip()
-        .lower()
-    )
-    if value not in ("high", "fast"):
-        raise ValueError(
-            f"Invalid RoboLab render_quality={value!r}; expected 'high' or 'fast'"
-        )
-    return value
 
 
 def _numpy(value) -> np.ndarray:
@@ -206,11 +192,8 @@ def _table_top(env, slot_id: int = 0) -> np.ndarray:
 @contextmanager
 def _suppress_sim_render(env: Any, *, enabled: bool):
     """Skip per-substep RTX rendering during physics steps; flushed once on get_obs()."""
-    if not enabled:
-        yield
-        return
     sim = getattr(env, "sim", None)
-    if sim is None or not hasattr(sim, "render"):
+    if not enabled or not hasattr(sim, "render"):
         yield
         return
     orig_render = sim.render
@@ -683,7 +666,7 @@ def _apply_single_env_physx_cfg(cfg: Any) -> None:
                 setattr(physx, attr_name, int(target_cap))
 
 
-def _apply_fast_render_cfg(cfg: Any, *, native_recording: bool = False) -> None:
+def _apply_fast_render_cfg(cfg: Any) -> None:
     """Configure IsaacLab RenderCfg for fast RL mode while keeping NRD direct/GI denoising intact."""
     render_cfg = getattr(getattr(cfg, "sim", None), "render", None)
     if render_cfg is not None:
@@ -698,23 +681,19 @@ def _apply_fast_render_cfg(cfg: Any, *, native_recording: bool = False) -> None:
         if hasattr(render_cfg, "dlss_mode"):
             # IsaacLab RenderCfg.dlss_mode is int | None: 0=Performance, 1=Balanced, 2=Quality, 3=Auto.
             render_cfg.dlss_mode = 0
-    if not native_recording:
-        viewer = getattr(cfg, "viewer", None)
-        if viewer is not None and hasattr(viewer, "resolution"):
-            viewer.resolution = (64, 64)
+    viewer = getattr(cfg, "viewer", None)
+    if hasattr(viewer, "resolution"):
+        viewer.resolution = (64, 64)
 
 
 class RoboLabEpisodeRuntime:
     """Own the Kit application and at most one reusable DROID scene."""
 
-    def __init__(
-        self,
-        *,
-        scratch_dir: Path | None = None,
-        render_quality: str | None = None,
-    ) -> None:
+    def __init__(self, *, render_quality: str = "fast") -> None:
         require_isaac_eula()
-        self._render_quality = _resolve_render_quality(render_quality)
+        self._render_quality = render_quality.strip().lower()
+        if self._render_quality not in ("fast", "high"):
+            raise ValueError("render_quality must be fast or high")
         self._default_render_size = (
             (640, 360) if self._render_quality == "fast" else (768, 432)
         )
@@ -733,9 +712,6 @@ class RoboLabEpisodeRuntime:
         import cv2  # noqa: F401  # Load OpenCV before Kit, as RoboLab does.
         from isaaclab.app import AppLauncher
 
-        self._scratch_dir = scratch_dir
-        if scratch_dir is not None:
-            scratch_dir.mkdir(exist_ok=True)
         self._app = AppLauncher(
             headless=True,
             enable_cameras=True,
@@ -749,7 +725,6 @@ class RoboLabEpisodeRuntime:
         self._step_dt: float = 0.0
         self._active_cameras: tuple[str, ...] = CAMERAS
         self._instruction: str = ""
-        self._defer_render: bool = True
         self._render_dirty: bool = True
         self._scratch: TemporaryDirectory[str] | None = None
         self._scene_failed = False
@@ -778,7 +753,7 @@ class RoboLabEpisodeRuntime:
         tensor = torch.as_tensor(
             action[None, :], dtype=torch.float32, device=env.device
         )
-        with _suppress_sim_render(env, enabled=self._defer_render):
+        with _suppress_sim_render(env, enabled=True):
             env.step(tensor)
         self._render_dirty = True
 
@@ -830,7 +805,7 @@ class RoboLabEpisodeRuntime:
                 rm.clear()
             except Exception:
                 pass
-        with _suppress_sim_render(env, enabled=self._defer_render and not initial):
+        with _suppress_sim_render(env, enabled=not initial):
             env.reset_eval_state()
             env.reset(seed=int(seed))
         _reset_subtask_tracker(env, [0])
@@ -846,9 +821,6 @@ class RoboLabEpisodeRuntime:
         task: str,
         seed: int,
         max_episode_steps: int,
-        save_dir: Path | None,
-        render_width: int | None = None,
-        render_height: int | None = None,
         shoulder_camera: str | None = None,
         randomize_shoulder_camera: bool = False,
     ) -> RoboLabEpisode:
@@ -878,10 +850,8 @@ class RoboLabEpisodeRuntime:
         )
         active_cameras = (active_shoulder, "wrist_cam")
 
-        width = int(render_width or self._default_render_size[0])
-        height = int(render_height or self._default_render_size[1])
-        native_recording = save_dir is not None
-        scene_key = (task, active_shoulder, width, height, native_recording)
+        width, height = self._default_render_size
+        scene_key = (task, active_shoulder)
 
         if self._scene is not None and self._scene_key == scene_key:
             step_dt = float(getattr(self, "_step_dt", 0.0) or 0.0)
@@ -898,13 +868,9 @@ class RoboLabEpisodeRuntime:
         self._release_scene()
 
         try:
-            if save_dir is None:
-                self._scratch = TemporaryDirectory(
-                    prefix="episode-", dir=self._scratch_dir
-                )
-                save_dir = Path(self._scratch.name)
-            save_dir.mkdir(parents=True, exist_ok=True)
-            set_output_dir(str(save_dir))
+            # RPent owns episode artifacts. Isaac only needs a temporary workspace.
+            self._scratch = TemporaryDirectory(prefix="episode-")
+            set_output_dir(self._scratch.name)
             auto_register_droid_abs_ik_envs(task=task)
             cfg = parse_env_cfg(
                 task,
@@ -915,7 +881,7 @@ class RoboLabEpisodeRuntime:
             )
             _apply_single_env_physx_cfg(cfg)
             if self._render_quality == "fast":
-                _apply_fast_render_cfg(cfg, native_recording=native_recording)
+                _apply_fast_render_cfg(cfg)
             step_dt = float(getattr(cfg.sim, "dt", 0.0)) * int(
                 getattr(cfg.decimation, "value", getattr(cfg, "decimation", 0))
             )
@@ -927,40 +893,37 @@ class RoboLabEpisodeRuntime:
                     native_episode_length_s,
                     float(max_episode_steps) * step_dt,
                 )
-            if not native_recording:
-                if getattr(cfg, "subtasks", None) is not None:
-                    import robolab.constants
-                    from isaaclab.managers import (
-                        DatasetExportMode,
-                        RecorderManagerBaseCfg,
+            if getattr(cfg, "subtasks", None) is not None:
+                import robolab.constants
+                from isaaclab.managers import (
+                    DatasetExportMode,
+                    RecorderManagerBaseCfg,
+                )
+                from isaaclab.utils import configclass
+                from robolab.core.events.subtask_recorder import (
+                    SubtaskCompletionRecorderCfg,
+                )
+
+                robolab.constants.ENABLE_SUBTASK_PROGRESS_CHECKING = True
+
+                @configclass
+                class _InMemorySubtaskRecorderCfg(RecorderManagerBaseCfg):
+                    record_subtask_completion: SubtaskCompletionRecorderCfg = (
+                        SubtaskCompletionRecorderCfg()
                     )
-                    from isaaclab.utils import configclass
-                    from robolab.core.events.subtask_recorder import (
-                        SubtaskCompletionRecorderCfg,
+                    dataset_export_dir_path: str = self._scratch.name
+                    dataset_filename: str = "subtask_only.hdf5"
+                    dataset_export_mode: DatasetExportMode = (
+                        DatasetExportMode.EXPORT_NONE
                     )
 
-                    robolab.constants.ENABLE_SUBTASK_PROGRESS_CHECKING = True
-
-                    @configclass
-                    class _InMemorySubtaskRecorderCfg(RecorderManagerBaseCfg):
-                        record_subtask_completion: SubtaskCompletionRecorderCfg = (
-                            SubtaskCompletionRecorderCfg()
-                        )
-                        dataset_export_dir_path: str = str(save_dir)
-                        dataset_filename: str = "subtask_only.hdf5"
-                        dataset_export_mode: DatasetExportMode = (
-                            DatasetExportMode.EXPORT_NONE
-                        )
-
-                    cfg.recorders = _InMemorySubtaskRecorderCfg()
-                else:
-                    cfg.recorders = None
-                if hasattr(cfg, "observations") and hasattr(
-                    cfg.observations, "image_obs"
-                ):
-                    cfg.observations.image_obs = None
-                if hasattr(cfg.scene, "lazy_sensor_update"):
-                    cfg.scene.lazy_sensor_update = True
+                cfg.recorders = _InMemorySubtaskRecorderCfg()
+            else:
+                cfg.recorders = None
+            if hasattr(cfg, "observations") and hasattr(cfg.observations, "image_obs"):
+                cfg.observations.image_obs = None
+            if hasattr(cfg.scene, "lazy_sensor_update"):
+                cfg.scene.lazy_sensor_update = True
             if hasattr(cfg.scene, "egocentric_mirrored_camera"):
                 cfg.scene.egocentric_mirrored_camera = None
             if hasattr(cfg, "observations") and hasattr(
@@ -976,17 +939,6 @@ class RoboLabEpisodeRuntime:
                 )
                 if hasattr(cfg.scene, "over_shoulder_left_camera"):
                     cfg.scene.over_shoulder_left_camera = None
-                image_obs = getattr(
-                    getattr(cfg, "observations", None), "image_obs", None
-                )
-                if image_obs is not None:
-                    for attr_name in list(vars(image_obs)):
-                        term = getattr(image_obs, attr_name, None)
-                        params = getattr(term, "params", None)
-                        if isinstance(params, dict):
-                            sc = params.get("sensor_cfg")
-                            if getattr(sc, "name", None) == "over_shoulder_left_camera":
-                                sc.name = "over_shoulder_right_camera"
 
             for name in active_cameras:
                 camera = getattr(cfg.scene, name)
@@ -1015,7 +967,6 @@ class RoboLabEpisodeRuntime:
             self._instruction = _resolve_robolab_instruction(
                 cfg.instruction, tier="specific"
             )
-            self._defer_render = not native_recording
             self._reset_scene(int(seed), initial=True)
             self.flush_render_if_dirty()
 
@@ -1054,16 +1005,11 @@ class RoboLabEpisodeRuntime:
                 from robolab.core.environments.runtime import end_episode
                 from robolab.core.world.world_state import clear_world_cache
 
-                try:
+                with ExitStack() as cleanup:
+                    cleanup.callback(clear_world_cache)
+                    cleanup.callback(env.close)
+                    cleanup.callback(end_episode, env)
                     _destroy_scene_cameras(env)
-                finally:
-                    try:
-                        end_episode(env)
-                    finally:
-                        try:
-                            env.close()
-                        finally:
-                            clear_world_cache()
                 try:
                     import omni.usd
 

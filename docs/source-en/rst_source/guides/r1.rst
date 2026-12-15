@@ -14,7 +14,7 @@ Prepare the ``robot-libero`` environment and assets, then follow
 ``LIBERO_TYPE=pro``, including for suites shared with standard LIBERO.
 
 Use a model that accepts images and returns tool calls through an
-OpenAI-compatible API. In another terminal with the same RPent environment,
+OpenAI-compatible Chat Completions API. In another terminal with the same RPent environment,
 replace the API base URL and served model name below. If the model requires
 a key, set ``OPENAI_API_KEY`` in that terminal.
 

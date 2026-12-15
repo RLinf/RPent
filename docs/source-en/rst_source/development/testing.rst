@@ -38,7 +38,7 @@ state, action receipts and native task verdict on the target simulator.
 
 .. code-block:: bash
 
-   python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1
+   .venv-unit-cpu/bin/python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1
 
 Run GPU Suites Locally
 ~~~~~~~~~~~~~~~~~~~~~~

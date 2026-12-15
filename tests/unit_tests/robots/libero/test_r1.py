@@ -24,6 +24,7 @@ from components.sim.libero import env_server
 from components.sim.libero.calibration import ControlObservation
 from robots.libero.r1 import LiberoEpisodePrimitives, open_episode
 from rpent.r1.scene import SceneCache
+from rpent.robots.base import get_robot_spec
 
 
 def test_calibration_rides_the_same_step_without_exposing_pixels(monkeypatch):
@@ -155,7 +156,9 @@ def test_episode_uses_existing_facade_and_releases_after_exception(monkeypatch):
     monkeypatch.setenv("LIBERO_TYPE", "standard")
     with (
         pytest.raises(RuntimeError, match="stop here"),
-        open_episode({"task": 2, "seed": 1}, max_episode_steps=50) as kit,
+        get_robot_spec("libero").open_episode(
+            {"task": 2, "seed": 1}, max_episode_steps=50
+        ) as kit,
     ):
         factory.assert_called_once_with(
             2, 1, "libero_spatial", 50, control_state=True, fast_render_size=512

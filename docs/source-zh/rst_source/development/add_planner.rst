@@ -88,6 +88,8 @@
            timeout_s=120,
        )
 
+在会话仍然打开时调用 ``await run_episode(opening, images, execute_batch, base_url, client)``。上面的函数只定义了接入方式，初始观测和工具执行回调由应用提供。
+
 只有彼此独立的 ``segment`` 和 ``back_project`` 可以在同一轮批量调用。模型输出被截断、被过滤或任一工具调用无效时，回合立即结束，整批工具都不会执行。
 
 环境结束回合时，回调返回 ``done=True``，并用布尔值 ``success`` 和 ``truncated`` 分别表示任务是否成功、是否达到环境步数上限。用 ``result.finish_result`` 读取环境结果，用 ``result.stop_reason`` 查看停止原因。若初始信息启用了 ``finalize_on_exit``，达到轮数或环境步数上限时任务仍未成功且没有评测结论，会话调用方需在关闭前调用一次 ``EpisodeClient.finalize_episode``。发生协议错误时跳过评测。

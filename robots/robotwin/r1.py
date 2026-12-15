@@ -28,6 +28,7 @@ from scipy.spatial.transform import Rotation
 from components.sim.robotwin.contracts import (
     ROBOTWIN_CAMERA_NAMES,
     ROBOTWIN_TASK_CONFIGS,
+    at_step_limit,
     env_runtime_contract,
 )
 from components.tools.r1 import geometry
@@ -140,19 +141,12 @@ class ArmClient(RoboTwinEnvClient):
     def step_dense_arm(
         self, arm: Literal["left", "right"], position: np.ndarray, velocity: np.ndarray
     ) -> int:
-        history_complete = self._history_complete
-        self._history_complete = False
+        history_complete = self._begin_motion()
         info = self._env.step_dense_arm(arm, position, velocity, env_id=0)
         status = self._require_episode_status(info)
-        self._history_complete = history_complete
-        self._record_qpos_history(info)
+        self._record_qpos_history(info, history_complete)
         self.terminated = bool(status["eval_success"])
-        limit = status["step_lim"]
-        self.truncated = (
-            not self.terminated
-            and limit is not None
-            and status["take_action_cnt"] >= limit
-        )
+        self.truncated = not self.terminated and at_step_limit(status)
         self.last_info = info
         return int(info["executed_actions"])
 
@@ -178,25 +172,9 @@ class RoboTwinPrimitives(RecordedPerception):
     merge_action_result_fields = True
     defer_unrecorded_capture = True
 
-    def __init__(
-        self,
-        *,
-        env: Any,
-        sam3_client: Any = None,
-        state: Any = None,
-        check_cancelled,
-        max_episode_steps: int = 10000,
-        record_artifacts: bool = False,
-    ) -> None:
-        self._init_perception(
-            env=env,
-            sam3_client=sam3_client,
-            state=state,
-            check_cancelled=check_cancelled,
-            max_episode_steps=max_episode_steps,
-            record_artifacts=record_artifacts,
-        )
-        self.frame = RobotwinFrame.from_calibration(env.coordinate_calibration())
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.frame = RobotwinFrame.from_calibration(self.env.coordinate_calibration())
         self.coordinates = self.frame.coordinates
         self._save_artifact("coordinates.json", self.frame.metadata(), None)
 

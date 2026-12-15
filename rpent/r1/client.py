@@ -129,12 +129,8 @@ def _decode_response(
             encoded = item.pop("images_b64", None) or []
             if not isinstance(encoded, list):
                 raise ValueError("expected a list of images")
-            results.append(
-                (
-                    item,
-                    [base64.b64decode(b, validate=True) for b in encoded],
-                )
-            )
+            images = [base64.b64decode(b, validate=True) for b in encoded]
+            results.append((item, images))
         return results
     except (AttributeError, TypeError, ValueError) as exc:
         raise EpisodeError(
@@ -197,6 +193,11 @@ class EpisodeClient:
             raise EpisodeError(
                 "Opening response has no session ID", kind="env_setup", retryable=False
             )
+        # Older simulators accept the limit without echoing it in the opening.
+        if "max_parallel_read_calls" in options:
+            meta.setdefault(
+                "max_parallel_read_calls", options["max_parallel_read_calls"]
+            )
         return meta, images
 
     @asynccontextmanager
@@ -237,9 +238,7 @@ class EpisodeClient:
         if not calls:
             return []
         if len(calls) == 1:
-            name, arguments = calls[0]
-            single = await self.execute(endpoint, session_id, name, arguments)
-            return [single]
+            return [await self.execute(endpoint, session_id, *calls[0])]
         url = f"{endpoint.rstrip('/')}/sessions/{session_id}/execute_batch"
         payload = {
             "calls": [
@@ -268,16 +267,14 @@ class EpisodeClient:
             terminal = json.loads(receipt["text"])
             verdict = terminal["verdict"]
             steps = terminal["env_steps"]
-            truncated = receipt["truncated"]
             if (
                 verdict not in {"success", "failure", "inconclusive"}
-                or receipt.get("success") is not (verdict == "success")
+                or receipt["success"] is not (verdict == "success")
                 or type(steps) is not int
                 or steps < 0
-                or not isinstance(truncated, bool)
             ):
                 raise ValueError("Expected a valid native terminal verdict")
-            return verdict, steps, truncated
+            return verdict, steps, receipt["truncated"]
         except (EpisodeError, ValueError, TypeError, KeyError) as exc:
             raise EpisodeError(
                 f"Final verification failed: {exc}", kind="verify", retryable=False

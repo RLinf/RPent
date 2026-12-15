@@ -10,7 +10,7 @@
 
 准备好 ``robot-libero`` 环境和仿真资源后，按 :ref:`libero-r1-serve` 在端口 8100 启动服务。评测 LIBERO-PRO 时，请用 ``LIBERO_TYPE=pro`` 单独启动服务。即使任务套件与标准版同名，也要指定版本。
 
-模型需要支持图像输入和工具调用，并提供兼容 OpenAI 的接口。在另一个终端激活相同的 RPent 环境，把下方的接口地址和模型名换成实际值。如果模型服务需要密钥，在该终端设置 ``OPENAI_API_KEY``。
+模型需要支持图像输入和工具调用，并提供兼容 OpenAI Chat Completions 的接口。在另一个终端激活相同的 RPent 环境，把下方的接口地址和模型名换成实际值。如果模型服务需要密钥，在该终端设置 ``OPENAI_API_KEY``。
 
 .. code-block:: bash
 

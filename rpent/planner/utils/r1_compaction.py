@@ -47,6 +47,7 @@ from rpent.r1.messages import (
     IMAGE_OMITTED,
     LogicalMessage,
     assistant_message,
+    function_call,
     tool_return_message,
 )
 
@@ -64,16 +65,11 @@ def rejected_context(node: AgentNode, error: Exception) -> TypeGuard[ModelReques
 def response_tool_calls(message: ModelResponse) -> list[dict[str, Any]]:
     """Keep the original argument string for both validation and token accounting."""
     return [
-        {
-            "id": call.tool_call_id,
-            "type": "function",
-            "function": {
-                "name": call.tool_name,
-                "arguments": call.args
-                if isinstance(call.args, str)
-                else call.args_as_json_str(),
-            },
-        }
+        function_call(
+            call.tool_call_id,
+            call.tool_name,
+            call.args if isinstance(call.args, str) else call.args_as_json_str(),
+        )
         for call in message.tool_calls
     ]
 

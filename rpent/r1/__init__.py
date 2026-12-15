@@ -16,6 +16,9 @@
 
 import argparse
 import json
+from collections.abc import Callable
+from functools import partial
+from importlib import import_module
 
 
 def task_json(value: str) -> dict:
@@ -29,3 +32,12 @@ def task_json(value: str) -> dict:
     if not isinstance(result, dict) or not result:
         raise argparse.ArgumentTypeError("Expected a nonempty JSON object")
     return result
+
+
+def _open_episode(package: str, *args, **kwargs):
+    return import_module(".r1", package).open_episode(*args, **kwargs)
+
+
+def episode_provider(package: str) -> Callable:
+    """Defer an opted-in robot's R1 imports until an episode actually opens."""
+    return partial(_open_episode, package)

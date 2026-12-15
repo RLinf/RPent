@@ -36,6 +36,14 @@ _AXIS_RATIO = 2.0
 NATIVE_SIZE = 1024
 
 
+def mask_clipped_depth(depth: np.ndarray, meta: dict) -> np.ndarray:
+    """Discard samples at either MuJoCo clipping plane before back-projection."""
+    depth = np.asarray(depth)
+    near = meta["depth_near"] * (1 + 1e-4)
+    far = meta["depth_far"] * (1 - 1e-5)
+    return np.where((depth > near) & (depth < far), depth, np.nan)
+
+
 def grasp_axes(closing: np.ndarray, approach: np.ndarray) -> np.ndarray:
     """Build canonical tool axes from measured jaw and wrist-to-finger directions."""
     x, z = (np.asarray(value, dtype=np.float64).copy() for value in (closing, approach))

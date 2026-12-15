@@ -25,7 +25,11 @@ import numpy as np
 import torch
 from rlinf.envs.sim.robotwin.robotwin_env import RoboTwinEnv
 
-from components.sim.robotwin.contracts import RoboTwinActionType
+from components.sim.robotwin.contracts import (
+    RoboTwinActionType,
+    at_step_limit,
+    validate_actions,
+)
 from rpent.components.env.action_spec import box_action_spec
 
 __all__ = ["RoboTwinAgentEnv"]
@@ -47,29 +51,6 @@ def _camera_meta(camera: Any) -> dict[str, Any]:
         "width": int(camera.get_width()),
         "height": int(camera.get_height()),
     }
-
-
-def _validate_actions(actions: Any, *, action_type: RoboTwinActionType) -> np.ndarray:
-    if action_type not in ("qpos", "ee"):
-        raise ValueError("action_type must be 'qpos' or 'ee'")
-    array = np.asarray(actions, dtype=np.float64)
-    if array.ndim == 1:
-        array = array[None, :]
-    expected_dim = 14 if action_type == "qpos" else 16
-    if array.ndim != 2 or array.shape[0] < 1 or array.shape[1] != expected_dim:
-        raise ValueError(
-            f"{action_type} actions must have shape [N,{expected_dim}], N >= 1"
-        )
-    if not np.isfinite(array).all():
-        raise ValueError(f"{action_type} actions must contain only finite values")
-    return array
-
-
-def _execution_should_stop(status: dict[str, Any]) -> bool:
-    step_limit = status["step_lim"]
-    return status["eval_success"] or (
-        step_limit is not None and status["take_action_cnt"] >= step_limit
-    )
 
 
 @contextmanager
@@ -236,6 +217,26 @@ class RoboTwinAgentEnv(RoboTwinEnv):
             }
         )
 
+    def _step_info(self, sub_env: Any) -> dict[str, Any]:
+        return {
+            "episode_status": self._episode_status(sub_env),
+            "qpos_target14": self._qpos_target14(sub_env),
+        }
+
+    def _motion_info(
+        self, sub_env: Any, env_id: int, per_step: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Snapshot acknowledged motion under the task lock, including empty chunks."""
+        status = self._episode_status(sub_env)
+        if self.record_metrics:
+            self._elapsed_steps[env_id] = status["take_action_cnt"]
+        return {
+            "executed_actions": len(per_step),
+            "episode_status": status,
+            "robot_state": self._robot_state(sub_env),
+            "per_step": per_step,
+        }
+
     def chunk_step(
         self,
         actions: Any,
@@ -246,14 +247,10 @@ class RoboTwinAgentEnv(RoboTwinEnv):
         render_obs: bool = True,
     ) -> tuple[list[Any], np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]]]:
         """Execute a chunk of native actions, returning a gym-style 5-tuple batched as ``[1, executed]``."""
-        array = _validate_actions(actions, action_type=action_type)
+        array = validate_actions(actions, action_type=action_type)
         sub_env = self._sub_env(env_id)
-        rewards: list[float] = []
-        terminations: list[bool] = []
-        truncations: list[bool] = []
         per_step: list[dict[str, Any]] = []
         frames: list[dict[str, Any]] = []
-        executed = 0
         with (
             sub_env.lock,
             _defer_task_render(
@@ -266,59 +263,37 @@ class RoboTwinAgentEnv(RoboTwinEnv):
                 )
             for action in array:
                 status = self._episode_status(sub_env)
-                if _execution_should_stop(status):
+                if status["eval_success"] or at_step_limit(status):
                     break
                 before = status["take_action_cnt"]
                 sub_env.task.take_action(action, action_type=action_type)
                 after = int(getattr(sub_env.task, "take_action_cnt", 0))
                 if after <= before:
                     break
-                executed += 1
-                step_status = self._episode_status(sub_env)
-                step_lim = step_status["step_lim"]
-                budget = (
-                    step_lim is not None and step_status["take_action_cnt"] >= step_lim
-                )
-                rewards.append(float(step_status["eval_success"]))
-                terminations.append(bool(step_status["eval_success"]))
-                truncations.append(bool(budget))
-                per_step.append(
-                    {
-                        "episode_status": step_status,
-                        "qpos_target14": self._qpos_target14(sub_env),
-                    }
-                )
+                per_step.append(self._step_info(sub_env))
                 if return_all_frames:
                     frames.append(
                         self._snapshot_observation(sub_env, sub_env.task.get_obs())
                     )
-            episode_status = self._episode_status(sub_env)
-            robot_state = self._robot_state(sub_env)
-            if self.record_metrics:
-                self._elapsed_steps[env_id] = int(episode_status["take_action_cnt"])
+            info = self._motion_info(sub_env, env_id, per_step)
         # venv.get_obs() re-acquires sub_env.lock; read it outside the lock.
         observation = (
             self._extract_obs_image(self.venv.get_obs())
             if return_all_frames or render_obs
             else {}
         )
+        info.update(action_type=action_type, requested_actions=len(array))
         if return_all_frames:
             observation = {"frames": frames, "final": observation}
-        info = {
-            "action_type": action_type,
-            "requested_actions": int(len(array)),
-            "executed_actions": executed,
-            "robot_state": robot_state,
-            "episode_status": episode_status,
-            "per_step": per_step,
-        }
-        if return_all_frames:
             info["before_observation"] = before_observation
+        statuses = [step["episode_status"] for step in per_step]
+        terminated = np.array([[s["eval_success"] for s in statuses]], dtype=bool)
+        truncated = np.array([[at_step_limit(s) for s in statuses]], dtype=bool)
         return (
             [observation],
-            np.asarray(rewards, dtype=np.float32).reshape(1, -1),
-            np.asarray(terminations, dtype=bool).reshape(1, -1),
-            np.asarray(truncations, dtype=bool).reshape(1, -1),
+            terminated.astype(np.float32),
+            terminated,
+            truncated,
             [info],
         )
 
@@ -345,38 +320,27 @@ class RoboTwinAgentEnv(RoboTwinEnv):
                 "Expected left/right with 1 to 64 finite [N,6] positions and velocities"
             )
         sub_env = self._sub_env(env_id)
-        path = {"position": pos[:1], "velocity": vel[:1]}
         controls = dict.fromkeys(
             ("left_arm", "right_arm", "left_gripper", "right_gripper")
         )
-        controls[f"{arm}_arm"] = path
         per_step = []
         with sub_env.lock:
             task = sub_env.task
+            status = self._episode_status(sub_env)
             for index in range(len(pos)):
-                if _execution_should_stop(self._episode_status(sub_env)):
+                if status["eval_success"] or at_step_limit(status):
                     break
-                path["position"] = pos[index : index + 1]
-                path["velocity"] = vel[index : index + 1]
+                controls[f"{arm}_arm"] = {
+                    "position": pos[index : index + 1],
+                    "velocity": vel[index : index + 1],
+                }
                 task.take_dense_action(controls, save_freq=None)
                 task.take_action_cnt += 1
                 if task.check_success():
                     task.eval_success = True
-                per_step.append(
-                    {
-                        "episode_status": self._episode_status(sub_env),
-                        "qpos_target14": self._qpos_target14(sub_env),
-                    }
-                )
-            status = self._episode_status(sub_env)
-            if self.record_metrics:
-                self._elapsed_steps[env_id] = status["take_action_cnt"]
-            return {
-                "executed_actions": len(per_step),
-                "episode_status": status,
-                "robot_state": self._robot_state(sub_env),
-                "per_step": per_step,
-            }
+                per_step.append(self._step_info(sub_env))
+                status = per_step[-1]["episode_status"]
+            return self._motion_info(sub_env, env_id, per_step)
 
     def step(
         self,
@@ -389,7 +353,7 @@ class RoboTwinAgentEnv(RoboTwinEnv):
         """Execute a single native action; the N=1 case of ``chunk_step``."""
         if auto_reset:
             raise NotImplementedError("RoboTwinAgentEnv does not support auto-reset")
-        array = _validate_actions(action, action_type=action_type)
+        array = validate_actions(action, action_type=action_type)
         if array.shape[0] != 1:
             raise ValueError("RoboTwinAgentEnv.step expects a single action")
         observation_list, rewards, terminated, truncated, info_list = self.chunk_step(

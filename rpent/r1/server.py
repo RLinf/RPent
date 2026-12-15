@@ -29,7 +29,10 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 from rpent.r1.scene import SceneCache
-from rpent.r1.validation import READONLY_MEASUREMENT_TOOLS
+from rpent.r1.validation import (
+    DEFAULT_MAX_PARALLEL_READ_CALLS,
+    READONLY_MEASUREMENT_TOOLS,
+)
 from rpent.r1.wire import (
     BINARY_EXECUTE_MEDIA_TYPE,
     pack_execute_batch_response,
@@ -47,7 +50,7 @@ class OpenRequest(BaseModel):
     image_size: int | None = Field(default=None, gt=0, le=4096)
     native_image_size: bool = False
     max_actions_per_call: PositiveInt | None = None
-    max_parallel_read_calls: PositiveInt = 8
+    max_parallel_read_calls: PositiveInt = DEFAULT_MAX_PARALLEL_READ_CALLS
     reasoning: bool = True
     include_jaw_mm: bool = False
     # Older clients send these two disabled fields even for in-memory runs.
@@ -174,6 +177,7 @@ class EpisodeService(RpcFacade):
                 "system_prompt": system,
                 "user_message": user,
                 "tools": kit.tool_schemas(),
+                "max_parallel_read_calls": self._read_limit,
                 "initial_observation": initial.to_text(),
                 "image_cameras": [
                     item["camera"] for item in initial.data.get("images", [])
@@ -248,23 +252,25 @@ class EpisodeService(RpcFacade):
         else:
             results = [kit.execute_tool(req.name, req.arguments)]
         self._touch_session(sid)
+        if kit.infrastructure_error or any(r.execution_uncertain for r in results):
+            self.drop_session(sid)
+            raise HTTPException(
+                503,
+                detail={
+                    "kind": "execution_uncertain",
+                    "retryable": False,
+                    "message": "Native action outcome unknown. Discard this episode.",
+                },
+            )
+        # All receipts in a read-only batch describe the same native snapshot.
+        status = self._status()
         receipts = []
         for result in results:
-            if result.execution_uncertain or kit.infrastructure_error:
-                self.drop_session(sid)
-                raise HTTPException(
-                    503,
-                    detail={
-                        "kind": "execution_uncertain",
-                        "retryable": False,
-                        "message": "Native action outcome unknown. Discard this episode.",
-                    },
-                )
             # Server tracebacks are for local logs, never for the model.
             result.data.pop("traceback", None)
             meta = {
                 "text": result.to_text(),
-                **self._status(),
+                **status,
                 "infrastructure_error": None,
                 "sam3_service_errors": list(kit.sam3_service_errors),
             }
@@ -321,45 +327,43 @@ def create_app(
     async def health() -> dict[str, Any]:
         return {**service.health(), "busy": busy.locked()}
 
-    @app.post("/sessions/open")
-    async def start(req: OpenRequest, request: Request):
-        if busy.locked():
-            raise HTTPException(429, "Simulator is occupied")
-        async with busy:
-            binary = BINARY_EXECUTE_MEDIA_TYPE in request.headers.get("accept", "")
-            sid = secrets.token_hex(16)
-            try:
-                response = await run(service.open, req, binary, sid)
-                if await request.is_disconnected():
-                    await run(service.drop_session, sid)
-                    raise HTTPException(499, "Opening client disconnected")
-                return response
-            except asyncio.CancelledError:
-                # Executor work cannot be cancelled mid-reset. Queue cleanup on
-                # the same owner, and only for this particular reservation.
-                await run(service.drop_session, sid)
-                raise
-
     async def invoke(
-        session_id: str, req: ExecuteRequest | BatchRequest, request: Request
-    ):
+        session_id: str,
+        req: OpenRequest | ExecuteRequest | BatchRequest,
+        request: Request,
+    ) -> Any:
+        opening = isinstance(req, OpenRequest)
         if busy.locked():
+            if opening:
+                raise HTTPException(429, "Simulator is occupied")
             raise HTTPException(409, "Another operation is in progress")
         async with busy:
             binary = BINARY_EXECUTE_MEDIA_TYPE in request.headers.get("accept", "")
             try:
-                result = await run(service.execute, session_id, req, binary)
+                if opening:
+                    result = await run(service.open, req, binary, session_id)
+                else:
+                    result = await run(service.execute, session_id, req, binary)
                 if await request.is_disconnected():
                     await run(service.drop_session, session_id)
-                    raise HTTPException(499, "Client disconnected")
+                    raise HTTPException(
+                        499,
+                        "Opening client disconnected"
+                        if opening
+                        else "Client disconnected",
+                    )
                 return result
             except HTTPException:
                 raise
             except (asyncio.CancelledError, Exception):
-                # No receipt was delivered, so do not accept another action on
-                # a possibly advanced episode.
+                # Native work may still be running. Queue cleanup on its owner
+                # before another request can act on an undelivered result.
                 await run(service.drop_session, session_id)
                 raise
+
+    @app.post("/sessions/open")
+    async def start(req: OpenRequest, request: Request):
+        return await invoke(secrets.token_hex(16), req, request)
 
     @app.post("/sessions/{session_id}/execute")
     async def execute(session_id: str, req: ExecuteRequest, request: Request):

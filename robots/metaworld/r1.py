@@ -89,7 +89,7 @@ class MetaWorldPrimitives(RecordedPerception):
             if max_episode_steps is not None
             else int(getattr(env, "max_episode_steps", 10000))
         )
-        self._init_perception(max_episode_steps=resolved, **kwargs)
+        super().__init__(max_episode_steps=resolved, **kwargs)
         control = self.env.calibration()
         self.coordinates = Coordinates.from_control(control)
         self.tool_rotation = grasp_axes(

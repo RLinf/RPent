@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
@@ -56,14 +56,7 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
     private_state_fields = ("finger_gap_m",)
 
     def __init__(
-        self,
-        *,
-        env: Any,
-        sam3_client: Any = None,
-        state: Any = None,
-        check_cancelled: Callable[[], None],
-        max_episode_steps: int = 10000,
-        record_artifacts: bool = False,
+        self, *, env: Any, max_episode_steps: int = 10000, **kwargs: Any
     ) -> None:
         self._config = _ControlConfig()
         metadata = env.get_env_meta()
@@ -77,14 +70,11 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
             max_episode_steps,
             metadata.get("max_episode_steps"),
         )
-        self._init_perception(
+        super().__init__(
             env=env,
-            sam3_client=sam3_client,
-            state=state,
-            check_cancelled=check_cancelled,
             max_episode_steps=min(limit for limit in limits if limit is not None),
-            record_artifacts=record_artifacts,
             segment_min_score=self._config.segment_min_score,
+            **kwargs,
         )
         calibration = self.env.coordinate_calibration()
         self.coordinates = Coordinates.from_control(calibration)
@@ -417,7 +407,6 @@ def open_episode(
             task=name,
             seed=seed,
             max_episode_steps=max_episode_steps,
-            save_dir=None,
             shoulder_camera=task.get("shoulder_camera"),
             randomize_shoulder_camera=task.get("randomize_shoulder_camera", False),
         )

@@ -16,7 +16,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
+
+import numpy as np
 
 from components.sim.robotwin.observation import ROBOTWIN_CAMERAS
 
@@ -37,6 +39,29 @@ RoboTwinActionType = Literal["qpos", "ee"]
 #: End-effector pose layout the environment steps, sized for two 7-wide poses,
 #: two grippers and two finger positions. LingBot's own spec reuses the name.
 ROBOTWIN_EEF_LAYOUT = "eef16"
+
+
+def validate_actions(actions: Any, *, action_type: RoboTwinActionType) -> np.ndarray:
+    """Normalize one or more native targets into a finite [N, D] matrix."""
+    if action_type not in ("qpos", "ee"):
+        raise ValueError("action_type must be 'qpos' or 'ee'")
+    array = np.asarray(actions, dtype=np.float64)
+    if array.ndim == 1:
+        array = array[None, :]
+    expected_dim = 14 if action_type == "qpos" else 16
+    if array.ndim != 2 or array.shape[0] < 1 or array.shape[1] != expected_dim:
+        raise ValueError(
+            f"{action_type} actions must have shape [N,{expected_dim}], N >= 1"
+        )
+    if not np.isfinite(array).all():
+        raise ValueError(f"{action_type} actions must contain only finite values")
+    return array
+
+
+def at_step_limit(status: dict[str, Any]) -> bool:
+    """Report whether the task has used its native action budget."""
+    limit = status["step_lim"]
+    return limit is not None and status["take_action_cnt"] >= limit
 
 
 def env_runtime_contract(

@@ -162,6 +162,7 @@ class ControlObservation:
     def _control_state(self) -> dict:
         """Read MuJoCo's site frame and the active OSC controller configuration."""
         native = self.env.env
+        model, data = native.sim.model, native.sim.data
         robot = native.robots[0]
         arm = robot.arms[0]
         controller = robot.part_controllers[arm]
@@ -170,8 +171,8 @@ class ControlObservation:
                 "Grasp control requires the native delta OSC_POSE controller"
             )
         site = robot.eef_site_id[arm]
-        body = native.sim.model.body_name2id(robot.robot_model.eef_name[arm])
-        site_rotation = native.sim.data.site_xmat[site].reshape(3, 3).copy()
+        body = model.body_name2id(robot.robot_model.eef_name[arm])
+        site_rotation = data.site_xmat[site].reshape(3, 3).copy()
         origin = (
             np.eye(3)
             if controller.input_ref_frame == "world"
@@ -179,22 +180,15 @@ class ControlObservation:
         )
         if origin.shape != (3, 3):
             raise ValueError("native OSC origin rotation is unavailable")
-        jaw_axes = []
-        for name in robot.gripper[arm].joints:
-            joint = native.sim.model.joint_name2id(name)
-            joint_body = native.sim.model.jnt_bodyid[joint]
-            axis_world = (
-                native.sim.data.body_xmat[joint_body].reshape(3, 3)
-                @ native.sim.model.jnt_axis[joint]
-            )
-            jaw_axes.append(site_rotation.T @ axis_world)
+        # MuJoCo already rotates each slide axis into the world frame.
+        joints = [model.joint_name2id(name) for name in robot.gripper[arm].joints]
         return {
             "coordinate_calibration": self._calibration(native, robot),
-            "jaw_slide_axes_site": np.asarray(jaw_axes),
-            "xyz": native.sim.data.site_xpos[site].copy(),
+            "jaw_slide_axes_site": data.xaxis[joints] @ site_rotation,
+            "xyz": data.site_xpos[site].copy(),
             "rotation": site_rotation,
             "wrist_to_site_in_site": site_rotation.T
-            @ (native.sim.data.site_xpos[site] - native.sim.data.body_xpos[body]),
+            @ (data.site_xpos[site] - data.body_xpos[body]),
             "control_to_world_rotation": origin.copy(),
             "input_min": np.asarray(controller.input_min).copy(),
             "input_max": np.asarray(controller.input_max).copy(),
