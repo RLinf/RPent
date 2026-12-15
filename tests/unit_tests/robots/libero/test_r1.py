@@ -23,6 +23,7 @@ import pytest
 from components.sim.libero import env_server
 from components.sim.libero.calibration import ControlObservation
 from robots.libero.r1 import LiberoEpisodePrimitives, open_episode
+from rpent.r1.scene import SceneCache
 
 
 def test_calibration_rides_the_same_step_without_exposing_pixels(monkeypatch):
@@ -47,6 +48,60 @@ def test_calibration_rides_the_same_step_without_exposing_pixels(monkeypatch):
     assert (reward, done, info) == (1, True, {"step": 1})
     assert observation == {"control_state": {"xyz": [1, 2, 3], "finger_gap_m": 0.06}}
     native.step.assert_called_once_with(action)
+
+
+def test_rgbd_reads_surface_depth_without_blending_object_edges():
+    native = Mock()
+    rgb = np.ones((2, 3, 3), dtype=np.uint8)
+    depth = np.zeros((2, 3), dtype=np.float32)
+    native.sim.render.return_value = rgb
+    context = native.sim._render_context_offscreen
+    native.sim.model.camera_name2id.return_value = 7
+    context.read_pixels.return_value = (None, depth)
+    camera = ControlObservation(native)
+    params = {"width": 3, "height": 2, "camera_name": "agentview"}
+    assert camera.render(**params, depth=False) is rgb
+    context.render.assert_not_called()
+    image, measured = camera.render(**params, depth=True)
+    assert image is rgb and measured is depth
+    context.render.assert_called_once_with(3, 2, 7, segmentation=True)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_fast_textures_are_private_to_construction(monkeypatch, tmp_path, fail):
+    import sys
+    from io import BytesIO
+
+    from PIL import Image
+
+    from components.sim.libero.calibration import wrap_factory
+
+    compiler = Mock()
+    original = staticmethod(compiler)
+    model = type("Model", (), {"from_xml_string": original})
+    monkeypatch.setitem(sys.modules, "mujoco", SimpleNamespace(MjModel=model))
+    source = tmp_path / "table.png"
+    Image.new("RGB", (64, 32)).save(source)
+    xml = f'<texture file="{source}"/>'
+
+    def factory():
+        model.from_xml_string(xml)
+        if fail:
+            raise RuntimeError("scene error")
+
+    create = wrap_factory(factory, 32)
+    if fail:
+        with pytest.raises(RuntimeError, match="scene error"):
+            create()
+    else:
+        create()
+    assert vars(model)["from_xml_string"] is original
+    text, assets = compiler.call_args.args
+    [(name, content)] = assets.items()
+    assert name in text
+    with Image.open(BytesIO(content)) as resized, Image.open(source) as original:
+        assert resized.size == (32, 16) and original.size == (64, 32)
+    assert list(tmp_path.iterdir()) == [source]
 
 
 def test_fixture_seed_is_repeatable_and_local_to_reset():
@@ -187,3 +242,64 @@ def test_libero_and_r1_use_the_same_depth_and_camera_frame():
     np.testing.assert_allclose(
         back_project_pixels(depth, rows, cols, meta), world.reshape(-1, 3)
     )
+
+
+@pytest.mark.parametrize(
+    ("success", "limited"), [(True, True), (True, False), (False, True)]
+)
+def test_episode_reports_one_terminal_reason(monkeypatch, success, limited):
+    env = _environment()
+    env.step.return_value = (
+        env.reset.return_value[0],
+        np.array([success]),
+        np.array([success]),
+        np.array([limited]),
+        {},
+    )
+    monkeypatch.setattr(env_server, "make_env", lambda *a, **kw: env)
+    monkeypatch.setenv("LIBERO_TYPE", "standard")
+    with open_episode({"task": 2}, max_episode_steps=1 if limited else 2) as kit:
+        action = {"action": "set_gripper", "opening": 0.0}
+        data = kit.execute_tool("execute_actions", {"actions": [action, action]}).data
+        assert env.step.call_count == 1
+        assert data["final_state"]["truncated"] is (not success)
+        assert kit.completion_result() == {
+            "status": "completed",
+            "success": success,
+            "truncated": not success,
+        }
+
+
+@pytest.mark.parametrize(
+    "variant,suffix,workers", [("pro", None, 1), ("pro", "all", 3), ("plus", None, 3)]
+)
+def test_scene_reuse_depends_on_the_bddl_file(monkeypatch, variant, suffix, workers):
+    monkeypatch.setenv("LIBERO_TYPE", variant)
+    monkeypatch.delenv("LIBERO_SUFFIX", raising=False)
+    monkeypatch.delenv("LIBERO_PERTURBATION", raising=False)
+    if suffix:
+        monkeypatch.setenv("LIBERO_SUFFIX", suffix)
+    monkeypatch.delenv("LIBERO_ROBOT_BASE", raising=False)
+    created = []
+
+    def create(*args, **kwargs):
+        env = _environment()
+        created.append(env)
+        return env
+
+    monkeypatch.setattr(env_server, "make_env", create)
+    cache = SceneCache()
+    try:
+        for seed in (1, 1, 6, 1):
+            with open_episode({"task": 2, "seed": seed}, cache=cache):
+                pass
+        assert len(created) == workers
+        monkeypatch.setenv("LIBERO_ROBOT_BASE", "Panda")
+        with open_episode({"task": 2, "seed": 1}, cache=cache):
+            pass
+    finally:
+        cache.close()
+    assert len(created) == workers + 1
+    assert sum(env.reset.call_count for env in created) == 5
+    for env in created:
+        env.env.close.assert_called_once()

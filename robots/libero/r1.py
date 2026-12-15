@@ -105,7 +105,7 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
         del state
         return {
             "terminated": bool(self.env.terminated),
-            "truncated": bool(self.env.truncated),
+            "truncated": bool(self.env.truncated and not self.env.terminated),
         }
 
     def robot_state(self) -> dict[str, Any]:
@@ -214,7 +214,19 @@ def open_episode(
         raise ValueError("LIBERO variants require separate processes")
     meta = {"suite": suite, "task_id": task_id, "seed": seed}
     fast_size = FAST_IMAGE_SIZE if render_quality == "fast" else None
-    key = (variant, suite, task_id, seed, max_episode_steps, render_quality)
+    # With perturbation selection the seed can change the BDDL scene itself.
+    suffix = os.getenv("LIBERO_SUFFIX", os.getenv("LIBERO_PERTURBATION"))
+    scene_seed = seed if suffix or variant == "plus" else None
+    key = (
+        variant,
+        suite,
+        task_id,
+        suffix,
+        os.getenv("LIBERO_ROBOT_BASE"),
+        scene_seed,
+        max_episode_steps,
+        render_quality,
+    )
 
     def create() -> LiberoEnvFacade:
         env = make_env(
@@ -227,7 +239,11 @@ def open_episode(
         )
         return LiberoEnvFacade(env, meta=meta)
 
-    with cache.use(key, create) if cache is not None else closing(create()) as facade:
+    with (
+        cache.use(key, create, reset=lambda facade: facade.select_seed(seed))
+        if cache is not None
+        else closing(create())
+    ) as facade:
         client = LiberoEnvClient(LocalClient(facade), expected_meta=meta)
         with bind_episode(
             LiberoEpisodePrimitives,

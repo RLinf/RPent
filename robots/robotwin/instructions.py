@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Rich ``full_description`` instruction resolution with dynamic scene instantiation for RoboTwin 2.0."""
+"""Fill the packaged RoboTwin task descriptions from the current scene."""
 
 from __future__ import annotations
 
@@ -22,15 +22,15 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-_MAT_COLOR_TASKS = frozenset(
-    {"stamp_seal", "place_fan", "place_mouse_pad", "move_stapler_pad"}
-)
-_TARGET_OBJ_A_TASKS = frozenset(
-    {"place_object_basket", "place_object_stand", "put_object_cabinet"}
-)
-_TARGET_OBJ_B_TASKS = frozenset({"place_object_scale"})
-_TARGET_CONTAINER_B_TASKS = frozenset({"place_container_plate"})
-_A2B_TASKS = frozenset({"place_a2b_left", "place_a2b_right"})
+_MAT_COLOR_TASKS = {"stamp_seal", "place_fan", "place_mouse_pad", "move_stapler_pad"}
+# These templates refer to an unnamed target. Use the same slot as the task.
+_TARGETS = {
+    "place_object_basket": ("A", "object"),
+    "place_object_stand": ("A", "object"),
+    "put_object_cabinet": ("A", "object"),
+    "place_object_scale": ("B", "object"),
+    "place_container_plate": ("B", "container"),
+}
 
 
 def sanitize_full_description(raw: str) -> str:
@@ -53,60 +53,29 @@ def sanitize_full_description(raw: str) -> str:
     return text
 
 
-def _resolve_object_phrase(
-    value: str,
-    *,
-    seed: int = 0,
-    object_loader: Any = None,
-) -> str:
-    """Resolve an object asset path (e.g. ``047_mouse/base0``) to a natural phrase."""
-    val = str(value).strip()
-    if not val:
-        return val
-    if object_loader is not None:
-        data = object_loader(val)
+def _object_phrase(value: str, seed: int, loader: Any) -> str:
+    """Prefer a seeded seen description while preserving existing articles."""
+    if not value:
+        return value
+    if loader is not None:
+        data = loader(value)
     else:
-        data = None
+        from importlib.resources import files
+
         try:
-            from importlib.resources import files
-
             path = files("robotwin.description").joinpath(
-                "objects_description", f"{val}.json"
+                "objects_description", f"{value}.json"
             )
-            if path.is_file():
-                data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            data = None
-    if isinstance(data, dict):
-        descs = data.get("seen") or data.get("unseen") or []
-        if descs:
-            rng = random.Random(int(seed))
-            chosen = str(rng.choice(descs)).strip()
-            if chosen.lower().startswith(("the ", "a ", "an ")):
-                return chosen
-            return f"the {chosen}"
-    return val
-
-
-def _expand_placeholder_value(
-    key: str,
-    raw_value: Any,
-    *,
-    seed: int = 0,
-    object_loader: Any = None,
-) -> str:
-    val = str(raw_value).strip()
-    if len(key) == 1 and "a" <= key <= "z":
-        return f"the {val} arm"
-    return _resolve_object_phrase(val, seed=seed, object_loader=object_loader)
-
-
-def _lookup_info(task_info: Mapping[str, Any], key: str) -> Any:
-    if f"{{{key}}}" in task_info:
-        return task_info[f"{{{key}}}"]
-    if key in task_info:
-        return task_info[key]
-    return None
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (ImportError, OSError, ValueError):
+            return value
+    if not isinstance(data, dict):
+        return value
+    names = data.get("seen") or data.get("unseen")
+    if not names:
+        return value
+    name = str(random.Random(int(seed)).choice(names)).strip()
+    return name if name.lower().startswith(("the ", "a ", "an ")) else f"the {name}"
 
 
 def resolve_robotwin_full_description(
@@ -124,85 +93,52 @@ def resolve_robotwin_full_description(
         task_data = load_task_instructions(task_name)
         raw_full_description = task_data.get("full_description") or ""
     text = sanitize_full_description(raw_full_description)
-    if task_info and isinstance(task_info.get("info"), Mapping):
-        info = dict(task_info["info"])
-    else:
-        info = dict(task_info) if task_info else {}
+    info = task_info or {}
+    if isinstance(info.get("info"), Mapping):
+        info = info["info"]
 
-    # 1. Expand explicit {x} placeholders inside full_description (e.g., put_object_cabinet's {a}).
-    def _replace_match(match: re.Match[str]) -> str:
+    def value(key: str) -> str | None:
+        raw = info.get(f"{{{key}}}", info.get(key))
+        return str(raw).strip() if raw is not None else None
+
+    def substitute(match: re.Match[str]) -> str:
         key = match.group(1)
-        val = _lookup_info(info, key)
-        if val is None:
-            return "one arm" if (len(key) == 1 and "a" <= key <= "z") else key
-        return _expand_placeholder_value(
-            key, val, seed=seed, object_loader=object_loader
+        raw = value(key)
+        if len(key) == 1 and "a" <= key <= "z":
+            return "one arm" if raw is None else f"the {raw} arm"
+        return key if raw is None else _object_phrase(raw, seed, object_loader)
+
+    text = re.sub(r"\{([^}]+)\}", substitute, text)
+    suffix = ""
+    if task_name in ("place_a2b_left", "place_a2b_right"):
+        for offset, key in enumerate(("A", "B")):
+            raw = value(key)
+            if raw is not None:
+                phrase = _object_phrase(raw, seed + offset, object_loader)
+                text = re.sub(rf"\bobject {key}\b", lambda _: phrase, text)
+    elif task_name in _MAT_COLOR_TASKS:
+        color = value("B")
+        if color:
+            changed = re.sub(
+                r"\b(?:a colored|the specific color)\s+mat\b",
+                f"the {color} mat",
+                text,
+                flags=re.IGNORECASE,
+            )
+            if changed == text:
+                suffix = f"Target mat color: {color}."
+            text = changed
+    elif task_name in _TARGETS:
+        key, noun = _TARGETS[task_name]
+        raw = value(key)
+        if raw is not None:
+            suffix = f"Target {noun}: {_object_phrase(raw, seed, object_loader)}."
+    elif task_name == "adjust_bottle" and (arm := value("a")):
+        text = re.sub(
+            r"\bthe correct arm\b", f"the {arm} arm", text, flags=re.IGNORECASE
         )
 
-    text = re.sub(r"\{([^}]+)\}", _replace_match, text)
-
-    # 2. Inject dynamic scene identities for tasks whose full_description uses generic nouns.
-    if task_name in _A2B_TASKS:
-        val_a = _lookup_info(info, "A")
-        val_b = _lookup_info(info, "B")
-        if val_a is not None:
-            phrase_a = _expand_placeholder_value(
-                "A", val_a, seed=seed, object_loader=object_loader
-            )
-            text = re.sub(r"\bobject A\b", phrase_a, text)
-        if val_b is not None:
-            phrase_b = _expand_placeholder_value(
-                "B", val_b, seed=seed + 1, object_loader=object_loader
-            )
-            text = re.sub(r"\bobject B\b", phrase_b, text)
-    elif task_name in _MAT_COLOR_TASKS:
-        color = _lookup_info(info, "B")
-        if color is not None and str(color).strip():
-            color_str = str(color).strip()
-            replaced = re.sub(
-                r"\b(?:a colored|the specific color)\s+mat\b",
-                f"the {color_str} mat",
-                text,
-                flags=re.IGNORECASE,
-            )
-            if replaced == text:
-                sep = "" if text.endswith((".", "!", "?")) else "."
-                text = f"{text}{sep} Target mat color: {color_str}."
-            else:
-                text = replaced
-    elif task_name in _TARGET_OBJ_A_TASKS:
-        val_a = _lookup_info(info, "A")
-        if val_a is not None:
-            phrase_a = _expand_placeholder_value(
-                "A", val_a, seed=seed, object_loader=object_loader
-            )
-            sep = "" if text.endswith((".", "!", "?")) else "."
-            text = f"{text}{sep} Target object: {phrase_a}."
-    elif task_name in _TARGET_OBJ_B_TASKS:
-        val_b = _lookup_info(info, "B")
-        if val_b is not None:
-            phrase_b = _expand_placeholder_value(
-                "B", val_b, seed=seed, object_loader=object_loader
-            )
-            sep = "" if text.endswith((".", "!", "?")) else "."
-            text = f"{text}{sep} Target object: {phrase_b}."
-    elif task_name in _TARGET_CONTAINER_B_TASKS:
-        val_b = _lookup_info(info, "B")
-        if val_b is not None:
-            phrase_b = _expand_placeholder_value(
-                "B", val_b, seed=seed, object_loader=object_loader
-            )
-            sep = "" if text.endswith((".", "!", "?")) else "."
-            text = f"{text}{sep} Target container: {phrase_b}."
-    elif task_name == "adjust_bottle":
-        arm = _lookup_info(info, "a")
-        if arm is not None and str(arm).strip():
-            text = re.sub(
-                r"\bthe correct arm\b",
-                f"the {str(arm).strip()} arm",
-                text,
-                flags=re.IGNORECASE,
-            )
-
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
+    if suffix:
+        sep = "" if text.endswith((".", "!", "?")) else "."
+        text = f"{text}{sep} {suffix}"
+    return re.sub(r"\s+", " ", text).strip()

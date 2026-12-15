@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from components.sim.libero.env_server import make_env
+from components.sim.libero.env_server import LiberoEnvFacade, make_env
 
 
 @pytest.fixture
@@ -91,4 +91,15 @@ def test_valid_task_offsets_and_seed_wrapping_are_preserved(
     env.update_reset_state_ids()
     assert env.reset_state_ids == [reset_id]
     assert config.specific_reset_id == reset_id
+    assert backend.reads == [0, 1, 2]
+
+
+def test_reseeding_pins_the_next_trial_without_rereading_the_suite(backend):
+    env = make_env(task_id=2, seed=1, suite_name="demo")
+    facade = LiberoEnvFacade(env, meta={"seed": 1})
+    for seed, reset_id in [(1, 3), (6, 4), (1, 3)]:
+        facade.select_seed(seed)
+        assert env.seed == env.cfg.seed == facade.get_env_meta()["seed"] == seed
+        assert env.reset_state_ids == [reset_id]
+        assert env.specific_reset_id == env.cfg.specific_reset_id == reset_id
     assert backend.reads == [0, 1, 2]

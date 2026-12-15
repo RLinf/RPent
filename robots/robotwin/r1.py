@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-from PIL import Image, ImageDraw
 from scipy.spatial.transform import Rotation
 
 from components.sim.robotwin.contracts import (
@@ -40,6 +39,7 @@ from robots.robotwin.env_client import RoboTwinEnvClient
 from robots.robotwin.instructions import resolve_robotwin_full_description
 from rpent.r1.scene import LocalClient, SceneCache
 from rpent.tools import ToolResult
+from rpent.utils.projection import valid_depth
 
 _POSITION_TOL_M = 0.004
 _ROTATION_TOL_RAD = 0.02
@@ -65,28 +65,32 @@ def planner_command_pose(
 class ArmClient(RoboTwinEnvClient):
     """Use ordinary EnvClient actions plus calibrated controls within this process."""
 
-    def __init__(self, native: Any, meta: dict[str, Any]) -> None:
+    def __init__(
+        self, native: Any, meta: dict[str, Any], *, record_artifacts: bool = False
+    ) -> None:
         from components.sim.robotwin.env_server import RoboTwinEnvFacade
 
         self._env = native
-        facade = RoboTwinEnvFacade(native, metadata=meta)
+        facade = RoboTwinEnvFacade(
+            native,
+            metadata=meta,
+            render_obs=record_artifacts,
+            resolve_instruction=self._description,
+        )
         super().__init__(LocalClient(facade), expected_meta=meta)
-        self.reset()
 
     def render_cameras(self, cameras: tuple[str, ...], *, depth: bool = False):
         return self._env.render_cameras(cameras, depth=depth)
 
     def coordinate_calibration(self) -> dict[str, Any]:
-        sub_env = self._env._sub_env(0)
-        with sub_env.lock:
-            cal = robotwin_calibration(sub_env.task)
+        with self._env.locked_task() as task:
+            cal = robotwin_calibration(task)
             self._pad_offsets_in_finger_m = cal.get("pad_offsets_in_finger_m")
             return cal
 
     def measured_grippers(self) -> dict[str, dict[str, float]]:
-        sub_env = self._env._sub_env(0)
-        with sub_env.lock:
-            robot = sub_env.task.robot
+        with self._env.locked_task() as task:
+            robot = task.robot
             pad_offsets = getattr(self, "_pad_offsets_in_finger_m", None)
             result = {}
             for side in ("left", "right"):
@@ -117,15 +121,12 @@ class ArmClient(RoboTwinEnvClient):
                 result[side] = {
                     "opening": round(float(np.clip(opening, 0.0, 1.0)), 3),
                     "jaw_mm": jaw_mm,
-                    "joint_position": position,
-                    "commanded_opening": float(getattr(robot, f"{side}_gripper_val")),
                 }
             return result
 
     def plan_arm_path(self, arm: str, target_pose: list[float]) -> dict[str, Any]:
-        sub_env = self._env._sub_env(0)
-        with sub_env.lock:
-            robot = sub_env.task.robot
+        with self._env.locked_task() as task:
+            robot = task.robot
             planner = getattr(robot, f"{arm}_planner")
             base_name = planner.robot_config["robot_cfg"]["kinematics"]["base_link"]
             link = next(
@@ -139,8 +140,11 @@ class ArmClient(RoboTwinEnvClient):
     def step_dense_arm(
         self, arm: Literal["left", "right"], position: np.ndarray, velocity: np.ndarray
     ) -> int:
+        history_complete = self._history_complete
+        self._history_complete = False
         info = self._env.step_dense_arm(arm, position, velocity, env_id=0)
         status = self._require_episode_status(info)
+        self._history_complete = history_complete
         self._record_qpos_history(info)
         self.terminated = bool(status["eval_success"])
         limit = status["step_lim"]
@@ -152,20 +156,18 @@ class ArmClient(RoboTwinEnvClient):
         self.last_info = info
         return int(info["executed_actions"])
 
-    def use_description(self, name: str, seed: int) -> None:
-        """Fill task placeholders from this reset. Fall back to the published instruction."""
-        slot = self._env._sub_env(0)
-        with slot.lock:
-            get_info = getattr(slot.task, "get_info", None)
-            info = get_info() if callable(get_info) else {}
+    @staticmethod
+    def _description(native: Any, name: str, seed: int) -> str | None:
+        """Resolve placeholders from this reset, leaving fallback to the facade."""
         try:
-            description = resolve_robotwin_full_description(
+            with native.locked_task() as task:
+                get_info = getattr(task, "get_info", None)
+                info = get_info() if callable(get_info) else {}
+            return resolve_robotwin_full_description(
                 name, task_info=info if isinstance(info, dict) else {}, seed=seed
             )
         except (FileNotFoundError, ImportError, KeyError, ValueError):
-            return
-        if description:
-            self._env.set_task_language(description, env_id=0)
+            return None
 
 
 class RoboTwinPrimitives(RecordedPerception):
@@ -173,6 +175,7 @@ class RoboTwinPrimitives(RecordedPerception):
 
     cameras = ROBOTWIN_CAMERA_NAMES
     action_batch = DualArmBatch
+    merge_action_result_fields = True
     defer_unrecorded_capture = True
 
     def __init__(
@@ -184,7 +187,6 @@ class RoboTwinPrimitives(RecordedPerception):
         check_cancelled,
         max_episode_steps: int = 10000,
         record_artifacts: bool = False,
-        annotate_tcp: bool = False,
     ) -> None:
         self._init_perception(
             env=env,
@@ -194,7 +196,6 @@ class RoboTwinPrimitives(RecordedPerception):
             max_episode_steps=max_episode_steps,
             record_artifacts=record_artifacts,
         )
-        self._annotate_tcp = bool(annotate_tcp)
         self.frame = RobotwinFrame.from_calibration(env.coordinate_calibration())
         self.coordinates = self.frame.coordinates
         self._save_artifact("coordinates.json", self.frame.metadata(), None)
@@ -230,36 +231,6 @@ class RoboTwinPrimitives(RecordedPerception):
         self._last_jaw_mm = jaw_map
         return state
 
-    def annotate(
-        self,
-        image: np.ndarray,
-        calibration: dict[str, Any],
-        state: dict[str, Any] | None = None,
-    ) -> np.ndarray:
-        """Optionally project measured TCPs onto RGB views (disabled by default for Sim2Real)."""
-        if not getattr(self, "_annotate_tcp", False):
-            return image
-        state = self.robot_state() if state is None else state
-        view = Image.fromarray(image).convert("RGB")
-        draw = ImageDraw.Draw(view)
-        extrinsic = np.linalg.inv(np.asarray(calibration["extrinsic_cam2world"]))
-        intrinsic = np.asarray(calibration["intrinsic_K"])
-        for arm, color in (("left", "cyan"), ("right", "yellow")):
-            world_xyz = self.coordinates.world_position(
-                np.asarray(state[arm]["pose"]["xyz"])
-            )
-            camera = extrinsic @ np.r_[world_xyz, 1.0]
-            if camera[2] <= 0:
-                continue
-            pixel = intrinsic @ camera[:3]
-            col, row = np.rint(pixel[:2] / pixel[2]).astype(int)
-            if 0 <= col < view.width and 0 <= row < view.height:
-                draw.ellipse(
-                    (col - 5, row - 5, col + 5, row + 5), outline=color, width=2
-                )
-                draw.text((col + 6, row), arm.upper(), fill=color)
-        return np.asarray(view)
-
     @staticmethod
     def _format_robotwin_capture(
         rgb: np.ndarray, depth: np.ndarray, meta: dict[str, Any]
@@ -278,8 +249,7 @@ class RoboTwinPrimitives(RecordedPerception):
             "height": int(depth_arr.shape[0]),
             "width": int(depth_arr.shape[1]),
         }
-        valid = np.isfinite(depth_arr) & (depth_arr > 0)
-        depth_m = np.where(valid, depth_arr, np.nan).astype(np.float32)
+        depth_m = np.where(valid_depth(depth_arr), depth_arr, np.nan)
         return np.asarray(rgb), depth_m, calibration
 
     def capture_all(self) -> dict[str, tuple[np.ndarray, np.ndarray, dict[str, Any]]]:
@@ -304,8 +274,13 @@ class RoboTwinPrimitives(RecordedPerception):
             executed = self.env.step_dense_arm(
                 arm, position[start:end], velocity[start:end]
             )
-            if not 0 <= executed <= end - start or (not executed and not self.ended):
-                raise RuntimeError(f"Invalid dense motion receipt: {executed} steps")
+            expected = end - start
+            if not 0 <= executed <= expected or (
+                executed < expected and not self.ended
+            ):
+                raise RuntimeError(
+                    f"Invalid dense motion receipt: {executed}/{expected} steps"
+                )
             self.env_steps += executed
             if self.ended:
                 break
@@ -391,9 +366,8 @@ class RoboTwinPrimitives(RecordedPerception):
         )
         target = initial.copy()
         target[6 if arm == "left" else 13] = opening
-        waypoints = np.asarray(
-            [initial + (target - initial) * frac for frac in np.linspace(0.1, 1.0, 10)]
-        )[:remaining]
+        fractions = np.linspace(0.1, 1.0, 10)[:remaining, None]
+        waypoints = initial + (target - initial) * fractions
         result = self.env.chunk_step(waypoints, action_type="qpos")
         executed = int(result[4]["executed_actions"])
         self.env_steps += executed
@@ -411,27 +385,13 @@ class RoboTwinPrimitives(RecordedPerception):
         return ToolResult(data=data)
 
 
-class _Scene:
-    """Keep the native planners across same-task resets in one process."""
-
-    def __init__(self, assets: str, identity: dict[str, Any]) -> None:
-        from components.sim.robotwin.env_server import make_env
-
-        self.native = make_env(assets_path=assets, **identity)
-
-    def close(self) -> None:
-        from components.sim.robotwin.env_server import _teardown_env
-
-        # Clearing a shared Vulkan cache can invalidate the next scene.
-        _teardown_env(self.native, clear_cache=False)
-
-
 @contextmanager
 def open_episode(
     task: dict[str, Any],
     *,
     max_episode_steps: int = 10000,
     assets_path: str | None = None,
+    render_quality: str = "fast",
     cache: SceneCache | None = None,
     **options: Any,
 ) -> Iterator[R1Toolkit]:
@@ -447,6 +407,8 @@ def open_episode(
         raise ValueError("Invalid RoboTwin task name or configuration")
     if type(seed) is not int or seed < 0 or max_episode_steps < 1:
         raise ValueError("Invalid RoboTwin seed or horizon")
+    if render_quality not in ("fast", "high"):
+        raise ValueError("render_quality must be fast or high")
     assets = assets_path or os.environ.get("ROBOTWIN_ASSETS_PATH")
     if not assets:
         raise ValueError("Set ROBOTWIN_ASSETS_PATH on the simulator host")
@@ -458,12 +420,18 @@ def open_episode(
     }
 
     def create():
-        return _Scene(assets, identity)
+        from components.sim.robotwin.env_server import make_env
+
+        return make_env(assets_path=assets, cpu_bookkeeping=True, **identity)
 
     key = (name, config, assets, max_episode_steps)
-    with cache.use(key, create) if cache is not None else closing(create()) as scene:
-        client = ArmClient(scene.native, env_runtime_contract(**identity))
-        client.use_description(name, seed)
+    with cache.use(key, create) if cache is not None else closing(create()) as native:
+        with native.episode_cameras(fast=render_quality == "fast"):
+            client = ArmClient(
+                native,
+                env_runtime_contract(**identity),
+                record_artifacts=options.get("record_artifacts", False),
+            )
         with bind_episode(
             RoboTwinPrimitives,
             client,
