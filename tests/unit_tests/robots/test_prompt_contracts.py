@@ -1,0 +1,262 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Cross-robot prompt rendering and contract tests."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from rpent.prompt.api import API_PLANNER_INSTRUCTIONS
+from rpent.robots import enumerate_robots, get_robot_spec
+
+_PLACEHOLDER_RE = re.compile(r"\{\{[^{}]+\}\}")
+
+_BASE_VARS: dict[str, object] = {
+    "mode": "eval",
+    "policy_mode": "tools",
+    "policy_kind": "vla",
+    "policy_backend": "lingbot",
+    "vla_backend": "vpp2",
+    "vla_enabled": True,
+    "generic_tools": False,
+    "geometry": False,
+    "skills": True,
+    "reset": False,
+    "end_episode": False,
+    "restricted_shell": False,
+    "suite": "libero_object",
+    "task": "0",
+    "task_id": 0,
+    "task_name": "CloseDrawer",
+    "task_type": "close_drawer",
+    "task_config": "demo_randomized",
+    "task_instruction": "Close the top drawer.",
+    "instruction": "Close the top drawer.",
+    "setup": "Object placed on table.",
+    "success_criteria": "Drawer fully closed.",
+    "constraints": "Stay within table bounds.",
+    "layout": "tabletop",
+    "env_cfg_type": "default",
+    "policy_control": "VPP2 action chunks",
+    "task_summary": "Pick and place on tabletop.",
+    "reference_tag": "demo_s0",
+    "split": "target50",
+    "seed": 0,
+    "recipe_tag": "demo_s0",
+    "max_episode_steps": 500,
+    "output_dir": "/tmp/rpent-test-output",
+    "workdir": "/tmp/rpent-test-workdir",
+    "explore_attempts_per_session": 3,
+    "session_number": 1,
+    "session_max": 2,
+    "code_policy_api": "### robo.view_env_state(**arguments)\nInspect state.\n{}",
+}
+
+
+def _make_memory_dir(tmp_path: Path) -> Path:
+    memory_dir = tmp_path / "memory"
+    (memory_dir / "global").mkdir(parents=True, exist_ok=True)
+    (memory_dir / "global" / "GLOBAL_MEMORY.md").write_text(
+        "# Global\n", encoding="utf-8"
+    )
+    return memory_dir
+
+
+def _vars(tmp_path: Path | None = None, **overrides: object) -> dict[str, object]:
+    merged = dict(_BASE_VARS)
+    if tmp_path is not None:
+        memory_dir = _make_memory_dir(tmp_path)
+        merged["memory_dir"] = str(memory_dir)
+        merged["memory_inbox"] = str(memory_dir / "_internal" / "inbox" / "demo_s0")
+    else:
+        merged["memory_dir"] = "/tmp/rpent-test-memory"
+        merged["memory_inbox"] = "/tmp/rpent-test-memory/_internal/inbox/demo_s0"
+    merged.update(overrides)
+    return merged
+
+
+@pytest.mark.parametrize("robot_name", sorted(enumerate_robots()))
+def test_all_robots_render_eval_explore_and_code_without_unresolved_placeholders(
+    robot_name: str,
+    tmp_path: Path,
+) -> None:
+    """Every registered robot renders cleanly across all supported modes."""
+    spec = get_robot_spec(robot_name)
+    assert spec.prompts.code_system is not None, (
+        f"robot {robot_name!r} must define PromptBundle.code_system"
+    )
+
+    cases: list[dict[str, object]] = [
+        _vars(tmp_path, mode="eval", policy_mode="tools"),
+        _vars(tmp_path, mode="eval", policy_mode="code"),
+    ]
+    if spec.supports_exploration:
+        cases.append(_vars(tmp_path, mode="explore", policy_mode="tools"))
+    if spec.supports_no_am:
+        cases.append(
+            _vars(
+                tmp_path,
+                mode="eval",
+                policy_mode="code",
+                policy_kind=None,
+                policy_backend=None,
+                vla_backend=None,
+                vla_enabled=False,
+            )
+        )
+
+    for case in cases:
+        for variant in ("system", "user"):
+            rendered = spec.prompts.render(variant, variables=case)
+            assert rendered.strip(), f"{robot_name}/{variant} rendered empty"
+            unresolved = _PLACEHOLDER_RE.findall(rendered)
+            assert not unresolved, (
+                f"{robot_name}/{variant} left unresolved placeholders: {unresolved}"
+            )
+
+
+def test_code_policy_module_keeps_tool_import_lazy() -> None:
+    """Importing PromptBundle or code_policy must not eagerly import pydantic."""
+    code = (
+        "import sys; "
+        "import rpent.robots.prompt_bundle; "
+        "assert 'rpent.tools.base' not in sys.modules; "
+        "assert 'pydantic' not in sys.modules"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_api_planner_instructions_are_concise_and_robot_focused() -> None:
+    """API planner preamble stays concise and free of coding-repo instructions."""
+    assert len(API_PLANNER_INSTRUCTIONS) < 2500
+    for forbidden in (
+        "Rust Workspace",
+        "DB gateway",
+        "src/app.ts",
+        "patch the config",
+        "feel free to be ambitious",
+    ):
+        assert forbidden not in API_PLANNER_INSTRUCTIONS
+
+
+def test_robocasa_prompts_reference_top_level_success_not_state_success(
+    tmp_path: Path,
+) -> None:
+    """RoboCasa prompts match view_env_state's top-level success/terminated keys."""
+    spec = get_robot_spec("robocasa")
+    for mode in ("eval", "explore"):
+        for variant in ("system", "user"):
+            rendered = spec.prompts.render(
+                variant, variables=_vars(tmp_path, mode=mode)
+            )
+            assert "state.success" not in rendered
+        system = spec.prompts.render("system", variables=_vars(tmp_path, mode=mode))
+        assert "success == true" in system
+        assert "robocasa_terminated" in system
+
+
+def test_libero_code_policy_matches_generic_rgbd_and_geometry_schemas() -> None:
+    """LIBERO code_policy switches back_project guidance when RGB-D/geometry is active."""
+    spec = get_robot_spec("libero")
+
+    standard = spec.prompts.render(
+        "system",
+        variables=_vars(policy_mode="code", generic_tools=False, geometry=False),
+    )
+    assert "row_range" in standard and "col_range" in standard
+
+    generic = spec.prompts.render(
+        "system",
+        variables=_vars(policy_mode="code", generic_tools=True, geometry=False),
+    )
+    assert "row_range" not in generic
+    assert "col_range" not in generic
+    assert "points_rc" in generic
+    assert "robo.geometry" not in generic
+
+    with_geometry = spec.prompts.render(
+        "system",
+        variables=_vars(policy_mode="code", generic_tools=True, geometry=True),
+    )
+    assert "row_range" not in with_geometry
+    assert "points_rc" in with_geometry
+    assert "robo.geometry" in with_geometry
+
+
+def test_dual_franka_eval_prompt_mentions_operator_gates() -> None:
+    """Dual-Franka evaluation prompt documents required scene-reset and verdict gates."""
+    spec = get_robot_spec("dual_franka")
+    rendered = spec.prompts.render("system", variables=_vars(mode="eval"))
+    assert "request_scene_reset" in rendered
+    assert "request_operator_verdict" in rendered
+
+
+def test_code_policy_prompts_use_robo_namespace_and_respect_vla_flags() -> None:
+    """Code-mode prompts use robo.* syntax and reflect action-model availability."""
+    robolab_user = get_robot_spec("robolab").prompts.render(
+        "user", variables=_vars(policy_mode="code")
+    )
+    assert "robo.view_env_state(step=0)" in robolab_user
+
+    metaworld = get_robot_spec("metaworld").prompts
+    mw_sys = metaworld.render("system", variables=_vars(policy_mode="code"))
+    mw_user = metaworld.render("user", variables=_vars(policy_mode="code"))
+    assert "robo.back_project" in mw_sys
+    assert "robo.move_to" in mw_sys
+    assert "robo.finish" in mw_sys
+    assert "robo.view_env_state" in mw_user
+
+    franka_sys = get_robot_spec("franka").prompts.render(
+        "system", variables=_vars(policy_mode="code")
+    )
+    assert "robo.view_env_state" in franka_sys
+    assert "robo.move_delta" in franka_sys
+
+    efe_sys = get_robot_spec("efe").prompts.render(
+        "system",
+        variables=_vars(policy_mode="code", end_episode=True),
+    )
+    assert "robo.efe_observe" in efe_sys
+    assert "robo.efe_recover" in efe_sys
+    assert "robo.efe_end_episode" in efe_sys
+    assert "robo.finish" in efe_sys
+
+    yam = get_robot_spec("yam").prompts
+    yam_vla = yam.render(
+        "system", variables=_vars(policy_mode="code", vla_enabled=True)
+    )
+    yam_no_am = yam.render(
+        "system", variables=_vars(policy_mode="code", vla_enabled=False)
+    )
+    assert "pi05_act is available" in yam_vla
+    assert "pi05_act is not available" in yam_no_am
+
+    robotwin_wam = get_robot_spec("robotwin").prompts.render(
+        "system", variables=_vars(policy_mode="code", policy_kind="wam")
+    )
+    assert "robo.view_env_state" in robotwin_wam
+    assert "robo.wam_act" in robotwin_wam
+    assert "robo.finish" in robotwin_wam

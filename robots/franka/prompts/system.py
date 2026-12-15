@@ -30,6 +30,14 @@ RULES = (
     "If state, cameras, or motion results are inconsistent, stop instead of guessing.",
 )
 
+CODE_RULES = (
+    "Inspect `robo.view_env_state(step=-1)` before motion and after mutating calls.",
+    "Express `robo.move_delta` and `robo.rotate_delta` in the fixed robot base frame.",
+    "Use small purposeful corrections and compare both camera views.",
+    "Never use a VLA trained for another embodiment or action normalization.",
+    "If state, cameras, or motion results are inconsistent, stop instead of guessing.",
+)
+
 WORKFLOW = (
     "Read the initial state and camera metadata.",
     "Build a conservative spatial plan from both camera views.",

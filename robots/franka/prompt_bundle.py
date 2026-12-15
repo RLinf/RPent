@@ -49,5 +49,5 @@ def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptN
     return {
         "ROLE": system_parts.ROLE,
         "RUNTIME": system_parts.RUNTIME,
-        "SAFETY RULES": Numbered(system_parts.RULES),
+        "SAFETY RULES": Numbered(system_parts.CODE_RULES),
     }
