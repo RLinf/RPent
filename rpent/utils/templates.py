@@ -69,9 +69,11 @@ def substitute(
     the input is never mutated. Defaults to :func:`default_variables` when
     ``variables`` is omitted.
     """
-    if variables is None:
-        variables = default_variables()
     if isinstance(obj, str):
+        if "{{" not in obj:
+            return obj
+        if variables is None:
+            variables = default_variables()
         return substitute_text(obj, variables, strict=strict)
     if isinstance(obj, list):
         return [substitute(item, variables, strict=strict) for item in obj]

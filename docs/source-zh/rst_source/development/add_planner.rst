@@ -59,6 +59,39 @@
 
 由于 RPent 的工具定义和提示词渲染流程保持不变，新增规划器无需修改工具或环境服务。接口参见 :doc:`architecture`；添加工具见 :doc:`add_primitive`。
 
+用 API Agent 执行 R1 回合
+----------------------------------------
+
+应用已打开环境并获得会话专属的 OpenAI Chat Completions 地址时，可以调用 ``run_r1_session``。调用方管理环境和 HTTP 客户端。这个 Python 入口复用 API Agent，默认规划器和 CLI 后端保持原有行为。
+
+会话初始信息包括系统提示词、用户任务、初始观测文本、环境名、OpenAI 工具定义和可选的相机名称。按相机顺序传入开场 PNG 图片。异步回调按模型输出顺序接收由工具名和参数字典组成的列表。每次调用对应一个返回值，由结果字典和 PNG 字节列表组成。字典中需提供文本和表示回合是否结束的布尔值。
+
+.. code-block:: python
+
+   from rpent.r1.agent import run_r1_session
+   from rpent.r1.conversation import EpisodeConversation
+
+   # opening = dict(system_prompt=..., user_message=..., initial_observation=...,
+   #                environment=..., tools=..., image_cameras=...)
+   # await execute_batch([("view_env", {})]) -> [({"text": "...", "done": False}, [png])]
+   async def run_episode(opening, images, execute_batch, base_url, client):
+       history = EpisodeConversation.from_session(
+           opening, images, record_history=False, max_output_retries=0
+       )
+       return await run_r1_session(
+           history=history,
+           execute_batch=execute_batch,
+           base_url=base_url,
+           http_client=client,
+           max_turns=32,
+           max_tokens=8192,
+           timeout_s=120,
+       )
+
+每轮通过校验后只调用一次回调。只有彼此独立的 ``segment`` 和 ``back_project`` 可以在同一轮并行请求。模型输出被截断或任一工具调用无效时，整轮工具都不会执行。回合是否成功由环境的终止结果决定。
+
+R1 默认使用 65,536 token 的上下文窗口。估算长度超过 48,000 token 时，先保留开场信息、最近 4 条带图观测和最近 4 段推理。如果仍然超长，再保留至少 10 条最近的逻辑消息，必要时往前扩展以保持工具调用和结果配对。示例中的输出 token 上限只约束单次模型回复。
+
 ACP CLI 适配器
 --------------
 

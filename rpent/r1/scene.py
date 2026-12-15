@@ -1,0 +1,91 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Lifetime of a single simulator instance between sequential episodes."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any, Protocol, TypeVar
+
+from rpent.utils.rpc import RpcClient, RpcFacade
+
+
+class LocalClient(RpcClient):
+    """Bind the existing environment client without opening a second socket."""
+
+    def __init__(self, facade: RpcFacade) -> None:
+        super().__init__()
+        self.facade = facade
+
+    def call(
+        self,
+        method: str,
+        args: tuple = (),
+        kwargs: dict | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> Any:
+        return self.facade._dispatch(method, args, kwargs or {})
+
+
+class Scene(Protocol):
+    """One native scene. Its owner decides how to reset it."""
+
+    def close(self) -> None: ...
+
+
+_Scene = TypeVar("_Scene", bound=Scene)
+
+
+class SceneCache:
+    """Keep one initialized scene, never a tool history or episode client."""
+
+    def __init__(self) -> None:
+        self._key: object | None = None
+        self._scene: Any = None
+        self._busy = False
+
+    @contextmanager
+    def use(
+        self,
+        key: object,
+        create: Callable[[], _Scene],
+        *,
+        reset: Callable[[_Scene], None] | None = None,
+    ) -> Iterator[_Scene]:
+        """Replace a stale scene before opening another. Discard on failure."""
+        if self._busy:
+            raise RuntimeError("Scene is already in use")
+        self._busy = True
+        try:
+            if self._key != key or self._scene is None:
+                self.close()
+                self._scene = create()
+                self._key = key
+            elif reset is not None:
+                reset(self._scene)
+            yield self._scene
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            self._busy = False
+
+    def close(self) -> None:
+        """Release the cached resource once."""
+        scene, self._scene, self._key = self._scene, None, None
+        if scene is not None:
+            scene.close()

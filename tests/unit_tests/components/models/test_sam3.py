@@ -143,3 +143,40 @@ def test_sam3_result_to_dict_drops_none_fields() -> None:
         "found": True,
         "score": 0.5,
     }
+
+
+def test_grouped_texts_use_one_image_state(monkeypatch):
+    facade = _StubSam3()
+    states = []
+
+    def load(raw):
+        states.append(raw)
+        return {"original_height": 32, "original_width": 32}
+
+    monkeypatch.setattr(facade, "_state_for_image", load)
+    prompts = ["cube", "mug"]
+    result = facade._dispatch("sam3.segment_texts", (_image_b64(), prompts), {})
+    assert states == [b"image-bytes"]
+    assert result == [facade.segment(_image_b64(), text_prompt=p) for p in prompts]
+    with pytest.raises(ValueError):
+        facade.segment_texts(_image_b64(), ["cube", "  "])
+
+
+def test_unknown_method_falls_back_to_existing_sam_only():
+    from unittest.mock import Mock
+
+    from components.models.sam3.client import Sam3Client
+    from rpent.utils.rpc import RpcError
+
+    rpc = Mock()
+    rpc.call.side_effect = [
+        RpcError("sam3.segment_texts", "unknown RPC method: 'sam3.segment_texts'"),
+        {"found": False},
+        {"found": False},
+        RpcError("sam3.segment_texts", "timeout"),
+    ]
+    client = Sam3Client(rpc)
+    assert len(client.segment_texts(b"png", ["a", "b"])) == 2
+    with pytest.raises(RpcError, match="timeout"):
+        client.segment_texts(b"png", ["a", "b"])
+    assert rpc.call.call_count == 4

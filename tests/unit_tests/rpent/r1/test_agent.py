@@ -1,0 +1,351 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""Exercise the native API agent against a local streaming transport."""
+
+import asyncio
+import io
+import json
+
+import httpx
+import pytest
+from PIL import Image
+
+from rpent.r1.agent import R1ModelError, run_r1_session
+from rpent.r1.client import EpisodeError
+from rpent.r1.compaction import R1_CONTEXT
+from rpent.r1.conversation import EpisodeConversation
+
+
+def _png(n):
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (n, 0, 0)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _call(name, index=0, args=None):
+    return {
+        "id": f"call_{index}_0",
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(args or {})},
+    }
+
+
+def _response(i, finish, calls, length):
+    delta = {
+        "role": "assistant",
+        "reasoning_content": f"thought-{i}",
+        "content": None if calls else "done",
+    }
+    if calls is None:
+        delta = {"role": "assistant", "content": None}
+    if calls:
+        delta["tool_calls"] = [dict(c, index=j) for j, c in enumerate(calls)]
+    chunk = {
+        "id": f"chatcmpl-{i}",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "qwen",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        "usage": {
+            "prompt_tokens": length,
+            "completion_tokens": 32,
+            "total_tokens": length + 32,
+        },
+    }
+    return httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content=b"data: " + json.dumps(chunk).encode() + b"\n\ndata: [DONE]\n\n",
+    )
+
+
+def _history():
+    tools = []
+    for name, arg in [
+        ("view_env", None),
+        ("segment", "prompt"),
+        ("back_project", "mask_id"),
+    ]:
+        schema = {"type": "object", "properties": {}, "additionalProperties": False}
+        if arg:
+            schema["properties"][arg] = {"type": "string"}
+            schema["required"] = [arg]
+        tools.append(
+            {
+                "type": "function",
+                "function": {"name": name, "parameters": schema},
+            }
+        )
+    return EpisodeConversation.from_session(
+        {
+            "system_prompt": "system",
+            "user_message": "task",
+            "initial_observation": "opening",
+            "image_cameras": ["front"],
+            "tools": tools,
+            "environment": "libero",
+        },
+        [_png(0)],
+        compaction=R1_CONTEXT,
+        record_history=False,
+        max_output_retries=0,
+    )
+
+
+def _run(turns, *, limit=12, outcome=None, failure=None):
+    history = _history()
+    requests, batches = [], []
+
+    def reply(request):
+        assert request.url.path == "/sessions/one/v1/chat/completions"
+        body = json.loads(request.content)
+        assert body["tools"] == history.tools
+        assert body["preserve_finish_reason"] is True
+        assert body["stream"] is True
+        i = len(requests)
+        requests.append(body)
+        finish, calls, tokens = turns[i]
+        if finish in ("overflow", "minimum_output_tokens"):
+            code = "context_length_exceeded" if finish == "overflow" else finish
+            return httpx.Response(
+                400,
+                json={"error": {"message": "limit", "code": code}},
+            )
+        if finish == "gone":
+            return httpx.Response(410, json={"error": {"message": "discarded"}})
+        if finish == "bad":
+            return httpx.Response(400, json={"error": {"message": "bad request"}})
+        return _response(i, finish, calls, tokens)
+
+    async def execute_batch(calls):
+        batches.append(calls)
+        await asyncio.sleep(0)
+        if failure == "tool":
+            raise ConnectionError("failed batch")
+        if outcome is not None:
+            return [({"text": "terminal", "done": True, **outcome}, [])]
+        if len(calls) > 1:
+            return [({"text": args["prompt"], "done": False}, []) for _, args in calls]
+        i = len(batches)
+        return [({"text": json.dumps({"step": i}), "done": False}, [_png(i)])]
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(reply), trust_env=False
+        ) as client:
+            try:
+                return await run_r1_session(
+                    history=history,
+                    execute_batch=execute_batch,
+                    base_url="http://test/sessions/one/v1",
+                    http_client=client,
+                    max_turns=limit,
+                    max_tokens=8192,
+                    timeout_s=30,
+                    budget_exhausted=lambda: failure == "budget",
+                )
+            finally:
+                assert not client.is_closed
+
+    result = asyncio.run(run())
+    return requests, batches, result
+
+
+def test_r1_wire_matches_retained_history_across_compaction():
+    calls = [_call("view_env", i) for i in range(7)]
+    turns = [
+        ("tool_calls", [call], 49000 if i == 5 else 200) for i, call in enumerate(calls)
+    ]
+    requests, batches, result = _run(turns, limit=7)
+    assert result.stop_reason == "request_limit"
+    assert len(requests) == len(batches) == result.stats["turns_used"] == 7
+    history = _history()
+    for i, req in enumerate(requests):
+        if i == 6:
+            assert history.maybe_compact(current_tokens=49032)
+        assert req["messages"] == history.wire_messages(inline_base64=True)
+        history.append_assistant(
+            reasoning_content=f"thought-{i}", tool_calls=[calls[i]]
+        )
+        history.append_tool_result(
+            tool_name="view_env",
+            tool_call_id=calls[i]["id"],
+            text=json.dumps({"step": i + 1}),
+            images=[_png(i + 1)],
+        )
+
+
+@pytest.mark.parametrize(
+    "outcome,reason",
+    [
+        ({"status": "completed", "success": True, "truncated": False}, "success"),
+        (
+            {"status": "completed", "success": False, "truncated": True},
+            "environment_step_limit",
+        ),
+        ({"status": "error", "reason": "infrastructure_error"}, "infrastructure_error"),
+    ],
+)
+def test_r1_ends_at_native_terminal(outcome, reason):
+    requests, batches, result = _run(
+        [("tool_calls", [_call("view_env")], 200)], limit=1, outcome=outcome
+    )
+    assert len(requests) == len(batches) == 1
+    assert result.stop_reason == reason and result.finish_result["done"]
+    assert result.finish_result["status"] == outcome["status"]
+
+
+@pytest.mark.parametrize(
+    "finish,calls,reason",
+    [
+        ("length", None, "response_truncated"),
+        ("length", [], "response_truncated"),
+        ("length", [_call("view_env")], "response_truncated"),
+        (
+            "tool_calls",
+            [_call("view_env"), _call("view_env", 1)],
+            "tool_parallel_violation",
+        ),
+        (
+            "tool_calls",
+            [_call("segment", args={"prompt": "a"}), _call("segment", 1)],
+            "tool_arguments",
+        ),
+        (
+            "tool_calls",
+            [{**_call("view_env"), "function": {"name": "view_env", "arguments": "{"}}],
+            "tool_arguments",
+        ),
+        ("tool_calls", [_call("read_image")], "tool_name"),
+        (
+            "tool_calls",
+            [_call("segment", i, {"prompt": "cup"}) for i in range(9)],
+            "tool_parallel_violation",
+        ),
+        (
+            "tool_calls",
+            [
+                _call("segment", 0, {"prompt": "cup"}),
+                _call("back_project", 1, {"mask_id": "seen"}),
+            ],
+            "tool_unknown_mask_id",
+        ),
+    ],
+)
+def test_r1_rejects_whole_turn_before_dispatch(finish, calls, reason):
+    requests, batches, result = _run([(finish, calls, 200)])
+    assert len(requests) == 1 and not batches
+    assert result.stop_reason == reason
+
+
+@pytest.mark.parametrize(
+    "second,expected",
+    [("stop", "plain_text_early_exit"), ("overflow", "context_length_exceeded")],
+)
+@pytest.mark.parametrize("code", ["overflow", "minimum_output_tokens"])
+def test_r1_overflow_only_retries_the_model_once(second, expected, code):
+    turns = [("tool_calls", [_call("view_env", i)], 200) for i in range(6)]
+    requests, batches, result = _run([*turns, (code, [], 0), (second, [], 200)])
+    assert result.stop_reason == expected
+    assert len(requests) == 8 and len(batches) == 6
+    assert len(requests[-1]["messages"]) < len(requests[-2]["messages"])
+    assert requests[-1]["messages"][0:2] == requests[0]["messages"]
+
+
+@pytest.mark.parametrize("kind,status", [("bad", 400), ("gone", 410)])
+def test_model_request_error_is_not_a_sample_or_a_retry(kind, status):
+    with pytest.raises(R1ModelError) as exc:
+        _run([(kind, [], 0)])
+    assert exc.value.status_code == status
+
+
+@pytest.mark.parametrize("failure", [None, "tool", "budget"])
+def test_one_dispatch_per_validated_turn(failure):
+    calls = [_call("segment", i, {"prompt": x}) for i, x in enumerate(["cup", "dish"])]
+    turns = [("tool_calls", calls, 200), ("tool_calls", [_call("view_env", 2)], 200)]
+    if failure == "tool":
+        with pytest.raises(ConnectionError, match="failed batch"):
+            _run(turns, failure=failure)
+        return
+    requests, batches, result = _run(turns, limit=2, failure=failure)
+    assert batches[0] == [
+        ("segment", {"prompt": "cup"}),
+        ("segment", {"prompt": "dish"}),
+    ]
+    if failure == "budget":
+        assert result.stop_reason == "episode_timeout"
+        assert len(requests) == len(batches) == 1
+    else:
+        assert batches[1:] == [[("view_env", {})]]
+        assert [
+            json.loads(m["content"])[0]
+            for m in requests[1]["messages"]
+            if m["role"] == "tool"
+        ] == ["cup", "dish"]
+        assert result.stats["response_lengths"] == [32, 32]
+        assert result.stats["parallel_read_turns"] == 1
+        assert result.stats["parallel_read_calls_total"] == 2
+        assert result.stats["tool_calls"] == 3
+
+
+def test_call_ids_are_scoped_to_their_turn_even_after_compaction():
+    # Some servers start their call counter from zero on every request.
+    turns = [
+        ("tool_calls", [_call("view_env")], 62_000 if i == 5 else 200) for i in range(7)
+    ]
+    requests, _, _ = _run(turns, limit=7)
+
+    def thoughts(req):
+        return [
+            m.get("reasoning_content")
+            for m in req["messages"]
+            if m["role"] == "assistant"
+        ]
+
+    assert thoughts(requests[2]) == ["thought-0", "thought-1"]
+    assert thoughts(requests[-1]) == [
+        None,
+        "thought-2",
+        "thought-3",
+        "thought-4",
+        "thought-5",
+    ]
+
+
+def test_duplicate_ids_within_one_turn_do_not_dispatch():
+    call = _call("segment", args={"prompt": "cup"})
+    _, batches, result = _run([("tool_calls", [call, call], 200)])
+    assert not batches
+    assert result.stop_reason == "tool_parallel_violation"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"sam3_service_errors": ["unavailable"]},
+        {"infrastructure_error": "worker lost"},
+        {"reward": float("nan")},
+        {"done": "false"},
+    ],
+)
+def test_service_failure_takes_precedence_over_success(failure):
+    with pytest.raises(EpisodeError) as exc:
+        _run(
+            [("tool_calls", [_call("view_env")], 200)],
+            outcome={"success": True, "truncated": False, **failure},
+        )
+    assert exc.value.kind == "tool_infrastructure"
+    assert not exc.value.retryable
