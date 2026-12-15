@@ -25,18 +25,7 @@ from rpent.cli.tool_eval import dispatch_tool_command
 from rpent.evaluation import ToolEvalSpec
 
 
-def _print_help(available: tuple[str, ...] | None) -> None:
-    if available is None:
-        print(
-            "usage: rpent-tool-cases <tool> [options ...]\n"
-            "\n"
-            "Export tool bad cases and optional regression samples from recorded\n"
-            "trajectories. Tool evaluation specs live in\n"
-            "`components/tools/<tool>/eval_spec.py`, which this core-only wheel does\n"
-            "not ship; install a tool component from an RPent checkout with\n"
-            "`./rpent-install.sh install tool-<name>`."
-        )
-        return
+def _print_help(available: tuple[str, ...]) -> None:
     tools_text = ", ".join(available) if available else "(none found)"
     print(
         "usage: rpent-tool-cases <tool> [options ...]\n"
@@ -76,7 +65,7 @@ def _export(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Resolve ``components.tools.<tool>.eval_spec`` and export tool cases."""
+    """Export evaluation cases from recorded tool calls."""
     return dispatch_tool_command(
         argv, prog="rpent-tool-cases", print_help=_print_help, run=_export
     )

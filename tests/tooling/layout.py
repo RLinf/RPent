@@ -20,10 +20,10 @@ Rules enforced against the current tree:
   declares a valid ``component.toml``, and package groups carry ``__init__.py``.
 - Layer import direction is ``rpent`` ← ``components/sim`` ← ``components/models``
   ← ``robots``. Core ``rpent/`` never imports concrete robots, simulators, models,
-  or tools, except that the flywheel CLI imports its own tool. The tool evaluation
-  CLI imports ``components.tools`` for discovery. Tools depend only on ``rpent``
-  and model clients. Sibling imports across robots require an explicit ``imports``
-  declaration in ``component.toml``; sibling model/sim/tool imports are forbidden.
+  or tools, except that the flywheel CLI imports its own tool. Tools depend only
+  on ``rpent`` and model clients. Sibling imports across robots require an explicit
+  ``imports`` declaration in ``component.toml``. Sibling model, sim, and tool imports
+  are forbidden.
 - ``robots/<name>/__init__.py`` stays lazy so robot discovery works without
   optional robot dependencies; ``components/models/<name>/__init__.py`` avoids
   eager runtime imports.
@@ -261,11 +261,6 @@ def check_imports(root: Path) -> list[Finding]:
                         Finding(path, line, "core must not import components.sim")
                     )
                 elif _under(module, "components.tools"):
-                    if (
-                        relative == "rpent/cli/tool_eval.py"
-                        and module == "components.tools"
-                    ):
-                        continue
                     if relative == "rpent/cli/flywheel.py" and _under(
                         module, "components.tools.flywheel"
                     ):

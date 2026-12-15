@@ -25,66 +25,34 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from rpent import tools
 from rpent.evaluation import (
     EvalInfrastructureError,
     ToolEvalSpec,
     load_replay_bundle,
     run_tool_eval,
 )
-from rpent.install.require import MissingComponentError, require
 from rpent.robots import get_robot_spec
 
 
-def available_eval_tools() -> tuple[str, ...] | None:
-    """Return tool names under ``components/tools/`` with ``eval_spec.py``, or ``None``."""
-    try:
-        import components.tools as tools_pkg
-    except ModuleNotFoundError as exc:
-        if (exc.name or "").split(".")[0] != "components":
-            raise
-        return None
+def available_eval_tools() -> tuple[str, ...]:
+    """List core tools that provide an evaluation spec."""
     found: list[str] = []
-    for info in pkgutil.iter_modules(tools_pkg.__path__):
+    for info in pkgutil.iter_modules(tools.__path__):
         if not info.ispkg or info.name.startswith("_"):
             continue
-        if (
-            importlib.util.find_spec(f"components.tools.{info.name}.eval_spec")
-            is not None
-        ):
+        if importlib.util.find_spec(f"rpent.tools.{info.name}.eval_spec") is not None:
             found.append(info.name)
     return tuple(sorted(found))
 
 
-def load_eval_spec(tool: str, *, help_mode: bool) -> ToolEvalSpec | None:
-    """Resolve ``components.tools.<tool>.eval_spec:get_eval_spec``.
-
-    Returns ``None`` in ``help_mode`` when a core-only wheel omits ``components/``.
-    """
-    module_name = f"components.tools.{tool}.eval_spec"
-    component_name = f"tool-{tool}"
-    if help_mode:
-        try:
-            module = importlib.import_module(module_name)
-        except ModuleNotFoundError as exc:
-            if (exc.name or "").split(".")[0] != "components":
-                raise
-            return None
-        return module.get_eval_spec()
-    module = require(component_name, module_name)
+def load_eval_spec(tool: str) -> ToolEvalSpec:
+    """Load the evaluation spec for a discovered tool."""
+    module = importlib.import_module(f"rpent.tools.{tool}.eval_spec")
     return module.get_eval_spec()
 
 
-def _print_help(available: tuple[str, ...] | None) -> None:
-    if available is None:
-        print(
-            "usage: rpent-tool-eval <tool> --cases <bundle.json> [options ...]\n"
-            "\n"
-            "Evaluate an RPent tool against an exported replay bundle.\n"
-            "Tool evaluation specs live in `components/tools/<tool>/eval_spec.py`, which\n"
-            "this core-only wheel does not ship; install a tool component from an RPent\n"
-            "checkout with `./rpent-install.sh install tool-<name>`."
-        )
-        return
+def _print_help(available: tuple[str, ...]) -> None:
     tools_text = ", ".join(available) if available else "(none found)"
     print(
         "usage: rpent-tool-eval <tool> --cases <bundle.json> [options ...]\n"
@@ -223,7 +191,7 @@ def dispatch_tool_command(
     argv: Sequence[str] | None,
     *,
     prog: str,
-    print_help: Callable[[tuple[str, ...] | None], None],
+    print_help: Callable[[tuple[str, ...]], None],
     run: Callable[[str, ToolEvalSpec, Sequence[str]], int],
 ) -> int:
     """Resolve a tool and pass its spec and remaining arguments to the selected command."""
@@ -239,7 +207,7 @@ def dispatch_tool_command(
         print(f"{prog}: invalid tool name {tool!r}", file=sys.stderr)
         return 2
 
-    if available is not None and tool not in available:
+    if tool not in available:
         choices = ", ".join(available) or "(none)"
         print(
             f"{prog}: unknown tool {tool!r}; available tools: {choices}",
@@ -247,21 +215,23 @@ def dispatch_tool_command(
         )
         return 2
 
-    help_mode = "-h" in rest or "--help" in rest
+    spec = load_eval_spec(tool)
     try:
-        spec = load_eval_spec(tool, help_mode=help_mode)
-    except MissingComponentError as exc:
-        print(exc, file=sys.stderr)
+        return run(tool, spec, rest)
+    except ModuleNotFoundError as exc:
+        if exc.name != "robots":
+            raise
+        print(
+            f"{prog}: no robot packages found. From an RPent source checkout, run "
+            "`./rpent-install.sh install robot-<name> --venv <venv>` and use that "
+            "environment for this command.",
+            file=sys.stderr,
+        )
         return 1
-    if spec is None:
-        print_help(None)
-        return 0
-
-    return run(tool, spec, rest)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Resolve ``components.tools.<tool>.eval_spec`` and run tool evaluation."""
+    """Run a tool evaluation against an exported replay bundle."""
     return dispatch_tool_command(
         argv, prog="rpent-tool-eval", print_help=_print_help, run=_run_spec
     )

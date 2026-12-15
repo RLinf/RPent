@@ -27,7 +27,6 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from components.tools.move_to.eval_spec import MoveToReplay
 from robots.robodojo.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import (
     add_am_args,
@@ -46,6 +45,7 @@ from rpent.robots.runtime import (
     try_spawn_server,
     try_wait_server,
 )
+from rpent.tools.move_to.eval_spec import MoveToReplay
 from rpent.utils.config import (
     add_cuda_device_arg,
     get_memory_dir,

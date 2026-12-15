@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-import builtins
+import importlib
 import json
 import os
 import sys
@@ -35,7 +35,6 @@ from rpent.evaluation import (
     EvalRuntime,
     ToolEvalSpec,
 )
-from rpent.install.require import MissingComponentError
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 
@@ -57,7 +56,11 @@ def _make_fake_robot(name: str = "demo") -> RobotSpec:
         (tool_cases_cli, "rpent-tool-cases", "--input"),
     ],
 )
-def test_help_uses_the_selected_command(cli, command, option, capsys):
+def test_core_only_help_uses_the_selected_command(
+    cli, command, option, monkeypatch, capsys
+):
+    monkeypatch.setitem(sys.modules, "components", None)
+    monkeypatch.setitem(sys.modules, "robots", None)
     for args, status in [([], 2), (["--help"], 0)]:
         assert cli.main(args) == status
         out = capsys.readouterr().out
@@ -169,45 +172,40 @@ def test_tool_cases_reports_export_failure(tmp_path, capsys):
     assert not output.exists()
 
 
-def test_help_survives_core_only_wheel_and_missing_component_reports_error(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_core_only_commands_explain_how_to_install_robots(
+    empty_move_to_bundle, tmp_path, monkeypatch, capsys
 ) -> None:
-    real_import = builtins.__import__
+    real_import = importlib.import_module
 
-    def guarded(name: str, *args: Any, **kwargs: Any):
-        if name.split(".")[0] == "components":
-            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
-        return real_import(name, *args, **kwargs)
+    def without_robots(name, package=None):
+        if name == "robots.libero":
+            raise ModuleNotFoundError("No module named 'robots'", name="robots")
+        return real_import(name, package)
 
-    monkeypatch.setattr(builtins, "__import__", guarded)
-    assert tool_eval_cli.main(["--help"]) == 0
-    assert "./rpent-install.sh install tool-<name>" in capsys.readouterr().out
-    assert tool_cases_cli.main(["--help"]) == 0
-    assert "./rpent-install.sh install tool-<name>" in capsys.readouterr().out
-
-    monkeypatch.setitem(sys.modules, "components.tools.move_to.eval_spec", None)
-    for cli, command in [
-        (tool_eval_cli, "rpent-tool-eval"),
-        (tool_cases_cli, "rpent-tool-cases"),
-    ]:
-        assert cli.main(["move_to", "--help"]) == 0
-        out = capsys.readouterr().out
-        assert f"usage: {command} <tool>" in out
-        assert "./rpent-install.sh install tool-<name>" in out
-
-    monkeypatch.undo()
-    monkeypatch.setattr(tool_eval_cli, "available_eval_tools", lambda: ("move_to",))
-    monkeypatch.setattr(
-        tool_eval_cli,
-        "require",
-        lambda comp, mod: (_ for _ in ()).throw(
-            MissingComponentError(f"component {comp!r} requires {mod!r}")
+    monkeypatch.setattr(importlib, "import_module", without_robots)
+    output = tmp_path / "export.json"
+    for cli, args in [
+        (tool_eval_cli, ["--cases", str(empty_move_to_bundle)]),
+        (tool_eval_cli, ["--robot", "libero", "--help"]),
+        (
+            tool_cases_cli,
+            ["--robot", "libero", "--input", str(tmp_path), "--output", str(output)],
         ),
-    )
-    assert tool_eval_cli.main(["move_to", "--cases", "x.json"]) == 1
-    assert "component 'tool-move_to' requires" in capsys.readouterr().err
-    assert tool_cases_cli.main(["move_to"]) == 1
-    assert "component 'tool-move_to' requires" in capsys.readouterr().err
+    ]:
+        assert cli.main(["move_to", *args]) == 1
+        captured = capsys.readouterr()
+        assert "./rpent-install.sh install robot-<name>" in captured.err
+        assert not captured.out
+    assert not output.exists()
+
+
+def test_robot_dependency_error_preserves_the_missing_module(monkeypatch):
+    def missing_dependency(name):
+        raise ModuleNotFoundError("No module named 'robosuite'", name="robosuite")
+
+    monkeypatch.setattr(tool_eval_cli, "get_robot_spec", missing_dependency)
+    with pytest.raises(ModuleNotFoundError, match="robosuite"):
+        tool_eval_cli.main(["move_to", "--robot", "robocasa", "--help"])
 
 
 def test_tool_cases_dispatches_exporter_and_rejects_non_exportable_tool(
@@ -231,7 +229,7 @@ def test_tool_cases_dispatches_exporter_and_rejects_non_exportable_tool(
     monkeypatch.setattr(
         tool_eval_cli,
         "load_eval_spec",
-        lambda tool, *, help_mode: exportable if tool == "demo_tool" else readonly,
+        lambda tool: exportable if tool == "demo_tool" else readonly,
     )
 
     assert tool_cases_cli.main(["readonly_tool"]) == 2
@@ -276,7 +274,7 @@ def test_tool_eval_forwards_robot_and_tool_flags_and_handles_errors(
         runtime_components=(),
     )
     monkeypatch.setattr(tool_eval_cli, "available_eval_tools", lambda: ("demo_tool",))
-    monkeypatch.setattr(tool_eval_cli, "load_eval_spec", lambda _t, *, help_mode: spec)
+    monkeypatch.setattr(tool_eval_cli, "load_eval_spec", lambda _t: spec)
     monkeypatch.setattr(tool_eval_cli, "get_robot_spec", _make_fake_robot)
 
     bundle = tmp_path / "cases.json"

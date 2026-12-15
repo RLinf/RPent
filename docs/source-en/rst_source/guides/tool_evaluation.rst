@@ -16,11 +16,13 @@ Supported Tools
      - What the evaluation checks
      - Supported environments
    * - ``move_to``
-     - Whether the end effector reaches the target position
+     - Whether the tool reports that the end effector reached the target
      - LIBERO, RoboCasa365, RoboTwin, RoboDojo
 
-Run ``rpent-tool-eval --help`` to list the tools available for evaluation in
-your installation. To add evaluation support for another robot, see
+With only the core wheel installed, run ``rpent-tool-eval --help`` to list
+supported tools or ``rpent-tool-cases move_to --help`` to see export options.
+To export or replay cases, use the robot environment you created from an
+RPent source checkout. To add support for another robot, see
 :ref:`add-robot-tool-evaluation`.
 
 Export Cases

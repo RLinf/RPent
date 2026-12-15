@@ -202,24 +202,26 @@ def test_check_imports_enforces_model_tool_and_core_layer_boundaries(tmp_path):
     } == messages
 
 
-def test_core_cli_tool_imports_are_scoped_to_each_entry_point(tmp_path):
-    _write(tmp_path, "components/tools/move_to/__init__.py")
+def test_only_flywheel_cli_can_import_its_tool_component(tmp_path):
+    _write(tmp_path, "components/tools/rgbd/__init__.py")
     _write(tmp_path, "components/tools/flywheel/cli.py")
     tool_eval = _write(
         tmp_path,
         "rpent/cli/tool_eval.py",
         "import components.tools as tools_pkg\n"
-        "import components.tools.move_to\n"
-        "from components.tools import move_to\n",
+        "import components.tools.rgbd\n"
+        "from components.tools import rgbd\n"
+        "from rpent import tools\n",
     )
     flywheel = _write(
         tmp_path,
         "rpent/cli/flywheel.py",
-        "from components.tools.flywheel import cli\nimport components.tools.move_to\n",
+        "from components.tools.flywheel import cli\nimport components.tools.rgbd\n",
     )
     other = _write(tmp_path, "rpent/other.py", "import components.tools\n")
 
     assert {(f.path, f.line) for f in layout.check_imports(tmp_path)} == {
+        (tool_eval, 1),
         (tool_eval, 2),
         (tool_eval, 3),
         (flywheel, 2),

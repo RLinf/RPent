@@ -113,7 +113,7 @@ class ToolEvaluator(Protocol):
 
 @dataclass(frozen=True)
 class ToolEvalSpec:
-    """Declarative plugin descriptor exposed by ``components/tools/<tool>/eval_spec.py``."""
+    """Evaluation hooks provided by ``rpent/tools/<tool>/eval_spec.py``."""
 
     tool_name: str
     description: str

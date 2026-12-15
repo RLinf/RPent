@@ -31,7 +31,6 @@ import numpy as np
 import pytest
 
 from components.tools.flywheel.flywheel import select_vla_segments
-from components.tools.move_to.eval_spec import get_eval_spec
 from robots.robotwin import toolkit
 from robots.robotwin.env_client import RoboTwinEnvClient
 from robots.robotwin.primitives import RoboTwinPrimitives
@@ -46,6 +45,7 @@ from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.session.trajectory_reader import iter_trajectories, read_array
 from rpent.tools import Tool, Toolkit, ToolResult
 from rpent.tools.direct_action import direct_action_tool
+from rpent.tools.move_to.eval_spec import get_eval_spec
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils import templates
 from rpent.utils.rpc import RpcError

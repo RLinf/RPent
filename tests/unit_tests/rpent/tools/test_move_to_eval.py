@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline unit tests for :mod:`components.tools.move_to.eval_spec`."""
+"""Offline unit tests for :mod:`rpent.tools.move_to.eval_spec`."""
 
 from __future__ import annotations
 
@@ -27,11 +27,11 @@ from textwrap import dedent
 import numpy as np
 import pytest
 
-from components.tools.move_to.eval_spec import _classify_call, get_eval_spec
 from rpent.cli import tool_cases, tool_eval
 from rpent.evaluation import ReplayBundle, load_replay_bundle, run_tool_eval
 from rpent.robots import get_robot_spec
 from rpent.session import EnvState, Payload
+from rpent.tools.move_to.eval_spec import _classify_call, get_eval_spec
 
 
 @pytest.mark.parametrize(
@@ -103,7 +103,7 @@ def test_move_to_discovery_needs_no_simulator_or_planner_sdk(pytestconfig):
 
         robots = [get_robot_spec(name) for name in ("libero", "robocasa", "robodojo", "robotwin")]
         deferred = {
-            "components.tools.move_to.controller",
+            "rpent.tools.move_to.controller",
             "rpent.evaluation.replay",
             "rpent.evaluation.runner",
             "rpent.evaluation.tool",
@@ -111,19 +111,20 @@ def test_move_to_discovery_needs_no_simulator_or_planner_sdk(pytestconfig):
         }
         assert deferred.isdisjoint(sys.modules), deferred.intersection(sys.modules)
 
-        from rpent.cli.tool_eval import load_eval_spec
+        from rpent.cli.tool_eval import available_eval_tools, load_eval_spec
 
-        spec = load_eval_spec("move_to", help_mode=True)
+        assert "move_to" in available_eval_tools()
+        spec = load_eval_spec("move_to")
         for robot in robots:
             evaluator = spec.create_evaluator(robot, Namespace())
             assert evaluator.metadata()["robot"] == robot.name
         primitives = {"robots.libero.tools", "robots.robocasa.primitives",
                       "robots.robodojo.primitives", "robots.robotwin.primitives"}
         assert primitives.isdisjoint(sys.modules), primitives.intersection(sys.modules)
-        assert "components.tools.move_to.controller" not in sys.modules
+        assert "rpent.tools.move_to.controller" not in sys.modules
 
-        from components.tools.move_to import planned_move_to, servo_move_to
-        from components.tools.move_to import controller
+        from rpent.tools.move_to import planned_move_to, servo_move_to
+        from rpent.tools.move_to import controller
 
         assert planned_move_to is controller.planned_move_to
         assert servo_move_to is controller.servo_move_to
@@ -328,7 +329,6 @@ def test_cli_exports_and_replays_libero_case(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert "move_to" in (tool_eval.available_eval_tools() or ())
     state = EnvState(tmp_path / "libero_run")
     state.start_task(
         instruction="Move",

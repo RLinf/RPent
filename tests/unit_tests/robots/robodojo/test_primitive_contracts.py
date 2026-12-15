@@ -11,7 +11,6 @@ import numpy as np
 import pytest
 
 from components.sim.robodojo import agent_support
-from components.tools.move_to.eval_spec import get_eval_spec
 from robots.robodojo import robot_spec, tools
 from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from robots.robodojo.primitives import RoboDojoPrimitives
@@ -20,6 +19,7 @@ from rpent.dashboard.events import NullDashboardEventSink
 from rpent.evaluation import EvalCase, EvalRuntime, run_cases
 from rpent.memory import MemoryManager
 from rpent.robots import get_robot_spec
+from rpent.tools.move_to.eval_spec import get_eval_spec
 from rpent.tools.toolkit import ToolCancelled, current_tool_operation
 
 

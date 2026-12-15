@@ -20,10 +20,10 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from components.tools.move_to.eval_spec import get_eval_spec
 from robots.libero.tools import LiberoPrimitives
 from rpent.evaluation import EvalCase, EvalRuntime
 from rpent.robots import get_robot_spec
+from rpent.tools.move_to.eval_spec import get_eval_spec
 from rpent.tools.toolkit import ToolCancelled
 
 

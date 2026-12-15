@@ -26,11 +26,11 @@ import pytest
 from pydantic import ValidationError
 from scipy.spatial.transform import Rotation
 
-from components.tools.move_to.eval_spec import get_eval_spec
 from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.primitives import RoboCasaPrimitives
 from rpent.evaluation import EvalCase, EvalRuntime, ReplayBundle, run_tool_eval
 from rpent.robots import get_robot_spec
+from rpent.tools.move_to.eval_spec import get_eval_spec
 from rpent.tools.toolkit import ToolCancelled
 
 
