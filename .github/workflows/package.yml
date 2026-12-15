@@ -4,6 +4,11 @@ name: Package
 # carries the source checkout including robots/ and components/, and both expose the CLI from a fresh environment.
 on:
   workflow_call:
+    inputs:
+      upload_dist:
+        description: Upload built distributions as a workflow artifact (for publish.yml).
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -157,6 +162,7 @@ jobs:
           PY
           "$RUNNER_TEMP/venv-editable/bin/rpent-install" list >/dev/null
       - uses: actions/upload-artifact@v4
+        if: inputs.upload_dist
         with:
           # The publish workflow releases this exact artifact after the checks
           # above have installed it.

@@ -21,6 +21,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+import torch
 
 from components.models.fast_wam.server import (
     FastWAMLiberoFacade,
@@ -34,8 +35,6 @@ from components.sim.robotwin.observation import (
     physical_observation as robotwin_observation,
 )
 from components.sim.robotwin.wam_client import RoboTwinWAMClient, robotwin_request
-
-torch = pytest.importorskip("torch")
 
 
 def test_cosmos3_delegates_request_and_native_actions_to_rlinf(monkeypatch):

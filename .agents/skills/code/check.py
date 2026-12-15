@@ -183,7 +183,7 @@ def check_test_layout(change: route.Change) -> list[route.Finding]:
                 None,
                 "code/test-layout",
                 "new test file directly under tests/unit_tests/; mirror the component "
-                "under tests/unit_tests/{rpent,robots,components,skills}/",
+                "under tests/unit_tests/{rpent,robots,components,tooling}/",
             )
         ]
     return []

@@ -46,6 +46,11 @@ jobs:
           .venv-minimal/bin/rpent --help >/dev/null
           .venv-minimal/bin/rpent-install list >/dev/null
           ./rpent-install.sh doctor --venv .venv-minimal
+      - name: Run agent skill tests
+        run: |
+          uv run --no-project --python 3.11 \
+            --with pytest --with pytest-timeout --with docutils \
+            pytest .agents/skills/tests -v
 
   test:
     name: Unit tests (${{ matrix.python-version }})

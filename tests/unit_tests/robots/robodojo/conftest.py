@@ -322,11 +322,6 @@ def fake_env():
     return FakeEnv
 
 
-@pytest.fixture
-def episode_policy():
-    return EpisodePolicy
-
-
 class VPP2Policy:
     def __init__(self, env):
         self.env = env
@@ -358,39 +353,6 @@ def policy_runtime():
     yield build
     for primitive in instances:
         primitive.close()
-
-
-@pytest.fixture
-def policy_toolkit(monkeypatch, tmp_path):
-    from robots.robodojo.toolkit import RoboDojoToolkit
-    from rpent.dashboard.events import NullDashboardEventSink
-    from rpent.memory import MemoryManager
-    from rpent.utils import logging
-
-    monkeypatch.setattr(logging, "_output_dir", tmp_path)
-    instances = []
-
-    def build(backend, limit=100, done_at=None, mode="evaluation", **kwargs):
-        env = FakeEnv(limit, done_at, record_vpp2_history=backend == "vpp2")
-        policy = VPP2Policy(env) if backend == "vpp2" else EpisodePolicy()
-        kit = RoboDojoToolkit(
-            primitives_kwargs={
-                "env": env,
-                "vla_client": policy,
-                "vla_backend": backend,
-                **kwargs,
-            },
-            dashboard_events=NullDashboardEventSink(),
-            memory=MemoryManager(tmp_path / "memory"),
-            state_output_dir=tmp_path / str(len(instances)),
-            mode=mode,
-        )
-        instances.append(kit)
-        return env, policy, kit
-
-    yield build
-    for kit in instances:
-        kit.close()
 
 
 @pytest.fixture

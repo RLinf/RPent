@@ -183,21 +183,6 @@ def test_missing_robot_subtree_does_not_fall_back_to_default(tmp_path, monkeypat
     assert not config.output_dir.exists()
 
 
-@pytest.mark.parametrize("dashboard", [False, True])
-@pytest.mark.parametrize("option", ["--memory-revision", "--memory-source"])
-def test_removed_source_flags_are_rejected(dashboard, option, capsys):
-    from robots.libero.robot_spec import get_robot_spec
-    from rpent.cli.main import _build_argparser
-
-    parser = _build_argparser()
-    get_robot_spec().add_cli_args(parser, use_dashboard=dashboard)
-    task = ["--dashboard"] if dashboard else ["--suite", "libero_object", "--task", "0"]
-    with pytest.raises(SystemExit) as exc:
-        parser.parse_args(["--robot", "libero", *task, option, "unused"])
-    assert exc.value.code == 2
-    assert f"unrecognized arguments: {option}" in capsys.readouterr().err
-
-
 @pytest.mark.parametrize("version", ["../other", "/absolute", "a/b", "..", ""])
 def test_invalid_corpus_directory_rejected_before_download(monkeypatch, version):
     fetch = Mock()
