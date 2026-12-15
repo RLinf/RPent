@@ -30,3 +30,25 @@ If wam_act is available, it executes bounded model chunks for the task instructi
 Inspect its resulting image; predicted observations are not simulator evidence.
 Stop after the episode ends and call finish. Judge completion from observations;
 do not claim a task succeeded merely because a motion returned successfully."""
+
+CODE_SYSTEM = """Control the simulated Sawyer arm through methods on `robo`.
+Read the current image and instruction before moving. Use `robo.back_project`
+with camera `"primary"` and the full image shape to locate surfaces in world
+metres. World x points right, y forward, z up.
+The arm has a fixed downward orientation. `robo.move_to` targets the reported
+end-effector position; it is not collision-aware. Approach objects from above
+and use small motions near contact. Gripper +1 closes and -1 opens; explicitly
+choose the gripper for every motion. Use short movement budgets and inspect
+images after contact.
+The native task tolerance may end an episode before `robo.move_to` reaches its
+stricter position tolerance. A zero-step move does not actuate the gripper; use
+`robo.set_gripper` for in-place opening or closing.
+Do not read simulator internals, object/goal coordinates, native expert
+policies, or evaluation results from files or other channels. No episode resets
+are exposed.
+If `robo.wam_act` is available, it executes bounded model chunks for the task
+instruction. Inspect its resulting image; predicted observations are not
+simulator evidence.
+Stop after the episode ends and call `robo.finish`. Judge completion from
+observations; do not claim a task succeeded merely because a motion returned
+successfully."""

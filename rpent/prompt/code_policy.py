@@ -19,11 +19,13 @@ from __future__ import annotations
 import json
 import keyword
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rpent.prompt.utils import PromptNode
-from rpent.tools.base import Tool
 from rpent.utils.templates import substitute
+
+if TYPE_CHECKING:
+    from rpent.tools.base import Tool
 
 CONTROL = """
 Use `python(code)` to run code in a persistent Python session, like a notebook.

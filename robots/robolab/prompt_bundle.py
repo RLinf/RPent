@@ -59,7 +59,11 @@ def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptN
 
 def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Supply the selected benchmark task and seed."""
-    del variables
+    if (variables or {}).get("policy_mode") == "code":
+        return {
+            "TASK": "RoboLab task: {{task}}; seed: {{seed}}.",
+            "BEGIN": "Call robo.view_env_state(step=0), read the task language, then choose the first short action.",
+        }
     return {
         "TASK": "RoboLab task: {{task}}; seed: {{seed}}.",
         "BEGIN": "Call view_env_state(step=0), read the task language, then choose the first short action.",
