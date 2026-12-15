@@ -64,6 +64,39 @@ class _CameraEnv:
         }
 
 
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (
+            ["--sam3-endpoint", "http://127.0.0.1:8114"],
+            "--sam3-endpoint requires --rgbd-tools",
+        ),
+        (
+            ["--sam3-cuda-device", "0"],
+            "--sam3-cuda-device requires --rgbd-tools",
+        ),
+        (
+            [
+                "--rgbd-tools",
+                "--sam3-endpoint",
+                "http://127.0.0.1:8114",
+                "--sam3-cuda-device",
+                "0",
+            ],
+            "--sam3-cuda-device cannot be used with --sam3-endpoint",
+        ),
+    ],
+)
+def test_sam3_options_reject_conflicts(options, message):
+    spec = get_robot_spec()
+    parser = ArgumentParser()
+    spec.add_cli_args(parser, use_dashboard=True)
+    args = parser.parse_args(options)
+
+    with pytest.raises(ValueError, match=message):
+        spec.validate_args(args)
+
+
 def test_dashboard_sam3_failure_precedes_lingbot_connection(tmp_path, monkeypatch):
     spec = get_robot_spec()
     parser = ArgumentParser()
@@ -77,6 +110,7 @@ def test_dashboard_sam3_failure_precedes_lingbot_connection(tmp_path, monkeypatc
             "http://127.0.0.1:8114",
         ]
     )
+    spec.validate_args(args)
     shared_components = {
         item["name"]
         for item in spec.resolve_dashboard(args)["runtime_components"]
@@ -107,6 +141,7 @@ def test_registered_tools_use_the_recorded_camera_and_step(
     args = parser.parse_args(
         ["--task-name", "place_object", "--seed", "7", "--rgbd-tools"]
     )
+    spec.validate_args(args)
     config = spec.parse_config(args)
     assert config.prompt_vars["generic_tools"]
     assert "sam3" in {

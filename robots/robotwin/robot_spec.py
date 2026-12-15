@@ -180,7 +180,7 @@ def get_robot_spec() -> RobotSpec:
         flywheel=FLYWHEEL_CONFIG,
         supports_exploration=True,
         supports_no_am=True,
-        validate_args=validate_options,
+        validate_args=_validate_args,
         prepare_memory=prepare_memory,
     )
 
@@ -285,7 +285,7 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         action=argparse.BooleanOptionalAction,
         default=False,
         help="Enable back_project and segment on recorded RoboTwin camera views. "
-        "Use --sam3-endpoint or install model-sam3 for local segmentation.",
+        "Required when using --sam3-endpoint or --sam3-cuda-device.",
     )
     add_sam3_args(parser)
     parser.add_argument(
@@ -295,6 +295,17 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         "GPUs with other services. Defaults to --cuda-device, then inherits CUDA_VISIBLE_DEVICES.",
     )
     add_cuda_device_arg(parser, device_type=str)
+
+
+def _validate_args(args: argparse.Namespace) -> None:
+    validate_options(args)
+    if not args.rgbd_tools:
+        if args.sam3_endpoint is not None:
+            raise ValueError("--sam3-endpoint requires --rgbd-tools on RoboTwin")
+        if args.sam3_cuda_device is not None:
+            raise ValueError("--sam3-cuda-device requires --rgbd-tools on RoboTwin")
+    elif args.sam3_endpoint is not None and args.sam3_cuda_device is not None:
+        raise ValueError("--sam3-cuda-device cannot be used with --sam3-endpoint")
 
 
 def _parse_config(args: argparse.Namespace) -> RunConfig:

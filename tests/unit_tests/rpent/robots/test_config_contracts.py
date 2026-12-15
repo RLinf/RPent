@@ -212,7 +212,9 @@ def test_rgbd_runtime_selects_sam3_gpu(
         + ([] if device is None else ["--sam3-cuda-device", str(device)])
         + ([] if shared_device is None else ["--cuda-device", str(shared_device)])
     )
-    workers, clients = get_robot_spec(robot_name).init_runtime(
+    spec = get_robot_spec(robot_name)
+    spec.validate_args(args)
+    workers, clients = spec.init_runtime(
         args, tmp_path, NullDashboardEventSink(), {"sam3"}
     )
     (worker,) = workers

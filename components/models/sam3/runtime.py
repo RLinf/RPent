@@ -30,8 +30,8 @@ def add_sam3_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--sam3-endpoint",
         help="Connect to an existing SAM3 RPC service at [protocol://]host:port "
-        "(http or socket). "
-        "By default, run model-sam3 locally with SAM3_CHECKPOINT_PATH.",
+        "(http or socket). When SAM3 is enabled and this option is omitted, "
+        "RPent starts a local worker using model-sam3 and SAM3_CHECKPOINT_PATH.",
     )
     parser.add_argument(
         "--sam3-cuda-device",
