@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 def build_env_cfg(
     *,
     task_suite_name: str = "libero_spatial",
-    specific_reset_id: int = 0,
+    specific_reset_id: int | None = 0,
     seed: int = 0,
     max_episode_steps: int = 10000,
 ) -> Any:
@@ -112,25 +112,33 @@ def make_env(
 ) -> LiberoEnv:
     """Build a single-env LiberoEnv pinned to ``task_id`` / ``seed``."""
     from rlinf.envs.sim.libero.libero_env import LiberoEnv
-    from rlinf.envs.sim.libero.utils import benchmark as _bench_mod
 
-    suite = _bench_mod.get_benchmark(suite_name)()
-    if not 0 <= task_id < suite.n_tasks:
-        raise ValueError(
-            f"task_id must be in [0, {suite.n_tasks}) for suite {suite_name!r}; got {task_id}"
-        )
-    trials = len(suite.get_task_init_states(task_id))
-    if trials == 0:
-        raise ValueError(f"Suite {suite_name!r}, task {task_id} has no initial states")
-    first_id = sum(len(suite.get_task_init_states(t)) for t in range(task_id))
-    rid = first_id + (seed % trials)
+    class TaskLiberoEnv(LiberoEnv):
+        def update_reset_state_ids(self) -> None:
+            # RLinf has already read the selected suite's trial counts here.
+            # Pin the first reset before it starts the simulator.
+            if self.specific_reset_id is None:
+                counts = self.trial_id_bins
+                if not 0 <= task_id < len(counts):
+                    raise ValueError(
+                        f"task_id must be in [0, {len(counts)}) for suite {suite_name!r}; got {task_id}"
+                    )
+                trials = counts[task_id]
+                if not trials:
+                    raise ValueError(
+                        f"Suite {suite_name!r}, task {task_id} has no initial states"
+                    )
+                self.specific_reset_id = sum(counts[:task_id]) + seed % trials
+                self.cfg.specific_reset_id = self.specific_reset_id
+            super().update_reset_state_ids()
+
     cfg = build_env_cfg(
         task_suite_name=suite_name,
-        specific_reset_id=rid,
+        specific_reset_id=None,
         seed=seed,
         max_episode_steps=max_episode_steps,
     )
-    return LiberoEnv(
+    return TaskLiberoEnv(
         cfg=cfg, num_envs=1, seed_offset=0, total_num_processes=1, worker_info=None
     )
 

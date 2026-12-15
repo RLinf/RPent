@@ -17,7 +17,6 @@
 import sys
 import types
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 
@@ -26,42 +25,55 @@ from components.sim.libero.env_server import make_env
 
 @pytest.fixture
 def backend(monkeypatch):
+    initialized = []
+    reads = []
     counts = (2, 0, 4)
-    queried = []
 
     def initial_states(task):
-        queried.append(task)
-        return list(range(counts[task]))
+        reads.append(task)
+        return range(counts[task])
 
     suite = SimpleNamespace(n_tasks=len(counts), get_task_init_states=initial_states)
-    constructor = Mock(side_effect=lambda **kwargs: kwargs["cfg"])
+
+    class LiberoEnv:
+        def __init__(self, cfg, **kwargs):
+            self.cfg = cfg
+            # As in RLinf, variant resolution and counting precede assignment,
+            # while simulator construction happens only after assignment.
+            self.specific_reset_id = cfg.specific_reset_id
+            self.trial_id_bins = [
+                len(suite.get_task_init_states(task)) for task in range(suite.n_tasks)
+            ]
+            self.update_reset_state_ids()
+            initialized.append(self.specific_reset_id)
+
+        def update_reset_state_ids(self):
+            self.reset_state_ids = [self.specific_reset_id]
+
     for name in ("rlinf", "rlinf.envs", "rlinf.envs.sim", "rlinf.envs.sim.libero"):
         module = types.ModuleType(name)
         module.__path__ = []
         monkeypatch.setitem(sys.modules, name, module)
     module = types.ModuleType("rlinf.envs.sim.libero.libero_env")
-    module.LiberoEnv = constructor
+    module.LiberoEnv = LiberoEnv
     monkeypatch.setitem(sys.modules, module.__name__, module)
     utils = types.ModuleType("rlinf.envs.sim.libero.utils")
     utils.benchmark = SimpleNamespace(get_benchmark=lambda _: lambda: suite)
     monkeypatch.setitem(sys.modules, utils.__name__, utils)
-    return constructor, queried
+    return SimpleNamespace(initialized=initialized, reads=reads)
 
 
 @pytest.mark.parametrize("task", [-1, -3, 3, 10])
 def test_invalid_task_cannot_alias_another_task(backend, task):
-    constructor, queried = backend
     with pytest.raises(ValueError, match="task_id.*demo"):
         make_env(task_id=task, seed=0, suite_name="demo")
-    assert not queried
-    constructor.assert_not_called()
+    assert not backend.initialized
 
 
-def test_empty_selected_task_is_rejected_before_construction(backend):
-    constructor, _ = backend
+def test_empty_selected_task_is_rejected_before_simulator_start(backend):
     with pytest.raises(ValueError, match="demo.*task 1.*no initial states"):
         make_env(task_id=1, seed=0, suite_name="demo")
-    constructor.assert_not_called()
+    assert not backend.initialized
 
 
 @pytest.mark.parametrize(
@@ -70,9 +82,13 @@ def test_empty_selected_task_is_rejected_before_construction(backend):
 def test_valid_task_offsets_and_seed_wrapping_are_preserved(
     backend, task, seed, reset_id
 ):
-    constructor, _ = backend
-    config = make_env(task_id=task, seed=seed, suite_name="demo")
-    assert config.specific_reset_id == reset_id
+    env = make_env(task_id=task, seed=seed, suite_name="demo")
+    config = env.cfg
+    assert env.reset_state_ids == [reset_id]
     assert config.seed == seed
     assert config.task_suite_name == "demo"
-    constructor.assert_called_once()
+    assert backend.initialized == [reset_id]
+    env.update_reset_state_ids()
+    assert env.reset_state_ids == [reset_id]
+    assert config.specific_reset_id == reset_id
+    assert backend.reads == [0, 1, 2]
