@@ -269,6 +269,83 @@ Open ``episode.mp4``, ``transcript_*.json``, or ``run.log`` in the output
 directory to review a run. For step observations, see :ref:`run-output-files`.
 Follow a run live in the terminal or :doc:`../guides/dashboard`.
 
+.. _libero-r1:
+
+Run an R1 Episode From Python
+-----------------------------
+
+Use the ``robot-libero`` environment and assets above. Save this example as
+``grasp.py`` and run ``python grasp.py``. It reads both cameras, sets the
+gripper to half-open and prints LIBERO's success flag. This example needs no
+planner, action model or SAM3 checkpoint.
+
+.. code-block:: python
+
+   from robots.libero.r1 import open_episode
+
+   if __name__ == "__main__":
+       task = {"suite": "libero_spatial", "task": 0, "seed": 0}
+       with open_episode(task, max_episode_steps=100) as episode:
+           first = episode.initial_observation()
+           print(first.data["task"], first.data["state"])
+           result = episode.execute_tool(
+               "execute_actions",
+               {"actions": [{"action": "set_gripper", "opening": 0.5}]},
+           )
+           print(result.data, episode.solved())
+
+The opening observation includes PNGs in ``first.images``. Use ``view_env`` to
+refresh the view and ``back_project`` to find the 3D coordinates of a pixel in the displayed image.
+For ``segment``, set ``sam3_client`` to a connected SAM3 client when opening the episode.
+
+R1 takes absolute grasp positions in centimetres relative to the robot base
+and roll, pitch and yaw in radians. Each ``execute_actions`` call accepts up to
+four actions by default. Check ``executed_count`` and ``stop_reason`` before
+continuing. If ``result.execution_uncertain`` is true, end the episode. Only
+``episode.solved()`` reports task success. Leaving the block releases the worker.
+
+.. _libero-r1-serve:
+
+Serve a LIBERO Episode
+~~~~~~~~~~~~~~~~~~~~~~
+
+To use the same tools from a separate client, run this command in the
+``robot-libero`` environment:
+
+.. code-block:: bash
+
+   rpent-r1 serve --robot libero --port 8100
+
+The server listens on ``127.0.0.1``. It accepts one session at a time and
+closes it after 600 idle seconds by default. Set ``--session-timeout`` to
+change this limit. To enable ``segment``, pass the address of a running
+SAM3 service with ``--sam3-endpoint``. Only expose the server on a trusted
+network. It does not authenticate clients.
+
+In another terminal, run the following script to open a session, print the
+initial state and release the simulator. The client needs only ``rpent[r1]``.
+If a connection fails during an action, discard that episode. Repeating the
+action could move the robot twice.
+
+.. code-block:: python
+
+   import asyncio
+
+   import httpx
+
+   from rpent.r1.client import EpisodeClient
+
+
+   async def main():
+       task = {"suite": "libero_spatial", "task": 0, "seed": 0}
+       async with httpx.AsyncClient(timeout=120) as http:
+           client = EpisodeClient(http)
+           async with client.session("http://127.0.0.1:8100", task) as (info, images):
+               print(info["initial_observation"], len(images))
+
+
+   asyncio.run(main())
+
 .. _libero-exploration:
 
 .. _exploration-and-memory:

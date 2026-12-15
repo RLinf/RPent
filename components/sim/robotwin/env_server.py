@@ -63,16 +63,16 @@ def _evaluation_language(task_config: str, task_name: str, seed: int) -> str | N
     return language.strip()
 
 
-def _teardown_env(env: Any) -> None:
+def _teardown_env(env: Any, *, clear_cache: bool = True) -> None:
     """Release an environment across RLinf teardown API versions."""
     offload = getattr(env, "offload", None)
     if callable(offload):
-        offload(clear_cache=True)
+        offload(clear_cache=clear_cache)
         return
 
     close = getattr(env, "close", None)
     if callable(close):
-        close(clear_cache=True)
+        close(clear_cache=clear_cache)
         return
 
     raise RuntimeError(

@@ -29,7 +29,7 @@ from pydantic import Field
 
 from components.models.molmo.client import MolmoClient
 from components.models.sam3.client import Sam3Client
-from robots.libero.env_client import LiberoEnvClient
+from robots.libero.env_client import LiberoEnvClient, metric_depth
 from rpent.session import EnvState, StepRecord
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import Tool, ToolResult, tool
@@ -40,6 +40,7 @@ from rpent.tools.move_to.orientation import (
     yaw_from_quat_wxyz,
 )
 from rpent.utils.logging import get_logger
+from rpent.utils.projection import world_from_depth
 
 if TYPE_CHECKING:
     from components.sim.libero.wam_client import LiberoWAMClient
@@ -1048,32 +1049,6 @@ def write_recipe_from_states(
     return recipe_name
 
 
-def _metric_depth(depth: Any, camera_meta: dict) -> np.ndarray:
-    d = np.asarray(depth, dtype=np.float32)
-    if d.ndim == 3:
-        d = d[..., 0]
-    near = camera_meta.get("depth_near")
-    far = camera_meta.get("depth_far")
-    if near is not None and far is not None:
-        d = near / (1.0 - d * (1.0 - near / far))
-    return d
-
-
-def _world_from_depth(depth_metric: np.ndarray, camera_meta: dict) -> np.ndarray:
-    k_matrix = np.array(camera_meta["intrinsic_K"], dtype=np.float64)
-    extrinsic = np.array(camera_meta["extrinsic_cam2world"], dtype=np.float64)
-    fx, fy = k_matrix[0, 0], k_matrix[1, 1]
-    cx, cy = k_matrix[0, 2], k_matrix[1, 2]
-    height, width = depth_metric.shape
-    rr, cc = np.mgrid[0:height, 0:width]
-    z = depth_metric.astype(np.float64)
-    camera_points = np.stack(
-        [(cc - cx) * z / fx, (rr - cy) * z / fy, z, np.ones_like(z)],
-        axis=-1,
-    )
-    return (camera_points @ extrinsic.T)[..., :3]
-
-
 def dump_state(
     primitives: LiberoPrimitives,
     env_state: EnvState,
@@ -1173,13 +1148,13 @@ def _save_observation_artifacts(
             # the object's surface depth (plate Δ6mm, cookies Δ14mm). So
             # Pixels in agentview.png align with agentview_depth.npz and the
             # per-step agentview metadata saved with the record artifacts.
-            d = _metric_depth(d, agentview_meta)[::-1]
+            d = metric_depth(d, agentview_meta)[::-1]
             env_state.save(
                 "agentview_depth.npz",
                 d.astype(np.float32),
                 step=step_idx,
             )
-            world = _world_from_depth(d, agentview_meta).astype(np.float32)
+            world = world_from_depth(d, agentview_meta).astype(np.float32)
             env_state.save(
                 "agentview_world.npz",
                 world,
@@ -1220,13 +1195,13 @@ def _save_observation_artifacts(
             if wmeta is None:
                 logger.warning("wrist camera meta missing; skipping wrist depth/world")
             else:
-                wdpt_metric = _metric_depth(wdpt_arr, wmeta)[::-1]
+                wdpt_metric = metric_depth(wdpt_arr, wmeta)[::-1]
                 env_state.save(
                     "wrist_depth.npz",
                     wdpt_metric.astype(np.float32),
                     step=step_idx,
                 )
-                world_w = _world_from_depth(wdpt_metric, wmeta).astype(np.float32)
+                world_w = world_from_depth(wdpt_metric, wmeta).astype(np.float32)
                 env_state.save(
                     "wrist_world.npz",
                     world_w,
@@ -1263,8 +1238,8 @@ def _save_observation_artifacts(
             np.asarray(rgb_hi)[::-1],
             step=step_idx,
         )
-        world_hi = _world_from_depth(
-            _metric_depth(depth_hi, meta_hi)[::-1],
+        world_hi = world_from_depth(
+            metric_depth(depth_hi, meta_hi)[::-1],
             meta_hi,
         ).astype(np.float16)
         env_state.save(
@@ -1290,8 +1265,8 @@ def _save_observation_artifacts(
             np.asarray(rgb_wrist_hi)[::-1],
             step=step_idx,
         )
-        world_wrist_hi = _world_from_depth(
-            _metric_depth(depth_wrist_hi, meta_wrist_hi)[::-1],
+        world_wrist_hi = world_from_depth(
+            metric_depth(depth_wrist_hi, meta_wrist_hi)[::-1],
             meta_wrist_hi,
         ).astype(np.float16)
         env_state.save(

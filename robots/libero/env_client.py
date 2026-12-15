@@ -30,6 +30,18 @@ from rpent.components.env.client import BaseEnvClient
 from rpent.utils.rpc import RpcClient
 
 
+def metric_depth(depth: Any, camera_meta: dict, *, dtype=np.float32) -> np.ndarray:
+    """Convert an OpenGL depth buffer to metres if the renderer supplies clip planes."""
+    d = np.asarray(depth, dtype=dtype)
+    if d.ndim == 3:
+        d = d[..., 0]
+    near = camera_meta.get("depth_near")
+    far = camera_meta.get("depth_far")
+    if near is not None and far is not None:
+        d = near / (1.0 - d * (1.0 - near / far))
+    return d
+
+
 class LiberoEnvClient(BaseEnvClient):
     """Remote implementation of the LIBERO env protocol."""
 

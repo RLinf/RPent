@@ -1,0 +1,57 @@
+.. _r1-episodes:
+
+采集并导出 R1 轨迹
+==================
+
+用一个模型和一个仿真实例跑一局任务，记录模型调用工具的过程和收到的观测，再将轨迹导出为训练样本。
+
+采集一局
+--------
+
+准备好 ``robot-libero`` 环境和仿真资源后，按 :ref:`libero-r1-serve` 在端口 8100 启动服务。评测 LIBERO-PRO 时，请用 ``LIBERO_TYPE=pro`` 单独启动服务。即使任务套件与标准版同名，也要指定版本。
+
+模型需要支持图像输入和工具调用，并提供兼容 OpenAI 的接口。在另一个终端激活相同的 RPent 环境，把下方的接口地址和模型名换成实际值。如果模型服务需要密钥，在该终端设置 ``OPENAI_API_KEY``。
+
+.. code-block:: bash
+
+   rpent-r1 collect \
+     --endpoint http://127.0.0.1:8100 \
+     --model-url http://127.0.0.1:30000/v1 --model planner \
+     --task '{"suite":"libero_spatial","task":0,"seed":0}' \
+     --max-turns 40 --output runs/r1/bowl-0
+
+每次采集都用新的输出目录。在 ``outcome.json`` 中查看仿真器的任务判定 ``success`` 和结束原因 ``termination_reason``。``trajectory.json`` 保存分段轨迹，``images/`` 保存原始 PNG。
+
+导出训练样本
+------------
+
+在从源码安装的环境中执行下方命令。默认只导出成功轨迹，相同图片只保存一次。
+
+.. code-block:: bash
+
+   rpent-r1 export --input runs/r1 --output datasets/r1
+
+在 ``report.json`` 中查看样本数和排除原因。``samples.jsonl`` 每行是一条 :doc:`数据飞轮 <flywheel>` 格式的 VLM 样本，只监督一轮助手回复，省略推理内容。
+
+如果希望每段对话生成一条样本，可用 ``--format ms_swift``、``--format qwen_hf`` 或 ``--format openai_messages``。这三种格式保留推理内容，压缩后重复出现的历史和触发校验重试的回复都不计入损失。加上 ``--require-thinking`` 可排除没有记录推理内容的回复。
+
+配置 Qwen3.5 上下文窗口
+----------------------------
+
+在 ``rpent --planner api`` 或 ``rpent-r1 collect`` 命令中加上 ``--context-policy r1``，即可使用同一套历史保留规则。采集时也可以用 ``--compaction`` 自定义参数，不能与 ``--context-policy r1`` 同时使用。
+
+默认窗口为 65,536 个 token，其中 8,192 个留给回复。估算的输入超过 48,000 个 token 后，RPent 会保留最初的任务描述和图片、最近 4 条带图消息中的所有图片，以及最近 4 段推理，尽量保留更早的文字。
+
+若仍需裁剪，RPent 会保留对话开头和最近 10 条消息。为完整保留工具调用、返回结果和重试反馈，实际保留的消息可能超过 10 条。若空间仍不足以容纳回复，RPent 会再尝试裁剪一次。
+
+使用 SGLang 时，在采集命令中添加 ``--sglang`` 保留推理内容。若要在本地按模板统计文本和图片的 token 数，请在客户端安装 Transformers 并添加 ``--tokenizer /path/to/tokenizer``。
+
+切换仿真器
+----------
+
+在对应的机器人环境里运行 ``rpent-r1 serve --robot NAME --port 8100``。用 ``--task`` 传入下列任务字段。资源路径和设备在仿真机上配置。
+
+- :doc:`MetaWorld <../simulators/metaworld>`、:doc:`RoboCasa <../simulators/robocasa>` 和 :doc:`RoboLab <../simulators/robolab>` 需要任务名称和种子。以 MetaWorld 为例，可传入 ``--task '{"task_name":"reach-v3","seed":0}'``。
+- :doc:`RoboTwin <../simulators/robotwin>` 还需指定 ``task_config``。在 :doc:`RoboDojo <../simulators/robodojo>` 中，用 ``layout`` 选择种子组内的布局。
+
+使用 Isaac Sim 前，请先阅读并接受 NVIDIA Omniverse 最终用户许可协议，再在仿真机上设置 ``OMNI_KIT_ACCEPT_EULA=Y``。

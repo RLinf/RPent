@@ -208,6 +208,12 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def _open_episode(*args, **kwargs):
+    from robots.robocasa.r1 import open_episode
+
+    return open_episode(*args, **kwargs)
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the RoboCasa robot identity, prompt bundle, and runner hooks.
 
@@ -215,6 +221,7 @@ def get_robot_spec() -> RobotSpec:
     the RoboCasa toolkit (see :func:`get_toolkit`).
     """
     return RobotSpec(
+        open_episode=_open_episode,
         name="robocasa",
         prompts=PromptBundle(
             system=system_prompt,

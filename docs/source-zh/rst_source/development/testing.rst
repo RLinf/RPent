@@ -26,6 +26,12 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
    ./tests/tooling/run.sh layout
 
+修改 :doc:`R1 轨迹采集 <../guides/r1>` 时，可先在 CPU 上检查工具参数、会话释放和训练样本分段。随后在目标仿真器上核对初始状态、动作回执和任务判定。
+
+.. code-block:: bash
+
+   python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1
+
 本地运行 GPU 套件
 ~~~~~~~~~~~~~~~~~
 

@@ -193,9 +193,16 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def _open_episode(*args, **kwargs):
+    from robots.robodojo.r1 import open_episode
+
+    return open_episode(*args, **kwargs)
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the RoboDojo robot identity, prompt bundle, and runner hooks."""
     return RobotSpec(
+        open_episode=_open_episode,
         name="robodojo",
         prompts=PromptBundle(
             system=system_prompt, user=user_prompt, code_system=code_system_prompt

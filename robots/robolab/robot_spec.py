@@ -68,9 +68,16 @@ ROBOLAB_DASHBOARD_SPEC: DashboardSpec = {
 }
 
 
+def _open_episode(*args, **kwargs):
+    from robots.robolab.r1 import open_episode
+
+    return open_episode(*args, **kwargs)
+
+
 def get_robot_spec() -> RobotSpec:
     """Register RoboLab as a simulated RPent robot."""
     return RobotSpec(
+        open_episode=_open_episode,
         name="robolab",
         supports_no_am=True,
         prompts=PromptBundle(

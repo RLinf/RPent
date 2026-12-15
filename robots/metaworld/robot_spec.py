@@ -266,9 +266,16 @@ def _resolve_dashboard(args) -> DashboardSpec:
     return spec
 
 
+def _open_episode(*args, **kwargs):
+    from robots.metaworld.r1 import open_episode
+
+    return open_episode(*args, **kwargs)
+
+
 def get_robot_spec() -> RobotSpec:
     """Describe the MetaWorld CLI and its env and optional WAM Dashboard runtime."""
     return RobotSpec(
+        open_episode=_open_episode,
         name="metaworld",
         prompts=PromptBundle(
             system=system_prompt,

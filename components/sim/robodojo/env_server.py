@@ -94,12 +94,12 @@ def build_config(args: argparse.Namespace):
     )
 
 
-def main() -> None:
-    args = build_parser().parse_args()
+def make_env(args: argparse.Namespace):
+    """Build one native scene for RPC or local tool execution."""
     cfg = build_config(args)
     from components.sim.robodojo.rlinf_env import RoboDojoAgentEnv
 
-    env = RoboDojoAgentEnv(
+    return RoboDojoAgentEnv(
         cfg,
         video_dir=args.video_dir or "",
         meta={
@@ -115,6 +115,11 @@ def main() -> None:
             **({"mode": "eval-fair"} if args.mode == "eval-fair" else {}),
         },
     )
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    env = make_env(args)
     try:
         RoboDojoEnvFacade(env).serve(
             transport=args.transport,

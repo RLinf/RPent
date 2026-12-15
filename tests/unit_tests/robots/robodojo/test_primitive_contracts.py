@@ -1167,3 +1167,78 @@ def test_unset_policy_backend_uses_same_default_in_all_prompts(mode):
         default = builder({"mode": mode})
         assert builder({"mode": mode, "vla_backend": None}) == default
         assert builder({"mode": mode, "vla_backend": "vpp2"}) == default
+
+
+@pytest.fixture
+def r1_motion():
+    from robots.robodojo.r1 import RoboDojoPrimitives as EpisodePrimitives
+
+    env = MotionEnv()
+    env.get_score = lambda: 0.25
+    calibration = {
+        "coordinate_calibration": {
+            "base_xyz": [0, 0, 0],
+            "base_rotation": np.eye(3).tolist(),
+            "table_top_xyz": [0, 0, 0],
+        },
+        "tools": {
+            arm: {
+                "offset_in_native_m": [0, 0, 0.02],
+                "rotation_to_native": np.eye(3).tolist(),
+            }
+            for arm in ("left", "right")
+        },
+    }
+    return EpisodePrimitives(
+        env=env,
+        check_cancelled=lambda: None,
+        calibration=calibration,
+        jaw_reader=lambda: {"left": 40.0, "right": 10.0},
+    )
+
+
+def test_r1_uses_native_planner_receipts_and_private_progress(r1_motion):
+    episode = r1_motion
+    assert episode.robot_state()["left"]["pose"]["xyz"] == [0.1, 0.2, 0.82]
+    assert episode.jaw_mm() == {"left": 40.0, "right": 10.0}
+    result = episode.move_to("right", [0.1, 0.2, 0.82])
+    arm, target = episode.env.plans[0]
+    assert arm == "right"
+    assert target == pytest.approx(episode.env.pose)
+    assert result.data["status"] == "reached"
+    assert episode.env_steps == len(episode.env.updates) == 10
+    assert "score" not in result.data["episode_status"]
+    assert "safety" not in result.data["episode_status"]
+    assert episode.progress() == 0.25
+    episode.set_gripper("left", 0.0)
+    assert episode.env.opening == {"left": 0.0, "right": 0.3}
+
+
+def test_r1_rejection_and_uncertain_action_are_distinct(r1_motion):
+    episode = r1_motion
+    episode.env.plan_status = "Failed"
+    assert episode.move_to("left", [0, 0, 0.2]).data["status"] == "error"
+    assert not episode.env.updates and not episode.ended
+    episode.env.plan_status = "Success"
+    attempts = []
+
+    def disconnect(**action):
+        attempts.append(action)
+        raise TimeoutError("response lost")
+
+    episode.env.step_joint_update = disconnect
+    result = episode.set_gripper("right", 0.0)
+    assert result.data["stop_reason"] == "execution_unknown"
+    assert episode.ended and episode.infrastructure_error
+    assert len(attempts) == 1
+    assert episode.robot_state()["state_stale"]
+
+
+def test_r1_rejects_untrusted_source_before_native_import():
+    from robots.robodojo.r1 import open_episode
+
+    with (
+        pytest.raises(ValueError, match="task_name"),
+        open_episode({"task_name": "../task"}),
+    ):
+        pytest.fail("invalid task was launched")

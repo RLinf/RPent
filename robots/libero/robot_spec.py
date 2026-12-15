@@ -149,6 +149,12 @@ def _run_flash(toolkit, cell_tag: str, note) -> dict:
     return run_flash(toolkit, cell_tag, note)
 
 
+def _open_episode(*args: Any, **kwargs: Any):
+    from robots.libero.r1 import open_episode
+
+    return open_episode(*args, **kwargs)
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the LIBERO robot identity, prompt bundle, and runner hooks.
 
@@ -160,6 +166,7 @@ def get_robot_spec() -> RobotSpec:
 
     return RobotSpec(
         name="libero",
+        open_episode=_open_episode,
         prompts=PromptBundle(
             system=system_prompt,
             user=user_prompt,

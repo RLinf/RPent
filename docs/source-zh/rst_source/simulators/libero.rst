@@ -235,6 +235,66 @@ Fast-WAM 使用 ``--am-backend fast-wam`` 及其 worker 地址。LIBERO-Pro 需�
 
 输出目录中的 ``episode.mp4``、``transcript_*.json`` 和 ``run.log`` 分别保存录像、对话和运行日志。各步观测文件的位置见\ :ref:`run-output-files`。运行期间可在终端或 :doc:`Dashboard <../guides/dashboard>` 查看进展。
 
+.. _libero-r1:
+
+用 Python 运行 R1 单局
+---------------------------
+
+准备好上面的 ``robot-libero`` 环境和仿真资源后，把示例保存为 ``grasp.py``，运行 ``python grasp.py``。脚本读取两个相机的图像，把夹爪开度设为一半，再打印 LIBERO 的任务判定。这个示例无需配置规划器、动作模型或 SAM3 权重。
+
+.. code-block:: python
+
+   from robots.libero.r1 import open_episode
+
+   if __name__ == "__main__":
+       task = {"suite": "libero_spatial", "task": 0, "seed": 0}
+       with open_episode(task, max_episode_steps=100) as episode:
+           first = episode.initial_observation()
+           print(first.data["task"], first.data["state"])
+           result = episode.execute_tool(
+               "execute_actions",
+               {"actions": [{"action": "set_gripper", "opening": 0.5}]},
+           )
+           print(result.data, episode.solved())
+
+初始图像保存在 ``first.images`` 中，格式为 PNG。用 ``view_env`` 查看当前画面，用 ``back_project`` 查询画面中某个像素对应的三维坐标。如需用 ``segment`` 分割物体，开局时用 ``sam3_client`` 传入已连接的 SAM3 客户端。
+
+R1 用厘米表示抓取点相对机械臂底座的绝对位置，用弧度表示滚转、俯仰和偏航角。``execute_actions`` 默认每次最多执行 4 个动作。继续操作前，先检查实际执行数量 ``executed_count`` 和停止原因 ``stop_reason``。如果 ``result.execution_uncertain`` 为真，结束本局。任务是否成功以 ``episode.solved()`` 为准。退出 ``with`` 代码块时会释放仿真进程。
+
+.. _libero-r1-serve:
+
+启动 LIBERO 单局服务
+~~~~~~~~~~~~~~~~~~~~~~
+
+如果客户端和仿真器分开运行，在 ``robot-libero`` 环境中执行以下命令。
+
+.. code-block:: bash
+
+   rpent-r1 serve --robot libero --port 8100
+
+服务默认监听 ``127.0.0.1``，一次只接收一个会话。会话空闲 600 秒后自动关闭，可用 ``--session-timeout`` 调整超时时间。如需启用 ``segment``，用 ``--sam3-endpoint`` 指定已启动的 SAM3 服务地址。这个接口没有身份验证，请只在可信网络内使用。
+
+另开一个终端运行以下脚本，查看初始状态。退出 ``async with`` 时，客户端会释放仿真器。客户端只需安装 ``rpent[r1]``。如果执行动作时断线，请丢弃这一局。重发相同指令可能让机械臂执行两次动作。
+
+.. code-block:: python
+
+   import asyncio
+
+   import httpx
+
+   from rpent.r1.client import EpisodeClient
+
+
+   async def main():
+       task = {"suite": "libero_spatial", "task": 0, "seed": 0}
+       async with httpx.AsyncClient(timeout=120) as http:
+           client = EpisodeClient(http)
+           async with client.session("http://127.0.0.1:8100", task) as (info, images):
+               print(info["initial_observation"], len(images))
+
+
+   asyncio.run(main())
+
 .. _libero-exploration:
 
 任务记忆与探索模式

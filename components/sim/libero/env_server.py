@@ -109,6 +109,9 @@ def make_env(
     seed: int,
     suite_name: str = "libero_spatial",
     max_episode_steps: int = 10000,
+    *,
+    control_state: bool = False,
+    fast_render_size: int | None = None,
 ) -> LiberoEnv:
     """Build a single-env LiberoEnv pinned to ``task_id`` / ``seed``."""
     from rlinf.envs.sim.libero.libero_env import LiberoEnv
@@ -138,7 +141,28 @@ def make_env(
         seed=seed,
         max_episode_steps=max_episode_steps,
     )
-    return TaskLiberoEnv(
+    env_type = TaskLiberoEnv
+    if control_state:
+        from components.sim.libero.calibration import wrap_factory
+
+        # A grasp servo consumes only the measured pose. Cameras remain
+        # available through render_camera, on explicit observation requests.
+        cfg.init_params.update(
+            use_camera_obs=False, camera_depths=False, hard_reset=False
+        )
+
+        class ControlledLiberoEnv(TaskLiberoEnv):
+            def get_env_fns(self):
+                return [
+                    wrap_factory(factory, fast_render_size)
+                    for factory in super().get_env_fns()
+                ]
+
+            def _wrap_obs(self, obs_list: list[dict]) -> dict:
+                return {"control_state": [obs["control_state"] for obs in obs_list]}
+
+        env_type = ControlledLiberoEnv
+    return env_type(
         cfg=cfg, num_envs=1, seed_offset=0, total_num_processes=1, worker_info=None
     )
 
@@ -297,6 +321,11 @@ class LiberoEnvFacade(BaseEnvFacade):
             )
         description += "Gripper: -1 opens, +1 closes, 0 keeps the current command."
         return {"default": box_action_spec(low, high, description)}
+
+    @property
+    def trial_id(self) -> int:
+        """Return the actual initial state selected by the benchmark."""
+        return int(self._env.trial_ids[self._env_idx])
 
     def get_env_meta(self) -> dict:
         """Return the meta info this server was launched with."""

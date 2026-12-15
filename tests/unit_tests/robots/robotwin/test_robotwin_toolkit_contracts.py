@@ -836,3 +836,43 @@ def test_move_to_refuses_to_step_a_terminal_episode():
     with pytest.raises(RuntimeError, match="terminal"):
         prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6])
     assert not actions
+
+
+@pytest.mark.parametrize(
+    "limit,success_at,expected", [(8, 2, 2), (3, None, 3), (3, 3, 3)]
+)
+def test_dense_arm_stops_at_native_boundary(facade, limit, success_at, expected):
+    from robots.robotwin.r1 import ArmClient
+
+    task = facade._env.venv.envs[0].task
+    task.step_lim = limit
+    task.check_success = lambda: task.take_action_cnt == success_at
+
+    def dense(controls, *, save_freq):
+        assert save_freq is None
+        assert controls["right_arm"] is None
+        assert controls["left_arm"]["velocity"].shape == (1, 6)
+        task.executed.append(controls["left_arm"]["position"].copy())
+
+    task.take_dense_action = dense
+    client = ArmClient(facade._env, facade.get_env_meta())
+    positions = np.arange(24, dtype=float).reshape(4, 6)
+    assert (
+        client.step_dense_arm("left", positions, np.zeros_like(positions)) == expected
+    )
+    assert task.take_action_cnt == expected
+    np.testing.assert_array_equal(np.concatenate(task.executed), positions[:expected])
+    assert client.terminated == (success_at is not None)
+    assert client.truncated == (success_at is None)
+    assert client.qpos_history.shape[0] == expected + 1
+    assert client.step_dense_arm("left", positions, np.zeros_like(positions)) == 0
+    assert task.take_action_cnt == expected
+
+
+@pytest.mark.parametrize(
+    "invalid", [np.zeros((65, 6)), np.zeros((2, 5)), np.full((1, 6), np.nan)]
+)
+def test_dense_arm_rejects_invalid_path_before_motion(facade, invalid):
+    with pytest.raises(ValueError):
+        facade._env.step_dense_arm("left", invalid, invalid)
+    assert facade._env.venv.envs[0].task.take_action_cnt == 0

@@ -96,11 +96,14 @@ For example, set an Anthropic key, check the connection, and run a task:
 For a custom service, set the endpoint variable above or add ``--base-url`` to
 both the check and task commands. If both are set, ``--base-url`` takes precedence.
 
-For long conversations, the ``api`` planner (Pydantic AI) automatically compacts
-context once usage reaches 80% of the context window. By default, it detects the
-model's context length and falls back to 200K tokens when that length is
-unavailable; pass ``--context-window`` with an integer token count if your
-endpoint has a different limit.
+By default, the ``api`` planner starts tiered compaction at 80% of the
+model's context window. If the model does not report a limit, RPent uses
+200K tokens. Set ``--context-window`` to override the limit.
+
+For R1 training or evaluation, add ``--context-policy r1`` to the task command.
+This policy uses a 65,536-token window by default and reserves ``--max-tokens``
+for the reply. It prunes history without calling a model to summarize it.
+See :doc:`r1` for the retention rules.
 
 If the model supports only text, add ``--no-images``. The planner must then rely
 on textual state, which may reduce task performance.
@@ -399,8 +402,10 @@ Common settings are listed below; see :doc:`cli` for all options:
      - Wall-clock timeout in seconds for online planner runs (interactive API/Claude terminal sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``.
    * - ``--max-tokens``
      - ``api`` only: token limit per response, default ``8192``.
+   * - ``--context-policy``
+     - For the ``api`` planner, choose ``default`` for tiered compaction or ``r1`` for deterministic pruning. See :doc:`r1`.
    * - ``--context-window``
-     - ``api`` only: context window limit in tokens used to trigger compaction (at 80%). Defaults to the model's context length, or 200K tokens when unavailable; other planners reject this flag.
+     - Override the ``api`` planner's context limit in tokens. See :ref:`planner-api`.
    * - ``--reasoning-effort``
      - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. API defaults to ``high``; others to ``none``.
 
