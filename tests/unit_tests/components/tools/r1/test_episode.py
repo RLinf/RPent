@@ -203,20 +203,25 @@ def test_error_after_action_never_retries(kit, monkeypatch):
     assert len(kit._primitives.calls) == 1
 
 
-@pytest.mark.parametrize("native", [True, False])
-def test_stop_even_mid_batch(kit, native, monkeypatch):
+@pytest.mark.parametrize(("native", "steps"), [(True, 1), (False, 3), (False, 0)])
+def test_stop_even_mid_batch(kit, native, steps, monkeypatch):
     arm = kit._primitives
 
     def move(**kw):
         arm.calls.append(kw)
         arm.success = native
-        arm.env_steps = 1 if native else 3
+        arm.env_steps = steps
+        if not steps:
+            # A native limit can stop execution before the first waypoint.
+            arm._max_episode_steps = 0
         return ToolResult(data={"status": "reached"})
 
     monkeypatch.setattr(arm, "move_to", move)
     res = kit.execute_tool("execute_actions", {"actions": [MOVE, GRIP]})
     assert res.data["executed_count"] == 1
     assert res.data["stop_reason"] == ("terminated" if native else "truncated")
+    assert res.data["final_state"]["truncated"] == (not native)
+    assert arm.latest_step == int(steps > 0)
     assert kit.completion_result() == {
         "status": "completed",
         "success": native,

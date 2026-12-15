@@ -702,8 +702,6 @@ class ManiSkillPrimitives(RecordedPerception):
                 cap = min(cap, dist_cap) if cap is not None else dist_cap
             if cap is not None and int(draw_step) >= cap:
                 self.truncated = not self.terminated
-                if self._steps:
-                    self._steps[-1].truncated = self.truncated
                 return
         mode = native.obs_mode
         try:
