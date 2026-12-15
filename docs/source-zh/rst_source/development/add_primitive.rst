@@ -102,3 +102,37 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 - **改变状态的工具在返回规划器前采集状态。** Toolkit 在处理函数执行后调用 ``get_env_state``，期间继续保持独占执行。``readonly`` 工具跳过这一步，并可与其他只读工具并行。
 - **保持结果数据简短。** 返回值会以文本形式提供给 LLM；图像、深度数据和其他大型观测应通过 ``EnvState.save`` 保存；``EnvState`` 会把每个逻辑基础文件名自动加入其持有的 ``StepRecord.artifacts`` 集合。图像通过 ``view_env_state`` 提供，几何数据通过环境工具访问，不返回原始路径。
 - **安全限制由 ``env_server`` 强制执行。** LLM 可能使用任意参数调用工具，因此工作空间边界和安全限制不能只依赖 toolkit。
+
+.. _rgbd-robot-integration:
+
+接入通用 RGB-D 感知工具
+-----------------------
+
+要在仿真器或真机上接入共享 RGB-D 工具（见 :doc:`../toolkits/rgbd`），由平台的观测适配器实现 ``get_observation(camera=..., step=...)``，返回 ``components.tools.rgbd.observation.GeometryObservation`` 对象，包含该相机在该步的 RGB 图像与三维数据。适配器可直接提供与图像对齐的世界坐标图（单位为米），也可提供光轴深度图（单位为米）、相机内参和相机到世界坐标系的变换。
+
+使用 ``back_project`` 按高度筛选采样点时，适配器需提供世界坐标系的向上方向 ``up_direction``；使用 ``geometry`` 测量 ``query`` 描述的物体时，需同时提供 ``up_direction`` 和相机位姿 ``camera_to_world``。多相机平台可实现 ``additional_observations(primary)``，返回同一步、同一世界坐标系下的其他视角。
+
+在平台的 ``toolkit`` 中注册工具前，先准备观测适配器 ``observations``、当前会话的 ``EnvState`` 实例 ``state`` 和已初始化的分割客户端 ``segmenter``。如果只需 ``back_project`` 和 ``segment``，将 ``grounder`` 设为 ``None``：
+
+.. code-block:: python
+
+   from functools import partial
+
+   from components.tools.rgbd.back_project import back_project
+   from components.tools.rgbd.segment import SegmentTool
+
+   sample = back_project.with_handler(partial(back_project, observations=observations))
+   toolkit.add_tool(sample)
+   masks = SegmentTool(observations=observations, state=state, segmenter=segmenter)
+   toolkit.add_tool(masks.segment)
+
+   if grounder is not None:
+       from components.tools.rgbd.geometry.geometry_tool import GeometryTool
+
+       geometry = GeometryTool(
+           observations=observations, state=state, segmenter=segmenter,
+           grounder=grounder, check_cancelled=toolkit.raise_if_cancelled,
+       )
+       toolkit.add_tool(geometry.geometry)
+
+``geometry`` 会缓存当前观测步的测量结果。如果新 episode 从相同步号重新计数且沿用同一个几何工具实例，请在新 episode 开始时调用 ``geometry.reset_cache()`` 清除旧缓存。
