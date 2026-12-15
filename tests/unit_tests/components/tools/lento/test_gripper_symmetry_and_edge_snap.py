@@ -116,17 +116,30 @@ def test_robocasa_robocoliseum_robodojo_symmetry_integration() -> None:
         Rotation.from_matrix(start[:3, :3]) * Rotation.from_euler("z", math.pi)
     ).as_quat()
 
-    # RoboCasa
-    rc_act = SimpleNamespace(
+    # RoboCasa: preserves orientation by default, flips only when open and near wrist limit
+    rc_act_default = SimpleNamespace(
         primitive="move_pose", quaternion_xyzw=flipped_quat.tolist()
     )
+    _, rc_flipped_default = robocasa_goal(
+        rc_act_default, np.array([0.1, 0.2, 0.3]), start, {"q": [0.0] * 7}
+    )
+    assert rc_flipped_default is False
+
+    near_lim_quat = (
+        Rotation.from_matrix(start[:3, :3]) * Rotation.from_euler("z", 2.35)
+    ).as_quat()
+    rc_act_open = SimpleNamespace(
+        primitive="move_pose", quaternion_xyzw=near_lim_quat.tolist(), gripper=-1.0
+    )
     rc_goal, rc_flipped = robocasa_goal(
-        rc_act, np.array([0.1, 0.2, 0.3]), start, {"q": [0.0] * 7}
+        rc_act_open, np.array([0.1, 0.2, 0.3]), start, {"q": [0.0] * 6 + [2.6]}
     )
     assert rc_flipped is True
+    expected_flipped = Rotation.from_quat(near_lim_quat) * Rotation.from_euler(
+        "z", math.pi
+    )
     assert (
-        Rotation.from_matrix(rc_goal[:3, :3]).inv()
-        * Rotation.from_matrix(start[:3, :3])
+        Rotation.from_matrix(rc_goal[:3, :3]).inv() * expected_flipped
     ).magnitude() < 1e-6
 
     # RoboColiseum: flips when open-hand, preserves when holding/fixed-attachment
