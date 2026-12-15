@@ -175,6 +175,18 @@ def _bind_move_to(runtime: EvalRuntime) -> Tool:
     ).move_to
 
 
+def _is_terminal_action(action: dict[str, Any]) -> bool:
+    result = action.get("result") or {}
+    if result.get("format") != "robotwin.step_result":
+        return False
+    data = result.get("data") or {}
+    missing = result.get("missing", {})
+    return "" not in missing and any(
+        data.get(key) is True and f"/{key}" not in missing
+        for key in ("terminated", "truncated")
+    )
+
+
 def replay_robotwin_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
     """Replay recorded RoboTwin ``ee``/``qpos`` entries via grouped ``chunk_step``."""
     if not actions:
@@ -224,6 +236,7 @@ def get_robot_spec() -> RobotSpec:
         flywheel=FLYWHEEL_CONFIG,
         replay=ReplaySpec(
             replay_actions=replay_robotwin_actions,
+            is_terminal_action=_is_terminal_action,
             tools={
                 "move_to": MoveToReplay(
                     bind=_bind_move_to,

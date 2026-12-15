@@ -1,0 +1,85 @@
+工具评测
+========
+
+RPent 可以从轨迹中导出工具调用作为评测用例。修改工具后，无需重新运行规划器，就能用同一组用例检查原先失败的调用能否通过、原先成功的调用是否仍能通过。
+
+支持的工具
+----------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 40 42
+
+   * - 工具
+     - 评测目标
+     - 支持的环境
+   * - ``move_to``
+     - 检查末端执行器是否到达目标位置
+     - LIBERO、RoboCasa365、RoboTwin、RoboDojo
+
+用 ``rpent-tool-eval --help`` 查看当前环境中可评测的工具。其他机器人如何接入工具评测，见 :ref:`add-robot-tool-evaluation`。
+
+导出用例
+--------
+
+以 LIBERO 的 ``move_to`` 为例，在评测模式下 :doc:`录制轨迹 <flywheel>`。运行任务时加上 ``--record-trajectory --output-dir outputs/``，确保轨迹中有 ``move_to`` 调用。
+
+用 ``rpent-tool-cases`` 从 ``outputs/`` 下的 LIBERO 轨迹中离线导出失败用例，保存到 ``cases.json``。若有成功调用，下面的命令还会抽取一条做回归测试。
+
+.. code-block:: bash
+
+   rpent-tool-cases move_to --robot libero --input outputs/ \
+       --good-sample 1 --output cases.json
+
+运行评测
+--------
+
+先按 :doc:`LIBERO <../simulators/libero>` 指南配置仿真器和场景资源。``rpent-tool-eval`` 读取 ``cases.json`` 中的用例，评测 ``move_to``，并将结果写入 ``report.json``。
+
+.. code-block:: bash
+
+   rpent-tool-eval move_to --cases cases.json --output report.json
+
+评测每条用例时，RPent 先重置环境，再回放原调用之前的动作。如果轨迹中有已完成的重置操作，就从最近一次重置之后开始回放，否则从轨迹开头开始。恢复调用前的环境状态后，RPent 用原参数执行当前版本的工具。
+
+解读报告
+--------
+
+``report.json`` 记录每条用例的评测结果。以 ``move_to`` 为例，工具须同时返回 ``move_status="reached"`` 和 ``reached=True``，用例才能通过。整项任务的成败由环境另行判定。
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - 字段
+     - 含义
+   * - ``tool_name``、``metadata.robot``
+     - 本次评测的工具和机器人。
+   * - ``total``、``succeeded``、``failed``
+     - 用例总数、通过数和失败数。
+   * - ``success_rate``
+     - 通过用例占全部用例的比例。
+   * - ``failure_breakdown``
+     - 按失败原因统计的用例数。
+   * - ``by_tag.bucket``
+     - 按组统计本次评测的用例数、通过数和通过率。``bad_case`` 是原先失败的调用，``regression_pass`` 是从原先成功的调用中抽取的样本。
+   * - ``metrics_summary``
+     - 每项数值指标的样本数、平均值、中位数、第 95 百分位数和最大值。
+   * - ``cases[].success``
+     - 单条用例是否通过。
+   * - ``cases[].failure_reason``
+     - 单条用例的失败原因。通过时为 ``null``。
+   * - ``cases[].metrics``
+     - 单条用例的指标，具体字段取决于工具。
+
+排查 ``move_to`` 失败用例时，若有位置数据，先看 ``cases[].metrics`` 中的 ``replay_before_error_m``，检查调用前的末端位置与原记录相差多少米。再看 ``position_error_m``，了解调用结束后末端距目标还有多少米。
+
+用例筛选规则
+------------
+
+每个用例文件只对应一种机器人。若输入目录下有多种机器人的轨迹，用 ``--robot`` 分别导出。导出时会跳过启用 ``--random`` 录制的 RoboDojo 轨迹。
+
+- 评测 ``move_to`` 时，默认只导出归为 ``not_reached``、``plan_failed``、``degenerate_orientation`` 或 ``call_failed`` 的失败调用。
+- ``--good-sample`` 指定抽取多少条成功调用，默认为 ``0``。对同一批轨迹使用相同的 ``--seed`` 值（默认 ``0``）可以复现抽样结果。
+- 导出时会跳过已取消、未执行或未完成的调用，以及因回合结束而返回 ``move_status="episode_ended"`` 的调用。
+- 在 LIBERO、RoboTwin 和 RoboDojo 中，如果某个动作结束了回合，回放就无法继续。导出时会跳过此后的调用，直到环境完成下一次重置。RoboCasa365 允许在任务成功后继续执行动作，因此后续调用仍可导出。

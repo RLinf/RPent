@@ -203,6 +203,28 @@ def _bind_move_to(runtime: EvalRuntime) -> Tool:
     return RoboDojoPrimitives(env=runtime.env, check_cancelled=lambda: None).move_to
 
 
+def _is_terminal_action(action: dict[str, Any]) -> bool:
+    result = action.get("result") or {}
+    if result.get("format") != "robodojo.step_result":
+        return False
+    data = result.get("data") or {}
+    missing = result.get("missing", {})
+    if "" in missing:
+        return False
+    if data.get("done") is True and "/done" not in missing:
+        return True
+    # RoboDojo reports truncation only in info, even when done is false.
+    info = data.get("info")
+    return (
+        isinstance(info, dict)
+        and "/info" not in missing
+        and any(
+            info.get(key) is True and f"/info/{key}" not in missing
+            for key in ("terminated", "truncated")
+        )
+    )
+
+
 def replay_robodojo_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
     """Replay recorded ``robodojo.action.*`` entries via ``env.step``."""
     prefix = "robodojo.action."
@@ -229,6 +251,7 @@ def get_robot_spec() -> RobotSpec:
         flywheel=FLYWHEEL_CONFIG,
         replay=ReplaySpec(
             replay_actions=replay_robodojo_actions,
+            is_terminal_action=_is_terminal_action,
             tools={
                 "move_to": MoveToReplay(
                     bind=_bind_move_to,

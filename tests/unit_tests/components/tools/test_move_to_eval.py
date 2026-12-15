@@ -235,20 +235,39 @@ def test_export_skips_dynamic_robodojo_scenes_before_sampling(tmp_path):
     assert episode["env_config"]["random"] is False
 
 
-@pytest.mark.parametrize("flag", ["terminated", "truncated"])
-def test_export_skips_calls_after_libero_episode_end(tmp_path, flag):
+@pytest.mark.parametrize(
+    ("robot", "step_result"),
+    [
+        ("libero", {"terminated": True}),
+        ("libero", {"truncated": True}),
+        ("robotwin", {"terminated": True}),
+        ("robotwin", {"truncated": True}),
+        ("robodojo", {"done": True}),
+        ("robodojo", {"info": {"terminated": True}}),
+        ("robodojo", {"done": False, "info": {"truncated": True}}),
+    ],
+)
+def test_export_skips_calls_after_episode_end_until_reset(tmp_path, robot, step_result):
     state = EnvState(tmp_path / "run")
     state.start_task(
         instruction="Move",
-        config=Payload("libero.config", {"arguments": {"robot_name": "libero"}}),
+        config=Payload(f"{robot}.config", {"arguments": {"robot_name": robot}}),
     )
     planner = state.register_planner(backend="api")
+    action = {
+        "libero": Payload("libero.action", [0.0] * 7),
+        "robotwin": Payload("robotwin.action.qpos", [0.0] * 14),
+        "robodojo": Payload("robodojo.action.joint", [0.0] * 14),
+    }[robot]
+    move_args = {"xyz": [0.1, 0, 0]}
+    if robot != "libero":
+        move_args["arm"] = "right"
 
     def move(status, receipt):
         call = state.register_tool_call(
             planner_id=planner,
             name="move_to",
-            arguments=Payload("json", {"xyz": [0.1, 0, 0]}),
+            arguments=Payload("json", move_args),
         )
         state.update_tool_call(
             call,
@@ -261,14 +280,17 @@ def test_export_skips_calls_after_libero_episode_end(tmp_path, flag):
     state.register_action(
         tool_call_id=last,
         source="tool_computed",
-        action=Payload("libero.action", [0.0] * 7),
-        result=Payload("libero.step_result", {flag: True}),
+        action=action,
+        result=Payload(f"{robot}.step_result", step_result),
         before_observation_id=None,
         after_observation_id=None,
     )
     move("failed", {"error": "Episode already ended"})
+    move("completed", {"move_status": "plan_failed", "reached": False})
     reset = state.register_tool_call(
-        planner_id=planner, name="reset_episode", arguments=Payload("json", {})
+        planner_id=planner,
+        name="reset_episode" if robot == "libero" else "reset",
+        arguments=Payload("json", {}),
     )
     state.update_tool_call(reset, status="completed")
     after_reset = move("failed", {"error": "Controller failed"})
@@ -278,9 +300,27 @@ def test_export_skips_calls_after_libero_episode_end(tmp_path, flag):
     args = ["move_to", "--input", str(state.save_planner_trajectory())]
     assert tool_cases.main([*args, "--output", str(output), "--good-sample", "1"]) == 0
     bundle = json.loads(output.read_text())
-    assert bundle["summary"]["ignored_breakdown"] == {"episode_ended": 1}
+    assert bundle["summary"]["ignored_breakdown"] == {"episode_ended": 2}
     assert bundle["summary"]["bad_breakdown"] == {"call_failed": 1}
     assert [c["source"]["tool_call_id"] for c in bundle["cases"]] == [last, after_reset]
+    assert all(c["prefix_len"] == 0 for c in bundle["cases"])
+
+
+@pytest.mark.parametrize(
+    ("robot", "data", "missing_path"),
+    [
+        ("robotwin", {"terminated": True}, ""),
+        ("robotwin", {"truncated": True}, "/truncated"),
+        ("robodojo", {"done": True}, "/done"),
+        ("robodojo", {"info": {"terminated": True}}, "/info"),
+        ("robodojo", {"done": False, "info": {"truncated": True}}, "/info/truncated"),
+    ],
+)
+def test_replay_ignores_unconfirmed_episode_end(robot, data, missing_path):
+    is_terminal = get_robot_spec(robot).replay.is_terminal_action
+    result = {"format": f"{robot}.step_result", "data": data}
+    assert not is_terminal({"result": {**result, "missing": {missing_path: {}}}})
+    assert not is_terminal({"result": {**result, "format": "other.step_result"}})
 
 
 def test_cli_exports_and_replays_libero_case(

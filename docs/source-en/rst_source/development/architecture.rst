@@ -66,9 +66,15 @@ under ``components/infra/`` provide only that manifest without source code.
 Import boundaries are enforced by ``tests/tooling/layout.py`` along the layer
 order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/``:
 
-- Core ``rpent/`` discovers components dynamically and never imports concrete
-  robots, simulators, models, or tools statically; the only exception is
-  ``rpent/cli/flywheel.py``, which imports ``components/tools``.
+- Core ``rpent/`` discovers robots, simulators, models, and tools dynamically.
+  Only two CLI modules may import these components statically.
+
+  - ``rpent/cli/flywheel.py`` may import ``components.tools.flywheel`` and
+    its submodules.
+  - ``rpent/cli/tool_eval.py`` may statically import only the
+    ``components.tools`` package itself for discovery. It loads each
+    tool's evaluation module dynamically.
+
 - ``components/sim/`` imports only ``rpent/``; ``components/models/`` imports
   only ``rpent/`` and ``components/sim/``; ``components/tools/`` imports only
   ``rpent/`` and model clients under ``components/models/``.
@@ -95,7 +101,7 @@ a source checkout builds isolated environments for ``robots/`` and
      robots/         # Discovery, descriptors, runtime components
      tools/          # Toolkit and shared tool behavior
      memory/         # Memory permissions, merge, and indexing
-     evaluation/     # Evaluation result support
+     evaluation/     # Run finalization, tool case export, replay, and reports
      utils/          # Logging, config, RPC transport, and shared helpers
      install/        # Manifests, resolution, fingerprints
    robots/<name>/    # Robot package: native adapters and robot-specific features
@@ -167,3 +173,5 @@ Choose the guide for the component you want to extend.
      - :doc:`memory`
    * - Run offline unit tests, layout checks, and GPU e2e suites.
      - :doc:`testing`
+   * - Test a tool change against recorded calls.
+     - :doc:`../guides/tool_evaluation`
