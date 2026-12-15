@@ -17,8 +17,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any
+from typing import Any, TypeGuard
 
 from pydantic_ai import BinaryContent, ModelRequestNode, RunContext, ThinkingPart
 from pydantic_ai.capabilities import AbstractCapability
@@ -27,6 +28,7 @@ from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
+    ModelRequestPart,
     ModelResponse,
     RetryPromptPart,
     ToolReturnPart,
@@ -35,7 +37,6 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import ModelRequestContext
 
 from rpent.r1.compaction import (
-    IMAGE_OMITTED,
     R1_CONTEXT,
     compact_history,
     context_overflow,
@@ -43,11 +44,21 @@ from rpent.r1.compaction import (
     next_prompt_tokens,
 )
 from rpent.r1.messages import (
+    IMAGE_OMITTED,
     LogicalMessage,
     assistant_message,
-    count_image_tokens,
     tool_return_message,
 )
+
+
+def rejected_context(node: AgentNode, error: Exception) -> TypeGuard[ModelRequestNode]:
+    """Only a rejected model request can retry without replaying tools."""
+    return (
+        isinstance(node, ModelRequestNode)
+        and isinstance(error, ModelHTTPError)
+        and error.status_code == 400
+        and context_overflow(error.body)
+    )
 
 
 def response_tool_calls(message: ModelResponse) -> list[dict[str, Any]]:
@@ -67,6 +78,35 @@ def response_tool_calls(message: ModelResponse) -> list[dict[str, Any]]:
     ]
 
 
+def _items(content: Any) -> Sequence[Any]:
+    return content if isinstance(content, (list, tuple)) else (content,)
+
+
+def _request_unit(part: ModelRequestPart) -> LogicalMessage:
+    if isinstance(part, RetryPromptPart):
+        return LogicalMessage("retry", ({"content": part.model_response()},))
+    items = _items(part.content)
+    images = tuple(
+        item.data for item in items if isinstance(item, BinaryContent) and item.is_image
+    )
+    if isinstance(part, ToolReturnPart):
+        return tool_return_message(
+            tool_name=part.tool_name,
+            tool_call_id=part.tool_call_id,
+            text="\n".join(
+                str(item) for item in items if not isinstance(item, BinaryContent)
+            ),
+            images=images,
+        )
+    content = [
+        {"type": "image_url"}
+        if isinstance(item, BinaryContent)
+        else {"type": "text", "text": str(item)}
+        for item in items
+    ]
+    return LogicalMessage("user", ({"content": content},), images=images)
+
+
 def _units(message: ModelMessage, *, opening: bool) -> list[LogicalMessage]:
     """Count an opening or response once and each parallel tool result separately."""
     if isinstance(message, ModelResponse):
@@ -77,56 +117,16 @@ def _units(message: ModelMessage, *, opening: bool) -> list[LogicalMessage]:
                 tool_calls=response_tool_calls(message),
             )
         ]
-    units = []
-    for part in message.parts:
-        if isinstance(part, RetryPromptPart):
-            units.append(LogicalMessage("retry", ({"content": part.model_response()},)))
-            continue
-        items = (
-            part.content if isinstance(part.content, (list, tuple)) else [part.content]
+    units = [_request_unit(part) for part in message.parts]
+    if not opening:
+        return units
+    return [
+        LogicalMessage(
+            "opening",
+            tuple(w for unit in units for w in unit.wire),
+            images=tuple(im for unit in units for im in unit.images),
         )
-        images = tuple(
-            item.data
-            for item in items
-            if isinstance(item, BinaryContent) and item.is_image
-        )
-        if isinstance(part, ToolReturnPart):
-            text = "\n".join(
-                str(item) for item in items if not isinstance(item, BinaryContent)
-            )
-            units.append(
-                tool_return_message(
-                    tool_name=part.tool_name,
-                    tool_call_id=part.tool_call_id,
-                    text=text,
-                    images=images,
-                )
-            )
-        else:
-            content = [
-                {"type": "image_url"}
-                if isinstance(item, BinaryContent)
-                else {"type": "text", "text": str(item)}
-                for item in items
-            ]
-            units.append(
-                LogicalMessage(
-                    "user",
-                    ({"content": content},),
-                    images=images,
-                    image_tokens=sum(map(count_image_tokens, images)),
-                )
-            )
-    if opening:
-        return [
-            LogicalMessage(
-                "opening",
-                tuple(w for unit in units for w in unit.wire),
-                images=tuple(im for unit in units for im in unit.images),
-                image_tokens=sum(unit.image_tokens for unit in units),
-            )
-        ]
-    return units
+    ]
 
 
 def _without_images(
@@ -134,9 +134,7 @@ def _without_images(
 ) -> ToolReturnPart | UserPromptPart:
     content = [
         IMAGE_OMITTED if isinstance(item, BinaryContent) and item.is_image else item
-        for item in (
-            part.content if isinstance(part.content, (list, tuple)) else [part.content]
-        )
+        for item in _items(part.content)
     ]
     return replace(part, content=content)
 
@@ -184,7 +182,8 @@ class R1Compaction(AbstractCapability):
         self._retry: ModelRequest | None = None
         self._forced = False
 
-    def _compact(self, request: ModelRequestContext, *, force: bool) -> None:
+    def _fit_prompt(self, request: ModelRequestContext, *, force: bool) -> bool:
+        """Try one policy pass with room reserved for the next response."""
         messages = request.messages
         latest = _units(messages[-1], opening=len(messages) == 1)
         last_usage = 0
@@ -197,7 +196,7 @@ class R1Compaction(AbstractCapability):
                 if not force and last_usage + estimate_logical_tokens(latest) <= min(
                     R1_CONTEXT.token_trigger, self.prompt_limit
                 ):
-                    return
+                    return True
         groups = [_units(m, opening=i == 0) for i, m in enumerate(messages[:-1])]
         groups.append(latest)
         units = [unit for group in groups for unit in group]
@@ -212,42 +211,27 @@ class R1Compaction(AbstractCapability):
             }
             for t in request.model_request_parameters.tool_defs.values()
         ]
-        tokens = next_prompt_tokens(units, tools, last_usage)
-        if not force:
-            kept = compact_history(
-                units, R1_CONTEXT, current_tokens=tokens, tools=tools
-            )
-            if kept is not None:
-                request.messages = _apply(messages, groups, kept)
-                if (
-                    estimate_logical_tokens(list(kept.values()), tools)
-                    > self.prompt_limit
-                ):
-                    self._compact(request, force=True)
-                return
-            if tokens <= self.prompt_limit:
-                return
-        self._forced = True
+        tokens = self.window if force else next_prompt_tokens(units, tools, last_usage)
         kept = compact_history(
-            units, R1_CONTEXT, current_tokens=self.window, tools=tools, force=True
+            units, R1_CONTEXT, current_tokens=tokens, tools=tools, force=force
         )
-        if (
-            kept is None
-            or estimate_logical_tokens(list(kept.values()), tools) > self.prompt_limit
-        ):
-            raise UnexpectedModelBehavior(
-                "R1 context_length_exceeded after forced compaction"
-            )
+        if kept is None:
+            return not force and tokens <= self.prompt_limit
         request.messages = _apply(messages, groups, kept)
+        return estimate_logical_tokens(list(kept.values()), tools) <= self.prompt_limit
 
     async def before_model_request(
         self, ctx: RunContext, request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        self._forced = False
-        self._compact(
-            request_context, force=request_context.messages[-1] is self._retry
-        )
+        self._forced = request_context.messages[-1] is self._retry
         self._retry = None
+        if not self._forced and self._fit_prompt(request_context, force=False):
+            return request_context
+        self._forced = True
+        if not self._fit_prompt(request_context, force=True):
+            raise UnexpectedModelBehavior(
+                "R1 context_length_exceeded after forced compaction"
+            )
         return request_context
 
     async def on_node_run_error(
@@ -255,13 +239,7 @@ class R1Compaction(AbstractCapability):
     ) -> NodeResult:
         # Streaming providers can reject the request as the first event is read.
         # Retry the model node only, without executing its tools a second time.
-        if (
-            isinstance(node, ModelRequestNode)
-            and isinstance(error, ModelHTTPError)
-            and error.status_code == 400
-            and not self._forced
-            and context_overflow(error.body)
-        ):
+        if not self._forced and rejected_context(node, error):
             # The streaming SDK records an empty response even for HTTP 400.
             if isinstance(ctx.messages[-1], ModelResponse):
                 if ctx.messages[-1].parts:

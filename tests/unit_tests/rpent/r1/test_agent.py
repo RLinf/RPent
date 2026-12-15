@@ -107,8 +107,8 @@ def _history():
     )
 
 
-def _run(turns, *, limit=12, outcome=None, failure=None):
-    history = _history()
+def _run(turns, *, limit=12, outcome=None, failure=None, history=None):
+    history = history or _history()
     requests, batches = [], []
 
     def reply(request):
@@ -146,7 +146,10 @@ def _run(turns, *, limit=12, outcome=None, failure=None):
         if outcome is not None:
             return [({"text": "terminal", "done": True, **outcome}, [])]
         if len(calls) > 1:
-            return [({"text": args["prompt"], "done": False}, []) for _, args in calls]
+            return [
+                ({"text": args["prompt"], "done": False}, [_png(j + 1)])
+                for j, (_, args) in enumerate(calls)
+            ]
         i = len(batches)
         return [({"text": json.dumps({"step": i}), "done": False}, [_png(i)])]
 
@@ -376,3 +379,32 @@ def test_history_normalizes_response_whitespace_before_and_after_compaction():
         assert [
             m["reasoning_content"] for m in replies if "reasoning_content" in m
         ] == [f"thought-{j}" for j in range(max(0, i - 4), i)]
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_session_preserves_retry_feedback_and_parallel_image_order(retry):
+    history, expected = _history(), _history()
+    if retry:
+        for conv in (history, expected):
+            conv.append_assistant(content="missing call")
+            conv.append_retry_feedback("use a tool")
+    prompts = ["杯子", "dish"]
+    calls = [_call("segment", i) for i in range(2)]
+    for call, prompt in zip(calls, prompts, strict=True):
+        call["function"]["arguments"] = f'{{ "prompt" : "{prompt}" }}'
+    requests, batches, _ = _run(
+        [("tool_calls", calls, 200), ("stop", [], 200)], history=history
+    )
+    assert requests[0]["messages"] == expected.wire_messages(inline_base64=True)
+    assert batches == [
+        [("segment", {"prompt": "杯子"}), ("segment", {"prompt": "dish"})]
+    ]
+    expected.append_assistant(reasoning_content="thought-0", tool_calls=calls)
+    for i, prompt in enumerate(prompts):
+        expected.append_tool_result(
+            tool_name="segment",
+            tool_call_id=calls[i]["id"],
+            text=prompt,
+            images=[_png(i + 1)],
+        )
+    assert requests[1]["messages"] == expected.wire_messages(inline_base64=True)

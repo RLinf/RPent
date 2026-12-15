@@ -27,24 +27,13 @@ from pydantic_ai import (
     FunctionToolset,
     ModelRequestNode,
     RunContext,
-    ThinkingPart,
     Tool,
     UsageLimits,
 )
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.capabilities.abstract import AgentNode, NodeResult
-from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
-from pydantic_ai.messages import (
-    ImageUrl,
-    ModelMessage,
-    ModelRequest,
-    ModelResponse,
-    SystemPromptPart,
-    TextPart,
-    ToolCallPart,
-    ToolReturnPart,
-    UserPromptPart,
-)
+from pydantic_ai.exceptions import ModelAPIError
+from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -54,9 +43,9 @@ from pydantic_graph import End
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.planner.api_loop import ApiAgentLoop
 from rpent.planner.base import PlannerResult
-from rpent.planner.utils.r1_compaction import response_tool_calls
+from rpent.planner.utils.r1_compaction import rejected_context, response_tool_calls
 from rpent.r1.client import terminal_reason
-from rpent.r1.compaction import R1_CONTEXT, context_overflow, next_prompt_tokens
+from rpent.r1.compaction import R1_CONTEXT, next_prompt_tokens
 from rpent.r1.conversation import EpisodeConversation
 from rpent.r1.validation import rejected_response
 
@@ -210,61 +199,18 @@ class _R1Episode(AbstractCapability):
             self._dispatch = asyncio.create_task(self._dispatch_batch())
         return (await self._dispatch)[ctx.tool_call_id]
 
-    def _messages(self) -> list[ModelMessage]:
-        """Build each request from the retained history, including its trimmed text."""
-        result: list[ModelMessage] = []
-        names: dict[str, str] = {}
-        for item in self.history.wire_messages(inline_base64=True):
-            if item["role"] == "assistant":
-                parts = []
-                if thought := item.get("reasoning_content"):
-                    parts.append(
-                        ThinkingPart(
-                            thought, id="reasoning_content", provider_name="openai"
-                        )
-                    )
-                if text := item["content"]:
-                    parts.append(TextPart(text))
-                names = {}
-                for call in item["tool_calls"]:
-                    fn = call["function"]
-                    names[call["id"]] = fn["name"]
-                    parts.append(
-                        ToolCallPart(
-                            fn["name"], fn["arguments"], tool_call_id=call["id"]
-                        )
-                    )
-                result.append(ModelResponse(parts=parts))
-                continue
-            if not result or not isinstance(result[-1], ModelRequest):
-                result.append(ModelRequest(parts=[]))
-            parts = result[-1].parts
-            content = item["content"]
-            if item["role"] == "system":
-                parts.append(SystemPromptPart(content))
-            elif item["role"] == "tool":
-                cid = item["tool_call_id"]
-                parts.append(ToolReturnPart(names[cid], content, cid))
-            else:
-                if isinstance(content, list):
-                    content = [
-                        p["text"]
-                        if p["type"] == "text"
-                        else ImageUrl(url=p["image_url"]["url"])
-                        for p in content
-                    ]
-                parts.append(UserPromptPart(content))
-        return result
-
     async def before_model_request(
         self, ctx: RunContext, request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        """Send the original tool declarations, including their exact JSON schemas."""
-        request_context.messages = self._messages()
+        """Send the same OpenAI payload as the collector, including original call JSON."""
+        # Keep only the last response/request pair for SDK tool handling.
+        # OpenAI extra_body supplies the entire prompt from EpisodeConversation
+        # so the SDK cannot reorder images across parallel tool results.
+        request_context.messages = request_context.messages[-2:]
         settings = dict(request_context.model_settings or {})
         settings["extra_body"] = {
             **(settings.get("extra_body") or {}),
-            "tools": self.history.tools,
+            **self.history.chat_payload(),
             "preserve_finish_reason": True,
         }
         request_context.model_settings = settings
@@ -335,12 +281,7 @@ class _R1Episode(AbstractCapability):
         self, ctx: RunContext, *, node: AgentNode, error: Exception
     ) -> NodeResult:
         """Retry only the rejected request, never the preceding tools."""
-        if not (
-            isinstance(node, ModelRequestNode)
-            and isinstance(error, ModelHTTPError)
-            and error.status_code == 400
-            and context_overflow(error.body)
-        ):
+        if not rejected_context(node, error):
             raise error
         if self._retry or not self.history.maybe_compact(
             force=True, current_tokens=self.history.compaction.context_window

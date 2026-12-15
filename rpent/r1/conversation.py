@@ -38,7 +38,6 @@ from rpent.r1.messages import (
     LogicalMessage,
     assistant_message,
     file_id_for,
-    materialize_openai_wire,
     opening_message,
     retry_message,
     template_message,
@@ -78,7 +77,7 @@ class EpisodeConversation:
             for t in self.tools
             if t.get("type") == "function"
         }
-        self._openai_wire_cache: dict[int, list[dict[str, Any]]] = {}
+        self._openai_wire_cache: dict[int, tuple[dict[str, Any], ...]] = {}
         if not self.messages:
             self.messages = [
                 opening_message(
@@ -92,37 +91,27 @@ class EpisodeConversation:
         if self.record_history and not self.full_messages:
             self.full_messages = list(self.messages)
 
-        parsed_opening = json_object(self.initial_observation_text) or {}
-        state = parsed_opening.get("state")
-        step = parsed_opening.get("step")
-        if not isinstance(step, int) and isinstance(state, dict):
-            step = state.get("step")
-        s0 = int(step) if isinstance(step, int) else 0
-        opening_cams: list[str] = []
-        if self.initial_image_cameras:
-            opening_cams = [str(c) for c in self.initial_image_cameras if c]
-        elif isinstance(parsed_opening.get("images"), list):
-            opening_cams = [
-                str(item["camera"])
-                for item in parsed_opening["images"]
-                if isinstance(item, dict) and item.get("camera")
+        opening = json_object(self.initial_observation_text) or {}
+        step = opening.get("step")
+        if not isinstance(step, int) and isinstance(opening.get("state"), dict):
+            step = opening["state"].get("step")
+        self.latest_step = int(step) if isinstance(step, int) else 0
+        cameras = self.initial_image_cameras
+        if not cameras and isinstance(opening.get("images"), list):
+            cameras = [
+                i.get("camera") for i in opening["images"] if isinstance(i, dict)
             ]
-        opening_phys_cams = [c for c in opening_cams if c != "reference"]
-        self.default_camera: str | None = self._infer_default_camera(opening_phys_cams)
-        self.latest_step: int = s0
-        self.seen_views: set[tuple[int, str]] = {(s0, cam) for cam in opening_phys_cams}
+        physical = [str(c) for c in cameras if c and c != "reference"]
+        self.default_camera = self._infer_default_camera(physical)
+        self.seen_views = {(self.latest_step, cam) for cam in physical}
         self.known_mask_ids: dict[str, tuple[int, str]] = {}
-        if self.enforce_seen_views is None:
-            self._seen_views_active: bool = bool(opening_phys_cams)
-        else:
-            self._seen_views_active = bool(self.enforce_seen_views)
 
-        # Only offline collection stores completed chains.
+        # Prefix turns remain visible after a cut but are never trained twice.
         self._completed_chains: list[dict[str, Any]] = []
-        self._chain_prefix_logical_count: int = len(self.messages)
-        self._chain_compaction_event_idx: int | None = None
-        self._chain_turn_indices: list[int] = []
-        self._total_assistant_turns: int = 0
+        self._prefix_length = len(self.messages)
+        self._prefix_event: int | None = None
+        self._turn_indices: list[int] = []
+        self._turn_count = 0
 
     @classmethod
     def from_session(
@@ -196,73 +185,56 @@ class EpisodeConversation:
                     raise ValueError(f"Conflicting tool image ID {fid}")
         return out
 
-    def _wire_from(
-        self, logical_messages: Sequence[LogicalMessage], *, inline_base64: bool
-    ) -> list[dict[str, Any]]:
-        if not inline_base64:
-            return [item for msg in logical_messages for item in msg.wire]
-        out: list[dict[str, Any]] = []
-        for msg in logical_messages:
-            if not msg.images:
+    def wire_messages(self, *, inline_base64: bool = False) -> list[dict[str, Any]]:
+        """Render the active prompt and cache encoded PNGs only while visible."""
+        out = []
+        for msg in self.messages:
+            if inline_base64 and msg.images:
+                key = id(msg)
+                if key not in self._openai_wire_cache:
+                    self._openai_wire_cache[key] = msg.image_wire(inline=True)
+                out.extend(self._openai_wire_cache[key])
+            else:
                 out.extend(msg.wire)
-                continue
-            key = id(msg)
-            cached = self._openai_wire_cache.get(key)
-            if cached is None:
-                cached = materialize_openai_wire(msg)
-                self._openai_wire_cache[key] = cached
-            out.extend(cached)
         return out
 
-    def wire_messages(self, *, inline_base64: bool = False) -> list[dict[str, Any]]:
-        """Flatten active logical messages into template dicts (or Base64-inlined OpenAI dicts)."""
-        return self._wire_from(self.messages, inline_base64=inline_base64)
+    def chat_payload(self) -> dict[str, Any]:
+        """Use the same messages and exact schemas for SDK and standalone requests."""
+        return {"messages": self.wire_messages(inline_base64=True), "tools": self.tools}
 
     def full_wire_messages(
         self, *, inline_base64: bool = False
     ) -> list[dict[str, Any]]:
-        """Flatten lossless uncompacted logical messages into template dicts."""
-        source = self.full_messages if self.record_history else self.messages
-        return self._wire_from(source, inline_base64=inline_base64)
+        """Read the archive without re-caching frames removed by compaction."""
+        if not self.record_history:
+            return self.wire_messages(inline_base64=inline_base64)
+        return [
+            item
+            for msg in self.full_messages
+            for item in (
+                msg.image_wire(inline=True)
+                if inline_base64 and msg.images
+                else msg.wire
+            )
+        ]
 
-    def _snapshot_chain(
-        self,
-        logical_messages: Sequence[LogicalMessage],
-        *,
-        chain_id: int,
-        compaction_event_index: int | None,
-        prefix_logical_count: int,
-        turn_indices: Sequence[int],
-        compaction_triggered_after: bool,
-    ) -> dict[str, Any]:
-        clamped_prefix = min(prefix_logical_count, len(logical_messages))
-        prefix_wire_count = sum(
-            len(msg.wire) for msg in logical_messages[:clamped_prefix]
-        )
+    def _snapshot_chain(self, *, closed: bool) -> dict[str, Any]:
+        prefix = self.messages[: self._prefix_length]
         return {
-            "chain_id": chain_id,
-            "compaction_event_index": compaction_event_index,
-            "prefix_logical_count": clamped_prefix,
-            "prefix_wire_count": prefix_wire_count,
-            "turn_indices": list(turn_indices),
-            "compaction_triggered_after": compaction_triggered_after,
-            "messages": self._wire_from(logical_messages, inline_base64=False),
+            "chain_id": len(self._completed_chains),
+            "compaction_event_index": self._prefix_event,
+            "prefix_logical_count": len(prefix),
+            "prefix_wire_count": sum(len(msg.wire) for msg in prefix),
+            "turn_indices": self._turn_indices.copy(),
+            "compaction_triggered_after": closed,
+            "messages": self.wire_messages(),
         }
 
     def export_chains(self) -> list[dict[str, Any]]:
         """Return ordered compaction-split chain snapshots for SFT export."""
-        chains = list(self._completed_chains)
-        if self._chain_turn_indices or not chains:
-            chains.append(
-                self._snapshot_chain(
-                    self.messages,
-                    chain_id=len(chains),
-                    compaction_event_index=self._chain_compaction_event_idx,
-                    prefix_logical_count=self._chain_prefix_logical_count,
-                    turn_indices=self._chain_turn_indices,
-                    compaction_triggered_after=False,
-                )
-            )
+        chains = self._completed_chains.copy()
+        if self._turn_indices or not chains:
+            chains.append(self._snapshot_chain(closed=False))
         return chains
 
     def maybe_compact(
@@ -272,12 +244,7 @@ class EpisodeConversation:
         count_text: Callable[[str], int] | None = None,
         force: bool = False,
     ) -> bool:
-        """Apply base sliding-window or dynamic batch compaction when budget is exceeded.
-
-        Pass ``force=True`` on Stage-2 context-length overflow so compaction runs
-        even when ``CompactionConfig.context_window`` differs from the live server's
-        context limit.
-        """
+        """Compact at the policy threshold or after a server rejects the prompt."""
         cfg = self.compaction
         if cfg is None:
             return False
@@ -291,31 +258,21 @@ class EpisodeConversation:
         )
         if kept is None:
             return False
+        if self._turn_indices:
+            self._completed_chains.append(self._snapshot_chain(closed=True))
+            self._turn_indices.clear()
         before = self.messages
         self.messages = list(kept.values())
+        if self.record_history:
+            self._prefix_length = len(self.messages)
+            self._prefix_event = len(self.compaction_events)
         active_ids = {id(m) for m in self.messages}
         self._openai_wire_cache = {
             k: v for k, v in self._openai_wire_cache.items() if k in active_ids
         }
-        event_idx = len(self.compaction_events)
-        if self.record_history:
-            if self._chain_turn_indices:
-                self._completed_chains.append(
-                    self._snapshot_chain(
-                        before,
-                        chain_id=len(self._completed_chains),
-                        compaction_event_index=self._chain_compaction_event_idx,
-                        prefix_logical_count=self._chain_prefix_logical_count,
-                        turn_indices=self._chain_turn_indices,
-                        compaction_triggered_after=True,
-                    )
-                )
-            self._chain_prefix_logical_count = len(self.messages)
-            self._chain_compaction_event_idx = event_idx
-            self._chain_turn_indices = []
         self.compaction_events.append(
             {
-                "event_index": event_idx,
+                "event_index": len(self.compaction_events),
                 "strategy": cfg.strategy,
                 "trigger_tokens": current_tokens,
                 "logical_messages_before": len(before),
@@ -348,8 +305,8 @@ class EpisodeConversation:
             )
         )
         if self.record_history:
-            self._chain_turn_indices.append(self._total_assistant_turns)
-        self._total_assistant_turns += 1
+            self._turn_indices.append(self._turn_count)
+            self._turn_count += 1
 
     def append_tool_result(
         self,
@@ -376,8 +333,6 @@ class EpisodeConversation:
             camera = item.get("camera") if isinstance(item, dict) else None
             if camera and camera != "reference":
                 self.seen_views.add((self.latest_step, str(camera)))
-                if self.enforce_seen_views is None:
-                    self._seen_views_active = True
 
     def _commit_tool_result_state(self, tool_name: str, text: str) -> None:
         data = json_object(text)
@@ -411,16 +366,6 @@ class EpisodeConversation:
         """Append the retry prompt to the live and recorded episode histories."""
         self._append(retry_message(feedback))
 
-    def record_protocol_error_or_retry(
-        self, err_kind: str, err_msg: str
-    ) -> tuple[str, str, None, bool]:
-        """Increment monotonic episode-wide retry counter and append feedback if within budget."""
-        self.output_retries += 1
-        if self.output_retries <= self.max_output_retries:
-            self.append_retry_feedback(err_msg)
-            return err_kind, err_msg, None, True
-        return err_kind, err_msg, None, False
-
     def validate_batch(
         self, calls: Sequence[dict[str, Any]], *, raw_text: str = ""
     ) -> tuple[str | None, list[dict[str, Any]]]:
@@ -437,14 +382,15 @@ class EpisodeConversation:
         if not calls or parse_diag:
             kind, feedback = classify_empty_tool_calls(raw_text, parse_diag)
             return kind, feedback, None
-        enforce_masks = (
-            self._seen_views_active or bool(self.known_mask_ids) or len(calls) > 1
-        )
+        check_views = self.enforce_seen_views
+        if check_views is None:
+            check_views = bool(self.seen_views)
+        enforce_masks = check_views or bool(self.known_mask_ids) or len(calls) > 1
         return validate_tool_calls_batch(
             calls,
             self._validators,
             max_parallel_read_calls=self.max_parallel_read_calls,
-            seen_views=self.seen_views if self._seen_views_active else None,
+            seen_views=self.seen_views if check_views else None,
             known_mask_ids=self.known_mask_ids if enforce_masks else None,
             latest_step=self.latest_step,
             default_camera=self.default_camera,
@@ -462,3 +408,13 @@ class EpisodeConversation:
         if err_kind is None:
             return None, None, args_list, False
         return self.record_protocol_error_or_retry(err_kind, err_msg or "")
+
+    def record_protocol_error_or_retry(
+        self, err_kind: str, err_msg: str
+    ) -> tuple[str, str, None, bool]:
+        """Charge one protocol error to the episode-wide retry budget."""
+        self.output_retries += 1
+        retry = self.output_retries <= self.max_output_retries
+        if retry:
+            self.append_retry_feedback(err_msg)
+        return err_kind, err_msg, None, retry

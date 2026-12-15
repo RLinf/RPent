@@ -68,7 +68,6 @@ class CompactionConfig:
         return None
 
 
-IMAGE_OMITTED = "[image omitted]"
 R1_CONTEXT = CompactionConfig(
     strategy="dynamic",
     max_messages=None,
@@ -156,18 +155,7 @@ def _prune(messages: dict[int, LogicalMessage], cfg: CompactionConfig) -> bool:
             if images:
                 images -= 1
                 continue
-            wire = []
-            for item in msg.wire:
-                if isinstance(item.get("content"), list):
-                    content = [
-                        {"type": "text", "text": IMAGE_OMITTED}
-                        if part.get("type") == "image_url"
-                        else part
-                        for part in item["content"]
-                    ]
-                    item = {**item, "content": content}
-                wire.append(item)
-            messages[i] = replace(msg, wire=tuple(wire), images=(), image_tokens=0)
+            messages[i] = replace(msg, wire=msg.image_wire(inline=False), images=())
             changed = True
         elif (
             i
