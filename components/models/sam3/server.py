@@ -21,8 +21,8 @@ Run manually with::
         --transport http --host 127.0.0.1 --port 8114
 
 RPent starts this subprocess automatically when ``SAM3_CHECKPOINT_PATH`` is
-exported and no external ``--ruainfer-url`` / ``--segmenter-url`` /
-``--segmenter-sam3-url`` / ``--sam3-endpoint`` overrides it. The service
+exported and no external ``--segmenter-url`` / ``--segmenter-sam3-url`` /
+``--sam3-endpoint`` overrides it. The service
 exposes ``segmenter.describe`` and ``segmenter.segment`` using unified
 ``point_xy = [x, y]`` (``[col, row]``) and ``box_xyxy = [x1, y1, x2, y2]``.
 """
@@ -443,7 +443,7 @@ def add_sam3_cli_args(parser: argparse.ArgumentParser) -> None:
         "--sam3-endpoint",
         default=None,
         help="HTTP/Unix URL of an existing SAM3 Role-RPC server. "
-        "If unset alongside --ruainfer-url/--segmenter-url/--segmenter-sam3-url "
+        "If unset alongside --segmenter-url/--segmenter-sam3-url "
         "and SAM3_CHECKPOINT_PATH is set, a local SAM3 server is spawned.",
     )
     parser.add_argument(

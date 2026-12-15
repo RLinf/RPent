@@ -22,6 +22,7 @@ from collections.abc import Sequence
 
 from rpent.inference.config import InferenceConfig
 from rpent.inference.discovery import InferenceContext, build_inference_context
+from rpent.inference.transport import is_same_host_url
 
 
 def add_inference_cli_args(
@@ -37,14 +38,6 @@ def add_inference_cli_args(
         the main CLI parser; pass ``include_observer_credentials=True`` for
         standalone subcommands such as ``rpent check-inference``.
     """
-    parser.add_argument(
-        "--ruainfer-url",
-        default=None,
-        help=(
-            "Optional RUAInfer stack URL for GET /v1/ruainfer/manifest "
-            "auto-discovery (may be combined with per-role --*-url overrides)."
-        ),
-    )
     parser.add_argument(
         "--planner-url",
         default=None,
@@ -208,7 +201,8 @@ def resolve_cli_inference(
             args.model = model_id if ":" in model_id else f"openai-chat:{model_id}"
         effective_api_key = context.planner.api_key or (
             "EMPTY"
-            if context.manifest is not None and context.planner.url is not None
+            if context.planner.url is not None
+            and (context.manifest is not None or is_same_host_url(context.planner.url))
             else None
         )
         if effective_api_key is not None and not os.environ.get("OPENAI_API_KEY"):

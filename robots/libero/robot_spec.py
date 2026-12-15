@@ -387,6 +387,12 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         help="GPU ordinal for the local LIBERO environment; may share GPUs with "
         "other services. Defaults to --cuda-device, then the service default.",
     )
+    parser.add_argument(
+        "--molmo-endpoint",
+        default=None,
+        help="HTTP/Unix URL of an existing grounder (Molmo) Role-RPC server "
+        "(alias for --grounder-url).",
+    )
     from components.models.sam3.server import add_sam3_cli_args
 
     add_sam3_cli_args(parser)
@@ -410,7 +416,7 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         choices=["pixel", "molmo"],
         default="pixel",
         help="Grounding mode for --code-api lento: pixel (direct [col,row] depth lookup) "
-        "or molmo (surface pointing via --ruainfer-url / --grounder-url).",
+        "or molmo (surface pointing via --grounder-url / --molmo-endpoint).",
     )
     parser.add_argument(
         "--map",
@@ -510,7 +516,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             )
         if pointing_mode == "molmo" and not has_grounder:
             raise ValueError(
-                "--code-api lento --pointing-mode molmo requires --ruainfer-url or --grounder-url"
+                "--code-api lento --pointing-mode molmo requires --grounder-url or --molmo-endpoint"
             )
         if pointing_mode == "pixel" and explicit_grounder:
             raise ValueError(
@@ -522,7 +528,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             )
         if getattr(args, "map", True) and not has_perceive:
             raise ValueError(
-                "--code-api lento with --map requires --ruainfer-url, --segmenter-url, "
+                "--code-api lento with --map requires --segmenter-url "
                 "or --segmenter-perceive-url (or pass --no-map to disable semantic map)"
             )
         am = None
@@ -558,18 +564,20 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
                 )
             if not has_grounder:
                 raise ValueError(
-                    "--planner flash requires --ruainfer-url or --grounder-url"
+                    "--planner flash requires --grounder-url or --molmo-endpoint"
                 )
         elif getattr(args, "geometry", False):
             if not has_grounder:
-                raise ValueError("--geometry requires --ruainfer-url or --grounder-url")
+                raise ValueError(
+                    "--geometry requires --grounder-url or --molmo-endpoint"
+                )
         elif explicit_grounder:
             raise ValueError("--grounder-url requires --planner flash or --geometry")
         if (
             getattr(args, "rgbd_tools", False) or getattr(args, "geometry", False)
         ) and not has_sam3:
             raise ValueError(
-                "--rgbd-tools and --geometry require --ruainfer-url, --segmenter-url, "
+                "--rgbd-tools and --geometry require --segmenter-url, "
                 "--segmenter-sam3-url, --sam3-endpoint, or SAM3_CHECKPOINT_PATH"
             )
 
@@ -969,7 +977,7 @@ def _init_runtime(
             if grounder is None:
                 stop_owned_daemons(owned_daemons, dashboard_events)
                 raise ValueError(
-                    "grounder endpoint not configured; pass --ruainfer-url or --grounder-url"
+                    "grounder endpoint not configured; pass --grounder-url or --molmo-endpoint"
                 )
             runtime_kwargs.update(
                 _connect_role_client(
@@ -986,7 +994,7 @@ def _init_runtime(
                 stop_owned_daemons(owned_daemons, dashboard_events)
                 raise ValueError(
                     "segmenter endpoint not configured for semantic map; pass "
-                    "--ruainfer-url, --segmenter-url, or --segmenter-perceive-url"
+                    "--segmenter-url or --segmenter-perceive-url"
                 )
             runtime_kwargs.update(
                 _connect_role_client(

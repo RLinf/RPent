@@ -35,10 +35,7 @@ from rpent.inference.discovery import ManifestDiscoveryError, build_inference_co
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rpent check-inference",
-        description=(
-            "Verify RUAInfer manifest discovery and/or per-role HTTP/RPC "
-            "inference endpoints."
-        ),
+        description="Verify per-role HTTP/RPC inference endpoints.",
     )
     add_inference_cli_args(parser, include_observer_credentials=True)
     parser.add_argument(
@@ -50,6 +47,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--model",
         default=None,
         help="Alias for --planner-model.",
+    )
+    parser.add_argument(
+        "--molmo-endpoint",
+        default=None,
+        help="Alias for --grounder-url.",
+    )
+    parser.add_argument(
+        "--sam3-endpoint",
+        default=None,
+        help="Alias for --segmenter-sam3-url.",
     )
     parser.add_argument(
         "--roles",
@@ -86,8 +93,9 @@ def run_check_inference(args: argparse.Namespace) -> tuple[bool, dict[str, Any]]
         return False, {
             "ok": False,
             "error": (
-                "No inference endpoints configured. Pass --ruainfer-url or at least "
-                "one --<role>-url flag."
+                "No inference endpoints configured. Pass at least one per-role "
+                "endpoint flag (e.g. --planner-url, --observer-url, --grounder-url, "
+                "--segmenter-url, --molmo-endpoint, or --sam3-endpoint)."
             ),
             "roles": {},
         }

@@ -500,7 +500,7 @@ class InferenceContext:
         with self._lock:
             if self._closed:
                 raise RuntimeError("InferenceContext is closed")
-            client = self._named_clients.get(cache_key)
+            client = self._named_clients.get(cache_key) or self._named_clients.get(name)
             if client is None:
                 client = self._build_rpc_client(ep)
                 self._named_clients[cache_key] = client

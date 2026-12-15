@@ -272,7 +272,6 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Run one manual Dual-Franka RPent primitive/tool call."
     )
     _add_runtime_cli_args(parser)
-    parser.add_argument("--ruainfer-url", default=None)
     parser.add_argument("--segmenter-url", default=None)
     parser.add_argument("--segmenter-sam3-url", default=None)
     parser.set_defaults(
@@ -497,7 +496,6 @@ def _connect_components(
         and getattr(args, "sam3_endpoint", None) is None
         and getattr(args, "segmenter_sam3_url", None) is None
         and getattr(args, "segmenter_url", None) is None
-        and getattr(args, "ruainfer_url", None) is None
         and os.environ.get("SAM3_CHECKPOINT_PATH")
     ):
         components.add("sam3")

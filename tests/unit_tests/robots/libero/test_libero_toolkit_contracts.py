@@ -702,7 +702,6 @@ def test_libero_sam3_endpoint_and_local_autospawn_precedence(
     parser.add_argument("--policy-mode", default="tools")
     parser.add_argument("--no-am", action="store_true")
     parser.add_argument("--explore", action="store_true")
-    parser.add_argument("--ruainfer-url", default=None)
     parser.add_argument("--grounder-url", default=None)
     parser.add_argument("--segmenter-url", default=None)
     parser.add_argument("--segmenter-sam3-url", default=None)
