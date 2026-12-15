@@ -263,6 +263,20 @@ def load_dataset(
     )
 
 
+def store_image(
+    source: Path, media_type: str, output: Path, images_by_digest: dict[str, str]
+) -> str:
+    """Store identical VLM images once across all turns and episodes."""
+    data = source.read_bytes()
+    digest = sha256(data).hexdigest()
+    if digest not in images_by_digest:
+        suffix = mimetypes.guess_extension(media_type) or ".bin"
+        target = f"images/{digest}{suffix}"
+        (output / target).write_bytes(data)
+        images_by_digest[digest] = target
+    return images_by_digest[digest]
+
+
 def _copy_images(
     row: dict,
     root: Path,
@@ -291,14 +305,9 @@ def _copy_images(
             source = root / path
             if not source.resolve().is_relative_to(root / "artifacts"):
                 raise ValueError(f"Image artifact outside trajectory: {source}")
-            data = source.read_bytes()
-            digest = sha256(data).hexdigest()
-            if digest not in images_by_digest:
-                suffix = mimetypes.guess_extension(image["media_type"]) or ".bin"
-                target = f"images/{digest}{suffix}"
-                (output / target).write_bytes(data)
-                images_by_digest[digest] = target
-            source_paths[path] = images_by_digest[digest]
+            source_paths[path] = store_image(
+                source, image["media_type"], output, images_by_digest
+            )
         image["path"] = source_paths[path]
     return []
 

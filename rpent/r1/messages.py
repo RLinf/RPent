@@ -28,6 +28,8 @@ from typing import Any
 
 from PIL import Image
 
+from rpent.planner.utils.sdk import json_object
+
 TOOL_RESPONSE_OPEN = "<tool_response>\n"
 TOOL_RESPONSE_CLOSE = "\n</tool_response>"
 IMAGE_PLACEHOLDER_PREFIX = "rpent-image://"
@@ -92,7 +94,7 @@ class LogicalMessage:
     image strings; raw PNG payloads are kept directly in ``images``.
     """
 
-    kind: str  # "opening", "assistant", "tool"
+    kind: str  # "opening", "assistant", "tool", "retry"
     wire: tuple[dict[str, Any], ...]
     tool_call_ids: tuple[str, ...] = ()
     images: tuple[bytes, ...] = ()
@@ -104,13 +106,13 @@ def parse_opening_cameras(
 ) -> list[str]:
     if len(explicit) == count:
         return [str(c) for c in explicit]
-    try:
-        parsed = json.loads(initial_observation_text)
-        imgs = parsed.get("images")
-        if isinstance(imgs, list) and len(imgs) == count:
-            return [str(item.get("camera", f"cam_{i}")) for i, item in enumerate(imgs)]
-    except (ValueError, AttributeError):
-        pass
+    images = (json_object(initial_observation_text) or {}).get("images")
+    if (
+        isinstance(images, list)
+        and len(images) == count
+        and all(isinstance(i, dict) for i in images)
+    ):
+        return [str(item.get("camera", f"cam_{i}")) for i, item in enumerate(images)]
     return [f"cam_{i}" for i in range(count)]
 
 
@@ -170,7 +172,7 @@ def assistant_message(
     reasoning_content: str | None = None,
     tool_calls: list[dict[str, Any]] | None = None,
 ) -> LogicalMessage:
-    """Preserve the Qwen assistant response and its tool call IDs."""
+    """Build an assistant logical message matching QwenChatModel & RLinf wire layout."""
     clean_content = (
         content.strip() if isinstance(content, str) and content.strip() else None
     )
@@ -245,6 +247,19 @@ def tool_return_message(
     )
 
 
+def retry_message(feedback: str) -> LogicalMessage:
+    """Build Pydantic AI's RetryPromptPart user feedback message."""
+    return LogicalMessage(
+        kind="retry",
+        wire=(
+            {
+                "role": "user",
+                "content": f"Validation feedback:\n{feedback}\n\nFix the errors and try again.",
+            },
+        ),
+    )
+
+
 def materialize_openai_wire(msg: LogicalMessage) -> list[dict[str, Any]]:
     """Expand ``rpent-image://`` placeholders to Base64 data URIs once for JSON APIs."""
     if not msg.images:
@@ -271,3 +286,31 @@ def materialize_openai_wire(msg: LogicalMessage) -> list[dict[str, Any]]:
                 new_parts.append(part)
         out.append({**item, "content": new_parts})
     return out
+
+
+def template_message(raw: dict[str, Any]) -> dict[str, Any]:
+    """Decode JSON arguments for templates that expect mappings, retaining malformed output."""
+    msg = dict(raw)
+    if msg.get("role") == "assistant" and not msg.get("reasoning_content"):
+        msg.pop("reasoning_content", None)
+    if msg.get("content") is None:
+        msg["content"] = ""
+    if isinstance(msg["content"], list) or not msg.get("tool_calls"):
+        return msg
+    calls, malformed = [], []
+    for call in msg["tool_calls"]:
+        fn = call.get("function") or {}
+        args = fn.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except json.JSONDecodeError:
+                pass
+        if isinstance(args, dict):
+            calls.append({**call, "function": {**fn, "arguments": args}})
+        else:
+            malformed.append(json.dumps(call, ensure_ascii=False))
+    if malformed:
+        msg["content"] = msg["content"] + "\n" + "\n".join(malformed)
+    msg["tool_calls"] = calls
+    return msg

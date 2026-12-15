@@ -49,6 +49,7 @@ if TYPE_CHECKING:
 #: MCP namespace prefix for RPent tools (``mcp__<server>__<tool>``).
 #: Toolkits expose plain tool names; planners add/strip this prefix.
 MCP_TOOL_PREFIX = "mcp__rpent__"
+CONTEXT_POLICIES = ("default", "r1")
 REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh")
 CODEX_SANDBOX_CHOICES = ("read-only", "workspace-write", "full-access")
 
@@ -357,6 +358,7 @@ def build_planner(
     use_memory: bool = True,
     max_tokens: int = 8192,
     context_window: int | None = None,
+    context_policy: str = "default",
     planner_timeout_s: int | None = None,
     reasoning_effort: str = "none",
     codex_sandbox: str = "full-access",
@@ -383,6 +385,7 @@ def build_planner(
             model=api_model,
             max_tokens=max_tokens,
             context_window=context_window,
+            context_policy=context_policy,
             reasoning_effort=reasoning_effort,
             dashboard_events=dashboard_events,
             no_images=no_images,

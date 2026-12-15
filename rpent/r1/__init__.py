@@ -12,5 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""R1 session protocol. Importing this package does not load a simulator."""
 
-"""Context and tool policies for R1 episodes."""
+import argparse
+import json
+
+
+def task_json(value: str) -> dict:
+    """Parse the same episode task for a local robot or a remote simulator."""
+    try:
+        result = json.loads(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "Expected a JSON object describing the episode"
+        ) from exc
+    if not isinstance(result, dict) or not result:
+        raise argparse.ArgumentTypeError("Expected a nonempty JSON object")
+    return result

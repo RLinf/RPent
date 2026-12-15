@@ -24,7 +24,7 @@ from typing import Any
 import imageio.v2 as imageio
 import numpy as np
 
-from rpent.utils.rpc import RpcClient
+from rpent.utils.rpc import RpcClient, RpcError
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,31 @@ class Sam3Client:
     def __init__(self, client: RpcClient, *, timeout_s: float = 120.0) -> None:
         self._client = client
         self._timeout_s = timeout_s
+
+    def segment_texts(
+        self, image: bytes, prompts: list[str], *, min_score: float = 0.2
+    ) -> list[Sam3Result]:
+        """Send the image once, preserving input order and single-query semantics."""
+        try:
+            response = self._client.call(
+                "sam3.segment_texts",
+                kwargs={
+                    "image_base64": base64.b64encode(image).decode("ascii"),
+                    "prompts": prompts,
+                    "min_score": min_score,
+                },
+                timeout_s=self._timeout_s,
+            )
+        except RpcError as exc:
+            if "unknown RPC method: 'sam3.segment_texts'" not in str(exc):
+                raise
+            return [
+                self.segment(image, text_prompt=prompt, min_score=min_score)
+                for prompt in prompts
+            ]
+        if not isinstance(response, list) or len(response) != len(prompts):
+            raise RuntimeError("SAM3 returned the wrong number of segmentations")
+        return [self._decode_result(item) for item in response]
 
     def segment(
         self,

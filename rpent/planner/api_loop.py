@@ -94,6 +94,7 @@ from rpent.dashboard.events import DashboardEventSink, TranscriptEvent, UsageEve
 from rpent.dashboard.interaction import DashboardInteractionPort, DashboardMessage
 from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner.base import (
+    CONTEXT_POLICIES,
     REASONING_EFFORTS,
     Planner,
     PlannerCancellation,
@@ -134,6 +135,7 @@ class ApiAgentLoop(Planner):
         dashboard_events: DashboardEventSink,
         max_tokens: int = 8192,
         context_window: int | None = None,
+        context_policy: str = "default",
         reasoning_effort: str = "none",
         no_images: bool = False,
         timeout_s: float = 1200,
@@ -145,6 +147,15 @@ class ApiAgentLoop(Planner):
             raise ValueError("max_tokens and timeout_s must be positive")
         if context_window is not None and context_window < 1:
             raise ValueError("context_window must be positive")
+        if context_policy not in CONTEXT_POLICIES:
+            raise ValueError(f"Unsupported context policy: {context_policy!r}")
+        if context_policy == "r1":
+            from rpent.r1.compaction import R1_CONTEXT
+
+            context_window = context_window or R1_CONTEXT.context_window
+            if max_tokens >= context_window:
+                raise ValueError("R1 requires max_tokens smaller than context_window")
+        self.context_policy = context_policy
         self.model = model
         self.dashboard_events = dashboard_events
         self.max_tokens = max_tokens
@@ -257,6 +268,7 @@ class ApiAgentLoop(Planner):
                     self.model,
                     max_tokens=self.max_tokens,
                     context_window=self.context_window,
+                    context_policy=self.context_policy,
                 ),
                 ReportContextUsage(
                     context_window=self.context_window,
@@ -446,8 +458,14 @@ def _build_compaction(
     *,
     max_tokens: int,
     context_window: int | None = None,
-) -> TieredCompaction:
-    """Assemble tiered compaction: zero-LLM cleanup first, then incremental summary."""
+    context_policy: str = "default",
+) -> AbstractCapability:
+    """Choose one history policy per conversation."""
+    if context_policy == "r1":
+        from rpent.planner.utils.r1_compaction import R1Compaction
+
+        return R1Compaction(context_window=context_window, max_tokens=max_tokens)
+
     effective_window = (
         context_window
         if context_window is not None

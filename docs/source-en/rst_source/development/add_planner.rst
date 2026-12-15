@@ -101,7 +101,9 @@ per call. A receipt must include the text and a boolean completion flag.
    #                environment=..., tools=..., image_cameras=...)
    # await execute_batch([("view_env", {})]) -> [({"text": "...", "done": False}, [png])]
    async def run_episode(opening, images, execute_batch, base_url, client):
-       history = EpisodeConversation.from_session(opening, images)
+       history = EpisodeConversation.from_session(
+           opening, images, record_history=False, max_output_retries=0
+       )
        return await run_r1_session(
            history=history,
            execute_batch=execute_batch,

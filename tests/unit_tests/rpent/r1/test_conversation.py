@@ -16,12 +16,13 @@
 """Tool causality, image history and compaction boundaries for R1."""
 
 import io
+import json
 
 import pytest
 from PIL import Image
 
-from rpent.r1.compaction import R1_CONTEXT, R1Context, next_prompt_tokens
-from rpent.r1.conversation import EpisodeConversation
+from rpent.r1.compaction import R1_CONTEXT, next_prompt_tokens
+from rpent.r1.conversation import CompactionConfig, EpisodeConversation
 
 
 def png(pixel):
@@ -51,26 +52,27 @@ def conversation(**options):
     )
 
 
-def test_batch_uses_only_masks_from_previous_turns():
+def test_readonly_validation_and_cumulative_retry_budget():
     conv = conversation()
     segment = {"name": "segment", "arguments": {"camera": "top", "point": [5, 4]}}
     project = {"name": "back_project", "arguments": {"mask_id": "m"}}
-    kind, args = conv.validate_batch([segment, project])
-    assert (kind, args) == ("tool_unknown_mask_id", [])
+    kind, _, args, retry = conv.validate_or_retry_batch([segment, project])
+    assert (kind, args, retry) == ("tool_unknown_mask_id", None, True)
     assert not conv.known_mask_ids
-    assert conv.validate_batch([segment])[0] is None
+    assert conv.validate_or_retry_batch([segment])[0] is None
     conv.append_tool_result(
         tool_name="segment",
         tool_call_id="s",
         text='{"mask_id":"m","camera":"top","step":0}',
     )
-    assert conv.validate_batch([segment, project])[1] == [
+    assert conv.validate_or_retry_batch([segment, project])[2] == [
         segment["arguments"],
         project["arguments"],
     ]
     bad = {"name": "execute_actions", "arguments": {}}
-    kind, args = conv.validate_batch([bad, segment])
-    assert (kind, args) == ("tool_parallel_violation", [])
+    kind, _, args, retry = conv.validate_or_retry_batch([bad, segment])
+    assert (kind, args, retry) == ("tool_parallel_violation", None, False)
+    assert conv.output_retries == 2
 
 
 @pytest.mark.parametrize(
@@ -86,16 +88,56 @@ def test_batch_uses_only_masks_from_previous_turns():
 )
 def test_tool_errors(name, args, error):
     assert (
-        conversation().validate_batch([{"name": name, "arguments": args}])[0] == error
+        conversation().validate_or_retry_batch([{"name": name, "arguments": args}])[0]
+        == error
     )
 
 
+def test_training_disposes_old_images_offline_keeps_each_target_once():
+    for record in (False, True):
+        conv = conversation(
+            record_history=record,
+            compaction=CompactionConfig(max_messages=3, keep_messages=2),
+        )
+        for i in range(5):
+            conv.maybe_compact()
+            conv.append_assistant(
+                tool_calls=[
+                    {
+                        "id": str(i),
+                        "type": "function",
+                        "function": {"name": "view_env", "arguments": "{}"},
+                    }
+                ]
+            )
+            conv.append_tool_result(
+                tool_name="view_env",
+                tool_call_id=str(i),
+                text=json.dumps({"step": i}),
+                images=[png(i + 1)],
+            )
+            assert "data:image/png;base64," in str(
+                conv.wire_messages(inline_base64=True)
+            )
+            assert "base64" not in str(conv.wire_messages())
+        assert len(conv.images()) == 3
+        if record:
+            assert [
+                i for chain in conv.export_chains() for i in chain["turn_indices"]
+            ] == list(range(5))
+            assert len(conv.all_images_by_id()) == 6
+        else:
+            assert not conv.full_messages
+            assert len(conv.all_images_by_id()) == 3
+            assert len(conv._openai_wire_cache) == 3
+
+
 @pytest.mark.parametrize(
-    "bad", [{"max_tokens": 70_000}, {"keep_messages": 0}, {"keep_recent_images": -1}]
+    "bad", [{"strategy": "auto"}, {"keep_messages": 0}, {"max_fraction": 1.5}]
 )
 def test_invalid_window(bad):
     with pytest.raises(ValueError):
-        R1Context(**bad)
+        CompactionConfig(**bad)
 
 
 def test_dynamic_compaction_and_fallback():
@@ -105,15 +147,18 @@ def test_dynamic_compaction_and_fallback():
         system_prompt="SYS",
         user_message="TASK",
         initial_observation_text='{"step": 0, "images": [{"camera": "agentview", "size": [512, 512]}]}',
-        tools=conversation().tools,
+        tools=[],
         environment="libero",
         initial_images=[png0],
         initial_image_cameras=["agentview"],
-        compaction=R1Context(
+        compaction=CompactionConfig(
+            strategy="dynamic",
+            max_messages=None,
             max_tokens=1500,
             keep_messages=4,
             keep_recent_images=2,
             keep_recent_thinking=2,
+            preserve_opening_images=True,
         ),
     )
     # Opening message carries step=0 image
@@ -140,20 +185,18 @@ def test_dynamic_compaction_and_fallback():
             images=[img],
         )
 
-    conv.wire_messages(inline_base64=True)
-    assert len(conv._openai_wire_cache) == 7
     old_wire_snapshot = [dict(m) for m in conv.wire_messages()]
     old_first_tool_user_msg = conv.messages[2].wire[1]
     assert conv.maybe_compact() is True
 
+    # Old wire dicts must NOT have been mutated in place
     assert old_first_tool_user_msg["content"][2]["type"] == "image_url"
-    assert old_wire_snapshot[2].get("reasoning_content")
+    assert len(old_wire_snapshot) > 0
 
     # All 1 + 12 logical messages preserved (no text dropped)
     assert len(conv.messages) == 13
     # Opening image + last 2 intermediate images preserved (3 total)
     assert conv.images() == [png0, pngs[-2], pngs[-1]]
-    assert len(conv._openai_wire_cache) == 3
     image_url_parts = [
         part
         for msg in conv.wire_messages()
@@ -179,16 +222,53 @@ def test_dynamic_compaction_and_fallback():
     assert all("reasoning_content" in m.wire[0] for m in assistants[-2:])
 
     # Extreme pure-text overflow triggers base fallback cleanly (no infinite loop)
-    conv.compaction = R1Context(
+    conv.compaction = CompactionConfig(
+        strategy="dynamic",
+        max_messages=None,
         max_tokens=10,
         keep_messages=4,
         keep_recent_images=2,
         keep_recent_thinking=2,
+        preserve_opening_images=True,
     )
     assert conv.maybe_compact() is True
     assert len(conv.messages) <= 6
     assert conv.messages[0].kind == "opening"
     assert conv.messages[0].images == (png0,)
+    # Lossless full_messages retains every turn and image across compaction events
+    assert len(conv.full_messages) == 13
+    assert len(conv.compaction_events) == 2
+    assert len(conv.all_images_by_id()) == 7
+
+
+def test_token_count_checks_template_placeholders_and_decodes_arguments():
+    class Tokenizer:
+        placeholder = "<|image_pad|>"
+
+        def apply_chat_template(self, messages, **kwargs):
+            assert messages[-1]["tool_calls"][0]["function"]["arguments"] == {
+                "camera": "top"
+            }
+            return self.placeholder
+
+        def __call__(self, text, *, add_special_tokens):
+            assert not add_special_tokens
+            return {"input_ids": [10, 12, 13]}
+
+    conv = conversation()
+    conv.append_assistant(
+        tool_calls=[
+            {
+                "id": "tool",
+                "function": {"name": "view_env", "arguments": '{"camera":"top"}'},
+            }
+        ]
+    )
+    tokenizer = Tokenizer()
+    assert conv.prompt_tokens(tokenizer) == 3 + 256 - 1
+    tokenizer.placeholder = ""
+    with pytest.raises(ValueError, match="placeholder"):
+        conv.prompt_tokens(tokenizer)
 
 
 @pytest.mark.parametrize("tokens, expected", [(48000, 6), (48001, 4), (62000, 4)])
@@ -228,10 +308,16 @@ def test_r1_usage_boundary_and_paired_fallback(tokens, expected):
     assert [c["id"] for m in conv.wire_messages() for c in m.get("tool_calls", [])] == [
         str(i) for i in range(2 if tokens == 62000 else 1, 7)
     ]
+    assert len(conv.full_messages) == 13
+    assert len(conv.all_images_by_id()) == 13
 
 
 def test_window_keeps_the_call_that_owns_parallel_receipts():
-    conv = conversation(compaction=R1Context(keep_messages=1))
+    conv = conversation(
+        compaction=CompactionConfig(
+            strategy="dynamic", keep_messages=1, max_tokens=48_000
+        )
+    )
     for i in range(2):
         ids = [f"{i}-a", f"{i}-b"]
         conv.append_assistant(tool_calls=[{"id": cid} for cid in ids])

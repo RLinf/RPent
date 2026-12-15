@@ -1,0 +1,378 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Serve one tool-driven episode at a time on an assigned simulator."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import math
+import secrets
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import Executor, ThreadPoolExecutor
+from contextlib import ExitStack, asynccontextmanager, suppress
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+
+from rpent.r1.scene import SceneCache
+from rpent.r1.validation import READONLY_MEASUREMENT_TOOLS
+from rpent.r1.wire import (
+    BINARY_EXECUTE_MEDIA_TYPE,
+    pack_execute_batch_response,
+    pack_execute_response,
+)
+from rpent.utils.rpc import RpcFacade
+
+
+class OpenRequest(BaseModel):
+    """Episode options. Deployment, output paths and device selection stay local."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    task: dict[str, Any]
+    max_episode_steps: PositiveInt = 10000
+    image_size: int | None = Field(default=None, gt=0, le=4096)
+    native_image_size: bool = False
+    max_actions_per_call: PositiveInt | None = None
+    max_parallel_read_calls: PositiveInt = 8
+    reasoning: bool = True
+    include_jaw_mm: bool = False
+    sim2real: dict[str, Any] | None = None
+    # Older clients send these two disabled fields even for in-memory runs.
+    record_artifacts: Literal[False] = False
+    output_dir: None = None
+
+
+class ExecuteRequest(BaseModel):
+    """One tool call or a private evaluator request."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    finalize: bool = False
+
+
+class BatchRequest(BaseModel):
+    """Independent measurements requested in one model reply."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    calls: list[ExecuteRequest] = Field(min_length=1)
+
+
+def _encode(
+    results: list[tuple[dict[str, Any], list[bytes]]], *, batch: bool, binary: bool
+) -> Any:
+    if binary:
+        if batch:
+            payload = pack_execute_batch_response(
+                [meta for meta, _ in results], [imgs for _, imgs in results]
+            )
+        else:
+            payload = pack_execute_response(*results[0])
+        return Response(content=payload, media_type=BINARY_EXECUTE_MEDIA_TYPE)
+    encoded = [
+        {
+            **meta,
+            "images_b64": [base64.b64encode(image).decode("ascii") for image in images],
+        }
+        for meta, images in results
+    ]
+    return {"results": encoded} if batch else encoded[0]
+
+
+class EpisodeService(RpcFacade):
+    """Own one native scene. Call all lifecycle methods on the same thread."""
+
+    def __init__(
+        self,
+        robot: str,
+        open_episode: Callable,
+        *,
+        timeout_s: float,
+        options: dict[str, Any],
+    ) -> None:
+        super().__init__(enable_sessions=True, session_timeout_s=timeout_s)
+        self.robot = robot
+        self._open_episode = open_episode
+        self._options = options
+        self._active: str | None = None
+        self._toolkit: Any = None
+        self._stack = ExitStack()
+        self._cache = SceneCache()
+        self._read_limit = 1
+        self._healthy = True
+
+    def health(self) -> dict[str, Any]:
+        """Report availability without consuming simulator capacity."""
+        return {
+            "environment": self.robot,
+            "healthy": self._healthy,
+            "capacity": 1,
+            "active_sessions": int(self._active is not None),
+        }
+
+    def _status(self) -> dict[str, Any]:
+        kit = self._toolkit
+        completion = kit.completion_result()
+        terminal = {
+            key: value
+            for key, value in (completion or {}).items()
+            if key not in ("status", "success", "truncated")
+        }
+        return {
+            **terminal,
+            "done": completion is not None,
+            "success": bool(kit.solved()),
+            "truncated": bool(kit.truncated),
+            "progress_score": kit.progress(),
+        }
+
+    def open(self, req: OpenRequest, binary: bool, sid: str) -> Any:
+        """Acquire one unoccupied instance or return a capacity error."""
+        self.expire()
+        if not self._healthy:
+            raise HTTPException(503, "Simulator needs a restart")
+        if self._active is not None:
+            raise HTTPException(429, "Simulator is occupied")
+        if req.task.get("environment", self.robot) != self.robot:
+            raise HTTPException(
+                422, "Requested environment does not match this endpoint"
+            )
+        self._read_limit = req.max_parallel_read_calls
+        options = req.model_dump(
+            exclude={
+                "task",
+                "max_parallel_read_calls",
+                "record_artifacts",
+                "output_dir",
+            }
+        )
+        try:
+            kit = self._stack.enter_context(
+                self._open_episode(
+                    req.task, cache=self._cache, **self._options, **options
+                )
+            )
+            self._toolkit = kit
+            system, user = kit.render_prompts(max_parallel_read_calls=self._read_limit)
+            initial = kit.initial_observation()
+            meta = {
+                "session_id": sid,
+                "environment": self.robot,
+                "system_prompt": system,
+                "user_message": user,
+                "tools": kit.tool_schemas(),
+                "initial_observation": initial.to_text(),
+                "image_cameras": [
+                    item["camera"] for item in initial.data.get("images", [])
+                ],
+                "init_state_id": kit.init_state_id,
+                **self._status(),
+            }
+            if kit.finalize_on_exit:
+                meta["finalize_on_exit"] = True
+            response = _encode([(meta, initial.images)], batch=False, binary=binary)
+        except BaseException as exc:
+            self._release(discard=True)
+            if isinstance(exc, (ValueError, KeyError)):
+                raise HTTPException(422, str(exc)) from exc
+            raise
+        self._active = sid
+        self.register_session(sid)
+        return response
+
+    def _release(self, *, discard: bool = False) -> None:
+        self._active = None
+        self._toolkit = None
+        try:
+            self._stack.close()
+        except BaseException:
+            self._healthy = False
+            discard = True
+            raise
+        finally:
+            if discard:
+                self._cache.close()
+
+    def _on_session_drop(self, session_id: str) -> None:
+        if session_id == self._active:
+            self._release()
+
+    def expire(self) -> None:
+        """Reclaim an abandoned session between operations, never mid-action."""
+        if self._active is not None:
+            self._expire_session(self._active)
+
+    def close(self) -> None:
+        """Release any active session and the warm scene."""
+        if self._active is not None:
+            self.drop_session(self._active)
+        self._cache.close()
+
+    def execute(
+        self, sid: str, req: ExecuteRequest | BatchRequest, binary: bool
+    ) -> Any:
+        """Run one write or a group of read-only measurements."""
+        self.expire()
+        if self._active != sid:
+            raise HTTPException(404, "Unknown or expired session")
+        kit = self._toolkit
+        if kit.completion_result() is not None:
+            raise HTTPException(409, "Episode has ended")
+        batch = isinstance(req, BatchRequest)
+        if batch:
+            if len(req.calls) > self._read_limit or any(
+                c.finalize or c.name not in READONLY_MEASUREMENT_TOOLS
+                for c in req.calls
+            ):
+                raise HTTPException(422, "Invalid measurement batch")
+            results = kit.execute_readonly_batch(
+                [(c.name, c.arguments) for c in req.calls]
+            )
+        elif req.finalize:
+            if not kit.finalize_on_exit or req.name != "finish" or req.arguments:
+                raise HTTPException(422, "Invalid evaluator request")
+            results = [kit.finalize_episode()]
+        else:
+            results = [kit.execute_tool(req.name, req.arguments)]
+        self._touch_session(sid)
+        receipts = []
+        for result in results:
+            if result.execution_uncertain or kit.infrastructure_error:
+                self.drop_session(sid)
+                raise HTTPException(
+                    503,
+                    detail={
+                        "kind": "execution_uncertain",
+                        "retryable": False,
+                        "message": "Native action outcome unknown. Discard this episode.",
+                    },
+                )
+            # Server tracebacks are for local logs, never for the model.
+            result.data.pop("traceback", None)
+            meta = {
+                "text": result.to_text(),
+                **self._status(),
+                "infrastructure_error": None,
+                "sam3_service_errors": list(kit.sam3_service_errors),
+            }
+            receipts.append((meta, result.images))
+        return _encode(receipts, batch=batch, binary=binary)
+
+
+def create_app(
+    robot: str,
+    open_episode: Callable,
+    *,
+    timeout_s: float = 600.0,
+    executor: Executor | None = None,
+    **options: Any,
+) -> FastAPI:
+    """Build an asynchronous HTTP interface with one simulator owner thread."""
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        raise ValueError("Session timeout must be positive")
+    service = EpisodeService(robot, open_episode, timeout_s=timeout_s, options=options)
+    # Offscreen renderers bind their GL context to the thread that creates it.
+    # Put cleanup and idle expiry on that same thread, including on shutdown.
+    owner = executor or ThreadPoolExecutor(
+        max_workers=1, thread_name_prefix="rpent-episode"
+    )
+    busy = asyncio.Lock()
+
+    async def run(operation: Callable, *args: Any) -> Any:
+        return await asyncio.get_running_loop().run_in_executor(owner, operation, *args)
+
+    async def sweep() -> None:
+        while True:
+            await asyncio.sleep(min(timeout_s / 2, 30))
+            if not busy.locked():
+                await run(service.expire)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        sweeper = asyncio.create_task(sweep())
+        try:
+            yield
+        finally:
+            sweeper.cancel()
+            with suppress(asyncio.CancelledError):
+                await sweeper
+            try:
+                await run(service.close)
+            finally:
+                if executor is None:
+                    owner.shutdown()
+
+    app = FastAPI(lifespan=lifespan)
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {**service.health(), "busy": busy.locked()}
+
+    @app.post("/sessions/open")
+    async def start(req: OpenRequest, request: Request):
+        if busy.locked():
+            raise HTTPException(429, "Simulator is occupied")
+        async with busy:
+            binary = BINARY_EXECUTE_MEDIA_TYPE in request.headers.get("accept", "")
+            sid = secrets.token_hex(16)
+            try:
+                response = await run(service.open, req, binary, sid)
+                if await request.is_disconnected():
+                    await run(service.drop_session, sid)
+                    raise HTTPException(499, "Opening client disconnected")
+                return response
+            except asyncio.CancelledError:
+                # Executor work cannot be cancelled mid-reset. Queue cleanup on
+                # the same owner, and only for this particular reservation.
+                await run(service.drop_session, sid)
+                raise
+
+    async def invoke(
+        session_id: str, req: ExecuteRequest | BatchRequest, request: Request
+    ):
+        if busy.locked():
+            raise HTTPException(409, "Another operation is in progress")
+        async with busy:
+            binary = BINARY_EXECUTE_MEDIA_TYPE in request.headers.get("accept", "")
+            try:
+                result = await run(service.execute, session_id, req, binary)
+                if await request.is_disconnected():
+                    await run(service.drop_session, session_id)
+                    raise HTTPException(499, "Client disconnected")
+                return result
+            except HTTPException:
+                raise
+            except (asyncio.CancelledError, Exception):
+                # No receipt was delivered, so do not accept another action on
+                # a possibly advanced episode.
+                await run(service.drop_session, session_id)
+                raise
+
+    @app.post("/sessions/{session_id}/execute")
+    async def execute(session_id: str, req: ExecuteRequest, request: Request):
+        return await invoke(session_id, req, request)
+
+    @app.post("/sessions/{session_id}/execute_batch")
+    async def execute_batch(session_id: str, req: BatchRequest, request: Request):
+        return await invoke(session_id, req, request)
+
+    @app.post("/sessions/{session_id}/close")
+    async def close(session_id: str):
+        async with busy:
+            return await run(service.drop_session, session_id)
+
+    return app

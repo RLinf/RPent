@@ -24,6 +24,8 @@ import pytest
 from PIL import Image
 
 from rpent.r1.agent import R1ModelError, run_r1_session
+from rpent.r1.client import EpisodeError
+from rpent.r1.compaction import R1_CONTEXT
 from rpent.r1.conversation import EpisodeConversation
 
 
@@ -82,7 +84,10 @@ def _history():
             schema["properties"][arg] = {"type": "string"}
             schema["required"] = [arg]
         tools.append(
-            {"type": "function", "function": {"name": name, "parameters": schema}}
+            {
+                "type": "function",
+                "function": {"name": name, "parameters": schema},
+            }
         )
     return EpisodeConversation.from_session(
         {
@@ -94,6 +99,9 @@ def _history():
             "environment": "libero",
         },
         [_png(0)],
+        compaction=R1_CONTEXT,
+        record_history=False,
+        max_output_retries=0,
     )
 
 
@@ -110,10 +118,11 @@ def _run(turns, *, limit=12, outcome=None, failure=None):
         i = len(requests)
         requests.append(body)
         finish, calls, tokens = turns[i]
-        if finish == "overflow":
+        if finish in ("overflow", "minimum_output_tokens"):
+            code = "context_length_exceeded" if finish == "overflow" else finish
             return httpx.Response(
                 400,
-                json={"error": {"message": "limit", "code": "context_length_exceeded"}},
+                json={"error": {"message": "limit", "code": code}},
             )
         if finish == "gone":
             return httpx.Response(410, json={"error": {"message": "discarded"}})
@@ -246,9 +255,10 @@ def test_r1_rejects_whole_turn_before_dispatch(finish, calls, reason):
     "second,expected",
     [("stop", "plain_text_early_exit"), ("overflow", "context_length_exceeded")],
 )
-def test_r1_overflow_only_retries_the_model_once(second, expected):
+@pytest.mark.parametrize("code", ["overflow", "minimum_output_tokens"])
+def test_r1_overflow_only_retries_the_model_once(second, expected, code):
     turns = [("tool_calls", [_call("view_env", i)], 200) for i in range(6)]
-    requests, batches, result = _run([*turns, ("overflow", [], 0), (second, [], 200)])
+    requests, batches, result = _run([*turns, (code, [], 0), (second, [], 200)])
     assert result.stop_reason == expected
     assert len(requests) == 8 and len(batches) == 6
     assert len(requests[-1]["messages"]) < len(requests[-2]["messages"])
@@ -320,3 +330,22 @@ def test_duplicate_ids_within_one_turn_do_not_dispatch():
     _, batches, result = _run([("tool_calls", [call, call], 200)])
     assert not batches
     assert result.stop_reason == "tool_parallel_violation"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"sam3_service_errors": ["unavailable"]},
+        {"infrastructure_error": "worker lost"},
+        {"reward": float("nan")},
+        {"done": "false"},
+    ],
+)
+def test_service_failure_takes_precedence_over_success(failure):
+    with pytest.raises(EpisodeError) as exc:
+        _run(
+            [("tool_calls", [_call("view_env")], 200)],
+            outcome={"success": True, "truncated": False, **failure},
+        )
+    assert exc.value.kind == "tool_infrastructure"
+    assert not exc.value.retryable

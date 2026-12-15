@@ -53,7 +53,9 @@ from pydantic_graph import End
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.planner.api_loop import ApiAgentLoop
 from rpent.planner.base import PlannerResult
-from rpent.r1.compaction import next_prompt_tokens
+from rpent.planner.utils.r1_compaction import response_tool_calls
+from rpent.r1.client import terminal_reason
+from rpent.r1.compaction import R1_CONTEXT, next_prompt_tokens
 from rpent.r1.conversation import EpisodeConversation
 from rpent.r1.validation import classify_empty_tool_calls
 
@@ -93,6 +95,8 @@ async def run_r1_session(
     """
     if max_turns < 1:
         raise ValueError("max_turns must be positive")
+    if history.compaction is None:
+        history.compaction = R1_CONTEXT
     api = AsyncOpenAI(
         api_key="local",
         base_url=base_url,
@@ -185,7 +189,8 @@ class _R1Episode(AbstractCapability):
         self.tool_calls += len(self._batch)
         receipts = dict(zip(self._batch, results, strict=True))
         for receipt, _ in results:
-            if receipt["done"]:
+            if reason := terminal_reason(receipt):
+                self.stop_reason = reason
                 self.outcome = receipt
         if self.outcome is None:
             for cid, (receipt, images) in receipts.items():
@@ -276,26 +281,19 @@ class _R1Episode(AbstractCapability):
         self.response_lengths.append(response.usage.output_tokens)
         if response.finish_reason == "length":
             return self._stop("response_truncated")
-        calls = [
-            {
-                "id": c.tool_call_id,
-                "name": c.tool_name,
-                "arguments": c.args
-                if isinstance(c.args, str)
-                else c.args_as_json_str(),
-            }
-            for c in response.tool_calls
-        ]
+        wire = response_tool_calls(response)
+        calls = [c["function"] for c in wire]
         if not calls:
             self.invalid_tools.append("__empty__")
-            return self._stop(classify_empty_tool_calls(response.text or ""))
+            reason, _ = classify_empty_tool_calls(response.text or "")
+            return self._stop(reason)
         error, args = self.history.validate_batch(calls)
         if error:
             self.invalid_tools.extend(c["name"] or "__empty__" for c in calls)
             return self._stop(error)
         self._dispatch = None
         self._batch = {
-            c["id"]: (c["name"], a) for c, a in zip(calls, args, strict=True)
+            c["id"]: (c["function"]["name"], a) for c, a in zip(wire, args, strict=True)
         }
         if len(self._batch) != len(calls):
             self.invalid_tools.extend(c["name"] for c in calls)
@@ -305,29 +303,14 @@ class _R1Episode(AbstractCapability):
         self.history.append_assistant(
             content=response.text,
             reasoning_content=response.thinking,
-            tool_calls=[
-                {
-                    "type": "function",
-                    "id": c["id"],
-                    "function": {"name": c["name"], "arguments": c["arguments"]},
-                }
-                for c in calls
-            ],
+            tool_calls=wire,
         )
         return None
 
     def _after_tools(self, response: ModelResponse) -> End | None:
         """Honor the native terminal state before checking turn and time limits."""
-        if self.outcome is not None:
-            if self.outcome.get("status") == "error":
-                return self._stop("infrastructure_error")
-            if self.outcome.get("success"):
-                return self._stop("success")
-            return self._stop(
-                "environment_step_limit"
-                if self.outcome.get("truncated")
-                else "terminated"
-            )
+        if self.stop_reason is not None:
+            return self._stop(self.stop_reason)
         if self.turns >= self.max_turns:
             return self._stop("request_limit")
         if self.budget_exhausted is not None and self.budget_exhausted():
@@ -360,7 +343,8 @@ class _R1Episode(AbstractCapability):
             and isinstance(error, ModelHTTPError)
             and error.status_code == 400
             and isinstance(error.body, dict)
-            and error.body.get("code") == "context_length_exceeded"
+            and error.body.get("code")
+            in ("context_length_exceeded", "minimum_output_tokens")
         ):
             raise error
         if self._retry or not self.history.maybe_compact(
