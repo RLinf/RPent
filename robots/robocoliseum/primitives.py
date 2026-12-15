@@ -25,8 +25,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from components.tools.lento.gripper_symmetry import (
+    G2_WRIST_LIMITS_RAD,
     canonicalize_parallel_jaw_goal,
-    fold_parallel_jaw_rotvec_z,
 )
 
 from components.sim.robocoliseum.kinematics import (
@@ -73,6 +73,7 @@ def motion_goal(
     arm: str,
     *,
     allow_symmetry_flip: bool = True,
+    wrist_joint_rad: float | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Resolve a public target against the measured start pose."""
     goal = pose.copy()
@@ -97,6 +98,8 @@ def motion_goal(
     canon_rot, sym_flipped = canonicalize_parallel_jaw_goal(
         start_rot,
         raw_goal_rot,
+        wrist_joint_rad=wrist_joint_rad,
+        wrist_limits_rad=G2_WRIST_LIMITS_RAD,
         allow_flip=allow_symmetry_flip,
     )
     goal[:3, :3] = canon_rot.as_matrix()
@@ -297,12 +300,15 @@ class RoboColiseumPrimitives:
         start = np.array(model["arms"][arm]["world_from_tool"])
         holding = _is_holding_motion(act, model, arm, self.open_angle)
         has_fixed_attachment = bool((model.get("fixed_attachments") or {}).get(arm))
+        arm_q = model["arms"][arm].get("joint_qpos_rad")
+        wrist_q = float(arm_q[-1]) if arm_q is not None and len(arm_q) > 0 else None
         goal, args = motion_goal(
             act,
             xyz,
             start,
             arm,
             allow_symmetry_flip=(not holding and not has_fixed_attachment),
+            wrist_joint_rad=wrist_q,
         )
         dist = float(np.linalg.norm(goal[:3, 3] - start[:3, 3]))
         fields_set = getattr(act, "model_fields_set", ())

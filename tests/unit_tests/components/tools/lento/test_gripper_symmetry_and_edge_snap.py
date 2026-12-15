@@ -164,35 +164,83 @@ def test_robocasa_robocoliseum_robodojo_symmetry_integration() -> None:
         Rotation.from_matrix(rc_goal[:3, :3]).inv() * expected_flipped
     ).magnitude() < 1e-6
 
-    # RoboColiseum: preserves exact orientation in motion_goal (IK fallback handles wrist limits)
+    # RoboColiseum: preserves exact orientation when within G2 ±pi/2 wrist limit; flips when exceeding limit while open
+    small_quat = (
+        Rotation.from_matrix(start[:3, :3]) * Rotation.from_euler("z", 0.5)
+    ).as_quat()
     col_act = SimpleNamespace(
         primitive="move_pose",
-        quaternion_xyzw=flipped_quat.tolist(),
+        quaternion_xyzw=small_quat.tolist(),
         gripper="hold",
         max_steps=50,
         tol=0.01,
         ori_tol=0.05,
     )
     col_goal, col_args = robocoliseum_goal(
-        col_act, np.array([0.1, 0.2, 0.3]), start, "right", allow_symmetry_flip=True
+        col_act,
+        np.array([0.1, 0.2, 0.3]),
+        start,
+        "right",
+        allow_symmetry_flip=True,
+        wrist_joint_rad=0.0,
     )
     assert "orientation_symmetry_flip_z_pi" not in col_args
     assert (
         Rotation.from_matrix(col_goal[:3, :3]).inv()
-        * Rotation.from_quat(flipped_quat)
+        * Rotation.from_quat(small_quat)
     ).magnitude() < 1e-6
+    col_near_act = SimpleNamespace(
+        primitive="move_pose",
+        quaternion_xyzw=(
+            Rotation.from_matrix(start[:3, :3]) * Rotation.from_euler("z", 1.2)
+        )
+        .as_quat()
+        .tolist(),
+        gripper=-1.0,
+        max_steps=50,
+        tol=0.01,
+        ori_tol=0.05,
+    )
+    _, col_args_lim = robocoliseum_goal(
+        col_near_act,
+        np.array([0.1, 0.2, 0.3]),
+        start,
+        "right",
+        allow_symmetry_flip=True,
+        wrist_joint_rad=1.4,
+    )
+    assert col_args_lim.get("orientation_symmetry_flip_z_pi") is True
     _, col_args_hold = robocoliseum_goal(
-        col_act, np.array([0.1, 0.2, 0.3]), start, "right", allow_symmetry_flip=False
+        col_near_act,
+        np.array([0.1, 0.2, 0.3]),
+        start,
+        "right",
+        allow_symmetry_flip=False,
+        wrist_joint_rad=1.4,
     )
     assert "orientation_symmetry_flip_z_pi" not in col_args_hold
 
-    # RoboDojo: _goal preserves exact orientation (prepare_motion flips only on IK/limit fallback)
+    # RoboDojo: preserves exact orientation by default; flips near wrist limit when open
     pose_wxyz = native_from_tcp(start).tolist()
     dojo_delta = DojoDelta(
         arm="right", dxyz=[0.0, 0.0, 0.0], rotation_vector_world=[0.0, 0.0, math.pi]
     )
     dojo_goal, dojo_flipped = robodojo_goal(dojo_delta, None, pose_wxyz)
     assert dojo_flipped is False
+    dojo_delta_open = DojoDelta(
+        arm="right",
+        dxyz=[0.0, 0.0, 0.0],
+        rotation_vector_world=[0.0, 0.0, 2.35],
+        gripper=-1,
+    )
+    _, dojo_flipped_lim = robodojo_goal(
+        dojo_delta_open,
+        None,
+        pose_wxyz,
+        wrist_joint_rad=-2.6,
+        wrist_limits_rad=FRANKA_WRIST_LIMITS_RAD,
+    )
+    assert dojo_flipped_lim is True
     fb = robodojo_pose_feedback(
         dojo_goal,
         {"tol": 0.01, "ori_tol": 0.05, "orientation_symmetry_flip_z_pi": True},

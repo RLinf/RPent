@@ -27,7 +27,7 @@ from scipy.spatial.transform import Rotation
 
 from components.sim.robodojo.lento.sensors import ARMS, LAYOUT
 from components.tools.lento.gripper_symmetry import (
-    flip_goal_local_z_pi,
+    canonicalize_parallel_jaw_goal,
     min_parallel_jaw_orientation_error_rad,
 )
 from components.tools.lento.parallel import PreparedMotion
@@ -134,7 +134,12 @@ def _grip(command: StrictGripCommand, previous: float) -> float:
 
 
 def _goal(
-    act: DojoMove | DojoDelta, xyz: np.ndarray | None, pose: list[float]
+    act: DojoMove | DojoDelta,
+    xyz: np.ndarray | None,
+    pose: list[float],
+    *,
+    wrist_joint_rad: float | None = None,
+    wrist_limits_rad: tuple[float, float] | None = None,
 ) -> tuple[np.ndarray, bool]:
     start_pose = tcp_from_native(pose)
     goal = start_pose.copy()
@@ -156,8 +161,16 @@ def _goal(
             if act.quaternion_xyzw is not None
             else start_rot
         )
-    goal[:3, :3] = raw_goal_rot.as_matrix()
-    return goal, False
+    allow_sym = isinstance(act.gripper, (int, float)) and float(act.gripper) < 0.0
+    canon_rot, sym_flipped = canonicalize_parallel_jaw_goal(
+        start_rot,
+        raw_goal_rot,
+        wrist_joint_rad=wrist_joint_rad,
+        wrist_limits_rad=wrist_limits_rad,
+        allow_flip=allow_sym,
+    )
+    goal[:3, :3] = canon_rot.as_matrix()
+    return goal, sym_flipped
 
 
 def pose_feedback(goal: np.ndarray, args: dict, arm: dict) -> dict:
@@ -204,44 +217,20 @@ class X5Motion:
         self, act: DojoMove | DojoDelta, xyz: np.ndarray | None, model: dict, arm: str
     ) -> PreparedMotion:
         """Validate the full native path before subsampling it for control."""
-        goal, sym_flipped = _goal(act, xyz, model[arm + "_eef_pose"])
         joints, index = _INDICES[arm]
         start = model["arm_qpos_real12"][joints]
         limits = self.limits[joints]
-
-        def _try_plan(cand_goal: np.ndarray) -> tuple[dict, str | None, np.ndarray | None]:
-            self.check_cancelled()
-            pl = self.env.plan_arm_path(
-                arm,
-                native_from_tcp(cand_goal).tolist(),
-                start_joints=start,
-                episode_id=self.env.episode_id,
-                expected_step=self.env.control_steps,
-            )
-            self.check_cancelled()
-            if pl["status"] != "Success":
-                return pl, "planning_failed", None
-            pth = np.asarray(pl["position"], dtype=float)
-            if not np.allclose(pth[0], start, atol=1e-3, rtol=0):
-                return pl, "trajectory_start_mismatch", None
-            if np.any(pth < limits[:, 0]) or np.any(pth > limits[:, 1]):
-                return pl, "trajectory_outside_joint_limits", None
-            return pl, None, pth
-
-        plan, fail_reason, path = _try_plan(goal)
-        allow_sym = (
-            isinstance(act.gripper, (int, float)) and float(act.gripper) < 0.0
+        wrist_q = float(start[-1]) if len(start) > 0 else None
+        wrist_lim = (
+            (float(limits[-1, 0]), float(limits[-1, 1])) if len(limits) > 0 else None
         )
-        if fail_reason in ("planning_failed", "trajectory_outside_joint_limits") and allow_sym:
-            alt_goal = goal.copy()
-            alt_goal[:3, :3] = flip_goal_local_z_pi(
-                Rotation.from_matrix(goal[:3, :3])
-            ).as_matrix()
-            alt_plan, alt_fail, alt_path = _try_plan(alt_goal)
-            if alt_fail is None:
-                goal, plan, fail_reason, path = alt_goal, alt_plan, alt_fail, alt_path
-                sym_flipped = True
-
+        goal, sym_flipped = _goal(
+            act,
+            xyz,
+            model[arm + "_eef_pose"],
+            wrist_joint_rad=wrist_q,
+            wrist_limits_rad=wrist_lim,
+        )
         args: dict[str, Any] = {
             "arm": arm,
             "xyz": goal[:3, 3].tolist(),
@@ -254,26 +243,41 @@ class X5Motion:
         }
         if sym_flipped:
             args["orientation_symmetry_flip_z_pi"] = True
+        self.check_cancelled()
+        plan = self.env.plan_arm_path(
+            arm,
+            native_from_tcp(goal).tolist(),
+            start_joints=start,
+            episode_id=self.env.episode_id,
+            expected_step=self.env.control_steps,
+        )
+        self.check_cancelled()
         result = {
             "plan_status": plan["status"],
             "observed_scene_collision_checked": False,
             "inter_arm_collision_checked": False,
         }
         updates = []
-        if fail_reason is not None or path is None:
-            result["stop_reason"] = fail_reason or "planning_failed"
+        if plan["status"] != "Success":
+            result["stop_reason"] = "planning_failed"
         else:
-            count = min(25, act.max_steps, len(path))
-            indices = (
-                [len(path) - 1]
-                if count == 1
-                else np.linspace(0, len(path) - 1, count).astype(int)
-            )
-            grip = _grip(act.gripper, model["qpos_target14"][index])
-            updates = [
-                {"arm_qpos": path[i].tolist(), "gripper": grip} for i in indices
-            ]
-            result["waypoints"] = len(updates)
+            path = np.asarray(plan["position"], dtype=float)
+            if not np.allclose(path[0], start, atol=1e-3, rtol=0):
+                result["stop_reason"] = "trajectory_start_mismatch"
+            elif np.any(path < limits[:, 0]) or np.any(path > limits[:, 1]):
+                result["stop_reason"] = "trajectory_outside_joint_limits"
+            else:
+                count = min(25, act.max_steps, len(path))
+                indices = (
+                    [len(path) - 1]
+                    if count == 1
+                    else np.linspace(0, len(path) - 1, count).astype(int)
+                )
+                grip = _grip(act.gripper, model["qpos_target14"][index])
+                updates = [
+                    {"arm_qpos": path[i].tolist(), "gripper": grip} for i in indices
+                ]
+                result["waypoints"] = len(updates)
         result["ok"] = bool(updates)
         return PreparedMotion(goal, args, result, updates)
 

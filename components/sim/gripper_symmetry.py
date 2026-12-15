@@ -28,6 +28,8 @@ from scipy.spatial.transform import Rotation
 
 FRANKA_WRIST_JOINT_INDEX = 6
 FRANKA_WRIST_LIMITS_RAD = (-2.8973, 2.8973)
+ALOHA_WRIST_LIMITS_RAD = (-math.pi, math.pi)
+G2_WRIST_LIMITS_RAD = (-math.pi / 2.0, math.pi / 2.0)
 DEFAULT_FLIP_THRESHOLD_RAD = math.radians(100.0)
 DEFAULT_TIE_MARGIN_RAD = math.radians(15.0)
 DEFAULT_WRIST_SAFE_MARGIN_RAD = 0.35
