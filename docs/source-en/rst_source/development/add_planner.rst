@@ -77,6 +77,53 @@ servers. See :doc:`architecture` for the interface, and
 :doc:`add_primitive` if you want to expose new tools to
 your custom planner.
 
+Running an R1 episode with the API agent
+----------------------------------------
+
+Use ``run_r1_session`` when your application already has an open environment
+and a session-specific OpenAI Chat Completions endpoint. The caller owns
+the environment and HTTP client. This opt-in Python entry point reuses
+the API agent and leaves the default planner and CLI backends unchanged.
+
+Pass a session opening with the system prompt, user message, initial
+observation text, environment name, OpenAI tool definitions and optional
+camera names. Supply the opening PNGs in camera order. The asynchronous
+callback receives a list of tool names and argument dictionaries in model
+order. Return one pair of a receipt dictionary and a list of PNG bytes
+per call. A receipt must include the text and a boolean completion flag.
+
+.. code-block:: python
+
+   from rpent.r1.agent import run_r1_session
+   from rpent.r1.conversation import EpisodeConversation
+
+   # opening = dict(system_prompt=..., user_message=..., initial_observation=...,
+   #                environment=..., tools=..., image_cameras=...)
+   # await execute_batch([("view_env", {})]) -> [({"text": "...", "done": False}, [png])]
+   async def run_episode(opening, images, execute_batch, base_url, client):
+       history = EpisodeConversation.from_session(opening, images)
+       return await run_r1_session(
+           history=history,
+           execute_batch=execute_batch,
+           base_url=base_url,
+           http_client=client,
+           max_turns=32,
+           max_tokens=8192,
+           timeout_s=120,
+       )
+
+The callback receives one validated batch per turn. Only independent
+``segment`` and ``back_project`` calls may share a batch. A truncated reply
+or invalid batch stops the episode before any tool runs. The environment
+reports success in its terminal receipt.
+
+The default R1 policy uses a 65,536-token window. Above 48,000 estimated
+tokens it keeps the opening, the four most recent image observations and
+the four most recent reasoning blocks. If the request is still too long,
+it keeps at least ten recent logical messages, extending the window to
+keep each tool call together with its results. The output token limit
+in the example applies to one model reply.
+
 ACP CLI Adapters
 ----------------
 

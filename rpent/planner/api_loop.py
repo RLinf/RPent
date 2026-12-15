@@ -186,6 +186,37 @@ class ApiAgentLoop(Planner):
         finally:
             toolkit.set_tool_budget(None)
 
+    def build_agent(
+        self,
+        *,
+        system_prompt: str | Sequence[str],
+        toolset: FunctionToolset,
+        capabilities: Sequence[AbstractCapability],
+        model: Model | None = None,
+        output_type: Any = str,
+        output_retries: int = 0,
+    ) -> Agent:
+        """Build the API agent with a caller-supplied conversation policy."""
+        return Agent(
+            model if model is not None else self.model,
+            name="rpent_api",
+            system_prompt=system_prompt,
+            output_type=output_type,
+            toolsets=[toolset],
+            # Accepted finish skips sibling tool calls in the same response.
+            end_strategy="early",
+            retries={"output": output_retries},
+            model_settings=_build_model_settings(
+                self.model, self.max_tokens, self.reasoning_effort
+            ),
+            capabilities=[
+                *capabilities,
+                Thinking(
+                    False if self.reasoning_effort == "none" else self.reasoning_effort
+                ),
+            ],
+        )
+
     async def _solve(
         self,
         system_prompt: str,
@@ -212,19 +243,13 @@ class ApiAgentLoop(Planner):
             capture=capture,
         )
         session = _Session(adapter, conversation_id, interactive=self.interactive)
-        agent = Agent(
-            capture if capture is not None else self.model,
-            name="rpent_api",
+        agent = self.build_agent(
+            model=capture,
             system_prompt=(API_PLANNER_INSTRUCTIONS, system_prompt),
             output_type=adapter.output_types,
-            toolsets=[adapter],
-            # Accepted finish skips sibling tool calls in the same response.
-            end_strategy="early",
+            toolset=adapter,
             # Finish refusals consume tool budget too.
-            retries={"output": max_turns},
-            model_settings=_build_model_settings(
-                self.model, self.max_tokens, self.reasoning_effort
-            ),
+            output_retries=max_turns,
             capabilities=[
                 # Enforce the tool-call budget before compaction can summarize.
                 session,
@@ -236,9 +261,6 @@ class ApiAgentLoop(Planner):
                 ReportContextUsage(
                     context_window=self.context_window,
                     tokenizer=_estimate_tokens,
-                ),
-                Thinking(
-                    False if self.reasoning_effort == "none" else self.reasoning_effort
                 ),
             ],
         )
