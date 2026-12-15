@@ -19,16 +19,18 @@ READ_ORDER = """Before the first robot mutation:
 
 The current camera frames and task language override historical notes."""
 
-RUNTIME = """The registered YAM Toolkit is the only control surface. Do not use
-shell, Python, hidden robot APIs, raw network clients, or unregistered files to
-move the robot. Use the tools in this session and re-observe after every motion.
-The env server runs on the control machine and is responsible for CAN ownership,
+RUNTIME_SAFETY = """The env server runs on the control machine and is responsible for CAN ownership,
 camera lifetime, and operator success marking. When enabled in the site config,
 the server checks sampled model link geometry for self/two-arm collisions and
 the configured table plane. This excludes wrist cameras, cables, teaching arms,
 held objects, bags, bowls, and other scene obstacles; it is not a full collision
 planner or a guarantee about physical tracking. Visually check the whole arm
-and payload path. Pause an uncertain action, gather evidence, and use the
+and payload path."""
+
+RUNTIME = f"""The registered YAM Toolkit is the only control surface. Do not use
+shell, Python, hidden robot APIs, raw network clients, or unregistered files to
+move the robot. Use the tools in this session and re-observe after every motion.
+{RUNTIME_SAFETY} Pause an uncertain action, gather evidence, and use the
 exploration recovery workflow; uncertainty alone is not an episode termination."""
 
 PERCEPTION = """Use top for global identity, distractors, destination, and task

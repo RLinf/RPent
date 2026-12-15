@@ -12,38 +12,109 @@ SO-101
 
 RPent drives one SO-101 follower arm through RLinf's ``SO101ReachEnv-v1``
 environment. The planner moves the arm in joint space and sets the gripper; a
-Pi0.5 policy trained with RLinf does the grasping.
-
-The arm must already work with RLinf. Motor setup, demonstration collection,
-and Pi0.5 fine-tuning are covered in the `RLinf SO-101 guide
+Pi0.5 policy trained with RLinf does the grasping. The arm must already work
+with RLinf: motor setup, demonstration collection, and Pi0.5 fine-tuning are
+covered in the `RLinf SO-101 guide
 <https://rlinf.readthedocs.io/en/latest/rst_source/examples/embodied/so101.html>`_.
 
-The SO-101 reports five joint angles and a gripper opening. It has no
-end-effector pose, force sensing, or depth, so every tool works with joints,
-the camera images, and an optional table calibration.
+The arm reports five joint angles and a gripper opening. It has no
+end-effector pose, force sensing, or depth, so the tools work with joints, the
+camera images, and an optional table calibration.
 
 Read `Safety`_ and `Stop the Run`_ before the first powered test. The arm has
 no hardware emergency stop, and someone must stay with it while it runs.
 
-What RPent Provides
--------------------
+Overview
+--------
 
-* Joint-space and Cartesian tools, with the joint state and camera images
-  returned after every call.
-* ``vla_grasp``, which runs a bounded number of policy chunks. A checkpoint can
-  use the wrist camera alone or add external views, provided its RLinf input
-  transform maps them to model slots.
-* Optional SAM3 masking (``set_policy_target``) and wrist-camera calibration
-  (``locate_pixel``, ``remember_container``). Both appear only when configured.
-* ``vla.start_pans_rad`` for a policy that starts only from certain headings.
-  Without it, no start pose is assumed and ``scan_table`` covers the whole pan
-  range.
-* A recorded step for every action: joints, camera images, command, and result.
+Check the action model, tasks, and hardware requirements before installing.
+
+.. grid:: 2 4 4 4
+   :gutter: 2
+
+   .. grid-item-card:: Action Models
+
+      Pi0.5, served by the OpenPI VLA service with the ``pi05_so101_joint``
+      configuration; ``vla_grasp`` runs a bounded number of chunks.
+
+   .. grid-item-card:: Planners
+
+      ``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``.
+
+   .. grid-item-card:: Tasks
+
+      ``primitive_smoke_test`` and ``vla_grasp``. Both are smoke tests; write
+      your own task for a real scenario.
+
+   .. grid-item-card:: Hardware
+
+      One SO-101 follower arm, one wrist camera (RealSense or UVC); a Linux
+      control machine and an NVIDIA GPU machine for Pi0.5; Python 3.11.
+
+.. _so101-tasks:
+
+Tasks
+~~~~~
+
+Two smoke tests ship with the integration. They assume nothing about the table,
+the object set, or the container layout.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 26 64
+
+   * - ID
+     - Name
+     - What the planner does
+   * - 0
+     - ``primitive_smoke_test``
+     - Small joint motion, gripper open and partial close, return to rest.
+       No VLA.
+   * - 1
+     - ``vla_grasp``
+     - Finds one object with ``scan_table``, aims at its cell, and runs one
+       bounded ``vla_grasp``. It ends with the object held, not carried
+       anywhere. Requires ``--am-endpoint``.
+
+A task carries a name, an instruction, success criteria, and constraints;
+optional flags switch on masking, container measurement, a carry-height floor,
+or a policy release. A task that carries also sets the lowest height for the
+held object, both where it stages and where it crosses the table; a shallow
+container can use a lower crossing. Add your own task beside the two smoke
+tests in the SO-101 task definitions; the fields are documented there.
+
+Observation and Action
+~~~~~~~~~~~~~~~~~~~~~~
+
+The table distinguishes planner tools, model inputs, and the environment's
+success signal.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Item
+     - Description
+   * - Observation
+     - Five joint angles, the gripper opening, and the wrist image. Later
+       camera entries are external views for the planner and, when the
+       checkpoint's transform maps them, for the policy.
+   * - Action
+     - Joint-space and Cartesian tools, ``aim_pan`` and ``scan_table``, the
+       gripper and rest tools, and ``vla_grasp`` for policy chunks. Every call
+       returns the joint state and camera images.
+   * - Reward / success
+     - The arm has no native task success. RLinf's joint-reach reward is
+       ignored, so an episode does not end on its own; the operator judges the
+       recorded state and images. Planner ``finish`` is not a success label.
+   * - Task prompt
+     - The instruction in the task definition; ``vla_grasp`` sends
+       ``vla.instruction`` from the robot configuration unless the planner
+       passes another prompt.
 
 Depth-based back-projection and Flash plans are not available for SO-101.
 
-Installation
-------------
+Installation and Resources
+--------------------------
 
 You need:
 
@@ -167,7 +238,7 @@ on the table: an object's height is not measured.
 Do this after `Start Ray`_. Print a chessboard, measure its square size, and
 lay it flat on the table in front of the arm. Start the environment server in
 one terminal; on connecting, the calibration tool resets the arm along the
-speed-limited trajectory described in `Run a Smoke Test`_:
+speed-limited trajectory described in `Run a Task`_:
 
 .. code-block:: bash
 
@@ -372,46 +443,14 @@ from the control machine and use ``http://127.0.0.1:18201`` below:
 
    ssh -N -L 18201:127.0.0.1:18201 INFERENCE_USER@INFERENCE_HOST
 
-.. _so101-tasks:
-
-Task Selection
---------------
-
-Two smoke tests ship with the integration. They assume nothing about the table,
-the object set, or the container layout: write your own task in the SO-101 task
-module for a real scenario.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 10 26 64
-
-   * - ID
-     - Name
-     - What the planner does
-   * - 0
-     - ``primitive_smoke_test``
-     - Small joint motion, gripper open and partial close, return to rest.
-       No VLA.
-   * - 1
-     - ``vla_grasp``
-     - Finds one object with ``scan_table``, aims at its cell, and runs one
-       bounded ``vla_grasp``. It ends with the object held, not carried
-       anywhere. Requires ``--am-endpoint``.
-
-A task carries a name, an instruction, success criteria, and constraints;
-optional flags switch on masking, container measurement, a carry-height floor,
-or a policy release. A task that carries also sets the lowest height for the
-held object, both where it stages and where it crosses the table; a shallow
-container can use a lower crossing. See the task definitions for the fields.
-
 Configure the planner and its model service with
 :doc:`../guides/configure_planner`, then confirm authentication and network
 access with ``rpent-check-llm --planner claude_code``; that check recognizes
 only ``ANTHROPIC_API_KEY`` and a Claude Code login. Replace ``MODEL_ID`` below
 with the model you configured.
 
-Run a Smoke Test
-----------------
+Run a Task
+----------
 
 .. warning::
 
@@ -468,9 +507,8 @@ Place the object where it was during data collection: the policy sees the
 wrist camera and expects the same viewpoint and scene layout. A checkpoint
 trained with external views receives them too, as ``extra_view_images``, once
 its RLinf input transform maps them to model slots; keep every camera where it
-was during collection. Without ``--am-endpoint``, the
-joint and gripper tools remain available but ``vla_grasp`` reports that it
-requires ``--am-endpoint``.
+was during collection. Without ``--am-endpoint``, RPent does not register
+``vla_grasp``; the joint and gripper tools remain available.
 
 Task ``1`` also has no native success signal: the operator confirms from the
 wrist image that the object is held and follows the jaws. ``finish`` only ends
@@ -485,6 +523,28 @@ command, result, and artifacts. The wrist image of each step is under
 ``wrist.png/``, and the environment server log is ``so101_env_server.log``.
 Every tool result is in the same directory, so a failed step can be replayed
 from its images and joint values.
+
+Hardware Checks
+---------------
+
+Three diagnostic scripts run by hand, with the same services a task uses. They
+are not collected by pytest and write to a new directory each run:
+
+``python -m tests.e2e_tests.so101.camera_soak``
+   Streams the wrist camera directly, or polls an environment server while
+   sweeping the arm, and reports the frame rate and every failed read. Use it
+   when frames go missing only while the wrist turns.
+
+``python -m tests.e2e_tests.so101.sam3_probe``
+   Segments each prompt in one wrist frame and writes an overlay plus the
+   masked policy image, so the prompt quality can be judged before a run
+   depends on it. Name the gripper too: it must stay visible.
+
+``python -m tests.e2e_tests.so101.vla_eval``
+   Runs the policy closed-loop from each trained start pan, without a planner,
+   and asks the operator to judge each trial. It reports a success rate with a
+   95% Wilson interval per start pan, so two conditions can be compared on
+   equal terms.
 
 Tools and Artifacts
 -------------------

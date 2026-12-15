@@ -55,6 +55,18 @@ def test_local_model_deployment_options_are_rejected():
         robot_spec._parse_config(args)
 
 
+def test_no_am_is_only_allowed_for_the_primitive_smoke_test(tmp_path):
+    for task_id, allowed in ((0, True), (1, False)):
+        args = _args("--task-id", str(task_id), "--output-dir", str(tmp_path))
+        args.no_am = True
+        if allowed:
+            config = robot_spec._parse_config(args)
+            assert config.recipe_tag == f"so101_t{task_id}"
+        else:
+            with pytest.raises(ValueError, match="--no-am cannot be used with task 1"):
+                robot_spec._parse_config(args)
+
+
 def test_unknown_runtime_component_is_rejected_before_spawning(monkeypatch, tmp_path):
     def fail_spawn(*_args):
         raise AssertionError("nothing may start")
@@ -293,6 +305,7 @@ def test_get_toolkit_offers_locate_pixel_with_a_calibration(monkeypatch, tmp_pat
         toolkit.close()
 
     assert "locate_pixel" in names
+    assert "vla_grasp" not in names
 
 
 def test_preview_starts_for_an_http_env_with_a_display(monkeypatch, tmp_path):

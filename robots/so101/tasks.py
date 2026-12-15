@@ -36,6 +36,8 @@ class SO101Task:
     #: Paint the objects the planner lists out of the policy's image, so it
     #: cannot take a neighbour. Requires ``perception.policy_mask``.
     mask_policy_image: bool = False
+    #: Whether the task calls vla_grasp and therefore needs an action model.
+    requires_action_model: bool = False
     #: Refuse to open the jaws after a staging move until the policy has tried
     #: the release; set_gripper is then only the fallback.
     require_policy_release: bool = False
@@ -75,6 +77,7 @@ SO101_TASKS = {
     ),
     1: SO101Task(
         name="vla_grasp",
+        requires_action_model=True,
         instruction=(
             "Bring one object into the policy's view and pick it up. This task "
             "ends with the object held: it does not carry or place it."

@@ -305,3 +305,12 @@ def test_spawned_daemon_inherits_rlinf_pythonpath(
 
     value = log_path.read_text().strip().partition("PYTHONPATH=")[2]
     assert value.split(os.pathsep)[0] == str(checkout.resolve())
+
+
+def test_daemon_preserves_pythonpath_when_prepend_disabled(tmp_path, monkeypatch):
+    checkout = tmp_path / "rlinf"
+    pythonpath = os.pathsep.join((str(tmp_path / "evaluator"), str(checkout)))
+    monkeypatch.setenv("RPENT_RLINF_ROOT", str(checkout))
+    monkeypatch.setenv("PYTHONPATH", pythonpath)
+    daemon = ProcessDaemon("env-probe", [sys.executable, "-V"], prepend_rlinf=False)
+    assert daemon.subprocess_env["PYTHONPATH"] == pythonpath

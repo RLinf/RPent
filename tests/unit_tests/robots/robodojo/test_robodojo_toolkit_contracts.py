@@ -477,3 +477,47 @@ def test_exploration_policy_reset_recipe_and_finish(
     if backend == "awomo05":
         assert policy.events[-1] == ("end",)
     assert not env.closed
+
+
+def test_cancelled_finish_does_not_close_execution_monitor(policy_toolkit, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    env, _policy, kit = policy_toolkit(backend="vpp2")
+    orig_get_status = env.get_status
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_status():
+        entered.set()
+        if not release.wait(3):
+            raise RuntimeError("Test did not release get_status")
+        return {**orig_get_status(), "success": True}
+
+    monkeypatch.setattr(env, "get_status", slow_status)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        finish_fut = pool.submit(
+            kit.execute_tool, "finish", {"status": "success", "summary": "done"}
+        )
+        try:
+            assert entered.wait(3)
+            cancel_fut = pool.submit(kit.cancel_active_and_wait)
+            with kit._scheduler.condition:
+                assert kit._scheduler.condition.wait_for(
+                    lambda: (
+                        kit._scheduler.paused
+                        and all(
+                            op.cancel_event.is_set() for op in kit._scheduler.active
+                        )
+                    ),
+                    timeout=3,
+                )
+        finally:
+            release.set()
+        finish_result = finish_fut.result(timeout=3)
+        cancel_fut.result(timeout=3)
+    assert finish_result.data["code"] == "tool_cancelled"
+    assert not env._execution.closed
+    kit.resume_calls()
+    next_call = kit.execute_tool("set_gripper", {"arm": "left", "val": 0.5, "steps": 1})
+    assert not next_call.is_error

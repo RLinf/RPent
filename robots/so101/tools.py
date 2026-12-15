@@ -505,7 +505,7 @@ class SO101Primitives:
         self,
         *,
         env: Any,
-        model: Any | None,
+        model: Any | None = None,
         vla_instruction: str | None,
         check_cancelled: Callable[[], None],
         rest_joints: Sequence[float] | None = None,
@@ -1975,7 +1975,7 @@ class SO101Primitives:
             seed[0] = float(np.asarray(reference, dtype=np.float64)[0])
         return seed
 
-    @tool
+    @tool(requires_action_model=True)
     def vla_grasp(
         self,
         max_chunks: Annotated[int, Field(ge=1, le=20)] = 4,

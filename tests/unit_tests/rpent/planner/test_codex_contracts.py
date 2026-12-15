@@ -756,7 +756,7 @@ def test_codex_terminal_without_local_interrupt(
 
 
 @pytest.mark.parametrize("dashboard", [False, True], ids=["cli", "dashboard"])
-@pytest.mark.parametrize("finish_on_last", [False, True])
+@pytest.mark.parametrize("last_tool", ["inspect_scene", "finish", "python"])
 @pytest.mark.parametrize(
     "rpc_error,status,detail,expected_error",
     [
@@ -795,7 +795,7 @@ def test_tool_budget_drains_and_preserves_verdict(
     monkeypatch,
     active_codex_dashboard,
     dashboard,
-    finish_on_last,
+    last_tool,
     rpc_error,
     status,
     detail,
@@ -812,7 +812,14 @@ def test_tool_budget_drains_and_preserves_verdict(
         executed.append("inspect")
         return ToolResult(data={"observed": True})
 
+    @tool(readonly=True)
+    def python() -> ToolResult:
+        return ToolResult(
+            data={"_finish": True, "status": "success", "summary": "done"}
+        )
+
     toolkit.add_tool(inspect_scene)
+    toolkit.add_tool(python)
 
     async def stream(self):
         # Model responses alone must not exhaust the tool budget.
@@ -824,7 +831,7 @@ def test_tool_budget_drains_and_preserves_verdict(
                 ):
                     yield event
         server = FakeMcpServer.instances[0]
-        for name in ("inspect_scene", "finish" if finish_on_last else "inspect_scene"):
+        for name in ("inspect_scene", last_tool):
             args = {"status": "success", "summary": "done"} if name == "finish" else {}
             result = await execute_tool(toolkit, name, args)
             server.on_tool_result(name, args, result)
@@ -846,9 +853,12 @@ def test_tool_budget_drains_and_preserves_verdict(
         max_turns=2,
         dashboard_interaction=active_codex_dashboard if dashboard else None,
     )
+    finish_on_last = last_tool != "inspect_scene"
     assert result.stats["turns_used"] == 2
     assert executed == ["inspect"] * (1 if finish_on_last else 2)
     assert (result.finish_result is not None) == finish_on_last
+    if finish_on_last:
+        assert result.finish_result["summary"] == "done"
     assert result.error == expected_error
     if (
         rpc_error is not None
@@ -1170,6 +1180,7 @@ def test_rejected_finish_item_is_not_promoted() -> None:
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("tool_name", ["finish", "python"])
 @pytest.mark.parametrize(
     "payload, is_error, accepted",
     [
@@ -1181,7 +1192,7 @@ def test_rejected_finish_item_is_not_promoted() -> None:
     ],
 )
 def test_finish_uses_accepted_tool_result_over_requested_success(
-    wrapped, payload, is_error, accepted
+    wrapped, tool_name, payload, is_error, accepted
 ):
     recorder = codex_module._Recorder(dashboard_events=RecordingSink())
     result = (
@@ -1198,15 +1209,38 @@ def test_finish_uses_accepted_tool_result_over_requested_success(
             "payload": {
                 "item": {
                     "type": "mcpToolCall",
-                    "tool": "mcp__rpent__finish",
+                    "tool": f"mcp__rpent__{tool_name}",
                     "status": "failed" if is_error and not wrapped else "completed",
-                    "arguments": {"status": "success"},
+                    "arguments": (
+                        {"code": "robo.finish(status='success', summary='done')"}
+                        if tool_name == "python"
+                        else {"status": "success"}
+                    ),
                     "result": result,
                 }
             },
         }
     )
     assert recorder.finish_result == (payload if accepted else None)
+    assert recorder.tool_calls == 1
+
+
+def test_python_without_a_result_does_not_finish_codex_session():
+    recorder = codex_module._Recorder(dashboard_events=RecordingSink())
+    recorder.observe(
+        {
+            "method": "item/completed",
+            "payload": {
+                "item": {
+                    "type": "mcpToolCall",
+                    "tool": "mcp__rpent__python",
+                    "status": "completed",
+                    "arguments": {"code": "print('still working')"},
+                },
+            },
+        }
+    )
+    assert recorder.finish_result is None
     assert recorder.tool_calls == 1
 
 

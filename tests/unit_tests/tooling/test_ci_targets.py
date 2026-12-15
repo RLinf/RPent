@@ -32,6 +32,7 @@ def test_docs_only_skips_all_install_and_eval_jobs() -> None:
             "docs/source-en/rst_source/development/testing.rst",
             "README.md",
             "tests/unit_tests/rpent/install/test_installer.py",
+            ".agents/skills/code/SKILL.md",
         ],
         REPO_ROOT,
         environ={},
@@ -39,6 +40,18 @@ def test_docs_only_skips_all_install_and_eval_jobs() -> None:
     assert plan["install_jobs"] == []
     assert plan["eval_jobs"] == []
     assert plan["suites"] == []
+
+
+def test_ci_targets_and_workflow_edits_trigger_gpu_jobs() -> None:
+    targets_plan = plan_ci(["tests/tooling/ci_targets.py"], REPO_ROOT, environ={})
+    assert targets_plan["install_jobs"] == []
+    assert targets_plan["eval_jobs"]
+
+    workflow_plan = plan_ci(
+        [".github/workflows/embodied-gpu-e2e.yml"], REPO_ROOT, environ={}
+    )
+    assert workflow_plan["install_jobs"]
+    assert workflow_plan["eval_jobs"]
 
 
 def test_single_model_runtime_change_runs_only_matching_eval_case_cached() -> None:
@@ -187,3 +200,32 @@ def test_component_cache_hash_tracks_cli_install_runner_and_root_suites(
     )
     h3 = component_cache_hash("robot-demo", tmp_path)
     assert h3 != h2
+
+
+def test_install_jobs_has_eval_flag() -> None:
+    plan = plan_ci(
+        ["rpent/install/installer.py"],
+        REPO_ROOT,
+        environ={},
+    )
+    by_comp = {j["component"]: j["has_eval"] for j in plan["install_jobs"]}
+    for eval_comp in (
+        "robot-libero",
+        "robot-libero_plus",
+        "robot-robocasa",
+        "robot-robodojo",
+        "robot-robolab",
+        "robot-robotwin",
+    ):
+        assert by_comp[eval_comp] is True
+
+    for standalone_comp in ("robot-franka", "infra-dev"):
+        assert by_comp[standalone_comp] is False
+
+    model_plan = plan_ci(
+        ["components/models/rldx/component.toml"],
+        REPO_ROOT,
+        environ={},
+    )
+    model_by_comp = {j["component"]: j["has_eval"] for j in model_plan["install_jobs"]}
+    assert model_by_comp == {"robot-robocasa": True, "model-rldx": False}

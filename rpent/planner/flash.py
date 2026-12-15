@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import time
 
-from rpent.planner.base import Planner, PlannerResult
+from rpent.planner.base import Planner, PlannerCancellation, PlannerResult
 from rpent.robots.base import get_robot_spec
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
@@ -59,6 +59,7 @@ class FlashPlanner(Planner):
         max_turns: int,
         input_queue=None,
         dashboard_interaction=None,
+        cancellation: PlannerCancellation | None = None,
     ) -> PlannerResult:
         """Replay the program for this cell. The prompts and turn budget are unused.
 

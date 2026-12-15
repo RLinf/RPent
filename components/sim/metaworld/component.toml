@@ -1,0 +1,16 @@
+schema = 2
+name = "sim-metaworld"
+probe = "components.sim.metaworld"
+# MetaWorld 3.0.0 requires Python >=3.11.
+python = ">=3.11,<3.13"
+# MetaWorld ships its own MuJoCo-based stack; the other simulators pin
+# incompatible MuJoCo/gymnasium/numpy versions.
+env_conflicts = ["sim-libero", "sim-libero_plus", "sim-robotwin", "sim-robocasa", "sim-robodojo"]
+
+dependencies = [
+  "metaworld==3.0.0",
+  # MetaWorld 3.0.0 assumes 11-element weld data; MuJoCo 3.17 uses 12.
+  "mujoco==3.14.0",
+  "gymnasium>=1.1",
+  "imageio-ffmpeg",
+]

@@ -24,7 +24,11 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from robots.so101.prompt_bundle import system_prompt, user_prompt
+from robots.so101.prompt_bundle import (
+    code_system_prompt,
+    system_prompt,
+    user_prompt,
+)
 from robots.so101.runtime_config import (
     get_gripper_openings,
     get_policy_mask_config,
@@ -35,13 +39,21 @@ from robots.so101.runtime_config import (
     set_robot_config_path,
 )
 from robots.so101.tasks import SO101_TASKS, get_so101_task
-from rpent.components.models.backends import add_am_args, select_am
+from rpent.components.models.backends import (
+    add_am_args,
+    select_am,
+    select_optional_am,
+)
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import DashboardSpec
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
-from rpent.robots.runtime import try_spawn_server, try_wait_server
+from rpent.robots.runtime import (
+    select_runtime_components,
+    try_spawn_server,
+    try_wait_server,
+)
 from rpent.utils.config import get_memory_dir, get_repo_root
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
 from rpent.utils.logging import get_logger
@@ -72,7 +84,7 @@ SO101_DASHBOARD_SPEC: DashboardSpec = {
     },
     "runtime_components": (
         {"name": "env", "label": "SO-101", "scope": "unique"},
-        {"name": "vla", "label": "VLA", "scope": "shared"},
+        {"name": "vla", "label": "VLA", "scope": "shared", "role": "action_model"},
     ),
     "primitives": (
         "move_joint_delta",
@@ -93,13 +105,18 @@ def get_robot_spec() -> RobotSpec:
     """Return the SO-101 identity, prompts, runtime hooks, and dashboard spec."""
     return RobotSpec(
         name="so101",
-        prompts=PromptBundle(system=system_prompt, user=user_prompt),
+        prompts=PromptBundle(
+            system=system_prompt,
+            user=user_prompt,
+            code_system=code_system_prompt,
+        ),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,
         resolve_dashboard=lambda args: SO101_DASHBOARD_SPEC,
         is_real_robot=True,
         supports_exploration=False,
+        supports_no_am=True,
     )
 
 
@@ -113,9 +130,11 @@ def get_toolkit(
     from robots.so101.calibration import load_calibration
     from robots.so101.toolkit import SO101Toolkit
 
-    memory = MemoryManager(
-        root=config.prompt_vars.get("memory_dir") or get_memory_dir("so101"),
-    )
+    memory = None
+    if config.use_memory:
+        memory = MemoryManager(
+            root=config.prompt_vars.get("memory_dir") or get_memory_dir("so101"),
+        )
     calibration_path = get_wrist_calibration_path()
     task = get_so101_task(config.task_desc["task_id"])
     if task.measure_containers and calibration_path is None:
@@ -194,11 +213,15 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
 
 
 def _parse_config(args: argparse.Namespace) -> RunConfig:
-    select_am(args, "so101")
+    am = select_optional_am(args, "so101")
     set_robot_config_path(args.robot_config)
     if args.task_id is None:
         raise ValueError("--task-id is required")
     task = get_so101_task(args.task_id)
+    if am is None and task.requires_action_model:
+        raise ValueError(
+            f"--no-am cannot be used with task {args.task_id} ({task.name})"
+        )
     timestamp = datetime.now().strftime("%Y%m%d-%H:%M:%S")
     output_dir = Path(
         args.output_dir
@@ -286,15 +309,16 @@ def _init_runtime(
     The SO-101 VLA is attach-only; it is skipped unless ``--am-endpoint`` is
     provided.
     """
-    select_am(args, "so101")
+    select_optional_am(args, "so101")
     from components.models.openpi.client import Pi05VLAClient
     from robots.so101.env_client import SO101EnvClient
 
-    available = {"env", "vla"}
-    selected = available if components is None else components
-    unknown = selected.difference(available)
-    if unknown:
-        raise ValueError(f"unknown SO-101 runtime components: {sorted(unknown)}")
+    selected = {
+        component["name"]
+        for component in select_runtime_components(
+            args, SO101_DASHBOARD_SPEC["runtime_components"], components
+        )
+    }
 
     needs_vla = args.am_endpoint is not None
     starters = {

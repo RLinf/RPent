@@ -37,7 +37,6 @@ from rpent.dashboard.events import DashboardEventSink, StepRecordEvent
 from rpent.session import Payload
 from rpent.session.env_capture import current_tool_call
 from rpent.tools.base import Tool, ToolResult, iter_tools
-from rpent.tools.common import CommonTools, _WriteAccessDenied
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
 
@@ -197,18 +196,22 @@ class Toolkit:
     :meth:`close` to release robot-side primitives / servers at the end of the run.
     """
 
+    _capture_observations = True
+
     def __init__(
         self,
         *,
         dashboard_events: DashboardEventSink,
         state: Any = None,
-        memory: "MemoryManager",
+        memory: "MemoryManager | None",
+        action_model_available: bool = True,
     ) -> None:
         self._tools: dict[str, Tool] = {}
         self._registered_mcp_servers: set[str] = set()
         self._dashboard_events = dashboard_events
         self._state = state
         self._memory = memory
+        self._action_model_available = action_model_available
         self._scheduler = _Scheduler()
         self._register_common_tools()
 
@@ -226,6 +229,8 @@ class Toolkit:
         """
         if tool._unbound_method:
             raise TypeError("Register an instance's tool method, not an unbound method")
+        if tool.requires_action_model and not self._action_model_available:
+            return
         if tool.name in self._tools and not replace:
             raise ValueError(f"Tool already registered: {tool.name}")
         self._tools[tool.name] = tool
@@ -287,7 +292,13 @@ class Toolkit:
         )
 
     def _register_common_tools(self) -> None:
+        from rpent.tools.common import CommonTools
+
         common = CommonTools(memory=self._memory)
+        if self._memory is None:
+            self.add_tool(common.finish)
+            return
+
         self._memory.check_layout()
         for declaration in iter_tools(common):
             if declaration.name in {"read_text_file", "list_dir"}:
@@ -303,8 +314,8 @@ class Toolkit:
     # ------------------------------------------------------------------
 
     @property
-    def memory(self) -> "MemoryManager":
-        """Return the run's required memory manager."""
+    def memory(self) -> "MemoryManager | None":
+        """Return the toolkit's memory manager, or None when memory is disabled."""
         return self._memory
 
     @property
@@ -368,6 +379,8 @@ class Toolkit:
 
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
         """Validate one call, execute it, and capture state for advancing tools."""
+        from rpent.tools.common import _WriteAccessDenied
+
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(data={"error": f"unknown tool: {name}"})
@@ -455,7 +468,7 @@ class Toolkit:
                     )
                 )
 
-            if not tool.readonly and handler_started:
+            if not tool.readonly and handler_started and self._capture_observations:
                 elapsed_s = round(time.perf_counter() - started, 2)
                 result_dict = native.to_dict()
                 command = {"action": name, **input_dict}

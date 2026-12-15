@@ -33,6 +33,7 @@ from rpent.planner.base import cancel_and_wait
 from rpent.planner.utils.agent_runtime import AgentArtifacts, write_jsonl
 from rpent.planner.utils.http_mcp_server import HttpMcpServer
 from rpent.tools import ToolResult
+from rpent.tools.base import finish_payload
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
 
@@ -246,8 +247,8 @@ async def run_agent(
         def record_tool(name, args, result):
             if tool_event is not None:
                 emit_event(tool_event(name, args, result))
-            if name == "finish" and not result.is_error and result.data.get("_finish"):
-                recorder.finish_result = dict(result.data)
+            if verdict := finish_payload(name, result.data, is_error=result.is_error):
+                recorder.finish_result = recorder.finish_result or verdict
             if recorder.finish_result is not None or toolkit.tool_limit_reached:
                 finished.set()
                 if control is not None:

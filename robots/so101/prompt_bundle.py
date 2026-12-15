@@ -35,8 +35,25 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
 
 def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Assemble the task-specific initial user prompt."""
+    if (variables or {}).get("policy_mode") == "code":
+        return {
+            "TASK": user_parts.TASK,
+            "TASK CONSTRAINTS": user_parts.CONSTRAINTS,
+        }
     return {
         "TASK": user_parts.TASK,
         "TASK CONSTRAINTS": user_parts.CONSTRAINTS,
         "BEGIN": user_parts.BEGIN,
     }
+
+
+def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
+    """Return the SO-101 operating rules that stay in force for Python cells."""
+    return {
+        "ROLE": system_parts.ROLE,
+        "RUNTIME": system_parts.RUNTIME,
+        "SAFETY RULES": Numbered(system_parts.RULES),
+    }
+
+
+__all__ = ["code_system_prompt", "system_prompt", "user_prompt"]

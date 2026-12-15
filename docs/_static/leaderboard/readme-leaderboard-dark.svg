@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="860" viewBox="0 0 1440 860" role="img" aria-label="RPent Performance Evaluation">
+  <defs>
+    <linearGradient id="grad-frontier" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6096FF"/>
+      <stop offset="100%" stop-color="#8B5CF6"/>
+    </linearGradient>
+    <linearGradient id="grad-open" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <image id="rpent-star" width="120" height="120" href="data:image/png;base64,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"/>
+  </defs>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Helvetica Neue", Arial, sans-serif; }
+    .title { font-size: 34px; font-weight: 700; fill: #F0F6FC; letter-spacing: -0.4px; }
+    .subtitle { font-size: 14.5px; font-weight: 400; fill: #9CA3AF; }
+    .legend { font-size: 15px; font-weight: 500; fill: #E6EDF3; }
+    .val { font-size: 16px; font-weight: 600; fill: #F8FAFC; }
+    .val-base { font-size: 15.5px; font-weight: 500; fill: #A1AAB8; }
+    .bar-label { font-size: 12px; font-weight: 500; fill: #D1D9E0; }
+    .bar-sub { font-size: 11.5px; font-weight: 400; fill: #9CA3AF; }
+    .pill-text { font-size: 13.5px; font-weight: 500; fill: #E2E8F0; }
+  </style>
+  <rect x="1" y="1" width="1438" height="858" rx="16" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5"/>
+  <text x="56" y="64" class="title">RPent Performance Evaluation</text>
+  <text x="56" y="92" class="subtitle">6 benchmarks (%): LIBERO-PRO, LIBERO, RoboCasa365 (Target50), RoboTwin 2.0 (C2R), Lento 1.0 Sim (8-Bench Avg), Lento 1.0 Real Franka</text>
+  <g transform="translate(1310,26) scale(0.6333)">
+    <use href="#rpent-star"/>
+  </g>
+  <g transform="translate(56,114)">
+    <rect x="0" y="0" width="15" height="15" rx="3.5" fill="url(#grad-frontier)"/>
+    <text x="23" y="12.5" class="legend">RPent (Frontier Brain)</text>
+    <rect x="208" y="0" width="15" height="15" rx="3.5" fill="#34D399"/>
+    <text x="231" y="12.5" class="legend">RPent (Open-Weight / Lento 1.0)</text>
+    <rect x="492" y="0" width="15" height="15" rx="3.5" fill="#4F5B6E"/>
+    <text x="515" y="12.5" class="legend">Standalone VLA / Baseline</text>
+  </g>
+  <g data-panel="LIBERO-PRO">
+    <line x1="62.0" y1="375.0" x2="458.0" y2="375.0" stroke="#38414E" stroke-width="1.2"/>
+    <path d="M 72.00 375.00 V 208.46 A 5.00 5.00 0 0 1 77.00 203.46 H 131.00 A 5.00 5.00 0 0 1 136.00 208.46 V 375.00 Z" fill="url(#grad-frontier)"/>
+    <rect x="87.0" y="215.5" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
+    <use href="#rpent-star" transform="translate(90.0,218.5) scale(0.2333)"/>
+    <text x="104.0" y="194.5" text-anchor="middle" class="val">92.6</text>
+    <text x="104.0" y="393.0" text-anchor="middle" class="bar-label">GPT-6 Astra</text>
+    <path d="M 150.00 375.00 V 213.33 A 5.00 5.00 0 0 1 155.00 208.33 H 209.00 A 5.00 5.00 0 0 1 214.00 213.33 V 375.00 Z" fill="url(#grad-open)"/>
+    <rect x="165.0" y="220.3" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
+    <use href="#rpent-star" transform="translate(168.0,223.3) scale(0.2333)"/>
+    <text x="182.0" y="199.3" text-anchor="middle" class="val">90.0</text>
+    <text x="182.0" y="393.0" text-anchor="middle" class="bar-label">DS-V4.1</text>
+    <path d="M 228.00 375.00 V 266.37 A 5.00 5.00 0 0 1 233.00 261.37 H 287.00 A 5.00 5.00 0 0 1 292.00 266.37 V 375.00 Z" fill="#4F5B6E"/>
+    <text x="260.0" y="252.4" text-anchor="middle" class="val-base">61.4</text>
+    <text x="260.0" y="393.0" text-anchor="middle" class="bar-label">ASPIRE</text>
+    <path d="M 306.00 375.00 V 287.41 A 5.00 5.00 0 0 1 311.00 282.41 H 365.00 A 5.00 5.00 0 0 1 370.00 287.41 V 375.00 Z" fill="#434E5F"/>
+    <text x="338.0" y="273.4" text-anchor="middle" class="val-base">50.0</text>
+    <text x="338.0" y="393.0" text-anchor="middle" class="bar-label">π<tspan dy="2.5" font-size="9">RLinf</tspan></text>
+    <path d="M 384.00 375.00 V 359.63 A 5.00 5.00 0 0 1 389.00 354.63 H 443.00 A 5.00 5.00 0 0 1 448.00 359.63 V 375.00 Z" fill="#384252"/>
+    <text x="416.0" y="345.6" text-anchor="middle" class="val-base">11.0</text>
+    <text x="416.0" y="393.0" text-anchor="middle" class="bar-label">π₀.₅</text>
+    <rect x="190.0" y="409.0" width="140.0" height="28" rx="14" fill="#1E293B" fill-opacity="0.75" stroke="#475569" stroke-width="1.2"/>
+    <text x="260.0" y="427.5" text-anchor="middle" class="pill-text">LIBERO-PRO</text>
+  </g>
+  <g data-panel="LIBERO">
+    <line x1="522.0" y1="375.0" x2="918.0" y2="375.0" stroke="#38414E" stroke-width="1.2"/>
+    <path d="M 532.00 375.00 V 208.57 A 5.00 5.00 0 0 1 537.00 203.57 H 591.00 A 5.00 5.00 0 0 1 596.00 208.57 V 375.00 Z" fill="url(#grad-frontier)"/>
+    <rect x="547.0" y="215.6" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
+    <use href="#rpent-star" transform="translate(550.0,218.6) scale(0.2333)"/>
+    <text x="564.0" y="194.6" text-anchor="middle" class="val">96.0</text>
+    <text x="564.0" y="393.0" text-anchor="middle" class="bar-label">Opus-4.7</text>
+    <path d="M 610.00 375.00 V 206.79 A 5.00 5.00 0 0 1 615.00 201.79 H 669.00 A 5.00 5.00 0 0 1 674.00 206.79 V 375.00 Z" fill="#4F5B6E"/>
+    <text x="642.0" y="192.8" text-anchor="middle" class="val-base">97.0</text>
+    <text x="642.0" y="393.0" text-anchor="middle" class="bar-label">AtomVLA</text>
+    <path d="M 688.00 375.00 V 209.82 A 5.00 5.00 0 0 1 693.00 204.82 H 747.00 A 5.00 5.00 0 0 1 752.00 209.82 V 375.00 Z" fill="#434E5F"/>
+    <text x="720.0" y="195.8" text-anchor="middle" class="val-base">95.3</text>
+    <text x="720.0" y="393.0" text-anchor="middle" class="bar-label">π<tspan dy="2.5" font-size="9">RLinf</tspan></text>
+    <path d="M 766.00 375.00 V 211.79 A 5.00 5.00 0 0 1 771.00 206.79 H 825.00 A 5.00 5.00 0 0 1 830.00 211.79 V 375.00 Z" fill="#384252"/>
+    <text x="798.0" y="197.8" text-anchor="middle" class="val-base">94.2</text>
+    <text x="798.0" y="393.0" text-anchor="middle" class="bar-label">π₀</text>
+    <path d="M 844.00 375.00 V 243.39 A 5.00 5.00 0 0 1 849.00 238.39 H 903.00 A 5.00 5.00 0 0 1 908.00 243.39 V 375.00 Z" fill="#303947"/>
+    <text x="876.0" y="229.4" text-anchor="middle" class="val-base">76.5</text>
+    <text x="876.0" y="393.0" text-anchor="middle" class="bar-label">OpenVLA</text>
+    <rect x="650.0" y="409.0" width="140.0" height="28" rx="14" fill="#1E293B" fill-opacity="0.75" stroke="#475569" stroke-width="1.2"/>
+    <text x="720.0" y="427.5" text-anchor="middle" class="pill-text">LIBERO</text>
+  </g>
+  <g data-panel="RoboCasa365 (Target50)">
+    <line x1="982.0" y1="375.0" x2="1378.0" y2="375.0" stroke="#38414E" stroke-width="1.2"/>
+    <path d="M 992.00 375.00 V 210.86 A 5.00 5.00 0 0 1 997.00 205.86 H 1051.00 A 5.00 5.00 0 0 1 1056.00 210.86 V 375.00 Z" fill="url(#grad-frontier)"/>
+    <rect x="1007.0" y="217.9" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
+    <use href="#rpent-star" transform="translate(1010.0,220.9) scale(0.2333)"/>
+    <text x="1024.0" y="196.9" text-anchor="middle" class="val">59.2</text>
+    <text x="1024.0" y="393.0" text-anchor="middle" class="bar-label">GPT-6 Astra</text>
+    <path d="M 1070.00 375.00 V 260.57 A 5.00 5.00 0 0 1 1075.00 255.57 H 1129.00 A 5.00 5.00 0 0 1 1134.00 260.57 V 375.00 Z" fill="url(#grad-open)"/>
+    <rect x="1085.0" y="267.6" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
+    <use href="#rpent-star" transform="translate(1088.0,270.6) scale(0.2333)"/>
+    <text x="1102.0" y="246.6" text-anchor="middle" class="val">41.8</text>
+    <text x="1102.0" y="393.0" text-anchor="middle" class="bar-label">DS-V4.1-1017</text>
+    <path d="M 1148.00 375.00 V 216.00 A 5.00 5.00 0 0 1 1153.00 211.00 H 1207.00 A 5.00 5.00 0 0 1 1212.00 216.00 V 375.00 Z" fill="#4F5B6E"/>
+    <text x="1180.0" y="202.0" text-anchor="middle" class="val-base">57.4</text>
+    <text x="1180.0" y="393.0" text-anchor="middle" class="bar-label">Xiaomi-R1</text>
+    <path d="M 1226.00 375.00 V 294.29 A 5.00 5.00 0 0 1 1231.00 289.29 H 1285.00 A 5.00 5.00 0 0 1 1290.00 294.29 V 375.00 Z" fill="#434E5F"/>
+    <text x="1258.0" y="280.3" text-anchor="middle" class="val-base">30.0</text>
+    <text x="1258.0" y="393.0" text-anchor="middle" class="bar-label">RLDX-1</text>
+    <path d="M 1304.00 375.00 V 331.71 A 5.00 5.00 0 0 1 1309.00 326.71 H 1363.00 A 5.00 5.00 0 0 1 1368.00 331.71 V 375.00 Z" fill="#384252"/>
+    <text x="1336.0" y="317.7" text-anchor="middle" class="val-base">16.9</text>
+    <text x="1336.0" y="393.0" text-anchor="middle" class="bar-label">π₀.₅</text>
+    <rect x="1069.6" y="409.0" width="220.8" height="28" rx="14" fill="#1E293B" fill-opacity="0.75" stroke="#475569" stroke-width="1.2"/>
+    <text x="1180.0" y="427.5" text-anchor="middle" class="pill-text">RoboCasa365 (Target50)</text>
+  </g>
+  <g data-panel="RoboTwin 2.0 (C2R)">
+    <line x1="62.0" y1="715.0" x2="458.0" y2="715.0" stroke="#38414E" stroke-width="1.2"/>
+    <path d="M 72.00 715.00 V 548.72 A 5.00 5.00 0 0 1 77.00 543.72 H 131.00 A 5.00 5.00 0 0 1 136.00 548.72 V 715.00 Z" fill="url(#grad-open)"/>
+    <rect x="87.0" y="555.7" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
+    <use href="#rpent-star" transform="translate(90.0,558.7) scale(0.2333)"/>
+    <text x="104.0" y="534.7" text-anchor="middle" class="val">66.8</text>
+    <text x="104.0" y="733.0" text-anchor="middle" class="bar-label">MiMo-V2.6</text>
+    <path d="M 150.00 715.00 V 551.79 A 5.00 5.00 0 0 1 155.00 546.79 H 209.00 A 5.00 5.00 0 0 1 214.00 551.79 V 715.00 Z" fill="url(#grad-open)"/>
+    <rect x="165.0" y="558.8" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
+    <use href="#rpent-star" transform="translate(168.0,561.8) scale(0.2333)"/>
+    <text x="182.0" y="537.8" text-anchor="middle" class="val">65.6</text>
+    <text x="182.0" y="733.0" text-anchor="middle" class="bar-label">DS-V4.1-1017</text>
+    <path d="M 228.00 715.00 V 560.00 A 5.00 5.00 0 0 1 233.00 555.00 H 287.00 A 5.00 5.00 0 0 1 292.00 560.00 V 715.00 Z" fill="url(#grad-frontier)"/>
+    <rect x="243.0" y="567.0" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
+    <use href="#rpent-star" transform="translate(246.0,570.0) scale(0.2333)"/>
+    <text x="260.0" y="546.0" text-anchor="middle" class="val">62.4</text>
+    <text x="260.0" y="733.0" text-anchor="middle" class="bar-label">GPT-5.5</text>
+    <path d="M 306.00 715.00 V 590.77 A 5.00 5.00 0 0 1 311.00 585.77 H 365.00 A 5.00 5.00 0 0 1 370.00 590.77 V 715.00 Z" fill="#4F5B6E"/>
+    <text x="338.0" y="576.8" text-anchor="middle" class="val-base">50.4</text>
+    <text x="338.0" y="733.0" text-anchor="middle" class="bar-label">LingBot</text>
+    <path d="M 384.00 715.00 V 597.18 A 5.00 5.00 0 0 1 389.00 592.18 H 443.00 A 5.00 5.00 0 0 1 448.00 597.18 V 715.00 Z" fill="#434E5F"/>
+    <text x="416.0" y="583.2" text-anchor="middle" class="val-base">47.9</text>
+    <text x="416.0" y="733.0" text-anchor="middle" class="bar-label">π₀.₅</text>
+    <rect x="166.4" y="763.0" width="187.2" height="28" rx="14" fill="#1E293B" fill-opacity="0.75" stroke="#475569" stroke-width="1.2"/>
+    <text x="260.0" y="781.5" text-anchor="middle" class="pill-text">RoboTwin 2.0 (C2R)</text>
+  </g>
+  <g data-panel="Lento 1.0 · 8 Sim Benchmarks">
+    <line x1="558.0" y1="715.0" x2="882.0" y2="715.0" stroke="#38414E" stroke-width="1.2"/>
+    <path d="M 568.00 715.00 V 561.09 A 5.00 5.00 0 0 1 573.00 556.09 H 647.00 A 5.00 5.00 0 0 1 652.00 561.09 V 715.00 Z" fill="url(#grad-open)"/>
+    <rect x="593.0" y="568.1" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
+    <use href="#rpent-star" transform="translate(596.0,571.1) scale(0.2333)"/>
+    <text x="610.0" y="547.1" text-anchor="middle" class="val">52.4</text>
+    <text x="610.0" y="733.0" text-anchor="middle" class="bar-label">Lento 1.0</text>
+    <text x="610.0" y="749.0" text-anchor="middle" class="bar-sub">8-Bench Avg</text>
+    <path d="M 678.00 715.00 V 555.15 A 5.00 5.00 0 0 1 683.00 550.15 H 757.00 A 5.00 5.00 0 0 1 762.00 555.15 V 715.00 Z" fill="url(#grad-frontier)"/>
+    <rect x="703.0" y="562.2" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
+    <use href="#rpent-star" transform="translate(706.0,565.2) scale(0.2333)"/>
+    <text x="720.0" y="541.2" text-anchor="middle" class="val">54.4</text>
+    <text x="720.0" y="733.0" text-anchor="middle" class="bar-label">GPT-6 Astra</text>
+    <text x="720.0" y="749.0" text-anchor="middle" class="bar-sub">8-Bench Avg</text>
+    <path d="M 788.00 715.00 V 698.67 A 5.00 5.00 0 0 1 793.00 693.67 H 867.00 A 5.00 5.00 0 0 1 872.00 698.67 V 715.00 Z" fill="#384252"/>
+    <text x="830.0" y="684.7" text-anchor="middle" class="val-base">7.0</text>
+    <text x="830.0" y="733.0" text-anchor="middle" class="bar-label">Base Qwen</text>
+    <text x="830.0" y="749.0" text-anchor="middle" class="bar-sub">8-Bench Avg</text>
+    <rect x="584.4" y="763.0" width="271.2" height="28" rx="14" fill="#1E293B" fill-opacity="0.75" stroke="#475569" stroke-width="1.2"/>
+    <text x="720.0" y="781.5" text-anchor="middle" class="pill-text">Lento 1.0 · 8 Sim Benchmarks</text>
+  </g>
+  <g data-panel="Lento 1.0 · Real Franka">
+    <line x1="1018.0" y1="715.0" x2="1342.0" y2="715.0" stroke="#38414E" stroke-width="1.2"/>
+    <path d="M 1028.00 715.00 V 575.26 A 5.00 5.00 0 0 1 1033.00 570.26 H 1107.00 A 5.00 5.00 0 0 1 1112.00 575.26 V 715.00 Z" fill="url(#grad-open)"/>
+    <rect x="1053.0" y="582.3" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
+    <use href="#rpent-star" transform="translate(1056.0,585.3) scale(0.2333)"/>
+    <text x="1070.0" y="561.3" text-anchor="middle" class="val">82.5</text>
+    <text x="1070.0" y="733.0" text-anchor="middle" class="bar-label">Lento 1.0</text>
+    <text x="1070.0" y="749.0" text-anchor="middle" class="bar-sub">0.89 s / act</text>
+    <path d="M 1138.00 715.00 V 548.95 A 5.00 5.00 0 0 1 1143.00 543.95 H 1217.00 A 5.00 5.00 0 0 1 1222.00 548.95 V 715.00 Z" fill="url(#grad-frontier)"/>
+    <rect x="1163.0" y="555.9" width="34.0" height="34.0" rx="8" fill="#F8FAFC" fill-opacity="0.86"/>
+    <use href="#rpent-star" transform="translate(1166.0,558.9) scale(0.2333)"/>
+    <text x="1180.0" y="534.9" text-anchor="middle" class="val">97.5</text>
+    <text x="1180.0" y="733.0" text-anchor="middle" class="bar-label">GPT-6 Astra</text>
+    <text x="1180.0" y="749.0" text-anchor="middle" class="bar-sub">11.1 s / act</text>
+    <path d="M 1248.00 715.00 V 667.37 A 5.00 5.00 0 0 1 1253.00 662.37 H 1327.00 A 5.00 5.00 0 0 1 1332.00 667.37 V 715.00 Z" fill="#384252"/>
+    <text x="1290.0" y="653.4" text-anchor="middle" class="val-base">30.0</text>
+    <text x="1290.0" y="733.0" text-anchor="middle" class="bar-label">Base Qwen</text>
+    <text x="1290.0" y="749.0" text-anchor="middle" class="bar-sub">2.53 s / act</text>
+    <rect x="1065.4" y="763.0" width="229.2" height="28" rx="14" fill="#1E293B" fill-opacity="0.75" stroke="#475569" stroke-width="1.2"/>
+    <text x="1180.0" y="781.5" text-anchor="middle" class="pill-text">Lento 1.0 · Real Franka</text>
+  </g>
+</svg>

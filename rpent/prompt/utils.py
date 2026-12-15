@@ -59,11 +59,19 @@ def format_prompt(
     return _render(prompt, vars_, depth=0).strip() + "\n"
 
 
-def _render(value: Any, variables: Mapping[str, str], *, depth: int) -> str:
+def render_template(prompt: PromptNode, *, depth: int = 1) -> str:
+    """Render a prompt tree to Markdown without substituting template variables."""
+    return _render(prompt, None, depth=depth).strip()
+
+
+def _render(value: Any, variables: Mapping[str, str] | None, *, depth: int) -> str:
     if value is None:
         return ""
     if isinstance(value, str):
-        return substitute_text(_clean_text(value), variables, strict=True)
+        cleaned = _clean_text(value)
+        if variables is None:
+            return cleaned
+        return substitute_text(cleaned, variables, strict=True)
     if isinstance(value, BulletList):
         return _render_list(value.items, variables, depth=depth, ordered=False)
     if isinstance(value, Numbered):
@@ -77,7 +85,7 @@ def _render(value: Any, variables: Mapping[str, str], *, depth: int) -> str:
 
 def _render_mapping(
     value: Mapping[str, Any],
-    variables: Mapping[str, str],
+    variables: Mapping[str, str] | None,
     *,
     depth: int,
 ) -> str:
@@ -113,7 +121,7 @@ def _render_mapping(
 
 def _render_list(
     items: Sequence[Any],
-    variables: Mapping[str, str],
+    variables: Mapping[str, str] | None,
     *,
     depth: int,
     ordered: bool,

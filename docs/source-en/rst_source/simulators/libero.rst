@@ -138,6 +138,8 @@ then point at it via ``PI05_CHECKPOINT_PATH``:
 
    export PI05_CHECKPOINT_PATH=/path/to/rlinf-pi05-libero-130-fullshot-sft
 
+.. _libero-sam3:
+
 SAM3 Configuration
 ------------------
 
@@ -149,10 +151,12 @@ then point at it via ``SAM3_CHECKPOINT_PATH``:
 .. code-block:: bash
 
    # Hugging Face (request access on the model page first)
+   uv pip install "huggingface_hub>=0.34,<1.0"
    hf auth login
    hf download facebook/sam3 sam3.pt --local-dir /path/to/sam3
 
    # ModelScope (use this instead of the Hugging Face commands above)
+   uv pip install modelscope
    modelscope download --model facebook/sam3 sam3.pt --local_dir /path/to/sam3
 
    export SAM3_CHECKPOINT_PATH=/path/to/sam3/sam3.pt

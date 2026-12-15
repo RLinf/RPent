@@ -61,8 +61,17 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
     baseline = json.loads(
         (Path(__file__).parent / "fixtures" / "tool_schemas.json").read_text()
     )
-    path = "rpent/tools/common.py" if group == "common" else f"robots/{group}/tools.py"
-    expected = {item["name"]: item for item in baseline["tools"].get(path, [])}
+    if group == "so101":
+        # New robot: there is no pre-refactor baseline, so its declarations are
+        # pinned in their own snapshot.
+        expected = json.loads(
+            (Path(__file__).parent / "fixtures" / "so101_tool_schemas.json").read_text()
+        )
+    else:
+        path = (
+            "rpent/tools/common.py" if group == "common" else f"robots/{group}/tools.py"
+        )
+        expected = {item["name"]: item for item in baseline["tools"][path]}
     if group == "robodojo":
         # Full-pose motion and saved-frame queries intentionally replace the
         # older tool API; keep a separate fixed snapshot of the new contract.
@@ -71,12 +80,19 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
                 Path(__file__).parent / "fixtures" / "robodojo_tool_schemas.json"
             ).read_text()
         )
-    if group == "so101":
-        # New robot: there is no pre-refactor baseline, so its declarations are
-        # pinned in their own snapshot.
-        expected = json.loads(
-            (Path(__file__).parent / "fixtures" / "so101_tool_schemas.json").read_text()
-        )
+    if group == "dual_franka":
+        # Fresh observation is an additive tool; existing contracts stay fixed.
+        expected["observe"] = {
+            "name": "observe",
+            "description": (
+                "Capture fresh cameras and arm state without moving or resetting "
+                "the robot.\n\n"
+                "The normal tool execution path records and publishes the "
+                "observation.\n"
+                "Observing does not confirm scene readiness or an operator verdict."
+            ),
+            "input_schema": {"properties": {}, "type": "object"},
+        }
     if group == "libero":
         # The yaw fix deliberately extends the native declaration while all
         # other pre-refactor contracts remain unchanged.

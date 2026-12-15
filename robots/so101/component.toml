@@ -3,13 +3,23 @@ name = "robot-so101"
 probe = "robots.so101"
 planner = true
 python = ">=3.11,<3.12"
-# Control-machine component for SO-101. RLinf and the SO-101 stack come from
-# RLinf's own installer (`--env so101`), which adds the embodied extra, LeRobot,
-# the Feetech servo SDK, OpenCV, and the camera libraries; infra-rlinf installs
-# RLinf's base dependencies only, so requiring it would produce an incomplete
-# environment and replace the guide's pinned checkout. The VLA and SAM3 servers
-# run on the GPU machine, so this environment pins no conflicting numpy or torch
-# version and declares no env_conflicts.
+# Control-machine component for SO-101. The robot runtime is RLinf's SO-101
+# stack, installed by RLinf's own installer (`embodied --model openpi --env
+# so101`): it adds the embodied extra, LeRobot with the Feetech servo SDK,
+# OpenCV, and the camera drivers. That installer needs a checkout carrying
+# `rlinf.envs.real.so101` and the UVC camera backend, and it runs `uv sync`
+# against its own lockfile. `infra-rlinf` ships the shared release instead, so
+# requiring it would replace that checkout with a build that rejects
+# `task_description` and has no UVC driver. This is the same split `robot-yam`
+# documents for its pinned checkout: the manifest adds only what neither
+# installer provides, and the install order is in the guide.
+#
+# No `requires`: the VLA and SAM3 services run on the GPU machine and RPent
+# attaches to their endpoints, so this environment declares no model component.
+# No `env_conflicts`: the conflict this stack has (NumPy 1.x for OpenPI) is
+# pinned by RLinf's installer, not by a manifest here, so `rpent-install check`
+# cannot see it and a conflict entry would not be enforceable. Declare one here
+# only after reproducing a real pin clash with another component.
 
 dependencies = [
   "omegaconf>=2.3,<3",

@@ -129,10 +129,8 @@ def test_prompt_names_only_current_task_memory(tmp_path):
     assert str(memory_dir / "task-specific" / "OpenDrawer_s0.json") in rendered
     assert str(memory_dir / "task-specific" / "OpenDrawer_s0_recipe.jsonl") in rendered
     assert str(memory_dir / "task-specific" / "OpenDrawer.md") in rendered
-    assert "as needed for the live task" in rendered
-    assert "do not require reading every file" in rendered
-    assert "ArrangeTea_s0" not in rendered
     assert str(memory_dir / "global" / "GLOBAL_MEMORY.md") in rendered
+    assert "ArrangeTea_s0" not in rendered
     assert "{{" not in rendered
 
 
@@ -447,14 +445,14 @@ def test_dashboard_checks_each_task_before_starting_its_env(
 ):
     from robots.robocasa import robot_spec
     from rpent.cli import dashboard as dashboard_cli
+    from rpent.cli.main import _build_argparser
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.dashboard.state import ClaimedTask
 
     root = make_corpus(tmp_path / "robocasa")
-    args = _args(tmp_path, memory_dir=root)
+    args = _build_argparser().parse_args([])
+    vars(args).update(vars(_args(tmp_path, memory_dir=root)))
     args.task_name = None  # The shared VLA starts before /rpent-task.
-    args.verbose = False
-    args.explore = False
     spec = robot_spec.get_robot_spec()
     spawn = Mock(return_value=(None, object()))
     shared = {"vla_client": object()}
@@ -679,13 +677,14 @@ def test_exploration_can_start_empty_and_keeps_inbox_access(
     prompt = robot_spec.get_robot_spec().prompts.render(
         "system", variables={**config.prompt_vars, "output_dir": str(config.output_dir)}
     )
+    assert str(root) in prompt
+    assert str(inbox_file.parent) in prompt
     for directory in (
         root / "task-specific",
         root / "task-family",
         root / "global",
         inbox_file.parent,
     ):
-        assert f"`{directory}/`" in prompt
         assert file_tools.list_dir(path=str(directory)).data == {
             "error": f"directory not found: {directory}"
         }
@@ -701,5 +700,24 @@ def test_exploration_can_start_empty_and_keeps_inbox_access(
         )
     assert "scope: task-family" in prompt
     assert "suite: robocasa" in prompt
+    assert f'  cells: ["{config.recipe_tag}"]' in prompt
+    assert f"{config.output_dir}/{config.recipe_tag}.json" in prompt
     assert "scope: suite" not in prompt
-    assert "MULTI-ATTEMPT EXPLORE" in prompt
+    assert "Session 1/3" in prompt
+
+
+def test_eval_prompt_fails_fast_when_memory_dir_missing(tmp_path):
+    from robots.robocasa import robot_spec
+
+    missing = tmp_path / "missing-memory"
+    with pytest.raises(ValueError, match="not found"):
+        robot_spec.get_robot_spec().prompts.render(
+            "system",
+            variables={
+                "mode": "eval",
+                "memory_profile": "local",
+                "memory_dir": str(missing),
+                "task_name": "OpenDrawer",
+                "split": "target",
+            },
+        )

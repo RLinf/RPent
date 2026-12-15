@@ -77,6 +77,9 @@ platform's guide for extra system prerequisites or asset downloads.
    * - RoboTwin
      - ``./rpent-install.sh install robot-robotwin --venv .venv-robotwin``
      - 3.11 · :doc:`../simulators/robotwin`
+   * - MetaWorld
+     - ``./rpent-install.sh install robot-metaworld --venv .venv-metaworld``
+     - 3.12 · :doc:`../simulators/metaworld`
    * - RoboLab
      - ``./rpent-install.sh install robot-robolab --venv .venv-robolab-policy``
      - 3.11 · :doc:`../simulators/robolab`
@@ -157,6 +160,10 @@ passes dependency checks, and can import every installed component:
    If you added extra packages to the environment (such as ``modelscope`` or a
    custom CUDA PyTorch wheel) and both ``uv pip check`` and all component
    probes succeed, ``doctor`` reports a ``warn`` line instead of failing.
+
+   In CI or scripts that run ``rpent-install doctor`` right after ``install``,
+   pass ``--no-probe`` to ``install`` to skip redundant post-install component
+   import probes.
 
 .. dropdown:: Migrating from Legacy ``pyproject.toml`` Extras
 

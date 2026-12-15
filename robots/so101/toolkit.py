@@ -48,7 +48,7 @@ class SO101Toolkit(Toolkit):
         *,
         runtime_kwargs: dict[str, Any],
         dashboard_events: DashboardEventSink,
-        memory: MemoryManager,
+        memory: MemoryManager | None,
         state_output_dir: Path | str | None = None,
         wrist_calibration: so101_calibration.WristCalibration | None = None,
         carry_height_floor_m: float | None = None,
@@ -67,6 +67,7 @@ class SO101Toolkit(Toolkit):
             dashboard_events=dashboard_events,
             state=state,
             memory=memory,
+            action_model_available=runtime_kwargs.get("model") is not None,
         )
         self._primitives = self._primitives_cls(
             check_cancelled=self.raise_if_cancelled,

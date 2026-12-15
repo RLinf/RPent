@@ -66,7 +66,9 @@ class ToolCallCapture:
         self._result_captured = True
 
     def finish(
-        self, status: Literal["completed", "failed", "cancelled"], detail: str = ""
+        self,
+        status: Literal["completed", "failed", "cancelled", "not_executed"],
+        detail: str = "",
     ) -> None:
         """Finish execution without inventing timestamps for unstarted calls."""
         missing = {}

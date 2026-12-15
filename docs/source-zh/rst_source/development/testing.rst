@@ -1,13 +1,15 @@
 测试与 CI
 =========
 
-RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明式 GPU 端到端套件三层。离线单元测试与布局检查可在普通 CPU 开发机上直接运行；GPU 端到端套件需要具备独立 NVIDIA GPU、EGL 及对应资产的主机。
+RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明式 GPU 端到端套件三层。离线单元测试与布局检查可在 Linux 上无 GPU 运行；GPU 端到端套件需要具备独立 NVIDIA GPU、EGL 及对应资产的主机。
 
 本地运行测试
 ------------
 
 本地运行离线测试
 ~~~~~~~~~~~~~~~~
+
+运行全部离线测试前，先配置 :ref:`Code as Policy 沙箱 <code-as-policy-sandbox>`\ ；Code as Policy 模式相关单元测试需要 Linux 与 ``nono``\ ，缺少 ``nono`` 时会失败。仅运行单机器人离线测试子集（如 ``tests/unit_tests/robots/<name>``\ ）无需安装 ``nono``\ 。
 
 安装 ``infra-unit_cpu``\ （包含模型服务单元测试所需的 CPU 版 PyTorch），再运行 pytest：
 
@@ -72,6 +74,8 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
    - 可选填 ``action_tool`` 与 ``action_count_field`` 验证动作真正执行；有特殊安装收尾或独立服务需求时，再按需补充 ``[setup]`` 或 ``[cases.sidecar]``。
 
 完整的机器人接入步骤见 :doc:`add_robot`。
+
+真机无法接入 GPU CI。自动化检查保持在离线层；需要硬件的部分放在 ``tests/e2e_tests/<robot>/`` 下手跑诊断：脚本调用与正式运行相同的 RPC 端点，输出写到新目录，并在模块 docstring 里写清前提条件。pytest 不会收集这些文件，``tests/e2e_tests/dual_franka/`` 和 ``tests/e2e_tests/efe/`` 是现成范例。CI runner 上没有的硬件，不要写进 ``suites/*.toml``。
 
 接入新模型
 ~~~~~~~~~~
@@ -154,9 +158,14 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
    GitHub 在每次推送和 PR 时自动运行 CPU 单元测试，并在日志中输出代码行覆盖率。**Simulator CI** 按以下规则验证安装流程与 GPU 套件：
 
-   - **触发与门禁**：在提交合入 ``main`` 或非草稿 PR 贴上 ``run-ci`` 标签时运行。未贴标签或仍为草稿的 PR 会在选择阶段拦截；fork PR 推送新提交后需重新贴上 ``run-ci`` 标签。
+   - **触发与审批**：CI 会先根据改动文件筛选受影响的安装和 GPU 评测任务（PR 使用目标分支的 ``tests/tooling/ci_targets.py``），再按以下规则处理：
+
+     - 改动不涉及安装或 GPU 评测时，PR 无需贴上 ``run-ci`` 标签即可直接通过（CPU 单元测试照常运行）。
+     - 推送到 ``main`` 的提交直接运行。
+     - 同仓库 PR 及仓库协作者（``OWNER``、``MEMBER`` 或 ``COLLABORATOR``）从 fork 提交的 PR，需取消草稿状态并贴上 ``run-ci`` 标签；贴上后，该作者的后续推送会自动重跑。
+     - 外部贡献者从 fork 提交的 PR 需先取消草稿状态，由维护者贴上 ``run-ci`` 标签后立即运行；后续推送会停在 ``gpu-ci-approval`` 环境，等待维护者在 Actions 页面批准，PR 上的 ``run-ci`` 标签保持不变，无需重新贴上。
    - **安装与评测拆分**：任务拆分为组件级 ``install``\ （不占 GPU 槽位，通过 ``gpu_slots.py --kind install`` 控制安装并发）与用例级 ``eval``\ （``<suite>:<case>``）。GPU 槽位由 ``tests/tooling/gpu_slots.py`` 的本机 ``flock`` 槽位池按需分配（1 张或多张）。
    - **缓存环境复用**：改动涉及安装器、打包或 ``component.toml`` 依赖清单时，先执行干净环境的 ``install``。纯运行时代码改动会跳过 ``install``，直接复用按依赖哈希缓存的虚拟环境执行 ``eval``。
-   - **按路径精准筛选**：贴上 ``run-ci`` 后，修改 RLDX 运行时代码只触发 ``robocasa:rldx``，修改共享运行时代码触发全部 ``eval`` 用例，只改文档则跳过 GPU 测试并直接通过。
+   - **按路径筛选**：修改 RLDX 运行时代码只触发 ``robocasa:rldx``，修改共享运行时代码触发全部 ``eval`` 用例，只改文档或单元测试不触发安装或 GPU 评测。
 
    每个 GPU 套件执行的都是有限步数的工具覆盖检查，不等同于环境原生 ``terminated`` 或评估器判定任务成功。套件通过公开 CLI 依次调用当前环境暴露的全部工具，并最终调用 ``finish``。

@@ -54,7 +54,8 @@ def main() -> int:
 
         return cli.main()
     try:
-        require("tool-flywheel", "lerobot")
+        # VLA export checks its optional lerobot dependency inside
+        # components.tools.flywheel.cli after parsing flags; --vlm needs only core.
         cli = require("tool-flywheel", "components.tools.flywheel.cli")
     except MissingComponentError as exc:
         print(exc, file=sys.stderr)

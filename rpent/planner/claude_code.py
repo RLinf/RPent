@@ -45,11 +45,13 @@ from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner.base import (
     REASONING_EFFORTS,
     Planner,
+    PlannerCancellation,
     PlannerResult,
     _wait_for_cleanup,
     add_mcp_prefix,
     cancel_and_wait,
     execute_tool,
+    run_planner_loop,
     strip_mcp_prefix,
 )
 from rpent.planner.check import redact_secrets
@@ -61,6 +63,7 @@ from rpent.session import MissingInfo, Payload
 from rpent.session.claude_capture import ClaudeTraceCapture
 from rpent.session.env_capture import ToolCallCapture
 from rpent.tools import Toolkit, ToolResult
+from rpent.tools.base import finish_payload
 from rpent.utils.config import get_repo_root
 from rpent.utils.logging import get_logger, init_output_dir
 from rpent.utils.templates import substitute
@@ -114,6 +117,7 @@ class ClaudeCodePlanner(Planner):
         max_turns: int,
         input_queue: queue.Queue[str | None] | None = None,
         dashboard_interaction: DashboardInteractionPort | None = None,
+        cancellation: PlannerCancellation | None = None,
     ) -> PlannerResult:
         """Run a Claude Agent SDK session for the given prompt."""
         if input_queue is not None and dashboard_interaction is not None:
@@ -122,14 +126,15 @@ class ClaudeCodePlanner(Planner):
             )
         prompt = f"{system_prompt}\n\n{user_message}" if system_prompt else user_message
         try:
-            return asyncio.run(
+            return run_planner_loop(
                 self._solve_async(
                     prompt,
                     toolkit=toolkit,
                     max_turns=max_turns,
                     input_queue=input_queue,
                     dashboard_interaction=dashboard_interaction,
-                )
+                ),
+                cancellation,
             )
         finally:
             toolkit.set_tool_budget(None)
@@ -536,13 +541,8 @@ class _Recorder:
 
     def observe_tool_result(self, name: str, result: ToolResult) -> None:
         """Accept only the toolkit's authoritative finish verdict."""
-        if (
-            name == "finish"
-            and not result.is_error
-            and result.data.get("_finish") is True
-            and self.finish_result is None
-        ):
-            self.finish_result = dict(result.data)
+        if verdict := finish_payload(name, result.data, is_error=result.is_error):
+            self.finish_result = self.finish_result or verdict
 
     def observe(self, message: Any) -> str:
         kind = _kind(message)
