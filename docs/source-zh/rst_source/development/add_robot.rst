@@ -408,7 +408,7 @@ toolkit 模块通常包含四部分：
 
       将 ``ServoResult.reached`` 和 ``ServoResult.status`` 分别写入 ``ToolResult.data`` 的 ``reached`` 和 ``move_status`` 字段。参考 ``robots/libero/tools.py`` 和 ``robots/robocasa/primitives.py``。
 
-      以下示意代码假设原语类已有 ``self.env`` 和 ``self.step_towards``。
+      以下示意代码假设 primitives 类已有 ``self.env`` 和 ``self.step_towards``。
 
       .. code-block:: python
 
@@ -424,7 +424,7 @@ toolkit 模块通常包含四部分：
                  max_steps: int = 80,
                  tol: float = 0.012,
              ) -> ToolResult:
-                 """Move the end effector to a world-frame XYZ target in metres."""
+                 """Move the end effector to a world-frame XYZ target in meters."""
                  outcome = servo_move_to(
                      xyz,
                      read_position=lambda: self.env.eef_pos,

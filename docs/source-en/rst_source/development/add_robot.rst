@@ -540,7 +540,7 @@ calculations in NumPy.
       **Closed-loop servoing**
 
       Pass the world-frame target ``xyz``, step limit ``max_steps`` and
-      position tolerance ``pos_tol`` to ``servo_move_to``. Use metres for
+      position tolerance ``pos_tol`` to ``servo_move_to``. Use meters for
       both ``xyz`` and ``pos_tol``.
 
       .. list-table::
@@ -550,11 +550,11 @@ calculations in NumPy.
          * - Callback
            - Contract
          * - ``read_position()``
-           - Return the end effector's world position ``[x, y, z]`` in metres.
+           - Return the end effector's world position ``[x, y, z]`` in meters.
          * - ``step_towards(error, yaw_error)``
-           - Convert the position and optional yaw errors into one action.
-             Handle step clipping, frame transforms, cancellation checks
-             and ``env.step`` here.
+           - Compute and execute one action from the position and optional
+             yaw errors. Handle step clipping, frame transforms, cancellation
+             checks and ``env.step`` here.
          * - ``is_done()`` (optional)
            - Return ``True`` if the episode has ended.
          * - ``read_yaw_error()`` (optional)
@@ -565,7 +565,7 @@ calculations in NumPy.
       ``ToolResult.data`` as ``reached`` and ``move_status``. See
       ``robots/libero/tools.py`` and ``robots/robocasa/primitives.py``.
 
-      This example assumes your primitives class already provides
+      This illustrative sketch assumes your primitives class already provides
       ``self.env`` and ``self.step_towards``.
 
       .. code-block:: python
@@ -582,7 +582,7 @@ calculations in NumPy.
                  max_steps: int = 80,
                  tol: float = 0.012,
              ) -> ToolResult:
-                 """Move the end effector to a world-frame XYZ target in metres."""
+                 """Move the end effector to a world-frame XYZ target in meters."""
                  outcome = servo_move_to(
                      xyz,
                      read_position=lambda: self.env.eef_pos,
@@ -602,7 +602,7 @@ calculations in NumPy.
 
       **Motion planning**
 
-      Call ``planned_move_to`` with the world-frame target ``xyz`` in metres
+      Call ``planned_move_to`` with the world-frame target ``xyz`` in meters
       and orientation ``quat`` in ``[qw, qx, qy, qz]`` order. Pass ``None``
       for ``quat`` to keep the current orientation.
 
