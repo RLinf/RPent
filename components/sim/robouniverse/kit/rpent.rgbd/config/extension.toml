@@ -1,0 +1,11 @@
+[package]
+version = "1.0.0"
+title = "RPent RoboUniverse RGB-D"
+description = "Match depth to the published task's RGB render products."
+
+[dependencies]
+"omni.usd" = {}
+"omni.replicator.core" = {}
+
+[[python.module]]
+name = "rpent_rgbd"

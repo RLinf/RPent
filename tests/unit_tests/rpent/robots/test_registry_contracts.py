@@ -36,18 +36,24 @@ EXPECTED_ROBOTS = (
     "efe",
     "franka",
     "libero",
+    "maniskill",
     "metaworld",
     "robocasa",
     "robodojo",
     "robolab",
+    "robopaint",
     "robotwin",
+    "robouniverse",
     "yam",
 )
 
-# EFE drives one external episode and offers no task switch or reset.
-ROBOTS_WITHOUT_DASHBOARD = ("efe",)
+# Single-episode robots have no dashboard task switching.
+ROBOTS_WITHOUT_DASHBOARD = ("efe", "maniskill", "robopaint", "robouniverse")
 
 PROMPT_VARIABLES = {
+    "robouniverse": {"task": "Use the assigned scene."},
+    "robopaint": {"task": "Use the assigned scene."},
+    "maniskill": {"task": "Use the assigned scene."},
     "metaworld": {
         "instruction": "Reach the visible goal",
         "seed": 0,

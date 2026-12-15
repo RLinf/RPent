@@ -27,11 +27,11 @@ that keep CLI orchestration independent of concrete robot implementations.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
@@ -39,8 +39,13 @@ from rpent.evaluation import RunFinalizer
 from rpent.robots.prompt_bundle import PromptBundle
 
 if TYPE_CHECKING:
-    from rpent.utils.daemon import ProcessDaemon
     from rpent.utils.mcp_servers import McpServerSpec
+
+
+class RuntimeHandle(Protocol):
+    """A daemon or in-process resource owned until the end of a run."""
+
+    def stop(self) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -71,7 +76,7 @@ class RobotSpec:
     parse_config: Callable[[argparse.Namespace], RunConfig]
     init_runtime: Callable[
         [argparse.Namespace, Path, DashboardEventSink, set[str] | None],
-        tuple[list["ProcessDaemon"], dict[str, Any]],
+        tuple[Sequence[RuntimeHandle], dict[str, Any]],
     ]
     #: Refine prompt variables after ``init_runtime`` when the prompt depends on
     #: the connected runtime, such as the tools the task actually registers.

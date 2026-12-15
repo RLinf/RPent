@@ -1,0 +1,7 @@
+schema = 2
+name = "sim-maniskill"
+probe = "components.sim.maniskill"
+python = ">=3.10,<3.13"
+env_conflicts = ["sim-robotwin", "sim-libero", "sim-libero_plus", "sim-robocasa", "sim-robodojo"]
+
+dependencies = ["mani_skill==3.0.0b22", "svgpathtools==1.8.0", "opencv-python", "torch", "scipy>=1.10", "trimesh"]

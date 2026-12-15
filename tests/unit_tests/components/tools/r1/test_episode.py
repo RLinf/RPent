@@ -258,6 +258,58 @@ def test_no_sam_client_means_no_segmentation_tool():
         kit.close()
 
 
+def test_planner_uses_one_live_episode_and_releases_after_failure(kit, tmp_path):
+    import argparse
+    from contextlib import contextmanager
+
+    from components.tools.r1.robot import episode_spec, get_toolkit
+
+    released = []
+
+    @contextmanager
+    def open_episode(task, **options):
+        assert task == {"task_name": "PickCube-v1", "seed": 1}
+        assert options["max_episode_steps"] == 150
+        try:
+            yield kit
+        finally:
+            kit.close()
+            released.append(True)
+
+    spec = episode_spec("maniskill", open_episode)
+    parser = argparse.ArgumentParser()
+    spec.add_cli_args(parser, False)
+    args = parser.parse_args(
+        [
+            "--r1-task",
+            '{"task_name":"PickCube-v1","seed":1}',
+            "--max-episode-steps",
+            "150",
+        ]
+    )
+    args.output_dir = tmp_path
+    config = spec.parse_config(args)
+    handles, runtime = spec.init_runtime(args, tmp_path, None, None)
+    try:
+        prompt = spec.prepare_prompt_vars(args, config, runtime)
+        assert "lift" in spec.prompts.render("user", variables=prompt)
+        assert "grasp" in spec.prompts.render("system", variables=prompt)
+        toolset = get_toolkit(
+            runtime_kwargs=runtime, config=config, dashboard_events=None
+        )
+        assert toolset is kit
+        assert "view_initial" in spec.prompts.render("user", variables=prompt)
+        assert (
+            toolset.execute_tool("view_initial", {}).images
+            == toolset.execute_tool("view_env", {}).images
+        )
+        toolset.close()
+    finally:
+        for handle in handles:
+            handle.stop()
+    assert released == [True]
+
+
 def test_measurement_batch_preserves_call_order_and_frame_isolation(kit):
     from components.models.sam3.client import Sam3Result
 

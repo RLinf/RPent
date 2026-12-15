@@ -53,5 +53,8 @@
 
 - :doc:`MetaWorld <../simulators/metaworld>`、:doc:`RoboCasa <../simulators/robocasa>` 和 :doc:`RoboLab <../simulators/robolab>` 需要任务名称和种子。以 MetaWorld 为例，可传入 ``--task '{"task_name":"reach-v3","seed":0}'``。
 - :doc:`RoboTwin <../simulators/robotwin>` 还需指定 ``task_config``。在 :doc:`RoboDojo <../simulators/robodojo>` 中，用 ``layout`` 选择种子组内的布局。
+- 使用 ``maniskill`` 时，在独立环境中安装 ``robot-maniskill``，可先试 ``{"task_name":"PickCube-v1","seed":0}``。
+- 使用 ``robopaint`` 时，设置 ``AGENTARK_ENV_PATH``、``ROBOPAINT_DATASET_ROOT`` 和 ``ROBOPAINT_REWARD_ENDPOINT``，从数据集中选取带参考图和校验值的任务。
+- 使用 ``robouniverse`` 时，分别用 ``ROBOUNIVERSE_DATA_ROOT``、``ROBOUNIVERSE_RLINF_ROOT`` 和 ``ROBOUNIVERSE_SIM_PYTHON`` 指定任务数据、含 RoboUniverse 任务加载器的 RLinf 源码目录和仿真器的 Python 解释器。用 ``case`` 选择已发布的任务。
 
 使用 Isaac Sim 前，请先阅读并接受 NVIDIA Omniverse 最终用户许可协议，再在仿真机上设置 ``OMNI_KIT_ACCEPT_EULA=Y``。
