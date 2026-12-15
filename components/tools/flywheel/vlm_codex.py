@@ -535,4 +535,8 @@ def iter_codex_code_turns(
         else:
             history.append(target)
             history.extend(feedback_messages)
-            previous_tool_ends = [call.get("ended_at") for call in rpent_calls]
+            previous_tool_ends = [
+                call.get("ended_at")
+                for call in rpent_calls
+                if call.get("status") != "not_executed"
+            ]

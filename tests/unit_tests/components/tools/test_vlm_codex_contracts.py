@@ -362,6 +362,43 @@ def test_codex_replay_yields_before_reading_the_next_turn(codex_records):
     assert next(planners)["planner_id"] == "P3"
 
 
+def test_codex_export_continues_after_rejected_python_arguments(
+    tmp_path, codex_trajectory, codex_records
+):
+    """Argument rejection has feedback but no execution timestamps."""
+    _, planners = codex_records
+    rejected = planners[1]["tool_calls"][0]
+    rejected.update(
+        status="not_executed", started_at=None, ended_at=None, raw_result=None
+    )
+    rejected["arguments"]["data"] = {"script": "print(1)"}
+    feedback = [{"type": "text", "text": "bad arguments for python: code is required"}]
+    rejected["feedback"]["data"] = {"content": feedback, "isError": True}
+    planners[3]["tool_calls"][0]["arguments"]["data"] = {"code": "print(1)"}
+    _write_planners(codex_trajectory, planners)
+
+    output = tmp_path / "dataset"
+    report = export_vlm_samples(codex_trajectory, output)
+    assert report["sample_count"] == 3
+    assert [(e["turn_id"], e["reason"]) for e in report["excluded"]] == [
+        ("P1", "internal_turn"),
+        ("P3", "internal_turn"),
+    ]
+    rows = list(iter_jsonl(output / "samples.jsonl"))
+    assert [row["turn_id"] for row in rows] == ["P2", "P4", "P5"]
+    assert rows[0]["target"]["tool_calls"][0]["arguments"] == {"script": "print(1)"}
+    assert rows[1]["target"]["tool_calls"][0]["arguments"] == {"code": "print(1)"}
+    assert rows[1]["messages"][-2:] == [
+        rows[0]["target"],
+        {
+            "role": "tool",
+            "tool_call_id": rejected["tool_call_id"],
+            "tool_calls": [],
+            "content": feedback,
+        },
+    ]
+
+
 @pytest.mark.parametrize(
     ("end", "reason"),
     [
