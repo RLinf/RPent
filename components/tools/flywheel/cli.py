@@ -50,9 +50,9 @@ def _parser() -> argparse.ArgumentParser:
         "--context-window",
         type=int,
         default=None,
-        help="Positive token budget for Codex runs recorded in Code as Policy mode. "
-        "Compact reconstructed history when the estimated input exceeds 80%% "
-        "of the budget (VLM only, default: disabled).",
+        help="Positive context window size in tokens for Codex runs recorded in "
+        "Code as Policy mode. Compact reconstructed history when the estimated "
+        "input exceeds 80%% of the window (VLM only, default: disabled).",
     )
     parser.add_argument(
         "--input-root",
