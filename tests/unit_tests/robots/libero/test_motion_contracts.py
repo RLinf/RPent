@@ -163,3 +163,39 @@ def test_yaw_projection_above_threshold_is_accepted():
     assert "error" not in result
     assert result["final_yaw_error_rad"] == 0.0
     assert not env.actions
+
+
+class BlockedEnv(MotionEnv):
+    """Environment where the EEF makes no progress past a threshold."""
+
+    def step(self, action):
+        self.actions.append(action.copy())
+        return self.observation(), 0, False, False, {}
+
+
+def test_move_to_early_exits_on_stall_without_calling_raw_obs():
+    env = BlockedEnv()
+
+    def unexpected():
+        pytest.fail("Position-only move_to stall check must not call raw_obs")
+
+    env.raw_obs = unexpected
+    result = primitives(env).move_to([0.2, 0.0, 0.0], max_steps=60).data
+    assert result["stalled"] is True
+    assert result["steps_used"] < 20
+    assert len(env.actions) == 15
+
+
+def test_move_pose_early_exits_on_stall_and_scales_target_quat():
+    env = BlockedEnv()
+    target_q = Rotation.from_euler("z", 0.6) * Rotation.from_euler("x", np.pi)
+    result = (
+        primitives(env)
+        .move_pose(
+            [0.2, 0.0, 0.0], target_quat=target_q.as_quat().tolist(), max_steps=60
+        )
+        .data
+    )
+    assert result["stalled"] is True
+    assert result["steps_used"] < 20
+    assert len(env.actions) == 15

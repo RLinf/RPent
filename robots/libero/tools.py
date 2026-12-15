@@ -12,23 +12,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""LIBERO scripted and model-based tool implementation."""
+"""Tools for LIBERO robot primitives, morphology specs, and RGB-D perception."""
 
 from __future__ import annotations
 
 import json
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
+from uuid import uuid4
 
 import numpy as np
 from pydantic import Field
 
 from components.models.molmo.client import MolmoClient
 from components.models.sam3.client import Sam3Client
+from components.tools.rgbd.geometry.common import DEFAULT_GRIPPER
+from components.tools.rgbd.geometry.grasp import measure_mask_world
+from components.tools.rgbd.observation import RGBDFrameRef
 from robots.libero.env_client import LiberoEnvClient
 from rpent.session import EnvState, StepRecord
 from rpent.session.env_capture import CapturingEnvClient
@@ -120,6 +124,7 @@ class LiberoPrimitives:
 
     def reset(self):
         obs, info = self.env.reset()
+        self.episode_id = uuid4().hex
         if self.policy_kind == "wam":
             self.model.reset()
         self.set_obs(obs)
@@ -138,6 +143,47 @@ class LiberoPrimitives:
         action = self.env.validate_action(values)
         self._step_env(action)
         return ToolResult(data={"executed_steps": 1})
+
+    def eef_pose(self) -> tuple[np.ndarray, np.ndarray | None]:
+        """Return current end-effector position and optional orientation quaternion."""
+        raw = self.env.raw_obs()
+        pos = np.asarray(raw["robot0_eef_pos"], dtype=float)
+        quat = raw.get("robot0_eef_quat")
+        return pos, (np.asarray(quat, dtype=float) if quat is not None else None)
+
+    def gripper_aperture(self) -> float | None:
+        """Return total measured jaw aperture in metres when available."""
+        raw = self.env.raw_obs()
+        qpos = raw.get("robot0_gripper_qpos")
+        if qpos is None:
+            return None
+        return float(np.abs(np.asarray(qpos, dtype=float)).sum())
+
+    def camera_world_map(self, camera: str, size: int) -> tuple[np.ndarray, dict]:
+        """Render calibrated depth and back-project it without saving a step."""
+        self._check_cancelled()
+        _, depth = self.env.render_camera(camera, height=size, width=size, depth=True)
+        calibration = self.env.get_camera_meta(camera, size, size)
+        if calibration is None:
+            raise ValueError(f"Camera {camera} has no calibration")
+        return _world_from_depth(
+            _metric_depth(depth, calibration)[::-1], calibration
+        ), calibration
+
+    def capture_rgbd(
+        self, camera: str, size: int
+    ) -> tuple[np.ndarray, np.ndarray, dict]:
+        """Render an upright RGB image, aligned world coordinate map, and calibration."""
+        self._check_cancelled()
+        rgb, depth = self.env.render_camera(camera, height=size, width=size, depth=True)
+        calibration = self.env.get_camera_meta(camera, size, size)
+        if calibration is None:
+            raise ValueError(f"Camera {camera} has no calibration")
+        upright_rgb = np.asarray(rgb[::-1], dtype=np.uint8)
+        world = _world_from_depth(
+            _metric_depth(depth, calibration)[::-1], calibration
+        )
+        return upright_rgb, world, calibration
 
     def reset_episode(self, reason: str = "") -> dict:
         """Restart an episode and return an explore-tool-compatible result."""
@@ -382,6 +428,10 @@ class LiberoPrimitives:
 
         target = np.asarray(_normalize_xyz(xyz), dtype=np.float32)
         traj = []
+        pos_history: list[np.ndarray] = []
+        yaw_history: list[float] = []
+        stalled = False
+        stall_steps = 15
         for step in range(max_steps):
             cur = self._last_obs_eef_pos
             diff = target - cur
@@ -397,6 +447,19 @@ class LiberoPrimitives:
             if isinstance(err, ToolResult):
                 return err
             if dist < tol and abs(err) < yaw_tol:
+                break
+            pos_history.append(cur.copy())
+            if target_yaw is not None:
+                yaw_history.append(abs(float(err)))
+            if (
+                len(pos_history) > stall_steps
+                and float(np.linalg.norm(cur - pos_history[-1 - stall_steps])) < 0.0015
+                and (
+                    target_yaw is None
+                    or abs(abs(float(err)) - yaw_history[-1 - stall_steps]) < 0.015
+                )
+            ):
+                stalled = True
                 break
             step_dxyz = np.clip(diff, -step_clip, step_clip)
             action = np.zeros(7, dtype=np.float32)
@@ -418,6 +481,7 @@ class LiberoPrimitives:
                 "final_dist_m": round(float(np.linalg.norm(target - final)), 4),
                 "steps_used": len(traj),
                 "max_steps": max_steps,
+                "stalled": stalled,
                 "terminated": self.env.terminated,
                 "truncated": self.env.truncated,
             }
@@ -642,6 +706,8 @@ class LiberoPrimitives:
         *,
         target_pitch: float | None = None,
         target_yaw: float | None = None,
+        target_quat: Annotated[list[float], Field(min_length=4, max_length=4)]
+        | None = None,
         gripper: float = -1.0,
         step_clip: float = 0.02,
         pitch_step: float = 0.08,
@@ -657,6 +723,7 @@ class LiberoPrimitives:
             xyz: World-frame target [x, y, z] in meters
             target_pitch: Absolute pitch target, rad
             target_yaw: Absolute yaw target, rad
+            target_quat: World-frame XYZW quaternion, exclusive with pitch and yaw.
             gripper: Gripper command held during the move (default -1)
             step_clip: Per-step Δxyz cap, m (default 0.02)
             pitch_step: Per-step pitch clip, rad (default 0.08)
@@ -668,6 +735,12 @@ class LiberoPrimitives:
         """
         from scipy.spatial.transform import Rotation as _R
 
+        orientation = None
+        if target_quat is not None:
+            if target_pitch is not None or target_yaw is not None:
+                raise ValueError("Use target_quat or pitch/yaw angles")
+            orientation = _R.from_quat(target_quat)
+
         def _pitch_of(q):
             R = _R.from_quat([q[0], q[1], q[2], q[3]]).as_matrix()
             return float(np.arctan2(R[1, 2], -R[2, 2]))
@@ -678,7 +751,10 @@ class LiberoPrimitives:
 
         target = np.asarray(_normalize_xyz(xyz), dtype=np.float32)
         traj = []
-        step = 0
+        pos_history: list[np.ndarray] = []
+        rot_history: list[float] = []
+        stalled = False
+        stall_steps = 15
         for step in range(max_steps):
             cur = self._last_obs_eef_pos
             q = self.env.raw_obs()["robot0_eef_quat"]
@@ -702,7 +778,26 @@ class LiberoPrimitives:
                     "p_err": round(p_err, 3),
                 }
             )
-            if dist < tol and abs(p_err) < ori_tol and abs(y_err) < ori_tol:
+            rotvec = (
+                (orientation * _R.from_quat(q).inv()).as_rotvec()
+                if orientation is not None
+                else None
+            )
+            rotation_error = float(
+                np.linalg.norm(rotvec)
+                if rotvec is not None
+                else max(abs(p_err), abs(y_err))
+            )
+            if dist < tol and rotation_error < ori_tol:
+                break
+            pos_history.append(cur.copy())
+            rot_history.append(rotation_error)
+            if (
+                len(pos_history) > stall_steps
+                and float(np.linalg.norm(cur - pos_history[-1 - stall_steps])) < 0.0015
+                and abs(rotation_error - rot_history[-1 - stall_steps]) < 0.015
+            ):
+                stalled = True
                 break
             action = np.zeros(7, dtype=np.float32)
             sd = np.clip(diff, -step_clip, step_clip)
@@ -713,6 +808,10 @@ class LiberoPrimitives:
             action[5] = float(
                 np.clip(np.clip(y_err, -yaw_step, yaw_step) / 0.10, -1.0, 1.0)
             )
+            if orientation is not None:
+                action[3:6] = np.clip(
+                    np.clip(rotvec, -pitch_step, pitch_step) / 0.25, -1.0, 1.0
+                )
             action[6] = float(gripper)
             self._step_env(action)
             if self.env.terminated or self.env.truncated:
@@ -725,7 +824,17 @@ class LiberoPrimitives:
                 "final_eef_pos": [round(float(x), 4) for x in final],
                 "final_dist_m": round(float(np.linalg.norm(target - final)), 4),
                 "final_pitch": round(_pitch_of(fq), 4),
-                "steps_used": step + 1,
+                **(
+                    {
+                        "final_rotation_error_rad": float(
+                            (orientation * _R.from_quat(fq).inv()).magnitude()
+                        )
+                    }
+                    if orientation is not None
+                    else {}
+                ),
+                "steps_used": len(traj),
+                "stalled": stalled,
                 "terminated": self.env.terminated,
                 "truncated": self.env.truncated,
             }
@@ -786,9 +895,7 @@ class LiberoPrimitives:
             }
         )
 
-    # ---- introspection helpers (for LLM-in-the-loop) ----
-
-    @tool(readonly=True, exclude=("state",))
+    @tool(readonly=True, exclude=("state", "resolution"))
     def segment(
         self,
         prompt: str = "",
@@ -796,8 +903,15 @@ class LiberoPrimitives:
         step: Annotated[int, Field(json_schema_extra={"default": -1})] = -1,
         point: Annotated[list[int], Field(min_length=2, max_length=2)] | None = None,
         min_score: float = 0.2,
+        measure: Literal[
+            "top_grasp", "container_opening", "adaptive_grasp", "support_surface"
+        ]
+        | None = None,
         *,
+        fallback_point: Annotated[list[int], Field(min_length=2, max_length=2)]
+        | None = None,
         state: EnvState,
+        resolution: str | None = None,
     ) -> ToolResult:
         """SAM3 visual segmentation over an existing run artifact. It never renders a new camera view. Provide exactly one text prompt or single positive point. A successful top-ranked mask is projected through the matching world map to produce world_xyz.
 
@@ -806,7 +920,11 @@ class LiberoPrimitives:
             camera: Artifact camera to use (default agentview).
             step: Step to segment; -1 = latest.
             point: Optional single positive point as [row, col]. Mutually exclusive with prompt.
+            fallback_point: Positive [row, col] to try on the same image when
+                the text prompt does not yield an accepted mask.
             min_score: Minimum accepted mask score (default 0.2).
+            measure: Estimate a top grasp, a grasp on a hollow rim, a receptacle
+                opening, or the height of a support surface.
         """
         images: list[bytes] = []
         try:
@@ -823,9 +941,11 @@ class LiberoPrimitives:
             return ToolResult(
                 data={"error": "segment needs exactly one of prompt or point"}
             )
+        if fallback_point is not None and not has_prompt:
+            return ToolResult(data={"error": "fallback_point requires a text prompt"})
         try:
             image_name, world_name, artifact_pairs = _select_segment_artifacts(
-                state, record, camera
+                state, record, camera, resolution=resolution
             )
         except ValueError as e:
             return ToolResult(data={"error": str(e)})
@@ -844,13 +964,21 @@ class LiberoPrimitives:
                 }
             )
 
+        rejected_text = None
         try:
+            image = state.load_bytes(image_name, step=nn)
             data = self._sam3_client.segment(
-                state.load_bytes(image_name, step=nn),
+                image,
                 text_prompt=prompt if has_prompt else None,
                 point=point,
                 min_score=min_score,
             )
+            if not data.found and fallback_point is not None:
+                rejected_text = {"prompt": prompt, "score": data.score}
+                point = fallback_point
+                data = self._sam3_client.segment(
+                    image, text_prompt=None, point=point, min_score=min_score
+                )
         except ValueError as e:
             return ToolResult(
                 data={
@@ -889,7 +1017,21 @@ class LiberoPrimitives:
                     "expected_world_artifact": world_name,
                 }
             else:
-                world_result = _mask_to_world(mask, world_map)
+                from robots.libero import tools as _libero_tools
+
+                world_result = _libero_tools._mask_to_world(
+                    mask,
+                    world_map,
+                    measure=measure,
+                    **(
+                        {
+                            "approach_xyz": record.state.get("robot0_eef_pos"),
+                            "approach_quat": record.state.get("robot0_eef_quat"),
+                        }
+                        if measure == "adaptive_grasp"
+                        else {}
+                    ),
+                )
                 world_result["world_artifact"] = world_name
             overlay = _make_segment_overlay(state.load(image_name, step=nn), mask)
             if overlay is not None and state.save(
@@ -906,7 +1048,7 @@ class LiberoPrimitives:
 
         segment_blob = {
             "found": data.found,
-            "mode": "text" if has_prompt else "point",
+            "mode": "text" if point is None else "point",
             "camera": camera,
             "source_step": nn,
             "segment_index": segment_index,
@@ -916,13 +1058,22 @@ class LiberoPrimitives:
             "box": data.box,
             "mask_shape": list(data.mask_shape) if data.mask_shape else None,
         }
-        if has_prompt:
+        if point is None:
             segment_blob["prompt"] = prompt
+            if not data.found:
+                segment_blob["hint"] = (
+                    "Text segmentation scored below threshold; retry with "
+                    "point=[row, col] using som_regions / agentview_som.png."
+                )
         else:
             segment_blob["point"] = point
+        if rejected_text is not None:
+            segment_blob["rejected_text"] = rejected_text
         if not data.found:
             segment_blob["error"] = data.reason or "SAM3 found no mask"
         segment_blob.update(world_result)
+        if measure is not None:
+            segment_blob["measure"] = measure
         saved_segment = state.save(
             segment_name,
             segment_blob,
@@ -939,6 +1090,11 @@ class LiberoPrimitives:
             "world_xyz": segment_blob["world_xyz"],
             "world_error": segment_blob.get("world_error"),
         }
+        if measure is not None:
+            result["measurement"] = segment_blob.get("measurement")
+        if rejected_text is not None:
+            result["fallback_point"] = point
+            result["rejected_text"] = rejected_text
         if saved_segment is None:
             result["error"] = f"failed to persist segment artifact {segment_name}"
             result["code"] = "segment_artifact_save_failed"
@@ -1099,6 +1255,7 @@ def dump_state(
         elapsed_s=log.get("elapsed_s"),
         extras={
             "task_language": primitives.env.get_task_language(),
+            "episode_id": primitives.episode_id,
         },
     ) as step_idx:
         _save_observation_artifacts(primitives, env_state, step_idx, raw)
@@ -1270,6 +1427,18 @@ def _save_observation_artifacts(
             world_hi,
             step=step_idx,
         )
+        try:
+            from robots.libero.som import build_tabletop_som
+
+            som_rgb, som_meta = build_tabletop_som(
+                np.asarray(rgb_hi)[::-1],
+                world_hi,
+                eef_pos=raw.get("robot0_eef_pos"),
+            )
+            env_state.save("agentview_som.png", som_rgb, step=step_idx)
+            env_state.save("agentview_som.json", som_meta, step=step_idx)
+        except Exception as som_exc:
+            logger.warning("agentview SoM overlay generation failed: %s", som_exc)
     except Exception as e:
         logger.warning("agentview high-res dump failed: %s", e)
 
@@ -1306,17 +1475,18 @@ def _save_observation_artifacts(
 # ---------------------------------------------------------------------------
 
 
-@tool(readonly=True, exclude=("state", "include_images"))
+@tool(readonly=True, exclude=("state",))
 def view_env_state(
     step: Annotated[int, Field(json_schema_extra={"default": -1})] = -1,
+    include_images: bool = True,
     *,
     state: EnvState,
-    include_images: bool = True,
 ) -> ToolResult:
     """Read one recorded state and its observation artifacts. Step -1 selects the latest entry. Embeds policy, agentview, and wrist images when available. Use the calibration-frame images for pixel back-projection; JSON state alone is not enough. Use agentview for global tabletop layout and object locations; use wrist for close-range details near the gripper, occlusions, and container/cabinet interiors.
 
     Args:
         step: Step number; 0 = initial, -1 = latest.
+        include_images: Attach recorded images. Set False to read state and artifact names only.
     """
     images: list[bytes] = []
     try:
@@ -1334,6 +1504,22 @@ def view_env_state(
         "artifacts": sorted(record.artifacts),
     }
     out["task_language"] = extras.get("task_language")
+    if "agentview_som.json" in record.artifacts:
+        try:
+            som_data = state.load("agentview_som.json", step=nn)
+            if isinstance(som_data, dict):
+                out["som_table_z"] = som_data.get("table_z")
+                out["som_regions"] = som_data.get("regions", [])
+        except Exception:
+            pass
+    if extras.get("episode_id"):
+        out["observations"] = [
+            ref.model_dump()
+            for camera in ("agentview", "wrist")
+            for resolution in ("high", "low")
+            if (ref := recorded_rgbd_frame(state, record, camera, resolution))
+            is not None
+        ]
     out["log"] = {
         "command": record.command,
         "result": record.result,
@@ -1359,13 +1545,19 @@ def _select_segment_artifacts(
     state: EnvState,
     record: StepRecord,
     camera: str,
+    *,
+    resolution: str | None = None,
 ) -> tuple[str | None, str | None, list[tuple[str | None, str | None]]]:
-    if camera not in ("agentview", "wrist"):
+    if not camera or not camera.replace("-", "_").isidentifier():
         raise ValueError(f"unknown segment camera: {camera}")
     pairs = [
         (f"{camera}_high.png", f"{camera}_world_high.npz"),
         (f"{camera}.png", f"{camera}_world.npz"),
     ]
+    if resolution is not None:
+        if resolution not in ("high", "low"):
+            raise ValueError(f"unknown RGB-D resolution: {resolution}")
+        pairs = [pairs[resolution == "low"]]
     for image_name, world_name in pairs:
         if (
             image_name in record.artifacts
@@ -1377,61 +1569,42 @@ def _select_segment_artifacts(
     return None, None, pairs
 
 
+def recorded_rgbd_frame(
+    state: EnvState, record: StepRecord, camera: str, resolution: str
+) -> RGBDFrameRef | None:
+    """Reference a recorded pixel grid with both RGB and world coordinates."""
+    image, _, _ = _select_segment_artifacts(
+        state, record, camera, resolution=resolution
+    )
+    if image is None or (episode := record.extras.get("episode_id")) is None:
+        return None
+    return RGBDFrameRef(
+        episode=episode, step=record.step_idx, camera=camera, resolution=resolution
+    )
+
+
 def _mask_to_world(
-    mask: np.ndarray, world_map: np.ndarray, min_valid: int = 10
-) -> dict:
-    if world_map.ndim != 3 or world_map.shape[2] < 3:
-        return {
-            "world_xyz": None,
-            "world_error": f"invalid world map shape: {tuple(world_map.shape)}",
-            "n_pixels": int(mask.sum()),
-            "n_valid": 0,
-            "mask_resized_to_world_shape": False,
-        }
-
-    if mask.shape != world_map.shape[:2]:
-        return {
-            "world_xyz": None,
-            "world_error": (
-                f"mask/world shape mismatch: mask={tuple(mask.shape)}, "
-                f"world={tuple(world_map.shape[:2])}"
-            ),
-            "n_pixels": int(mask.sum()),
-            "n_valid": 0,
-            "mask_resized_to_world_shape": False,
-        }
-
-    ys, xs = np.where(mask)
-    if ys.size == 0:
-        return {"world_xyz": None, "world_error": "empty mask"}
-
-    pts = world_map[ys, xs].astype(np.float64)
-    valid = np.isfinite(pts).all(axis=1) & (np.abs(pts).sum(axis=1) > 1e-6)
-    pts = pts[valid]
-    result = {
-        "centroid_pixel": [
-            int(round(float(np.median(xs)))),
-            int(round(float(np.median(ys)))),
-        ],
-        "n_pixels": int(mask.sum()),
-        "n_valid": int(pts.shape[0]),
-        "mask_resized_to_world_shape": False,
-    }
-    if pts.shape[0] < min_valid:
-        result.update(
-            {
-                "world_xyz": None,
-                "world_error": f"too few valid depth pixels ({int(pts.shape[0])})",
-            }
-        )
-        return result
-
-    result["world_xyz"] = [
-        round(float(np.median(pts[:, 0])), 4),
-        round(float(np.median(pts[:, 1])), 4),
-        round(float(np.median(pts[:, 2])), 4),
+    mask: np.ndarray,
+    world_map: np.ndarray,
+    min_valid: int = 10,
+    *,
+    measure: Literal[
+        "top_grasp", "container_opening", "adaptive_grasp", "support_surface"
     ]
-    return result
+    | None = None,
+    approach_xyz: Sequence[float] | None = None,
+    approach_quat: Sequence[float] | None = None,
+) -> dict[str, Any]:
+    """Project a segmentation mask to world coordinates via shared RGB-D geometry."""
+    return measure_mask_world(
+        mask,
+        world_map,
+        min_valid,
+        measure=measure,
+        approach_xyz=approach_xyz,
+        approach_quat=approach_quat,
+        gripper=DEFAULT_GRIPPER,
+    )
 
 
 def _make_segment_overlay(
@@ -1483,7 +1656,7 @@ def view_camera_meta(
     )
 
 
-@tool(readonly=True, exclude=("state",))
+@tool(readonly=True, exclude=("state", "arrays"))
 def back_project(
     row: int | None = None,
     col: int | None = None,
@@ -1496,6 +1669,7 @@ def back_project(
     z_max: float | None = None,
     *,
     state: EnvState,
+    arrays: dict[str, np.ndarray] | None = None,
 ) -> ToolResult:
     """Back-project a pixel (row, col) to a world XYZ point using the selected camera's precomputed world map. Row 0 = top of image, col 0 = left. Returns world_xyz in meters.
 
@@ -1553,7 +1727,12 @@ def back_project(
         )
 
     try:
-        world_map = state.load(str(source_artifact), step=nn)
+        if arrays is None:
+            world_map = state.load(source_artifact, step=nn)
+        else:
+            if source_artifact not in arrays:
+                arrays[source_artifact] = state.load(source_artifact, step=nn)
+            world_map = arrays[source_artifact]
     except Exception as e:
         return ToolResult(
             data={
@@ -1616,6 +1795,11 @@ def back_project(
                 }
             )
         xs, ys, zs = pts[:, 0], pts[:, 1], pts[:, 2]
+        summary = {}
+        if arrays is not None:
+            summary["world_bounds_xyz"] = (
+                np.percentile(pts[:, :3], [10, 90], axis=0).round(4).tolist()
+            )
         center = [
             round(float((xs.min() + xs.max()) / 2.0), 4),
             round(float((ys.min() + ys.max()) / 2.0), 4),
@@ -1636,6 +1820,7 @@ def back_project(
                     round(float(np.median(zs)), 4),
                 ],
                 "n_valid": int(pts.shape[0]),
+                **summary,
                 "step": nn,
                 "image_size": [height, width],
                 "source_artifact": source_artifact,
@@ -1657,7 +1842,12 @@ def back_project(
             depth_artifact = f"{camera}_depth.npz"
             if depth_artifact not in record.artifacts:
                 raise FileNotFoundError(depth_artifact)
-            depth = state.load(depth_artifact, step=nn)
+            if arrays is None:
+                depth = state.load(depth_artifact, step=nn)
+            else:
+                if depth_artifact not in arrays:
+                    arrays[depth_artifact] = state.load(depth_artifact, step=nn)
+                depth = arrays[depth_artifact]
             if depth.ndim == 3:
                 depth = depth[..., 0]
         except Exception as e:

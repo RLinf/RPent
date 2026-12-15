@@ -102,7 +102,10 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
                 "label": "Molmo",
                 "scope": "shared",
                 **(
-                    {} if getattr(args, "geometry", False) else {"planners": ("flash",)}
+                    {}
+                    if getattr(args, "geometry", False)
+                    or getattr(args, "molmo_endpoint", None) is not None
+                    else {"planners": ("flash",)}
                 ),
             },
         ),
@@ -203,11 +206,15 @@ def get_toolkit(
 
     primitive_kwargs = dict(runtime_kwargs)
     geometry_grounder = primitive_kwargs.pop("geometry_grounder", None)
+    skill_grounder = primitive_kwargs.pop("skill_grounder", None)
+    skill_factories = primitive_kwargs.pop("skill_factories", None)
 
     return LiberoToolkit(
         runtime_kwargs=primitive_kwargs,
         generic_tools=config.prompt_vars.get("generic_tools", False),
         geometry_grounder=geometry_grounder,
+        skill_grounder=skill_grounder,
+        skill_factories=skill_factories,
         dashboard_events=dashboard_events,
         memory=memory,
         enable_direct_action=config.enable_direct_action,
@@ -301,6 +308,7 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         default=None,
         help="[protocol://]host:port of an existing Molmo server "
         "(protocol=http|socket, defaults to http). "
+        "Use description-based transfer and pull skills. "
         "Required by --planner flash or --geometry.",
     )
     parser.add_argument(
@@ -340,8 +348,8 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     planner = getattr(args, "planner", None)
     args.libero_type = resolve_libero_type(args.suite, args.libero_type)
     no_am = getattr(args, "no_am", False)
-    if no_am and args.libero_type != "standard":
-        raise ValueError("--no-am supports standard LIBERO")
+    if no_am and args.libero_type not in ("standard", "pro"):
+        raise ValueError("--no-am supports standard LIBERO and LIBERO-PRO")
     am = select_optional_am(args, "libero")
     wam = am if am is not None and am.is_wam else None
     policy_kind = None if no_am else "wam" if wam else "vla"
@@ -369,8 +377,6 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     elif getattr(args, "geometry", False):
         if args.molmo_endpoint is None:
             raise ValueError("--geometry requires --molmo-endpoint")
-    elif args.molmo_endpoint is not None:
-        raise ValueError("--molmo-endpoint requires --planner flash or --geometry")
 
     recipe_tag = f"{args.suite.replace('libero_', '')}_t{args.task}_s{args.seed}"
     explore = bool(getattr(args, "explore", False))
@@ -621,6 +627,7 @@ def _molmo_clients(args: argparse.Namespace, rpc: RpcClient) -> dict[str, Any]:
         clients["geometry_grounder"] = LocalPointAgent(
             MolmoClient(rpc, point_mode="native")
         )
+    clients["skill_grounder"] = MolmoClient(rpc, point_mode="native", timeout_s=10.0)
     return clients
 
 
