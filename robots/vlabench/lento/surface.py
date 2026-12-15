@@ -888,13 +888,13 @@ class VLABenchToolkit(Toolkit):
             else None
         )
         sym_flipped = False
+        grip_val = kw.get("gripper", "hold")
+        allow_sym = grip_val != "hold" and float(grip_val) < 0.0
         if action == "move_delta":
             goal_xyz = s_xyz + np.asarray(kw["dxyz"], float)
             rv = kw.get("rotation_vector_world")
             if rv is not None:
-                rv_folded, rv_flipped = fold_parallel_jaw_rotvec_z(s_rot, rv)
-                raw_goal_rot = Rotation.from_rotvec(rv_folded) * s_rot
-                sym_flipped = rv_flipped
+                raw_goal_rot = Rotation.from_rotvec(np.asarray(rv, float)) * s_rot
             else:
                 raw_goal_rot = s_rot
         else:
@@ -905,8 +905,9 @@ class VLABenchToolkit(Toolkit):
             raw_goal_rot,
             wrist_joint_rad=wrist_j7,
             wrist_limits_rad=FRANKA_WRIST_LIMITS_RAD,
+            allow_flip=allow_sym,
         )
-        sym_flipped = sym_flipped or canon_flipped
+        sym_flipped = canon_flipped
         goal_rot = canon_rot.as_matrix()
         pargs = {
             "xyz": goal_xyz.tolist(),

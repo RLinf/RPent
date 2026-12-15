@@ -24,8 +24,7 @@ from scipy.spatial.transform import Rotation
 
 from components.tools.lento import PreparedMotion
 from components.tools.lento.gripper_symmetry import (
-    canonicalize_parallel_jaw_goal,
-    fold_parallel_jaw_rotvec_z,
+    flip_goal_local_z_pi,
     min_parallel_jaw_orientation_error_rad,
 )
 from robots.robotwin.primitives import RoboTwinPrimitives
@@ -91,15 +90,15 @@ class NativeMotion:
         start_pose = np.array(measured["world_from_native_tcp"])
         goal = start_pose.copy()
         start_rot = Rotation.from_matrix(start_pose[:3, :3])
-        sym_flipped = False
         if act.primitive == "move_delta":
             goal[:3, 3] += act.dxyz
             if act.rotation_vector_world is not None:
-                rv, rv_flipped = fold_parallel_jaw_rotvec_z(
-                    start_rot, act.rotation_vector_world
+                raw_goal_rot = (
+                    Rotation.from_rotvec(
+                        np.asarray(act.rotation_vector_world, dtype=float)
+                    )
+                    * start_rot
                 )
-                raw_goal_rot = Rotation.from_rotvec(rv) * start_rot
-                sym_flipped = rv_flipped
             else:
                 raw_goal_rot = start_rot
         else:
@@ -110,15 +109,39 @@ class NativeMotion:
                 if act.quaternion_xyzw is not None
                 else start_rot
             )
-        canon_rot, canon_flipped = canonicalize_parallel_jaw_goal(
-            start_rot, raw_goal_rot
+        goal[:3, :3] = raw_goal_rot.as_matrix()
+        sym_flipped = False
+
+        def _plan_for(rot_mat: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
+            cand = goal.copy()
+            cand[:3, :3] = rot_mat
+            ee = cand @ self.tcp_from_ee[arm]
+            q_xyzw = Rotation.from_matrix(ee[:3, :3]).as_quat()
+            tgt = np.r_[ee[:3, 3], q_xyzw[[3, 0, 1, 2]]]
+            return cand, self.env.plan_arm_path(arm, tgt)
+
+        goal, planned = _plan_for(raw_goal_rot.as_matrix())
+        allow_sym = (
+            isinstance(act.gripper, (int, float)) and float(act.gripper) < 0.0
         )
-        sym_flipped = sym_flipped or canon_flipped
-        goal[:3, :3] = canon_rot.as_matrix()
+        if (
+            (planned["status"] != "Success" or planned.get("position") is None)
+            and allow_sym
+        ):
+            alt_rot = flip_goal_local_z_pi(raw_goal_rot)
+            alt_goal, alt_planned = _plan_for(alt_rot.as_matrix())
+            if (
+                alt_planned["status"] == "Success"
+                and alt_planned.get("position") is not None
+            ):
+                goal, planned = alt_goal, alt_planned
+                raw_goal_rot = alt_rot
+                sym_flipped = True
+
         args: dict[str, Any] = {
             "arm": arm,
             "xyz": goal[:3, 3].tolist(),
-            "quaternion_xyzw": canon_rot.as_quat().tolist(),
+            "quaternion_xyzw": raw_goal_rot.as_quat().tolist(),
             "gripper": act.gripper,
             "max_steps": act.max_steps or 150,
             "tol": act.tol,
@@ -126,10 +149,6 @@ class NativeMotion:
         }
         if sym_flipped:
             args["orientation_symmetry_flip_z_pi"] = True
-        ee = goal @ self.tcp_from_ee[arm]
-        quat = Rotation.from_matrix(ee[:3, :3]).as_quat()
-        target = np.r_[ee[:3, 3], quat[[3, 0, 1, 2]]]
-        planned = self.env.plan_arm_path(arm, target)
         if planned["status"] != "Success" or planned.get("position") is None:
             return PreparedMotion(
                 goal,

@@ -23,6 +23,7 @@ from typing import Any
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from components.sim.motion_stall import PlanarStallDetector, PoseStallDetector
 from components.tools.lento.gripper_symmetry import (
     FRANKA_WRIST_JOINT_INDEX,
     FRANKA_WRIST_LIMITS_RAD,
@@ -197,8 +198,6 @@ def _goal(
         raw_goal_rot,
         wrist_joint_rad=_wrist_joint_rad(model),
         wrist_limits_rad=FRANKA_WRIST_LIMITS_RAD,
-        flip_threshold_rad=math.pi + 1.0,
-        tie_margin_rad=math.pi + 1.0,
         allow_flip=allow_sym,
     )
     goal[:3, :3] = canon_rot.as_matrix()
@@ -241,11 +240,11 @@ class Motion:
         width = float(env.gripper_qpos[0])
         sym_flipped = False
         arm_stalled = False
-        pose_hist: list[np.ndarray] = []
+        stall_det = PoseStallDetector()
         if not grip:
             pose, model = _arm_pose(env)
             goal, sym_flipped = _goal(act, xyz, pose, model)
-            pose_hist.append(pose.copy())
+            stall_det.record(pose[:3, 3], pose[:3, :3])
         while progress["executed_actions"] < limit and not env.motion_stopped:
             action = np.zeros(12)
             action[11] = -1
@@ -258,19 +257,16 @@ class Motion:
                 distance, angle = _arm_error(goal, pose)
                 if distance <= act.tol and angle <= (act.ori_tol or 0.05):
                     break
-                if len(pose_hist) >= 31:
-                    prev_p = pose_hist[-26]
-                    d_pos, d_ang = _arm_error(pose, prev_p)
-                    if d_pos < 0.002 and d_ang < 0.01:
-                        arm_stalled = True
-                        break
+                if stall_det.is_stalled():
+                    arm_stalled = True
+                    break
                 action[:6] = arm_command(
                     pose, goal, model, step_clip=act.step_clip or 0.02
                 )
             self._step(action, progress)
             if not grip:
                 pose, model = _arm_pose(env)
-                pose_hist.append(pose.copy())
+                stall_det.record(pose[:3, 3], pose[:3, :3])
         steps = progress["executed_actions"]
         if grip:
             return {
@@ -520,26 +516,16 @@ class MobileArmControl:
             self.arm_act is not None and self.arm_act.primitive == "set_gripper"
         )
         base_stalled = False
-        base_hist: list[np.ndarray] = []
+        base_stall = PlanarStallDetector()
         for index in range(self.limit):
             if self.env.motion_stopped:
                 break
             error, measured = self.measure()
             if self.base_only:
-                base_hist.append(
-                    np.array(
-                        [self.final[0], self.final[1], self.travelled_yaw], dtype=float
-                    )
-                )
-                if len(base_hist) >= 31 and not measured["base"]["reached"]:
-                    prev_b = base_hist[-26]
-                    cur_b = base_hist[-1]
-                    if (
-                        float(np.linalg.norm(cur_b[:2] - prev_b[:2])) < 0.004
-                        and abs(float(cur_b[2] - prev_b[2])) < 0.015
-                    ):
-                        base_stalled = True
-                        break
+                base_stall.record(self.final[0], self.final[1], self.travelled_yaw)
+                if not measured["base"]["reached"] and base_stall.is_stalled():
+                    base_stalled = True
+                    break
             hold_ok = (
                 self.base_only or self.arm_act is not None or self.arm_hold["reached"]
             )

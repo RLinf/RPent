@@ -77,17 +77,13 @@ def motion_goal(
     """Resolve a public target against the measured start pose."""
     goal = pose.copy()
     start_rot = Rotation.from_matrix(pose[:3, :3])
-    sym_flipped = False
     if act.primitive == "move_delta":
         goal[:3, 3] += act.dxyz
         if act.rotation_vector_world is not None:
-            rv, rv_flipped = fold_parallel_jaw_rotvec_z(
-                start_rot,
-                act.rotation_vector_world,
-                allow_fold=allow_symmetry_flip,
+            raw_goal_rot = (
+                Rotation.from_rotvec(np.asarray(act.rotation_vector_world, dtype=float))
+                * start_rot
             )
-            raw_goal_rot = Rotation.from_rotvec(rv) * start_rot
-            sym_flipped = rv_flipped
         else:
             raw_goal_rot = start_rot
     else:
@@ -98,12 +94,11 @@ def motion_goal(
             if act.quaternion_xyzw is not None
             else start_rot
         )
-    canon_rot, canon_flipped = canonicalize_parallel_jaw_goal(
+    canon_rot, sym_flipped = canonicalize_parallel_jaw_goal(
         start_rot,
         raw_goal_rot,
         allow_flip=allow_symmetry_flip,
     )
-    sym_flipped = sym_flipped or canon_flipped
     goal[:3, :3] = canon_rot.as_matrix()
     args: dict[str, Any] = {
         "arm": arm,

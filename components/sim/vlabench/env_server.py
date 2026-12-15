@@ -1021,15 +1021,24 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             if arm_qpos is not None and len(arm_qpos) > FRANKA_WRIST_JOINT_INDEX
             else None
         )
+        init_g = np.asarray(initial["gripper_qpos"], float)
+        f_tgt, explicit = self._finger_target(gripper, init_g)
+        init_contacts = (initial.get("contacts") or {}).get("contacts") or {}
+        has_bilateral = bool(init_contacts.get("left")) and bool(
+            init_contacts.get("right")
+        )
+        init_mean_g = float(np.mean(init_g))
+        is_holding = bool(
+            f_tgt[0] < 0.015 and (init_mean_g > 0.0025 or has_bilateral)
+        )
         t_rot, sym_flipped = canonicalize_parallel_jaw_goal(
             start_rot,
             t_rot,
             wrist_joint_rad=wrist_j7,
             wrist_limits_rad=FRANKA_WRIST_LIMITS_RAD,
+            allow_flip=(not is_holding),
         )
         tried_ik_flip = sym_flipped
-        init_g = np.asarray(initial["gripper_qpos"], float)
-        f_tgt, explicit = self._finger_target(gripper, init_g)
         changed = explicit and np.max(np.abs(f_tgt - init_g)) > 1e-6
         close_n = min(max_steps, 15) if changed else 0
         used = sub_n = dls_n = stalled = no_motion = 0
@@ -1046,14 +1055,6 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             and d is not None
             and hasattr(m, "ptr")
             and hasattr(d, "ptr")
-        )
-        init_contacts = (initial.get("contacts") or {}).get("contacts") or {}
-        has_bilateral = bool(init_contacts.get("left")) and bool(
-            init_contacts.get("right")
-        )
-        init_mean_g = float(np.mean(init_g))
-        is_holding = bool(
-            f_tgt[0] < 0.015 and (init_mean_g > 0.0025 or has_bilateral)
         )
         is_wide_hold = bool(is_holding and init_mean_g >= 0.025)
         i_err = np.zeros(3, dtype=float)

@@ -89,8 +89,15 @@ def canonicalize_parallel_jaw_goal(
     tie_margin_rad: float = DEFAULT_TIE_MARGIN_RAD,
     wrist_safe_margin_rad: float = DEFAULT_WRIST_SAFE_MARGIN_RAD,
     allow_flip: bool = True,
+    wrist_limit_only: bool = True,
 ) -> tuple[Rotation, bool]:
-    """Choose the shorter or wrist-safe orientation between ``goal`` and ``goal * R_z(pi)``."""
+    """Choose the wrist-safe (or shorter, if ``wrist_limit_only=False``) orientation.
+
+    By default (``wrist_limit_only=True``), exact target orientation is preserved
+    unless the wrist joint would approach or exceed ``wrist_limits_rad`` and the
+    180-degree local-Z symmetric equivalent ``goal * R_z(pi)`` provides strictly
+    larger wrist clearance.
+    """
     if not allow_flip:
         return goal_rotation, False
 
@@ -100,14 +107,18 @@ def canonicalize_parallel_jaw_goal(
     ang_orig = float(rel_orig.magnitude())
     ang_flip = float(rel_flip.magnitude())
 
-    if ang_orig > flip_threshold_rad and ang_flip + 1e-6 < ang_orig:
+    if (
+        not wrist_limit_only
+        and ang_orig > flip_threshold_rad
+        and ang_flip + 1e-6 < ang_orig
+    ):
         return goal_flip, True
 
     if (
         wrist_joint_rad is not None
         and wrist_limits_rad is not None
         and math.isfinite(float(wrist_joint_rad))
-        and abs(ang_orig - ang_flip) <= tie_margin_rad
+        and (wrist_limit_only or abs(ang_orig - ang_flip) <= tie_margin_rad)
         and ang_orig > 1e-6
     ):
         rv_orig = rel_orig.as_rotvec()

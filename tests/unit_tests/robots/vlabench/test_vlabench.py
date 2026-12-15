@@ -680,14 +680,27 @@ def test_vlabench_closing_ramp_and_physics_recovery() -> None:
 
 
 def test_vlabench_symmetry_hd_planner_sizes_and_prompt(tmp_path: Path) -> None:
-    tk, fac, _raw = _tk(tmp_path, mode="none")
+    tk, fac, raw = _tk(tmp_path, mode="none")
     try:
-        # 180-degree local-Z flip should be canonicalized and pass _pose_tol.
+        # Preserves exact orientation when holding or wrist is centered.
+        res_hold = tk.execute_tool(
+            "move_pose",
+            {
+                "xyz": [0.11, 0.0, 0.4],
+                "quaternion_xyzw": [0.0, 0.0, 1.0, 0.0],
+                "max_steps": 4,
+            },
+        ).data["result"]
+        assert res_hold["native_arguments"].get("orientation_symmetry_flip_z_pi") is None
+
+        # Near wrist joint limit while open (-1.0) -> flips by local-Z pi.
+        raw.q[6] = 2.6
         res = tk.execute_tool(
             "move_pose",
             {
                 "xyz": [0.11, 0.0, 0.4],
                 "quaternion_xyzw": [0.0, 0.0, 1.0, 0.0],
+                "gripper": -1.0,
                 "max_steps": 4,
             },
         ).data["result"]
