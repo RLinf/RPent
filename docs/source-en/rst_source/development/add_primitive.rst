@@ -153,3 +153,52 @@ Design Principles for a New Primitive
 - **Guardrails belong in env_server**, not in the toolkit. The LLM
   can and will call any tool with any arguments; workspace bounds
   and safety clamps must be enforced on the server side.
+
+.. _rgbd-robot-integration:
+
+Register the RGB-D Perception Toolkit
+-------------------------------------
+
+To expose the shared RGB-D tools (:doc:`../toolkits/rgbd`) on a simulator or
+real robot, implement ``get_observation(camera=..., step=...)`` on the
+platform's observation adapter so it returns a
+``components.tools.rgbd.observation.GeometryObservation`` containing the RGB
+image and its 3D data for that camera and step. The adapter can supply an
+aligned world XYZ map in metres, or an aligned optical-axis depth map in metres
+together with the camera intrinsics and the camera-to-world transform.
+
+To filter ``back_project`` samples by height, supply the world up direction
+(``up_direction``). When ``geometry`` measures the object described in ``query``,
+supply both ``up_direction`` and ``camera_to_world``. For multi-camera setups,
+implement ``additional_observations(primary)`` to return other views from the
+same step in the same world frame.
+
+Before registering tools on the platform's ``toolkit``, prepare the observation
+adapter ``observations``, the session's ``EnvState`` instance ``state``, and an
+initialized segmentation client ``segmenter``. Set ``grounder`` to ``None`` if
+you only need ``back_project`` and ``segment``:
+
+.. code-block:: python
+
+   from functools import partial
+
+   from components.tools.rgbd.back_project import back_project
+   from components.tools.rgbd.segment import SegmentTool
+
+   sample = back_project.with_handler(partial(back_project, observations=observations))
+   toolkit.add_tool(sample)
+   masks = SegmentTool(observations=observations, state=state, segmenter=segmenter)
+   toolkit.add_tool(masks.segment)
+
+   if grounder is not None:
+       from components.tools.rgbd.geometry.geometry_tool import GeometryTool
+
+       geometry = GeometryTool(
+           observations=observations, state=state, segmenter=segmenter,
+           grounder=grounder, check_cancelled=toolkit.raise_if_cancelled,
+       )
+       toolkit.add_tool(geometry.geometry)
+
+``geometry`` caches measurement results for the current observation step. If you
+reuse the same geometry tool instance across episodes and step numbers restart,
+call ``geometry.reset_cache()`` at the start of each new episode.
