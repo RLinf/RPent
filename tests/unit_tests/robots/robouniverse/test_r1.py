@@ -23,7 +23,7 @@ import pytest
 from fastapi import HTTPException
 
 from components.sim.robouniverse.runtime import RoboUniverseSession
-from robots.robouniverse.r1 import open_episode
+from robots.robouniverse.r1 import RoboUniversePrimitives, open_episode
 from rpent.r1.server import EpisodeService, ExecuteRequest, OpenRequest
 from rpent.r1.wire import unpack_execute_response
 
@@ -143,6 +143,18 @@ def _assert_ended(host):
 
 def _action(joints, value=0.0):
     return {"action": "set_joint_positions", "positions": [value] * joints}
+
+
+def test_direct_primitive_preserves_image_and_control_options():
+    args = {"env": RGBDRoboUniverse(), "check_cancelled": lambda: None}
+    arm = RoboUniversePrimitives(**args, image_size=16)
+    arm.record_observation()
+    view = arm.view_env(camera="external")
+    assert view.data["images"][0]["size"] == [12, 16]
+    with pytest.raises(ValueError, match="image"):
+        RoboUniversePrimitives(**args, image_size=0)
+    with pytest.raises(ValueError, match="joint_target_ticks"):
+        RoboUniversePrimitives(**args, joint_target_ticks=True)
 
 
 def test_joint_control_uses_world_metres_without_an_arm_frame():

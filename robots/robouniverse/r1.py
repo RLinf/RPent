@@ -46,6 +46,12 @@ _MIN_JOINT_COUNTS = {"franka": 8, "agilex": 16}
 _VERDICTS = {"success", "failure", "inconclusive"}
 
 
+def _joint_target_ticks(value: int) -> int:
+    if type(value) is not int or value not in (1, 4):
+        raise ValueError("joint_target_ticks must be 1 or 4")
+    return value
+
+
 def _valid_calibration(entry: dict[str, Any]) -> bool:
     intrinsics = np.asarray(entry.get("intrinsic_K"), dtype=np.float64)
     pose = np.asarray(entry.get("camera_to_world"), dtype=np.float64)
@@ -153,6 +159,7 @@ class RoboUniversePrimitives(RecordedPerception):
         *,
         env: RoboUniverseSession,
         max_episode_steps: int = 10000,
+        image_size: int | None = None,
         joint_target_ticks: int = 1,
         require_rgbd_cartesian: bool = False,
         **kwargs: Any,
@@ -161,10 +168,11 @@ class RoboUniversePrimitives(RecordedPerception):
         limit = min(
             max_episode_steps, int(meta.get("max_episode_steps", max_episode_steps))
         )
-        if limit < 1:
-            raise ValueError("RoboUniverse needs a positive step limit")
+        if limit < 1 or (image_size is not None and image_size < 1):
+            raise ValueError("RoboUniverse needs positive image and step limits")
         super().__init__(env=env, max_episode_steps=limit, **kwargs)
-        self.joint_target_ticks = joint_target_ticks
+        self.display_size = image_size
+        self.joint_target_ticks = _joint_target_ticks(joint_target_ticks)
         self.require_rgbd_cartesian = require_rgbd_cartesian
         raw_dt = meta.get("control_dt_s", 1.0 / 30.0)
         try:
@@ -791,9 +799,7 @@ def open_episode(
     for field in ("reuse_runtime", "require_rgbd_cartesian"):
         if field in task and type(task[field]) is not bool:
             raise ValueError(f"{field} must be a boolean")
-    ticks = task.get("joint_target_ticks", 1)
-    if type(ticks) is not int or ticks not in (1, 4):
-        raise ValueError("joint_target_ticks must be 1 or 4")
+    ticks = _joint_target_ticks(task.get("joint_target_ticks", 1))
     if task.get("require_rgbd_cartesian") and task.get("control_space") == "joints":
         raise ValueError("Strict Cartesian tasks cannot use joint-only control")
     if not task.get("reuse_runtime") or options.get("record_artifacts"):
