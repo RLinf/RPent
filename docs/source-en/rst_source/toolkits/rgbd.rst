@@ -29,11 +29,11 @@ Choose a Tool
      - What it does
      - Result
    * - ``back_project``
-     - Reads the 3D position of visible surfaces at selected pixels or inside a rectangular box. It can keep only points within a height range in the world frame.
-     - For selected points, the 3D coordinates in input order, with ``null`` for points with invalid depth or points excluded by the filter. For a box, the coordinates of one measured surface point and the 3D bounds of the visible surfaces inside the box.
+     - Reads the 3D coordinates of up to 16 pixels or summarizes the visible surfaces in a box.
+     - ``samples_xyz`` lists coordinates in input order, with ``null`` for invalid depth. A box returns the valid pixel count and, with enough depth samples, two estimates of the surface position.
    * - ``segment``
      - Produces a candidate mask from a text description or a pixel on the target.
-     - When the tool returns a candidate mask, it lists the filenames for the mask and overlay and attaches the overlay for review. If enough pixels in the mask have valid depth, ``world_xyz`` gives the medians of their X, Y and Z coordinates.
+     - When the tool returns a candidate mask, it lists the filenames for the mask and overlay and attaches the overlay for review. If at least 10 pixels in the mask have valid depth, ``world_xyz`` gives the medians of their X, Y and Z coordinates.
    * - ``geometry``
      - Describe the target in ``query``. You can request the 3D coordinates of a point on its visible surface or the bounds of its visible region. To measure the position or size of a specific part, list the measurements in ``required_geometry``.
      - The tool selects image points internally and checks whether they lie on the target object. If needed, it also examines images recorded by other cameras at the same step. It returns a numerical value for a fitted quantity only if the fit passes its quality checks.
@@ -41,16 +41,16 @@ Choose a Tool
 Use the Tools in a Simulator
 ----------------------------
 
-All three tools take a recorded ``step``. Use ``step=-1`` for the latest
-record. When selecting a pixel on an image, set ``image_shape`` to that image's
-height and width and give the pixel as [row, column].
+Specify the ``camera`` and recorded ``step`` for each tool. Use ``step=-1``
+for the latest record. Check the image height and width in ``view_specs``
+from ``view_env_state``. Give pixels in row, column order.
 
 LIBERO
 ~~~~~~
 
 Add ``--rgbd-tools`` to the :doc:`LIBERO run command <../simulators/libero>`
-to switch to the generic ``back_project`` and ``segment`` tools. These tools
-use the RGB image, world XYZ map and calibration for the requested camera
+to replace LIBERO's ``back_project`` and ``segment`` with the shared RGB-D
+versions. Both read the RGB image, world XYZ map and calibration for the camera
 (``agentview`` or ``wrist``) and step.
 
 The JSON examples below show the arguments the planner passes to each tool.
@@ -63,17 +63,18 @@ To read the 3D surface position at a pixel, call ``back_project``:
    {"camera": "agentview", "step": 0,
     "selection": {"image_shape": [1024, 1024], "points_rc": [[200, 240]]}}
 
-``samples_xyz`` in the result lists the 3D coordinates in input order. To read
-a region, replace ``points_rc`` with a rectangular box ``box_rc`` as
-[top, left, bottom, right]. The bottom and right edges are exclusive. To keep
-only points within a height range, put ``height_m`` inside ``selection``.
-This box selects surfaces between 0.75 and 0.85 metres high.
+Set ``selection.image_shape`` to the exact height and width of the recorded
+image. Choose either ``points_rc`` or a tight ``box_rc`` in top, left, bottom,
+right order. The bottom and right edges are excluded. The box counts all valid
+pixels (``n_valid``), including background. With fewer than eight, the tool
+requests a new observation. Otherwise, ``median_xyz`` gives the median on each
+axis. ``center_xyz`` uses the midpoints of the X and Y ranges and the median Z.
+Check the image before acting because either estimate can fall outside the target.
 
 .. code-block:: json
 
    {"camera": "agentview", "step": 0,
-    "selection": {"image_shape": [1024, 1024], "box_rc": [180, 220, 240, 280],
-                  "height_m": [0.75, 0.85]}}
+    "selection": {"image_shape": [1024, 1024], "box_rc": [180, 220, 240, 280]}}
 
 To segment an object, call ``segment`` with exactly one of ``prompt`` or
 ``point``. To describe the target in text:
@@ -82,7 +83,9 @@ To segment an object, call ``segment`` with exactly one of ``prompt`` or
 
    {"camera": "agentview", "step": 0, "prompt": "white cup"}
 
-Or give one pixel on the target, together with ``image_shape``:
+Or give one pixel on the target. Set ``image_shape`` to the height and width
+of the image you clicked. ``segment`` can map a point from a resized preview
+back to the original image if the preview preserves the full frame and aspect ratio.
 
 .. code-block:: json
 
@@ -116,9 +119,13 @@ RoboTwin
 ~~~~~~~~
 
 Add ``--rgbd-tools`` to a :doc:`RoboTwin run <../simulators/robotwin>` to
-enable ``back_project`` and ``segment``. Both tools read the recorded
-``head``, ``left_wrist`` or ``right_wrist`` camera at the requested step.
-For example, to segment the object under a pixel in a 240×320 head image:
+replace ``sample_world_xyz`` and ``query_world_map`` with ``back_project``
+and ``segment``. By default, ``sample_world_xyz`` takes the median over a
+3×3 neighborhood for up to 256 pixels. ``back_project`` reads up to 16 exact
+pixels per call. For a box, it returns a summary without the individual samples
+available from ``query_world_map``. Both shared tools use recorded
+``head``, ``left_wrist`` or ``right_wrist`` images. For example, this call
+segments the object under a pixel in a 240×320 head image.
 
 .. code-block:: json
 
@@ -127,12 +134,16 @@ For example, to segment the object under a pixel in a 240×320 head image:
 For a local SAM3 worker, install SAM3 in the same Python 3.11 environment
 as RoboTwin. Use ``rpent-install.sh`` to install ``robot-robotwin`` and
 ``model-sam3`` together, then activate the environment. Follow the RoboTwin
-guide to configure the assets, LingBot checkpoint and planner. Before running
-the task, export ``SAM3_CHECKPOINT_PATH`` with the path to your local ``sam3.pt``.
+guide to configure the assets, LingBot checkpoint and planner. Download ``sam3.pt``
+from `facebook/sam3 <https://huggingface.co/facebook/sam3>`_ and set
+``SAM3_CHECKPOINT_PATH`` to its local path. Use ``--sam3-cuda-device`` to
+choose the local GPU.
 
 If a SAM3 service is already running, run the task in the standard RoboTwin
 environment and pass the service's actual address and port with
-``--sam3-endpoint``. See :doc:`../guides/advanced_deployment` for service setup.
+``--sam3-endpoint``. Both SAM3 options require ``--rgbd-tools`` on RoboTwin.
+Use either ``--sam3-endpoint`` or ``--sam3-cuda-device``, never both.
+See :doc:`../guides/advanced_deployment` for service setup.
 
 .. _generic-toolkit-registration:
 
@@ -154,9 +165,9 @@ the tools on the robot's toolkit.
    aligned optical-axis depth map in metres together with the camera intrinsics
    and the camera-to-world transform.
 
-   To filter ``back_project`` samples by height, supply the world up direction
-   (``up_direction``). When ``geometry`` measures the object described in ``query``,
-   the observation adapter must supply both ``up_direction`` and the camera pose
+   If a camera records multiple resolutions, return the frame that matches
+   ``selection.image_shape`` exactly for ``back_project``. For ``geometry``,
+   supply the world up direction (``up_direction``) and camera pose
    (``camera_to_world``).
    For platforms with multiple calibrated cameras, the adapter can implement
    ``additional_observations(primary)`` to return other views from the same step

@@ -18,11 +18,11 @@
      - 功能
      - 结果
    * - ``back_project``
-     - 读取指定像素或矩形框内可见表面的三维位置。可以只保留世界坐标系中某个高度范围内的点。
-     - 选点时按顺序返回每个点的三维坐标，深度无效或被筛掉的点为 ``null``。框选时返回一个实测表面点的坐标，以及框内可见表面的三维范围。
+     - 读取最多 16 个像素的三维坐标，或统计框内可见表面的位置。
+     - 选点时，``samples_xyz`` 按输入顺序列出坐标，深度无效的位置保留 ``null``。框选时返回有效像素数，样本充足时还会给出两种位置估计。
    * - ``segment``
      - 根据文字描述或目标上的一个像素点，生成候选掩膜。
-     - 返回候选掩膜时，结果分别列出掩膜和叠加图的文件名，并附上叠加图供核对。掩膜内有足够多的有效深度点时，还会给出这些点 X、Y、Z 坐标的中位数 ``world_xyz``。
+     - 返回候选掩膜时，结果分别列出掩膜和叠加图的文件名，并附上叠加图供核对。掩膜内至少有 10 个像素的深度有效时，还会给出这些点 X、Y、Z 坐标的中位数 ``world_xyz``。
    * - ``geometry``
      - 用 ``query`` 描述目标，可以查询其可见表面上一个点的三维坐标，或目标可见部分的范围。要测量特定部位的位置或尺寸，可在 ``required_geometry`` 中指定测量项。
      - 工具在内部选点并核验是否选中了目标物体。必要时，还会查看同一步已记录的其他相机画面。只有通过质量检查的拟合量才返回数值。
@@ -30,12 +30,12 @@
 在仿真器中使用
 --------------
 
-三个工具都接受观测步号 ``step``，``step=-1`` 表示最近一次记录。在图像上选点时，``image_shape`` 填图像的高和宽，像素按 ``[行, 列]`` 传入。
+用 ``camera`` 指定相机，用 ``step`` 指定观测步号，``step=-1`` 表示最近一次记录。从 ``view_env_state`` 返回的 ``view_specs`` 核对图像的高和宽。像素按行、列的顺序填写。
 
 LIBERO
 ~~~~~~
 
-在 :doc:`LIBERO 运行命令 <../simulators/libero>` 中加入 ``--rgbd-tools``，规划器即可使用通用版 ``back_project`` 和 ``segment``。工具按相机名（``agentview`` 或 ``wrist``）和步号读取 RGB 图像、世界坐标图和标定数据。
+在 :doc:`LIBERO 运行命令 <../simulators/libero>` 中加入 ``--rgbd-tools``，将 LIBERO 的 ``back_project`` 和 ``segment`` 替换为共用的 RGB-D 工具。工具按相机名（``agentview`` 或 ``wrist``）和步号读取 RGB 图像、世界坐标图和标定数据。
 
 下文的 JSON 是规划器传给工具的参数示例，使用 ``agentview`` 相机的 1024×1024 图像。
 
@@ -46,13 +46,12 @@ LIBERO
    {"camera": "agentview", "step": 0,
     "selection": {"image_shape": [1024, 1024], "points_rc": [[200, 240]]}}
 
-结果中的 ``samples_xyz`` 按输入顺序给出每个点的三维坐标。要读取一个区域，把 ``points_rc`` 换成矩形框 ``box_rc``，格式为 ``[上, 左, 下, 右]``，下边界和右边界不含在框内。按高度筛选时，把 ``height_m`` 放在 ``selection`` 内。下例保留框中高度在 0.75 至 0.85 米之间的表面点。
+``selection.image_shape`` 必须与已记录图像的高、宽完全一致。``points_rc`` 和 ``box_rc`` 二选一。框选时依次填写上、左、下、右四条边界，下边界和右边界不计入框内。``n_valid`` 统计框内所有深度有效的像素。背景也会计入，选框应尽量贴合目标。有效像素少于 8 个时，工具会提示重新观测。否则，``median_xyz`` 给出三个轴各自的中位数。``center_xyz`` 的 X、Y 分别取各自范围的中点，Z 取中位数。两种估计都可能落在目标外，执行动作前应核对画面。
 
 .. code-block:: json
 
    {"camera": "agentview", "step": 0,
-    "selection": {"image_shape": [1024, 1024], "box_rc": [180, 220, 240, 280],
-                  "height_m": [0.75, 0.85]}}
+    "selection": {"image_shape": [1024, 1024], "box_rc": [180, 220, 240, 280]}}
 
 用 ``segment`` 分割目标物体时，``prompt`` 和 ``point`` 二选一。用文字描述目标示例如下：
 
@@ -60,7 +59,7 @@ LIBERO
 
    {"camera": "agentview", "step": 0, "prompt": "white cup"}
 
-或指定目标上的一个像素点，此时须同时给出 ``image_shape``：
+也可以在目标上选一个像素，将选点所用图像的高和宽填入 ``image_shape``。如果预览图保留了完整画面和原始宽高比，``segment`` 会把预览图上的点映射回原图。
 
 .. code-block:: json
 
@@ -83,15 +82,15 @@ LIBERO
 RoboTwin
 ~~~~~~~~
 
-在 :doc:`RoboTwin 运行命令 <../simulators/robotwin>` 中加入 ``--rgbd-tools``，即可启用 ``back_project`` 和 ``segment``。两个工具都可以读取指定步号下 ``head``、``left_wrist`` 或 ``right_wrist`` 相机记录的画面。例如，要在 240×320 的头部相机图像上分割指定像素处的物体：
+在 :doc:`RoboTwin 运行命令 <../simulators/robotwin>` 中加入 ``--rgbd-tools``，用 ``back_project`` 和 ``segment`` 替换 ``sample_world_xyz`` 和 ``query_world_map``。``sample_world_xyz`` 一次最多查 256 个像素，默认取每个像素周围 3×3 区域的中位数。``back_project`` 一次最多查 16 个像素，直接读取各点的深度。框选时只返回统计结果，不提供 ``query_world_map`` 中的逐点数据。两个共用工具都能读取 ``head``、``left_wrist`` 和 ``right_wrist`` 相机的记录。下例在 240×320 的头部相机画面中分割指定像素处的物体。
 
 .. code-block:: json
 
    {"camera": "head", "step": 0, "point": [120, 160], "image_shape": [240, 320]}
 
-如需在本机启动 SAM3，将它和 RoboTwin 安装在同一个 Python 3.11 环境。用 ``rpent-install.sh`` 一起安装 ``robot-robotwin`` 和 ``model-sam3``，然后激活环境。按 RoboTwin 文档配置仿真资源、LingBot 权重和规划器。运行任务前，将 ``SAM3_CHECKPOINT_PATH`` 导出为环境变量，值为本机 ``sam3.pt`` 的实际路径。
+如需在本机启动 SAM3，将它和 RoboTwin 安装在同一个 Python 3.11 环境。用 ``rpent-install.sh`` 一起安装 ``robot-robotwin`` 和 ``model-sam3``，然后激活环境。按 RoboTwin 文档配置仿真资源、LingBot 权重和规划器。从 `facebook/sam3 <https://huggingface.co/facebook/sam3>`_ 下载 ``sam3.pt``，将环境变量 ``SAM3_CHECKPOINT_PATH`` 设为权重文件的本地路径。可用 ``--sam3-cuda-device`` 指定本地 GPU。
 
-已有 SAM3 服务时，在常规 RoboTwin 环境中运行任务，并用 ``--sam3-endpoint`` 指定服务的实际地址和端口。服务启动方法见 :doc:`../guides/advanced_deployment`。
+已有 SAM3 服务时，在常规 RoboTwin 环境中运行任务，并用 ``--sam3-endpoint`` 指定服务的实际地址和端口。在 RoboTwin 中，这两个 SAM3 参数都需要开启 ``--rgbd-tools``，且不能同时使用。服务启动方法见 :doc:`../guides/advanced_deployment`。
 
 .. _generic-toolkit-registration:
 
@@ -104,7 +103,7 @@ RoboTwin
 
    接入仿真器或真机时，由该平台的观测适配器实现 ``get_observation(camera=..., step=...)``，通过一个 ``components.tools.rgbd.observation.GeometryObservation`` 对象返回指定相机在该步的 RGB 图像和对应的三维数据。适配器可以直接提供与图像对齐的世界坐标图，给出每个像素对应的三维坐标（单位为米），也可以提供与图像对齐的光轴深度图（单位为米），并附上相机内参和相机到世界坐标系的变换。
 
-   用 ``back_project`` 按高度筛选采样点时，适配器还需提供世界坐标系的向上方向 ``up_direction``。用 ``geometry`` 测量 ``query`` 中描述的物体时，观测适配器需要同时提供 ``up_direction`` 和相机位姿 ``camera_to_world``。若有多台标定相机，可实现 ``additional_observations(primary)``，提供同一步、同一世界坐标系的其他视角。
+   如果同一相机记录了多种分辨率，请为 ``back_project`` 提供与 ``selection.image_shape`` 完全一致的画面和三维数据。用 ``geometry`` 测量 ``query`` 中描述的物体时，观测适配器需要同时提供 ``up_direction`` 和相机位姿 ``camera_to_world``。若有多台标定相机，可实现 ``additional_observations(primary)``，提供同一步、同一世界坐标系的其他视角。
 
    在平台的 ``toolkit`` 中注册工具前，先准备观测适配器 ``observations``、当前会话的状态对象 ``state``\ （``EnvState`` 实例）和已初始化的分割客户端 ``segmenter``。
 
