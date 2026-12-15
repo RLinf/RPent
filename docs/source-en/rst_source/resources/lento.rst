@@ -241,3 +241,23 @@ Quick Start
 - **RPent Code Branch**: `RLinf/RPent (dev/rpent-lento) <https://github.com/RLinf/RPent/tree/dev/rpent-lento>`__
 - **Real-World Robots**: `Single-Arm Franka <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-en/rst_source/real_world_robots/franka.rst>`__ | `Dual-Arm Franka <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-en/rst_source/real_world_robots/dual_franka.rst>`__ | `YAM <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-en/rst_source/real_world_robots/yam.rst>`__ | `ARX X5 <https://github.com/RLinf/RPent/blob/dev/rpent-lento/docs/source-en/rst_source/real_world_robots/arx5.rst>`__
 - **Serving & Cloud-Edge**: `RUAInfer <https://github.com/RLinf/RUAInfer>`__ | `RLark <https://github.com/RLinf/RLark>`__
+
+Citation
+--------
+
+.. code-block:: bibtex
+
+   @article{zhang2026lento,
+     title={Lento 1.0: Unlocking Real-time Generalist Robot-Use Agents via Minimal-Complete Interfaces},
+     author={Zhang, Yixian and Nie, Yi and Li, Zuojun and Zhang, Huanming and
+             Wei, Jing and Hu, Zhipeng and Li, Wenbo and Zhou, Jiakai and
+             Cheng, Ke and Fu, Xu and Chen, Zhijun and Zhu, Chunyang and
+             Xu, Xin and Rao, Jiaji and Luo, Xi and Ke, Lei and Tang, Wenhao and
+             Gu, Qiuyi and Chen, Xu and Ao, Rui and Li, Kangyu and
+             Huang, Minhang and Chen, Chao and Miao, Yuzhuo and Zhang, Jialin and
+             Wu, Baodong and Zhang, Quanlu and Li, Boxun and Ding, Wenbo and
+             Wang, Yu and Gao, Feng and Yu, Chao},
+     journal={arXiv preprint arXiv:2612.18627},
+     year={2026},
+     url={https://arxiv.org/abs/2612.18627}
+   }
