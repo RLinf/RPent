@@ -828,12 +828,12 @@ Register the callback as ``RobotSpec(..., finalize_run=_finalize_run)``. Keep
 benchmark manifests, robot-specific runtime fields, and aggregation logic in
 the robot package.
 
-Add PyRUA Support (Optional)
-----------------------------
+Add Code as Policy Support (Optional)
+-------------------------------------
 
 The robot's existing tools work with ``--policy-mode code``. Set
 ``PromptBundle.code_system`` to give the planner robot-specific instructions
-in PyRUA Mode.
+in Code as Policy mode.
 
 Separately, add support for ``--no-am`` if the robot can execute control
 commands and return observations without an action model.
@@ -865,7 +865,7 @@ commands and return observations without an action model.
        def vla_act(self, instruction: str) -> ToolResult:
            ...
 
-Follow :doc:`../guides/pyrua` to run with ``--policy-mode code --no-am``.
+Follow :doc:`../guides/code_as_policy` to run with ``--policy-mode code --no-am``.
 Verify that RPent skips model startup and that native controls and
 observations work. See ``robots/libero/robot_spec.py``,
 ``robots/libero/toolkit.py``, and ``robots/robodojo/robot_spec.py`` for examples.

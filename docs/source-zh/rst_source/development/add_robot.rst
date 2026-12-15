@@ -582,10 +582,10 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
 
 用 ``RobotSpec(..., finalize_run=_finalize_run)`` 注册回调。评测清单、机器人专用字段和汇总逻辑都放在机器人的包里。
 
-接入 PyRUA（可选）
--------------------
+接入 Code as Policy（可选）
+---------------------------
 
-在原有运行命令中加上 ``--policy-mode code`` 即可通过 PyRUA 调用机器人已有的工具。设置 ``PromptBundle.code_system`` 可为规划器提供机器人专用提示词。
+在原有运行命令中加上 ``--policy-mode code`` 即可通过 Code as Policy 模式调用机器人已有的工具。设置 ``PromptBundle.code_system`` 可为规划器提供机器人专用提示词。
 
 机器人无需动作模型也能执行控制指令并返回观测时，可单独添加 ``--no-am`` 支持。
 
@@ -610,7 +610,7 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
        def vla_act(self, instruction: str) -> ToolResult:
            ...
 
-参照 :doc:`../guides/pyrua`\ ，用 ``--policy-mode code --no-am`` 运行任务。确认 RPent 跳过动作模型启动，原生控制和观测仍可用。参考实现见 ``robots/libero/robot_spec.py``\ 、``robots/libero/toolkit.py`` 和 ``robots/robodojo/robot_spec.py``\ 。
+参照 :doc:`../guides/code_as_policy`\ ，用 ``--policy-mode code --no-am`` 运行任务。确认 RPent 跳过动作模型启动，原生控制和观测仍可用。参考实现见 ``robots/libero/robot_spec.py``\ 、``robots/libero/toolkit.py`` 和 ``robots/robodojo/robot_spec.py``\ 。
 
 .. _add-robot-testing:
 
