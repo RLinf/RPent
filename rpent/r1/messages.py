@@ -24,12 +24,14 @@ import json
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 from PIL import Image
 
 from rpent.planner.utils.sdk import json_object
 
+IMAGE_OMITTED = "[image omitted]"
 TOOL_RESPONSE_OPEN = "<tool_response>\n"
 TOOL_RESPONSE_CLOSE = "\n</tool_response>"
 IMAGE_PLACEHOLDER_PREFIX = "rpent-image://"
@@ -88,17 +90,52 @@ def count_image_tokens(png_bytes: bytes) -> int:
 
 @dataclass(frozen=True)
 class LogicalMessage:
-    """One Pydantic-AI-equivalent logical message unit for compaction.
+    """One opening, assistant turn, tool result or retry.
 
     ``wire`` stores lightweight template-ready dicts without embedded Base64
-    image strings; raw PNG payloads are kept directly in ``images``.
+    image strings. Raw PNG payloads are kept directly in ``images``.
     """
 
     kind: str  # "opening", "assistant", "tool", "retry"
     wire: tuple[dict[str, Any], ...]
     tool_call_ids: tuple[str, ...] = ()
     images: tuple[bytes, ...] = ()
-    image_tokens: int = 0
+
+    @cached_property
+    def image_tokens(self) -> int:
+        """Count patches only when the budget needs them."""
+        return sum(map(count_image_tokens, self.images))
+
+    def image_wire(self, *, inline: bool) -> tuple[dict[str, Any], ...]:
+        """Replace image slots in order without editing the recorded message."""
+        images = iter(self.images)
+
+        def render(part: dict[str, Any]) -> dict[str, Any]:
+            if part["type"] != "image_url":
+                return part
+            if not inline:
+                return {"type": "text", "text": IMAGE_OMITTED}
+            data = base64.b64encode(next(images)).decode("ascii")
+            return _image_part(f"data:image/png;base64,{data}")
+
+        return tuple(
+            {**item, "content": [render(p) for p in item["content"]]}
+            if isinstance(item["content"], list)
+            else item
+            for item in self.wire
+        )
+
+
+def _image_part(url: str) -> dict[str, Any]:
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+def _frame(tag: str, attributes: str, fid: str) -> list[dict[str, Any]]:
+    return [
+        {"type": "text", "text": f'<{tag} {attributes} file_id="{fid}">'},
+        _image_part(f"{IMAGE_PLACEHOLDER_PREFIX}{fid}"),
+        {"type": "text", "text": f"</{tag}>"},
+    ]
 
 
 def parse_opening_cameras(
@@ -124,45 +161,25 @@ def opening_message(
     initial_image_cameras: Sequence[str] = (),
 ) -> LogicalMessage:
     """Build the opening [system, user] logical message (with optional step=0 images)."""
-    opening_text = f"{user_message}\n\n{initial_observation_text}"
-    if not initial_images:
-        return LogicalMessage(
-            kind="opening",
-            wire=(
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": opening_text},
-            ),
+    text = f"{user_message}\n\n{initial_observation_text}"
+    images = tuple(map(bytes, initial_images))
+    content: str | list[dict[str, Any]] = text
+    if images:
+        cameras = parse_opening_cameras(
+            initial_observation_text, len(images), initial_image_cameras
         )
-    raw_images = tuple(bytes(img) for img in initial_images)
-    fids = [file_id_for(img) for img in raw_images]
-    cameras = parse_opening_cameras(
-        initial_observation_text, len(raw_images), initial_image_cameras
-    )
-    user_parts: list[dict[str, Any]] = [{"type": "text", "text": f"{opening_text}\n"}]
-    total_img_tokens = 0
-    for img, fid, cam in zip(raw_images, fids, cameras, strict=True):
-        total_img_tokens += count_image_tokens(img)
-        user_parts.extend(
-            [
-                {
-                    "type": "text",
-                    "text": f'<observation step="0" camera="{cam}" file_id="{fid}">',
-                },
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"{IMAGE_PLACEHOLDER_PREFIX}{fid}"},
-                },
-                {"type": "text", "text": "</observation>"},
-            ]
-        )
+        content = [{"type": "text", "text": text + "\n"}]
+        for image, camera in zip(images, cameras, strict=True):
+            content.extend(
+                _frame("observation", f'step="0" camera="{camera}"', file_id_for(image))
+            )
     return LogicalMessage(
         kind="opening",
         wire=(
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_parts},
+            {"role": "user", "content": content},
         ),
-        images=raw_images,
-        image_tokens=total_img_tokens,
+        images=images,
     )
 
 
@@ -195,52 +212,24 @@ def tool_return_message(
     images: Sequence[bytes] = (),
 ) -> LogicalMessage:
     """Build a tool return logical message (with optional framed Qwen image turn)."""
-    if not images:
-        payload = json.dumps([text], separators=(",", ":"), ensure_ascii=False)
-        return LogicalMessage(
-            kind="tool",
-            wire=({"role": "tool", "tool_call_id": tool_call_id, "content": payload},),
-            tool_call_ids=(tool_call_id,),
-        )
-
-    raw_images = tuple(bytes(img) for img in images)
-    fids = [file_id_for(img) for img in raw_images]
-    tool_payload = json.dumps(
-        [text, *(f"See file {fid}." for fid in fids)],
+    frames = tuple(map(bytes, images))
+    ids = [file_id_for(image) for image in frames]
+    payload = json.dumps(
+        [text, *(f"See file {fid}." for fid in ids)],
         separators=(",", ":"),
         ensure_ascii=False,
     )
-    user_parts: list[dict[str, Any]] = [{"type": "text", "text": TOOL_RESPONSE_OPEN}]
-    total_img_tokens = 0
-    for img, fid in zip(raw_images, fids, strict=True):
-        total_img_tokens += count_image_tokens(img)
-        user_parts.extend(
-            [
-                {
-                    "type": "text",
-                    "text": (
-                        f'<tool_result tool_name="{tool_name}" '
-                        f'tool_call_id="{tool_call_id}" file_id="{fid}">'
-                    ),
-                },
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"{IMAGE_PLACEHOLDER_PREFIX}{fid}"},
-                },
-                {"type": "text", "text": "</tool_result>"},
-            ]
-        )
-    user_parts.append({"type": "text", "text": TOOL_RESPONSE_CLOSE})
-    return LogicalMessage(
-        kind="tool",
-        wire=(
-            {"role": "tool", "tool_call_id": tool_call_id, "content": tool_payload},
-            {"role": "user", "content": user_parts},
-        ),
-        tool_call_ids=(tool_call_id,),
-        images=raw_images,
-        image_tokens=total_img_tokens,
-    )
+    wire: list[dict[str, Any]] = [
+        {"role": "tool", "tool_call_id": tool_call_id, "content": payload}
+    ]
+    if ids:
+        parts = [{"type": "text", "text": TOOL_RESPONSE_OPEN}]
+        attrs = f'tool_name="{tool_name}" tool_call_id="{tool_call_id}"'
+        for fid in ids:
+            parts.extend(_frame("tool_result", attrs, fid))
+        parts.append({"type": "text", "text": TOOL_RESPONSE_CLOSE})
+        wire.append({"role": "user", "content": parts})
+    return LogicalMessage("tool", tuple(wire), (tool_call_id,), frames)
 
 
 def retry_message(feedback: str) -> LogicalMessage:
@@ -254,34 +243,6 @@ def retry_message(feedback: str) -> LogicalMessage:
             },
         ),
     )
-
-
-def materialize_openai_wire(msg: LogicalMessage) -> list[dict[str, Any]]:
-    """Expand ``rpent-image://`` placeholders to Base64 data URIs once for JSON APIs."""
-    if not msg.images:
-        return list(msg.wire)
-    img_iter = iter(msg.images)
-    out: list[dict[str, Any]] = []
-    for item in msg.wire:
-        content = item.get("content")
-        if not isinstance(content, list):
-            out.append(item)
-            continue
-        new_parts: list[dict[str, Any]] = []
-        for part in content:
-            if part.get("type") == "image_url":
-                raw = next(img_iter)
-                b64 = base64.b64encode(raw).decode("ascii")
-                new_parts.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/png;base64,{b64}"},
-                    }
-                )
-            else:
-                new_parts.append(part)
-        out.append({**item, "content": new_parts})
-    return out
 
 
 def template_message(raw: dict[str, Any]) -> dict[str, Any]:
