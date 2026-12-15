@@ -62,6 +62,10 @@ Use ``@tool(readonly=True)`` for readers such as ``view_env_state`` and
 ``@tool(exclude=("state",))`` and bind them with ``Tool.with_handler``.
 All online planners use the registered declarations.
 
+If your ``move_to`` primitive uses closed-loop Cartesian servoing or
+joint-space motion planning, you can reuse the controllers in
+``rpent/tools/move_to/``. See :ref:`add-robot-move-to`.
+
 .. _add-primitive-model-based:
 
 Model-backed Tools
