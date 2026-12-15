@@ -126,6 +126,9 @@ def test_training_disposes_old_images_offline_keeps_each_target_once():
                 i for chain in conv.export_chains() for i in chain["turn_indices"]
             ] == list(range(5))
             assert len(conv.all_images_by_id()) == 6
+            archive = conv.full_wire_messages(inline_base64=True)
+            assert str(archive).count("data:image/png;base64,") == 6
+            assert len(conv._openai_wire_cache) == 3
         else:
             assert not conv.full_messages
             assert len(conv.all_images_by_id()) == 3
@@ -364,3 +367,24 @@ def test_window_keeps_the_owner_when_call_ids_restart_each_turn():
         "tool",
     ]
     assert conv.messages[1].wire[0]["content"] == "1"
+
+
+def test_two_compactions_between_turns_do_not_duplicate_training_targets():
+    conv = conversation(compaction=R1_CONTEXT)
+    for i in range(6):
+        conv.append_assistant(content=str(i), reasoning_content="x" * 1000)
+        conv.append_retry_feedback("use a tool")
+    assert conv.maybe_compact(48_001)
+    assert conv.maybe_compact(65_536, force=True)
+    assert len(conv.export_chains()) == 1
+    prefix = conv.wire_messages()
+    conv.append_assistant(content="last turn")
+    first, last = conv.export_chains()
+    assert first["turn_indices"] == list(range(6))
+    assert first["compaction_triggered_after"]
+    assert last["turn_indices"] == [6]
+    assert last["compaction_event_index"] == 1
+    assert last["messages"][: last["prefix_wire_count"]] == prefix
+    assert last["messages"][last["prefix_wire_count"] :] == [
+        {"role": "assistant", "content": "last turn"}
+    ]

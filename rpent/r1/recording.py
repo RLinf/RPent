@@ -178,8 +178,7 @@ async def collect_episode(
                         headers=headers,
                         json={
                             "model": model,
-                            "messages": conv.wire_messages(inline_base64=True),
-                            "tools": conv.tools,
+                            **conv.chat_payload(),
                             "max_tokens": max_tokens,
                             **sampling,
                         },
