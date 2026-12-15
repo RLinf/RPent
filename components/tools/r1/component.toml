@@ -4,4 +4,4 @@ probe = "components.tools.r1"
 python = ">=3.10,<3.13"
 planner = true
 
-dependencies = ["pillow>=10", "scipy>=1.10", "jsonschema>=4.18"]
+dependencies = ["pillow>=10", "jsonschema>=4.18"]

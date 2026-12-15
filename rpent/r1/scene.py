@@ -20,26 +20,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Protocol, TypeVar
 
-from rpent.utils.rpc import RpcClient, RpcFacade
-
-
-class LocalClient(RpcClient):
-    """Bind the existing environment client without opening a second socket."""
-
-    def __init__(self, facade: RpcFacade) -> None:
-        super().__init__()
-        self.facade = facade
-
-    def call(
-        self,
-        method: str,
-        args: tuple = (),
-        kwargs: dict | None = None,
-        *,
-        timeout_s: float | None = None,
-    ) -> Any:
-        return self.facade._dispatch(method, args, kwargs or {})
-
 
 class Scene(Protocol):
     """One native scene. Its owner decides how to reset it."""

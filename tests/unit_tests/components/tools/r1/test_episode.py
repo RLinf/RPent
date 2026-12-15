@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -25,7 +26,7 @@ from jsonschema import Draft202012Validator
 
 from components.tools.r1.geometry import Coordinates
 from components.tools.r1.perception import CameraCapture, RecordedPerception
-from components.tools.r1.toolkit import R1Toolkit, openai_tool_schemas
+from components.tools.r1.toolkit import R1Toolkit, episode_tools, openai_tool_schemas
 from rpent.tools import ToolResult
 
 
@@ -41,6 +42,7 @@ class Arm(RecordedPerception):
         self.xyz = [0.1, 0.0, 0.2]
         self.calls = []
         self.captures = []
+        self.state_reads = 0
         self.success = False
         self.gripper_status = "blocked"
 
@@ -48,6 +50,7 @@ class Arm(RecordedPerception):
         return self.success
 
     def robot_state(self):
+        self.state_reads += 1
         return {
             "pose": {"xyz": self.xyz, "orientation_rpy": [3.14, 0.0, 0.0]},
             "opening": 0.4,
@@ -184,7 +187,14 @@ def test_error_after_action_never_retries(kit, monkeypatch):
 
     monkeypatch.setattr(kit._primitives, "move_to", fail)
     args = {"actions": [MOVE, GRIP]}
-    assert kit.execute_tool("execute_actions", args).execution_uncertain
+    arm = kit._primitives
+    arm.private_state_fields = ("finger_gap_m",)
+    arm.latest_snapshot.state["finger_gap_m"] = 0.03
+    reads = arm.state_reads
+    result = kit.execute_tool("execute_actions", args)
+    assert result.execution_uncertain
+    assert "finger_gap_cm" not in result.data["final_state"]
+    assert arm.state_reads == reads
     assert kit.completion_result() == {
         "status": "error",
         "reason": "infrastructure_error",
@@ -284,7 +294,10 @@ def test_measurement_batch_preserves_call_order_and_frame_isolation(kit, monkeyp
     kit.execute_tool(*calls[0])
     assert sam.segment.call_count == 2
     invalid = kit.execute_readonly_batch(
-        [calls[0], ("segment", {"prompt": "cup", "point": [1, 1]})]
+        [
+            calls[0],
+            ("segment", {"prompt": "cup", "point": [1, 1]}),
+        ]
     )
     assert all(result.is_error for result in invalid)
     assert sam.segment.call_count == 2
@@ -303,3 +316,122 @@ def test_dense_and_sparse_projection_ignore_the_same_invalid_depths():
     np.testing.assert_allclose(dense, sparse)
     assert np.isnan(dense[:4]).all()
     np.testing.assert_array_equal(dense[4], [8, 0, 2])
+
+
+def test_all_views_reuse_the_frame_already_shown_after_an_action(kit, monkeypatch):
+    arm = kit._primitives
+    calls = Counter()
+    capture = arm.capture
+
+    def render(camera):
+        calls[camera] += 1
+        rgb, world, calibration = capture(camera)
+        rgb[..., 0] = calls[camera]
+        return rgb, world, calibration
+
+    monkeypatch.setattr(arm, "capture", render)
+    first = kit.execute_tool("execute_actions", {"actions": [MOVE], "observe": "wrist"})
+    both = kit.execute_tool("view_env", {"camera": "all"})
+    assert both.images[1] == first.images[0]
+    assert calls == {"wrist": 1, "agentview": 1}
+
+
+def test_historical_capture_keeps_annotations_at_display_size():
+    rgb = np.zeros((16, 32, 3), dtype=np.uint8)
+    annotated = rgb.copy()
+    annotated[:, :8, 1] = 255
+    frame = CameraCapture(rgb, annotated)
+    original = frame.raw_png()
+    displayed = frame.annotated_png((8, 16))
+    assert displayed != CameraCapture(rgb, rgb).annotated_png((8, 16))
+    frame.release_uncompressed_rgb()
+    assert frame.raw_png() == original
+    assert frame.annotated_png((8, 16)) == displayed
+
+
+def test_only_the_newly_expired_frames_are_compacted(kit, monkeypatch):
+    expired = []
+    release = CameraCapture.release_uncompressed_rgb
+
+    def track(frame):
+        expired.append(frame)
+        release(frame)
+
+    monkeypatch.setattr(CameraCapture, "release_uncompressed_rgb", track)
+    arm = kit._primitives
+    for _ in range(6):
+        arm.view_env()
+        arm.record_observation()
+    # Seven steps, two cameras on the five steps that left the live window.
+    assert len(expired) == len(set(map(id, expired))) == 10
+    assert all(
+        frame.raw_rgb is None and frame.annotated_rgb is None for frame in expired
+    )
+
+
+def test_tool_constraints_are_local_to_the_episode(kit):
+    original = kit.tool_schemas()
+    other = Arm(env=SimpleNamespace(), sam3_client=None, check_cancelled=lambda: None)
+    other.cameras = ("top",)
+    tools = {tool.name: tool for tool in episode_tools(None, other, 1)}
+    assert "segment" not in tools
+    batch = tools["execute_actions"]
+    assert batch.input_schema["properties"]["observe"]["enum"] == ["none", "all", "top"]
+    assert batch.input_schema["properties"]["actions"]["maxItems"] == 1
+    with pytest.raises(ValueError):
+        batch.args_schema.model_validate({"actions": [GRIP, MOVE]}, strict=True)
+    assert kit.tool_schemas() == original
+    assert not kit.execute_tool(
+        "execute_actions", {"actions": [GRIP, MOVE], "observe": "wrist"}
+    ).is_error
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("segment", {"prompt": "  "}),
+        ("segment", {"point": [2, 3]}),
+        ("segment", {"prompt": "bowl", "point": [2, 3], "step": 0}),
+        ("back_project", {"pixel": [-1, 0], "step": 0}),
+        ("back_project", {"pixel": [1, 2], "step": 0, "z_range_cm": [0, 100]}),
+        ("back_project", {"box": [0, 0, 2, 3], "step": 0, "mask_id": "m_1"}),
+        ("back_project", {"mask_id": "m_1", "z_range_m": [0, 1]}),
+    ],
+)
+def test_measurement_schema_matches_runtime_rejections(kit, name, args):
+    tool = next(t for t in kit.list_tools() if t.name == name)
+    assert not Draft202012Validator(tool.input_schema).is_valid(args)
+    assert kit.execute_tool(name, args).is_error
+    assert not kit._primitives.captures
+    kit._primitives._sam3.segment.assert_not_called()
+
+
+def test_measurement_converts_centimetres_once(kit):
+    result = kit.execute_tool(
+        "back_project", {"step": 0, "box": [0, 0, 8, 8], "z_range_cm": [90, 110]}
+    )
+    assert result.data["world_xyz"] == [100, 100, 100]
+
+
+def test_action_state_and_history_share_one_measurement(kit):
+    arm = kit._primitives
+    kit.initial_observation()
+    assert arm.state_reads == 1
+    result = kit.execute_tool("execute_actions", {"actions": [MOVE, GRIP]})
+    assert arm.state_reads == 3
+    assert arm.latest_snapshot.state["pose"]["xyz"] == [0.2, 0, 0.3]
+    assert result.data["final_state"]["pose"]["xyz"] == MOVE["xyz"]
+
+
+def test_final_state_is_refreshed_after_settling(kit, monkeypatch):
+    arm = kit._primitives
+
+    def settle():
+        arm.xyz = [0.3, 0.1, 0.2]
+        arm.success = True
+
+    monkeypatch.setattr(arm, "after_action_batch", settle, raising=False)
+    result = kit.execute_tool("execute_actions", {"actions": [MOVE], "observe": "all"})
+    assert result.data["final_state"]["pose"]["xyz"] == [30, 10, 20]
+    assert result.data["stop_reason"] == "terminated"
+    assert not result.images

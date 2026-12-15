@@ -18,15 +18,11 @@ from __future__ import annotations
 
 import io
 import math
-import warnings
 from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
 from PIL import Image
-from scipy.spatial.transform import Rotation
-
-from rpent.tools.move_to.orientation import quat_to_rotmat
 
 #: Minimum number of valid points for surface statistics.
 MIN_SURFACE_POINTS = 10
@@ -34,27 +30,6 @@ MIN_SURFACE_POINTS = 10
 _AXIS_RATIO = 2.0
 
 NATIVE_SIZE = 1024
-
-
-def grasp_axes(closing: np.ndarray, approach: np.ndarray) -> np.ndarray:
-    """Build canonical tool axes from measured jaw and wrist-to-finger directions."""
-    x, z = (np.asarray(value, dtype=np.float64).copy() for value in (closing, approach))
-    if any(
-        value.shape != (3,)
-        or not np.isfinite(value).all()
-        or np.linalg.norm(value) < 1e-6
-        for value in (x, z)
-    ):
-        raise ValueError("general requires measurable jaw and approach axes")
-    x /= np.linalg.norm(x)
-    if x[np.argmax(np.abs(x))] < 0:
-        x *= -1
-    z /= np.linalg.norm(z)
-    if abs(x @ z) > 0.1:
-        raise ValueError("measured jaw and approach axes are not perpendicular")
-    z -= x * (x @ z)
-    z /= np.linalg.norm(z)
-    return np.column_stack((x, np.cross(z, x), z))
 
 
 @dataclass(frozen=True)
@@ -67,44 +42,6 @@ class Coordinates:
     floor_height_m: float | None = None
     version: int = 0
     tcp: str = "native_grasp_tcp"
-
-    @classmethod
-    def from_control(cls, control: dict[str, Any]) -> Coordinates:
-        """Validate native calibration once, before any general-frame action."""
-        try:
-            calibration = control["coordinate_calibration"]
-            origin = np.asarray(calibration["base_xyz"], dtype=np.float64)
-            base_rotation = np.asarray(calibration["base_rotation"], dtype=np.float64)
-            kind = "floor" if "floor_top_xyz" in calibration else "table"
-            surface = np.asarray(calibration[f"{kind}_top_xyz"], dtype=np.float64)
-        except KeyError as exc:
-            raise ValueError(
-                "general requires native mounting-base and support-surface calibration"
-            ) from exc
-        if any(v.shape != (3,) or not np.isfinite(v).all() for v in (origin, surface)):
-            raise ValueError("general calibration positions must be finite xyz vectors")
-        if (
-            base_rotation.shape != (3, 3)
-            or not np.isfinite(base_rotation).all()
-            or not np.allclose(base_rotation.T @ base_rotation, np.eye(3), atol=1e-6)
-            or not np.isclose(np.linalg.det(base_rotation), 1, atol=1e-6)
-        ):
-            raise ValueError("general calibration needs a proper base rotation")
-        forward = base_rotation[:, 0].copy()
-        forward[2] = 0
-        if np.linalg.norm(forward) < 1e-6:
-            raise ValueError(
-                "robot base forward axis must have a horizontal projection"
-            )
-        forward /= np.linalg.norm(forward)
-        up = np.array([0.0, 0.0, 1.0])
-        rotation = np.column_stack((forward, np.cross(up, forward), up))
-        return cls(
-            origin.copy(),
-            rotation,
-            **{f"{kind}_height_m": float(surface[2] - origin[2])},
-            tcp=str(calibration.get("tcp", "native_grasp_tcp")),
-        )
 
     def after(self, previous: Coordinates) -> Coordinates:
         """Advance the version only when the measured mount frame changes."""
@@ -179,92 +116,7 @@ class Coordinates:
         }
 
 
-def rotation_from_wxyz(quaternion: np.ndarray) -> Rotation:
-    """Build a rotation from a simulator's scalar-first quaternion."""
-    return Rotation.from_quat(np.asarray(quaternion)[..., [1, 2, 3, 0]])
-
-
-def quaternion_wxyz(rotation: Rotation) -> np.ndarray:
-    """Express a rotation as a scalar-first quaternion for the simulator."""
-    return rotation.as_quat()[..., [3, 0, 1, 2]]
-
-
-def pose_matrix(pose: Any) -> np.ndarray:
-    """Convert a world xyz/wxyz pose to a rigid 4x4 transform."""
-    value = np.asarray(pose, dtype=np.float64)
-    if value.shape != (7,) or not np.isfinite(value).all():
-        raise ValueError("Expected seven finite xyz/wxyz values")
-    if not np.isclose(np.linalg.norm(value[3:]), 1, atol=1e-4):
-        raise ValueError("Expected a unit wxyz quaternion")
-    result = np.eye(4)
-    result[:3, :3] = quat_to_rotmat(value[3:])
-    result[:3, 3] = value[:3]
-    return result
-
-
-def mounting_calibration(
-    left: Any, right: Any, surface: Any, *, support_surface: str = "table"
-) -> dict[str, Any]:
-    """Construct the shared arm frame and record the measured support surface."""
-    if support_surface not in ("table", "floor"):
-        raise ValueError("Support surface must be a table or a floor")
-    left, right, surface = (
-        np.asarray(v, dtype=np.float64) for v in (left, right, surface)
-    )
-    if any(v.shape != (3,) or not np.isfinite(v).all() for v in (left, right, surface)):
-        raise ValueError("Mount and support positions must be finite xyz vectors")
-    lateral = left - right
-    lateral[2] = 0
-    if np.linalg.norm(lateral) < 1e-6:
-        raise ValueError("Two distinguishable arm mounting centres are required")
-    lateral /= np.linalg.norm(lateral)
-    up = np.array([0.0, 0.0, 1.0])
-    rotation = np.column_stack((np.cross(lateral, up), lateral, up))
-    return {
-        "base_xyz": ((left + right) / 2).tolist(),
-        "base_rotation": rotation.tolist(),
-        f"{support_surface}_top_xyz": surface.tolist(),
-        "left_mount_xyz": left.tolist(),
-        "right_mount_xyz": right.tolist(),
-    }
-
-
-def finger_contact_centres(first: np.ndarray, second: np.ndarray) -> np.ndarray:
-    """Use the opposed inner faces in native axes where the jaws slide along Y."""
-    first_below = (first[:, 1].min() + first[:, 1].max()) < (
-        second[:, 1].min() + second[:, 1].max()
-    )
-    inward_limits = (np.max, np.min) if first_below else (np.min, np.max)
-    centres = []
-    for vertices, inward in zip((first, second), inward_limits, strict=True):
-        lateral = vertices[:, 1]
-        face = vertices[np.isclose(lateral, inward(lateral), rtol=0, atol=1e-5)]
-        if len(face) < 3:
-            raise ValueError("Missing flat inner contact face on a finger")
-        centres.append((face.min(axis=0) + face.max(axis=0)) / 2)
-    return np.asarray(centres)
-
-
-def rpy_of(rotation: np.ndarray) -> list[float]:
-    """Canonical fixed-axis XYZ angles."""
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message="Gimbal lock detected")
-        angles = Rotation.from_matrix(rotation).as_euler("xyz")
-    return [round(float(value), 3) for value in angles]
-
-
-def valid_points(points: np.ndarray, *, zero_is_invalid: bool = True) -> np.ndarray:
-    """Keep finite points; optionally reject the legacy zero-depth sentinel."""
-    flat = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-    keep = np.isfinite(flat).all(axis=1)
-    if zero_is_invalid:
-        keep &= np.abs(flat).sum(axis=1) > 1e-6
-    return flat[keep]
-
-
-def surface_geometry(
-    points: np.ndarray, *, center: np.ndarray | None = None
-) -> dict[str, Any] | None:
+def surface_geometry(points: np.ndarray) -> dict[str, Any] | None:
     """Summarize visible surface points, or return None when too few exist."""
     if len(points) < MIN_SURFACE_POINTS:
         return None
@@ -276,7 +128,7 @@ def surface_geometry(
         heading = math.atan2(axes[1, 1], axes[0, 1])
         axis_yaw = round((heading + math.pi / 2) % math.pi - math.pi / 2, 3)
     return {
-        "world_xyz": _rounded(np.median(points, axis=0) if center is None else center),
+        "world_xyz": _rounded(np.median(points, axis=0)),
         "top_z_m": round(float(high[2]), 4),
         "size_xyz_m": _rounded(high - low),
         "axis_yaw": axis_yaw,
@@ -314,16 +166,20 @@ def display_shape(native_shape: tuple[int, int], size: int | None) -> tuple[int,
 
 
 def encode_png(
-    image: np.ndarray, *, size: int | tuple[int, int] | None = None
+    image: np.ndarray | bytes, *, size: tuple[int, int] | None = None
 ) -> bytes:
-    """Encode RGB as PNG, optionally resizing to a square or (width, height)."""
-    pil = Image.fromarray(np.asarray(image, dtype=np.uint8))
-    dimensions = (size, size) if isinstance(size, int) else size
-    if dimensions is not None and pil.size != dimensions:
-        pil = pil.resize(dimensions, Image.Resampling.LANCZOS)
-    buf = io.BytesIO()
-    pil.save(buf, format="PNG", compress_level=1)
-    return buf.getvalue()
+    """Resize a live or losslessly compressed capture to (width, height)."""
+    source = (
+        Image.open(io.BytesIO(image))
+        if isinstance(image, bytes)
+        else Image.fromarray(np.asarray(image, dtype=np.uint8))
+    )
+    with source:
+        if size is not None and source.size != size:
+            source = source.resize(size, Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        source.save(buf, format="PNG", compress_level=1)
+        return buf.getvalue()
 
 
 def _rounded(values: np.ndarray) -> list[float]:
