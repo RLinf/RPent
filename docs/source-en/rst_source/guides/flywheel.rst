@@ -223,14 +223,6 @@ Output layout:
 still creates an empty ``samples.jsonl`` and ``images/`` directory when zero
 turns qualify.
 
-Check the terminal summary and ``report.json`` after export:
-
-- If ``turn_count`` is ``0`` and ``excluded`` is empty, check ``planners.jsonl`` in the
-  trajectory directory for model calls. For ``codex`` runs, also check
-  ``task.result.data.stats.codex_trace.errors`` in ``task.json`` for trace import errors.
-- If ``turn_count`` is positive but the exporter wrote few or no samples, check
-  ``excluded_turn_counts`` and ``excluded[].reason``.
-
 .. dropdown:: Optional: Compact Codex Conversation History
 
    Pass ``--context-window`` to specify the context window size as a positive
@@ -350,7 +342,10 @@ Check the terminal summary and ``report.json`` after export:
       * - ``exported_episode_count``
         - Trajectories that yielded at least one exported sample.
       * - ``turn_count``
-        - Total planner turns read across all trajectories.
+        - Total planner turns read across all trajectories. If the count is
+          ``0``, check ``planners.jsonl`` for model calls. For ``codex`` runs,
+          also check ``task.result.data.stats.codex_trace.errors`` in
+          ``task.json`` for trace import errors.
       * - ``sample_count``
         - Supervised samples written to ``samples.jsonl``.
       * - ``compacted_sample_count``

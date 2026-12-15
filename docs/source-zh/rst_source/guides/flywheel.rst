@@ -153,11 +153,6 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 ``--vlm`` 支持合并多个机器人的轨迹一起导出。即使没有符合条件的轮次，仍会创建空的 ``samples.jsonl`` 和 ``images/`` 目录。
 
-导出完成后，查看终端汇总计数和 ``report.json``：
-
-- 若 ``turn_count`` 为 ``0`` 且 ``excluded`` 为空，先检查轨迹目录中的 ``planners.jsonl`` 是否记录了模型调用。使用 ``codex`` 采集时，还可查看 ``task.json`` 中的 ``task.result.data.stats.codex_trace.errors``，排查轨迹导入错误。
-- 若 ``turn_count`` 大于 ``0``，但导出的样本很少或没有导出样本，检查 ``excluded_turn_counts`` 和 ``excluded[].reason``。
-
 .. dropdown:: 可选：压缩 Codex 对话历史
 
    使用 ``--context-window`` 指定上下文窗口大小，单位为 token，取值须为正整数。以下示例将窗口设为 65536 个 token：
@@ -255,7 +250,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``exported_episode_count``
         - 至少导出一条样本的轨迹数。
       * - ``turn_count``
-        - 所有轨迹中读取到的规划器轮次总数。
+        - 所有轨迹中读取到的规划器轮次总数。若为 ``0``，检查 ``planners.jsonl`` 是否包含模型调用记录。使用 ``codex`` 采集时，可查看 ``task.json`` 中的 ``task.result.data.stats.codex_trace.errors`` 排查轨迹导入错误。
       * - ``sample_count``
         - 写入 ``samples.jsonl`` 的训练样本数。
       * - ``compacted_sample_count``
