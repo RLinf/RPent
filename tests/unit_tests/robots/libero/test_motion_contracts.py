@@ -124,11 +124,12 @@ def test_yaw_control_respects_budget_and_requested_tolerance():
     assert result["reached"] is True and result["move_status"] == "reached"
 
 
-@pytest.mark.parametrize("yaw_tol", [0, -0.1, np.nan, np.inf])
-def test_invalid_yaw_tolerance_fails_before_actions(yaw_tol):
+@pytest.mark.parametrize("name", ["yaw_tol", "step_clip", "yaw_step_clip"])
+@pytest.mark.parametrize("value", [0, -0.1, np.nan, np.inf])
+def test_invalid_servo_limit_fails_before_actions(name, value):
     env = MotionEnv()
-    with pytest.raises(ValueError, match="yaw_tol"):
-        primitives(env).move_to([0, 0, 0], target_yaw=0.8, yaw_tol=yaw_tol)
+    with pytest.raises(ValueError, match=rf"^{name}\b"):
+        primitives(env).move_to([0, 0, 0], target_yaw=0.8, **{name: value})
     assert not env.actions
 
 
@@ -147,10 +148,11 @@ def test_move_to_clips_each_cartesian_axis_before_scaling():
 
 
 @pytest.mark.parametrize("gripper", [float("nan"), float("inf")])
-def test_non_finite_gripper_fails_before_actions(gripper):
+@pytest.mark.parametrize("target_x,max_steps", [(0.05, 1), (0.0, 1), (0.05, 0)])
+def test_non_finite_gripper_fails_before_actions(gripper, target_x, max_steps):
     env = MotionEnv()
     with pytest.raises(ValueError, match="gripper must be finite"):
-        primitives(env).move_to([0.05, 0, 0], gripper=gripper)
+        primitives(env).move_to([target_x, 0, 0], gripper=gripper, max_steps=max_steps)
     assert not env.actions
 
 

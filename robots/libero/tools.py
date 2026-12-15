@@ -364,9 +364,12 @@ class LiberoPrimitives:
             yaw_tol: Positive finite yaw tolerance, rad (default 0.02)
         """
         target = _normalize_xyz(xyz)
-        step_clip = positive_finite(step_clip, "step_clip_m")
+        step_clip = positive_finite(step_clip, "step_clip")
         action_scale = positive_finite(action_scale, "action_scale")
-        yaw_step_clip = positive_finite(yaw_step_clip, "yaw_step_clip_rad")
+        yaw_step_clip = positive_finite(yaw_step_clip, "yaw_step_clip")
+        grip = -1.0 if gripper is None else float(gripper)
+        if not np.isfinite(grip):
+            raise ValueError(f"gripper must be finite, got {gripper!r}")
 
         if target_yaw is None:
             read_yaw_error = None
@@ -387,9 +390,6 @@ class LiberoPrimitives:
             if yaw_error is not None:
                 dyaw = np.clip(yaw_error, -yaw_step_clip, yaw_step_clip)
                 action[5] = np.clip(dyaw / 0.10, -1.0, 1.0)
-            grip = -1.0 if gripper is None else float(gripper)
-            if not np.isfinite(grip):
-                raise ValueError(f"gripper must be finite, got {gripper!r}")
             action[6] = grip
             self._step_env(action)
 

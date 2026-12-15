@@ -83,6 +83,7 @@ def test_robocasa_move_to_tracks_live_base_orientation_without_probing(
     delta_res = prim.move_delta([0.05, 0.07, -0.03], gripper=-1.0, max_steps=20).data
     assert delta_res["ok"] is True and delta_res["reached"] is True
     assert len(env.actions) - steps_before == delta_res["steps"]
+    assert all(action[6] == -1.0 for action in env.actions[steps_before:])
     np.testing.assert_allclose(env.eef_pos, [0.13, 0.01, 0.81], atol=0.012)
 
     miss = prim.move_to([1.0, 1.0, 0.84], max_steps=2).data
@@ -116,12 +117,19 @@ def test_move_to_limits_world_displacement_before_base_frame_scaling(
     np.testing.assert_allclose(env.eef_pos, [0.006, 0.008, 0.8])
 
 
+def test_move_to_names_invalid_step_clip(tmp_path: Path) -> None:
+    prim = RoboCasaPrimitives(_FakeRoboCasaEnv(), str(tmp_path), False, None)
+    with pytest.raises(ValueError, match=r"^step_clip\b"):
+        prim.move_to([0, 0, 0.8], step_clip=0)
+
+
 @pytest.mark.parametrize("gripper", [float("nan"), float("inf")])
+@pytest.mark.parametrize("target_x,max_steps", [(0.05, 1), (0.0, 1), (0.05, 0)])
 def test_invalid_move_to_gripper_sends_no_action(
-    tmp_path: Path, gripper: float
+    tmp_path: Path, gripper: float, target_x: float, max_steps: int
 ) -> None:
     env = _FakeRoboCasaEnv()
     prim = RoboCasaPrimitives(env, str(tmp_path), False, None)
     with pytest.raises(ValueError, match="gripper must be finite"):
-        prim.move_to([0.05, 0, 0.8], gripper=gripper)
+        prim.move_to([target_x, 0, 0.8], gripper=gripper, max_steps=max_steps)
     assert not env.actions

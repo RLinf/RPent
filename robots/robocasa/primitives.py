@@ -170,8 +170,11 @@ class RoboCasaPrimitives:
             tol: Position tolerance, m (default 0.012)
         """
         self._vla_desync = True
-        step_clip = positive_finite(step_clip, "step_clip_m")
+        step_clip = positive_finite(step_clip, "step_clip")
         target_q = float(self.env.gripper_qpos[0])
+        fixed_grip = None
+        if gripper is not None and not isinstance(gripper, str):
+            fixed_grip = self._resolve_grip(gripper, target_q)
 
         def step_towards(error: np.ndarray, _yaw_error: float | None) -> None:
             if self._check_cancelled is not None:
@@ -184,7 +187,11 @@ class RoboCasaPrimitives:
             arm = (base_rot.T @ delta) / 0.015
             action = self._zero()
             action[:3] = arm / max(1.0, float(np.max(np.abs(arm))))
-            action[6] = self._resolve_grip(gripper, target_q)
+            action[6] = (
+                fixed_grip
+                if fixed_grip is not None
+                else self._resolve_grip(gripper, target_q)
+            )
             self.env.step(action)
             if self._recording:
                 self.record_frame()

@@ -27,7 +27,7 @@ from rpent.tools.move_to.orientation import quat_angle_rad, to_wxyz
 
 
 def _normalize_xyz(xyz: Sequence[float] | np.ndarray) -> np.ndarray:
-    """Validate and return a 3D target vector as float64."""
+    """Validate and return a 3D position as float64."""
     arr = np.asarray(xyz, dtype=np.float64)
     if arr.shape != (3,) or not np.isfinite(arr).all():
         raise ValueError(f"xyz must contain 3 finite numbers, got {arr.tolist()!r}")
@@ -91,7 +91,7 @@ def servo_move_to(
     cancellation. A yaw reader returns None when yaw is undefined.
     """
     target = _normalize_xyz(xyz)
-    pos_tol = positive_finite(pos_tol, "pos_tol_m")
+    pos_tol = positive_finite(pos_tol, "pos_tol")
     yaw_tol = positive_finite(yaw_tol, "yaw_tol")
     if isinstance(max_steps, bool) or int(max_steps) != max_steps or max_steps < 0:
         raise ValueError(f"max_steps must be non-negative, got {max_steps!r}")
@@ -135,7 +135,8 @@ def planned_move_to(
     """Plan, execute and measure a world-frame move.
 
     execute_path returns the native receipt and episode-ended flag. Its data
-    must include completed. Once returned, the receipt survives cancellation.
+    must include completed. Once returned, the receipt survives cancellation
+    and reports invalid or unavailable final pose feedback in feedback_error.
 
     A completed move counts as reached if the final position error is at most
     pos_tol (default 0.02 m) and the orientation error is at most rot_tol
@@ -172,13 +173,14 @@ def planned_move_to(
     reached = False
     try:
         final = read_pose()
+        final_xyz = _normalize_xyz(final[:3])
+        distance = float(np.linalg.norm(final_xyz - position))
+        angle = quat_angle_rad(final[3:], orientation)
     except Exception as exc:
         data["feedback_error"] = str(exc)
     else:
-        distance = float(np.linalg.norm(final[:3] - position))
-        angle = quat_angle_rad(final[3:], orientation)
         data.update(
-            final_eef_xyz=final[:3].tolist(),
+            final_eef_xyz=final_xyz.tolist(),
             final_dist_m=distance,
             orientation_error_rad=angle,
         )

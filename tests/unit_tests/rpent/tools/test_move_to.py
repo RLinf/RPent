@@ -109,6 +109,17 @@ def test_position_servo_stops_at_budget_or_episode_end(
     assert result.yaw_error_rad is None
 
 
+def test_servo_rejects_invalid_pos_tol_before_reading_position() -> None:
+    with pytest.raises(ValueError, match=r"^pos_tol\b"):
+        servo_move_to(
+            [0, 0, 0],
+            read_position=pytest.fail,
+            step_towards=pytest.fail,
+            max_steps=1,
+            pos_tol=0,
+        )
+
+
 @pytest.mark.parametrize("use_current", [True, False])
 def test_planned_hooks_hold_or_normalize_orientation_and_sample_path(use_current):
     events = []
@@ -196,6 +207,33 @@ def test_planned_arrival(completed, ended, distance, angle, tolerances, expected
     assert result.data["final_eef_xyz"] == [distance, 0, 0]
     assert result.data["final_dist_m"] == distance
     assert result.data["orientation_error_rad"] == pytest.approx(angle)
+
+
+@pytest.mark.parametrize(
+    "pose,error",
+    [
+        ([0, 0, 0, 0, 0, 0, 0], "quaternion"),
+        ([0, 0, 0, np.nan, 0, 0, 0], "quaternion"),
+        ([np.inf, 0, 0, 1, 0, 0, 0], "xyz"),
+    ],
+)
+def test_planned_move_keeps_receipt_on_invalid_final_pose(pose, error):
+    receipt = ToolResult(data={"completed": True, "executed_steps": 1})
+    result = planned_move_to(
+        [0, 0, 0],
+        [1, 0, 0, 0],
+        substeps=1,
+        read_pose=lambda: np.array(pose),
+        plan_path=lambda target: {"status": "Success", "position": [[1]]},
+        execute_path=lambda path: (receipt, False),
+        check_cancelled=lambda: None,
+    )
+    assert result is receipt
+    data = result.data
+    assert data["completed"] and data["executed_steps"] == 1
+    assert data["reached"] is False and data["move_status"] == "not_reached"
+    assert error in data["feedback_error"]
+    assert {"final_eef_xyz", "final_dist_m", "orientation_error_rad"}.isdisjoint(data)
 
 
 @pytest.mark.parametrize("name", ["pos_tol", "rot_tol"])
