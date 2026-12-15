@@ -373,6 +373,99 @@ toolkit 模块通常包含四部分：
 
 ``runtime_kwargs`` 由 ``robot_spec.py:get_toolkit`` 转发给 toolkit，再原样传入 primitives 的 ``__init__``。其中通常包含 ``{"env": MyEnvClient(...), "model": VLAClient(...), ...}``。
 
+.. _add-robot-move-to:
+
+共享 ``move_to`` 控制器（可选）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``rpent/tools/move_to/`` 中的控制器校验输入参数并判断末端执行器是否到位。机器人的 ``move_to`` 工具通过 ``ToolResult.data`` 中的 ``reached`` 和 ``move_status`` 字段报告结果。
+
+闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。``rpent/tools/move_to/orientation.py`` 提供用 NumPy 计算四元数和偏航角的函数。
+
+.. dropdown:: 实现和测试 ``move_to``
+
+   1. 在机器人的 ``move_to`` 方法中调用对应的控制器，传入所需的回调函数。
+
+      **闭环伺服**
+
+      调用 ``servo_move_to`` 时，传入世界坐标系下的目标位置 ``xyz``、最大步数 ``max_steps`` 和位置容差 ``pos_tol``。位置和容差均以米为单位。
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 38 62
+
+         * - 回调函数
+           - 说明
+         * - ``read_position()``
+           - 返回末端执行器在世界坐标系中的位置 ``[x, y, z]``，单位为米。
+         * - ``step_towards(error, yaw_error)``
+           - 根据位置误差和可选的偏航角误差执行一步动作。在这里裁剪步长、转换坐标系、检查取消请求并调用 ``env.step``。
+         * - ``is_done()``\ （可选）
+           - 回合已结束时返回 ``True``。
+         * - ``read_yaw_error()``\ （可选）
+           - 返回带符号的偏航角误差，单位为弧度。无法确定偏航角时返回 ``None``。
+
+      以下示例将 ``ServoResult`` 中的字段写入 ``ToolResult.data``，假设原语类已定义 ``self.env`` 和 ``self.step_towards``。完整实现见 ``robots/libero/tools.py`` 和 ``robots/robocasa/primitives.py``。
+
+      .. code-block:: python
+
+         from rpent.tools import ToolResult, tool
+         from rpent.tools.move_to import servo_move_to
+
+         class MyRobotPrimitives:
+             @tool
+             def move_to(
+                 self,
+                 xyz: list[float],
+                 *,
+                 max_steps: int = 80,
+                 tol: float = 0.012,
+             ) -> ToolResult:
+                 """Move the end effector to a world-frame XYZ target in meters."""
+                 outcome = servo_move_to(
+                     xyz,
+                     read_position=lambda: self.env.eef_pos,
+                     step_towards=self.step_towards,
+                     max_steps=max_steps,
+                     pos_tol=tol,
+                     is_done=lambda: self.env.terminated or self.env.truncated,
+                 )
+                 return ToolResult(
+                     data={
+                         "reached": outcome.reached,
+                         "move_status": outcome.status,
+                         "steps_used": outcome.steps_used,
+                         "final_dist_m": outcome.position_error_m,
+                     }
+                 )
+
+      **运动规划**
+
+      调用 ``planned_move_to`` 时，传入世界坐标系下的目标位置 ``xyz`` 和目标姿态 ``quat``。位置以米为单位，四元数按 ``[qw, qx, qy, qz]`` 排列。要保持当前姿态，将 ``quat`` 设为 ``None``。
+
+      必填的关键字参数 ``substeps`` 限制传给 ``execute_path`` 的路点数量，设为 ``0`` 时保留全部路点。
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 38 62
+
+         * - 回调函数
+           - 说明
+         * - ``read_pose()``
+           - 返回末端执行器在世界坐标系中的七维位姿，用 NumPy 数组 ``[x, y, z, qw, qx, qy, qz]`` 表示。
+         * - ``plan_path(target_pose)``
+           - 返回包含 ``status`` 的字典。规划成功时，``status`` 为 ``"Success"``，``position`` 是形状为 ``[N, D]`` 的数组。每行对应一个路点，记录 D 个关节的位置。
+         * - ``execute_path(waypoints)``
+           - 执行采样后的路径，返回 ``(ToolResult, episode_ended)``。用 ``ToolResult.data["completed"]`` 表示路径是否执行完毕。
+         * - ``check_cancelled()``
+           - 控制器在规划前后各调用一次。收到取消请求时抛出异常。
+
+      控制器在 ``execute_path`` 返回的 ``ToolResult`` 中补充规划状态、采样后的路点数（``waypoints``）、最终位姿误差、``reached`` 和 ``move_status``。即使随后收到取消请求，控制器也会保留这份结果。
+
+      位置容差 ``pos_tol`` 默认为 0.02 m，姿态容差 ``rot_tol`` 默认为 0.1 rad，两者都必须是有限正数。只有整条路径执行完毕，且最终位置和姿态误差均在各自的容差范围内，``reached`` 才为 ``True``。参考 ``robots/robotwin/primitives.py`` 和 ``robots/robodojo/primitives.py``。
+
+   2. 在 ``tests/unit_tests/robots/<name>/`` 下添加离线单元测试，覆盖 ``move_to`` 的到达判定、回合结束和取消操作。闭环伺服还需测试步数上限，运动规划还需测试路点数量上限。参考 ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` 和 ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``。
+
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~
 
