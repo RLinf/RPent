@@ -269,8 +269,8 @@ class GeometryTool:
         }
         try:
             self._check_cancelled()
-            if observation.camera_to_world is None or observation.up_direction is None:
-                obj, reason = None, "camera_pose_and_up_direction_required_for_geometry"
+            if observation.up_direction is None:
+                obj, reason = None, "up_direction_required_for_geometry"
             elif self._segmenter is None:
                 obj, reason = None, "semantic_segmentation_unavailable"
             else:

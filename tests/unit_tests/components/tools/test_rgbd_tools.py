@@ -447,6 +447,25 @@ def test_rim_center_tracks_the_lip_above_a_cylindrical_wall():
     assert fit.parameters["radius"] == pytest.approx(0.04, abs=0.001)
 
 
+def test_geometry_requires_up_direction_for_world_xyz(tmp_path):
+    mask = np.ones((4, 4), bool)
+    obs = GeometryObservation(
+        "front",
+        0,
+        "table",
+        np.zeros((4, 4, 3), np.uint8),
+        world_xyz=np.ones((4, 4, 3)),
+    )
+    tool, _ = _tool_for_mask(tmp_path, obs, mask)
+    out = tool.geometry(
+        "plate", "front", object_prompt="plate", required_geometry=["ring_center"]
+    ).data
+    assert out["status"] == "insufficient_evidence"
+    rim = out["geometry"]["ring_center"]
+    assert rim["reason"] == "up_direction_required_for_geometry"
+    assert "value" not in rim
+
+
 @pytest.mark.parametrize("interior_height", [0.076, np.nan])
 def test_rim_center_uses_the_tilted_lip_with_recessed_or_missing_interior(
     tmp_path, interior_height
@@ -459,16 +478,12 @@ def test_rim_center_uses_the_tilted_lip_with_recessed_or_missing_interior(
     # Tilt the lip in a Y-up world frame.
     c, s = np.cos(0.19), np.sin(0.19)
     rotation = np.array([[c, 0, s], [-s, 0, c], [0, -1, 0]])
-    pose = np.diag([1.0, -1.0, -1.0, 1.0])
-    pose[2, 3] = 1.0
-    pose[:3] = rotation @ pose[:3]
     obs = GeometryObservation(
         "front",
         0,
         "table",
         np.zeros((*mask.shape, 3), np.uint8),
         world_xyz=world @ rotation.T,
-        camera_to_world=pose,
         up_direction=[0, 1, 0],
     )
     tool, state = _tool_for_mask(tmp_path, obs, mask)
