@@ -76,12 +76,12 @@ the object set, or the container layout.
        bounded ``vla_grasp``. It ends with the object held, not carried
        anywhere. Requires ``--am-endpoint``.
 
-A task carries a name, an instruction, success criteria, and constraints;
-optional flags switch on masking, container measurement, a carry-height floor,
-or a policy release. A task that carries also sets the lowest height for the
-held object, both where it stages and where it crosses the table; a shallow
-container can use a lower crossing. Add your own task beside the two smoke
-tests in the SO-101 task definitions; the fields are documented there.
+A task entry sets a name, instruction, success criteria, and constraints;
+optional fields switch on masking, container measurement, a carry-height floor,
+or a policy release. A task that carries sets both the staging height floor and
+the lower crossing height; a shallow container can use a lower crossing. Add
+custom tasks to the SO-101 task list; the fields are documented where the tasks
+are defined.
 
 Observation and Action
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -95,9 +95,9 @@ success signal.
    * - Item
      - Description
    * - Observation
-     - Five joint angles, the gripper opening, and the wrist image. Later
-       camera entries are external views for the planner and, when the
-       checkpoint's transform maps them, for the policy.
+     - Five joint angles, the gripper opening, the wrist image, and any extra
+       cameras as external views. Extra views go to the planner and to a
+       checkpoint that uses multiple camera inputs.
    * - Action
      - Joint-space and Cartesian tools, ``aim_pan`` and ``scan_table``, the
        gripper and rest tools, and ``vla_grasp`` for policy chunks. Every call
@@ -139,10 +139,10 @@ RLinf commit on every machine:
    git clone --branch main https://github.com/RLinf/RLinf.git /path/to/RLinf
    git -C /path/to/RLinf checkout --detach 5c415fa28bb25074fab68f0d09baa73d1b67c608
 
-Install RLinf with its OpenPI and SO-101 dependencies first, then add the
-``robot-so101`` component to the same environment. RLinf's installer runs
-``uv sync``, which removes packages outside its lockfile, so a component
-installed before it would lose the planner dependencies:
+Install RLinf with its OpenPI and SO-101 dependencies first, then add RPent
+and its planner dependencies to the same environment. RLinf's installer runs
+``uv sync``, which removes packages outside its lockfile, so add RPent after
+it:
 
 .. code-block:: bash
 
@@ -150,11 +150,14 @@ installed before it would lose the planner dependencies:
    bash requirements/install.sh embodied --model openpi --env so101 \
      --venv /path/to/RPent/.venv-so101 --install-rlinf
    cd /path/to/RPent
-   ./rpent-install.sh install robot-so101 --venv .venv-so101
    source .venv-so101/bin/activate
-   uv pip install --python .venv-so101/bin/python -e /path/to/RPent
+   uv pip install --python .venv-so101/bin/python -e "/path/to/RPent[planner]"
    uv pip check
-   python -c "import pydantic_ai"  # the planner layer survived the RLinf sync
+   rpent --robot so101 --help >/dev/null
+
+``rpent-install install robot-so101`` creates the component in a fresh
+environment; it does not add to an environment that RLinf's installer already
+created.
 
 The RLinf installer adds OpenPI, LeRobot, the Feetech servo SDK, and the
 RealSense and OpenCV camera libraries. If system dependencies are already
@@ -168,8 +171,6 @@ installed, append ``--no-root`` to the installer command.
 Every command below runs from the RPent repository root with ``.venv-so101``
 activated. In a new terminal, change into the repository before activating;
 replace ``/path/to/RPent`` and ``/path/to/RLinf`` with your own clone locations.
-
-.. _so101-calibration:
 
 .. _so101-safety:
 
@@ -187,6 +188,8 @@ Safety
   clears it.
 * Stop when the wrist image and the joint state disagree, or when a motion
   reports ``ok: false``.
+
+.. _so101-calibration:
 
 Calibration
 -----------
@@ -223,98 +226,6 @@ Keep these points in mind:
 * RPent never calibrates interactively. If the file is missing or does not
   match the servos, the environment server stops with an error that names the
   calibration ID.
-
-.. _so101-wrist-calibration:
-
-Optional Wrist-Camera Calibration
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-A calibrated wrist camera lets the planner turn a pixel into a point on the
-table with the ``locate_pixel`` tool, instead of estimating distances from the
-image. It needs only the RGB wrist camera; a depth camera is not required.
-Points are found where a pixel's viewing ray meets the table, so they must lie
-on the table: an object's height is not measured.
-
-Do this after `Start Ray`_. Print a chessboard, measure its square size, and
-lay it flat on the table in front of the arm. Start the environment server in
-one terminal; on connecting, the calibration tool resets the arm along the
-speed-limited trajectory described in `Run a Task`_:
-
-.. code-block:: bash
-
-   python -m robots.so101.env_server \
-     --robot-config robots/so101/config/example.yaml \
-     --task-description calibration --host 127.0.0.1 --port 18200
-
-In a second terminal, run the calibration:
-
-.. code-block:: bash
-
-   python -m robots.so101.calibration \
-     --env-endpoint http://127.0.0.1:18200 \
-     --board-columns 7 --board-rows 5 --square-m 0.02 \
-     --save-samples ./so101_calib_views \
-     --destination robots/so101/config/so101_wrist_calibration.yaml
-
-``--board-columns`` and ``--board-rows`` count the board's inner corners. The
-arm first moves to the overview pose about 20 cm above the table; place the
-board so that it is fully visible in the wrist view, keep the arm's path
-clear, and press Enter. The arm then visits about a dozen nearby poses that
-turn ``shoulder_pan``, ``wrist_flex``, and ``wrist_roll``, keeping the
-fingertips at least 8 cm above the table, and returns to rest. Pass
-``--start-joints`` with five joint values to start from another pose.
-
-The tool refuses to write the file when the views disagree by more than 3 cm
-or 10 degrees. Some spread is normal: the proportional servos flex under load.
-The file records the measured error (``consistency_mm``, about 8 mm here). A
-large spread means the board moved, the LeRobot calibration no longer matches
-the arm, or the board was seen in too few views. ``--samples-dir`` re-solves
-saved views without moving the arm; ``--board-thickness-m`` lowers the table
-plane by the board's thickness.
-
-Add the file to the robot configuration; a relative path resolves against the
-configuration file's directory:
-
-.. code-block:: yaml
-
-   perception:
-     wrist_calibration: so101_wrist_calibration.yaml
-
-Recalibrate after running ``lerobot-calibrate`` again, remounting or replacing
-the wrist camera, or changing its resolution. ``locate_pixel`` refuses images
-whose resolution differs from the calibration. Expect about 1 cm of error at
-20 cm; error grows with distance and with flatter views.
-
-Masking the Policy Image
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-The policy takes whichever object sits nearest the jaws, and with two
-containers it carries the object to the one it knows. When neighbours could be
-taken by mistake, SAM3 can paint them out of the policy's input image.
-
-Install ``model-sam3`` on the GPU machine, start
-``components.models.sam3.server`` there, and add:
-
-.. code-block:: yaml
-
-   perception:
-     policy_mask:
-       sam3_endpoint: http://127.0.0.1:18202
-       gripper_points: [[430, 240], [420, 400]]
-       container_depth_m: 0.14
-
-``container_depth_m`` is the depth of your containers in metres; a task that
-measures containers uses it to aim at the middle of an opening instead of its
-near edge.
-
-The planner decides what to hide before each grasp with
-``set_policy_target``; its tool entry has the arguments. Two things are worth
-knowing before you enable it:
-
-* Two containers of the same kind cannot be told apart by a colour word. Record
-  each one with ``remember_container`` (needs the wrist calibration) or give a
-  pixel.
-* When SAM3 misses an object, use a short description of what it looks like.
 
 .. _so101-robot-config:
 
@@ -417,6 +328,115 @@ If ``ray status`` shows a cluster that another user started, do not run
 stops running ROS core processes (``roscore``, ``rosmaster``, ``rosout``) on
 this machine when the real-world environment starts.
 
+.. _so101-wrist-calibration:
+
+Optional Wrist-Camera Calibration
+---------------------------------
+
+A calibrated wrist camera lets the planner turn a pixel into a point on the
+table with the ``locate_pixel`` tool, instead of estimating distances from the
+image. It needs only the RGB wrist camera; a depth camera is not required.
+Points are found where a pixel's viewing ray meets the table, so they must lie
+on the table: an object's height is not measured.
+
+Complete `Robot Configuration`_ and `Start Ray`_ first. Print a chessboard,
+measure its square size, and lay it flat on the table in front of the arm.
+Start the environment server in
+one terminal; on connecting, the calibration tool resets the arm along the
+speed-limited trajectory described in `Run a Task`_:
+
+.. code-block:: bash
+
+   python -m robots.so101.env_server \
+     --robot-config robots/so101/config/example.yaml \
+     --task-description calibration --host 127.0.0.1 --port 18200
+
+In a second terminal, run the calibration:
+
+.. code-block:: bash
+
+   python -m robots.so101.calibration \
+     --env-endpoint http://127.0.0.1:18200 \
+     --board-columns 7 --board-rows 5 --square-m 0.02 \
+     --save-samples ./so101_calib_views \
+     --destination robots/so101/config/so101_wrist_calibration.yaml
+
+``--board-columns`` and ``--board-rows`` count the board's inner corners. The
+arm first moves to the overview pose about 20 cm above the table; place the
+board so that it is fully visible in the wrist view, keep the arm's path
+clear, and press Enter. The arm then visits about a dozen nearby poses that
+turn ``shoulder_pan``, ``wrist_flex``, and ``wrist_roll``, keeping the
+fingertips at least 8 cm above the table, and returns to rest. Pass
+``--start-joints`` with five joint values to start from another pose.
+
+The tool refuses to write the file when the views disagree by more than 3 cm
+or 10 degrees. Some spread is normal: the proportional servos flex under load.
+The file records the measured error (``consistency_mm``, about 8 mm here). A
+large spread means the board moved, the LeRobot calibration no longer matches
+the arm, or the board was seen in too few views. ``--samples-dir`` re-solves
+saved views without moving the arm; ``--board-thickness-m`` lowers the table
+plane by the board's thickness.
+
+Add the file to the robot configuration; a relative path resolves against the
+configuration file's directory:
+
+.. code-block:: yaml
+
+   perception:
+     wrist_calibration: so101_wrist_calibration.yaml
+
+Recalibrate after running ``lerobot-calibrate`` again, remounting or replacing
+the wrist camera, or changing its resolution. ``locate_pixel`` refuses images
+whose resolution differs from the calibration. Expect about 1 cm of error at
+20 cm; error grows with distance and with flatter views.
+
+Masking the Policy Image
+------------------------
+
+The policy takes whichever object sits nearest the jaws, and with two
+containers it carries the object to the one it knows. When neighbours could be
+taken by mistake, SAM3 can paint them out of the policy's input image.
+
+On the GPU machine, install and start the SAM3 service (see
+:doc:`../guides/advanced_deployment`):
+
+.. code-block:: bash
+
+   ./rpent-install.sh install model-sam3 --venv .venv-sam3
+   source .venv-sam3/bin/activate
+   export SAM3_CHECKPOINT_PATH=/path/to/sam3/sam3.pt
+   python -m components.models.sam3.server \
+     --transport http --host 0.0.0.0 --port 18202
+
+If the service runs on another machine, forward port 18202 to the control
+machine and use that address in ``sam3_endpoint`` below. Add:
+
+.. code-block:: yaml
+
+   perception:
+     policy_mask:
+       sam3_endpoint: http://127.0.0.1:18202
+       gripper_points: [[430, 240], [420, 400]]
+       container_depth_m: 0.14
+
+``gripper_points`` are two ``[row, col]`` pixels on the gripper jaws in the
+native wrist image; the jaws stay visible to the policy. ``container_depth_m``
+is the depth of your containers in metres; a task that measures containers
+uses it to aim at the middle of an opening instead of its near edge.
+
+The planner names the target and what to hide before each grasp with
+``set_policy_target``: ``target`` is the object to pick; ``container`` is the
+destination; ``hide`` lists neighbours and the other container; ``hide_parts``
+removes parts of the target such as a metal shaft; ``container_point`` and
+``hide_points`` take native ``[row, col]`` pixels; and ``keep_only`` keeps only
+the target, container, and gripper. Two things are worth knowing before you
+enable it:
+
+* Two containers of the same kind cannot be told apart by a colour word. Record
+  each one with ``remember_container`` (needs the wrist calibration) or give a
+  pixel.
+* When SAM3 misses an object, use a short description of what it looks like.
+
 .. _so101-vla:
 
 Start the Pi0.5 Service
@@ -444,10 +464,9 @@ from the control machine and use ``http://127.0.0.1:18201`` below:
    ssh -N -L 18201:127.0.0.1:18201 INFERENCE_USER@INFERENCE_HOST
 
 Configure the planner and its model service with
-:doc:`../guides/configure_planner`, then confirm authentication and network
-access with ``rpent-check-llm --planner claude_code``; that check recognizes
-only ``ANTHROPIC_API_KEY`` and a Claude Code login. Replace ``MODEL_ID`` below
-with the model you configured.
+:doc:`../guides/configure_planner`. Confirm authentication and network access
+with ``rpent-check-llm --planner claude_code --model MODEL_ID``; replace
+``MODEL_ID`` below with the model you configured.
 
 Run a Task
 ----------
@@ -481,13 +500,13 @@ Live Preview
 ------------
 
 With ``DISPLAY`` set and an HTTP environment endpoint, a task opens the live
-camera window automatically. It reads the same env server as the planner, so it
-needs no extra camera handle: the first pane is the wrist camera at native
-resolution, the next is the 128x128 crop the policy receives, later panes are
-external views, and a mask pane appears while the task uses SAM3 masking.
-``q`` or Esc closes it; the window is an owned child and closes with the run.
-Pass ``--no-preview`` to run without it. A headless machine has no window; use
-``view_env_state`` and the per-step images instead.
+camera window automatically. It reads the same environment service as the
+planner, so no extra camera connection is needed: the first pane is the wrist
+camera at native resolution, the next is the 128x128 crop the policy receives,
+the next is the first external view if configured, and a mask pane appears
+while a task uses SAM3 masking. ``q`` or Esc closes it, and the window closes
+when the run ends. Pass ``--no-preview`` to run without it. A headless machine
+has no window; use ``view_env_state`` and the per-step images instead.
 
 VLA Grasp
 ---------
@@ -505,10 +524,10 @@ with the inference machine's address; use ``127.0.0.1`` after port forwarding:
 
 Place the object where it was during data collection: the policy sees the
 wrist camera and expects the same viewpoint and scene layout. A checkpoint
-trained with external views receives them too, as ``extra_view_images``, once
-its RLinf input transform maps them to model slots; keep every camera where it
-was during collection. Without ``--am-endpoint``, RPent does not register
-``vla_grasp``; the joint and gripper tools remain available.
+trained with external views receives them too once its model configuration
+maps them; keep every camera where it was during collection. Without
+``--am-endpoint``, RPent does not register ``vla_grasp``; the joint and gripper
+tools remain available.
 
 Task ``1`` also has no native success signal: the operator confirms from the
 wrist image that the object is held and follows the jaws. ``finish`` only ends
@@ -527,24 +546,40 @@ from its images and joint values.
 Hardware Checks
 ---------------
 
-Three diagnostic scripts run by hand, with the same services a task uses. They
-are not collected by pytest and write to a new directory each run:
+Three diagnostic scripts run by hand with the robot services up. They are not
+collected by pytest and write a new timestamped directory under their ``--out``
+path each run:
 
-``python -m tests.e2e_tests.so101.camera_soak``
-   Streams the wrist camera directly, or polls an environment server while
-   sweeping the arm, and reports the frame rate and every failed read. Use it
-   when frames go missing only while the wrist turns.
+.. code-block:: bash
 
-``python -m tests.e2e_tests.so101.sam3_probe``
-   Segments each prompt in one wrist frame and writes an overlay plus the
-   masked policy image, so the prompt quality can be judged before a run
-   depends on it. Name the gripper too: it must stay visible.
+   python -m tests.e2e_tests.so101.camera_soak \
+     --device /dev/video2 --seconds 60
+   python -m tests.e2e_tests.so101.camera_soak \
+     --endpoint http://127.0.0.1:18200 --seconds 60 --sweep
 
-``python -m tests.e2e_tests.so101.vla_eval``
-   Runs the policy closed-loop from each trained start pan, without a planner,
-   and asks the operator to judge each trial. It reports a success rate with a
-   95% Wilson interval per start pan, so two conditions can be compared on
-   equal terms.
+``camera_soak`` streams one camera directly or polls a running environment
+server while sweeping the arm, and reports the frame rate and every failed
+read in ``logs/camera_soak/<timestamp>/report.txt``. Use it when frames go
+missing only while the wrist turns.
+
+.. code-block:: bash
+
+   python -m tests.e2e_tests.so101.sam3_probe \
+     --prompt "red marker" --prompt "white robot gripper"
+
+``sam3_probe`` segments each prompt in one wrist frame and writes an overlay
+plus the masked policy image under ``logs/sam3_probe/<timestamp>/``. Name the
+gripper too; it must stay visible.
+
+.. code-block:: bash
+
+   python -m tests.e2e_tests.so101.vla_eval \
+     --container blue --object marker --trials 10
+
+``vla_eval`` runs the policy closed-loop from each trained start pan without a
+planner and asks the operator to judge each trial. It writes
+``logs/vla_eval/<timestamp>_<container>/`` with a success rate and 95% Wilson
+interval per start pan, so two conditions can be compared on equal terms.
 
 Tools and Artifacts
 -------------------

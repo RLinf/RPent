@@ -45,7 +45,13 @@ from typing import Any
 
 import numpy as np
 
-from robots.so101.tools import GRIPPER_EMPTY, STUCK_CHUNKS, STUCK_JOINT_DELTA_RAD
+from robots.so101.tools import (
+    GRIPPER_CERTAIN,
+    GRIPPER_EMPTY,
+    STUCK_CHUNKS,
+    STUCK_JOINT_DELTA_RAD,
+    refuse_diverged_actions,
+)
 
 #: The five start poses the policy was trained from: pan, with the elbow at the
 #: reset pose. Negative pan turns toward the arm's left.
@@ -136,6 +142,18 @@ def soften(observation: dict[str, Any], sigma: float) -> dict[str, Any]:
     return softened
 
 
+def _joint_limits(env: Any) -> np.ndarray | None:
+    state = env.get_robot_state()
+    reported = state.get("joint_limits") if isinstance(state, dict) else None
+    if not isinstance(reported, dict):
+        return None
+    low = np.asarray(reported["low"], dtype=np.float64)
+    high = np.asarray(reported["high"], dtype=np.float64)
+    if low.shape != (5,) or high.shape != (5,):
+        return None
+    return np.column_stack([low, high])
+
+
 def run_trial(
     env: Any,
     model: Any,
@@ -143,6 +161,8 @@ def run_trial(
     max_chunks: int,
     blur_sigma: float = 0.0,
     masker: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    *,
+    gripper_empty: float = GRIPPER_EMPTY,
 ) -> dict[str, Any]:
     """Run the policy closed-loop from the current pose and report what it did.
 
@@ -151,6 +171,7 @@ def run_trial(
     when the joints stop moving, the episode ends, or the chunk budget runs out.
     """
     observation = dict(env.get_observation())
+    limits = _joint_limits(env)
     joints = np.asarray(observation["states"])[:5]
     gripper_peak = float(np.asarray(observation["states"])[-1])
     gripper = gripper_peak
@@ -164,6 +185,8 @@ def run_trial(
         if masker is not None:
             policy_input = masker(policy_input)
         actions = model.predict(policy_input, options={"mode": "eval"})
+        if limits is not None:
+            refuse_diverged_actions(actions, limits)
         result = env.chunk_step(actions)
         observation = dict(result["observation"])
         states = np.asarray(observation["states"])
@@ -187,15 +210,17 @@ def run_trial(
         "stop_reason": stop_reason,
         "gripper_peak": round(gripper_peak, 3),
         "gripper_end": round(gripper, 3),
-        "closed_on_nothing": gripper_peak > 0.15 and gripper < GRIPPER_EMPTY,
+        "closed_on_nothing": gripper_peak > 0.15 and gripper < gripper_empty,
         "seconds": round(time.monotonic() - started, 1),
     }
 
 
-def go_to_start(env: Any, pan: float) -> None:
+def go_to_start(
+    env: Any, pan: float, *, gripper_certain: float = GRIPPER_CERTAIN
+) -> None:
     """Return to the reset pose, then turn only the shoulder to the anchor pan."""
     opening = float(env.get_robot_state()["gripper_position"])
-    if opening >= 0.09:
+    if opening >= gripper_certain:
         answer = input(
             f"gripper opening {opening:.2f}; it may still hold the previous object."
             "Remove the object, then press Enter to continue (q to end): "
@@ -203,10 +228,20 @@ def go_to_start(env: Any, pan: float) -> None:
         if answer.strip().lower() == "q":
             raise KeyboardInterrupt
     rest = env.go_to_rest()
+    if not isinstance(rest, dict) or rest.get("ok") is False:
+        reason = rest.get("refused") if isinstance(rest, dict) else rest
+        raise RuntimeError(f"go_to_rest failed: {reason}")
+    if "robot_state" not in rest:
+        raise RuntimeError("go_to_rest returned no robot_state")
     joints = list(rest["robot_state"]["joint_position"])
-    if abs(pan) > 1e-9:
+    if abs(float(joints[0]) - float(pan)) > 1e-9:
         joints[0] = float(pan)
-        env.goto_joints(joints)
+        moved = env.goto_joints(joints)
+        if isinstance(moved, dict) and moved.get("ok") is False:
+            raise RuntimeError(
+                f"goto_joints to pan {pan:+.2f} failed: "
+                f"{moved.get('refused') or 'unknown error'}"
+            )
 
 
 def ask_outcome() -> tuple[str, str]:
@@ -303,6 +338,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="native-frame pixels on the gripper jaws, kept visible when masking",
     )
     parser.add_argument("--sam3", default="http://127.0.0.1:18202")
+    parser.add_argument(
+        "--robot-config",
+        default=None,
+        help="robot configuration used to read the configured gripper thresholds",
+    )
     parser.add_argument("--out", default="logs/vla_eval")
     args = parser.parse_args(argv)
 
@@ -319,6 +359,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     from components.models.openpi.client import Pi05VLAClient
     from robots.so101.env_client import SO101EnvClient
     from rpent.utils.rpc.http_rpc import HttpRpcClient
+
+    gripper_empty, gripper_certain = GRIPPER_EMPTY, GRIPPER_CERTAIN
+    if args.robot_config:
+        from robots.so101.runtime_config import get_gripper_openings
+
+        gripper_empty, gripper_certain = get_gripper_openings(args.robot_config)
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     tag = (f"_blur{args.blur:g}" if args.blur else "") + (
@@ -362,7 +408,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 if input("Press Enter when ready (q to end): ").strip().lower() == "q":
                     raise KeyboardInterrupt
-                go_to_start(env, anchor)
+                go_to_start(env, anchor, gripper_certain=gripper_certain)
                 if masker is not None:
                     masker.dump_dir = directory
                     masker.dump_label = f"mask_pan{anchor:+.2f}_{trial:02d}"
@@ -377,6 +423,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     args.chunks,
                     blur_sigma=args.blur,
                     masker=masker,
+                    gripper_empty=gripper_empty,
                 )
                 frame = save_end_frame(env, directory, f"pan{anchor:+.2f}_{trial:02d}")
                 print(
@@ -408,7 +455,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         # Leave the arm at the reset pose; it is never left holding torque in air.
         try:
-            env.go_to_rest()
+            result = env.go_to_rest()
+            if isinstance(result, dict) and result.get("ok") is False:
+                print(f"Failed to return to rest: {result.get('refused') or result}")
         except Exception as exc:  # noqa: BLE001
             print(f"Failed to return to rest: {exc}")
     summary = summarize(records)

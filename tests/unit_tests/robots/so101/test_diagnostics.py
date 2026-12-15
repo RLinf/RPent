@@ -17,9 +17,16 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
+from tests.e2e_tests.so101 import camera_soak
 from tests.e2e_tests.so101.sam3_probe import crop_to_policy, keep_only
-from tests.e2e_tests.so101.vla_eval import summarize, wilson_interval
+from tests.e2e_tests.so101.vla_eval import (
+    go_to_start,
+    run_trial,
+    summarize,
+    wilson_interval,
+)
 
 
 def _record(outcome: str, anchor: float = 0.0) -> dict:
@@ -98,3 +105,94 @@ def test_keep_only_honours_an_explicit_fill():
 
     assert kept[0, 0].tolist() == [200, 200, 200]
     assert kept[1, 1].tolist() == [7, 7, 7]
+
+
+def test_go_to_start_sets_the_zero_anchor_from_a_nonzero_rest_pan():
+    class Env:
+        def __init__(self):
+            self.gotos = []
+
+        def get_robot_state(self):
+            return {"gripper_position": 0.0}
+
+        def go_to_rest(self):
+            return {
+                "ok": True,
+                "robot_state": {
+                    "joint_position": [0.05, -1.7, 1.6, 1.1, 0.0],
+                    "gripper_position": 0.0,
+                },
+            }
+
+        def goto_joints(self, joints):
+            self.gotos.append(list(joints))
+            return {"ok": True}
+
+    env = Env()
+    go_to_start(env, 0.0)
+
+    assert env.gotos == [[0.0, -1.7, 1.6, 1.1, 0.0]]
+
+
+def test_go_to_start_reports_a_refused_rest_move():
+    class Env:
+        def get_robot_state(self):
+            return {"gripper_position": 0.0}
+
+        def go_to_rest(self):
+            return {"ok": False, "refused": "servo fault"}
+
+    with pytest.raises(RuntimeError, match="go_to_rest failed"):
+        go_to_start(Env(), 0.0)
+
+
+def test_run_trial_refuses_a_diverged_policy_chunk_before_stepping():
+    class Env:
+        def __init__(self):
+            self.chunk_calls = 0
+
+        def get_observation(self):
+            return {"states": np.zeros(6, dtype=np.float32)}
+
+        def get_robot_state(self):
+            return {
+                "joint_limits": {
+                    "low": [-1.91, -1.75, -1.69, -1.66, -2.79],
+                    "high": [1.91, 1.75, 1.69, 1.66, 2.79],
+                }
+            }
+
+        def chunk_step(self, actions):
+            self.chunk_calls += 1
+            return {
+                "observation": self.get_observation(),
+                "steps_executed": 1,
+                "terminated": False,
+                "truncated": False,
+            }
+
+    class Model:
+        def predict(self, observation, options=None):
+            actions = np.zeros((2, 6), dtype=np.float32)
+            actions[0, 2] = 5.0
+            return actions
+
+    env = Env()
+    with pytest.raises(ValueError, match="out of distribution"):
+        run_trial(env, Model(), "pick", max_chunks=1)
+
+    assert env.chunk_calls == 0
+
+
+def test_camera_soak_report_writes_motion_errors_to_its_directory(tmp_path):
+    code = camera_soak._report(
+        "sweep",
+        [1.0, 2.0],
+        [],
+        directory=tmp_path,
+        errors=["env.goto_joints refused: limit"],
+    )
+
+    assert code == 1
+    text = (tmp_path / "report.txt").read_text()
+    assert "motion error: env.goto_joints refused: limit" in text

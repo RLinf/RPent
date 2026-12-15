@@ -71,8 +71,9 @@ PAINT_COPY_GAP_PX = 12
 #: Largest colour spread a copied patch may have and still count as bare table.
 #: A patch holding part of another object varies far more than table shading.
 PAINT_COPY_MAX_STD = 6.0
-#: Pixels the paint mask is grown by, to take in the shadow around an object.
-#: The grown part never covers the target, the container or the gripper.
+#: Pixels the paint mask is grown by on each side, to take in the shadow around
+#: an object. The grown part never covers the target, the container or the
+#: gripper.
 PAINT_GROW_PX = 7
 #: Sigma of the blur applied to the pixels just outside the hole, so the fill
 #: does not end in a hard edge that itself looks like an object.
@@ -238,26 +239,20 @@ def _copy_table_texture(
             & (source_columns >= 0)
             & (source_columns < width)
         )
-        if inside.mean() < 0.95:
+        if not inside.all():
             continue
-        # Never index outside the frame: a hole at the edge of the image makes
-        # some of the shifted pixels fall off it.
-        rows_inside = rows[inside]
-        columns_inside = columns[inside]
-        source_rows = source_rows[inside]
-        source_columns = source_columns[inside]
         clean = (
             ~invalid[source_rows, source_columns] & ~hole[source_rows, source_columns]
         )
-        if clean.mean() < 0.85:
+        if not clean.all():
             continue
         # Only bare table is worth copying: a patch that also takes in another
         # object puts a copy of that object where the bin was.
-        patch = np.asarray(source[source_rows, source_columns][clean], dtype=np.float64)
+        patch = np.asarray(source[source_rows, source_columns], dtype=np.float64)
         if float(patch.reshape(-1, 3).std(axis=0).max()) > PAINT_COPY_MAX_STD:
             continue
         out = np.array(source, copy=True)
-        out[rows_inside, columns_inside] = source[source_rows, source_columns]
+        out[rows, columns] = source[source_rows, source_columns]
         return out
     return None
 
@@ -287,9 +282,8 @@ def paint_hidden(
     # An object's shadow reaches past its outline; painting only the outline
     # leaves a dark rim that still reads as something standing there. The grown
     # part never covers the target, the container or the gripper.
-    grown = cv2.dilate(
-        hidden.astype(np.uint8), np.ones((PAINT_GROW_PX, PAINT_GROW_PX), np.uint8)
-    ).astype(bool)
+    kernel = np.ones((2 * PAINT_GROW_PX + 1, 2 * PAINT_GROW_PX + 1), np.uint8)
+    grown = cv2.dilate(hidden.astype(np.uint8), kernel).astype(bool)
     hidden = grown & ~invalid
     if not hidden.any():
         return source
@@ -320,9 +314,11 @@ class PolicyMasker:
     The target is segmented on every chunk and is never painted: a neighbour's
     mask has the target's pixels removed first, so a phrase that also matches
     the object being grasped, such as two black markers, cannot erase it. If the
-    target is not found on a chunk, nothing is painted, because an object held
-    close to the camera is often too near for SAM3 and erasing it would be worse
-    than showing the scene. ``hide`` lists neighbours and the other container,
+    target is not found on a chunk, the target is left as the camera saw it;
+    configured hide items are still painted, because an object held close to
+    the camera is often too near for SAM3 and the other container still has to
+    stay hidden. ``keep_only`` falls back to the unmasked image when the target
+    is not found. ``hide`` lists neighbours and the other container,
     ``hide_parts`` lists parts of the target to paint out, such as a shaft; a
     part mask that covers most of the target is ignored. A hide item SAM3
     cannot find is left visible. ``keep_only`` is the whitelist: it keeps just
@@ -356,8 +352,11 @@ class PolicyMasker:
         self._kinematics: Any | None = None
         self._container_world: np.ndarray | None = None
         self._hide_world: list[np.ndarray] = []
+        self._hide_point_world: list[np.ndarray | None] = []
         #: Container name -> table point, recorded once with remember_container.
         self._named_world: dict[str, np.ndarray] = {}
+        #: Container name -> reachable near-edge stage point.
+        self._named_stage: dict[str, np.ndarray] = {}
         self._keep_only = False
         self._gripper_points = list(gripper_points)
         self._gripper: np.ndarray | None = None
@@ -397,6 +396,10 @@ class PolicyMasker:
                 None if self._container_world is None else self._container_world.copy()
             ),
             "hide_world": [point.copy() for point in self._hide_world],
+            "hide_point_world": [
+                None if point is None else point.copy()
+                for point in self._hide_point_world
+            ],
             "found_counts": dict(self.found_counts),
         }
 
@@ -410,6 +413,10 @@ class PolicyMasker:
         self._hide_points = list(snapshot["hide_points"])
         self._container_world = snapshot["container_world"]
         self._hide_world = list(snapshot["hide_world"])
+        self._hide_point_world = [
+            None if point is None else point.copy()
+            for point in snapshot["hide_point_world"]
+        ]
         self.found_counts = dict(snapshot["found_counts"])
 
     def set_prompts(
@@ -454,6 +461,7 @@ class PolicyMasker:
 
         self._container_world = None
         self._hide_world = []
+        self._hide_point_world = []
         # An explicit pixel was read at this pose and is used as given; a
         # container recorded earlier is reused by name, so the planner does
         # not need a fresh pixel at a pose where the bin is out of view.
@@ -484,10 +492,11 @@ class PolicyMasker:
                 return None
             return np.asarray(hit["point"], dtype=np.float64)
 
+        if self._container_point is not None:
+            self._container_world = world(self._container_point)
+        self._hide_point_world = [world(point) for point in self._hide_points]
         self._hide_world += [
-            found
-            for found in (world(point) for point in self._hide_points)
-            if found is not None
+            found for found in self._hide_point_world if found is not None
         ]
 
     def _point_now(self, world: np.ndarray) -> tuple[int, int] | None:
@@ -520,15 +529,25 @@ class PolicyMasker:
         With a world point stored, a projection that misses means the bin is
         out of this frame, and the pixel it was given at is now somewhere else;
         using it would paint whatever moved there, usually the other bin. So it
-        is left out rather than falling back.
+        is left out rather than falling back. A point that could not be
+        converted keeps its original pixel.
         """
+        points: list[tuple[int, int]] = []
         if self._hide_world:
-            return [
+            points.extend(
                 point
                 for point in (self._point_now(world) for world in self._hide_world)
                 if point is not None
-            ]
-        return list(self._hide_points)
+            )
+        for index, pixel in enumerate(self._hide_points):
+            world = (
+                self._hide_point_world[index]
+                if index < len(self._hide_point_world)
+                else None
+            )
+            if world is None:
+                points.append(pixel)
+        return points
 
     def _container_pixel_now(self) -> tuple[int, int] | None:
         """The destination bin's pixel in this frame, re-projected when possible."""
@@ -617,33 +636,39 @@ class PolicyMasker:
         }
         from robots.so101.tools import OVERVIEW_JOINTS_RAD
 
-        try:
-            from robots.so101.kinematics import SO101Kinematics
-
-            kinematics = self._kinematics or SO101Kinematics()
-            data["approach"]["pan_rad"] = round(
-                float(
-                    kinematics.pan_toward(point, OVERVIEW_JOINTS_RAD, pivot=(0.0, 0.0))
-                ),
-                3,
-            )
-        except Exception:  # noqa: BLE001 - the point is still recorded
-            pass
         # The point the arm can reach: the near edge. The middle is deeper into
         # the table than the arm can hold a load at, so the carry stages here.
         # With a centre mark the pixel is the middle, so the near edge is one
         # radius toward the arm; a far plate is often reachable only there.
+        stage_point = np.asarray(contact, dtype=np.float64)
         if at_centre and measured_range > 1e-6:
             depth = float(self._container_depth_m)
             radial = np.array([point[0], point[1]], dtype=np.float64)
             near = point.copy()
             near[:2] = radial - radial / measured_range * (depth / 2.0)
             near_range = float(np.hypot(near[0], near[1]))
+            stage_point = near
             data["near_edge_m"] = [round(float(value), 3) for value in near]
             data["near_edge_range_m"] = round(near_range, 3)
             stage_range = near_range
         else:
             stage_range = contact_range
+        self._named_stage[label] = np.asarray(stage_point, dtype=np.float64)
+        try:
+            from robots.so101.kinematics import SO101Kinematics
+
+            kinematics = self._kinematics or SO101Kinematics()
+            data["approach"]["pan_rad"] = round(
+                float(
+                    kinematics.pan_toward(
+                        stage_point, OVERVIEW_JOINTS_RAD, pivot=(0.0, 0.0)
+                    )
+                ),
+                3,
+            )
+        except Exception:  # noqa: BLE001 - the point is still recorded
+            pass
+        data["approach"]["reach_m"] = round(stage_range, 3)
         data["stage"] = {
             "pan_rad": data["approach"]["pan_rad"],
             "reach_m": round(stage_range, 3),
@@ -663,6 +688,11 @@ class PolicyMasker:
         point = self._named_world.get(str(label).strip())
         return None if point is None else np.asarray(point, dtype=np.float64)
 
+    def stage_world(self, label: str) -> np.ndarray | None:
+        """The reachable near-edge point of ``label``, or None when not measured."""
+        point = self._named_stage.get(str(label).strip())
+        return None if point is None else np.asarray(point, dtype=np.float64)
+
     def container_labels(self) -> list[str]:
         """Every container recorded so far."""
         return sorted(self._named_world)
@@ -674,9 +704,7 @@ class PolicyMasker:
         and are seen from the arm's side, so the direction away from the wrist
         camera is the bin's depth, and the middle is half of it in.
         """
-        import numpy as np
-
-        depth = float(getattr(self, "_container_depth_m", 0.0))
+        depth = float(self._container_depth_m)
         if depth <= 0.0 or self._calibration is None or self._kinematics is None:
             return contact
         camera = self._calibration.base_from_camera(joints, self._kinematics)[:3, 3]
@@ -1036,6 +1064,10 @@ class PolicyMasker:
         # painted, or the policy has nowhere to put the object. It costs one
         # SAM3 call per chunk, and only when a container is named.
         plan = self._plan(frame, container=len(self._prompts) > 1)
+        if self._keep_only and plan["target"] is None:
+            # Keep-only would otherwise paint over the target it could not
+            # segment; leave the image untouched until SAM3 sees the target.
+            return self._unmasked(observation)
         if plan["target"] is None and not plan["paint"].any():
             return self._unmasked(observation)
         self.found_counts[self._prompts[0]] += 1
@@ -1261,10 +1293,11 @@ def set_policy_target(
     chunk, so list the two or three objects nearest the target, not the whole
     table. An item SAM3 does not find is left visible, and the result says so
     under hide_not_found: if a close neighbour is there, reword it or choose
-    another start before grasping. If the target itself is not
-    found on a chunk, nothing is painted for that chunk. The result also gives
-    the target's and container's score and share of the image, and a preview
-    of what the policy will get.
+    another start before grasping. If the target itself is not found on a
+    chunk, the target stays as the camera saw it and configured hide items are
+    still painted; with keep_only=true the whole image is left unchanged.
+    The result also gives the target's and container's score and share of the
+    image, and a preview of what the policy will get.
 
     Pass keep_only=true only for a table too crowded to list: the policy then
     sees just the target, the container and the gripper, with everything else

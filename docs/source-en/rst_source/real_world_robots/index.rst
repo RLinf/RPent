@@ -17,4 +17,4 @@ Choose a platform for installation and usage instructions.
    * - :doc:`yam`
      - Installation, configuration, and operation.
    * - :doc:`so101`
-     - Installation, configuration, and joint-space operation with Pi0.5.
+     - Installation, configuration, and joint- and Cartesian-space operation with Pi0.5.

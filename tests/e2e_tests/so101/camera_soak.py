@@ -40,43 +40,80 @@ from __future__ import annotations
 import argparse
 import statistics
 import time
+from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 
-#: Wrist camera node used when ``--device`` is not given.
-DEFAULT_DEVICE = "/dev/v4l/by-id/usb-icSpring_icspring_camera-video-index0"
+
+def _emit(lines: list[str], directory: Path | None) -> None:
+    """Print report lines and save them under ``directory`` when given."""
+    for line in lines:
+        print(line)
+    if directory is not None:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "report.txt").write_text("\n".join(lines) + "\n")
 
 
-def _report(label: str, frames: list[float], failures: list[float]) -> int:
+def _report(
+    label: str,
+    frames: list[float],
+    failures: list[float],
+    *,
+    directory: Path | None = None,
+    errors: list[str] | None = None,
+) -> int:
     """Print the soak summary and return a process exit code."""
+    errors = errors or []
+    lines: list[str] = []
     if not frames:
-        print(f"{label}: no frames at all in the window")
-        return 1
-    intervals = np.diff(frames) if len(frames) > 1 else np.array([0.0])
-    print(
-        f"{label}: {len(frames)} frames, {len(failures)} failures, "
-        f"mean {1 / statistics.fmean(intervals) if intervals.any() else 0:.1f} fps, "
-        f"worst gap {intervals.max() * 1000:.0f} ms"
-    )
-    if failures:
-        print(f"  first failure at {failures[0] - frames[0]:.1f} s")
-        print("  Intermittent: suspect the cable, an extension, or the port.")
-        return 1
-    print("  No failures. Link held for the whole window.")
-    return 0
+        lines.append(f"{label}: no frames at all in the window")
+        code = 1
+    else:
+        intervals = np.diff(frames) if len(frames) > 1 else np.array([0.0])
+        lines.append(
+            f"{label}: {len(frames)} frames, {len(failures)} failures, "
+            f"mean {1 / statistics.fmean(intervals) if intervals.any() else 0:.1f} fps, "
+            f"worst gap {intervals.max() * 1000:.0f} ms"
+        )
+        if failures:
+            lines.append(f"  first failure at {failures[0] - frames[0]:.1f} s")
+            lines.append(
+                "  Intermittent: suspect the cable, an extension, or the port."
+            )
+            code = 1
+        elif errors:
+            code = 1
+        else:
+            lines.append("  No failures. Link held for the whole window.")
+            code = 0
+    for error in errors:
+        lines.append(f"  motion error: {error}")
+    _emit(lines, directory)
+    return code
 
 
-def soak_device(device: str, seconds: float) -> int:
+def _open_device(device: str, cv2: object) -> object | None:
+    capture = cv2.VideoCapture(device, cv2.CAP_V4L2)
+    if not capture.isOpened():
+        capture.release()
+        return None
+    capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    return capture
+
+
+def soak_device(device: str, seconds: float, *, directory: Path | None = None) -> int:
     """Stream one camera directly and report every failed read."""
     import cv2
 
-    capture = cv2.VideoCapture(device, cv2.CAP_V4L2)
-    if not capture.isOpened():
-        print(f"cannot open {device}; is another process holding it?")
+    capture = _open_device(device, cv2)
+    if capture is None:
+        message = f"cannot open {device}; is another process holding it?"
+        _emit([message], directory)
         return 1
-    capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     frames: list[float] = []
     failures: list[float] = []
+    errors: list[str] = []
     deadline = time.monotonic() + seconds
     try:
         while time.monotonic() < deadline:
@@ -85,13 +122,21 @@ def soak_device(device: str, seconds: float) -> int:
             if not ok:
                 # A failed read leaves the device needing a reopen, as RLinf does.
                 capture.release()
-                capture = cv2.VideoCapture(device, cv2.CAP_V4L2)
+                capture = _open_device(device, cv2)
+                if capture is None:
+                    errors.append(f"could not reopen {device}")
+                    break
     finally:
-        capture.release()
-    return _report(f"device {device}", frames, failures)
+        if capture is not None:
+            capture.release()
+    return _report(
+        f"device {device}", frames, failures, directory=directory, errors=errors
+    )
 
 
-def soak_endpoint(endpoint: str, seconds: float, sweep: bool) -> int:
+def soak_endpoint(
+    endpoint: str, seconds: float, sweep: bool, *, directory: Path | None = None
+) -> int:
     """Poll cached frames while optionally moving the arm, and report gaps.
 
     Polling runs in its own thread so a move does not hide the frames that
@@ -107,6 +152,15 @@ def soak_endpoint(endpoint: str, seconds: float, sweep: bool) -> int:
     # multi-second move would otherwise starve the frame samples.
     poller = HttpRpcClient(endpoint)
     state = client.call("env.get_robot_state", timeout_s=10)
+    if isinstance(state, dict) and state.get("error"):
+        label = f"{endpoint}{' while sweeping the arm' if sweep else ', arm still'}"
+        return _report(
+            label,
+            [],
+            [],
+            directory=directory,
+            errors=[str(state["error"])],
+        )
     rest = np.asarray(state["joint_position"], dtype=np.float64)
     targets = [
         rest,
@@ -115,7 +169,14 @@ def soak_endpoint(endpoint: str, seconds: float, sweep: bool) -> int:
     ]
     frames: list[float] = []
     failures: list[float] = []
+    errors: list[str] = []
     stop = threading.Event()
+
+    def move(method: str, args: tuple = (), kwargs: dict | None = None) -> str | None:
+        result = client.call(method, args=args, kwargs=kwargs, timeout_s=60)
+        if isinstance(result, dict) and result.get("ok") is False:
+            return f"{method} refused: {result.get('refused') or 'no reason'}"
+        return None
 
     def poll() -> None:
         while not stop.is_set():
@@ -126,27 +187,40 @@ def soak_endpoint(endpoint: str, seconds: float, sweep: bool) -> int:
             (frames if polled else failures).append(time.monotonic())
             time.sleep(0.05)
 
-    thread = threading.Thread(target=poll, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + seconds
-    step = 0
     if sweep:
-        client.call("env.go_to_rest", timeout_s=60)
+        error = move("env.go_to_rest")
+        if error:
+            label = f"{endpoint} while sweeping the arm"
+            return _report(label, [], [], directory=directory, errors=[error])
         state = client.call("env.get_robot_state", timeout_s=10)
+        if isinstance(state, dict) and state.get("error"):
+            return _report(
+                f"{endpoint} while sweeping the arm",
+                [],
+                [],
+                directory=directory,
+                errors=[str(state["error"])],
+            )
         rest = np.asarray(state["joint_position"], dtype=np.float64)
         targets = [
             rest,
             rest + np.array([0.4, 0.0, 0.0, 0.0, 0.0]),
             rest + np.array([-0.4, 0.0, 0.0, 0.0, 0.0]),
         ]
+    thread = threading.Thread(target=poll, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + seconds
+    step = 0
     try:
         while sweep and time.monotonic() < deadline:
-            client.call(
+            error = move(
                 "env.goto_joints",
                 args=(targets[step % len(targets)],),
                 kwargs={"gripper": None},
-                timeout_s=60,
             )
+            if error:
+                errors.append(error)
+                break
             step += 1
         while not sweep and time.monotonic() < deadline:
             time.sleep(0.2)
@@ -154,23 +228,22 @@ def soak_endpoint(endpoint: str, seconds: float, sweep: bool) -> int:
         stop.set()
         thread.join(timeout=5)
         if sweep:
-            client.call("env.go_to_rest", timeout_s=60)
+            error = move("env.go_to_rest")
+            if error:
+                errors.append(error)
     return _report(
         f"{endpoint}{' while sweeping the arm' if sweep else ', arm still'}",
         frames,
         failures,
+        directory=directory,
+        errors=errors,
     )
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    source = parser.add_mutually_exclusive_group()
-    source.add_argument(
-        "--device",
-        nargs="?",
-        const=DEFAULT_DEVICE,
-        help=f"camera node to stream directly (default {DEFAULT_DEVICE})",
-    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--device", help="camera node to stream directly")
     source.add_argument("--endpoint", help="running SO-101 env server")
     parser.add_argument("--seconds", type=float, default=60.0)
     parser.add_argument(
@@ -178,10 +251,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="with --endpoint, turn the shoulder back and forth during the soak",
     )
+    parser.add_argument("--out", default="logs/camera_soak")
     args = parser.parse_args(argv)
+    directory = Path(args.out) / datetime.now().strftime("%Y%m%d-%H%M%S")
     if args.endpoint is None:
-        return soak_device(args.device or DEFAULT_DEVICE, args.seconds)
-    return soak_endpoint(args.endpoint, args.seconds, args.sweep)
+        return soak_device(args.device, args.seconds, directory=directory)
+    return soak_endpoint(args.endpoint, args.seconds, args.sweep, directory=directory)
 
 
 if __name__ == "__main__":

@@ -464,3 +464,22 @@ def test_measure_calibration_uses_the_calibrated_pixels():
     result = calibration.measure_points(located, columns=7, rows=5, square_m=0.015)
     assert result["scale_error_pct"] == pytest.approx(0.0, abs=0.5)
     assert result["row_straightness_mm"] < 1.0
+
+
+def test_verify_rejects_a_samples_directory_without_an_env_endpoint():
+    with pytest.raises(SystemExit) as exc_info:
+        calibration.main(
+            [
+                "--verify",
+                "--samples-dir",
+                "saved-views",
+                "--board-columns",
+                "7",
+                "--board-rows",
+                "5",
+                "--square-m",
+                "0.02",
+            ]
+        )
+
+    assert exc_info.value.code == 2

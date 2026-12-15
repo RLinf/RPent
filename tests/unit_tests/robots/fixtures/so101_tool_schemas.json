@@ -62,7 +62,7 @@
           ]
         },
         "container": {
-          "description": "Name a container that remember_container recorded, and\nthe call aims at its middle and reports\n``container.distance_m``, how far the tip ended from that\nmiddle, with ``centred`` true within 3 cm. Prefer this to\npassing pan_rad and reach_m by hand.",
+          "description": "Name a container that remember_container recorded, and\nthe call aims at its reachable stage point and reports\n``container.distance_m``, how far the tip ended from that\npoint, with ``centred`` true within 3 cm. Prefer this to\npassing pan_rad and reach_m by hand.",
           "type": [
             "string",
             "null"

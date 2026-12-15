@@ -28,16 +28,15 @@ cameras:
   type: uvc
   # The first entry is the policy camera (wrist_1); it must match the camera
   # used for data collection. Later entries are external views: the planner
-  # sees them, and the openpi client forwards them to the policy as
-  # extra_view_images. The checkpoint's RLinf input transform must map them to
-  # model slots; the stock pi05_so101_joint transform reads only the main
-  # image, so a two-camera checkpoint needs a two-camera transform.
+  # sees them, and the policy receives them when the checkpoint uses multiple
+  # camera inputs. The stock pi05_so101_joint configuration reads only the main
+  # image, so a two-camera checkpoint needs a two-camera configuration.
   serials:
     - "<your-wrist-camera>"
   # One backend per serial when they differ, for example a RealSense external
-  # view; its entry is the RealSense serial, not a /dev path.
+  # view; its entry is the RealSense serial, not a /dev path. Add the external
+  # camera under ``serials`` and list one backend per serial here.
   # types: [uvc, realsense]
-  #   - "<your-external-camera>"
 workspace:
   # Rest pose in radians, ordered shoulder_pan, shoulder_lift, elbow_flex,
   # wrist_flex, wrist_roll. Measure it on your arm before the first run; the

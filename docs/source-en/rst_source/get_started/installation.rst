@@ -95,6 +95,9 @@ platform's guide for extra system prerequisites or asset downloads.
    * - Dual-Arm Franka
      - ``./rpent-install.sh install robot-dual_franka --venv .venv-dual-franka-real``
      - 3.12 · :doc:`../real_world_robots/dual_franka`
+   * - SO-101 (control machine)
+     - ``./rpent-install.sh install robot-so101 --venv .venv-so101``
+     - 3.11 · :doc:`../real_world_robots/so101`
    * - YAM (control machine)
      - ``./rpent-install.sh install robot-yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`

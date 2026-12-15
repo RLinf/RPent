@@ -16,11 +16,13 @@
 
 from __future__ import annotations
 
+import threading
+
 import numpy as np
 import pytest
 
 from robots.so101.contracts import env_meta
-from robots.so101.env_client import SO101EnvClient
+from robots.so101.env_client import SO101ChunkExecutionError, SO101EnvClient
 from robots.so101.env_server import SO101EnvFacade
 
 
@@ -120,6 +122,64 @@ def test_client_rejects_a_server_launched_for_another_contract():
         SO101EnvClient(FakeRpcClient(meta))
 
 
+def test_client_surfaces_a_partial_chunk_failure_separately():
+    rpc = FakeRpcClient()
+    original_call = rpc.call
+
+    def failing_call(method, args=(), kwargs=None, *, timeout_s=None):
+        if method == "env.chunk_step":
+            return {
+                "error": "camera stalled",
+                "steps_executed": 3,
+                "observation": _observation(2.0),
+            }
+        return original_call(method, args, kwargs, timeout_s=timeout_s)
+
+    rpc.call = failing_call
+    client = SO101EnvClient(rpc)
+    with pytest.raises(SO101ChunkExecutionError) as exc_info:
+        client.chunk_step(np.zeros((5, 6)))
+
+    assert exc_info.value.steps_executed == 3
+    assert exc_info.value.observation is not None
+    np.testing.assert_array_equal(client.last_obs["states"], np.full(6, 2.0))
+
+
+def test_client_keeps_a_zero_step_chunk_error_as_a_refusal():
+    rpc = FakeRpcClient()
+    original_call = rpc.call
+
+    def failing_call(method, args=(), kwargs=None, *, timeout_s=None):
+        if method == "env.chunk_step":
+            return {
+                "error": "bad observation",
+                "steps_executed": 0,
+                "observation": {},
+            }
+        return original_call(method, args, kwargs, timeout_s=timeout_s)
+
+    rpc.call = failing_call
+    client = SO101EnvClient(rpc)
+    with pytest.raises(ValueError, match="bad observation"):
+        client.chunk_step(np.zeros((5, 6)))
+
+
+def test_client_reset_and_state_errors_survive_the_worker():
+    class ErrorRpc(FakeRpcClient):
+        def call(self, method, args=(), kwargs=None, *, timeout_s=None):
+            if method == "env.reset":
+                return {"error": "SO-101 reset failed: bus"}
+            if method == "env.get_robot_state":
+                return {"ok": False, "error": "SO-101 robot state failed: bus"}
+            return super().call(method, args, kwargs, timeout_s=timeout_s)
+
+    with pytest.raises(ValueError, match="reset failed"):
+        SO101EnvClient(ErrorRpc())
+    client = SO101EnvClient(ErrorRpc(), reset_on_connect=False)
+    with pytest.raises(ValueError, match="robot state failed"):
+        client.get_robot_state()
+
+
 def test_camera_meta_follows_the_base_client_signature():
     client = SO101EnvClient(FakeRpcClient())
     assert client.get_camera_meta()["main_camera"] == "wrist_1"
@@ -176,8 +236,10 @@ def test_facade_registers_the_so101_protocol(facade):
     # Reads that use the servo bus must not overlap with motion.
     assert "env.get_observation" not in server._readonly_methods
     assert "env.get_robot_state" not in server._readonly_methods
-    # Camera previews read cached frames only, so they may run during motion.
-    assert "env.get_raw_frames" in server._readonly_methods
+    # Camera previews read cached frames only, so they stay available while
+    # a motion holds the dispatch write lock.
+    assert "env.get_raw_frames" in server._lockfree_methods
+    assert "env.get_raw_frames" not in server._readonly_methods
 
 
 @pytest.mark.parametrize(
@@ -254,3 +316,47 @@ def test_values_exactly_at_the_documented_bounds_reach_the_robot(facade):
     np.testing.assert_array_equal(
         by_name["goto_joints"][0][0], [1.91, -1.75, 1.69, -1.66, 2.79]
     )
+
+
+def test_cached_frame_reads_run_while_a_motion_holds_the_dispatch_lock():
+    class BlockingBackend(FakeBackend):
+        def __init__(self):
+            super().__init__()
+            self.started = threading.Event()
+            self.release = threading.Event()
+
+        def goto_joints(self, qpos, *, gripper=None):
+            self.started.set()
+            self.release.wait(timeout=2)
+            return {"ok": True}
+
+        def get_raw_frames(self):
+            return {"wrist_1": np.zeros((4, 4, 3), dtype=np.uint8)}
+
+    backend = BlockingBackend()
+    facade = SO101EnvFacade(backend)
+    move_finished = threading.Event()
+    frames: dict = {}
+
+    def move() -> None:
+        try:
+            facade._dispatch("env.goto_joints", ([0.0] * 5,), {"gripper": None})
+        finally:
+            move_finished.set()
+
+    mover = threading.Thread(target=move)
+    mover.start()
+    try:
+        assert backend.started.wait(timeout=1)
+        reader = threading.Thread(
+            target=lambda: frames.update(facade._dispatch("env.get_raw_frames", (), {}))
+        )
+        reader.start()
+        reader.join(timeout=0.3)
+        assert not reader.is_alive(), "frame read waited for the motion lock"
+        assert "wrist_1" in frames
+        assert not move_finished.is_set()
+    finally:
+        backend.release.set()
+        mover.join(timeout=2)
+        facade.close()

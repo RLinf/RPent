@@ -22,7 +22,22 @@ import numpy as np
 
 from robots.so101.contracts import JOINT_NAMES, env_meta
 from rpent.components.env.client import BaseEnvClient
-from rpent.utils.rpc import RpcClient
+from rpent.utils.rpc import RpcClient, RpcError
+
+
+class SO101ChunkExecutionError(RpcError):
+    """A chunk failed after at least one action reached the robot."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        steps_executed: int,
+        observation: Any = None,
+    ) -> None:
+        super().__init__("env.chunk_step", message)
+        self.steps_executed = int(steps_executed)
+        self.observation = observation
 
 
 class SO101EnvClient(BaseEnvClient):
@@ -53,6 +68,16 @@ class SO101EnvClient(BaseEnvClient):
             self.last_obs = observation
         return result
 
+    def reset(self) -> dict[str, Any]:
+        """Reset the environment and return its first observation."""
+        observation = self._client.call(
+            "env.reset", timeout_s=self._TIMEOUT_S["env.reset"]
+        )
+        if isinstance(observation, dict) and observation.get("error"):
+            raise ValueError(str(observation["error"]))
+        self.last_obs = observation
+        return self.last_obs
+
     def get_observation(self) -> dict[str, Any]:
         """Read the current joints and main camera without moving the arm."""
         observation = self._client.call(
@@ -70,6 +95,8 @@ class SO101EnvClient(BaseEnvClient):
         state = self._client.call(
             "env.get_robot_state", timeout_s=self._TIMEOUT_S["default"]
         )
+        if isinstance(state, dict) and state.get("error"):
+            raise ValueError(str(state["error"]))
         limits = state.get("joint_limits") if isinstance(state, dict) else None
         if isinstance(limits, dict):
             low = np.asarray(limits["low"], dtype=np.float64)
@@ -87,6 +114,8 @@ class SO101EnvClient(BaseEnvClient):
         meta = self._client.call(
             "env.get_camera_meta", timeout_s=self._TIMEOUT_S["default"]
         )
+        if isinstance(meta, dict) and meta.get("error"):
+            raise ValueError(str(meta["error"]))
         if camera_name is None:
             return meta
         cameras = meta["cameras"]
@@ -121,8 +150,8 @@ class SO101EnvClient(BaseEnvClient):
         """Servo the five arm joints to absolute targets in radians."""
         target = np.asarray(qpos_rad, dtype=np.float64)
         if self._joint_limits is None:
-            # The worker raises for an out-of-limit target, and RLinf treats a
-            # worker exception as fatal; learn the limits first and refuse here.
+            # Report a limit refusal here so the worker does not have to reject
+            # the target over RPC.
             self.get_robot_state()
         if self._joint_limits is not None:
             low, high = self._joint_limits
@@ -171,5 +200,14 @@ class SO101EnvClient(BaseEnvClient):
             timeout_s=self._TIMEOUT_S["env.chunk_step"],
         )
         if isinstance(result, dict) and result.get("error"):
+            steps = int(result.get("steps_executed") or 0)
+            observation = result.get("observation")
+            if steps > 0:
+                self._remember(result)
+                raise SO101ChunkExecutionError(
+                    str(result["error"]),
+                    steps_executed=steps,
+                    observation=observation,
+                )
             raise ValueError(str(result["error"]))
         return self._remember(result)

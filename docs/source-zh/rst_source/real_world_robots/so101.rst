@@ -45,7 +45,7 @@ SO-101 只反馈 5 个关节角和夹爪开度，没有末端位姿、力传感�
 任务
 ~~~~
 
-这个适配带两个冒烟测试，它们不假设桌面、物体集合或容器布局。
+SO-101 集成自带两个冒烟测试，不假设桌面、物体集合或容器布局。
 
 .. list-table::
    :header-rows: 1
@@ -61,7 +61,7 @@ SO-101 只反馈 5 个关节角和夹爪开度，没有末端位姿、力传感�
      - ``vla_grasp``
      - 用 ``scan_table`` 找一个物体，对准它所在的格子，运行一次有上限的 ``vla_grasp``。任务在物体被夹住时结束，不搬运到别处。需要 ``--am-endpoint``。
 
-任务包含名称、指令、成功标准和约束；可选开关用于遮罩、测量容器、过渡高度下限和策略释放。需要搬运的任务还要给出夹着物体时的最低高度（就位时和横移时各一个），浅容器可以用更低的横移高度。自定义任务写在 SO-101 的两个冒烟任务旁边，字段说明见任务定义。
+任务条目包含名称、指令、成功标准和约束；可选字段用于开启遮罩、容器测量、搬运高度下限和策略释放。需要搬运的任务要同时设置就位高度下限和横移高度下限，浅容器可以使用更低的横移高度。自定义任务添加到 SO-101 的任务列表中，字段说明见任务定义。
 
 观测与动作
 ~~~~~~~~~~
@@ -74,7 +74,7 @@ SO-101 只反馈 5 个关节角和夹爪开度，没有末端位姿、力传感�
    * - 项目
      - 说明
    * - 观测
-     - 五个关节角、夹爪开度和腕部图像。后面列出的相机是外部视角，供规划器使用；权重的输入变换映射它们时，也作为策略输入。
+     - 五个关节角、夹爪开度、腕部图像，以及作为外部视角的其它相机。外部视角供规划器使用，也会传给使用多路相机输入的策略。
    * - 动作
      - 关节空间和笛卡尔工具、``aim_pan`` 与 ``scan_table``、夹爪和复位工具，以及运行策略动作块的 ``vla_grasp``。每次调用都返回关节状态和相机图像。
    * - 奖励与成功判定
@@ -94,7 +94,7 @@ SO-101 不支持基于深度的反投影和 Flash 计划。
 * 连接机械臂和相机的 Linux 控制机，运行 Ray、环境服务和 RPent。
 * 一台带 NVIDIA GPU 的推理机跑 Pi0.5 服务；控制机有合适的 GPU 时可以是同一台。
 
-使用 Linux、Python 3.11 和 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_（镜像与后端参数见 :doc:`../get_started/installation`）。SO-101 依赖 RLinf 中的 SO-101 适配：现有的 RLinf 如果已经包含可以直接使用，没有的话按下面的固定 commit 克隆一份。所有机器都要使用相同的 RPent 代码和 RLinf commit：
+使用 Linux、Python 3.11 和 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_（镜像与后端参数见 :doc:`../get_started/installation`）。SO-101 依赖 RLinf 中的 SO-101 适配：如果现有 RLinf 已包含该支持，可直接复用；否则按下面的固定 commit 克隆。所有机器都要使用相同的 RPent 代码和 RLinf commit：
 
 .. code-block:: bash
 
@@ -102,7 +102,7 @@ SO-101 不支持基于深度的反投影和 Flash 计划。
    git clone --branch main https://github.com/RLinf/RLinf.git /path/to/RLinf
    git -C /path/to/RLinf checkout --detach 5c415fa28bb25074fab68f0d09baa73d1b67c608
 
-先安装 RLinf 及其 OpenPI 和 SO-101 依赖，再把 ``robot-so101`` 组件装进同一个环境。RLinf 的安装脚本会执行 ``uv sync``，把不在它 lockfile 里的包卸掉，所以先装组件会丢掉规划器依赖：
+先安装 RLinf 及其 OpenPI 和 SO-101 依赖，再把 RPent 和规划器依赖加进同一个环境。RLinf 的安装脚本会执行 ``uv sync``，把不在它 lockfile 里的包卸掉，所以要在它之后添加 RPent：
 
 .. code-block:: bash
 
@@ -110,21 +110,22 @@ SO-101 不支持基于深度的反投影和 Flash 计划。
    bash requirements/install.sh embodied --model openpi --env so101 \
      --venv /path/to/RPent/.venv-so101 --install-rlinf
    cd /path/to/RPent
-   ./rpent-install.sh install robot-so101 --venv .venv-so101
    source .venv-so101/bin/activate
-   uv pip install --python .venv-so101/bin/python -e /path/to/RPent
+   uv pip install --python .venv-so101/bin/python -e "/path/to/RPent[planner]"
    uv pip check
-   python -c "import pydantic_ai"  # 规划器依赖仍在
+   rpent --robot so101 --help >/dev/null
 
-RLinf 安装脚本会装好 OpenPI、LeRobot、飞特舵机 SDK，以及 RealSense 和 OpenCV 相机库。如果系统依赖已经装过，可以在安装命令末尾加 ``--no-root``。
+``rpent-install install robot-so101`` 用于创建新的组件环境，不能叠加到 RLinf 安装脚本已经创建的环境中。
+
+RLinf 安装脚本会装好 OpenPI、LeRobot、飞特舵机 SDK，以及 RealSense 和 OpenCV 相机库。如果系统依赖已经安装，可以在安装命令末尾加 ``--no-root``。
 
 .. note::
 
-   安装脚本会下载 PyTorch 和模型相关库，需要数 GB 磁盘空间，并会让工作站繁忙一段时间。
+   安装脚本会下载 PyTorch 和模型相关库，需要数 GB 磁盘空间，并可能占用工作站一段时间。
 
-下文所有命令都在 RPent 仓库根目录执行，并且已经 ``source .venv-so101/bin/activate``。新开终端时先 ``cd`` 到仓库根目录再激活；示例中的 ``/path/to/RPent`` 和 ``/path/to/RLinf`` 请换成你自己的克隆位置。
+下文所有命令都在 RPent 仓库根目录执行，并已激活 ``.venv-so101``。新开终端时先 ``cd`` 到仓库根目录再激活；示例中的 ``/path/to/RPent`` 和 ``/path/to/RLinf`` 请换成你自己的克隆位置。
 
-.. _so101-calibration:
+.. _so101-safety:
 
 安全要求
 --------
@@ -132,13 +133,15 @@ RLinf 安装脚本会装好 OpenPI、LeRobot、飞特舵机 SDK，以及 RealSen
 * 操作员必须守在机械臂旁，电源开关触手可及。SO-101 没有硬件急停；断电会让机械臂下落（见 `停止运行`_）。
 * 尝试抓取之前，先验证任务 ``0``。
 * VLA 请把 ``robot.max_relative_target`` 设为 ``null``；策略动作不走限速轨迹，逐动作块的限幅会让机械臂和夹爪滞后。
-* 夹爪没有力传感。不要让它长时间夹紧刚性物体，否则舵机过载保护可能锁死，需要断电重启才能恢复。
+* 夹爪没有力传感。不要让它夹紧刚性物体，否则舵机过载保护可能锁死，需要断电重启才能恢复。
 * 腕部图像与关节状态不一致，或运动结果报告 ``ok: false`` 时，立即停止。
+
+.. _so101-calibration:
 
 标定
 ----
 
-RPent 直接使用 LeRobot 保存的从臂标定。腕部相机标定是可选的，见 `可选：腕部相机标定`_ 。如果之前已经在 RLinf 中运行过这台机械臂，沿用原来的从臂标定即可，直接跳到 `机器人配置`_。
+RPent 直接使用 LeRobot 保存的从臂标定。腕部相机标定是可选的，见 `可选：腕部相机标定`_。如果之前已经在 RLinf 中运行过这台机械臂，沿用原来的从臂标定即可，直接跳到 `机器人配置`_。
 
 否则，按 RLinf 指南在终端中标定一次从臂：
 
@@ -158,66 +161,6 @@ RPent 直接使用 LeRobot 保存的从臂标定。腕部相机标定是可选�
 * 标定只属于一台具体的机械臂。更换舵机或换用另一台机械臂后要重新标定，不要从别的机械臂复制标定文件。
 * 用拥有该标定文件的账号运行 RPent。如需把文件放在其他位置，在启动 Ray 之前设置 ``HF_LEROBOT_CALIBRATION``。
 * RPent 不会交互式标定。标定文件缺失或与舵机不一致时，环境服务会报错退出，错误信息中包含标定 ID。
-
-.. _so101-wrist-calibration:
-
-可选：腕部相机标定
-~~~~~~~~~~~~~~~~~~
-
-标定腕部相机后，规划器可以用 ``locate_pixel`` 工具把像素换算成桌面上的点，不必再从图像里估计距离。只需要腕部 RGB 相机，不需要深度相机。工具求的是像素视线与桌面的交点，因此只能定位桌面上的点，无法测出物体本身的高度。
-
-请在 `启动 Ray`_ 之后做。打印一张棋盘格，量好方格边长，平放在机械臂前方的桌面上。先在一个终端启动环境服务；标定工具连接后，机械臂会按 `运行一个任务`_ 中说明的限速轨迹复位：
-
-.. code-block:: bash
-
-   python -m robots.so101.env_server \
-     --robot-config robots/so101/config/example.yaml \
-     --task-description calibration --host 127.0.0.1 --port 18200
-
-在第二个终端运行标定：
-
-.. code-block:: bash
-
-   python -m robots.so101.calibration \
-     --env-endpoint http://127.0.0.1:18200 \
-     --board-columns 7 --board-rows 5 --square-m 0.02 \
-     --save-samples ./so101_calib_views \
-     --destination robots/so101/config/so101_wrist_calibration.yaml
-
-``--board-columns`` 和 ``--board-rows`` 指棋盘格的内角点数。机械臂会先移动到离桌面约 20 cm 的俯视姿态；调整棋盘格位置，让它完整出现在腕部画面中，清空机械臂运动路径后按回车。随后机械臂会在附近依次到达十余个姿态，转动 ``shoulder_pan``、``wrist_flex`` 和 ``wrist_roll``，指尖始终离桌面至少 8 cm，最后回到复位姿态。如需从其他姿态开始，用 ``--start-joints`` 传入 5 个关节值。
-
-各视角相差超过 3 cm 或 10 度时，工具会拒绝写入文件。一点偏差是正常的：比例控制舵机在负载下会轻微形变。写入的文件会记录实测桌面误差（``consistency_mm``，这里约 8 mm）。偏差过大通常说明棋盘格被碰动、LeRobot 标定与机械臂不再一致，或检测到棋盘格的视角太少。把 ``--env-endpoint`` 换成 ``--samples-dir`` 可以重新求解已保存的视角，机械臂不会移动；``--board-thickness-m`` 会把桌面平面按棋盘格厚度下移。
-
-把标定文件写进机器人配置；相对路径以配置文件所在目录为基准：
-
-.. code-block:: yaml
-
-   perception:
-     wrist_calibration: so101_wrist_calibration.yaml
-
-重新运行 ``lerobot-calibrate``、重新安装或更换腕部相机、或修改相机分辨率后，需要重新标定。分辨率与标定不一致时，``locate_pixel`` 会拒绝该图像。在 20 cm 处误差约 1 cm，距离越远、视线越平，误差越大。
-
-遮蔽策略输入图
-~~~~~~~~~~~~~~
-
-策略会抓离夹爪最近的物体；有两个容器时，它会把物体送向自己熟悉的那一个。桌上有容易被误抓的邻居时，可以用 SAM3 把它们从策略输入图里抹掉。
-
-在有 GPU 的机器上安装 ``model-sam3``，启动 SAM3 服务（``components.models.sam3.server``），然后配置：
-
-.. code-block:: yaml
-
-   perception:
-     policy_mask:
-       sam3_endpoint: http://127.0.0.1:18202
-       gripper_points: [[430, 240], [420, 400]]
-       container_depth_m: 0.14
-
-``container_depth_m`` 是你的容器深度（米）；需要测量容器的任务用它瞄准开口的中间，而不是靠近机械臂的那条边。
-
-规划器会在每次抓取前用 ``set_policy_target`` 决定藏什么，参数见工具说明。启用前有两点需要知道：
-
-* 同类的两个容器无法靠颜色词区分。用 ``remember_container`` 先记录每个容器（需要腕部标定），或者直接给像素。
-* SAM3 找不到某个物体时，换一个更短的外观描述。
 
 .. _so101-robot-config:
 
@@ -286,6 +229,76 @@ RLinf 在 Ray worker 中控制机械臂。Ray 启动时会捕获环境变量，�
 
 如果 ``ray status`` 显示已有其他用户启动的集群，不要运行 ``ray stop``：它会停止本机上所有 Ray 进程。另外，真实机器人环境启动时，RLinf 会停止本机上正在运行的 ROS 核心进程（``roscore``、``rosmaster``、``rosout``）。
 
+.. _so101-wrist-calibration:
+
+可选：腕部相机标定
+------------------
+
+标定腕部相机后，规划器可以用 ``locate_pixel`` 工具把像素换算成桌面上的点，不必再从图像里估计距离。只需要腕部 RGB 相机，不需要深度相机。工具求的是像素视线与桌面的交点，因此只能定位桌面上的点，无法测出物体本身的高度。
+
+先完成 `机器人配置`_ 和 `启动 Ray`_。打印一张棋盘格，量好方格边长，平放在机械臂前方的桌面上。先在一个终端启动环境服务；标定工具连接后，机械臂会按 `运行一个任务`_ 中说明的限速轨迹复位：
+
+.. code-block:: bash
+
+   python -m robots.so101.env_server \
+     --robot-config robots/so101/config/example.yaml \
+     --task-description calibration --host 127.0.0.1 --port 18200
+
+在第二个终端运行标定：
+
+.. code-block:: bash
+
+   python -m robots.so101.calibration \
+     --env-endpoint http://127.0.0.1:18200 \
+     --board-columns 7 --board-rows 5 --square-m 0.02 \
+     --save-samples ./so101_calib_views \
+     --destination robots/so101/config/so101_wrist_calibration.yaml
+
+``--board-columns`` 和 ``--board-rows`` 指棋盘格的内角点数。机械臂会先移动到离桌面约 20 cm 的俯视姿态；调整棋盘格位置，让它完整出现在腕部画面中，清空机械臂运动路径后按回车。随后机械臂会在附近依次到达十余个姿态，转动 ``shoulder_pan``、``wrist_flex`` 和 ``wrist_roll``，指尖始终离桌面至少 8 cm，最后回到复位姿态。如需从其他姿态开始，用 ``--start-joints`` 传入 5 个关节值。
+
+各视角相差超过 3 cm 或 10 度时，工具会拒绝写入文件。一点偏差是正常的：比例控制舵机在负载下会轻微形变。写入的文件会记录实测桌面误差（``consistency_mm``，这里约 8 mm）。偏差过大通常说明棋盘格被碰动、LeRobot 标定与机械臂不再一致，或检测到棋盘格的视角太少。``--samples-dir`` 可重新求解已保存的视角，机械臂不会移动；``--board-thickness-m`` 会把桌面平面按棋盘格厚度下移。
+
+把标定文件写进机器人配置；相对路径以配置文件所在目录为基准：
+
+.. code-block:: yaml
+
+   perception:
+     wrist_calibration: so101_wrist_calibration.yaml
+
+重新运行 ``lerobot-calibrate``、重新安装或更换腕部相机、或修改相机分辨率后，需要重新标定。分辨率与标定不一致时，``locate_pixel`` 会拒绝该图像。在 20 cm 处误差约 1 cm，距离越远、视线越平，误差越大。
+
+遮蔽策略输入图
+--------------
+
+策略会抓离夹爪最近的物体；有两个容器时，它会把物体送向自己熟悉的那一个。桌上有容易被误抓的邻居时，可以用 SAM3 把它们从策略输入图里抹掉。
+
+在有 GPU 的机器上安装并启动 SAM3 服务（见 :doc:`../guides/advanced_deployment`）：
+
+.. code-block:: bash
+
+   ./rpent-install.sh install model-sam3 --venv .venv-sam3
+   source .venv-sam3/bin/activate
+   export SAM3_CHECKPOINT_PATH=/path/to/sam3/sam3.pt
+   python -m components.models.sam3.server \
+     --transport http --host 0.0.0.0 --port 18202
+
+如果服务在另一台机器上，把 18202 端口转发到控制机，并在下面的 ``sam3_endpoint`` 中使用该地址。然后配置：
+
+.. code-block:: yaml
+
+   perception:
+     policy_mask:
+       sam3_endpoint: http://127.0.0.1:18202
+       gripper_points: [[430, 240], [420, 400]]
+       container_depth_m: 0.14
+
+``gripper_points`` 是原始腕部图像中夹爪上的两个 ``[row, col]`` 像素，夹爪会对策略保持可见。``container_depth_m`` 是容器深度（米）；需要测量容器的任务用它瞄准开口的中间，而不是靠近机械臂的那条边。
+
+规划器在每次抓取前用 ``set_policy_target`` 指定目标和要隐藏的物体：``target`` 是抓取目标，``container`` 是目的地，``hide`` 列出邻近物体和另一个容器，``hide_parts`` 去掉目标上不应抓取的部位（例如金属杆），``container_point`` 和 ``hide_points`` 接受原始 ``[row, col]`` 像素，``keep_only`` 只保留目标、容器和夹爪。启用前有两点需要知道：
+
+* 同类的两个容器无法靠颜色词区分。用 ``remember_container`` 先记录每个容器（需要腕部标定），或者直接给像素。
+* SAM3 找不到某个物体时，换一个更短的外观描述。
+
 .. _so101-vla:
 
 启动 Pi0.5 服务
@@ -309,7 +322,7 @@ RLinf 在 Ray worker 中控制机械臂。Ray 启动时会捕获环境变量，�
 
    ssh -N -L 18201:127.0.0.1:18201 INFERENCE_USER@INFERENCE_HOST
 
-运行任务前，先按 :doc:`../guides/configure_planner` 配置规划器与模型服务，并用 ``rpent-check-llm --planner claude_code`` 确认认证和网络可用（该检查只识别 ``ANTHROPIC_API_KEY`` 和 Claude Code 登录）。下面命令里的 ``MODEL_ID`` 换成你实际配置的模型。
+先按 :doc:`../guides/configure_planner` 配置规划器与模型服务，再用 ``rpent-check-llm --planner claude_code --model MODEL_ID`` 确认认证和网络可用；下面命令里的 ``MODEL_ID`` 换成你实际配置的模型。
 
 运行一个任务
 ------------
@@ -329,12 +342,12 @@ RLinf 在 Ray worker 中控制机械臂。Ray 启动时会捕获环境变量，�
 
 示例使用本地 memory，启动时不会联网同步 memory。RPent 会自动启动环境服务、让机械臂复位，并把初始状态记为第 ``0`` 步。
 
-规划器调用了 ``move_joint_delta``、``set_gripper`` 和 ``go_to_rest``，且记录的关节状态和腕部图像与每条命令相符。``finish`` 只结束规划循环，不是成功信号。任务 ``0`` 没有环境原生判定，需要操作员确认记录的状态和图像后，才算通过。
+满足以下条件时任务 ``0`` 视为通过：规划器依次调用 ``move_joint_delta``、``set_gripper`` 和 ``go_to_rest``，且记录的关节状态和腕部图像与每条命令相符。``finish`` 只结束规划循环，不是成功信号。任务 ``0`` 没有环境原生判定，需要操作员确认记录的状态和图像后，才算通过。
 
 实时预览
 --------
 
-设置 ``DISPLAY`` 且环境端点是 HTTP 时，任务会自动打开实时相机窗口。它读同一个 env server，不需要额外的相机句柄：第一栏是腕部相机原图，接着是策略实际收到的 128×128 裁剪，之后是外部视角；使用 SAM3 遮蔽的任务还会显示遮蔽后的策略输入。按 ``q`` 或 Esc 关闭；窗口是本次运行拥有的子进程，运行结束会自动关闭。加 ``--no-preview`` 可以不打开。无显示器的机器没有窗口，用 ``view_env_state`` 和每步图像查看。
+设置 ``DISPLAY`` 且环境端点是 HTTP 时，任务会自动打开实时相机窗口。它读取任务使用的环境服务，不需要额外连接相机：第一栏是腕部相机原图，接着是策略实际收到的 128×128 裁剪，之后是第一路外部视角（如果配置了），使用 SAM3 遮蔽的任务还会显示遮蔽后的策略输入。按 ``q`` 或 Esc 关闭；窗口随运行结束自动关闭。加 ``--no-preview`` 可以不打开。无显示器的机器没有窗口，用 ``view_env_state`` 和每步图像查看。
 
 VLA 抓取
 --------
@@ -349,28 +362,42 @@ Pi0.5 服务运行后，运行任务 ``1``。把 ``VLA_HOST`` 换成推理机地
      --robot-config robots/so101/config/example.yaml \
      --memory-profile local --memory-dir ./memory/so101
 
-把物体放在数据采集时的位置：策略看腕部相机，需要相同的视角和场景布局。用外部视角训练的权重会额外收到 ``extra_view_images``，前提是它的 RLinf 输入变换把这些图映射到模型槽位；每路相机都要保持采集时的位置。未设置 ``--am-endpoint`` 时，RPent 不注册 ``vla_grasp``，关节和夹爪工具仍然可用。
+把物体放在数据采集时的位置：策略看腕部相机，需要相同的视角和场景布局。用外部视角训练的权重在模型配置使用多路相机时也会收到这些视角；每路相机都要保持采集时的位置。未设置 ``--am-endpoint`` 时，RPent 不注册 ``vla_grasp``，关节和夹爪工具仍然可用。
 
 任务 ``1`` 同样没有环境原生判定：由操作员根据腕部图像确认物体已被夹住并跟随夹爪移动。``finish`` 只结束规划。
 
 查看结果
 --------
 
-未指定 ``--output-dir`` 时，每次运行写入 ``logs/<时间戳>_so101_t<任务 ID>/``。``states.json`` 逐步记录关节、夹爪开度、命令、结果和产物；每一步的腕部图像在 ``wrist.png/`` 下，环境服务日志是 ``so101_env_server.log``。每一步的图像和关节值都在同一目录里，失败的动作可以按原样复盘。
+未指定 ``--output-dir`` 时，每次运行写入 ``logs/<timestamp>_so101_t<task-id>/``。``states.json`` 逐步记录关节、夹爪开度、命令、结果和产物；每一步的腕部图像在 ``wrist.png/`` 下，环境服务日志是 ``so101_env_server.log``。每一步的图像和关节值都在同一目录里，失败的动作可以按原样复盘。
 
 硬件检查
 --------
 
-有三个手跑诊断脚本，它们使用与任务相同的服务；pytest 不会收集它们，每次运行写入新目录：
+有三个手跑诊断脚本，运行时需要相应的机器人服务；pytest 不会收集它们，每次在 ``--out`` 下写入新的时间戳目录：
 
-``python -m tests.e2e_tests.so101.camera_soak``
-   直接读取腕部相机，或在转动机械臂的同时轮询环境服务，报告帧率和每次读帧失败。只在腕部转动时丢帧，就用它排查。
+.. code-block:: bash
 
-``python -m tests.e2e_tests.so101.sam3_probe``
-   对单张腕部图像按每个 prompt 分割，写出叠加图和遮蔽后的策略输入图，在任务依赖它之前先判断 prompt 质量。记得把夹爪也列进 prompt：它必须保持可见。
+   python -m tests.e2e_tests.so101.camera_soak \
+     --device /dev/video2 --seconds 60
+   python -m tests.e2e_tests.so101.camera_soak \
+     --endpoint http://127.0.0.1:18200 --seconds 60 --sweep
 
-``python -m tests.e2e_tests.so101.vla_eval``
-   不经过规划器，从每个训练起点 pan 闭环运行策略，由操作员逐次判定结果，并按起点给出带 95% Wilson 区间的成功率，便于在相同条件下比较两种配置。
+``camera_soak`` 直接读取一路相机，或在转动机械臂的同时轮询环境服务，报告帧率和每次读帧失败，结果写入 ``logs/camera_soak/<timestamp>/report.txt``。只在腕部转动时丢帧，就用它排查。
+
+.. code-block:: bash
+
+   python -m tests.e2e_tests.so101.sam3_probe \
+     --prompt "red marker" --prompt "white robot gripper"
+
+``sam3_probe`` 对单张腕部图像按每个 prompt 分割，在 ``logs/sam3_probe/<timestamp>/`` 下写出叠加图和遮蔽后的策略输入图。记得把夹爪也列进 prompt：它必须保持可见。
+
+.. code-block:: bash
+
+   python -m tests.e2e_tests.so101.vla_eval \
+     --container blue --object marker --trials 10
+
+``vla_eval`` 不经过规划器，从每个训练起点 pan 闭环运行策略，由操作员逐次判定结果；它写入 ``logs/vla_eval/<timestamp>_<container>/``，并按起点给出带 95% Wilson 区间的成功率，便于在相同条件下比较两种配置。
 
 工具与状态产物
 --------------
@@ -405,7 +432,7 @@ Pi0.5 服务运行后，运行任务 ``1``。把 ``VLA_HOST`` 换成推理机地
    检查 ``cameras.serials`` 中的相机序列号或设备路径，以及 ``cameras.type`` 的取值。
 
 关节运动后报告 ``ok: false``
-   对照 ``joint_error_rad`` 和腕部图像。``shoulder_lift`` 或 ``elbow_flex`` 上百分之几弧度的误差来自重力负载；误差很大说明运动被挡住了。
+   对照 ``joint_error_rad`` 和腕部图像。``shoulder_lift`` 或 ``elbow_flex`` 上零点零几弧度的误差来自重力负载；误差很大说明运动被挡住了。
 
 停止运行
 --------
@@ -414,4 +441,4 @@ Pi0.5 服务运行后，运行任务 ``1``。把 ``VLA_HOST`` 换成推理机地
 
 .. warning::
 
-   释放舵机会关闭扭矩：夹爪先松开，随后整条机械臂失去力。先回到复位姿态，意味着机械臂会在折叠的复位姿态下被释放，而不是停在哪里就在哪里释放。如果回位失败（服务日志中出现 ``could not park before release``）或者切断了电源，机械臂会从当前姿态下落，请用手托住。
+   释放舵机会关闭扭矩：夹爪先松开，随后整条机械臂不再保持姿态。先回到复位姿态，意味着机械臂会在折叠的复位姿态下被释放，而不是停在哪里就在哪里释放。如果回位失败（服务日志中出现 ``could not park before release``）或者切断了电源，机械臂会从当前姿态下落，请用手托住。

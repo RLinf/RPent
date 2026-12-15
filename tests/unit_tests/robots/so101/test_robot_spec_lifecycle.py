@@ -30,12 +30,20 @@ from rpent.robots import runtime as robot_runtime
 def _args(*argv: str) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", default=None)
+    parser.add_argument("--memory-dir", default=None)
     robot_spec.get_robot_spec().add_cli_args(parser, False)
     return parser.parse_args(list(argv))
 
 
 def test_parse_config_fills_every_prompt_variable(tmp_path):
-    args = _args("--task-id", "1", "--output-dir", str(tmp_path))
+    args = _args(
+        "--task-id",
+        "1",
+        "--am-endpoint",
+        "http://127.0.0.1:18201",
+        "--output-dir",
+        str(tmp_path),
+    )
     config = robot_spec._parse_config(args)
 
     assert config.recipe_tag == "so101_t1"
@@ -46,6 +54,7 @@ def test_parse_config_fills_every_prompt_variable(tmp_path):
         "instruction",
         "success_criteria",
         "constraints",
+        "memory_dir",
     }
 
 
@@ -65,6 +74,28 @@ def test_no_am_is_only_allowed_for_the_primitive_smoke_test(tmp_path):
         else:
             with pytest.raises(ValueError, match="--no-am cannot be used with task 1"):
                 robot_spec._parse_config(args)
+
+
+def test_task_1_requires_an_action_model_endpoint(tmp_path):
+    args = _args("--task-id", "1", "--output-dir", str(tmp_path))
+
+    with pytest.raises(ValueError, match="requires --am-endpoint"):
+        robot_spec._parse_config(args)
+
+
+def test_parse_config_honours_a_custom_memory_dir(tmp_path):
+    memory = tmp_path / "custom-memory"
+    args = _args(
+        "--task-id",
+        "0",
+        "--memory-dir",
+        str(memory),
+        "--output-dir",
+        str(tmp_path),
+    )
+    config = robot_spec._parse_config(args)
+
+    assert config.prompt_vars["memory_dir"] == str(memory.resolve())
 
 
 def test_unknown_runtime_component_is_rejected_before_spawning(monkeypatch, tmp_path):
@@ -309,11 +340,9 @@ def test_get_toolkit_offers_locate_pixel_with_a_calibration(monkeypatch, tmp_pat
 
 
 def test_preview_starts_for_an_http_env_with_a_display(monkeypatch, tmp_path):
-    class Rpc:
-        base_url = "http://127.0.0.1:9000"
-
+    rpc = robot_spec.HttpRpcClient("http://127.0.0.1:9000")
     daemon = FakeDaemon()
-    monkeypatch.setattr(robot_spec, "_spawn_env_server", lambda a, o: (daemon, Rpc()))
+    monkeypatch.setattr(robot_spec, "_spawn_env_server", lambda a, o: (daemon, rpc))
     monkeypatch.setattr(robot_runtime, "wait_for_ready", lambda *a, **k: None)
     monkeypatch.setattr(so101_env_client, "SO101EnvClient", lambda rpc: ("env", rpc))
     monkeypatch.setattr(robot_spec, "get_vla_instruction", lambda: "trained")

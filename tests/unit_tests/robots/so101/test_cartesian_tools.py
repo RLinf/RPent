@@ -97,6 +97,41 @@ def test_a_step_larger_than_the_limit_is_clamped_and_reported():
     assert data["clipped"]["moved_m"] == pytest.approx([0.05, 0.0, 0.0])
 
 
+def test_a_clipped_gripper_frame_step_reports_the_requested_frame():
+    turned = REST.copy()
+    turned[0] = 0.6
+    env = PoseEnv(turned)
+    start = SO101Kinematics().forward(turned)["position"]
+
+    data = _primitives(env).move_delta([0.1, 0.0, 0.0]).data
+
+    moved = SO101Kinematics().forward(env.joints)["position"] - start
+    np.testing.assert_allclose(np.linalg.norm(moved), 0.05, atol=2e-3)
+    assert data["clipped"]["asked_m"] == pytest.approx([0.1, 0.0, 0.0])
+    assert data["clipped"]["moved_m"] == pytest.approx([0.05, 0.0, 0.0])
+
+
+def test_wrist_roll_rotates_the_default_gripper_move_frame():
+    rolled = REST.copy()
+    rolled[4] += 1.5
+    env = PoseEnv(rolled)
+    start = SO101Kinematics().forward(rolled)["position"]
+
+    _primitives(env).move_delta([0.02, 0.0, 0.0])
+
+    rolled_move = SO101Kinematics().forward(env.joints)["position"] - start
+    plain_env = PoseEnv(REST)
+    plain_start = SO101Kinematics().forward(REST)["position"]
+    _primitives(plain_env).move_delta([0.02, 0.0, 0.0])
+    plain_move = SO101Kinematics().forward(plain_env.joints)["position"] - plain_start
+    cosine = float(
+        np.dot(rolled_move[:2], plain_move[:2])
+        / (np.linalg.norm(rolled_move[:2]) * np.linalg.norm(plain_move[:2]))
+    )
+    assert np.linalg.norm(rolled_move[:2]) == pytest.approx(0.02, abs=2e-3)
+    assert cosine < 0.5
+
+
 def test_move_delta_refuses_a_target_below_the_table():
     start_height = SO101Kinematics().forward(REST)["position"][2]
     joints = REST.copy()
@@ -325,18 +360,32 @@ def test_a_lateral_correction_may_end_a_couple_of_centimetres_short():
     """A loaded arm settles short; 1.5 cm is not a failure of the move."""
 
     class Sagging(PoseEnv):
-        """Moves its joints, then the encoders report a fixed offset."""
+        """Moves its joints, then reports a fixed elbow sag."""
+
+        OFFSET = 0.09
 
         def goto_joints(self, value) -> dict:
             truth = np.asarray(value, dtype=np.float64)
             result = super().goto_joints(truth)
             reported = truth.copy()
-            reported[2] += 0.09  # the elbow sits 0.09 rad short
-            return {**result, "robot_state": {"joint_position": reported.tolist()}}
+            reported[2] += self.OFFSET  # the elbow settles 0.09 rad short
+            self.joints = reported
+            return {
+                **result,
+                "ok": False,
+                "joint_error_rad": self.OFFSET,
+                "target_joint_position": truth.tolist(),
+                "robot_state": {
+                    "joint_position": reported.tolist(),
+                    "gripper_position": 0.5,
+                },
+            }
 
     result = _primitives(Sagging(REST)).move_delta([0.02, 0.0, 0.0], frame="base")
 
     assert result.data["ok"] is True
+    assert result.data["servo_ok"] is False
+    assert result.data["joint_error_rad"] == pytest.approx(0.09, abs=0.02)
     assert result.data["tool"]["error_m"] <= 0.03
 
 
@@ -467,6 +516,9 @@ class _Remembered:
     def container_world(self, label):
         return self._point if label == self._label else None
 
+    def stage_world(self, label):
+        return self._point if label == self._label else None
+
     def container_labels(self):
         return [self._label]
 
@@ -496,6 +548,26 @@ def test_approach_refuses_a_container_that_was_never_measured():
 
     with pytest.raises(ValueError, match="recorded: \\['blue'\\]"):
         primitives.approach(container="pink", height_m=0.10)
+
+
+def test_approach_uses_the_remembered_stage_point_not_the_middle():
+    from robots.so101.tools import OVERVIEW_JOINTS_RAD
+
+    class Staged(_Remembered):
+        def container_world(self, label):
+            return np.array([0.80, 0.0, -0.031]) if label == self._label else None
+
+        def stage_world(self, label):
+            return np.array([0.30, -0.10, -0.031]) if label == self._label else None
+
+    environmental = PoseEnv(np.asarray(OVERVIEW_JOINTS_RAD))
+    primitives = _primitives(environmental)
+    primitives._policy_masker = Staged()
+
+    data = primitives.approach(container="pink", height_m=0.10, pitch_deg=-80.0).data
+
+    assert data["container"]["label"] == "pink"
+    assert data["container"]["centred"] is True
 
 
 def test_a_carrying_move_reports_whether_the_object_is_still_held():

@@ -76,6 +76,7 @@ class SO101Toolkit(Toolkit):
             mask_policy_image=mask_policy_image,
             gripper_empty_opening=gripper_empty_opening,
             gripper_certain_opening=gripper_certain_opening,
+            calibration=wrist_calibration,
             table_height_m=(
                 0.0
                 if wrist_calibration is None
@@ -101,7 +102,7 @@ class SO101Toolkit(Toolkit):
                     )
                 )
             )
-        masker = getattr(self._primitives, "_policy_masker", None)
+        masker = runtime_kwargs.get("policy_masker")
         if masker is not None and mask_policy_image:
             self.add_tool(
                 _soften(

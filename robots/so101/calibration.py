@@ -970,6 +970,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.verify and not args.destination:
         parser.error("--destination is required unless --verify is given")
+    if args.verify and args.env_endpoint is None:
+        parser.error("--verify requires --env-endpoint")
     if args.destination and Path(args.destination).expanduser().exists():
         parser.error(f"--destination {args.destination} already exists")
 

@@ -34,6 +34,7 @@ from robots.so101.contracts import (
     MAX_POLICY_PAN_RAD,
     robot_state,
 )
+from robots.so101.env_client import SO101ChunkExecutionError
 from robots.so101.kinematics import SO101Kinematics
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
@@ -262,13 +263,14 @@ def _grip_state(
 ) -> dict[str, Any]:
     """Say whether the jaws hold something now, and whether they held at all.
 
-    Only the part after the widest opening counts: before that the jaws are
+    Only the part after the first full opening counts: before that the jaws are
     where the previous move left them, often already closed, and taking that
     as the starting point misreads both an empty close and a firm grasp.
 
     A grasp stops the jaws above fully closed; an empty close runs to the
     bottom; and jaws that end where they were widest have opened again, which
-    is a release, not a miss.
+    is a release, not a miss. Closure and release are read in time order, so a
+    trace that only opens the jaws is not mistaken for a grasp.
     """
     if not trace:
         return {"holding": None, "grip_reason": "no reading", "held_ever": None}
@@ -290,18 +292,28 @@ def _grip_state(
     )
     after = trace[first_open:]
     peak_after = max(after)
-    lowest_after = min(after)
     final = float(trace[-1])
+    running_peak = float(after[0])
+    closed = False
+    lowest_after = float(after[0])
+    for value in after:
+        if not closed:
+            if value > running_peak:
+                running_peak = float(value)
+            if value <= running_peak - GRIPPER_CLOSED_DROP:
+                closed = True
+                lowest_after = float(value)
+        elif value < lowest_after:
+            lowest_after = float(value)
+    if not closed and final >= float(after[0]) + GRIPPER_CLOSED_DROP:
+        # The jaws only opened after the first full opening: nothing was
+        # closed around an object.
+        return {"holding": False, "grip_reason": "jaws open", "held_ever": False}
     held_ever = lowest_after > empty
-    # A release needs a closure first. Without one, a steady trace is the
-    # opening the jaws already had (for example a one-chunk grasp whose trace
-    # holds a single mid-width reading); treating it as "final == peak" made
-    # every such grasp report released.
-    closed = lowest_after <= peak_after - GRIPPER_CLOSED_DROP
     # Opening again after the grasp is a release. A final opening near the
     # widest one is not enough: a thick object stops the jaws there too, so
     # only an actual rise from the closure counts.
-    reopened = final - lowest_after >= GRIPPER_RELEASE_RISE
+    reopened = closed and final - lowest_after >= GRIPPER_RELEASE_RISE
     if closed and held_ever and reopened:
         return {
             "holding": False,
@@ -453,6 +465,34 @@ def _motion_summary(result: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def refuse_diverged_actions(actions: Any, limits: np.ndarray) -> None:
+    """Refuse a policy chunk whose targets are far outside the joint range.
+
+    The servos clamp each step, so an out-of-distribution prediction does not
+    throw the arm instantly; it walks it at full speed into the hard stop,
+    which looks like the arm running away. Checking the chunk before execution
+    keeps that motion out of the run.
+    """
+    array = np.asarray(actions, dtype=np.float64)
+    if array.ndim != 2 or array.shape[1] < 5:
+        return
+    targets = array[:, :5]
+    low = limits[:, 0] - VLA_TARGET_MARGIN_RAD
+    high = limits[:, 1] + VLA_TARGET_MARGIN_RAD
+    outside = np.argwhere((targets < low) | (targets > high))
+    if not outside.size:
+        return
+    step, joint = (int(value) for value in outside[0])
+    raise ValueError(
+        f"the policy predicted {JOINT_NAMES[joint]} = "
+        f"{targets[step, joint]:+.2f} rad, more than "
+        f"{VLA_TARGET_MARGIN_RAD} rad outside the joint range. The arm was "
+        "not moved: the policy is out of distribution. Check that the "
+        "camera has a fresh frame and the object is in the crop, then "
+        "re-aim and retry."
+    )
+
+
 def _round3(values: Any) -> list[float]:
     return [round(float(v), 3) for v in np.asarray(values).reshape(-1)]
 
@@ -516,6 +556,7 @@ class SO101Primitives:
         carry_height_floor_m: float | None = None,
         carry_cross_min_m: float | None = None,
         table_height_m: float = 0.0,
+        calibration: Any | None = None,
         gripper_empty_opening: float = DEFAULT_GRIPPER_EMPTY,
         gripper_certain_opening: float = DEFAULT_GRIPPER_CERTAIN,
     ) -> None:
@@ -525,6 +566,7 @@ class SO101Primitives:
         )
         self.model = model
         self._policy_masker = policy_masker
+        self._calibration = calibration
         #: Whether the task paints objects out of the policy image. A masker
         #: can exist only to measure containers, in which case vla_grasp must
         #: neither wait for set_policy_target nor apply it.
@@ -580,10 +622,6 @@ class SO101Primitives:
         #: opening the jaws clears it. ``None`` falls back to the trace.
         self._holding_verdict: bool | None = None
 
-    def reset(self) -> dict[str, Any]:
-        """Reset the environment and return its first observation."""
-        return self.env.reset()
-
     @tool
     def move_joint_delta(self, delta_rad: JointVector) -> ToolResult:
         """Move the five arm joints by a small relative amount; the gripper holds.
@@ -602,7 +640,13 @@ class SO101Primitives:
                 f"each delta_rad must be within {MAX_JOINT_DELTA_RAD} rad; "
                 f"got {_round3(delta)}"
             )
-        target = self._clip_to_limits(self._current_joints() + delta)
+        state = self.env.get_robot_state()
+        measured = np.asarray(state["joint_position"], dtype=np.float64)
+        commanded = state.get("commanded_joint_position")
+        base = (
+            measured if commanded is None else np.asarray(commanded, dtype=np.float64)
+        )
+        target = self._clip_to_limits(base + delta)
         self._refuse_below_table(target, "move_joint_delta")
         self._policy_engaged = False
         data = self.env.move_joint_delta(delta_rad)
@@ -674,14 +718,13 @@ class SO101Primitives:
         # the planner's intent is a direction and a distance, and moving as far
         # as allowed answers most of it without costing a turn.
         delta = np.clip(delta, -MAX_MOVE_DELTA_M, MAX_MOVE_DELTA_M)
+        clipped_delta = delta.copy()
         clipped = not np.allclose(asked, delta)
         self._check_cancelled()
         joints = self._current_joints()
         pose = self.kinematics.forward(joints)
         if frame == "gripper":
-            yaw = float(pose["yaw"])
-            forward = np.array([math.cos(yaw), math.sin(yaw), 0.0])
-            left = np.array([-math.sin(yaw), math.cos(yaw), 0.0])
+            forward, left = self._gripper_move_axes(joints, pose)
             delta = (
                 delta[0] * forward + delta[1] * left + np.array([0.0, 0.0, delta[2]])
             )
@@ -714,13 +757,43 @@ class SO101Primitives:
         if clipped:
             result.data["clipped"] = {
                 "asked_m": [round(float(v), 3) for v in asked],
-                "moved_m": [round(float(v), 3) for v in delta],
+                "moved_m": [round(float(v), 3) for v in clipped_delta],
                 "note": (
                     f"one step is at most {MAX_MOVE_DELTA_M} m per axis; this "
                     "moved as far as allowed. Call it again for the rest."
                 ),
             }
         return result
+
+    def _gripper_move_axes(
+        self, joints: np.ndarray, pose: dict[str, Any]
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Horizontal forward/left axes of the wrist image at ``joints``."""
+        if self._calibration is not None:
+            try:
+                camera = self._calibration.base_from_camera(joints, self.kinematics)
+                up = -np.asarray(camera[:3, 1], dtype=np.float64)
+                horizontal = np.array([up[0], up[1], 0.0])
+                norm = float(np.linalg.norm(horizontal))
+                if norm > 1e-6:
+                    forward = horizontal / norm
+                    return forward, np.array([-forward[1], forward[0], 0.0])
+            except Exception:  # noqa: BLE001 - fall back to the kinematic heading
+                pass
+        yaw = float(pose["yaw"])
+        forward = np.array([math.cos(yaw), math.sin(yaw), 0.0])
+        if abs(float(joints[4])) > 1e-9:
+            no_roll_joints = np.asarray(joints, dtype=np.float64).copy()
+            no_roll_joints[4] = 0.0
+            current = self.kinematics.gripper_pose(joints)[:3, :3]
+            no_roll = self.kinematics.gripper_pose(no_roll_joints)[:3, :3]
+            rotated = current @ no_roll.T @ forward
+            rotated[2] = 0.0
+            norm = float(np.linalg.norm(rotated))
+            if norm > 1e-6:
+                forward = rotated / norm
+        left = np.array([-forward[1], forward[0], 0.0])
+        return forward, left
 
     @tool
     def rotate_delta(
@@ -868,32 +941,8 @@ class SO101Primitives:
         return best
 
     def _refuse_diverged_actions(self, actions: Any) -> None:
-        """Refuse a chunk whose targets are far outside the joint range.
-
-        The servos clamp each step, so an out-of-distribution prediction does
-        not throw the arm instantly; it walks it at full speed into the hard
-        stop, which looks like the arm running away. Checking the chunk before
-        it executes keeps that motion out of the run.
-        """
-        array = np.asarray(actions, dtype=np.float64)
-        if array.ndim != 2 or array.shape[1] < 5:
-            return
-        limits = self._joint_limits()
-        targets = array[:, :5]
-        low = limits[:, 0] - VLA_TARGET_MARGIN_RAD
-        high = limits[:, 1] + VLA_TARGET_MARGIN_RAD
-        outside = np.argwhere((targets < low) | (targets > high))
-        if not outside.size:
-            return
-        step, joint = (int(value) for value in outside[0])
-        raise ValueError(
-            f"the policy predicted {JOINT_NAMES[joint]} = "
-            f"{targets[step, joint]:+.2f} rad, more than "
-            f"{VLA_TARGET_MARGIN_RAD} rad outside the joint range. The arm was "
-            "not moved: the policy is out of distribution. Check that the "
-            "camera has a fresh frame and the object is in the crop, then "
-            "re-aim and retry."
-        )
+        """Refuse a chunk whose targets are far outside the joint range."""
+        refuse_diverged_actions(actions, self._joint_limits())
 
     def _current_grip(self) -> dict[str, Any]:
         """The current hold verdict, preferring a definite trace reading."""
@@ -1211,14 +1260,7 @@ class SO101Primitives:
             self._require_policy_release
             and not self._policy_release_tried
             and float(position) > 0.05
-            and (
-                _grip_state(
-                    self._gripper_history,
-                    empty=self._gripper_empty,
-                    certain=self._gripper_certain,
-                )
-                or {}
-            ).get("held_ever")
+            and self._is_holding()
         ):
             raise ValueError(
                 "the arm is holding an object over the container and the policy "
@@ -1277,7 +1319,13 @@ class SO101Primitives:
         self._check_cancelled()
         self._refuse_if_holding("request_operator")
         self._policy_engaged = False
-        motion = _motion_summary(self.env.go_to_rest())
+        rest = self.env.go_to_rest()
+        if rest.get("ok") is False:
+            raise ValueError(
+                "the arm could not return to rest before operator help: "
+                f"{rest.get('refused') or 'go_to_rest failed'}"
+            )
+        motion = _motion_summary(rest)
         self._gripper_history = []
         self._holding_verdict = None
         confirmed = self._wait_for_operator(reason, float(wait_s))
@@ -1400,6 +1448,11 @@ class SO101Primitives:
         if at_rest:
             return list(self._rest_joints())
         rest = self.env.go_to_rest()
+        if rest.get("ok") is False or "robot_state" not in rest:
+            raise ValueError(
+                rest.get("refused")
+                or "SO-101 go_to_rest failed; robot state is unavailable"
+            )
         self._remember_rest_gripper(rest)
         return list(rest["robot_state"]["joint_position"])
 
@@ -1445,13 +1498,14 @@ class SO101Primitives:
         # makes each one exactly aim_pan(pan, drop); when the arm is already
         # there, _look_pose_base skips the extra trajectory.
         self._refuse_if_holding("scan_table")
+        pans = self._scan_pans(side)
         base = np.asarray(self._look_pose_base(), dtype=np.float64)
         if elbow_drop_rad > 0.0:
             base = base.copy()
             base[2] -= float(elbow_drop_rad)
             self._check_cancelled()
             self.env.goto_joints(base)
-        for pan in self._scan_pans(side):
+        for pan in pans:
             target = list(base)
             target[0] = float(pan)
             self._check_cancelled()
@@ -1537,9 +1591,9 @@ class SO101Primitives:
                 arm's real reach settles at the nearest one and reports
                 stage_moved_m.
             container: Name a container that remember_container recorded, and
-                the call aims at its middle and reports
+                the call aims at its reachable stage point and reports
                 ``container.distance_m``, how far the tip ended from that
-                middle, with ``centred`` true within 3 cm. Prefer this to
+                point, with ``centred`` true within 3 cm. Prefer this to
                 passing pan_rad and reach_m by hand.
             height_m: Fingertip height above the table, 0.04-0.28 m. Carrying
                 something that hangs below the jaws needs the high end.
@@ -1678,12 +1732,10 @@ class SO101Primitives:
         )
 
     def _remembered_container(self, label: str) -> np.ndarray:
-        """The recorded middle of ``label``, from remember_container."""
+        """The recorded reachable stage point of ``label``."""
         masker = self._policy_masker
-        labels = (
-            masker.container_labels() if hasattr(masker, "container_labels") else []
-        )
-        point = None if masker is None else masker.container_world(label)
+        labels = [] if masker is None else masker.container_labels()
+        point = None if masker is None else masker.stage_world(label)
         if point is None:
             known = f"; recorded: {labels}" if labels else ""
             raise ValueError(
@@ -2049,9 +2101,9 @@ class SO101Primitives:
                 self._check_vla_start_pose(start_joints)
             nearest = min(self._policy_start_pans, key=lambda p: abs(p - start_pan))
             off_anchor = abs(start_pan - nearest)
-        self._policy_engaged = True
 
         chunk_results: list[dict[str, Any]] = []
+        historical_len = len(self._gripper_history)
         gripper_trace: list[float] = list(self._gripper_history)
         held_at: float | None = None
         stop_reason = "max_chunks"
@@ -2065,76 +2117,104 @@ class SO101Primitives:
             gripper_trace.append(round(float(np.asarray(observation["states"])[-1]), 3))
         gripper_peak = float(np.asarray(observation["states"])[-1])
         still_chunks = 0
-        for _ in range(int(max_chunks)):
-            self._check_cancelled()
-            observation["task_descriptions"] = instruction
-            policy_input = (
-                self._policy_masker(observation)
-                if self._mask_policy_image and self._policy_masker is not None
-                else observation
-            )
-            actions = self.model.predict(policy_input, options={"mode": "eval"})
-            self._refuse_diverged_actions(actions)
-            # The policy can grasp and lift inside one chunk; keep the height at
-            # the chunk boundary so that rise is not measured from the already
-            # lifted height at the next boundary.
-            chunk_start_z = float(self.kinematics.forward(joints)["position"][2])
-            result = self.env.chunk_step(actions)
-            chunk_results.append(result)
-            if result.get("terminated") or result.get("truncated"):
-                stop_reason = "episode_end"
-                break
-            observation = dict(result["observation"])
-            gripper = float(np.asarray(observation["states"])[-1])
-            gripper_trace.append(round(gripper, 3))
-            gripper_peak = max(gripper_peak, gripper)
-            if (
-                stop_on_empty_grasp
-                and gripper_peak > GRIPPER_OPENED
-                and gripper < self._gripper_empty
-            ):
-                stop_reason = "empty_grasp"
-                break
-            moved = np.asarray(observation["states"])[:5]
-            still_chunks = (
-                still_chunks + 1
-                if float(np.max(np.abs(moved - joints))) < STUCK_JOINT_DELTA_RAD
-                else 0
-            )
-            joints = moved
-            if still_chunks >= STUCK_CHUNKS:
-                stop_reason = "stuck"
-                break
-            if stop_when_holding:
-                # An attempt that opened, closed fully and opened again has
-                # missed: letting it run on carries an empty hand to wherever
-                # the policy liked to place things.
-                if _closed_on_nothing(
-                    gripper_trace[len(self._gripper_history) :],
-                    empty=self._gripper_empty,
+        advanced = False
+        try:
+            for _ in range(int(max_chunks)):
+                self._check_cancelled()
+                observation["task_descriptions"] = instruction
+                policy_input = (
+                    self._policy_masker(observation)
+                    if self._mask_policy_image and self._policy_masker is not None
+                    else observation
+                )
+                actions = self.model.predict(policy_input, options={"mode": "eval"})
+                self._refuse_diverged_actions(actions)
+                # The policy can grasp and lift inside one chunk; keep the height
+                # at the chunk boundary so that rise is not measured from the
+                # already lifted height at the next boundary.
+                chunk_start_z = float(self.kinematics.forward(joints)["position"][2])
+                try:
+                    result = self.env.chunk_step(actions)
+                except SO101ChunkExecutionError as exc:
+                    self._policy_engaged = True
+                    partial = exc.observation
+                    if isinstance(partial, dict) and "states" in partial:
+                        observation = dict(partial)
+                        gripper = float(np.asarray(observation["states"])[-1])
+                        gripper_trace.append(round(gripper, 3))
+                        gripper_peak = max(gripper_peak, gripper)
+                        joints = np.asarray(observation["states"])[:5]
+                        advanced = True
+                    raise
+                self._policy_engaged = True
+                chunk_results.append(result)
+                observation = dict(result["observation"])
+                gripper = float(np.asarray(observation["states"])[-1])
+                gripper_trace.append(round(gripper, 3))
+                gripper_peak = max(gripper_peak, gripper)
+                moved = np.asarray(observation["states"])[:5]
+                advanced = True
+                if result.get("terminated") or result.get("truncated"):
+                    joints = moved
+                    stop_reason = "episode_end"
+                    break
+                if (
+                    stop_on_empty_grasp
+                    and gripper_peak > GRIPPER_OPENED
+                    and gripper < self._gripper_empty
                 ):
+                    joints = moved
                     stop_reason = "empty_grasp"
                     break
-                tip = self.kinematics.forward(moved)["position"]
-                if _grip_state(
+                still_chunks = (
+                    still_chunks + 1
+                    if float(np.max(np.abs(moved - joints))) < STUCK_JOINT_DELTA_RAD
+                    else 0
+                )
+                joints = moved
+                if still_chunks >= STUCK_CHUNKS:
+                    stop_reason = "stuck"
+                    break
+                if stop_when_holding:
+                    # An attempt that opened, closed fully and opened again has
+                    # missed: letting it run on carries an empty hand to wherever
+                    # the policy liked to place things.
+                    if _closed_on_nothing(
+                        gripper_trace[historical_len:],
+                        empty=self._gripper_empty,
+                    ):
+                        stop_reason = "empty_grasp"
+                        break
+                    tip = self.kinematics.forward(moved)["position"]
+                    if _grip_state(
+                        gripper_trace,
+                        from_grasp=True,
+                        empty=self._gripper_empty,
+                        certain=self._gripper_certain,
+                    )["holding"]:
+                        if held_at is None:
+                            # The hold may have started and lifted inside this
+                            # chunk, so measure from the chunk boundary, not from
+                            # the height at the boundary where the hold is seen.
+                            held_at = min(float(tip[2]), chunk_start_z)
+                        lifted = float(tip[2]) - held_at
+                        if lifted >= LIFT_RISE_M:
+                            stop_reason = "lifted"
+                            break
+                    else:
+                        held_at = None
+        finally:
+            self._gripper_history = gripper_trace[-GRIPPER_HISTORY_MAX:]
+            if advanced:
+                state_after = _grip_state(
                     gripper_trace,
                     from_grasp=True,
                     empty=self._gripper_empty,
                     certain=self._gripper_certain,
-                )["holding"]:
-                    if held_at is None:
-                        # The hold may have started and lifted inside this
-                        # chunk, so measure from the chunk boundary, not from
-                        # the height at the boundary where the hold is seen.
-                        held_at = min(float(tip[2]), chunk_start_z)
-                    lifted = float(tip[2]) - held_at
-                    if lifted >= LIFT_RISE_M:
-                        stop_reason = "lifted"
-                        break
-                else:
-                    held_at = None
+                )
+                if state_after.get("holding") is not None:
+                    self._holding_verdict = bool(state_after["holding"])
 
-        self._gripper_history = gripper_trace[-GRIPPER_HISTORY_MAX:]
         last = chunk_results[-1]
         masker = self._policy_masker
         policy_mask = (

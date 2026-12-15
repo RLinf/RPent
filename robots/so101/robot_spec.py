@@ -222,6 +222,8 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         raise ValueError(
             f"--no-am cannot be used with task {args.task_id} ({task.name})"
         )
+    if task.requires_action_model and not am.endpoint:
+        raise ValueError(f"task {args.task_id} ({task.name}) requires --am-endpoint")
     timestamp = datetime.now().strftime("%Y%m%d-%H:%M:%S")
     output_dir = Path(
         args.output_dir
@@ -229,6 +231,12 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     )
     constraints = "\n".join(
         f"{index}. {constraint}" for index, constraint in enumerate(task.constraints, 1)
+    )
+    memory_arg = getattr(args, "memory_dir", None)
+    memory_dir = (
+        Path(memory_arg).expanduser().resolve()
+        if memory_arg
+        else get_memory_dir("so101")
     )
     return RunConfig(
         recipe_tag=f"so101_t{args.task_id}",
@@ -238,6 +246,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             "instruction": task.instruction,
             "success_criteria": task.success_criteria,
             "constraints": constraints,
+            "memory_dir": str(memory_dir),
         },
         task_desc={"task_id": args.task_id, "task_name": task.name},
     )
@@ -366,16 +375,18 @@ def _init_runtime(
         dashboard_events.emit(RuntimeStatusEvent("vla", "ready"))
         runtime_kwargs["model"] = None
     env_pending = pending.get("env")
-    if env_pending is not None and _preview_enabled(args, selected):
-        env_url = getattr(env_pending[1], "base_url", None)
-        if env_url is not None:
-            _start_preview(env_url, output_dir, owned_daemons)
+    if (
+        env_pending is not None
+        and _preview_enabled(args, selected)
+        and isinstance(env_pending[1], HttpRpcClient)
+    ):
+        _start_preview(env_pending[1].base_url, output_dir, owned_daemons)
     return list(owned_daemons.values()), runtime_kwargs
 
 
 def _preview_enabled(args: argparse.Namespace, selected: set[str]) -> bool:
     """Whether this run should open the live camera window."""
-    if getattr(args, "no_preview", False) or "env" not in selected:
+    if args.no_preview or "env" not in selected:
         return False
     return bool(os.environ.get("DISPLAY"))
 

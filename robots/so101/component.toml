@@ -12,7 +12,10 @@ python = ">=3.11,<3.12"
 # requiring it would replace that checkout with a build that rejects
 # `task_description` and has no UVC driver. This is the same split `robot-yam`
 # documents for its pinned checkout: the manifest adds only what neither
-# installer provides, and the install order is in the guide.
+# installer provides, and the install order is in the guide. Because RLinf's
+# installer owns the environment, the guide adds RPent to that existing venv
+# with an editable `.[planner]` install rather than running `rpent-install`
+# over an externally managed environment.
 #
 # No `requires`: the VLA and SAM3 services run on the GPU machine and RPent
 # attaches to their endpoints, so this environment declares no model component.

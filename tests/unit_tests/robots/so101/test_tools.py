@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 
 import imageio.v2 as imageio
@@ -950,7 +949,7 @@ def test_a_short_continuation_still_knows_the_object_is_held():
 
     first = primitives.vla_grasp(max_chunks=3, stop_when_holding=True).data
     assert first["holding"] is True
-    assert first["stop_reason"] in {"lifted", "max_chunks"}, first["stop_reason"]
+    assert first["stop_reason"] == "max_chunks", first["stop_reason"]
 
     second = primitives.vla_grasp(max_chunks=2, from_staged_pose=True).data
     assert second["holding"] is True, second["gripper_trace"]
@@ -1187,6 +1186,27 @@ def test_the_release_permission_is_only_reset_by_a_new_pick():
         }
 
     class Env(FakeEnv):
+        def __init__(self):
+            super().__init__()
+            self.joints = np.asarray(REST, dtype=np.float64)
+
+        def get_robot_state(self):
+            return {
+                "joint_position": self.joints.tolist(),
+                "gripper_position": 0.5,
+            }
+
+        def goto_joints(self, value):
+            self.calls.append(("goto_joints", np.asarray(value)))
+            self.joints = np.asarray(value, dtype=np.float64)
+            return {
+                "ok": True,
+                "robot_state": {
+                    "joint_position": self.joints.tolist(),
+                    "gripper_position": 0.5,
+                },
+            }
+
         def chunk_step(self, actions):
             return {
                 "observation": scene(0.26),
@@ -1216,8 +1236,8 @@ def test_the_release_permission_is_only_reset_by_a_new_pick():
 
     # approach() runs between the release attempt and the fallback in practice;
     # it must not take the permission away again.
-    source = inspect.getsource(type(primitives).approach.handler)
-    assert "_policy_release_tried" not in source
+    primitives.approach(pan_rad=0.0, reach_m=0.3, height_m=0.12, pitch_deg=-80.0)
+    assert primitives._policy_release_tried is True
     primitives.set_gripper(0.6)
     assert ("set_gripper", 0.6) in [(n, value) for n, value in primitives.env.calls]
 
@@ -1236,6 +1256,7 @@ def test_scan_table_refuses_a_side_the_policy_never_uses():
 
     with pytest.raises(ValueError, match="no declared scan heading"):
         primitives.scan_table(side="negative")
+    assert primitives.env.calls == []
 
 
 @pytest.mark.parametrize("call", ["go_to_rest", "aim_pan", "scan_table"])
@@ -1364,3 +1385,154 @@ def test_a_grasp_between_the_trained_headings_says_so():
 
     assert data["start_pan_off_trained_rad"] == pytest.approx(0.15, abs=0.01)
     assert "trained heading" in data["warning"]
+
+
+def test_an_opening_only_trace_is_not_read_as_a_release():
+    from robots.so101.tools import _grip_state
+
+    state = _grip_state([0.02, 0.4, 0.6], from_grasp=True)
+
+    assert state["holding"] is False
+    assert state["held_ever"] is False
+    assert state["grip_reason"] == "jaws open"
+
+
+def test_a_blocked_close_blocks_opening_until_the_policy_release_is_tried():
+    class Blocked(FakeEnv):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+
+        def set_gripper(self, value):
+            self.calls.append(("set_gripper", value))
+            return {"ok": True, "gripper_reached": False}
+
+        def get_robot_state(self):
+            return {"joint_position": list(REST), "gripper_position": 0.16}
+
+    primitives = SO101Primitives(
+        env=Blocked(),
+        model=None,
+        vla_instruction=None,
+        check_cancelled=lambda: None,
+        require_policy_release=True,
+    )
+    primitives.set_gripper(0.0)
+    assert primitives._holding_verdict is True
+    with pytest.raises(ValueError, match="vla_grasp"):
+        primitives.set_gripper(0.6)
+    assert primitives.env.calls == [("set_gripper", 0.0)]
+
+
+def test_a_terminated_chunk_keeps_its_final_gripper_reading():
+    def scene(gripper):
+        return {
+            "states": np.array([0.0, 0.0, 0.0, 0.0, 0.0, gripper], dtype=np.float32),
+            "main_images": np.full((8, 8, 3), 7, dtype=np.uint8),
+            "task_descriptions": "rest",
+        }
+
+    class Ending(FakeEnv):
+        def get_observation(self):
+            return scene(0.02)
+
+        def chunk_step(self, actions):
+            return {
+                "observation": scene(0.26),
+                "steps_executed": 20,
+                "terminated": True,
+                "truncated": False,
+            }
+
+    primitives = SO101Primitives(
+        env=Ending(),
+        model=FakeModel(),
+        vla_instruction="x",
+        check_cancelled=lambda: None,
+    )
+    data = primitives.vla_grasp(max_chunks=1, stop_when_holding=False).data
+
+    assert data["stop_reason"] == "episode_end"
+    assert data["gripper_end"] == pytest.approx(0.26)
+    assert data["gripper_trace"][-1] == pytest.approx(0.26)
+    assert data["holding"] is True
+
+
+def test_a_later_chunk_failure_keeps_earlier_readings_and_engagement():
+    def scene(gripper):
+        return {
+            "states": np.array([0.0, 0.0, 0.0, 0.0, 0.0, gripper], dtype=np.float32),
+            "main_images": np.full((8, 8, 3), 7, dtype=np.uint8),
+            "task_descriptions": "rest",
+        }
+
+    class Failing(FakeEnv):
+        def __init__(self):
+            super().__init__()
+            self.chunks = 0
+
+        def get_observation(self):
+            return scene(0.02)
+
+        def chunk_step(self, actions):
+            self.chunks += 1
+            if self.chunks == 1:
+                return {
+                    "observation": scene(0.26),
+                    "steps_executed": 20,
+                    "terminated": False,
+                    "truncated": False,
+                }
+            raise ValueError("policy step failed")
+
+    primitives = SO101Primitives(
+        env=Failing(),
+        model=FakeModel(),
+        vla_instruction="x",
+        check_cancelled=lambda: None,
+    )
+    with pytest.raises(ValueError, match="policy step failed"):
+        primitives.vla_grasp(max_chunks=2)
+
+    assert primitives._policy_engaged is True
+    assert primitives._gripper_history[-1] == pytest.approx(0.26)
+
+
+def test_a_failed_go_to_rest_is_refused_before_operator_or_motion():
+    class RestFails(FakeEnv):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+
+        def go_to_rest(self):
+            return {"ok": False, "refused": "SO-101 go_to_rest failed: servo"}
+
+        def goto_joints(self, value):
+            self.calls.append(("goto_joints", value))
+            return {"ok": True}
+
+    env = RestFails()
+    primitives = _primitives(env)
+
+    with pytest.raises(ValueError, match="could not return to rest"):
+        primitives.request_operator("fix the scene", wait_s=10)
+    with pytest.raises(ValueError, match="go_to_rest failed"):
+        primitives.aim_pan(0.0)
+    with pytest.raises(ValueError, match="go_to_rest failed"):
+        primitives.scan_table()
+    assert env.calls == []
+
+
+def test_move_joint_delta_validates_the_commanded_target_not_the_measured_one():
+    class Sagged(FakeEnv):
+        def get_robot_state(self):
+            return {
+                "joint_position": list(REST),
+                "commanded_joint_position": [-0.05, 1.73, -0.19, -0.11, -1.37],
+                "gripper_position": 0.5,
+            }
+
+    primitives = _primitives(Sagged())
+    with pytest.raises(ValueError, match="below the .* table margin"):
+        primitives.move_joint_delta([0.0, 0.0, 0.0, 0.0, 0.0])
+    assert primitives.env.calls == []

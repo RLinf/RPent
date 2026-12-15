@@ -27,10 +27,12 @@ class FakeSam3:
 
     def __init__(self, found):
         self.found = found
+        self.calls: list[tuple[str | None, tuple[int, int] | None]] = []
 
     def segment(self, frame, *, text_prompt=None, point=None, min_score=0.2):
         from types import SimpleNamespace
 
+        self.calls.append((text_prompt, None if point is None else tuple(point)))
         mask = np.zeros(frame.shape[:2], dtype=bool)
         mask[:, 80:320] = True
         ok = text_prompt is None or text_prompt in self.found
@@ -77,23 +79,24 @@ def test_the_keep_only_fill_follows_the_removed_area_not_one_outlier():
 
 def test_the_masker_falls_back_to_the_full_image_when_nothing_is_found():
     observation = {"main_images": np.full((128, 128, 3), 7, dtype=np.uint8)}
+    sam3 = FakeSam3(found=())
     masker = sam3_mask.PolicyMasker(
-        FakeSam3(found=()), FrameEnv(), [(430, 240)], prompts=["small blue box"]
+        sam3, FrameEnv(), [(430, 240)], prompts=["small blue box"]
     )
+    masker.set_prompts(["small blue box"], hide=["another object"])
     assert masker(observation) is observation
     assert masker.misses == 1
+    assert [call[0] for call in sam3.calls] == ["small blue box", "another object"]
 
 
-def test_the_masker_leaves_the_image_alone_when_the_target_is_not_found():
+def test_the_masker_leaves_the_image_alone_when_keep_only_has_no_target():
     observation = {"main_images": np.full((128, 128, 3), 7, dtype=np.uint8)}
-    masker = sam3_mask.PolicyMasker(
-        FakeSam3(found=("large orange box",)),
-        FrameEnv(),
-        [(430, 240)],
-        prompts=["small blue box", "large orange box"],
-    )
+    sam3 = FakeSam3(found=("large orange box",))
+    masker = sam3_mask.PolicyMasker(sam3, FrameEnv(), [(430, 240)])
+    masker.set_prompts(["small blue box"], hide=["large orange box"], keep_only=True)
     assert masker(observation) is observation
     assert (masker.masked, masker.unmasked) == (0, 1)
+    assert "small blue box" in [call[0] for call in sam3.calls]
 
 
 def test_set_policy_target_names_the_prompts_and_reports_what_was_found(tmp_path):
@@ -340,6 +343,10 @@ def test_a_hide_phrase_that_looks_like_the_target_is_skipped_not_painted():
     masker = sam3_mask.PolicyMasker(SameObject(0.9), FrameEnv(), [(430, 240)])
     masker.set_prompts(["black pen"], hide=["black marker on the left"])
     masker.dump_dir = None
+    report = masker.probe()
+    assert report["__hide__"]["black marker on the left"]["skipped"] == (
+        "looks like the target"
+    )
 
     image = masker(observation)["main_images"]
 
@@ -362,10 +369,15 @@ def test_a_hide_phrase_that_matches_the_target_never_paints_over_it():
 
     observation = _observation_with(target_cols=(32, 64))
     masker = sam3_mask.PolicyMasker(SameObject(0.9), FrameEnv(), [(430, 240)])
-    masker.set_prompts(["black pen"], hide=["black marker on the left"])
+    result = sam3_mask.set_policy_target(
+        "black pen", hide=["black marker on the left"], masker=masker
+    )
 
     image = masker(observation)["main_images"]
 
+    assert result.data["hide_skipped"] == {
+        "black marker on the left": "looks like the target"
+    }
     assert (image[:, 32:64] == 50).all()
 
 
@@ -591,6 +603,7 @@ def test_a_point_outside_the_native_image_is_refused_with_its_range(tmp_path):
         sam3_mask.set_policy_target(
             "black pen", container_point=[20, 760], masker=masker
         )
+    assert not masker.ready
 
 
 def test_a_negative_point_means_no_point_rather_than_an_error(tmp_path):
@@ -642,6 +655,7 @@ class WorldCalibration:
     def __init__(self, visible_until_row=400):
         self.visible_until_row = visible_until_row
         self.pose = 0
+        self.image_size = (640, 480)
 
     def table_point(self, pixel, joints, kinematics):
         return {"point": np.array([0.25, 0.0, -0.02])}
@@ -675,6 +689,58 @@ def test_a_bin_out_of_frame_is_not_painted_at_its_old_pixel(tmp_path):
     calibration.pose = 1  # the arm turned and the bin left the frame
 
     assert masker._hide_point_list() == []
+
+
+def test_an_explicit_container_point_is_reprojected_like_a_hide_point():
+    class ChangingCalibration(WorldCalibration):
+        def project(self, point, joints, kinematics):
+            return (200.0, 100.0) if self.pose == 0 else (220.0, 120.0)
+
+    calibration = ChangingCalibration()
+    masker = sam3_mask.PolicyMasker(
+        FakeSam3(found=("black pen", "box")),
+        MovingEnv(calibration),
+        [(430, 240)],
+        calibration=calibration,
+    )
+    masker.set_prompts(["black pen", "box"], container_point=[100, 200], hide_points=[])
+
+    assert masker._container_world is not None
+    assert masker._container_pixel_now() == (100, 200)
+    calibration.pose = 1
+    assert masker._container_pixel_now() == (120, 220)
+
+
+def test_a_hide_point_that_cannot_be_converted_stays_a_pixel():
+    class PartialCalibration(WorldCalibration):
+        def table_point(self, pixel, joints, kinematics):
+            if tuple(int(v) for v in pixel) == (80, 70):
+                raise ValueError("flat ray")
+            return super().table_point(pixel, joints, kinematics)
+
+    calibration = PartialCalibration()
+    masker = sam3_mask.PolicyMasker(
+        FakeSam3(found=("black pen",)),
+        MovingEnv(calibration),
+        [(430, 240)],
+        calibration=calibration,
+    )
+    masker.set_prompts(["black pen"], hide_points=[[50, 60], [70, 80]])
+
+    assert masker._hide_point_list() == [(100, 200), (70, 80)]
+
+
+def test_a_copied_table_patch_never_brings_invalid_pixels_into_the_hole():
+    image = np.full((128, 128, 3), 90, dtype=np.uint8)
+    image[:, 60:64] = 250  # a target stripe in the offset source patch
+    hidden = np.zeros((128, 128), dtype=bool)
+    hidden[:, 20:40] = True
+    invalid = np.zeros((128, 128), dtype=bool)
+    invalid[:, 60:64] = True
+
+    out = sam3_mask.paint_hidden(image, hidden, exclude=invalid)
+
+    assert not (out[:, 20:40] == 250).any()
 
 
 def test_a_slanted_bin_is_contacted_at_its_middle_column():

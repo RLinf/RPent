@@ -273,8 +273,9 @@ def test_absolute_targets_use_the_reset_speed_limited_trajectory(worker):
 
 
 def test_targets_beyond_the_limits_are_rejected_without_motion(worker):
-    with pytest.raises(ValueError, match="elbow_flex"):
-        worker.goto_joints(np.array([0.0, 0.0, 1.8, 0.0, 0.0]))
+    result = worker.goto_joints(np.array([0.0, 0.0, 1.8, 0.0, 0.0]))
+    assert result["ok"] is False
+    assert "elbow_flex" in result["refused"]
     assert _raw(worker)._arm.poses == []
 
 
@@ -322,21 +323,53 @@ def test_an_unexpected_rlinf_observation_layout_is_reported(worker):
         return observation
 
     _raw(worker)._get_observation = renamed
-    with pytest.raises(RuntimeError, match="state keys changed"):
-        worker.get_observation()
+    result = worker.get_observation()
+    assert "state keys changed" in result["error"]
 
 
 def test_observation_without_the_main_camera_is_reported(worker):
     original = _raw(worker)._get_observation
     _raw(worker)._get_observation = lambda: {**original(), "frames": {}}
-    with pytest.raises(RuntimeError, match="wrist_1"):
-        worker.get_observation()
+    result = worker.get_observation()
+    assert "wrist_1" in result["error"]
 
 
 def test_primitives_explain_a_missing_hardware_arm(worker):
     del _raw(worker)._arm
-    with pytest.raises(RuntimeError, match="hardware arm"):
-        worker.get_robot_state()
+    result = worker.get_robot_state()
+    assert result["ok"] is False
+    assert "hardware arm" in result["error"]
+
+
+def test_a_bus_read_failure_is_reported_without_killing_the_worker(worker):
+    arm = _raw(worker)._arm
+    original = arm.get_state
+
+    def fail():
+        raise RuntimeError("serial bus")
+
+    arm.get_state = fail
+    try:
+        state = worker.get_robot_state()
+        moved = worker.move_joint_delta(np.array([0.05, 0.0, 0.0, 0.0, 0.0]))
+        gripper = worker.set_gripper(0.3)
+    finally:
+        arm.get_state = original
+
+    assert state["ok"] is False and "serial bus" in state["error"]
+    assert moved["ok"] is False and "serial bus" in moved["refused"]
+    assert gripper["ok"] is False and "serial bus" in gripper["refused"]
+    assert worker.get_robot_state()["joint_position"] == pytest.approx(list(REST))
+
+
+def test_a_reset_failure_is_returned_without_killing_the_worker(worker):
+    def fail():
+        raise RuntimeError("reset motor")
+
+    worker.env.reset = fail
+    result = worker.reset()
+
+    assert "reset motor" in result["error"]
 
 
 def test_robot_state_reads_the_bus_without_the_camera(worker):
