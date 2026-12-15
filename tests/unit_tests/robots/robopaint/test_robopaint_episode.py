@@ -526,10 +526,10 @@ def test_score_and_success_kept_separate_from_step_limit(
     )
     try:
         env.step("MoveFlange", {})
-        assert primitives.episode_ended is False
+        assert primitives.ended is False
         assert primitives.native_success() is False
         env.step("MoveFlange", {})
-        assert primitives.episode_ended is True
+        assert primitives.ended is True
         assert primitives.native_success() is success
         assert primitives.terminal_flags({}) == {"terminated": False, "truncated": True}
         assert env.terminal_result["reward"] == reward

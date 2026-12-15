@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -63,16 +64,16 @@ def _evaluation_language(task_config: str, task_name: str, seed: int) -> str | N
     return language.strip()
 
 
-def _teardown_env(env: Any, *, clear_cache: bool = True) -> None:
+def _teardown_env(env: Any) -> None:
     """Release an environment across RLinf teardown API versions."""
     offload = getattr(env, "offload", None)
     if callable(offload):
-        offload(clear_cache=clear_cache)
+        offload(clear_cache=True)
         return
 
     close = getattr(env, "close", None)
     if callable(close):
-        close(clear_cache=clear_cache)
+        close(clear_cache=True)
         return
 
     raise RuntimeError(
@@ -85,7 +86,10 @@ from omegaconf import OmegaConf  # noqa: E402
 from robotwin.assets import validate_root  # noqa: E402
 from robotwin.config import load_task_config  # noqa: E402
 
-from components.sim.robotwin.contracts import RoboTwinActionType  # noqa: E402
+from components.sim.robotwin.contracts import (  # noqa: E402
+    RoboTwinActionType,
+    validate_actions,
+)
 from components.sim.robotwin.reward_compat import (  # noqa: E402
     install_native_reward_compat,
 )
@@ -95,8 +99,17 @@ from components.sim.robotwin.rlinf_env import RoboTwinAgentEnv  # noqa: E402
 class RoboTwinEnvFacade(BaseEnvFacade):
     """Expose common and typed RoboTwin environment RPC contracts."""
 
-    def __init__(self, env: Any, *, metadata: dict[str, Any]):
+    def __init__(
+        self,
+        env: Any,
+        *,
+        metadata: dict[str, Any],
+        render_obs: bool = True,
+        resolve_instruction: Callable[[Any, str, int], str | None] | None = None,
+    ):
         self._env = env
+        self._render_options = {} if render_obs else {"render_obs": False}
+        self._resolve_instruction = resolve_instruction
         self._metadata = dict(metadata)
         super().__init__()
 
@@ -160,7 +173,9 @@ class RoboTwinEnvFacade(BaseEnvFacade):
 
     def reset(self) -> tuple[dict[str, Any], dict[str, Any]]:
         seed = int(self._metadata["seed"])
-        observation, info = self._env.reset(env_idx=[0], env_seeds=[seed])
+        observation, info = self._env.reset(
+            env_idx=[0], env_seeds=[seed], **self._render_options
+        )
         episode_status = info["episode_status"]
         if episode_status["actual_seed"] != seed:
             raise RuntimeError(
@@ -171,10 +186,17 @@ class RoboTwinEnvFacade(BaseEnvFacade):
         task_name = self._metadata.get("task_name")
         task_config = self._metadata.get("task_config")
         if isinstance(task_name, str) and isinstance(task_config, str):
-            published = _evaluation_language(task_config, task_name, seed)
-            if published is not None:
-                self._env.set_task_language(published, env_id=0)
-                instruction_source = "evaluation_seed_table"
+            resolved = (
+                self._resolve_instruction(self._env, task_name, seed)
+                if self._resolve_instruction
+                else None
+            )
+            instruction = resolved or _evaluation_language(task_config, task_name, seed)
+            if instruction:
+                self._env.set_task_language(instruction, env_id=0)
+                instruction_source = (
+                    "full_description" if resolved else "evaluation_seed_table"
+                )
         instruction = self._env.get_task_language(0)
         info["requested_seed"] = seed
         info["instruction"] = instruction
@@ -184,14 +206,9 @@ class RoboTwinEnvFacade(BaseEnvFacade):
     def step(
         self, action, *, action_type: RoboTwinActionType = "qpos"
     ) -> tuple[Any, Any, Any, Any, dict[str, Any]]:
-        expected_dim = 14 if action_type == "qpos" else 16
-        array = np.asarray(action, dtype=np.float64)
-        if array.shape != (expected_dim,):
-            raise ValueError(
-                f"RoboTwin common action must have shape ({expected_dim},)"
-            )
-        if not np.isfinite(array).all():
-            raise ValueError("RoboTwin common action must contain only finite values")
+        if np.ndim(action) != 1:
+            raise ValueError("RoboTwin step expects one action vector")
+        array = validate_actions(action, action_type=action_type)[0]
         observation, reward, terminated, truncated, info = self._env.step(
             array, action_type=action_type
         )
@@ -210,17 +227,15 @@ class RoboTwinEnvFacade(BaseEnvFacade):
         action_type: RoboTwinActionType = "qpos",
         return_all_frames: bool = False,
     ) -> tuple[Any, Any, Any, Any, dict[str, Any]]:
-        expected_dim = 14 if action_type == "qpos" else 16
-        array = np.asarray(actions, dtype=np.float64)
-        if array.ndim != 2 or array.shape[0] < 1 or array.shape[1] != expected_dim:
-            raise ValueError(
-                f"RoboTwin common actions must have shape [N,{expected_dim}], N >= 1"
-            )
-        if not np.isfinite(array).all():
-            raise ValueError("RoboTwin common actions must contain only finite values")
+        if np.ndim(actions) != 2:
+            raise ValueError("RoboTwin chunk_step expects an action matrix")
+        array = validate_actions(actions, action_type=action_type)
         observation_list, rewards, terminated, truncated, info_list = (
             self._env.chunk_step(
-                array, action_type=action_type, return_all_frames=return_all_frames
+                array,
+                action_type=action_type,
+                return_all_frames=return_all_frames,
+                **self._render_options,
             )
         )
         if len(observation_list) != 1 or len(info_list) != 1:
@@ -315,6 +330,8 @@ def make_env(
     seed: int,
     assets_path: str,
     max_episode_steps: int = 10000,
+    *,
+    cpu_bookkeeping: bool = False,
 ) -> RoboTwinAgentEnv:
     """Construct the only simulator owner used by an RPent run."""
     # Temporary workaround for the pinned RoboTwin place_fan reward-construction
@@ -336,6 +353,8 @@ def make_env(
         assets_path=str(resolved_assets_path),
         max_episode_steps=max_episode_steps,
     )
+    if cpu_bookkeeping:
+        cfg.cpu_bookkeeping = True
     return RoboTwinAgentEnv(
         cfg=cfg,
         num_envs=1,

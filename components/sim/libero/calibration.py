@@ -16,7 +16,9 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
+from io import BytesIO
 from typing import Any
 
 import numpy as np
@@ -70,6 +72,20 @@ class ControlObservation:
         context.vopt.geomgroup[:] = [0, 1, 1, 0, 0, 0]
         return obs
 
+    def render(self, *, camera_name: str, width: int, height: int, depth: bool):
+        """Match MuJoCo's separate depth pass in the existing robosuite context."""
+        sim = self.env.sim
+        rgb = sim.render(width=width, height=height, camera_name=camera_name)
+        if not depth:
+            return rgb
+        # The color buffer can blend foreground and background depths at edges.
+        context = sim._render_context_offscreen
+        context.render(
+            width, height, sim.model.camera_name2id(camera_name), segmentation=True
+        )
+        _, depth_map = context.read_pixels(width, height, depth=True)
+        return rgb, depth_map
+
     def step(self, action: np.ndarray) -> tuple:
         """Return measured state in the same transaction as the action."""
         obs, reward, done, info = self.env.step(action)
@@ -87,24 +103,19 @@ class ControlObservation:
             raise ValueError(
                 "Grasp calibration requires the compiled LIBERO arena model"
             ) from exc
-        support = next(
-            (
-                (field, body)
-                for field in (
-                    "table_body",
-                    "living_room_table_body",
-                    "coffee_table_body",
-                    "floor_body",
-                )
-                if (body := getattr(arena, field, None)) is not None
-            ),
-            None,
-        )
-        if support is None:
+        for field in (
+            "table_body",
+            "living_room_table_body",
+            "coffee_table_body",
+            "floor_body",
+        ):
+            body = getattr(arena, field, None)
+            if body is not None:
+                break
+        else:
             raise ValueError(
                 "Grasp calibration requires a supported LIBERO support body"
             )
-        field, body = support
         kind = "floor" if field == "floor_body" else "table"
         root = model.body_name2id(body.get("name"))
         descendants = {root}
@@ -134,7 +145,7 @@ class ControlObservation:
             )
         return kind, max(surfaces, key=lambda point: point[2])
 
-    def _general_state(self, native: Any, robot: Any) -> dict:
+    def _calibration(self, native: Any, robot: Any) -> dict:
         """Read the installed base and support surface from compiled geometry."""
         sim = native.sim
         if self._coordinate_calibration is None:
@@ -146,11 +157,12 @@ class ControlObservation:
                 "tcp": "grip_site",
                 f"{kind}_top_xyz": np.asarray(surface, dtype=float).copy(),
             }
-        return {"coordinate_calibration": self._coordinate_calibration}
+        return self._coordinate_calibration
 
     def _control_state(self) -> dict:
         """Read MuJoCo's site frame and the active OSC controller configuration."""
         native = self.env.env
+        model, data = native.sim.model, native.sim.data
         robot = native.robots[0]
         arm = robot.arms[0]
         controller = robot.part_controllers[arm]
@@ -159,9 +171,8 @@ class ControlObservation:
                 "Grasp control requires the native delta OSC_POSE controller"
             )
         site = robot.eef_site_id[arm]
-        body = native.sim.model.body_name2id(robot.robot_model.eef_name[arm])
-        site_rotation = native.sim.data.site_xmat[site].reshape(3, 3).copy()
-        body_rotation = native.sim.data.body_xmat[body].reshape(3, 3).copy()
+        body = model.body_name2id(robot.robot_model.eef_name[arm])
+        site_rotation = data.site_xmat[site].reshape(3, 3).copy()
         origin = (
             np.eye(3)
             if controller.input_ref_frame == "world"
@@ -169,39 +180,73 @@ class ControlObservation:
         )
         if origin.shape != (3, 3):
             raise ValueError("native OSC origin rotation is unavailable")
-        jaw_axes = []
-        for name in robot.gripper[arm].joints:
-            joint = native.sim.model.joint_name2id(name)
-            joint_body = native.sim.model.jnt_bodyid[joint]
-            axis_world = (
-                native.sim.data.body_xmat[joint_body].reshape(3, 3)
-                @ native.sim.model.jnt_axis[joint]
-            )
-            jaw_axes.append(site_rotation.T @ axis_world)
+        # MuJoCo already rotates each slide axis into the world frame.
+        joints = [model.joint_name2id(name) for name in robot.gripper[arm].joints]
         return {
-            **self._general_state(native, robot),
-            "jaw_slide_axes_site": np.asarray(jaw_axes),
-            "xyz": native.sim.data.site_xpos[site].copy(),
+            "coordinate_calibration": self._calibration(native, robot),
+            "jaw_slide_axes_site": data.xaxis[joints] @ site_rotation,
+            "xyz": data.site_xpos[site].copy(),
             "rotation": site_rotation,
-            "body_to_site_rotation": body_rotation.T @ site_rotation,
             "wrist_to_site_in_site": site_rotation.T
-            @ (native.sim.data.site_xpos[site] - native.sim.data.body_xpos[body]),
+            @ (data.site_xpos[site] - data.body_xpos[body]),
             "control_to_world_rotation": origin.copy(),
             "input_min": np.asarray(controller.input_min).copy(),
             "input_max": np.asarray(controller.input_max).copy(),
             "output_min": np.asarray(controller.output_min).copy(),
             "output_max": np.asarray(controller.output_max).copy(),
-            "reference": "grip_site",
-            "control_reference": controller.input_ref_frame,
         }
+
+
+def _create_fast_env(factory: Callable[[], Any], size: int) -> Any:
+    """Limit texture resolution during construction in the private RLinf worker."""
+    import mujoco
+    from PIL import Image
+
+    # Retain the staticmethod descriptor so even a failed build restores it exactly.
+    compile_model = vars(mujoco.MjModel)["from_xml_string"]
+
+    def compile_fast(xml: str, assets=None):
+        files = dict(assets or {})
+
+        def resize(match: re.Match[str]) -> str:
+            path = match[1]
+            try:
+                with Image.open(path) as image:
+                    scale = size / max(image.size)
+                    if scale >= 1:
+                        return match[0]
+                    shape = tuple(max(1, round(n * scale)) for n in image.size)
+                    buffer = BytesIO()
+                    image.resize(shape, Image.Resampling.LANCZOS).save(
+                        buffer, image.format
+                    )
+            except OSError:
+                return match[0]
+            # MuJoCo's in-memory file system keys by basename across directories.
+            key = f"rpent_{len(files)}.{path.rsplit('.', 1)[-1]}"
+            files[key] = buffer.getvalue()
+            return f'file="{key}"'
+
+        xml = re.sub(r'file="([^"]+\.(?:png|jpe?g))"', resize, xml, flags=re.I)
+        return compile_model(xml, files)
+
+    # robosuite compiles the model before exposing its XML processor API.
+    mujoco.MjModel.from_xml_string = staticmethod(compile_fast)
+    try:
+        return factory()
+    finally:
+        mujoco.MjModel.from_xml_string = compile_model
 
 
 def wrap_factory(
     factory: Callable[[], Any], fast_size: int | None
 ) -> Callable[[], ControlObservation]:
-    """Wrap one existing RLinf factory; no simulator import or environment clone."""
+    """Wrap one existing RLinf factory. Only the worker imports the simulator."""
 
     def create() -> ControlObservation:
-        return ControlObservation(factory(), fast_size=fast_size)
+        native = (
+            factory() if fast_size is None else _create_fast_env(factory, fast_size)
+        )
+        return ControlObservation(native, fast_size=fast_size)
 
     return create

@@ -28,7 +28,7 @@ from scipy.spatial.transform import Rotation
 from components.sim.robocasa.calibration import PandaOmron
 from components.sim.robocasa.env_server import RoboCasaEnvFacade
 from components.tools.r1.actions import ActionBatch, GripperAction, MoveAction
-from components.tools.r1.geometry import Coordinates, grasp_axes
+from components.tools.r1.geometry import Coordinates, grasp_axes, mask_clipped_depth
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.servo import (
     CartesianServoMixin,
@@ -95,24 +95,9 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
     BASE_LIMITS = np.array([0.35, 0.35, 0.5], dtype=float)
 
     def __init__(
-        self,
-        *,
-        env: RoboCasaEnvClient,
-        control: PandaOmron,
-        sam3_client: Any = None,
-        state: Any = None,
-        check_cancelled,
-        max_episode_steps: int = 10000,
-        record_artifacts: bool = False,
+        self, *, env: RoboCasaEnvClient, control: PandaOmron, **kwargs: Any
     ) -> None:
-        self._init_perception(
-            env=env,
-            sam3_client=sam3_client,
-            state=state,
-            check_cancelled=check_cancelled,
-            max_episode_steps=max_episode_steps,
-            record_artifacts=record_artifacts,
-        )
+        super().__init__(env=env, **kwargs)
         self._config = ControlConfig()
         self.control = control
         self._open_gap = control.max_gap
@@ -190,16 +175,9 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
         meta = self.env.get_camera_meta(camera)
         # The main client flips both arrays to top-down order. Mask the depth
         # values the renderer clipped at either plane before back-projection.
-        near, far = meta["depth_near"], meta["depth_far"]
-        depth = np.asarray(depth)
-        valid = (
-            np.isfinite(depth)
-            & (depth > near * (1.0 + 1e-4))
-            & (depth < far * (1.0 - 1e-5))
-        )
         return (
             rgb,
-            np.where(valid, depth, np.nan),
+            mask_clipped_depth(depth, meta),
             {**meta, "intrinsic_K": meta["intrinsic"]},
         )
 

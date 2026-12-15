@@ -24,6 +24,7 @@ import numpy as np
 from components.sim.robotwin.contracts import (
     ROBOTWIN_CAMERA_NAMES,
     RoboTwinActionType,
+    validate_actions,
 )
 from components.sim.robotwin.control import QPOS_HISTORY_CAPACITY
 from robots.robotwin.robot_spec import (
@@ -64,22 +65,6 @@ class RoboTwinEnvClient(BaseEnvClient):
             raise RuntimeError("RoboTwin common episode is terminal; reset is required")
 
     @staticmethod
-    def _validate_action_request(action_type: Any, actions: Any) -> np.ndarray:
-        if action_type not in ("qpos", "ee"):
-            raise ValueError("action_type must be 'qpos' or 'ee'")
-        array = np.asarray(actions, dtype=np.float64)
-        if array.ndim == 1:
-            array = array[None, :]
-        expected_dim = 14 if action_type == "qpos" else 16
-        if array.ndim != 2 or array.shape[0] < 1 or array.shape[1] != expected_dim:
-            raise ValueError(
-                f"{action_type} actions must have shape [N,{expected_dim}], N >= 1"
-            )
-        if not np.isfinite(array).all():
-            raise ValueError(f"{action_type} actions must contain only finite values")
-        return array
-
-    @staticmethod
     def _require_episode_status(info: Any) -> dict[str, Any]:
         """Validate the execution ``info`` mapping and return its ``episode_status``."""
         if not isinstance(info, dict):
@@ -105,9 +90,13 @@ class RoboTwinEnvClient(BaseEnvClient):
             )
         return np.stack(self._qpos_history)
 
-    def _record_qpos_history(self, info: dict[str, Any]) -> None:
-        history_complete = self._history_complete
+    def _begin_motion(self) -> bool:
+        """A failed or unconfirmed request may still have moved the robot."""
+        complete = self._history_complete
         self._history_complete = False
+        return complete
+
+    def _record_qpos_history(self, info: dict[str, Any], was_complete: bool) -> None:
         steps = info.get("per_step", [])
         if len(steps) != info.get("executed_actions") or any(
             "qpos_target14" not in step for step in steps
@@ -116,7 +105,7 @@ class RoboTwinEnvClient(BaseEnvClient):
             return
         for step in steps:
             self._append_qpos(step["qpos_target14"])
-        self._history_complete = history_complete
+        self._history_complete = was_complete
 
     def _append_qpos(self, value: Any) -> None:
         state = np.asarray(value, dtype=np.float64)
@@ -157,29 +146,10 @@ class RoboTwinEnvClient(BaseEnvClient):
         action_type: RoboTwinActionType = "qpos",
     ) -> tuple[Any, Any, Any, Any, dict[str, Any]]:
         """Execute one RoboTwin action and update the cached episode state."""
-        flat = self._validate_action_request(action_type, action)
+        flat = validate_actions(action, action_type=action_type)
         if flat.shape[0] != 1:
             raise ValueError("RoboTwin common action must be a single action")
-        flat = flat[0]
-        self._require_common_active()
-        history_complete = self._history_complete
-        self._history_complete = False  # A failed RPC may still have moved the robot.
-        result = self._client.call(
-            "env.step",
-            args=(flat,),
-            kwargs={"action_type": action_type},
-            timeout_s=ROBOTWIN_STATE_CHANGE_TIMEOUT_S,
-        )
-        result = self._require_result_tuple(result, 5, "env.step")
-        _, _, terminated, truncated, info = result
-        self._require_episode_status(info)
-        self.last_obs = result[0]
-        self.last_info = info
-        self.terminated |= bool(np.asarray(terminated).any())
-        self.truncated |= bool(np.asarray(truncated).any())
-        self._history_complete = history_complete
-        self._record_qpos_history(info)
-        return result
+        return self._execute("env.step", flat[0], action_type=action_type)
 
     def chunk_step(
         self,
@@ -189,54 +159,54 @@ class RoboTwinEnvClient(BaseEnvClient):
         return_all_frames: bool = False,
     ) -> tuple[Any, Any, Any, Any, dict[str, Any]]:
         """Execute a RoboTwin action chunk and cache the final episode state."""
-        array = self._validate_action_request(action_type, actions)
+        array = validate_actions(actions, action_type=action_type)
         if (
             return_all_frames
             and self.execution_capabilities.get("chunk_step_all_frames", True)
             is not True
         ):
             raise ValueError("env.chunk_step does not support return_all_frames=True")
-        self._require_common_active()
-        history_complete = self._history_complete
-        self._history_complete = False
-        result = self._client.call(
+        return self._execute(
             "env.chunk_step",
-            args=(array,),
-            kwargs={
-                "action_type": action_type,
-                "return_all_frames": return_all_frames,
-            },
+            array,
+            action_type=action_type,
+            return_all_frames=return_all_frames,
+        )
+
+    def _execute(self, method: str, actions: np.ndarray, **options: Any) -> tuple:
+        self._require_common_active()
+        history_complete = self._begin_motion()
+        result = self._client.call(
+            method,
+            args=(actions,),
+            kwargs=options,
             timeout_s=ROBOTWIN_STATE_CHANGE_TIMEOUT_S,
         )
-        result = self._require_result_tuple(result, 5, "env.chunk_step")
-        _, _, terminated, truncated, info = result
+        result = self._require_result_tuple(result, 5, method)
+        observation, _, terminated, truncated, info = result
         self._require_episode_status(info)
-        n_executed = info.get("executed_actions")
-        if (
-            isinstance(n_executed, bool)
-            or not isinstance(n_executed, int)
-            or not 1 <= n_executed <= len(array)
-        ):
-            raise ValueError(f"invalid RoboTwin chunk result: {result!r}")
-        obs_field = result[0]
-        if return_all_frames:
+        if method == "env.chunk_step":
+            executed = info.get("executed_actions")
             if (
-                not isinstance(obs_field, dict)
-                or "frames" not in obs_field
-                or "final" not in obs_field
+                isinstance(executed, bool)
+                or not isinstance(executed, int)
+                or not 1 <= executed <= len(actions)
+            ):
+                raise ValueError(f"invalid RoboTwin chunk result: {result!r}")
+        if options.get("return_all_frames"):
+            if (
+                not isinstance(observation, dict)
+                or not {"frames", "final"} <= observation.keys()
             ):
                 raise TypeError(
-                    "RoboTwin return_all_frames=True must return a "
-                    "{'frames','final'} payload, got " + repr(obs_field)
+                    "RoboTwin return_all_frames=True requires frames and final"
                 )
-            self.last_obs = obs_field["final"]
-        else:
-            self.last_obs = obs_field
+            observation = observation["final"]
+        self.last_obs = observation
         self.last_info = info
         self.terminated |= bool(np.asarray(terminated).any())
         self.truncated |= bool(np.asarray(truncated).any())
-        self._history_complete = history_complete
-        self._record_qpos_history(info)
+        self._record_qpos_history(info, history_complete)
         return result
 
     def render_camera(self, camera_name: str, *, depth: bool = False) -> Any:

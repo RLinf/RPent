@@ -899,9 +899,269 @@ def test_dense_motion_does_not_settle_beyond_native_limit(facade, limit, steps):
     def check_active():
         assert not client.truncated, "attempted motion after native truncation"
 
-    arms._init_perception(env=client, sam3_client=None, check_cancelled=check_active)
+    from components.tools.r1.perception import RecordedPerception
+
+    RecordedPerception.__init__(
+        arms, env=client, sam3_client=None, check_cancelled=check_active
+    )
     result = arms._move_arm("left", np.eye(4))
     assert result.data["status"] == "partial"
     assert task.take_action_cnt == arms.env_steps == result.data["env_steps"] == steps
     assert result.data["settling_steps"] == max(0, steps - len(path))
     assert arms.ended == client.truncated == (steps == limit)
+
+
+@pytest.mark.parametrize("resolved", ["lift the red cup", None])
+def test_r1_resets_once_and_reports_the_active_instruction(
+    facade, monkeypatch, resolved
+):
+    from components.sim.robotwin import env_server
+    from robots.robotwin import r1
+
+    slot = facade._env.venv.envs[0]
+    slot.args = {}
+    task = slot.task
+    task.get_info = lambda: {"object": "red cup"}
+    task.set_instruction = lambda text: setattr(task, "instruction", text)
+    task.get_instruction = lambda: task.instruction
+    resolve = Mock(return_value=resolved)
+    monkeypatch.setattr(r1, "resolve_robotwin_full_description", resolve)
+    monkeypatch.setattr(env_server, "_evaluation_language", lambda *_: "published")
+    meta = dict(facade.get_env_meta(), task_name="lift", task_config="demo_clean")
+    client = r1.ArmClient(facade._env, meta)
+    assert task.reset_count == 1
+    resolve.assert_called_once_with("lift", task_info={"object": "red cup"}, seed=7)
+    language = resolved or "published"
+    assert client.get_task_language() == slot.args["instruction"] == language
+    assert (
+        client.last_reset_info["instruction"]
+        == client.last_info["instruction"]
+        == language
+    )
+    assert client.last_info["instruction_source"] == (
+        "full_description" if resolved else "evaluation_seed_table"
+    )
+
+
+def test_r1_defers_only_unrequested_observations(facade, monkeypatch):
+    from robots.robotwin.r1 import ArmClient
+
+    env = facade._env
+    task = env.venv.envs[0].task
+    capture_reset = env.reset
+    del env.reset  # Exercise the agent reset with only the simulator substituted.
+    env.cfg = {}
+    env._reset_count = 0
+    env._is_start = True
+    env.venv.reset = Mock()
+    env._reset_metrics = Mock()
+    client = ArmClient(env, facade.get_env_meta())
+    env.venv.reset.assert_called_once_with(env_idx=[0], env_seeds=[7])
+    env._reset_metrics.assert_called_once_with([0])
+    assert env._reset_count == 1 and not env._is_start
+    actions = np.zeros((2, 14))
+    client.chunk_step(actions)
+    assert not task.observation_reads
+    assert len(client.qpos_history) == 3
+    assert client.last_info["executed_actions"] == 2
+    obs, *_ = client.chunk_step(actions, return_all_frames=True)
+    assert len(obs["frames"]) == 2
+    assert "main_images" in obs["final"]
+    assert task.observation_reads == 4
+
+    # The next episode can request recording even on the very same warm host.
+    monkeypatch.setattr(env, "reset", capture_reset)
+    recorded = ArmClient(env, facade.get_env_meta(), record_artifacts=True)
+    assert "main_images" in recorded.last_obs
+    recorded.chunk_step(actions)
+    assert "main_images" in recorded.last_obs
+    assert task.observation_reads == 6
+
+
+@pytest.mark.parametrize(
+    "lights,video,updates,reads",
+    [(False, None, 0, 0), (True, None, 1, 0), (False, "record", 1, 1)],
+)
+def test_r1_restores_native_rendering_after_action_failure(
+    facade, lights, video, updates, reads
+):
+    from robots.robotwin.r1 import ArmClient
+
+    task = facade._env.venv.envs[0].task
+    task.crazy_random_light = lights
+    task.eval_video_path = video
+    update = task._update_render = Mock()
+    client = ArmClient(facade._env, facade.get_env_meta())
+    before = task.observation_reads
+
+    def fail(*a, **kw):
+        task._update_render()
+        task.get_obs()
+        raise RuntimeError("native failure")
+
+    task.take_action = fail
+    with pytest.raises(RuntimeError, match="native failure"):
+        client.chunk_step(np.zeros((1, 14)))
+    assert (update.call_count, task.observation_reads - before) == (updates, reads)
+    assert task._update_render is update and "get_obs" not in vars(task)
+    assert not task.lock.locked()
+
+
+def test_r1_partial_motion_without_a_terminal_signal_stops_the_path(facade):
+    from robots.robotwin.r1 import ArmClient, RoboTwinPrimitives
+
+    client = ArmClient(facade._env, facade.get_env_meta())
+    client.step_dense_arm = Mock(return_value=3)
+    arms = RoboTwinPrimitives.__new__(RoboTwinPrimitives)
+    from components.tools.r1.perception import RecordedPerception
+
+    RecordedPerception.__init__(
+        arms, env=client, sam3_client=None, check_cancelled=lambda: None
+    )
+    path = np.zeros((65, 6))
+    with pytest.raises(RuntimeError, match="Invalid dense motion"):
+        arms._execute_arm_path("left", path, path)
+    client.step_dense_arm.assert_called_once()
+
+
+def test_r1_batch_reads_only_selected_cameras(facade):
+    env = facade._env
+    task = env.venv.envs[0].task
+    task._update_render = Mock()
+    rgb = np.ones((1, 1, 4))
+    cams = {name: Mock() for name in ("head", "left_wrist", "right_wrist")}
+    for cam in cams.values():
+        cam.get_picture.return_value = rgb
+        cam.get_width.return_value = cam.get_height.return_value = 1
+    env._get_camera = lambda slot, name: cams[name]
+    frames = env.render_cameras(("head", "left_wrist"))
+    task._update_render.assert_called_once()
+    assert tuple(frames) == ("head", "left_wrist")
+    cams["right_wrist"].take_picture.assert_not_called()
+
+
+@pytest.mark.parametrize("fast, fail", [(True, False), (False, False), (True, True)])
+def test_r1_camera_setup_is_local_to_one_reset(facade, monkeypatch, fast, fail):
+    env = facade._env
+    task = env.venv.envs[0].task
+    render = SimpleNamespace(shader="rt")
+    render.get_camera_shader_dir = lambda: render.shader
+    render.set_camera_shader_dir = lambda value: setattr(render, "shader", value)
+    monkeypatch.setitem(sys.modules, "sapien", SimpleNamespace(render=render))
+    head, left, right = [SimpleNamespace(near=0.1) for _ in range(3)]
+    cameras = SimpleNamespace(
+        left_camera=left,
+        right_camera=right,
+        static_camera_name=["front", "head_camera"],
+        static_camera_list=[object(), head],
+        static_camera_config=["front", "head"],
+    )
+
+    def load_camera(**kwargs):
+        assert kwargs == {"seed": 7}
+        assert render.shader == ("default" if fast else "rt")
+        if fail:
+            raise RuntimeError("load failed")
+        task.cameras = cameras
+
+    task.load_camera = load_camera
+    if fail:
+        with (
+            pytest.raises(RuntimeError, match="load failed"),
+            env.episode_cameras(fast=fast),
+        ):
+            task.load_camera(seed=7)
+    else:
+        with env.episode_cameras(fast=fast):
+            task.load_camera(seed=7)
+        assert cameras.static_camera_list == [head] and cameras.head_camera_id == 0
+        assert cameras.static_camera_config == ["head"]
+        assert head.near == 0.1
+        assert left.near == right.near == (0.01 if fast else 0.1)
+    assert task.load_camera is load_camera
+    assert render.shader == "rt"
+
+
+def test_scene_close_preserves_other_scenes_and_default_server_teardown(facade):
+    env = facade._env
+    env.offload = Mock()
+    env.close()
+    env.offload.assert_called_once_with(clear_cache=False)
+    env.offload.reset_mock()
+    facade.close()
+    env.offload.assert_called_once_with(clear_cache=True)
+
+
+def test_dense_arm_failure_invalidates_motion_history(facade):
+    from robots.robotwin.r1 import ArmClient
+
+    env = facade._env
+    client = ArmClient(env, facade.get_env_meta())
+    env.venv.envs[0].task.take_dense_action = Mock(
+        side_effect=RuntimeError("motion failed")
+    )
+    with pytest.raises(RuntimeError, match="motion failed"):
+        client.step_dense_arm("right", np.zeros((1, 6)), np.zeros((1, 6)))
+    with pytest.raises(RuntimeError, match="history is unavailable"):
+        _ = client.qpos_history
+
+
+def test_r1_reports_which_arm_executed_each_action(facade):
+    from components.tools.r1.toolkit import R1Toolkit
+    from robots.robotwin.r1 import ArmClient, RoboTwinPrimitives
+
+    client = ArmClient(facade._env, facade.get_env_meta())
+    sides = ("left", "right")
+    client.coordinate_calibration = lambda: {
+        "coordinate_calibration": {
+            "base_xyz": np.zeros(3),
+            "table_top_xyz": np.zeros(3),
+            "base_rotation": np.eye(3),
+        },
+        "tool_rotation_to_native": {side: np.eye(3) for side in sides},
+    }
+    client.measured_grippers = lambda: {
+        side: {"opening": 0.5, "jaw_mm": 20} for side in sides
+    }
+    kit = R1Toolkit(
+        primitives=RoboTwinPrimitives,
+        instructions="test",
+        runtime_kwargs={"env": client},
+    )
+    try:
+        actions = [
+            {"action": "set_gripper", "arm": arm, "opening": 0.5} for arm in sides
+        ]
+        result = kit.execute_tool("execute_actions", {"actions": actions})
+        assert [item["arm"] for item in result.data["results"]] == list(sides)
+    finally:
+        kit.close()
+
+
+@pytest.mark.parametrize(
+    "method,kind,value",
+    [
+        ("step", "ee", np.zeros(14)),
+        ("step", "qpos", np.full(14, np.nan)),
+        ("chunk_step", "ee", np.zeros((0, 16))),
+        ("chunk_step", "qpos", np.full((2, 14), np.inf)),
+        ("chunk_step", "other", np.zeros((1, 16))),
+    ],
+)
+def test_invalid_targets_never_reach_the_native_task(facade, method, kind, value):
+    from rpent.r1.scene import LocalClient
+
+    client = RoboTwinEnvClient(LocalClient(facade), expected_meta=facade.get_env_meta())
+    for endpoint in (client, facade, facade._env):
+        with pytest.raises(ValueError):
+            getattr(endpoint, method)(value, action_type=kind)
+    assert not facade._env.venv.envs[0].task.executed
+    assert len(client.qpos_history) == 1
+
+
+def test_rpc_preserves_distinct_single_and_chunk_layouts(facade):
+    with pytest.raises(ValueError):
+        facade.step(np.zeros((1, 14)))
+    with pytest.raises(ValueError):
+        facade.chunk_step(np.zeros(14))
+    assert not facade._env.venv.envs[0].task.executed

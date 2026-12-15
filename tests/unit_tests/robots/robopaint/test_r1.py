@@ -68,6 +68,7 @@ def test_robopaint_uses_runtime_batch_limit_and_observe(limit, monkeypatch):
         opening = toolkit.initial_observation()
         assert len(opening.images) == 3
         assert opening.data["state"]["step"] == 0
+        assert opening.data["images"][0] == {"camera": "reference", "size": [340, 480]}
         view = toolkit.execute_tool("view_env", {"camera": "all"})
         assert [image["size"] for image in view.data["images"]] == [[360, 480]] * 2
         assert [image["camera"] for image in view.data["images"]] == [
@@ -108,6 +109,25 @@ def test_robopaint_uses_runtime_batch_limit_and_observe(limit, monkeypatch):
         assert [name for name, _ in simulator.commands] == ["MoveFlange"] * 3
         waypoint = json.loads(simulator.commands[0][1]["waypointsJson"])["waypoints"][0]
         assert waypoint["position_m"] == pytest.approx([-0.0802, 0.4502, 0.0613])
+
+
+def test_motion_feedback_uses_the_last_waypoint_and_measured_flange(monkeypatch):
+    simulator = _PaintingSimulator()
+    simulator.action_message = "Action status=motion_not_reached."
+    monkeypatch.setattr(r1, "LocalRoboPaintEnv", lambda *args, **kwargs: simulator)
+    with r1.open_episode({}) as toolkit:
+        result = toolkit.execute_tool(
+            "execute_actions",
+            {
+                "actions": [
+                    {"action": "move_to", "xyz": [44, -8, 16]},
+                    {"action": "move_to", "xyz": [45, -7, 7.5]},
+                ]
+            },
+        )
+        assert result.data["feedback"]["commanded_target_xyz_cm"] == [45, -7, 7.5]
+        assert result.data["feedback"]["measured_xyz_cm"] == [45.02, 8.02, 6.13]
+        assert result.data["remaining_actions_in_attempt"] == 95
 
 
 @pytest.mark.parametrize(

@@ -118,21 +118,19 @@ def make_env(
 
     class TaskLiberoEnv(LiberoEnv):
         def update_reset_state_ids(self) -> None:
-            # RLinf has already read the selected suite's trial counts here.
-            # Pin the first reset before it starts the simulator.
-            if self.specific_reset_id is None:
-                counts = self.trial_id_bins
-                if not 0 <= task_id < len(counts):
-                    raise ValueError(
-                        f"task_id must be in [0, {len(counts)}) for suite {suite_name!r}; got {task_id}"
-                    )
-                trials = counts[task_id]
-                if not trials:
-                    raise ValueError(
-                        f"Suite {suite_name!r}, task {task_id} has no initial states"
-                    )
-                self.specific_reset_id = sum(counts[:task_id]) + seed % trials
-                self.cfg.specific_reset_id = self.specific_reset_id
+            # Use the selected variant's counts before the first reset and on reseed.
+            counts = self.trial_id_bins
+            if not 0 <= task_id < len(counts):
+                raise ValueError(
+                    f"task_id must be in [0, {len(counts)}) for suite {suite_name!r}; got {task_id}"
+                )
+            trials = counts[task_id]
+            if not trials:
+                raise ValueError(
+                    f"Suite {suite_name!r}, task {task_id} has no initial states"
+                )
+            self.specific_reset_id = sum(counts[:task_id]) + self.cfg.seed % trials
+            self.cfg.specific_reset_id = self.specific_reset_id
             super().update_reset_state_ids()
 
     cfg = build_env_cfg(
@@ -157,6 +155,14 @@ def make_env(
                     wrap_factory(factory, fast_render_size)
                     for factory in super().get_env_fns()
                 ]
+
+            def render_camera(
+                self, camera_name="agentview", height=1024, width=1024, depth=False
+            ):
+                # Route through the control wrapper in the single RLinf worker.
+                return self.env.render(
+                    camera_name=camera_name, width=width, height=height, depth=depth
+                )[0]
 
             def _wrap_obs(self, obs_list: list[dict]) -> dict:
                 return {"control_state": [obs["control_state"] for obs in obs_list]}
@@ -321,6 +327,12 @@ class LiberoEnvFacade(BaseEnvFacade):
             )
         description += "Gripper: -1 opens, +1 closes, 0 keeps the current command."
         return {"default": box_action_spec(low, high, description)}
+
+    def select_seed(self, seed: int) -> None:
+        """Pin the next local reset to a new trial of this same task."""
+        self._env.seed = self._env.cfg.seed = seed
+        self._env.update_reset_state_ids()
+        self._meta["seed"] = seed
 
     @property
     def trial_id(self) -> int:

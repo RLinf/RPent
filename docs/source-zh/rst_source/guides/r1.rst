@@ -10,7 +10,7 @@
 
 准备好 ``robot-libero`` 环境和仿真资源后，按 :ref:`libero-r1-serve` 在端口 8100 启动服务。评测 LIBERO-PRO 时，请用 ``LIBERO_TYPE=pro`` 单独启动服务。即使任务套件与标准版同名，也要指定版本。
 
-模型需要支持图像输入和工具调用，并提供兼容 OpenAI 的接口。在另一个终端激活相同的 RPent 环境，把下方的接口地址和模型名换成实际值。如果模型服务需要密钥，在该终端设置 ``OPENAI_API_KEY``。
+模型需要支持图像输入和工具调用，并提供兼容 OpenAI Chat Completions 的接口。在另一个终端激活相同的 RPent 环境，把下方的接口地址和模型名换成实际值。如果模型服务需要密钥，在该终端设置 ``OPENAI_API_KEY``。
 
 .. code-block:: bash
 
@@ -54,7 +54,7 @@
 - :doc:`MetaWorld <../simulators/metaworld>`、:doc:`RoboCasa <../simulators/robocasa>` 和 :doc:`RoboLab <../simulators/robolab>` 需要任务名称和种子。以 MetaWorld 为例，可传入 ``--task '{"task_name":"reach-v3","seed":0}'``。
 - :doc:`RoboTwin <../simulators/robotwin>` 还需指定 ``task_config``。在 :doc:`RoboDojo <../simulators/robodojo>` 中，用 ``layout`` 选择种子组内的布局。
 - 使用 ``maniskill`` 时，在独立环境中安装 ``robot-maniskill``，可先试 ``{"task_name":"PickCube-v1","seed":0}``。
-- 使用 ``robopaint`` 时，设置 ``AGENTARK_ENV_PATH``、``ROBOPAINT_DATASET_ROOT`` 和 ``ROBOPAINT_REWARD_ENDPOINT``，从数据集中选取带参考图和校验值的任务。
-- 使用 ``robouniverse`` 时，分别用 ``ROBOUNIVERSE_DATA_ROOT``、``ROBOUNIVERSE_RLINF_ROOT`` 和 ``ROBOUNIVERSE_SIM_PYTHON`` 指定任务数据、含 RoboUniverse 任务加载器的 RLinf 源码目录和仿真器的 Python 解释器。用 ``case`` 选择已发布的任务。
+- 使用 ``robopaint`` 时，设置 ``AGENTARK_ENV_PATH``、``ROBOPAINT_DATASET_ROOT`` 和 ``ROBOPAINT_REWARD_ENDPOINT``。从数据集记录中取出版本号 ``dataset_version``、参考图相对路径 ``reference_image`` 和校验值 ``reference_sha256`` 作为任务字段。第二阶段还要传入 ``subject_mask`` 和 ``subject_mask_sha256``。
+- 使用 ``robouniverse`` 时，分别用 ``ROBOUNIVERSE_DATA_ROOT``、``ROBOUNIVERSE_RLINF_ROOT`` 和 ``ROBOUNIVERSE_SIM_PYTHON`` 指定任务数据、含 RoboUniverse 任务加载器的 RLinf 源码目录和仿真器的 Python 解释器。传入 ``--task '{"case":"CASE_ID","seed":0}'``，把 ``CASE_ID`` 替换为数据集已发布的任务编号。
 
 使用 Isaac Sim 前，请先阅读并接受 NVIDIA Omniverse 最终用户许可协议，再在仿真机上设置 ``OMNI_KIT_ACCEPT_EULA=Y``。

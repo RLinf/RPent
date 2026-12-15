@@ -112,12 +112,14 @@ def _synthetic_wrist_camera_mount(sub_agent):
     f2_link = getattr(sub_agent, "finger2_tip", None) or getattr(
         sub_agent, "finger2_link", None
     )
+    has_fingers = f1_link is not None and f2_link is not None
+    if has_fingers:
+        p1 = (inv_mount @ transform(f1_link.pose))[:3, 3]
+        p2 = (inv_mount @ transform(f2_link.pose))[:3, 3]
     tcp_pose = getattr(sub_agent, "tcp_pose", None)
     if tcp_pose is not None:
         tcp_local = (inv_mount @ transform(tcp_pose))[:3, 3]
-    elif f1_link is not None and f2_link is not None:
-        p1 = (inv_mount @ transform(f1_link.pose))[:3, 3]
-        p2 = (inv_mount @ transform(f2_link.pose))[:3, 3]
+    elif has_fingers:
         tcp_local = 0.5 * (p1 + p2)
     else:
         tcp_local = np.array([0.0, 0.0, 0.08], dtype=float)
@@ -126,9 +128,7 @@ def _synthetic_wrist_camera_mount(sub_agent):
     approach = (
         tcp_local / approach_norm if approach_norm > 1e-4 else np.array([0.0, 0.0, 1.0])
     )
-    if f1_link is not None and f2_link is not None:
-        p1 = (inv_mount @ transform(f1_link.pose))[:3, 3]
-        p2 = (inv_mount @ transform(f2_link.pose))[:3, 3]
+    if has_fingers:
         closing = p1 - p2
         closing = closing - approach * float(closing @ approach)
         closing_norm = float(np.linalg.norm(closing))
@@ -157,7 +157,7 @@ def _synthetic_wrist_camera_mount(sub_agent):
     return mount_link, pose
 
 
-_DYNAMIC_ASSET_TASKS = frozenset({"PickSingleYCB-v1", "DrawSVG-v1", "DrawTriangle-v1"})
+DYNAMIC_ASSET_TASKS = frozenset({"PickSingleYCB-v1", "DrawSVG-v1", "DrawTriangle-v1"})
 
 
 def _resolve_render_quality(render_quality: str | None) -> str:
@@ -301,14 +301,9 @@ class ManiSkillScene:
                 max_episode_steps=self.max_episode_steps,
                 reconfigure=True,
             )
-            self.task_language = TASK_DESCRIPTIONS[self.env_id]
         except BaseException:
             self.scene.close()
             raise
-
-    @property
-    def is_static_asset_task(self) -> bool:
-        return self.env_id not in _DYNAMIC_ASSET_TASKS
 
     def reset_episode(
         self,
@@ -331,8 +326,9 @@ class ManiSkillScene:
         mode = native.obs_mode
         try:
             native._obs_mode = "state_dict"
-            options = {"reconfigure": True} if reconfigure else {"reconfigure": False}
-            _obs, self.info = self.scene.reset(seed=int(seed), options=options)
+            _, self.info = self.scene.reset(
+                seed=int(seed), options={"reconfigure": reconfigure}
+            )
             if reconfigure:
                 _attach_missing_wrist_cameras(
                     native, size=self.image_size, shader_pack=self._shader_pack
@@ -340,20 +336,11 @@ class ManiSkillScene:
             _unhide_goal_site(native)
         finally:
             native._obs_mode = mode
-        # Populate lightweight sensor metadata without forcing a full multi-camera GPU render.
-        sensors = getattr(native, "_sensors", {}) or {}
-        sensor_names = tuple(sensors.keys())
-        self.obs = {
-            "sensor_data": {name: {"rgb": None} for name in sensor_names},
-            "sensor_param": {
-                name: {"intrinsic_cv": None, "extrinsic_cv": None}
-                for name in sensor_names
-            },
-        }
-        self.last_info = {"init_state_id": int(seed)}
+        # Defer all camera captures until the planner requests a view.
+        self.cameras = tuple(native._sensors)
 
     def get_task_language(self) -> str:
-        return self.task_language
+        return TASK_DESCRIPTIONS[self.env_id]
 
     def close(self) -> None:
         self.scene.close()

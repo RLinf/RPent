@@ -30,7 +30,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
 .. code-block:: bash
 
-   python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1
+   .venv-unit-cpu/bin/python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1
 
 本地运行 GPU 套件
 ~~~~~~~~~~~~~~~~~

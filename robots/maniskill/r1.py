@@ -26,7 +26,7 @@ from pydantic import Field
 from scipy.spatial.transform import Rotation
 
 from components.sim.maniskill.scene import (
-    _DYNAMIC_ASSET_TASKS,
+    DYNAMIC_ASSET_TASKS,
     TASK_DESCRIPTIONS,
     ManiSkillScene,
     transform,
@@ -522,7 +522,6 @@ class ManiSkillPrimitives(RecordedPerception):
         *,
         env: ManiSkillScene,
         max_episode_steps: int | None = None,
-        expose_privileged_goal: bool = False,
         **kwargs,
     ):
         resolved_steps = (
@@ -530,28 +529,17 @@ class ManiSkillPrimitives(RecordedPerception):
             if max_episode_steps is None
             else min(int(max_episode_steps), int(env.max_episode_steps))
         )
-        self._init_perception(
+        super().__init__(
             env=env,
             max_episode_steps=resolved_steps,
             **kwargs,
         )
-        self._expose_privileged_goal = bool(expose_privileged_goal)
         self._config = ControlConfig(position_step_m=0.07)
         self.env_id = env.env_id
-        self._obs, self._info = env.obs, env.info
-        sensors = self._obs.get("sensor_data", {})
-        params = self._obs.get("sensor_param", {})
-        self.cameras = tuple(name for name, data in sensors.items() if "rgb" in data)
-        self.depth_cameras = tuple(
-            name
-            for name in self.cameras
-            if {"intrinsic_cv", "extrinsic_cv"} <= params.get(name, {}).keys()
-        )
-        # Drop placeholder or heavy initial RGB-D buffers when not recording artifacts.
-        if not self.record_artifacts or any(
-            data.get("rgb") is None for data in sensors.values()
-        ):
-            self._obs = {}
+        self._obs = {}
+        self._info = env.info
+        self.cameras = env.cameras
+        self.depth_cameras = self.cameras
         self.terminated = self.truncated = False
         native = self.env.scene.unwrapped
         group = getattr(native.agent, "agents_dict", None)
@@ -586,8 +574,10 @@ class ManiSkillPrimitives(RecordedPerception):
             if ground is None:
                 raise ValueError(f"Missing support surface in {self.env_id}")
             # SAPIEN represents infinite floors with a plane collision.
+            import sapien
+
             body = ground._objs[0].find_component_by_type(
-                __import__("sapien").physx.PhysxRigidStaticComponent
+                sapien.physx.PhysxRigidStaticComponent
             )
             plane = next(
                 shape
@@ -620,19 +610,6 @@ class ManiSkillPrimitives(RecordedPerception):
         states = {name: arm.measure().state() for name, arm in self.arms.items()}
         state = states if self.dual_arm else states["arm"]
         state["env_steps"] = self.env_steps
-        if self._expose_privileged_goal:
-            native = self.env.scene.unwrapped
-            if "extra" not in self._obs:
-                self._obs["extra"] = unbatch(native._get_obs_extra(self._info))
-            goal = self._obs["extra"].get("goal_pos")
-            if goal is None:
-                site = getattr(native, "goal_site", None)
-                if site is not None and site in getattr(native, "_hidden_objects", ()):
-                    goal = unbatch(site.pose.p)
-            if goal is not None:
-                state["goal"] = {
-                    "xyz": self.coordinates.points(np.asarray(goal)).round(4).tolist()
-                }
         return state
 
     def _refresh_coordinates(self):
@@ -666,19 +643,19 @@ class ManiSkillPrimitives(RecordedPerception):
 
     def move_to(self, *, arm="arm", **target):
         result = self.arms[arm].move_to(**target)
-        if self.dual_arm and isinstance(result.data, dict):
-            result.data.setdefault("arm", arm)
+        if self.dual_arm:
+            result.data["arm"] = arm
         return result
 
     def set_gripper(self, *, opening, arm="arm"):
         result = self.arms[arm].set_gripper(opening=opening)
-        if self.dual_arm and isinstance(result.data, dict):
-            result.data.setdefault("arm", arm)
+        if self.dual_arm:
+            result.data["arm"] = arm
         return result
 
-    def step_controllers(self, *, check_cancelled=True) -> None:
-        if check_cancelled:
-            self._check_cancelled()
+    def step_controllers(self) -> None:
+        """Advance all arms by one tick within the current episode budget."""
+        self._check_cancelled()
         if self.ended:
             raise RuntimeError("ManiSkill episode has ended")
         # Explicit batch dimensions remain valid after an official control-mode switch.
@@ -710,12 +687,12 @@ class ManiSkillPrimitives(RecordedPerception):
             obs, _, terminated, truncated, self._info = self.env.scene.step(action)
         finally:
             native._obs_mode = mode
-        self.terminated, self.truncated = (
-            bool(terminated),
-            bool(truncated) and not bool(terminated),
+        self.env_steps += 1
+        self.terminated = bool(terminated)
+        self.truncated = not self.terminated and (
+            bool(truncated) or self.env_steps >= self._max_episode_steps
         )
         self._obs = unbatch(obs) if self.record_artifacts else {}
-        self.env_steps += 1
 
         if self.record_artifacts and self.cameras:
             self.frames.append(self._obs["sensor_data"][self.cameras[0]]["rgb"].copy())
@@ -816,7 +793,7 @@ def open_episode(
     def reset(scene):
         scene.reset_episode(seed=seed, max_episode_steps=max_episode_steps)
 
-    if name in _DYNAMIC_ASSET_TASKS and cache is not None:
+    if name in DYNAMIC_ASSET_TASKS and cache is not None:
         cache.close()
         cache = None
     key = (name, render_quality)

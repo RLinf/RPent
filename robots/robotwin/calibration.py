@@ -27,6 +27,7 @@ from components.tools.r1.geometry import (
     grasp_axes,
     mounting_calibration,
     pose_matrix,
+    quaternion_wxyz,
     rpy_of,
 )
 
@@ -94,7 +95,7 @@ class RobotwinFrame:
                 @ self.tool_rotation(arm).T
             )
         )
-        quaternion = Rotation.from_matrix(rotation).as_quat()[[3, 0, 1, 2]]
+        quaternion = quaternion_wxyz(Rotation.from_matrix(rotation))
         return np.r_[self.coordinates.world_position(position), quaternion]
 
     def metadata(self) -> dict[str, Any]:

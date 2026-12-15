@@ -17,7 +17,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import re
@@ -28,18 +27,23 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import numpy as np
-from PIL import Image
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from scipy.spatial.transform import Rotation
 
 from components.tools.r1 import prompts
 from components.tools.r1.actions import ActionBatch, Vector3
-from components.tools.r1.geometry import Coordinates, display_shape, grasp_axes
+from components.tools.r1.geometry import (
+    Coordinates,
+    display_shape,
+    encode_png,
+    grasp_axes,
+)
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from components.tools.r1.units import CENTIMETERS, publish_tool_schema
 from robots.robopaint.canvas import LocalRoboPaintEnv
 from robots.robopaint.contract import (
+    CANVAS_SIZE,
     MAX_STEPS_PER_ATTEMPT,
     SUCCESS_THRESHOLD,
     RoboPaintError,
@@ -132,26 +136,22 @@ class PaintPrimitives(RecordedPerception):
     defer_unrecorded_capture = True
 
     def __init__(self, **kwargs: Any):
-        self._init_perception(**kwargs)
+        super().__init__(**kwargs)
         self.coordinates = brush_coordinates()
         self.contact_blocked = False
         self.stalled_retreat_count = 0
         self.last_contact_xyz: np.ndarray | None = None
 
     @property
-    def episode_ended(self) -> bool:
+    def ended(self) -> bool:
         """Report the native terminal boundary independently of reward."""
         return self.env.episode_ended
-
-    @property
-    def ended(self) -> bool:
-        return self.episode_ended
 
     @property
     def terminal_result(self) -> dict[str, Any] | None:
         """Return the envelope fields after completed export and scoring."""
         if (
-            self.episode_ended
+            self.ended
             and self.env.terminal_result is None
             and not self.infrastructure_error
         ):
@@ -184,7 +184,7 @@ class PaintPrimitives(RecordedPerception):
             "orientation_rpy": brush_orientation(self.env.quaternion).tolist(),
         }
 
-    def execute_waypoints(self, actions: list[Any]) -> ToolResult:
+    def execute_waypoints(self, actions: list[PaintMoveAction]) -> ToolResult:
         """Forward one validated waypoint batch while respecting the contact latch."""
         if self.contact_blocked:
             return ToolResult(
@@ -206,16 +206,17 @@ class PaintPrimitives(RecordedPerception):
                     "duration_s": move.duration_s,
                 }
             )
-        return self._step(
-            "MoveFlange", {"waypointsJson": json.dumps({"waypoints": waypoints})}
-        )
+        return self._step("MoveFlange", waypoints)
 
     def submit_painting(self) -> ToolResult:
         """Submit the current canvas, including after contact protection blocks movement."""
-        return self._step("SubmitPainting", {})
+        return self._step("SubmitPainting", [])
 
-    def _step(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+    def _step(self, name: str, waypoints: list[dict[str, Any]]) -> ToolResult:
         self._check_cancelled()
+        arguments = (
+            {"waypointsJson": json.dumps({"waypoints": waypoints})} if waypoints else {}
+        )
         try:
             self.env.step(name, arguments)
         except RoboPaintError as exc:
@@ -245,14 +246,12 @@ class PaintPrimitives(RecordedPerception):
         if clock := _SIMULATED_TIME.search(message):
             feedback["simulated_time_s"] = float(clock.group(1))
         if native_status == "contact_protection":
-            status = self._record_contact(arguments, measured_xyz, feedback)
+            status = self._record_contact(waypoints, measured_xyz, feedback)
         else:
             self.last_contact_xyz = None
             self.stalled_retreat_count = 0
-        if native_status == "motion_not_reached" and name == "MoveFlange":
-            target = json.loads(arguments["waypointsJson"])["waypoints"][-1][
-                "position_m"
-            ]
+        if native_status == "motion_not_reached":
+            target = waypoints[-1]["position_m"]
             feedback.update(
                 CENTIMETERS.payload(
                     {
@@ -278,7 +277,7 @@ class PaintPrimitives(RecordedPerception):
             if self.ended
             else self.env.max_steps_per_attempt - self.env_steps,
             "state": state,
-            "feedback": clean_painting_cm_payload(feedback),
+            "feedback": feedback,
         }
         if self.contact_blocked and native_status == "contact_protection":
             payload["reason"] = "blocked"
@@ -286,7 +285,7 @@ class PaintPrimitives(RecordedPerception):
 
     def _record_contact(
         self,
-        arguments: dict[str, Any],
+        waypoints: list[dict[str, Any]],
         measured_xyz: np.ndarray,
         feedback: dict[str, Any],
     ) -> str:
@@ -297,10 +296,7 @@ class PaintPrimitives(RecordedPerception):
             and measured_xyz[2] <= previous[2] + _CONTACT_TOLERANCE_M
         ):
             targets = self.coordinates.points(
-                [
-                    item["position_m"]
-                    for item in json.loads(arguments["waypointsJson"])["waypoints"]
-                ]
+                [item["position_m"] for item in waypoints]
             )
             stalled = bool(
                 np.all(
@@ -326,20 +322,6 @@ class PaintPrimitives(RecordedPerception):
                 "or lift straight to travel height in one slower waypoint."
             )
         return "contact_protection"
-
-
-def _painting_reference_view(
-    reference: bytes, size: int | None
-) -> tuple[bytes, list[int]]:
-    with Image.open(io.BytesIO(reference)) as image:
-        height, width = display_shape((image.height, image.width), size)
-        if (width, height) == image.size:
-            return reference, [height, width]
-        frame = io.BytesIO()
-        image.resize((width, height), Image.Resampling.LANCZOS).save(
-            frame, format="PNG"
-        )
-        return frame.getvalue(), [height, width]
 
 
 class PaintMoveAction(BaseModel):
@@ -414,9 +396,12 @@ class PaintingToolkit(R1Toolkit):
     def _opening_views(self):
         images, summaries = super()._opening_views()
         reference = self._primitives.env.reference
-        frame, shape = _painting_reference_view(reference, self.image_size)
-        images.insert(0, frame)
-        summaries.insert(0, {"camera": "reference", "size": shape})
+        # The dataset reader has already validated the reference PNG dimensions.
+        height, width = display_shape(CANVAS_SIZE[::-1], self.image_size)
+        if (width, height) != CANVAS_SIZE:
+            reference = encode_png(reference, size=(width, height))
+        images.insert(0, reference)
+        summaries.insert(0, {"camera": "reference", "size": [height, width]})
         return images, summaries
 
     def render_prompts(self, **options: object) -> tuple[str, str]:
@@ -481,12 +466,9 @@ def open_episode(
             env,
             Path(__file__).with_name("r1.md"),
             toolkit_type=PaintingToolkit,
-            max_actions_per_call=min(
-                PAINT_MAX_WAYPOINTS,
-                PAINT_MAX_WAYPOINTS
-                if max_actions_per_call is None
-                else max_actions_per_call,
-            ),
+            max_actions_per_call=PAINT_MAX_WAYPOINTS
+            if max_actions_per_call is None
+            else min(PAINT_MAX_WAYPOINTS, max_actions_per_call),
             max_episode_steps=env.max_steps_per_attempt,
             init_state_id=int(task.get("seed", 107)),
             **options,

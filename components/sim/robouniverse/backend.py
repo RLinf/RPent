@@ -23,7 +23,6 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Sequence
 from multiprocessing.connection import Connection
 from pathlib import Path
 from types import ModuleType
@@ -152,7 +151,6 @@ def _resolve_intrinsic_K(
     usd_cam: dict[str, Any] | None,
     height: int,
     width: int,
-    native_shape: Sequence[int] | None = None,
 ) -> list[list[float]] | None:
     """Resolve 3x3 pinhole intrinsic_K from camera_calibration.json validated against UsdGeom.Camera."""
     fx_usd: float | None = None
@@ -190,12 +188,6 @@ def _resolve_intrinsic_K(
                     and len(res) == 2
                 ):
                     cal_w, cal_h = res[0], res[1]
-                if (
-                    (cal_w is None or cal_h is None)
-                    and native_shape is not None
-                    and len(native_shape) == 2
-                ):
-                    cal_h, cal_w = int(native_shape[0]), int(native_shape[1])
                 if cal_w and cal_h and (int(cal_w) != width or int(cal_h) != height):
                     K[0, :] *= width / float(cal_w)
                     K[1, :] *= height / float(cal_h)
@@ -225,7 +217,7 @@ def _public_observation(
     camera_ids: dict[str, str],
     joint_count: int,
     step: int,
-    joint_projection: list[int] | None = None,
+    joint_projection: tuple[int, list[int]] | None = None,
 ) -> dict[str, Any]:
     rgb = {}
     for role, camera_id in camera_ids.items():
@@ -236,13 +228,11 @@ def _public_observation(
             )
         rgb[role] = np.ascontiguousarray(image)
     joint_position = np.asarray(raw["proprio"]["joint_position"], dtype=np.float64)
-    if (
-        joint_position.shape != (joint_count,)
-        and joint_projection is not None
-        and joint_position.ndim == 1
-        and max(joint_projection, default=-1) < joint_position.size
-    ):
-        joint_position = joint_position[joint_projection]
+    if joint_projection is not None:
+        # Some backends already return just the action joints.
+        observation_width, indices = joint_projection
+        if joint_position.shape == (observation_width,):
+            joint_position = joint_position[indices]
     if joint_position.shape != (joint_count,) or not np.all(
         np.isfinite(joint_position)
     ):
@@ -374,31 +364,28 @@ def _load_task(
             workspace, {role: cameras[role] for role in _CAMERA_ROLES}
         ),
     }
-    piper_urdf = (
-        runtime
-        / "models/agilex/piper_isaac_sim/piper_description/urdf/piper_description_v100_camera.urdf"
-    )
-    piper_x_urdf = (
-        runtime
-        / "models/agilex/piper_isaac_sim/piper_x_description/urdf/piper_x_description.urdf"
-    )
     if record.robot == "agilex":
-        if piper_urdf.is_file():
-            metadata["piper_urdf"] = str(piper_urdf)
-        elif asset_cache_dir:
-            fallback_piper = Path(asset_cache_dir) / _PIPER_URDF_SHA256
-            if fallback_piper.is_file():
-                piper_urdf.parent.mkdir(parents=True, exist_ok=True)
-                _copy_urdf(fallback_piper, piper_urdf, _PIPER_URDF_SHA256)
-                metadata["piper_urdf"] = str(piper_urdf)
-        if piper_x_urdf.is_file():
-            metadata["piper_x_urdf"] = str(piper_x_urdf)
-        elif asset_cache_dir:
-            fallback_piper_x = Path(asset_cache_dir) / _PIPER_X_URDF_SHA256
-            if fallback_piper_x.is_file():
-                piper_x_urdf.parent.mkdir(parents=True, exist_ok=True)
-                _copy_urdf(fallback_piper_x, piper_x_urdf, _PIPER_X_URDF_SHA256)
-                metadata["piper_x_urdf"] = str(piper_x_urdf)
+        model_root = runtime / "models/agilex/piper_isaac_sim"
+        for key, relative_path, digest in (
+            (
+                "piper_urdf",
+                "piper_description/urdf/piper_description_v100_camera.urdf",
+                _PIPER_URDF_SHA256,
+            ),
+            (
+                "piper_x_urdf",
+                "piper_x_description/urdf/piper_x_description.urdf",
+                _PIPER_X_URDF_SHA256,
+            ),
+        ):
+            path = model_root / relative_path
+            if not path.is_file() and asset_cache_dir:
+                cached = Path(asset_cache_dir) / digest
+                if cached.is_file():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    _copy_urdf(cached, path, digest)
+            if path.is_file():
+                metadata[key] = str(path)
     bridge_dir = (workspace.parent / "bridge").resolve()
     if bridge_dir.is_dir():
         if str(bridge_dir) not in sys.path:
@@ -439,15 +426,16 @@ def _synchronized_depth(
             ):
                 continue
             h, w = image.shape[:2]
-            if packet["depth"].shape != (h, w):
+            depth = packet["depth"]
+            if depth.shape != (h, w):
                 continue
-            k = _resolve_intrinsic_K(
-                calibration.get(name), json.loads(packet["camera"].item()), h, w
-            )
+            camera = json.loads(packet["camera"].item())
+            k = _resolve_intrinsic_K(calibration.get(name), camera, h, w)
             if k is None:
                 continue
             result[name] = {
-                "depth_m": packet["depth"],
+                "depth_m": depth,
+                "camera_prim_path": camera.get("path", ""),
                 "intrinsic_K": k,
                 "camera_to_world": packet["camera_to_world"],
             }
@@ -466,13 +454,16 @@ def _serve(connection: Connection) -> None:
         action_names = list(metadata["joint_names"])
         joint_count = len(action_names)
         obs_joint_names = list(spec.get("observation", {}).get("joint_names") or [])
-        joint_projection: list[int] | None = None
+        joint_projection = None
         if (
             obs_joint_names
-            and len(obs_joint_names) != joint_count
+            and obs_joint_names != action_names
             and all(name in obs_joint_names for name in action_names)
         ):
-            joint_projection = [obs_joint_names.index(name) for name in action_names]
+            joint_projection = (
+                len(obs_joint_names),
+                [obs_joint_names.index(name) for name in action_names],
+            )
 
         latest_obs: dict[str, Any] = {}
 
@@ -506,7 +497,6 @@ def _serve(connection: Connection) -> None:
 
         step = 0
         connection.send({"result": reset_episode(request)})
-        finished = False
         confirmed_verdict: str | None = None
         while True:
             operation, value = connection.recv()
@@ -515,7 +505,6 @@ def _serve(connection: Connection) -> None:
             if operation == "reset":
                 result = reset_episode(value)
                 step = 0
-                finished = False
                 confirmed_verdict = None
                 connection.send({"result": result})
                 continue
@@ -531,7 +520,6 @@ def _serve(connection: Connection) -> None:
                 )
                 if operation == "finish" or verdict == "success":
                     confirmed_verdict = verdict
-                    finished = True
                 result = (
                     verdict
                     if operation == "finish"
@@ -539,7 +527,7 @@ def _serve(connection: Connection) -> None:
                 )
                 connection.send({"result": result})
                 continue
-            if finished:
+            if confirmed_verdict is not None:
                 raise RuntimeError("RoboUniverse episode has finished")
             if operation != "step":
                 raise ValueError(f"Unknown simulator operation {operation!r}")

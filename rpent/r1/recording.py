@@ -125,11 +125,7 @@ async def collect_episode(
     if max_turns <= 0 or max_tokens <= 0:
         raise ValueError("max_turns and max_tokens must be positive")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    sampling = {
-        "temperature": temperature,
-        "top_p": top_p,
-        "parallel_tool_calls": options.get("max_parallel_read_calls", 8) > 1,
-    }
+    sampling = {"temperature": temperature, "top_p": top_p}
     if sampling_seed is not None:
         sampling["seed"] = sampling_seed
     if sglang:
@@ -150,25 +146,21 @@ async def collect_episode(
             *opened,
             compaction=compaction,
             max_output_retries=max_output_retries,
-            max_parallel_read_calls=options.get("max_parallel_read_calls", 8),
         )
         conv = episode.conversation
+        sampling["parallel_tool_calls"] = conv.max_parallel_read_calls > 1
 
-        def count():
-            return (
-                conv.prompt_tokens(tokenizer)
-                if tokenizer is not None
-                else conv.estimate_tokens()
-            )
+        def count(last_usage: int = 0) -> int:
+            if tokenizer is not None:
+                return conv.prompt_tokens(tokenizer)
+            if compaction is None:
+                return 0
+            return next_prompt_tokens(conv.messages, conv.tools, last_usage)
 
         window = compaction.context_window if compaction else None
         last_usage = 0
         while not episode.reason and episode.turns < max_turns:
-            tokens = (
-                next_prompt_tokens(conv.messages, conv.tools, last_usage)
-                if last_usage and tokenizer is None
-                else count()
-            )
+            tokens = count(last_usage)
             if conv.maybe_compact(current_tokens=tokens):
                 tokens = count()
             for attempt in range(2):

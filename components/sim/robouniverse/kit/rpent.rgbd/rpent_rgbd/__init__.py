@@ -72,6 +72,7 @@ class _Camera:
         matrix[:3, :3] = Rotation.from_quat(np.roll(quat, -1)).as_matrix()
         matrix[:3, 3] = xyz
         params = {
+            "path": self.path,
             "focal": camera.GetFocalLengthAttr().Get(),
             "ha": camera.GetHorizontalApertureAttr().Get(),
             "va": camera.GetVerticalApertureAttr().Get(),

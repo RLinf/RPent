@@ -61,26 +61,8 @@ class RoboDojoPrimitives(RecordedPerception):
     _POSITION_TOL_M = 0.005
     _ROTATION_TOL_RAD = 0.05
 
-    def __init__(
-        self,
-        *,
-        env: Any,
-        calibration: dict,
-        jaw_reader,
-        sam3_client: Any = None,
-        state: Any = None,
-        check_cancelled,
-        max_episode_steps: int = 10000,
-        record_artifacts: bool = False,
-    ) -> None:
-        self._init_perception(
-            env=env,
-            sam3_client=sam3_client,
-            state=state,
-            check_cancelled=check_cancelled,
-            max_episode_steps=max_episode_steps,
-            record_artifacts=record_artifacts,
-        )
+    def __init__(self, *, calibration: dict, jaw_reader, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
         self.native = NativePrimitives(
             env=self.env, check_cancelled=self._check_cancelled
         )

@@ -143,7 +143,9 @@ then point at it via ``PI05_CHECKPOINT_PATH``:
 SAM3 Configuration
 ------------------
 
-SAM 3.0 segmentation is enabled for every LIBERO run. Download ``sam3.pt``
+The standard ``rpent --robot libero`` workflow enables SAM 3.0 by default.
+The :ref:`R1 example <libero-r1>` runs without segmentation.
+For the standard workflow, download ``sam3.pt``
 from `Hugging Face: facebook/sam3 <https://huggingface.co/facebook/sam3>`_
 or `ModelScope: facebook/sam3 <https://modelscope.cn/models/facebook/sam3>`_,
 then point at it via ``SAM3_CHECKPOINT_PATH``:

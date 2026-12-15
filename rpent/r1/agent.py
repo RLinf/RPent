@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -156,7 +155,7 @@ class _R1Episode(AbstractCapability):
         self.outcome: dict[str, Any] | None = None
         self._retry = False
         self._batch: dict[str, tuple[str, dict[str, Any]]] = {}
-        self._dispatch: asyncio.Task[dict[str, str]] | None = None
+        self._receipts: dict[str, str] = {}
         self.toolset = FunctionToolset(id="rpent_r1")
         for declaration in history.tools:
             spec = declaration["function"]
@@ -167,6 +166,8 @@ class _R1Episode(AbstractCapability):
                     description=spec.get("description"),
                     json_schema=spec["parameters"],
                     takes_ctx=True,
+                    # Only the first SDK callback sends the entire ordered batch.
+                    sequential=True,
                 )
             )
 
@@ -174,15 +175,18 @@ class _R1Episode(AbstractCapability):
     def turns(self) -> int:
         return len(self.response_lengths)
 
-    async def _dispatch_batch(self) -> dict[str, str]:
+    async def _call(self, ctx: RunContext, /, **kwargs: Any) -> str:
+        if self._receipts:
+            return self._receipts[ctx.tool_call_id]
         results = await self.execute_batch(list(self._batch.values()))
         self.tool_calls += len(self._batch)
         receipts = dict(zip(self._batch, results, strict=True))
-        for receipt, _ in results:
+        for cid, (receipt, _) in receipts.items():
             if reason := terminal_reason(receipt):
                 self.stop_reason = reason
                 self.outcome = receipt
-        if self.outcome is None:
+            self._receipts[cid] = receipt["text"]
+        if self.outcome is None or self.history.record_history:
             for cid, (receipt, images) in receipts.items():
                 self.history.append_tool_result(
                     tool_name=self._batch[cid][0],
@@ -190,14 +194,7 @@ class _R1Episode(AbstractCapability):
                     text=receipt["text"],
                     images=images,
                 )
-        # Images live only in the compactable history, never in two transcripts.
-        return {cid: receipt["text"] for cid, (receipt, _) in receipts.items()}
-
-    async def _call(self, ctx: RunContext, /, **kwargs: Any) -> str:
-        # All parallel callbacks share one dispatch, including on failure.
-        if self._dispatch is None:
-            self._dispatch = asyncio.create_task(self._dispatch_batch())
-        return (await self._dispatch)[ctx.tool_call_id]
+        return self._receipts[ctx.tool_call_id]
 
     async def before_model_request(
         self, ctx: RunContext, request_context: ModelRequestContext
@@ -208,6 +205,7 @@ class _R1Episode(AbstractCapability):
         # so the SDK cannot reorder images across parallel tool results.
         request_context.messages = request_context.messages[-2:]
         settings = dict(request_context.model_settings or {})
+        settings["parallel_tool_calls"] = self.history.max_parallel_read_calls > 1
         settings["extra_body"] = {
             **(settings.get("extra_body") or {}),
             **self.history.chat_payload(),
@@ -234,7 +232,7 @@ class _R1Episode(AbstractCapability):
                 [c["name"] or "__empty__" for c in calls] or ["__empty__"]
             )
             return self._stop(error)
-        self._dispatch = None
+        self._receipts.clear()
         self._batch = {
             c["id"]: (c["function"]["name"], a) for c, a in zip(wire, args, strict=True)
         }

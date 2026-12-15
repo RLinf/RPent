@@ -59,11 +59,37 @@ def test_robotwin_full_description_sanitization_and_dynamic_instantiation():
     )
 
 
+@pytest.mark.parametrize(
+    "task, phrase",
+    [
+        ("place_container_plate", "Target container: an amber bowl."),
+        ("place_object_scale", "Target object: an amber bowl."),
+        ("place_mouse_pad", "Target mat color: blue."),
+        ("adjust_bottle", "the right arm"),
+    ],
+)
+def test_description_uses_the_scene_target_and_arm(task, phrase):
+    from robots.robotwin.instructions import resolve_robotwin_full_description
+
+    result = resolve_robotwin_full_description(
+        task,
+        task_info={"A": "box", "B": "blue", "a": "right"},
+        raw_full_description="Use the correct arm.",
+        object_loader=lambda key: {"seen": ["an amber bowl" if key == "blue" else key]},
+    )
+    assert phrase in result
+
+
 def test_dual_arm_camera_contract_uses_robot_spec():
     assert get_robot_spec("robotwin").open_episode is not None
     with pytest.raises(ValueError, match="task name"):
         with open_episode({"task_name": "../invalid", "seed": 12}):
             pytest.fail("invalid task reached the simulator")
+    with pytest.raises(ValueError, match="render_quality"):
+        with open_episode(
+            {"task_name": "adjust_bottle", "seed": 0}, render_quality="bad"
+        ):
+            pytest.fail("invalid quality reached the simulator")
 
 
 def test_batched_quaternions_round_trip():

@@ -16,7 +16,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from typing import Any, Literal
 
@@ -24,7 +25,11 @@ import numpy as np
 import torch
 from rlinf.envs.sim.robotwin.robotwin_env import RoboTwinEnv
 
-from components.sim.robotwin.contracts import RoboTwinActionType
+from components.sim.robotwin.contracts import (
+    RoboTwinActionType,
+    at_step_limit,
+    validate_actions,
+)
 from rpent.components.env.action_spec import box_action_spec
 
 __all__ = ["RoboTwinAgentEnv"]
@@ -48,31 +53,49 @@ def _camera_meta(camera: Any) -> dict[str, Any]:
     }
 
 
-def _validate_actions(actions: Any, *, action_type: RoboTwinActionType) -> np.ndarray:
-    if action_type not in ("qpos", "ee"):
-        raise ValueError("action_type must be 'qpos' or 'ee'")
-    array = np.asarray(actions, dtype=np.float64)
-    if array.ndim == 1:
-        array = array[None, :]
-    expected_dim = 14 if action_type == "qpos" else 16
-    if array.ndim != 2 or array.shape[0] < 1 or array.shape[1] != expected_dim:
-        raise ValueError(
-            f"{action_type} actions must have shape [N,{expected_dim}], N >= 1"
-        )
-    if not np.isfinite(array).all():
-        raise ValueError(f"{action_type} actions must contain only finite values")
-    return array
+@contextmanager
+def _task_methods(task: Any, **methods: Any) -> Iterator[None]:
+    """Override methods on one task only, preserving instance and class bindings."""
+    with ExitStack() as restore:
+        for name, method in methods.items():
+            if name in vars(task):
+                restore.callback(setattr, task, name, vars(task)[name])
+            else:
+                restore.callback(delattr, task, name)
+            setattr(task, name, method)
+        yield
 
 
-def _execution_should_stop(status: dict[str, Any]) -> bool:
-    step_limit = status["step_lim"]
-    return status["eval_success"] or (
-        step_limit is not None and status["take_action_cnt"] >= step_limit
-    )
+def _defer_task_render(task: Any, *, enabled: bool) -> AbstractContextManager:
+    """Skip unused frames under the task lock, preserving video and lighting RNG."""
+    if (
+        not enabled
+        or getattr(task, "render_freq", 0)
+        or getattr(task, "eval_video_path", None) is not None
+    ):
+        return nullcontext()
+    methods = {"get_obs": lambda: None}
+    if not getattr(task, "crazy_random_light", False):
+        methods["_update_render"] = lambda: None
+    return _task_methods(task, **methods)
 
 
 class RoboTwinAgentEnv(RoboTwinEnv):
     """RPent/agent runtime extension; preserves training RoboTwinEnv unchanged."""
+
+    @property
+    def device(self) -> torch.device:
+        """Keep local counters off the simulator GPU when requested."""
+        if self.cfg.get("cpu_bookkeeping", False):
+            return torch.device("cpu")
+        return super().device
+
+    def close(self, *, clear_cache: bool = False) -> None:
+        """Release a local scene without invalidating other scenes' Vulkan caches."""
+        if hasattr(self, "offload"):
+            self.offload(clear_cache=clear_cache)
+        else:
+            super().close(clear_cache=clear_cache)
 
     def _init_reset_state_ids(self) -> None:
         """Use requested seeds for the native vector env's language prewalk.
@@ -119,6 +142,44 @@ class RoboTwinAgentEnv(RoboTwinEnv):
             raise IndexError(f"invalid RoboTwin env_id: {env_id}")
         return self.venv.envs[env_id]
 
+    @contextmanager
+    def locked_task(self, env_id: int = 0) -> Iterator[Any]:
+        """Access simulator-local state without leaking the vector worker or its lock."""
+        slot = self._sub_env(env_id)
+        with slot.lock:
+            yield slot.task
+
+    def episode_cameras(self, *, fast: bool) -> AbstractContextManager:
+        """Scope the camera settings to one reset of the local, single-task scene."""
+        from sapien import render
+
+        task = self._sub_env(0).task
+        load = task.load_camera
+
+        def load_camera(**kwargs):
+            # RoboTwin selects RT at scene setup. SAPIEN binds the shader at creation.
+            previous = render.get_camera_shader_dir()
+            try:
+                if fast:
+                    render.set_camera_shader_dir("default")
+                load(**kwargs)
+            finally:
+                if fast:
+                    render.set_camera_shader_dir(previous)
+
+            cameras = task.cameras
+            if fast:
+                for camera in (cameras.left_camera, cameras.right_camera):
+                    camera.near = 0.01  # Keep fingers visible within 10 cm.
+            # Drop unused static views after construction to preserve the scene RNG.
+            index = cameras.static_camera_name.index("head_camera")
+            cameras.static_camera_list = [cameras.static_camera_list[index]]
+            cameras.static_camera_config = [cameras.static_camera_config[index]]
+            cameras.static_camera_name = ["head_camera"]
+            cameras.head_camera_id = 0
+
+        return _task_methods(task, load_camera=load_camera)
+
     def _episode_status(self, sub_env: Any) -> dict[str, Any]:
         """Read native status; the caller must hold ``sub_env.lock``."""
         task = sub_env.task
@@ -156,6 +217,26 @@ class RoboTwinAgentEnv(RoboTwinEnv):
             }
         )
 
+    def _step_info(self, sub_env: Any) -> dict[str, Any]:
+        return {
+            "episode_status": self._episode_status(sub_env),
+            "qpos_target14": self._qpos_target14(sub_env),
+        }
+
+    def _motion_info(
+        self, sub_env: Any, env_id: int, per_step: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Snapshot acknowledged motion under the task lock, including empty chunks."""
+        status = self._episode_status(sub_env)
+        if self.record_metrics:
+            self._elapsed_steps[env_id] = status["take_action_cnt"]
+        return {
+            "executed_actions": len(per_step),
+            "episode_status": status,
+            "robot_state": self._robot_state(sub_env),
+            "per_step": per_step,
+        }
+
     def chunk_step(
         self,
         actions: Any,
@@ -163,72 +244,56 @@ class RoboTwinAgentEnv(RoboTwinEnv):
         action_type: RoboTwinActionType = "qpos",
         env_id: int = 0,
         return_all_frames: bool = False,
+        render_obs: bool = True,
     ) -> tuple[list[Any], np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]]]:
         """Execute a chunk of native actions, returning a gym-style 5-tuple batched as ``[1, executed]``."""
-        array = _validate_actions(actions, action_type=action_type)
+        array = validate_actions(actions, action_type=action_type)
         sub_env = self._sub_env(env_id)
-        rewards: list[float] = []
-        terminations: list[bool] = []
-        truncations: list[bool] = []
         per_step: list[dict[str, Any]] = []
         frames: list[dict[str, Any]] = []
-        executed = 0
-        with sub_env.lock:
+        with (
+            sub_env.lock,
+            _defer_task_render(
+                sub_env.task, enabled=not render_obs and not return_all_frames
+            ),
+        ):
             if return_all_frames:
                 before_observation = self._snapshot_observation(
                     sub_env, sub_env.task.get_obs()
                 )
             for action in array:
                 status = self._episode_status(sub_env)
-                if _execution_should_stop(status):
+                if status["eval_success"] or at_step_limit(status):
                     break
                 before = status["take_action_cnt"]
                 sub_env.task.take_action(action, action_type=action_type)
                 after = int(getattr(sub_env.task, "take_action_cnt", 0))
                 if after <= before:
                     break
-                executed += 1
-                step_status = self._episode_status(sub_env)
-                step_lim = step_status["step_lim"]
-                budget = (
-                    step_lim is not None and step_status["take_action_cnt"] >= step_lim
-                )
-                rewards.append(float(step_status["eval_success"]))
-                terminations.append(bool(step_status["eval_success"]))
-                truncations.append(bool(budget))
-                per_step.append(
-                    {
-                        "episode_status": step_status,
-                        "qpos_target14": self._qpos_target14(sub_env),
-                    }
-                )
+                per_step.append(self._step_info(sub_env))
                 if return_all_frames:
                     frames.append(
                         self._snapshot_observation(sub_env, sub_env.task.get_obs())
                     )
-            episode_status = self._episode_status(sub_env)
-            robot_state = self._robot_state(sub_env)
-            if self.record_metrics:
-                self._elapsed_steps[env_id] = int(episode_status["take_action_cnt"])
+            info = self._motion_info(sub_env, env_id, per_step)
         # venv.get_obs() re-acquires sub_env.lock; read it outside the lock.
-        observation = self._extract_obs_image(self.venv.get_obs())
+        observation = (
+            self._extract_obs_image(self.venv.get_obs())
+            if return_all_frames or render_obs
+            else {}
+        )
+        info.update(action_type=action_type, requested_actions=len(array))
         if return_all_frames:
             observation = {"frames": frames, "final": observation}
-        info = {
-            "action_type": action_type,
-            "requested_actions": int(len(array)),
-            "executed_actions": executed,
-            "robot_state": robot_state,
-            "episode_status": episode_status,
-            "per_step": per_step,
-        }
-        if return_all_frames:
             info["before_observation"] = before_observation
+        statuses = [step["episode_status"] for step in per_step]
+        terminated = np.array([[s["eval_success"] for s in statuses]], dtype=bool)
+        truncated = np.array([[at_step_limit(s) for s in statuses]], dtype=bool)
         return (
             [observation],
-            np.asarray(rewards, dtype=np.float32).reshape(1, -1),
-            np.asarray(terminations, dtype=bool).reshape(1, -1),
-            np.asarray(truncations, dtype=bool).reshape(1, -1),
+            terminated.astype(np.float32),
+            terminated,
+            truncated,
             [info],
         )
 
@@ -255,38 +320,27 @@ class RoboTwinAgentEnv(RoboTwinEnv):
                 "Expected left/right with 1 to 64 finite [N,6] positions and velocities"
             )
         sub_env = self._sub_env(env_id)
-        path = {"position": pos[:1], "velocity": vel[:1]}
         controls = dict.fromkeys(
             ("left_arm", "right_arm", "left_gripper", "right_gripper")
         )
-        controls[f"{arm}_arm"] = path
         per_step = []
         with sub_env.lock:
             task = sub_env.task
+            status = self._episode_status(sub_env)
             for index in range(len(pos)):
-                if _execution_should_stop(self._episode_status(sub_env)):
+                if status["eval_success"] or at_step_limit(status):
                     break
-                path["position"] = pos[index : index + 1]
-                path["velocity"] = vel[index : index + 1]
+                controls[f"{arm}_arm"] = {
+                    "position": pos[index : index + 1],
+                    "velocity": vel[index : index + 1],
+                }
                 task.take_dense_action(controls, save_freq=None)
                 task.take_action_cnt += 1
                 if task.check_success():
                     task.eval_success = True
-                per_step.append(
-                    {
-                        "episode_status": self._episode_status(sub_env),
-                        "qpos_target14": self._qpos_target14(sub_env),
-                    }
-                )
-            status = self._episode_status(sub_env)
-            if self.record_metrics:
-                self._elapsed_steps[env_id] = status["take_action_cnt"]
-            return {
-                "executed_actions": len(per_step),
-                "episode_status": status,
-                "robot_state": self._robot_state(sub_env),
-                "per_step": per_step,
-            }
+                per_step.append(self._step_info(sub_env))
+                status = per_step[-1]["episode_status"]
+            return self._motion_info(sub_env, env_id, per_step)
 
     def step(
         self,
@@ -299,7 +353,7 @@ class RoboTwinAgentEnv(RoboTwinEnv):
         """Execute a single native action; the N=1 case of ``chunk_step``."""
         if auto_reset:
             raise NotImplementedError("RoboTwinAgentEnv does not support auto-reset")
-        array = _validate_actions(action, action_type=action_type)
+        array = validate_actions(action, action_type=action_type)
         if array.shape[0] != 1:
             raise ValueError("RoboTwinAgentEnv.step expects a single action")
         observation_list, rewards, terminated, truncated, info_list = self.chunk_step(
@@ -313,9 +367,17 @@ class RoboTwinAgentEnv(RoboTwinEnv):
             info_list[0],
         )
 
-    def reset(self, env_idx=None, env_seeds=None):
+    def reset(self, env_idx=None, env_seeds=None, *, render_obs: bool = True):
         """Reset and seed ``info`` with the initial robot state + episode status."""
-        observation, info = super().reset(env_idx=env_idx, env_seeds=env_seeds)
+        if not render_obs and env_seeds is not None:
+            # RLinf's reset always fetches all cameras. Keep its seeded reset and metrics.
+            self._is_start = False
+            self.venv.reset(env_idx=env_idx, env_seeds=env_seeds)
+            self._reset_metrics(env_idx)
+            self._reset_count += 1
+            observation, info = {}, {}
+        else:
+            observation, info = super().reset(env_idx=env_idx, env_seeds=env_seeds)
         sub_env = self._sub_env(0)
         with sub_env.lock:
             self._initialize_native_evaluator_state(sub_env.task)
@@ -394,9 +456,8 @@ class RoboTwinAgentEnv(RoboTwinEnv):
             return _camera_meta(self._get_camera(sub_env, camera_name))
 
     def get_task_language(self, env_id: int = 0) -> str:
-        sub_env = self._sub_env(env_id)
-        with sub_env.lock:
-            return str(sub_env.task.get_instruction())
+        with self.locked_task(env_id) as task:
+            return str(task.get_instruction())
 
     def set_task_language(self, instruction: str, env_id: int = 0) -> None:
         """Bind an externally verified instruction to the current native scene."""

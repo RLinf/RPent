@@ -108,6 +108,33 @@ def test_five_axis_arm_reports_rotation_but_converges_on_position(distance):
         assert result["status"] == "partial" and result["reason"] == "ik_failed"
 
 
+def test_local_budget_truncates_even_if_the_native_scene_has_a_longer_limit():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    class NativeScene:
+        unwrapped = SimpleNamespace(obs_mode="rgbd")
+
+        def step(self, action):
+            return {}, 0, False, False, {"success": False}
+
+    robot = ManiSkillPrimitives.__new__(ManiSkillPrimitives)
+    robot.env = SimpleNamespace(scene=NativeScene())
+    robot.agent_keys = None
+    robot.arms = {"arm": SimpleNamespace(last=np.zeros(7))}
+    robot.record_artifacts = robot.terminated = robot.truncated = False
+    robot._check_cancelled = lambda: None
+    robot._refresh_coordinates = lambda: None
+    robot._max_episode_steps = 1
+    robot.env_steps = 0
+    robot.step_controllers()
+    assert robot.ended and robot.truncated and not robot.terminated
+    with pytest.raises(RuntimeError, match="ended"):
+        robot.step_controllers()
+    assert robot.env_steps == 1
+
+
 @pytest.mark.skipif(
     os.environ.get("RPENT_TEST_MANISKILL") != "1",
     reason="requires a ManiSkill GPU runtime",

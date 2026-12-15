@@ -16,17 +16,12 @@
 """RoboUniverse integration through the shared R1 planner hooks."""
 
 from components.tools.r1.robot import episode_spec, get_toolkit
+from rpent.r1 import episode_provider
 from rpent.robots.robot_spec import RobotSpec
 
 __all__ = ["get_robot_spec", "get_toolkit"]
 
 
-def _open_episode(*args, **kwargs):
-    from robots.robouniverse.r1 import open_episode
-
-    return open_episode(*args, **kwargs)
-
-
 def get_robot_spec() -> RobotSpec:
     """Return the RoboUniverse tool-only robot specification."""
-    return episode_spec("robouniverse", _open_episode)
+    return episode_spec("robouniverse", episode_provider(__package__))

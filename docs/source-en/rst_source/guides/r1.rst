@@ -14,7 +14,7 @@ Prepare the ``robot-libero`` environment and assets, then follow
 ``LIBERO_TYPE=pro``, including for suites shared with standard LIBERO.
 
 Use a model that accepts images and returns tool calls through an
-OpenAI-compatible API. In another terminal with the same RPent environment,
+OpenAI-compatible Chat Completions API. In another terminal with the same RPent environment,
 replace the API base URL and served model name below. If the model requires
 a key, set ``OPENAI_API_KEY`` in that terminal.
 
@@ -79,8 +79,8 @@ device settings on the simulator host.
 - :doc:`MetaWorld <../simulators/metaworld>`, :doc:`RoboCasa <../simulators/robocasa>` and :doc:`RoboLab <../simulators/robolab>` take a task name and seed. For MetaWorld, try ``--task '{"task_name":"reach-v3","seed":0}'``.
 - For :doc:`RoboTwin <../simulators/robotwin>`, also set ``task_config``. For :doc:`RoboDojo <../simulators/robodojo>`, select a ``layout`` within the seed group.
 - For ``maniskill``, install ``robot-maniskill`` in a separate environment and try ``{"task_name":"PickCube-v1","seed":0}``.
-- For ``robopaint``, set ``AGENTARK_ENV_PATH``, ``ROBOPAINT_DATASET_ROOT`` and ``ROBOPAINT_REWARD_ENDPOINT``. Use a dataset task with its reference image and checksum.
-- For ``robouniverse``, set ``ROBOUNIVERSE_DATA_ROOT``, ``ROBOUNIVERSE_RLINF_ROOT`` and ``ROBOUNIVERSE_SIM_PYTHON`` to the task data, an RLinf checkout with the RoboUniverse task loader, and the simulator interpreter. Choose a published ``case``.
+- For ``robopaint``, set ``AGENTARK_ENV_PATH``, ``ROBOPAINT_DATASET_ROOT`` and ``ROBOPAINT_REWARD_ENDPOINT``. Pass the dataset record's ``dataset_version``, ``reference_image`` (relative to the dataset root) and ``reference_sha256``. For stage 2, also include ``subject_mask`` and ``subject_mask_sha256``.
+- For ``robouniverse``, set ``ROBOUNIVERSE_DATA_ROOT``, ``ROBOUNIVERSE_RLINF_ROOT`` and ``ROBOUNIVERSE_SIM_PYTHON`` to the task data, an RLinf checkout with the RoboUniverse task loader, and the simulator interpreter. Pass ``--task '{"case":"CASE_ID","seed":0}'``, replacing ``CASE_ID`` with a published case ID from that dataset.
 
 For Isaac Sim, read and accept the NVIDIA Omniverse EULA before setting
 ``OMNI_KIT_ACCEPT_EULA=Y`` on the simulator host.

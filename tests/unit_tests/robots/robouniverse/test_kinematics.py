@@ -82,6 +82,7 @@ def test_franka_solves_pose_and_preserves_measured_finger_positions(tmp_path):
     path, _, meta = _fixture(tmp_path, "franka")
     model = RoboUniverseKinematics.from_config(path, meta)
     assert model.arms == ("arm",)
+    assert model.arm_indices() == list(range(7))
     current = np.array([0.2, -0.5, 0.6, 0.2, 0.35, -0.2, 0.2, 0.011, 0.013])
     known = current + [0.08, 0.11, -0.05, 0.03, 0.1, -0.1, -0.09, 0, 0]
     xyz, rpy = model.pose(known)
@@ -96,6 +97,7 @@ def test_agilex_shares_mount_midpoint_and_preserves_other_arm(tmp_path):
     path, _, meta = _fixture(tmp_path)
     model = RoboUniverseKinematics.from_config(path, meta)
     assert model.arms == ("left", "right")
+    assert model.arm_indices("right") == list(range(8, 14))
     np.testing.assert_allclose(model.frame.origin, [0, 0, 0.4])
     current = np.zeros(16)
     np.testing.assert_allclose(model.pose(current, "left")[0], [0.69, -0.25, 0.2])

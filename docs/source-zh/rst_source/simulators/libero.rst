@@ -133,7 +133,7 @@ VLA 配置
 SAM3 配置
 ---------
 
-每次 LIBERO 运行都默认启用 SAM 3.0 分割。从 `Hugging Face: facebook/sam3 <https://huggingface.co/facebook/sam3>`_ 或 `ModelScope: facebook/sam3 <https://modelscope.cn/models/facebook/sam3>`_ 下载 ``sam3.pt``，再通过 ``SAM3_CHECKPOINT_PATH`` 指定本地 checkpoint：
+常规的 ``rpent --robot libero`` 流程默认启用 SAM 3.0 分割。下方的 :ref:`R1 示例 <libero-r1>` 无需分割模型。运行常规流程时，从 `Hugging Face: facebook/sam3 <https://huggingface.co/facebook/sam3>`_ 或 `ModelScope: facebook/sam3 <https://modelscope.cn/models/facebook/sam3>`_ 下载 ``sam3.pt``，再通过 ``SAM3_CHECKPOINT_PATH`` 指定本地 checkpoint：
 
 .. code-block:: bash
 

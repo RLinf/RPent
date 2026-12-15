@@ -171,11 +171,11 @@ class RecordedPerception:
         """Return control options to include in prompts and rollout metadata."""
         return {}
 
-    def _init_perception(
+    def __init__(
         self,
         *,
         env: Any,
-        sam3_client: Any,
+        sam3_client: Any = None,
         check_cancelled: Callable[[], None],
         state: EnvState | None = None,
         record_artifacts: bool = False,
@@ -272,6 +272,7 @@ class RecordedPerception:
         calibration: dict[str, Any],
         state: dict[str, Any] | None = None,
     ) -> np.ndarray:
+        """Return a new array for overlays, or share the raw segmentation frame."""
         return image
 
     def _coordinates_metadata(self) -> dict[str, Any]:

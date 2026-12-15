@@ -742,6 +742,10 @@ class RoboUniverseKinematics:
             raise ValueError(f"Choose an arm from {self.arms}")
         return self._models[arm]
 
+    def arm_indices(self, arm: str | None = None) -> list[int]:
+        """Return the joint slots controlled by TCP motion, excluding gripper fingers."""
+        return self._arm(arm).indices.copy()
+
     def pose(
         self, q: Sequence[float], arm: str | None = None
     ) -> tuple[np.ndarray, np.ndarray]:

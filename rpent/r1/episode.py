@@ -22,6 +22,7 @@ from typing import Any
 
 from rpent.r1.client import EpisodeClient, terminal_reason
 from rpent.r1.conversation import EpisodeConversation
+from rpent.r1.messages import function_call
 from rpent.r1.validation import rejected_response
 
 
@@ -33,14 +34,11 @@ def _tool_calls(raw: Sequence[Any], turn: int) -> list[dict[str, Any]]:
         if not isinstance(fn, dict):
             fn = {}
         calls.append(
-            {
-                "id": f"call_{turn}_{index}",
-                "type": "function",
-                "function": {
-                    "name": str(fn.get("name") or ""),
-                    "arguments": fn.get("arguments", ""),
-                },
-            }
+            function_call(
+                f"call_{turn}_{index}",
+                str(fn.get("name") or ""),
+                fn.get("arguments", ""),
+            )
         )
     return calls
 

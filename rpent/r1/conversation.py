@@ -43,7 +43,11 @@ from rpent.r1.messages import (
     template_message,
     tool_return_message,
 )
-from rpent.r1.validation import classify_empty_tool_calls, validate_tool_calls_batch
+from rpent.r1.validation import (
+    DEFAULT_MAX_PARALLEL_READ_CALLS,
+    classify_empty_tool_calls,
+    validate_tool_calls_batch,
+)
 
 
 @dataclass
@@ -57,7 +61,7 @@ class EpisodeConversation:
     environment: str
     compaction: CompactionConfig | None = None
     max_output_retries: int = 1
-    max_parallel_read_calls: int = 8
+    max_parallel_read_calls: int = DEFAULT_MAX_PARALLEL_READ_CALLS
     enforce_seen_views: bool | None = None
     initial_images: Sequence[bytes] = ()
     initial_image_cameras: Sequence[str] = ()
@@ -118,6 +122,11 @@ class EpisodeConversation:
         cls, session: Mapping[str, Any], images: Sequence[bytes], **kwargs: Any
     ) -> EpisodeConversation:
         """Start with the exact task, cameras and schemas returned by the server."""
+        if "max_parallel_read_calls" in session:
+            limit = session["max_parallel_read_calls"]
+            kwargs["max_parallel_read_calls"] = min(
+                limit, kwargs.get("max_parallel_read_calls", limit)
+            )
         return cls(
             system_prompt=session["system_prompt"],
             user_message=session["user_message"],

@@ -24,7 +24,7 @@ import numpy as np
 import pytest
 from jsonschema import Draft202012Validator
 
-from components.tools.r1.geometry import Coordinates
+from components.tools.r1.geometry import Coordinates, encode_png
 from components.tools.r1.perception import CameraCapture, RecordedPerception
 from components.tools.r1.toolkit import R1Toolkit, episode_tools, openai_tool_schemas
 from rpent.tools import ToolResult
@@ -35,7 +35,7 @@ class Arm(RecordedPerception):
     defer_unrecorded_capture = True
 
     def __init__(self, **kwargs):
-        self._init_perception(**kwargs)
+        super().__init__(**kwargs)
         self.coordinates = Coordinates(
             origin=np.zeros(3), rotation=np.eye(3), table_height_m=0.0
         )
@@ -229,6 +229,17 @@ def test_stop_even_mid_batch(kit, native, steps, monkeypatch):
     }
     assert kit.solved() == native
     assert len(arm.calls) == 1
+
+
+def test_agent_sees_overlay_but_segmentation_uses_unmodified_pixels(kit, monkeypatch):
+    arm = kit._primitives
+    monkeypatch.setattr(arm, "annotate", lambda image, *_: image + 1)
+    arm._sam3.segment.return_value = SimpleNamespace(found=False)
+    view = kit.initial_observation()
+    kit.execute_tool("segment", {"prompt": "cube", "camera": "wrist"})
+    raw = np.zeros((16, 16, 3), dtype=np.uint8)
+    assert view.images[1] == encode_png(raw + 1)
+    assert arm._sam3.segment.call_args.args[0] == encode_png(raw)
 
 
 def test_segment_uses_recorded_image_and_measures_returned_mask(kit):

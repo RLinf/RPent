@@ -42,6 +42,7 @@ from rpent.components.models.backends import (
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import DashboardSpec
 from rpent.memory import MemoryManager
+from rpent.r1 import episode_provider
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
@@ -163,15 +164,9 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     }
 
 
-def _open_episode(*args, **kwargs):
-    from robots.robotwin.r1 import open_episode
-
-    return open_episode(*args, **kwargs)
-
-
 def get_robot_spec() -> RobotSpec:
     return RobotSpec(
-        open_episode=_open_episode,
+        open_episode=episode_provider(__package__),
         name="robotwin",
         prompts=PromptBundle(
             system=system_prompt, user=user_prompt, code_system=code_system_prompt

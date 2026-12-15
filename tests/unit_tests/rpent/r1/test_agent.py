@@ -74,7 +74,7 @@ def _response(i, finish, calls, length, *, padded=False):
     )
 
 
-def _history():
+def _history(*, record_history=False, **options):
     tools = []
     for name, arg in [
         ("view_env", None),
@@ -102,8 +102,9 @@ def _history():
         },
         [_png(0)],
         compaction=R1_CONTEXT,
-        record_history=False,
+        record_history=record_history,
         max_output_retries=0,
+        **options,
     )
 
 
@@ -142,6 +143,7 @@ def _run(turns, *, limit=12, outcome=None, failure=None, history=None):
         batches.append(calls)
         await asyncio.sleep(0)
         if failure == "tool":
+            assert len(batches) == 1
             raise ConnectionError("failed batch")
         if outcome is not None:
             return [({"text": "terminal", "done": True, **outcome}, [])]
@@ -294,6 +296,7 @@ def test_one_dispatch_per_validated_turn(failure):
             _run(turns, failure=failure)
         return
     requests, batches, result = _run(turns, limit=2, failure=failure)
+    assert requests[0]["parallel_tool_calls"] is True
     assert batches[0] == [
         ("segment", {"prompt": "cup"}),
         ("segment", {"prompt": "dish"}),
@@ -343,6 +346,29 @@ def test_duplicate_ids_within_one_turn_do_not_dispatch():
     _, batches, result = _run([("tool_calls", [call, call], 200)])
     assert not batches
     assert result.stop_reason == "tool_parallel_violation"
+
+
+def test_single_read_session_disables_parallel_calls_before_dispatch():
+    history = _history(max_parallel_read_calls=1)
+    calls = [_call("segment", i, {"prompt": "cup"}) for i in range(2)]
+    requests, batches, result = _run([("tool_calls", calls, 200)], history=history)
+    assert requests[0]["parallel_tool_calls"] is False
+    assert not batches
+    assert result.stop_reason == "tool_parallel_violation"
+
+
+def test_recording_includes_the_terminal_receipt():
+    history = _history(record_history=True)
+    call = _call("view_env")
+    _run(
+        [("tool_calls", [call], 200)],
+        history=history,
+        outcome={"success": True, "truncated": False},
+    )
+    terminal = history.full_wire_messages()[-1]
+    assert terminal["role"] == "tool"
+    assert terminal["tool_call_id"] == call["id"]
+    assert json.loads(terminal["content"]) == ["terminal"]
 
 
 @pytest.mark.parametrize(

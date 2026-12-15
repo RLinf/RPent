@@ -68,6 +68,12 @@ class FakeRoboUniverse:
         self.observation_step += 1
         return self.get_obs()
 
+    def get_camera_rgbd(self):
+        return {}
+
+    def probe_success(self):
+        return False
+
     def finish(self):
         self.grades += 1
         if self.fail_verifier:
@@ -289,6 +295,24 @@ def test_step_budget_grades_once_and_stops_batch(verdict):
         host.close()
 
 
+def test_probe_disconnect_discards_the_episode_after_the_first_action():
+    from components.sim.robouniverse.runtime import RoboUniverseRuntimeError
+
+    class Disconnected(FakeRoboUniverse):
+        def probe_success(self):
+            raise RoboUniverseRuntimeError("simulator process exited")
+
+    env = Disconnected()
+    host, _ = _host(env)
+    try:
+        with pytest.raises(HTTPException) as error:
+            _call(host, "execute_actions", actions=[_action(9, 0.1)])
+        assert error.value.status_code == 503
+        assert env.closed and env.observation_step == 1 and env.grades == 0
+    finally:
+        host.close()
+
+
 def test_verifier_failure_is_infrastructure_error():
     env = FakeRoboUniverse(fail_verifier=True)
     host, _ = _host(env)
@@ -317,6 +341,9 @@ def test_cartesian_move_reports_measured_error_and_consumed_steps(
 
         def opening(self, q, arm):
             return 1.0
+
+        def arm_indices(self, arm):
+            return [0]
 
         def waypoints(self, q, arm, xyz_m, rpy_rad):
             assert arm == "right"
@@ -436,8 +463,10 @@ def test_cartesian_gripper_holds_other_joints_at_the_native_limit(monkeypatch):
         assert gripped["infrastructure_error"] is None
         action = json.loads(gripped["text"])["results"][0]
         assert action["opening_error"] == 0.0
-        assert action["env_steps_consumed"] == env.observation_step == 1
-        assert env.q[-1] == 1.0
+        assert action["env_steps_consumed"] == 1
+        # Opening the gripper also holds the command for 0.6 s before a probe.
+        assert env.observation_step == 1 + 18
+        np.testing.assert_array_equal(env.q, [0.0] * 7 + [0.5, 1.0])
     finally:
         host.close()
 
@@ -477,6 +506,9 @@ def test_model_cannot_call_finish_while_evaluator_finalize_works_and_auto_probe_
 
         def jaw_mm(self, q, arm):
             return 80.0
+
+        def arm_indices(self, arm):
+            return [0]
 
         def waypoints(self, q, arm, xyz_m, rpy_rad):
             target = q.copy()
@@ -575,6 +607,9 @@ def test_grasp_settles_then_continues_to_the_next_batch_action(monkeypatch):
             target = q.copy()
             target[-2] = opening
             return target
+
+        def arm_indices(self, arm):
+            return [0]
 
         def waypoints(self, q, arm, xyz_m, rpy_rad):
             target = q.copy()
@@ -729,12 +764,13 @@ def test_depth_same_size_needs_exact_rgb_match(tmp_path):
         tmp_path / "external.npz",
         rgb_digest=hashlib.sha256(rgb.tobytes()).hexdigest(),
         depth=np.ones((4, 8)),
-        camera=json.dumps({"focal": 1.0, "ha": 1.0}),
+        camera=json.dumps({"focal": 1.0, "ha": 1.0, "path": "/World/External"}),
         camera_to_world=np.eye(4),
     )
     obs = {"rgb": {"external": rgb, "wrist": rgb}}
     pair = _synchronized_depth(obs, {}, tmp_path)
     assert pair.keys() == {"external"}
+    assert pair["external"]["camera_prim_path"] == "/World/External"
     assert pair["external"]["intrinsic_K"][0] == [8.0, 0.0, 4.0]
     rgb[0, 1, 0] += 1
     assert _synchronized_depth(obs, {}, tmp_path) == {}

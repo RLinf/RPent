@@ -108,7 +108,7 @@ class Backend:
                 "front": np.zeros((3, 4, 3), dtype=np.uint8),
                 "hand": np.full((3, 4, 3), 255, dtype=np.uint8),
             },
-            "proprio": {"joint_position": self.q},
+            "proprio": {"joint_position": self.q[::-1]},
             "success": True,
             "private_scene": {"oracle": [1, 2, 3]},
         }
@@ -164,10 +164,11 @@ def episode_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
             "upper": [2.0] * 9,
         },
         "observation": {
+            "joint_names": [f"joint{n}" for n in reversed(range(9))],
             "cameras": [
                 {"id": "front", "role": "external", "calibration_path": "camera.json"},
                 {"id": "hand", "role": "wrist", "calibration_path": "camera.json"},
-            ]
+            ],
         },
     }
     with zipfile.ZipFile(archive_path, "w") as archive:
@@ -250,6 +251,16 @@ def test_session_round_trips_rgb_actions_and_grade_once(episode_files: dict) -> 
             session.step_joints([0.0] * 9)
     finally:
         session.close()
+        session.close()
+
+
+def test_joint_readback_follows_action_order_even_for_equal_widths(episode_files):
+    session = RoboUniverseSession({"case": "sample"}, 2, **episode_files["runtime"])
+    try:
+        target = np.arange(9) / 10
+        measured = session.step_joints(target)["joint_position"]
+        np.testing.assert_allclose(measured, target * 0.5)
+    finally:
         session.close()
 
 

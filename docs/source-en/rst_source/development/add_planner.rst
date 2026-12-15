@@ -113,6 +113,10 @@ can include a finite numeric ``reward``.
            timeout_s=120,
        )
 
+Call ``await run_episode(opening, images, execute_batch, base_url, client)``
+inside the open session. The function above defines the adapter. Your
+application supplies the observation and executes the tool calls.
+
 Only independent ``segment`` and ``back_project`` calls can share a batch.
 If the reply is truncated or filtered, or any call is invalid, the episode
 ends without executing that batch.
