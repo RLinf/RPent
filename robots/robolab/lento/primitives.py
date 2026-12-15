@@ -19,6 +19,11 @@ from collections.abc import Callable
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from components.tools.lento.gripper_symmetry import (
+    FRANKA_WRIST_JOINT_INDEX,
+    FRANKA_WRIST_LIMITS_RAD,
+    canonicalize_parallel_jaw_goal,
+)
 from robots.robolab.env_client import RoboLabEnvClient
 
 
@@ -104,7 +109,19 @@ class RoboLabPrimitives:
         return reply
 
     def _result(
-        self, name, state, target, goal, used, reason, *, grip, tol, ori_tol, ik=None
+        self,
+        name,
+        state,
+        target,
+        goal,
+        used,
+        reason,
+        *,
+        grip,
+        tol,
+        ori_tol,
+        ik=None,
+        sym_flipped: bool = False,
     ):
         position, rotation = self._pose(state)
         distance = float(np.linalg.norm(target - position))
@@ -118,7 +135,7 @@ class RoboLabPrimitives:
                 and state["gripper_target_native"] == grip
             ):
                 reason = "reached"
-        return {
+        out = {
             "name": name,
             "ok": reason == "reached" and distance <= tol and angle <= ori_tol,
             "steps_used": used,
@@ -140,6 +157,9 @@ class RoboLabPrimitives:
             "truncated": state["task_status"]["truncated"],
             "ik": ik,
         }
+        if sym_flipped:
+            out["orientation_symmetry_flip_z_pi"] = True
+        return out
 
     def move_pose(self, *, xyz: list, quaternion_xyzw: tuple | None, **options) -> dict:
         """Preserve measured orientation when only a position is supplied."""
@@ -176,6 +196,20 @@ class RoboLabPrimitives:
         adaptive_speed,
     ):
         grip = native_gripper(gripper, state["gripper_target_native"])
+        _, start_rot = self._pose(state)
+        arm_q = state["robot"].get("arm_joint_positions_rad")
+        wrist_j7 = (
+            float(arm_q[FRANKA_WRIST_JOINT_INDEX])
+            if arm_q is not None and len(arm_q) > FRANKA_WRIST_JOINT_INDEX
+            else None
+        )
+        goal, sym_flipped = canonicalize_parallel_jaw_goal(
+            start_rot,
+            goal,
+            wrist_joint_rad=wrist_j7,
+            wrist_limits_rad=FRANKA_WRIST_LIMITS_RAD,
+            allow_flip=(grip == 0),
+        )
         used, stagnant, best = 0, 0, float("inf")
         z_first_steps, xy_steps = 0, 0
         i_err = np.zeros(3, dtype=float)
@@ -279,6 +313,7 @@ class RoboLabPrimitives:
             tol=tol,
             ori_tol=ori_tol,
             ik=diagnostic,
+            sym_flipped=sym_flipped,
         )
 
     def set_gripper(self, *, gripper: float, steps: int) -> dict:
