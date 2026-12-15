@@ -26,11 +26,7 @@ from typing import TYPE_CHECKING, Any
 from jsonschema import Draft202012Validator
 from pydantic import create_model, model_validator
 
-from rpent.r1.validation import (
-    READONLY_MEASUREMENT_TOOLS,
-    validate_relations,
-    validate_schema,
-)
+from rpent.r1.validation import validate_relations, validate_schema
 
 if TYPE_CHECKING:
     from rpent.tools import Tool
@@ -73,8 +69,6 @@ def _scale(value: Any, to_model: bool) -> Any:
 
 class Centimeters:
     """Translate model-facing centimetres and native metres."""
-
-    factor = 100.0
 
     def field(self, name: str, *, to_model: bool = True) -> str:
         old, new = ("_m", "_cm") if to_model else ("_cm", "_m")
@@ -119,54 +113,97 @@ class Centimeters:
         text = re.sub(r"\b(metres?|meters?)\b", r"centi\1", text)
         return re.sub(r"\bm/s\b", "cm/s", text)
 
-    def schema(self, schema: dict[str, Any]) -> dict[str, Any]:
-        """Rename fields and scale numeric bounds at their actual property nodes."""
-
-        def walk(node: Any, linear: bool = False) -> Any:
-            if isinstance(node, list):
-                return [walk(item, linear) for item in node]
-            if not isinstance(node, dict):
-                return node
-            result = {}
-            for key, value in node.items():
-                if key == "properties":
-                    result[key] = {
-                        self.field(name): walk(
-                            child, name in _LENGTH_FIELDS or name.endswith("_m")
-                        )
-                        for name, child in value.items()
-                    }
-                elif key == "required":
-                    result[key] = [self.field(name) for name in value]
-                elif key == "description":
-                    result[key] = self.description(value)
-                elif linear and key in _LINEAR_BOUNDS:
-                    result[key] = _scale(value, True)
-                else:
-                    result[key] = walk(value, linear)
-            return result
-
-        return walk(schema)
-
 
 CENTIMETERS = Centimeters()
 
 
-def checked_tool(declaration: Tool, *, centimeters: bool) -> Tool:
-    """Check the advertised contract before the toolkit starts a native action.
+def _measurement_branches(selectors: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Select one measurement input. Image coordinates always require their step."""
+    branches = []
+    for selected in selectors:
+        required = [selected]
+        fields = {name: {"type": "null"} for name in selectors}
+        if selected in {"point", "pixel", "box"}:
+            required.append("step")
+            fields[selected] = {"type": "array"}
+            fields["step"] = {"type": "integer"}
+        else:
+            fields[selected] = {"type": "string"}
+        if selected == "pixel":
+            fields["z_range_m"] = {"type": "null"}
+        branches.append({"required": required, "properties": fields})
+    return branches
 
-    Pydantic owns the native types. The public schema also constrains cameras,
-    mutually exclusive measurement selectors and the per-episode batch size.
-    """
-    schema = declaration.input_schema
+
+def _publish_object(obj: dict[str, Any], *, centimeters: bool) -> None:
+    """Complete the alternatives in a Pydantic tool or action object."""
+
+    def field(name: str) -> str:
+        return CENTIMETERS.field(name) if centimeters else name
+
+    obj["additionalProperties"] = False
     if centimeters:
-        schema = CENTIMETERS.schema(schema)
+        obj["properties"] = {field(k): v for k, v in obj["properties"].items()}
+        if "required" in obj:
+            obj["required"] = [field(k) for k in obj["required"]]
+        for key, spec in obj["properties"].items():
+            if "description" in spec:
+                spec["description"] = CENTIMETERS.description(spec["description"])
+            if key in _LENGTH_FIELDS or key.endswith("_cm"):
+                for bound in _LINEAR_BOUNDS.intersection(spec):
+                    spec[bound] = _scale(spec[bound], True)
+
+    for branch in (*obj.get("anyOf", ()), *obj.get("oneOf", ())):
+        props = deepcopy(obj["properties"])
+        for name, override in branch["properties"].items():
+            props[field(name)].update(override)
+        required = [field(k) for k in branch["required"]]
+        branch.update(
+            properties=props,
+            type="object",
+            required=[*obj.get("required", ()), *required],
+            additionalProperties=False,
+        )
+
+
+def publish_tool_schema(
+    declaration: Tool,
+    *,
+    cameras: tuple[str, ...],
+    max_actions: int,
+    centimeters: bool = True,
+) -> Tool:
+    """Bind an episode's cameras, action limit and units to its native tool."""
+    # @tool already normalizes nullable fields and returns a private schema copy.
+    schema = declaration.input_schema
+    props = schema["properties"]
+    description = declaration.description
+    name = declaration.name
+    if name == "execute_actions":
+        props["actions"]["maxItems"] = max_actions
+        description = description.replace("1..K", f"1..{max_actions}")
+        if cameras:
+            props["observe"]["enum"] = ["none", "all", *cameras]
+    if cameras and "camera" in props:
+        props["camera"]["enum"] = [*cameras, "all" if name == "view_env" else None]
+    for key in ("prompt", "mask_id"):
+        if key in props:
+            props[key].update(minLength=1, pattern=r"^[\s\S]*\S[\s\S]*$")
+    for key in ("point", "pixel", "box"):
+        if key in props:
+            props[key]["items"]["minimum"] = 0
+    schema["additionalProperties"] = False
+    if name == "segment":
+        schema["oneOf"] = _measurement_branches(("prompt", "point"))
+    elif name == "back_project":
+        schema["oneOf"] = _measurement_branches(("pixel", "box", "mask_id"))
+    for obj in (schema, *schema.get("$defs", {}).values()):
+        _publish_object(obj, centimeters=centimeters)
+
     contract = Draft202012Validator(schema)
 
-    @model_validator(mode="before")
-    @classmethod
-    def normalize(cls, raw: Any) -> dict[str, Any]:
-        validate_schema(declaration.name, contract, raw)
+    def normalize(raw: Any) -> dict[str, Any]:
+        validate_schema(name, contract, raw)
         values = CENTIMETERS.payload(raw, to_model=False) if centimeters else raw
         validate_relations(values)
         return values
@@ -174,177 +211,13 @@ def checked_tool(declaration: Tool, *, centimeters: bool) -> Tool:
     model = create_model(
         declaration.args_schema.__name__ + "Interface",
         __base__=declaration.args_schema,
-        __validators__={"check_input": normalize},
+        __validators__={"check_input": model_validator(mode="before")(normalize)},
     )
     return replace(
         declaration,
         args_schema=model,
         _input_schema=schema,
-        description=CENTIMETERS.description(declaration.description)
+        description=CENTIMETERS.description(description)
         if centimeters
-        else declaration.description,
-    )
-
-
-def _present(name: str, kind: str) -> dict[str, Any]:
-    return {"required": [name], "properties": {name: {"type": kind}}}
-
-
-def complete_schema_alternatives(schema: dict[str, Any]) -> dict[str, Any]:
-    """Normalize nullable anyOf and expand object alternative branches."""
-
-    def normalize_nullable(node: Any) -> None:
-        if isinstance(node, list):
-            for child in node:
-                normalize_nullable(child)
-        elif isinstance(node, dict):
-            for child in list(node.values()):
-                normalize_nullable(child)
-            choices = node.get("anyOf")
-            if isinstance(choices, list) and len(choices) == 2 and "type" not in node:
-                values = [x for x in choices if x.get("type") != "null"]
-                nulls = [x for x in choices if x.get("type") == "null"]
-                if len(values) == len(nulls) == 1 and isinstance(
-                    values[0].get("type"), str
-                ):
-                    fields = {k: v for k, v in node.items() if k != "anyOf"}
-                    node.clear()
-                    node.update(values[0])
-                    node.update(fields)
-                    node["type"] = [values[0]["type"], "null"]
-
-    def expand(node: Any) -> None:
-        if isinstance(node, list):
-            for child in node:
-                expand(child)
-        elif isinstance(node, dict):
-            for child in list(node.values()):
-                expand(child)
-            properties = node.get("properties")
-            if not isinstance(properties, dict):
-                return
-            for key in ("anyOf", "oneOf"):
-                for branch in node.get(key, []):
-                    if not isinstance(branch, dict) or "$ref" in branch:
-                        continue
-                    overrides = branch.get("properties", {})
-                    combined = deepcopy(properties)
-                    for name, value in overrides.items():
-                        combined[name] = {**combined.get(name, {}), **value}
-                    branch["properties"] = combined
-                    branch["type"] = node.get("type", "object")
-                    branch["required"] = list(
-                        dict.fromkeys(
-                            [
-                                *node.get("required", []),
-                                *branch.get("required", []),
-                            ]
-                        )
-                    )
-                    if "additionalProperties" in node:
-                        branch["additionalProperties"] = node["additionalProperties"]
-
-    normalize_nullable(schema)
-    expand(schema)
-    return schema
-
-
-def strict_tool(declaration: Tool, *, cameras: tuple[str, ...] = ()) -> Tool:
-    """Publish mutually exclusive query schemas with camera enums and strict objects."""
-    schema = deepcopy(declaration.input_schema)
-
-    def normalize(value: Any) -> None:
-        if isinstance(value, dict):
-            if value.get("type") == "object" and "properties" in value:
-                value["additionalProperties"] = False
-            if value.get("type") == "string" and value.get("minLength", 0) >= 1:
-                value["pattern"] = r"^[\s\S]*\S[\s\S]*$"
-            for child in value.values():
-                normalize(child)
-        elif isinstance(value, list):
-            for child in value:
-                normalize(child)
-
-    normalize(schema)
-    schema["additionalProperties"] = False
-    properties = schema.get("properties", {})
-    for name in ("prompt", "mask_id"):
-        if name in properties:
-            properties[name]["minLength"] = 1
-            properties[name]["pattern"] = r"^[\s\S]*\S[\s\S]*$"
-    for name, count in (("point", 2), ("pixel", 2), ("box", 4)):
-        if name in properties:
-            properties[name].update(
-                minItems=count,
-                maxItems=count,
-                items={"type": "integer", "minimum": 0},
-            )
-    if (
-        cameras
-        and "camera" in properties
-        and declaration.name not in {"move_to", "set_gripper"}
-    ):
-        properties["camera"]["enum"] = [
-            *cameras,
-            *(["all"] if declaration.name == "view_env" else []),
-            *([None] if declaration.name in READONLY_MEASUREMENT_TOOLS else []),
-        ]
-    if cameras and "observe" in properties and declaration.name == "execute_actions":
-        properties["observe"]["enum"] = ["none", "all", *cameras]
-    if declaration.name == "segment":
-        text, point = _present("prompt", "string"), _present("point", "array")
-        text["properties"]["point"] = {"type": "null"}
-        point["properties"]["prompt"] = {"type": "null"}
-        point["required"].append("step")
-        point["properties"]["step"] = {"type": "integer"}
-        schema["oneOf"] = [text, point]
-    elif declaration.name == "back_project":
-        branches = []
-        for name, kind in (("pixel", "array"), ("box", "array"), ("mask_id", "string")):
-            branch = _present(name, kind)
-            for other in ("pixel", "box", "mask_id"):
-                if other != name:
-                    branch["properties"][other] = {"type": "null"}
-            if name != "mask_id":
-                branch["required"].append("step")
-                branch["properties"]["step"] = {"type": "integer"}
-            if name == "pixel":
-                branch["properties"]["z_range_m"] = {"type": "null"}
-            branches.append(branch)
-        schema["oneOf"] = branches
-    return replace(declaration, _input_schema=complete_schema_alternatives(schema))
-
-
-def coordinate_definition(declaration: Tool) -> Tool:
-    """Rewrite world/grip_site phrasing to the shared general frame."""
-
-    def convert(value: Any) -> Any:
-        if isinstance(value, dict):
-            return {k: convert(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [convert(v) for v in value]
-        if isinstance(value, str):
-            text = value.replace("grip_site", "native grasp TCP").replace(
-                "grip-site", "native grasp TCP"
-            )
-            text = re.sub(r"\bworld(?:-frame)?(?:\s+frame)?\b", "general frame", text)
-            return text
-        return value
-
-    return replace(
-        declaration,
-        description=convert(declaration.description),
-        _input_schema=convert(declaration.input_schema),
-    )
-
-
-def publish_tool_schema(declaration: Tool, *, cameras: tuple[str, ...] = ()) -> Tool:
-    """Apply the canonical RPent schema pipeline (general frame -> strict -> cm).
-
-    Ordering is load-bearing: ``strict_tool`` injects ``z_range_m`` nullability
-    into ``back_project`` before ``model_tool`` translates ``_m`` to ``_cm``.
-    """
-    return checked_tool(
-        strict_tool(coordinate_definition(declaration), cameras=cameras),
-        centimeters=True,
+        else description,
     )

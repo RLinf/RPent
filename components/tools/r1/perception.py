@@ -59,20 +59,15 @@ class CameraCapture:
     world: np.ndarray | None = None
     calibration: dict[str, Any] = field(default_factory=dict)
     depth_m: np.ndarray | None = None
-    _shape: tuple[int, int] = (0, 0)
-    _raw_png: bytes | None = None
-    _annotated_png: bytes | None = None
+    shape: tuple[int, int] = field(init=False, default=(0, 0))
+    _raw_png: bytes | None = field(init=False, default=None)
+    _annotated_png: bytes | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
-        if self._shape == (0, 0):
-            for frame in (self.annotated_rgb, self.raw_rgb, self.depth_m, self.world):
-                if frame is not None:
-                    self._shape = frame.shape[:2]
-                    break
-
-    @property
-    def shape(self) -> tuple[int, int]:
-        return self._shape
+        for frame in (self.annotated_rgb, self.raw_rgb, self.depth_m, self.world):
+            if frame is not None:
+                self.shape = frame.shape[:2]
+                break
 
     @property
     def depth_shape(self) -> tuple[int, int]:
@@ -121,50 +116,30 @@ class CameraCapture:
         return self._raw_png
 
     def annotated_png(self, display_shape: tuple[int, int]) -> bytes:
-        if display_shape == self.shape:
-            if self._annotated_png is None:
-                if self.annotated_rgb is None:
-                    return self.raw_png()
-                if self.annotated_rgb is self.raw_rgb and self._raw_png is not None:
-                    self._annotated_png = self._raw_png
-                else:
-                    self._annotated_png = encode_png(self.annotated_rgb)
-            return self._annotated_png
-        if self.annotated_rgb is None:
-            import io
-
-            from PIL import Image
-
-            with Image.open(io.BytesIO(self.raw_png())) as pil:
-                height, width = display_shape
-                resized = pil.resize((width, height), Image.Resampling.LANCZOS)
-                buf = io.BytesIO()
-                resized.save(buf, format="PNG", compress_level=1)
-                return buf.getvalue()
-        height, width = display_shape
-        return encode_png(self.annotated_rgb, size=(width, height))
+        if display_shape != self.shape:
+            source = self.annotated_rgb
+            if source is None:
+                source = self._annotated_png or self.raw_png()
+            return encode_png(source, size=display_shape[::-1])
+        if self._annotated_png is None:
+            if self.annotated_rgb is None or self.annotated_rgb is self.raw_rgb:
+                return self.raw_png()
+            self._annotated_png = encode_png(self.annotated_rgb)
+        return self._annotated_png
 
     def release_uncompressed_rgb(self) -> None:
-        """Compact uncompressed uint8 frames into PNG bytes for older history steps."""
-        if self.raw_rgb is None and self.annotated_rgb is None:
-            return
-        if self._raw_png is None and self.raw_rgb is not None:
-            self._raw_png = encode_png(self.raw_rgb)
-        if (
-            self._annotated_png is None
-            and self.annotated_rgb is not None
-            and self.annotated_rgb is not self.raw_rgb
-        ):
-            self._annotated_png = encode_png(self.annotated_rgb)
-        self.raw_rgb = None
-        self.annotated_rgb = None
+        """Keep lossless PNGs for SAM3 and annotated historical views."""
+        if self.raw_rgb is not None:
+            self.raw_png()
+        if self.annotated_rgb is not None:
+            self.annotated_png(self.shape)
+        self.raw_rgb = self.annotated_rgb = None
 
 
 @dataclass
 class StepSnapshot:
     """Measured step state and any captured camera views."""
 
-    step_idx: int
     state: dict[str, Any]
     terminated: bool
     truncated: bool
@@ -177,6 +152,7 @@ class RecordedPerception:
 
     default_image_size: int | None = 512
     merge_action_result_fields = False
+    private_state_fields: tuple[str, ...] = ()
     finalize_on_exit = False
     has_depth = True
     retain_latest_view_only = False
@@ -194,10 +170,6 @@ class RecordedPerception:
     def episode_options(self) -> dict[str, Any]:
         """Return control options to include in prompts and rollout metadata."""
         return {}
-
-    @property
-    def _perception_lock(self) -> threading.RLock:
-        return self._state_lock
 
     def _init_perception(
         self,
@@ -227,7 +199,7 @@ class RecordedPerception:
         self._masks: dict[str, tuple[int, str, np.ndarray]] = {}
         self._mask_ids = itertools.count(1)
         self._sam_calls = itertools.count(1)
-        self._state_lock = threading.RLock()
+        self._perception_lock = threading.RLock()
 
     @property
     def has_segmenter(self) -> bool:
@@ -264,9 +236,9 @@ class RecordedPerception:
     def robot_state(self) -> dict[str, Any]:
         raise NotImplementedError
 
-    def model_robot_state(self) -> dict[str, Any]:
-        """Return robot state exposed to the VLM (defaults to ``robot_state()``)."""
-        return self.robot_state()
+    def jaw_mm(self) -> float | dict[str, float] | None:
+        """Optional measured jaw clearance, per arm for dual-arm robots."""
+        return None
 
     def refresh_coordinates(self) -> None:
         """Refresh dynamic base/mount coordinates before an action (no-op for fixed bases)."""
@@ -283,14 +255,6 @@ class RecordedPerception:
         self._save_artifact(
             "infrastructure_error.json", self.infrastructure_error, step=None
         )
-
-    def _aspect_display_shape(self, native_shape: tuple[int, int]) -> tuple[int, int]:
-        """Scale ``native_shape`` so its longest edge fits ``self.display_size``."""
-        if self.display_size is None or max(native_shape) <= self.display_size:
-            return native_shape
-        height, width = native_shape
-        scale = self.display_size / max(native_shape)
-        return max(1, round(height * scale)), max(1, round(width * scale))
 
     def capture(
         self, camera: str
@@ -354,52 +318,46 @@ class RecordedPerception:
             name: self._build_capture(*rendered[name], state) for name in self.cameras
         }
 
-    def _compact_old_steps(self) -> None:
-        """Release uncompressed RGB buffers on steps older than the latest two."""
-        if self.record_artifacts or len(self._steps) <= 2:
-            return
-        for snap in self._steps[:-2]:
-            for cap in snap.cameras.values():
-                cap.release_uncompressed_rgb()
-
     def record_observation(
         self,
         *,
+        state: dict[str, Any] | None = None,
         command: dict[str, Any] | None = None,
         result: dict[str, Any] | None = None,
         elapsed_s: float | None = None,
     ) -> StepRecord | None:
         """Record measured state, optionally deferring RGB-D until a query."""
-        state = self.robot_state()
+        if state is None:
+            state = self.robot_state()
         flags = self.terminal_flags(state)
-        step_idx = len(self._steps)
-        frame_version = getattr(getattr(self, "coordinates", None), "version", 0)
         captures = (
             {}
             if self.defer_unrecorded_capture and not self.record_artifacts
             else self._capture_views(state)
         )
-        if self.record_artifacts and self.cameras and not self.retain_latest_view_only:
-            ann = captures[self.cameras[0]].annotated_rgb
-            if ann is not None:
-                self.frames.append(ann)
-
         if self.retain_latest_view_only and self._steps:
             self._steps[-1].cameras.clear()
             self._masks.clear()
         self._steps.append(
             StepSnapshot(
-                step_idx=step_idx,
                 state=state,
                 terminated=flags["terminated"],
                 truncated=flags["truncated"],
-                frame_version=frame_version,
+                frame_version=self.frame_version,
                 cameras=captures,
             )
         )
-        self._compact_old_steps()
         if not self.record_artifacts or self._state is None:
+            # Only the frame leaving the two-step window needs encoding.
+            if len(self._steps) > 2:
+                for cap in self._steps[-3].cameras.values():
+                    cap.release_uncompressed_rgb()
             return None
+
+        if self.cameras and not self.retain_latest_view_only:
+            ann = captures[self.cameras[0]].annotated_rgb
+            if ann is not None:
+                self.frames.append(ann)
 
         with self._state.record_step(
             state=state,
@@ -432,20 +390,22 @@ class RecordedPerception:
                 )
         return self._state.get(step)
 
-    def _model_points(self, native: np.ndarray) -> np.ndarray:
-        return self.coordinates.points(native)
+    @property
+    def frame_version(self) -> int:
+        return 0 if self.native_joint_actions else self.coordinates.version
 
-    def _surface_sample(
+    def _surface_points(
         self, samples: np.ndarray, z_range_m: list[float] | None = None
-    ) -> tuple[np.ndarray, np.ndarray | None]:
-        native = geometry.valid_points(samples, zero_is_invalid=False)
-        points = self._model_points(native)
-        if z_range_m is not None:
-            low, high = z_range_m
-            keep = (low <= points[:, 2]) & (points[:, 2] <= high)
-            points = points[keep]
-        center = np.median(points, axis=0) if len(points) else None
-        return points, center
+    ) -> np.ndarray:
+        native = np.asarray(samples, dtype=np.float64).reshape(-1, 3)
+        # Joint targets have no arm frame. Calibrated depth is already in world metres.
+        points = native[np.isfinite(native).all(axis=1)]
+        if not self.native_joint_actions:
+            points = self.coordinates.points(points)
+        if z_range_m is None:
+            return points
+        low, high = z_range_m
+        return points[(low <= points[:, 2]) & (points[:, 2] <= high)]
 
     def _frame_metadata(self, step: int, camera: str) -> dict[str, Any]:
         snap = self._steps[step]
@@ -456,48 +416,62 @@ class RecordedPerception:
             "position_unit": "m",
             "capture_frame_version": snap.frame_version,
             "coordinate_step": self.latest_step,
-            "frame_version": getattr(getattr(self, "coordinates", None), "version", 0),
+            "frame_version": self.frame_version,
             "historical_geometry": step != self.latest_step,
         }
 
     def _display_shape(self, native_shape: tuple[int, int]) -> tuple[int, int]:
-        return self._aspect_display_shape(native_shape)
+        if self.display_size is None or max(native_shape) <= self.display_size:
+            return native_shape
+        return geometry.display_shape(native_shape, self.display_size)
+
+    def _capture_at(self, camera: str, step: int) -> CameraCapture:
+        if camera not in self.cameras:
+            raise ValueError(f"available cameras: {self.cameras}")
+        if not 0 <= step < len(self._steps):
+            raise ValueError(f"unknown step {step}")
+        snapshot = self._steps[step]
+        if camera not in snapshot.cameras:
+            if step != self.latest_step:
+                raise ValueError(
+                    f"No RGB-D capture at step {step}. Use view_env on the current step."
+                )
+            snapshot.cameras[camera] = self._build_capture(
+                *self.capture(camera), snapshot.state
+            )
+        return snapshot.cameras[camera]
 
     def _query_view(
-        self, camera: str | None, step: int | None
-    ) -> tuple[
-        int, str, CameraCapture, tuple[int, int], tuple[int, int], dict[str, Any]
-    ]:
+        self, camera: str, step: int
+    ) -> tuple[CameraCapture, tuple[int, int], dict[str, Any]]:
         with self._perception_lock:
-            camera = self.cameras[0] if camera is None else camera
-            if camera not in self.cameras:
-                raise ValueError(f"available cameras: {self.cameras}")
-            idx = self.latest_step if step is None else step
-            if not 0 <= idx < len(self._steps):
-                raise ValueError(f"unknown step {step}")
-            snapshot = self._steps[idx]
-            if camera not in snapshot.cameras:
-                if idx != self.latest_step:
-                    raise ValueError(
-                        f"No RGB-D capture at step {idx}. Use view_env on the current step."
-                    )
-                snapshot.cameras[camera] = self._build_capture(
-                    *self.capture(camera), snapshot.state
-                )
-            cap = snapshot.cameras[camera]
-            native_shape = cap.shape
-            displayed = self._display_shape(native_shape)
-            metadata = self._frame_metadata(idx, camera)
+            cap = self._capture_at(camera, step)
+            displayed = self._display_shape(cap.shape)
+            metadata = self._frame_metadata(step, camera)
             metadata["size"] = list(displayed)
-            return idx, camera, cap, native_shape, displayed, metadata
+            return cap, displayed, metadata
+
+    def collect_views(self, camera: str) -> tuple[list[bytes], list[dict[str, Any]]]:
+        """Read the latest views without replacing an already published camera."""
+        names = self.cameras if camera == "all" else (camera,)
+        images, summaries = [], []
+        with self._perception_lock:
+            snapshot = self.latest_snapshot
+            if camera == "all" and not snapshot.cameras:
+                snapshot.cameras.update(self._capture_views(snapshot.state))
+            for name in names:
+                cap = self._capture_at(name, self.latest_step)
+                size = self._display_shape(cap.shape)
+                images.append(cap.annotated_png(size))
+                summaries.append({"camera": name, "size": list(size)})
+        return images, summaries
 
     def _audit_sam(
         self,
-        *,
         step: int,
         camera: str,
         query: dict[str, Any],
-        min_score: float,
+        *,
         result: Any = None,
         error: Exception | None = None,
     ) -> None:
@@ -517,7 +491,7 @@ class RecordedPerception:
                 "step": step,
                 "camera": camera,
                 "query": query,
-                "min_score": min_score,
+                "min_score": self._segment_min_score,
                 "category": "service_error" if error is not None else "not_found",
                 "found": False if result is None else result.found,
                 "score": None if result is None else result.score,
@@ -537,22 +511,15 @@ class RecordedPerception:
     @tool(readonly=True)
     def view_env(self, camera: str = "all") -> ToolResult:
         """Read the latest recorded RGB and image dimensions. Request a named camera or all. Each view uses its own height and width; use the returned step and camera for perception."""
-        names = self.cameras if camera == "all" else (camera,)
-        step = self.latest_step
-        if camera == "all":
-            snapshot = self._steps[step]
-            if not all(name in snapshot.cameras for name in self.cameras):
-                snapshot.cameras.update(self._capture_views(snapshot.state))
-        images, summaries = [], []
-        for name in names:
-            try:
-                _, _, cap, _, displayed, metadata = self._query_view(name, step)
-            except ValueError as exc:
-                return _error(str(exc))
-            images.append(cap.annotated_png(displayed))
-            summaries.append({"camera": name, "size": metadata["size"]})
+        try:
+            images, summaries = self.collect_views(camera)
+        except ValueError as exc:
+            return _error(str(exc))
         return ToolResult(
-            data={**self._frame_metadata(step, camera), "images": summaries},
+            data={
+                **self._frame_metadata(self.latest_step, camera),
+                "images": summaries,
+            },
             images=images,
         )
 
@@ -634,68 +601,28 @@ class RecordedPerception:
             )
         if point is not None and step is None:
             return _error("point requires step")
+        index = self.latest_step if step is None else step
+        camera = self.cameras[0] if camera is None else camera
         try:
-            index, camera, cap, native_shape, displayed, metadata = self._query_view(
-                camera, step
-            )
+            cap, displayed, metadata = self._query_view(camera, index)
         except ValueError as exc:
             return _error(str(exc))
         if point is not None:
             if not _inside(point, displayed):
                 return _error("point outside the image", **metadata)
-            point = list(map_pixel(point, displayed, native_shape))
-        depth_shape = cap.depth_shape
-        missing_depth = depth_shape == (0, 0)
-        rgb_only_seg = self.rgb_only_segmentation and missing_depth
-        if self.has_depth and not missing_depth and depth_shape != native_shape:
+            point = list(map_pixel(point, displayed, cap.shape))
+        missing_depth = cap.depth_shape == (0, 0)
+        if self.has_depth and not missing_depth and cap.depth_shape != cap.shape:
             raise ValueError("recorded image and depth dimensions differ")
         with self._perception_lock:
             raw_png = cap.raw_png()
+        query = {"prompt": prompt, "point": point}
         try:
             segmentation = self._segment_frame(index, camera, raw_png, prompt, point)
         except Exception as exc:
-            self._audit_sam(
-                step=index,
-                camera=camera,
-                query={"prompt": prompt, "point": point},
-                min_score=self._segment_min_score,
-                error=exc,
-            )
+            self._audit_sam(index, camera, query, error=exc)
             return _error(f"segmentation_failed: {exc}", **metadata)
-        return self._finalize_segment_result(
-            index=index,
-            camera=camera,
-            cap=cap,
-            native_shape=native_shape,
-            displayed=displayed,
-            metadata=metadata,
-            query={"prompt": prompt, "point": point},
-            segmentation=segmentation,
-            missing_depth=missing_depth,
-            rgb_only_seg=rgb_only_seg,
-        )
-
-    def _finalize_segment_result(
-        self,
-        *,
-        index: int,
-        camera: str,
-        cap: CameraCapture,
-        native_shape: tuple[int, int],
-        displayed: tuple[int, int],
-        metadata: dict[str, Any],
-        query: dict[str, Any],
-        segmentation: Any,
-        missing_depth: bool,
-        rgb_only_seg: bool,
-    ) -> ToolResult:
-        self._audit_sam(
-            step=index,
-            camera=camera,
-            query=query,
-            min_score=self._segment_min_score,
-            result=segmentation,
-        )
+        self._audit_sam(index, camera, query, result=segmentation)
         if not segmentation.found:
             return ToolResult(
                 data={
@@ -705,34 +632,32 @@ class RecordedPerception:
                 }
             )
         mask = segmentation.mask
-        if mask is None or mask.shape != native_shape or not mask.any():
+        if mask is None or mask.shape != cap.shape or not mask.any():
             return _error(
                 "SAM3 mask dimensions differ from the selected image", **metadata
             )
         with self._perception_lock:
             mask_id = f"m_{index}_{camera}_{next(self._mask_ids)}"
             self._masks[mask_id] = (index, camera, mask)
-        data = dict(metadata)
-        data["mask_id"] = mask_id
+        data = {**metadata, "mask_id": mask_id}
         native_box = (
             geometry.box_from_xyxy(segmentation.box, mask.shape)
             if segmentation.box is not None
             else geometry.box_from_mask(mask)
         )
-        data["box"] = (
-            None
-            if native_box is None
-            else list(map_box(native_box, native_shape, displayed))
-        )
+        data["box"] = list(map_box(native_box, cap.shape, displayed))
         if not self.has_depth:
             data["geometry_unavailable"] = "RGB-only camera"
-        elif rgb_only_seg:
-            data["geometry_unavailable"] = "RGB-only observation"
         elif missing_depth:
-            data["geometry_unavailable"] = "missing_depth"
+            data["geometry_unavailable"] = (
+                "RGB-only observation"
+                if self.rgb_only_segmentation
+                else "missing_depth"
+            )
         else:
-            points, center = self._surface_sample(cap.sample_mask(mask))
-            surface = geometry.surface_geometry(points, center=center)
+            surface = geometry.surface_geometry(
+                self._surface_points(cap.sample_mask(mask))
+            )
             if surface is None:
                 data.update(
                     dict.fromkeys(("world_xyz", "top_z_m", "size_xyz_m", "axis_yaw")),
@@ -788,17 +713,16 @@ class RecordedPerception:
             step, camera = bound_step, bound_camera
         elif step is None:
             return _error("pixel and box require step")
+        camera = self.cameras[0] if camera is None else camera
         try:
-            step, camera, cap, native_shape, displayed, metadata = self._query_view(
-                camera, step
-            )
+            cap, displayed, metadata = self._query_view(camera, step)
         except ValueError as exc:
             return _error(str(exc))
         if not self.has_depth:
             return _error("Camera has no depth", **metadata)
         if cap.depth_shape == (0, 0):
             return _error("missing_depth: recorded view has no depth map", **metadata)
-        if cap.depth_shape != native_shape:
+        if cap.depth_shape != cap.shape:
             raise ValueError("recorded image and depth dimensions differ")
 
         if pixel is not None:
@@ -806,7 +730,7 @@ class RecordedPerception:
                 return _error("z_range_m applies to box and mask")
             if not _inside(pixel, displayed):
                 return _error("pixel outside the image", **metadata)
-            row, col = map_pixel(pixel, displayed, native_shape)
+            row, col = map_pixel(pixel, displayed, cap.shape)
             samples = cap.sample_pixel(row, col)
         elif box is not None:
             if not (
@@ -814,19 +738,19 @@ class RecordedPerception:
                 and 0 <= box[1] < box[3] <= displayed[1]
             ):
                 return _error("box outside the image or empty", **metadata)
-            r0, c0, r1, c1 = map_box(box, displayed, native_shape)
+            r0, c0, r1, c1 = map_box(box, displayed, cap.shape)
             samples = cap.sample_box(r0, c0, r1, c1)
         else:
             samples = cap.sample_mask(mask)
 
-        points, center = self._surface_sample(samples, z_range_m)
+        points = self._surface_points(samples, z_range_m)
         needed = 1 if pixel is not None else MIN_REGION_POINTS
-        if center is None or len(points) < needed:
+        if len(points) < needed:
             return _error(f"insufficient depth: {len(points)} valid points", **metadata)
         return ToolResult(
             data={
                 **metadata,
-                "world_xyz": [round(float(v), 4) for v in center],
+                "world_xyz": [round(float(v), 4) for v in np.median(points, axis=0)],
             }
         )
 

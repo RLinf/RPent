@@ -92,7 +92,6 @@ class RoboDojoPrimitives(RecordedPerception):
             {**self.coordinates.metadata(), "calibration": self.calibration},
             None,
         )
-        self._captured: dict[str, Any] | None = None
         self._last_robot_state: dict[str, Any] | None = None
         self._cached_status: dict[str, Any] | None = None
 
@@ -105,6 +104,8 @@ class RoboDojoPrimitives(RecordedPerception):
         status = result.data.get("episode_status")
         if status is not None:
             self._ingest_status(status)
+        if result.data.get("stop_reason") == "cancelled":
+            raise ToolCancelled(result.data.get("error", "cancelled"))
         if result.data.get("stop_reason") in {
             "execution_unknown",
             "synchronization_lost",
@@ -117,6 +118,12 @@ class RoboDojoPrimitives(RecordedPerception):
             result.data["status"] = "error"
             return False
         return True
+
+    def _motion_after(self, result: ToolResult) -> dict[str, Any]:
+        motion = result.data.pop("motion_state", None)
+        return (
+            self._native_call(self.env.get_motion_state) if motion is None else motion
+        )
 
     def _pose(self, arm: str, motion: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
         native = pose_matrix(motion[f"{arm}_eef_pose"])
@@ -147,7 +154,7 @@ class RoboDojoPrimitives(RecordedPerception):
     def native_success(self) -> bool:
         if self.infrastructure_error is not None:
             return self._success
-        self._get_status(refresh=self._cached_status is None)
+        self._get_status()
         return self._success
 
     def progress(self) -> float:
@@ -199,25 +206,19 @@ class RoboDojoPrimitives(RecordedPerception):
         return result
 
     def capture_all(self) -> dict[str, tuple[np.ndarray, np.ndarray, dict[str, Any]]]:
-        self._captured = self._native_call(self.env.get_obs)
-        try:
-            return {camera: self.capture(camera) for camera in self.cameras}
-        finally:
-            self._captured = None
+        vision = self._native_call(self.env.get_obs)["vision"]
+        return {
+            camera: self._extract_capture(vision[camera]) for camera in self.cameras
+        }
 
     def capture(self, camera: str) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-        if self._captured is None:
-            self._captured = self._native_call(self.env.get_obs)
-            try:
-                return self._extract_capture(camera)
-            finally:
-                self._captured = None
-        return self._extract_capture(camera)
+        return self._extract_capture(
+            self._native_call(self.env.get_obs)["vision"][camera]
+        )
 
     def _extract_capture(
-        self, camera: str
+        self, frame: Mapping[str, Any]
     ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-        frame = self._captured["vision"][camera]
         depth = frame.get("distance_to_image_plane")
         if depth is None:
             depth = frame.get("depth")
@@ -281,61 +282,22 @@ class RoboDojoPrimitives(RecordedPerception):
             substeps=substeps,
         )
         if not self._check_execution(result) or not result.data.get("success"):
+            reason = result.data.get("stop_reason", "motion_failed")
             result.data.update(
                 arm=arm,
-                status="error",
-                reason=result.data.get("stop_reason", "motion_failed"),
+                status="partial" if reason == "plan_failed" else "error",
+                reason=reason,
                 env_steps=self.env_steps - start_steps,
             )
             return result
-        last_qpos = None
         result.data.pop("final_eef_xyz", None)
         result.data.pop("final_dist_m", None)
-        post_motion = result.data.pop("motion_state", None)
-        if post_motion is None:
-            post_motion = self._native_call(self.env.get_motion_state)
-        measured_xyz, measured_rotation = self._pose(arm, post_motion)
-        distance = float(np.linalg.norm(measured_xyz - target))
-        angle = float(Rotation.from_matrix(rotation @ measured_rotation.T).magnitude())
-
-        # Post-trajectory settling hold steps to absorb PhysX PD lag (mirrors RoboTwin).
+        # Hold the final command while PhysX settles. Stop on any unacknowledged step.
+        motion = self._motion_after(result)
+        held = motion.get("targets", {}).get(f"{arm}_arm_joint_state")
         settling_steps = 0
-        reached = distance <= self._POSITION_TOL_M and angle <= self._ROTATION_TOL_RAD
-        if last_qpos is None and not reached and not self.ended:
-            targets = post_motion.get("targets", {})
-            held = targets.get(f"{arm}_arm_joint_state")
-            if held is not None:
-                last_qpos = list(held)
-        while (
-            last_qpos is not None
-            and not reached
-            and not self.ended
-            and settling_steps < self._SETTLE_MAX_STEPS
-        ):
-            chunk = min(
-                self._SETTLE_CHUNK_STEPS,
-                self._SETTLE_MAX_STEPS - settling_steps,
-                max(0, self._max_episode_steps - self.env_steps),
-            )
-            if chunk <= 0:
-                break
-            before_settle = self.env_steps
-
-            settle_res = ToolResult(
-                data=self._native_call(
-                    self.native._execute,
-                    [{"arm": arm, "arm_qpos": last_qpos} for _ in range(chunk)],
-                )
-            )
-            if not self._check_execution(settle_res):
-                settle_res.data.setdefault("arm", arm)
-                return settle_res
-            delta = max(0, self.env_steps - before_settle)
-            settling_steps += delta
-            settle_motion = settle_res.data.pop("motion_state", None)
-            if settle_motion is None:
-                settle_motion = self._native_call(self.env.get_motion_state)
-            measured_xyz, measured_rotation = self._pose(arm, settle_motion)
+        while True:
+            measured_xyz, measured_rotation = self._pose(arm, motion)
             distance = float(np.linalg.norm(measured_xyz - target))
             angle = float(
                 Rotation.from_matrix(rotation @ measured_rotation.T).magnitude()
@@ -343,8 +305,23 @@ class RoboDojoPrimitives(RecordedPerception):
             reached = (
                 distance <= self._POSITION_TOL_M and angle <= self._ROTATION_TOL_RAD
             )
-            if delta == 0:
+            chunk = min(
+                self._SETTLE_CHUNK_STEPS,
+                self._SETTLE_MAX_STEPS - settling_steps,
+                self._max_episode_steps - self.env_steps,
+            )
+            if reached or held is None or chunk <= 0 or self.ended:
                 break
+            before = self.env_steps
+            updates = [{"arm": arm, "arm_qpos": list(held)} for _ in range(chunk)]
+            receipt = ToolResult(data=self._native_call(self.native._execute, updates))
+            if not self._check_execution(receipt):
+                receipt.data.setdefault("arm", arm)
+                return receipt
+            motion = self._motion_after(receipt)
+            if self.env_steps <= before:
+                held = None
+            settling_steps += max(0, self.env_steps - before)
 
         status = (
             "error" if result.data.get("error") else "reached" if reached else "partial"
@@ -371,10 +348,7 @@ class RoboDojoPrimitives(RecordedPerception):
         if not self._check_execution(result):
             result.data.setdefault("arm", arm)
             return result
-        post_motion = result.data.pop("motion_state", None)
-        if post_motion is None:
-            post_motion = self._native_call(self.env.get_motion_state)
-        measured = float(post_motion[f"{arm}_gripper"])
+        measured = float(self._motion_after(result)[f"{arm}_gripper"])
         result.data.update(
             arm=arm,
             opening=round(measured, 3),

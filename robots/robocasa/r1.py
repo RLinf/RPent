@@ -34,7 +34,6 @@ from components.tools.r1.servo import (
     CartesianServoMixin,
     ControlConfig,
     Measurement,
-    _clip_norm,
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robocasa.env_client import RoboCasaEnvClient
@@ -217,30 +216,19 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
     def _pose_action(
         self, current: Measurement, xyz: np.ndarray, rotation: np.ndarray
     ) -> tuple[np.ndarray, float, float]:
-        position = xyz - current.xyz
-        angle = Rotation.from_matrix(rotation @ current.rotation.T).as_rotvec()
-        action = np.zeros(7)
-        action[:3] = _clip_norm(position, self._config.position_step_m)
-        action[3:6] = _clip_norm(angle, self._config.rotation_step_rad)
-        return action, float(np.linalg.norm(position)), float(np.linalg.norm(angle))
-
-    def move_to(
-        self,
-        xyz: list[float] | None = None,
-        orientation_rpy: list[float] | None = None,
-    ) -> ToolResult:
-        """Servo the grip_site toward an absolute world pose, without collision avoidance."""
-        return self._run_move_to(xyz=xyz, orientation_rpy=orientation_rpy)
+        position, angle, distance, rotation_error = self._bounded_pose_step(
+            current, xyz, rotation
+        )
+        return np.concatenate([position, angle, [0.0]]), distance, rotation_error
 
     def set_gripper(self, opening: float) -> ToolResult:
         """Drive the gripper to a normalized opening while holding the current pose."""
         if self.ended:
             return ToolResult(data={"error": "episode_ended"})
         self._hold_opening = float(opening)
-        return self._run_set_gripper(
-            opening,
-            extra_result_fn=lambda: {"opening": round(self._opening(), 3)},
-        )
+        result = self._run_set_gripper(opening)
+        result.data["opening"] = round(self._opening(), 3)
+        return result
 
     def _mobility_state(self):
         self._refresh_coordinates()

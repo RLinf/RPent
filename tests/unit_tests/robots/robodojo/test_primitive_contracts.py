@@ -1217,7 +1217,9 @@ def test_r1_uses_native_planner_receipts_and_private_progress(r1_motion):
 def test_r1_rejection_and_uncertain_action_are_distinct(r1_motion):
     episode = r1_motion
     episode.env.plan_status = "Failed"
-    assert episode.move_to("left", [0, 0, 0.2]).data["status"] == "error"
+    result = episode.move_to("left", [0, 0, 0.2])
+    assert result.data["status"] == "partial"
+    assert result.data["reason"] == "plan_failed" and result.data["env_steps"] == 0
     assert not episode.env.updates and not episode.ended
     episode.env.plan_status = "Success"
     attempts = []
@@ -1232,6 +1234,20 @@ def test_r1_rejection_and_uncertain_action_are_distinct(r1_motion):
     assert episode.ended and episode.infrastructure_error
     assert len(attempts) == 1
     assert episode.robot_state()["state_stale"]
+
+
+def test_r1_propagates_native_cancellation_without_settling(r1_motion):
+    env = r1_motion.env
+
+    def cancel_after_two():
+        if len(env.updates) >= 2:
+            raise ToolCancelled("stop")
+
+    r1_motion.native._check_cancelled = cancel_after_two
+    with pytest.raises(ToolCancelled, match="stop"):
+        r1_motion.move_to("left", [0.1, 0.2, 0.82])
+    assert env.paused and r1_motion.env_steps == len(env.updates) == 2
+    assert r1_motion.infrastructure_error is None
 
 
 def test_r1_rejects_untrusted_source_before_native_import():

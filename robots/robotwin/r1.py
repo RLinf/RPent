@@ -195,16 +195,13 @@ class RoboTwinPrimitives(RecordedPerception):
             record_artifacts=record_artifacts,
         )
         self._annotate_tcp = bool(annotate_tcp)
-        calibration = self._call_calibration()
-        self.frame = RobotwinFrame.from_calibration(calibration)
+        self.frame = RobotwinFrame.from_calibration(env.coordinate_calibration())
         self.coordinates = self.frame.coordinates
         self._save_artifact("coordinates.json", self.frame.metadata(), None)
 
-    def _call_calibration(self) -> dict[str, Any]:
-        return self.env.coordinate_calibration()
-
-    def _call_measured_grippers(self) -> dict[str, dict[str, float]]:
-        return self.env.measured_grippers()
+    @property
+    def ended(self) -> bool:
+        return self.env.truncated or super().ended
 
     def native_success(self) -> bool:
         self._success |= bool(self.env.last_info["episode_status"]["eval_success"])
@@ -212,33 +209,16 @@ class RoboTwinPrimitives(RecordedPerception):
 
     def terminal_flags(self, state: dict[str, Any]) -> dict[str, bool]:
         terminated = self.native_success()
-        truncated = (not terminated) and bool(
-            getattr(self.env, "truncated", False)
-            or state.get("truncated", self.env_steps >= self._max_episode_steps)
-        )
-        return {"terminated": terminated, "truncated": truncated}
+        return {"terminated": terminated, "truncated": not terminated and self.ended}
 
     def jaw_mm(self) -> dict[str, float]:
-        cached = getattr(self, "_last_jaw_mm", None)
-        if cached is not None:
-            return dict(cached)
-        raw = self._call_measured_grippers()
-        return {
-            arm: round(
-                float(
-                    raw[arm]["jaw_mm"]
-                    if "jaw_mm" in raw[arm]
-                    else abs(2.0 * float(raw[arm].get("joint_position", 0.0))) * 1000.0
-                ),
-                1,
-            )
-            for arm in ("left", "right")
-            if arm in raw
-        }
+        if not hasattr(self, "_last_jaw_mm"):
+            self.robot_state()
+        return dict(self._last_jaw_mm)
 
     def robot_state(self) -> dict[str, Any]:
         native = self.env.last_info["robot_state"]
-        raw = self._call_measured_grippers()
+        raw = self.env.measured_grippers()
         state: dict[str, Any] = {"env_steps": self.env_steps}
         jaw_map: dict[str, float] = {}
         for arm, gripper in raw.items():
@@ -246,12 +226,7 @@ class RoboTwinPrimitives(RecordedPerception):
                 "pose": self.frame.model_pose(native[f"{arm}_tcp_pose"], arm),
                 "opening": round(float(gripper["opening"]), 3),
             }
-            if "jaw_mm" in gripper:
-                jaw_map[arm] = round(float(gripper["jaw_mm"]), 1)
-            elif "joint_position" in gripper:
-                jaw_map[arm] = round(
-                    abs(2.0 * float(gripper["joint_position"])) * 1000.0, 1
-                )
+            jaw_map[arm] = gripper["jaw_mm"]
         self._last_jaw_mm = jaw_map
         return state
 
@@ -319,54 +294,30 @@ class RoboTwinPrimitives(RecordedPerception):
         (rgb, depth), meta = self.env.render_cameras((camera,), depth=True)[camera]
         return self._format_robotwin_capture(rgb, depth, meta)
 
-    @staticmethod
-    def _matrix(pose: Any) -> np.ndarray:
-        return geometry.pose_matrix(pose)
-
     def _execute_arm_path(
         self, arm: Literal["left", "right"], position: np.ndarray, velocity: np.ndarray
-    ) -> ToolResult:
+    ) -> None:
         count = min(len(position), self._max_episode_steps - self.env_steps)
-        if self.ended or count <= 0:
-            return ToolResult(data={"error": "episode_ended"})
-        before = self.env_steps
         for start in range(0, count, 64):
             self._check_cancelled()
             end = min(start + 64, count)
-            self.env_steps += self.env.step_dense_arm(
+            executed = self.env.step_dense_arm(
                 arm, position[start:end], velocity[start:end]
             )
+            if not 0 <= executed <= end - start or (not executed and not self.ended):
+                raise RuntimeError(f"Invalid dense motion receipt: {executed} steps")
+            self.env_steps += executed
             if self.ended:
                 break
-        return ToolResult(
-            data={"status": "reached", "env_steps": self.env_steps - before}
-        )
-
-    def _pose_errors(self, goals: dict[str, np.ndarray]) -> tuple[dict[str, Any], bool]:
-        errors = {}
-        for name, desired in goals.items():
-            actual = self._matrix(self.env.last_info["robot_state"][f"{name}_tcp_pose"])
-            errors[name] = {
-                "position_error_m": float(
-                    np.linalg.norm(desired[:3, 3] - actual[:3, 3])
-                ),
-                "rotation_error_rad": float(
-                    Rotation.from_matrix(desired[:3, :3] @ actual[:3, :3].T).magnitude()
-                ),
-            }
-        reached = all(
-            v["position_error_m"] < _POSITION_TOL_M
-            and v["rotation_error_rad"] < _ROTATION_TOL_RAD
-            for v in errors.values()
-        )
-        return errors, reached
 
     def _move_arm(
         self, arm: Literal["left", "right"], target: np.ndarray
     ) -> ToolResult:
+        if self.ended:
+            return ToolResult(data={"error": "episode_ended"})
         state = self.env.last_info["robot_state"]
-        tcp = self._matrix(state[f"{arm}_tcp_pose"])
-        eef = self._matrix(state[f"{arm}_eef_pose"])
+        tcp = geometry.pose_matrix(state[f"{arm}_tcp_pose"])
+        eef = geometry.pose_matrix(state[f"{arm}_eef_pose"])
         desired = target @ np.linalg.inv(np.linalg.inv(eef) @ tcp)
         pose = [
             *desired[:3, 3],
@@ -384,36 +335,32 @@ class RoboTwinPrimitives(RecordedPerception):
             )
         position = np.asarray(plan["position"], dtype=np.float64)
         velocity = np.asarray(plan["velocity"], dtype=np.float64)
-        goals = {arm: target}
         start_steps = self.env_steps
-        result = self._execute_arm_path(arm, position, velocity)
-        if result.is_error:
-            return result
-        settling_steps = 0
-        errors, reached = self._pose_errors(goals)
-        while not reached and not self.ended and settling_steps < 30:
-            count = min(10, self._max_episode_steps - self.env_steps)
-            if count <= 0:
+        self._execute_arm_path(arm, position, velocity)
+        motion_end = self.env_steps
+        while True:
+            native = self.env.last_info["robot_state"][f"{arm}_tcp_pose"]
+            actual = geometry.pose_matrix(native)
+            distance = np.linalg.norm(target[:3, 3] - actual[:3, 3])
+            angle = Rotation.from_matrix(target[:3, :3] @ actual[:3, :3].T).magnitude()
+            reached = distance < _POSITION_TOL_M and angle < _ROTATION_TOL_RAD
+            settling_steps = self.env_steps - motion_end
+            if reached or self.ended or settling_steps >= 30:
                 break
-            hold = np.repeat(position[-1:], count, axis=0)
-            before = self.env_steps
-            result = self._execute_arm_path(arm, hold, np.zeros_like(hold))
-            if result.is_error:
-                return result
-            settling_steps += self.env_steps - before
-            errors, reached = self._pose_errors(goals)
-        arm_err = errors[arm]
-        result.data.update(
-            status="reached" if reached else "partial",
-            arm=arm,
-            env_steps=self.env_steps - start_steps,
-            position_error_m=round(arm_err["position_error_m"], 4),
-            rotation_error_rad=round(arm_err["rotation_error_rad"], 3),
-            settling_steps=settling_steps,
-        )
+            hold = np.repeat(position[-1:], min(10, 30 - settling_steps), axis=0)
+            self._execute_arm_path(arm, hold, np.zeros_like(hold))
+
+        data = {
+            "status": "reached" if reached else "partial",
+            "env_steps": self.env_steps - start_steps,
+            "arm": arm,
+            "position_error_m": round(float(distance), 4),
+            "rotation_error_rad": round(float(angle), 3),
+            "settling_steps": settling_steps,
+        }
         if not reached:
-            result.data["reason"] = "not_at_target"
-        return result
+            data["reason"] = "not_at_target"
+        return ToolResult(data=data)
 
     def move_to(
         self,
@@ -428,7 +375,7 @@ class RoboTwinPrimitives(RecordedPerception):
         target = self.frame.world_target(
             xyz, orientation_rpy, native[f"{arm}_tcp_pose"], arm
         )
-        return self._move_arm(arm, self._matrix(target))
+        return self._move_arm(arm, geometry.pose_matrix(target))
 
     def set_gripper(
         self,
@@ -450,7 +397,7 @@ class RoboTwinPrimitives(RecordedPerception):
         result = self.env.chunk_step(waypoints, action_type="qpos")
         executed = int(result[4]["executed_actions"])
         self.env_steps += executed
-        measured = self._call_measured_grippers()
+        measured = self.env.measured_grippers()
         actual_opening = float(measured[arm]["opening"])
         reached = abs(actual_opening - opening) < _OPENING_TOL
         data: dict[str, Any] = {
