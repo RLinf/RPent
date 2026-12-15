@@ -63,7 +63,19 @@ Use Linux with an NVIDIA GPU that supports EGL and Python 3.10, which VLABench r
    ./rpent-install.sh install robot-vlabench --venv .venv-vlabench
    source .venv-vlabench/bin/activate
 
-Follow the `VLABench installation instructions <https://github.com/OpenMOSS/VLABench#installation>`_ to clone the simulator, install its dependencies in the activated environment and download the assets. Then point RPent at the inner package directory that contains ``configs/`` and at its ``assets/`` directory.
+``rpent-install`` installs the simulator's runtime dependencies. Install VLABench and its motion planner, rrt-algorithms, from pinned checkouts in the same environment, then download the VLABench assets into the checkout:
+
+.. code-block:: bash
+
+   git clone https://github.com/OpenMOSS/VLABench.git /path/to/VLABench
+   git -C /path/to/VLABench checkout cf588fe60c0c7282174fe979f5913170cfe69017
+   git clone https://github.com/motion-planning/rrt-algorithms.git /path/to/rrt-algorithms
+   git -C /path/to/rrt-algorithms checkout 14e47963780affe3ff3bb9fc33a4b14e1a733e85
+   uv pip install --no-deps -e /path/to/VLABench -e /path/to/rrt-algorithms
+   uv pip install gdown
+   (cd /path/to/VLABench && python scripts/download_assets.py)
+
+Both packages need editable installations because their published packaging leaves out subpackages. Keep both checkouts after installation; the runtime still uses them. Then point RPent at the inner package directory that contains ``configs/`` and at its ``assets/`` directory.
 
 .. code-block:: bash
 
