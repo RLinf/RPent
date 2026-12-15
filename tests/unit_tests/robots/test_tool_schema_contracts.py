@@ -94,6 +94,13 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             "type": "number",
             "description": "Positive finite yaw tolerance, rad (default 0.02)",
         }
+    if group == "robocasa":
+        # Live base_quat framing removes arm Jacobian calibration; only base
+        # forward calibration remains invalidated on reset.
+        expected["reset"]["description"] = expected["reset"]["description"].replace(
+            "Arm and base calibration are invalidated on reset.",
+            "Base calibration is invalidated on reset.",
+        )
     declarations = TOOL_DECLARATIONS[group]
     actual = {
         item.name: {

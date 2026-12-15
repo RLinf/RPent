@@ -28,15 +28,16 @@ remain frozen throughout.
 
 Harness VLA is RPent's first publication. Without updating the VLA or expanding
 the primitive library during deployment, it reaches **82.4%** success on
-LIBERO-PRO with Opus-4.7, **57.1%** on RoboCasa365 with GPT-5.5, and **58.4%**
-on RoboTwin C2R with Opus-4.7.
+LIBERO-PRO with Opus-4.7 (**92.63%** with GPT-6 Astra), **57.2%** on
+RoboCasa365 with GPT-5.5 (**59.20%** with GPT-6 Astra), and **58.4%** on
+RoboTwin C2R with Opus-4.7.
 
-.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/pic/harnessvla_scheme.png
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/scheme.png
    :alt: Overview of the Harness VLA framework
    :align: center
    :width: 100%
 
-   Framework illustration from the earlier report. Updated scores and model
+   Overview of the Harness VLA framework. Scores and model
    configurations are listed under Results below.
 
 Framework
@@ -98,24 +99,51 @@ comparisons and updated reproduction results are in the
      - Harness VLA / Opus-4.7: **96.0%**; π\ :sub:`RLinf`: 95.3%
    * - LIBERO-PRO
      - Perturbed tabletop manipulation
-     - Harness VLA / Opus-4.7: **82.4%**; π\ :sub:`RLinf`: 50.0%
+     - Harness VLA / GPT-6 Astra: **92.63%**; Opus-4.7: **82.4%**; π\ :sub:`RLinf`: 50.0%
    * - RoboCasa365
      - Household-kitchen manipulation
-     - Harness VLA / GPT-5.5: **57.1%**; RLDX-1: 30.0%
+     - Harness VLA / GPT-6 Astra: **59.20%**; GPT-5.5: **57.2%**; RLDX-1: 30.0%
    * - RoboTwin C2R
      - Clean-to-randomized bimanual manipulation
      - Harness VLA / Opus-4.7: **58.4%**; LingBot-VLA: 50.4%
 
 Harness VLA / Opus-4.7 reaches 96.0% success on standard LIBERO, comparable to
-the 95.3% of π\ :sub:`RLinf`, and 82.4% on LIBERO-PRO, outperforming
-π\ :sub:`RLinf` at 50.0%. Cap-X and RATS report only six suites; their available
-suite scores are shown separately in the Leaderboard's full results table.
-On RoboCasa365, Harness VLA / GPT-5.5 raises the task-weighted overall success
-rate from 30.0% with RLDX-1 to 57.1%. On RoboTwin C2R, Harness VLA / Opus-4.7
+the 95.3% of π\ :sub:`RLinf`, and 82.4% on LIBERO-PRO (**92.63%** with GPT-6
+Astra), outperforming π\ :sub:`RLinf` at 50.0%. Cap-X and RATS report only six
+suites; their available suite scores are shown separately in the Leaderboard's
+full results table. On RoboCasa365, Harness VLA raises the task-weighted overall
+success rate from 30.0% with RLDX-1 to 57.2% with GPT-5.5 and **59.20%** with
+GPT-6 Astra. On RoboTwin C2R, Harness VLA / Opus-4.7
 reaches 58.4%, outperforming LingBot-VLA at 50.4%. These gains come from three
 complementary mechanisms: semantic re-grounding by the planner, sparse and
 targeted VLA retries after restaging, and Analytic Primitives that isolate
 non-contact execution.
+
+Real-World Deployment
+---------------------
+
+On dual-Franka robots with a frozen π\ :sub:`0.5` desk-clearing policy, running
+the VLA directly repeats its learned grasp–handoff–basket-placement routine
+(0/3 across all three adaptation tasks), whereas online Harness VLA redirects
+bowls to a box (**3/3**), places the green plate before the blue plate (**2/3**),
+sorts bowls by a visible dirty marker (**2/3**), and recovers from missed
+grasps.
+
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/dual_franka_online.png
+   :alt: Dual-Franka online adaptation results
+   :align: center
+   :width: 100%
+
+   Online adaptation on dual-Franka robots compared with direct frozen-VLA
+   execution (top row).
+
+.. figure:: https://raw.githubusercontent.com/RLinf/misc/main/rpent/harnessvla/dual_franka_flash.png
+   :alt: Dual-Franka Flash Mode composition results
+   :align: center
+   :width: 100%
+
+   :doc:`Flash Mode <../guides/flash>` task-card replay on dual-Franka robots for pouring steel beads
+   and wiping and storing a held plate without online planning.
 
 Quick Start
 -----------
