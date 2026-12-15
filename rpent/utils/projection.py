@@ -16,9 +16,32 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
+
+
+def map_pixel(
+    pixel: Sequence[int], source: Sequence[int], target: Sequence[int]
+) -> tuple[int, int]:
+    """Map a displayed pixel centre to the target raster in row-column order."""
+    r, c = pixel
+    h, w = source
+    nh, nw = target
+    return min(nh - 1, (2 * r + 1) * nh // (2 * h)), min(
+        nw - 1, (2 * c + 1) * nw // (2 * w)
+    )
+
+
+def map_box(
+    box: Sequence[int], source: Sequence[int], target: Sequence[int]
+) -> tuple[int, int, int, int]:
+    """Round half-open row and column bounds outwards."""
+    r0, c0, r1, c1 = box
+    h, w = source
+    nh, nw = target
+    return r0 * nh // h, c0 * nw // w, (r1 * nh + h - 1) // h, (c1 * nw + w - 1) // w
 
 
 def _calibration(
@@ -46,6 +69,11 @@ def _calibration(
     return intrinsic, extrinsic
 
 
+def valid_depth(depth: np.ndarray) -> np.ndarray:
+    """Return the pixels with finite positive optical depth."""
+    return np.isfinite(depth) & (depth > 0)
+
+
 def back_project_pixels(
     depth_m: np.ndarray,
     rows: np.ndarray,
@@ -58,17 +86,14 @@ def back_project_pixels(
     if rows_i.size == 0:
         return np.empty((0, 3), dtype=np.float64)
     z = np.asarray(depth_m[rows_i, cols_i], dtype=np.float64)
+    z = np.where(valid_depth(z), z, np.nan)
     intrinsic, extrinsic = _calibration(camera_meta)
     fx, fy = float(intrinsic[0, 0]), float(intrinsic[1, 1])
     cx, cy = float(intrinsic[0, 2]), float(intrinsic[1, 2])
     x = (cols_i - cx) * z / fx
     y = (rows_i - cy) * z / fy
     cam = np.column_stack((x, y, z))
-    out = cam @ extrinsic[:3, :3].T + extrinsic[:3, 3]
-    invalid = ~np.isfinite(z) | (z <= 0.0)
-    if invalid.any():
-        out[invalid] = np.nan
-    return out
+    return cam @ extrinsic[:3, :3].T + extrinsic[:3, 3]
 
 
 def world_from_depth(
@@ -77,6 +102,7 @@ def world_from_depth(
     """Back-project a full metric depth image to world-frame points without float64 mgrid peaks."""
     z = np.asarray(depth_m, dtype=dtype)
     h, w = z.shape[:2]
+    z = np.where(valid_depth(z), z, np.nan)
     intrinsic, extrinsic = _calibration(camera_meta)
     fx, fy = dtype(intrinsic[0, 0]), dtype(intrinsic[1, 1])
     cx, cy = dtype(intrinsic[0, 2]), dtype(intrinsic[1, 2])
@@ -90,5 +116,4 @@ def world_from_depth(
     out[..., 0] = rot[0, 0] * x + rot[0, 1] * y + rot[0, 2] * z + trans[0]
     out[..., 1] = rot[1, 0] * x + rot[1, 1] * y + rot[1, 2] * z + trans[1]
     out[..., 2] = rot[2, 0] * x + rot[2, 1] * y + rot[2, 2] * z + trans[2]
-    out[~np.isfinite(z)] = np.nan
     return out

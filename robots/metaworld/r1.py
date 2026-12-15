@@ -20,18 +20,54 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
 
 from components.sim.metaworld.indexed import CAMERAS, IndexedScene
 from components.tools.r1 import geometry
-from components.tools.r1.actions import PositionActionBatch
+from components.tools.r1.actions import ActionBatch, GripperAction, Vector3
 from components.tools.r1.geometry import Coordinates, grasp_axes
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from rpent.r1.scene import SceneCache
-from rpent.tools import ToolResult
+from rpent.tools import ToolResult, tool
+
+
+class PositionMoveAction(BaseModel):
+    """Translate the TCP with a fixed wrist orientation."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    action: Literal["move_to"]
+    xyz: Vector3 = Field(
+        description="Absolute grasp TCP xyz in the selected world frame, metres."
+    )
+    orientation_rpy: None = Field(
+        default=None,
+        description="Fixed wrist orientation; omit or pass null.",
+    )
+
+
+PositionAction = Annotated[
+    PositionMoveAction | GripperAction, Field(discriminator="action")
+]
+
+
+class PositionActionBatch(ActionBatch):
+    @tool
+    def execute_actions(
+        self,
+        actions: Annotated[list[PositionAction], Field(min_length=1)],
+        observe: str = "none",
+    ) -> ToolResult:
+        """Execute 1..K move_to/set_gripper actions strictly in list order. The entire list is validated before any movement. Each item finishes and is measured before the next begins. Stop immediately on native success, truncation, error, motion partial or gripper timeout; set_gripper contact partial (blocked/opening_differs/binary_gripper) is recorded and continues to the next item (e.g. lifting). Returns compact per-item outcomes, executed_count, zero-based stopped_at, stop_reason and final_state. Set observe to a camera name or "all" to capture RGB immediately after the batch, or use view_env without moving. Example: {"actions":[{"action":"move_to","xyz":[0.1,0,0.3]},{"action":"set_gripper","opening":0}],"observe":"gripperPOV"}.
+
+        Args:
+            actions: Ordered list, at most the configured K; each item is move_to with xyz only (fixed wrist orientation) or set_gripper with opening from 0 to 1. The list contains only physical actions.
+            observe: Optional post-batch camera capture ("none", "all", or one declared camera name). Defaults to "none".
+        """
+        return self._execute_actions(actions, observe=observe)
 
 
 class MetaWorldPrimitives(RecordedPerception):

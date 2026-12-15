@@ -326,27 +326,5 @@ def encode_png(
     return buf.getvalue()
 
 
-def map_box(
-    box: list[int], source: tuple[int, int], target: tuple[int, int]
-) -> list[int]:
-    """Map validated half-open rectangle edges outward."""
-    return [
-        (math.floor if index < 2 else math.ceil)(
-            value * target[index % 2] / source[index % 2]
-        )
-        for index, value in enumerate(box)
-    ]
-
-
-def map_pixel(
-    pixel: list[int], source: tuple[int, int], target: tuple[int, int]
-) -> list[int]:
-    """Map a validated displayed pixel centre to the native observation."""
-    return [
-        min(to - 1, math.floor((value + 0.5) * to / from_))
-        for value, from_, to in zip(pixel, source, target, strict=True)
-    ]
-
-
 def _rounded(values: np.ndarray) -> list[float]:
     return [round(float(value), 4) for value in values]

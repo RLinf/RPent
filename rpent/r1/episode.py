@@ -20,9 +20,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from rpent.r1.client import EpisodeClient, EpisodeError, terminal_reason
+from rpent.r1.client import EpisodeClient, terminal_reason
 from rpent.r1.conversation import EpisodeConversation
-from rpent.r1.validation import classify_empty_tool_calls
+from rpent.r1.validation import rejected_response
 
 
 def _tool_calls(raw: Sequence[Any], turn: int) -> list[dict[str, Any]]:
@@ -70,14 +70,8 @@ class Episode:
 
     def _observe(self, receipt: dict[str, Any]) -> None:
         reason = terminal_reason(receipt)
-        if any(type(receipt.get(k)) is not bool for k in ("success", "truncated")):
-            raise EpisodeError(
-                "Incomplete simulator receipt",
-                kind="tool_infrastructure",
-                retryable=False,
-            )
-        self.success = receipt["success"]
-        self.truncated = receipt["truncated"]
+        self.success = receipt.get("success", False)
+        self.truncated = receipt.get("truncated", False)
         self.progress = receipt.get("progress_score")
         self.terminal = {}
         if reason:
@@ -106,24 +100,24 @@ class Episode:
             raise RuntimeError("Episode has ended")
         conv = self.conversation
         self.turns += 1
+        self.reason = rejected_response(finish_reason)
+        if self.reason and self.reason != "response_truncated":
+            return None
+        # The exporter removes the final, incomplete reply from the recorded chain.
         wire = _tool_calls(message.get("tool_calls") or (), self.turns)
         conv.append_assistant(
             content=message.get("content"),
             reasoning_content=message.get("reasoning_content"),
             tool_calls=wire,
         )
-        if finish_reason == "length":
-            self.reason = "response_truncated"
+        if self.reason:
             return None
         calls = [call["function"] for call in wire]
-        if not calls or parse_diag:
-            kind, feedback = classify_empty_tool_calls(
-                raw_text or message.get("content") or "",
-                parse_diag=parse_diag,
-            )
-            kind, _, args, retry = conv.record_protocol_error_or_retry(kind, feedback)
-        else:
-            kind, _, args, retry = conv.validate_or_retry_batch(calls)
+        kind, _, args, retry = conv.validate_or_retry_batch(
+            calls,
+            raw_text=raw_text or message.get("content") or "",
+            parse_diag=parse_diag,
+        )
         if kind:
             self.errors.append(kind)
             if not retry:
@@ -147,8 +141,10 @@ class Episode:
         """Finalize open verifiers once. Never substitute progress for native success."""
         if (
             self._finalize
+            and self.turns
+            and not self.success
             and "verdict" not in self.terminal
-            and self.reason not in ("terminated", "environment_step_limit", "success")
+            and (self.reason or reason) in ("request_limit", "environment_step_limit")
         ):
             verdict, steps, self.truncated = await self.client.finalize_episode(
                 self.endpoint, self.session_id

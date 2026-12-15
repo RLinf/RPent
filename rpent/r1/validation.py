@@ -26,6 +26,15 @@ from jsonschema import Draft202012Validator
 READONLY_MEASUREMENT_TOOLS: frozenset[str] = frozenset({"segment", "back_project"})
 
 
+def rejected_response(finish_reason: str | None) -> str | None:
+    """Stop before executing any calls from a partial or filtered response."""
+    if finish_reason == "length":
+        return "response_truncated"
+    if finish_reason in ("content_filter", "error"):
+        return finish_reason
+    return None
+
+
 def validate_relations(arguments: dict[str, Any]) -> None:
     """Validate cross-field box/z-range invariants not expressible in JSON Schema."""
     box = arguments.get("box")

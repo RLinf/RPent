@@ -19,14 +19,15 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
 from scipy.spatial.transform import Rotation
 
 from components.sim.robocasa.calibration import PandaOmron
 from components.sim.robocasa.env_server import RoboCasaEnvFacade
-from components.tools.r1.actions import MobileBatch
+from components.tools.r1.actions import ActionBatch, GripperAction, MoveAction
 from components.tools.r1.geometry import Coordinates, grasp_axes
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.servo import (
@@ -38,7 +39,52 @@ from components.tools.r1.servo import (
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robocasa.env_client import RoboCasaEnvClient
 from rpent.r1.scene import LocalClient
-from rpent.tools import ToolResult
+from rpent.tools import ToolResult, tool
+
+
+class BaseMove(BaseModel):
+    """Drive the chassis at a bounded local velocity, then stop."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    action: Literal["move_base"]
+    vx: Annotated[float, Field(ge=-0.35, le=0.35, description="Forward speed in m/s.")]
+    vy: Annotated[float, Field(ge=-0.35, le=0.35, description="Leftward speed in m/s.")]
+    yaw_rate: Annotated[
+        float, Field(ge=-0.5, le=0.5, description="Counterclockwise speed in rad/s.")
+    ]
+    duration_s: Annotated[float, Field(ge=0.1, le=2)]
+
+
+class LiftMove(BaseModel):
+    """Move only the arm mounting lift."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    action: Literal["move_lift"]
+    delta_m: Annotated[
+        float, Field(ge=-0.25, le=0.25, description="Relative lift height in metres.")
+    ]
+    duration_s: Annotated[float, Field(ge=0.1, le=5)] = 3
+
+
+MobileAction = Annotated[
+    MoveAction | GripperAction | BaseMove | LiftMove, Field(discriminator="action")
+]
+
+
+class MobileBatch(ActionBatch):
+    @tool
+    def execute_actions(
+        self,
+        actions: Annotated[list[MobileAction], Field(min_length=1)],
+        observe: str = "none",
+    ) -> ToolResult:
+        """Execute 1..K ordered move_base, move_lift, move_to or set_gripper items. Each item controls one component. An arm target uses the selected coordinate convention at the start of its item. In general coordinates the mount follows the base and lift; supply the target for the frame after each preceding item. Motion partial, gripper timeout, error, success or truncation stops the remaining list, while set_gripper contact partial (blocked/opening_differs/binary_gripper) continues to the next item. Set observe to a camera name or "all" to capture RGB after the batch (default "none").
+
+        Args:
+            actions: Ordered list, at most the configured K.
+            observe: Optional post-batch camera capture ("none", "all", or one declared camera name). Defaults to "none".
+        """
+        return self._execute_actions(actions, observe=observe)
 
 
 class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):

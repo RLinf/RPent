@@ -173,16 +173,12 @@ def assistant_message(
     tool_calls: list[dict[str, Any]] | None = None,
 ) -> LogicalMessage:
     """Build an assistant logical message matching QwenChatModel & RLinf wire layout."""
-    clean_content = (
-        content.strip() if isinstance(content, str) and content.strip() else None
-    )
+    clean_content = content.strip() if isinstance(content, str) else ""
     clean_reasoning = (
-        reasoning_content.strip()
-        if isinstance(reasoning_content, str) and reasoning_content.strip()
-        else None
+        reasoning_content.strip() if isinstance(reasoning_content, str) else ""
     )
-    msg: dict[str, Any] = {"role": "assistant", "content": clean_content}
-    if clean_reasoning is not None:
+    msg: dict[str, Any] = {"role": "assistant", "content": clean_content or None}
+    if clean_reasoning:
         msg["reasoning_content"] = clean_reasoning
     call_ids: list[str] = []
     if tool_calls:
