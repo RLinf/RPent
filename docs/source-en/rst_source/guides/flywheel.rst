@@ -202,8 +202,9 @@ VLM export rules:
   RPent tool calls and results. It omits Codex's tool-call wrappers and does
   not reproduce Codex's own context compaction. The training input can
   therefore differ from what the model saw during recording.
-- **Context compaction**: This option is off by default and applies only to
-  ``codex`` in PyRUA Mode. Pass ``--context-window <tokens>`` to enable it.
+- **Context compaction**: Pass ``--context-window <tokens>`` to enable
+  context compaction, which is off by default and applies only to ``codex``
+  in PyRUA Mode.
 - **Image deduplication**: Each distinct referenced image is copied once into
   ``images/`` (named by content hash) and referenced by its relative path in
   ``samples.jsonl`` so the output directory is self-contained. Turns with
