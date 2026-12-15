@@ -24,6 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.inference import (
     JSON_MEDIA_TYPE,
@@ -32,6 +34,7 @@ from rpent.inference import (
     RoleEndpointConfig,
     build_inference_context,
 )
+from rpent.planner.base import build_planner
 from rpent.session import EnvState
 from rpent.stateless import (
     ApiStatelessBackend,
@@ -130,6 +133,43 @@ def test_async_observer_and_backend_bind_from_inference_context(
             assert observer.config.interrupt_planner_on_post_act is True
         finally:
             observer.close()
+
+
+def test_build_planner_respects_disabled_async_observer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--no-async-observer keeps the loop from binding the context observer."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    inf_cfg = InferenceConfig(
+        planner=RoleEndpointConfig(
+            role=ModelRole.PLANNER,
+            url="http://127.0.0.1:18000/v1",
+            model_id="Qwen3.8-27B",
+            api_key="planner-key",
+        ),
+        observer=RoleEndpointConfig(
+            role=ModelRole.OBSERVER,
+            url="http://127.0.0.1:18001/v1",
+            model_id="Qwen3.8-Obs",
+        ),
+    )
+    with build_inference_context(inf_cfg) as ctx:
+        planner = build_planner(
+            "stateless",
+            output_dir=tmp_path,
+            recipe_tag="test",
+            robot_name="libero",
+            model="openai-chat:Qwen3.8-27B",
+            stateless_backend="api",
+            dashboard_events=NullDashboardEventSink(),
+            async_observer=False,
+            inference_context=ctx,
+        )
+        try:
+            assert isinstance(planner, StatelessCodeLoop)
+            assert planner.async_observer is None
+        finally:
+            planner.backend.close()
 
 
 def test_stateless_loop_auto_binds_observer_and_sends_turn_end_evict(
