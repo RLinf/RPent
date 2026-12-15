@@ -57,14 +57,25 @@ def terminal_reason(receipt: dict[str, Any]) -> str | None:
             kind="tool_infrastructure",
             retryable=False,
         )
-    if type(receipt.get("done")) is not bool:
-        raise EpisodeError(
-            "Incomplete simulator receipt", kind="tool_infrastructure", retryable=False
-        )
-    if not receipt["done"]:
-        return None
-    if receipt.get("status") == "error":
+    done = receipt.get("done")
+    if done is True and receipt.get("status") == "error":
         return "infrastructure_error"
+    if (
+        type(done) is not bool
+        or (not done and "reward" in receipt)
+        or any(
+            type(receipt.get(key)) is not bool
+            for key in ("success", "truncated")
+            if done or key in receipt
+        )
+    ):
+        raise EpisodeError(
+            "Invalid simulator completion flags or nonterminal reward",
+            kind="tool_infrastructure",
+            retryable=False,
+        )
+    if not done:
+        return None
     if "reward" in receipt:
         value = receipt["reward"]
         if type(value) not in (float, int) or not math.isfinite(value):

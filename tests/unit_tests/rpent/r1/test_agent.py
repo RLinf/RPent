@@ -43,12 +43,14 @@ def _call(name, index=0, args=None):
     }
 
 
-def _response(i, finish, calls, length):
+def _response(i, finish, calls, length, *, padded=False):
     delta = {
         "role": "assistant",
         "reasoning_content": f"thought-{i}",
         "content": None if calls else "done",
     }
+    if padded:
+        delta.update(content="\n hello \n", reasoning_content=f"\n thought-{i}\n")
     if calls is None:
         delta = {"role": "assistant", "content": None}
     if calls:
@@ -124,10 +126,16 @@ def _run(turns, *, limit=12, outcome=None, failure=None):
                 400,
                 json={"error": {"message": "limit", "code": code}},
             )
+        if finish == "overflow_text":
+            return httpx.Response(
+                400, json={"error": {"message": "maximum context length exceeded"}}
+            )
         if finish == "gone":
             return httpx.Response(410, json={"error": {"message": "discarded"}})
         if finish == "bad":
             return httpx.Response(400, json={"error": {"message": "bad request"}})
+        if failure == "padded":
+            return _response(i, finish, calls, tokens, padded=True)
         return _response(i, finish, calls, tokens)
 
     async def execute_batch(calls):
@@ -211,6 +219,8 @@ def test_r1_ends_at_native_terminal(outcome, reason):
 @pytest.mark.parametrize(
     "finish,calls,reason",
     [
+        ("content_filter", [_call("view_env")], "content_filter"),
+        ("content_filter", None, "content_filter"),
         ("length", None, "response_truncated"),
         ("length", [], "response_truncated"),
         ("length", [_call("view_env")], "response_truncated"),
@@ -255,7 +265,7 @@ def test_r1_rejects_whole_turn_before_dispatch(finish, calls, reason):
     "second,expected",
     [("stop", "plain_text_early_exit"), ("overflow", "context_length_exceeded")],
 )
-@pytest.mark.parametrize("code", ["overflow", "minimum_output_tokens"])
+@pytest.mark.parametrize("code", ["overflow", "minimum_output_tokens", "overflow_text"])
 def test_r1_overflow_only_retries_the_model_once(second, expected, code):
     turns = [("tool_calls", [_call("view_env", i)], 200) for i in range(6)]
     requests, batches, result = _run([*turns, (code, [], 0), (second, [], 200)])
@@ -339,6 +349,9 @@ def test_duplicate_ids_within_one_turn_do_not_dispatch():
         {"infrastructure_error": "worker lost"},
         {"reward": float("nan")},
         {"done": "false"},
+        {"success": "false"},
+        {"truncated": "false"},
+        {"done": False, "reward": 0.5},
     ],
 )
 def test_service_failure_takes_precedence_over_success(failure):
@@ -349,3 +362,17 @@ def test_service_failure_takes_precedence_over_success(failure):
         )
     assert exc.value.kind == "tool_infrastructure"
     assert not exc.value.retryable
+
+
+def test_history_normalizes_response_whitespace_before_and_after_compaction():
+    turns = [
+        ("tool_calls", [_call("view_env", i)], 49000 if i == 5 else 200)
+        for i in range(7)
+    ]
+    requests, _, _ = _run(turns, limit=7, failure="padded")
+    for i in (1, 6):
+        replies = [m for m in requests[i]["messages"] if m["role"] == "assistant"]
+        assert all(m["content"] == "hello" for m in replies)
+        assert [
+            m["reasoning_content"] for m in replies if "reasoning_content" in m
+        ] == [f"thought-{j}" for j in range(max(0, i - 4), i)]

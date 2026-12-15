@@ -24,7 +24,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from components.tools.r1.geometry import Coordinates
-from components.tools.r1.perception import RecordedPerception
+from components.tools.r1.perception import CameraCapture, RecordedPerception
 from components.tools.r1.toolkit import R1Toolkit, openai_tool_schemas
 from rpent.tools import ToolResult
 
@@ -310,7 +310,10 @@ def test_planner_uses_one_live_episode_and_releases_after_failure(kit, tmp_path)
     assert released == [True]
 
 
-def test_measurement_batch_preserves_call_order_and_frame_isolation(kit):
+def test_measurement_batch_preserves_call_order_and_frame_isolation(kit, monkeypatch):
+    schema = next(t for t in kit.list_tools() if t.name == "segment").args_schema
+    validate = Mock(wraps=schema.model_validate)
+    monkeypatch.setattr(schema, "model_validate", validate)
     from components.models.sam3.client import Sam3Result
 
     sam = kit._primitives._sam3
@@ -324,6 +327,7 @@ def test_measurement_batch_preserves_call_order_and_frame_isolation(kit):
         ("segment", {"prompt": "plate", "camera": "wrist"}),
     ]
     results = kit.execute_readonly_batch(calls)
+    assert validate.call_count == len(calls)
     assert [obj.data["mask_id"].rsplit("_", 1)[1] for obj in results] == ["1", "2", "3"]
     sam.segment_texts.assert_called_once_with(
         opening.images[1], ["cup", "plate"], min_score=0.2
@@ -336,3 +340,18 @@ def test_measurement_batch_preserves_call_order_and_frame_isolation(kit):
     )
     assert all(result.is_error for result in invalid)
     assert sam.segment.call_count == 2
+
+
+def test_dense_and_sparse_projection_ignore_the_same_invalid_depths():
+    depth = np.array([[0.0, -1.0, np.nan, np.inf, 2.0]])
+    camera = CameraCapture(
+        None,
+        None,
+        depth_m=depth,
+        calibration={"intrinsic_K": np.eye(3), "extrinsic_cam2world": np.eye(4)},
+    )
+    dense = camera.materialize_world()[0]
+    sparse = np.stack([camera.sample_pixel(0, i) for i in range(5)])
+    np.testing.assert_allclose(dense, sparse)
+    assert np.isnan(dense[:4]).all()
+    np.testing.assert_array_equal(dense[4], [8, 0, 2])

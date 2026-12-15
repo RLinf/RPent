@@ -20,11 +20,13 @@ import json
 import mimetypes
 import shutil
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TextIO
 
 import numpy as np
 
@@ -312,6 +314,34 @@ def _copy_images(
     return []
 
 
+@contextmanager
+def vlm_dataset(
+    destination: Path,
+    report: dict[str, Any],
+) -> Iterator[tuple[Path, dict[str, str]]]:
+    """Publish samples, deduplicated images and the report together on success."""
+    if destination.exists():
+        raise FileExistsError(f"Output directory already exists: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(
+        prefix=f".{destination.name}-", dir=destination.parent
+    ) as tmp:
+        output = Path(tmp)
+        (output / "images").mkdir()
+        images: dict[str, str] = {}
+        yield output, images
+        report["image_count"] = len(images)
+        (output / "report.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        output.rename(destination)
+
+
+def write_vlm_sample(stream: TextIO, row: dict[str, Any]) -> None:
+    """Write a portable JSONL sample, rejecting non-finite numbers."""
+    stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+
+
 def export_vlm_samples(
     input_root: Path | str,
     output_dir: Path | str,
@@ -326,9 +356,6 @@ def export_vlm_samples(
     )
 
     destination = Path(output_dir).expanduser().resolve()
-    if destination.exists():
-        raise FileExistsError(f"Output directory already exists: {destination}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
     report = {
         "include_unsuccessful": include_unsuccessful,
         "episode_count": 0,
@@ -339,12 +366,7 @@ def export_vlm_samples(
         "skipped_backend_counts": Counter(),
         "excluded": [],
     }
-    with TemporaryDirectory(
-        prefix=f".{destination.name}-", dir=destination.parent
-    ) as tmp:
-        output = Path(tmp)
-        (output / "images").mkdir()
-        images_by_digest = {}
+    with vlm_dataset(destination, report) as (output, images_by_digest):
         with (output / "samples.jsonl").open("w", encoding="utf-8") as rows:
             for root, task in iter_tasks(input_root, pattern):
                 selected = include_unsuccessful or has_confirmed_environment_success(
@@ -403,13 +425,10 @@ def export_vlm_samples(
                             }
                         )
                         continue
-                    rows.write(
-                        json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n"
-                    )
+                    write_vlm_sample(rows, row)
                     report["sample_count"] += 1
                 if report["sample_count"] > samples_before:
                     report["exported_episode_count"] += 1
-        report["image_count"] = len(images_by_digest)
         report["excluded_episode_counts"] = {
             "no_confirmed_environment_success": report["episode_count"]
             - report["selected_episode_count"]
@@ -426,8 +445,4 @@ def export_vlm_samples(
                 "invalid_turn",
             )
         }
-        (output / "report.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        output.rename(destination)
     return report

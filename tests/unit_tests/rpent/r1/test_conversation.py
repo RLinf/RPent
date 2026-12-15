@@ -348,3 +348,19 @@ def test_an_action_updates_the_visible_step_before_the_next_measurement():
     ]:
         call = {"name": "segment", "arguments": {"camera": camera, "point": [1, 2]}}
         assert conv.validate_batch([call])[0] == expected
+
+
+def test_window_keeps_the_owner_when_call_ids_restart_each_turn():
+    conv = conversation(compaction=CompactionConfig(max_messages=6, keep_messages=3))
+    for turn in range(3):
+        conv.append_assistant(content=str(turn), tool_calls=[{"id": "same"}])
+        conv.append_tool_result(tool_name="segment", tool_call_id="same", text="{}")
+    assert conv.maybe_compact()
+    assert [m.kind for m in conv.messages] == [
+        "opening",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+    ]
+    assert conv.messages[1].wire[0]["content"] == "1"

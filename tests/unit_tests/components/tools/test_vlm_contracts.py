@@ -684,3 +684,74 @@ def test_vlm_export_deduplicates_image_bytes_across_episodes(api_opening, tmp_pa
         with Image.open(moved / pair[1]) as image:
             assert image.getpixel((0, 0)) == 10 * i
     assert len(list((moved / "images").iterdir())) == 3
+
+
+@pytest.mark.parametrize("fmt", ["flywheel", "ms_swift", "qwen_hf", "openai_messages"])
+def test_r1_export_masks_retries_and_isolates_broken_episodes(tmp_path, fmt):
+    from components.tools.flywheel.r1 import export_episodes
+
+    source = tmp_path / "input"
+    source.mkdir()
+    (source / "trajectory.json").write_text("{")
+    good = source / "good"
+    good.mkdir()
+
+    def reply(thought):
+        return {
+            "role": "assistant",
+            "reasoning_content": thought,
+            "tool_calls": [
+                {
+                    "id": "legacy",
+                    "function": {"name": "view_env", "arguments": '{"camera":null}'},
+                }
+            ],
+        }
+
+    receipt = {"role": "tool", "tool_call_id": "legacy", "content": "ok"}
+    feedback = {"role": "user", "content": "Validation feedback:\ntry again"}
+    messages = [
+        reply("prefix"),
+        receipt,
+        reply("retry"),
+        feedback,
+        reply(""),
+        receipt,
+        reply("target"),
+        receipt,
+        reply("incomplete"),
+    ]
+    trajectory = {
+        "outcome": {"success": False, "termination_reason": "response_truncated"},
+        "chains": [{"messages": messages, "prefix_wire_count": 2}],
+    }
+    (good / "trajectory.json").write_text(json.dumps(trajectory))
+    target = tmp_path / "out"
+    report = export_episodes(
+        source, target, format=fmt, include_unsuccessful=True, require_thinking=True
+    )
+    assert report["exclusions"] == {"invalid_trajectory": 1}
+    assert report["sample_count"] == report["exported_episode_count"] == 1
+    row = json.loads((target / "samples.jsonl").read_text())
+    assert row["metadata"]["supervised_turns"] == 1
+    assert all(
+        row["metadata"][kind + "_masked_turns"] == 1
+        for kind in ("prefix", "retry", "empty_think")
+    )
+    assert "incomplete" not in str(row)
+    if fmt == "flywheel":
+        assert len(row["messages"]) == 6
+        assert row["target"]["tool_calls"] == [
+            {"id": "call_3_0", "name": "view_env", "arguments": {}}
+        ]
+        assert row["messages"][5]["tool_call_id"] == "call_2_0"
+    else:
+        assistants = [m for m in row["messages"] if m["role"] == "assistant"]
+        assert [m.get("loss", True) for m in assistants] == [False, False, False, True]
+        if fmt == "ms_swift":
+            assert assistants[-1]["content"] == "<think>\ntarget\n</think>\n\n"
+        else:
+            assert assistants[-1]["reasoning_content"] == "target"
+            assert row["messages"][5]["tool_call_id"] == "call_2_0"
+            args = assistants[-1]["tool_calls"][0]["function"]["arguments"]
+            assert args == ({} if fmt == "qwen_hf" else "{}")

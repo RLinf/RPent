@@ -77,20 +77,19 @@ servers. See :doc:`architecture` for the interface, and
 :doc:`add_primitive` if you want to expose new tools to
 your custom planner.
 
-Running an R1 episode with the API agent
-----------------------------------------
+Run an R1 Episode with the API Agent
+------------------------------------
 
-Use ``run_r1_session`` when your application already has an open environment
+Use ``run_r1_session`` to connect the API agent to an open environment
 and a session-specific OpenAI Chat Completions endpoint. The caller owns
-the environment and HTTP client. This opt-in Python entry point reuses
-the API agent and leaves the default planner and CLI backends unchanged.
+the environment and HTTP client.
 
-Pass a session opening with the system prompt, user message, initial
-observation text, environment name, OpenAI tool definitions and optional
-camera names. Supply the opening PNGs in camera order. The asynchronous
-callback receives a list of tool names and argument dictionaries in model
-order. Return one pair of a receipt dictionary and a list of PNG bytes
-per call. A receipt must include the text and a boolean completion flag.
+The opening contains the prompts, initial observation, environment name,
+tool definitions and optional camera names. Pass the PNGs in camera order.
+The ``execute_batch`` callback receives ``(name, arguments)`` pairs in model
+order. Return one ``(receipt, images)`` pair per call in the same order.
+Each receipt includes ``text`` and a boolean ``done``. Only terminal receipts
+can include a finite numeric ``reward``.
 
 .. code-block:: python
 
@@ -114,17 +113,25 @@ per call. A receipt must include the text and a boolean completion flag.
            timeout_s=120,
        )
 
-The callback receives one validated batch per turn. Only independent
-``segment`` and ``back_project`` calls may share a batch. A truncated reply
-or invalid batch stops the episode before any tool runs. The environment
-reports success in its terminal receipt.
+Only independent ``segment`` and ``back_project`` calls can share a batch.
+If the reply is truncated or filtered, or any call is invalid, the episode
+ends without executing that batch.
+
+When the environment ends the episode, return ``done=True``. Set ``success``
+to indicate whether the task succeeded and ``truncated`` to indicate whether
+the environment reached its step limit. Both fields must be booleans.
+Read the receipt from ``result.finish_result`` and the stopping condition
+from ``result.stop_reason``. If the opening sets ``finalize_on_exit`` and the
+agent reaches a turn or step limit without success or a verdict, the session
+owner calls ``EpisodeClient.finalize_episode`` once before closing the session.
+Skip verification after a protocol error.
 
 The default R1 policy uses a 65,536-token window. Above 48,000 estimated
 tokens it keeps the opening, the four most recent image observations and
 the four most recent reasoning blocks. If the request is still too long,
 it keeps at least ten recent logical messages, extending the window to
-keep each tool call together with its results. The output token limit
-in the example applies to one model reply.
+keep each tool call together with its results. In this example, ``max_tokens=8192`` limits
+each model reply to 8,192 tokens.
 
 ACP CLI Adapters
 ----------------

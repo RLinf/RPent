@@ -44,7 +44,7 @@ from rpent.r1.messages import (
     template_message,
     tool_return_message,
 )
-from rpent.r1.validation import validate_tool_calls_batch
+from rpent.r1.validation import classify_empty_tool_calls, validate_tool_calls_batch
 
 
 @dataclass
@@ -422,15 +422,21 @@ class EpisodeConversation:
         return err_kind, err_msg, None, False
 
     def validate_batch(
-        self, calls: Sequence[dict[str, Any]]
+        self, calls: Sequence[dict[str, Any]], *, raw_text: str = ""
     ) -> tuple[str | None, list[dict[str, Any]]]:
         """Validate an online turn without adding offline repair messages."""
-        kind, _, args = self._validate(calls)
+        kind, _, args = self._validate(calls, raw_text)
         return kind, args or []
 
     def _validate(
-        self, calls: Sequence[dict[str, Any]]
+        self,
+        calls: Sequence[dict[str, Any]],
+        raw_text: str,
+        parse_diag: str | None = None,
     ) -> tuple[str | None, str | None, list[dict[str, Any]] | None]:
+        if not calls or parse_diag:
+            kind, feedback = classify_empty_tool_calls(raw_text, parse_diag)
+            return kind, feedback, None
         enforce_masks = (
             self._seen_views_active or bool(self.known_mask_ids) or len(calls) > 1
         )
@@ -445,10 +451,14 @@ class EpisodeConversation:
         )
 
     def validate_or_retry_batch(
-        self, calls: Sequence[dict[str, Any]]
+        self,
+        calls: Sequence[dict[str, Any]],
+        *,
+        raw_text: str = "",
+        parse_diag: str | None = None,
     ) -> tuple[str | None, str | None, list[dict[str, Any]] | None, bool]:
         """Validate the batch and record any permitted retry in the collection transcript."""
-        err_kind, err_msg, args_list = self._validate(calls)
+        err_kind, err_msg, args_list = self._validate(calls, raw_text, parse_diag)
         if err_kind is None:
             return None, None, args_list, False
         return self.record_protocol_error_or_retry(err_kind, err_msg or "")

@@ -96,26 +96,10 @@ def find_safe_cutoff(messages: Sequence[LogicalMessage], keep_messages: int) -> 
     if keep_messages <= 0 or len(messages) <= keep_messages:
         return 0
     cutoff = len(messages) - keep_messages
-    call_index: dict[str, int] = {}
-    for idx, msg in enumerate(messages):
-        if msg.kind == "assistant":
-            for cid in msg.tool_call_ids:
-                if cid:
-                    call_index[cid] = idx
-    changed = True
-    while changed and cutoff > 0:
-        changed = False
-        # Never leave a Validation feedback retry message orphaned at the boundary.
-        while cutoff > 0 and messages[cutoff].kind == "retry":
-            cutoff -= 1
-            changed = True
-        for msg in messages[cutoff:]:
-            if msg.kind == "tool":
-                for cid in msg.tool_call_ids:
-                    owner = call_index.get(cid)
-                    if owner is not None and owner < cutoff:
-                        cutoff = owner
-                        changed = True
+    # Receipts and retry feedback follow their owning response. IDs can repeat
+    # on the next turn, so looking them up globally can orphan an older batch.
+    while cutoff > 0 and messages[cutoff].kind in ("tool", "retry"):
+        cutoff -= 1
     return cutoff
 
 

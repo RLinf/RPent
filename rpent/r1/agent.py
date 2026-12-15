@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -41,6 +40,8 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     SystemPromptPart,
+    TextPart,
+    ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
 )
@@ -55,9 +56,9 @@ from rpent.planner.api_loop import ApiAgentLoop
 from rpent.planner.base import PlannerResult
 from rpent.planner.utils.r1_compaction import response_tool_calls
 from rpent.r1.client import terminal_reason
-from rpent.r1.compaction import R1_CONTEXT, next_prompt_tokens
+from rpent.r1.compaction import R1_CONTEXT, context_overflow, next_prompt_tokens
 from rpent.r1.conversation import EpisodeConversation
-from rpent.r1.validation import classify_empty_tool_calls
+from rpent.r1.validation import rejected_response
 
 ExecuteBatch = Callable[
     [list[tuple[str, dict[str, Any]]]],
@@ -209,33 +210,31 @@ class _R1Episode(AbstractCapability):
             self._dispatch = asyncio.create_task(self._dispatch_batch())
         return (await self._dispatch)[ctx.tool_call_id]
 
-    def _messages(self, messages: list[ModelMessage]) -> list[ModelMessage]:
-        """Pair retained turns with the suffix of SDK responses in order."""
-        # A server may reuse a call ID in a later turn. Resolve IDs only
-        # within the response that owns each group of receipts.
-        responses = [
-            msg for msg in messages if isinstance(msg, ModelResponse) and msg.tool_calls
-        ]
-        retained = sum(msg.kind == "assistant" for msg in self.history.messages)
-        turns = iter(responses[len(responses) - retained :])
-        names: dict[str, str] = {}
+    def _messages(self) -> list[ModelMessage]:
+        """Build each request from the retained history, including its trimmed text."""
         result: list[ModelMessage] = []
+        names: dict[str, str] = {}
         for item in self.history.wire_messages(inline_base64=True):
             if item["role"] == "assistant":
-                response = next(turns)
-                names = {
-                    call.tool_call_id: call.tool_name for call in response.tool_calls
-                }
-                if list(names) != [call["id"] for call in item["tool_calls"]]:
-                    raise ValueError("R1 tool calls do not match the active SDK turn")
-                if not item.get("reasoning_content"):
-                    response = replace(
-                        response,
-                        parts=[
-                            p for p in response.parts if not isinstance(p, ThinkingPart)
-                        ],
+                parts = []
+                if thought := item.get("reasoning_content"):
+                    parts.append(
+                        ThinkingPart(
+                            thought, id="reasoning_content", provider_name="openai"
+                        )
                     )
-                result.append(response)
+                if text := item["content"]:
+                    parts.append(TextPart(text))
+                names = {}
+                for call in item["tool_calls"]:
+                    fn = call["function"]
+                    names[call["id"]] = fn["name"]
+                    parts.append(
+                        ToolCallPart(
+                            fn["name"], fn["arguments"], tool_call_id=call["id"]
+                        )
+                    )
+                result.append(ModelResponse(parts=parts))
                 continue
             if not result or not isinstance(result[-1], ModelRequest):
                 result.append(ModelRequest(parts=[]))
@@ -261,7 +260,7 @@ class _R1Episode(AbstractCapability):
         self, ctx: RunContext, request_context: ModelRequestContext
     ) -> ModelRequestContext:
         """Send the original tool declarations, including their exact JSON schemas."""
-        request_context.messages = self._messages(request_context.messages)
+        request_context.messages = self._messages()
         settings = dict(request_context.model_settings or {})
         settings["extra_body"] = {
             **(settings.get("extra_body") or {}),
@@ -279,17 +278,15 @@ class _R1Episode(AbstractCapability):
         """Reject an incomplete or invalid response before any tool runs."""
         self._retry = False
         self.response_lengths.append(response.usage.output_tokens)
-        if response.finish_reason == "length":
-            return self._stop("response_truncated")
+        if reason := rejected_response(response.finish_reason):
+            return self._stop(reason)
         wire = response_tool_calls(response)
         calls = [c["function"] for c in wire]
-        if not calls:
-            self.invalid_tools.append("__empty__")
-            reason, _ = classify_empty_tool_calls(response.text or "")
-            return self._stop(reason)
-        error, args = self.history.validate_batch(calls)
+        error, args = self.history.validate_batch(calls, raw_text=response.text or "")
         if error:
-            self.invalid_tools.extend(c["name"] or "__empty__" for c in calls)
+            self.invalid_tools.extend(
+                [c["name"] or "__empty__" for c in calls] or ["__empty__"]
+            )
             return self._stop(error)
         self._dispatch = None
         self._batch = {
@@ -342,9 +339,7 @@ class _R1Episode(AbstractCapability):
             isinstance(node, ModelRequestNode)
             and isinstance(error, ModelHTTPError)
             and error.status_code == 400
-            and isinstance(error.body, dict)
-            and error.body.get("code")
-            in ("context_length_exceeded", "minimum_output_tokens")
+            and context_overflow(error.body)
         ):
             raise error
         if self._retry or not self.history.maybe_compact(
