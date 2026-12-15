@@ -193,8 +193,6 @@ VLM export rules:
   earlier replies and the target, keeping visible text and tool calls. In
   PyRUA Mode, the full ``python(code)`` call remains a single target even if
   the code calls ``robo.*`` multiple times.
-- **API trajectories**: The recorded request provides the conversation history
-  and tool definitions. Tool arguments must be valid JSON objects.
 - **Codex turn selection**: Only turns recorded in PyRUA Mode that call RPent
   tools and have a complete conversation history qualify for export. The
   exporter excludes internal turns, such as checking available tools or
