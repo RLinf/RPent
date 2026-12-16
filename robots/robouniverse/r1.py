@@ -100,6 +100,7 @@ class RoboUniversePrimitives(RecordedPerception):
     """Bridge one official RoboUniverse episode to RPent RGB-D RL tools."""
 
     cameras = ("external", "wrist")
+    native_size_alias = None
     finalize_on_exit = True
     merge_action_result_fields = True
     defer_unrecorded_capture = True

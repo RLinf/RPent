@@ -53,6 +53,7 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
 
     cameras = CAMERAS
     default_image_size = 640
+    native_size_alias = None
     defer_unrecorded_capture = True
     private_state_fields = ("finger_gap_m",)
 

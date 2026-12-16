@@ -146,6 +146,8 @@ class RecordedPerception:
     """Base class for all simulator adapters with lazy in-memory RGB-D queries."""
 
     default_image_size: int | None = 512
+    # Some cameras interpret 1024 as a pixel limit, others as native resolution.
+    native_size_alias: int | None = geometry.NATIVE_SIZE
     merge_action_result_fields = False
     private_state_fields: tuple[str, ...] = ()
     finalize_on_exit = False
@@ -408,9 +410,8 @@ class RecordedPerception:
         }
 
     def _display_shape(self, native_shape: tuple[int, int]) -> tuple[int, int]:
-        # The standard camera protocol uses 1024 as the native-size sentinel.
         if (
-            self.display_size in (None, geometry.NATIVE_SIZE)
+            self.display_size in (None, self.native_size_alias)
             or max(native_shape) <= self.display_size
         ):
             return native_shape

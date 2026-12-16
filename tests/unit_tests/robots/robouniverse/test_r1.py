@@ -151,6 +151,8 @@ def test_direct_primitive_preserves_image_and_control_options():
     arm.record_observation()
     view = arm.view_env(camera="external")
     assert view.data["images"][0]["size"] == [12, 16]
+    large = RoboUniversePrimitives(**args, image_size=1024)
+    assert large._display_shape((1080, 1920)) == (576, 1024)
     with pytest.raises(ValueError, match="image"):
         RoboUniversePrimitives(**args, image_size=0)
     with pytest.raises(ValueError, match="joint_target_ticks"):
