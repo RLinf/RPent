@@ -73,7 +73,7 @@ def prepare(args: argparse.Namespace, robot: str) -> dict[str, Any] | None:
     if not getattr(args, "flash_plan", None):
         raise ValueError("Franka flash requires --flash-plan")
     card = validate_card(json.loads(Path(args.flash_plan).read_text()))
-    from rpent.inference import InferenceConfig
+    from components.infra.inference import InferenceConfig
 
     inf_cfg = getattr(args, "inference_config", None) or InferenceConfig.from_args(args)
     if not (inf_cfg.ruainfer_url or (inf_cfg.grounder and inf_cfg.grounder.url)):
@@ -289,9 +289,9 @@ def replay(
 
 def replay_card(toolkit: Any, cell_tag: str, note: Callable[[str], None]) -> dict:
     """Run the robot-owned Flash hook and close its grounder connection."""
+    from components.infra.inference import InferenceConfig, build_inference_context
     from components.models.molmo.client import MolmoClient
     from robots.franka.runtime_config import get_robot_config_path, load_mapping
-    from rpent.inference import InferenceConfig, build_inference_context
 
     options = toolkit.flash_options
     if not options or options["card"]["task"] != cell_tag:

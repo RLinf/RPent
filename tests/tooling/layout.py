@@ -18,11 +18,13 @@ Rules enforced against the current tree:
 
 - Every component directory under ``robots/`` and ``components/{sim,models,tools,infra}/``
   declares a valid ``component.toml``, and package groups carry ``__init__.py``.
-- Layer import direction is ``rpent`` ← ``components/sim`` ← ``components/models``
-  ← ``robots``. Core ``rpent/`` never imports concrete robots, simulators, models,
-  or tools (except ``rpent/cli/flywheel.py``). Tools depend only on ``rpent`` and
-  model clients. Sibling imports across robots require an explicit ``imports``
-  declaration in ``component.toml``; sibling model/sim/tool imports are forbidden.
+- Layer import direction is ``rpent`` ← ``components/infra`` ← ``components/sim`` ←
+  ``components/models`` ← ``robots``. Core ``rpent/`` never imports concrete robots,
+  simulators, models, tools (except ``rpent/cli/flywheel.py``), or infra components
+  (except explicit inference entry points). Infra components depend only on ``rpent``.
+  Tools depend only on ``rpent``, infra components, and model clients. Sibling imports
+  across robots require an explicit ``imports`` declaration in ``component.toml``;
+  sibling model/sim/tool/infra imports are forbidden.
 - ``robots/<name>/__init__.py`` stays lazy so robot discovery works without
   optional robot dependencies; ``components/models/<name>/__init__.py`` avoids
   eager runtime imports.
@@ -44,12 +46,27 @@ SOURCE_ROOTS = ("rpent", "robots", "components")
 GROUP_PACKAGES = (
     "robots",
     "components",
+    "components/infra",
     "components/models",
     "components/sim",
     "components/tools",
 )
-COMPONENT_MODULE_KINDS = {"sim": "sim", "models": "model", "tools": "tool"}
+COMPONENT_MODULE_KINDS = {
+    "infra": "infra",
+    "models": "model",
+    "sim": "sim",
+    "tools": "tool",
+}
 CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
+CORE_INFRA_ENTRY_POINTS = frozenset(
+    {
+        "rpent/cli/check_inference.py",
+        "rpent/cli/inference.py",
+        "rpent/stateless/async_observer.py",
+        "rpent/stateless/backends.py",
+        "rpent/stateless/loop.py",
+    }
+)
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
 
 ERROR = "error"
@@ -260,6 +277,11 @@ def check_imports(root: Path) -> list[Finding]:
                     findings.append(
                         Finding(path, line, "core must not import components.sim")
                     )
+                elif _under(module, "components.infra"):
+                    if relative not in CORE_INFRA_ENTRY_POINTS:
+                        findings.append(
+                            Finding(path, line, "core must not import components.infra")
+                        )
                 elif _under(module, "components.tools"):
                     if relative not in CORE_TOOL_ENTRY_POINTS:
                         findings.append(
@@ -298,8 +320,17 @@ def check_imports(root: Path) -> list[Finding]:
                             f"model {name!r} must not import {target_kind} {target_name!r}",
                         )
                     )
+            elif kind == "sim":
+                if target_kind != "infra":
+                    findings.append(
+                        Finding(
+                            path,
+                            line,
+                            f"sim {name!r} must not import {target_kind} {target_name!r}",
+                        )
+                    )
             elif kind == "tool":
-                if target_kind != "model":
+                if target_kind not in {"model", "infra"}:
                     findings.append(
                         Finding(
                             path,

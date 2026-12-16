@@ -165,10 +165,10 @@ def main() -> None:
     parser.add_argument("--molmo-endpoint", default=None)
     parser.add_argument("--destination", required=True, type=Path)
     args = parser.parse_args()
+    from components.infra.inference import InferenceConfig, build_inference_context
     from components.models.molmo.client import MolmoClient
     from robots.franka.flash.replay import ask_human
     from robots.franka.runtime_config import set_robot_config_path
-    from rpent.inference import InferenceConfig, build_inference_context
 
     if args.destination.exists():
         parser.error("destination already exists; select a new card path")

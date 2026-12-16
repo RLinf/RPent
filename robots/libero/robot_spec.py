@@ -24,6 +24,11 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from components.infra.inference import (
+    InferenceConfig,
+    InferenceContext,
+    build_inference_context,
+)
 from components.sim.libero.suites import LIBERO_SUITE_NAMES, resolve_libero_type
 from robots.libero.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import (
@@ -36,11 +41,6 @@ from rpent.components.models.backends import (
 )
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
-from rpent.inference import (
-    InferenceConfig,
-    InferenceContext,
-    build_inference_context,
-)
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig

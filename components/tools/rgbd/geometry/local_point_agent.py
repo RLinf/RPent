@@ -23,7 +23,7 @@ from pydantic_ai import Agent, BinaryContent
 from pydantic_ai.messages import ModelResponse, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 
-from rpent.inference.contracts import Grounder, GroundResult
+from components.infra.inference.contracts import Grounder, GroundResult
 
 
 class VisualGrounder(Protocol):

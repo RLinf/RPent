@@ -21,10 +21,10 @@ from typing import Any
 import numpy as np
 import pytest
 
+from components.infra.inference.clients import SegmenterClient
+from components.infra.inference.contracts import SegmentResult
+from components.infra.inference.transport import RoleRpcTransport
 from components.models.sam3.client import Sam3Client, Sam3Result
-from rpent.inference.clients import SegmenterClient
-from rpent.inference.contracts import SegmentResult
-from rpent.inference.transport import RoleRpcTransport
 
 
 class _FakeRoleTransport(RoleRpcTransport):
@@ -164,8 +164,8 @@ def _make_stub_sam3_service() -> tuple[Any, _StubSam3Processor, _StubSam3Model]:
 def test_sam3_service_role_rpc_roundtrips_and_caches_image(
     prefer_msgpack: bool,
 ) -> None:
+    from components.infra.inference.transport import RoleRpcError
     from components.models.sam3.server import create_server
-    from rpent.inference.transport import RoleRpcError
 
     service, processor, model = _make_stub_sam3_service()
     rgb = np.full((12, 16, 3), 64, dtype=np.uint8)
@@ -228,8 +228,8 @@ def test_sam3_service_role_rpc_roundtrips_and_caches_image(
 def test_spawn_sam3_server_requires_checkpoint_and_fails_fast(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
+    from components.infra.inference.transport import RoleRpcError
     from components.models.sam3 import server as sam3_server
-    from rpent.inference.transport import RoleRpcError
 
     monkeypatch.delenv("SAM3_CHECKPOINT_PATH", raising=False)
     with pytest.raises(RuntimeError, match="SAM3_CHECKPOINT_PATH"):
@@ -283,9 +283,9 @@ def test_spawn_sam3_server_requires_checkpoint_and_fails_fast(
 def test_sam3_large_mask_disables_shm_for_no_allow_shm_and_remote_peer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from components.infra.inference import server as rpc_server
+    from components.infra.inference.transport import ShmReaderCache
     from components.models.sam3 import server as sam3_server
-    from rpent.inference import server as rpc_server
-    from rpent.inference.transport import ShmReaderCache
 
     rgb = np.zeros(
         (256, 320, 3), dtype=np.uint8

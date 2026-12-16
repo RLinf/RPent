@@ -26,8 +26,8 @@ from typing import Any, Literal
 import imageio.v2 as imageio
 import numpy as np
 
-from rpent.inference.config import RoleEndpointConfig
-from rpent.inference.contracts import (
+from components.infra.inference.config import RoleEndpointConfig
+from components.infra.inference.contracts import (
     GroundResult,
     PerceivedRegion,
     PerceiveFrame,
@@ -35,7 +35,7 @@ from rpent.inference.contracts import (
     SegmentResult,
     VerifyResult,
 )
-from rpent.inference.transport import DEFAULT_RPC_TIMEOUT_S, RoleRpcTransport
+from components.infra.inference.transport import DEFAULT_RPC_TIMEOUT_S, RoleRpcTransport
 
 
 def _normalize_image_input(

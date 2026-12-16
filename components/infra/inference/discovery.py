@@ -22,21 +22,21 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from rpent.inference.clients import (
+from components.infra.inference.clients import (
     AMActorClient,
     CustomRoleClient,
     GrounderClient,
     SegmenterClient,
 )
-from rpent.inference.config import InferenceConfig, RoleEndpointConfig
-from rpent.inference.contracts import (
+from components.infra.inference.config import InferenceConfig, RoleEndpointConfig
+from components.infra.inference.contracts import (
     ALL_MODEL_ROLES,
     OPENAI_HTTP_ROLES,
     ModelRole,
     parse_model_role,
     split_model_role,
 )
-from rpent.inference.transport import (
+from components.infra.inference.transport import (
     RoleRpcTransport,
     http_get_dual_codec,
     http_get_json,
@@ -46,7 +46,7 @@ from rpent.inference.transport import (
 from rpent.utils.logging import get_logger
 
 MANIFEST_PATH = "/v1/ruainfer/manifest"
-logger = get_logger("rpent.inference.discovery")
+logger = get_logger("components.infra.inference.discovery")
 
 
 class ManifestDiscoveryError(RuntimeError):

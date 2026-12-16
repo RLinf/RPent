@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline unit tests for standalone and RUAInfer-backed ``rpent.inference``."""
+"""Offline unit tests for standalone and RUAInfer-backed ``components.infra.inference``."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ import msgpack
 import numpy as np
 import pytest
 
-from rpent.inference import (
+from components.infra.inference import (
     JSON_MEDIA_TYPE,
     MSGPACK_V1_MEDIA_TYPE,
     AMActor,
@@ -57,7 +57,10 @@ from rpent.inference import (
     parse_model_role,
     split_model_role,
 )
-from rpent.inference.transport import _prepare_wire_value, _restore_wire_value
+from components.infra.inference.transport import (
+    _prepare_wire_value,
+    _restore_wire_value,
+)
 
 
 @contextlib.contextmanager
@@ -658,7 +661,7 @@ def test_role_rpc_server_closes_early_errors_for_415_fallback_and_transfer_encod
     import socket as py_socket
     import urllib.parse
 
-    from rpent.inference import server as rpc_server
+    from components.infra.inference import server as rpc_server
 
     server = RoleRpcServer("custom", enable_shm_responses=False)
     server.register(

@@ -32,6 +32,8 @@ import pytest
 from PIL import Image
 from scipy.spatial.transform import Rotation
 
+from components.infra.inference import InferenceConfig, build_inference_context
+from components.infra.inference.transport import RoleRpcTransport
 from components.models.molmo.client import MolmoClient
 from components.tools.lento.state_format import backproject_pixel_to_world
 from robots.robopaint import env_client
@@ -45,8 +47,6 @@ from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.code_policy.worker import _decode_ndarray_markers
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.evaluation import RunFinalizationContext
-from rpent.inference import InferenceConfig, build_inference_context
-from rpent.inference.transport import RoleRpcTransport
 from rpent.prompt.stateless_code import (
     FULL_FEEDBACK_LAYOUT,
     adapt_stateless_system_prompt,

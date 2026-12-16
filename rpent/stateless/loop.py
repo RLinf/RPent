@@ -69,7 +69,7 @@ from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
 
 if TYPE_CHECKING:
-    from rpent.inference.discovery import InferenceContext
+    from components.infra.inference.discovery import InferenceContext
 
 logger = get_logger("stateless")
 
@@ -515,8 +515,8 @@ class StatelessCodeLoop(Planner):
         )
         if not planner_url:
             return
-        from rpent.inference.discovery import _openai_origin_url
-        from rpent.inference.transport import http_post_json
+        from components.infra.inference.discovery import _openai_origin_url
+        from components.infra.inference.transport import http_post_json
 
         evict_url = f"{_openai_origin_url(str(planner_url))}/v1/ruainfer/evict"
         headers: dict[str, str] = {}

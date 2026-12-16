@@ -22,14 +22,15 @@ from collections.abc import Sequence
 from typing import Any
 
 from rpent.cli.inference import add_inference_cli_args
-from rpent.inference.config import InferenceConfig
-from rpent.inference.contracts import (
-    ALL_MODEL_ROLES,
-    ModelRole,
-    parse_model_role,
-    split_model_role,
+
+_DEFAULT_ROLE_CHOICES = (
+    "planner",
+    "observer",
+    "grounder",
+    "segmenter",
+    "am_actor",
+    "custom",
 )
-from rpent.inference.discovery import ManifestDiscoveryError, build_inference_context
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -61,7 +62,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--roles",
         nargs="+",
-        choices=[role.value for role in ALL_MODEL_ROLES],
+        choices=list(_DEFAULT_ROLE_CHOICES),
         default=None,
         help="Optional subset of roles to probe (default: all configured roles).",
     )
@@ -88,6 +89,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def run_check_inference(args: argparse.Namespace) -> tuple[bool, dict[str, Any]]:
     """Run manifest + endpoint health checks and return ``(ok, payload)``."""
+    from components.infra.inference.config import InferenceConfig
+    from components.infra.inference.contracts import (
+        ModelRole,
+        parse_model_role,
+        split_model_role,
+    )
+    from components.infra.inference.discovery import (
+        ManifestDiscoveryError,
+        build_inference_context,
+    )
+
     config = InferenceConfig.from_args(args)
     if not config.has_any_endpoint():
         return False, {

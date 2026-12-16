@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from components.infra.inference import InferenceContext
 from components.tools.lento.runtime import (
     connect_grounder,
     inference_config_from_args,
@@ -30,7 +31,6 @@ from robots.robopaint.env_client import DEFAULT_COLLECT_TIMEOUT_S, validate_grad
 from robots.robopaint.lento.prompts import build_robopaint_prompt_bundle
 from robots.robopaint.result import finalize_robopaint_result
 from rpent.dashboard.events import DashboardEventSink
-from rpent.inference import InferenceContext
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.utils.config import get_repo_root
 

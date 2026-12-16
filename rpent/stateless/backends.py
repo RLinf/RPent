@@ -66,8 +66,8 @@ from rpent.utils.logging import get_logger
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
-    from rpent.inference.config import RoleEndpointConfig
-    from rpent.inference.discovery import InferenceContext
+    from components.infra.inference.config import RoleEndpointConfig
+    from components.infra.inference.discovery import InferenceContext
     from rpent.session import EnvState
 
 logger = get_logger("stateless.backends")
@@ -1793,7 +1793,7 @@ def _build_model_from_planner_endpoint(endpoint: RoleEndpointConfig) -> Model:
         model_id = f"openai-chat:{model_id}"
     api_key = endpoint.api_key
     if api_key is None and endpoint.url and not os.environ.get("OPENAI_API_KEY"):
-        from rpent.inference.transport import is_same_host_url
+        from components.infra.inference.transport import is_same_host_url
 
         if is_same_host_url(endpoint.url):
             api_key = "EMPTY"

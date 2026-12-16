@@ -26,7 +26,7 @@ from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from rpent.inference.transport import (
+from components.infra.inference.transport import (
     ALLOW_SHM_HEADER,
     JSON_MEDIA_TYPE,
     MSGPACK_V1_MEDIA_TYPE,
@@ -44,7 +44,7 @@ from rpent.utils.logging import get_logger
 from rpent.utils.rwlock import RWLock
 
 MAX_BODY_BYTES = 128 * 1024 * 1024
-logger = get_logger("rpent.inference.server")
+logger = get_logger("components.infra.inference.server")
 
 
 def _is_loopback_client(client_address: Any) -> bool:

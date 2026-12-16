@@ -180,7 +180,7 @@ def test_no_am_runtime_starts_only_environment_and_sam3(tmp_path, monkeypatch, b
 
     monkeypatch.setattr(robot_spec, "try_spawn_server", spawn)
     monkeypatch.setattr(robot_spec, "try_wait_server", lambda *a, **kw: {})
-    from rpent.inference.clients import SegmenterClient
+    from components.infra.inference.clients import SegmenterClient
 
     monkeypatch.setattr(
         SegmenterClient, "wait_for_ready", lambda self, timeout_s=30.0: {"ok": True}
@@ -690,8 +690,8 @@ def test_libero_sam3_endpoint_and_local_autospawn_precedence(
 ) -> None:
     import argparse
 
+    from components.infra.inference.clients import SegmenterClient
     from components.models.sam3 import server as sam3_server
-    from rpent.inference.clients import SegmenterClient
 
     monkeypatch.setenv("SAM3_CHECKPOINT_PATH", "/tmp/sam3.pt")
     parser = argparse.ArgumentParser()

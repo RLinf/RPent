@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Thin wrapper delegating Molmo visual grounding to ``rpent.inference.GrounderClient``."""
+"""Thin wrapper delegating Molmo visual grounding to ``components.infra.inference.GrounderClient``."""
 
 from __future__ import annotations
 
@@ -21,16 +21,16 @@ from typing import Any, Literal
 
 import numpy as np
 
-from rpent.inference.clients import GrounderClient
-from rpent.inference.config import RoleEndpointConfig
-from rpent.inference.contracts import GroundResult
-from rpent.inference.transport import RoleRpcTransport
+from components.infra.inference.clients import GrounderClient
+from components.infra.inference.config import RoleEndpointConfig
+from components.infra.inference.contracts import GroundResult
+from components.infra.inference.transport import RoleRpcTransport
 
 MolmoResult = GroundResult
 
 
 class MolmoClient:
-    """Thin wrapper over :class:`rpent.inference.GrounderClient` using ``grounder.*``."""
+    """Thin wrapper over :class:`components.infra.inference.GrounderClient` using ``grounder.*``."""
 
     def __init__(
         self,

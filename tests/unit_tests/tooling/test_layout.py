@@ -257,3 +257,47 @@ def test_layout_main_returns_nonzero_on_violation(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "core must not import concrete robot 'alpha'" in captured.out
     assert "1 layout violation(s)" in captured.err
+
+
+def test_infra_import_boundaries(tmp_path):
+    _write(tmp_path, "components/__init__.py")
+    _write(tmp_path, "components/infra/__init__.py")
+    _write(
+        tmp_path,
+        "components/infra/inference/component.toml",
+        'schema = 2\nname = "infra-inference"\nprobe = "components.infra.inference"\n',
+    )
+    _write(
+        tmp_path,
+        "components/infra/inference/bad.py",
+        "from components.models.sam3 import client\n",
+    )
+    _write(tmp_path, "components/models/__init__.py")
+    _write(tmp_path, "components/models/sam3/__init__.py", "__all__ = []\n")
+    _write(
+        tmp_path,
+        "components/models/sam3/component.toml",
+        'schema = 2\nname = "model-sam3"\nprobe = "components.models.sam3"\n',
+    )
+    _write(tmp_path, "components/tools/__init__.py")
+    _write(
+        tmp_path,
+        "components/tools/demo/component.toml",
+        'schema = 2\nname = "tool-demo"\nprobe = "components.tools.demo"\n',
+    )
+    _write(
+        tmp_path,
+        "components/tools/demo/run.py",
+        "from components.infra.inference import RoleRpcTransport\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/bad_infra.py",
+        "from components.infra.inference import RoleRpcTransport\n",
+    )
+
+    findings = layout.check_imports(tmp_path)
+    messages = [f.message for f in findings]
+    assert any("infra 'inference' must not import model 'sam3'" in m for m in messages)
+    assert any("core must not import components.infra" in m for m in messages)
+    assert not any("tool 'demo'" in m for m in messages)

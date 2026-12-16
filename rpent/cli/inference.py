@@ -12,17 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unified CLI flags and resolution helpers for ``rpent.inference``."""
+"""Unified CLI flags and resolution helpers for ``components.infra.inference``."""
 
 from __future__ import annotations
 
 import argparse
 import os
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
-from rpent.inference.config import InferenceConfig
-from rpent.inference.discovery import InferenceContext, build_inference_context
-from rpent.inference.transport import is_same_host_url
+if TYPE_CHECKING:
+    from components.infra.inference.config import InferenceConfig
+    from components.infra.inference.discovery import InferenceContext
 
 
 def add_inference_cli_args(
@@ -179,6 +180,17 @@ def resolve_cli_inference(
     argv: Sequence[str] | None = None,
 ) -> tuple[InferenceConfig, InferenceContext]:
     """Build ``InferenceConfig`` + ``InferenceContext`` and bind planner/observer fields onto ``args``."""
+    try:
+        from components.infra.inference.config import InferenceConfig
+        from components.infra.inference.discovery import build_inference_context
+        from components.infra.inference.transport import is_same_host_url
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").split(".")[0] == "components":
+            raise RuntimeError(
+                "inference endpoints require the `components/infra/inference` package "
+                "from an RPent source checkout or sdist"
+            ) from exc
+        raise
     config = InferenceConfig.from_args(args)
     context = build_inference_context(config)
     args.inference_config = config

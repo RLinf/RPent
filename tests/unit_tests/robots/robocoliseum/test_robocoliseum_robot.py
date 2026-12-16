@@ -638,14 +638,14 @@ def test_semantic_map_lifecycle_refresh_and_error_degradation(tmp_path: Path) ->
 
 def test_init_runtime_connects_semantic_map_segmenter(tmp_path: Path) -> None:
     """_init_runtime connects the perceive segmenter and validates role/capabilities."""
-    from components.models.fast_perception.client import FastPerceptionClient
-    from rpent.inference import (
+    from components.infra.inference import (
         InferenceConfig,
         InferenceContext,
         ModelRole,
         RoleEndpointConfig,
         SegmenterClient,
     )
+    from components.models.fast_perception.client import FastPerceptionClient
 
     class _FakeSeg(SegmenterClient):
         def __init__(self, desc: dict[str, Any]) -> None:

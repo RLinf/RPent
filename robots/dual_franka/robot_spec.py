@@ -25,6 +25,11 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from components.infra.inference import (
+    InferenceConfig,
+    InferenceContext,
+    build_inference_context,
+)
 from robots.dual_franka.prompt_bundle import (
     code_system_prompt,
     system_prompt,
@@ -44,11 +49,6 @@ from rpent.components.models.backends import (
 )
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import DashboardSpec
-from rpent.inference import (
-    InferenceConfig,
-    InferenceContext,
-    build_inference_context,
-)
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig

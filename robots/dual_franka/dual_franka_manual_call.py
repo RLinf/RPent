@@ -38,6 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from components.infra.inference import InferenceConfig, build_inference_context
 from components.models.openpi.client import Pi05VLAClient
 from components.models.sam3.client import Sam3Client
 from robots.dual_franka import perception as dual_franka_perception
@@ -56,7 +57,6 @@ from robots.franka.runtime_config import (
 )
 from robots.franka.tools import view_camera_meta
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.inference import InferenceConfig, build_inference_context
 from rpent.memory.manager import MemoryManager
 from rpent.session import EnvState
 from rpent.utils.config import get_repo_root

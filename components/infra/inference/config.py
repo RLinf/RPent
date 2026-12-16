@@ -21,7 +21,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from rpent.inference.contracts import OPENAI_HTTP_ROLES, ModelRole, parse_model_role
+from components.infra.inference.contracts import (
+    OPENAI_HTTP_ROLES,
+    ModelRole,
+    parse_model_role,
+)
 
 
 def _clean_optional_str(value: Any) -> str | None:

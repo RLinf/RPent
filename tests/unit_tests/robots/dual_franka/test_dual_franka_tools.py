@@ -1019,9 +1019,9 @@ def test_dual_franka_sam3_autospawn_and_manual_call_wiring(
     expect_spawn,
     expected_cuda,
 ):
+    from components.infra.inference.clients import SegmenterClient
     from components.models.sam3 import server as sam3_server
     from robots.dual_franka import robot_spec
-    from rpent.inference.clients import SegmenterClient
 
     monkeypatch.setenv("SAM3_CHECKPOINT_PATH", "/tmp/sam3.pt")
     parser = manual._build_parser()

@@ -45,8 +45,8 @@ from typing import Any
 
 import numpy as np
 
-from rpent.inference.clients import SegmenterClient
-from rpent.inference.server import RoleRpcServer
+from components.infra.inference.clients import SegmenterClient
+from components.infra.inference.server import RoleRpcServer
 from rpent.install import require
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
 from rpent.utils.logging import get_logger

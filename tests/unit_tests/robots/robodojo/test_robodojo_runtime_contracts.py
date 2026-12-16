@@ -727,7 +727,7 @@ def runtime_services(monkeypatch):
         )
         return daemon, rpc
 
-    from rpent.inference.clients import SegmenterClient
+    from components.infra.inference.clients import SegmenterClient
 
     monkeypatch.setattr(
         SegmenterClient,
@@ -1112,9 +1112,9 @@ def test_robodojo_backends_start_the_same_shared_services(
 def test_robodojo_sam3_autospawn_and_external_endpoint(
     monkeypatch, tmp_path, extra_flags, expect_spawn, expected_cuda
 ):
+    from components.infra.inference.clients import SegmenterClient
     from components.models.sam3 import server as sam3_server
     from rpent.dashboard.events import NullDashboardEventSink
-    from rpent.inference.clients import SegmenterClient
 
     monkeypatch.setenv("SAM3_CHECKPOINT_PATH", "/tmp/sam3.pt")
     args = _args(*extra_flags)

@@ -51,13 +51,13 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 代码目录
 ------------
 
-共享执行逻辑、接口和模型基类位于 ``rpent/``，各机器人的具体实现位于 ``robots/`` 下的独立包。可安装的共享仿真器、模型服务、工具和基础设施组件放在 ``components/``：每个组件各自独立成目录并包含 ``component.toml``，其中 ``components/infra/`` 下的基础设施组件仅提供清单、不含源码。
+共享执行逻辑、接口和模型基类位于 ``rpent/``，各机器人的具体实现位于 ``robots/`` 下的独立包。可安装的共享仿真器、模型服务、工具和基础设施组件放在 ``components/``：每个组件各自独立成目录并包含 ``component.toml``，其中 ``components/infra/`` 存放基础设施清单以及 ``components/infra/inference/`` 共享 Role-RPC 推理通信模块。
 
-``tests/tooling/layout.py`` 按 ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/`` 的依赖方向检查导入边界：
+``tests/tooling/layout.py`` 按 ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``components/infra/`` → ``rpent/`` 的依赖方向检查导入边界：
 
-- 核心 ``rpent/`` 按名称动态发现组件，不静态导入具体机器人、仿真器、模型或工具；唯一例外是 ``rpent/cli/flywheel.py`` 导入 ``components/tools``。
-- ``components/sim/`` 仅依赖 ``rpent/``；``components/models/`` 仅依赖 ``rpent/`` 与 ``components/sim/``；``components/tools/`` 仅依赖 ``rpent/`` 与 ``components/models/`` 中的模型 client。
-- 仿真器、模型和工具各自禁止同层互导；机器人包之间的跨包导入必须在 ``component.toml`` 的 ``imports`` 中显式声明。
+- 核心 ``rpent/`` 按名称动态发现组件，不静态导入具体机器人、仿真器、模型、工具（唯一例外是 ``rpent/cli/flywheel.py``）或基础设施组件（除显式延迟加载的推理入口）。
+- ``components/infra/`` 仅依赖 ``rpent/``；``components/sim/`` 仅依赖 ``rpent/`` 与 ``components/infra/``；``components/models/`` 仅依赖 ``rpent/``、``components/infra/`` 与 ``components/sim/``；``components/tools/`` 仅依赖 ``rpent/``、``components/infra/`` 与 ``components/models/`` 中的模型 client。
+- 仿真器、模型、工具与基础设施组件各自禁止同层互导；机器人包之间的跨包导入必须在 ``component.toml`` 的 ``imports`` 中显式声明。
 
 打包上，PyPI wheel（``RPENT_WHEEL_SCOPE=core``）仅包含 ``rpent/``\ （核心运行时与可选扩展 ``rpent[planner]``），而源码仓库通过各目录的 ``component.toml`` 清单配合 ``rpent-install`` 为 ``robots/`` 与 ``components/`` 创建隔离环境。
 
@@ -93,7 +93,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
      sim/            # 仿真器服务，每个子目录一个可安装组件
      models/         # 模型服务，每个子目录一个可安装组件
      tools/          # 只依赖 rpent 与模型 client 的工具
-     infra/          # 基础设施组件：只有清单，没有代码
+     infra/          # 基础设施清单与共享推理 RPC
    rpent-install.sh  # 在干净源码目录中引导安装器
    tests/
      tooling/        # 仓库结构与导入边界检查

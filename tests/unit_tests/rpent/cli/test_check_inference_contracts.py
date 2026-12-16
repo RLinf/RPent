@@ -27,12 +27,12 @@ from typing import Any
 
 import pytest
 
+from components.infra.inference import JSON_MEDIA_TYPE
 from rpent.cli import main as cli_main
 from rpent.cli.check_inference import _build_parser as _build_check_parser
 from rpent.cli.check_inference import main as check_inference_main
 from rpent.cli.inference import resolve_cli_inference
 from rpent.cli.stateless import apply_stateless_cli_defaults, validate_stateless_args
-from rpent.inference import JSON_MEDIA_TYPE
 
 
 @contextlib.contextmanager
@@ -180,7 +180,7 @@ def test_cli_resolves_direct_endpoints_into_stateless_args() -> None:
 def test_loopback_planner_url_sets_empty_api_key_without_weakening_remote_urls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from rpent.inference import ModelRole, RoleEndpointConfig
+    from components.infra.inference import ModelRole, RoleEndpointConfig
     from rpent.stateless import backends as stateless_backends
 
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)

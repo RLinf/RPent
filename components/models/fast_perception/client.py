@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Thin wrapper delegating FastSAM + SigLIP2 perception to ``rpent.inference.SegmenterClient``."""
+"""Thin wrapper delegating FastSAM + SigLIP2 perception to ``components.infra.inference.SegmenterClient``."""
 
 from __future__ import annotations
 
@@ -21,14 +21,14 @@ from typing import Any
 
 import numpy as np
 
-from rpent.inference.clients import SegmenterClient
-from rpent.inference.config import RoleEndpointConfig
-from rpent.inference.contracts import PerceiveFrame
-from rpent.inference.transport import RoleRpcTransport
+from components.infra.inference.clients import SegmenterClient
+from components.infra.inference.config import RoleEndpointConfig
+from components.infra.inference.contracts import PerceiveFrame
+from components.infra.inference.transport import RoleRpcTransport
 
 
 class FastPerceptionClient:
-    """Thin wrapper over :class:`rpent.inference.SegmenterClient` using ``segmenter.*``."""
+    """Thin wrapper over :class:`components.infra.inference.SegmenterClient` using ``segmenter.*``."""
 
     def __init__(
         self,

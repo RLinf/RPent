@@ -23,6 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from components.infra.inference import InferenceContext
 from components.tools.lento.runtime import (
     connect_grounder,
     connect_role_client,
@@ -36,7 +37,6 @@ from robots.robocoliseum.lento.prompts import (
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
-from rpent.inference import InferenceContext
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
