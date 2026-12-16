@@ -434,7 +434,11 @@ def _run_dashboard_task(
                                     },
                                     run_config,
                                 ),
-                                tools=planner_tools.trajectory_tools(),
+                                tools=(
+                                    planner_tools.trajectory_tools()
+                                    if hasattr(planner_tools, "trajectory_tools")
+                                    else planner_tools.list_tools()
+                                ),
                             )
                         result = planner.solve(
                             system_prompt=system_prompt,
@@ -446,8 +450,8 @@ def _run_dashboard_task(
                     finish_result = result.finish_result
                     messages += result.messages
                     stats = result.stats
-                    stop_info = result.stop_info
-                    stop_reason = result.stop_reason
+                    stop_info = getattr(result, "stop_info", None)
+                    stop_reason = getattr(result, "stop_reason", None)
                     agent_error = result.error
                     if human_interactive_run and toolkit.direct_verdict_requested:
                         finish_result = toolkit.finalize_direct_verdict()
