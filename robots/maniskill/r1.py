@@ -489,7 +489,7 @@ class ManiSkillArm(CartesianServoMixin):
         return self._run_world_pose_servo(
             target,
             goal,
-            position_only_tol_m=max(self._config.position_tolerance_m, 0.010),
+            position_only_tol_m=max(self._config.position_tolerance_m, 0.006),
         )
 
     def set_gripper(self, opening: float) -> ToolResult:
@@ -620,16 +620,10 @@ class ManiSkillPrimitives(RecordedPerception):
                 support_surface=self.surface_kind,
             )
         else:
-            arm_obj = self.arms["arm"]
-            mount = transform(arm_obj.mount.pose)
-            base_rotation = mount[:3, :3]
-            if str(arm_obj.agent.uid).lower().startswith("so100"):
-                base_rotation = (
-                    base_rotation @ Rotation.from_euler("z", -np.pi / 2).as_matrix()
-                )
+            mount = transform(self.arms["arm"].mount.pose)
             calibration = {
                 "base_xyz": mount[:3, 3],
-                "base_rotation": base_rotation,
+                "base_rotation": mount[:3, :3],
                 f"{self.surface_kind}_top_xyz": self.surface,
             }
         calibration["tcp"] = (

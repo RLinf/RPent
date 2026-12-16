@@ -60,11 +60,16 @@ class _PaintingSimulator:
         pass
 
 
-@pytest.mark.parametrize("limit", [3, 17])
+@pytest.mark.parametrize("limit", [3, 16, 17])
 def test_robopaint_uses_runtime_batch_limit_and_observe(limit, monkeypatch):
     simulator = _PaintingSimulator()
     monkeypatch.setattr(r1, "LocalRoboPaintEnv", lambda *args, **kwargs: simulator)
     with r1.open_episode({}, image_size=480, max_actions_per_call=limit) as toolkit:
+        prompt, _ = toolkit.render_prompts()
+        assert (
+            f"Pack 8 to 16 waypoints into each batch when the {limit}-waypoint limit allows it."
+            in prompt
+        )
         opening = toolkit.initial_observation()
         assert len(opening.images) == 3
         assert opening.data["state"]["step"] == 0

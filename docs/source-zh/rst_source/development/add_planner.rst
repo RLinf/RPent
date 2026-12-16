@@ -75,9 +75,7 @@
    #                environment=..., tools=..., image_cameras=...)
    # await execute_batch([("view_env", {})]) -> [({"text": "...", "done": False}, [png])]
    async def run_episode(opening, images, execute_batch, base_url, client):
-       history = EpisodeConversation.from_session(
-           opening, images, max_output_retries=0
-       )
+       history = EpisodeConversation.from_session(opening, images)
        return await run_r1_session(
            history=history,
            execute_batch=execute_batch,
@@ -90,7 +88,9 @@
 
 在会话中调用 ``result = await run_episode(opening, images, execute_batch, base_url, client)``。
 
-只有彼此独立的 ``segment`` 和 ``back_project`` 可以在同一轮批量调用。模型输出被截断、被过滤或任一工具调用无效时，回合立即结束，整批工具都不会执行。
+默认每次回复只能调用一个工具。若要批量调用彼此独立的 ``segment`` 和 ``back_project``，在打开会话时将 ``max_parallel_read_calls`` 设为大于 1 的值。模型输出被截断或过滤时，回合结束，工具不会执行。任一调用无效时，整批跳过，模型有一次纠正机会。调用有效后，重试次数重置。
+
+模型只回复文字时，回合以 ``planner_completed`` 结束。任务是否成功由环境判定。
 
 环境结束回合时，回调返回 ``done=True``，并用布尔值 ``success`` 和 ``truncated`` 分别表示任务是否成功、是否达到环境步数上限。用 ``result.finish_result`` 读取环境结果，用 ``result.stop_reason`` 查看停止原因。
 

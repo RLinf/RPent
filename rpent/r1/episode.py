@@ -23,7 +23,6 @@ from typing import Any
 from rpent.r1.client import EpisodeClient, terminal_reason
 from rpent.r1.conversation import EpisodeConversation
 from rpent.r1.messages import function_call
-from rpent.r1.validation import rejected_response
 
 
 def _tool_calls(raw: Sequence[Any], turn: int) -> list[dict[str, Any]]:
@@ -98,37 +97,27 @@ class Episode:
             raise RuntimeError("Episode has ended")
         conv = self.conversation
         self.turns += 1
-        self.reason = rejected_response(finish_reason)
-        if self.reason and self.reason != "response_truncated":
-            return None
-        wire = _tool_calls(message.get("tool_calls") or (), self.turns)
-        conv.append_assistant(
+        turn = conv.prepare_turn(
             content=message.get("content"),
             reasoning_content=message.get("reasoning_content"),
-            tool_calls=wire,
-        )
-        if self.reason:
-            return None
-        calls = [call["function"] for call in wire]
-        kind, _, args, retry = conv.validate_or_retry_batch(
-            calls,
-            raw_text=raw_text or message.get("content") or "",
+            tool_calls=_tool_calls(message.get("tool_calls") or (), self.turns),
+            finish_reason=finish_reason,
+            raw_text=raw_text,
             parse_diag=parse_diag,
         )
-        if kind:
-            self.errors.append(kind)
-            if not retry:
-                self.reason = kind
-            return kind
-        if not args:
-            raise ValueError("Expected validated tool calls")
-        batch = [(call["name"], value) for call, value in zip(calls, args, strict=True)]
-        results = await self.client.execute_batch(self.endpoint, self.session_id, batch)
-        for call, (receipt, images) in zip(wire, results, strict=True):
+        self.reason = turn.stop_reason
+        if turn.error:
+            self.errors.append(turn.error)
+        if not turn.batch:
+            return turn.error
+        results = await self.client.execute_batch(
+            self.endpoint, self.session_id, list(turn.batch.values())
+        )
+        for cid, (receipt, images) in zip(turn.batch, results, strict=True):
             self._observe(receipt)
             conv.append_tool_result(
-                tool_name=call["function"]["name"],
-                tool_call_id=call["id"],
+                tool_name=turn.batch[cid][0],
+                tool_call_id=cid,
                 text=receipt["text"],
                 images=images,
             )

@@ -76,7 +76,7 @@ def test_schema_follows_active_robot(profile, allowed, rejected):
         batch.args_schema.model_validate({"actions": [rejected]})
 
 
-@pytest.mark.parametrize("distance", [0.009, 0.011])
+@pytest.mark.parametrize("distance", [0.0059, 0.006, 0.009, 0.011])
 def test_five_axis_arm_reports_rotation_but_converges_on_position(distance):
     from types import SimpleNamespace
 
@@ -102,7 +102,7 @@ def test_five_axis_arm_reports_rotation_but_converges_on_position(distance):
     arm._pose_action = unreachable
     result = arm.move_to([distance, 0, 0], [0, 0, 1.5]).data
     assert result["env_steps"] == 0 and result["rotation_error_rad"] == 1.5
-    if distance < 0.01:
+    if distance < 0.006:
         assert result["status"] == "reached"
     else:
         assert result["status"] == "partial" and result["reason"] == "ik_failed"
@@ -381,3 +381,25 @@ def test_scene_reuse_depends_on_task_assets(monkeypatch):
         ("new", 4),
         ("close", "DrawSVG-v1"),
     ]
+
+
+def test_so100_calibration_follows_the_native_mount():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    matrix = np.array([[0, -1, 0, 1], [1, 0, 0, 2], [0, 0, 1, 0], [0, 0, 0, 1]])
+    pose = SimpleNamespace(to_transformation_matrix=lambda: matrix[None])
+    arm = SimpleNamespace(
+        agent=SimpleNamespace(uid="so100"), mount=SimpleNamespace(pose=pose)
+    )
+    robot = ManiSkillPrimitives.__new__(ManiSkillPrimitives)
+    robot.arms = {"arm": arm}
+    robot.dual_arm = False
+    robot.has_gripper = True
+    robot.surface = np.zeros(3)
+    robot.surface_kind = "table"
+    robot._refresh_coordinates()
+    np.testing.assert_allclose(
+        robot.coordinates.world_position(np.array([0.1, 0, 0])), [1, 2.1, 0]
+    )

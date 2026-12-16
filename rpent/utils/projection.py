@@ -55,6 +55,11 @@ def _calibration(
     else:
         raise KeyError("camera_meta must provide intrinsic_K or intrinsic_matrix")
 
+    return intrinsic, camera_to_world(camera_meta)
+
+
+def camera_to_world(camera_meta: dict[str, Any]) -> np.ndarray:
+    """Resolve the camera pose in OpenCV axes from OpenCV or USD metadata."""
     if "extrinsic_cam2world" in camera_meta:
         extrinsic = np.asarray(camera_meta["extrinsic_cam2world"], dtype=np.float64)
     elif "camera_to_world" in camera_meta:
@@ -66,7 +71,7 @@ def _calibration(
         raise KeyError(
             "camera_meta must provide extrinsic_cam2world or camera_to_world"
         )
-    return intrinsic, extrinsic
+    return extrinsic
 
 
 def valid_depth(depth: np.ndarray) -> np.ndarray:

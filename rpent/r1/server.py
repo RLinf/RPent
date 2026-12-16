@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import math
+import os
 import secrets
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Executor, ThreadPoolExecutor
@@ -29,6 +30,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 from rpent.r1.scene import SceneCache
+from rpent.r1.sim2real import stage3_seed
 from rpent.r1.validation import (
     DEFAULT_MAX_PARALLEL_READ_CALLS,
     READONLY_MEASUREMENT_TOOLS,
@@ -46,6 +48,9 @@ class OpenRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
     task: dict[str, Any]
+    # Pool routing stays upstream. Only the deterministic seed reaches the robot.
+    cohort_id: str | None = Field(default=None, exclude=True)
+    sim2real_group_seed: int | str | None = Field(default=None, exclude=True)
     max_episode_steps: PositiveInt = 10000
     image_size: int | None = Field(default=None, gt=0, le=4096)
     native_image_size: bool = False
@@ -109,6 +114,10 @@ class EpisodeService(RpcFacade):
         super().__init__(enable_sessions=True, session_timeout_s=timeout_s)
         self.robot = robot
         self._open_episode = open_episode
+        mode = os.environ.get("RPENT_SIM2REAL_CONFIG", "").strip().lower()
+        if mode not in ("", "stage3"):
+            raise ValueError("RPENT_SIM2REAL_CONFIG must be unset or stage3")
+        self._stage3 = mode == "stage3"
         self._options = options
         self._active: str | None = None
         self._toolkit: Any = None
@@ -162,6 +171,10 @@ class EpisodeService(RpcFacade):
                 "output_dir",
             }
         )
+        if self._stage3:
+            options["sim2real_seed"] = stage3_seed(
+                self.robot, req.task, req.sim2real_group_seed
+            )
         try:
             kit = self._stack.enter_context(
                 self._open_episode(

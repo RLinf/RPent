@@ -44,16 +44,22 @@
 
 R1 智能体使用 65,536 个 token 的上下文窗口。用 ``rpent --planner api`` 运行任务时，加上 ``--context-policy r1`` 即可使用相同的保留规则。API 规划器按 ``--max-tokens`` 为回复预留空间，默认预留 8,192 个 token。
 
-估算的输入超过 48,000 个 token 后，RPent 会保留开局的任务描述和图片、最近 4 条带图消息中的所有图片，以及最近 4 段推理，尽量保留更早的文字。
+估算的输入超过 48,000 个 token 后，RPent 会保留开局的任务描述和图片、最近 2 条带图消息中的所有图片，以及最近 2 段推理，尽量保留更早的文字。
 
-如果输入仍然过长，RPent 会保留对话开头和最近 10 条消息。为了让工具调用、返回结果和重试反馈一起保留，实际保留的消息可能超过 10 条。
+如果输入仍然过长，RPent 会保留对话开头和最近 6 条消息。为了让工具调用、返回结果和重试反馈一起保留，实际保留的消息可能超过 6 条。
+
+模拟深度误差
+------------
+
+Stage 3 训练时，在仿真机上设置 ``RPENT_SIM2REAL_CONFIG=stage3`` 后启动服务。常规评测时留空即可。调用 ``client.session`` 时，为同一任务同一组内的样本传入相同的 ``sim2real_group_seed``。平均约一半的组保留原始观测，其余组为每台相机加入固定的位置偏差，并忽略腕部相机距离小于 12 厘米的深度值。RGB 图片保持不变。
+
 
 切换仿真器
 ----------
 
 在对应的机器人环境里运行 ``rpent-r1 serve --robot NAME --port 8100``，按下列说明修改客户端脚本中的 ``task``。资源路径和设备在仿真机上配置。
 
-- :doc:`MetaWorld <../simulators/metaworld>`、:doc:`RoboCasa <../simulators/robocasa>` 和 :doc:`RoboLab <../simulators/robolab>` 需要任务名称和种子。以 MetaWorld 为例，可传入 ``{"task_name":"reach-v3","seed":0}``。
+- :doc:`MetaWorld <../simulators/metaworld>`、:doc:`RoboCasa <../simulators/robocasa>` 和 :doc:`RoboLab <../simulators/robolab>` 需要任务名称和种子。以 MetaWorld 为例，可传入 ``{"task_name":"reach-v3","seed":0}``。``seed`` 从 50 个初始状态中选一个，取值为 0 至 49。复现评测场景时，请同时传入数据集中的 ``mt1_seed`` 来选择这组状态，默认值为 0。
 - :doc:`RoboTwin <../simulators/robotwin>` 还需指定 ``task_config``。在 :doc:`RoboDojo <../simulators/robodojo>` 中，用 ``layout`` 选择种子组内的布局。
 - 使用 ``maniskill`` 时，在独立环境中安装 ``robot-maniskill``，可先试 ``{"task_name":"PickCube-v1","seed":0}``。
 - 使用 ``robopaint`` 时，设置 ``AGENTARK_ENV_PATH``、``ROBOPAINT_DATASET_ROOT`` 和 ``ROBOPAINT_REWARD_ENDPOINT``。从数据集记录中取出版本号 ``dataset_version``、参考图相对路径 ``reference_image`` 和校验值 ``reference_sha256`` 作为任务字段。第二阶段还要传入 ``subject_mask`` 和 ``subject_mask_sha256``。

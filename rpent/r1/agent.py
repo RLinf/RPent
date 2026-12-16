@@ -32,7 +32,7 @@ from pydantic_ai import (
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.capabilities.abstract import AgentNode, NodeResult
 from pydantic_ai.exceptions import ModelAPIError
-from pydantic_ai.messages import ModelResponse
+from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -46,7 +46,6 @@ from rpent.planner.utils.r1_compaction import rejected_context, response_tool_ca
 from rpent.r1.client import terminal_reason
 from rpent.r1.compaction import R1_CONTEXT, next_prompt_tokens
 from rpent.r1.conversation import EpisodeConversation
-from rpent.r1.validation import rejected_response
 
 ExecuteBatch = Callable[
     [list[tuple[str, dict[str, Any]]]],
@@ -218,34 +217,31 @@ class _R1Episode(AbstractCapability):
         self.stop_reason = reason
         return End(FinalResult(self.outcome or reason))
 
-    def _before_tools(self, response: ModelResponse) -> End | None:
+    def _before_tools(self, response: ModelResponse) -> End | ModelRequestNode | None:
         """Reject an incomplete or invalid response before any tool runs."""
         self._retry = False
         self.response_lengths.append(response.usage.output_tokens)
-        if reason := rejected_response(response.finish_reason):
-            return self._stop(reason)
         wire = response_tool_calls(response)
-        calls = [c["function"] for c in wire]
-        error, args = self.history.validate_batch(calls, raw_text=response.text or "")
-        if error:
-            self.invalid_tools.extend(
-                [c["name"] or "__empty__" for c in calls] or ["__empty__"]
-            )
-            return self._stop(error)
-        self._receipts.clear()
-        self._batch = {
-            c["id"]: (c["function"]["name"], a) for c, a in zip(wire, args, strict=True)
-        }
-        if len(self._batch) != len(calls):
-            self.invalid_tools.extend(c["name"] for c in calls)
-            return self._stop("tool_parallel_violation")
-        if len(calls) > 1:
-            self.parallel_reads.append(len(calls))
-        self.history.append_assistant(
+        turn = self.history.prepare_turn(
             content=response.text,
             reasoning_content=response.thinking,
             tool_calls=wire,
+            finish_reason=response.finish_reason,
         )
+        if turn.error:
+            self.invalid_tools.extend(
+                [call["function"]["name"] for call in wire] or ["__empty__"]
+            )
+        if turn.stop_reason:
+            return self._stop(turn.stop_reason)
+        if turn.feedback:
+            return self._after_tools(response) or ModelRequestNode(
+                request=ModelRequest(parts=[RetryPromptPart(content=turn.feedback)])
+            )
+        self._receipts.clear()
+        self._batch = turn.batch
+        if len(self._batch) > 1:
+            self.parallel_reads.append(len(self._batch))
         return None
 
     def _after_tools(self, response: ModelResponse) -> End | None:

@@ -183,13 +183,22 @@ def open_episode(
     name = task["task_name"]
     index = task.get("seed", task.get("task_index", task.get("init_state_id", 0)))
 
+    # MT1 builds the set of 50 initial states. The task index selects one.
+    mt1_seed = task.get("mt1_seed", 0)
+    if type(mt1_seed) is not int or not 0 <= mt1_seed < 2**32:
+        raise ValueError("mt1_seed must be an unsigned 32-bit integer")
+
     def create():
         return IndexedScene(
-            name, index, max_episode_steps, render_quality=render_quality
+            name,
+            index,
+            max_episode_steps,
+            render_quality=render_quality,
+            mt1_seed=mt1_seed,
         )
 
     def reset(scene):
-        scene.reset_episode(index, max_episode_steps)
+        scene.reset_episode(index, max_episode_steps, mt1_seed=mt1_seed)
 
     key = (name, render_quality)
     with (

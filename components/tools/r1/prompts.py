@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from components.tools.r1.units import CENTIMETERS
+from rpent.r1.validation import DEFAULT_MAX_PARALLEL_READ_CALLS
 
 _REASONING_GUIDANCE = (
     "Keep thinking concise and act-then-observe. "
@@ -49,7 +50,9 @@ def system_prompt(
     )
     raw_max_parallel = variables.get("max_parallel_read_calls")
     max_parallel_read = (
-        8 if raw_max_parallel is None else max(1, int(raw_max_parallel))  # type: ignore[arg-type]
+        DEFAULT_MAX_PARALLEL_READ_CALLS
+        if raw_max_parallel is None
+        else max(1, int(raw_max_parallel))  # type: ignore[arg-type]
     )
     if max_parallel_read > 1:
         sections[-1] = sections[-1].replace(
@@ -73,8 +76,8 @@ def system_prompt(
     ]
     if variables.get("include_jaw_mm", False):
         action_lines.append(
-            "jaw_mm reports the measured physical inner clearance between the two gripper pads in millimetres (10 mm = 1 cm); "
-            "compare jaw_mm (in mm) against object size_xyz_cm (in cm) after converting to the same unit to help judge whether an object is held."
+            "jaw_mm reports the measured physical inner clearance between the two gripper pads in millimetres; "
+            "compare it with object size_xyz_cm to help judge whether an object is held."
         )
     sections.append(" ".join(action_lines))
     return CENTIMETERS.description("\n\n".join(sections), strip_examples=False)

@@ -53,8 +53,8 @@ def conversation(**options):
     )
 
 
-def test_readonly_validation_and_cumulative_retry_budget():
-    conv = conversation()
+def test_readonly_validation_resets_retry_budget_after_a_valid_turn():
+    conv = conversation(max_parallel_read_calls=2)
     segment = {"name": "segment", "arguments": {"camera": "top", "point": [5, 4]}}
     project = {"name": "back_project", "arguments": {"mask_id": "m"}}
     kind, _, args, retry = conv.validate_or_retry_batch([segment, project])
@@ -72,7 +72,8 @@ def test_readonly_validation_and_cumulative_retry_budget():
     ]
     bad = {"name": "execute_actions", "arguments": {}}
     kind, _, args, retry = conv.validate_or_retry_batch([bad, segment])
-    assert (kind, args, retry) == ("tool_parallel_violation", None, False)
+    assert (kind, args, retry) == ("tool_parallel_violation", None, True)
+    assert conv.validate_or_retry_batch([bad, segment])[-1] is False
     assert conv.output_retries == 2
 
 
@@ -89,7 +90,9 @@ def test_readonly_validation_and_cumulative_retry_budget():
 )
 def test_tool_errors(name, args, error):
     assert (
-        conversation().validate_or_retry_batch([{"name": name, "arguments": args}])[0]
+        conversation(enforce_seen_views=True).validate_or_retry_batch(
+            [{"name": name, "arguments": args}]
+        )[0]
         == error
     )
 
@@ -253,9 +256,9 @@ def test_template_decodes_arguments_without_changing_the_wire_request():
     assert raw["tool_calls"][0]["function"]["arguments"] == '{"camera":"top"}'
 
 
-@pytest.mark.parametrize("tokens, expected", [(48000, 6), (48001, 4), (62000, 4)])
+@pytest.mark.parametrize("tokens, expected", [(48000, 6), (48001, 2), (62000, 2)])
 def test_r1_usage_boundary_and_paired_fallback(tokens, expected):
-    conv = conversation(compaction=R1_CONTEXT)
+    conv = conversation()
     for i in range(1, 7):
         conv.append_assistant(
             content=None,
@@ -288,7 +291,7 @@ def test_r1_usage_boundary_and_paired_fallback(tokens, expected):
         if m.get("reasoning_content")
     ] == [f"thought {i}" for i in range(7 - expected, 7)]
     assert [c["id"] for m in conv.wire_messages() for c in m.get("tool_calls", [])] == [
-        str(i) for i in range(2 if tokens == 62000 else 1, 7)
+        str(i) for i in range(4 if tokens == 62000 else 1, 7)
     ]
 
 
@@ -314,7 +317,7 @@ def test_window_keeps_the_call_that_owns_parallel_receipts():
 
 
 def test_an_action_updates_the_visible_step_before_the_next_measurement():
-    conv = conversation()
+    conv = conversation(enforce_seen_views=True)
     conv.append_tool_result(
         tool_name="execute_actions",
         tool_call_id="step",
@@ -359,3 +362,17 @@ def test_consecutive_cuts_keep_only_the_visible_prefix_for_the_next_turn():
         *prefix,
         {"role": "assistant", "content": "last turn"},
     ]
+
+
+def test_single_tool_mode_leaves_view_and_mask_lookup_to_the_environment():
+    conv = conversation()
+    point = {"name": "segment", "arguments": {"point": [1, 2], "camera": "front"}}
+    mask = {"name": "back_project", "arguments": {"mask_id": "missing"}}
+    conv.known_mask_ids["other"] = (0, "top")
+    assert conv.validate_batch([point])[0] is None
+    assert conv.validate_batch([mask])[0] is None
+    assert conv.validate_batch([point, point])[0] == "tool_parallel_violation"
+    assert (
+        conversation(max_parallel_read_calls=2).validate_batch([mask])[0]
+        == "tool_unknown_mask_id"
+    )

@@ -405,17 +405,10 @@ class PaintingToolkit(R1Toolkit):
         return images, summaries
 
     def render_prompts(self, **options: object) -> tuple[str, str]:
-        batch_limit = self.max_actions_per_call
-        waypoint_pack = (
-            f"Pack 8 to {batch_limit} waypoints into each batch."
-            if batch_limit >= 8
-            else f"Pack up to {batch_limit} waypoints into each batch."
-        )
         system = CENTIMETERS.description(
             self._instructions.strip().format(
                 steps=self._primitives.env.max_steps_per_attempt,
-                batch=batch_limit,
-                waypoint_pack=waypoint_pack,
+                batch=self.max_actions_per_call,
                 reasoning=(
                     prompts._REASONING_GUIDANCE
                     if self.reasoning

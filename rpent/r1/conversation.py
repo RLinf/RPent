@@ -25,6 +25,7 @@ from jsonschema import Draft202012Validator
 
 from rpent.planner.utils.sdk import json_object
 from rpent.r1.compaction import (
+    R1_CONTEXT,
     CompactionConfig,
     compact_history,
     estimate_logical_tokens,
@@ -39,8 +40,19 @@ from rpent.r1.messages import (
 from rpent.r1.validation import (
     DEFAULT_MAX_PARALLEL_READ_CALLS,
     classify_empty_tool_calls,
+    rejected_response,
     validate_tool_calls_batch,
 )
+
+
+@dataclass
+class Turn:
+    """One model reply, ready to dispatch, retry or finish."""
+
+    batch: dict[str, tuple[str, dict[str, Any]]] = field(default_factory=dict)
+    stop_reason: str | None = None
+    error: str | None = None
+    feedback: str | None = None
 
 
 @dataclass
@@ -52,10 +64,10 @@ class EpisodeConversation:
     initial_observation_text: str
     tools: list[dict[str, Any]]
     environment: str
-    compaction: CompactionConfig | None = None
+    compaction: CompactionConfig | None = R1_CONTEXT
     max_output_retries: int = 1
     max_parallel_read_calls: int = DEFAULT_MAX_PARALLEL_READ_CALLS
-    enforce_seen_views: bool | None = None
+    enforce_seen_views: bool | None = False
     initial_images: Sequence[bytes] = ()
     initial_image_cameras: Sequence[str] = ()
     # RLinf explicitly disables archiving when it opens a session.
@@ -203,7 +215,7 @@ class EpisodeConversation:
         reasoning_content: str | None = None,
         tool_calls: list[dict[str, Any]] | None = None,
     ) -> None:
-        """Keep a validated model turn together with its call IDs."""
+        """Keep a model turn together with its call IDs."""
         self.messages.append(
             assistant_message(
                 content=content,
@@ -220,6 +232,7 @@ class EpisodeConversation:
         text: str,
         images: Sequence[bytes] = (),
     ) -> None:
+        self.output_retries = 0
         self._commit_tool_result_state(tool_name, text)
         msg = tool_return_message(
             tool_name=tool_name,
@@ -270,6 +283,51 @@ class EpisodeConversation:
         """Show the validation error to the model on its next turn."""
         self.messages.append(retry_message(feedback))
 
+    def prepare_turn(
+        self,
+        *,
+        content: str | None,
+        reasoning_content: str | None,
+        tool_calls: list[dict[str, Any]],
+        finish_reason: str | None,
+        raw_text: str | None = None,
+        parse_diag: str | None = None,
+    ) -> Turn:
+        """Apply the same stop and retry rules before either planner runs tools."""
+        reason = rejected_response(finish_reason)
+        if reason in ("content_filter", "error"):
+            return Turn(stop_reason=reason)
+        self.append_assistant(
+            content=content, reasoning_content=reasoning_content, tool_calls=tool_calls
+        )
+        if reason:
+            return Turn(stop_reason=reason)
+        calls = [call["function"] for call in tool_calls]
+        # With the R1 training policy an empty call list ends the turn, even
+        # when the tokenizer supplied a diagnostic. Success stays environment-owned.
+        if not calls:
+            return Turn(stop_reason="planner_completed")
+        if len({call["id"] for call in tool_calls}) != len(calls):
+            error, feedback, args, retry = self.record_protocol_error_or_retry(
+                "tool_parallel_violation", "Use a distinct ID for each tool call."
+            )
+        else:
+            error, feedback, args, retry = self.validate_or_retry_batch(
+                calls, raw_text=raw_text or content or "", parse_diag=parse_diag
+            )
+        if error:
+            return Turn(
+                error=error,
+                feedback=feedback if retry else None,
+                stop_reason=None if retry else error,
+            )
+        return Turn(
+            batch={
+                call["id"]: (call["function"]["name"], value)
+                for call, value in zip(tool_calls, args, strict=True)
+            }
+        )
+
     def validate_batch(
         self, calls: Sequence[dict[str, Any]], *, raw_text: str = ""
     ) -> tuple[str | None, list[dict[str, Any]]]:
@@ -289,7 +347,9 @@ class EpisodeConversation:
         check_views = self.enforce_seen_views
         if check_views is None:
             check_views = bool(self.seen_views)
-        enforce_masks = check_views or bool(self.known_mask_ids) or len(calls) > 1
+        enforce_masks = (
+            check_views or self.max_parallel_read_calls > 1 or len(calls) > 1
+        )
         return validate_tool_calls_batch(
             calls,
             self._validators,
@@ -310,13 +370,14 @@ class EpisodeConversation:
         """Validate a batch and append feedback if the retry budget allows it."""
         err_kind, err_msg, args_list = self._validate(calls, raw_text, parse_diag)
         if err_kind is None:
+            self.output_retries = 0
             return None, None, args_list, False
         return self.record_protocol_error_or_retry(err_kind, err_msg or "")
 
     def record_protocol_error_or_retry(
         self, err_kind: str, err_msg: str
     ) -> tuple[str, str, None, bool]:
-        """Charge one protocol error to the episode-wide retry budget."""
+        """Count consecutive invalid replies until a valid tool call."""
         self.output_retries += 1
         retry = self.output_retries <= self.max_output_retries
         if retry:
