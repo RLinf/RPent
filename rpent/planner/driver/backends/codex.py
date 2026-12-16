@@ -674,6 +674,7 @@ class _BaseCodexBackend:
             current = asyncio.current_task()
             if (
                 current is not None
+                and hasattr(current, "cancelling")
                 and current.cancelling() > 0
                 and not cancel_event.is_set()
             ):

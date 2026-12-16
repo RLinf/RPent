@@ -464,9 +464,10 @@ class ApiBackend:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await inner_task
             current = asyncio.current_task()
-            outer_cancelled = current is not None and current.cancelling() > 0
+            has_cancelling = current is not None and hasattr(current, "cancelling")
+            outer_cancelled = has_cancelling and current.cancelling() > 0
             if self._cancel_event.is_set() or not outer_cancelled:
-                if current is not None:
+                if has_cancelling and hasattr(current, "uncancel"):
                     while current.cancelling() > 0:
                         current.uncancel()
                 return self._make_result(

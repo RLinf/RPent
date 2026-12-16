@@ -130,7 +130,7 @@ class _UsageEventFallback:
 
 def _uncancel_current_task() -> None:
     task = asyncio.current_task()
-    if task is not None:
+    if task is not None and hasattr(task, "cancelling") and hasattr(task, "uncancel"):
         while task.cancelling() > 0:
             task.uncancel()
 
