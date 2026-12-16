@@ -254,13 +254,7 @@ class _EpisodeTools(AbstractCapability):
             and context_overflow(error.body)
         ):
             raise error
-        if (
-            self._retry
-            or self.history.compaction is None
-            or not self.history.maybe_compact(
-                force=True, current_tokens=self.history.compaction.context_window
-            )
-        ):
+        if self._retry or not self.history.maybe_compact(force=True):
             return self._stop("context_length_exceeded")
         self._retry = True
         self._next_tokens = None

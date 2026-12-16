@@ -375,6 +375,19 @@ def test_window_keeps_the_owner_when_call_ids_restart_each_turn():
     assert conv.messages[1].wire[0]["content"] == "1"
 
 
+@pytest.mark.parametrize("usage, first_kept", [(None, 3), (48_001, 0)])
+def test_overflow_assumes_a_full_window_only_without_measured_usage(usage, first_kept):
+    conv = conversation(compaction=R1_CONTEXT)
+    for i in range(6):
+        conv.append_assistant(content=str(i), reasoning_content="small cut")
+        conv.append_retry_feedback("use a tool")
+    assert not conv.maybe_compact()
+    assert conv.maybe_compact(usage, force=True)
+    assert [m["content"] for m in conv.wire_messages() if m["role"] == "assistant"] == [
+        str(i) for i in range(first_kept, 6)
+    ]
+
+
 def test_consecutive_cuts_keep_only_the_visible_prefix_for_the_next_turn():
     conv = conversation(compaction=R1_CONTEXT)
     for i in range(6):
