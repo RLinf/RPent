@@ -660,7 +660,6 @@ observation and session details are below.
    - **Session cleanup:** the server periodically removes idle sessions, with a
      default timeout of 3600 seconds, and closes active sessions when clients
      exit.
-   - **Exploration:** exploration prompts cover mobile base use, stage progress
-     tracking, RLDX continuity, and failure notes. ``reset`` uses the native
-     episode reset; only the winning commands after the final reset are
-     exported.
+   - **Exploration:** prompts cover mobile base use, ``task_progress``, RLDX
+     continuity, and failure notes. ``reset`` uses the native episode reset;
+     only the winning commands after the final reset are exported.

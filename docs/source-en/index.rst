@@ -7,7 +7,7 @@ Welcome to RPent
    :alt: RPent
    :class: rpent-hero-logo
 
-RPent (Recursive Physical Agent) is an open-source framework for building embodied agents that continually evolve through recursive interaction with the physical world. It supports different foundation models and integrates perception, reasoning, memory, execution, and self-evolution in a unified agent framework. Through ongoing interaction, agents reflect on and adjust their behavior, accumulate experience, and develop new capabilities beyond their initial design.
+RPent (Recursive Physical Agent) is an open-source framework for building embodied agents that continually evolve through recursive interaction with the physical world.
 
 Choose Your Path
 ----------------
@@ -62,11 +62,11 @@ Why RPent
    * - Strength
      - What it gives you
    * - Model-agnostic
-     - Pair different planners (API, Claude Code, Codex, Gemini CLI, OpenCode) or Flash Mode with the same robot toolkit.
+     - Pair different :doc:`planners <rst_source/guides/configure_planner>` (API, Claude Code, Codex, Gemini CLI, OpenCode) or :doc:`Flash Mode <rst_source/guides/flash>` with the same robot toolkit.
    * - Unified embodied loop
-     - Combine perception, reasoning, action primitives, VLA execution, and task memory across simulators and real-world robots.
+     - Combine perception, reasoning, :doc:`action primitives <rst_source/toolkits/overview>`, VLA execution, and task memory across :doc:`simulators <rst_source/simulators/index>` and :doc:`real-world robots <rst_source/real_world_robots/index>`.
    * - Self-evolving
-     - Reflect on execution, build persistent task memory through exploration, and turn collected trajectories into stronger policies with the data flywheel.
+     - Reflect on execution, build persistent task memory through :doc:`exploration <rst_source/guides/memory>`, and turn collected trajectories into stronger policies with the :doc:`data flywheel <rst_source/guides/flywheel>`.
 
 .. toctree::
    :maxdepth: 2

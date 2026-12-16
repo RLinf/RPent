@@ -154,7 +154,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
 .. dropdown:: Simulator CI 选择与调度机制
 
-   GitHub 在每次推送和 PR 时自动运行 CPU 单元测试，并在日志中输出代码行覆盖率。**Simulator CI** 按以下规则验证安装流程与 GPU 套件：
+   GitHub 在每次推送和 PR 时自动运行 CPU 单元测试（在日志中输出代码行覆盖率），并运行 **Docs** 门禁（``.github/workflows/docs.yml``）以严格模式构建中英文 Sphinx 文档并带 ``--all-lines`` 检查全部页面。**Simulator CI** 按以下规则验证安装流程与 GPU 套件：
 
    - **触发与审批**：CI 会先根据改动文件筛选受影响的安装和 GPU 评测任务（PR 使用目标分支的 ``tests/tooling/ci_targets.py``），再按以下规则处理：
 

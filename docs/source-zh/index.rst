@@ -7,10 +7,10 @@
    :alt: RPent
    :class: rpent-hero-logo
 
-RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物理世界的递归交互中持续演进的具身智能体。它不限定基础模型，将感知（perception）、推理（reasoning）、记忆（memory）、执行（execution）和自我演进（self-evolution）整合到统一的智能体框架中。智能体通过持续交互反思和调整行为，积累经验、获得新能力，并逐步拓展初始设计的能力边界。
+RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物理世界的递归交互中持续演进的具身智能体。
 
-选择你的路径
-------------
+从这里开始
+----------
 
 .. grid:: 1 2 2 2
    :gutter: 3
@@ -62,11 +62,11 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
    * - 特点
      - 能力说明
    * - 不限定基础模型
-     - 用同一套机器人工具包对接不同规划器（API、Claude Code、Codex、Gemini CLI、OpenCode）或 Flash Mode。
+     - 用同一套机器人工具包对接不同 :doc:`规划器 <rst_source/guides/configure_planner>`\ （API、Claude Code、Codex、Gemini CLI、OpenCode）或 :doc:`Flash Mode <rst_source/guides/flash>`。
    * - 统一具身闭环
-     - 在仿真环境与真实机器人上打通感知、推理、动作原语、VLA 执行与任务记忆。
+     - 在 :doc:`仿真环境 <rst_source/simulators/index>` 与 :doc:`真实机器人 <rst_source/real_world_robots/index>` 上打通感知、推理、:doc:`动作原语 <rst_source/toolkits/overview>`、VLA 执行与任务记忆。
    * - 持续自我演进
-     - 在执行中反思，通过探索模式积累长期任务记忆，并用数据飞轮将采集轨迹转化为更强的策略。
+     - 在执行中反思，通过 :doc:`探索模式 <rst_source/guides/memory>` 积累长期任务记忆，并用 :doc:`数据飞轮 <rst_source/guides/flywheel>` 将采集轨迹转化为更强的策略。
 
 .. toctree::
    :maxdepth: 2

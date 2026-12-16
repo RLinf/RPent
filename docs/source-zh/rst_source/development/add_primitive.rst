@@ -60,7 +60,7 @@
            self._primitives = MyRobotPrimitives(env)
            self.add_tools(iter_tools(self._primitives))
 
-参数类型注解和 docstring 生成模型可见的 schema。Toolkit 校验参数，并在执行后通过 ``get_env_state`` 采集状态。``view_env_state``、``back_project`` 等读取工具使用 ``@tool(readonly=True)``。模块级工具可用 ``@tool(exclude=("state",))`` 排除内部资源参数，再通过 ``Tool.with_handler`` 绑定。在线 planner 共用注册后的工具声明。
+参数类型注解和 docstring 生成模型可见的 schema。Toolkit 校验参数，并在执行后通过 ``get_env_state`` 采集状态。``view_env_state``、``back_project`` 等读取工具使用 ``@tool(readonly=True)``。模块级工具可用 ``@tool(exclude=("state",))`` 排除内部资源参数，再通过 ``Tool.with_handler`` 绑定。在线 planner 共用注册后的工具声明。如果机器人需要 ``move_to`` 或 RGB-D 感知工具，从零编写前先查看文末的 :ref:`reuse-shared-primitives`。
 
 .. _add-primitive-model-based:
 
@@ -111,10 +111,12 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 - **保持结果数据简短。** 返回值会以文本形式提供给 LLM；图像、深度数据和其他大型观测应通过 ``EnvState.save`` 保存；``EnvState`` 会把每个逻辑基础文件名自动加入其持有的 ``StepRecord.artifacts`` 集合。图像通过 ``view_env_state`` 提供，几何数据通过环境工具访问，不返回原始路径。
 - **安全限制由 ``env_server`` 强制执行。** LLM 可能使用任意参数调用工具，因此工作空间边界和安全限制不能只依赖 toolkit。
 
+.. _reuse-shared-primitives:
+
 复用共享控制器与工具包
 ----------------------
 
-从零实现新原语之前，可以先看 RPent 是否已提供可复用的控制器或感知工具包。
+RPent 提供可复用的运动控制器与感知工具包，各平台可直接接入到自己的工具包中。
 
 共享 ``move_to`` 控制器
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -126,11 +128,11 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 接入通用 RGB-D 感知工具
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-要在仿真器或真机上接入通用 RGB-D 感知工具（见 :doc:`../toolkits/rgbd`），由平台的观测适配器实现 ``get_observation(camera=..., step=...)``，返回 ``components.tools.rgbd.observation.GeometryObservation`` 对象，包含该相机在该步的 RGB 图像与三维数据。适配器可直接提供与图像对齐的世界坐标图（单位为米），也可提供与图像对齐的光轴深度图（单位为米）、相机内参和相机到世界坐标系的变换。
+要在仿真环境或真实机器人上接入通用 RGB-D 感知工具（见 :doc:`../toolkits/rgbd`），由平台的观测适配器实现 ``get_observation(camera=..., step=...)``，返回 ``components.tools.rgbd.observation.GeometryObservation`` 对象，包含该相机在该步的 RGB 图像与三维数据。适配器可直接提供与图像对齐的世界坐标图（单位为米），也可提供与图像对齐的光轴深度图（单位为米）、相机内参和相机到世界坐标系的变换。
 
 使用 ``back_project`` 按高度筛选采样点时，适配器需提供世界坐标系的向上方向 ``up_direction``；使用 ``geometry`` 测量 ``query`` 描述的物体时，需同时提供 ``up_direction`` 和相机位姿 ``camera_to_world``。多相机平台可实现 ``additional_observations(primary)``，返回同一步、同一世界坐标系下的其他视角。
 
-在平台的 ``toolkit`` 中注册工具前，先准备观测适配器 ``observations``、当前会话的 ``EnvState`` 实例 ``state`` 和已初始化的分割客户端 ``segmenter``；如需启用 ``geometry``，再准备定位客户端 ``grounder``\ （如果只需 ``back_project`` 和 ``segment``，将 ``grounder`` 设为 ``None``）：
+在机器人的 ``Toolkit`` 子类 ``__init__`` 中注册这些工具。先准备观测适配器 ``observations``、当前会话的 ``EnvState`` 实例 ``state`` 和已初始化的分割客户端 ``segmenter``；如需启用 ``geometry``，再准备定位客户端 ``grounder``\ （如果只需 ``back_project`` 和 ``segment``，将 ``grounder`` 设为 ``None``）：
 
 .. code-block:: python
 
@@ -140,17 +142,17 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
    from components.tools.rgbd.segment import SegmentTool
 
    sample = back_project.with_handler(partial(back_project, observations=observations))
-   toolkit.add_tool(sample)
+   self.add_tool(sample)
    masks = SegmentTool(observations=observations, state=state, segmenter=segmenter)
-   toolkit.add_tool(masks.segment)
+   self.add_tool(masks.segment)
 
    if grounder is not None:
        from components.tools.rgbd.geometry.geometry_tool import GeometryTool
 
        geometry = GeometryTool(
            observations=observations, state=state, segmenter=segmenter,
-           grounder=grounder, check_cancelled=toolkit.raise_if_cancelled,
+           grounder=grounder, check_cancelled=self.raise_if_cancelled,
        )
-       toolkit.add_tool(geometry.geometry)
+       self.add_tool(geometry.geometry)
 
 ``geometry`` 会缓存当前观测步的测量结果。如果新 episode 从相同步号重新计数且沿用同一个几何工具实例，请在新 episode 开始时调用 ``geometry.reset_cache()`` 清除旧缓存。

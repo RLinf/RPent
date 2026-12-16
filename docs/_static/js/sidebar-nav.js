@@ -1,12 +1,10 @@
 // Sidebar persistence + instant PJAX navigation (prefetch on hover, swap only
-// <main id="main-content"> so the sidebar, header, scroll position, and open
-// branches stay rock-solid with zero full-page reload).
+// <main id="main-content"> so the sidebar, scroll position, and open
+// chapters stay steady with zero full-page reload).
 (function () {
   "use strict";
 
-  var STORAGE_KEY = "rpent-sidebar-open-v1";
   var COLLAPSED_KEY = "rpent-sidebar-collapsed-v1";
-  var TAB_STORAGE_PREFIX = "sphinx-design-tab-id-";
   var MAX_CACHE_ENTRIES = 30;
   var PREFETCH_DELAY_MS = 50;
   var PROGRESS_DELAY_MS = 120;
@@ -28,7 +26,6 @@
   var progressBar = null;
   var codeCellCounter = 0;
   var docRootPath = null;
-  var openSet = null;
   var collapsedSet = null;
   var lastLoadedKey = null;
 
@@ -41,13 +38,16 @@
     }
   }
 
+  function getDocOptions() {
+    return typeof DOCUMENTATION_OPTIONS !== "undefined"
+      ? DOCUMENTATION_OPTIONS
+      : window.DOCUMENTATION_OPTIONS;
+  }
+
   function computeDocRootPath() {
     var rootRel = document.documentElement.getAttribute("data-content_root");
     if (typeof rootRel !== "string" || !rootRel) {
-      var docOpts =
-        typeof DOCUMENTATION_OPTIONS !== "undefined"
-          ? DOCUMENTATION_OPTIONS
-          : window.DOCUMENTATION_OPTIONS;
+      var docOpts = getDocOptions();
       rootRel =
         docOpts && typeof docOpts.URL_ROOT === "string" ? docOpts.URL_ROOT : "./";
     }
@@ -60,14 +60,6 @@
     } catch (_err) {
       return "/";
     }
-  }
-
-  function detailKey(details) {
-    var li = details.parentElement;
-    if (!li) return null;
-    var link = li.querySelector(":scope > a[href]");
-    if (!link) return null;
-    return canonicalPath(link.getAttribute("href"));
   }
 
   function loadStoredSet(key) {
@@ -89,12 +81,14 @@
     }
   }
 
-  function loadOpenSet() {
-    return loadStoredSet(STORAGE_KEY);
-  }
-
-  function saveOpenSet(set) {
-    saveStoredSet(STORAGE_KEY, set);
+  function scrollableAncestor(el) {
+    for (var p = el.parentElement; p; p = p.parentElement) {
+      var oy = getComputedStyle(p).overflowY;
+      if ((oy === "auto" || oy === "scroll") && p.scrollHeight > p.clientHeight) {
+        return p;
+      }
+    }
+    return null;
   }
 
   function setSectionCollapsed(cap, ul, collapsed, persist) {
@@ -106,7 +100,7 @@
     cap.classList.toggle("is-collapsed", collapsed);
     ul.classList.toggle("rpent-section-collapsed", collapsed);
 
-    var ctrl = cap.querySelector(".rpent-caption-toggle, .rpent-caption-btn");
+    var ctrl = cap.querySelector(".rpent-caption-btn");
     if (ctrl) {
       ctrl.setAttribute("aria-expanded", collapsed ? "false" : "true");
     }
@@ -132,11 +126,9 @@
   }
 
   // Turn Level-1 sidebar captions (<p class="caption">) into collapsible
-  // chapter headers (default expanded). Chapters whose first child is
-  // "Overview" / "总览" merge that link directly into the clickable heading.
+  // chapter headers (default expanded).
   function enhanceSectionCaptions(container) {
     if (!container) return;
-    var currentKey = canonicalPath(window.location.href);
     var captions = container.querySelectorAll(".bd-docs-nav p.caption");
     for (var i = 0; i < captions.length; i++) {
       var cap = captions[i];
@@ -145,80 +137,32 @@
       if (!ul || ul.tagName !== "UL") continue;
 
       var titleText = (cap.textContent || "").trim();
-      var firstLi = ul.querySelector(":scope > li:first-child");
-      var firstLink = firstLi ? firstLi.querySelector(":scope > a[href]") : null;
-      var firstText = firstLink ? (firstLink.textContent || "").trim() : "";
-      var isOverview = Boolean(
-        firstLink &&
-          !firstLi.classList.contains("has-children") &&
-          (firstText === "Overview" || firstText === "总览")
-      );
-
+      var firstLink = ul.querySelector(":scope > li:first-child > a[href]");
       var secKey = firstLink
         ? canonicalPath(firstLink.getAttribute("href"))
         : "cap:" + titleText;
       cap.classList.add("rpent-caption-collapsible");
       cap.setAttribute("data-rpent-section-key", secKey);
 
-      var hasActiveInside = Boolean(ul.querySelector("a.current"));
-
-      if (isOverview) {
-        var overviewHref = firstLink.getAttribute("href");
-        var isCurrentOverview = canonicalPath(overviewHref) === currentKey;
-        firstLi.classList.add("rpent-overview-merged");
-        firstLi.classList.remove("current", "active");
-        firstLink.classList.remove("current");
-
-        var a = document.createElement("a");
-        a.className = "rpent-caption-link";
-        a.setAttribute("href", overviewHref);
-        if (isCurrentOverview) {
-          a.classList.add("current");
-          hasActiveInside = true;
-        }
-        while (cap.firstChild) {
-          a.appendChild(cap.firstChild);
-        }
-
-        var toggle = document.createElement("button");
-        toggle.type = "button";
-        toggle.className = "rpent-caption-toggle";
-        toggle.setAttribute("aria-expanded", "true");
-        toggle.setAttribute("aria-label", "Toggle " + titleText);
-        toggle.innerHTML = '<i class="fa-solid fa-chevron-down" aria-hidden="true"></i>';
-
-        cap.appendChild(a);
-        cap.appendChild(toggle);
-      } else {
-        var btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "rpent-caption-btn";
-        btn.setAttribute("aria-expanded", "true");
-        while (cap.firstChild) {
-          btn.appendChild(cap.firstChild);
-        }
-        var chev = document.createElement("span");
-        chev.className = "rpent-caption-chevron";
-        chev.setAttribute("aria-hidden", "true");
-        chev.innerHTML = '<i class="fa-solid fa-chevron-down"></i>';
-        btn.appendChild(chev);
-        cap.appendChild(btn);
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "rpent-caption-btn";
+      btn.setAttribute("aria-expanded", "true");
+      while (cap.firstChild) {
+        btn.appendChild(cap.firstChild);
       }
+      var chev = document.createElement("span");
+      chev.className = "rpent-caption-chevron";
+      chev.setAttribute("aria-hidden", "true");
+      chev.innerHTML = '<i class="fa-solid fa-chevron-down"></i>';
+      btn.appendChild(chev);
+      cap.appendChild(btn);
 
+      var hasActiveInside = Boolean(ul.querySelector("a.current"));
       if (collapsedSet && collapsedSet.has(secKey) && !hasActiveInside) {
         setSectionCollapsed(cap, ul, true, false);
       }
     }
-  }
-
-  function scrollableAncestor(el) {
-    for (var p = el.parentElement; p; p = p.parentElement) {
-      var oy = getComputedStyle(p).overflowY;
-      if ((oy === "auto" || oy === "scroll") && p.scrollHeight > p.clientHeight) {
-        return p;
-      }
-    }
-    return null;
   }
 
   function ensureCurrentVisible(nav) {
@@ -235,8 +179,8 @@
   }
 
   // Convert relative href/src/action attributes to root-relative paths so
-  // persistent chrome (sidebar, header, search dialog) and swapped <main>
-  // work across directory depths.
+  // persistent chrome (sidebar, search dialog) and swapped <main> work across
+  // directory depths.
   function rebaseUrls(container, baseUrl, resolveSelfHash) {
     if (!container) return;
 
@@ -413,21 +357,17 @@
       credentials: "same-origin",
       headers: { Accept: "text/html,application/xhtml+xml" },
       signal: signal,
-    }).then(function (res) {
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      var ct = res.headers.get("content-type") || "";
-      if (ct && ct.indexOf("text/html") === -1) {
+    }).then(function (resp) {
+      if (!resp.ok) {
+        throw new Error("HTTP " + resp.status);
+      }
+      var ct = resp.headers.get("content-type") || "";
+      if (ct && ct.indexOf("html") === -1) {
         throw new Error("Non-HTML response");
       }
-      var finalUrl = res.url || urlStr;
-      var parsedFinal = new URL(finalUrl, window.location.href);
-      if (
-        parsedFinal.origin !== window.location.origin ||
-        (docRootPath && parsedFinal.pathname.indexOf(docRootPath) !== 0)
-      ) {
-        throw new Error("Cross-root redirect");
-      }
-      return res.text().then(function (html) {
+      var finalUrl = resp.url || urlStr;
+      return resp.text().then(function (html) {
+        setCache(cacheKey, html);
         setCache(canonicalPath(finalUrl), html);
         return { html: html, finalUrl: finalUrl };
       });
@@ -435,28 +375,29 @@
 
     if (!signal) {
       inflight.set(cacheKey, req);
-      req.then(
-        function () {
-          inflight.delete(cacheKey);
-        },
-        function () {
-          inflight.delete(cacheKey);
-        }
-      );
+      var cleanup = function () {
+        inflight.delete(cacheKey);
+      };
+      req.then(cleanup, cleanup);
     }
     return req;
+  }
+
+  function ensureProgressBar() {
+    if (progressBar) return progressBar;
+    progressBar = document.createElement("div");
+    progressBar.className = "rpent-pjax-progress";
+    progressBar.setAttribute("aria-hidden", "true");
+    document.body.appendChild(progressBar);
+    return progressBar;
   }
 
   function showProgress() {
     if (progressTimer) clearTimeout(progressTimer);
     progressTimer = setTimeout(function () {
-      if (!progressBar) {
-        progressBar = document.createElement("div");
-        progressBar.id = "rpent-pjax-bar";
-        document.body.appendChild(progressBar);
-      }
-      progressBar.classList.remove("is-done");
-      progressBar.classList.add("is-loading");
+      var bar = ensureProgressBar();
+      bar.classList.remove("is-done");
+      bar.classList.add("is-active");
     }, PROGRESS_DELAY_MS);
   }
 
@@ -465,8 +406,8 @@
       clearTimeout(progressTimer);
       progressTimer = null;
     }
-    if (progressBar && progressBar.classList.contains("is-loading")) {
-      progressBar.classList.remove("is-loading");
+    if (progressBar && progressBar.classList.contains("is-active")) {
+      progressBar.classList.remove("is-active");
       progressBar.classList.add("is-done");
       setTimeout(function () {
         if (progressBar) progressBar.classList.remove("is-done");
@@ -483,34 +424,12 @@
       prevActive[i].classList.remove("current", "active");
     }
 
-    var captionLinks = nav.querySelectorAll("p.caption > a.rpent-caption-link");
-    for (var c = 0; c < captionLinks.length; c++) {
-      var chref = captionLinks[c].getAttribute("href");
-      if (chref && canonicalPath(chref) === targetKey) {
-        captionLinks[c].classList.add("current");
-        var capEl = captionLinks[c].closest("p.caption");
-        var capUl = capEl ? capEl.nextElementSibling : null;
-        if (capEl && capUl && capEl.classList.contains("is-collapsed")) {
-          setSectionCollapsed(capEl, capUl, false, true);
-        }
-        if (!opts || !opts.fromSidebar) {
-          requestAnimationFrame(function () {
-            ensureCurrentVisible(nav);
-          });
-        }
-        return;
-      }
-    }
-
     var matched =
-      opts &&
-      opts.clickedLink &&
-      !opts.clickedLink.classList.contains("rpent-caption-link") &&
-      nav.contains(opts.clickedLink)
+      opts && opts.clickedLink && nav.contains(opts.clickedLink)
         ? opts.clickedLink
         : null;
     if (!matched) {
-      var links = nav.querySelectorAll("li:not(.rpent-overview-merged) a[href]");
+      var links = nav.querySelectorAll("li a[href]");
       for (var j = 0; j < links.length; j++) {
         var href = links[j].getAttribute("href");
         if (!href || href.charAt(0) === "#") continue;
@@ -526,21 +445,11 @@
     var li = matched.closest("li");
     if (li) {
       li.classList.add("current", "active");
-      var ownDetails = li.querySelector(":scope > details");
-      if (ownDetails && !ownDetails.open) {
-        ownDetails.open = true;
-        var ownKey = detailKey(ownDetails);
-        if (ownKey && openSet) openSet.add(ownKey);
-      }
     }
 
     var parent = li ? li.parentElement : null;
     while (parent && nav.contains(parent)) {
-      if (parent.tagName === "DETAILS") {
-        parent.open = true;
-        var dk = detailKey(parent);
-        if (dk && openSet) openSet.add(dk);
-      } else if (parent.tagName === "LI") {
+      if (parent.tagName === "LI") {
         parent.classList.add("current", "active");
       } else if (
         parent.tagName === "UL" &&
@@ -554,7 +463,6 @@
       parent = parent.parentElement;
     }
 
-    if (openSet) saveOpenSet(openSet);
     if (!opts || !opts.fromSidebar) {
       requestAnimationFrame(function () {
         ensureCurrentVisible(nav);
@@ -562,15 +470,28 @@
     }
   }
 
-  function updateLanguageSwitcher() {
-    var m = window.location.pathname.match(/^\/(en|zh-cn)\/([^/]+)\/(.*)$/);
-    if (!m) return;
-    var ver = m[2];
-    var rest = m[3];
-    var en = document.querySelector(".rpent-lang-en");
-    var zh = document.querySelector(".rpent-lang-zh");
-    if (en) en.setAttribute("href", "/en/" + ver + "/" + rest);
-    if (zh) zh.setAttribute("href", "/zh-cn/" + ver + "/" + rest);
+  function updateVersionSwitcher(prevPagename, newPagename) {
+    if (!newPagename) return;
+    var suffix = prevPagename ? prevPagename + ".html" : "";
+    var links = document.querySelectorAll(".version-switcher__menu a[href]");
+    for (var i = 0; i < links.length; i++) {
+      var a = links[i];
+      var root = a.dataset.rpentVersionRoot;
+      if (!root) {
+        var href = a.getAttribute("href") || "";
+        if (suffix && href.endsWith(suffix)) {
+          root = href.slice(0, href.length - suffix.length);
+        } else if (href.endsWith("/")) {
+          root = href;
+        }
+        if (root) {
+          a.dataset.rpentVersionRoot = root;
+        }
+      }
+      if (root) {
+        a.setAttribute("href", root + newPagename + ".html");
+      }
+    }
   }
 
   function updateDocumentationOptions(targetUrl) {
@@ -583,14 +504,15 @@
       var depth = (rel.match(/\//g) || []).length;
       var relRoot = depth > 0 ? new Array(depth + 1).join("../") : "./";
       document.documentElement.setAttribute("data-content_root", relRoot);
-      var docOpts =
-        typeof DOCUMENTATION_OPTIONS !== "undefined"
-          ? DOCUMENTATION_OPTIONS
-          : window.DOCUMENTATION_OPTIONS;
+      var docOpts = getDocOptions();
+      var prevPagename = docOpts && typeof docOpts.pagename === "string"
+        ? docOpts.pagename
+        : "";
       if (docOpts) {
         docOpts.pagename = pagename;
         docOpts.URL_ROOT = depth > 0 ? relRoot : "";
       }
+      updateVersionSwitcher(prevPagename, pagename);
     } catch (_err) {
       // Non-fatal.
     }
@@ -618,78 +540,6 @@
         "</button>";
       pre.insertAdjacentHTML("afterend", btn);
     }
-  }
-
-  function initDesignTabs(container) {
-    var labels = container.querySelectorAll(".sd-tab-label");
-    if (!labels.length) return;
-    var keyMap = {};
-    var groups = {};
-
-    for (var i = 0; i < labels.length; i++) {
-      var label = labels[i];
-      var syncId = label.getAttribute("data-sync-id");
-      var syncGroup = label.getAttribute("data-sync-group");
-      if (!syncId || !syncGroup) continue;
-      var key = syncGroup + "--" + syncId;
-      if (!keyMap[key]) keyMap[key] = [];
-      keyMap[key].push(label);
-
-      if (!groups[syncGroup]) {
-        groups[syncGroup] = true;
-        var tabParam = new URLSearchParams(window.location.search).get(syncGroup);
-        if (tabParam) {
-          try {
-            sessionStorage.setItem(TAB_STORAGE_PREFIX + syncGroup, tabParam);
-          } catch (_err) {
-            // Ignore storage errors.
-          }
-        }
-      }
-
-      try {
-        var prev = sessionStorage.getItem(TAB_STORAGE_PREFIX + syncGroup);
-        if (prev === syncId && label.previousElementSibling) {
-          label.previousElementSibling.checked = true;
-        }
-      } catch (_err) {
-        // Ignore storage errors.
-      }
-
-      label.onclick = (function (g, id, k) {
-        return function () {
-          var peers = keyMap[k] || [];
-          for (var p = 0; p < peers.length; p++) {
-            if (peers[p] !== this && peers[p].previousElementSibling) {
-              peers[p].previousElementSibling.checked = true;
-            }
-          }
-          try {
-            sessionStorage.setItem(TAB_STORAGE_PREFIX + g, id);
-          } catch (_err) {
-            // Ignore storage errors.
-          }
-        };
-      })(syncGroup, syncId, key);
-    }
-  }
-
-  function initMathJax(fetchedDoc, container) {
-    var hasMath = container.querySelector(".math");
-    if (!hasMath) return;
-
-    if (window.MathJax && typeof window.MathJax.typesetPromise === "function") {
-      window.MathJax.typesetPromise([container]).catch(function () {});
-      return;
-    }
-
-    if (document.querySelector('script[src*="mathjax"]')) return;
-    var mathScript = fetchedDoc.querySelector('script[src*="mathjax"]');
-    if (!mathScript) return;
-    var s = document.createElement("script");
-    s.async = true;
-    s.src = mathScript.getAttribute("src");
-    document.head.appendChild(s);
   }
 
   function refreshScrollSpy() {
@@ -811,10 +661,10 @@
         lastLoadedKey = canonicalPath(finalUrl.href) + finalUrl.search;
 
         updateDocumentationOptions(finalUrl.href);
-        updateLanguageSwitcher();
+        if (typeof window.rpentUpdateLanguageSwitcher === "function") {
+          window.rpentUpdateLanguageSwitcher();
+        }
         initCopyButtons(newMain);
-        initDesignTabs(newMain);
-        initMathJax(doc, newMain);
         closeMobileDialogs();
 
         var nav = document.querySelector(".bd-sidebar-primary .bd-docs-nav");
@@ -824,6 +674,9 @@
         });
         scrollToTarget(finalUrl.hash, opts.savedScrollY);
         refreshScrollSpy();
+        if (typeof SphinxHighlight !== "undefined") {
+          SphinxHighlight.highlightSearchWords();
+        }
         hideProgress();
       })
       .catch(function (err) {
@@ -844,7 +697,6 @@
     rebaseUrls(primarySidebar, window.location.href, true);
     rebaseUrls(primarySidebarModal, window.location.href, true);
     rebaseUrls(document.getElementById("pst-search-dialog"), window.location.href, true);
-    rebaseUrls(document.querySelector(".bd-header"), window.location.href, true);
     enhanceSectionCaptions(primarySidebar);
     enhanceSectionCaptions(primarySidebarModal);
 
@@ -899,69 +751,7 @@
       if (!link || !isPjaxEligibleLink(link)) return;
 
       var fromSidebar = Boolean(link.closest && link.closest(".bd-docs-nav"));
-      var isCaptionLink = link.classList.contains("rpent-caption-link");
       var url = new URL(link.getAttribute("href"), window.location.href);
-
-      if (isCaptionLink) {
-        var cap = link.closest("p.caption");
-        var capUl = cap ? cap.nextElementSibling : null;
-        if (isSamePage(url)) {
-          e.preventDefault();
-          if (cap && capUl) {
-            setSectionCollapsed(cap, capUl, !cap.classList.contains("is-collapsed"), true);
-          }
-          return;
-        }
-        if (cap && capUl && cap.classList.contains("is-collapsed")) {
-          setSectionCollapsed(cap, capUl, false, true);
-        }
-        e.preventDefault();
-        navigateTo(url.href, {
-          fromPopstate: false,
-          fromSidebar: true,
-          clickedLink: null,
-        });
-        return;
-      }
-
-      if (fromSidebar) {
-        var li = link.parentElement;
-        if (li && li.classList.contains("has-children")) {
-          var details = li.querySelector(":scope > details");
-          if (details) {
-            var k = detailKey(details);
-            var winY = window.scrollY;
-            var box = scrollableAncestor(link);
-            var boxY = box ? box.scrollTop : 0;
-            if (details.open) {
-              e.preventDefault();
-              details.open = false;
-              if (k && openSet) {
-                openSet.delete(k);
-                saveOpenSet(openSet);
-              }
-              if (window.scrollY !== winY) {
-                window.scrollTo(window.scrollX, winY);
-              }
-              if (box && box.scrollTop !== boxY) {
-                box.scrollTop = boxY;
-              }
-              return;
-            }
-            details.open = true;
-            if (k && openSet) {
-              openSet.add(k);
-              saveOpenSet(openSet);
-            }
-            if (window.scrollY !== winY) {
-              window.scrollTo(window.scrollX, winY);
-            }
-            if (box && box.scrollTop !== boxY) {
-              box.scrollTop = boxY;
-            }
-          }
-        }
-      }
 
       if (isSamePage(url)) {
         if (!url.hash) {
@@ -991,30 +781,14 @@
   }
 
   function init() {
-    openSet = loadOpenSet();
     collapsedSet = loadStoredSet(COLLAPSED_KEY);
     var nav = document.querySelector(".bd-sidebar-primary .bd-docs-nav");
     if (nav) {
-      var allDetails = nav.querySelectorAll("li.has-children > details");
-      for (var i = 0; i < allDetails.length; i++) {
-        var d = allDetails[i];
-        var key = detailKey(d);
-        if (!key) continue;
-        if (openSet.has(key)) {
-          d.open = true;
-        } else if (d.open) {
-          openSet.add(key);
-        }
-      }
-      saveOpenSet(openSet);
-
       document.addEventListener("mousedown", function (event) {
         if (
           event.target &&
           event.target.closest &&
-          event.target.closest(
-            ".bd-docs-nav li.has-children > details > summary, .bd-docs-nav .rpent-caption-toggle, .bd-docs-nav .rpent-caption-btn"
-          )
+          event.target.closest(".bd-docs-nav .rpent-caption-btn")
         ) {
           event.preventDefault();
         }
@@ -1023,9 +797,7 @@
       document.addEventListener("click", function (event) {
         var capCtrl =
           event.target && event.target.closest
-            ? event.target.closest(
-                ".bd-docs-nav .rpent-caption-toggle, .bd-docs-nav .rpent-caption-btn"
-              )
+            ? event.target.closest(".bd-docs-nav .rpent-caption-btn")
             : null;
         if (!capCtrl) return;
         var cap = capCtrl.closest("p.caption");
@@ -1034,44 +806,6 @@
         event.preventDefault();
         setSectionCollapsed(cap, ul, !cap.classList.contains("is-collapsed"), true);
       });
-
-      nav.addEventListener("click", function (event) {
-        var summary =
-          event.target && event.target.closest
-            ? event.target.closest("li.has-children > details > summary")
-            : null;
-        if (!summary || event.detail === 0) return;
-        var details = summary.parentElement;
-        if (!details || details.tagName !== "DETAILS") return;
-        event.preventDefault();
-        var winY = window.scrollY;
-        var box = scrollableAncestor(summary);
-        var boxY = box ? box.scrollTop : 0;
-        details.open = !details.open;
-        if (window.scrollY !== winY) {
-          window.scrollTo(window.scrollX, winY);
-        }
-        if (box && box.scrollTop !== boxY) {
-          box.scrollTop = boxY;
-        }
-      });
-
-      nav.addEventListener(
-        "toggle",
-        function (event) {
-          var target = event.target;
-          if (!target || target.tagName !== "DETAILS") return;
-          var key = detailKey(target);
-          if (!key) return;
-          if (target.open) {
-            openSet.add(key);
-          } else {
-            openSet.delete(key);
-          }
-          saveOpenSet(openSet);
-        },
-        true
-      );
 
       requestAnimationFrame(function () {
         ensureCurrentVisible(nav);

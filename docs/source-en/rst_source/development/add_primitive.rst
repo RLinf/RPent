@@ -71,7 +71,9 @@ validates arguments and captures state through ``get_env_state`` after execution
 Use ``@tool(readonly=True)`` for readers such as ``view_env_state`` and
 ``back_project``. For module-level tools, exclude internal resources with
 ``@tool(exclude=("state",))`` and bind them with ``Tool.with_handler``.
-All online planners use the registered declarations.
+All online planners use the registered declarations. If your robot uses
+``move_to`` or RGB-D perception, see :ref:`reuse-shared-primitives` below
+before writing custom implementations.
 
 .. _add-primitive-model-based:
 
@@ -161,11 +163,13 @@ Design Principles for a New Primitive
   can and will call any tool with any arguments; workspace bounds
   and safety clamps must be enforced on the server side.
 
+.. _reuse-shared-primitives:
+
 Reuse Shared Controllers and Toolkits
 -------------------------------------
 
-Before writing a custom primitive from scratch, check whether RPent already
-provides a reusable controller or perception toolkit for your platform.
+RPent provides reusable motion controllers and perception tools that platforms
+can wire directly into their toolkit.
 
 Shared ``move_to`` Controllers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -194,9 +198,9 @@ supply both ``up_direction`` and ``camera_to_world``. For multi-camera setups,
 implement ``additional_observations(primary)`` to return other views from the
 same step in the same world frame.
 
-Before registering tools on the platform's ``toolkit``, prepare the observation
-adapter ``observations``, the session's ``EnvState`` instance ``state``, an
-initialized segmentation client ``segmenter``, and—when enabling
+Register the tools in your ``Toolkit`` subclass's ``__init__``. Prepare the
+observation adapter ``observations``, the session's ``EnvState`` instance
+``state``, an initialized segmentation client ``segmenter``, and—when enabling
 ``geometry``—a grounding client ``grounder`` (set ``grounder`` to ``None`` if
 you only need ``back_project`` and ``segment``):
 
@@ -208,18 +212,18 @@ you only need ``back_project`` and ``segment``):
    from components.tools.rgbd.segment import SegmentTool
 
    sample = back_project.with_handler(partial(back_project, observations=observations))
-   toolkit.add_tool(sample)
+   self.add_tool(sample)
    masks = SegmentTool(observations=observations, state=state, segmenter=segmenter)
-   toolkit.add_tool(masks.segment)
+   self.add_tool(masks.segment)
 
    if grounder is not None:
        from components.tools.rgbd.geometry.geometry_tool import GeometryTool
 
        geometry = GeometryTool(
            observations=observations, state=state, segmenter=segmenter,
-           grounder=grounder, check_cancelled=toolkit.raise_if_cancelled,
+           grounder=grounder, check_cancelled=self.raise_if_cancelled,
        )
-       toolkit.add_tool(geometry.geometry)
+       self.add_tool(geometry.geometry)
 
 ``geometry`` caches measurement results for the current observation step. If you
 reuse the same geometry tool instance across episodes and step numbers restart,
