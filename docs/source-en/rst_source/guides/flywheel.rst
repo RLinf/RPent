@@ -17,9 +17,10 @@ the robot executes, and the corresponding observations.
 - ``--vla`` (default): Exports executed VLA action segments from confirmed
   successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
   with RLinf.
-- ``--vlm``: Exports recorded ``api`` planner (Pydantic AI) turns to
-  ``samples.jsonl`` and a deduplicated ``images/`` directory for VLM
-  training. This mode does not yet support ``claude_code`` or ``codex``.
+- ``--vlm``: Exports recorded turns to ``samples.jsonl`` and saves deduplicated
+  images in ``images/`` for VLM training. It supports ``api`` (Pydantic AI) and
+  accepts ``codex`` trajectories only if recorded in :doc:`code_as_policy` mode
+  (``--policy-mode code``). ``claude_code`` is not supported.
 
 In controlled evaluations, fine-tuning on exported trajectories improved task
 success (see :ref:`flywheel-sft-results` for full setups and results):
@@ -43,7 +44,7 @@ Environment requirements by export mode:
 The walkthrough below uses LIBERO-PRO for recording and export. Installing
 ``robot-libero`` from :doc:`../get_started/installation` covers recording and
 both export modes; follow :doc:`../get_started/quickstart` for simulator assets
-and :doc:`configure_planner` for API credentials.
+and :doc:`configure_planner` for planner installation and authentication.
 
 To export existing trajectories without installing a simulator, create a
 standalone ``tool-flywheel`` environment:
@@ -62,9 +63,10 @@ it. Mode-specific requirements:
 - **VLA training data**: LIBERO, RoboCasa365, RoboTwin, and RoboDojo record
   executed actions and observations only in evaluation mode (the default,
   without ``--explore``).
-- **VLM training data**: Record with ``--planner api``.
+- **VLM training data**: Record with ``--planner api`` or
+  ``--planner codex --policy-mode code``.
 
-Enable recording and choose a run directory:
+Enable recording and choose a run directory (``api`` planner):
 
 .. code-block:: bash
 
@@ -74,12 +76,23 @@ Enable recording and choose a run directory:
      --record-trajectory \
      --output-dir /path/to/run
 
-- ``--record-trajectory``: Enable trajectory recording as described above.
-- ``--output-dir /path/to/run``: Set the output root directory for this run.
-  Replace ``/path/to/run`` with your desired save path.
+The Codex example below uses :doc:`code_as_policy` mode. Set up the
+:ref:`sandbox <code-as-policy-sandbox>` on a Linux host before running it:
 
-The evaluation example saves its trajectory under
-``/path/to/run/trajectories/<task_id>/`` and attachments in the ``artifacts/``
+.. code-block:: bash
+
+   rpent --robot libero \
+     --suite libero_goal_swap --task 0 --seed 0 \
+     --planner codex --policy-mode code \
+     --record-trajectory \
+     --output-dir /path/to/run-codex
+
+- ``--record-trajectory``: Enable trajectory recording as described above.
+- ``--output-dir``: Choose a new output directory for each run, replacing the
+  example path with your own.
+
+Each command saves its trajectory under
+``<output_dir>/trajectories/<task_id>/`` and attachments in the ``artifacts/``
 subdirectory. See :ref:`trajectory-data-format` for the file layout and fields.
 
 .. note::
@@ -168,18 +181,26 @@ Export recorded trajectories to ``samples.jsonl`` and deduplicated images:
 
 VLM export rules:
 
-- Trajectory selection: By default, ``environment_success`` in the task result
+- **Trajectory selection**: By default, ``environment_success`` in the task result
   must explicitly be ``true``. Pass ``--include-unsuccessful`` to include failed
   runs or runs without an environment success verdict.
-- Turn validity: Only completed ``api`` turns are exported. Each turn must have
-  complete request and response payloads, a normal finish reason (not truncated,
-  content-filtered, or errored), valid JSON-object tool arguments, and at least
-  one visible text reply or tool call.
-- Sample layout and thinking removal: Each row pairs the recorded conversation
-  history and tool definitions sent to the model with one assistant response to
-  supervise. Internal thinking content is removed from both earlier assistant
-  messages and the target response, leaving only visible text and tool calls.
-- Image deduplication: Each distinct referenced image is copied once into
+- **Sample layout**: Each qualifying planner turn produces one training sample.
+  The input contains the conversation history and tool definitions. The target
+  is the assistant response for that turn. For Codex samples, the exporter
+  reconstructs conversation history from recorded task prompts and RPent tool
+  calls and results. The exporter removes thinking from earlier replies and
+  the target, keeping visible text and tool calls. In
+  Code as Policy mode, the target preserves the full ``python`` tool call,
+  with the submitted Python code in its ``code`` argument, even if that code
+  calls ``robo.*`` multiple times.
+- **Turn selection**: ``api`` turns must be completed, have complete request and
+  response payloads, a normal finish reason (not truncated, content-filtered,
+  or errored), valid JSON-object tool arguments, and at least one visible text
+  reply or tool call. ``codex`` turns must be recorded in Code as Policy mode,
+  call an RPent tool, and have a complete conversation history. The exporter
+  excludes Codex turns that do not call RPent tools, such as checking available
+  tools or waiting for results, and counts them under ``internal_turn``.
+- **Image deduplication**: Each distinct referenced image is copied once into
   ``images/`` (named by content hash) and referenced by its relative path in
   ``samples.jsonl`` so the output directory is self-contained. Turns with
   missing image files are excluded.
@@ -197,6 +218,50 @@ Output layout:
 still creates an empty ``samples.jsonl`` and ``images/`` directory when zero
 turns qualify.
 
+Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
+
+.. dropdown:: Optional: Compact Codex Conversation History
+
+   When training a VLM on Codex trajectories, long conversation histories can
+   make samples too large for the model's context window. Set ``--context-window``
+   during export to shorten the input history. This option is off by default and
+   applies only to Codex Code as Policy trajectories; ``api`` samples retain their
+   recorded context.
+
+   Pass ``--context-window`` to specify the context window size as a positive
+   integer in tokens. This example uses a window of 65536 tokens:
+
+   .. code-block:: bash
+
+      rpent-flywheel \
+        --vlm \
+        --context-window 65536 \
+        --input-root /path/to/run-codex \
+        --output-dir /path/to/vlm/goal-task-00-64k
+
+   The exporter estimates input tokens from the conversation history and tool
+   definitions, excluding the target response. If the estimate exceeds 80% of
+   the window, the exporter compacts the history in this order:
+
+   1. Replace tool results older than the most recent 6 prior turns with
+      ``[tool result cleared]``.
+   2. If still above the threshold, replace tool results within those 6 turns,
+      starting with the oldest and leaving the most recent prior turn intact.
+   3. If still above the threshold, drop whole turns starting with the oldest,
+      retaining at least the most recent prior turn.
+
+   In Code as Policy mode, Python variables, functions, and imports persist
+   across turns. Step 3 can remove definitions or imports that later code uses.
+   To find samples that lost whole turns, filter ``samples.jsonl`` for records
+   where ``metadata.dropped_turns`` is ``true``.
+
+   The exporter also keeps the system prompt and task instruction intact.
+   It writes the sample even if the estimated input still exceeds the
+   window. Before training, check the full sample length with the target
+   model's tokenizer and image processor.
+
+   See the ``report.json`` dropdown below for compaction counters.
+
 .. dropdown:: ``samples.jsonl`` main fields
 
    .. list-table::
@@ -209,17 +274,19 @@ turns qualify.
       * - ``turn_id``
         - Planner turn ID (``planner_id``) within the trajectory.
       * - ``messages``
-        - Conversation history sent to the model for this turn, containing
-          ``system``, ``user``, ``assistant``, and ``tool`` messages with text,
-          image references under ``images/``, and prior tool calls.
+        - Messages in conversation order. Each message has a ``system``,
+          ``user``, ``assistant``, or ``tool`` role and can include text, image
+          references under ``images/``, or earlier tool calls.
       * - ``tools``
-        - Tool definitions exposed to the model on this turn.
+        - Tool definitions included in the training input.
       * - ``target``
         - The single ``assistant`` response to supervise, containing visible text
           or tool calls.
       * - ``metadata``
-        - Source metadata for the turn, containing ``backend`` (``api``) and
-          ``model``.
+        - Source metadata for the turn, containing ``backend`` (``api`` or
+          ``codex``) and ``model``.
+          Each ``codex`` sample also includes ``dropped_turns``, a boolean indicating
+          whether compaction removed any whole turns from the conversation history.
 
    Example record (stored on a single line in ``samples.jsonl``):
 
@@ -265,6 +332,10 @@ turns qualify.
         - Meaning
       * - ``include_unsuccessful``
         - Whether ``--include-unsuccessful`` was enabled for this export.
+      * - ``context_window``
+        - Positive context window size in tokens passed via ``--context-window``
+          for compacting ``codex`` conversation history in Code as Policy mode,
+          or ``null`` when disabled.
       * - ``episode_count``
         - Total trajectories read under ``--input-root``.
       * - ``selected_episode_count``
@@ -273,22 +344,44 @@ turns qualify.
       * - ``exported_episode_count``
         - Trajectories that yielded at least one exported sample.
       * - ``turn_count``
-        - Total planner turns read across all trajectories.
+        - Total model call records read across all trajectories, including
+          turns that are not exported.
       * - ``sample_count``
         - Supervised samples written to ``samples.jsonl``.
       * - ``image_count``
         - Unique deduplicated image files copied to ``images/``.
       * - ``skipped_backend_counts``
-        - Counts of skipped turns in selected trajectories, grouped by non-``api``
-          backend name.
+        - Counts of turns in selected trajectories skipped because their planner
+          or mode does not support VLM export, grouped by planner name. Codex
+          turns excluded for not calling RPent tools are not included.
       * - ``excluded_episode_counts``
         - Counts of unselected trajectories (keyed by
           ``no_confirmed_environment_success``).
       * - ``excluded_turn_counts``
-        - Counts of excluded turns grouped by the six ``reason`` values below.
+        - Number of turns excluded for each reason listed below.
       * - ``excluded``
         - Per-turn exclusion records with ``episode_id``, ``turn_id``, ``reason``,
           and optional diagnostic fields (``backend``, ``detail``, or ``paths``).
+
+   If ``turn_count`` is ``0``, check ``planners.jsonl`` for model call records.
+   For ``codex`` runs, also check ``task.result.data.stats.codex_trace.errors``
+   in ``task.json`` for trace import errors.
+
+   The following three fields count only exported Codex Code as Policy samples.
+   All are ``0`` unless ``--context-window`` is enabled.
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Field
+        - Meaning
+      * - ``compacted_sample_count``
+        - Samples whose input history has been compacted.
+      * - ``dropped_turn_sample_count``
+        - Samples whose input history has had complete turns removed.
+      * - ``over_window_sample_count``
+        - Samples whose estimated input length still exceeds the window set by
+          ``--context-window``.
 
    Exclusion ``reason`` values:
 
@@ -302,19 +395,32 @@ turns qualify.
           ``--include-unsuccessful``, every turn from an unselected trajectory
           is recorded under this reason.
       * - ``unsupported_backend``
-        - Turn was recorded by a non-``api`` planner backend.
+        - The planner or mode does not support VLM export, such as
+          ``claude_code`` or ``codex`` without Code as Policy mode.
+      * - ``internal_turn``
+        - The Codex turn did not call an RPent tool, so it produces no training
+          sample. Examples include only checking available tools or waiting for
+          results.
       * - ``incomplete_response``
-        - Turn did not finish cleanly (not ``completed``, missing or incomplete
-          request/response, abnormal finish reason, or no visible text or tool
-          calls).
+        - The model call did not complete (status other than ``completed``), or
+          its response is missing or incomplete.
+
+          For ``api``, this also includes a missing or incomplete request, a
+          truncated, content-filtered, or errored response, or a response with
+          no visible text or tool calls.
+
+          If RPent cancels a ``codex`` turn after accepting ``finish``, the
+          exporter keeps it as long as it meets all other export criteria.
       * - ``invalid_tool_arguments``
         - A tool call contains arguments that are not a valid JSON object.
       * - ``missing_images``
         - One or more referenced image artifact files are missing.
       * - ``invalid_turn``
-        - Turn structure or content format is unsupported or malformed.
-
-Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
+        - The turn has an invalid structure or content format, or the exporter
+          cannot reconstruct a continuous ``codex`` history. Examples include
+          missing tool results or required timestamps, non-RPent tool calls,
+          missing or changed Codex rollout, thread, or turn IDs, and follow-up
+          user messages.
 
 .. _train-with-rlinf:
 
