@@ -165,8 +165,9 @@ address above:
    ssh -L 8767:127.0.0.1:8767 CAMERA_HOST
 
 For D455, reuse the collection command with serial ``D455_SERIAL``, URL
-``http://127.0.0.1:8765/raw/d455``, and a separate output directory named
-``d455-to-right`` under your calibration sessions folder.
+``http://127.0.0.1:8765/raw/d455``, and ``--output`` set to a sibling
+``d455-to-right`` directory next to ``base-to-right`` under your calibration
+sessions folder.
 
 **3. Fit and export**
 
