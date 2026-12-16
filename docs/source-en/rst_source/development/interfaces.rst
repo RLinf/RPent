@@ -1,14 +1,17 @@
 Core Interfaces
 ===============
 
-When you wire a new robot or primitive into RPent, you implement the interfaces below.
-Walkthroughs: :doc:`add_robot`, :doc:`add_primitive`. Repo layout: :doc:`architecture`.
+Contract reference for the four extension points in RPent: robot entry points,
+planners, toolkits, and RPC services. For step-by-step walkthroughs, see
+:doc:`add_robot`, :doc:`add_primitive`, :doc:`add_action_model`, and
+:doc:`add_planner`. For system architecture and package boundaries, see
+:doc:`architecture`.
 
-Robot Entry
------------
+Robot Entry (``RobotSpec`` & ``get_toolkit``)
+---------------------------------------------
 
-After you add ``robots/<robot>/``, the package ``__init__.py`` re-exports two
-functions implemented in ``robot_spec.py`` for ``main.py`` to call:
+Each package under ``robots/<robot>/`` lazily exports two factories from
+``robot_spec.py``:
 
 .. code-block:: python
 
@@ -20,53 +23,47 @@ functions implemented in ``robot_spec.py`` for ``main.py`` to call:
        config: RunConfig,
    ): ...
 
-``get_robot_spec`` returns a ``RobotSpec``. You supply:
+``RobotSpec`` fields and hooks:
 
 .. list-table::
    :header-rows: 1
-   :widths: 22 78
+   :widths: 24 76
 
    * - Field / hook
-     - What you provide
+     - Contract
    * - ``name``
-     - Robot name for ``--robot``.
+     - Robot identifier exposed by ``--robot``.
    * - ``prompts``
-     - A ``PromptBundle`` with ``system`` and ``user`` prompt factories (see
-       ``robots/<robot>/prompt_bundle.py``).
-   * - ``dashboard``
-     - Optional Dashboard description. ``None`` disables Dashboard control for
-       the robot. Otherwise, the spec defines its task command and
-       fields, runtime components, and frame channels.
+     - ``PromptBundle`` providing ``system`` and ``user`` prompt factories (and optional ``code_system`` for Code as Policy).
    * - ``add_cli_args``
-     - Register this robot's CLI flags (e.g. ``--suite``, ``--env-endpoint``).
+     - Register robot flags on the shared CLI parser (respecting ``use_dashboard``).
    * - ``parse_config``
-     - Validate args and return ``RunConfig``; set at least ``recipe_tag``,
-       ``output_dir``, and ``prompt_vars`` for prompt templating.
+     - Validate final arguments and return ``RunConfig`` (``recipe_tag``, ``output_dir``, ``prompt_vars``, ``task_desc``, optional ``mcp_servers`` and ``use_memory``).
    * - ``init_runtime``
-     - Start or attach to all runtime components, or to the component names in
-       the optional selection, and build ``runtime_kwargs`` for them. The
-       normal CLI passes ``None``; the Dashboard passes explicit shared and
-       unique subsets derived from its spec. A ``DashboardEventSink``
-       reports status.
+     - Start or attach to all services (``components=None``) or a Dashboard subset (``shared`` / ``unique``), returning ``(owned_daemons, runtime_kwargs)``.
+   * - ``resolve_dashboard``
+     - Optional callback returning a ``DashboardSpec`` from parsed args; ``None`` disables Dashboard control.
+   * - ``prepare_prompt_vars``
+     - Optional hook merging runtime-derived keys into ``RunConfig.prompt_vars`` after ``init_runtime``.
+   * - ``finalize_run``
+     - Optional callback receiving ``RunFinalizationContext`` after cleanup to write benchmark result files.
+   * - ``supports_no_am``
+     - Set ``True`` when the robot can run control and observation tools without an action model (``--no-am``).
 
-``get_toolkit`` usually passes ``runtime_kwargs`` into your robot subclass;
-``dashboard_events`` and ``config`` are supplied by the active runner. It must
-construct a :class:`~rpent.memory.MemoryManager` (rooted at the configured
-``config.prompt_vars["memory_dir"]``, falling back to
-``get_memory_dir(robot_name)`` when unset) and pass it to the toolkit.
-The manager is required; the toolkit always registers memory file tools and ``finish``.
-Memory access permissions are configured on the manager. Robots that need
-extra toolkit arguments may declare them as keyword-only parameters; LIBERO
-additionally uses ``mode``, ``attempts_per_session``, and ``state_output_dir``.
-
-Reference: ``robots/libero/robot_spec.py``.
+``get_toolkit`` constructs the robot's ``Toolkit`` subclass from
+``runtime_kwargs``, ``dashboard_events``, and ``config``. When
+``config.use_memory`` is true, build a :class:`~rpent.memory.MemoryManager`
+(rooted at ``config.prompt_vars["memory_dir"]`` or
+``get_memory_dir(robot_name)``) and pass it as ``memory``; when memory is
+disabled, pass ``memory=None``. Reference: ``robots/libero/robot_spec.py``.
 
 Planner
 -------
 
-Most users pick a built-in ``api``, ``claude_code``, ``codex``, ``gemini_cli``, or ``opencode`` planner — see
-:doc:`../guides/configure_planner`. Only **custom planners** need
-``rpent.planner.base.Planner``:
+Built-in planners (``api``, ``claude_code``, ``codex``, ``gemini_cli``,
+``opencode``) are documented in :doc:`../guides/configure_planner`. Custom
+backends subclass ``rpent.planner.base.Planner`` (or
+``rpent.planner.utils.acp.AcpPlanner`` for ACP CLIs; see :doc:`add_planner`):
 
 .. code-block:: python
 
@@ -81,71 +78,76 @@ Most users pick a built-in ``api``, ``claude_code``, ``codex``, ``gemini_cli``, 
        dashboard_interaction=None,
    ) -> PlannerResult: ...
 
-Contract: adapt the declarations from ``toolkit.list_tools()`` for the model; dispatch each call via
-``toolkit.execute_tool(name, input_dict)``; feed results back to the model; return
-``PlannerResult`` on the ``finish`` tool or when the task's tool-call budget is exhausted.
+Contract: adapt schemas from ``toolkit.list_tools()``, execute each call via
+``toolkit.execute_tool(name, input_dict)``, feed ``ToolResult.to_text()`` and
+PNG ``ToolResult.images`` back to the model, and return ``PlannerResult`` on
+``finish`` or when the tool-call budget expires.
 
 Toolkit
 -------
 
-Subclass ``Toolkit`` in ``robots/<robot>/toolkit.py`` and register robot tools with
-``add_tool``:
+Subclass ``rpent.tools.Toolkit`` in ``robots/<robot>/toolkit.py``, call
+``super().__init__(...)``, and register bound ``@tool`` declarations via
+``add_tool`` or ``add_tools``:
 
 .. code-block:: python
 
    def add_tool(self, tool: Tool, *, replace: bool = False) -> None: ...
+   def add_tools(self, tools: Iterable[Tool]) -> None: ...
 
-Declare functions or methods with ``@tool``. Type annotations and Google-style
-docstrings provide parameter schemas and descriptions; ``@tool(readonly=True)``
-allows concurrent readonly calls and skips post-action state capture. Handlers return ``ToolResult(data=..., images=...)``:
-``data`` holds the JSON payload, including ``error`` or ``_finish`` when needed,
-and ``images`` holds PNG bytes.
+Key runtime invariants:
 
-The base class registers common file tools when a memory manager is provided; call ``super().__init__()`` then
-``add_tool`` for robot tools. Per-step state and ``view_env_state`` are in
-:doc:`add_primitive`.
+- **Common tools**: ``Toolkit.__init__`` always registers ``finish``; when a
+  ``MemoryManager`` is supplied, it validates layout and also registers the
+  common memory file tools.
+- **Scheduling**: non-readonly tools execute exclusively in arrival order,
+  including post-action ``get_env_state`` capture and Dashboard publication.
+  Waiting exclusive calls take priority over new ``readonly=True`` calls.
+  Read-only handlers that mutate shared caches must synchronize access
+  themselves; ``EnvState.save`` serializes artifact writes.
+- **Cancellation and shutdown**: ``cancel_active_and_wait()`` pauses admission,
+  signals active and queued calls, and waits for cleanup; long-running handlers
+  check ``raise_if_cancelled()`` at safe boundaries. After draining old planner
+  requests, ``resume_calls()`` re-opens admission. ``close()`` permanently
+  closes admission—subclasses call ``super().close()`` before writing final
+  artifacts or releasing resources.
 
-Tools without ``readonly=True`` run exclusively, in admission order. Waiting
-exclusive calls take priority over new readonly calls. Exclusive execution
-includes observation capture and Dashboard publication. A readonly handler that
-updates shared caches must synchronize those updates itself. ``EnvState.save``
-serializes artifact writes.
+Inter-Process Communication (RPC)
+---------------------------------
 
-``cancel_active_and_wait()`` pauses new calls, signals queued and active calls,
-and waits for their cleanup. Long-running handlers check ``raise_if_cancelled()``
-at safe boundaries. After the planner has also drained its old requests,
-``resume_calls()`` accepts new calls. ``close()`` permanently closes admission;
-subclasses call ``super().close()`` before saving recordings or releasing resources.
+Client endpoints use ``[protocol://]host:port`` (defaulting to ``http``) via
+flags such as ``--env-endpoint`` and ``--am-endpoint``:
 
-Inter-process Communication
----------------------------
+- **HTTP (default)**: sends JSON over ``POST /call``, encoding NumPy arrays as
+  ``{"__ndarray__": <base64>, "dtype": ..., "shape": ...}`` and NumPy scalars
+  as ``{"__npscalar__": <value>, "dtype": ...}`` so dtypes survive round trips.
+- **Socket** (``socket://``): sends length-prefixed pickle frames to avoid
+  repeated JSON encoding on large or history-stacked NumPy dictionaries. Use
+  only with trusted endpoints.
 
-Relevant when attaching to existing servers or writing ``env_server`` / ``vla_server``.
+Service base classes built on ``RpcFacade`` (never implement ``healthz`` or
+``shutdown`` in subclasses; register extra routes in ``_register_rpc``):
 
-Client endpoints — expose in ``add_cli_args`` and parse in the applicable
-normal-CLI or Dashboard runtime hook:
+.. list-table::
+   :header-rows: 1
+   :widths: 22 28 28 22
 
-.. code-block:: text
+   * - Service type
+     - Client base
+     - Server base
+     - Walkthrough
+   * - Environment
+     - ``BaseEnvClient``
+     - ``BaseEnvFacade``
+     - :doc:`add_robot`
+   * - VLA model
+     - ``BaseVLAClient``
+     - ``BaseVLAFacade``
+     - :doc:`add_action_model`
+   * - WAM model
+     - ``BaseWAMClient``
+     - ``BaseWAMFacade``
+     - :doc:`add_action_model`
 
-   [protocol://]host:port    # defaults to http when protocol is omitted
-
-Common flags: ``--env-endpoint``, ``--am-endpoint``. The default ``http`` sends
-JSON over ``POST /call``, encoding NumPy arrays as
-``{"__ndarray__": <base64>, "dtype": ..., "shape": ...}`` and NumPy scalars as
-``{"__npscalar__": <value>, "dtype": ...}`` so dtypes survive the round trip;
-switch to ``socket``
-for large or history-stacked nested-NumPy observations to move length-prefixed
-pickle frames and skip repeated JSON encoding. Pickle is unsafe on untrusted
-input, so only point ``socket`` at trusted endpoints.
-
-Environment and VLA clients should normally subclass ``BaseEnvClient`` and
-``BaseVLAClient``; their servers should subclass ``BaseEnvFacade`` and
-``BaseVLAFacade`` and register extension routes through ``_register_rpc``. The
-bases provide common routing and locking on top of ``RpcFacade``. Subclass
-``RpcFacade`` directly only for a service type without a specialized base. Do
-not implement ``healthz`` or ``shutdown`` in application subclasses.
-
-Details are in the env_server / vla_server sections of :doc:`add_robot`.
-
-WAM workers use ``BaseWAMClient`` and ``BaseWAMFacade`` with ``--am-endpoint``.
-See :doc:`add_action_model` for model adapters, control matching and lifecycle.
+Subclass ``RpcFacade`` directly only for a service type without a specialized
+base.

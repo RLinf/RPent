@@ -21,7 +21,7 @@ the next decision. The sequence below follows one run from CLI setup to cleanup.
 3. The runner synchronizes or uses local memory according to the profile, constructs the planner, and renders prompts.
 4. ``init_runtime`` starts or connects to services and returns runtime inputs and owned processes; ``get_toolkit`` creates tools and their memory manager.
 5. The planner obtains schemas through ``list_tools``, dispatches calls through ``execute_tool``, and consumes text and image results.
-6. Action tools call a VLA or scripted motion. The environment records updated state and observations for the next planning turn.
+6. Action tools call an action model (VLA or WAM) or scripted motion. The environment records updated state and observations for the next planning turn.
 7. ``finish``, a run limit, or an error ends planning. The runner saves the transcript, finalizes recordings, and cleans up. Environments that publish evaluation artifacts use their finalization hook.
 
 ``finish`` marks the end of planning; success comes from the environment or a real-robot operator. See each environment guide for its criterion. The main entry point is ``rpent/cli/main.py``.
@@ -46,8 +46,8 @@ different robots.
      - Define schemas, dispatch calls, record state, and expose results as ``ToolResult`` for the planner.
    * - Environment service
      - Own the simulator or robot connection, execute actions, and expose native state and success information.
-   * - VLA / perception services
-     - Load models for action prediction, segmentation, and other capabilities selected by the environment.
+   * - Action model / perception services
+     - Load VLA, WAM, segmentation, and other models selected by the environment.
    * - MemoryManager
      - Control memory reads and exploration writes, and manage merging and indexing.
 
@@ -63,8 +63,8 @@ infrastructure manifests live under ``components/``: each component is a
 self-contained directory with a ``component.toml`` manifest, and components
 under ``components/infra/`` provide only that manifest without source code.
 
-Import boundaries are enforced by ``tests/tooling/layout.py`` along the layer
-order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/``:
+Import boundaries are enforced by ``tests/tooling/layout.py`` along the
+dependency direction ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/``:
 
 - Core ``rpent/`` discovers components dynamically and never imports concrete
   robots, simulators, models, or tools statically; the only exception is
@@ -101,6 +101,7 @@ a source checkout builds isolated environments for ``robots/`` and
    robots/<name>/    # Robot package: native adapters and robot-specific features
      libero/
      libero_plus/
+     metaworld/
      robocasa/
      robotwin/
      robolab/
@@ -118,10 +119,14 @@ a source checkout builds isolated environments for ``robots/`` and
    tests/
      tooling/        # Repository layout and import-boundary checks
 
-Environment Discovery
----------------------
+Robot Discovery
+---------------
 
-``enumerate_robots`` in ``rpent/robots/base.py`` discovers packages under ``robots/``. The CLI uses that result for ``--robot`` choices. Selecting ``myrobot`` lazily imports ``robots.myrobot``. Its package entry exposes two factories:
+To keep core ``rpent/`` independent of simulator and hardware packages, RPent
+discovers robot packages dynamically at runtime. ``enumerate_robots`` in
+``rpent/robots/base.py`` scans ``robots/`` to populate ``--robot`` choices, and
+selecting ``myrobot`` lazily imports ``robots.myrobot``. Its package entry
+exposes two factories:
 
 .. code-block:: python
 
@@ -134,7 +139,10 @@ Environment Discovery
 Dashboard Sessions
 ------------------
 
-The Dashboard uses a long-lived Session to manage services and creates a TaskRun for each task. ``DashboardSpec`` defines task commands, cameras, controls, and runtime components marked ``shared`` or ``unique``.
+Whereas the CLI starts and tears down every service for a single run, the
+Dashboard keeps a long-lived Session to reuse shared services across tasks and
+creates a TaskRun for each task. ``DashboardSpec`` defines task commands,
+cameras, controls, and runtime components marked ``shared`` or ``unique``.
 
 A LIBERO Session reuses Pi0.5 and SAM3, while each sequential TaskRun owns its environment, toolkit, and planner conversation. The owning session or task cleans up its components.
 
@@ -145,25 +153,44 @@ timeline. Direct primitive controls use the schemas declared by the robot;
 the backend validates their arguments before dispatching the tool call. See
 :doc:`../guides/dashboard` for usage and :doc:`add_robot` for Dashboard integration.
 
-Extension Guides
-----------------
+Development Guide Map
+---------------------
 
-Choose the guide for the component you want to extend.
+Pick the guide that matches what you want to add or understand:
 
 .. list-table::
    :header-rows: 1
+   :widths: 28 30 22 20
 
-   * - Goal
+   * - What you want to add
+     - Extension point
+     - Reference
      - Guide
-   * - Connect an environment, robot, or Dashboard control.
+   * - New simulator, physical robot, or Dashboard control
+     - ``robots/<name>/`` (``RobotSpec``, ``BaseEnvClient``, ``BaseEnvFacade``)
+     - ``robots/libero/``
      - :doc:`add_robot`
-   * - Integrate a VLA or world action model (WAM) backend.
-     - :doc:`add_action_model`
-   * - Expose an action or perception capability as a tool.
+   * - New scripted or shared action / perception tool
+     - ``@tool`` + ``Toolkit.add_tool`` / ``add_tools``
+     - ``rpent/tools/``
      - :doc:`add_primitive`
-   * - Add a planning backend.
+   * - New VLA or World Action Model (WAM) backend
+     - ``BaseVLAFacade`` / ``BaseWAMFacade`` + ``components/models/<name>/``
+     - ``components/models/openpi/``, ``cosmos_policy/``
+     - :doc:`add_action_model`
+   * - New planner API, SDK, or ACP CLI backend
+     - ``Planner`` / ``AcpPlanner`` + ``build_planner``
+     - ``rpent/planner/api_loop.py``, ``gemini_cli.py``
      - :doc:`add_planner`
-   * - Understand memory access and persistence.
+   * - Core method signatures, scheduling, and RPC wire rules
+     - ``RobotSpec``, ``Toolkit``, ``Planner``, ``RpcFacade``
+     - ``rpent/``
+     - :doc:`interfaces`
+   * - Memory layers, permissions, and exploration merge rules
+     - ``MemoryManager``
+     - ``rpent/memory/manager.py``
      - :doc:`memory`
-   * - Run offline unit tests, layout checks, and GPU e2e suites.
+   * - Offline CPU tests, layout checks, and GPU E2E suites
+     - ``tests/unit_tests/``, ``tests/e2e_tests/suites/*.toml``
+     - ``tests/e2e_tests/suites/libero.toml``
      - :doc:`testing`

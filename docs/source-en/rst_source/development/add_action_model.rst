@@ -1,528 +1,384 @@
 Add an Action Model
 ===================
 
-Integrate a VLA or WAM service and connect its predictions to a platform's
-native action executor. Tool declarations and state capture are described in
-:doc:`add_primitive`; platform discovery and runtime wiring are in :doc:`add_robot`.
+Integrate a Vision-Language-Action (VLA) model or World Action Model (WAM) as
+an isolated RPC service and connect its predictions to a robot's native action
+executor. For deploying existing VLA and WAM workers, see
+:doc:`../guides/advanced_deployment` (and :ref:`action-model-deployment` for
+WAM workers). For tool registration and robot runtime wiring, see
+:doc:`add_primitive` and :doc:`add_robot`.
 
-Shared Architecture
--------------------
+At a Glance
+-----------
 
-RPent handles agent orchestration, platform observation/action mapping and
-service connections. Model integrations reuse RLinf's loading, inference and
-data transforms where it supports the required model and platform. For other
-pairs, the model package connects the model's native implementation and supplies
-the missing transforms.
+RPent keeps model weights and CUDA dependencies in a separate worker process
+and talks to it over HTTP or socket RPC. Reuse RLinf's model loading and data
+transforms whenever RLinf already supports your model and platform; otherwise
+wrap the model's native inference code inside ``components/models/<name>/``.
 
-VLA and WAM share AM base classes for RPC registration and prediction dispatch.
-VLA retains its existing model-specific payloads and inference paths. WAM uses
-the physical observation and native control declarations in ``rpent/components/models/contracts.py``
-to connect platform clients to model adapters.
+Choose between **VLA** and **WAM** based on how the model exchanges
+observations and actions with platforms:
 
-The WAM execution path illustrates the platform/model boundary:
-
-.. code-block:: text
-
-   CLI / Dashboard
-     -> robots/<platform>/robot_spec.py: configuration and service startup
-     -> toolkit.py: register platform tools
-     -> wam_act: observe, predict, execute, record
-     -> observation.py + wam_client.py: physical observations and control identity
-     -> BaseWAMClient -> existing HTTP/socket RPC -> BaseWAMFacade
-     -> encode -> predict_native -> decode
-     -> action chunk -> platform env_client.chunk_step -> simulator
-
-``wam_act`` lives in LIBERO's ``tools.py`` and RoboTwin's ``primitives.py``.
-Both use ``@tool`` and return ``ToolResult(data=...)``. The existing platform
-toolkit owns registration, cancellation, state capture and recording.
-
-.. list-table:: Ownership
+.. list-table::
    :header-rows: 1
+   :widths: 18 41 41
 
-   * - Location
-     - Responsibility
-   * - ``components/sim/<platform>/observation.py``
-     - Extract named physical sensors and state. No model normalization.
-   * - ``components/sim/<platform>/control.py``
-     - Define native action order, semantics and execution mode.
-   * - ``components/sim/<platform>/wam_client.py``
-     - Select a compatible controller and attach execution identity to observations.
-   * - ``rpent/components/models/contracts.py``
-     - Declare shared physical observations/native control and the AM request built on them, then WAM-specific capability, request and result dictionaries in separate sections.
-   * - ``rpent/components/models/client.py``
-     - Define the shared ``BaseAMClient`` and its VLA/WAM subclasses; share prediction dispatch and timeouts, keeping each contract's arguments and checks.
-   * - ``rpent/components/models/facade.py``
-     - Share prediction routes, optional model metadata and RPC session setup through ``BaseAMFacade``; keep VLA and WAM behavior in subclasses.
-   * - ``rpent/components/models/backends.py``
-     - Register common deployment options, resolve VLA/WAM settings into ``AMConfig``, and start workers with their Python, working directory and GPU configuration.
-   * - ``components/models/openpi/client.py``
-     - Adapt platform observations and model outputs for Pi0.5; other VLA integrations provide their own model clients.
-   * - ``<model>/runtime_config.py``
-     - Supply WAM model-specific arguments, defaults and configuration requirements.
-   * - ``<model>/server.py``
-     - Load a WAM model or connect its native service, and implement ``encode``, ``predict_native`` and ``decode``.
-   * - ``<model>/adapter/__init__.py``
-     - Declare the platforms the model serves and the contract each one reports.
+   * - Dimension
+     - VLA
+     - WAM
+   * - Observation & action wire format
+     - Model-specific payload owned by the model client and server
+     - Shared physical ``AMObservation`` and declared native ``AMControlSpec``
+   * - Server base class
+     - ``BaseVLAFacade`` (implement ``predict``)
+     - ``BaseWAMFacade`` (implement ``encode``, ``predict_native``, ``decode``)
+   * - Client base class
+     - ``BaseVLAClient`` (add embodiment encoding)
+     - ``BaseWAMClient`` + platform ``components/sim/<platform>/wam_client.py``
+   * - Registration
+     - ``PLATFORM_VLA_BACKENDS`` in ``rpent/components/models/backends.py``
+     - ``WAM_BACKENDS`` + model ``ADAPTERS`` + ``runtime_config.py``
+   * - Reference implementation
+     - ``components/models/openpi/`` (Pi0.5)
+     - ``components/models/cosmos_policy/`` (Cosmos Policy)
 
-Physical observations are reusable by VLA and WAM integrations. Model encoders
-remain distinct: Cosmos uses LIBERO's xyzw quaternion in a 9D state, whereas
-Fast-WAM converts orientation to axis-angle for an 8D state. RoboTwin exposes
-controller joint targets separately from measured joint positions; Fast-WAM
-uses the targets from native ``joint_action.vector``.
-
-The platform ``robot_spec.py`` connects the startup layers through callbacks.
-For a WAM worker, the call chain is:
+Both families share the same call boundary across processes:
 
 .. code-block:: text
 
-   robot_spec._init_runtime()
-     -> rpent.components.models.backends.select_am(args, platform): resolve AMConfig and model options
-     -> rpent.robots.runtime.try_spawn_server(spawn_fn)
-          -> rpent.components.models.backends.start_wam_service(config, output_dir)
-               -> AMConfig.spawn_worker() -> ProcessDaemon.start()
-               -> make_rpc_client()
-               -> return daemon + RPC client
-          -> register owned daemon
-     -> rpent.robots.runtime.try_wait_server(post_fn)
-          -> wait for readiness
-          -> create platform WAM client and check control compatibility
-          -> report ready to Dashboard
+   Planner -> Toolkit (@tool) -> Model Client (BaseVLAClient / BaseWAMClient)
+     --[ HTTP / socket RPC ]--> Model Server (BaseVLAFacade / BaseWAMFacade)
+     --> action chunk -> env_client.chunk_step -> Simulator / Robot
 
-VLA launchers also use ``AMConfig.spawn_worker()``. Platforms retain their
-transport and model command arguments, including LingBot's native WebSocket
-connection and RoboCasa's session-enabled RPC. ``ProcessDaemon`` closes its
-log on a failed spawn. The shared
-``rpent/robots/runtime.py`` owns readiness, component status and group cleanup after
-resource handoff. Borrowed endpoints return no owned daemon.
+.. tip::
 
-``rpent.components.models.backends.add_am_args(parser, platform=...)`` registers supported backends
-and common options. GPU selection and compatibility aliases are documented in
-:doc:`../guides/cli`.
-
-``AMConfig`` stores the resolved backend, platform, endpoint, checkpoint,
-Python, working directory, GPU and additional worker arguments. Model defaults
-are resolved without modifying the parsed namespace, so Dashboard reuse does
-not mistake defaults for explicit options. WAM ``runtime_config.py`` modules
-provide model-specific defaults and worker arguments; VLA platform launchers
-retain their native command construction.
+   Common CLI flags (``--am-backend``, ``--am-endpoint``, ``--am-checkpoint``,
+   ``--am-python``, ``--am-cuda-device``) are registered once per platform via
+   ``rpent.components.models.backends.add_am_args``. Owned workers use
+   ``rpent.robots.runtime.try_spawn_server`` and ``try_wait_server``; external
+   ``--am-endpoint`` services are never stopped by RPent.
 
 Add a VLA
 ---------
 
-Because the model runs in its own process, adding a model-based
-primitive requires a few additional components:
+Use this path when your model defines its own observation/action payload format
+(such as Pi0.5, RLDX-1, or LingBot).
 
-1. **Implement the model server** (``components/models/<name>/server.py``). This process owns only
-   the model weights and CUDA context. Give the package a
-   ``component.toml`` manifest alongside it. Use
-   :class:`rpent.components.models.facade.BaseVLAFacade` as the base
-   class, implement ``predict``, and register any additional model RPCs by
-   extending ``_register_rpc``:
+1. Implement the Model Server
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-   - The default transport is **HTTP** (JSON over ``POST /call``),
-     which works well for flat ``image + state`` payloads such as the
-     LIBERO / Pi0.5 pattern.
-   - Switch to **socket RPC** (``--transport socket``) if your obs is
-     a nested dict of numpy arrays with history stacks (avoids the
-     JSON re-encode overhead).
+Create a component directory ``components/models/<name>/`` with a
+``component.toml`` manifest and ``server.py``. Subclass
+:class:`~rpent.components.models.facade.BaseVLAFacade` and implement
+``predict``. The base class registers ``vla.predict`` (plus read-only
+``vla.get_model_meta`` when ``model_meta`` is passed), serializes inference
+calls, and provides ``healthz``, ``shutdown``, and parent-watch via
+``RpcFacade.serve``:
 
-   ``BaseVLAFacade`` registers ``vla.predict`` and serializes model calls.
-   Passing ``model_meta=...`` to its constructor also registers the read-only
-   ``vla.get_model_meta`` route; the model defines the metadata fields.
-   Its inherited ``RpcFacade.serve`` handles transport binding, ``healthz``,
-   ``shutdown``, parent-death detection, and resource cleanup.
+.. code-block:: python
 
-2. **Write a model client.** Subclass
-   :class:`rpent.components.models.client.BaseVLAClient`, which
-   provides the common ``vla.predict`` call, and add only the
-   environment-specific input / output adaptation. See
-   ``components.models.openpi.client.Pi05VLAClient`` for the LIBERO
-   implementation.
+   # components/models/myvla/server.py
+   import numpy as np
+   from rpent.components.models.facade import BaseVLAFacade
 
-3. **Add a method to the primitives.** In the current
-   robot's primitives class, call the model client, pass
-   the returned action chunk to the environment, and return a
-   ``ToolResult``. The model client API is
-   :meth:`components.models.openpi.client.Pi05VLAClient.predict`,
-   which reads the instruction from ``env_obs["task_descriptions"]`` and
-   returns a ``[chunk, action_dim]`` numpy action chunk (batch dim already
-   stripped):
+   class MyVLAFacade(BaseVLAFacade):
+       def __init__(self, checkpoint: str, device: str) -> None:
+           self._policy = load_my_vla(checkpoint, device=device)
+           super().__init__(model_meta={"backend": "myvla", "checkpoint": checkpoint})
+
+       def predict(self, obs: dict, options: dict | None = None) -> np.ndarray:
+           # Return a [B, chunk, action_dim] or [chunk, action_dim] NumPy array.
+           return np.asarray(self._policy.infer(obs, **(options or {})), dtype=np.float32)
+
+   facade = MyVLAFacade(checkpoint=args.checkpoint, device=device)
+   facade.serve(transport=args.transport, host=args.host, port=args.port)
+
+Choose the transport to match payload shape:
+
+- **HTTP (default)**: JSON over ``POST /call`` with automatic base64 encoding
+  for flat NumPy arrays (suited to standard image and state observations).
+- **Socket RPC** (``--transport socket``): length-prefixed pickle frames for
+  nested or history-stacked NumPy dictionaries on trusted hosts.
+
+2. Write the Model Client
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Subclass :class:`~rpent.components.models.client.BaseVLAClient` to convert
+environment observations into the wire payload and strip any batch dimension
+before returning a ``[chunk, action_dim]`` NumPy array (see
+``components/models/openpi/client.py`` for a multi-embodiment reference):
+
+.. code-block:: python
+
+   # components/models/myvla/client.py
+   import numpy as np
+   from rpent.components.models.client import BaseVLAClient
+
+   class MyVLAClient(BaseVLAClient):
+       def predict(self, env_obs: dict, options: dict | None = None) -> np.ndarray:
+           wire_obs = {
+               "main_images": np.asarray(env_obs["main_images"], dtype=np.uint8)[None],
+               "states": np.asarray(env_obs["states"], dtype=np.float32)[None],
+               "task_descriptions": [str(env_obs["task_descriptions"])],
+           }
+           actions = np.asarray(super().predict(wire_obs, options), dtype=np.float32)
+           return actions[0] if actions.ndim == 3 else actions
+
+3. Call the Client from a Primitive and Wire ``robot_spec.py``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Expose the model to planners through a ``@tool`` method on the robot's
+primitives class:
+
+.. code-block:: python
+
+   @tool
+   def myvla_act(self, instruction: str) -> ToolResult:
+       """Execute one action chunk for the given instruction."""
+       env_obs = self._env.get_obs()
+       env_obs["task_descriptions"] = instruction
+       chunk = self._model.predict(env_obs)
+       self._env.chunk_step(chunk)
+       return ToolResult(data={"model": "myvla", "steps": len(chunk)})
+
+Then register the backend name in ``PLATFORM_VLA_BACKENDS``
+(``rpent/components/models/backends.py``), launch or attach to the worker in
+``robots/<robot>/robot_spec.py`` using ``AMConfig.spawn_worker()`` wrapped with
+``try_spawn_server`` / ``try_wait_server``, and forward the client via
+``runtime_kwargs`` to ``get_toolkit`` (see :doc:`add_robot`).
+
+.. dropdown:: Stateful Per-Client Policy Sessions (Optional)
+
+   Stateless VLAs ignore ``session_id``. If your model keeps per-client policy
+   state (such as memory or RTC buffers in RLDX-1), isolate it per RPC session:
+
+   1. **Server**: pass ``enable_sessions=True`` and ``session_timeout_s`` to
+      ``BaseVLAFacade.__init__``, override ``_on_session_drop(self, session_id)``
+      to free that client's state, optionally register a ``vla.reset_session``
+      RPC in ``_register_rpc``, and pass ``session_sweep_s > 0`` to ``serve()``
+      to reap expired sessions.
+   2. **Client**: construct the underlying ``RpcClient`` with
+      ``enable_sessions=True``. The facade derives and injects ``session_id``
+      from the connection automatically; do not pass ``session_id`` in
+      ``options``.
+   3. **Primitives**: call ``reset_session`` before starting a new episode so
+      state never leaks across runs.
 
    .. code-block:: python
 
-      @tool
-      def mymodel_pick(self, target: str) -> ToolResult:
-          """Pick the requested target using the model."""
-          env_obs = self._env.get_obs()
-          env_obs["task_descriptions"] = f"pick {target}"
-          chunk = self._model.predict(env_obs)
-          self._env.chunk_step(chunk)
-          return ToolResult(data={"model": "mymodel", "target": target})
+      class StatefulVLAFacade(BaseVLAFacade):
+          def __init__(self, policy) -> None:
+              self._policy = policy
+              self._states: dict[str, object] = {}
+              super().__init__(enable_sessions=True, session_timeout_s=600.0)
 
-4. **Register the declared tool in the toolkit.** Follow the
-   same pattern as for a scripted primitive.
+          def _register_rpc(self) -> None:
+              super()._register_rpc()
+              self._rpc["vla.reset_session"] = self.reset_session
 
-5. **Wire the components together in ``robot_spec.py``.** The
-   robot's ``get_toolkit`` builds the toolkit with
-   ``runtime_kwargs``:
+          def predict(self, obs: dict, options=None, *, session_id: str | None = None):
+              return self._policy.infer(obs, state=self._states.get(session_id))
 
-   .. code-block:: python
+          def reset_session(self, *, session_id: str | None = None) -> dict:
+              self._states.pop(session_id, None)
+              return {"ok": True}
 
-      def get_toolkit(*, runtime_kwargs, dashboard_events, config):
-          from robots.myrobot.toolkit import MyRobotToolkit
-          from rpent.memory import MemoryManager
-
-          return MyRobotToolkit(
-              runtime_kwargs=runtime_kwargs,
-              dashboard_events=dashboard_events,
-              memory=MemoryManager(config.prompt_vars["memory_dir"]),
-          )
-
-   The robot package's ``_init_runtime`` builds
-   ``runtime_kwargs``, for example
-   ``{"env": MyRobotEnvClient(...), "model": MyModelClient(...)}``.
-   The toolkit constructor then forwards it to the primitives.
-
-For existing-service deployment and endpoint examples, see
-:doc:`../guides/advanced_deployment`. Stateful models also need the
-per-client lifecycle hooks below.
-
-Per-client Policy State
-~~~~~~~~~~~~~~~~~~~~~~~
-
-Most VLA backends are stateless: ``predict`` only runs inference and keeps
-no per-client state, so ``session_id`` can be ignored. Some models do carry
-per-client policy state (e.g. RLDX-1's memory/RTC); when a single
-``vla_server`` serves multiple clients, their policy state would
-cross-contaminate, so it must be isolated per session. Wiring it up in three
-parts:
-
-- **Facade side**: construct the ``BaseVLAFacade`` subclass with
-  ``enable_sessions=True`` and ``session_timeout_s``, and implement
-  ``_on_session_drop`` — clean up that client's policy state when the session
-  ends (the client's ``session.close`` RPC or idle expiry). If you need an
-  explicit reset, expose an extra ``reset_session`` RPC (clears policy state
-  only, does not destroy the session). ``serve`` must pass ``session_sweep_s``
-  (> 0) so a background thread periodically reclaims expired sessions.
-
-- **Client side**: construct the ``RpcClient`` inside the model client with
-  ``enable_sessions=True``; it registers a session with the server on
-  connect. ``session_id`` is derived from the connection and injected into
-  the server-side handler by the facade — the client does **not** pass it,
-  and must not forge ``session_ids`` inside ``predict``'s ``options``.
-
-- **Primitives side**: call ``reset_session`` before a task starts to clear
-  policy state left over from the previous episode, so consecutive runs do
-  not leak state into each other.
+          def _on_session_drop(self, session_id: str) -> None:
+              self._states.pop(session_id, None)
 
 Add a WAM
 ---------
 
-Cosmos Policy and Cosmos3 support LIBERO and LIBERO-Pro; Fast-WAM supports LIBERO,
-LIBERO-Pro and RoboTwin; UniWAM supports RoboTwin.
-Each model/platform pair requires a matching checkpoint.
+Use the WAM contract when you want a model to consume standardized physical
+observations (``AMObservation``) and return actions validated against a
+platform's native control definition (``AMControlSpec``). Reference examples
+include ``components/models/cosmos_policy/``, ``fast_wam/``, ``cosmos3/``, and
+``uniwam/``.
 
-``cosmos-policy`` uses NVIDIA's released ``Cosmos-Policy-LIBERO-Predict2-2B``
-checkpoint and official LIBERO inference API. ``cosmos3`` connects to a
-separately deployed SGLang ``/v1/actions/generations`` service using RLinf's
-``Cosmos3SGLangAdapter`` and HTTP client. RLinf handles image composition,
-request construction, action denormalization and rotation conversion; its
-``prepare_actions_for_libero`` also supplies the simulator's gripper convention.
-RPent reuses its existing LIBERO client and maps observations and predictions
-at that boundary. These backends require different checkpoints.
+1. Declare Platform Contracts (``adapter/__init__.py``)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-1. Create a model package under ``components/models/`` with a
-   ``component.toml`` manifest. Its
-   ``server.py`` subclasses ``BaseWAMFacade``, which calls ``encode``,
-   ``predict_native`` and ``decode`` in that order. Implement the three methods
-   and keep whatever checkpoint state they need on the instance.
-2. Register each supported platform in the model's ``ADAPTERS`` mapping. Each
-   entry declares checkpoint identity, camera/state requirements, native control
-   and executable chunk size. Declare ``joint_target_history_shape`` if the
-   model requires executed joint targets, and validate the checkpoint's history
-   settings at startup. Encode physical observations into model inputs; decode
-   predictions into the declared platform action format.
-3. Reuse a platform's ``wam_client.py`` when its observation and control
-   contracts fit. ``BaseWAMClient`` fetches ``wam.get_model_meta`` once at
-   initialization; the platform checks control compatibility before executing
-   predictions. The client retains metadata in ``model_meta``.
-4. Add model deployment options in ``runtime_config.py`` and register the
-   backend in ``rpent.components.models.backends.WAM_BACKENDS``; model-specific launch logic stays
-   in the model package. Declare session usage in the
-   model package, and implement ``reset_native`` if inference retains
-   session history.
-5. Wire the selected backend into the platform's runtime and tool execution.
-   Reset model history at episode boundaries and close clients when finished.
-   Every toolkit requires a ``MemoryManager``.
+In ``components/models/<name>/adapter/__init__.py``, map each supported
+platform name in ``ADAPTERS`` to a factory returning ``WAMModelMeta``. Each
+entry declares the platform control contract, required camera roles, state
+dimensions, executable ``chunk_size``, and whether the worker tracks session
+state:
+
+.. code-block:: python
+
+   # components/models/mywam/adapter/__init__.py
+   from rpent.components.models.contracts import WAMModelMeta
+   from rpent.components.models.platforms import LIBERO_OSC
+
+   USES_SESSIONS = False
+   STATE_SCHEMA = {"gripper_qpos": 2, "eef_position": 3, "eef_quaternion_xyzw": 4}
+
+   def libero_model_meta(*, checkpoint: str) -> WAMModelMeta:
+       return WAMModelMeta(
+           backend="mywam",
+           checkpoint=checkpoint,
+           control=LIBERO_OSC,
+           camera_roles=("primary", "wrist"),
+           state_schema=STATE_SCHEMA,
+           chunk_size=16,
+           uses_sessions=USES_SESSIONS,
+           metadata={},
+       )
+
+   ADAPTERS = {"libero": libero_model_meta}
+
+If your model consumes executed controller targets (as UniWAM does), also
+declare ``joint_target_history_shape=(max_length, width)`` in ``WAMModelMeta``
+and validate the checkpoint's history settings at startup.
+
+2. Implement the WAM Server (``server.py``)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Subclass :class:`~rpent.components.models.facade.BaseWAMFacade` in
+``components/models/<name>/server.py``. ``BaseWAMFacade.predict`` validates
+``embodiment``, ``action_space``, ``instruction``, RGB shapes/dtypes, state
+shapes/finiteness, and ``joint_target_history`` before calling your three
+hooks in order: ``encode`` → ``predict_native`` → ``decode``.
+
+.. code-block:: python
+
+   # components/models/mywam/server.py
+   import numpy as np
+   from components.models.mywam.adapter import ADAPTERS
+   from rpent.components.models.contracts import WAMPrediction, WAMRequest
+   from rpent.components.models.facade import BaseWAMFacade
+
+   class MyWAMFacade(BaseWAMFacade):
+       def __init__(self, *, checkpoint: str, platform: str) -> None:
+           model_meta = ADAPTERS[platform](checkpoint=checkpoint)
+           self._model = load_my_wam(checkpoint)
+           super().__init__(model_meta)
+
+       def encode(self, request: WAMRequest) -> dict:
+           return {
+               "images": request["images"],
+               "state": request["state"],
+               "instruction": request["instruction"],
+           }
+
+       def predict_native(self, model_input: dict, *, session_id: str | None = None):
+           return self._model.infer(model_input)
+
+       def decode(self, result) -> WAMPrediction:
+           actions = np.asarray(result["actions"], dtype=np.float32)
+           return WAMPrediction(actions=actions)
+
+If ``uses_sessions=True``, also override ``reset_native(self, *, session_id=None)``;
+``BaseWAMFacade`` calls it from both ``wam.reset`` and ``_on_session_drop``.
+
+3. Register Deployment Options and Backend
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Keep model-specific CLI options out of core ``rpent/`` by adding
+``components/models/<name>/runtime_config.py`` (without importing heavyweight
+model dependencies). Expose ``ADAPTERS``, ``USES_SESSIONS``, ``OPTION_FIELDS``,
+``add_arguments(parser)``, ``validate_options(args)``, and
+``worker_arguments(args)`` (see ``components/models/cosmos_policy/runtime_config.py``
+for a complete template).
+
+Then add one entry to ``WAM_BACKENDS`` in ``rpent/components/models/backends.py``:
+
+.. code-block:: python
+
+   WAM_BACKENDS = {
+       ...
+       "mywam": "mywam",
+   }
+
+``add_am_args(parser, platform=...)`` discovers the new backend automatically
+for every platform listed in its ``ADAPTERS`` mapping.
+
+4. Connect Platform Wiring
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For platforms that already support WAM (such as LIBERO and RoboTwin), the
+existing ``components/sim/<platform>/wam_client.py`` and ``robot_spec.py``
+wiring (``select_am`` → ``start_wam_service`` → ``BaseWAMClient``) works
+automatically once your backend declares a compatible ``AMControlSpec``.
+
+To add WAM support to a **new platform**, provide three small modules under
+``components/sim/<platform>/``:
+
+- ``observation.py``: extract raw physical camera images and named state arrays
+  (no model-specific normalization).
+- ``control.py``: declare the platform's ``AMControlSpec`` entries.
+- ``wam_client.py``: wrap ``BaseWAMClient``, call ``validate_contract(expected)``
+  at connection time, and reset model history at episode boundaries.
 
 .. _wam-protocol:
 
-Communication and Lifecycle
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. dropdown:: WAM RPC Protocol and Compatibility Rules
 
-The routes are ``wam.get_model_meta``, ``wam.predict`` and ``wam.reset``.
-Requests contain ``images``, ``state``, ``instruction``, ``embodiment`` and
-``action_space``. Model metadata contains the ``control`` dictionary, required
-cameras and state dimensions, executable ``chunk_size``, backend/checkpoint
-identity and session settings. Predictions contain ``actions`` and may contain
-``future_observation``, ``value`` and ``metadata``.
-When metadata declares ``joint_target_history_shape=(max_length, width)``, requests
-must include finite numeric ``joint_target_history`` with shape
-``[1..max_length, width]``, oldest first. UniWAM declares ``(16, 14)``;
-models without this declaration do not require history. The service validates
-history before encoding. History length is independent of action chunk size.
-An optional ``prediction_timeout_s`` supplies the client's request budget;
-without it, the default is 300 seconds. An explicit client timeout takes precedence.
-Cosmos3 advertises its native HTTP timeout plus 30 seconds for RPC overhead.
+   ``BaseWAMFacade`` and ``BaseWAMClient`` communicate with plain dictionaries
+   and NumPy arrays over HTTP or socket RPC (deploy client and worker from the
+   same checkout).
 
-Messages are dictionaries and NumPy arrays handled by the existing transport.
-There is no object-to-wire conversion or protocol-version field. Deploy clients
-and workers from the same checkout. ``BaseWAMClient`` fetches metadata once in
-its constructor and retains it in ``model_meta``; predictions use that snapshot.
-At connection, the platform compares the
-worker's control dictionary with its supported control definition and caches the
-selection. Create a new client when switching services or control modes.
-The service checks incoming observations; the client checks returned action
-shape, chunk length and finite numeric values before execution. Decoders retain
-checks needed before transformations that could hide invalid output, such as
-gripper binarization or selecting an action prefix.
+   .. list-table::
+      :header-rows: 1
+      :widths: 22 78
 
-Platform clients expose ``predict()`` for actions and ``predict_result()`` for
-the full dictionary. Episode reset clears the environment and model history.
-RoboTwin reuses the environment's initial reset and clears model history when
-constructing the toolkit. Connecting a client does not reset an active episode;
-direct users call ``reset()`` before their first prediction and ``close()`` when
-finished. Session-aware workers implement ``reset_native``; current model
-packages declare ``USES_SESSIONS = False`` once for runtime and capabilities.
+      * - Route
+        - Contract
+      * - ``wam.get_model_meta``
+        - Read-only. Returns ``WAMModelMeta`` (``backend``, ``checkpoint``,
+          ``control``, ``camera_roles``, ``state_schema``, ``chunk_size``,
+          ``uses_sessions``, optional ``joint_target_history_shape`` and
+          ``prediction_timeout_s``). ``BaseWAMClient`` fetches it once at
+          initialization and caches it in ``model_meta``.
+      * - ``wam.predict``
+        - Takes ``WAMRequest`` (``images``, ``state``, ``instruction``,
+          ``embodiment``, ``action_space``, plus finite ``joint_target_history``
+          of shape ``[1..max_length, width]`` oldest-first when declared).
+          Returns ``WAMPrediction`` with required ``actions`` (shape
+          ``[chunk_size, len(action_schema)]``, finite numeric) and optional
+          ``future_observation``, ``value``, and ``metadata``.
+      * - ``wam.reset``
+        - Clears episode history on session-aware workers via ``reset_native``.
+          Call at episode boundaries; connecting a client does not reset an
+          active episode.
 
-Model dependencies live in separately provisioned environments. The shared
-RPent installation does not install the model workers' dependencies.
-Owned workers use the existing daemon lifecycle; borrowed endpoints remain
-running when RPent stops its owned services.
+   Key invariants:
 
-Add a Platform and Check Compatibility
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   - **Timeouts**: ``BaseWAMClient`` defaults to ``300.0`` s unless the worker
+     advertises ``prediction_timeout_s`` in ``WAMModelMeta`` or the caller pins
+     ``timeout_s`` explicitly.
+   - **Validation boundaries**: the server checks incoming observations before
+     ``encode``; the client checks returned action shape, chunk length, and
+     finiteness before execution. Decoders must still guard invalid values
+     before lossy transforms such as gripper binarization or prefix slicing.
+   - **Compatibility**: registering a platform in ``ADAPTERS`` declares the
+     control contract it expects—each model/platform pair still requires a
+     matching checkpoint and paired transforms.
+   - **Optional forecasts**: ``future_observation`` and ``value`` are reserved
+     fields; RPent planners do not consume them for forecasting.
 
-For another platform, provide physical observations, native control definitions,
-a platform client and tool/runtime wiring. Each supported model still needs a
-matching checkpoint and its own transforms; registration does not establish
-checkpoint compatibility. RoboTwin's EEF16 controller is defined, but Fast-WAM's
-RoboTwin facade uses qpos14. Cosmos Policy serves no RoboTwin contract.
+Verify Locally
+--------------
 
-``future_observation`` and ``value`` reserve space for model predictions.
-Separate forecasting/planning RPCs and planner consumption of predictions are
-not implemented. Every toolkit requires a ``MemoryManager`` and registers memory
-file tools. Use ``--memory-dir`` to select the memory directory.
+1. Add offline CPU unit tests under ``tests/unit_tests/components/models/``
+   covering ``runtime_config`` validation, ``encode`` / ``decode`` transforms,
+   and loopback HTTP/socket RPC calls with a fake policy:
 
-UniWAM generates the next action chunk from the robot's recent executed actions.
-This history also includes actions executed through tools such as ``move_to``.
-See :doc:`../simulators/robotwin` for deployment instructions.
+   .. code-block:: bash
 
-.. _action-model-deployment:
+      pytest tests/unit_tests/components/models -v
+      ./tests/tooling/run.sh layout
 
-Action-Model Deployment and Task Runs
---------------------------------------
+2. Smoke-test the backend end to end through the CLI (or attach to a running
+   worker with ``--am-endpoint``):
 
-Common action-model options, GPU selection and compatibility aliases are described
-in :doc:`../guides/cli`. Each standalone worker's ``--help`` lists its own
-unprefixed options, such as ``--config`` or ``--predict-future``.
+   .. code-block:: bash
 
-Start a Standalone Worker
-~~~~~~~~~~~~~~~~~~~~~~~~~
+      rpent --robot libero --suite libero_spatial --task 0 \
+        --am-backend mywam --am-endpoint http://127.0.0.1:8119 \
+        --memory-profile local --planner api --model openai:gpt-5.5
 
-For repeated tasks, start a worker once using the commands below, then connect
-each RPent run with ``--am-endpoint``. The worker stays loaded when RPent exits;
-stop it separately when finished. Alternatively, use the per-run deployment
-examples below to let RPent start and stop the worker automatically.
-
-Prepare the official model environment, checkpoint and auxiliary files first.
-Install the RPent runtime dependencies there as well; ``PYTHONPATH`` only makes
-the checkout importable and does not install dependencies. Keep the
-simulator in the RPent environment. From the provisioned Cosmos source directory:
-
-.. code-block:: bash
-
-   PYTHONPATH=/path/to/RPent /path/to/cosmos/.venv/bin/python \
-     -m components.models.cosmos_policy.server \
-     --checkpoint /path/to/cosmos-libero --cuda-device 0 --port 8116
-
-The checkpoint directory contains ``Cosmos-Policy-LIBERO-Predict2-2B.pt``,
-``libero_dataset_statistics.json`` and ``libero_t5_embeddings.pkl``.
-``--dataset-stats`` and ``--text-embeddings`` override the auxiliary paths.
-Defaults are five action denoising steps, seed 1, 16 actions per prediction,
-and no future-state/value generation. ``--cached-instructions-only`` rejects
-uncached instructions; otherwise the official runtime handles uncached text.
-``--predict-future`` enables optional outputs, which RPent does not use for planning.
-
-For Fast-WAM, use its provisioned environment:
-
-The LIBERO worker requires RLinf's ``release/v0.4`` Fast-WAM integration and
-the Fast-WAM revision selected by RLinf's ``requirements/install.sh`` (currently
-``45d8e1458921d83f8ad6cf9ce993d371208dabd0``). Prepare these together using
-RLinf's ``bash requirements/install.sh embodied --model fastwam``; arbitrary
-Fast-WAM revisions can have incompatible VAE interfaces.
-It calls RLinf's ``get_model`` and ``predict_action_batch``;
-RLinf owns image resizing/composition, state normalization, inference and
-LIBERO action restoration. RPent maps physical observations to RLinf's input
-fields and removes the single-environment batch dimension from the result.
-RoboTwin retains its official Fast-WAM path because this RLinf policy does
-not implement its three-camera/qpos14 interface.
-
-.. code-block:: bash
-
-   CUDA_VISIBLE_DEVICES=0 PYTHONPATH=/path/to/RPent \
-     /path/to/fast-wam/venv/bin/python \
-     -m components.models.fast_wam.server \
-     --platform libero --checkpoint /path/to/fast-wam-libero.pt \
-     --config /path/to/worker.yaml --dataset-stats /path/to/dataset_stats.json \
-     --port 8117
-
-LIBERO uses RLinf's native model YAML. RPent supplies the checkpoint and dataset
-statistics paths from the deployment arguments; RLinf composes the official
-model/processor configuration and resolves inference options. For example:
-
-.. code-block:: yaml
-
-   action_horizon: 32
-   num_action_chunks: 10
-   num_inference_steps: 20
-   binarize_gripper: true
-   seed: 1
-   fastwam:
-     config_dir: /path/to/FastWAM/configs
-     config_name: sim_libero
-     overrides: []
-
-Match the official configuration and overrides to the checkpoint. Model and
-processor composition belongs to ``fastwam.config_dir/config_name/overrides``.
-The worker advertises the loaded policy's executable chunk size.
-
-RoboTwin needs ``--platform robotwin`` with its own checkpoint and configuration.
-Its YAML supplies resolved Hydra ``model`` and ``processor`` mappings, with the
-processor taken from the official configuration's ``data.train.processor``, plus
-``action_horizon``, ``execute_steps``, ``video_size`` and ``concat``.
-``inference_options`` are forwarded to the official ``model.infer_action``.
-Options cannot override encoded
-observations or ``action_horizon``. Enable the text encoder in
-the model configuration for uncached instructions. ``execute_steps`` is positive,
-no larger than ``action_horizon``, and advertised as executable ``chunk_size``.
-The worker checks the fixed three-camera layout, merged state/action keys and
-absence of LIBERO gripper binarization at startup. Predictions still check native
-output shape and finite values before selecting the execution prefix.
-
-For Cosmos3, prepare a task-trained Cosmos3 checkpoint in Diffusers component
-format and deploy SGLang using RLinf's ``Cosmos3 SGLang Evaluation`` guide.
-Use an RLinf checkout containing ``Cosmos3SGLangAdapter`` and its matching
-SGLang dependencies. The RPC worker runs in that environment:
-
-.. code-block:: bash
-
-   PYTHONPATH=/path/to/RPent:/path/to/RLinf /path/to/sglang-env/bin/python \
-     -m components.models.cosmos3.server \
-     --platform libero --checkpoint nvidia/cosmos3-nano-libero10-sdg-export-S2_s43 \
-     --config /path/to/cosmos3.yaml \
-     --sglang-endpoint http://127.0.0.1:30000 --port 8118
-
-``--checkpoint`` identifies the model served by SGLang; the RPC worker does not
-load weights or require them on its host. It requires the local action statistics
-referenced by its configuration. ``cosmos3.yaml``
-contains resolved RLinf configuration, without Hydra ``defaults`` composition.
-For a LIBERO rot6d checkpoint trained with the standard Cosmos3 recipe:
-
-.. code-block:: yaml
-
-   env:
-     eval:
-       env_type: libero
-   rollout:
-     model:
-       raw_action_dim: 10
-       action_dim: 7
-       action_normalization: quantile_rot
-       action_stats_path: /path/to/libero_native_frame_wise_relative_rot6d.json
-       num_action_chunks: 16
-       action_mode: policy
-       action_fps: 20.0
-       fps: 20
-       num_inference_steps: 30
-       action_view_point: ego_view
-       num_frames: 17
-       size: 320x192
-     sglang:
-       seed: 1
-       http_timeout_s: 600
-       server:
-         batching_max_size: 1
-
-Match these settings and normalization statistics to the checkpoint's training
-recipe. SGLang owns the model process and GPU allocation; stopping the RPent
-worker does not stop SGLang. RPent's ``--am-cuda-device`` configures the local
-RPC worker process; it does not change that external service's devices.
-
-Run Tasks Against an Existing Worker
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-From the RPent simulator environment, after preparing the platform assets and
-planner credentials (see :doc:`../simulators/libero`), run either example:
-
-.. code-block:: bash
-
-   # Cosmos worker already running on port 8116.
-   rpent --robot libero --suite libero_spatial --task 0 \
-     --am-backend cosmos-policy --am-endpoint http://127.0.0.1:8116 \
-     --memory-profile local --planner api --model openai:gpt-5.5
-
-   # Fast-WAM worker already running on port 8117.
-   rpent --robot libero --suite libero_spatial --task 0 \
-     --am-backend fast-wam --am-endpoint http://127.0.0.1:8117 \
-     --memory-profile local --planner api --model openai:gpt-5.5
-
-   # Cosmos3 RPC worker already running on port 8118.
-   rpent --robot libero --suite libero_10 --task 0 \
-     --am-backend cosmos3 --am-endpoint http://127.0.0.1:8118 \
-     --memory-profile local --planner api --model openai:gpt-5.5
-
-Change the task or suite for subsequent runs against the same compatible
-worker. Model paths and inference options belong to worker deployment and are
-not repeated in these task commands. Choose a planner model configured for
-your provider. RoboTwin task commands are in :doc:`../simulators/robotwin`.
-
-Let RPent Start a Worker
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-These alternatives start a fresh worker for each RPent run and stop it on exit.
-Use the same provisioned environments and model files as in standalone
-deployment; RPent does not download weights or install model dependencies.
-Replace the example paths with your deployment paths:
-
-.. code-block:: bash
-
-   rpent --robot libero --suite libero_spatial --task 0 \
-     --am-backend pi05 --am-checkpoint /path/to/pi05-libero \
-     --am-python /path/to/pi05-env/bin/python \
-     --planner api --model openai:gpt-5.5
-
-   rpent --robot libero --suite libero_spatial --task 0 \
-     --am-backend cosmos-policy --am-checkpoint /path/to/cosmos-libero \
-     --am-python /path/to/cosmos/.venv/bin/python --am-root /path/to/cosmos \
-     --memory-profile local --planner api --model openai:gpt-5.5
-
-   rpent --robot libero --suite libero_spatial --task 0 \
-     --am-backend fast-wam --am-checkpoint /path/to/fast-wam-libero.pt \
-     --am-python /path/to/fast-wam/venv/bin/python \
-     --fast-wam-config /path/to/worker.yaml \
-     --fast-wam-dataset-stats /path/to/dataset_stats.json \
-     --memory-profile local --planner api --model openai:gpt-5.5
-
-``--am-endpoint`` and ``--am-checkpoint`` are mutually exclusive. Cosmos
-requires ``--am-root``; ``COSMOS_POLICY_PYTHON`` and ``COSMOS_POLICY_ROOT``
-provide fallbacks for its Python executable and working directory. Fast-WAM
-requires both ``--fast-wam-config`` and ``--fast-wam-dataset-stats``.
-Cosmos3 requires ``--cosmos3-config`` and ``--cosmos3-sglang-endpoint``;
-this starts the RPC worker against an already running SGLang service.
-
-Tests
------
-
-Extend the existing adapter, RPC and platform tests for each new model/platform
-pair. See :doc:`testing` for test locations, GPU prerequisites and commands.
+3. Add a ``[[cases]]`` entry in each supported robot's
+   ``tests/e2e_tests/suites/<robot>.toml`` for GPU end-to-end coverage (see
+   :doc:`testing`), and document standalone launch commands in
+   :doc:`../guides/advanced_deployment`.
