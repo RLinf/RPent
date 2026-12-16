@@ -33,7 +33,7 @@ from components.tools.r1.servo import (
     Measurement,
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
-from robots.libero.env_client import LiberoEnvClient, metric_depth
+from robots.libero.env_client import LiberoEnvClient
 from rpent.r1.scene import (
     LocalClient,
     SceneCache,
@@ -112,9 +112,9 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
         meta = self.env.get_camera_meta(sim_camera, size, size)
         if meta is None:
             raise RuntimeError(f"{sim_camera} camera metadata is unavailable")
-        # robosuite returns bottom-up OpenGL RGB and NDC depth.
+        # ControlObservation returns both buffers bottom-up, with depth in metres.
         rgb_out = np.asarray(rgb)[::-1]
-        metric = metric_depth(depth, meta, dtype=np.float64)[::-1].astype(np.float32)
+        metric = np.asarray(depth)[::-1]
         calibration = {
             **meta,
             "coordinates": self.coordinates.metadata(),

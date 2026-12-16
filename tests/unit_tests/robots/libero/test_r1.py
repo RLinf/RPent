@@ -133,21 +133,40 @@ def test_floor_plane_is_not_a_table_or_a_tilted_obstacle():
     np.testing.assert_allclose(point, [0, 0, 1.2])
 
 
-def test_rgbd_reads_surface_depth_without_blending_object_edges():
+def test_rgbd_reads_surface_depth_without_blending_object_edges(monkeypatch):
+    import sys
+
+    modes = SimpleNamespace(mjDEPTH_ZEROFAR=1)
+    monkeypatch.setitem(sys.modules, "mujoco", SimpleNamespace(mjtDepthMap=modes))
     native = Mock()
-    rgb = np.ones((2, 3, 3), dtype=np.uint8)
-    depth = np.zeros((2, 3), dtype=np.float32)
+    rgb = np.ones((1, 3, 3), dtype=np.uint8)
     native.sim.render.return_value = rgb
     context = native.sim._render_context_offscreen
     native.sim.model.camera_name2id.return_value = 7
-    context.read_pixels.return_value = (None, depth)
+    context.con.readDepthMap = 0
+    # A LIBERO-PRO frame and its metric depths from mujoco.Renderer.
+    context.model.stat.extent = 1.0
+    context.model.vis.map.znear = 0.01060981611847304
+    context.model.vis.map.zfar = 530.490780726692
+
+    def read_pixels(width, height, depth):
+        assert (width, height, depth) == (3, 1, True)
+        assert context.con.readDepthMap == modes.mjDEPTH_ZEROFAR
+        return None, np.array(
+            [[0.014167928, 0.013867073, 0.010038043]], dtype=np.float32
+        )
+
+    context.read_pixels = read_pixels
     camera = ControlObservation(native)
-    params = {"width": 3, "height": 2, "camera_name": "agentview"}
+    params = {"width": 3, "height": 1, "camera_name": "agentview"}
     assert camera.render(**params, depth=False) is rgb
     context.render.assert_not_called()
     image, measured = camera.render(**params, depth=True)
-    assert image is rgb and measured is depth
-    context.render.assert_called_once_with(3, 2, 7, segmentation=True)
+    assert image is rgb and context.con.readDepthMap == 0
+    np.testing.assert_array_equal(
+        measured, np.array([[0.7478194, 0.76402044, 1.054877]], dtype=np.float32)
+    )
+    context.render.assert_called_once_with(3, 1, 7, segmentation=True)
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -354,19 +373,16 @@ def test_depth_is_aligned_to_displayed_picture():
     rgb, depth, _meta = primitives.capture("wrist")
     assert rgb[:, 0, 0].tolist() == [20, 10]
     assert np.isnan(depth[0, 0])
-    assert depth[1, 0] == pytest.approx(0.1 / (1 - 0.5 * 0.9))
+    assert depth[1, 0] == 0.5
     env.render_camera.assert_called_once_with(
         "robot0_eye_in_hand", 512, 512, depth=True
     )
 
 
-def test_libero_and_r1_use_the_same_depth_and_camera_frame():
-    from robots.libero.env_client import metric_depth
+def test_libero_and_r1_use_the_same_camera_frame():
     from rpent.utils.projection import back_project_pixels, world_from_depth
 
     meta = {
-        "depth_near": 0.1,
-        "depth_far": 10,
         "intrinsic_K": [[2, 0, 1], [0, 4, 0.5], [0, 0, 1]],
         "extrinsic_cam2world": [
             [0, -1, 0, 3],
@@ -375,12 +391,7 @@ def test_libero_and_r1_use_the_same_depth_and_camera_frame():
             [0, 0, 0, 1],
         ],
     }
-    raw = np.array([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]], dtype=np.float32)
-    expected = 0.1 / (1.0 - raw * 0.99)
-    np.testing.assert_array_equal(metric_depth(raw[..., None], meta), expected)
-    np.testing.assert_array_equal(metric_depth(expected, {}), expected)
-    depth = metric_depth(raw, meta, dtype=np.float64)
-    np.testing.assert_allclose(depth, 0.1 / (1.0 - raw.astype(np.float64) * 0.99))
+    depth = np.array([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])
     rows, cols = np.indices(depth.shape)
     x = (cols - 1) * depth / 2
     y = (rows - 0.5) * depth / 4

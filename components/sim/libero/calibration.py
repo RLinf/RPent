@@ -75,7 +75,7 @@ class ControlObservation:
         return obs
 
     def render(self, *, camera_name: str, width: int, height: int, depth: bool):
-        """Match MuJoCo's separate depth pass in the existing robosuite context."""
+        """Render bottom-up RGB and optional metric depth in the worker's context."""
         sim = self.env.sim
         rgb = sim.render(width=width, height=height, camera_name=camera_name)
         if not depth:
@@ -85,8 +85,26 @@ class ControlObservation:
         context.render(
             width, height, sim.model.camera_name2id(camera_name), segmentation=True
         )
-        _, depth_map = context.read_pixels(width, height, depth=True)
-        return rgb, depth_map
+        import mujoco
+
+        # Reading ordinary Z discards low bits before inversion. That can
+        # change even a rounded object height reported by segment.
+        old = context.con.readDepthMap
+        context.con.readDepthMap = mujoco.mjtDepthMap.mjDEPTH_ZEROFAR
+        try:
+            _, depth_map = context.read_pixels(width, height, depth=True)
+        finally:
+            context.con.readDepthMap = old
+
+        # Match mujoco.Renderer: float32 projection, float64 inversion.
+        extent = context.model.stat.extent
+        near = np.float32(context.model.vis.map.znear * extent)
+        far = np.float32(context.model.vis.map.zfar * extent)
+        half = np.float32(0.5)
+        offset = half * ((far + near) / (far - near)) - half
+        scale = far * near / (far - near)
+        depth_m = scale / (depth_map.astype(np.float64) + offset)
+        return rgb, depth_m.astype(np.float32)
 
     def step(self, action: np.ndarray) -> tuple:
         """Return measured state in the same transaction as the action."""
