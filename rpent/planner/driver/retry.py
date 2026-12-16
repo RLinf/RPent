@@ -58,6 +58,20 @@ _CAPACITY_ERROR_TOKENS = (
     "overcapacity",
     "serverisoverloaded",
 )
+_CONTEXT_WINDOW_CODEX_CODES = frozenset(
+    {"contextwindowexceeded", "contextlengthexceeded"}
+)
+_CONTEXT_WINDOW_ERROR_TOKENS = (
+    "contextlengthexceeded",
+    "contextwindowexceeded",
+    "maximumcontextlength",
+    "promptistoolong",
+    "prompttoolong",
+    "inputistoolong",
+    "inputtoolong",
+    "exceedsthecontextwindow",
+    "exceedscontextwindow",
+)
 _CAPACITY_CODEX_CODES = frozenset({"policycapacityunavailable", "serveroverloaded"})
 _NON_RETRYABLE_CODEX_CODES = frozenset(
     {
@@ -298,6 +312,25 @@ def _collect_signals(*items: Any) -> _ErrorSignals:
     return signals
 
 
+def is_response_truncation(exc: Any) -> bool:
+    """Match the SDK's token-limit-without-usable-output failure."""
+    message = str(exc).lower()
+    return "token limit" in message and "before any response was generated" in message
+
+
+def is_context_window_error(exc_or_error: Any, *, code: str | None = None) -> bool:
+    """Return True when ``exc_or_error`` indicates a provider context-window overflow."""
+    signals = _collect_signals(exc_or_error)
+    if code:
+        signals.codes.add(_norm_token(code))
+        signals.texts.append(code)
+    if signals.codes & _CONTEXT_WINDOW_CODEX_CODES:
+        return True
+    all_texts = (*signals.texts, *signals.fallbacks)
+    norm_texts = [_norm_token(txt) for txt in all_texts if txt]
+    return any(t in norm for norm in norm_texts for t in _CONTEXT_WINDOW_ERROR_TOKENS)
+
+
 def classify_error(
     exc_or_error: Any, *, code: str | None = None
 ) -> tuple[ErrorKind, bool]:
@@ -485,6 +518,8 @@ async def run_turn_with_retries(
         is_timeout = _collect_signals(res.error).is_timeout
         if budget.is_stopped():
             return None, "cancelled", "cancelled", retries_used, cap_retries
+        if can_retry is not None and not can_retry():
+            return res, None, None, retries_used, cap_retries
         if (
             clamped_wall
             and is_timeout
@@ -506,8 +541,6 @@ async def run_turn_with_retries(
                 retries_used,
                 cap_retries,
             )
-        if can_retry is not None and not can_retry():
-            return res, None, None, retries_used, cap_retries
 
         limit = (
             budget.effective_max_capacity_retries()

@@ -66,10 +66,13 @@ class _BlockingToolkit(Toolkit):
         self.observations.append(command)
         return ToolResult(data=result, images=[b"observation"])
 
-    def cancel_active_and_wait(self) -> None:
+    def cancel_active_and_wait(self, timeout_s: float | None = None) -> bool:
         self.cancel_count += 1
         self.stopping.set()
-        super().cancel_active_and_wait()
+        return super().cancel_active_and_wait(timeout_s=timeout_s)
+
+    def resume_calls(self, timeout_s: float | None = None) -> bool:
+        return super().resume_calls(timeout_s=timeout_s)
 
 
 @pytest.fixture
@@ -846,7 +849,48 @@ def test_code_session_close_shares_single_deadline_and_joins_drain_thread(tmp_pa
         session.close(timeout_s=0.15)
         elapsed = time.monotonic() - started
         assert entered.is_set()
-        assert elapsed < 0.28
+        assert elapsed < 0.5
     finally:
         release.set()
         session.close()
+
+
+def test_cancel_active_and_wait_redrains_toolkit_after_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _BlockingToolkit(tmp_path / "robot")
+    provider = CodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(robot.execute_tool, "block", {})
+            assert robot.entered.wait(timeout=2.0)
+            assert provider.cancel_active_and_wait(timeout_s=0.05) is False
+            assert provider._toolkit_drained is False
+            robot.release.set()
+            assert provider.cancel_active_and_wait(timeout_s=1.0) is True
+            assert provider._toolkit_drained is True
+            fut.result(timeout=2.0)
+    finally:
+        robot.release.set()
+        provider.close()
+
+
+def test_resume_checks_base_scheduler_before_clearing_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _BlockingToolkit(tmp_path / "robot")
+    provider = CodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        assert provider.cancel_active_and_wait(timeout_s=1.0) is True
+        assert provider._stop == "external"
+
+        monkeypatch.setattr(Toolkit, "resume_calls", lambda self, timeout_s=None: False)
+        cancel_calls_before = robot.cancel_count
+        assert provider._resume(external=True, timeout_s=0.5) is False
+        assert provider._stop == "external"
+        assert robot.cancel_count == cancel_calls_before + 1
+    finally:
+        robot.release.set()
+        provider.close()

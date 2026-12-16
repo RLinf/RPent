@@ -20,7 +20,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from rpent.code_policy.toolkit import MAX_IMAGE_BYTES, MAX_IMAGES
+from rpent.code_policy.toolkit import MAX_IMAGE_BYTES, MAX_IMAGES, CodePolicyTools
 from rpent.planner.context.types import (
     ImagePart,
     ObservationSnapshot,
@@ -43,11 +43,6 @@ def _format_camera_label(meta: Mapping[str, Any], index: int) -> str:
         else f"Current camera: {f'{cam} ({rcam})' if isinstance(rcam, str) and rcam and rcam != cam else cam}"
     )
     return f"{base} (pixel_xy=[column,row])"
-
-
-def _latest_record(state: Any) -> Any | None:
-    latest_fn = getattr(state, "latest_record", None)
-    return latest_fn() if callable(latest_fn) else None
 
 
 def _cap_image_parts(
@@ -80,7 +75,7 @@ def _match_image_artifacts_by_bytes(
         record = (
             env_state.get(step_idx)
             if step_idx is not None
-            else _latest_record(env_state)
+            else env_state.latest_record()
         )
     except LookupError:
         return []
@@ -122,7 +117,7 @@ def extract_observation(
     if (
         step_idx is None
         and env_state is not None
-        and (latest := _latest_record(env_state)) is not None
+        and (latest := env_state.latest_record()) is not None
     ):
         step_idx = latest.step_idx
     raw_meta = data.get("images") if isinstance(data.get("images"), list) else []
@@ -186,10 +181,7 @@ def collect_observation(
     max_total_image_bytes: int = MAX_IMAGE_BYTES,
 ) -> ObservationSnapshot:
     """Read live observation via ``observe`` / ``view_env_state`` or fall back to ``toolkit.state``."""
-    has_host_obs = callable(getattr(toolkit, "has_underlying_tool", None)) and callable(
-        getattr(toolkit, "execute_host_tool", None)
-    )
-    policy_tools: Any = toolkit if has_host_obs else None
+    policy_tools = toolkit if isinstance(toolkit, CodePolicyTools) else None
     obs_tool = next(
         (
             t
@@ -198,13 +190,7 @@ def collect_observation(
         ),
         None,
     )
-    if obs_tool == "observe":
-        env_state = None
-    else:
-        try:
-            env_state = toolkit.state
-        except RuntimeError:
-            env_state = None
+    env_state = None if obs_tool == "observe" else toolkit.optional_state
     fallback_uncertain = (
         bool(policy_tools.execution_uncertain) if policy_tools is not None else False
     )
@@ -263,7 +249,7 @@ def collect_observation(
         if not (
             obs_tool == "view_env_state"
             and env_state is not None
-            and _latest_record(env_state) is not None
+            and env_state.latest_record() is not None
         ):
             msg = _extract_result_error(res, "observation failed")
             return ObservationSnapshot(
@@ -274,7 +260,7 @@ def collect_observation(
                 execution_uncertain=uncertain,
             )
         fallback_uncertain = uncertain
-    record = _latest_record(env_state) if env_state is not None else None
+    record = env_state.latest_record() if env_state is not None else None
     if env_state is None or record is None:
         return ObservationSnapshot(
             state=None,

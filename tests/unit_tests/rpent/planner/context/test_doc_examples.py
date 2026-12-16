@@ -54,7 +54,7 @@ _ZH_DOC = (
 )
 
 _PYTHON_BLOCK_RE = re.compile(
-    r"^\.\. code-block:: python\s*\n\n((?:(?:   .*)?\n)+)",
+    r"^(?P<indent>[ ]*)\.\. code-block:: python\s*\n\n(?P<body>(?:(?:(?P=indent)[ ]{3}.*)?\n)+)",
     re.MULTILINE,
 )
 
@@ -62,7 +62,7 @@ _PYTHON_BLOCK_RE = re.compile(
 def _extract_python_blocks(rst_path: Path) -> list[str]:
     text = rst_path.read_text(encoding="utf-8")
     return [
-        textwrap.dedent(match.group(1)).strip()
+        textwrap.dedent(match.group("body")).strip()
         for match in _PYTHON_BLOCK_RE.finditer(text)
     ]
 
@@ -180,7 +180,7 @@ def _build_recording_backend(
 def test_en_and_zh_docs_have_identical_python_examples() -> None:
     en_blocks = _extract_python_blocks(_EN_DOC)
     zh_blocks = _extract_python_blocks(_ZH_DOC)
-    assert len(en_blocks) == 3
+    assert len(en_blocks) == 4
     assert en_blocks == zh_blocks
 
 

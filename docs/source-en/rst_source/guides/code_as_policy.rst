@@ -24,13 +24,6 @@ You can pair ``--policy-mode code`` with ``--context-strategy``:
 - ``--context-strategy module:Class``: plug in a custom Python context strategy
   (see :doc:`../development/custom_context_strategy`).
 
-In stateful ``native`` mode, the ``api`` planner relies on 80% tiered context
-compaction to preserve the full conversation flow for interactive multi-turn
-follow-ups. Use ``history_first`` for long-horizon tasks where deterministic
-history-first prompt rebuilding is preferred, or stay on ``native`` when you
-need online planners other than ``api`` or ``codex``, or
-interactive multi-turn follow-ups.
-
 ``--policy-mode code`` (with any ``--context-strategy``) does not support task memory, action sequence
 export, ``--explore``, or ``--planner flash``; use the default ``tools`` mode
 when you need those features.
@@ -131,19 +124,18 @@ strategy debug artifacts).
 History-First Context Strategy
 ------------------------------
 
-With ``--policy-mode code --context-strategy history_first``, each turn executes one Python cell inside
-the persistent ``nono``-sandboxed Python namespace while the planner
-reconstructs a fresh LLM prompt from structured execution history.
+With ``--policy-mode code --context-strategy history_first``, LLM prompt
+reconstruction is stateless—the planner rebuilds a fresh prompt from structured
+execution history on every turn—while the ``nono``-sandboxed Python namespace
+stays persistent across turns (one Python cell per turn).
 
 Key differences from ``--context-strategy native``:
 
 - **Supported planners and interactive modes:** Available with ``api`` and
-  ``codex``. When a custom strategy requires multi-turn item history,
-  ``--planner codex`` automatically uses structured item injection. Passing a
-  non-native ``--context-strategy`` with ``claude_code``, ``gemini_cli``,
-  ``opencode``, or ``flash`` raises an error. Works with ``--tui`` and
-  ``--dashboard`` for running and interrupting the initial task; in-run and
-  post-run follow-up messages are disabled.
+  ``codex``. Passing a non-native ``--context-strategy`` with ``claude_code``,
+  ``gemini_cli``, ``opencode``, or ``flash`` raises an error. Works with
+  ``--tui`` and ``--dashboard`` for running and interrupting the initial task;
+  in-run and post-run follow-up messages are disabled.
 - **One cell per turn and operator tools:** At most one ``python(code=...)``
   call is accepted per turn; extra calls in the same turn are rejected. When a
   robot registers operator tools (such as
@@ -201,7 +193,7 @@ see :ref:`planner-api-model-settings`.
         - ``32``
       * - ``--planner-timeout-s``
         - Episode limit: ``CODEX_TIMEOUT_S`` (``codex``), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli``), ``CELL_TIMEOUT_S``, or ``1200``
-        - No episode wall-clock limit by default (explicit ``--planner-timeout-s`` still sets one); per-turn timeout uses ``CELL_TIMEOUT_S`` (default ``600`` s for ``api``) or ``CODEX_TIMEOUT_S`` (default ``1800`` s for ``codex``; ignores ``CELL_TIMEOUT_S``)
+        - Episode limit preserved (``CODEX_TIMEOUT_S``, ``CELL_TIMEOUT_S``, or ``1200``); per-turn timeout uses ``CELL_TIMEOUT_S`` (default ``600`` s for ``api``) or ``CODEX_TIMEOUT_S`` (default ``1800`` s for ``codex``; ignores ``CELL_TIMEOUT_S``)
       * - ``--reasoning-effort``
         - ``high`` (``api``), ``none`` (``codex``)
         - ``high`` (``api`` and ``codex``)
@@ -210,13 +202,7 @@ see :ref:`planner-api-model-settings`.
         - ``read-only``
       * - ``--context-window``
         - Model length / 200K (``api`` only)
-        - ``api``: ``model.profile`` fallback before ``300000``; ``codex``: ``300000``
-
-.. warning::
-
-   Omitting ``--planner-timeout-s`` in non-``native`` mode disables the 1200-second
-   episode wall-clock limit and relies on per-turn timeouts instead. Pass an
-   explicit ``--planner-timeout-s`` when running unattended or on physical robots.
+        - ``api``: detected model context length before ``300000`` fallback; ``codex``: ``300000``
 
 .. dropdown:: Prompt Structure and Token Budget
 
@@ -232,12 +218,14 @@ see :ref:`planner-api-model-settings`.
      current observation images (unless ``--no-images`` is set).
 
    Prompt size is estimated as ``UTF-8 bytes // 3`` plus ``1200`` tokens per
-   attached image. The ``history_first`` strategy rebuilds a bounded history-first
-   prompt per turn and fails closed: when the rendered prompt exceeds
-   ``--context-window`` (see ``history_first`` Default Overrides above), the run
-   halts immediately with ``token_window_exceeded`` so the prompt prefix and KV
-   cache are never mutated (see :doc:`../development/custom_context_strategy` for
-   the internal strategy API).
+   attached image. The ``history_first`` strategy never truncates prior
+   history and fails closed: when the rendered prompt exceeds
+   ``--context-window`` (default ``300000`` for ``codex``, or the detected model
+   context length with ``300000`` fallback for ``api``; see
+   :ref:`code-as-policy-stateless`), the run halts immediately with
+   ``token_window_exceeded`` so the prompt prefix and KV cache are never
+   mutated (see :doc:`../development/custom_context_strategy` for the internal
+   strategy API).
 
 .. _pyrua-no-am:
 .. _code-as-policy-no-am:

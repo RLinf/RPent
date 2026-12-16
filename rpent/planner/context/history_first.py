@@ -31,7 +31,6 @@ from rpent.planner.context.types import (
     DEFAULT_STATELESS_CODE_MAX_CALLS,
     DEFAULT_STATELESS_CODE_TIMEOUT_S,
     CellRecord,
-    ImagePart,
     Item,
     Part,
     TextPart,
@@ -252,16 +251,7 @@ class HistoryFirstStrategy(BaseContextStrategy):
         parts: list[Part] = [TextPart(text=static_prefix, cache_boundary=True)]
         if dynamic_suffix:
             parts.append(TextPart(text=dynamic_suffix, cache_boundary=False))
-        for img in valid_images:
-            parts.append(
-                img
-                if isinstance(img, ImagePart)
-                else ImagePart(
-                    data=img.data,
-                    media_type=img.media_type,
-                    label=img.label,
-                )
-            )
+        parts.extend(valid_images)
         return Request(
             system=ctx.system_prompt,
             items=(Item(role="user", parts=tuple(parts)),),

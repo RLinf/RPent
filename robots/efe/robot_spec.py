@@ -104,7 +104,7 @@ def _prepare_prompt_vars(
     network.
     """
     from robots.efe.toolkit import tool_capabilities
-    from rpent.cli.policy import resolve_codex_sandbox
+    from rpent.planner.base import resolve_codex_sandbox
     from rpent.planner.context.strategy import load_strategy
 
     variables = tool_capabilities(

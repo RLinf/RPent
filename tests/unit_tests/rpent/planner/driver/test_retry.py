@@ -782,7 +782,7 @@ def test_unbounded_capacity_retries_capped_when_wall_timeout_is_none() -> None:
 def test_clamped_wall_detects_wrapped_sdk_timeout_errors() -> None:
     async def _run() -> None:
         async def _wrapped_timeout(_: float | None) -> BackendTurnResult:
-            await asyncio.sleep(0.11)
+            await asyncio.sleep(0.46)
             return BackendTurnResult(
                 status="error",
                 error="upstream error: ReadTimeout",
@@ -791,7 +791,7 @@ def test_clamped_wall_detects_wrapped_sdk_timeout_errors() -> None:
 
         budget = _RetryBudget(
             turn_timeout_s=10.0,
-            wall_timeout_s=0.12,
+            wall_timeout_s=0.5,
             started=time.monotonic(),
             max_retries=3,
             backoffs_s=(0.0,),

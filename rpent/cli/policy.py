@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from rpent.code_policy import POLICY_MODES as POLICY_MODES
 from rpent.code_policy.sandbox import nono
+from rpent.planner.base import resolve_codex_sandbox
 from rpent.planner.context.strategy import (
     Capability,
     ContextStrategy,
@@ -137,23 +138,6 @@ def validate_context_options(
         )
     validate_capability(strategy, BACKEND_CAPABILITIES[planner])
     return strategy
-
-
-def resolve_codex_sandbox(
-    planner: str | None,
-    raw_codex_sandbox: str | None,
-    strategy: ContextStrategy | None,
-) -> str | None:
-    """Resolve the effective Codex sandbox mode without mutating ``args``."""
-    if raw_codex_sandbox is not None:
-        return raw_codex_sandbox
-    if planner != "codex":
-        return None
-    if strategy is None:
-        return "full-access"
-    if strategy.defaults.codex_sandbox is not None:
-        return strategy.defaults.codex_sandbox
-    return "read-only"
 
 
 def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyConfig:

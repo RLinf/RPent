@@ -103,10 +103,11 @@ from rpent.planner.base import (
     execute_tool,
     run_planner_loop,
 )
+from rpent.planner.driver.retry import is_response_truncation as _is_response_truncation
 from rpent.planner.model_settings import (
     ModelRequestOverrides,
     build_model_settings,
-    should_omit_reasoning_effort,
+    should_omit_thinking,
 )
 from rpent.prompt.api import (
     API_COMPACTION_SUMMARY_PROMPT,
@@ -121,12 +122,6 @@ from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
 
 logger = get_logger("api")
-
-
-def _is_response_truncation(exc: UnexpectedModelBehavior) -> bool:
-    """Match the SDK's token-limit-without-usable-output failure."""
-    message = str(exc).lower()
-    return "token limit" in message and "before any response was generated" in message
 
 
 class ApiAgentLoop(Planner):
@@ -242,9 +237,7 @@ class ApiAgentLoop(Planner):
                 tokenizer=_estimate_tokens,
             ),
         ]
-        if not should_omit_reasoning_effort(
-            self.reasoning_effort, self.model_overrides
-        ):
+        if not should_omit_thinking(self.reasoning_effort, self.model_overrides):
             capabilities.append(
                 Thinking(
                     False if self.reasoning_effort == "none" else self.reasoning_effort

@@ -53,8 +53,8 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``8192``
      - ``api`` only: token limit per model response.
    * - ``--context-window``
-     - ``—`` (see :ref:`code-as-policy-stateless` for ``history_first``)
-     - Context window limit in tokens for ``api``, or for ``codex`` with a non-native ``--context-strategy`` (rejected by other planners). Controls compaction for stateful ``api`` (detecting model context length / ``model.profile`` before falling back to ``200000``) and history budgeting for non-native strategies (falling back to ``300000`` after ``model.profile`` for ``api``, and defaulting to ``300000`` for ``codex``). See :ref:`planner-api` and :ref:`code-as-policy-stateless`.
+     - ``—`` (fallback ``200000`` for stateful ``api``; ``300000`` for non-native strategies)
+     - Context window limit in tokens for ``api``, or for ``codex`` with a non-native ``--context-strategy`` (rejected by other planners). Controls compaction for stateful ``api`` (detecting the model's context length before falling back to ``200000``) and history budgeting for non-native strategies (detecting the model's context length before falling back to ``300000`` for ``api``, and defaulting to ``300000`` for ``codex``). See :ref:`planner-api` and :ref:`code-as-policy-stateless`.
    * - ``--reasoning-effort``
      - ``api``: ``high``; ``--context-strategy history_first`` (``api`` / ``codex``): ``high``; other CLI/SDK planners: ``none``
      - Reasoning effort for online planners:
@@ -69,7 +69,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``api`` only: override request parameters via a JSON object or ``@path/to/file.json`` (e.g., ``temperature``, ``seed``, ``extra_body``, or ``tool_choice`` with a non-native ``--context-strategy``, where only ``"auto"`` is accepted). Unknown keys are rejected; see :ref:`planner-api-model-settings` for supported fields and validation rules.
    * - ``--planner-timeout-s``
      - ``—``
-     - Wall-clock timeout in seconds for online planner runs (stateful terminal interactive API/Claude sessions are exempt). Normally defaults to ``CODEX_TIMEOUT_S`` (``codex``), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. With a non-native ``--context-strategy``, omitting this flag disables the 1200s episode wall-clock limit and uses per-turn timeouts instead (see :ref:`code-as-policy-stateless`).
+     - Wall-clock timeout in seconds for online planner runs (stateful terminal interactive API/Claude sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex``), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200`` (preserved for non-native ``--context-strategy`` runs as well).
    * - ``--codex-sandbox``
      - ``full-access`` (``read-only`` with ``--context-strategy history_first``)
      - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access``. Other planners ignore this flag.
@@ -303,4 +303,4 @@ environment, recording settings, and run outcome.
    * - ``agentview_depth.npz/00.npz``
      - Example step artifact: the directory uses the logical artifact name and contains numbered steps such as ``00.npz`` and ``01.npz``.
 
-Run-level files live at the output root; step observations live in their own subdirectories. Use the native success criterion documented for each environment; a recipe, video, or planner summary does not replace it. Custom ``ContextStrategy`` implementations can also persist per-turn debug artifacts via ``TurnContext.output_dir``; see :ref:`custom-context-strategy`.
+Run-level files live at the output root; step observations live in their own subdirectories. Use the native success criterion documented for each environment; a recipe, video, or planner summary does not replace it. Custom context strategies can also save per-turn debug files inside the output directory; see :ref:`custom-context-strategy`.

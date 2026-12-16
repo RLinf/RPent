@@ -242,6 +242,9 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
             assert record_trajectory
             return self.tools
 
+        def trajectory_tools(self):
+            return self.list_tools()
+
         def cancel_active_and_wait(self) -> None:
             self.drained = True
 

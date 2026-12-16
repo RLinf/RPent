@@ -106,6 +106,20 @@ def test_load_strategy_module_class_and_instance(
         required_capability = Capability.FULL
         defaults = StrategyDefaults()
 
+    class MissingAdaptPrompt(BaseContextStrategy):
+        name = "missing_adapt"
+        adapt_system_prompt = "not_callable"  # type: ignore[assignment]
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            return Request(system="", items=())
+
+    class MissingOverflowWindow(BaseContextStrategy):
+        name = "missing_overflow"
+        next_overflow_window = None  # type: ignore[assignment]
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            return Request(system="", items=())
+
     class BadCapability(BaseContextStrategy):
         name = "bad_cap"
         required_capability = "full"  # type: ignore[assignment]
@@ -116,6 +130,8 @@ def test_load_strategy_module_class_and_instance(
     mod.CustomStrategy = CustomStrategy  # type: ignore[attr-defined]
     mod.custom_instance = CustomStrategy()  # type: ignore[attr-defined]
     mod.MissingMethod = MissingMethod  # type: ignore[attr-defined]
+    mod.MissingAdaptPrompt = MissingAdaptPrompt  # type: ignore[attr-defined]
+    mod.MissingOverflowWindow = MissingOverflowWindow  # type: ignore[attr-defined]
     mod.BadCapability = BadCapability  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "test_dynamic_strategy_mod", mod)
 
@@ -134,6 +150,10 @@ def test_load_strategy_module_class_and_instance(
 
     with pytest.raises(TypeError):
         load_strategy("test_dynamic_strategy_mod:MissingMethod")
+    with pytest.raises(TypeError, match="adapt_system_prompt"):
+        load_strategy("test_dynamic_strategy_mod:MissingAdaptPrompt")
+    with pytest.raises(TypeError, match="next_overflow_window"):
+        load_strategy("test_dynamic_strategy_mod:MissingOverflowWindow")
     with pytest.raises(TypeError):
         load_strategy("test_dynamic_strategy_mod:BadCapability")
     with pytest.raises(AttributeError):

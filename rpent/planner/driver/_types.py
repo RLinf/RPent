@@ -108,7 +108,6 @@ class _SolveState:
     stop_event: threading.Event
     budget: _RetryBudget
     gate: _ToolGate
-    backend_capability: Capability
     effective_system_prompt: str
     input_tokens: int = 0
     cached_input_tokens: int = 0

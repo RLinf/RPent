@@ -21,6 +21,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.planner.context.types import infer_image_media_type
 from rpent.planner.driver.observation import (
     collect_observation,
@@ -36,8 +37,8 @@ _WEBP_HEADER = b"RIFF\x00\x00\x00\x00WEBP"
 
 class _RaisingToolkit:
     @property
-    def state(self) -> Any:
-        raise RuntimeError("state not initialized")
+    def optional_state(self) -> Any:
+        return None
 
 
 class _StubToolkit:
@@ -45,11 +46,11 @@ class _StubToolkit:
         self._state = state
 
     @property
-    def state(self) -> Any:
+    def optional_state(self) -> Any:
         return self._state
 
 
-class _HostPolicyStub:
+class _HostPolicyStub(CodePolicyTools):
     def __init__(
         self,
         *,
@@ -65,11 +66,15 @@ class _HostPolicyStub:
         self._observe_result = observe_result
         self._has_view = has_view
         self._view_result = view_result
-        self.execution_uncertain = execution_uncertain
+        self._execution_uncertain_flag = execution_uncertain
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     @property
-    def state(self) -> Any:
+    def execution_uncertain(self) -> bool:
+        return self._execution_uncertain_flag
+
+    @property
+    def optional_state(self) -> Any:
         return self._state
 
     def has_underlying_tool(self, name: str) -> bool:
@@ -135,6 +140,9 @@ class _FakeState:
 
 
 class _GetOnlyEmptyState:
+    def latest_record(self) -> None:
+        return None
+
     def get(self, idx: int) -> Any:
         raise LookupError(f"no step {idx}")
 

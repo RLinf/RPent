@@ -55,6 +55,7 @@ _ERROR_DETAIL_REASONS = frozenset(
         "planner_error",
         "execution_state_unknown",
         "model_returned_without_code",
+        "retry_wall_budget_exhausted",
     }
 )
 _NO_NEW_SESSION_REASONS = _ERROR_DETAIL_REASONS | {

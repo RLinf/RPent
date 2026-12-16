@@ -83,7 +83,7 @@ API 规划器（直接调用模型 API）
 
 使用自定义服务时，设置表中的地址变量，或在检查和运行命令中都添加 ``--base-url``。两者同时设置时，以 ``--base-url`` 为准。
 
-对话较长时，``api`` 规划器（Pydantic AI）会在上下文占用达到窗口上限的 80% 时自动分级压缩。窗口上限默认优先检测模型上下文长度（含 ``model.profile``），无法获取时在 ``native`` 模式下回退至 200K token，在非 ``native`` 的 ``--context-strategy`` 下回退至 300K token；若服务实际支持的上下文长度不同，可用 ``--context-window`` 传入整数 token 数。
+在 ``native`` 模式下遇到长对话时，``api`` 规划器（Pydantic AI）会在上下文占用达到窗口上限的 80% 时自动分级压缩（优先检测模型的上下文长度，无法获取时回退至 200K token）。而在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下，窗口上限则作为每轮请求的硬性输入预算（优先检测模型的上下文长度，无法获取时回退至 300K token）。无论哪种模式，若服务实际支持的上下文长度不同，都可用 ``--context-window`` 传入整数 token 数。
 
 如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。
 
@@ -241,7 +241,7 @@ Codex 独立配置与登录
 
 .. dropdown:: Codex 非 native 策略隔离与宿主机 MCP 校验
 
-   在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下运行 ``--planner codex`` 时，若自定义策略需要多轮结构化条目历史，RPent 会自动启用结构化条目注入。每轮都会在临时 Codex 线程中执行，禁用 shell、exec、浏览器、插件、记忆、网页搜索与宿主机 skills 等客户端内置能力，仅暴露 RPent 的单单元 ``python`` MCP 提交服务（``mcp_servers.rpent``）。
+   在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下运行 ``--planner codex`` 时，每轮都会在临时 Codex 线程中执行，禁用 shell、exec、浏览器、插件、记忆、网页搜索与宿主机 skills 等客户端内置能力，仅暴露 RPent 的单单元 ``python`` MCP 提交服务（``mcp_servers.rpent``）。（若自定义策略返回多轮结构化条目历史，RPent 会自动通过结构化条目注入传入这些条目。）
 
    启动前，RPent 会检查 ``$CODEX_HOME/config.toml``\ 、当前目录及父目录中的 ``.codex/config.toml``\ 、``/etc/codex/config.toml`` 与 ``/etc/codex/managed_config.toml``\ 。若任一文件存在以下配置，启动会被拒绝：
 

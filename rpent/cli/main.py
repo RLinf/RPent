@@ -61,6 +61,7 @@ from rpent.memory import MemoryManager
 from rpent.planner.base import (
     CODEX_SANDBOX_CHOICES,
     REASONING_EFFORTS,
+    Planner,
     PlannerResult,
     build_planner,
     exploration_handoff,
@@ -1011,15 +1012,18 @@ def main() -> int:
                         "system",
                         variables=policy_prompt_vars,
                     )
-                    if resolved_policy.strategy is not None:
-                        system_prompt = resolved_policy.strategy.adapt_system_prompt(
-                            system_prompt
-                        )
                     if args.record_trajectory and args.planner != "flash":
+                        recorded_system_prompt = (
+                            planner.effective_system_prompt(
+                                system_prompt, planner_tools
+                            )
+                            if isinstance(planner, Planner)
+                            else system_prompt
+                        )
                         task_state = start_planner_task(
                             toolkit.state,
                             instruction=session_msg,
-                            system_prompt=system_prompt,
+                            system_prompt=recorded_system_prompt,
                             config=task_config_snapshot(
                                 {
                                     **vars(args),
@@ -1028,11 +1032,7 @@ def main() -> int:
                                 },
                                 run_config,
                             ),
-                            tools=(
-                                planner_tools.trajectory_tools()
-                                if hasattr(planner_tools, "trajectory_tools")
-                                else planner_tools.list_tools()
-                            ),
+                            tools=planner_tools.trajectory_tools(),
                         )
 
                     result = planner.solve(
@@ -1045,8 +1045,8 @@ def main() -> int:
                 finish_result = result.finish_result
                 messages += result.messages
                 stats = result.stats
-                stop_info = getattr(result, "stop_info", None)
-                stop_reason = getattr(result, "stop_reason", None)
+                stop_info = result.stop_info
+                stop_reason = result.stop_reason
                 agent_error = result.error
                 if getattr(toolkit, "direct_verdict_requested", False):
                     finish_result = toolkit.finalize_direct_verdict()

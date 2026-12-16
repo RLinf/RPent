@@ -53,8 +53,8 @@
      - ``8192``
      - 仅 ``api``：每次模型回复的 token 上限。
    * - ``--context-window``
-     - ``—``\ （``history_first`` 见 :ref:`code-as-policy-stateless`\ ）
-     - 上下文窗口上限（整数 token 数），适用于 ``api`` 规划器，或非 ``native`` 策略下的 ``codex`` 规划器（其他规划器会拒绝）。用于控制有状态 ``api`` 的压缩阈值（优先检测模型上下文长度 / ``model.profile``\ ，无法获取时回退至 ``200000``）以及非 ``native`` 策略的历史预算（``api`` 优先读取 ``model.profile`` 后回退至 ``300000``\ ，``codex`` 默认为 ``300000``）。详见 :ref:`planner-api` 和 :ref:`code-as-policy-stateless`\ 。
+     - ``—``\ （有状态 ``api`` 回退为 ``200000``；非 ``native`` 策略回退/默认为 ``300000``）
+     - 上下文窗口上限（整数 token 数），适用于 ``api`` 规划器，或非 ``native`` 策略下的 ``codex`` 规划器（其他规划器会拒绝）。用于控制有状态 ``api`` 的压缩阈值（优先检测模型的上下文长度，无法获取时回退至 ``200000``）以及非 ``native`` 策略的历史预算（``api`` 优先检测模型的上下文长度后回退至 ``300000``\ ，``codex`` 默认为 ``300000``）。详见 :ref:`planner-api` 和 :ref:`code-as-policy-stateless`\ 。
    * - ``--reasoning-effort``
      - ``api``：``high``；``--context-strategy history_first``\ （``api`` / ``codex``）：``high``；其他 CLI/SDK 规划器：``none``
      - 在线规划器的推理强度：``none``、``low``、``medium``、``high`` 或 ``xhigh``，实际支持取决于后端和模型（Gemini CLI 最高支持 ``high``；对 Gemini CLI 和 OpenCode，``none`` 表示沿用 CLI 配置）。在我们的 LIBERO Pro Long 评测中，关闭 reasoning 将平均运行时间从约 13.2 分钟缩短至 7.9 分钟（约 40%）。较高强度可能提升任务成功率，但也有可能增大任务完成时间。
@@ -63,7 +63,7 @@
      - 仅 ``api``：以 JSON 对象或 ``@path/to/file.json`` 覆盖请求参数（如 ``temperature``\ 、``seed``\ 、``extra_body``\ ，以及非 ``native`` 策略下的 ``tool_choice``\ ，仅接受 ``"auto"``）。未知键会被拒绝，完整字段与校验规则见 :ref:`planner-api-model-settings`\ 。
    * - ``--planner-timeout-s``
      - ``—``
-     - 在线规划器运行的墙钟超时（秒；有状态终端交互式 API/Claude 会话不受限）。常规模式下按优先级默认取 ``CODEX_TIMEOUT_S``\ （``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ 。在非 ``native`` 的 ``--context-strategy`` 下，省略该参数会取消 1200 秒整回合墙钟上限、改用单轮超时（详见 :ref:`code-as-policy-stateless`\ ）。
+     - 在线规划器运行的墙钟超时（秒；有状态终端交互式 API/Claude 会话不受限）。按优先级默认取 ``CODEX_TIMEOUT_S``\ （``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ （非 ``native`` 的 ``--context-strategy`` 同样保留 ``1200`` 秒默认上限）。
    * - ``--codex-sandbox``
      - ``full-access``\ （``--context-strategy history_first`` 下为 ``read-only``）
      - Codex Shell 沙箱，可选 ``read-only``、``workspace-write`` 或 ``full-access``。其他规划器会忽略此参数。
@@ -261,4 +261,4 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
    * - ``agentview_depth.npz/00.npz``
      - 逐步保存的观测示例：目录名是逻辑文件名，目录内按步数编号，如 ``00.npz``、``01.npz``。
 
-整次运行的文件保存在输出目录根部，逐步观测保存在各自的子目录中。成功判定以各环境页的原生判定为准；动作序列、录像和规划器总结本身都不能替代该判定。
+整次运行的文件保存在输出目录根部，逐步观测保存在各自的子目录中。成功判定以各环境页的原生判定为准；动作序列、录像和规划器总结本身都不能替代该判定。自定义上下文策略也可以在输出目录中保存每轮调试文件；详见 :ref:`custom-context-strategy`\ 。

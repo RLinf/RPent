@@ -749,6 +749,7 @@ def test_codex_read_turn_stream_second_cancel_during_drain_reaps_pending_before_
     events: list[str] = []
     drain_started = asyncio.Event()
     allow_interrupt = asyncio.Event()
+    anext_started = asyncio.Event()
 
     class _Stream:
         def __aiter__(self) -> "_Stream":
@@ -756,6 +757,7 @@ def test_codex_read_turn_stream_second_cancel_during_drain_reaps_pending_before_
 
         async def __anext__(self) -> Any:
             events.append("anext_start")
+            anext_started.set()
             try:
                 await asyncio.sleep(5.0)
             except asyncio.CancelledError:
@@ -786,7 +788,7 @@ def test_codex_read_turn_stream_second_cancel_during_drain_reaps_pending_before_
                 loop,
             )
         )
-        await asyncio.sleep(0.02)
+        await anext_started.wait()
         task.cancel()
         await drain_started.wait()
         # Deliver a second CancelledError while _drain_cancelled_stream is running.

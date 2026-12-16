@@ -61,9 +61,9 @@ conversation history. Use ``/exit`` to close it. For example:
 With a non-native ``--context-strategy`` (such as ``history_first``), ``--tui`` only supports running
 the initial task and interrupting it; in-run follow-up messages and post-run
 multi-turn follow-ups are not supported (see :ref:`code-as-policy-stateless`). Unlike
-stateful ``api`` runs, non-native ``api`` under ``--tui`` uses the interactive
-prompt reader prefilled with the initial task instruction—press Enter to
-submit, and use ``/interrupt`` or ``/quit`` to cancel.
+stateful ``api`` runs (which start immediately), non-native ``api`` under ``--tui``
+opens a prompt prefilled with the initial task instruction—press Enter to run,
+and use ``/interrupt`` or ``/quit`` to cancel.
 
 Configure credentials as described in :doc:`configure_planner`.
 ``--tui`` and ``--dashboard`` cannot be used together.

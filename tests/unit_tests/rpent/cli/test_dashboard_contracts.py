@@ -377,7 +377,6 @@ def test_task_config_snapshot_excludes_private_underscore_keys(tmp_path):
             "planner": "api",
             "policy_mode": "code",
             "context_strategy": "history_first",
-            "_explicit_cli_args": frozenset({"max_turns"}),
             "_internal_flag": True,
         },
         run_config,
@@ -387,7 +386,6 @@ def test_task_config_snapshot_excludes_private_underscore_keys(tmp_path):
         "policy_mode": "code",
         "context_strategy": "history_first",
     }
-    assert "_explicit_cli_args" not in snapshot["arguments"]
     assert "_internal_flag" not in snapshot["arguments"]
 
 

@@ -43,6 +43,7 @@ from rpent.dashboard.session import DashboardSessionController, DashboardTaskCan
 from rpent.evaluation import RunFinalizationContext
 from rpent.memory import MemoryManager
 from rpent.planner.base import (
+    Planner,
     PlannerResult,
     build_planner,
     exploration_handoff,
@@ -415,17 +416,18 @@ def _run_dashboard_task(
                         system_prompt = robot_spec.prompts.render(
                             "system", variables=policy_prompt_vars
                         )
-                        if resolved_policy.strategy is not None:
-                            system_prompt = (
-                                resolved_policy.strategy.adapt_system_prompt(
-                                    system_prompt
-                                )
-                            )
                         if task_args.record_trajectory and task_args.planner != "flash":
+                            recorded_system_prompt = (
+                                planner.effective_system_prompt(
+                                    system_prompt, planner_tools
+                                )
+                                if isinstance(planner, Planner)
+                                else system_prompt
+                            )
                             task_state = start_planner_task(
                                 toolkit.state,
                                 instruction=session_message,
-                                system_prompt=system_prompt,
+                                system_prompt=recorded_system_prompt,
                                 config=task_config_snapshot(
                                     {
                                         **vars(task_args),
@@ -434,11 +436,7 @@ def _run_dashboard_task(
                                     },
                                     run_config,
                                 ),
-                                tools=(
-                                    planner_tools.trajectory_tools()
-                                    if hasattr(planner_tools, "trajectory_tools")
-                                    else planner_tools.list_tools()
-                                ),
+                                tools=planner_tools.trajectory_tools(),
                             )
                         result = planner.solve(
                             system_prompt=system_prompt,
@@ -450,8 +448,8 @@ def _run_dashboard_task(
                     finish_result = result.finish_result
                     messages += result.messages
                     stats = result.stats
-                    stop_info = getattr(result, "stop_info", None)
-                    stop_reason = getattr(result, "stop_reason", None)
+                    stop_info = result.stop_info
+                    stop_reason = result.stop_reason
                     agent_error = result.error
                     if human_interactive_run and toolkit.direct_verdict_requested:
                         finish_result = toolkit.finalize_direct_verdict()

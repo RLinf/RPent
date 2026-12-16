@@ -1834,7 +1834,8 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
     from contextlib import contextmanager
 
     from rpent.cli import policy as cli_policy
-    from rpent.planner.base import PlannerResult
+    from rpent.planner.base import Planner, PlannerResult
+    from rpent.planner.context import HistoryFirstStrategy
     from rpent.prompt.stateless_code import HISTORY_FIRST_FORMAT_PROMPT
     from rpent.robots.prompt_bundle import PromptBundle
 
@@ -1895,16 +1896,18 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
             finalize_run=None,
         ),
     )
+
+    class _FakePlanner(Planner):
+        def effective_system_prompt(self, system_prompt: str, toolkit: Any) -> str:
+            del toolkit
+            return HistoryFirstStrategy().adapt_system_prompt(system_prompt)
+
+        def solve(self, **skw: Any) -> PlannerResult:
+            del skw
+            return PlannerResult(stats={}, error=None, finish_result={"summary": "ok"})
+
     monkeypatch.setattr(cli, "init_output_dir", _init_output_dir)
-    monkeypatch.setattr(
-        cli,
-        "build_planner",
-        lambda *a, **kw: SimpleNamespace(
-            solve=lambda **skw: PlannerResult(
-                stats={}, error=None, finish_result={"summary": "ok"}
-            )
-        ),
-    )
+    monkeypatch.setattr(cli, "build_planner", lambda *a, **kw: _FakePlanner())
     monkeypatch.setattr(
         cli,
         "get_toolkit",

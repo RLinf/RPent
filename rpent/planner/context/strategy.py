@@ -140,7 +140,7 @@ class ContextStrategy(Protocol):
         *,
         estimated_tokens: int | None = None,
     ) -> int | None:
-        """Optionally return a larger token window after an overflow error."""
+        """Optionally return a smaller positive target window (0 < next_window < current_window) to retry after an overflow error."""
         ...
 
 
@@ -194,7 +194,12 @@ def _validate_strategy_instance(strategy: Any, spec: str) -> ContextStrategy:
         raise TypeError(
             f"Strategy {spec!r} must define 'defaults' as a StrategyDefaults"
         )
-    for method_name in ("build_request", "on_tool_result"):
+    for method_name in (
+        "build_request",
+        "on_tool_result",
+        "adapt_system_prompt",
+        "next_overflow_window",
+    ):
         if not callable(getattr(strategy, method_name, None)):
             raise TypeError(
                 f"Strategy {spec!r} is missing callable method {method_name!r}"

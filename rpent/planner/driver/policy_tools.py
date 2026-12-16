@@ -276,7 +276,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
         return None
 
     def _uncertain_on_error(self, name: str) -> bool:
-        declaration = self._declarations.get(name)
+        declaration = self._declarations.get(name) or self._underlying_tool(name)
         if declaration is None:
             return True
         explicit = declaration.uncertain_on_error

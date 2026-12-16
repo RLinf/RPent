@@ -201,24 +201,10 @@ async def _inject_items(
     from openai_codex.generated.v2_all import ThreadInjectItemsResponse
 
     params = {"threadId": thread_id, "items": items}
-    rpc_client = getattr(client, "_client", None)
-    if rpc_client is not None and callable(getattr(rpc_client, "request", None)):
-        await rpc_client.request(
-            "thread/inject_items",
-            params,
-            response_model=ThreadInjectItemsResponse,
-        )
-        return
-    request_fn = getattr(client, "request", None)
-    if callable(request_fn):
-        await request_fn(
-            "thread/inject_items",
-            params,
-            response_model=ThreadInjectItemsResponse,
-        )
-        return
-    raise AttributeError(
-        f"{type(client).__name__} has neither '_client.request' nor 'request'"
+    await client._client.request(
+        "thread/inject_items",
+        params,
+        response_model=ThreadInjectItemsResponse,
     )
 
 
@@ -340,10 +326,13 @@ class _BaseCodexBackend:
         incomplete = False
         cancelled: BaseException | None = None
 
-        async def _run_step(label: str, coro: Any) -> bool:
+        async def _run_step(
+            label: str, coro: Any, step_deadline: float | None = None
+        ) -> bool:
             nonlocal first_error, incomplete, cancelled
+            eff_deadline = deadline if step_deadline is None else step_deadline
             try:
-                await _await_with_cancel_and_deadline(coro, None, deadline, loop)
+                await _await_with_cancel_and_deadline(coro, None, eff_deadline, loop)
                 return True
             except (asyncio.TimeoutError, TimeoutError):
                 msg = f"{label} timed out after {effective:.1f}s"
@@ -363,10 +352,12 @@ class _BaseCodexBackend:
         ):
             self._codex = None
         if self._mcp.is_running:
-            rem_mcp = max(0.01, deadline - loop.time())
+            rem_mcp = max(min(2.0, effective), deadline - loop.time())
+            mcp_deadline = loop.time() + rem_mcp
             await _run_step(
                 "Codex MCP server stop()",
                 asyncio.to_thread(self._mcp.stop, wait_s=rem_mcp),
+                step_deadline=mcp_deadline,
             )
         if cancelled is not None:
             raise cancelled
@@ -635,6 +626,8 @@ class _BaseCodexBackend:
                 coro, cancel_event, deadline, loop
             )
 
+        result: BackendTurnResult | None = None
+        needs_reset = False
         try:
             codex = await self.ensure_runtime_async(cancel_event, deadline, loop)
             self._mcp.bind_gate(tools)
@@ -674,7 +667,22 @@ class _BaseCodexBackend:
                 deadline,
                 loop,
             )
-        except (asyncio.CancelledError, Exception) as exc:
+        except asyncio.CancelledError as exc:
+            current = asyncio.current_task()
+            if (
+                current is not None
+                and current.cancelling() > 0
+                and not cancel_event.is_set()
+            ):
+                needs_reset = True
+                raise
+            result, needs_reset = build_exception_result(
+                state,
+                exc,
+                elapsed_s=round(time.monotonic() - started, 4),
+                timeout_s=eff_timeout,
+            )
+        except Exception as exc:
             result, needs_reset = build_exception_result(
                 state,
                 exc,
@@ -690,12 +698,21 @@ class _BaseCodexBackend:
                 cancelled=cancel_event.is_set(),
             )
         finally:
+            if (
+                result is None
+                or result.status != "completed"
+                or tools.accepted_code is None
+            ):
+                accepted_cap = tools.accepted_tool_capture
+                if accepted_cap is not None and not accepted_cap.finished:
+                    accepted_cap.finish("cancelled")
+                tools.accepted_tool_capture = None
             tools.close()
             self._mcp.bind_gate(None)
             with self._turn_lock:
                 self._cancel_event = self._active_loop = None
-        if needs_reset:
-            self._needs_reset = True
+            if needs_reset:
+                self._needs_reset = True
         return result
 
     @staticmethod

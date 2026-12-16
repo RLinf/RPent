@@ -193,13 +193,28 @@ class _Scheduler:
                 )
             )
 
-    def resume(self) -> bool:
+    def resume(
+        self,
+        timeout_s: float | None = None,
+        *,
+        before_unpause: Callable[[], None] | None = None,
+    ) -> bool:
         with self.condition:
-            if self.active or self.pending:
+            if timeout_s is not None:
+                drained = self.condition.wait_for(
+                    lambda: not self.active and not self.pending,
+                    timeout=timeout_s,
+                )
+                if not drained or self.closed:
+                    return False
+            elif self.active or self.pending:
                 raise RuntimeError("Wait for tool cleanup before resuming.")
-            if not self.closed:
-                self.paused = False
-            return not self.closed
+            elif self.closed:
+                return False
+            if before_unpause is not None:
+                before_unpause()
+            self.paused = False
+            return True
 
 
 class ToolCancelled(Exception):
@@ -629,19 +644,17 @@ class Toolkit:
         """Pause admission, cancel queued and active calls, and wait for cleanup."""
         return self._scheduler.wait(self._scheduler.cancel(), timeout_s=timeout_s)
 
-    def resume_calls(self, timeout_s: float | None = None) -> bool:
+    def resume_calls(
+        self,
+        timeout_s: float | None = None,
+        *,
+        before_unpause: Callable[[], None] | None = None,
+    ) -> bool:
         """Reopen admission after interrupted calls and their workers have drained."""
-        if timeout_s is not None:
-            with self._scheduler.condition:
-                drained = self._scheduler.condition.wait_for(
-                    lambda: not self._scheduler.active and not self._scheduler.pending,
-                    timeout=timeout_s,
-                )
-                if not drained or self._scheduler.closed:
-                    return False
-                self._scheduler.paused = False
-                return True
-        return self._scheduler.resume()
+        return self._scheduler.resume(
+            timeout_s=timeout_s,
+            before_unpause=before_unpause,
+        )
 
     def raise_if_cancelled(self) -> None:
         """Raise at an environment-defined safe cancellation boundary."""

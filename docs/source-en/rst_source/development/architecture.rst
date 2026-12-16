@@ -41,9 +41,12 @@ different robots.
    * - Component
      - Responsibility
    * - Planner
-     - Select tools, manage model interaction, and return ``PlannerResult``. Under ``--context-strategy native``, ``api`` uses Pydantic AI with Harness tiered context compaction, ``claude_code`` and ``codex`` use their SDKs, ``gemini_cli`` and ``opencode`` share the ACP driver (``rpent/planner/utils/acp.py``), and Flash executes stored plans. Under non-native strategies (e.g., ``history_first``), ``api`` and ``codex`` run through ``ContextDriver`` (``rpent/planner/driver/``) with pluggable ``ContextStrategy`` implementations (``rpent/planner/context/``).
+     - Select tools, manage model interaction, and return ``PlannerResult``.
+
+       - ``--context-strategy native``: ``api`` uses Pydantic AI with Harness tiered context compaction, ``claude_code`` and ``codex`` use their SDKs, ``gemini_cli`` and ``opencode`` share the ACP driver (``rpent/planner/utils/acp.py``), and Flash executes stored plans.
+       - Non-``native`` strategies (e.g., ``history_first``): ``api`` and ``codex`` run through ``ContextDriver`` (``rpent/planner/driver/``) with pluggable ``ContextStrategy`` implementations (``rpent/planner/context/``).
    * - Code policy
-     - Provide ``POLICY_MODES`` (``("tools", "code")``) and sandboxed Python cell execution (``rpent/code_policy/``), plus single-cell gating, history tracking, and strategy validation for non-native context strategies (``rpent/planner/context/``, ``rpent/planner/driver/``).
+     - Provide ``POLICY_MODES`` (``("tools", "code")``) and sandboxed Python cell execution in ``rpent/code_policy/``.
    * - Toolkit
      - Define schemas, dispatch calls, record state, and expose results as ``ToolResult`` for the planner.
    * - Environment service

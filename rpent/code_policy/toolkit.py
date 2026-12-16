@@ -27,11 +27,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from rpent.code_policy.runtime import (
-    _CLOSE_WAIT_TIMEOUT_S,
-    CodeSession,
-    _accepts_timeout_s,
-)
+from rpent.code_policy.runtime import _CLOSE_WAIT_TIMEOUT_S, CodeSession
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import Payload
 from rpent.session.env_capture import ToolCallCapture, current_tool_call
@@ -189,12 +185,9 @@ class CodePolicyTools(Toolkit):
         return int(self._session.namespace_epoch)
 
     @property
-    def namespace_vars(self) -> tuple[str, ...] | None:
-        """Return sorted user-defined variable names in the active session, if available."""
-        raw = self._session.namespace_vars
-        if raw is None:
-            return None
-        return tuple(sorted(str(name) for name in raw))
+    def namespace_vars(self) -> tuple[str, ...]:
+        """Return sorted user-defined variable names in the active session."""
+        return tuple(sorted(str(name) for name in self._session.namespace_vars))
 
     @property
     def execution_limits(self) -> dict[str, Any]:
@@ -458,16 +451,11 @@ class CodePolicyTools(Toolkit):
         with self._scheduler.condition:
             self._stop = self._stop or "internal"
             self._toolkit_drained = False
-            self._scheduler.cancel()
+        self._scheduler.cancel()
         try:
-            if timeout_s is not None and _accepts_timeout_s(
-                self._toolkit.cancel_active_and_wait
-            ):
-                raw_toolkit_drained = self._toolkit.cancel_active_and_wait(
-                    timeout_s=timeout_s
-                )
-            else:
-                raw_toolkit_drained = self._toolkit.cancel_active_and_wait()
+            raw_toolkit_drained = self._toolkit.cancel_active_and_wait(
+                timeout_s=timeout_s
+            )
             with self._scheduler.condition:
                 self._toolkit_drained = (
                     True if raw_toolkit_drained is None else bool(raw_toolkit_drained)
@@ -490,6 +478,12 @@ class CodePolicyTools(Toolkit):
         with self._scheduler.condition:
             cancel_error = self._cancel_error
             toolkit_drained = self._toolkit_drained
+        if cancel_error is None and not toolkit_drained:
+            rem_tk = None if deadline is None else max(0.0, deadline - time.monotonic())
+            self._stop_robot(timeout_s=rem_tk)
+            with self._scheduler.condition:
+                cancel_error = self._cancel_error
+                toolkit_drained = self._toolkit_drained
         if cancel_error is not None:
             raise RuntimeError("Code-policy robot cancellation failed") from (
                 cancel_error
@@ -511,10 +505,12 @@ class CodePolicyTools(Toolkit):
         with self._scheduler.condition:
             if self._scheduler.closed:
                 return False
-            if self._stop is None or (self._stop == "external" and not external):
-                return self._stop is None
             if self._cancel_error is not None:
                 raise RuntimeError("Robot cancellation failed") from self._cancel_error
+            if self._stop is None:
+                return True
+            if self._stop == "external" and not external:
+                return False
             epoch = self._cancel_epoch
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
         if not self._session.resume(timeout_s=remaining):
@@ -522,10 +518,7 @@ class CodePolicyTools(Toolkit):
         try:
             if deadline is not None:
                 remaining = max(0.0, deadline - time.monotonic())
-                if _accepts_timeout_s(self._toolkit.resume_calls):
-                    resumed = self._toolkit.resume_calls(timeout_s=remaining)
-                else:
-                    resumed = self._toolkit.resume_calls()
+                resumed = self._toolkit.resume_calls(timeout_s=remaining)
             else:
                 resumed = self._toolkit.resume_calls()
         except BaseException:
@@ -542,16 +535,14 @@ class CodePolicyTools(Toolkit):
             elif self._cancel_error is not None:
                 repause = True
                 cancel_error = self._cancel_error
+            elif not super().resume_calls(timeout_s=0.0):
+                repause = True
             else:
                 self._toolkit_drained = True
                 self._stop = None
-                super().resume_calls(timeout_s=0.0)
                 return True
         if repause:
-            if _accepts_timeout_s(self._toolkit.cancel_active_and_wait):
-                self._toolkit.cancel_active_and_wait(timeout_s=0.0)
-            else:
-                self._toolkit.cancel_active_and_wait()
+            self._toolkit.cancel_active_and_wait(timeout_s=0.0)
             if cancel_error is not None:
                 self._session.cancel(drain_timeout_s=0.0)
                 raise RuntimeError("Robot cancellation failed") from cancel_error

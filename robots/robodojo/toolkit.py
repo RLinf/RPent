@@ -329,21 +329,10 @@ class RoboDojoToolkit(Toolkit):
         return True
 
     def resume_calls(self, timeout_s: float | None = None) -> bool:
-        with self._scheduler.condition:
-            if timeout_s is not None:
-                drained = self._scheduler.condition.wait_for(
-                    lambda: not self._scheduler.active and not self._scheduler.pending,
-                    timeout=timeout_s,
-                )
-                if not drained or self._scheduler.closed:
-                    return False
-            elif self._scheduler.active or self._scheduler.pending:
-                raise RuntimeError("Wait for tool cleanup before resuming.")
-            elif self._scheduler.closed:
-                return False
-            self._primitives.env.resume_execution()
-            self._scheduler.paused = False
-            return True
+        return super().resume_calls(
+            timeout_s=timeout_s,
+            before_unpause=self._primitives.env.resume_execution,
+        )
 
     def _call_robodojo_tool(self, definition, **kwargs):
         name = definition.name

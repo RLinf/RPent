@@ -44,6 +44,7 @@ logger = get_logger("planner")
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
+    from rpent.planner.context.strategy import ContextStrategy
     from rpent.planner.model_settings import ModelRequestOverrides
 
     # These are contracts for the planner's own interfaces, not imports it
@@ -62,6 +63,23 @@ CODEX_SANDBOX_CHOICES = ("read-only", "workspace-write", "full-access")
 def resolve_model(planner: str, model: str | None) -> str | None:
     """Resolve the model using the planner's explicit/environment precedence."""
     return model or (os.environ.get("CODEX_MODEL") if planner == "codex" else None)
+
+
+def resolve_codex_sandbox(
+    planner: str | None,
+    raw_codex_sandbox: str | None,
+    strategy: ContextStrategy | None,
+) -> str | None:
+    """Resolve the effective Codex sandbox mode without mutating ``args``."""
+    if raw_codex_sandbox is not None:
+        return raw_codex_sandbox
+    if planner != "codex":
+        return None
+    if strategy is None:
+        return "full-access"
+    if strategy.defaults.codex_sandbox is not None:
+        return strategy.defaults.codex_sandbox
+    return "read-only"
 
 
 def add_mcp_prefix(name: str) -> str:
@@ -334,6 +352,11 @@ class Planner(ABC):
         """
         raise NotImplementedError
 
+    def effective_system_prompt(self, system_prompt: str, toolkit: Toolkit) -> str:
+        """Return the system prompt actually sent to the model backend."""
+        del toolkit
+        return system_prompt
+
 
 # ---------------------------------------------------------------------------
 # Planner construction
@@ -534,11 +557,21 @@ def build_context_planner(
 
     validate_capability(strategy, backend.capability)
 
+    if planner_timeout_s is None:
+        raw_env = (
+            os.environ.get("CODEX_TIMEOUT_S") or os.environ.get("CELL_TIMEOUT_S")
+            if planner_type == "codex"
+            else os.environ.get("CELL_TIMEOUT_S")
+        )
+        effective_planner_timeout_s = float(raw_env) if raw_env else 1200.0
+    else:
+        effective_planner_timeout_s = planner_timeout_s
+
     return ContextDriver(
         backend,
         strategy=strategy,
         context_window=effective_ctx,
-        planner_timeout_s=planner_timeout_s,
+        planner_timeout_s=effective_planner_timeout_s,
         turn_timeout_s=effective_turn_timeout,
         no_images=no_images,
         output_dir=output_dir,

@@ -643,7 +643,8 @@ def test_build_planner_stateless_timeout_defaults_and_validation(
         lambda model, base_url: SimpleNamespace(model_name="demo-model"),
     )
 
-    # History-first api/codex default planner_timeout_s to None (no forced 1200s wall cap),
+    # History-first api/codex resolve planner_timeout_s identically to build_planner
+    # (1200s default, CELL_TIMEOUT_S for api, CODEX_TIMEOUT_S -> CELL_TIMEOUT_S for codex),
     # while per-turn timeouts default to 600s (CELL_TIMEOUT_S) for api and 1800s
     # (CODEX_TIMEOUT_S) for codex.
     api_stateless = planner_base.build_planner(
@@ -655,7 +656,7 @@ def test_build_planner_stateless_timeout_defaults_and_validation(
         context_strategy="history_first",
     )
     assert isinstance(api_stateless, ContextDriver)
-    assert api_stateless.planner_timeout_s is None
+    assert api_stateless.planner_timeout_s == 1200
     assert api_stateless.turn_timeout_s == 600.0
     assert api_stateless.backend.timeout_s == 600.0
 
@@ -668,11 +669,12 @@ def test_build_planner_stateless_timeout_defaults_and_validation(
         context_strategy="history_first",
     )
     assert isinstance(codex_stateless, ContextDriver)
-    assert codex_stateless.planner_timeout_s is None
+    assert codex_stateless.planner_timeout_s == 1200
     assert codex_stateless.turn_timeout_s == 1800.0
     assert codex_stateless.backend.timeout_s == 1800.0
 
-    # API reads CELL_TIMEOUT_S; Codex reads CODEX_TIMEOUT_S and ignores CELL_TIMEOUT_S.
+    # API reads CELL_TIMEOUT_S; Codex turn timeout reads CODEX_TIMEOUT_S and ignores CELL_TIMEOUT_S,
+    # while Codex planner_timeout_s falls back to CELL_TIMEOUT_S when CODEX_TIMEOUT_S is unset.
     monkeypatch.setenv("CELL_TIMEOUT_S", "240")
     api_env_timed = planner_base.build_planner(
         "api",
@@ -683,6 +685,7 @@ def test_build_planner_stateless_timeout_defaults_and_validation(
         context_strategy="history_first",
     )
     assert isinstance(api_env_timed, ContextDriver)
+    assert api_env_timed.planner_timeout_s == 240
     assert api_env_timed.turn_timeout_s == 240.0
     assert api_env_timed.backend.timeout_s == 240.0
 
@@ -695,10 +698,11 @@ def test_build_planner_stateless_timeout_defaults_and_validation(
         context_strategy="history_first",
     )
     assert isinstance(codex_ignores_cell, ContextDriver)
+    assert codex_ignores_cell.planner_timeout_s == 240
     assert codex_ignores_cell.turn_timeout_s == 1800.0
     assert codex_ignores_cell.backend.timeout_s == 1800.0
 
-    monkeypatch.setenv("CODEX_TIMEOUT_S", "900.5")
+    monkeypatch.setenv("CODEX_TIMEOUT_S", "900")
     codex_env_timed = planner_base.build_planner(
         "codex",
         output_dir=tmp_path,
@@ -708,8 +712,9 @@ def test_build_planner_stateless_timeout_defaults_and_validation(
         context_strategy="history_first",
     )
     assert isinstance(codex_env_timed, ContextDriver)
-    assert codex_env_timed.turn_timeout_s == 900.5
-    assert codex_env_timed.backend.timeout_s == 900.5
+    assert codex_env_timed.planner_timeout_s == 900
+    assert codex_env_timed.turn_timeout_s == 900.0
+    assert codex_env_timed.backend.timeout_s == 900.0
 
     monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
     monkeypatch.delenv("CODEX_TIMEOUT_S", raising=False)
@@ -769,170 +774,6 @@ def test_build_planner_stateless_timeout_defaults_and_validation(
                 dashboard_events=NullDashboardEventSink(),
                 max_tokens=bad_tokens,  # type: ignore[arg-type]
             )
-
-
-def test_dashboard_task_switch_to_stateless_defaults_codex_sandbox_read_only(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-
-    from rpent.cli import dashboard as cli_dashboard
-    from rpent.planner.base import PlannerResult
-    from rpent.session import EnvState
-    from rpent.tools import Toolkit
-
-    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
-    built_sandboxes: list[str | None] = []
-
-    class _FakePlanner:
-        def solve(self, **kwargs: Any) -> PlannerResult:
-            del kwargs
-            return PlannerResult(
-                finish_result={"status": "success", "summary": "done"},
-                stop_reason="finish",
-            )
-
-    def _fake_build_planner(*args: Any, **kwargs: Any) -> _FakePlanner:
-        del args
-        built_sandboxes.append(kwargs.get("codex_sandbox"))
-        return _FakePlanner()
-
-    class _StubToolkit(Toolkit):
-        _capture_observations = False
-
-        def __init__(self, root: Path) -> None:
-            super().__init__(
-                dashboard_events=NullDashboardEventSink(),
-                state=EnvState(root),
-                memory=None,
-            )
-
-    monkeypatch.setattr(cli_dashboard, "build_planner", _fake_build_planner)
-    monkeypatch.setattr(
-        cli_dashboard,
-        "get_toolkit",
-        lambda *args, **kwargs: _StubToolkit(tmp_path / "env"),
-    )
-
-    bundle = PromptBundle(
-        system=lambda _: "sys",
-        user=lambda _: "user",
-        code_system=lambda _: "code_sys",
-    )
-    robot_spec = SimpleNamespace(
-        name="demo_robot",
-        is_real_robot=False,
-        supports_exploration=False,
-        supports_human_interactive_exploration=False,
-        supports_no_am=False,
-        prompts=bundle,
-        prepare_prompt_vars=None,
-        finalize_run=None,
-        prepare_memory=None,
-        parse_config=lambda a: RunConfig(
-            recipe_tag="demo",
-            output_dir=Path(a.output_dir),
-            prompt_vars={},
-            task_desc={},
-            use_memory=False,
-        ),
-        init_runtime=lambda *args, **kwargs: ([], {}),
-    )
-    state = SimpleNamespace(
-        task_replacement_requested=False,
-        task_finalization_cancelled=False,
-        session_state="running",
-        operator_verdict=None,
-        operator=None,
-        messages=[],
-        emit=lambda event: None,
-        bind_toolkit=lambda tk: None,
-        unbind_toolkit=lambda tk: None,
-    )
-
-    def _run_case(
-        *,
-        codex_sandbox: str,
-        codex_sandbox_explicit: bool | None,
-        request: dict[str, Any],
-        subdir: str,
-    ) -> str | None:
-        built_sandboxes.clear()
-        base_kwargs: dict[str, Any] = {
-            "robot_name": "demo_robot",
-            "planner": "codex",
-            "policy_mode": "tools",
-            "explore": False,
-            "no_am": False,
-            "no_images": True,
-            "code_timeout_s": 60.0,
-            "code_max_calls": 8,
-            "max_turns": 5,
-            "max_tokens": 1024,
-            "context_window": None,
-            "planner_timeout_s": None,
-            "reasoning_effort": "high",
-            "codex_sandbox": codex_sandbox,
-            "claude_code_max_budget_usd": None,
-            "base_url": None,
-            "model": None,
-            "verbose": False,
-            "record_trajectory": False,
-            "shared_mcp_servers": (),
-        }
-        if codex_sandbox_explicit:
-            base_kwargs["_explicit_cli_args"] = frozenset({"codex_sandbox"})
-        else:
-            base_kwargs["_explicit_cli_args"] = frozenset()
-        claimed = SimpleNamespace(
-            number=1,
-            request=request,
-            output_dir=tmp_path / subdir,
-        )
-        cli_dashboard._run_dashboard_task(
-            args=Namespace(**base_kwargs),
-            robot_spec=robot_spec,  # type: ignore[arg-type]
-            state=state,  # type: ignore[arg-type]
-            claimed=claimed,  # type: ignore[arg-type]
-            shared_runtime_kwargs={},
-            unique_components=set(),
-            session_root=tmp_path,
-        )
-        return built_sandboxes[-1]
-
-    # Switching from tools -> code + history_first preserves args.codex_sandbox when not overridden.
-    assert (
-        _run_case(
-            codex_sandbox="full-access",
-            codex_sandbox_explicit=False,
-            request={"policy_mode": "code", "context_strategy": "history_first"},
-            subdir="case_default",
-        )
-        == "full-access"
-    )
-    # Explicit CLI --codex-sandbox full-access is preserved on history_first task switch.
-    assert (
-        _run_case(
-            codex_sandbox="full-access",
-            codex_sandbox_explicit=True,
-            request={"policy_mode": "code", "context_strategy": "history_first"},
-            subdir="case_explicit_cli",
-        )
-        == "full-access"
-    )
-    # Per-task codex_sandbox override in claimed.request is preserved.
-    assert (
-        _run_case(
-            codex_sandbox="full-access",
-            codex_sandbox_explicit=False,
-            request={
-                "policy_mode": "code",
-                "context_strategy": "history_first",
-                "codex_sandbox": "workspace-write",
-            },
-            subdir="case_explicit_task",
-        )
-        == "workspace-write"
-    )
 
 
 def test_dashboard_stateless_switch_propagates_task_args_and_defaults(
@@ -1049,7 +890,6 @@ def test_dashboard_stateless_switch_propagates_task_args_and_defaults(
         code_timeout_s=120.0,
         code_max_calls=100,
         max_turns=100,
-        _explicit_cli_args=frozenset(),
         max_tokens=1024,
         context_window=8000,
         planner_timeout_s=300,
@@ -1684,17 +1524,15 @@ def test_dashboard_task_recomputes_codex_sandbox_when_switching_context_strategy
     def _fake_policy(*_args: Any, **_kwargs: Any) -> Any:
         yield object(), {}
 
+    from rpent.planner.base import PlannerResult
+
     monkeypatch.setattr(cli_dashboard, "planner_policy", _fake_policy)
     monkeypatch.setattr(
         cli_dashboard,
         "build_planner",
         lambda *_a, **kw: (
             built_sandboxes.append(kw.get("codex_sandbox"))
-            or SimpleNamespace(
-                solve=lambda **_sk: SimpleNamespace(
-                    finish_result=None, error=None, stats={}
-                )
-            )
+            or SimpleNamespace(solve=lambda **_sk: PlannerResult())
         ),
     )
     state = SimpleNamespace(
@@ -1746,7 +1584,6 @@ def test_dashboard_task_recomputes_codex_sandbox_when_switching_context_strategy
             memory_dir=None,
             memory_repo=None,
             user_prompt_mode="task",
-            _explicit_cli_args=frozenset(),
         )
         resolved = cli_policy.validate_policy_options(args, robot_spec)  # type: ignore[arg-type]
         assert args.codex_sandbox is None
@@ -1762,7 +1599,7 @@ def test_dashboard_task_recomputes_codex_sandbox_when_switching_context_strategy
             },
             output_dir=tmp_path / f"{initial_strategy}_to_{target_strategy}",
         )
-        cli_dashboard._run_dashboard_task(
+        error = cli_dashboard._run_dashboard_task(
             args=args,
             robot_spec=robot_spec,  # type: ignore[arg-type]
             state=state,  # type: ignore[arg-type]
@@ -1771,6 +1608,7 @@ def test_dashboard_task_recomputes_codex_sandbox_when_switching_context_strategy
             unique_components=set(),
             session_root=tmp_path,
         )
+        assert error is None
         assert built_sandboxes[-1] == expected_sandbox
 
 

@@ -409,6 +409,7 @@ def test_efe_robot_spec_handles_codex_sandbox_and_home(
     instruction_file.parent.mkdir(parents=True)
     instruction_file.write_text("do task", encoding="utf-8")
 
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setenv("RPENT_REPO_ROOT", str(tmp_path))
     monkeypatch.setattr(
         "robots.efe.toolkit.tool_capabilities",

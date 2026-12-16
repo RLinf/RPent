@@ -233,17 +233,26 @@ class ContextDriver(Planner):
             )
         )
 
+    def effective_system_prompt(self, system_prompt: str, toolkit: Toolkit) -> str:
+        """Return the system prompt actually sent to the model backend."""
+        strategy_sys = self.strategy.adapt_system_prompt(system_prompt)
+        has_operator_tools = (
+            bool(toolkit.operator_tool_names())
+            if isinstance(toolkit, CodePolicyTools)
+            else False
+        )
+        return self.backend.adapt_system_prompt(
+            strategy_sys,
+            has_operator_tools=has_operator_tools,
+        )
+
     def _prepare_solve(
         self, *, policy_tools: CodePolicyTools, system_prompt: str
     ) -> _SolveState:
         self.backend.validate_policy_tools(policy_tools)
         backend_cap = self.backend.capability
         validate_capability(self.strategy, backend_cap)
-        strategy_sys = self.strategy.adapt_system_prompt(system_prompt)
-        effective_sys = self.backend.adapt_system_prompt(
-            strategy_sys,
-            has_operator_tools=bool(policy_tools.operator_tool_names()),
-        )
+        effective_sys = self.effective_system_prompt(system_prompt, policy_tools)
         self.backend.attach_capture(
             policy_tools.optional_state, f"stateless-{uuid.uuid4().hex[:12]}"
         )
@@ -258,7 +267,6 @@ class ContextDriver(Planner):
                 stop_event=stop_event,
             ),
             gate=_ToolGate(policy_tools, strategy=self.strategy),
-            backend_capability=backend_cap,
             effective_system_prompt=effective_sys,
         )
 
@@ -412,6 +420,8 @@ class ContextDriver(Planner):
                 res = await self.backend.submit_turn(
                     request=request, tools=state.gate, timeout_s=attempt_timeout_s
                 )
+                if res.metadata.get("cleanup_incomplete"):
+                    state.cleanup_complete = False
                 state.accumulate_usage(res)
                 self._emit_usage(state)
                 return res
@@ -432,6 +442,8 @@ class ContextDriver(Planner):
                 )
             except InputTokenBudgetExceeded as exc:
                 if exc.partial_result is not None:
+                    if exc.partial_result.metadata.get("cleanup_incomplete"):
+                        state.cleanup_complete = False
                     state.accumulate_usage(exc.partial_result)
                     self._emit_usage(state)
                 if _no_operator_side_effects() and _try_tighten_window(
@@ -456,7 +468,18 @@ class ContextDriver(Planner):
             state.capacity_fast_retries += cap_retries
             if stop_reason is not None:
                 _record_operator_calls()
-                self._halt(state, stop_reason, detail=stop_detail)
+                if policy_tools.finish_result is not None:
+                    self._halt(
+                        state, "finish", finish_result=policy_tools.finish_result
+                    )
+                elif policy_tools.execution_uncertain:
+                    self._halt(
+                        state,
+                        "execution_state_unknown",
+                        detail="robot execution state became uncertain during operator tool",
+                    )
+                else:
+                    self._halt(state, stop_reason, detail=stop_detail)
                 return None
             assert turn_result is not None
 
@@ -643,11 +666,28 @@ class ContextDriver(Planner):
         tool_result: Any = None
         cell_error: str | None = None
         try:
-            tool_result = await _execute_python_cell_safely(
+            coro = _execute_python_cell_safely(
                 policy_tools,
                 code,
                 tool_capture=state.gate.accepted_tool_capture,
             )
+            tool_result = await (
+                asyncio.wait_for(coro, timeout=remaining)
+                if remaining is not None
+                else coro
+            )
+        except (TimeoutError, asyncio.TimeoutError):
+            if policy_tools.worker_unreaped:
+                state.cleanup_complete = False
+            self._halt(
+                state,
+                "wall_budget_exhausted",
+                detail="wall timeout exhausted during cell execution",
+                execution_certain=False
+                if (policy_tools.execution_uncertain or policy_tools.worker_unreaped)
+                else None,
+            )
+            return
         except asyncio.CancelledError:
             self._halt(
                 state,
@@ -786,6 +826,7 @@ class ContextDriver(Planner):
             "input_tokens": state.input_tokens,
             "total_input_tokens": state.input_tokens,
             "cached_input_tokens": state.cached_input_tokens,
+            "total_cached_input_tokens": state.cached_input_tokens,
             "output_tokens": state.output_tokens,
             "total_output_tokens": state.output_tokens,
             "reasoning_output_tokens": state.reasoning_output_tokens,

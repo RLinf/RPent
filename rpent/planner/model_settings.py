@@ -139,12 +139,25 @@ def should_omit_reasoning_effort(
                 and thinking_type.strip().lower() == "disabled"
             ):
                 return True
-        if (
-            reasoning_effort == "none"
-            and "chat_template_kwargs" in overrides.extra_body
+        if reasoning_effort == "none" and (
+            "chat_template_kwargs" in overrides.extra_body
+            or "thinking" in overrides.extra_body
         ):
             return True
     return False
+
+
+def should_omit_thinking(
+    reasoning_effort: str | None, overrides: ModelRequestOverrides | None
+) -> bool:
+    """Return whether ``Thinking`` / ``thinking`` should be omitted."""
+    if should_omit_reasoning_effort(reasoning_effort, overrides):
+        return True
+    return (
+        overrides is not None
+        and overrides.extra_body is not None
+        and "thinking" in overrides.extra_body
+    )
 
 
 def validate_reasoning_overrides(
@@ -207,16 +220,8 @@ def build_model_settings(
     )
     extra_kwargs = _settings_kwargs(overrides)
     omit_reasoning = should_omit_reasoning_effort(reasoning_effort, overrides)
-    extra_body = extra_kwargs.get("extra_body")
-    has_extra_body_thinking = (
-        isinstance(extra_body, Mapping) and "thinking" in extra_body
-    )
-    if (
-        include_thinking
-        and not omit_reasoning
-        and not has_extra_body_thinking
-        and "thinking" not in extra_kwargs
-    ):
+    omit_thinking = should_omit_thinking(reasoning_effort, overrides)
+    if include_thinking and not omit_thinking and "thinking" not in extra_kwargs:
         extra_kwargs["thinking"] = (
             False if reasoning_effort == "none" else reasoning_effort
         )

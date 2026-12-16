@@ -31,6 +31,7 @@ from pydantic_ai import Agent, RunContext, ToolDefinition
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
 
+from rpent.planner.base import _wait_for_cleanup, cancel_and_wait
 from rpent.planner.context.adapters import request_to_pydantic_ai
 from rpent.planner.context.strategy import Capability, Decision, Request
 from rpent.planner.context.types import (
@@ -47,7 +48,11 @@ from rpent.planner.driver.gate import (
     PYTHON_TOOL_SCHEMA,
     _ToolGate,
 )
-from rpent.planner.driver.retry import classify_error
+from rpent.planner.driver.retry import (
+    classify_error,
+    is_context_window_error,
+    is_response_truncation,
+)
 from rpent.planner.model_settings import (
     ModelRequestOverrides,
     build_model_settings,
@@ -55,6 +60,7 @@ from rpent.planner.model_settings import (
 )
 from rpent.prompt.stateless_code import adapt_stateless_system_prompt
 from rpent.utils.logging import get_logger
+from rpent.utils.templates import substitute
 
 if TYPE_CHECKING:
     from pydantic_ai import ModelMessage
@@ -138,7 +144,7 @@ def _build_tool_definitions(tools: _ToolGate) -> list[ToolDefinition]:
             td = ToolDefinition(
                 name=tool.name,
                 description=tool.description,
-                parameters_json_schema=dict(tool.input_schema),
+                parameters_json_schema=substitute(dict(tool.input_schema)),
             )
         else:
             continue
@@ -204,9 +210,19 @@ class _ToolGateToolset(AbstractToolset[None]):
             cap_handle.bind() if cap_handle is not None else contextlib.nullcontext()
         )
         with bind_ctx:
-            result_part, decision = await asyncio.to_thread(
-                self._gate.handle, call_part
+            worker = asyncio.create_task(
+                asyncio.to_thread(self._gate.handle, call_part)
             )
+            try:
+                result_part, decision = await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                try:
+                    await cancel_and_wait(
+                        self._gate._policy_tools.cancel_active_and_wait
+                    )
+                finally:
+                    await _wait_for_cleanup(worker)
+                raise
         content = result_part.content
         is_python = name == PYTHON_TOOL_NAME
         accepted = (
@@ -346,7 +362,7 @@ class ApiBackend:
             not omit and settings.get("thinking") not in (None, False)
         ) or (
             isinstance(extra_thinking, Mapping)
-            and extra_thinking.get("type") != "disabled"
+            and str(extra_thinking.get("type", "")).strip().lower() != "disabled"
         )
         if (
             self.model_overrides is not None
@@ -591,6 +607,17 @@ class ApiBackend:
         except InputTokenBudgetExceeded:
             raise
         except UnexpectedModelBehavior as exc:
+            if is_response_truncation(exc):
+                return self._make_result(
+                    code=None,
+                    usage=usage,
+                    status="no_code",
+                    error=f"{type(exc).__name__}: {exc}",
+                    metadata={
+                        "finish_reason": "length",
+                        "no_code_reason": "response_truncated",
+                    },
+                )
             return self._make_result(
                 code=None,
                 usage=usage,
@@ -598,6 +625,13 @@ class ApiBackend:
                 error=f"{type(exc).__name__}: {exc}",
             )
         except Exception as exc:
+            if is_context_window_error(exc):
+                return self._make_result(
+                    code=None,
+                    usage=usage,
+                    status="token_window_exceeded",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
             kind, cap = classify_error(exc)
             return self._make_result(
                 code=None,

@@ -39,7 +39,7 @@ from rpent.planner._codex_shared import (
 from rpent.planner.context.types import PYTHON_TOOL_NAME, ToolCallPart
 from rpent.planner.driver.driver import BackendTurnResult
 from rpent.planner.driver.gate import PYTHON_TOOL_DESCRIPTION, PYTHON_TOOL_SCHEMA
-from rpent.planner.driver.retry import classify_error
+from rpent.planner.driver.retry import classify_error, is_context_window_error
 from rpent.planner.utils.sdk import (
     get_field,
     json_object,
@@ -304,7 +304,7 @@ class _BridgeToolkit(Toolkit):
         )
         if accepted:
             if cap_handle is not None:
-                cap_handle.deferred = True
+                cap_handle.defer()
             gate.accepted_tool_capture = cap_handle
         elif cap_handle is not None and not cap_handle.finished:
             raw_err = (
@@ -658,6 +658,15 @@ def build_exception_result(
             ),
             True,
         )
+    if is_context_window_error(exc):
+        return (
+            state._build_result(
+                elapsed_s,
+                status="token_window_exceeded",
+                error=f"{type(exc).__name__}: {exc}",
+            ),
+            True,
+        )
     kind, cap = classify_error(exc)
     return (
         state._build_result(
@@ -724,6 +733,24 @@ def resolve_turn_result(
 
     turn_error = state.turn_failed_msg or state.stream_error
     if turn_error is not None:
+        payload = (
+            state.turn_failed_payload
+            if state.turn_failed_payload is not None
+            else state.stream_error_payload
+        )
+        raw_code = get_field(payload, "code") if payload is not None else None
+        if is_context_window_error(
+            payload if payload is not None else turn_error,
+            code=str(raw_code) if raw_code is not None else None,
+        ):
+            return (
+                state._build_result(
+                    elapsed_s,
+                    status="token_window_exceeded",
+                    error=turn_error,
+                ),
+                not state.turn_finished,
+            )
         retryable, is_cap = _classify_turn_failure(state, turn_error)
         return (
             state._build_result(

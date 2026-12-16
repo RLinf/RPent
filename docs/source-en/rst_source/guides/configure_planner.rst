@@ -96,12 +96,14 @@ For example, set an Anthropic key, check the connection, and run a task:
 For a custom service, set the endpoint variable above or add ``--base-url`` to
 both the check and task commands. If both are set, ``--base-url`` takes precedence.
 
-For long conversations, the ``api`` planner (Pydantic AI) automatically compacts
-context once usage reaches 80% of the context window. By default, it detects the
-model's context length (checking ``model.profile``) and falls back to 200K
-tokens in ``native`` mode—or 300K tokens under a non-native
-``--context-strategy``—when that length is unavailable; pass ``--context-window``
-with an integer token count if your endpoint has a different limit.
+For long conversations in ``native`` mode, the ``api`` planner (Pydantic AI)
+automatically compacts context once usage reaches 80% of the context window
+(detecting the model's context length before falling back to 200K tokens).
+Under a non-native ``--context-strategy`` (such as ``history_first``), the
+context window acts as a hard per-turn input budget instead (detecting the
+model's context length before falling back to 300K tokens). In either mode,
+pass ``--context-window`` with an integer token count if your endpoint has a
+different limit.
 
 If the model supports only text, add ``--no-images``. The planner must then rely
 on textual state, which may reduce task performance.
@@ -297,12 +299,12 @@ and this directory out of version control.
 .. dropdown:: Codex Non-Native Strategy Isolation and Host MCP Checks
 
    When running ``--planner codex`` with a non-native ``--context-strategy``
-   (such as ``history_first``), RPent automatically uses structured item
-   injection when a custom strategy requires multi-turn item history, and runs
-   each turn on an ephemeral Codex thread with client-side Codex features
-   (shell, exec, browser, plugins, memories, web search, and host skills)
-   disabled so only RPent's single-cell ``python`` MCP submission server
-   (``mcp_servers.rpent``) is exposed.
+   (such as ``history_first``), RPent runs each turn on an ephemeral Codex
+   thread with client-side Codex features (shell, exec, browser, plugins,
+   memories, web search, and host skills) disabled so only RPent's single-cell
+   ``python`` MCP submission server (``mcp_servers.rpent``) is exposed.
+   (If a custom strategy emits multi-turn item history, RPent automatically
+   passes those items via structured item injection.)
 
    Before starting, RPent checks ``$CODEX_HOME/config.toml``,
    ``.codex/config.toml`` in the working directory and parent directories,

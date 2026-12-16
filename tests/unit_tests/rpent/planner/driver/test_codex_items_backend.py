@@ -283,12 +283,15 @@ def test_codex_items_backend_uses_continue_when_no_trailing_user_item(
             captured_inputs.append(turn_input)
             return _FakeTurn()
 
-    class _FakeCodex:
+    class _FakeRpcClient:
         async def request(
             self, method: str, params: dict[str, Any], **kwargs: Any
         ) -> Any:
             rpc_calls.append((method, params))
             return SimpleNamespace()
+
+    class _FakeCodex:
+        _client = _FakeRpcClient()
 
         async def thread_start(self, **kwargs: Any) -> _FakeThread:
             return _FakeThread()
