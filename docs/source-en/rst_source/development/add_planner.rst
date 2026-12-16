@@ -77,12 +77,16 @@ servers. See :doc:`architecture` for the interface, and
 :doc:`add_primitive` if you want to expose new tools to
 your custom planner.
 
-Run an R1 Episode with the API Agent
-------------------------------------
+Run an Online R1 Episode
+------------------------
 
-Use ``run_r1_session`` to connect the API agent to an open environment
-and a session-specific OpenAI Chat Completions endpoint. The caller owns
-the environment and HTTP client.
+Use R1 when an environment session supplies the tools and the initial
+observation. Call ``run_r1_session`` for a Pydantic AI agent with a
+session-specific OpenAI Chat Completions endpoint. The caller owns
+the environment and HTTP client. If a trainer already drives generation,
+pass each reply to ``Episode.step`` and call ``Episode.finish`` before
+closing. Both paths use ``EpisodeConversation`` for tool validation and
+context pruning. These rules apply only to R1 sessions.
 
 The opening contains the prompts, initial observation, environment name,
 tool definitions and optional camera names. Pass the PNGs in camera order.

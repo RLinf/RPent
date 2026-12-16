@@ -56,7 +56,6 @@ from rpent.evaluation import RunFinalizationContext
 from rpent.memory import MemoryManager
 from rpent.planner.base import (
     CODEX_SANDBOX_CHOICES,
-    CONTEXT_POLICIES,
     REASONING_EFFORTS,
     PlannerResult,
     build_planner,
@@ -224,12 +223,6 @@ def _build_argparser() -> argparse.ArgumentParser:
         help="RPent tool-call budget for the whole task; follow-up input does not reset it.",
     )
     ap.add_argument("--max-tokens", type=int, default=8192)
-    ap.add_argument(
-        "--context-policy",
-        choices=CONTEXT_POLICIES,
-        default="default",
-        help="API planner history policy. Use r1 to prune images and thinking without summaries.",
-    )
     ap.add_argument(
         "--context-window",
         type=int,
@@ -441,7 +434,6 @@ def _start_continuation_session(
         model=args.model,
         max_tokens=args.max_tokens,
         context_window=args.context_window,
-        context_policy=args.context_policy,
         planner_timeout_s=args.planner_timeout_s,
         reasoning_effort=args.reasoning_effort,
         codex_sandbox=args.codex_sandbox,
@@ -578,20 +570,14 @@ def main() -> int:
             "--base-url applies to the 'api' planner only; "
             f"{args.planner} uses its existing backend configuration instead"
         )
-    if args.context_window is not None and args.context_window < 1:
-        parser.error("--context-window must be positive")
-    if args.planner != "api" and (
-        args.context_window is not None or args.context_policy != "default"
-    ):
-        option = (
-            "--context-window"
-            if args.context_window is not None
-            else "--context-policy"
-        )
-        parser.error(
-            f"{option} applies to the 'api' planner only; "
-            f"{args.planner} uses its own context configuration instead"
-        )
+    if args.context_window is not None:
+        if args.context_window < 1:
+            parser.error("--context-window must be positive")
+        if args.planner != "api":
+            parser.error(
+                "--context-window applies to the 'api' planner only; "
+                f"{args.planner} uses its own context configuration instead"
+            )
     if args.planner == "flash":
         if args.policy_mode == "code":
             parser.error("--policy-mode code cannot be used with --planner flash")
@@ -703,7 +689,6 @@ def main() -> int:
         model=args.model,
         max_tokens=args.max_tokens,
         context_window=args.context_window,
-        context_policy=args.context_policy,
         planner_timeout_s=args.planner_timeout_s,
         reasoning_effort=args.reasoning_effort,
         codex_sandbox=args.codex_sandbox,

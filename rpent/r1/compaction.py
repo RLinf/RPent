@@ -157,11 +157,11 @@ def next_prompt_tokens(
     return estimate_logical_tokens(messages, tools)
 
 
-def _prune(messages: dict[int, LogicalMessage], cfg: CompactionConfig) -> bool:
+def _prune(messages: list[LogicalMessage], cfg: CompactionConfig) -> bool:
     """Keep recent image observations and reasoning independently, newest first."""
     images, thinking = cfg.keep_recent_images, cfg.keep_recent_thinking
     changed = False
-    for i in reversed(messages):
+    for i in reversed(range(len(messages))):
         msg = messages[i]
         if msg.images and (i or not cfg.preserve_opening_images):
             if images:
@@ -194,8 +194,8 @@ def compact_history(
     tools: Sequence[dict[str, Any]] | None = None,
     count_text: Callable[[str], int] | None = None,
     force: bool = False,
-) -> dict[int, LogicalMessage] | None:
-    """Return retained messages by original index, or None for an unchanged prefix."""
+) -> list[LogicalMessage] | None:
+    """Return the compacted history, or None if the prompt is unchanged."""
     limit = cfg.token_trigger
     over_messages = cfg.max_messages is not None and len(messages) > cfg.max_messages
     if current_tokens is None and limit is not None:
@@ -203,16 +203,15 @@ def compact_history(
     if not (force or over_messages or (limit is not None and current_tokens > limit)):
         return None
 
-    kept = dict(enumerate(messages))
+    kept = list(messages)
     changed = cfg.strategy == "dynamic" and _prune(kept, cfg)
     if changed and not over_messages:
         before = estimate_logical_tokens(messages, tools, count_text)
-        after = estimate_logical_tokens(list(kept.values()), tools, count_text)
+        after = estimate_logical_tokens(kept, tools, count_text)
         saved = max(0, before - after)
         if (limit is None or current_tokens - saved <= limit) and (not force or saved):
             return kept
 
     cutoff = find_safe_cutoff(messages, cfg.keep_messages)
-    for i in range(int(cfg.preserve_first_user_message), cutoff):
-        del kept[i]
+    del kept[int(cfg.preserve_first_user_message) : cutoff]
     return kept if changed or len(kept) < len(messages) else None

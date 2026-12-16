@@ -26,7 +26,6 @@ from pydantic import BaseModel
 
 from components.tools.r1 import prompts
 from components.tools.r1.actions import ActionBatch
-from components.tools.r1.geometry import NATIVE_SIZE
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.units import (
     CENTIMETERS,
@@ -171,8 +170,7 @@ class R1Toolkit(Toolkit):
             sim2real_seed=sim2real_seed,
             **runtime_kwargs,
         )
-        if resolved_image_size is not None and resolved_image_size != NATIVE_SIZE:
-            self._primitives.display_size = resolved_image_size
+        self._primitives.display_size = resolved_image_size
         self._task = self._primitives.env.get_task_language()
         record = self._primitives.record_observation()
         if record is not None:
@@ -295,7 +293,7 @@ class R1Toolkit(Toolkit):
                 "message": "native outcome uncertain",
             }
         with self._primitives._perception_lock:
-            if not result.is_error:
+            if not result.execution_uncertain and self.infrastructure_error is None:
                 result = self._model_feedback(result)
         return result
 
@@ -380,6 +378,21 @@ class R1Toolkit(Toolkit):
                 self._publish_step(record)
             self._recorded_env_steps = robot.env_steps
         return ToolResult(data=data)
+
+    def settled_state(self, batch_start: int) -> dict[str, Any]:
+        """Refresh the batch's unpublished snapshot after native settling."""
+        robot = self._primitives
+        measured = robot.robot_state()
+        if robot.latest_step > batch_start:
+            snapshot = robot.latest_snapshot
+            snapshot.state = measured
+            snapshot.frame_version = robot.frame_version
+            snapshot.cameras.clear()
+            flags = robot.terminal_flags(measured)
+            snapshot.terminated = flags["terminated"]
+            snapshot.truncated = flags["truncated"]
+            self._recorded_env_steps = robot.env_steps
+        return measured
 
     def finalize_episode(self) -> ToolResult:
         """Collect the terminal verdict for an explicit-finalization environment."""

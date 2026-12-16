@@ -125,6 +125,7 @@ class EpisodeService(RpcFacade):
         self._cache = SceneCache()
         self._read_limit = 1
         self._healthy = True
+        self._finalized = False
 
     def health(self) -> dict[str, Any]:
         """Report availability without consuming simulator capacity."""
@@ -206,6 +207,7 @@ class EpisodeService(RpcFacade):
             if isinstance(exc, (ValueError, KeyError)):
                 raise HTTPException(422, str(exc)) from exc
             raise
+        self._finalized = False
         self._active = sid
         self.register_session(sid)
         return response
@@ -227,6 +229,12 @@ class EpisodeService(RpcFacade):
         if session_id == self._active:
             self._release()
 
+    def discard(self, sid: str) -> None:
+        """Release only the failed operation's scene, on its owning thread."""
+        if self._active == sid:
+            self.drop_session(sid)
+            self._cache.close()
+
     def expire(self) -> None:
         """Reclaim an abandoned session between operations, never mid-action."""
         if self._active is not None:
@@ -246,9 +254,20 @@ class EpisodeService(RpcFacade):
         if self._active != sid:
             raise HTTPException(404, "Unknown or expired session")
         kit = self._toolkit
-        if kit.completion_result() is not None:
-            raise HTTPException(409, "Episode has ended")
         batch = isinstance(req, BatchRequest)
+        completion = kit.completion_result()
+        # A step limit stops actions. A verifier may still owe one final grade.
+        pending_grade = (
+            isinstance(req, ExecuteRequest)
+            and req.finalize
+            and kit.finalize_on_exit
+            and kit.truncated
+            and not kit.solved()
+            and kit.infrastructure_error is None
+            and "verdict" not in (completion or {})
+        )
+        if self._finalized or (completion is not None and not pending_grade):
+            raise HTTPException(409, "Episode has ended")
         if batch:
             if len(req.calls) > self._read_limit or any(
                 c.finalize or c.name not in READONLY_MEASUREMENT_TOOLS
@@ -261,12 +280,13 @@ class EpisodeService(RpcFacade):
         elif req.finalize:
             if not kit.finalize_on_exit or req.name != "finish" or req.arguments:
                 raise HTTPException(422, "Invalid evaluator request")
+            self._finalized = True
             results = [kit.finalize_episode()]
         else:
             results = [kit.execute_tool(req.name, req.arguments)]
         self._touch_session(sid)
         if kit.infrastructure_error or any(r.execution_uncertain for r in results):
-            self.drop_session(sid)
+            self.discard(sid)
             raise HTTPException(
                 503,
                 detail={
@@ -358,7 +378,7 @@ def create_app(
                 else:
                     result = await run(service.execute, session_id, req, binary)
                 if await request.is_disconnected():
-                    await run(service.drop_session, session_id)
+                    await run(service.discard, session_id)
                     raise HTTPException(
                         499,
                         "Opening client disconnected"
@@ -371,7 +391,7 @@ def create_app(
             except (asyncio.CancelledError, Exception):
                 # Native work may still be running. Queue cleanup on its owner
                 # before another request can act on an undelivered result.
-                await run(service.drop_session, session_id)
+                await run(service.discard, session_id)
                 raise
 
     @app.post("/sessions/open")
