@@ -30,13 +30,16 @@
 添加一个脚本化原语
 ------------------
 
-在机器人的 primitives 类中声明方法，并注册绑定到实例的工具：
+在机器人的 primitives 类中声明方法，并在机器人的 ``Toolkit`` 子类中注册绑定到实例的工具：
 
 .. code-block:: python
 
-   from rpent.tools import ToolResult, iter_tools, tool
+   from rpent.tools import Toolkit, ToolResult, iter_tools, tool
 
    class MyRobotPrimitives:
+       def __init__(self, env):
+           self._env = env
+
        @tool
        def open_drawer(self, dx: float = 0.15) -> ToolResult:
            """Pull the grasped drawer handle backwards.
@@ -47,12 +50,17 @@
            self._env.step(build_open_drawer_chunk(dx))
            return ToolResult(data={"ok": True, "dx": dx})
 
-   # 在 toolkit 中构造 self._primitives 后注册：
-   self.add_tools(iter_tools(self._primitives))
+   class MyRobotToolkit(Toolkit):
+       def __init__(self, *, env, dashboard_events, state, memory):
+           super().__init__(
+               dashboard_events=dashboard_events,
+               state=state,
+               memory=memory,
+           )
+           self._primitives = MyRobotPrimitives(env)
+           self.add_tools(iter_tools(self._primitives))
 
 参数类型注解和 docstring 生成模型可见的 schema。Toolkit 校验参数，并在执行后通过 ``get_env_state`` 采集状态。``view_env_state``、``back_project`` 等读取工具使用 ``@tool(readonly=True)``。模块级工具可用 ``@tool(exclude=("state",))`` 排除内部资源参数，再通过 ``Tool.with_handler`` 绑定。在线 planner 共用注册后的工具声明。
-
-如果 ``move_to`` 原语采用闭环笛卡尔伺服或关节空间运动规划，可以复用 ``rpent/tools/move_to/`` 中的控制器。接入方法见 :ref:`add-robot-move-to`。
 
 .. _add-primitive-model-based:
 
@@ -103,10 +111,20 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 - **保持结果数据简短。** 返回值会以文本形式提供给 LLM；图像、深度数据和其他大型观测应通过 ``EnvState.save`` 保存；``EnvState`` 会把每个逻辑基础文件名自动加入其持有的 ``StepRecord.artifacts`` 集合。图像通过 ``view_env_state`` 提供，几何数据通过环境工具访问，不返回原始路径。
 - **安全限制由 ``env_server`` 强制执行。** LLM 可能使用任意参数调用工具，因此工作空间边界和安全限制不能只依赖 toolkit。
 
+复用共享控制器与工具包
+----------------------
+
+从零实现新原语之前，可以先看 RPent 是否已提供可复用的控制器或感知工具包。
+
+共享 ``move_to`` 控制器
+~~~~~~~~~~~~~~~~~~~~~~~
+
+如果 ``move_to`` 原语采用闭环笛卡尔伺服或关节空间运动规划，可以直接复用 ``rpent/tools/move_to/`` 中的控制器，避免重复实现目标校验和到位判断。回调接口与接入示例见 :ref:`add-robot-move-to`。
+
 .. _rgbd-robot-integration:
 
 接入通用 RGB-D 感知工具
------------------------
+~~~~~~~~~~~~~~~~~~~~~~~
 
 要在仿真器或真机上接入通用 RGB-D 感知工具（见 :doc:`../toolkits/rgbd`），由平台的观测适配器实现 ``get_observation(camera=..., step=...)``，返回 ``components.tools.rgbd.observation.GeometryObservation`` 对象，包含该相机在该步的 RGB 图像与三维数据。适配器可直接提供与图像对齐的世界坐标图（单位为米），也可提供与图像对齐的光轴深度图（单位为米）、相机内参和相机到世界坐标系的变换。
 

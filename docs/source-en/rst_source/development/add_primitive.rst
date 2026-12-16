@@ -35,13 +35,17 @@ call. They differ only in how the method is implemented.
 Add a Scripted Primitive
 ------------------------
 
-Declare the method on the robot's primitives class and register its bound tool:
+Declare the method on the robot's primitives class, then register its bound
+tools in the robot's ``Toolkit`` subclass:
 
 .. code-block:: python
 
-   from rpent.tools import ToolResult, iter_tools, tool
+   from rpent.tools import Toolkit, ToolResult, iter_tools, tool
 
    class MyRobotPrimitives:
+       def __init__(self, env):
+           self._env = env
+
        @tool
        def open_drawer(self, dx: float = 0.15) -> ToolResult:
            """Pull the grasped drawer handle backwards.
@@ -52,8 +56,15 @@ Declare the method on the robot's primitives class and register its bound tool:
            self._env.step(build_open_drawer_chunk(dx))
            return ToolResult(data={"ok": True, "dx": dx})
 
-   # In the toolkit, after constructing self._primitives:
-   self.add_tools(iter_tools(self._primitives))
+   class MyRobotToolkit(Toolkit):
+       def __init__(self, *, env, dashboard_events, state, memory):
+           super().__init__(
+               dashboard_events=dashboard_events,
+               state=state,
+               memory=memory,
+           )
+           self._primitives = MyRobotPrimitives(env)
+           self.add_tools(iter_tools(self._primitives))
 
 Type annotations and the docstring define the model-facing schema. Toolkit
 validates arguments and captures state through ``get_env_state`` after execution.
@@ -61,10 +72,6 @@ Use ``@tool(readonly=True)`` for readers such as ``view_env_state`` and
 ``back_project``. For module-level tools, exclude internal resources with
 ``@tool(exclude=("state",))`` and bind them with ``Tool.with_handler``.
 All online planners use the registered declarations.
-
-If your ``move_to`` primitive uses closed-loop Cartesian servoing or
-joint-space motion planning, you can reuse the controllers in
-``rpent/tools/move_to/``. See :ref:`add-robot-move-to`.
 
 .. _add-primitive-model-based:
 
@@ -154,10 +161,24 @@ Design Principles for a New Primitive
   can and will call any tool with any arguments; workspace bounds
   and safety clamps must be enforced on the server side.
 
+Reuse Shared Controllers and Toolkits
+-------------------------------------
+
+Before writing a custom primitive from scratch, check whether RPent already
+provides a reusable controller or perception toolkit for your platform.
+
+Shared ``move_to`` Controllers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If your ``move_to`` primitive uses closed-loop Cartesian servoing or
+joint-space motion planning, reuse the controllers in ``rpent/tools/move_to/``
+instead of reimplementing target validation and convergence checks. See
+:ref:`add-robot-move-to` for the callback contract and examples.
+
 .. _rgbd-robot-integration:
 
 Register the RGB-D Perception Toolkit
--------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 To expose the shared RGB-D tools (:doc:`../toolkits/rgbd`) on a simulator or
 real robot, implement ``get_observation(camera=..., step=...)`` on the
