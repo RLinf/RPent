@@ -234,8 +234,9 @@
     }
   }
 
-  // Convert relative href/src attributes to root-relative paths so persistent
-  // chrome (sidebar, header) and swapped <main> work across directory depths.
+  // Convert relative href/src/action attributes to root-relative paths so
+  // persistent chrome (sidebar, header, search dialog) and swapped <main>
+  // work across directory depths.
   function rebaseUrls(container, baseUrl, resolveSelfHash) {
     if (!container) return;
 
@@ -266,6 +267,20 @@
         }
       } catch (_err) {
         // Leave malformed href untouched.
+      }
+    }
+
+    var forms = container.querySelectorAll("form[action]");
+    for (var f = 0; f < forms.length; f++) {
+      var formAction = forms[f].getAttribute("action");
+      if (!formAction || /^(?:javascript:|data:)/i.test(formAction)) continue;
+      try {
+        var fu = new URL(formAction, baseUrl);
+        if (fu.origin === window.location.origin) {
+          forms[f].setAttribute("action", fu.pathname + fu.search + fu.hash);
+        }
+      } catch (_err) {
+        // Leave malformed form action untouched.
       }
     }
 
@@ -678,13 +693,15 @@
   }
 
   function refreshScrollSpy() {
-    if (window.bootstrap && window.bootstrap.ScrollSpy) {
-      try {
-        var spy = window.bootstrap.ScrollSpy.getInstance(document.body);
-        if (spy) spy.refresh();
-      } catch (_err) {
-        // Ignore ScrollSpy refresh errors on pages without secondary TOC.
+    if (!window.bootstrap || !window.bootstrap.ScrollSpy) return;
+    try {
+      var spy = window.bootstrap.ScrollSpy.getInstance(document.body);
+      if (spy) spy.dispose();
+      if (document.querySelector(".bd-toc-nav")) {
+        new window.bootstrap.ScrollSpy(document.body);
       }
+    } catch (_err) {
+      // Ignore ScrollSpy refresh errors on pages without secondary TOC.
     }
   }
 
@@ -798,7 +815,6 @@
         initCopyButtons(newMain);
         initDesignTabs(newMain);
         initMathJax(doc, newMain);
-        refreshScrollSpy();
         closeMobileDialogs();
 
         var nav = document.querySelector(".bd-sidebar-primary .bd-docs-nav");
@@ -807,6 +823,7 @@
           fromSidebar: opts.fromSidebar,
         });
         scrollToTarget(finalUrl.hash, opts.savedScrollY);
+        refreshScrollSpy();
         hideProgress();
       })
       .catch(function (err) {
@@ -826,6 +843,7 @@
     var primarySidebarModal = document.getElementById("pst-primary-sidebar-modal");
     rebaseUrls(primarySidebar, window.location.href, true);
     rebaseUrls(primarySidebarModal, window.location.href, true);
+    rebaseUrls(document.getElementById("pst-search-dialog"), window.location.href, true);
     rebaseUrls(document.querySelector(".bd-header"), window.location.href, true);
     enhanceSectionCaptions(primarySidebar);
     enhanceSectionCaptions(primarySidebarModal);
