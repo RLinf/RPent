@@ -1,3 +1,5 @@
+// Resolve the version switcher's versions.json relative to this script so it
+// works under both Read the Docs paths and local HTML builds.
 (function () {
   "use strict";
 

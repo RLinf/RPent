@@ -3,13 +3,20 @@
 欢迎使用 RPent
 ==================
 
-.. image:: https://raw.githubusercontent.com/RLinf/misc/main/pic/rpent_logo.png
-   :alt: RPent
-   :class: rpent-home-logo
+.. raw:: html
+
+   <div class="rpent-hero">
+     <img class="rpent-hero-logo" src="https://raw.githubusercontent.com/RLinf/misc/main/pic/rpent_logo.png" alt="RPent" />
+     <h1 class="rpent-hero-title">欢迎使用 RPent</h1>
+     <p class="rpent-hero-subtitle">面向持续演进具身智能体的递归物理智能体框架</p>
+   </div>
 
 RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物理世界的递归交互中持续演进的具身智能体。它不限定基础模型，将感知（perception）、推理（reasoning）、记忆（memory）、执行（execution）和自我演进（self-evolution）整合到统一的智能体框架中。智能体通过持续交互反思和调整行为，积累经验、获得新能力，并逐步拓展初始设计的能力边界。
 
-.. grid:: 1 1 2 2
+选择你的路径
+------------
+
+.. grid:: 1 2 2 2
    :gutter: 3
 
    .. grid-item-card:: 快速开始
@@ -47,6 +54,21 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
       :link-type: doc
 
       了解执行流程，添加机器人、动作原语或规划器。
+
+为什么选择 RPent
+----------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - 优势
+     - 你将获得
+   * - 不限定基础模型
+     - 用同一套机器人工具集对接不同规划器（API、Claude Code、Codex、Gemini CLI、OpenCode 与 Flash Mode）。
+   * - 统一具身闭环
+     - 在仿真平台与真机机器人上打通感知、推理、动作原语、VLA 执行与任务记忆。
+   * - 持续自我演进
+     - 在执行中反思并积累本地任务记忆，再通过数据飞轮将采集轨迹转化为更强的底层策略。
 
 按需组件安装见 :doc:`安装文档 <rst_source/get_started/installation>`。也可直接进入仿真平台（:doc:`LIBERO <rst_source/simulators/libero>` · :doc:`RoboCasa365 <rst_source/simulators/robocasa>` · :doc:`RoboTwin <rst_source/simulators/robotwin>` · :doc:`MetaWorld <rst_source/simulators/metaworld>` · :doc:`RoboDojo <rst_source/simulators/robodojo>` · :doc:`RoboLab <rst_source/simulators/robolab>` · :doc:`EFE <rst_source/simulators/efe>`）或真机部署指南（:doc:`单臂 Franka <rst_source/real_world_robots/franka>` · :doc:`双臂 Franka <rst_source/real_world_robots/dual_franka>` · :doc:`YAM <rst_source/real_world_robots/yam>`）。
 
