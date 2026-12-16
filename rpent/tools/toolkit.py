@@ -102,6 +102,7 @@ class _Scheduler:
         self.closed = False
         self.limit: int | None = None
         self.calls = 0
+        self._cancel_epoch = 0
 
     def acquire(
         self, *, readonly: bool, count_tool_call: bool = True
@@ -157,6 +158,7 @@ class _Scheduler:
         with self.condition:
             self.paused = True
             self.closed |= close
+            self._cancel_epoch += 1
             had_active = bool(self.active)
             calls = [*self.pending, *self.active]
             for call in calls:
@@ -197,8 +199,9 @@ class _Scheduler:
         self,
         timeout_s: float | None = None,
         *,
-        before_unpause: Callable[[], None] | None = None,
+        pre_resume: Callable[[], None] | None = None,
     ) -> bool:
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
         with self.condition:
             if timeout_s is not None:
                 drained = self.condition.wait_for(
@@ -211,8 +214,26 @@ class _Scheduler:
                 raise RuntimeError("Wait for tool cleanup before resuming.")
             elif self.closed:
                 return False
-            if before_unpause is not None:
-                before_unpause()
+            if pre_resume is not None:
+                epoch = self._cancel_epoch
+                self.condition.release()
+                try:
+                    pre_resume()
+                finally:
+                    self.condition.acquire()
+                if self.closed or self._cancel_epoch != epoch:
+                    return False
+                if self.active or self.pending:
+                    if deadline is None:
+                        raise RuntimeError("Wait for tool cleanup before resuming.")
+                    remaining = max(0.0, deadline - time.monotonic())
+                    if remaining <= 0.0 or not self.condition.wait_for(
+                        lambda: not self.active and not self.pending,
+                        timeout=remaining,
+                    ):
+                        return False
+                    if self.closed or self._cancel_epoch != epoch:
+                        return False
             self.paused = False
             return True
 
@@ -395,7 +416,8 @@ class Toolkit:
             self._scheduler.limit = limit
             if limit is not None:
                 self._scheduler.calls = 0
-                self._scheduler.resume()
+        if limit is not None:
+            self._scheduler.resume(timeout_s=0.0, pre_resume=self._pre_resume)
 
     @property
     def tool_calls_used(self) -> int:
@@ -644,16 +666,14 @@ class Toolkit:
         """Pause admission, cancel queued and active calls, and wait for cleanup."""
         return self._scheduler.wait(self._scheduler.cancel(), timeout_s=timeout_s)
 
-    def resume_calls(
-        self,
-        timeout_s: float | None = None,
-        *,
-        before_unpause: Callable[[], None] | None = None,
-    ) -> bool:
+    def _pre_resume(self) -> None:
+        """Hook invoked outside the scheduler lock before resuming calls."""
+
+    def resume_calls(self, timeout_s: float | None = None) -> bool:
         """Reopen admission after interrupted calls and their workers have drained."""
         return self._scheduler.resume(
             timeout_s=timeout_s,
-            before_unpause=before_unpause,
+            pre_resume=self._pre_resume,
         )
 
     def raise_if_cancelled(self) -> None:

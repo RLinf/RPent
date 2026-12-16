@@ -322,17 +322,14 @@ class RoboDojoToolkit(Toolkit):
                 logger.exception("Failed to close execution after tool cleanup failed")
 
     def cancel_active_and_wait(self, timeout_s: float | None = None) -> bool:
-        drained = super().cancel_active_and_wait(timeout_s=timeout_s)
-        if not drained:
-            return False
-        self._primitives.env.pause_execution()
-        return True
+        try:
+            drained = super().cancel_active_and_wait(timeout_s=timeout_s)
+        finally:
+            self._primitives.env.pause_execution()
+        return drained
 
-    def resume_calls(self, timeout_s: float | None = None) -> bool:
-        return super().resume_calls(
-            timeout_s=timeout_s,
-            before_unpause=self._primitives.env.resume_execution,
-        )
+    def _pre_resume(self) -> None:
+        self._primitives.env.resume_execution()
 
     def _call_robodojo_tool(self, definition, **kwargs):
         name = definition.name

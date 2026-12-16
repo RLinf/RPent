@@ -72,7 +72,7 @@ def _project_call_result(call: Mapping[str, Any]) -> dict[str, Any]:
 
     if "result" in call:
         raw = call["result"]
-        if isinstance(raw, Mapping) and "result" in raw and "state" in raw:
+        if isinstance(raw, Mapping) and set(raw) == {"result", "state"}:
             projected_result = _strip_bulky_fields(raw["result"])
         else:
             projected_result = _strip_bulky_fields(raw)

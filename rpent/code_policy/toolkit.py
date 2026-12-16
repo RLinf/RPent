@@ -320,13 +320,16 @@ class CodePolicyTools(Toolkit):
         count_tool_call: bool,
     ) -> ToolResult:
         declaration = self._tools.get(name) or self._underlying_tool(name)
+        valid_args = True
         if declaration is not None:
             try:
                 declaration.args_schema.model_validate(input_dict, strict=True)
             except ValidationError:
-                return self._toolkit.execute_tool(name, input_dict)
+                valid_args = False
         try:
-            with self.tool_operation(readonly=False, count_tool_call=count_tool_call):
+            with self.tool_operation(
+                readonly=False, count_tool_call=count_tool_call and valid_args
+            ):
                 self.raise_if_cancelled()
                 result = self._toolkit.execute_tool(name, input_dict)
         except ToolLimitExceeded as exc:
@@ -387,7 +390,7 @@ class CodePolicyTools(Toolkit):
                     # A robot-side stop is external unless this toolkit paused.
                     if not self._scheduler.paused:
                         self._stop = "external"
-                self._session.cancel()
+                self._session.cancel(drain_timeout_s=_CLOSE_WAIT_TIMEOUT_S)
             with self._turn_lock:
                 finished = self._finish_result is not None
             return None if finished else self._last_result
@@ -446,24 +449,26 @@ class CodePolicyTools(Toolkit):
     def _execute_robot_call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         return self._execute_robot_call_raw(name, arguments)
 
-    def _stop_robot(self, timeout_s: float | None = None) -> None:
+    def _stop_robot(self, timeout_s: float | None = None) -> bool:
         """Pause admission and drain the robot once per worker interruption."""
         with self._scheduler.condition:
             self._stop = self._stop or "internal"
             self._toolkit_drained = False
+            self._cancel_epoch += 1
         self._scheduler.cancel()
         try:
             raw_toolkit_drained = self._toolkit.cancel_active_and_wait(
                 timeout_s=timeout_s
             )
+            drained = True if raw_toolkit_drained is None else bool(raw_toolkit_drained)
             with self._scheduler.condition:
-                self._toolkit_drained = (
-                    True if raw_toolkit_drained is None else bool(raw_toolkit_drained)
-                )
+                self._toolkit_drained = drained
+            return drained
         except Exception as exc:
             with self._scheduler.condition:
                 self._toolkit_drained = False
                 self._cancel_error = exc
+            return False
 
     def cancel_active_and_wait(self, timeout_s: float | None = None) -> bool:
         """Stop Python and drain its callbacks and underlying physical operations."""
@@ -548,37 +553,42 @@ class CodePolicyTools(Toolkit):
                 raise RuntimeError("Robot cancellation failed") from cancel_error
         return False
 
-    def _close_unreaped(self) -> None:
-        logger.warning(
-            "Cell worker did not exit cleanly; performing bounded session close "
-            "without waiting for active calls"
-        )
-        self._scheduler.cancel(close=True)
-        try:
-            self._session.close(timeout_s=0.5)
-        except Exception:
-            logger.warning(
-                "CodeSession.close() raised while cleaning up an unreaped worker",
-                exc_info=True,
-            )
-
     def close(self, timeout_s: float = _CLOSE_WAIT_TIMEOUT_S) -> None:
         """Release code resources, leaving robot finalization to the run owner."""
         with self._scheduler.condition:
             self._cancel_epoch += 1
         with self._turn_lock:
             unreaped = self._worker_unreaped
-        if unreaped:
-            self._close_unreaped()
-            return
         self._scheduler.cancel(close=True)
         deadline = time.monotonic() + timeout_s
-        drained = False
         try:
-            drained = self.cancel_active_and_wait(timeout_s=timeout_s)
+            if unreaped:
+                logger.warning(
+                    "Cell worker did not exit cleanly; performing bounded session close "
+                    "without waiting for active calls"
+                )
+            else:
+                self.cancel_active_and_wait(timeout_s=timeout_s)
         finally:
-            remaining = max(0.0, deadline - time.monotonic())
-            self._session.close(timeout_s=remaining)
-        # The original toolkit remains available to operator verdict/recipe hooks.
-        if drained:
-            self._toolkit.resume_calls()
+            bounded_unreaped = min(0.5, max(0.0, timeout_s))
+            session_timeout = (
+                bounded_unreaped if unreaped else max(0.0, deadline - time.monotonic())
+            )
+            try:
+                self._session.close(timeout_s=session_timeout)
+            except Exception:
+                logger.warning(
+                    "CodeSession.close() raised during CodePolicyTools.close()",
+                    exc_info=True,
+                )
+            # The original toolkit remains available to operator verdict/recipe hooks.
+            resume_timeout = (
+                bounded_unreaped if unreaped else max(0.0, deadline - time.monotonic())
+            )
+            try:
+                self._toolkit.resume_calls(timeout_s=resume_timeout)
+            except Exception:
+                logger.warning(
+                    "Underlying toolkit resume_calls() raised during CodePolicyTools.close()",
+                    exc_info=True,
+                )

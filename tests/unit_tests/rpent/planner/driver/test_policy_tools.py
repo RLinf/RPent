@@ -376,14 +376,14 @@ def test_terminal_finish_result_latches_across_turns(
         # Even after begin_turn, latched finish rejects further cells.
         policy.begin_turn(1)
         rejected = policy.execute_tool("python", {"code": "print('after finish')"})
-        assert rejected.data["code"] == "cell_limit"
+        assert rejected.data["code"] == "already_finished"
         assert "already finished" in rejected.data["error"].lower()
         assert len(seen) == 1
 
         rejected2 = policy.execute_tool(
             "python", {"code": "print('direct after finish')"}
         )
-        assert rejected2.data["code"] == "cell_limit"
+        assert rejected2.data["code"] == "already_finished"
         assert "already finished" in rejected2.data["error"].lower()
         assert len(seen) == 1
     finally:
@@ -950,7 +950,7 @@ def test_stateless_prompt_adaptation() -> None:
 
     sections = stateless_system_prompt({"timeout_s": 60, "max_act_calls": 10})
     combined = "\n".join(str(v) for v in sections.values())
-    assert 'robo.finish(status="stuck")' in combined
+    assert 'robo.finish(status="stuck", summary="...")' in combined
     assert "act_range" not in combined
     assert "max_act_calls" in combined
 
@@ -1122,25 +1122,24 @@ def test_code_policy_tools_cancel_active_and_wait_bounded_when_session_draining(
     assert elapsed < 1.0
 
 
-def test_stateless_policy_tools_unreaped_close_still_reaps_session_skips_resume_toolkit(
+def test_stateless_policy_tools_unreaped_close_still_reaps_session_and_resumes_toolkit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """mark_worker_unreaped close() still closes scheduler/session (bounded) without blocking on toolkit."""
+    """mark_worker_unreaped close() still closes scheduler/session (bounded) and restores underlying toolkit."""
     monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
     robot = _DemoToolkit(tmp_path / "robot")
     policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
     session_close_timeouts: list[float] = []
-    resumed = False
+    resume_timeouts: list[float | None] = []
 
     def _track_session_close(*, timeout_s: float = 5.0) -> None:
         session_close_timeouts.append(timeout_s)
 
     orig_resume = robot.resume_calls
 
-    def _track_resume() -> None:
-        nonlocal resumed
-        resumed = True
-        orig_resume()
+    def _track_resume(timeout_s: float | None = None) -> bool:
+        resume_timeouts.append(timeout_s)
+        return orig_resume(timeout_s=timeout_s)
 
     monkeypatch.setattr(policy._session, "close", _track_session_close)
     monkeypatch.setattr(robot, "resume_calls", _track_resume)
@@ -1151,7 +1150,8 @@ def test_stateless_policy_tools_unreaped_close_still_reaps_session_skips_resume_
     assert policy._scheduler.closed is True
     assert len(session_close_timeouts) == 1
     assert session_close_timeouts[0] <= 1.0
-    assert resumed is False
+    assert len(resume_timeouts) == 1
+    assert resume_timeouts[0] is not None and resume_timeouts[0] <= 1.0
 
 
 def test_stateless_policy_tools_act_call_limit_caught_in_cell_still_records_stop_reason(
@@ -1469,7 +1469,7 @@ def test_operator_tool_finish_latches_terminal_result_and_blocks_python(
         }
         blocked = policy.execute_tool("python", {"code": "x = 1"})
         assert blocked.is_error
-        assert blocked.data.get("code") == "cell_limit"
+        assert blocked.data.get("code") == "already_finished"
     finally:
         policy.close()
 
@@ -1588,6 +1588,43 @@ def test_stateless_policy_tools_trajectory_tools_includes_operator_tools(
         assert "python" in names
         assert "request_operator_verdict" in names
         assert len(names) == len(set(names))
+    finally:
+        policy.close()
+        robot.close()
+
+
+def test_uncertain_on_error_resolves_operator_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+
+    class _OpToolkit(_DemoToolkit):
+        def _register_common_tools(self) -> None:
+            super()._register_common_tools()
+            self.add_tools((self.operator_read, self.operator_write))
+
+        @tool(readonly=True)
+        def operator_read(self) -> ToolResult:
+            return ToolResult(data={"ok": True})
+
+        @tool(readonly=False)
+        def operator_write(self) -> ToolResult:
+            return ToolResult(data={"ok": True})
+
+    monkeypatch.setattr(
+        "rpent.planner.driver.policy_tools.OPERATOR_TOOLS",
+        frozenset({"operator_read", "operator_write"}),
+    )
+    monkeypatch.setattr(
+        "rpent.code_policy.toolkit.OPERATOR_TOOLS",
+        frozenset({"operator_read", "operator_write"}),
+    )
+    robot = _OpToolkit(tmp_path / "robot")
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        assert policy._uncertain_on_error("operator_read") is False
+        assert policy._uncertain_on_error("operator_write") is True
+        assert policy._uncertain_on_error("nonexistent_tool") is True
     finally:
         policy.close()
         robot.close()

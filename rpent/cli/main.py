@@ -71,7 +71,6 @@ from rpent.planner.check import (
     CHECK_PLANNERS,
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
-from rpent.planner.context.strategy import load_strategy
 from rpent.planner.context.types import ContextError
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
@@ -207,14 +206,14 @@ def _build_argparser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--code-timeout-s",
         type=float,
-        default=120.0,
+        default=None,
         help="Wall-clock limit in seconds for each Python cell in code policy "
         "mode (default: 120; 600 with --context-strategy history_first).",
     )
     ap.add_argument(
         "--code-max-calls",
         type=int,
-        default=100,
+        default=None,
         help="Maximum robot tool calls per Python cell in code policy mode "
         "(default: 100; 32 with --context-strategy history_first).",
     )
@@ -239,7 +238,7 @@ def _build_argparser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--max-turns",
         type=int,
-        default=100,
+        default=None,
         help="RPent tool-call budget for the whole task; follow-up input does not "
         "reset it (default: 100; 120 with --context-strategy history_first).",
     )
@@ -258,7 +257,7 @@ def _build_argparser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--reasoning-effort",
         choices=REASONING_EFFORTS,
-        default="none",
+        default=None,
         help="Planner reasoning effort; supported levels depend on the backend and model. "
         "Gemini CLI supports up to high. For Gemini CLI and OpenCode, none keeps the CLI configuration. Higher effort may improve "
         "task success rate but increases runtime. Defaults to high for api, "
@@ -462,7 +461,9 @@ def _start_continuation_session(
     session_number: int,
     session_max: int,
     context_strategy: str = "native",
+    strategy=None,
     codex_sandbox: str | None = None,
+    reasoning_effort: str | None = None,
     model_overrides=None,
 ):
     """Build a fresh planner and task message for an exploration handoff."""
@@ -479,8 +480,11 @@ def _start_continuation_session(
         max_tokens=args.max_tokens,
         context_window=args.context_window,
         planner_timeout_s=args.planner_timeout_s,
-        reasoning_effort=args.reasoning_effort,
+        reasoning_effort=(
+            args.reasoning_effort if reasoning_effort is None else reasoning_effort
+        ),
         context_strategy=context_strategy,
+        strategy=strategy,
         codex_sandbox=codex_sandbox,
         claude_code_max_budget_usd=args.claude_code_max_budget_usd,
         dashboard_events=dashboard_events,
@@ -540,34 +544,6 @@ def main() -> int:
     # Two-phase argparse: first grab --robot / --env / --dashboard so we know
     # which robot's flags to add and whether to make its required flags optional.
     early, _ = parser.parse_known_args()
-    parser.set_defaults(reasoning_effort="high" if early.planner == "api" else "none")
-    early_strategy_spec = getattr(early, "context_strategy", "native")
-    if isinstance(early_strategy_spec, str):
-        early_strategy_spec = early_strategy_spec.strip()
-    if early_strategy_spec != "native" and not help_requested:
-        try:
-            early_strategy = load_strategy(early_strategy_spec)
-        except (
-            ValueError,
-            ContextError,
-            ImportError,
-            AttributeError,
-            TypeError,
-        ) as exc:
-            parser.error(str(exc))
-        early_defaults: dict[str, object] = {}
-        if early_strategy is not None:
-            for key in (
-                "max_turns",
-                "code_timeout_s",
-                "code_max_calls",
-                "reasoning_effort",
-            ):
-                val = getattr(early_strategy.defaults, key, None)
-                if val is not None:
-                    early_defaults[key] = val
-        if early_defaults:
-            parser.set_defaults(**early_defaults)
 
     # --env is a deprecated alias for --robot; resolve it before loading the spec.
     if early.env_name is not None:
@@ -766,13 +742,14 @@ def main() -> int:
         max_tokens=args.max_tokens,
         context_window=args.context_window,
         planner_timeout_s=args.planner_timeout_s,
-        reasoning_effort=args.reasoning_effort,
+        reasoning_effort=resolved_policy.reasoning_effort,
         codex_sandbox=resolved_policy.codex_sandbox,
         claude_code_max_budget_usd=args.claude_code_max_budget_usd,
         dashboard_events=dashboard_events,
         no_images=args.no_images,
         interactive=args.tui,
         context_strategy=resolved_policy.context_strategy,
+        strategy=resolved_policy.strategy,
         model_overrides=resolved_policy.model_overrides,
     )
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
@@ -945,7 +922,9 @@ def main() -> int:
                     session_number=session_number,
                     session_max=sessions,
                     context_strategy=resolved_policy.context_strategy,
+                    strategy=resolved_policy.strategy,
                     codex_sandbox=resolved_policy.codex_sandbox,
+                    reasoning_effort=resolved_policy.reasoning_effort,
                     model_overrides=resolved_policy.model_overrides,
                 )
             session_prompt_vars = prompt_vars
@@ -1005,7 +984,11 @@ def main() -> int:
             environment_success = None
             try:
                 with planner_policy(
-                    toolkit, args, Path(state_output_dir), session_prompt_vars
+                    toolkit,
+                    args,
+                    Path(state_output_dir),
+                    session_prompt_vars,
+                    policy=resolved_policy,
                 ) as (planner_tools, policy_prompt_vars):
                     system_prompt = prompt_bundle.render(
                         "system",
@@ -1028,6 +1011,10 @@ def main() -> int:
                                     **vars(args),
                                     "context_strategy": resolved_policy.context_strategy,
                                     "codex_sandbox": resolved_policy.codex_sandbox,
+                                    "max_turns": resolved_policy.max_turns,
+                                    "code_timeout_s": resolved_policy.code_timeout_s,
+                                    "code_max_calls": resolved_policy.code_max_calls,
+                                    "reasoning_effort": resolved_policy.reasoning_effort,
                                 },
                                 run_config,
                             ),
@@ -1038,7 +1025,7 @@ def main() -> int:
                         system_prompt=system_prompt,
                         user_message=session_msg,
                         toolkit=planner_tools,
-                        max_turns=args.max_turns,
+                        max_turns=resolved_policy.max_turns,
                         input_queue=input_queue,
                     )
                 finish_result = result.finish_result
@@ -1156,8 +1143,8 @@ def main() -> int:
         **task_desc,
         "model": args.model,
         "policy_mode": args.policy_mode,
-        "code_timeout_s": args.code_timeout_s,
-        "code_max_calls": args.code_max_calls,
+        "code_timeout_s": resolved_policy.code_timeout_s,
+        "code_max_calls": resolved_policy.code_max_calls,
         "elapsed_s": round(elapsed, 1),
         "finish": finish_result,
         "error": agent_error,
@@ -1190,8 +1177,8 @@ def main() -> int:
                     elapsed_s=elapsed,
                     planner=args.planner,
                     model=args.model,
-                    reasoning_effort=args.reasoning_effort,
-                    max_turns=args.max_turns,
+                    reasoning_effort=resolved_policy.reasoning_effort,
+                    max_turns=resolved_policy.max_turns,
                     planner_timeout_s=args.planner_timeout_s,
                     finish_result=(
                         dict(finish_result) if finish_result is not None else None

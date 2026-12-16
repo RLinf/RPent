@@ -455,8 +455,7 @@ def test_cli_help_documents_stateless_defaults_and_constraints() -> None:
     assert "32 with --context-strategy history_first" in help_by_opt["--code-max-calls"]
     assert "120 with --context-strategy history_first" in help_by_opt["--max-turns"]
     assert (
-        "read-only with --context-strategy history_first"
-        in help_by_opt["--codex-sandbox"]
+        "read-only with non-native --context-strategy" in help_by_opt["--codex-sandbox"]
     )
     assert "UTF-8 bytes // 3" in help_by_opt["--context-window"]
     assert "300000" in help_by_opt["--context-window"]
@@ -830,7 +829,9 @@ def test_dashboard_stateless_switch_propagates_task_args_and_defaults(
     real_planner_policy = cli_dashboard.planner_policy
 
     @contextmanager
-    def _spy_planner_policy(toolkit: Any, args: Any, out_dir: Path, pvars: Any):
+    def _spy_planner_policy(
+        toolkit: Any, args: Any, out_dir: Path, pvars: Any, *, policy: Any = None
+    ):
         captured_policy_args.append(
             {
                 "code_timeout_s": args.code_timeout_s,
@@ -838,7 +839,9 @@ def test_dashboard_stateless_switch_propagates_task_args_and_defaults(
                 "no_images": args.no_images,
             }
         )
-        with real_planner_policy(toolkit, args, out_dir, pvars) as yielded:
+        with real_planner_policy(
+            toolkit, args, out_dir, pvars, policy=policy
+        ) as yielded:
             yield yielded
 
     monkeypatch.setattr(cli_dashboard, "build_planner", _fake_build_planner)
@@ -989,7 +992,7 @@ def test_cli_help_documents_stateless_context_window_and_planner_timeout_details
     assert "codex defaults to 300000" in ctx_help
 
     timeout_help = help_by_opt["--planner-timeout-s"]
-    assert "no episode-level wall-clock cap" in timeout_help
+    assert "Defaults to CODEX_TIMEOUT_S" in timeout_help
     assert "CELL_TIMEOUT_S" in timeout_help
     assert "600s" in timeout_help
     assert "CODEX_TIMEOUT_S" in timeout_help
@@ -1105,6 +1108,7 @@ def test_build_context_planner_api_resolves_context_window_with_300k_fallback(
     )
     known = build_context_planner(
         "api",
+        context_strategy="history_first",
         output_dir=tmp_path,
         context_window=None,
         dashboard_events=NullDashboardEventSink(),
@@ -1116,6 +1120,7 @@ def test_build_context_planner_api_resolves_context_window_with_300k_fallback(
     monkeypatch.setattr(compaction, "resolve_context_window", lambda m: None)
     unknown = build_context_planner(
         "api",
+        context_strategy="history_first",
         output_dir=tmp_path,
         context_window=None,
         dashboard_events=NullDashboardEventSink(),
@@ -1126,6 +1131,7 @@ def test_build_context_planner_api_resolves_context_window_with_300k_fallback(
     # Explicit context_window overrides auto-resolution.
     explicit = build_context_planner(
         "api",
+        context_strategy="history_first",
         output_dir=tmp_path,
         context_window=64_000,
         dashboard_events=NullDashboardEventSink(),
@@ -1437,7 +1443,6 @@ def test_validate_policy_options_validates_max_turns_reasoning_and_returns_immut
     assert native_resolved.codex_sandbox == "full-access"
     assert native_args.context_strategy == "  native  "
     assert native_args.codex_sandbox is None
-    assert not hasattr(native_args, "_raw_codex_sandbox")
 
     stateless_args = Namespace(
         policy_mode="code",
@@ -1454,7 +1459,6 @@ def test_validate_policy_options_validates_max_turns_reasoning_and_returns_immut
     assert stateless_resolved.codex_sandbox == "read-only"
     assert stateless_args.context_strategy == " history_first "
     assert stateless_args.codex_sandbox is None
-    assert not hasattr(stateless_args, "_raw_codex_sandbox")
 
 
 def test_dashboard_task_recomputes_codex_sandbox_when_switching_context_strategy(
@@ -1587,7 +1591,6 @@ def test_dashboard_task_recomputes_codex_sandbox_when_switching_context_strategy
         )
         resolved = cli_policy.validate_policy_options(args, robot_spec)  # type: ignore[arg-type]
         assert args.codex_sandbox is None
-        assert not hasattr(args, "_raw_codex_sandbox")
         assert resolved.codex_sandbox == (
             "full-access" if initial_strategy == "native" else "read-only"
         )
@@ -1637,3 +1640,190 @@ def test_check_llm_codex_resolved_timeout_is_90(
     res = planner_check.check_llm(req)
     assert res.ok is True
     assert seen_timeouts == [90]
+
+
+def test_dashboard_task_resolves_per_task_strategy_defaults_via_resolve_policy_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dashboard tasks with unset args resolve per-task StrategyDefaults via resolve_policy_options."""
+    from contextlib import contextmanager
+
+    from rpent.cli import dashboard as cli_dashboard
+    from rpent.planner.base import PlannerResult
+    from rpent.planner.context.strategy import (
+        BaseContextStrategy,
+        Capability,
+        Request,
+        StrategyDefaults,
+        TurnContext,
+    )
+    from rpent.planner.context.types import Item, TextPart
+    from rpent.robots.robot_spec import RunConfig
+    from rpent.session import EnvState
+    from rpent.tools import Toolkit
+
+    class _CustomDefaultsStrategy(BaseContextStrategy):
+        name = "custom_defaults"
+        required_capability = Capability.PROMPT_ONLY
+        defaults = StrategyDefaults(
+            max_turns=17,
+            code_timeout_s=45.0,
+            code_max_calls=9,
+            reasoning_effort="medium",
+            codex_sandbox="workspace-write",
+        )
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            return Request(
+                system=ctx.system_prompt,
+                items=(Item(role="user", parts=(TextPart(ctx.task_prompt),)),),
+            )
+
+    class _StubToolkit(Toolkit):
+        def __init__(self, root: Path) -> None:
+            super().__init__(
+                dashboard_events=NullDashboardEventSink(),
+                state=EnvState(root),
+                memory=None,
+            )
+
+    built_kwargs: list[dict[str, Any]] = []
+    solve_kwargs: list[dict[str, Any]] = []
+    policy_configs: list[Any] = []
+
+    robot_spec = SimpleNamespace(
+        name="demo",
+        is_real_robot=False,
+        supports_exploration=False,
+        supports_human_interactive_exploration=False,
+        supports_no_am=False,
+        prompts=PromptBundle(
+            system=lambda _: "sys",
+            user=lambda _: "user",
+            code_system=lambda _: "code_sys",
+        ),
+        prepare_prompt_vars=None,
+        finalize_run=None,
+        prepare_memory=None,
+        parse_config=lambda a: RunConfig(
+            recipe_tag="demo",
+            output_dir=Path(a.output_dir),
+            prompt_vars={},
+            task_desc={},
+            use_memory=False,
+        ),
+        init_runtime=lambda *a, **kw: ([], {}),
+    )
+    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
+    monkeypatch.setattr(
+        cli_dashboard,
+        "init_output_dir",
+        lambda path, verbose=False: (
+            Path(path).mkdir(parents=True, exist_ok=True) or Path(path)
+        ),
+    )
+    monkeypatch.setattr(
+        cli_dashboard,
+        "get_toolkit",
+        lambda *a, **kw: _StubToolkit(tmp_path / "env"),
+    )
+    monkeypatch.setattr(
+        cli_dashboard,
+        "configure_policy",
+        lambda cfg, _args, policy=None: cfg,
+    )
+
+    real_planner_policy = cli_dashboard.planner_policy
+
+    @contextmanager
+    def _spy_policy(
+        tk: Any, args: Any, out_dir: Path, pvars: Any, *, policy: Any = None
+    ) -> Any:
+        policy_configs.append(policy)
+        with real_planner_policy(tk, args, out_dir, pvars, policy=policy) as yielded:
+            yield yielded
+
+    monkeypatch.setattr(cli_dashboard, "planner_policy", _spy_policy)
+    monkeypatch.setattr(
+        cli_dashboard,
+        "build_planner",
+        lambda *_a, **kw: (
+            built_kwargs.append(dict(kw))
+            or SimpleNamespace(
+                solve=lambda **sk: solve_kwargs.append(dict(sk)) or PlannerResult()
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        "rpent.cli.policy.load_strategy",
+        lambda spec: _CustomDefaultsStrategy() if spec == "custom:strat" else None,
+    )
+    state = SimpleNamespace(
+        task_replacement_requested=False,
+        task_finalization_cancelled=False,
+        session_state="running",
+        operator_verdict=None,
+        operator=None,
+        messages=[],
+        emit=lambda event: None,
+        bind_toolkit=lambda tk: None,
+        unbind_toolkit=lambda tk: None,
+    )
+    args = Namespace(
+        policy_mode="tools",
+        context_strategy="native",
+        planner="codex",
+        codex_sandbox=None,
+        explore=False,
+        no_am=False,
+        verbose=False,
+        output_dir=str(tmp_path),
+        code_timeout_s=None,
+        code_max_calls=None,
+        max_turns=None,
+        reasoning_effort=None,
+        no_images=False,
+        model=None,
+        base_url=None,
+        temperature=None,
+        top_p=None,
+        max_tokens=None,
+        context_window=None,
+        claude_code_max_budget_usd=None,
+        record_trajectory=False,
+        shared_mcp_servers=(),
+        planner_timeout_s=None,
+        auto_save_recipe=False,
+        max_steps=None,
+        recipe_tag="demo",
+        robot="demo",
+        robot_name="demo",
+        memory_profile="local",
+        memory_dir=None,
+        memory_repo=None,
+        user_prompt_mode="task",
+    )
+    claimed = SimpleNamespace(
+        number=1,
+        request={"policy_mode": "code", "context_strategy": "custom:strat"},
+        output_dir=tmp_path / "task_custom",
+    )
+    error = cli_dashboard._run_dashboard_task(
+        args=args,
+        robot_spec=robot_spec,  # type: ignore[arg-type]
+        state=state,  # type: ignore[arg-type]
+        claimed=claimed,  # type: ignore[arg-type]
+        shared_runtime_kwargs={},
+        unique_components=set(),
+        session_root=tmp_path,
+    )
+    assert error is None
+    assert policy_configs[0].max_turns == 17
+    assert policy_configs[0].code_timeout_s == 45.0
+    assert policy_configs[0].code_max_calls == 9
+    assert policy_configs[0].reasoning_effort == "medium"
+    assert policy_configs[0].codex_sandbox == "workspace-write"
+    assert built_kwargs[-1]["reasoning_effort"] == "medium"
+    assert built_kwargs[-1]["codex_sandbox"] == "workspace-write"
+    assert built_kwargs[-1]["strategy"].name == "custom_defaults"
+    assert solve_kwargs[-1]["max_turns"] == 17

@@ -36,7 +36,7 @@ from rpent.cli.main import (
 from rpent.cli.policy import (
     configure_policy,
     planner_policy,
-    validate_policy_options,
+    resolve_policy_options,
 )
 from rpent.dashboard.events import RunStartedEvent
 from rpent.dashboard.session import DashboardSessionController, DashboardTaskCancelled
@@ -226,7 +226,7 @@ def _run_dashboard_task(
         raise ValueError(
             f"--policy-mode {task_args.policy_mode} cannot be used with --explore"
         )
-    resolved_policy = validate_policy_options(task_args, robot_spec)
+    resolved_policy = resolve_policy_options(task_args, robot_spec)
     task_args.output_dir = str(claimed.output_dir)
     run_config = _with_shared_mcp_servers(
         robot_spec.parse_config(task_args),
@@ -397,12 +397,13 @@ def _run_dashboard_task(
                         max_tokens=task_args.max_tokens,
                         context_window=task_args.context_window,
                         planner_timeout_s=task_args.planner_timeout_s,
-                        reasoning_effort=task_args.reasoning_effort,
+                        reasoning_effort=resolved_policy.reasoning_effort,
                         codex_sandbox=resolved_policy.codex_sandbox,
                         claude_code_max_budget_usd=task_args.claude_code_max_budget_usd,
                         dashboard_events=state,
                         no_images=task_args.no_images,
                         context_strategy=resolved_policy.context_strategy,
+                        strategy=resolved_policy.strategy,
                         model_overrides=resolved_policy.model_overrides,
                     )
                     session_prompt_vars = {
@@ -411,7 +412,11 @@ def _run_dashboard_task(
                         "session_max": sessions,
                     }
                     with planner_policy(
-                        toolkit, task_args, Path(state_output_dir), session_prompt_vars
+                        toolkit,
+                        task_args,
+                        Path(state_output_dir),
+                        session_prompt_vars,
+                        policy=resolved_policy,
                     ) as (planner_tools, policy_prompt_vars):
                         system_prompt = robot_spec.prompts.render(
                             "system", variables=policy_prompt_vars
@@ -433,6 +438,10 @@ def _run_dashboard_task(
                                         **vars(task_args),
                                         "context_strategy": resolved_policy.context_strategy,
                                         "codex_sandbox": resolved_policy.codex_sandbox,
+                                        "max_turns": resolved_policy.max_turns,
+                                        "code_timeout_s": resolved_policy.code_timeout_s,
+                                        "code_max_calls": resolved_policy.code_max_calls,
+                                        "reasoning_effort": resolved_policy.reasoning_effort,
                                     },
                                     run_config,
                                 ),
@@ -442,7 +451,7 @@ def _run_dashboard_task(
                             system_prompt=system_prompt,
                             user_message=session_message,
                             toolkit=planner_tools,
-                            max_turns=task_args.max_turns,
+                            max_turns=resolved_policy.max_turns,
                             dashboard_interaction=state,
                         )
                     finish_result = result.finish_result
@@ -530,8 +539,8 @@ def _run_dashboard_task(
             **run_config.task_desc,
             "model": task_args.model,
             "policy_mode": task_args.policy_mode,
-            "code_timeout_s": task_args.code_timeout_s,
-            "code_max_calls": task_args.code_max_calls,
+            "code_timeout_s": resolved_policy.code_timeout_s,
+            "code_max_calls": resolved_policy.code_max_calls,
             "elapsed_s": round(time.time() - started, 1),
             "finish": finish_result,
             "environment_success": environment_success,
@@ -625,8 +634,8 @@ def _run_dashboard_task(
                     elapsed_s=time.time() - started,
                     planner=task_args.planner,
                     model=task_args.model,
-                    reasoning_effort=task_args.reasoning_effort,
-                    max_turns=task_args.max_turns,
+                    reasoning_effort=resolved_policy.reasoning_effort,
+                    max_turns=resolved_policy.max_turns,
                     planner_timeout_s=task_args.planner_timeout_s,
                     finish_result=dict(finish_result)
                     if finish_result is not None

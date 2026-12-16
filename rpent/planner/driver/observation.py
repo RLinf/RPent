@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -66,10 +66,38 @@ def _cap_image_parts(
     return parts
 
 
+def _extract_image_meta(raw_meta: Sequence[Any], idx: int) -> dict[str, Any]:
+    if idx >= len(raw_meta):
+        return {}
+    entry = raw_meta[idx]
+    if isinstance(entry, Mapping):
+        return dict(entry)
+    if isinstance(entry, str) and entry.strip():
+        return {"camera": entry.strip()}
+    return {}
+
+
+def _has_camera_label(meta: Mapping[str, Any]) -> bool:
+    label = meta.get("label")
+    camera = meta.get("camera")
+    return (isinstance(label, str) and bool(label.strip())) or (
+        isinstance(camera, str) and bool(camera.strip())
+    )
+
+
 def _match_image_artifacts_by_bytes(
-    images: list[bytes], *, env_state: Any | None, step_idx: int | None
+    images: list[bytes],
+    *,
+    env_state: Any | None,
+    step_idx: int | None,
+    raw_meta: Sequence[Any] | None = None,
 ) -> list[dict[str, Any]]:
     if env_state is None or not images:
+        return []
+    if raw_meta is not None and all(
+        _has_camera_label(_extract_image_meta(raw_meta, idx))
+        for idx in range(len(images))
+    ):
         return []
     try:
         record = (
@@ -77,7 +105,7 @@ def _match_image_artifacts_by_bytes(
             if step_idx is not None
             else env_state.latest_record()
         )
-    except LookupError:
+    except (LookupError, ValueError):
         return []
     if record is None:
         return []
@@ -121,39 +149,34 @@ def extract_observation(
     ):
         step_idx = latest.step_idx
     raw_meta = data.get("images") if isinstance(data.get("images"), list) else []
-    byte_matched = (
-        _match_image_artifacts_by_bytes(
-            result.images, env_state=env_state, step_idx=step_idx
-        )
-        if not no_images and result.images and env_state is not None
-        else None
-    )
     turn_images: list[ImagePart] = []
     if not no_images and result.images and max_images > 0:
+        metas = [
+            _extract_image_meta(raw_meta, idx) for idx in range(len(result.images))
+        ]
+        needs_byte_match = env_state is not None and any(
+            not _has_camera_label(meta) for meta in metas
+        )
+        byte_matched = (
+            _match_image_artifacts_by_bytes(
+                result.images,
+                env_state=env_state,
+                step_idx=step_idx,
+                raw_meta=raw_meta,
+            )
+            if needs_byte_match
+            else None
+        )
 
         def _iter_result_images() -> Iterable[tuple[bytes, str, str]]:
             for idx, img_bytes in enumerate(result.images):
-                meta = (
-                    dict(raw_meta[idx])
-                    if idx < len(raw_meta) and isinstance(raw_meta[idx], Mapping)
-                    else {}
-                )
-                if byte_matched:
+                meta = metas[idx]
+                if byte_matched and not _has_camera_label(meta):
                     stem = (byte_matched[idx] if idx < len(byte_matched) else {}).get(
                         "camera"
                     )
-                    meta.pop("label", None)
                     if isinstance(stem, str) and stem:
-                        if (
-                            isinstance(rcam := meta.get("camera"), str)
-                            and rcam
-                            and rcam != stem
-                        ):
-                            meta["robot_camera"] = rcam
                         meta["camera"] = stem
-                    else:
-                        meta.pop("camera", None)
-                        meta.pop("robot_camera", None)
                 yield (
                     img_bytes,
                     infer_image_media_type(img_bytes),

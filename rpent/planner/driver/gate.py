@@ -170,6 +170,21 @@ class _ToolGate:
         with self._lock:
             self._open = False
 
+    def cancel_active(self, timeout_s: float = 5.0) -> bool:
+        """Cancel active policy-tool calls within ``timeout_s`` and mark unreaped on failure."""
+        try:
+            drained = bool(self._policy_tools.cancel_active_and_wait(timeout_s))
+        except BaseException:
+            self._policy_tools.mark_worker_unreaped()
+            raise
+        if not drained:
+            self._policy_tools.mark_worker_unreaped()
+        return drained
+
+    def mark_worker_unreaped(self) -> None:
+        """Record that an active policy-tools worker did not exit cleanly."""
+        self._policy_tools.mark_worker_unreaped()
+
     def _submit_python(
         self, value: Any, *, call_id: str | None = None
     ) -> dict[str, Any]:

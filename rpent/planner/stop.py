@@ -27,6 +27,7 @@ STOP_REASON_CATEGORIES: dict[str, str] = {
     "finish": "finish",
     "native_task_success": "finish",
     "operator_finished": "finish",
+    "already_finished": "finish",
     "completed": "completed",
     "model_output": "completed",
     "budget": "budget",

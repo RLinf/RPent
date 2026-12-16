@@ -16,14 +16,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic_ai.models.test import TestModel
 
 from rpent.code_policy.toolkit import OPERATOR_TOOLS, CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
+from rpent.planner.context.history_first import HistoryFirstStrategy
 from rpent.planner.context.strategy import (
     BaseContextStrategy,
     Capability,
@@ -32,15 +37,21 @@ from rpent.planner.context.strategy import (
     TurnContext,
 )
 from rpent.planner.context.types import (
+    DEFAULT_MAX_INPUT_TOKENS,
     ContextCapabilityError,
+    InputTokenBudgetExceeded,
     Item,
     TextPart,
     ToolCallPart,
     ToolResultPart,
 )
+from rpent.planner.driver._types import _SolveState
+from rpent.planner.driver.backends.api import ApiBackend
 from rpent.planner.driver.driver import BackendTurnResult, ContextDriver
 from rpent.planner.driver.gate import _ToolGate
 from rpent.planner.driver.policy_tools import StatelessCodePolicyTools
+from rpent.planner.driver.retry import _RetryBudget
+from rpent.planner.stop import _ERROR_DETAIL_REASONS
 from rpent.session import EnvState
 from rpent.tools.base import ToolResult, tool
 from rpent.tools.toolkit import Toolkit
@@ -620,5 +631,292 @@ def test_tool_gate_rejects_parallel_operator_tool_calls(
             assert len(gate.operator_tool_calls) == 1
     finally:
         release.set()
+        policy.close()
+        robot.close()
+
+
+def test_retry_wall_budget_exhausted_populates_error_msg() -> None:
+    assert "retry_wall_budget_exhausted" in _ERROR_DETAIL_REASONS
+    state = _SolveState(
+        started=time.monotonic(),
+        stop_event=threading.Event(),
+        budget=_RetryBudget(),
+        gate=SimpleNamespace(),  # type: ignore[arg-type]
+        effective_system_prompt="SYS",
+    )
+    ContextDriver._halt(
+        state, "retry_wall_budget_exhausted", detail="wall exhausted during retry"
+    )
+    assert state.stop_reason == "retry_wall_budget_exhausted"
+    assert state.error_msg == "wall exhausted during retry"
+    assert state.allow_new_session is False
+
+
+def test_driver_latches_cleanup_incomplete_and_checks_finish_before_halt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _RobotWithOperator(tmp_path / "robot")
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+
+        class _Backend:
+            transport_name = "fake"
+            submission_tool_name = "python"
+            model_name = "fake-model"
+            capability = HistoryFirstStrategy.required_capability
+            trace_stats = None
+
+            def validate_policy_tools(self, _pt: Any) -> None:
+                return None
+
+            def adapt_system_prompt(
+                self, raw: str, *, has_operator_tools: bool = False
+            ) -> str:
+                return raw
+
+            def attach_capture(self, _s: Any, _cid: str) -> None:
+                return None
+
+            async def submit_turn(
+                self, *, request: Any, tools: Any, timeout_s: float | None = None
+            ) -> BackendTurnResult:
+                partial = BackendTurnResult(
+                    status="token_window_exceeded",
+                    metadata={"cleanup_incomplete": True},
+                )
+                raise InputTokenBudgetExceeded(
+                    estimated_tokens=DEFAULT_MAX_INPUT_TOKENS + 1,
+                    limit=DEFAULT_MAX_INPUT_TOKENS,
+                    partial_result=partial,
+                )
+
+            def cancel(self) -> None:
+                return None
+
+            async def aclose(self) -> None:
+                return None
+
+        driver = ContextDriver(backend=_Backend())  # type: ignore[arg-type]
+        res = driver.solve(
+            system_prompt="SYS",
+            user_message="USER",
+            toolkit=policy,
+            max_turns=1,
+        )
+        assert res.stop_reason == "token_window_exceeded"
+        assert res.stop_info is not None
+        assert res.stop_info["cleanup_complete"] is False
+        assert res.stop_info["allow_new_session"] is False
+    finally:
+        policy.close()
+        robot.close()
+
+
+def test_driver_prefers_latched_finish_over_retry_stop_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _RobotWithOperator(tmp_path / "robot")
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+
+        class _Backend:
+            transport_name = "fake"
+            submission_tool_name = "python"
+            model_name = "fake-model"
+            capability = HistoryFirstStrategy.required_capability
+            trace_stats = None
+
+            def validate_policy_tools(self, _pt: Any) -> None:
+                return None
+
+            def adapt_system_prompt(
+                self, raw: str, *, has_operator_tools: bool = False
+            ) -> str:
+                return raw
+
+            def attach_capture(self, _s: Any, _cid: str) -> None:
+                return None
+
+            async def submit_turn(
+                self, *, request: Any, tools: Any, timeout_s: float | None = None
+            ) -> BackendTurnResult:
+                policy._terminal_finish_result = {
+                    "_finish": True,
+                    "success": True,
+                    "summary": "done",
+                }
+                return BackendTurnResult(
+                    status="error",
+                    error="TimeoutError: timed out",
+                    retryable=True,
+                )
+
+            def cancel(self) -> None:
+                return None
+
+            async def aclose(self) -> None:
+                return None
+
+        async def _fake_retries(*_a: Any, **_kw: Any) -> tuple[Any, ...]:
+            await _a[0](1.0)
+            return None, "wall_budget_exhausted", "exhausted", 0, 0
+
+        monkeypatch.setattr(
+            "rpent.planner.driver.driver.run_turn_with_retries", _fake_retries
+        )
+        driver = ContextDriver(backend=_Backend())  # type: ignore[arg-type]
+        res = driver.solve(
+            system_prompt="SYS",
+            user_message="USER",
+            toolkit=policy,
+            max_turns=1,
+        )
+        assert res.stop_reason == "finish"
+        assert res.finish_result is not None
+        assert res.finish_result["summary"] == "done"
+    finally:
+        policy.close()
+        robot.close()
+
+
+def test_execute_accepted_cell_wall_timeout_halts_with_wall_budget_exhausted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _RobotWithOperator(tmp_path / "robot")
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        driver = ContextDriver(
+            backend=ApiBackend(model=TestModel()), planner_timeout_s=0.1
+        )
+        state = driver._prepare_solve(policy_tools=policy, system_prompt="SYS")
+        state.gate.begin_turn(turn=1, next_cell_index=1)
+        state.gate.accepted_code = "x = 1"
+
+        async def _slow_exec(*_a: Any, **_kw: Any) -> Any:
+            await asyncio.sleep(5.0)
+            return ToolResult(data={})
+
+        monkeypatch.setattr(
+            "rpent.planner.driver.driver._execute_python_cell_safely", _slow_exec
+        )
+        asyncio.run(
+            driver._execute_accepted_cell(
+                state,
+                policy,
+                BackendTurnResult(code="x = 1", status="completed"),
+            )
+        )
+        assert state.done is True
+        assert state.stop_reason == "wall_budget_exhausted"
+    finally:
+        policy.close()
+        robot.close()
+
+
+def test_effective_system_prompt_and_total_cached_input_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _RobotWithOperator(tmp_path / "robot")
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        calls: list[tuple[str, bool]] = []
+
+        class _Backend:
+            transport_name = "fake"
+            submission_tool_name = "python"
+            model_name = "fake-model"
+            capability = HistoryFirstStrategy.required_capability
+            trace_stats = None
+
+            def validate_policy_tools(self, _pt: Any) -> None:
+                return None
+
+            def adapt_system_prompt(
+                self, raw: str, *, has_operator_tools: bool = False
+            ) -> str:
+                calls.append((raw, has_operator_tools))
+                return f"{raw}::adapted"
+
+            def attach_capture(self, _s: Any, _cid: str) -> None:
+                return None
+
+            async def submit_turn(
+                self, *, request: Any, tools: Any, timeout_s: float | None = None
+            ) -> BackendTurnResult:
+                return BackendTurnResult(status="cancelled")
+
+            def cancel(self) -> None:
+                return None
+
+            async def aclose(self) -> None:
+                return None
+
+        driver = ContextDriver(backend=_Backend())  # type: ignore[arg-type]
+        eff = driver.effective_system_prompt("BASE_SYS", policy)
+        assert eff.endswith("::adapted")
+        assert len(calls) == 1
+
+        state = driver._prepare_solve(policy_tools=policy, system_prompt="BASE_SYS")
+        assert state.effective_system_prompt == eff
+        assert len(calls) == 2
+
+        state.accumulate_usage(
+            BackendTurnResult(input_tokens=10, cached_input_tokens=42, output_tokens=5)
+        )
+        result = driver._finalize_result(state, policy)
+        assert result.stats["cached_input_tokens"] == 42
+        assert result.stats["total_cached_input_tokens"] == 42
+    finally:
+        policy.close()
+        robot.close()
+
+
+def test_driver_effective_system_prompt_respects_supports_operator_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.planner.driver.backends.codex import CodexTextBackend
+    from rpent.prompt.stateless_code import (
+        COMPLETION_AND_SCORING,
+        COMPLETION_AND_SCORING_WITH_OPERATOR_TOOLS,
+        TURN_MODEL,
+        TURN_MODEL_WITH_OPERATOR_TOOLS,
+    )
+
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _RobotWithOperator(tmp_path / "robot")
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        assert bool(policy.operator_tools()) is True
+
+        raw_with_op_guidance = (
+            f"{TURN_MODEL_WITH_OPERATOR_TOOLS}\n\n"
+            f"{COMPLETION_AND_SCORING_WITH_OPERATOR_TOOLS}"
+        )
+
+        # CodexTextBackend has supports_operator_tools=False -> operator guidance omitted.
+        codex_driver = ContextDriver(
+            backend=CodexTextBackend(model="gpt-5.3-codex", cwd=tmp_path)
+        )
+        codex_prompt = codex_driver.effective_system_prompt(
+            raw_with_op_guidance, policy
+        )
+        assert TURN_MODEL_WITH_OPERATOR_TOOLS not in codex_prompt
+        assert COMPLETION_AND_SCORING_WITH_OPERATOR_TOOLS not in codex_prompt
+        assert "top-level operator tools" not in codex_prompt
+        assert "tools.mcp__rpent__python(code=...)" in codex_prompt
+        assert COMPLETION_AND_SCORING in codex_prompt
+
+        # ApiBackend has supports_operator_tools=True -> operator guidance preserved.
+        api_driver = ContextDriver(backend=ApiBackend(model=TestModel()))
+        api_prompt = api_driver.effective_system_prompt(
+            f"{TURN_MODEL}\n\n{COMPLETION_AND_SCORING}", policy
+        )
+        assert TURN_MODEL_WITH_OPERATOR_TOOLS in api_prompt
+        assert COMPLETION_AND_SCORING_WITH_OPERATOR_TOOLS in api_prompt
+    finally:
         policy.close()
         robot.close()

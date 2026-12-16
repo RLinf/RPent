@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,13 +28,18 @@ from pydantic_ai import (
     BinaryContent,
     ModelRequest,
     ModelResponse,
+    RunContext,
     TextPart,
     ToolCallPart,
+    ToolDefinition,
     ToolReturnPart,
 )
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.messages import CachePoint, SystemPromptPart, UserPromptPart
+from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from pydantic_ai.usage import RequestUsage
+from pydantic_ai.models.test import TestModel
+from pydantic_ai.usage import RequestUsage, RunUsage
 
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
@@ -54,8 +61,13 @@ from rpent.planner.context.types import (
 from rpent.planner.context.types import TextPart as ContextTextPart
 from rpent.planner.context.types import ToolCallPart as ContextToolCallPart
 from rpent.planner.context.types import ToolResultPart as ContextToolResultPart
-from rpent.planner.driver.backends.api import ApiBackend
+from rpent.planner.driver.backends.api import (
+    ApiBackend,
+    _build_tool_definitions,
+    _ToolGateToolset,
+)
 from rpent.planner.driver.gate import _ToolGate
+from rpent.planner.driver.policy_tools import StatelessCodePolicyTools
 from rpent.planner.model_settings import ModelRequestOverrides
 from rpent.session import EnvState
 from rpent.tools.base import ToolResult, tool
@@ -870,3 +882,159 @@ def test_api_backend_inner_task_cancellation_isolation(tmp_path: Path) -> None:
             await outer_task
 
     asyncio.run(_run())
+
+
+def test_api_backend_maps_truncation_and_context_window_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _DummyToolkit(tmp_path / "robot")
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        gate = _ToolGate(policy)
+        req = Request(
+            system="SYS", items=(Item(role="user", parts=(ContextTextPart("go"),)),)
+        )
+
+        class _TruncIter:
+            async def __aenter__(self) -> "_TruncIter":
+                raise UnexpectedModelBehavior(
+                    "Exceeded token limit before any response was generated"
+                )
+
+            async def __aexit__(self, *_a: Any) -> bool:
+                return False
+
+        class _CtxIter:
+            async def __aenter__(self) -> "_CtxIter":
+                raise RuntimeError("maximum context length is 128000 tokens")
+
+            async def __aexit__(self, *_a: Any) -> bool:
+                return False
+
+        backend = ApiBackend(model=TestModel())
+
+        monkeypatch.setattr(
+            "rpent.planner.driver.backends.api.Agent.iter",
+            lambda self, **_kw: _TruncIter(),
+        )
+        gate.begin_turn(turn=1, next_cell_index=1)
+        res_trunc = asyncio.run(backend.submit_turn(request=req, tools=gate))
+        assert res_trunc.status == "no_code"
+        assert res_trunc.metadata == {
+            "finish_reason": "length",
+            "no_code_reason": "response_truncated",
+        }
+
+        monkeypatch.setattr(
+            "rpent.planner.driver.backends.api.Agent.iter",
+            lambda self, **_kw: _CtxIter(),
+        )
+        gate.begin_turn(turn=2, next_cell_index=1)
+        res_ctx = asyncio.run(backend.submit_turn(request=req, tools=gate))
+        assert res_ctx.status == "token_window_exceeded"
+    finally:
+        policy.close()
+
+
+def test_tool_gate_toolset_cancellation_drains_and_reaps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _DummyToolkit(tmp_path / "robot")
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        gate = _ToolGate(policy)
+        started = threading.Event()
+        release = threading.Event()
+        cancel_calls: list[str] = []
+
+        def _slow_handle(_call: Any) -> Any:
+            started.set()
+            release.wait(timeout=5.0)
+            return SimpleNamespace(
+                content={"code": "tool_cancelled"}, is_error=True
+            ), None
+
+        def _fake_cancel_active_and_wait(timeout_s: float = 5.0) -> bool:
+            cancel_calls.append(f"cancel:{timeout_s}")
+            release.set()
+            return True
+
+        monkeypatch.setattr(gate, "handle", _slow_handle)
+        monkeypatch.setattr(
+            policy, "cancel_active_and_wait", _fake_cancel_active_and_wait
+        )
+
+        tool_def = ToolDefinition(
+            name="python",
+            description="py",
+            parameters_json_schema={"type": "object"},
+        )
+        toolset = _ToolGateToolset(gate=gate, tool_defs=(tool_def,))
+        ctx = RunContext(
+            deps=None,
+            model=TestModel(),
+            usage=RunUsage(),
+            tool_call_id="call_1",
+        )
+
+        async def _run() -> None:
+            task = asyncio.create_task(
+                toolset.call_tool("python", {"code": "x = 1"}, ctx, None)  # type: ignore[arg-type]
+            )
+            await asyncio.to_thread(started.wait, 2.0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(_run())
+        assert cancel_calls == ["cancel:5.0"]
+    finally:
+        policy.close()
+
+
+def test_build_tool_definitions_substitute_and_thinking_type_normalization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+
+    class _TemplatedOpToolkit(_DummyToolkit):
+        def _register_common_tools(self) -> None:
+            super()._register_common_tools()
+            self.add_tool(self.templated_op)
+
+        @tool(readonly=True)
+        def templated_op(self) -> ToolResult:
+            """Dummy op."""
+            return ToolResult(data={})
+
+    monkeypatch.setattr(
+        "rpent.planner.driver.policy_tools.OPERATOR_TOOLS",
+        frozenset({"templated_op"}),
+    )
+    monkeypatch.setattr(
+        "rpent.code_policy.toolkit.OPERATOR_TOOLS",
+        frozenset({"templated_op"}),
+    )
+    robot = _TemplatedOpToolkit(tmp_path / "robot")
+    robot._tools["templated_op"]._input_schema["description"] = "Dir={{output_dir}}"
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        gate = _ToolGate(policy)
+        defs = _build_tool_definitions(gate)
+        op_def = next(d for d in defs if d.name == "templated_op")
+        assert op_def.parameters_json_schema.get("description") == f"Dir={tmp_path}"
+    finally:
+        policy.close()
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    backend = ApiBackend(
+        model=AnthropicModel("claude-sonnet-4-5"),
+        reasoning_effort="none",
+        model_overrides=ModelRequestOverrides(
+            extra_body={"thinking": {"type": " Disabled "}}
+        ),
+    )
+    tool_choice, _ = backend._resolve_api_settings()
+    assert tool_choice == "python"

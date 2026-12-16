@@ -361,6 +361,8 @@ def test_public_robot_specific_help_exits_cleanly_and_includes_extension_options
 def test_shared_cli_defaults_reach_robot_config_parser(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from rpent.cli.policy import resolve_policy_options
+
     robot_name, args = _capture_validated_args(
         monkeypatch,
         ["--robot", "libero"],
@@ -371,15 +373,21 @@ def test_shared_cli_defaults_reach_robot_config_parser(
     assert args.planner == "api"
 
     assert args.model is None
-    assert args.max_turns == 100
+    assert args.max_turns is None
     assert args.max_tokens == 8192
-    assert args.reasoning_effort == "high"
+    assert args.reasoning_effort is None
     assert args.dashboard is False
     assert args.dashboard_host == "127.0.0.1"
     assert args.dashboard_port == 0
     assert args.dashboard_language == "en"
     assert args.memory_profile == "hf"
     assert args.record_trajectory is False
+
+    resolved = resolve_policy_options(
+        args, SimpleNamespace(name="libero", supports_no_am=True)
+    )
+    assert resolved.max_turns == 100
+    assert resolved.reasoning_effort == "high"
 
 
 @pytest.mark.parametrize(
@@ -414,13 +422,19 @@ def test_cli_reasoning_effort_defaults_and_explicit_overrides(
     default_effort: str,
     explicit_effort: str | None,
 ) -> None:
+    from rpent.cli.policy import resolve_policy_options
+
     argv = ["--robot", "libero", "--planner", planner]
     if explicit_effort is not None:
         argv.extend(["--reasoning-effort", explicit_effort])
     _, args = _capture_validated_args(monkeypatch, argv)
 
+    assert args.reasoning_effort == explicit_effort
+    resolved = resolve_policy_options(
+        args, SimpleNamespace(name="libero", supports_no_am=True)
+    )
     expected = default_effort if explicit_effort is None else explicit_effort
-    assert args.reasoning_effort == expected
+    assert resolved.reasoning_effort == expected
 
 
 def test_deprecated_env_alias_routes_to_the_same_robot(
@@ -765,7 +779,11 @@ def test_human_operator_main_routes_dashboard_without_tty(
     if error is None:
 
         def run_dashboard_session(args, *a, **kw):
-            assert args.reasoning_effort == expected_effort
+            from rpent.cli.policy import resolve_policy_options
+
+            assert (
+                resolve_policy_options(args, spec).reasoning_effort == expected_effort
+            )
             return 73
 
         monkeypatch.setattr(web, "run_dashboard_session", run_dashboard_session)
@@ -1030,7 +1048,7 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
 
     assert cli.main() == 0
     assert calls["build_planner"][1]["interactive"] is interactive
-    assert calls["build_planner"][1]["codex_sandbox"] == "read-only"
+    assert calls["build_planner"][1]["codex_sandbox"] is None
     saved_tasks = {
         data["task_id"]: data
         for path in tmp_path.glob("**/trajectories/*/task.json")
@@ -1708,11 +1726,20 @@ def test_main_applies_history_first_early_defaults(
             "history_first",
         ],
     )
-    assert args.max_turns == 120
-    assert args.code_timeout_s == 600.0
-    assert args.code_max_calls == 32
-    assert args.reasoning_effort == "high"
+    assert args.max_turns is None
+    assert args.code_timeout_s is None
+    assert args.code_max_calls is None
+    assert args.reasoning_effort is None
     assert args.codex_sandbox is None
+
+    resolved = cli_policy.resolve_policy_options(
+        args, SimpleNamespace(name="libero", supports_no_am=True)
+    )
+    assert resolved.max_turns == 120
+    assert resolved.code_timeout_s == 600.0
+    assert resolved.code_max_calls == 32
+    assert resolved.reasoning_effort == "high"
+    assert resolved.codex_sandbox == "read-only"
 
 
 def test_main_rejects_invalid_module_class_context_strategy_with_exit_2(
@@ -1728,6 +1755,10 @@ def test_main_rejects_invalid_module_class_context_strategy_with_exit_2(
             "rpent",
             "--robot",
             "libero",
+            "--suite",
+            "libero_object",
+            "--task",
+            "0",
             "--policy-mode",
             "code",
             "--context-strategy",
@@ -1856,8 +1887,10 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
         )
 
     @contextmanager
-    def _planner_policy(toolkit, args, state_dir, prompt_vars):
-        del toolkit, args, state_dir
+    def _planner_policy(
+        toolkit, args, state_dir, prompt_vars, *, policy=None, **kwargs
+    ):
+        del toolkit, args, state_dir, policy, kwargs
         fake_tools = SimpleNamespace(trajectory_tools=lambda: ())
         yield fake_tools, {**prompt_vars, "code_policy_api": ""}
 

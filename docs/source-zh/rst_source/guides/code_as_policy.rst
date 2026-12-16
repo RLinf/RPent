@@ -189,10 +189,10 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 - **Python 沙箱启动失败。** 查看 ``code_policy/worker.stderr.log`` 中的报错，并在 RPent 主机上执行 ``nono --version``\ ，确认 ``nono`` 已正确安装且在 ``PATH`` 中。
 - **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。``native`` 代码模式下每个 Python 代码单元默认限时 120 秒、最多调用 100 次机器人工具，``--context-strategy history_first`` 下默认限时 600 秒、最多调用 32 次机器人工具（均包含工具调用耗时），可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
-- **非 native 策略下 Codex 因宿主机 MCP 配置拒绝启动。** 在非 ``native`` 的 ``--context-strategy`` 下，``codex`` 会拦截宿主机或项目 ``config.toml`` 中声明的 ``[mcp_servers.rpent]`` 以及任何未关闭的额外 ``mcp_servers``\ 。请删除或禁用冲突项，或使用独立 ``CODEX_HOME`` 隔离用户级配置（注意项目 ``.codex/config.toml`` 与 ``/etc/codex/*.toml`` 仍会被检查，见 :ref:`planner-codex-isolation`\ ）。
+- **非 native 策略下 Codex 因宿主机 MCP 配置拒绝启动。** 在非 ``native`` 的 ``--context-strategy`` 下，``codex`` 会拦截 ``$CODEX_HOME/config.toml``\ 、``/etc/codex/*.toml`` 以及 Codex 后端工作目录及其父目录（默认使用隔离的临时目录而非调用方终端目录或仓库目录）下的 ``.codex/config.toml`` 中声明的 ``[mcp_servers.rpent]`` 以及任何未关闭的额外 ``mcp_servers``\ 。请删除或禁用冲突项，或使用独立 ``CODEX_HOME`` 隔离用户级配置（注意上述扫描范围内的 ``.codex/config.toml`` 与 ``/etc/codex/*.toml`` 仍会被检查，见 :ref:`planner-codex-isolation`\ ）。
 - **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
 - **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。非 ``native`` 上下文策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。非法工具提交重试耗尽会以 ``model_returned_without_code``\ （错误）终止，连续纯文本无代码回复重试耗尽则会以 ``no_code_budget``\ （预算耗尽）终止。
-- **API endpoint 拒绝强制工具选择。** 在非 ``native`` 的 ``--context-strategy`` 下，``api`` 默认启用强制工具选择（强制选择 ``python``\ ，或注册了操作员工具时设为 ``"required"``）。当 Anthropic 开启思考模式或模型配置标明不支持强制工具选择时，RPent 会自动回退到 ``"auto"``\ ；仅对未自动识别且拒绝强制工具选择的自定义 endpoint，需手动传入 ``--model-settings '{"tool_choice": "auto"}'``\ （见 :ref:`planner-api-model-settings`\ ）。
+- **API endpoint 拒绝强制工具选择。** 在非 ``native`` 的 ``--context-strategy`` 下，``api`` 默认启用强制工具选择（强制选择 ``python``\ ，或注册了操作员工具时设为 ``"required"``）。Anthropic 开启思考模式时，RPent 会自动回退到 ``"auto"``\ ；对于拒绝强制工具选择的模型或自定义 endpoint，需手动传入 ``--model-settings '{"tool_choice": "auto"}'``\ （见 :ref:`planner-api-model-settings`\ ）。
 
 代码执行异常中断后（详见 :ref:`code-as-policy-stateless` 中的“命名空间保留与重置”），RPent 会等待正在执行中的机器人工具调用返回；继续操作前请先检查机器人当前状态。
 

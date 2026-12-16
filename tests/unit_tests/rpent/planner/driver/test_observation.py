@@ -22,12 +22,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from rpent.code_policy.toolkit import CodePolicyTools
+from rpent.dashboard.events import NullDashboardEventSink
 from rpent.planner.context.types import infer_image_media_type
 from rpent.planner.driver.observation import (
     collect_observation,
     extract_observation,
 )
 from rpent.tools.base import ToolResult
+from rpent.tools.toolkit import Toolkit
 
 _PNG_HEADER = b"\x89PNG\r\n\x1a\n"
 _JPEG_HEADER = b"\xff\xd8\xff\xe0"
@@ -35,10 +37,15 @@ _GIF_HEADER = b"GIF89a"
 _WEBP_HEADER = b"RIFF\x00\x00\x00\x00WEBP"
 
 
-class _RaisingToolkit:
-    @property
-    def optional_state(self) -> Any:
-        return None
+class _StateLessToolkit(Toolkit):
+    _capture_observations = False
+
+    def __init__(self) -> None:
+        super().__init__(
+            dashboard_events=NullDashboardEventSink(),
+            state=None,
+            memory=None,
+        )
 
 
 class _StubToolkit:
@@ -168,14 +175,13 @@ def test_infer_image_media_type_magic_bytes_and_fallback() -> None:
     assert infer_image_media_type(b"raw") == "image/png"
 
 
-def test_collect_when_toolkit_state_raises_or_is_missing() -> None:
-    snap_err = collect_observation(
-        _RaisingToolkit()  # type: ignore[arg-type]
-    )
-    assert snap_err.state is None
-    assert snap_err.text == "No environment state available."
-    assert snap_err.images == ()
-    assert snap_err.step_index is None
+def test_collect_when_toolkit_state_is_missing() -> None:
+    # A Toolkit without state raises on .state but exposes optional_state == None.
+    snap_stateless = collect_observation(_StateLessToolkit())
+    assert snap_stateless.state is None
+    assert snap_stateless.text == "No environment state available."
+    assert snap_stateless.images == ()
+    assert snap_stateless.step_index is None
 
     snap_none = collect_observation(
         _StubToolkit(None)  # type: ignore[arg-type]
@@ -238,9 +244,9 @@ def test_collect_prefers_view_env_state_and_matches_camera_names_by_bytes() -> N
                 "nested": {"images": ["strip-me-too"], "keep": True},
             },
             "images": [
-                {"camera": "agentview"},
+                {},
                 {"camera": "wrist_cam"},
-                {"camera": "ambiguous_cam"},
+                {},
             ],
         },
         images=[front_bytes, wrist_bytes, dup_bytes],
@@ -259,15 +265,14 @@ def test_collect_prefers_view_env_state_and_matches_camera_names_by_bytes() -> N
     assert json.loads(snapshot.text) == snapshot.state
     assert len(snapshot.images) == 3
 
-    # Byte-matched to front_rgb.png; robot metadata camera differed -> annotated.
+    # Unlabeled image 0 byte-matched to front_rgb.png.
     assert (
-        snapshot.images[0].label
-        == "Current camera: front_rgb (agentview) (pixel_xy=[column,row])"
+        snapshot.images[0].label == "Current camera: front_rgb (pixel_xy=[column,row])"
     )
     assert snapshot.images[0].data == front_bytes
     assert snapshot.images[0].media_type == "image/png"
 
-    # Byte-matched to wrist_cam.jpg; robot metadata camera matched -> no duplicate suffix.
+    # Labeled image 1 preserves explicit camera metadata without byte matching.
     assert (
         snapshot.images[1].label == "Current camera: wrist_cam (pixel_xy=[column,row])"
     )
@@ -796,3 +801,42 @@ def test_collect_observation_native_finish_stop_reason_defaults_by_status() -> N
         collect_observation(custom_policy, no_images=True).native_stop_reason
         == "episode_terminated"
     )  # type: ignore[arg-type]
+
+
+def test_extract_observation_skips_disk_reads_when_labels_exist_and_preserves_string_cameras() -> (
+    None
+):
+    """extract_observation skips EnvState artifact reads when all images are labeled, including string entries."""
+    img1 = _PNG_HEADER + b"cam1"
+    img2 = _JPEG_HEADER + b"cam2"
+
+    class _NoDiskReadState:
+        def latest_record(self) -> Any:
+            raise AssertionError(
+                "latest_record must not be called when step and labels exist"
+            )
+
+        def get(self, idx: int) -> Any:
+            raise AssertionError(f"get({idx}) must not be called when labels exist")
+
+        def load_bytes(self, name: str, *, step: int | None = -1) -> bytes:
+            raise AssertionError(f"load_bytes({name!r}) must not be called")
+
+    res = ToolResult(
+        data={
+            "step": 5,
+            "state": {"ok": True},
+            "images": ["front_cam", {"label": "Custom Wrist"}],
+        },
+        images=[img1, img2],
+    )
+    _, images, step_idx = extract_observation(
+        res,
+        no_images=False,
+        env_state=_NoDiskReadState(),
+    )
+    assert step_idx == 5
+    assert [img.label for img in images] == [
+        "Current camera: front_cam (pixel_xy=[column,row])",
+        "Custom Wrist (pixel_xy=[column,row])",
+    ]

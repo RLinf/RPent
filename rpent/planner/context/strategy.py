@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import math
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 from pathlib import Path
@@ -62,6 +63,55 @@ class StrategyDefaults:
     code_max_calls: int | None = None
     reasoning_effort: str | None = None
     codex_sandbox: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.max_turns is not None and (
+            isinstance(self.max_turns, bool)
+            or not isinstance(self.max_turns, int)
+            or self.max_turns <= 0
+        ):
+            raise ValueError(
+                f"StrategyDefaults.max_turns must be a positive integer, got {self.max_turns!r}"
+            )
+        if self.code_timeout_s is not None and (
+            isinstance(self.code_timeout_s, bool)
+            or not isinstance(self.code_timeout_s, (int, float))
+            or not math.isfinite(self.code_timeout_s)
+            or self.code_timeout_s <= 0
+        ):
+            raise ValueError(
+                "StrategyDefaults.code_timeout_s must be finite and greater than 0, "
+                f"got {self.code_timeout_s!r}"
+            )
+        if self.code_max_calls is not None and (
+            isinstance(self.code_max_calls, bool)
+            or not isinstance(self.code_max_calls, int)
+            or self.code_max_calls <= 0
+        ):
+            raise ValueError(
+                "StrategyDefaults.code_max_calls must be a positive integer, "
+                f"got {self.code_max_calls!r}"
+            )
+        if self.reasoning_effort is not None or self.codex_sandbox is not None:
+            from rpent.planner.base import CODEX_SANDBOX_CHOICES, REASONING_EFFORTS
+
+            if self.reasoning_effort is not None and (
+                not isinstance(self.reasoning_effort, str)
+                or not self.reasoning_effort.strip()
+                or self.reasoning_effort not in REASONING_EFFORTS
+            ):
+                raise ValueError(
+                    "StrategyDefaults.reasoning_effort must be one of "
+                    f"{', '.join(REASONING_EFFORTS)}, got {self.reasoning_effort!r}"
+                )
+            if self.codex_sandbox is not None and (
+                not isinstance(self.codex_sandbox, str)
+                or self.codex_sandbox not in CODEX_SANDBOX_CHOICES
+            ):
+                raise ValueError(
+                    "StrategyDefaults.codex_sandbox must be one of "
+                    f"{', '.join(CODEX_SANDBOX_CHOICES)}, got {self.codex_sandbox!r}"
+                )
 
 
 @dataclass(frozen=True)

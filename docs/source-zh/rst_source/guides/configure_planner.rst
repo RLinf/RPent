@@ -243,12 +243,12 @@ Codex 独立配置与登录
 
    在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下运行 ``--planner codex`` 时，每轮都会在临时 Codex 线程中执行，禁用 shell、exec、浏览器、插件、记忆、网页搜索与宿主机 skills 等客户端内置能力，仅暴露 RPent 的单单元 ``python`` MCP 提交服务（``mcp_servers.rpent``）。（若自定义策略返回多轮结构化条目历史，RPent 会自动通过结构化条目注入传入这些条目。）
 
-   启动前，RPent 会检查 ``$CODEX_HOME/config.toml``\ 、当前目录及父目录中的 ``.codex/config.toml``\ 、``/etc/codex/config.toml`` 与 ``/etc/codex/managed_config.toml``\ 。若任一文件存在以下配置，启动会被拒绝：
+   启动前，RPent 会检查 ``$CODEX_HOME/config.toml``\ 、Codex 后端工作目录及其父目录中的 ``.codex/config.toml``\ 、``/etc/codex/config.toml`` 与 ``/etc/codex/managed_config.toml``\ 。通过 CLI 或 Dashboard 运行时，无状态 Codex 默认使用隔离的临时工作目录（除非通过 Python API 显式传入 ``cwd``\ ），因此只沿该工作目录的祖先链扫描 ``.codex/config.toml``\ ，不会扫描调用方终端所在目录或仓库目录。若上述任一文件存在以下配置，启动会被拒绝：
 
    - 声明了 ``[mcp_servers.rpent]``\ （即使设置了 ``enabled = false``\ ，也会覆盖 RPent 的本地提交服务）。
    - 配置了任何未显式关闭（``enabled = false``）的额外 ``mcp_servers``\ 。
 
-   遇到该报错时，请删除 ``[mcp_servers.rpent]`` 并删除或禁用额外的 ``mcp_servers``\ ，或按上文配置干净的独立 ``CODEX_HOME``\ 。注意，独立 ``CODEX_HOME`` 仅隔离用户级 ``$CODEX_HOME/config.toml``\ ；若冲突项位于项目 ``.codex/config.toml`` 或 ``/etc/codex/*.toml`` 中，仍需在对应文件里直接删除或禁用。
+   遇到该报错时，请删除 ``[mcp_servers.rpent]`` 并删除或禁用额外的 ``mcp_servers``\ ，或按上文配置干净的独立 ``CODEX_HOME``\ 。注意，独立 ``CODEX_HOME`` 仅隔离用户级 ``$CODEX_HOME/config.toml``\ ；若冲突项位于上述扫描到的 ``.codex/config.toml`` 或 ``/etc/codex/*.toml`` 中，仍需在对应文件里直接删除或禁用。
 
 .. _planner-gemini-cli:
 
@@ -391,6 +391,8 @@ Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提
 每次获准执行的 RPent 工具调用计一次，包括只读工具、``finish`` 和执行失败的调用。同一回复中的多个调用分别计数。执行前被拒绝的无效调用、规划器 CLI 自带的工具不计入额度。所有在线规划器的 ``turns_used`` 都记录这个计数。
 
 达到上限后，RPent 等待已获准的调用执行完毕，再结束规划，不报错。额度用完不代表任务成功。每次规划会话使用独立额度；``flash`` 不使用此额度。
+
+.. _add-a-custom-planner:
 
 .. _planner-custom:
 

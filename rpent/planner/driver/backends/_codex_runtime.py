@@ -31,7 +31,6 @@ try:
 except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore[no-redef]
 
-from rpent.dashboard.events import NullDashboardEventSink
 from rpent.planner._codex_shared import (
     _extract_usage_tuple,
     format_disabled_skills_override,
@@ -237,15 +236,24 @@ def build_stateless_codex_config(
     return replace(base_cfg, config_overrides=(*existing, *extra))
 
 
+class _NullEventSink:
+    """Lightweight no-op event sink avoiding runtime dashboard imports."""
+
+    @property
+    def enabled(self) -> bool:
+        return False
+
+    def emit(self, event: Any) -> None:
+        return None
+
+
 class _BridgeToolkit(Toolkit):
     """MCP bridge toolkit exposing ``python(code)``."""
 
     def __init__(self) -> None:
         self._gate_lock = threading.Lock()
         self._gate: _ToolGate | None = None
-        super().__init__(
-            dashboard_events=NullDashboardEventSink(), state=None, memory=None
-        )
+        super().__init__(dashboard_events=_NullEventSink(), state=None, memory=None)
         self.add_tool(
             replace(
                 self.python,
@@ -328,6 +336,9 @@ class _McpBridge:
         self._server: Any = None
         self._start_cancelled = False
         self._start_done: threading.Event | None = None
+        self._next_start_id = 0
+        self._pending_starts: set[int] = set()
+        self._cancelled_starts: set[int] = set()
 
     @property
     def url(self) -> str | None:
@@ -348,11 +359,33 @@ class _McpBridge:
         """Bind or clear the active ``EnvState`` for MCP capture."""
         self._toolkit.bind_state(state)
 
-    def start(self) -> None:
+    def prepare_start(self) -> int:
+        """Reserve a start token before dispatching ``start()`` to a thread."""
+        with self._lock:
+            self._next_start_id += 1
+            start_id = self._next_start_id
+            self._pending_starts.add(start_id)
+            return start_id
+
+    def cancel_start(self, start_id: int | None = None) -> None:
+        """Cancel a pending or in-flight ``start()`` invocation."""
+        with self._lock:
+            if start_id is not None:
+                self._pending_starts.discard(start_id)
+                self._cancelled_starts.add(start_id)
+            if self._server is not None and self._start_done is not None:
+                self._start_cancelled = True
+
+    def start(self, start_id: int | None = None) -> None:
         """Start an ``HttpMcpServer`` if none is active, honoring cancellation."""
         from rpent.planner.utils.http_mcp_server import HttpMcpServer
 
         with self._lock:
+            if start_id is not None:
+                self._pending_starts.discard(start_id)
+                if start_id in self._cancelled_starts:
+                    self._cancelled_starts.discard(start_id)
+                    return
             if self._server is not None:
                 return
             server = HttpMcpServer(self._toolkit)
@@ -400,6 +433,9 @@ class _McpBridge:
         """Wait up to ``wait_s`` for any in-flight startup and stop the server."""
         deadline = time.monotonic() + wait_s
         with self._lock:
+            if self._pending_starts:
+                self._cancelled_starts.update(self._pending_starts)
+                self._pending_starts.clear()
             server = self._server
             if server is None:
                 return

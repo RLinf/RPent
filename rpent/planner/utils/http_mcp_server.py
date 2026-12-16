@@ -151,7 +151,7 @@ def build_mcp_server(
                     tr = await execute_tool(toolkit, lookup, arguments)
                     result = types.CallToolResult(**mcp_result(tr))
                 except BaseException as exc:
-                    if not capture.finished:
+                    if not capture.finished and not capture.deferred:
                         capture.finish(
                             "cancelled"
                             if isinstance(

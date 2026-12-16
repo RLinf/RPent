@@ -83,7 +83,7 @@ class CodeSession:
         tools: list[str],
         dispatch: Callable[[str, dict[str, Any]], dict[str, Any] | None],
         workspace: Path,
-        on_interrupt: Callable[..., None] | None = None,
+        on_interrupt: Callable[..., Any] | None = None,
     ) -> None:
         self._tools = frozenset(tools)
         self._dispatch = dispatch
@@ -99,8 +99,15 @@ class CodeSession:
         self._namespace_vars: tuple[str, ...] = ()
         self._draining = False
         self._drain_thread: int | None = None
-        self._drain_thread_obj: threading.Thread | None = None
         self._drain_error: BaseException | None = None
+        self._cancel_epoch = 0
+        self._worker_unreaped = False
+
+    @property
+    def worker_unreaped(self) -> bool:
+        """Return whether a bounded interrupt drain failed to complete in time."""
+        with self._condition:
+            return self._worker_unreaped
 
     @property
     def cell(self) -> int:
@@ -147,11 +154,18 @@ class CodeSession:
         raise_error: bool = False,
         drain_timeout_s: float | None = None,
     ) -> bool:
+        deadline = (
+            None if drain_timeout_s is None else time.monotonic() + drain_timeout_s
+        )
         with self._condition:
             if timeout and (self._state is not _State.RUNNING or cell != self._cell):
                 return True
+            if self._state is not _State.RUNNING:
+                if self._state is not _State.CLOSED and not timeout:
+                    self._cancel_epoch += 1
             if self._state is _State.RUNNING:
                 self._state = _State.STOPPING
+                self._cancel_epoch += 1
             elif self._state is _State.IDLE:
                 self._state = _State.STOPPED
                 if self._process is not None:
@@ -163,6 +177,7 @@ class CodeSession:
                         lambda: not self._draining, timeout=drain_timeout_s
                     )
                     if not drained:
+                        self._worker_unreaped = True
                         return False
                     if raise_error and self._drain_error is not None:
                         raise self._drain_error
@@ -174,58 +189,40 @@ class CodeSession:
             if self._on_interrupt is None:
                 return True
             self._draining = True
-            self._drain_thread = (
-                None if drain_timeout_s is not None else threading.get_ident()
-            )
+            self._drain_thread = threading.get_ident()
             self._drain_error = None
             on_interrupt = self._on_interrupt
 
-            def _run_drain(*, inline: bool) -> None:
-                if not inline:
-                    with self._condition:
-                        self._drain_thread = threading.get_ident()
-                drain_err: BaseException | None = None
-                try:
-                    if drain_timeout_s is not None and _accepts_timeout_s(on_interrupt):
-                        on_interrupt(timeout_s=drain_timeout_s)
-                    else:
-                        on_interrupt()
-                except BaseException as exc:
-                    drain_err = exc
-                    if inline and raise_error:
-                        raise
-                finally:
-                    with self._condition:
-                        self._drain_error = drain_err
-                        self._draining = False
-                        self._drain_thread = None
-                        self._condition.notify_all()
-
-            thread: threading.Thread | None = None
-            if drain_timeout_s is not None:
-                thread = threading.Thread(
-                    target=_run_drain,
-                    kwargs={"inline": False},
-                    name="code-session-interrupt-drain",
-                    daemon=True,
-                )
-                self._drain_thread_obj = thread
-
-        if thread is not None:
-            thread.start()
+        drain_err: BaseException | None = None
+        drain_ok = True
+        accepts_timeout = drain_timeout_s is not None and _accepts_timeout_s(
+            on_interrupt
+        )
+        try:
+            if accepts_timeout:
+                drain_result = on_interrupt(timeout_s=drain_timeout_s)
+            else:
+                drain_result = on_interrupt()
+            if drain_result is False or (
+                drain_result is None
+                and not accepts_timeout
+                and deadline is not None
+                and time.monotonic() > deadline
+            ):
+                drain_ok = False
+        except BaseException as exc:
+            drain_err = exc
+            if raise_error:
+                raise
+        finally:
             with self._condition:
-                drained = self._condition.wait_for(
-                    lambda: not self._draining,
-                    timeout=drain_timeout_s,
-                )
-                if not drained:
-                    return False
-                if raise_error and self._drain_error is not None:
-                    raise self._drain_error
-            return True
-
-        _run_drain(inline=True)
-        return True
+                self._drain_error = drain_err
+                self._draining = False
+                self._drain_thread = None
+                if not drain_ok:
+                    self._worker_unreaped = True
+                self._condition.notify_all()
+        return drain_ok
 
     def _raise_if_interrupted(self) -> None:
         with self._condition:
@@ -269,7 +266,11 @@ class CodeSession:
             timeout_s,
             self._interrupt,
             args=(f"Python cell exceeded {timeout_s:g} seconds",),
-            kwargs={"timeout": True, "cell": cell},
+            kwargs={
+                "timeout": True,
+                "cell": cell,
+                "drain_timeout_s": _CLOSE_WAIT_TIMEOUT_S,
+            },
         )
         timer.daemon = True
         timer.start()
@@ -322,14 +323,20 @@ class CodeSession:
                 process.stdin.write(response)
                 process.stdin.flush()
         except Exception as exc:
-            self._interrupt("Python worker failed; namespace was discarded")
+            self._interrupt(
+                "Python worker failed; namespace was discarded",
+                drain_timeout_s=_CLOSE_WAIT_TIMEOUT_S,
+            )
             result["exception"] = {
                 "type": type(exc).__name__,
                 "message": str(exc)[:8000],
                 "traceback": "",
             }
         except BaseException:
-            self._interrupt("Python worker failed; namespace was discarded")
+            self._interrupt(
+                "Python worker failed; namespace was discarded",
+                drain_timeout_s=_CLOSE_WAIT_TIMEOUT_S,
+            )
             raise
         finally:
             timer.cancel()
@@ -369,7 +376,10 @@ class CodeSession:
                         "traceback": "",
                     }
                 if not finished:
-                    self._reap(process)
+                    if not self._reap(process, timeout_s=1.0):
+                        with self._condition:
+                            self._worker_unreaped = True
+                        self._force_kill_process(process)
                 with self._condition:
                     if self._state is not _State.CLOSED:
                         self._state = _State.STOPPED
@@ -438,6 +448,19 @@ class CodeSession:
                 self._process = None
         return True
 
+    def _force_kill_process(self, process: subprocess.Popen[bytes]) -> None:
+        with contextlib.suppress(OSError):
+            process.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+            process.wait(timeout=1.0)
+        for stream in (process.stdin, process.stdout):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
+        with self._condition:
+            if self._process is process:
+                self._process = None
+
     def resume(self, timeout_s: float | None = None) -> bool:
         """Start a fresh namespace after a drained interruption."""
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
@@ -460,15 +483,10 @@ class CodeSession:
                 _State.CLOSED,
             ):
                 raise RuntimeError("Cannot resume a closed or active code session")
-            drain_thread = self._drain_thread_obj
+            if self._drain_error is not None:
+                raise self._drain_error
+            epoch = self._cancel_epoch
             process = self._process if self._state is _State.STOPPED else None
-        if drain_thread is not None and drain_thread is not threading.current_thread():
-            remaining = (
-                None if deadline is None else max(0.0, deadline - time.monotonic())
-            )
-            drain_thread.join(timeout=remaining)
-            if drain_thread.is_alive():
-                return False
         if process is not None:
             remaining = (
                 None if deadline is None else max(0.0, deadline - time.monotonic())
@@ -476,16 +494,20 @@ class CodeSession:
             if not self._reap(process, timeout_s=remaining):
                 return False
         with self._condition:
-            if self._drain_thread_obj is drain_thread:
-                self._drain_thread_obj = None
-            drain_error = self._drain_error
+            if self._drain_error is not None:
+                raise self._drain_error
+            if (
+                self._state is _State.CLOSED
+                or self._draining
+                or self._state in (_State.RUNNING, _State.STOPPING)
+                or self._cancel_epoch != epoch
+            ):
+                return False
             if self._state is _State.STOPPED:
                 self._state = _State.IDLE
                 self._interruption = None
                 self._timed_out = False
-                self._drain_error = None
-            if drain_error is not None:
-                raise drain_error
+                self._worker_unreaped = False
             return self._state is _State.IDLE
 
     def close(self, *, timeout_s: float = _CLOSE_WAIT_TIMEOUT_S) -> None:
@@ -508,35 +530,21 @@ class CodeSession:
                     timeout=remaining,
                 )
                 self._state = _State.CLOSED
+                self._cancel_epoch += 1
                 self._namespace_vars = ()
                 process = self._process
-                drain_thread = self._drain_thread_obj
-                self._drain_thread_obj = None
-            if (
-                drain_thread is not None
-                and drain_thread is not threading.current_thread()
-            ):
-                join_remaining = max(0.0, deadline - time.monotonic())
-                drain_thread.join(timeout=join_remaining)
-                if drain_thread.is_alive():
-                    drained = False
+                unreaped = self._worker_unreaped
             if process is not None:
-                if drained:
-                    self._reap(process)
-                else:
-                    logger.warning(
-                        "CodeSession.close() timed out after %.1fs waiting for "
-                        "active execution to drain; forcibly killing worker",
-                        timeout_s,
-                    )
-                    with contextlib.suppress(OSError):
-                        process.kill()
-                    with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-                        process.wait(timeout=1.0)
-                    for stream in (process.stdin, process.stdout):
-                        if stream is not None:
-                            with contextlib.suppress(OSError):
-                                stream.close()
-                    with self._condition:
-                        if self._process is process:
-                            self._process = None
+                reap_timeout = max(0.0, deadline - time.monotonic())
+                if (
+                    drained
+                    and not unreaped
+                    and self._reap(process, timeout_s=reap_timeout)
+                ):
+                    return
+                logger.warning(
+                    "CodeSession.close() timed out after %.1fs waiting for "
+                    "active execution to drain; forcibly killing worker",
+                    timeout_s,
+                )
+                self._force_kill_process(process)

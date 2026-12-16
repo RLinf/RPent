@@ -71,10 +71,10 @@ def resolve_codex_sandbox(
     strategy: ContextStrategy | None,
 ) -> str | None:
     """Resolve the effective Codex sandbox mode without mutating ``args``."""
-    if raw_codex_sandbox is not None:
-        return raw_codex_sandbox
     if planner != "codex":
         return None
+    if raw_codex_sandbox is not None:
+        return raw_codex_sandbox
     if strategy is None:
         return "full-access"
     if strategy.defaults.codex_sandbox is not None:
@@ -416,30 +416,47 @@ def build_api_model(model: str | None, base_url: str | None = None) -> "Model":
     return infer_model(model, provider_factory=_provider_factory)
 
 
+def _resolve_timeout_env(*env_names: str, default: float) -> float:
+    for env_name in env_names:
+        raw = os.environ.get(env_name)
+        if not raw:
+            continue
+        try:
+            parsed = float(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"{env_name} must be a finite positive number, got {raw!r}"
+            ) from exc
+        if not math.isfinite(parsed) or parsed <= 0:
+            raise ValueError(
+                f"{env_name} must be a finite positive number, got {raw!r}"
+            )
+        return parsed
+    return float(default)
+
+
+def _validate_planner_timeout(planner_timeout_s: int | float | None) -> float | None:
+    if planner_timeout_s is None:
+        return None
+    if (
+        isinstance(planner_timeout_s, bool)
+        or not isinstance(planner_timeout_s, (int, float))
+        or not math.isfinite(planner_timeout_s)
+        or planner_timeout_s <= 0
+    ):
+        raise ValueError("planner_timeout_s must be finite and greater than 0")
+    return float(planner_timeout_s)
+
+
 def _resolve_context_turn_timeout(planner_type: str) -> float:
     from rpent.planner.driver.backends.codex import DEFAULT_CODEX_TURN_TIMEOUT_S
     from rpent.planner.driver.retry import DEFAULT_TURN_TIMEOUT_S
 
     if planner_type == "codex":
-        timeout_env = "CODEX_TIMEOUT_S"
-        turn_timeout_s = DEFAULT_CODEX_TURN_TIMEOUT_S
-    else:
-        timeout_env = "CELL_TIMEOUT_S"
-        turn_timeout_s = DEFAULT_TURN_TIMEOUT_S
-
-    if raw_turn_timeout := os.environ.get(timeout_env):
-        try:
-            parsed_timeout = float(raw_turn_timeout)
-        except ValueError as exc:
-            raise ValueError(
-                f"{timeout_env} must be a finite positive number, got {raw_turn_timeout!r}"
-            ) from exc
-        if not math.isfinite(parsed_timeout) or parsed_timeout <= 0:
-            raise ValueError(
-                f"{timeout_env} must be a finite positive number, got {raw_turn_timeout!r}"
-            )
-        turn_timeout_s = parsed_timeout
-    return float(turn_timeout_s)
+        return _resolve_timeout_env(
+            "CODEX_TIMEOUT_S", default=DEFAULT_CODEX_TURN_TIMEOUT_S
+        )
+    return _resolve_timeout_env("CELL_TIMEOUT_S", default=DEFAULT_TURN_TIMEOUT_S)
 
 
 def _resolve_api_context_window(resolved_model: Any, context_window: int | None) -> int:
@@ -467,7 +484,8 @@ def _resolve_api_context_window(resolved_model: Any, context_window: int | None)
 def build_context_planner(
     planner_type: str,
     *,
-    context_strategy: str = "history_first",
+    context_strategy: str | None = None,
+    strategy: ContextStrategy | None = None,
     output_dir: str | Path | None = None,
     base_url: str | None = None,
     model: str | None = None,
@@ -492,9 +510,19 @@ def build_context_planner(
 
     if planner_type != "api" and model_overrides is not None:
         raise ValueError("model_overrides is only supported for the 'api' planner")
+    validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
 
-    strategy = load_strategy(context_strategy)
     if strategy is None:
+        if context_strategy is None:
+            raise ValueError(
+                "build_context_planner requires context_strategy or strategy"
+            )
+        strategy = load_strategy(context_strategy)
+        if strategy is None:
+            raise ValueError(
+                "build_context_planner requires a non-native context_strategy"
+            )
+    elif context_strategy is not None and context_strategy.strip() == "native":
         raise ValueError("build_context_planner requires a non-native context_strategy")
     if planner_type not in ("api", "codex"):
         raise ValueError(
@@ -507,11 +535,6 @@ def build_context_planner(
         strategy.defaults.reasoning_effort
         if reasoning_effort is None and strategy.defaults.reasoning_effort is not None
         else ("high" if reasoning_effort is None else reasoning_effort)
-    )
-    effective_sandbox = (
-        strategy.defaults.codex_sandbox
-        if codex_sandbox is None and strategy.defaults.codex_sandbox is not None
-        else ("read-only" if codex_sandbox is None else codex_sandbox)
     )
 
     if planner_type == "api":
@@ -547,8 +570,11 @@ def build_context_planner(
         effective_ctx = (
             DEFAULT_MAX_INPUT_TOKENS if context_window is None else context_window
         )
+        effective_sandbox = resolve_codex_sandbox("codex", codex_sandbox, strategy)
+        assert effective_sandbox is not None
         backend = backend_cls(
             model=model,
+            base_url=base_url,
             reasoning_effort=effective_reasoning,
             timeout_s=effective_turn_timeout,
             sandbox=effective_sandbox,
@@ -557,15 +583,14 @@ def build_context_planner(
 
     validate_capability(strategy, backend.capability)
 
-    if planner_timeout_s is None:
-        raw_env = (
-            os.environ.get("CODEX_TIMEOUT_S") or os.environ.get("CELL_TIMEOUT_S")
+    if validated_timeout_s is None:
+        effective_planner_timeout_s = (
+            _resolve_timeout_env("CODEX_TIMEOUT_S", "CELL_TIMEOUT_S", default=1200.0)
             if planner_type == "codex"
-            else os.environ.get("CELL_TIMEOUT_S")
+            else _resolve_timeout_env("CELL_TIMEOUT_S", default=1200.0)
         )
-        effective_planner_timeout_s = float(raw_env) if raw_env else 1200.0
     else:
-        effective_planner_timeout_s = planner_timeout_s
+        effective_planner_timeout_s = validated_timeout_s
 
     return ContextDriver(
         backend,
@@ -599,18 +624,13 @@ def build_planner(
     no_images: bool = False,
     interactive: bool = False,
     context_strategy: str = "native",
+    strategy: ContextStrategy | None = None,
     model_overrides: ModelRequestOverrides | None = None,
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
     if planner_type != "api" and model_overrides is not None:
         raise ValueError("model_overrides is only supported for the 'api' planner")
-    if planner_timeout_s is not None and (
-        isinstance(planner_timeout_s, bool)
-        or not isinstance(planner_timeout_s, (int, float))
-        or not math.isfinite(planner_timeout_s)
-        or planner_timeout_s <= 0
-    ):
-        raise ValueError("planner_timeout_s must be finite and greater than 0")
+    validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
     if max_tokens is not None and (
         isinstance(max_tokens, bool)
         or not isinstance(max_tokens, int)
@@ -622,16 +642,19 @@ def build_planner(
     from rpent.planner.check import ACP_PLANNERS
 
     context_strategy = context_strategy.strip()
-    if context_strategy != "native":
+    if strategy is not None and context_strategy == "native":
+        context_strategy = strategy.name
+    if context_strategy != "native" or strategy is not None:
         return build_context_planner(
             planner_type,
             context_strategy=context_strategy,
+            strategy=strategy,
             output_dir=output_dir,
             base_url=base_url,
             model=model,
             max_tokens=max_tokens,
             context_window=context_window,
-            planner_timeout_s=planner_timeout_s,
+            planner_timeout_s=validated_timeout_s,
             reasoning_effort=reasoning_effort,
             codex_sandbox=codex_sandbox,
             dashboard_events=dashboard_events,
@@ -645,9 +668,11 @@ def build_planner(
         from rpent.planner.api_loop import ApiAgentLoop
 
         api_model = build_api_model(model, base_url)
-        api_timeout_s = planner_timeout_s
-        if api_timeout_s is None:
-            api_timeout_s = int(os.environ.get("CELL_TIMEOUT_S", "1200"))
+        api_timeout_s = (
+            validated_timeout_s
+            if validated_timeout_s is not None
+            else _resolve_timeout_env("CELL_TIMEOUT_S", default=1200.0)
+        )
         api_reasoning_effort = "none" if reasoning_effort is None else reasoning_effort
         return ApiAgentLoop(
             model=api_model,
@@ -663,9 +688,11 @@ def build_planner(
     if planner_type == "claude_code":
         from rpent.planner.claude_code import ClaudeCodePlanner
 
-        cc_timeout_s = planner_timeout_s
-        if cc_timeout_s is None:
-            cc_timeout_s = int(os.environ.get("CELL_TIMEOUT_S", "1200"))
+        cc_timeout_s = (
+            validated_timeout_s
+            if validated_timeout_s is not None
+            else _resolve_timeout_env("CELL_TIMEOUT_S", default=1200.0)
+        )
         cc_budget = claude_code_max_budget_usd
         if cc_budget is None:
             cc_budget = float(os.environ.get("MAX_BUDGET_USD", "10"))
@@ -684,14 +711,13 @@ def build_planner(
     if planner_type == "codex":
         from rpent.planner.codex import CodexPlanner
 
-        cx_timeout_s = planner_timeout_s
-        if cx_timeout_s is None:
-            cx_timeout_s = int(
-                os.environ.get(
-                    "CODEX_TIMEOUT_S",
-                    os.environ.get("CELL_TIMEOUT_S", "1200"),
-                )
+        cx_timeout_s = (
+            validated_timeout_s
+            if validated_timeout_s is not None
+            else _resolve_timeout_env(
+                "CODEX_TIMEOUT_S", "CELL_TIMEOUT_S", default=1200.0
             )
+        )
         effective_sandbox = "full-access" if codex_sandbox is None else codex_sandbox
         cx_reasoning_effort = "none" if reasoning_effort is None else reasoning_effort
         return CodexPlanner(
@@ -709,16 +735,17 @@ def build_planner(
         from rpent.planner.gemini_cli import GeminiCliPlanner
         from rpent.planner.opencode import OpenCodePlanner
 
-        timeout_s = planner_timeout_s
-        if timeout_s is None:
-            timeout_s = int(
-                os.environ.get(
-                    "GEMINI_CLI_TIMEOUT_S"
-                    if planner_type == "gemini_cli"
-                    else "CELL_TIMEOUT_S",
-                    os.environ.get("CELL_TIMEOUT_S", "1200"),
+        timeout_s = (
+            validated_timeout_s
+            if validated_timeout_s is not None
+            else (
+                _resolve_timeout_env(
+                    "GEMINI_CLI_TIMEOUT_S", "CELL_TIMEOUT_S", default=1200.0
                 )
+                if planner_type == "gemini_cli"
+                else _resolve_timeout_env("CELL_TIMEOUT_S", default=1200.0)
             )
+        )
         planner_class = (
             GeminiCliPlanner if planner_type == "gemini_cli" else OpenCodePlanner
         )

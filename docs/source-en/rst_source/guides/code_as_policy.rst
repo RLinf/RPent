@@ -293,11 +293,14 @@ Troubleshoot a Run
   to adjust them.
 - **Codex refuses to start due to host MCP servers under a non-native strategy.**
   With a non-native ``--context-strategy``, ``codex`` rejects
-  host or project ``config.toml`` files that declare ``[mcp_servers.rpent]`` or
-  any active extra ``mcp_servers``. Remove or disable conflicting entries, or
-  isolate user-level config with a separate ``CODEX_HOME`` (project
-  ``.codex/config.toml`` and ``/etc/codex/*.toml`` are still checked; see
-  :ref:`planner-codex-isolation`).
+  ``$CODEX_HOME/config.toml``, ``/etc/codex/*.toml``, or any
+  ``.codex/config.toml`` along the Codex backend's working directory and its
+  parent directories (by default an isolated temporary directory rather than the
+  caller's shell directory or repository checkout) that declares
+  ``[mcp_servers.rpent]`` or any active extra ``mcp_servers``. Remove or
+  disable conflicting entries, or isolate user-level config with a separate
+  ``CODEX_HOME`` (scanned ``.codex/config.toml`` ancestors and
+  ``/etc/codex/*.toml`` are still checked; see :ref:`planner-codex-isolation`).
 - **Run hits the token-window budget** (``token_window_exceeded``).
   See *Prompt Structure and Token Budget* under :ref:`code-as-policy-stateless`
   for how the budget is enforced. Increase ``--context-window`` if your model
@@ -313,10 +316,9 @@ Troubleshoot a Run
 - **API endpoint rejects forced tool choice.** Under a non-native
   ``--context-strategy``, ``api`` forces tool selection by default (forcing
   ``python``, or ``"required"`` when operator tools are registered). RPent
-  automatically falls back to ``"auto"`` when Anthropic thinking is enabled or
-  when the model profile declares that forced tool choice is unsupported. For
-  custom endpoints that are not automatically recognized and reject forced tool
-  choice, pass ``--model-settings '{"tool_choice": "auto"}'`` (see
+  automatically falls back to ``"auto"`` when Anthropic extended thinking is
+  enabled. For models or custom endpoints that reject forced tool choice, pass
+  ``--model-settings '{"tool_choice": "auto"}'`` (see
   :ref:`planner-api-model-settings`).
 
 When a cell is interrupted (see *Namespace persistence and resets* under

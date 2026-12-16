@@ -48,12 +48,23 @@ a fresh prompt with no hidden conversational memory, containing the task, the
 prior execution history, and the latest environment observation and budgets.
 
 Submit at most one `python(code)` tool call per turn; any extra `python` tool
+call in the same turn is rejected. After your single cell finishes, the host
+automatically captures fresh observations and starts the next turn with updated
+context (`observe` is host-managed, not a `robo.*` method).
+""".strip()
+
+TURN_MODEL_WITH_OPERATOR_TOOLS = """
+You operate in a stateless single-cell-per-turn host loop. Each turn starts from
+a fresh prompt with no hidden conversational memory, containing the task, the
+prior execution history, and the latest environment observation and budgets.
+
+Submit at most one `python(code)` tool call per turn; any extra `python` tool
 call in the same turn is rejected. When registered for the current robot, call
 operator tools (such as `request_scene_reset` and `request_operator_verdict`)
 as separate top-level tools rather than methods on `robo`. After your single
-cell finishes, the host captures fresh observations and starts the next turn
-with updated context.
-"""
+cell finishes, the host automatically captures fresh observations and starts the
+next turn with updated context (`observe` is host-managed, not a `robo.*` method).
+""".strip()
 
 HISTORY_FIRST_FORMAT_PROMPT = f"""
 Input format (`{FULL_FEEDBACK_LAYOUT}`) and feedback policy (`{FEEDBACK_POLICY}`):
@@ -82,9 +93,10 @@ inspect the latest observation before recovering.
 
 Call registered robot methods on `robo` using keyword arguments, following the
 exact signatures in the API reference (using `getattr(robo, name)` for method
-names that require quoting). Methods return the original response dictionaries,
-including error fields and observation envelopes—inspect their actual fields
-after each call.
+names that require quoting). Do not call `robo.observe()`—`observe` is
+host-managed and refreshed automatically between turns. Methods return the
+original response dictionaries, including error fields and observation
+envelopes—inspect their actual fields after each call.
 
 Write focused cells when visual verification is needed before deciding, and
 bounded loops with explicit feedback checks when numeric feedback is sufficient.
@@ -93,6 +105,28 @@ change requires inspecting the updated images.
 """
 
 COMPLETION_AND_SCORING = """
+Follow the task instruction verbatim and judge progress using the environment's
+public state and visual observations as described in the robot operating
+knowledge.
+
+Never infer physical task success from Python code executing without exceptions
+or from a primitive returning without error. Verify the actual post-action
+observation before concluding a step succeeded.
+
+Stop actions when the episode ends.
+
+Call `robo.finish(...)` inside Python when the task is complete or when you
+determine that no further progress can be made. A successful `robo.finish(...)`
+call immediately terminates the cell and the episode, so subsequent lines in
+that cell do not run.
+
+Do not call `robo.finish(status="stuck", summary="...")` prematurely after a
+single failed grasp, transient primitive error, or recoverable misalignment;
+attempt reasonable recovery strategies and inspect updated observations while
+cell budget remains.
+""".strip()
+
+COMPLETION_AND_SCORING_WITH_OPERATOR_TOOLS = """
 Follow the task instruction verbatim and judge progress using the environment's
 public state and visual observations as described in the robot operating
 knowledge.
@@ -110,11 +144,11 @@ determine that no further progress can be made. A successful `robo.finish(...)`
 call immediately terminates the cell and the episode, so subsequent lines in
 that cell do not run.
 
-Do not call `robo.finish(status="stuck")` prematurely after a single failed
-grasp, transient primitive error, or recoverable misalignment; attempt
-reasonable recovery strategies and inspect updated observations while cell
-budget remains.
-"""
+Do not call `robo.finish(status="stuck", summary="...")` prematurely after a
+single failed grasp, transient primitive error, or recoverable misalignment;
+attempt reasonable recovery strategies and inspect updated observations while
+cell budget remains.
+""".strip()
 
 WORKSPACE_AND_LIMITS = (
     _BASE_EXECUTION_LIMITS.strip()
@@ -164,17 +198,27 @@ def _format_execution_limits(execution_limits: Mapping[str, Any] | None) -> str:
 
 def system_prompt(
     execution_limits: Mapping[str, Any] | None = None,
+    *,
+    has_operator_tools: bool = False,
 ) -> dict[str, PromptNode]:
     """Return execution rules shared by every stateless code policy.
 
     Args:
         execution_limits: Optional mapping containing ``timeout_s``,
             ``max_act_calls``, and/or ``max_cells``.
+        has_operator_tools: Whether top-level operator tools are available to
+            the planner backend.
     """
     return {
-        "Stateless turn model": TURN_MODEL,
+        "Stateless turn model": (
+            TURN_MODEL_WITH_OPERATOR_TOOLS if has_operator_tools else TURN_MODEL
+        ),
         "Persistent namespace and robot API": NAMESPACE_AND_ROBOT_API,
-        "Completion and verification": COMPLETION_AND_SCORING,
+        "Completion and verification": (
+            COMPLETION_AND_SCORING_WITH_OPERATOR_TOOLS
+            if has_operator_tools
+            else COMPLETION_AND_SCORING
+        ),
         "Workspace and execution limits": _format_execution_limits(execution_limits),
     }
 
@@ -192,14 +236,30 @@ def adapt_stateless_system_prompt(
     has_operator_tools: bool = False,
 ) -> str:
     """Adapt the shared stateless system prompt for a specific planner transport."""
-    adapted = text
+    match = _PROTECTED_SECTION_RE.search(text)
+    head, tail = (
+        (text[: match.start()], text[match.start() :])
+        if match is not None
+        else (text, "")
+    )
+    if has_operator_tools:
+        if TURN_MODEL in head and TURN_MODEL_WITH_OPERATOR_TOOLS not in head:
+            head = head.replace(TURN_MODEL, TURN_MODEL_WITH_OPERATOR_TOOLS)
+        if (
+            COMPLETION_AND_SCORING in head
+            and COMPLETION_AND_SCORING_WITH_OPERATOR_TOOLS not in head
+        ):
+            head = head.replace(
+                COMPLETION_AND_SCORING, COMPLETION_AND_SCORING_WITH_OPERATOR_TOOLS
+            )
+    else:
+        if TURN_MODEL_WITH_OPERATOR_TOOLS in head:
+            head = head.replace(TURN_MODEL_WITH_OPERATOR_TOOLS, TURN_MODEL)
+        if COMPLETION_AND_SCORING_WITH_OPERATOR_TOOLS in head:
+            head = head.replace(
+                COMPLETION_AND_SCORING_WITH_OPERATOR_TOOLS, COMPLETION_AND_SCORING
+            )
     if transport == "codex":
-        match = _PROTECTED_SECTION_RE.search(adapted)
-        head, tail = (
-            (adapted[: match.start()], adapted[match.start() :])
-            if match is not None
-            else (adapted, "")
-        )
         head = re.sub(
             r"(?<!tools\.mcp__rpent__)\bpython\(code\b",
             "tools.mcp__rpent__python(code",
@@ -209,7 +269,7 @@ def adapt_stateless_system_prompt(
         if CODEX_ASYNC_TOOL_PROTOCOL not in head:
             sep = "\n\n" if tail else "\n"
             head = head.rstrip() + "\n\n" + CODEX_ASYNC_TOOL_PROTOCOL + sep
-        adapted = head + tail
+    adapted = head + tail
     if python_tool_format:
         guidance = (
             PYTHON_TOOL_FORMAT_GUIDANCE_WITH_OPERATOR_TOOLS

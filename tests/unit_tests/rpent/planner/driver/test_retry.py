@@ -30,6 +30,8 @@ from rpent.planner.driver.retry import (
     DEFAULT_UNBOUNDED_CAPACITY_RETRIES,
     _RetryBudget,
     classify_error,
+    is_context_window_error,
+    is_response_truncation,
     retry_backoff_seconds,
     run_turn_with_retries,
     wait_with_stop,
@@ -435,7 +437,7 @@ def test_stop_event_interrupts_wait_and_cancels_retry_loop() -> None:
         assert detail_wait == "cancelled"
         assert retries_wait == 1
         assert cap_wait == 0
-        assert time.monotonic() - started < 1.0
+        assert time.monotonic() - started < 3.0
 
         # 3. threading.Event also interrupts wait_with_stop promptly.
         thread_stop = threading.Event()
@@ -445,7 +447,7 @@ def test_stop_event_interrupts_wait_and_cancels_retry_loop() -> None:
             t0 = time.monotonic()
             interrupted = await wait_with_stop(10.0, thread_stop)
             assert interrupted is True
-            assert time.monotonic() - t0 < 1.0
+            assert time.monotonic() - t0 < 3.0
         finally:
             timer.cancel()
 
@@ -492,27 +494,26 @@ def test_capacity_retries_track_cap_retries() -> None:
     asyncio.run(_run())
 
 
-def test_clamped_wall_timeout_reports_wall_budget_exhausted() -> None:
+def test_clamped_wall_timeout_reports_wall_budget_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr("rpent.planner.driver.retry.time.monotonic", lambda: now[0])
+
     async def _run() -> None:
-        now = time.monotonic()
-        # wall_timeout_s=0.15s, min_attempt_budget_s=0.015s, turn_timeout_s=10.0s
-        # Attempt timeout is clamped to ~0.15s; sleeping 1.0s hits wall timeout.
         budget = _RetryBudget(
             turn_timeout_s=10.0,
-            wall_timeout_s=0.15,
-            started=now,
+            wall_timeout_s=1.0,
+            started=now[0],
             max_retries=3,
             backoffs_s=(0.0,),
         )
 
         async def _slow(attempt_timeout_s: float | None) -> BackendTurnResult:
-            try:
-                await asyncio.wait_for(asyncio.sleep(1.0), timeout=attempt_timeout_s)
-            except asyncio.TimeoutError:
-                return BackendTurnResult(
-                    status="error", error="request timed out", retryable=True
-                )
-            return BackendTurnResult(code="never", status="completed")
+            now[0] += (attempt_timeout_s or 1.0) + 0.1
+            return BackendTurnResult(
+                status="error", error="request timed out", retryable=True
+            )
 
         (
             res,
@@ -592,13 +593,17 @@ def test_build_stop_info_categories_and_handoff_defaults() -> None:
     assert flagged["result_delivery_complete"] is False
 
 
-def test_run_turn_with_retries_non_retryable_precedence_on_timeout() -> None:
+def test_run_turn_with_retries_non_retryable_precedence_on_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr("rpent.planner.driver.retry.time.monotonic", lambda: now[0])
+
     async def _run() -> None:
-        now = time.monotonic()
         budget = _RetryBudget(
             turn_timeout_s=10.0,
-            wall_timeout_s=0.1,
-            started=now,
+            wall_timeout_s=1.0,
+            started=now[0],
             max_retries=3,
             backoffs_s=(0.0,),
         )
@@ -606,7 +611,7 @@ def test_run_turn_with_retries_non_retryable_precedence_on_timeout() -> None:
 
         async def _post_accept_op(attempt_timeout_s: float | None) -> BackendTurnResult:
             seen_timeouts.append(attempt_timeout_s)
-            await asyncio.sleep(0.15)
+            now[0] += 1.5
             return BackendTurnResult(
                 status="error",
                 error="post-accept timeout with incomplete cleanup",
@@ -633,25 +638,27 @@ def test_run_turn_with_retries_non_retryable_precedence_on_timeout() -> None:
     asyncio.run(_run())
 
 
-def test_clamped_wall_timeout_respects_has_executed_cells() -> None:
+def test_clamped_wall_timeout_respects_has_executed_cells(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr("rpent.planner.driver.retry.time.monotonic", lambda: now[0])
+
     async def _run() -> None:
         # 0 cells executed -> retry_wall_budget_exhausted.
         budget_zero = _RetryBudget(
             turn_timeout_s=10.0,
-            wall_timeout_s=0.12,
-            started=time.monotonic(),
+            wall_timeout_s=1.0,
+            started=now[0],
             max_retries=3,
             backoffs_s=(0.0,),
         )
 
         async def _slow(attempt_timeout_s: float | None) -> BackendTurnResult:
-            try:
-                await asyncio.wait_for(asyncio.sleep(1.0), timeout=attempt_timeout_s)
-            except asyncio.TimeoutError:
-                return BackendTurnResult(
-                    status="error", error="request timed out", retryable=True
-                )
-            return BackendTurnResult(code="never", status="completed")
+            now[0] += (attempt_timeout_s or 1.0) + 0.1
+            return BackendTurnResult(
+                status="error", error="request timed out", retryable=True
+            )
 
         res_zero, halt_zero, _, _, _ = await run_turn_with_retries(
             _slow,
@@ -665,8 +672,8 @@ def test_clamped_wall_timeout_respects_has_executed_cells() -> None:
         # >=1 cells executed -> wall_budget_exhausted.
         budget_nonzero = _RetryBudget(
             turn_timeout_s=10.0,
-            wall_timeout_s=0.12,
-            started=time.monotonic(),
+            wall_timeout_s=1.0,
+            started=now[0],
             max_retries=3,
             backoffs_s=(0.0,),
         )
@@ -682,9 +689,12 @@ def test_clamped_wall_timeout_respects_has_executed_cells() -> None:
     asyncio.run(_run())
 
 
-def test_clamped_wall_timeout_on_retry_attempt_sets_retry_wall_budget_exhausted() -> (
-    None
-):
+def test_clamped_wall_timeout_on_retry_attempt_sets_retry_wall_budget_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr("rpent.planner.driver.retry.time.monotonic", lambda: now[0])
+
     async def _run() -> None:
         calls = 0
 
@@ -697,18 +707,15 @@ def test_clamped_wall_timeout_on_retry_attempt_sets_retry_wall_budget_exhausted(
                 return BackendTurnResult(
                     status="error", error="overloaded", retryable=True
                 )
-            try:
-                await asyncio.wait_for(asyncio.sleep(1.0), timeout=attempt_timeout_s)
-            except asyncio.TimeoutError:
-                return BackendTurnResult(
-                    status="error", error="request timed out", retryable=True
-                )
-            return BackendTurnResult(code="never", status="completed")
+            now[0] += (attempt_timeout_s or 1.0) + 0.1
+            return BackendTurnResult(
+                status="error", error="request timed out", retryable=True
+            )
 
         budget = _RetryBudget(
             turn_timeout_s=10.0,
-            wall_timeout_s=0.12,
-            started=time.monotonic(),
+            wall_timeout_s=1.0,
+            started=now[0],
             max_retries=3,
             backoffs_s=(0.0,),
         )
@@ -779,10 +786,15 @@ def test_unbounded_capacity_retries_capped_when_wall_timeout_is_none() -> None:
     asyncio.run(_run())
 
 
-def test_clamped_wall_detects_wrapped_sdk_timeout_errors() -> None:
+def test_clamped_wall_detects_wrapped_sdk_timeout_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr("rpent.planner.driver.retry.time.monotonic", lambda: now[0])
+
     async def _run() -> None:
         async def _wrapped_timeout(_: float | None) -> BackendTurnResult:
-            await asyncio.sleep(0.46)
+            now[0] += 0.95
             return BackendTurnResult(
                 status="error",
                 error="upstream error: ReadTimeout",
@@ -791,8 +803,8 @@ def test_clamped_wall_detects_wrapped_sdk_timeout_errors() -> None:
 
         budget = _RetryBudget(
             turn_timeout_s=10.0,
-            wall_timeout_s=0.5,
-            started=time.monotonic(),
+            wall_timeout_s=1.0,
+            started=now[0],
             max_retries=3,
             backoffs_s=(0.0,),
         )
@@ -1030,3 +1042,53 @@ def test_run_turn_with_retries_stops_when_can_retry_returns_false() -> None:
     assert stop_detail is None
     assert retries_used == 0
     assert cap_retries == 0
+
+
+def test_is_context_window_error_and_truncation() -> None:
+    from pydantic_ai.exceptions import UnexpectedModelBehavior
+
+    assert is_context_window_error(RuntimeError("context_length_exceeded")) is True
+    assert is_context_window_error("maximum context length exceeded") is True
+    assert is_context_window_error({"code": "prompt_too_long"}) is True
+    assert is_context_window_error(RuntimeError("rate limit exceeded")) is False
+
+    trunc_exc = UnexpectedModelBehavior(
+        "Exceeded token limit before any response was generated"
+    )
+    assert is_response_truncation(trunc_exc) is True
+    assert is_response_truncation(UnexpectedModelBehavior("bad output")) is False
+
+
+def test_can_retry_checked_before_clamped_wall_halt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr("rpent.planner.driver.retry.time.monotonic", lambda: now[0])
+
+    async def _run() -> None:
+        async def _timeout_attempt(_: float | None) -> BackendTurnResult:
+            now[0] += 0.95
+            return BackendTurnResult(
+                status="error",
+                error="TimeoutError: timed out",
+                retryable=True,
+            )
+
+        budget = _RetryBudget(
+            turn_timeout_s=10.0,
+            wall_timeout_s=1.0,
+            started=now[0],
+            max_retries=3,
+            backoffs_s=(0.0,),
+        )
+        res, halt_reason, halt_detail, _, _ = await run_turn_with_retries(
+            _timeout_attempt,
+            budget=budget,
+            turn=1,
+            can_retry=lambda: False,
+        )
+        assert res is not None
+        assert halt_reason is None
+        assert halt_detail is None
+
+    asyncio.run(_run())

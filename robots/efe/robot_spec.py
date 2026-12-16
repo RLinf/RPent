@@ -111,18 +111,23 @@ def _prepare_prompt_vars(
         runtime_kwargs["client"],
         enable_skills=config.prompt_vars["skills"],
     )
-    raw_strategy = getattr(args, "context_strategy", "native")
-    strategy = load_strategy(
-        raw_strategy.strip() if isinstance(raw_strategy, str) else "native"
-    )
-    effective_sandbox = resolve_codex_sandbox(
-        args.planner,
-        getattr(args, "codex_sandbox", None),
-        strategy,
-    )
-    variables["restricted_shell"] = (
-        args.planner == "codex" and effective_sandbox != "full-access"
-    )
+    raw_codex_sandbox = getattr(args, "codex_sandbox", None)
+    if args.planner != "codex":
+        variables["restricted_shell"] = False
+    elif raw_codex_sandbox is not None:
+        variables["restricted_shell"] = raw_codex_sandbox != "full-access"
+    else:
+        raw_strategy = getattr(args, "context_strategy", "native")
+        strategy_spec = (
+            raw_strategy.strip() if isinstance(raw_strategy, str) else "native"
+        )
+        strategy = None if strategy_spec == "native" else load_strategy(strategy_spec)
+        effective_sandbox = resolve_codex_sandbox(
+            args.planner,
+            raw_codex_sandbox,
+            strategy,
+        )
+        variables["restricted_shell"] = effective_sandbox != "full-access"
     return variables
 
 

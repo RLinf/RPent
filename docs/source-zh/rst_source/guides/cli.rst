@@ -65,7 +65,7 @@
      - ``—``
      - 在线规划器运行的墙钟超时（秒；有状态终端交互式 API/Claude 会话不受限）。按优先级默认取 ``CODEX_TIMEOUT_S``\ （``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ （非 ``native`` 的 ``--context-strategy`` 同样保留 ``1200`` 秒默认上限）。
    * - ``--codex-sandbox``
-     - ``full-access``\ （``--context-strategy history_first`` 下为 ``read-only``）
+     - ``full-access``\ （非 ``native`` 的 ``--context-strategy`` 下默认为 ``read-only``\ ，除非策略另行指定）
      - Codex Shell 沙箱，可选 ``read-only``、``workspace-write`` 或 ``full-access``。其他规划器会忽略此参数。
    * - ``--base-url``
      - ``—``

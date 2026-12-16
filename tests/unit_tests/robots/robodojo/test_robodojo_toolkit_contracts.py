@@ -545,6 +545,7 @@ def test_robodojo_cancel_and_resume_accept_timeout_and_check_active_atomically(
             fut = pool.submit(kit.execute_tool, "render", {})
             assert entered.wait(3.0)
             assert kit.cancel_active_and_wait(timeout_s=0.05) is False
+            assert env._execution.paused is True
             assert kit.resume_calls(timeout_s=0.05) is False
             with pytest.raises(RuntimeError, match="Wait for tool cleanup"):
                 kit.resume_calls()
@@ -552,5 +553,15 @@ def test_robodojo_cancel_and_resume_accept_timeout_and_check_active_atomically(
             fut.result(timeout=3.0)
         assert kit.cancel_active_and_wait(timeout_s=1.0) is True
         assert kit.resume_calls(timeout_s=1.0) is True
+        assert env._execution.paused is False
+
+        # set_tool_budget() invokes _pre_resume -> env.resume_execution() after cancellation.
+        assert kit.cancel_active_and_wait(timeout_s=1.0) is True
+        assert env._execution.paused is True
+        kit.set_tool_budget(4)
+        assert env._execution.paused is False
+        assert not kit.execute_tool(
+            "set_gripper", {"arm": "left", "val": 0.5, "steps": 1}
+        ).is_error
     finally:
         kit.close()

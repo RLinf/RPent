@@ -255,6 +255,24 @@ def _extract_error_signals(
     for k in ("codex_error_info", "codexErrorInfo"):
         if (info := read(k)) is not None:
             _collect_codex_info(info, signals.codes, signals.statuses, depth + 1)
+    for k in ("code", "type"):
+        if (raw_tag := read(k)) is not None:
+            if isinstance(raw_tag, Enum):
+                raw_tag = raw_tag.value
+            if isinstance(raw_tag, str) and raw_tag.strip():
+                signals.codes.add(_norm_token(raw_tag))
+                signals.texts.append(raw_tag)
+                if any(t in _norm_token(raw_tag) for t in ("timedout", "timeout")):
+                    signals.is_timeout = True
+            elif (
+                k == "code"
+                and isinstance(raw_tag, int)
+                and not isinstance(raw_tag, bool)
+                and 100 <= raw_tag < 600
+            ):
+                signals.statuses.add(raw_tag)
+            elif not isinstance(raw_tag, (str, int, bool)):
+                _extract_error_signals(raw_tag, signals, depth=depth + 1, seen=seen)
     _read_statuses(value, signals.statuses)
     if isinstance(value, BaseException):
         msg = str(value)
@@ -428,23 +446,37 @@ class _RetryBudget:
     def compute_backoff_s(self, retry_index: int) -> float:
         return retry_backoff_seconds(retry_index, backoffs_s=self.backoffs_s)
 
-    def compute_attempt_timeout_s(
+    def _compute_attempt_timeout(
         self, *, turn: int | None = None, attempt_index: int = 1
-    ) -> tuple[float | None, str | None]:
+    ) -> tuple[float | None, str | None, bool]:
         remaining = self.remaining_wall_s()
         if remaining is None:
-            return self.turn_timeout_s, None
+            return self.turn_timeout_s, None, False
         if remaining <= self.min_attempt_budget_s:
             assert self.wall_timeout_s is not None
             return (
                 None,
                 f"episode wall budget {self.wall_timeout_s:g}s exhausted before {f'turn {turn} ' if turn is not None else ''}attempt {attempt_index} (remaining={max(0.0, remaining):.1f}s)",
+                False,
             )
+        clamped_wall = self.turn_timeout_s is None or remaining <= self.turn_timeout_s
         return (
-            remaining
-            if self.turn_timeout_s is None
-            else min(self.turn_timeout_s, remaining)
-        ), None
+            (
+                remaining
+                if self.turn_timeout_s is None
+                else min(self.turn_timeout_s, remaining)
+            ),
+            None,
+            clamped_wall,
+        )
+
+    def compute_attempt_timeout_s(
+        self, *, turn: int | None = None, attempt_index: int = 1
+    ) -> tuple[float | None, str | None]:
+        timeout_s, detail, _ = self._compute_attempt_timeout(
+            turn=turn, attempt_index=attempt_index
+        )
+        return timeout_s, detail
 
     def check_retry_wall_budget(
         self, backoff_s: float, *, turn: int | None = None
@@ -491,7 +523,7 @@ async def run_turn_with_retries(
         if budget.is_stopped():
             return None, "cancelled", "cancelled", retries_used, cap_retries
         attempt += 1
-        attempt_timeout_s, wall_detail = budget.compute_attempt_timeout_s(
+        attempt_timeout_s, wall_detail, clamped_wall = budget._compute_attempt_timeout(
             turn=turn, attempt_index=attempt
         )
         if wall_detail is not None:
@@ -505,12 +537,6 @@ async def run_turn_with_retries(
                 retries_used,
                 cap_retries,
             )
-        rem_before = budget.remaining_wall_s()
-        clamped_wall = (
-            attempt_timeout_s is not None
-            and rem_before is not None
-            and (budget.turn_timeout_s is None or rem_before <= budget.turn_timeout_s)
-        )
         res = await submit_attempt(attempt_timeout_s)
         if res.status != "error" or not res.retryable:
             return res, None, None, retries_used, cap_retries

@@ -307,9 +307,14 @@ and this directory out of version control.
    passes those items via structured item injection.)
 
    Before starting, RPent checks ``$CODEX_HOME/config.toml``,
-   ``.codex/config.toml`` in the working directory and parent directories,
-   ``/etc/codex/config.toml``, and ``/etc/codex/managed_config.toml``. It
-   refuses to start if any of these files:
+   ``.codex/config.toml`` in the Codex backend's working directory and its
+   parent directories, ``/etc/codex/config.toml``, and
+   ``/etc/codex/managed_config.toml``. In CLI and Dashboard runs, stateless
+   Codex uses a fresh temporary working directory (unless a custom ``cwd`` is
+   passed via the Python API), so ``.codex/config.toml`` is scanned along that
+   working directory's ancestor chain rather than the caller's shell working
+   directory or repository checkout. RPent refuses to start if any of these
+   files:
 
    - declares ``[mcp_servers.rpent]`` (even with ``enabled = false``, because
      it overrides RPent's submission server).
@@ -320,7 +325,7 @@ and this directory out of version control.
    or disable extra ``mcp_servers``, or run RPent with a clean, separate
    ``CODEX_HOME`` as shown above. A separate ``CODEX_HOME`` only
    isolates ``$CODEX_HOME/config.toml``; if the conflicting entry is in a
-   project ``.codex/config.toml`` or ``/etc/codex/*.toml``, remove or disable
+   scanned ``.codex/config.toml`` or ``/etc/codex/*.toml``, remove or disable
    it there directly.
 
 .. _planner-gemini-cli:

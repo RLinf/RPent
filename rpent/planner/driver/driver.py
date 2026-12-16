@@ -20,20 +20,16 @@ import asyncio
 import contextlib
 import math
 import queue
+import sys
 import threading
 import time
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rpent.code_policy.toolkit import CodePolicyTools
-from rpent.dashboard.events import (
-    DashboardEventSink,
-    NullDashboardEventSink,
-    TranscriptEvent,
-    UsageEvent,
-)
 from rpent.planner.base import (
     Planner,
     PlannerCancellation,
@@ -102,10 +98,41 @@ from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    from rpent.dashboard.events import DashboardEventSink
     from rpent.dashboard.interaction import DashboardInteractionPort
 
 logger = get_logger("stateless.driver")
 DEFAULT_MAX_NO_CODE_RETRIES = 3
+
+
+class _NullEventSink:
+    """Lightweight no-op event sink avoiding runtime dashboard imports."""
+
+    @property
+    def enabled(self) -> bool:
+        return False
+
+    def emit(self, event: Any) -> None:
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class _TranscriptEventFallback:
+    payload: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _UsageEventFallback:
+    inp: int
+    out: int
+    tool_calls: int
+
+
+def _uncancel_current_task() -> None:
+    task = asyncio.current_task()
+    if task is not None:
+        while task.cancelling() > 0:
+            task.uncancel()
 
 
 class ContextDriver(Planner):
@@ -152,8 +179,8 @@ class ContextDriver(Planner):
         self.max_no_code_retries = max(0, int(max_no_code_retries))
         self.no_images = bool(no_images)
         self.output_dir = Path(output_dir) if output_dir is not None else None
-        self.dashboard_events: DashboardEventSink = (
-            dashboard_events or NullDashboardEventSink()
+        self.dashboard_events: DashboardEventSink | _NullEventSink = (
+            dashboard_events if dashboard_events is not None else _NullEventSink()
         )
 
     def solve(
@@ -225,13 +252,26 @@ class ContextDriver(Planner):
         state.done = True
 
     def _emit_usage(self, state: _SolveState) -> None:
+        if isinstance(self.dashboard_events, _NullEventSink):
+            return
+        events_mod = sys.modules.get("rpent.dashboard.events")
+        usage_cls = getattr(events_mod, "UsageEvent", _UsageEventFallback)
         self.dashboard_events.emit(
-            UsageEvent(
+            usage_cls(
                 inp=state.input_tokens,
                 out=state.output_tokens,
                 tool_calls=state.history.cell_count,
             )
         )
+
+    def _emit_transcript(self, payload: dict[str, Any]) -> None:
+        if isinstance(self.dashboard_events, _NullEventSink):
+            return
+        events_mod = sys.modules.get("rpent.dashboard.events")
+        transcript_cls = getattr(
+            events_mod, "TranscriptEvent", _TranscriptEventFallback
+        )
+        self.dashboard_events.emit(transcript_cls(payload))
 
     def effective_system_prompt(self, system_prompt: str, toolkit: Toolkit) -> str:
         """Return the system prompt actually sent to the model backend."""
@@ -241,9 +281,12 @@ class ContextDriver(Planner):
             if isinstance(toolkit, CodePolicyTools)
             else False
         )
+        effective_operator_tools = has_operator_tools and bool(
+            getattr(self.backend, "supports_operator_tools", False)
+        )
         return self.backend.adapt_system_prompt(
             strategy_sys,
-            has_operator_tools=has_operator_tools,
+            has_operator_tools=effective_operator_tools,
         )
 
     def _prepare_solve(
@@ -454,6 +497,7 @@ class ContextDriver(Planner):
                 self._halt(state, "token_window_exceeded", detail=str(exc))
                 return None
             except asyncio.CancelledError:
+                _uncancel_current_task()
                 _record_operator_calls()
                 self._halt(state, "cancelled", detail="cancelled")
                 return None
@@ -500,9 +544,7 @@ class ContextDriver(Planner):
             break
 
         if turn_result.assistant_text:
-            self.dashboard_events.emit(
-                TranscriptEvent({"type": "text", "text": turn_result.assistant_text})
-            )
+            self._emit_transcript({"type": "text", "text": turn_result.assistant_text})
         if turn_result.metadata.get("cleanup_incomplete"):
             state.cleanup_complete = False
 
@@ -656,15 +698,16 @@ class ContextDriver(Planner):
         assert code is not None
         state.no_code_retries = 0
         state.extra_instruction = None
-        self.dashboard_events.emit(
-            TranscriptEvent(
-                {"type": "tool_call", "tool": PYTHON_TOOL_NAME, "args": {"code": code}}
-            )
+        self._emit_transcript(
+            {"type": "tool_call", "tool": PYTHON_TOOL_NAME, "args": {"code": code}}
         )
 
         policy_tools.begin_turn(state.turn)
         tool_result: Any = None
         cell_error: str | None = None
+        halt_reason: str | None = None
+        halt_detail: str | None = None
+        halt_exec_certain: bool | None = None
         try:
             coro = _execute_python_cell_safely(
                 policy_tools,
@@ -679,54 +722,39 @@ class ContextDriver(Planner):
         except (TimeoutError, asyncio.TimeoutError):
             if policy_tools.worker_unreaped:
                 state.cleanup_complete = False
-            self._halt(
-                state,
-                "wall_budget_exhausted",
-                detail="wall timeout exhausted during cell execution",
-                execution_certain=False
+            halt_reason = "wall_budget_exhausted"
+            halt_detail = "wall timeout exhausted during cell execution"
+            halt_exec_certain = (
+                False
                 if (policy_tools.execution_uncertain or policy_tools.worker_unreaped)
-                else None,
+                else None
             )
-            return
         except asyncio.CancelledError:
-            self._halt(
-                state,
-                "cancelled",
-                detail="cancelled during cell execution",
-                execution_certain=False
-                if (policy_tools.execution_uncertain or policy_tools.worker_unreaped)
-                else None,
-            )
+            _uncancel_current_task()
             if policy_tools.worker_unreaped:
                 state.cleanup_complete = False
-            return
+            halt_reason = "cancelled"
+            halt_detail = "cancelled during cell execution"
+            halt_exec_certain = (
+                False
+                if (policy_tools.execution_uncertain or policy_tools.worker_unreaped)
+                else None
+            )
         except Exception as exc:
             logger.warning("Python cell execution raised: %s", exc)
             cell_error = f"{type(exc).__name__}: {exc}"
 
-        record = policy_tools.last_cell_record
-        if record is not None:
-            if turn_result.assistant_text and not record.assistant_note:
-                record.assistant_note = turn_result.assistant_text
-            state.history.append_cell(record)
-            state.messages.append(
-                {
-                    "role": "cell",
-                    "turn": state.turn,
-                    "cell_id": f"cell_{record.cell_id:06d}",
-                    "code": record.code,
-                    "stop_reason": record.stop_reason,
-                    "error": record.error,
-                    "finished": record.finished,
-                }
-            )
-            if record.stop_reason == "error" and cell_error is None:
-                cell_error = record.error or "cell execution error"
+        record = self._record_cell_if_new(
+            state, policy_tools, assistant_text=turn_result.assistant_text
+        )
+        if record is not None and record.stop_reason == "error" and cell_error is None:
+            cell_error = record.error or "cell execution error"
 
         tool_error_code: str | None = None
         tool_error_detail: str | None = None
         if (
-            record is None
+            halt_reason is None
+            and record is None
             and cell_error is None
             and isinstance(tool_result, ToolResult)
             and (
@@ -748,21 +776,35 @@ class ContextDriver(Planner):
                 if raw_error is not None
                 else f"python tool returned error (code={tool_error_code!r})"
             )
-            if tool_error_code not in {"tool_limit", "tool_cancelled"}:
+            if tool_error_code not in {
+                "tool_limit",
+                "tool_cancelled",
+                "already_finished",
+            }:
                 cell_error = tool_error_detail
 
-        self.dashboard_events.emit(
-            TranscriptEvent(
-                {
-                    "type": "tool_result",
-                    "tool": PYTHON_TOOL_NAME,
-                    "result": summarize_cell_tool_result(
-                        record, fallback_error=cell_error or tool_error_detail
-                    ),
-                }
-            )
+        self._emit_transcript(
+            {
+                "type": "tool_result",
+                "tool": PYTHON_TOOL_NAME,
+                "result": summarize_cell_tool_result(
+                    record,
+                    fallback_error=halt_detail or cell_error or tool_error_detail,
+                ),
+            }
         )
         self._emit_usage(state)
+
+        if halt_reason is not None:
+            if policy_tools.finish_result is not None and state.finish_result is None:
+                state.finish_result = dict(policy_tools.finish_result)
+            self._halt(
+                state,
+                halt_reason,
+                detail=halt_detail,
+                execution_certain=halt_exec_certain,
+            )
+            return
 
         if tool_error_code == "tool_limit":
             self._halt(state, "tool_limit", detail=tool_error_detail)
@@ -774,6 +816,12 @@ class ContextDriver(Planner):
                 detail=tool_error_detail or "cancelled during cell execution",
                 execution_certain=False if policy_tools.execution_uncertain else None,
             )
+            return
+        if tool_error_code == "already_finished":
+            if policy_tools.finish_result is not None:
+                self._halt(state, "finish", finish_result=policy_tools.finish_result)
+            else:
+                self._halt(state, "already_finished", detail=tool_error_detail)
             return
         if cell_error is not None:
             reason = (
@@ -792,9 +840,39 @@ class ContextDriver(Planner):
             ) or "robot execution state became uncertain"
             self._halt(state, "execution_state_unknown", detail=detail)
 
+    @staticmethod
+    def _record_cell_if_new(
+        state: _SolveState,
+        policy_tools: CodePolicyTools,
+        *,
+        assistant_text: str | None = None,
+    ) -> Any:
+        record = policy_tools.last_cell_record
+        if record is None:
+            return None
+        if any(existing is record for existing in state.history.cells):
+            return record
+        if assistant_text and not record.assistant_note:
+            record.assistant_note = assistant_text
+        state.history.append_cell(record)
+        state.messages.append(
+            {
+                "role": "cell",
+                "turn": state.turn,
+                "cell_id": f"cell_{record.cell_id:06d}",
+                "code": record.code,
+                "stop_reason": record.stop_reason,
+                "error": record.error,
+                "finished": record.finished,
+            }
+        )
+        return record
+
     def _finalize_result(
         self, state: _SolveState, policy_tools: CodePolicyTools
     ) -> PlannerResult:
+        if state.finish_result is None and policy_tools.finish_result is not None:
+            state.finish_result = dict(policy_tools.finish_result)
         if policy_tools.execution_uncertain or policy_tools.worker_unreaped:
             state.execution_certain = False
         if not state.execution_certain or not state.cleanup_complete:
@@ -863,10 +941,28 @@ class ContextDriver(Planner):
         if policy_tools.worker_unreaped:
             state.cleanup_complete = False
         else:
-            drained = await _drain_policy_tools_bounded(policy_tools, 5.0)
+            try:
+                drained = await _drain_policy_tools_bounded(policy_tools, 5.0)
+            except BaseException as exc:
+                logger.warning("Stateless policy tools drain failed: %s", exc)
+                drained = False
             if not drained:
                 state.cleanup_complete = False
                 policy_tools.mark_worker_unreaped()
+        if policy_tools.last_cell_record is not None and not any(
+            existing is policy_tools.last_cell_record
+            for existing in state.history.cells
+        ):
+            rec = self._record_cell_if_new(state, policy_tools)
+            if rec is not None:
+                self._emit_transcript(
+                    {
+                        "type": "tool_result",
+                        "tool": PYTHON_TOOL_NAME,
+                        "result": summarize_cell_tool_result(rec),
+                    }
+                )
+                self._emit_usage(state)
 
         with contextlib.suppress(Exception):
             policy_tools.set_tool_budget(None)
@@ -877,7 +973,7 @@ class ContextDriver(Planner):
         try:
             await _wait_for_cleanup(close_task)
         except asyncio.CancelledError:
-            pass
+            _uncancel_current_task()
         except BaseException as exc:
             logger.warning("Stateless backend aclose() failed: %s", exc)
             state.cleanup_complete = False
@@ -915,10 +1011,6 @@ class ContextDriver(Planner):
             policy_tools=policy_tools, system_prompt=system_prompt
         )
 
-        def _cancel_active_cell_async() -> None:
-            with contextlib.suppress(BaseException):
-                policy_tools.cancel_active_and_wait(5.0)
-
         def _trigger_cancel() -> None:
             state.stop_event.set()
             self.backend.cancel()
@@ -926,11 +1018,6 @@ class ContextDriver(Planner):
         def _trigger_cancel_all() -> None:
             _trigger_cancel()
             cancellation.cancel()
-            threading.Thread(
-                target=_cancel_active_cell_async,
-                name="stateless-cancel-cell",
-                daemon=True,
-            ).start()
 
         def _on_interrupt_claimed() -> None:
             state.interrupt_claimed = True
@@ -1030,7 +1117,9 @@ class ContextDriver(Planner):
                         continue
                     await self._execute_accepted_cell(state, policy_tools, turn_result)
         except asyncio.CancelledError:
-            self._halt(state, "cancelled", detail="cancelled")
+            _uncancel_current_task()
+            if not state.done:
+                self._halt(state, "cancelled", detail="cancelled")
         finally:
             _stop_watcher(q_stop, q_thread)
             _stop_watcher(d_stop, d_thread)

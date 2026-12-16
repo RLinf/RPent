@@ -382,7 +382,7 @@ def test_planner_cancellation_closed_loop_does_not_raise() -> None:
     task._log_destroy_pending = False
 
 
-def test_build_context_planner_does_not_forward_base_url_to_codex_backends(
+def test_build_context_planner_forwards_base_url_to_codex_backends(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -420,7 +420,7 @@ def test_build_context_planner_does_not_forward_base_url_to_codex_backends(
             codex_transport=transport,
         )
         assert len(captured_kwargs) == 1
-        assert "base_url" not in captured_kwargs[0]
+        assert captured_kwargs[0]["base_url"] == "https://example.invalid/v1"
 
 
 def test_build_context_planner_routes_codex_by_capability_and_transport(

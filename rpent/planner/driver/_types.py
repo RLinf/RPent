@@ -63,6 +63,7 @@ class Backend(Protocol):
     submission_tool_name: str
     model_name: str
     capability: Capability
+    supports_operator_tools: bool
 
     @property
     def trace_stats(self) -> dict[str, Any] | None:

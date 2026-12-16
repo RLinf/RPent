@@ -31,7 +31,7 @@ from pydantic_ai import Agent, RunContext, ToolDefinition
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
 
-from rpent.planner.base import _wait_for_cleanup, cancel_and_wait
+from rpent.planner.base import cancel_and_wait
 from rpent.planner.context.adapters import request_to_pydantic_ai
 from rpent.planner.context.strategy import Capability, Decision, Request
 from rpent.planner.context.types import (
@@ -216,12 +216,40 @@ class _ToolGateToolset(AbstractToolset[None]):
             try:
                 result_part, decision = await asyncio.shield(worker)
             except asyncio.CancelledError:
+                drain_ok = False
+
+                def _cancel_bounded() -> bool:
+                    nonlocal drain_ok
+                    drain_ok = bool(self._gate.cancel_active(5.0))
+                    return drain_ok
+
                 try:
-                    await cancel_and_wait(
-                        self._gate._policy_tools.cancel_active_and_wait
-                    )
-                finally:
-                    await _wait_for_cleanup(worker)
+                    drain_ok = bool(await cancel_and_wait(_cancel_bounded))
+                except asyncio.CancelledError:
+                    pass
+                except BaseException:
+                    drain_ok = False
+                if drain_ok:
+                    loop = asyncio.get_running_loop()
+                    deadline = loop.time() + 2.0
+                    while not worker.done():
+                        rem = deadline - loop.time()
+                        if rem <= 0:
+                            break
+                        try:
+                            await asyncio.wait((worker,), timeout=rem)
+                        except asyncio.CancelledError:
+                            pass
+                    if worker.done():
+                        with contextlib.suppress(BaseException):
+                            worker.result()
+                    else:
+                        drain_ok = False
+                if not drain_ok:
+                    self._gate.mark_worker_unreaped()
+                if cap_handle is not None and not cap_handle.finished:
+                    with contextlib.suppress(Exception):
+                        cap_handle.finish("cancelled", "Cancelled during tool call.")
                 raise
         content = result_part.content
         is_python = name == PYTHON_TOOL_NAME
@@ -280,6 +308,7 @@ class ApiBackend:
     transport_name = "api"
     submission_tool_name = PYTHON_TOOL_NAME
     capability = Capability.FULL
+    supports_operator_tools: bool = True
     trace_stats: dict[str, Any] | None = None
 
     def __init__(
@@ -437,6 +466,9 @@ class ApiBackend:
             current = asyncio.current_task()
             outer_cancelled = current is not None and current.cancelling() > 0
             if self._cancel_event.is_set() or not outer_cancelled:
+                if current is not None:
+                    while current.cancelling() > 0:
+                        current.uncancel()
                 return self._make_result(
                     code=None,
                     usage=usage,

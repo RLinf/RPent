@@ -212,6 +212,7 @@ class _BaseCodexBackend:
     """Shared ephemeral Codex SDK + MCP transport and lifecycle for stateless backends."""
 
     submission_tool_name = f"tools.mcp__rpent__{PYTHON_TOOL_NAME}"
+    supports_operator_tools: bool = False
 
     def __init__(
         self,
@@ -402,9 +403,11 @@ class _BaseCodexBackend:
             self._needs_reset = False
 
         if not self._mcp.is_running:
+            start_id = self._mcp.prepare_start()
             try:
-                await _wait(asyncio.to_thread(self._mcp.start))
+                await _wait(asyncio.to_thread(self._mcp.start, start_id))
             except BaseException:
+                self._mcp.cancel_start(start_id)
                 self._needs_reset = True
                 raise
 

@@ -37,6 +37,9 @@ from rpent.planner.driver.gate import _FINISHED_ERROR
 from rpent.tools.base import Tool, ToolResult, finish_payload
 from rpent.tools.toolkit import Toolkit
 
+_FINISHED_LOCK_CODE = "already_finished"
+_RESET_TOOLS = frozenset({"efe_reset"})
+
 
 def _format_exception(exc: Any) -> str | None:
     if exc is None:
@@ -137,7 +140,9 @@ class StatelessCodePolicyTools(CodePolicyTools):
         """Validate and execute one operator tool, latching any terminal finish verdict."""
         with self._turn_lock:
             if self._terminal_finish_result is not None:
-                return ToolResult(data={"error": _FINISHED_ERROR, "code": "cell_limit"})
+                return ToolResult(
+                    data={"error": _FINISHED_ERROR, "code": _FINISHED_LOCK_CODE}
+                )
         uncertain_on_error = self._uncertain_on_error(name)
         try:
             result = super().execute_operator_tool(name, arguments)
@@ -192,7 +197,9 @@ class StatelessCodePolicyTools(CodePolicyTools):
 
         with self._turn_lock:
             if self._terminal_finish_result is not None:
-                return ToolResult(data={"error": _FINISHED_ERROR, "code": "cell_limit"})
+                return ToolResult(
+                    data={"error": _FINISHED_ERROR, "code": _FINISHED_LOCK_CODE}
+                )
             self._act_call_limit_reached = False
             self._cell_recorded = False
 
@@ -208,10 +215,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
         result: dict[str, Any],
         verdict: dict[str, Any] | None,
     ) -> None:
-        raw_calls = result.get("calls")
-        if raw_calls is None:
-            raw_calls = self._snapshot_cell_calls()
-        calls = tuple(deepcopy(call) for call in raw_calls)
+        calls = tuple(deepcopy(call) for call in self._snapshot_cell_calls())
         with self._turn_lock:
             turn = self._turn
             act_call_limit_reached = self._act_call_limit_reached
@@ -262,13 +266,22 @@ class StatelessCodePolicyTools(CodePolicyTools):
                 finished=False,
             )
 
-    def _terminal_episode_status(self) -> str | None:
+    def _terminal_episode_status(
+        self, *, allow_failed_reset: bool = False
+    ) -> str | None:
         state = self._toolkit.optional_state
         if state is None:
             return None
         record = state.latest_record()
         if record is None:
             return None
+        if allow_failed_reset:
+            rec_state = record.state if isinstance(record.state, Mapping) else {}
+            succeeded = (
+                rec_state.get("reason") == "success" or rec_state.get("success") is True
+            )
+            if not succeeded:
+                return None
         if record.terminated:
             return "terminated"
         if record.truncated:
@@ -288,7 +301,9 @@ class StatelessCodePolicyTools(CodePolicyTools):
         declaration = self._declarations.get(name)
         is_readonly = bool(declaration.readonly) if declaration is not None else False
         if not is_readonly and name != "finish" and name not in OPERATOR_TOOLS:
-            terminal_status = self._terminal_episode_status()
+            terminal_status = self._terminal_episode_status(
+                allow_failed_reset=(name in _RESET_TOOLS)
+            )
             if terminal_status is not None:
                 hint = (
                     "Episode already terminated; inspect the final state/observation "

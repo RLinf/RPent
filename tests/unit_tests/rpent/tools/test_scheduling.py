@@ -191,3 +191,60 @@ def test_overlapping_cancellations_wait_for_the_same_call(scheduled):
         future.result(timeout=3)
     toolkit.resume_calls()
     assert not toolkit.execute_tool("read", {"label": "read1"}).is_error
+
+
+def test_scheduler_resume_runs_pre_resume_outside_condition_and_handles_cancel_epoch(
+    tmp_path,
+):
+    toolkit = ScheduledToolkit(tmp_path)
+    try:
+        assert toolkit.cancel_active_and_wait() is True
+        assert toolkit._scheduler.paused is True
+
+        lock_acquired_in_hook = threading.Event()
+        calls: list[str] = []
+
+        def _pre_resume_checks_lock():
+            calls.append("pre_resume")
+            with toolkit._scheduler.condition:
+                lock_acquired_in_hook.set()
+
+        toolkit._pre_resume = _pre_resume_checks_lock
+        assert toolkit.resume_calls() is True
+        assert calls == ["pre_resume"]
+        assert lock_acquired_in_hook.is_set()
+        assert toolkit._scheduler.paused is False
+
+        # Concurrent cancel during _pre_resume aborts resume cleanly.
+        assert toolkit.cancel_active_and_wait() is True
+
+        def _pre_resume_interleaved_cancel():
+            toolkit.cancel_active_and_wait()
+
+        toolkit._pre_resume = _pre_resume_interleaved_cancel
+        assert toolkit.resume_calls() is False
+        assert toolkit._scheduler.paused is True
+    finally:
+        toolkit.close()
+
+
+def test_set_tool_budget_calls_pre_resume_after_cancellation(tmp_path):
+    toolkit = ScheduledToolkit(tmp_path)
+    pre_resume_calls = 0
+
+    def _track_pre_resume():
+        nonlocal pre_resume_calls
+        pre_resume_calls += 1
+
+    toolkit._pre_resume = _track_pre_resume
+    try:
+        assert toolkit.cancel_active_and_wait() is True
+        assert toolkit._scheduler.paused is True
+        toolkit.set_tool_budget(5)
+        assert pre_resume_calls == 1
+        assert toolkit._scheduler.paused is False
+        toolkit.release["read1"].set()
+        assert not toolkit.execute_tool("read", {"label": "read1"}).is_error
+    finally:
+        toolkit.release_all()
+        toolkit.close()

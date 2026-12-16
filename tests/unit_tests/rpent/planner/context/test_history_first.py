@@ -319,3 +319,68 @@ def test_on_tool_result_decisions() -> None:
         call_id="c2", name="observe", content={"accepted": True, "state": {}}
     )
     assert strategy.on_tool_result(ctx, op_call, op_result) == Decision.CONTINUE
+
+
+def test_project_call_result_preserves_state_summary() -> None:
+    from rpent.planner.context.history_first import _project_call_result
+
+    # Pure {"result", "state"} env-state wrapper unwraps raw["result"].
+    unwrapped = _project_call_result(
+        {
+            "tool": "move_to",
+            "arguments": {"x": 1},
+            "result": {"result": {"ok": True}, "state": {"ee": [1, 2, 3]}},
+            "elapsed_s": 0.2,
+        }
+    )
+    assert unwrapped["result"] == {"ok": True}
+
+    # Tool result containing a state summary alongside other keys keeps "state".
+    summary = _project_call_result(
+        {
+            "tool": "check_gripper",
+            "arguments": {},
+            "result": {"ok": True, "state": "holding_cube"},
+            "elapsed_s": 0.1,
+        }
+    )
+    assert summary["result"] == {"ok": True, "state": "holding_cube"}
+
+    # Mapping with {"result", "state", "extra"} is not the env wrapper, so "state" stays.
+    extra = _project_call_result(
+        {
+            "tool": "probe",
+            "arguments": {},
+            "result": {"result": {"ok": True}, "state": "ready", "extra": 42},
+            "elapsed_s": 0.1,
+        }
+    )
+    assert extra["result"] == {"result": {"ok": True}, "state": "ready", "extra": 42}
+
+    # End-to-end HistoryFirstStrategy prompt preserves the "state" summary field.
+    store = HistoryStore()
+    store.append_cell(
+        CellRecord(
+            cell_id=1,
+            turn=1,
+            code="robo.check_gripper()",
+            calls=(
+                {
+                    "tool": "check_gripper",
+                    "arguments": {},
+                    "result": {"ok": True, "state": "holding_cube"},
+                    "elapsed_s": 0.1,
+                },
+            ),
+        )
+    )
+    req = HistoryFirstStrategy().build_request(
+        _make_ctx(history=store, observation=ObservationSnapshot(state={"step": 1}))
+    )
+    prompt_text = "\n".join(
+        part.text
+        for item in req.items
+        for part in item.parts
+        if isinstance(part, TextPart)
+    )
+    assert '"state": "holding_cube"' in prompt_text

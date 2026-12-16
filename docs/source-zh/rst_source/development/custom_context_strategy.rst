@@ -265,7 +265,8 @@ RPent 的无状态规划循环将每轮提示词构建与工具调用控制交�
 1. **条目与分片非空：**\ ``Request.items`` 及每个 ``Item.parts`` 均不能为空；``TextPart.text`` 不能为空字符串；``ImagePart.data`` 和 ``ImagePart.media_type`` 不能为空（且 ``ImagePart`` 仅允许出现在 ``"user"`` 或 ``"tool"`` 条目中）。
 2. **禁止 system 条目：**\ ``Request.items`` 中禁止出现 ``role="system"``\ ，系统提示词必须放在 ``Request.system`` 中。
 3. **严格的 call_id 与 name 配对：**\ ``ToolCallPart`` 仅允许出现在 ``"assistant"`` 条目中，``call_id`` 与 ``name`` 均不能为空且 ``call_id`` 须全局唯一。``ToolResultPart`` 仅允许出现在 ``"tool"`` 条目中，``call_id`` 与 ``name`` 不能为空且须与未闭合的 ``ToolCallPart`` 一一对应；每个 ``"tool"`` 条目至少包含一个 ``ToolResultPart``\ ，且所有未闭合的调用必须在紧随其后的 ``"tool"`` 条目中全部返回，不能跨越其他角色或悬空至列表末尾。
-4. **Token 预算检查：**\ ``estimate_request_tokens(request)`` 不能超过 ``max_input_tokens``\ ，否则抛出 ``InputTokenBudgetExceeded`` 并以 ``token_window_exceeded`` 终止运行。
+4. **末尾条目角色限制：**\ ``Request.items`` 的最后一条必须为 ``role="user"`` 或 ``role="tool"``\ 。
+5. **Token 预算检查：**\ ``estimate_request_tokens(request)`` 不能超过 ``max_input_tokens``\ ，否则抛出 ``InputTokenBudgetExceeded`` 并以 ``token_window_exceeded`` 终止运行。
 
 测试与验证
 ----------

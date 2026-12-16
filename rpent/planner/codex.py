@@ -70,6 +70,7 @@ from rpent.utils.config import get_repo_root
 
 __all__ = [
     "CodexPlanner",
+    "build_codex_config",
     "build_probe_config",
     "run_probe_turn",
 ]

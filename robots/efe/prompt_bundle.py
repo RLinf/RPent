@@ -143,7 +143,10 @@ def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptN
     end_episode = bool(values.get("end_episode", False))
     return {
         "ROLE": role(reset=bool(values.get("reset", False)), end_episode=end_episode),
-        "RULES": _episode_rules(end_episode=end_episode),
+        "RULES": _episode_rules(
+            end_episode=end_episode,
+            restricted_shell=bool(values.get("restricted_shell", False)),
+        ),
     }
 
 

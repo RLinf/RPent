@@ -25,16 +25,25 @@ from typing import Any
 
 import pytest
 
+from rpent.dashboard.events import NullDashboardEventSink
 from rpent.planner.context.strategy import Capability, Request
 from rpent.planner.context.types import ImagePart, Item, TextPart, ToolCallPart
 from rpent.planner.driver.backends._codex_runtime import (
     _BridgeToolkit,
     _codex_disabled_host_skills_override,
+    _CodexTurnState,
     _reject_host_mcp_servers,
+    build_exception_result,
     build_stateless_codex_config,
+    resolve_turn_result,
 )
 from rpent.planner.driver.backends.codex import CodexTextBackend
 from rpent.planner.driver.gate import _ToolGate
+from rpent.planner.driver.policy_tools import StatelessCodePolicyTools
+from rpent.session import EnvState
+from rpent.tools.base import ToolResult, tool
+from rpent.tools.toolkit import Toolkit
+from rpent.utils import logging as logging_module
 
 
 def _make_gate(*, turn: int = 1, next_cell_index: int = 1) -> _ToolGate:
@@ -1005,3 +1014,204 @@ def test_codex_attach_capture_resets_trace_stats_and_binds_mcp_bridge_state(
     assert backend.trace_stats is None
     assert backend._mcp._toolkit.optional_state is None
     assert server._toolkit.optional_state is None
+
+
+def test_codex_runtime_maps_context_window_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+
+    class _MinimalToolkit(Toolkit):
+        _capture_observations = False
+
+        def __init__(self, root: Path) -> None:
+            super().__init__(
+                dashboard_events=NullDashboardEventSink(),
+                state=EnvState(root),
+                memory=None,
+            )
+
+        def _register_common_tools(self) -> None:
+            self.add_tool(self.act)
+
+        @tool(readonly=False)
+        def act(self, value: int = 1) -> ToolResult:
+            return ToolResult(data={"value": value})
+
+    robot = _MinimalToolkit(tmp_path / "robot")
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        gate = _ToolGate(policy)
+        state = _CodexTurnState()
+        res_exc, _ = build_exception_result(
+            state,
+            RuntimeError("context_length_exceeded"),
+            elapsed_s=0.1,
+            timeout_s=10.0,
+        )
+        assert res_exc.status == "token_window_exceeded"
+
+        state2 = _CodexTurnState(
+            turn_finished=True,
+            terminal_status="failed",
+            turn_failed_msg="Prompt is too long for this model",
+        )
+        res_turn, _ = resolve_turn_result(
+            state2, gate, elapsed_s=0.1, timeout_s=10.0, cancelled=False
+        )
+        assert res_turn.status == "token_window_exceeded"
+    finally:
+        policy.close()
+
+
+def test_codex_teardown_gives_mcp_stop_bounded_floor(tmp_path: Path) -> None:
+    backend = CodexTextBackend(model="gpt-5.3-codex", cwd=tmp_path)
+    stop_waits: list[float] = []
+
+    class _SlowCodex:
+        async def close(self) -> None:
+            await asyncio.sleep(0.15)
+
+    class _FakeMcp:
+        is_running = True
+
+        def stop(self, *, wait_s: float) -> None:
+            stop_waits.append(wait_s)
+
+    backend._codex = _SlowCodex()
+    backend._mcp = _FakeMcp()  # type: ignore[assignment]
+    ok = asyncio.run(backend.teardown_runtime_async(timeout_s=0.1))
+    assert ok is False
+    assert len(stop_waits) == 1
+    assert stop_waits[0] >= 0.09
+
+
+def test_codex_run_turn_reraises_external_cancel_and_cleans_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+
+    class _MinimalToolkit(Toolkit):
+        _capture_observations = False
+
+        def __init__(self, root: Path) -> None:
+            super().__init__(
+                dashboard_events=NullDashboardEventSink(),
+                state=EnvState(root),
+                memory=None,
+            )
+
+        def _register_common_tools(self) -> None:
+            self.add_tool(self.act)
+
+        @tool(readonly=False)
+        def act(self, value: int = 1) -> ToolResult:
+            return ToolResult(data={"value": value})
+
+    robot = _MinimalToolkit(tmp_path / "robot")
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        gate = _ToolGate(policy)
+        finished_calls: list[str] = []
+
+        class _FakeCapture:
+            finished = False
+
+            def finish(self, status: str) -> None:
+                self.finished = True
+                finished_calls.append(status)
+
+        gate.accepted_tool_capture = _FakeCapture()
+        backend = CodexTextBackend(model="gpt-5.3-codex", cwd=tmp_path)
+
+        stream_started = asyncio.Event()
+
+        class _FakeTurn:
+            async def interrupt(self) -> None:
+                return None
+
+            async def stream(self) -> AsyncIterator[Any]:
+                stream_started.set()
+                await asyncio.sleep(5.0)
+                if False:
+                    yield None
+
+        class _FakeThread:
+            id = "t1"
+
+            async def turn(self, *_a: Any, **_kw: Any) -> _FakeTurn:
+                return _FakeTurn()
+
+        class _FakeCodex:
+            async def thread_start(self, **_kw: Any) -> _FakeThread:
+                return _FakeThread()
+
+        async def _fake_ensure(*_a: Any, **_kw: Any) -> Any:
+            return _FakeCodex()
+
+        monkeypatch.setattr(backend, "ensure_runtime_async", _fake_ensure)
+
+        async def _run() -> None:
+            task = asyncio.create_task(
+                backend.run_turn(
+                    base_instructions="SYS",
+                    turn_input=[{"type": "text", "text": "go"}],
+                    tools=gate,
+                )
+            )
+            await stream_started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(_run())
+        assert backend._needs_reset is True
+        assert finished_calls == ["cancelled"]
+        assert gate.accepted_tool_capture is None
+    finally:
+        policy.close()
+
+
+def test_build_context_planner_codex_forwards_base_url_and_disables_operator_tools(
+    tmp_path: Path,
+) -> None:
+    from rpent.planner.base import build_context_planner
+    from rpent.planner.context.strategy import (
+        BaseContextStrategy,
+        Capability,
+        Request,
+        TurnContext,
+    )
+    from rpent.planner.driver.backends.codex import CodexItemsBackend
+
+    class _FullStrategy(BaseContextStrategy):
+        name = "full_cap"
+        required_capability = Capability.FULL
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            return Request(
+                system=ctx.system_prompt,
+                items=(Item(role="user", parts=(TextPart(ctx.task_prompt),)),),
+            )
+
+    text_driver = build_context_planner(
+        "codex",
+        context_strategy="history_first",
+        base_url="http://127.0.0.1:8000/v1",
+        output_dir=tmp_path / "text",
+        dashboard_events=NullDashboardEventSink(),
+    )
+    assert isinstance(text_driver.backend, CodexTextBackend)
+    assert text_driver.backend.base_url == "http://127.0.0.1:8000/v1"
+    assert text_driver.backend.supports_operator_tools is False
+
+    items_driver = build_context_planner(
+        "codex",
+        strategy=_FullStrategy(),
+        base_url="http://127.0.0.1:9000/v1",
+        output_dir=tmp_path / "items",
+        dashboard_events=NullDashboardEventSink(),
+    )
+    assert isinstance(items_driver.backend, CodexItemsBackend)
+    assert items_driver.backend.base_url == "http://127.0.0.1:9000/v1"
+    assert items_driver.backend.supports_operator_tools is False

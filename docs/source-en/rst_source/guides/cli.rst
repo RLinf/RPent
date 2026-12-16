@@ -71,7 +71,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``—``
      - Wall-clock timeout in seconds for online planner runs (stateful terminal interactive API/Claude sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex``), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200`` (preserved for non-native ``--context-strategy`` runs as well).
    * - ``--codex-sandbox``
-     - ``full-access`` (``read-only`` with ``--context-strategy history_first``)
+     - ``full-access`` (``read-only`` with any non-``native`` ``--context-strategy``, unless overridden by the strategy)
      - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access``. Other planners ignore this flag.
    * - ``--base-url``
      - ``—``

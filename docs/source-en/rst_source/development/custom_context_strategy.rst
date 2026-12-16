@@ -343,7 +343,9 @@ enforce structural and budget invariants before any backend call:
    must contain at least one ``ToolResultPart``, and every pending call must be
    resolved by immediately following ``"tool"`` item(s) before another role or
    the end of ``Request.items``.
-4. **Token budget** — ``estimate_request_tokens(request)`` must not exceed
+4. **Trailing user or tool item** — the final item in ``Request.items`` must
+   have ``role="user"`` or ``role="tool"``.
+5. **Token budget** — ``estimate_request_tokens(request)`` must not exceed
    ``max_input_tokens``; otherwise ``InputTokenBudgetExceeded`` is raised and
    the run halts with ``token_window_exceeded``.
 
