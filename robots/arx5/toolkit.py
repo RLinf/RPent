@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from threading import Lock
+from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -30,6 +31,14 @@ from robots.arx5.observation import (
     PoseError,
     ground_surface,
     pose_matrix,
+)
+from robots.arx5.thresholds import (
+    BASELINE,
+    CARTESIAN_FINAL,
+    GRIPPER_STABLE_RAD,
+    REPLAN_PATH_M,
+    REPLAN_ROTATION_RAD,
+    from_observation,
 )
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
@@ -54,6 +63,7 @@ class Arx5Toolkit(Toolkit):
         molmo: MolmoClient,
         config: ArxConfig,
         task_language: str = "",
+        only_arm: Arm | None = None,
         output_dir: Path,
         dashboard_events: DashboardEventSink,
     ) -> None:
@@ -64,6 +74,9 @@ class Arx5Toolkit(Toolkit):
             action_model_available=False,
         )
         self._task_language = task_language
+        self._only_arm = only_arm
+        self._contacts: dict[Arm, tuple[str, float]] = {}
+        self._stopped_direction: dict[Arm, np.ndarray] = {}
         self._clients = clients
         self._snapshots = snapshots
         self._molmo = molmo
@@ -114,11 +127,21 @@ class Arx5Toolkit(Toolkit):
             "arms": arms,
         }
 
+    def _ordered_views(self, views):
+        """Keep the same primary and wrist views for reference and live images."""
+        if self._only_arm != "right":
+            return views
+        metadata, images = views
+        order = sorted(
+            range(len(metadata)), key=lambda i: metadata[i]["camera"] == "left_wrist"
+        )
+        return [metadata[i] for i in order], [images[i] for i in order]
+
     @tool(readonly=True)
     def observe(self) -> ToolResult:
         """Read the three camera views and table-frame TCP positions."""
         snapshot = self._boundary()
-        metadata, images = snapshot.images()
+        metadata, images = self._ordered_views(snapshot.images())
         return ToolResult(
             data={"state": self._snapshot_state(snapshot), "images": metadata},
             images=images,
@@ -137,11 +160,21 @@ class Arx5Toolkit(Toolkit):
         )
 
     def _before(self, arm: Arm) -> dict | ToolResult:
+        if self._only_arm and arm != self._only_arm:
+            return ToolResult(
+                data={
+                    "status": "arm_disabled",
+                    "ok": False,
+                    "error": "arm_disabled",
+                    "command_sent": False,
+                }
+            )
         snapshot = self._boundary()
         readings = {side: self._clients[side].observe() for side in ARMS}
         for side, reading in readings.items():
             actual = reading["state"]
             expected = snapshot.j6[side]
+            thresholds = from_observation(reading)
             displacement = np.linalg.norm(
                 np.subtract(actual["tcp_xyz_m"], expected["tcp_xyz_m"])
             )
@@ -151,8 +184,8 @@ class Arx5Toolkit(Toolkit):
             ).magnitude()
             if (
                 not 0 <= actual["observed_at_s"] - expected["observed_at_s"] <= 45
-                or displacement > 0.004
-                or turn > 0.035
+                or displacement > thresholds.observation_m
+                or turn > thresholds.observation_rad
                 or np.max(np.abs(actual["joint_velocities_rad_s"])) > 0.08
             ):
                 return ToolResult(
@@ -165,18 +198,116 @@ class Arx5Toolkit(Toolkit):
                 )
         return readings[arm]
 
+    def _partial_check(self, arm, before, travel, orientation):
+        """Check progress against the same straight J6 path and wrist arc as the server."""
+        start = before["state"]
+        length = np.linalg.norm(travel)
+        if length <= CARTESIAN_FINAL.final_j6_m:
+            return None
+        opening = start["gripper_position_rad"]
+        opened, closed = before["gripper_open_rad"], before["gripper_closed_rad"]
+        endpoint = min((opened, closed), key=lambda end: abs(end - opening))
+        contact = self._contacts.get(arm)
+        if abs(endpoint - opening) > BASELINE.gripper_endpoint_rad and (
+            not contact
+            or contact[0] != before["control"]["token"]
+            or abs(opening - contact[1]) > 0.15
+        ):
+            return None
+        origin = np.asarray(start["tcp_xyz_m"])
+        initial = Rotation.from_quat(start["tcp_quaternion_xyzw"])
+        turn = (orientation * initial.inv()).as_rotvec()
+
+        anchor = None
+
+        def on_path(state):
+            nonlocal anchor
+            actual = np.asarray(state["tcp_xyz_m"])
+            fraction = np.dot(actual - origin, travel) / length**2
+            grip = state["gripper_position_rad"]
+            if not (
+                BASELINE.min_step_m <= fraction * length < length
+                and np.max(np.abs(state["joint_velocities_rad_s"]))
+                <= BASELINE.stationary_rad_s
+                and abs(grip - opening) <= GRIPPER_STABLE_RAD
+            ):
+                return False
+            if abs(endpoint - opening) <= BASELINE.gripper_endpoint_rad:
+                if abs(grip - endpoint) > BASELINE.gripper_endpoint_rad:
+                    return False
+            elif (
+                not closed + BASELINE.gripper_endpoint_rad
+                < grip
+                < opened - BASELINE.gripper_endpoint_rad
+            ):
+                return False
+            measured = Rotation.from_quat(state["tcp_quaternion_xyzw"])
+            if anchor is None:
+                anchor = actual, measured, grip
+            elif (
+                np.linalg.norm(actual - anchor[0]) > BASELINE.model_feedback_m
+                or (measured * anchor[1].inv()).magnitude() > BASELINE.rotation_rad
+                or abs(grip - anchor[2]) > GRIPPER_STABLE_RAD
+            ):
+                return False
+            rotation = Rotation.from_rotvec(turn * fraction) * initial
+            waypoint = origin + fraction * travel + rotation.apply(self._offset)
+            error = PoseError.measure(state, waypoint, rotation, self._offset)
+            return (
+                max(error.tcp_m, error.j6_m) <= REPLAN_PATH_M
+                and np.deg2rad(error.angle_deg) <= REPLAN_ROTATION_RAD
+            )
+
+        return on_path
+
     def _command(self, arm, action, before, *, target=None, orientation=None, **params):
         self.raise_if_cancelled()
         client = self._clients[arm]
+        thresholds = from_observation(before, cartesian=target is not None)
 
         def pose_error(state: dict) -> PoseError:
             return PoseError.measure(state, target, orientation, self._offset)
 
+        stopped = self._stopped_direction.get(arm)
+        origin = np.asarray(before["state"]["tcp_xyz_m"])
+        travel = None
+        if target is not None:
+            travel = target - orientation.apply(self._offset) - origin
+        if stopped is not None:
+            # A fresh plan may retreat. A new cell alone cannot authorize
+            # continuing into a possible obstruction or closing on it.
+            blocked = params.get("mode") == "close"
+            if travel is not None:
+                offsets = (
+                    np.asarray(params["waypoints"]) - origin
+                    if action == "move_path"
+                    else travel
+                )
+                blocked = np.any(offsets @ stopped > 1e-9)
+            if blocked:
+                return ToolResult(
+                    data={
+                        "status": "blocked_path",
+                        "ok": False,
+                        "command_sent": False,
+                        "error": "Stopped short. Replan a retreat before closing or moving farther.",
+                    }
+                )
+        partial = None
+        if action in {"move_delta", "move_interpolated_pose"} and before.get(
+            "motion_limits", {}
+        ).get("partial_recheck"):
+            partial = self._partial_check(arm, before, travel, orientation)
+            if partial is not None:
+                params["partial_recheck"] = True
         result = client.command(action, before, **params)
         if result["status"] == "not_reached":
+            start = monotonic()
+            self.raise_if_cancelled()
             result = client.recheck(
                 result,
-                pose_reached=(lambda state: pose_error(state).within_tolerance)
+                stationary_partial=partial,
+                pose_reached=(lambda state: pose_error(state).within(thresholds))
                 if target is not None
                 else None,
                 gripper_mode=params.get("mode"),
@@ -186,7 +317,28 @@ class Arx5Toolkit(Toolkit):
                     before["gripper_closed_rad"],
                 ),
             )
+            result.setdefault("timing_ms", {})["recheck"] = (monotonic() - start) * 1000
         feedback = result.get("feedback")
+        if result.get("command_sent") is True:
+            contact = self._contacts.pop(arm, None)
+            if feedback and (result["ok"] or result["status"] == "stationary_partial"):
+                token = result["control"]["token"]
+                grip = feedback["gripper_position_rad"]
+                if result["status"] == "stationary_contact":
+                    self._contacts[arm] = (token, grip)
+                elif (
+                    target is not None
+                    and contact
+                    and contact[0] == before["control"]["token"]
+                    and abs(grip - contact[1]) <= 0.15
+                ):
+                    self._contacts[arm] = (token, contact[1])
+                if result["status"] == "stationary_partial":
+                    self._stopped_direction[arm] = travel / np.linalg.norm(travel)
+                elif stopped is not None and target is not None:
+                    actual = np.asarray(feedback["tcp_xyz_m"]) - origin
+                    if actual @ stopped <= -BASELINE.min_step_m:
+                        del self._stopped_direction[arm]
         receipt = {**result, "arm": arm}
         receipt.pop("control", None)
         if feedback and target is not None:
@@ -197,17 +349,19 @@ class Arx5Toolkit(Toolkit):
             receipt["goal_reached"] = (
                 result["ok"]
                 and result.get("goal_reached", True)
-                and error.within_tolerance
+                and error.within(thresholds)
             )
             if (
                 result["ok"]
                 and not receipt["goal_reached"]
-                and result.get("goal_reached") is not False
+                and result["status"] == "completed"
             ):
                 receipt["status"] = "completed_with_pose_error"
         if result["status"] in {"operator_cancelled", "operator_stopped"}:
             receipt["interrupted"] = True
-        if not result["ok"]:
+        if result["status"] in {"stationary_partial", "completed_ik_half_step"}:
+            receipt["replan_required"] = True
+        elif not result["ok"]:
             receipt["error"] = result.get("error") or result["status"]
         return ToolResult(
             data=receipt,
@@ -285,7 +439,11 @@ class Arx5Toolkit(Toolkit):
         if rotation_vector_world is not None and np.any(rotation_vector_world):
             distance = float(np.linalg.norm(delta))
             limits = before.get("motion_limits", {})
-            if 1e-9 < distance < limits.get("min_step_m", 0.002) - 1e-9:
+            if (
+                1e-9
+                < distance
+                < limits.get("min_step_m", from_observation(before).min_step_m) - 1e-9
+            ):
                 return ToolResult(
                     data={
                         "error": "Translation is outside the controller limits",
@@ -364,16 +522,18 @@ class Arx5Toolkit(Toolkit):
         stamp = feedback["observed_at_s"] if feedback is not None else None
         snapshot = self._boundary(refresh=True, after_s=stamp)
         state = self._snapshot_state(snapshot)
-        meta, images = snapshot.images()
+        meta, images = self._ordered_views(snapshot.images())
         with self.state.record_step(
             state=state, command=command, result=result, elapsed_s=elapsed_s
         ) as step:
-            for camera, frame in snapshot.frames.items():
-                self.state.save(f"{camera}.png", frame.rgb)
+            for view, png in zip(meta, images, strict=True):
+                self.state.save(f"{view['camera']}.png", png)
         observed = ToolResult(
             data={"state": state, "images": meta, "step": step, "tool_result": result},
             images=images,
         )
+        if result.get("replan_required"):
+            observed.data.update(status="partial", replan_required=True)
         # Suppress redundant observer replans only for confirmed pre-dispatch failures.
         if result.get("ok") is False and result.get("command_sent") is False:
             observed.data["execution"] = {"ok": False}
@@ -381,11 +541,11 @@ class Arx5Toolkit(Toolkit):
 
     def snapshot_observation_images(self) -> tuple[list[dict], list[bytes]]:
         """Return the images for the current Lento boundary."""
-        return self._boundary().images()
+        return self._ordered_views(self._boundary().images())
 
     def capture_live_observation_images(self) -> tuple[list[dict], list[bytes]]:
         """Sample fresh views without replacing the current action-boundary observation."""
-        return self._snapshots.capture().images()
+        return self._ordered_views(self._snapshots.live_images())
 
     def refresh_observation_for_replan(self) -> bool:
         """Refresh the boundary through RPent's standard replan hook."""
@@ -401,6 +561,7 @@ class Arx5Toolkit(Toolkit):
         try:
             super().close()
         finally:
+            self._snapshots.close()
             for client in self._clients.values():
                 client.close()
             self._molmo.close()

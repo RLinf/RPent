@@ -17,10 +17,12 @@
 from __future__ import annotations
 
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import cached_property
 from io import BytesIO
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -28,6 +30,10 @@ import yaml
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from scipy.spatial.transform import Rotation
+
+from robots.arx5.thresholds import BASELINE, MotionThresholds
+from rpent.utils.logging import get_logger
+from rpent.utils.rpc import make_rpc_client
 
 if TYPE_CHECKING:
     from components.models.molmo.client import MolmoClient
@@ -73,12 +79,29 @@ class CameraConfig(BaseModel):
         return value
 
 
+class LiveObservationConfig(BaseModel):
+    """Observer transport settings shared by the station and planner."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    max_width: int = Field(default=640, ge=64, le=4096)
+    jpeg_quality: int = Field(default=80, ge=1, le=100)
+    max_age_s: float = Field(default=0.25, gt=0, le=1)
+    history_size: int = Field(default=4, ge=1, le=16)
+
+
 class ArxConfig(BaseModel):
     """Endpoints and calibration for one dual-arm station."""
 
     model_config = ConfigDict(extra="forbid")
     arms: dict[Arm, ArmConfig]
+    camera_endpoint: str | None = Field(
+        default=None, pattern=r"^http://127\.0\.0\.1:[1-9][0-9]{0,4}$"
+    )
     cameras: dict[Camera, CameraConfig]
+    live_observation: LiveObservationConfig = Field(
+        default_factory=LiveObservationConfig
+    )
     molmo_endpoint: str
     j6_to_tcp_m: tuple[float, float, float] = (0.12, 0.0, 0.0)
 
@@ -89,6 +112,11 @@ class ArxConfig(BaseModel):
             raise ValueError("Configure both arms and all three cameras")
         if len({arm.endpoint for arm in self.arms.values()}) != len(ARMS):
             raise ValueError("Each ARX arm needs a separate endpoint")
+        if self.camera_endpoint and (
+            self.camera_endpoint in {arm.endpoint for arm in self.arms.values()}
+            or int(self.camera_endpoint.rsplit(":", 1)[1]) > 65535
+        ):
+            raise ValueError("Expected a separate camera port in range 1..65535")
         if len({camera.serial for camera in self.cameras.values()}) != len(CAMERAS):
             raise ValueError("Each ARX camera needs a unique serial")
         if not np.isfinite(self.j6_to_tcp_m).all():
@@ -139,9 +167,15 @@ class PoseError:
 
     @property
     def within_tolerance(self) -> bool:
+        return self.within(BASELINE)
+
+    def within(self, limits: MotionThresholds) -> bool:
+        """Evaluate both points and the angle with the serving arm's profile."""
         # Allow roundoff at inclusive limits after frame/quaternion conversion.
         return (
-            max(self.tcp_m, self.j6_m) <= 0.005 + 1e-12 and self.angle_deg <= 3 + 1e-12
+            self.tcp_m <= limits.final_tcp_m + 1e-12
+            and self.j6_m <= limits.final_j6_m + 1e-12
+            and self.angle_deg <= limits.final_angle_deg + 1e-12
         )
 
     @classmethod
@@ -237,7 +271,8 @@ class Observation:
 
     @cached_property
     def _png_frames(self) -> tuple[bytes, ...]:
-        return tuple(frame.png() for frame in self.frames.values())
+        with ThreadPoolExecutor(max_workers=len(CAMERAS)) as pool:
+            return tuple(pool.map(CameraFrame.png, self.frames.values()))
 
     def images(self) -> tuple[list[dict], list[bytes]]:
         """Return RPent image metadata and full-resolution PNGs in camera order."""
@@ -261,17 +296,90 @@ class SnapshotClient:
     def __init__(self, config: ArxConfig, right: Arx5EnvClient):
         self._right = right
         self._config = config
+        self._camera = (
+            make_rpc_client(config.camera_endpoint) if config.camera_endpoint else None
+        )
+
+    def _call(self, name, *, timeout_s=8, **params):
+        if self._camera is None:
+            return self._right.call(name, timeout_s=timeout_s, **params)
+        return self._camera.call(f"env.{name}", kwargs=params, timeout_s=timeout_s)
+
+    def close(self):
+        """Close only the dedicated camera transport."""
+        if self._camera is not None:
+            self._camera.close()
+
+    def live_images(self) -> tuple[list[dict], list[bytes]]:
+        """Fetch observer PNGs without touching the calibrated action boundary."""
+        if not self._config.live_observation.enabled:
+            return self.capture().images()
+        start = monotonic()
+        sample = self._call("get_live_frames", timeout_s=2)
+        received = monotonic()
+        metas, images = [], []
+        for name in CAMERAS:
+            view = sample["views"][name]
+            profile = self._config.cameras[name]
+            with Image.open(BytesIO(view["jpeg"].tobytes())) as image:
+                if (
+                    view["serial"] != profile.serial
+                    or image.format != "JPEG"
+                    or image.size != (view["width"], view["height"])
+                    or image.width > profile.size[0]
+                    or image.height > profile.size[1]
+                ):
+                    raise ValueError(f"{name}: invalid live frame")
+                output = BytesIO()
+                image.save(output, "PNG", compress_level=1)
+                images.append(output.getvalue())
+            metas.append(
+                {
+                    "camera": name,
+                    "observation_id": sample["observation_id"],
+                    "captured_at_s": view["captured_at_s"],
+                    "width": view["width"],
+                    "height": view["height"],
+                    "source_size": profile.size,
+                }
+            )
+        get_logger("arx5").debug(
+            "live id=%s encode_ms=%.1f rpc_ms=%.1f decode_png_ms=%.1f",
+            sample["observation_id"],
+            sample["encode_ms"],
+            (received - start) * 1000,
+            (monotonic() - received) * 1000,
+        )
+        return metas, images
+
+    def live_depth(self, frame_id: str, camera: Camera) -> np.ndarray:
+        """Read aligned metric depth at the original resolution for a live frame."""
+        view = self._call("get_depth_by_frame_id", frame_id=frame_id, camera=camera)
+        if view["observation_id"] != frame_id or view["camera"] != camera:
+            raise ValueError("Mismatched live depth response")
+        w, h = self._config.cameras[camera].size
+        return _unpack_pixels(view["depth_m_zlib"], "<f4", (h, w))
 
     def capture(self, after_s: float | None = None) -> Observation:
         """Fetch RGB-D and J6 state, with fresh frames after a completed action."""
-        sample = self._right.call("get_observation", after_s=after_s)
+        start = monotonic()
+        sample = self._call("get_observation", after_s=after_s)
+        received = monotonic()
         for name, view in sample["views"].items():
             width, height = self._config.cameras[name].size
             view["rgb"] = _unpack_pixels(view.pop("rgb_zlib"), "u1", (height, width, 3))
             view["depth_m"] = _unpack_pixels(
                 view.pop("depth_m_zlib"), "<f4", (height, width)
             )
-        return _calibrated_observation(sample, self._config)
+        snapshot = _calibrated_observation(sample, self._config)
+        get_logger("arx5").debug(
+            "boundary id=%s capture_encode_ms=%s rpc_ms=%.1f decode_ms=%.1f",
+            snapshot.observation_id,
+            sample.get("capture_encode_ms"),
+            (received - start) * 1000,
+            (monotonic() - received) * 1000,
+        )
+        return snapshot
 
 
 def compress_pixels(array: np.ndarray) -> np.ndarray:

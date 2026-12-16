@@ -17,12 +17,16 @@
 from __future__ import annotations
 
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from io import BytesIO
+from threading import Lock
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import numpy as np
+from PIL import Image
 
 from robots.arx5.observation import CAMERAS, compress_pixels
 
@@ -75,6 +79,7 @@ def capture_observation(
         if elapsed < period:
             time.sleep(period - elapsed)
     poses = read_poses()
+    started = time.monotonic()
     views = {}
     for name, camera in cameras.items():
         # RLinf measures cache age from host capture, including for queued frames.
@@ -98,4 +103,91 @@ def capture_observation(
             ),
             "depth_m_zlib": compress_pixels(reading["depth"].astype("<f4", copy=False)),
         }
-    return {"observation_id": uuid4().hex, "views": views, "poses": poses}
+    return {
+        "observation_id": uuid4().hex,
+        "views": views,
+        "poses": poses,
+        "capture_encode_ms": (time.monotonic() - started) * 1000,
+    }
+
+
+class CameraFrameHub:
+    """Sample RLinf's continuously published RGB-D pairs without consuming its queue."""
+
+    def __init__(self, cameras: dict[str, RealSenseCamera], config: ArxConfig):
+        self._cameras = cameras
+        self._config = config
+        self._history = deque(maxlen=config.live_observation.history_size)
+        self._lock = Lock()
+        self._encoding = Lock()
+
+    def _sample(self, name: str) -> tuple[float, np.ndarray, float]:
+        camera = self._cameras[name]
+        # RLinf publishes a new (monotonic timestamp, BGR-Z16 copy) tuple
+        # atomically. Its public get_frame discards the timestamp and may reopen
+        # a stalled device. Only the formal observation path owns recovery.
+        latest = getattr(camera, "_latest_frame", None)
+        scale = getattr(camera, "depth_scale", None)
+        if latest is None or scale is None or not np.isfinite(scale) or scale <= 0:
+            raise RuntimeError(f"{name}: timestamped RGB-D cache unavailable")
+        stamp, frame = latest
+        profile = self._config.cameras[name]
+        w, h = profile.size
+        age = time.monotonic() - stamp
+        if (
+            frame.shape != (h, w, 4)
+            or camera.camera_info.serial_number != profile.serial
+            or not 0 <= age <= self._config.live_observation.max_age_s
+        ):
+            raise ValueError(f"{name}: stale frame or incorrect RGB-D profile")
+        return stamp, frame, scale
+
+    def live(self) -> dict:
+        """Encode only colour for the observer and retain its exact aligned depth."""
+        if not self._encoding.acquire(blocking=False):
+            raise RuntimeError("Live camera encoder busy")
+        try:
+            start = time.monotonic()
+            config = self._config.live_observation
+            samples = {name: self._sample(name) for name in CAMERAS}
+            views = {}
+            for name, (stamp, frame, _) in samples.items():
+                image = Image.fromarray(frame[..., 2::-1].astype(np.uint8))
+                image.thumbnail(
+                    (config.max_width, image.height), Image.Resampling.BILINEAR
+                )
+                output = BytesIO()
+                image.save(output, "JPEG", quality=config.jpeg_quality)
+                views[name] = {
+                    "serial": self._config.cameras[name].serial,
+                    "captured_at_s": stamp,
+                    "width": image.width,
+                    "height": image.height,
+                    "jpeg": np.frombuffer(output.getvalue(), dtype=np.uint8),
+                }
+            frame_id = uuid4().hex
+            with self._lock:
+                self._history.append((frame_id, samples))
+            return {
+                "observation_id": frame_id,
+                "views": views,
+                "encode_ms": (time.monotonic() - start) * 1000,
+            }
+        finally:
+            self._encoding.release()
+
+    def depth(self, *, frame_id: str, camera: str) -> dict:
+        """Return original-resolution depth for one live view, never a newer frame."""
+        with self._lock:
+            samples = next(
+                (pair for key, pair in self._history if key == frame_id), None
+            )
+        if samples is None or camera not in samples:
+            raise ValueError("Expired frame ID or unknown camera")
+        stamp, frame, scale = samples[camera]
+        return {
+            "observation_id": frame_id,
+            "camera": camera,
+            "captured_at_s": stamp,
+            "depth_m_zlib": compress_pixels(frame[..., 3].astype("<f4") * scale),
+        }

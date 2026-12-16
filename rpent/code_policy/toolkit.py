@@ -400,6 +400,11 @@ class CodePolicyTools(Toolkit):
         with self._scheduler.condition:
             if self._scheduler.paused or self._scheduler.closed:
                 raise RuntimeError("Code-policy execution was cancelled")
+        # Preserve the last observation and receipt until a new cell is planned.
+        if self._last_result and self._last_result.get("replan_required") is True:
+            raise RuntimeError(
+                "Replan from the last observation before calling another tool"
+            )
         if name in self._data_declarations:
             return self._dispatch_data(name, arguments)
         if not self._declarations[name].readonly:

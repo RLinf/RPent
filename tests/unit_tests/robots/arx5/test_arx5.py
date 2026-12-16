@@ -20,13 +20,14 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from robots.arx5 import cameras, motion, reset
+from robots.arx5 import cameras, env_server, motion, reset
 from robots.arx5.env_client import Arx5EnvClient
 from robots.arx5.env_server import Arx5StatusFacade
 from robots.arx5.observation import (
@@ -40,6 +41,7 @@ from robots.arx5.toolkit import Arx5Toolkit
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.inference.contracts import GroundResult
+from rpent.stateless.history import project_call_result
 from rpent.utils import logging as logging_module
 from rpent.utils.daemon import pick_free_port
 from rpent.utils.rpc import wait_for_ready
@@ -180,6 +182,7 @@ def station(monkeypatch):
         },
     )
     devices = {name: StubCamera(name) for name in CAMERAS}
+    hub = cameras.CameraFrameHub(devices, config)
     clients, threads = {}, []
 
     def acquire(**kwargs):
@@ -197,6 +200,7 @@ def station(monkeypatch):
                 motion=_motion(arm, Model()),
                 allow_joint_home=True,
                 get_observation=acquire if side == "right" else None,
+                frame_hub=hub if side == "right" else None,
             )
             thread = threading.Thread(
                 target=facade.serve,
@@ -221,9 +225,16 @@ class StubCamera:
     def __init__(self, name):
         self.camera_info = SimpleNamespace(serial_number=name, fps=15)
 
+    depth_scale = 0.001
+
+    @property
+    def _latest_frame(self):
+        return time.monotonic(), np.full((9, 9, 4), [3, 2, 1, 100], dtype=np.uint16)
+
     def get_observation(self, **_kwargs):
+        color = [3, 2, 1 + CAMERAS.index(self.camera_info.serial_number)]
         return {
-            "frame": np.full((9, 9, 3), [3, 2, 1], dtype=np.uint8),
+            "frame": np.full((9, 9, 3), color, dtype=np.uint8),
             "depth": np.full((9, 9), 0.1, dtype=np.float32),
         }
 
@@ -380,6 +391,17 @@ def test_native_code_policy_dispatches_and_refreshes_observation(
             != initial.data["state"]["observation_id"]
         )
         assert receipt["tool_result"]["status"] == "completed"
+        for camera, frame in toolkit._snapshot.frames.items():
+            np.testing.assert_array_equal(
+                toolkit.state.load(f"{camera}.png"), frame.rgb
+            )
+        assert receipt["tool_result"]["timing_ms"]["settle"] >= 0
+        boundary = toolkit.snapshot_observation_images()
+        assert (
+            toolkit.capture_live_observation_images()[0][0]["observation_id"]
+            != boundary[0][0]["observation_id"]
+        )
+        assert toolkit.snapshot_observation_images() == boundary
         assert receipt["tool_result"]["goal_reached"] is True
         assert arms["left"].xyz[0] == pytest.approx(0.03)
         assert not arms["right"].commands
@@ -528,9 +550,15 @@ def test_cancel_holds_active_arm_and_home_preview_sends_nothing(station):
         (0.004, 0.0, 0.0, True),
         (0.005, 0.0, 0.0, True),
         (0.0, 3.0, 0.0, True),
-        (0.006, 0.0, 0.0, False),
+        (0.006, 0.0, 0.0, True),
+        (0.015, 0.0, 0.0, True),
+        (0.0151, 0.0, 0.0, False),
         (0.10, 0.0, 0.0, False),
-        (0.0, 3.1, 0.0, False),
+        (0.0, 6.0, 0.0, True),
+        (0.0, 6.1, 0.0, True),
+        (0.0, 18.0, 0.0, True),
+        (0.0, 18.1, 0.0, False),
+        (0.005758, 1.668, 0.0, True),
         (0.0, 0.0, 0.2, False),
     ],
 )
@@ -705,5 +733,727 @@ def test_toolkit_pre_dispatch_rejections_include_structured_status(
         assert small_delta.data["command_sent"] is False
         assert small_delta.data["execution"]["ok"] is False
         assert not arms["left"].commands
+    finally:
+        toolkit.close()
+
+
+@pytest.mark.parametrize("side", ARMS)
+def test_live_rgb_depth_progress_during_motion(station, side):
+    config, arms, clients = station
+    client = clients[side]
+    before = client.observe()
+    snapshots = SnapshotClient(config, clients["right"])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        moving = pool.submit(client.command, "move_delta", before, dxyz=[0.1, 0.0, 0.0])
+        assert arms[side].dispatched.wait(2)
+        try:
+            metas, images = snapshots.live_images()
+            assert all(im.startswith(b"\x89PNG") for im in images)
+            assert [m["camera"] for m in metas] == list(CAMERAS)
+            depth = snapshots.live_depth(metas[0]["observation_id"], "head")
+            assert np.allclose(depth, 0.1)
+            progress = client.call("get_motion_progress")
+            assert progress["phase"] == "streaming"
+            assert client.call("get_cached_state")["motion_id"] == progress["motion_id"]
+            assert not moving.done()
+        finally:
+            assert client.call("cancel", token=before["control"]["token"])
+        result = moving.result(timeout=5)
+    assert result["status"] == "operator_stopped"
+    assert result["motion_id"] == progress["motion_id"]
+    assert client.call("get_motion_progress")["phase"] == "operator_stopped"
+
+
+def test_live_depth_is_frame_bound_and_expires(station):
+    config, _, _ = station
+    config.live_observation.history_size = 1
+    devices = {name: StubCamera(name) for name in CAMERAS}
+    hub = cameras.CameraFrameHub(devices, config)
+    old = hub.live()["observation_id"]
+    hub.live()
+    with pytest.raises(ValueError, match="Expired"):
+        hub.depth(frame_id=old, camera="head")
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("knob", "stationary_contact"),
+        ("empty", "completed"),
+        ("drifting", "not_reached"),
+        ("no_travel", "not_reached"),
+        ("arm_shift", "not_reached"),
+        ("partial_open", "not_reached"),
+    ],
+)
+def test_gripper_waits_for_stable_contact(monkeypatch, case, expected):
+    from robots.arx5 import hardware
+
+    clock = [0.0]
+    arm = Arm("right")
+    if case == "partial_open":
+        arm.opening = 0.0
+
+    def advance(dt):
+        clock[0] += dt
+        if case == "drifting":
+            arm.opening -= 0.10 * dt
+        elif case == "knob" and clock[0] >= 0.4:
+            arm.opening = 1.21
+
+    def command(values):
+        arm.opening = {"no_travel": 5.0, "empty": values[0]}.get(case, 1.5)
+        if case == "arm_shift":
+            arm.xyz[0] += 0.01
+
+    monkeypatch.setattr(motion, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(hardware, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(motion, "sleep", advance)
+    monkeypatch.setattr(arm, "command_gripper", command)
+    controller = motion.Arx5Motion(arm, Model())
+    result = controller.set_gripper(
+        token=controller.control_state()["token"],
+        mode="open" if case == "partial_open" else "close",
+    )
+    assert result["status"] == expected
+    assert result["ok"] == result["control"]["ready"] == (expected != "not_reached")
+    if case == "knob":
+        assert 1.0 <= clock[0] < 1.3
+        assert result["feedback"]["gripper_position_rad"] == 1.21
+    elif expected == "not_reached":
+        assert clock[0] >= motion._SETTLE_TIMEOUT_S
+
+
+@pytest.mark.parametrize(
+    "flags,enabled",
+    [([], True), (["--early-recheck"], True), (["--no-early-recheck"], False)],
+)
+def test_motion_service_recheck_defaults(monkeypatch, tmp_path, flags, enabled):
+    arm = Arm("right")
+    monkeypatch.setattr(env_server, "open_arm", lambda **_: nullcontext(arm))
+    monkeypatch.setattr(motion, "make_kinematics", lambda _: Model())
+    limits = {}
+
+    def serve(facade, **kwargs):
+        limits.update(facade.observe()["motion_limits"])
+
+    monkeypatch.setattr(Arx5StatusFacade, "serve", serve)
+    env_server.main(
+        [
+            "--arm",
+            "right",
+            "--can-port",
+            arm.can_port,
+            "--port",
+            "0",
+            "--lock-dir",
+            str(tmp_path),
+            "--enable-motion",
+            *flags,
+        ]
+    )
+    assert limits["early_recheck"] is enabled
+    assert limits["final_tcp_m"] == limits["final_j6_m"] == 0.015
+    assert limits["final_angle_deg"] == 18.0
+    assert limits["partial_recheck"] is enabled
+
+
+@pytest.mark.parametrize("enabled,expected_time", [(True, 0.7), (False, 4.1)])
+def test_stationary_near_miss_stays_blocked(monkeypatch, enabled, expected_time):
+    clock = [10.0]
+    monkeypatch.setattr(motion, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(motion, "sleep", lambda dt: clock.__setitem__(0, clock[0] + dt))
+    arm = Arm("left")
+    controller = motion.Arx5Motion(arm, Model(), early_recheck=enabled)
+    from robots.arx5 import hardware
+
+    monkeypatch.setattr(hardware, "monotonic", lambda: clock[0])
+    result = controller._execute(
+        lambda: None,
+        lambda _: False,
+        goal=(arm.xyz + [0.004, 0, 0], Rotation.identity()),
+        settle_window_s=0.1,
+    )
+    assert result["status"] == "not_reached"
+    assert not result["control"]["ready"]
+    assert controller.progress()["plateau"]
+    assert clock[0] - 10 == pytest.approx(expected_time, abs=0.11)
+
+
+@pytest.mark.parametrize("age", [-1, 1])
+def test_live_camera_rejects_stale_or_future_cache(age):
+    camera = StubCamera("head")
+    stale = SimpleNamespace(
+        camera_info=camera.camera_info,
+        depth_scale=camera.depth_scale,
+        _latest_frame=(time.monotonic() - age, camera._latest_frame[1]),
+    )
+    config = SimpleNamespace(
+        live_observation=SimpleNamespace(history_size=1, max_age_s=0.25),
+        cameras={"head": SimpleNamespace(size=(9, 9), serial="head")},
+    )
+    with pytest.raises(ValueError, match="stale"):
+        cameras.CameraFrameHub({"head": stale}, config).live()
+
+
+@pytest.mark.parametrize("case", ["drift", "moving", "gap", "outside"])
+def test_early_recheck_rejects_unconfirmed_plateau(monkeypatch, case):
+    arm = Arm("right")
+    controller = motion.Arx5Motion(arm, Model())
+    clock = [0.0]
+
+    def feedback(_arm):
+        return {
+            "observed_at_s": clock[0],
+            "joint_velocities_rad_s": [0.1 if case == "moving" else 0.0] * 6,
+            "tcp_xyz_m": [
+                0.007
+                if case == "outside"
+                else (0.0048 - clock[0] * 0.0006 if case == "drift" else 0.004),
+                0,
+                0,
+            ],
+            "tcp_quaternion_xyzw": [0, 0, 0, 1],
+        }
+
+    monkeypatch.setattr(motion, "read_state", feedback)
+    monkeypatch.setattr(motion, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        motion,
+        "sleep",
+        lambda dt: clock.__setitem__(0, clock[0] + (0.3 if case == "gap" else dt)),
+    )
+    monkeypatch.setattr(motion, "_SETTLE_TIMEOUT_S", 1.5)
+    settled, _ = controller._wait_for_settle(
+        lambda _: False, 0, goal=(np.zeros(3), Rotation.identity())
+    )
+    assert not settled and clock[0] >= 1.5
+    assert not controller.progress()["plateau"]
+
+
+@pytest.mark.parametrize("side", ARMS)
+def test_observer_reads_live_frames_while_action_waits_for_receipt(
+    station, tmp_path, monkeypatch, side
+):
+    config, arms, clients = station
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    settle = motion.Arx5Motion._wait_for_settle
+
+    def pause(self, *args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return settle(self, *args, **kwargs)
+
+    monkeypatch.setattr(motion.Arx5Motion, "_wait_for_settle", pause)
+    toolkit = Arx5Toolkit(
+        clients=clients,
+        snapshots=SnapshotClient(config, clients["right"]),
+        molmo=Molmo(),
+        config=config,
+        only_arm=side,
+        output_dir=tmp_path,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    other = "right" if side == "left" else "left"
+    try:
+        blocked = toolkit.execute_tool("set_gripper", {"arm": other, "mode": "close"})
+        assert blocked.data["tool_result"]["status"] == "arm_disabled"
+        assert arms[other].opening == 5
+        reference = toolkit.snapshot_observation_images()
+        order = ["head", f"{side}_wrist", f"{other}_wrist"]
+        assert [v["camera"] for v in reference[0]] == order
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            action = pool.submit(
+                toolkit.execute_tool, "move_delta", {"arm": side, "dxyz": [0.01, 0, 0]}
+            )
+            try:
+                assert entered.wait(3)
+                live, images = toolkit.capture_live_observation_images()
+                assert [v["camera"] for v in live] == order
+                assert len(images) == 3
+                assert live[0]["observation_id"] != reference[0][0]["observation_id"]
+                assert toolkit.snapshot_observation_images() == reference
+                assert not action.done()
+            finally:
+                release.set()
+            result = action.result(timeout=5)
+        assert result.data["tool_result"]["status"] == "completed"
+        final, pngs = toolkit.snapshot_observation_images()
+        assert result.data["state"]["observation_id"] == final[0]["observation_id"]
+        assert final[0]["observation_id"] != reference[0][0]["observation_id"]
+        assert [v["camera"] for v in final] == order
+        assert len(set(pngs)) == len(order)
+        for camera, png in zip(order, pngs, strict=True):
+            assert toolkit.state.load_bytes(f"{camera}.png") == png
+    finally:
+        toolkit.close()
+
+
+def test_toolkit_cancellation_stops_active_rpc_without_replay(
+    station, tmp_path, monkeypatch
+):
+    config, arms, clients = station
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    toolkit = Arx5Toolkit(
+        clients=clients,
+        snapshots=SnapshotClient(config, clients["right"]),
+        molmo=Molmo(),
+        config=config,
+        output_dir=tmp_path,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    calls = []
+    send = clients["right"].command
+
+    def count(name, *args, **kwargs):
+        calls.append(name)
+        return send(name, *args, **kwargs)
+
+    monkeypatch.setattr(clients["right"], "command", count)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(
+                toolkit.execute_tool,
+                "move_delta",
+                {"arm": "right", "dxyz": [0.1, 0, 0]},
+            )
+            assert arms["right"].dispatched.wait(3)
+            toolkit.cancel_active_and_wait()
+            task.result(timeout=5)
+        assert (
+            clients["right"].call("get_motion_progress")["phase"] == "operator_stopped"
+        )
+        assert calls == ["move_delta"]
+        assert not arms["left"].commands
+    finally:
+        toolkit.close()
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("angle, expected", [(0.0499, True), (0.0501, False)])
+def test_cartesian_arrival_angle(side, angle, expected, monkeypatch):
+    arm = Arm(side)
+    controller = _motion(arm, Model())
+    original = arm.command_joint_position
+
+    def move_with_roll_error(target, duration):
+        original(target, duration)
+        arm.xyzrpy[0] += angle
+
+    monkeypatch.setattr(arm, "command_joint_position", move_with_roll_error)
+    monkeypatch.setattr(motion, "_SETTLE_TIMEOUT_S", 0.5)
+    result = controller.move_delta(
+        token=controller.control_state()["token"], dxyz=[0.01, 0, 0]
+    )
+    assert result["status"] == ("completed" if expected else "not_reached")
+    assert not motion._pose_matches(
+        motion.read_state(arm), arm.xyz, Rotation.identity()
+    )
+
+
+def test_final_recheck_and_legacy_station():
+    from robots.arx5.observation import PoseError
+    from robots.arx5.thresholds import BASELINE, from_observation
+
+    assert from_observation({}) is BASELINE
+    legacy = {"motion_limits": {"threshold_multiplier": 1}}
+    assert from_observation(legacy, cartesian=True) is BASELINE
+    limits = _motion(Arm("right"), Model()).limits()
+    assert limits["early_recheck"] is True
+    assert limits["arrival_rotation_rad"] == 0.05
+    assert limits["final_angle_deg"] == 18.0
+    fresh = from_observation({"motion_limits": limits}, cartesian=True)
+    assert fresh.tracking_rad == 0.12
+    assert fresh.lateness_s == 0.10
+    assert fresh.stationary_rad_s == 0.08
+    assert PoseError(0.015, 0.015, 18.0).within(fresh)
+    assert not PoseError(0.0151, 0.015, 18.0).within(fresh)
+    assert not PoseError(0.015, 0.0151, 18.0).within(fresh)
+    assert not PoseError(0.015, 0.015, 18.1).within(fresh)
+    previous = from_observation(
+        {"motion_limits": {"final_angle_deg": 6.0}}, cartesian=True
+    )
+    miss = PoseError(0.005083, 0.003444, 0.928)
+    assert miss.within(fresh) and not miss.within(previous)
+    assert PoseError(0.005, 0.005, 6.0).within(previous)
+    assert not PoseError(0.005, 0.005, 6.1).within(previous)
+    partial = {"motion_limits": {"final_angle_deg": 18.0}}
+    assert from_observation(partial, cartesian=True) is BASELINE
+    assert from_observation({"motion_limits": limits}) is BASELINE
+    assert not PoseError(0.006, 0.004, 2).within_tolerance
+
+
+def test_home_residual_and_minimum_step():
+    arm = Arm("left")
+    ctrl = _motion(arm, Model())
+    q = arm.read_joint_positions()
+    goal = q.copy()
+    goal[5] += np.deg2rad(1.027)
+    token = ctrl.control_state()["token"]
+    plan = ctrl.preview_joint_home(token=token, home=goal.tolist())
+    assert not plan["already_home"]
+    assert (
+        ctrl.move_delta(token=token, dxyz=[0.0019, 0.0, 0.0])["status"]
+        == "below_minimum_translation"
+    )
+    assert not arm.commands
+
+
+@pytest.mark.parametrize(
+    "tracking,late,accepted",
+    [(0.11, 0.09, True), (0.13, 0.0, False), (0.0, 0.11, False)],
+)
+def test_stream_guard(monkeypatch, tracking, late, accepted):
+    arm = Arm("left")
+    ctrl = _motion(arm, Model())
+    ticks = iter([0.0, 0.0, late])
+    monkeypatch.setattr(motion, "monotonic", lambda: next(ticks, late))
+    q = arm.read_joint_positions()
+    expected = q.copy()
+    expected[0] += tracking
+    plan = {
+        "duration_s": 0.03,
+        "cruise_time": 0.02,
+        "ramp": 0.01,
+        "speed_scale": 1.0,
+        "curve": lambda _: expected,
+    }
+    if accepted:
+        ctrl._stream_path(plan)
+        assert arm.commands[-1] == pytest.approx(expected)
+    else:
+        with pytest.raises(RuntimeError, match="timing or joint tracking"):
+            ctrl._stream_path(plan)
+        assert arm.commands[-1] == pytest.approx(q)
+
+
+def test_independent_camera_service(station, monkeypatch):
+    from robots.arx5.camera_server import CameraFacade
+
+    config, _, clients = station
+    port = pick_free_port()
+    config.camera_endpoint = f"http://127.0.0.1:{port}"
+    devices = {name: StubCamera(name) for name in CAMERAS}
+    facade = CameraFacade(config, devices, clients)
+    server = threading.Thread(
+        target=facade.serve,
+        kwargs={"transport": "http", "host": "127.0.0.1", "port": port},
+        daemon=True,
+    )
+    server.start()
+    snapshots = SnapshotClient(config, clients["right"])
+    entered, release = threading.Event(), threading.Event()
+    original = clients["right"].observe
+
+    def delayed_pose():
+        entered.set()
+        assert release.wait(5)
+        return original()
+
+    monkeypatch.setattr(clients["right"], "observe", delayed_pose)
+    monkeypatch.setattr(
+        clients["right"], "call", lambda *a, **kw: pytest.fail("arm RPC")
+    )
+    try:
+        wait_for_ready(snapshots._camera, timeout_s=5)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(snapshots.capture)
+            try:
+                assert entered.wait(3)
+                meta, images = snapshots.live_images()
+                assert len(images) == 3
+                depth = snapshots.live_depth(meta[0]["observation_id"], "head")
+                assert depth[0, 0] == pytest.approx(0.1)
+            finally:
+                release.set()
+            assert tuple(pending.result(timeout=5).frames) == CAMERAS
+    finally:
+        snapshots._camera.call("shutdown")
+        snapshots.close()
+        server.join(timeout=5)
+
+
+def test_tracking_uses_calibrated_gripper_center():
+    transform = np.eye(4)
+    transform[:3, :3] = Rotation.from_euler("y", -90, degrees=True).as_matrix()
+    transform[:3, 3] = [0.1, 0.2, 0.3]
+    config = motion.TrackingConfig(transform, np.array([0.12, 0, 0]), True)
+    assert config.eligible(np.array([0.1, 0, 0]), 0)
+    for delta in (None, [0, 0, 0.1], [-0.1, 0, 0], [0.16, 0, 0], [0.01, 0, 0]):
+        assert not config.eligible(delta, 0)
+    tracker = motion.PathTracking(config, Model(), False)
+    q = np.zeros(6)
+    actual = np.array([0, 0, 0, 0, 0, np.pi / 2])
+    sample = tracker.sample(0, 0, q, actual)
+    assert sample["reference_tcp_m"] == pytest.approx([0.1, 0.2, 0.42])
+    assert sample["measured_tcp_m"] == pytest.approx([0.1, 0.32, 0.3])
+    assert sample["z_lag_mm"] == pytest.approx(120)
+    assert sample["angle_error_deg"] == pytest.approx(90)
+
+
+@pytest.fixture
+def run_lift(monkeypatch):
+    from robots.arx5 import hardware
+
+    def run(*, mode, opening=5.0, fault=None):
+        arm = Arm("right")
+        arm.opening = opening
+        tracking = (
+            motion.TrackingConfig(np.eye(4), np.zeros(3), mode == 2) if mode else None
+        )
+        ctrl = motion.Arx5Motion(arm, Model(), tracking=tracking)
+        now = 0.0
+        commands = []
+
+        def advance(dt):
+            nonlocal now
+            now += dt
+            goal = commands[-1][2]
+            if fault == "stall":
+                return
+            arm.xyz += (goal[:3] - arm.xyz) * (1 - np.exp(-dt / 0.18))
+            if fault == "drift":
+                arm.xyz[0] = 0.006
+            if fault == "cancel":
+                ctrl.cancel_event.set()
+
+        monkeypatch.setattr(hardware, "monotonic", lambda: now)
+        monkeypatch.setattr(motion, "monotonic", lambda: now)
+        monkeypatch.setattr(motion, "sleep", advance)
+        arm.command_joint_position = lambda q, dt: commands.append(
+            (
+                now,
+                dt,
+                q.tolist(),
+            )
+        )
+        motion_id = ctrl.begin_motion()
+        result = ctrl.move_delta(
+            token=ctrl.control_state()["token"], dxyz=[0.0, 0.0, 0.10]
+        )
+        trace = ctrl.last_tracking_trace()
+        if mode:
+            assert trace["motion_id"] == motion_id
+            assert trace["tracking"] == result["tracking"]
+            assert trace["samples"][-1] == ctrl.progress()["tracking_sample"]
+            json.dumps(trace, allow_nan=False)
+        else:
+            assert not trace and "tracking" not in result
+        return result, commands
+
+    return run
+
+
+def test_adaptive_lift_stays_on_checked_path(run_lift):
+    baseline, original = run_lift(mode=0)
+    recorded, observed = run_lift(mode=1)
+    loaded, carrying = run_lift(mode=2, opening=1.0)
+    paced, commands = run_lift(mode=2)
+    assert baseline["ok"] and recorded["ok"] and loaded["ok"] and paced["ok"]
+    assert original == observed == carrying
+    assert not loaded["tracking"]["adaptive_lift"]
+    assert 0 < paced["tracking"]["delay_ms"] <= 1000
+    assert paced["tracking"]["peak_tcp_mm"] < recorded["tracking"]["peak_tcp_mm"]
+    assert commands[-1][2] == pytest.approx(original[-1][2])
+    assert np.all(np.diff([q[2] for _, _, q in commands]) >= -1e-9)
+    assert all(dt > 0 and not any(q[:2] + q[3:]) for _, dt, q in commands)
+    assert (
+        paced["feedback"]["observed_at_s"]
+        >= commands[-1][0] + commands[-1][1] + 0.1 - 1e-9
+    )
+
+
+@pytest.mark.parametrize("fault", ["stall", "drift", "cancel"])
+def test_adaptive_lift_holds_without_retry(run_lift, fault):
+    result, commands = run_lift(mode=2, fault=fault)
+    assert not result["ok"]
+    assert commands[-1][0] < 0.6
+    assert commands[-1][2][2] < 0.205
+    if fault == "cancel":
+        assert result["status"] == "operator_stopped"
+    else:
+        assert "adaptive lift" in result["error"]
+        assert not result["control"]["ready"]
+
+
+def test_tracking_budget_is_finite():
+    config = motion.TrackingConfig(np.eye(4), np.zeros(3), True)
+    tracker = motion.PathTracking(config, Model(), True)
+    with pytest.raises(RuntimeError, match="time budget"):
+        for tick in range(60):
+            q = np.array([0.0, 0.0, 0.001 * tick, 0.0, 0.0, 0.0])
+            tracker.sample(0.04 * tick, 0.02 * tick, q + [0, 0, 0.007, 0, 0, 0], q)
+            tracker.pace(0.04, 1.0)
+    assert 0.95 <= tracker.delay_s <= 1.0
+
+
+@pytest.mark.parametrize(
+    "use_worker",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                sys.platform != "linux" or shutil.which("nono") is None,
+                reason="Linux nono worker required",
+            ),
+        ),
+    ],
+)
+def test_shortfall_holds_and_replans_without_replaying(
+    station, tmp_path, monkeypatch, use_worker
+):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    config, arms, clients = station
+    arm = arms["left"]
+    send = arm.command_joint_position
+
+    def obstruct(target, duration):
+        send(target, duration)
+        arm.xyz = arm.xyz.copy()
+        arm.xyz[0] = min(arm.xyz[0], 0.02)
+
+    monkeypatch.setattr(arm, "command_joint_position", obstruct)
+    toolkit = Arx5Toolkit(
+        clients=clients,
+        snapshots=SnapshotClient(config, clients["right"]),
+        molmo=Molmo(),
+        config=config,
+        output_dir=tmp_path,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    policy = CodePolicyTools(toolkit, output_dir=tmp_path, exclude_tools=("observe",))
+    try:
+        initial = policy.execute_host_tool("observe", {})
+        if use_worker:
+            cell = policy.execute_tool(
+                "python",
+                {
+                    "code": 'r = robo.move_pose(arm="left", xyz=[.16,0.,.20])\nrobo.set_gripper(arm="right",mode="close")'
+                },
+            )
+            assert not cell.execution_uncertain
+            assert len(policy.last_cell_calls) == 1, cell.data
+            assert "Replan" in cell.data["exception"]["message"]
+            projected = project_call_result(policy.last_cell_calls[0])["result"]
+            assert projected["replan_required"]
+            assert projected["tool_result"]["goal_reached"] is False
+            receipt = policy.last_cell_calls[0]["result"]
+        else:
+            result = policy.execute_host_tool(
+                "move_delta", {"arm": "left", "dxyz": [0.04, 0.0, 0.0]}
+            )
+            assert not result.execution_uncertain, result.data
+            receipt = result.data
+        assert receipt["status"] == "partial" and receipt["replan_required"]
+        native = receipt["tool_result"]
+        assert native["status"] == "stationary_partial" and native["hold_sent"]
+        assert not native["ok"] and not native["goal_reached"]
+        assert native["tcp_error_mm"] == pytest.approx(20.0)
+        assert receipt["state"]["arms"]["left"]["controller_ready"]
+        assert (
+            initial.data["state"]["observation_id"]
+            != receipt["state"]["observation_id"]
+        )
+        assert len(receipt["images"]) == 3
+        assert all(
+            view["observation_id"] == receipt["state"]["observation_id"]
+            for view in receipt["images"]
+        )
+        assert arm.commands[-1][0] == pytest.approx(0.02)
+        assert arms["right"].opening == 5.0
+        count = len(arm.commands)
+        for method, kwargs in (
+            ("move_delta", {"dxyz": [0.02, 0.0, 0.0]}),
+            ("set_gripper", {"mode": "close"}),
+        ):
+            blocked = policy.execute_host_tool(method, {"arm": "left", **kwargs})
+            assert blocked.data["tool_result"]["status"] == "blocked_path"
+        assert len(arm.commands) == count and arm.opening == 5.0
+        if use_worker:
+            again = policy.execute_tool(
+                "python", {"code": 'robo.move_delta(arm="left",dxyz=[-.02,0.,0.])'}
+            )
+            assert again.data["exception"] is None
+        else:
+            policy.execute_host_tool(
+                "move_delta", {"arm": "left", "dxyz": [-0.02, 0.0, 0.0]}
+            )
+        assert arm.xyz[0] == pytest.approx(0.0)
+    finally:
+        policy.close()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["no_progress", "off_path", "slip", "missing_hold", "drift", "stale", "after_ack"],
+)
+def test_unverified_shortfall_stops_execution(station, tmp_path, monkeypatch, failure):
+    config, arms, clients = station
+    client = clients["left"]
+    before = client.observe()
+    toolkit = Arx5Toolkit(
+        clients=clients,
+        snapshots=SnapshotClient(config, clients["right"]),
+        molmo=Molmo(),
+        config=config,
+        output_dir=tmp_path,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    arm = arms["left"]
+    arm.xyz[0] = 0 if failure == "no_progress" else 0.02
+    if failure == "off_path":
+        arm.xyz[1] = 0.013
+    if failure == "slip":
+        arm.opening -= 0.04
+    feedback = client.observe()["state"]
+    blocked = {"ready": False, "token": None}
+    acknowledged = []
+    read = client.observe
+
+    def observe():
+        current = read()
+        if not acknowledged:
+            current["control"] = blocked
+        if failure == "stale":
+            current["state"]["observed_at_s"] = feedback["observed_at_s"]
+        if failure == "drift" or (failure == "after_ack" and acknowledged):
+            current["state"]["tcp_xyz_m"][0] += 0.004
+        return current
+
+    def acknowledge(name, *, motion_id):
+        assert name == "acknowledge_unsettled" and motion_id == "test"
+        acknowledged.append(name)
+        return before["control"]
+
+    monkeypatch.setattr(client, "observe", observe)
+    monkeypatch.setattr(client, "call", acknowledge)
+    monkeypatch.setattr(
+        client,
+        "command",
+        lambda *args, **kwargs: {
+            "ok": False,
+            "status": "not_reached",
+            "motion_id": "test",
+            "command_sent": True,
+            "hold_sent": failure != "missing_hold",
+            "feedback": feedback,
+            "control": blocked,
+        },
+    )
+    try:
+        result = toolkit._command(
+            "left",
+            "move_delta",
+            before,
+            target=np.array([0.16, 0, 0.2]),
+            orientation=Rotation.identity(),
+        )
+        assert result.execution_uncertain and not result.data.get("replan_required")
+        assert bool(acknowledged) == (failure == "after_ack")
+        assert result.data["status"] == (
+            "execution_unknown" if acknowledged else "not_reached"
+        )
     finally:
         toolkit.close()
