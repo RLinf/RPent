@@ -146,15 +146,24 @@ class LentoRoboColiseumToolkit(Toolkit):
         dashboard_events: DashboardEventSink,
         memory: MemoryManager | None = None,
         default_arm: _c.ArmName = "right",
+        pointing_mode: Literal["molmo", "none"] = "molmo",
         max_data_bytes: int = _DEFAULT_MAX_DATA_BYTES,
         state_output_dir: Path | str | None = None,
     ) -> None:
+        if pointing_mode not in {"molmo", "none"}:
+            raise ValueError(f"unsupported pointing_mode: {pointing_mode!r}")
         env, molmo = runtime_kwargs.get("env"), runtime_kwargs.get("molmo_client")
-        if env is None or molmo is None:
+        if env is None or (pointing_mode == "molmo" and molmo is None):
             raise ValueError(
-                "LentoRoboColiseumToolkit requires runtime_kwargs['env'] and ['molmo_client']"
+                "LentoRoboColiseumToolkit requires runtime_kwargs['env'] and "
+                "['molmo_client'] when pointing_mode='molmo'"
             )
         self._env, self._molmo_client, self._default_arm = env, molmo, default_arm
+        self._pointing_mode = pointing_mode
+        exclude = () if pointing_mode == "molmo" else ("ground",)
+        self._available_primitives = tuple(
+            p for p in LENTO_PRIMITIVE_NAMES if p not in exclude
+        )
         self._task_language = str(env.get_task_language())
         self._episode_id: str | None = env.episode_id
         open_rad = float(env.get_env_meta().get("gripper_open_rad", 0.8))
@@ -194,7 +203,7 @@ class LentoRoboColiseumToolkit(Toolkit):
         self._last_published_step_idx = self._last_observed_step = init.step_idx
         self._refs.refs_for_step(init, self._cameras)
         self._refresh_semantic_map()
-        self.add_tools(iter_tools(self))
+        self.add_tools([t for t in iter_tools(self) if t.name not in exclude])
 
     def _register_common_tools(self) -> None:
         return
@@ -236,6 +245,14 @@ class LentoRoboColiseumToolkit(Toolkit):
             return sf.cancelled_result(RuntimeError("Toolkit is closed."))
         if is_act and name == "move_pose" and "xyz" in input_dict:
             res = self._serialized_arg_error(sf.MOLMO_DIRECT_XYZ_ERROR)
+        elif (
+            name == "move_pose"
+            and self._pointing_mode == "none"
+            and input_dict.get("target") is not None
+        ):
+            res = self._serialized_arg_error(
+                "grounding is disabled; move_pose.target is not available"
+            )
         else:
             try:
                 res = super().execute_tool(name, input_dict)
@@ -395,8 +412,8 @@ class LentoRoboColiseumToolkit(Toolkit):
             return {
                 "schema": sf.STATE_SCHEMA,
                 "task": self._task_language,
-                "available_primitives": list(LENTO_PRIMITIVE_NAMES),
-                "pointing_mode": "molmo",
+                "available_primitives": list(self._available_primitives),
+                "pointing_mode": self._pointing_mode,
                 "observation_id": obs_id,
                 "robot": robot,
                 "episode_status": dict(ep_status) if ep_status is not None else None,

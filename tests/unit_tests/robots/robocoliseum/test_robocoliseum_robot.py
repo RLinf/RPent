@@ -130,13 +130,14 @@ def _make_client() -> tuple[RoboColiseumEnvClient, _InProcessRpc]:
 
 
 def _make_toolkit(
-    tmp_path: Path, **extra_runtime: Any
+    tmp_path: Path, *, pointing_mode: Any = "molmo", **extra_runtime: Any
 ) -> tuple[LentoRoboColiseumToolkit, RoboColiseumEnvClient, _InProcessRpc]:
     init_output_dir(tmp_path / "out")
     env, rpc = _make_client()
     tk = LentoRoboColiseumToolkit(
         runtime_kwargs={"env": env, "molmo_client": _FakeMolmo(), **extra_runtime},
         dashboard_events=NullDashboardEventSink(),
+        pointing_mode=pointing_mode,
         state_output_dir=tmp_path / "state",
     )
     return tk, env, rpc
@@ -692,3 +693,9 @@ def test_parallel_raw_result_is_json_serializable(tmp_path: Path) -> None:
         json.dumps(raw.data, allow_nan=False)
         done = tk.get_env_state(command={"action": "parallel"}, result=raw.to_dict())
         assert done.data["result"]["children"][0]["status"] == "completed"
+
+
+def test_ci_none_and_spawn(tmp_path: Path) -> None:
+    tk = _make_toolkit(tmp_path / "n", pointing_mode="none", molmo_client=None)[0]
+    with closing(tk):
+        assert "ground" not in {t.name for t in tk.list_tools()}
