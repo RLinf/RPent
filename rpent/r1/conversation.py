@@ -201,7 +201,7 @@ class EpisodeConversation:
         )
         if kept is None:
             return False
-        self.messages = list(kept.values())
+        self.messages = kept
         active_ids = {id(m) for m in self.messages}
         self._openai_wire_cache = {
             k: v for k, v in self._openai_wire_cache.items() if k in active_ids

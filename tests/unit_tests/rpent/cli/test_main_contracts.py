@@ -621,11 +621,6 @@ def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
     [
         (["--planner", "api", "--context-window", "0"], "must be positive"),
         (
-            ["--planner", "codex", "--context-policy", "r1"],
-            "applies to the 'api' planner only",
-        ),
-        (["--planner", "api", "--context-policy", "unknown"], "invalid choice"),
-        (
             ["--planner", "codex", "--context-window", "32768"],
             "applies to the 'api' planner only",
         ),

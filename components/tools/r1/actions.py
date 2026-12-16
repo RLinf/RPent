@@ -127,8 +127,9 @@ def _compact_action_result(
             item[key] = val
     if "grasp_status" in full:
         item["grasp_status"] = full["grasp_status"]
-        item["opening"] = full["opening"]
-    elif action == "set_gripper" and full.get("opening") is not None:
+    if ("grasp_status" in full or action == "set_gripper") and full.get(
+        "opening"
+    ) is not None:
         item["opening"] = full["opening"]
     return item
 
@@ -179,6 +180,7 @@ class ActionBatch:
         tk = self.toolkit
         assert tk is not None
         robot = tk._primitives
+        batch_start = robot.latest_step
         results, reason, measured = [], None, None
         for index, item in enumerate(actions):
             tk.raise_if_cancelled()
@@ -201,6 +203,10 @@ class ActionBatch:
                     robot.refresh_coordinates()
                 start_version = robot.frame_version
                 native = getattr(robot, name)(**command)
+                if native.execution_uncertain and robot.infrastructure_error is None:
+                    robot.record_failure(
+                        {"action": name, "message": "native outcome uncertain"}
+                    )
                 outcome = tk.get_env_state(
                     command={"action": name, **command},
                     result=native.to_dict(),
@@ -237,13 +243,14 @@ class ActionBatch:
             and callable(after_batch)
         ):
             after_batch()
-            measured = None  # Settling can move the robot after the last action.
             if tk.infrastructure_error is not None:
                 reason = reason or "infrastructure_error"
-            elif tk.solved():
-                reason = "terminated"
-            elif robot.ended:
-                reason = reason or "truncated"
+            else:
+                measured = tk.settled_state(batch_start)
+                if tk.solved():
+                    reason = "terminated"
+                elif robot.ended:
+                    reason = reason or "truncated"
         final_state = {"step": robot.latest_step, **tk._robot_state(measured)}
         # A native limit may end the current step without producing a new frame.
         if final_state.get("truncated"):

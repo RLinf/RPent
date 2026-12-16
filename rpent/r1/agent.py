@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 from openai import APIError, AsyncOpenAI
 from pydantic_ai import (
+    Agent,
     CallToolsNode,
     FunctionToolset,
     ModelRequestNode,
@@ -29,23 +30,21 @@ from pydantic_ai import (
     Tool,
     UsageLimits,
 )
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.capabilities import AbstractCapability, Thinking
 from pydantic_ai.capabilities.abstract import AgentNode, NodeResult
-from pydantic_ai.exceptions import ModelAPIError
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart
 from pydantic_ai.models import ModelRequestContext
-from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.result import FinalResult
 from pydantic_graph import End
 
-from rpent.dashboard.events import NullDashboardEventSink
-from rpent.planner.api_loop import ApiAgentLoop
 from rpent.planner.base import PlannerResult
-from rpent.planner.utils.r1_compaction import rejected_context, response_tool_calls
-from rpent.r1.client import terminal_reason
-from rpent.r1.compaction import R1_CONTEXT, next_prompt_tokens
-from rpent.r1.conversation import EpisodeConversation
+from rpent.r1.compaction import R1_CONTEXT, context_overflow, next_prompt_tokens
+from rpent.r1.conversation import EpisodeConversation, Turn
+from rpent.r1.episode import record_results
+from rpent.r1.messages import function_call
 
 ExecuteBatch = Callable[
     [list[tuple[str, dict[str, Any]]]],
@@ -71,6 +70,7 @@ async def run_r1_session(
     max_tokens: int,
     timeout_s: float,
     thinking_enabled: bool = True,
+    model_name: str = "qwen",
     budget_exhausted: Callable[[], bool] | None = None,
 ) -> PlannerResult:
     """Run one open simulator session against a trajectory-scoped chat API.
@@ -83,6 +83,8 @@ async def run_r1_session(
     """
     if max_turns < 1:
         raise ValueError("max_turns must be positive")
+    if max_tokens < 1 or timeout_s <= 0:
+        raise ValueError("max_tokens and timeout_s must be positive")
     if history.compaction is None:
         history.compaction = R1_CONTEXT
     api = AsyncOpenAI(
@@ -92,18 +94,18 @@ async def run_r1_session(
         http_client=http_client,
         timeout=timeout_s,
     )
-    planner = ApiAgentLoop(
-        model=OpenAIChatModel("qwen", provider=OpenAIProvider(openai_client=api)),
-        dashboard_events=NullDashboardEventSink(),
-        reasoning_effort="medium" if thinking_enabled else "none",
-        max_tokens=max_tokens,
-        timeout_s=timeout_s,
-    )
     episode = _R1Episode(history, execute_batch, max_turns, budget_exhausted)
-    agent = planner.build_agent(
+    agent = Agent(
+        OpenAIChatModel(model_name, provider=OpenAIProvider(openai_client=api)),
         system_prompt=history.system_prompt,
-        toolset=episode.toolset,
-        capabilities=[episode],
+        toolsets=[episode.toolset],
+        retries={"output": 0},
+        model_settings=OpenAIChatModelSettings(
+            max_tokens=max_tokens,
+            openai_reasoning_effort="medium" if thinking_enabled else "none",
+            parallel_tool_calls=history.max_parallel_read_calls > 1,
+        ),
+        capabilities=[episode, Thinking("medium" if thinking_enabled else False)],
     )
     try:
         # Count completed model turns. A rejected context can be retried once.
@@ -153,7 +155,7 @@ class _R1Episode(AbstractCapability):
         self.stop_reason: str | None = None
         self.outcome: dict[str, Any] | None = None
         self._retry = False
-        self._batch: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._turn = Turn()
         self._receipts: dict[str, str] = {}
         self.toolset = FunctionToolset(id="rpent_r1")
         for declaration in history.tools:
@@ -177,22 +179,17 @@ class _R1Episode(AbstractCapability):
     async def _call(self, ctx: RunContext, /, **kwargs: Any) -> str:
         if self._receipts:
             return self._receipts[ctx.tool_call_id]
-        results = await self.execute_batch(list(self._batch.values()))
-        self.tool_calls += len(self._batch)
-        receipts = dict(zip(self._batch, results, strict=True))
-        for cid, (receipt, _) in receipts.items():
-            if reason := terminal_reason(receipt):
-                self.stop_reason = reason
-                self.outcome = receipt
-            self._receipts[cid] = receipt["text"]
-        if self.outcome is None:
-            for cid, (receipt, images) in receipts.items():
-                self.history.append_tool_result(
-                    tool_name=self._batch[cid][0],
-                    tool_call_id=cid,
-                    text=receipt["text"],
-                    images=images,
-                )
+        calls = self._turn.batch
+        results = await self.execute_batch(list(calls.values()))
+        self.tool_calls += len(calls)
+        self.stop_reason, receipt = record_results(
+            self.history, self._turn, results, include_terminal=False
+        )
+        if self.stop_reason:
+            self.outcome = receipt
+        self._receipts = {
+            cid: result["text"] for cid, (result, _) in zip(calls, results, strict=True)
+        }
         return self._receipts[ctx.tool_call_id]
 
     async def before_model_request(
@@ -204,7 +201,6 @@ class _R1Episode(AbstractCapability):
         # so the SDK cannot reorder images across parallel tool results.
         request_context.messages = request_context.messages[-2:]
         settings = dict(request_context.model_settings or {})
-        settings["parallel_tool_calls"] = self.history.max_parallel_read_calls > 1
         settings["extra_body"] = {
             **(settings.get("extra_body") or {}),
             **self.history.chat_payload(),
@@ -221,7 +217,14 @@ class _R1Episode(AbstractCapability):
         """Reject an incomplete or invalid response before any tool runs."""
         self._retry = False
         self.response_lengths.append(response.usage.output_tokens)
-        wire = response_tool_calls(response)
+        wire = [
+            function_call(
+                call.tool_call_id,
+                call.tool_name,
+                call.args if isinstance(call.args, str) else call.args_as_json_str(),
+            )
+            for call in response.tool_calls
+        ]
         turn = self.history.prepare_turn(
             content=response.text,
             reasoning_content=response.thinking,
@@ -239,9 +242,9 @@ class _R1Episode(AbstractCapability):
                 request=ModelRequest(parts=[RetryPromptPart(content=turn.feedback)])
             )
         self._receipts.clear()
-        self._batch = turn.batch
-        if len(self._batch) > 1:
-            self.parallel_reads.append(len(self._batch))
+        self._turn = turn
+        if len(turn.batch) > 1:
+            self.parallel_reads.append(len(turn.batch))
         return None
 
     def _after_tools(self, response: ModelResponse) -> End | None:
@@ -275,7 +278,12 @@ class _R1Episode(AbstractCapability):
         self, ctx: RunContext, *, node: AgentNode, error: Exception
     ) -> NodeResult:
         """Retry only the rejected request, never the preceding tools."""
-        if not rejected_context(node, error):
+        if not (
+            isinstance(node, ModelRequestNode)
+            and isinstance(error, ModelHTTPError)
+            and error.status_code == 400
+            and context_overflow(error.body)
+        ):
             raise error
         if self._retry or not self.history.maybe_compact(
             force=True, current_tokens=self.history.compaction.context_window

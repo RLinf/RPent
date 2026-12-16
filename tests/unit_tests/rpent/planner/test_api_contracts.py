@@ -120,7 +120,6 @@ def solve(tmp_path, model, toolkit=None, events=None, **kwargs):
         for key in (
             "max_tokens",
             "context_window",
-            "context_policy",
             "timeout_s",
             "no_images",
             "reasoning_effort",
@@ -873,163 +872,6 @@ def test_harness_compacts_long_history(tmp_path):
     assert result.messages[0] == {"role": "user", "content": "Do the task."}
     assert len([m for m in result.messages if m["role"] == "assistant"]) == 12
     assert len([m for m in result.messages if m.get("name") == "observe"]) == 11
-
-
-@pytest.mark.parametrize(
-    ("error_codes", "expected_requests"),
-    [
-        ([], 7),
-        (["context_length_exceeded"], 8),
-        (["minimum_output_tokens", "context_length_exceeded"], 8),
-        (["invalid_request"], 7),
-    ],
-)
-def test_r1_streaming_compacts_without_summaries_or_replaying_tools(
-    tmp_path, error_codes, expected_requests
-):
-    import httpx
-    from openai import AsyncOpenAI
-    from pydantic_ai.models.openai import OpenAIChatModel
-    from pydantic_ai.providers.openai import OpenAIProvider
-
-    requests = []
-
-    def serve(request):
-        body = json.loads(request.content)
-        requests.append(body)
-        turn = len(requests)
-        if 7 <= turn < 7 + len(error_codes):
-            return httpx.Response(400, json={"error": {"code": error_codes[turn - 7]}})
-        name, args = ("observe", {}) if turn <= 6 else ("finish", FINISH_ARGS)
-        call = {
-            "index": 0,
-            "id": f"call_{turn}",
-            "type": "function",
-            "function": {"name": name, "arguments": json.dumps(args)},
-        }
-        prompt = 48000 if turn == 6 and not error_codes else 100
-        delta = {
-            "role": "assistant",
-            "reasoning_content": f"think{turn}",
-            "tool_calls": [call],
-        }
-        chunk = {
-            "object": "chat.completion.chunk",
-            "id": f"chat_{turn}",
-            "created": 1,
-            "model": "policy",
-            "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls"}],
-            "usage": {
-                "prompt_tokens": prompt,
-                "completion_tokens": 1,
-                "total_tokens": prompt + 1,
-            },
-        }
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n",
-        )
-
-    client = AsyncOpenAI(
-        api_key="offline",
-        base_url="http://model/sessions/one/v1",
-        max_retries=0,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
-    )
-    try:
-        model = OpenAIChatModel("policy", provider=OpenAIProvider(openai_client=client))
-        result, toolkit, _ = solve(tmp_path, model, context_policy="r1")
-    finally:
-        asyncio.run(client.close())
-    assert len(requests) == expected_requests
-    assert [name for name, _ in toolkit.calls].count("observe") == 6
-    assert all(r["tools"] for r in requests)
-    if error_codes and error_codes != ["context_length_exceeded"]:
-        assert error_codes[-1] in result.error
-        return
-    assert result.error is None and result.stop_reason == "finish"
-    last = requests[-1]["messages"]
-    assert [m["reasoning_content"] for m in last if m.get("reasoning_content")] == [
-        "think5",
-        "think6",
-    ]
-    assert (
-        sum(
-            part["type"] == "image_url"
-            for m in last
-            if isinstance(m.get("content"), list)
-            for part in m["content"]
-        )
-        == 2
-    )
-    # A forced retry also slides past the oldest complete pair.
-    assert sum(m["role"] == "tool" for m in last) == (3 if error_codes else 6)
-
-
-def test_r1_reserves_output_budget_without_sending_an_oversized_request(tmp_path):
-    async def stream(messages, info):
-        pytest.fail("The initial task cannot fit in this window")
-        yield finish()
-
-    result, toolkit, _ = solve(
-        tmp_path,
-        FunctionModel(stream_function=stream),
-        context_policy="r1",
-        context_window=8193,
-    )
-    assert "context_length_exceeded" in result.error
-    assert not toolkit.calls
-
-
-def test_r1_keeps_parallel_tool_images_by_result_and_preserves_the_opening():
-    from pydantic_ai import Agent, ModelResponse, ThinkingPart, ToolCallPart
-    from pydantic_ai.usage import RequestUsage
-
-    from rpent.planner.utils.r1_compaction import R1Compaction
-
-    image = BinaryContent(data=b"frame", media_type="image/png")
-    opening = ModelRequest(parts=[UserPromptPart(["task", image])])
-    history = [opening]
-    for i in range(6):
-        ids = [str(i)] if i < 5 else ["5", "6"]
-        history.append(
-            ModelResponse(
-                parts=[
-                    ThinkingPart(f"trace {i}"),
-                    *(ToolCallPart("observe", {}, key) for key in ids),
-                ],
-                usage=RequestUsage(input_tokens=48000, output_tokens=1),
-            )
-        )
-        history.append(
-            ModelRequest(
-                parts=[
-                    ToolReturnPart("observe", ["result", image, image], key)
-                    for key in ids
-                ]
-            )
-        )
-
-    def respond(messages, info):
-        assert messages[0] == opening
-        assert [
-            m.thinking for m in messages if isinstance(m, ModelResponse) and m.thinking
-        ] == [f"trace {i}" for i in range(4, 6)]
-        assert [
-            (p.tool_call_id, p.content.count(image))
-            for m in messages
-            for p in m.parts
-            if isinstance(p, ToolReturnPart)
-        ] == [(str(i), 2 if i >= 5 else 0) for i in range(7)]
-        return ModelResponse(parts=[TextPart("ok")])
-
-    agent = Agent(
-        FunctionModel(respond),
-        capabilities=[R1Compaction(context_window=65536, max_tokens=8192)],
-    )
-    assert agent.run_sync(message_history=history).output == "ok"
-    assert history[2].parts[0].content == ["result", image, image]
 
 
 def test_compaction_clears_old_tool_results_without_summarizing(tmp_path):
@@ -1893,13 +1735,7 @@ def test_model_failure_preserves_rpent_transcript(tmp_path, after_tool):
     json.dumps(result.messages)
 
 
-@pytest.mark.parametrize(
-    ("policy", "window", "expected"),
-    [("default", 32768, 32768), ("r1", None, 65536), ("r1", 32768, 32768)],
-)
-def test_factory_passes_interactive_mode(
-    tmp_path, monkeypatch, policy, window, expected
-):
+def test_factory_passes_interactive_mode(tmp_path, monkeypatch):
     from rpent.planner.base import Planner, build_planner
 
     model = TestModel(call_tools=[], custom_output_args=FINISH_ARGS)
@@ -1910,16 +1746,14 @@ def test_factory_passes_interactive_mode(
         recipe_tag="test",
         robot_name="test",
         model="test:test",
-        context_window=window,
-        context_policy=policy,
+        context_window=32768,
         dashboard_events=Events(),
         interactive=True,
     )
     assert isinstance(planner, ApiAgentLoop)
     assert isinstance(planner, Planner)
     assert planner.interactive is True
-    assert planner.context_window == expected
-    assert planner.context_policy == policy
+    assert planner.context_window == 32768
 
 
 @pytest.mark.parametrize("planner_type", ["claude_code", "codex"])

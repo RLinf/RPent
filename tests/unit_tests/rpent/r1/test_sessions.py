@@ -263,7 +263,6 @@ def test_warm_scene_is_exclusive_and_invalidated_on_error():
         assert scene is a and make.call_count == 1
     with pytest.raises(RuntimeError, match="reset"), slot.use(2, make):
         raise RuntimeError("reset")
-    slot.close()
     a.close.assert_called_once_with()
     b.close.assert_called_once_with()
 
@@ -295,9 +294,11 @@ def test_cancel_during_native_work_releases_only_the_abandoned_session(phase):
         entered.set()
         assert resume.wait(5)
 
+    scene = Mock()
+
     @contextmanager
-    def delayed(*args, **kwargs):
-        with kit.open(*args, **kwargs) as episode:
+    def delayed(*args, cache, **kwargs):
+        with cache.use(1, lambda: scene), kit.open(*args, **kwargs) as episode:
             if phase == "reset":
                 pause()
             yield episode
@@ -331,6 +332,7 @@ def test_cancel_during_native_work_releases_only_the_abandoned_session(phase):
             with pytest.raises(asyncio.CancelledError):
                 await pending
             assert kit.closed == 1
+            scene.close.assert_called_once_with()
             assert kit.calls == ([("move", {})] if phase == "execute" else [])
             assert len(set(kit.threads)) == 1
             assert (
@@ -605,5 +607,80 @@ def test_simulator_uses_group_seed_only_for_stage3(monkeypatch, mode, group, exp
                     assert "cohort_id" not in kit.options
                     assert "sim2real_group_seed" not in kit.options
         assert kit.closed == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("already_scored", [False, True])
+def test_step_limit_allows_only_one_pending_verification(already_scored):
+    from rpent.r1.episode import Episode as ModelEpisode
+
+    kit = tool_kit()
+    kit.finalize_on_exit = True
+    kit.solved = lambda: False
+    score = {"verdict": "failure", "env_steps": 1}
+    kit.completion_result = lambda: (
+        (score if already_scored else {}) if kit.truncated else None
+    )
+
+    def step(*_):
+        kit.truncated = True
+        return ToolResult(data={"status": "truncated"})
+
+    kit.execute_tool = Mock(side_effect=step)
+    kit.finalize_episode = Mock(return_value=ToolResult(data=score))
+
+    async def run():
+        async with (
+            connected(kit) as (http, client),
+            client.session("http://test", {}) as opening,
+        ):
+            ep = ModelEpisode(client, "http://test", *opening)
+            await ep.step(
+                {"tool_calls": [{"function": {"name": "view_env", "arguments": "{}"}}]}
+            )
+            assert ep.reason == "environment_step_limit"
+            # A caller collecting the trajectory needs the last tool observation.
+            assert ep.conversation.wire_messages()[-1]["role"] == "tool"
+            url = f"/sessions/{ep.session_id}/execute"
+            assert (await http.post(url, json={"name": "view_env"})).status_code == 409
+            outcome = await ep.finish()
+            assert outcome["verdict"] == "failure" and outcome["env_steps"] == 1
+            assert outcome == await ep.finish()
+            assert (
+                await http.post(url, json={"name": "finish", "finalize": True})
+            ).status_code == 409
+            assert kit.finalize_episode.call_count == int(not already_scored)
+            assert kit.execute_tool.call_count == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("raised", [True, False])
+def test_uncertain_native_operation_discards_warm_scene(raised):
+    kit = Episode()
+    scenes = [Mock(), Mock()]
+    create = Mock(side_effect=scenes)
+    original = kit.open
+
+    @contextmanager
+    def opened(task, *, cache, **options):
+        with cache.use("arm", create), original(task, **options) as episode:
+            yield episode
+
+    kit.open = opened
+    if raised:
+        kit.execute_tool = Mock(side_effect=RuntimeError("lost control"))
+
+    async def run():
+        async with connected(kit) as (_, client):
+            async with client.session("http://test", {}) as (meta, _):
+                with pytest.raises(RuntimeError if raised else EpisodeError):
+                    await client.execute(
+                        "http://test", meta["session_id"], "lose_control", {}
+                    )
+                scenes[0].close.assert_called_once_with()
+            async with client.session("http://test", {}):
+                assert create.call_count == 2
 
     asyncio.run(run())

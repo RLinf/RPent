@@ -147,6 +147,14 @@ def test_segmentation_failure_keeps_service_error(kit):
     ]
 
 
+def test_invalid_query_keeps_the_opening_coordinate_convention(kit):
+    assert kit.initial_observation().data["position_unit"] == "cm"
+    result = kit.execute_tool("back_project", {"step": 0, "pixel": [100, 100]})
+    assert result.is_error
+    assert "position_unit" not in result.data
+    assert "coordinates" not in result.data
+
+
 def test_tools_and_images_match_advertised_units(kit, monkeypatch):
     def unexpected():
         pytest.fail("in-memory episodes do not use output directories")
@@ -286,6 +294,47 @@ def test_agent_sees_overlay_but_segmentation_uses_unmodified_pixels(kit, monkeyp
     assert arm._sam3.segment.call_args.args[0] == encode_png(raw)
 
 
+def test_mask_keeps_original_pixels_across_later_observations(kit):
+    from components.models.sam3.client import Sam3Result
+
+    arm = kit._primitives
+    shape = (13, 17)
+    mask = np.zeros(shape, dtype=bool)
+    mask[-3:, -5:] = True
+    rgb = np.zeros((*shape, 3), dtype=np.uint8)
+    world = np.zeros_like(rgb, dtype=float)
+    world[mask] = [0.1, 0.2, 0.3]
+    arm.capture = Mock(return_value=(rgb, world, {}))
+    arm._sam3.segment.return_value = Sam3Result(found=True, mask=mask)
+    obj = arm.segment(prompt="cube")
+    mid = obj.data["mask_id"]
+    # The segmenter may reuse its output buffer for the next query.
+    mask.fill(False)
+    arm.record_observation()
+    arm.record_observation()
+    assert arm.back_project(mask_id=mid).data["world_xyz"] == [0.1, 0.2, 0.3]
+    assert arm._masks[mid][2].nbytes == (mask.size + 7) // 8
+    assert arm.capture.call_count == 1
+
+
+def test_history_without_segmenter_keeps_depth_without_encoding_rgb(monkeypatch):
+    arm = Arm(env=None, check_cancelled=lambda: None)
+    arm.record_observation()
+    arm._capture_at("wrist", 0)
+    encode = Mock(side_effect=AssertionError("unused RGB"))
+    monkeypatch.setattr("components.tools.r1.perception.encode_png", encode)
+    arm.record_observation()
+    arm.record_observation()
+    assert arm.back_project(camera="wrist", step=0, pixel=[1, 1]).data["world_xyz"] == [
+        1.0,
+        1.0,
+        1.0,
+    ]
+    cap = arm._steps[0].cameras["wrist"]
+    assert cap.raw_rgb is None and cap.annotated_rgb is None
+    encode.assert_not_called()
+
+
 def test_segment_uses_recorded_image_and_measures_returned_mask(kit):
     from components.models.sam3.client import Sam3Result
 
@@ -336,7 +385,8 @@ def test_measurement_batch_preserves_call_order_and_frame_isolation(kit, monkeyp
 
     sam = kit._primitives._sam3
     hit = Sam3Result(found=True, score=0.9, mask=np.ones((16, 16), dtype=bool))
-    sam.segment_texts.return_value = [hit, hit]
+    half = Sam3Result(found=True, score=0.8, mask=np.indices((16, 16))[1] < 8)
+    sam.segment_texts.return_value = [half, hit]
     sam.segment.return_value = hit
     opening = kit.initial_observation()
     calls = [
@@ -346,6 +396,11 @@ def test_measurement_batch_preserves_call_order_and_frame_isolation(kit, monkeyp
     ]
     results = kit.execute_readonly_batch(calls)
     assert validate.call_count == len(calls)
+    assert [r.data["box"] for r in results] == [
+        [0, 0, 16, 8],
+        [0, 0, 16, 16],
+        [0, 0, 16, 16],
+    ]
     assert [obj.data["mask_id"].rsplit("_", 1)[1] for obj in results] == ["1", "2", "3"]
     sam.segment_texts.assert_called_once_with(
         opening.images[1], ["cup", "plate"], min_score=0.2
@@ -413,9 +468,9 @@ def test_only_the_newly_expired_frames_are_compacted(kit, monkeypatch):
     expired = []
     release = CameraCapture.release_uncompressed_rgb
 
-    def track(frame):
+    def track(frame, **kwargs):
         expired.append(frame)
-        release(frame)
+        release(frame, **kwargs)
 
     monkeypatch.setattr(CameraCapture, "release_uncompressed_rgb", track)
     arm = kit._primitives
@@ -493,6 +548,8 @@ def test_final_state_is_refreshed_after_settling(kit, monkeypatch):
     monkeypatch.setattr(arm, "after_action_batch", settle, raising=False)
     result = kit.execute_tool("execute_actions", {"actions": [MOVE], "observe": "all"})
     assert result.data["final_state"]["pose"]["xyz"] == [30, 10, 20]
+    assert arm.latest_snapshot.state["pose"]["xyz"] == arm.xyz
+    assert arm.latest_snapshot.terminated
     assert result.data["stop_reason"] == "terminated"
     assert not result.images
 
@@ -533,3 +590,56 @@ def test_stage3_masks_near_wrist_depth_and_preserves_source_frames(key):
     assert np.isnan(points[0, 0]).all()
     np.testing.assert_allclose(points[0, 1:], world[0, 1:] + offset, atol=1e-7)
     assert np.isfinite(world).all()
+
+
+def test_settled_views_match_state_and_preserve_opening(kit, monkeypatch):
+    arm = kit._primitives
+    kit.initial_observation()
+
+    def settle():
+        arm.collect_views("all")
+        arm.env_steps += 1
+        arm.xyz = [0.3, 0.1, 0.2]
+
+    monkeypatch.setattr(arm, "after_action_batch", settle, raising=False)
+    result = kit.execute_tool("execute_actions", {"actions": [MOVE], "observe": "all"})
+    assert result.data["final_state"]["env_steps"] == 2
+    assert arm.latest_snapshot.state["env_steps"] == 2
+    assert arm.latest_step == 1
+    for step, z in [(0, 100), (1, 300)]:
+        projected = kit.execute_tool("back_project", {"pixel": [0, 0], "step": step})
+        assert projected.data["world_xyz"][2] == z
+
+
+def test_unknown_native_outcome_stops_batch_without_reading_state(kit, monkeypatch):
+    arm = kit._primitives
+    move = Mock(
+        return_value=ToolResult(data={"status": "reached"}, execution_uncertain=True)
+    )
+    monkeypatch.setattr(arm, "move_to", move)
+    result = kit.execute_tool(
+        "execute_actions", {"actions": [MOVE, GRIP], "observe": "all"}
+    )
+    move.assert_called_once()
+    assert result.execution_uncertain and kit.infrastructure_error
+    assert not arm.calls and not arm.captures and arm.state_reads == 1
+    assert result.data["final_state"]["pose"]["xyz"] == [10, 0, 20]
+
+
+@pytest.mark.parametrize(
+    "native,requested,expected",
+    [(False, 1024, (1200, 600)), (True, 256, (1200, 600)), (False, 512, (512, 256))],
+)
+def test_size_override_applies_to_subclass(monkeypatch, native, requested, expected):
+    monkeypatch.setattr(Arm, "display_size", 128)
+    kit = R1Toolkit(
+        primitives=Arm,
+        instructions="lift",
+        runtime_kwargs={"env": SimpleNamespace(get_task_language=lambda: "lift")},
+        image_size=requested,
+        native_image_size=native,
+    )
+    try:
+        assert kit._primitives._display_shape((1200, 600)) == expected
+    finally:
+        kit.close()
