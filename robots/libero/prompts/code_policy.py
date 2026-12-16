@@ -38,7 +38,7 @@ GENERIC_PERCEPTION = """
 Use `robo.segment(camera="agentview", step=NN, prompt=...)` (or `point=[ROW, COL]`
 with `image_shape=[1024, 1024]`) and inspect `found`, `score`, and `world_xyz`.
 Use `robo.back_project(camera="agentview", step=NN, selection={"image_shape": [1024, 1024], "points_rc": [[ROW, COL]]})`
-(or `box_rc: [top, left, bottom, right]`) and inspect `samples_xyz`.
+(inspect `samples_xyz`) or `box_rc: [top, left, bottom, right]` (inspect `surface_xyz` and `visible_bounds_xyz`).
 """
 
 GEOMETRY_PERCEPTION = """

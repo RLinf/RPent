@@ -99,10 +99,11 @@ def role(
     """
     episode = ROLE_RESET_BUDGET if reset else ROLE_ONE_EPISODE
     if end_episode:
-        end_tool = "robo.efe_end_episode" if code_mode else "efe_end_episode"
         ending = (
-            f"The service never reports success, so `{end_tool}` ends the episode; "
+            "The service never reports success, so `robo.efe_end_episode` ends the episode; "
             "it also ends at the time limit or on a simulator error."
+            if code_mode
+            else EPISODE_END_BY_AGENT
         )
     else:
         ending = EPISODE_END

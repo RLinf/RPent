@@ -115,6 +115,7 @@ def test_all_robots_render_eval_explore_and_code_without_unresolved_placeholders
                 tmp_path,
                 mode="eval",
                 policy_mode="code",
+                no_am=True,
                 policy_kind=None,
                 policy_backend=None,
                 vla_backend=None,
@@ -195,6 +196,9 @@ def test_libero_code_policy_matches_generic_rgbd_and_geometry_schemas() -> None:
     assert "row_range" not in generic
     assert "col_range" not in generic
     assert "points_rc" in generic
+    assert "samples_xyz" in generic
+    assert "surface_xyz" in generic
+    assert "visible_bounds_xyz" in generic
     assert "robo.geometry" not in generic
 
     with_geometry = spec.prompts.render(
@@ -227,7 +231,7 @@ def test_code_policy_prompts_use_robo_namespace_and_respect_vla_flags() -> None:
     assert "robo.back_project" in mw_sys
     assert "robo.move_to" in mw_sys
     assert "robo.finish" in mw_sys
-    assert "robo.view_env_state" in mw_user
+    assert "robo.view_env_state()" in mw_user
 
     franka_sys = get_robot_spec("franka").prompts.render(
         "system", variables=_vars(policy_mode="code")
