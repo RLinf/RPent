@@ -16,8 +16,6 @@
 
 from __future__ import annotations
 
-import time
-from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
@@ -32,7 +30,6 @@ from components.tools.r1.geometry import NATIVE_SIZE
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.units import (
     CENTIMETERS,
-    EPISODE_CONTRACT_VERSION,
     publish_tool_schema,
 )
 from rpent.dashboard.events import DashboardEventSink, NullDashboardEventSink
@@ -145,19 +142,17 @@ class R1Toolkit(Toolkit):
         self.image_size = resolved_image_size
         self.include_jaw_mm = bool(include_jaw_mm)
         self._last_sent_frame_version: int | None = None
-        self.record_artifacts = record_artifacts and output_dir is not None
-        self.output_dir = Path(output_dir) if output_dir is not None else None
-        self.workflow_stats: dict[str, Any] = defaultdict(int, perception_seconds=0.0)
-        self._started = time.perf_counter()
-        self._native_success_seconds: float | None = None
-        state = EnvState(self.output_dir) if self.record_artifacts else None
+        state = (
+            EnvState(output_dir)
+            if record_artifacts and output_dir is not None
+            else None
+        )
         super().__init__(
             dashboard_events=dashboard_events or NullDashboardEventSink(),
             state=state,
             memory=memory,
             action_model_available=False,
         )
-        self._images_sent = 0
         if sam3_endpoint:
             from components.models.sam3.client import Sam3Client
             from rpent.utils.rpc import make_rpc_client
@@ -171,7 +166,7 @@ class R1Toolkit(Toolkit):
         self._primitives: RecordedPerception = primitives(
             state=state,
             check_cancelled=self.raise_if_cancelled,
-            record_artifacts=self.record_artifacts,
+            record_artifacts=state is not None,
             **runtime_kwargs,
         )
         if resolved_image_size is not None and resolved_image_size != NATIVE_SIZE:
@@ -268,7 +263,6 @@ class R1Toolkit(Toolkit):
 
     def initial_observation(self) -> ToolResult:
         """Return the task, measured initial state, and step=0 camera views."""
-        self._started = time.perf_counter()
         step = self._primitives.latest_step
         images, summaries = self._opening_views()
         obs = ToolResult(
@@ -282,41 +276,25 @@ class R1Toolkit(Toolkit):
             },
             images=images,
         )
-        obs = self._model_feedback(obs)
-        self._images_sent += len(obs.images)
-        return obs
+        return self._model_feedback(obs)
 
     def _execute_validated_tool(
         self, tool: Tool, input_dict: dict[str, Any], parameters: BaseModel
     ) -> ToolResult:
-        """Record simulator results for single and batched tools."""
-        name = tool.name
+        """Preserve execution uncertainty and attach the latest frame to feedback."""
         if self.infrastructure_error is not None:
             return ToolResult(
                 data={"error": "episode is no longer usable"}, execution_uncertain=True
             )
-        started = time.perf_counter()
         result = super()._execute_validated_tool(tool, input_dict, parameters)
         if result.execution_uncertain and self.infrastructure_error is None:
             self._primitives.infrastructure_error = {
-                "action": name,
+                "action": tool.name,
                 "message": "native outcome uncertain",
             }
-        if (
-            self._native_success_seconds is None
-            and self.infrastructure_error is None
-            and self.solved()
-        ):
-            self._native_success_seconds = time.perf_counter() - self._started
-        elapsed = time.perf_counter() - started
         with self._primitives._perception_lock:
-            timings = self.workflow_stats.setdefault("tool_seconds_by_name", {})
-            timings[name] = timings.get(name, 0.0) + elapsed
-            if name in READONLY_MEASUREMENT_TOOLS:
-                self.workflow_stats["perception_seconds"] += elapsed
             if not result.is_error:
                 result = self._model_feedback(result)
-            self._images_sent += len(result.images)
         return result
 
     def execute_readonly_batch(
@@ -393,15 +371,11 @@ class R1Toolkit(Toolkit):
             start_frame_version=start_frame_version, frame_version=robot.frame_version
         )
         if advanced:
-            capture_started = time.perf_counter()
             record = robot.record_observation(
                 state=measured, command=command, result=data, elapsed_s=elapsed_s
             )
             if record is not None:
                 self._publish_step(record)
-            self.workflow_stats["observation_capture_seconds"] += (
-                time.perf_counter() - capture_started
-            )
             self._recorded_env_steps = robot.env_steps
         return ToolResult(data=data)
 
@@ -447,34 +421,8 @@ class R1Toolkit(Toolkit):
             return
         self._episode_closed = True
         super().close()
-        if self.record_artifacts and self._state is not None:
-            if self._primitives.frames:
-                self._state.save(
-                    "episode.mp4", self._primitives.frames, step=None, fps=20
-                )
-            contract: dict[str, Any] = {
-                "position_unit": "cm",
-                "coordinate_contract": "episode_coordinates_v2",
-            }
-            if self._primitives.native_joint_actions:
-                contract = {"coordinate_contract": "joint_position_target"}
-            contract.update(self._primitives.episode_options())
-            self._state.save(
-                "rollout.json",
-                {
-                    **contract,
-                    "episode_contract_version": EPISODE_CONTRACT_VERSION,
-                    "reasoning": self.reasoning,
-                    "image_size": self.image_size,
-                    "max_actions_per_call": self.max_actions_per_call,
-                    "native_success_seconds": self._native_success_seconds,
-                    **self.workflow_stats,
-                    "images_sent": self._images_sent,
-                    "env_steps": self._primitives.env_steps,
-                    "observations": self._primitives.latest_step + 1,
-                },
-                step=None,
-            )
+        if self._state is not None and self._primitives.frames:
+            self._state.save("episode.mp4", self._primitives.frames, step=None, fps=20)
 
 
 @contextmanager

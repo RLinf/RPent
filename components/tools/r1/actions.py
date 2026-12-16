@@ -171,7 +171,6 @@ class ActionBatch:
         assert tk is not None
         robot = tk._primitives
         results, reason, measured = [], None, None
-        tk.workflow_stats["batch_calls"] += 1
         for index, item in enumerate(actions):
             tk.raise_if_cancelled()
             if robot.ended:
@@ -204,17 +203,13 @@ class ActionBatch:
             except Exception as exc:
                 logger.exception("Native action %s failed", name)
                 if robot.infrastructure_error is None:
-                    robot.infrastructure_error = {"action": name, "message": str(exc)}
-                    robot._save_artifact(
-                        "infrastructure_error.json", robot.infrastructure_error, None
-                    )
+                    robot.record_failure({"action": name, "message": str(exc)})
                 outcome = {
                     "status": "error",
                     "error": "native action outcome is uncertain",
                     "step": robot.latest_step,
                     "state_stale": True,
                 }
-            tk.workflow_stats["atomic_actions"] += 1
             results.append(_compact_action_result(index, name, outcome))
             measured = (
                 robot.latest_snapshot.state
@@ -240,8 +235,6 @@ class ActionBatch:
                 reason = "terminated"
             elif robot.ended:
                 reason = reason or "truncated"
-        if reason is not None:
-            tk.workflow_stats["batch_pauses"] += 1
         final_state = {"step": robot.latest_step, **tk._robot_state(measured)}
         # A native limit may end the current step without producing a new frame.
         if final_state.get("truncated"):

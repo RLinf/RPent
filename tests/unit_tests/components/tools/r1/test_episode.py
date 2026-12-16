@@ -28,6 +28,7 @@ from components.tools.r1.geometry import Coordinates, encode_png
 from components.tools.r1.perception import CameraCapture, RecordedPerception
 from components.tools.r1.toolkit import R1Toolkit, episode_tools, openai_tool_schemas
 from rpent.tools import ToolResult
+from rpent.utils.projection import world_from_depth
 
 
 class Arm(RecordedPerception):
@@ -84,9 +85,8 @@ MOVE = {"action": "move_to", "xyz": [20, 0, 30]}
 GRIP = {"action": "set_gripper", "opening": 0.2}
 
 
-@pytest.fixture
-def kit():
-    episode = R1Toolkit(
+def _make_kit(**kwargs):
+    return R1Toolkit(
         primitives=Arm,
         instructions="Measured grasp TCP.",
         runtime_kwargs={
@@ -96,11 +96,55 @@ def kit():
         },
         image_size=16,
         max_actions_per_call=2,
+        **kwargs,
     )
+
+
+@pytest.fixture
+def kit():
+    episode = _make_kit()
     try:
         yield episode
     finally:
         episode.close()
+
+
+def test_session_saves_dashboard_views_and_keeps_masks_in_memory(tmp_path, monkeypatch):
+    from components.models.sam3.client import Sam3Result
+
+    def save_video(path, frames, **kwargs):
+        assert len(frames) == 2
+        path.write_bytes(b"video")
+
+    monkeypatch.setattr("rpent.session.base.imageio.mimwrite", save_video)
+    kit = _make_kit(record_artifacts=True, output_dir=tmp_path)
+    try:
+        kit._primitives._sam3.segment.return_value = Sam3Result(
+            found=True, score=0.9, mask=np.ones((16, 16), dtype=bool)
+        )
+        obj = kit.execute_tool("segment", {"prompt": "cube", "camera": "wrist"})
+        kit.execute_tool("execute_actions", {"actions": [MOVE]})
+        old = kit.execute_tool("back_project", {"mask_id": obj.data["mask_id"]})
+        assert old.data["world_xyz"] == [100, 100, 100]
+        for step in (0, 1):
+            assert kit.state.get(step).artifacts == {"agentview.png", "wrist.png"}
+    finally:
+        kit.close()
+    assert (tmp_path / "episode.mp4").is_file()
+    assert not (tmp_path / "rollout.json").exists()
+
+
+def test_segmentation_failure_keeps_service_error(kit):
+    kit._primitives._sam3.segment.side_effect = TimeoutError("SAM3 timeout")
+    result = kit.execute_tool("segment", {"prompt": "cube", "camera": "wrist"})
+    assert result.is_error
+    assert kit.sam3_service_errors == [
+        {
+            "step": 0,
+            "camera": "wrist",
+            "error": {"type": "TimeoutError", "message": "SAM3 timeout"},
+        }
+    ]
 
 
 def test_tools_and_images_match_advertised_units(kit, monkeypatch):
@@ -327,7 +371,7 @@ def test_dense_and_sparse_projection_ignore_the_same_invalid_depths():
         depth_m=depth,
         calibration={"intrinsic_K": np.eye(3), "extrinsic_cam2world": np.eye(4)},
     )
-    dense = camera.materialize_world()[0]
+    dense = world_from_depth(depth, camera.calibration, dtype=np.float32)[0]
     sparse = np.stack([camera.sample_pixel(0, i) for i in range(5)])
     np.testing.assert_allclose(dense, sparse)
     assert np.isnan(dense[:4]).all()

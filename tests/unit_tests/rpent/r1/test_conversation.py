@@ -233,8 +233,7 @@ def test_dynamic_compaction_and_fallback():
     assert len(conv.messages) <= 6
     assert conv.messages[0].kind == "opening"
     assert conv.messages[0].images == (png0,)
-    assert len(conv.compaction_events) == 2
-    assert conv.compaction_events[-1]["images_after"] == len(conv.images())
+    assert conv.images() == [png0, pngs[-2], pngs[-1]]
 
 
 def test_template_decodes_arguments_without_changing_the_wire_request():
