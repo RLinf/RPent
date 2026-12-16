@@ -39,10 +39,15 @@ from rpent.planner.context.types import (
     dump_json_strict,
     sanitize_json_value,
 )
+from rpent.prompt.stateless_code import (
+    _PROTECTED_SECTION_RE,
+    HISTORY_FIRST_FORMAT_PROMPT,
+)
 
 BUDGET_SCOPE_NOTE = (
     "ACT-call and execution-time limits reset for every cell; task cells do not "
-    "reset. Continue while task budget remains and native success is false."
+    "reset. Continue while task budget remains and task completion is not yet "
+    "confirmed by the environment's public state."
 )
 
 _BULKY_RESULT_KEYS = frozenset({"images", "image"})
@@ -72,12 +77,15 @@ def _project_call_result(call: Mapping[str, Any]) -> dict[str, Any]:
             projected_result = _strip_bulky_fields(raw["result"])
         else:
             projected_result = _strip_bulky_fields(raw)
-        if (
-            "error" in call
-            and isinstance(projected_result, dict)
-            and "error" not in projected_result
-        ):
-            projected_result["error"] = call["error"]
+        if "error" in call:
+            if isinstance(projected_result, dict):
+                if "error" not in projected_result:
+                    projected_result["error"] = call["error"]
+            else:
+                projected_result = {
+                    "value": projected_result,
+                    "error": call["error"],
+                }
     elif "error" in call:
         projected_result = {"error": call["error"]}
     else:
@@ -136,6 +144,17 @@ class HistoryFirstStrategy(BaseContextStrategy):
         codex_sandbox="read-only",
     )
 
+    def adapt_system_prompt(self, system_prompt: str) -> str:
+        """Inject the history-first wire-format prompt idempotently."""
+        if not system_prompt.strip() or HISTORY_FIRST_FORMAT_PROMPT in system_prompt:
+            return system_prompt
+        match = _PROTECTED_SECTION_RE.search(system_prompt)
+        if match is not None:
+            head = system_prompt[: match.start()].rstrip()
+            tail = system_prompt[match.start() :]
+            return f"{head}\n\n{HISTORY_FIRST_FORMAT_PROMPT}\n\n{tail}"
+        return f"{system_prompt.rstrip()}\n\n{HISTORY_FIRST_FORMAT_PROMPT}\n"
+
     def _render_timeline_lines(self, ctx: TurnContext) -> list[str]:
         """Render full JSONL lines for all timeline entries."""
         offset = 0
@@ -192,10 +211,8 @@ class HistoryFirstStrategy(BaseContextStrategy):
                 if observation.state is not None
                 else observation.text
             )
-            valid_images = tuple(
-                img for img in getattr(observation, "images", ()) if img.data
-            )
-            step_index = getattr(observation, "step_index", None)
+            valid_images = tuple(img for img in observation.images if img.data)
+            step_index = observation.step_index
 
         current_context: dict[str, Any] = {
             "turn": ctx.turn,

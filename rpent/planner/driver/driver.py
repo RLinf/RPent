@@ -23,10 +23,9 @@ import queue
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import (
@@ -44,10 +43,8 @@ from rpent.planner.base import (
 )
 from rpent.planner.context.history_first import HistoryFirstStrategy
 from rpent.planner.context.strategy import (
-    Capability,
     ContextStrategy,
     ExecutionLimits,
-    Request,
     TokenBudget,
     TurnContext,
     validate_capability,
@@ -58,10 +55,25 @@ from rpent.planner.context.types import (
     DEFAULT_MAX_INPUT_TOKENS,
     PYTHON_TOOL_NAME,
     ContextCapabilityError,
-    HistoryStore,
     InputTokenBudgetExceeded,
     InvalidRequestError,
     ObservationSnapshot,
+)
+from rpent.planner.driver._types import (
+    Backend as Backend,
+)
+from rpent.planner.driver._types import (
+    BackendTurnResult as BackendTurnResult,
+)
+from rpent.planner.driver._types import (
+    _effective_code,
+    _no_code_retry_instruction,
+    _SolveState,
+)
+from rpent.planner.driver._watchers import (
+    _start_dashboard_interaction_watcher,
+    _start_input_queue_watcher,
+    _stop_watcher,
 )
 from rpent.planner.driver.gate import _ToolGate
 from rpent.planner.driver.observation import collect_observation
@@ -75,10 +87,16 @@ from rpent.planner.driver.retry import (
     DEFAULT_TURN_RETRIES,
     DEFAULT_TURN_TIMEOUT_S,
     _RetryBudget,
+    maybe_retry_after_side_effect,
     run_turn_with_retries,
-    wait_with_stop,
 )
-from rpent.planner.stop import STOP_REASON_CATEGORIES
+from rpent.planner.stop import (
+    _CLEAR_ERROR_REASONS,
+    _ERROR_DETAIL_REASONS,
+    _NO_NEW_SESSION_REASONS,
+    STOP_REASON_CATEGORIES,
+    build_stop_info,
+)
 from rpent.tools.base import ToolResult
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
@@ -88,290 +106,6 @@ if TYPE_CHECKING:
 
 logger = get_logger("stateless.driver")
 DEFAULT_MAX_NO_CODE_RETRIES = 3
-DEFAULT_CODEX_TURN_TIMEOUT_S = 1800.0
-_NO_CODE_RETRY_INSTRUCTION = (
-    "Your previous response did not call the `python` tool. "
-    "You MUST call `python(code=...)` with one complete Python cell. "
-    "If the task is already finished or cannot be completed, call "
-    "`robo.finish(status=..., summary=...)` inside a `python(code=...)` cell."
-)
-
-_ERROR_DETAIL_REASONS = frozenset(
-    {
-        "host_error",
-        "planner_error",
-        "execution_state_unknown",
-        "model_returned_without_code",
-    }
-)
-_NO_NEW_SESSION_REASONS = _ERROR_DETAIL_REASONS | {
-    "cancelled",
-    "retry_wall_budget_exhausted",
-}
-_CLEAR_ERROR_REASONS = frozenset(
-    {
-        "token_window_exceeded",
-        "no_code_budget",
-    }
-)
-_INCOMPLETE_DELIVERY_REASONS = frozenset(
-    {
-        "retry_wall_budget_exhausted",
-        "host_error",
-        "planner_error",
-        "execution_state_unknown",
-    }
-)
-
-
-@dataclass(frozen=True)
-class BackendTurnResult:
-    """Structured transport outcome of a single model turn."""
-
-    code: str | None = None
-    status: str = "completed"
-    input_tokens: int = 0
-    cached_input_tokens: int = 0
-    output_tokens: int = 0
-    reasoning_output_tokens: int = 0
-    requests: int = 0
-    error: str | None = None
-    retryable: bool = False
-    is_capacity: bool = False
-    assistant_text: str | None = None
-    elapsed_s: float = 0.0
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-class Backend(Protocol):
-    """Async protocol implemented by model transports driving ``ContextDriver``."""
-
-    transport_name: str
-    model_name: str
-    capability: Capability
-
-    def validate_policy_tools(self, policy_tools: Any) -> None:
-        """Validate backend compatibility with the configured policy tools."""
-        ...
-
-    def adapt_system_prompt(self, system_prompt: str) -> str:
-        """Adapt the base system prompt for this backend's transport semantics."""
-        ...
-
-    def attach_capture(self, env_state: Any, conversation_id: str) -> None:
-        """Attach optional trace capture for the active run."""
-        ...
-
-    async def submit_turn(
-        self,
-        *,
-        request: Request,
-        tools: _ToolGate,
-        timeout_s: float | None = None,
-    ) -> BackendTurnResult:
-        """Run one model turn and return at most one validated Python cell."""
-        ...
-
-    def cancel(self) -> None:
-        """Cancel an in-flight model submission turn, if any."""
-        ...
-
-    async def aclose(self) -> None:
-        """Release any persistent client or transport resources."""
-        ...
-
-
-def build_stop_info(
-    *,
-    reason: str,
-    category: str | None = None,
-    detail: str | None = None,
-    execution_certain: bool = True,
-    cleanup_complete: bool = True,
-    allow_new_session: bool = False,
-    process_interrupted: bool = False,
-) -> dict[str, Any]:
-    """Build a uniform ``stop_info`` dictionary shared by API and Codex stateless runs."""
-    cat = STOP_REASON_CATEGORIES.get(reason, "error") if category is None else category
-    interrupted = bool(process_interrupted)
-    delivery = (
-        not interrupted
-        and cat != "error"
-        and reason not in _INCOMPLETE_DELIVERY_REASONS
-    )
-    return {
-        "reason": reason,
-        "category": cat,
-        "detail": detail,
-        "execution_certain": False
-        if reason == "execution_state_unknown"
-        else bool(execution_certain),
-        "result_delivery_complete": delivery,
-        "cleanup_complete": bool(cleanup_complete),
-        "allow_new_session": bool(allow_new_session),
-        "process_interrupted": interrupted,
-    }
-
-
-def _start_input_queue_watcher(
-    input_queue: queue.Queue[str | None],
-    *,
-    stop_event: threading.Event,
-    on_cancel: Callable[[], None],
-) -> tuple[threading.Event, threading.Thread]:
-    """Watch stdin/TUI queue for EOF (``None``) or ``/interrupt`` emergency stop."""
-    watcher_stop = threading.Event()
-
-    def _watch() -> None:
-        while not watcher_stop.is_set() and not stop_event.is_set():
-            try:
-                item = input_queue.get(timeout=0.1)
-            except queue.Empty:
-                continue
-            if item is None or item.strip().lower() in {
-                "/interrupt",
-                "/stop",
-                "/cancel",
-            }:
-                on_cancel()
-                return
-            logger.info(
-                "Stateless mode ignores interactive follow-up input %r; "
-                "use /interrupt or EOF to cancel.",
-                item[:64],
-            )
-
-    thread = threading.Thread(
-        target=_watch,
-        name="stateless-input-watcher",
-        daemon=True,
-    )
-    thread.start()
-    return watcher_stop, thread
-
-
-def _start_dashboard_interaction_watcher(
-    dashboard_interaction: DashboardInteractionPort,
-    *,
-    stop_event: threading.Event,
-    on_cancel: Callable[[], None],
-    on_interrupt_claimed: Callable[[], None] | None = None,
-) -> tuple[threading.Event, threading.Thread | None]:
-    """Watch Dashboard interaction port for stop, replacement, or interrupt signals."""
-    watcher_stop = threading.Event()
-
-    def _should_cancel() -> bool:
-        if getattr(dashboard_interaction, "task_replacement_requested", False):
-            return True
-        if getattr(dashboard_interaction, "task_finalization_cancelled", False):
-            return True
-        if getattr(dashboard_interaction, "planner_activity", None) == "ended":
-            return True
-        claim_interrupt = getattr(
-            dashboard_interaction, "claim_interrupt_request", None
-        )
-        if callable(claim_interrupt) and claim_interrupt():
-            if on_interrupt_claimed is not None:
-                on_interrupt_claimed()
-            return True
-        return False
-
-    def _watch() -> None:
-        version = getattr(dashboard_interaction, "interaction_version", 0)
-        while not watcher_stop.is_set() and not stop_event.is_set():
-            if _should_cancel():
-                on_cancel()
-                return
-            try:
-                version = dashboard_interaction.wait_for_interaction_change(
-                    version, timeout=0.1
-                )
-            except Exception:
-                watcher_stop.wait(0.1)
-
-    if _should_cancel():
-        on_cancel()
-        return watcher_stop, None
-
-    thread = threading.Thread(
-        target=_watch,
-        name="stateless-dashboard-watcher",
-        daemon=True,
-    )
-    thread.start()
-    return watcher_stop, thread
-
-
-def _stop_watcher(
-    watcher_stop: threading.Event | None,
-    watcher_thread: threading.Thread | None,
-    *,
-    join_timeout_s: float = 0.2,
-) -> None:
-    """Signal a watcher to stop and join its thread with a bounded timeout."""
-    if watcher_stop is not None:
-        watcher_stop.set()
-    if watcher_thread is not None:
-        watcher_thread.join(timeout=join_timeout_s)
-
-
-@dataclass
-class _SolveState:
-    started: float
-    stop_event: threading.Event
-    budget: _RetryBudget
-    gate: _ToolGate
-    backend_capability: Capability
-    effective_system_prompt: str
-    input_tokens: int = 0
-    cached_input_tokens: int = 0
-    output_tokens: int = 0
-    reasoning_output_tokens: int = 0
-    requests: int = 0
-    turns: int = 0
-    usage_observed: bool = False
-    messages: list[dict[str, Any]] = field(default_factory=list)
-    history: HistoryStore = field(default_factory=HistoryStore)
-    retries_used: int = 0
-    capacity_fast_retries: int = 0
-    stop_reason: str = "completed"
-    stop_detail: str | None = None
-    error_msg: str | None = None
-    execution_certain: bool = True
-    cleanup_complete: bool = True
-    allow_new_session: bool = True
-    process_interrupted: bool = False
-    interrupt_claimed: bool = False
-    finish_result: dict[str, Any] | None = None
-    no_code_retries: int = 0
-    side_effect_retries: int = 0
-    extra_instruction: str | None = None
-    turn: int = 0
-    done: bool = False
-
-    def accumulate_usage(self, res: BackendTurnResult) -> None:
-        self.input_tokens += int(res.input_tokens or 0)
-        self.cached_input_tokens += int(res.cached_input_tokens or 0)
-        self.output_tokens += int(res.output_tokens or 0)
-        self.reasoning_output_tokens += int(res.reasoning_output_tokens or 0)
-        self.requests += int(res.requests or 0)
-        if (
-            self.input_tokens
-            or self.cached_input_tokens
-            or self.output_tokens
-            or self.reasoning_output_tokens
-            or self.requests
-            or res.metadata.get("usage_observed")
-        ):
-            self.usage_observed = True
-
-
-def _effective_code(state: _SolveState, turn_result: BackendTurnResult) -> str | None:
-    return (
-        state.gate.accepted_code
-        if state.gate.accepted_code is not None
-        else turn_result.code
-    )
 
 
 class ContextDriver(Planner):
@@ -391,12 +125,22 @@ class ContextDriver(Planner):
         output_dir: str | Path | None = None,
         dashboard_events: DashboardEventSink | None = None,
     ) -> None:
-        if context_window is not None and context_window < 1:
+        if context_window is not None and (
+            isinstance(context_window, bool) or context_window < 1
+        ):
             raise ValueError("context_window must be positive")
         if planner_timeout_s is not None and (
-            not math.isfinite(planner_timeout_s) or planner_timeout_s <= 0
+            isinstance(planner_timeout_s, bool)
+            or not math.isfinite(planner_timeout_s)
+            or planner_timeout_s <= 0
         ):
             raise ValueError("planner_timeout_s must be finite and positive")
+        if (
+            isinstance(turn_timeout_s, bool)
+            or not math.isfinite(turn_timeout_s)
+            or turn_timeout_s <= 0
+        ):
+            raise ValueError("turn_timeout_s must be finite and positive")
         self.backend = backend
         self.strategy = strategy if strategy is not None else HistoryFirstStrategy()
         self.context_window = (
@@ -493,11 +237,15 @@ class ContextDriver(Planner):
         self, *, policy_tools: CodePolicyTools, system_prompt: str
     ) -> _SolveState:
         self.backend.validate_policy_tools(policy_tools)
-        backend_cap = getattr(self.backend, "capability", Capability.PROMPT_ONLY)
+        backend_cap = self.backend.capability
         validate_capability(self.strategy, backend_cap)
-        effective_sys = self.backend.adapt_system_prompt(system_prompt)
+        strategy_sys = self.strategy.adapt_system_prompt(system_prompt)
+        effective_sys = self.backend.adapt_system_prompt(
+            strategy_sys,
+            has_operator_tools=bool(policy_tools.operator_tool_names()),
+        )
         self.backend.attach_capture(
-            getattr(policy_tools, "state", None), f"stateless-{uuid.uuid4().hex[:12]}"
+            policy_tools.optional_state, f"stateless-{uuid.uuid4().hex[:12]}"
         )
         stop_event = threading.Event()
         return _SolveState(
@@ -551,14 +299,9 @@ class ContextDriver(Planner):
             )
             return None
         if snapshot.native_finish is not None:
-            default_stop = (
-                "native_task_success"
-                if snapshot.native_finish.get("status") == "success"
-                else "finish"
-            )
             self._halt(
                 state,
-                snapshot.native_stop_reason or default_stop,
+                snapshot.native_stop_reason or "finish",
                 finish_result=snapshot.native_finish,
             )
             return None
@@ -581,52 +324,39 @@ class ContextDriver(Planner):
         max_turns: int,
     ) -> BackendTurnResult | None:
         limits = policy_tools.execution_limits
-        ctx = TurnContext(
-            turn=state.turn,
-            task_prompt=prompt,
-            system_prompt=state.effective_system_prompt,
-            events=state.history,
-            observation=snapshot,
-            namespace_epoch=policy_tools.namespace_epoch,
-            namespace_vars=policy_tools.namespace_vars,
-            limits=ExecutionLimits(
-                max_turns=max_turns,
-                code_timeout_s=float(limits["timeout_s"]),
-                code_max_calls=int(limits["max_act_calls"]),
-                wall_timeout_s=self.planner_timeout_s,
-            ),
-            budget=TokenBudget(window=self.context_window),
-            extra_instruction=state.extra_instruction,
-            output_dir=self.output_dir,
-        )
-        try:
-            request = self.strategy.build_request(ctx)
-            validate_request(request, max_input_tokens=self.context_window)
-        except InputTokenBudgetExceeded as exc:
-            self._halt(state, "token_window_exceeded", detail=str(exc))
-            return None
-        except (ContextCapabilityError, InvalidRequestError) as exc:
-            self._halt(state, "planner_error", detail=f"{type(exc).__name__}: {exc}")
-            return None
+        active_window = self.context_window
+        overflow_attempts = 0
+        max_overflow_attempts = 3
 
-        next_cell_index = state.history.cell_count + 1
-
-        async def _call_backend(attempt_timeout_s: float | None) -> BackendTurnResult:
-            state.gate.begin_turn(
-                turn=state.turn, next_cell_index=next_cell_index, ctx=ctx
+        def _try_tighten_window(estimated_tokens: int | None) -> bool:
+            nonlocal active_window, overflow_attempts
+            if overflow_attempts >= max_overflow_attempts:
+                return False
+            next_win = self.strategy.next_overflow_window(
+                active_window, estimated_tokens=estimated_tokens
             )
-            res = await self.backend.submit_turn(
-                request=request, tools=state.gate, timeout_s=attempt_timeout_s
-            )
-            state.accumulate_usage(res)
-            self._emit_usage(state)
-            return res
+            if (
+                isinstance(next_win, int)
+                and not isinstance(next_win, bool)
+                and 0 < next_win < active_window
+            ):
+                active_window = next_win
+                overflow_attempts += 1
+                logger.warning(
+                    "Retrying turn %d with tightened context window %d (attempt %d/%d)",
+                    state.turn,
+                    active_window,
+                    overflow_attempts,
+                    max_overflow_attempts,
+                )
+                return True
+            return False
 
         def _record_operator_calls() -> None:
             for op_call in state.gate.operator_tool_calls:
                 state.history.append_operator_tool_call(op_call)
 
-        def _can_retry_in_place() -> bool:
+        def _no_operator_side_effects() -> bool:
             return (
                 not state.gate.operator_tool_started
                 and not state.gate.operator_tool_calls
@@ -635,47 +365,116 @@ class ContextDriver(Planner):
                 and state.gate.accepted_code is None
             )
 
-        try:
-            (
-                turn_result,
-                stop_reason,
-                stop_detail,
-                retries_used,
-                cap_retries,
-            ) = await run_turn_with_retries(
-                _call_backend,
-                budget=state.budget,
+        while True:
+            if state.stop_event.is_set():
+                self._halt(state, "cancelled", detail="cancelled")
+                return None
+            ctx = TurnContext(
                 turn=state.turn,
-                has_executed_cells=state.history.cell_count > 0,
-                can_retry=_can_retry_in_place,
+                task_prompt=prompt,
+                system_prompt=state.effective_system_prompt,
+                events=state.history,
+                observation=snapshot,
+                namespace_epoch=policy_tools.namespace_epoch,
+                namespace_vars=policy_tools.namespace_vars,
+                limits=ExecutionLimits(
+                    max_turns=max_turns,
+                    code_timeout_s=float(limits["timeout_s"]),
+                    code_max_calls=int(limits["max_act_calls"]),
+                    wall_timeout_s=self.planner_timeout_s,
+                ),
+                budget=TokenBudget(window=active_window),
+                extra_instruction=state.extra_instruction,
+                output_dir=self.output_dir,
             )
-        except InputTokenBudgetExceeded as exc:
-            if exc.partial_result is not None:
-                state.accumulate_usage(exc.partial_result)
-                self._emit_usage(state)
-            _record_operator_calls()
-            self._halt(state, "token_window_exceeded", detail=str(exc))
-            return None
-        except asyncio.CancelledError:
-            _record_operator_calls()
-            self._halt(state, "cancelled", detail="cancelled")
-            return None
-        except Exception as exc:
-            _record_operator_calls()
-            self._halt(state, "planner_error", detail=f"{type(exc).__name__}: {exc}")
-            return None
+            try:
+                request = self.strategy.build_request(ctx)
+                validate_request(request, max_input_tokens=active_window)
+            except InputTokenBudgetExceeded as exc:
+                if _try_tighten_window(exc.estimated_tokens):
+                    continue
+                self._halt(state, "token_window_exceeded", detail=str(exc))
+                return None
+            except (ContextCapabilityError, InvalidRequestError) as exc:
+                self._halt(
+                    state, "planner_error", detail=f"{type(exc).__name__}: {exc}"
+                )
+                return None
 
-        state.retries_used += retries_used
-        state.capacity_fast_retries += cap_retries
-        if stop_reason is not None:
+            next_cell_index = state.history.cell_count + 1
+
+            async def _call_backend(
+                attempt_timeout_s: float | None,
+            ) -> BackendTurnResult:
+                state.gate.begin_turn(
+                    turn=state.turn, next_cell_index=next_cell_index, ctx=ctx
+                )
+                res = await self.backend.submit_turn(
+                    request=request, tools=state.gate, timeout_s=attempt_timeout_s
+                )
+                state.accumulate_usage(res)
+                self._emit_usage(state)
+                return res
+
+            try:
+                (
+                    turn_result,
+                    stop_reason,
+                    stop_detail,
+                    retries_used,
+                    cap_retries,
+                ) = await run_turn_with_retries(
+                    _call_backend,
+                    budget=state.budget,
+                    turn=state.turn,
+                    has_executed_cells=state.history.cell_count > 0,
+                    can_retry=_no_operator_side_effects,
+                )
+            except InputTokenBudgetExceeded as exc:
+                if exc.partial_result is not None:
+                    state.accumulate_usage(exc.partial_result)
+                    self._emit_usage(state)
+                if _no_operator_side_effects() and _try_tighten_window(
+                    exc.estimated_tokens
+                ):
+                    continue
+                _record_operator_calls()
+                self._halt(state, "token_window_exceeded", detail=str(exc))
+                return None
+            except asyncio.CancelledError:
+                _record_operator_calls()
+                self._halt(state, "cancelled", detail="cancelled")
+                return None
+            except Exception as exc:
+                _record_operator_calls()
+                self._halt(
+                    state, "planner_error", detail=f"{type(exc).__name__}: {exc}"
+                )
+                return None
+
+            state.retries_used += retries_used
+            state.capacity_fast_retries += cap_retries
+            if stop_reason is not None:
+                _record_operator_calls()
+                self._halt(state, stop_reason, detail=stop_detail)
+                return None
+            assert turn_result is not None
+
+            if (
+                turn_result.status == "token_window_exceeded"
+                and _no_operator_side_effects()
+            ):
+                raw_est = turn_result.metadata.get("estimated_tokens")
+                est_tokens = (
+                    raw_est
+                    if isinstance(raw_est, int) and not isinstance(raw_est, bool)
+                    else None
+                )
+                if _try_tighten_window(est_tokens):
+                    continue
+
             _record_operator_calls()
-            self._halt(state, stop_reason, detail=stop_detail)
-            return None
-        assert turn_result is not None
-        _record_operator_calls()
-        if state.stop_event.is_set() and turn_result.status == "error":
-            self._halt(state, "cancelled", detail="cancelled")
-            return None
+            break
 
         if turn_result.assistant_text:
             self.dashboard_events.emit(
@@ -704,34 +503,39 @@ class ContextDriver(Planner):
                 detail="robot execution state became uncertain during operator tool",
             )
             return None
+        if state.stop_event.is_set():
+            self._halt(state, "cancelled", detail="cancelled")
+            return None
         if (
             turn_result.status == "error"
             and turn_result.retryable
             and state.gate.operator_tool_calls
             and state.gate.accepted_code is None
         ):
-            limit = (
-                state.budget.effective_max_capacity_retries()
-                if turn_result.is_capacity
-                else self.max_turn_retries
+            (
+                should_retry,
+                se_reason,
+                se_detail,
+                next_turn_r,
+                next_cap_r,
+            ) = await maybe_retry_after_side_effect(
+                turn_result,
+                budget=state.budget,
+                turn=state.turn,
+                turn_retries=state.side_effect_turn_retries,
+                cap_retries=state.side_effect_cap_retries,
             )
-            if limit is None or state.side_effect_retries < limit:
-                backoff_s = state.budget.compute_backoff_s(state.side_effect_retries)
-                wall_retry_detail = state.budget.check_retry_wall_budget(
-                    backoff_s, turn=state.turn
-                )
-                if wall_retry_detail is not None:
-                    self._halt(
-                        state, "retry_wall_budget_exhausted", detail=wall_retry_detail
-                    )
-                    return None
-                state.side_effect_retries += 1
+            if next_turn_r > state.side_effect_turn_retries:
                 state.retries_used += 1
-                if turn_result.is_capacity:
-                    state.capacity_fast_retries += 1
-                if await wait_with_stop(backoff_s, state.stop_event):
-                    self._halt(state, "cancelled", detail="cancelled")
-                    return None
+            if next_cap_r > state.side_effect_cap_retries:
+                state.retries_used += 1
+                state.capacity_fast_retries += 1
+            state.side_effect_turn_retries = next_turn_r
+            state.side_effect_cap_retries = next_cap_r
+            if se_reason is not None:
+                self._halt(state, se_reason, detail=se_detail)
+                return None
+            if should_retry:
                 return None
         if turn_result.status == "no_code":
             return self._handle_no_code(state, turn_result)
@@ -755,7 +559,8 @@ class ContextDriver(Planner):
                 or f"backend returned status={turn_result.status!r}",
             )
             return None
-        state.side_effect_retries = 0
+        state.side_effect_turn_retries = 0
+        state.side_effect_cap_retries = 0
         return turn_result
 
     def _record_assistant_note(
@@ -774,7 +579,8 @@ class ContextDriver(Planner):
     def _handle_end_turn(
         self, state: _SolveState, turn_result: BackendTurnResult
     ) -> None:
-        state.side_effect_retries = 0
+        state.side_effect_turn_retries = 0
+        state.side_effect_cap_retries = 0
         self._record_assistant_note(state, turn_result)
         if state.gate.operator_tool_calls:
             state.extra_instruction = None
@@ -793,7 +599,8 @@ class ContextDriver(Planner):
     def _handle_no_code(
         self, state: _SolveState, turn_result: BackendTurnResult
     ) -> None:
-        state.side_effect_retries = 0
+        state.side_effect_turn_retries = 0
+        state.side_effect_cap_retries = 0
         self._record_assistant_note(state, turn_result)
         state.no_code_retries += 1
         if state.no_code_retries > self.max_no_code_retries:
@@ -803,7 +610,9 @@ class ContextDriver(Planner):
                 detail=f"model produced no python cell after {self.max_no_code_retries} retries",
             )
             return None
-        state.extra_instruction = _NO_CODE_RETRY_INSTRUCTION
+        state.extra_instruction = _no_code_retry_instruction(
+            self.backend.submission_tool_name
+        )
         return None
 
     async def _execute_accepted_cell(
@@ -812,6 +621,14 @@ class ContextDriver(Planner):
         policy_tools: CodePolicyTools,
         turn_result: BackendTurnResult,
     ) -> None:
+        remaining = state.budget.remaining_wall_s()
+        if remaining is not None and remaining <= 0:
+            self._halt(
+                state,
+                "wall_budget_exhausted",
+                detail="wall timeout exhausted before cell execution",
+            )
+            return
         code = _effective_code(state, turn_result)
         assert code is not None
         state.no_code_retries = 0
@@ -847,7 +664,7 @@ class ContextDriver(Planner):
             logger.warning("Python cell execution raised: %s", exc)
             cell_error = f"{type(exc).__name__}: {exc}"
 
-        record = getattr(policy_tools, "last_cell_record", None)
+        record = policy_tools.last_cell_record
         if record is not None:
             if turn_result.assistant_text and not record.assistant_note:
                 record.assistant_note = turn_result.assistant_text
@@ -863,6 +680,8 @@ class ContextDriver(Planner):
                     "finished": record.finished,
                 }
             )
+            if record.stop_reason == "error" and cell_error is None:
+                cell_error = record.error or "cell execution error"
 
         tool_error_code: str | None = None
         tool_error_detail: str | None = None
@@ -938,7 +757,7 @@ class ContextDriver(Planner):
     ) -> PlannerResult:
         if policy_tools.execution_uncertain or policy_tools.worker_unreaped:
             state.execution_certain = False
-        if not state.cleanup_complete:
+        if not state.execution_certain or not state.cleanup_complete:
             state.allow_new_session = False
 
         default_cat = (
@@ -958,7 +777,7 @@ class ContextDriver(Planner):
         stats: dict[str, Any] = {
             "backend": self.backend.transport_name,
             "model": self.backend.model_name,
-            "turns": state.turns,
+            "turns": state.turn,
             "turns_used": state.history.cell_count,
             "cells_executed": state.history.cell_count,
             "tool_calls": state.history.cell_count,
@@ -976,6 +795,8 @@ class ContextDriver(Planner):
             "elapsed_s": round(time.monotonic() - state.started, 4),
             "namespace_epoch": policy_tools.namespace_epoch,
         }
+        if (trace_stats := self.backend.trace_stats) is not None:
+            stats["codex_trace"] = trace_stats
         return PlannerResult(
             finish_result=state.finish_result,
             messages=state.messages,
@@ -1028,14 +849,10 @@ class ContextDriver(Planner):
                 else (cleanup_error or state.error_msg or "cleanup incomplete")
             )
             if state.interrupt_claimed:
-                complete_interrupt = getattr(
-                    dashboard_interaction, "complete_interrupt", None
-                )
-                if callable(complete_interrupt):
-                    with contextlib.suppress(Exception):
-                        complete_interrupt(error=completion_err)
+                with contextlib.suppress(Exception):
+                    dashboard_interaction.complete_interrupt(error=completion_err)
             with contextlib.suppress(Exception):
-                if getattr(dashboard_interaction, "task_replacement_requested", False):
+                if dashboard_interaction.task_replacement_requested:
                     dashboard_interaction.complete_task_replacement(
                         error=completion_err
                     )
@@ -1083,7 +900,7 @@ class ContextDriver(Planner):
                 input_queue, stop_event=state.stop_event, on_cancel=_trigger_cancel_all
             )
         if dashboard_interaction is not None:
-            if getattr(dashboard_interaction, "planner_activity", None) != "ended":
+            if dashboard_interaction.planner_activity != "ended":
                 with contextlib.suppress(Exception):
                     dashboard_interaction.set_planner_activity(
                         "busy", accepting_input=False
@@ -1095,81 +912,85 @@ class ContextDriver(Planner):
                 on_interrupt_claimed=_on_interrupt_claimed,
             )
 
-        cancel_cm = cancellation.bind(_trigger_cancel)
         try:
-            cancel_cm.__enter__()
-            policy_tools.set_tool_budget(max_turns)
-            while not state.done:
-                if state.stop_event.is_set():
-                    self._halt(state, "cancelled", detail="cancelled")
-                    break
-                if state.history.cell_count >= max_turns:
-                    self._halt(
-                        state,
-                        "tool_limit",
-                        detail=f"reached max_turns={max_turns} Python cells",
-                    )
-                    break
-                max_total_turns = max(max_turns * 4, max_turns + 20)
-                if state.turn >= max_total_turns:
-                    self._halt(
-                        state,
-                        "tool_limit",
-                        detail=f"reached max total planner turns ({max_total_turns})",
-                    )
-                    break
-
-                state.turn += 1
-                state.turns = state.turn
-
-                _, wall_detail = state.budget.compute_attempt_timeout_s(
-                    turn=state.turn, attempt_index=1
-                )
-                if wall_detail is not None:
-                    self._halt(state, "wall_budget_exhausted", detail=wall_detail)
-                    break
-
-                if (
-                    not state.stop_event.is_set()
-                    and not cancellation.requested
-                    and hasattr(policy_tools, "resume_calls")
-                ):
-                    remaining = state.budget.remaining_wall_s()
-                    if remaining is not None and remaining <= 0:
+            with cancellation.bind(_trigger_cancel):
+                policy_tools.set_tool_budget(max_turns)
+                while not state.done:
+                    if state.stop_event.is_set():
+                        self._halt(state, "cancelled", detail="cancelled")
+                        break
+                    if state.history.cell_count >= max_turns:
                         self._halt(
                             state,
-                            "wall_budget_exhausted",
-                            detail="wall timeout exhausted before resuming calls",
+                            "tool_limit",
+                            detail=f"reached max_turns={max_turns} Python cells",
                         )
                         break
-                    res = await asyncio.to_thread(
-                        policy_tools.resume_calls,
-                        5.0 if remaining is None else min(5.0, remaining),
-                    )
-                    if res is False:
-                        state.cleanup_complete = False
+                    max_total_turns = max(max_turns * 4, max_turns + 20)
+                    if state.turn >= max_total_turns:
                         self._halt(
                             state,
-                            "wall_budget_exhausted",
-                            detail="timed out waiting to resume toolkit calls",
+                            "tool_limit",
+                            detail=f"reached max total planner turns ({max_total_turns})",
                         )
                         break
 
-                snapshot = await self._collect_observation(state, policy_tools)
-                if snapshot is None:
-                    break
-                turn_result = await self._run_submission_turn(
-                    state, policy_tools, prompt, snapshot, max_turns
-                )
-                if turn_result is None:
-                    if state.done:
+                    state.turn += 1
+
+                    _, wall_detail = state.budget.compute_attempt_timeout_s(
+                        turn=state.turn, attempt_index=1
+                    )
+                    if wall_detail is not None:
+                        self._halt(state, "wall_budget_exhausted", detail=wall_detail)
                         break
-                    continue
-                await self._execute_accepted_cell(state, policy_tools, turn_result)
+
+                    if not state.stop_event.is_set() and not cancellation.requested:
+                        remaining = state.budget.remaining_wall_s()
+                        if remaining is not None and remaining <= 0:
+                            self._halt(
+                                state,
+                                "wall_budget_exhausted",
+                                detail="wall timeout exhausted before resuming calls",
+                            )
+                            break
+                        res = await asyncio.to_thread(
+                            policy_tools.resume_calls,
+                            5.0 if remaining is None else min(5.0, remaining),
+                        )
+                        if res is False:
+                            if state.stop_event.is_set() or cancellation.requested:
+                                self._halt(state, "cancelled", detail="cancelled")
+                            else:
+                                rem_after = state.budget.remaining_wall_s()
+                                if rem_after is not None and rem_after <= 0:
+                                    self._halt(
+                                        state,
+                                        "wall_budget_exhausted",
+                                        detail="timed out waiting to resume toolkit calls",
+                                    )
+                                else:
+                                    state.cleanup_complete = False
+                                    self._halt(
+                                        state,
+                                        "execution_state_unknown",
+                                        detail="timed out waiting to resume toolkit calls",
+                                    )
+                            break
+
+                    snapshot = await self._collect_observation(state, policy_tools)
+                    if snapshot is None:
+                        break
+                    turn_result = await self._run_submission_turn(
+                        state, policy_tools, prompt, snapshot, max_turns
+                    )
+                    if turn_result is None:
+                        if state.done:
+                            break
+                        continue
+                    await self._execute_accepted_cell(state, policy_tools, turn_result)
         except asyncio.CancelledError:
             self._halt(state, "cancelled", detail="cancelled")
         finally:
-            cancel_cm.__exit__(None, None, None)
             _stop_watcher(q_stop, q_thread)
             _stop_watcher(d_stop, d_thread)
             await self._cleanup_solve(state, policy_tools, dashboard_interaction)

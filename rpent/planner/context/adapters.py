@@ -170,6 +170,8 @@ def request_to_pydantic_ai(
         item = history_items[idx]
         if item.role == "user":
             content = _convert_user_parts(item, include_images=include_images)
+            if not content and item.parts:
+                content = "[images omitted]"
             if content:
                 message_history.append(
                     ModelRequest(parts=[UserPromptPart(content=content)])
@@ -286,6 +288,14 @@ def item_to_response_items(
             else:
                 raise TypeError(f"Unsupported part {type(part).__name__} in user item")
         if not content:
+            if item.parts:
+                return [
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": "[images omitted]"}],
+                    }
+                ]
             return []
         return [{"type": "message", "role": "user", "content": content}]
 

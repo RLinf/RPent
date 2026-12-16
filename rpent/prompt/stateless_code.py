@@ -34,10 +34,29 @@ Tool call formatting rules:
 - Compound statements such as if/for/def must start on their own lines; do not put them after semicolons.
 """.strip()
 
-TURN_MODEL = f"""
-You operate in a stateless turn loop using the `{FULL_FEEDBACK_LAYOUT}` input
-format and `{FEEDBACK_POLICY}` feedback policy. Each turn starts from a fresh
-prompt with no hidden conversational memory and provides:
+PYTHON_TOOL_FORMAT_GUIDANCE_WITH_OPERATOR_TOOLS = """
+Tool call formatting rules:
+- Always respond with a single tool call—either to `python` with JSON arguments `{"code": "..."}` or, when required by the task or operating knowledge, a registered top-level operator tool; do not reply with plain text or markdown code fences instead of calling a tool.
+- Pass valid, self-contained Python source in the `code` string field with no extra keys and no surrounding ```python ... ``` fences.
+- Format `code` with real newlines and normal Python quotes; do not emit literal `\\n` sequences or backslash-escaped quotes inside the Python source.
+- Compound statements such as if/for/def must start on their own lines; do not put them after semicolons.
+""".strip()
+
+TURN_MODEL = """
+You operate in a stateless single-cell-per-turn host loop. Each turn starts from
+a fresh prompt with no hidden conversational memory, containing the task, the
+prior execution history, and the latest environment observation and budgets.
+
+Submit at most one `python(code)` tool call per turn; any extra `python` tool
+call in the same turn is rejected. When registered for the current robot, call
+operator tools (such as `request_scene_reset` and `request_operator_verdict`)
+as separate top-level tools rather than methods on `robo`. After your single
+cell finishes, the host captures fresh observations and starts the next turn
+with updated context.
+"""
+
+HISTORY_FIRST_FORMAT_PROMPT = f"""
+Input format (`{FULL_FEEDBACK_LAYOUT}`) and feedback policy (`{FEEDBACK_POLICY}`):
 - `TASK`: the task instruction.
 - Prior cells and their complete structured `robo.*` ACT receipts (`act` and
   stripped `result` payloads), in execution order, along with `cell_id`,
@@ -52,20 +71,14 @@ included in the history. Do NOT rely on `print(...)` to carry state or values
 across turns. Persist intermediate Python state in variables inside the
 persistent Python namespace (while `namespace_epoch` is unchanged), and rely on
 structured `robo.*` calls and their returned receipts for execution feedback.
-
-Submit at most one `python(code)` tool call per turn; any extra `python` tool
-call in the same turn is rejected. When registered for the current robot, call
-operator tools (such as `request_scene_reset` and `request_operator_verdict`)
-as separate top-level tools rather than methods on `robo`. After your single
-cell finishes, the host captures fresh observations and starts the next turn
-with updated structured history.
-"""
+""".strip()
 
 NAMESPACE_AND_ROBOT_API = """
 Variables, helper functions, and imports persist across turns as long as
-`namespace_epoch` stays the same. If a cell times out, crashes, or is
-cancelled, `namespace_reset` is set to `true` and `namespace_epoch` increments;
-always inspect `CURRENT_CONTEXT` before recovering.
+`namespace_epoch` stays the same. Uncaught Python exceptions preserve namespace
+variables. If a cell times out, the Python worker crashes, or it is cancelled,
+`namespace_reset` is set to `true` and `namespace_epoch` increments; always
+inspect the latest observation before recovering.
 
 Call registered robot methods on `robo` using keyword arguments, following the
 exact signatures in the API reference (using `getattr(robo, name)` for method
@@ -86,7 +99,11 @@ knowledge.
 
 Never infer physical task success from Python code executing without exceptions
 or from a primitive returning without error. Verify the actual post-action
-observation in `CURRENT_CONTEXT` before concluding a step succeeded.
+observation before concluding a step succeeded.
+
+Stop actions when the episode ends. Confirm the scene before motion and obtain
+the required operator verdict before finish. Never infer operator approval from
+code execution succeeding.
 
 Call `robo.finish(...)` inside Python when the task is complete or when you
 determine that no further progress can be made. A successful `robo.finish(...)`
@@ -106,11 +123,10 @@ WORKSPACE_AND_LIMITS = (
 Each cell is bounded by both a wall-clock timeout and a per-cell primitive call
 budget (`timeout_s` and `max_act_calls`), which reset for every cell. The
 task-level cell budget (`max_cells`) does not reset across turns. Cumulative
-`robo.*` calls (tracked by `act_range`) across prior turns exceeding per-cell
-`max_act_calls` does NOT mean the task budget is exhausted—`max_act_calls`
-resets at the start of every new cell, whereas `task_cells_remaining` tracks
-the remaining task-level cell budget. Keep loops bounded and avoid busy-waiting
-or unbounded retries.
+`robo.*` calls across prior turns exceeding per-cell `max_act_calls` does NOT
+mean the task budget is exhausted—`max_act_calls` resets at the start of every
+new cell, whereas the task-level cell budget tracks remaining cells. Keep loops
+bounded and avoid busy-waiting or unbounded retries.
 """
 )
 
@@ -173,6 +189,7 @@ def adapt_stateless_system_prompt(
     *,
     transport: str = "api",
     python_tool_format: bool = False,
+    has_operator_tools: bool = False,
 ) -> str:
     """Adapt the shared stateless system prompt for a specific planner transport."""
     adapted = text
@@ -193,6 +210,12 @@ def adapt_stateless_system_prompt(
             sep = "\n\n" if tail else "\n"
             head = head.rstrip() + "\n\n" + CODEX_ASYNC_TOOL_PROTOCOL + sep
         adapted = head + tail
-    if python_tool_format and PYTHON_TOOL_FORMAT_GUIDANCE not in adapted:
-        adapted = adapted.rstrip() + "\n\n" + PYTHON_TOOL_FORMAT_GUIDANCE + "\n"
+    if python_tool_format:
+        guidance = (
+            PYTHON_TOOL_FORMAT_GUIDANCE_WITH_OPERATOR_TOOLS
+            if has_operator_tools
+            else PYTHON_TOOL_FORMAT_GUIDANCE
+        )
+        if guidance not in adapted:
+            adapted = adapted.rstrip() + "\n\n" + guidance + "\n"
     return adapted

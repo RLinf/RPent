@@ -21,7 +21,7 @@ from copy import deepcopy
 from typing import Any
 
 from rpent.code_policy.runtime import MAX_SOURCE_BYTES
-from rpent.code_policy.toolkit import OPERATOR_TOOLS, CodePolicyTools
+from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.planner.context.strategy import ContextStrategy, Decision, TurnContext
 from rpent.planner.context.types import (
     PYTHON_TOOL_NAME,
@@ -243,9 +243,7 @@ class _ToolGate:
             content=content,
             is_error=True,
         )
-        self._consult_strategy(call, result_part)
-        self.close()
-        return result_part, Decision.END_TURN
+        return self._finalize_outcome(call, result_part, force_end_turn=True)
 
     def _finalize_outcome(
         self,
@@ -287,15 +285,13 @@ class _ToolGate:
             )
             return self._finalize_outcome(call, result_part, force_end_turn=accepted)
 
-        if (
-            call.name in OPERATOR_TOOLS
-            or call.name in self._policy_tools.operator_tool_names()
-        ):
+        if call.name in self._policy_tools.operator_tool_names():
             with self._lock:
                 finished = self._policy_tools.finish_result is not None
                 closed = not self._open or self.accepted_cell is not None
+                concurrent = self._in_flight_operator_calls > 0
                 turn = self._turn
-                if not finished and not closed:
+                if not finished and not closed and not concurrent:
                     gen = self._attempt_gen
                     self._operator_tool_started = True
                     self._in_flight_operator_calls += 1
@@ -306,6 +302,16 @@ class _ToolGate:
                     call,
                     {"error": "submission closed; no further operator tools allowed"},
                 )
+            if concurrent:
+                result_part = ToolResultPart(
+                    call_id=call.call_id,
+                    name=call.name,
+                    content={
+                        "error": "another operator tool call is already in flight"
+                    },
+                    is_error=True,
+                )
+                return self._finalize_outcome(call, result_part)
 
             tool_res = None
             payload: dict[str, Any] = {}

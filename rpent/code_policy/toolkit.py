@@ -16,19 +16,22 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 import math
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from rpent.code_policy.runtime import _CLOSE_WAIT_TIMEOUT_S, CodeSession
+from rpent.code_policy.runtime import (
+    _CLOSE_WAIT_TIMEOUT_S,
+    CodeSession,
+    _accepts_timeout_s,
+)
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import Payload
 from rpent.session.env_capture import ToolCallCapture, current_tool_call
@@ -47,25 +50,6 @@ MAX_IMAGE_BYTES = 16 * 1024 * 1024
 
 class CodePolicyCallLimitError(RuntimeError):
     """Raised when a subclass rejects an extra Python cell in the current turn."""
-
-
-def _accepts_timeout_s(fn: Callable[..., Any]) -> bool:
-    try:
-        params = inspect.signature(fn).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    return any(
-        (
-            param.name == "timeout_s"
-            and param.kind
-            in (
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                inspect.Parameter.KEYWORD_ONLY,
-            )
-        )
-        or param.kind is inspect.Parameter.VAR_KEYWORD
-        for param in params
-    )
 
 
 class CodePolicyTools(Toolkit):
@@ -149,13 +133,7 @@ class CodePolicyTools(Toolkit):
         )
 
     def _underlying_tool(self, name: str) -> Tool | None:
-        get_tool = getattr(self._toolkit, "get_tool", None)
-        if callable(get_tool):
-            return get_tool(name)
-        for item in self._toolkit.list_tools():
-            if item.name == name:
-                return item
-        return None
+        return self._toolkit.get_tool(name)
 
     def has_underlying_tool(self, name: str) -> bool:
         """Return whether the underlying robot toolkit registers ``name``."""
@@ -208,14 +186,12 @@ class CodePolicyTools(Toolkit):
     @property
     def namespace_epoch(self) -> int:
         """Return the persistent Python worker's monotonic namespace epoch."""
-        return int(getattr(self._session, "namespace_epoch", 0))
+        return int(self._session.namespace_epoch)
 
     @property
     def namespace_vars(self) -> tuple[str, ...] | None:
         """Return sorted user-defined variable names in the active session, if available."""
-        raw = getattr(self._session, "namespace_vars", None)
-        if callable(raw):
-            raw = raw()
+        raw = self._session.namespace_vars
         if raw is None:
             return None
         return tuple(sorted(str(name) for name in raw))
@@ -232,9 +208,7 @@ class CodePolicyTools(Toolkit):
     def execution_uncertain(self) -> bool:
         """Return whether a non-readonly robot call failed or was interrupted."""
         with self._turn_lock:
-            return self._execution_uncertain or (
-                getattr(self, "_cancel_error", None) is not None
-            )
+            return self._execution_uncertain or (self._cancel_error is not None)
 
     @property
     def worker_unreaped(self) -> bool:
@@ -289,7 +263,7 @@ class CodePolicyTools(Toolkit):
     ) -> None:
         """Hook invoked when executing a Python cell raises an unexpected exception."""
 
-    @tool
+    @tool(uncertain_on_error=False)
     def python(self, code: str) -> ToolResult:
         """Execute Python with the robot API `robo` in a persistent session.
 
@@ -303,14 +277,16 @@ class CodePolicyTools(Toolkit):
                 self._cell_calls = []
             self._images = []
             self._last_result = None
-            self._finish_result = None
+            with self._turn_lock:
+                self._finish_result = None
             started = time.perf_counter()
             result = self._session.execute(code, timeout_s=self._timeout_s)
             with self._scheduler.condition:
                 stop_source = self._stop
             elapsed_s = float(result.get("elapsed_s", time.perf_counter() - started))
-            verdict = None if result["interrupted"] else self._finish_result
-            self._finish_result = verdict
+            with self._turn_lock:
+                verdict = None if result["interrupted"] else self._finish_result
+                self._finish_result = verdict
             result.update(
                 primitive_call_count=self._calls,
                 elapsed_s=elapsed_s,
@@ -401,7 +377,8 @@ class CodePolicyTools(Toolkit):
             result = self._execute_robot_call(name, arguments)
             self._last_result = result.to_dict()
             if verdict := finish_payload(name, result.data, is_error=result.is_error):
-                self._finish_result = verdict
+                with self._turn_lock:
+                    self._finish_result = verdict
             entry["result"] = self._last_result
             if self._include_images and result.images:
                 images = []
@@ -418,7 +395,9 @@ class CodePolicyTools(Toolkit):
                     if not self._scheduler.paused:
                         self._stop = "external"
                 self._session.cancel()
-            return None if self._finish_result is not None else self._last_result
+            with self._turn_lock:
+                finished = self._finish_result is not None
+            return None if finished else self._last_result
         except Exception as exc:
             entry["error"] = f"{type(exc).__name__}: {exc}"
             raise
@@ -537,27 +516,33 @@ class CodePolicyTools(Toolkit):
             if self._cancel_error is not None:
                 raise RuntimeError("Robot cancellation failed") from self._cancel_error
             epoch = self._cancel_epoch
-        if deadline is not None:
-            remaining = max(0.0, deadline - time.monotonic())
-            resumed = self._toolkit.resume_calls(timeout_s=remaining)
-            if resumed is False:
-                return False
-        else:
-            resumed = self._toolkit.resume_calls()
-            if resumed is False:
-                return False
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
         if not self._session.resume(timeout_s=remaining):
             return False
+        try:
+            if deadline is not None:
+                remaining = max(0.0, deadline - time.monotonic())
+                if _accepts_timeout_s(self._toolkit.resume_calls):
+                    resumed = self._toolkit.resume_calls(timeout_s=remaining)
+                else:
+                    resumed = self._toolkit.resume_calls()
+            else:
+                resumed = self._toolkit.resume_calls()
+        except BaseException:
+            self._session.cancel(drain_timeout_s=0.0)
+            raise
+        if resumed is False:
+            self._session.cancel(drain_timeout_s=0.0)
+            return False
         repause = False
+        cancel_error: Exception | None = None
         with self._scheduler.condition:
             if self._scheduler.closed or self._cancel_epoch != epoch:
                 repause = True
+            elif self._cancel_error is not None:
+                repause = True
+                cancel_error = self._cancel_error
             else:
-                if self._cancel_error is not None:
-                    raise RuntimeError("Robot cancellation failed") from (
-                        self._cancel_error
-                    )
                 self._toolkit_drained = True
                 self._stop = None
                 super().resume_calls(timeout_s=0.0)
@@ -567,6 +552,9 @@ class CodePolicyTools(Toolkit):
                 self._toolkit.cancel_active_and_wait(timeout_s=0.0)
             else:
                 self._toolkit.cancel_active_and_wait()
+            if cancel_error is not None:
+                self._session.cancel(drain_timeout_s=0.0)
+                raise RuntimeError("Robot cancellation failed") from cancel_error
         return False
 
     def _close_unreaped(self) -> None:
@@ -583,7 +571,7 @@ class CodePolicyTools(Toolkit):
                 exc_info=True,
             )
 
-    def close(self) -> None:
+    def close(self, timeout_s: float = _CLOSE_WAIT_TIMEOUT_S) -> None:
         """Release code resources, leaving robot finalization to the run owner."""
         with self._scheduler.condition:
             self._cancel_epoch += 1
@@ -593,11 +581,13 @@ class CodePolicyTools(Toolkit):
             self._close_unreaped()
             return
         self._scheduler.cancel(close=True)
+        deadline = time.monotonic() + timeout_s
         drained = False
         try:
-            drained = self.cancel_active_and_wait(timeout_s=_CLOSE_WAIT_TIMEOUT_S)
+            drained = self.cancel_active_and_wait(timeout_s=timeout_s)
         finally:
-            self._session.close()
+            remaining = max(0.0, deadline - time.monotonic())
+            self._session.close(timeout_s=remaining)
         # The original toolkit remains available to operator verdict/recipe hooks.
         if drained:
             self._toolkit.resume_calls()

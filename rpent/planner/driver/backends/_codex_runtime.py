@@ -32,7 +32,10 @@ except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore[no-redef]
 
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.planner._codex_shared import _extract_usage_tuple
+from rpent.planner._codex_shared import (
+    _extract_usage_tuple,
+    format_disabled_skills_override,
+)
 from rpent.planner.context.types import PYTHON_TOOL_NAME, ToolCallPart
 from rpent.planner.driver.driver import BackendTurnResult
 from rpent.planner.driver.gate import PYTHON_TOOL_DESCRIPTION, PYTHON_TOOL_SCHEMA
@@ -44,6 +47,7 @@ from rpent.planner.utils.sdk import (
     status_field,
     unwrap,
 )
+from rpent.session.env_capture import current_tool_call
 from rpent.tools.base import ToolResult, tool
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
@@ -193,11 +197,7 @@ def _codex_disabled_host_skills_override(cwd: str) -> str | None:
             seen.update(_walk_skills_no_cycles(root))
     if not seen:
         return None
-    entries = [
-        f"{{ path = {json.dumps(str(p), ensure_ascii=False)}, enabled = false }}"
-        for p in sorted(seen)
-    ]
-    return f"skills.config=[{', '.join(entries)}]"
+    return format_disabled_skills_override(seen)
 
 
 def build_stateless_codex_config(
@@ -259,6 +259,11 @@ class _BridgeToolkit(Toolkit):
         with self._gate_lock:
             self._gate = gate
 
+    def bind_state(self, state: Any | None) -> None:
+        """Bind or clear the active ``EnvState`` for MCP capture."""
+        with self._gate_lock:
+            self._state = state
+
     def _register_common_tools(self) -> None:
         return None
 
@@ -289,8 +294,29 @@ class _BridgeToolkit(Toolkit):
             name=name,
             arguments=dict(input_dict or {}),
         )
+        cap_handle = current_tool_call.get()
         result_part, _ = gate.handle(call)
-        return ToolResult(data=result_part.content)
+        content = result_part.content
+        accepted = (
+            name == PYTHON_TOOL_NAME
+            and isinstance(content, dict)
+            and content.get("accepted") is True
+        )
+        if accepted:
+            if cap_handle is not None:
+                cap_handle.deferred = True
+            gate.accepted_tool_capture = cap_handle
+        elif cap_handle is not None and not cap_handle.finished:
+            raw_err = (
+                content.get("error")
+                if isinstance(content, dict) and result_part.is_error
+                else None
+            )
+            cap_handle.finish(
+                "failed" if result_part.is_error else "completed",
+                str(raw_err) if raw_err is not None else "",
+            )
+        return ToolResult(data=content)
 
 
 class _McpBridge:
@@ -317,6 +343,10 @@ class _McpBridge:
     def bind_gate(self, gate: _ToolGate | None) -> None:
         """Bind or clear the active ``_ToolGate`` for incoming MCP calls."""
         self._toolkit.bind_gate(gate)
+
+    def bind_state(self, state: Any | None) -> None:
+        """Bind or clear the active ``EnvState`` for MCP capture."""
+        self._toolkit.bind_state(state)
 
     def start(self) -> None:
         """Start an ``HttpMcpServer`` if none is active, honoring cancellation."""
@@ -525,7 +555,14 @@ def handle_completed_item(
                 and json_object(jsonable(get_field(item, "arguments")))
                 == {"code": tools.accepted_code}
             )
-            or getattr(tools, "end_turn_requested", False)
+            or (
+                tools.accepted_cell is None
+                and tools.end_turn_requested
+                and (
+                    tools.accepted_call_id is None
+                    or str(get_field(item, "id", "")) == tools.accepted_call_id
+                )
+            )
         )
     ):
         state.accepted_confirmed = True
@@ -696,7 +733,7 @@ def resolve_turn_result(
                 retryable=retryable,
                 is_capacity=is_cap,
             ),
-            False,
+            not state.turn_finished,
         )
 
     if not state.turn_finished:
@@ -721,7 +758,7 @@ def resolve_turn_result(
             False,
         )
 
-    if getattr(tools, "end_turn_requested", False):
+    if tools.end_turn_requested:
         return (
             state._build_result(
                 elapsed_s, status="completed", include_assistant_text=True

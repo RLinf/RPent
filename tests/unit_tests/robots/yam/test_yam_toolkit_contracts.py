@@ -317,3 +317,70 @@ def test_yam_cancel_active_and_wait_timeout_and_request_stop_error_fallback(
         assert toolkit.resume_calls(timeout_s=1.0) is True
     finally:
         toolkit.close()
+
+
+def test_yam_cancel_active_and_wait_uses_atomic_cancel_with_active(
+    toolkit_factory, ready_client, monkeypatch
+):
+    toolkit = toolkit_factory()
+    try:
+        cancel_with_active_calls: list[bool] = []
+        stop_calls: list[str] = []
+        orig_cancel_with_active = toolkit._scheduler.cancel_with_active
+        orig_request_stop = toolkit._primitives.env.request_stop
+
+        def _spy_cancel_with_active(*, close: bool = False):
+            calls, active = orig_cancel_with_active(close=close)
+            cancel_with_active_calls.append(active)
+            return calls, active
+
+        def _spy_request_stop():
+            stop_calls.append("stop")
+            return orig_request_stop()
+
+        monkeypatch.setattr(
+            toolkit._scheduler, "cancel_with_active", _spy_cancel_with_active
+        )
+        monkeypatch.setattr(toolkit._primitives.env, "request_stop", _spy_request_stop)
+
+        # Idle: cancel_with_active returns active=False, so request_stop is not called.
+        assert toolkit.cancel_active_and_wait(timeout_s=1.0) is True
+        assert cancel_with_active_calls == [False]
+        assert stop_calls == []
+        assert toolkit.resume_calls(timeout_s=1.0) is True
+
+        # Active call in flight: cancel_with_active atomically reports active=True
+        # and triggers request_stop even if the worker finishes immediately after.
+        entered = threading.Event()
+        release = threading.Event()
+        orig_move = toolkit._primitives.move_to
+
+        def _slow_move(**kwargs):
+            entered.set()
+            release.wait(3.0)
+            return orig_move(**kwargs)
+
+        def _cancel_then_release(*, close: bool = False):
+            calls, active = orig_cancel_with_active(close=close)
+            cancel_with_active_calls.append(active)
+            release.set()
+            return calls, active
+
+        monkeypatch.setattr(toolkit._primitives, "move_to", _slow_move)
+        monkeypatch.setattr(
+            toolkit._scheduler, "cancel_with_active", _cancel_then_release
+        )
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(
+                toolkit.execute_tool, "move_to", {"arm": "right", "xyz": [0, 0, 0]}
+            )
+            assert entered.wait(3.0)
+            assert toolkit.cancel_active_and_wait(timeout_s=3.0) is True
+            fut.result(timeout=3.0)
+
+        assert cancel_with_active_calls == [False, True]
+        assert stop_calls == ["stop"]
+        assert toolkit.resume_calls(timeout_s=1.0) is True
+    finally:
+        toolkit.close()

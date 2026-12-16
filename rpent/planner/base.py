@@ -61,9 +61,7 @@ CODEX_SANDBOX_CHOICES = ("read-only", "workspace-write", "full-access")
 
 def resolve_model(planner: str, model: str | None) -> str | None:
     """Resolve the model using the planner's explicit/environment precedence."""
-    return model or (
-        os.environ.get("CODEX_MODEL") if planner in ("codex", "codex-items") else None
-    )
+    return model or (os.environ.get("CODEX_MODEL") if planner == "codex" else None)
 
 
 def add_mcp_prefix(name: str) -> str:
@@ -396,10 +394,10 @@ def build_api_model(model: str | None, base_url: str | None = None) -> "Model":
 
 
 def _resolve_context_turn_timeout(planner_type: str) -> float:
-    from rpent.planner.driver.driver import DEFAULT_CODEX_TURN_TIMEOUT_S
+    from rpent.planner.driver.backends.codex import DEFAULT_CODEX_TURN_TIMEOUT_S
     from rpent.planner.driver.retry import DEFAULT_TURN_TIMEOUT_S
 
-    if planner_type in ("codex", "codex-items"):
+    if planner_type == "codex":
         timeout_env = "CODEX_TIMEOUT_S"
         turn_timeout_s = DEFAULT_CODEX_TURN_TIMEOUT_S
     else:
@@ -458,6 +456,7 @@ def build_context_planner(
     dashboard_events: DashboardEventSink | None = None,
     no_images: bool = False,
     model_overrides: ModelRequestOverrides | None = None,
+    codex_transport: Literal["auto", "text", "items"] = "auto",
 ) -> Planner:
     """Assemble ``ContextDriver`` from a context strategy and backend."""
     from rpent.planner.context.strategy import (
@@ -468,13 +467,16 @@ def build_context_planner(
     from rpent.planner.context.types import DEFAULT_MAX_INPUT_TOKENS
     from rpent.planner.driver.driver import ContextDriver
 
+    if planner_type != "api" and model_overrides is not None:
+        raise ValueError("model_overrides is only supported for the 'api' planner")
+
     strategy = load_strategy(context_strategy)
     if strategy is None:
         raise ValueError("build_context_planner requires a non-native context_strategy")
-    if planner_type not in ("api", "codex", "codex-items"):
+    if planner_type not in ("api", "codex"):
         raise ValueError(
             f"Non-native context strategy {strategy.name!r} is only supported for "
-            f"api, codex, codex-items planners, got {planner_type!r}"
+            f"api and codex planners, got {planner_type!r}"
         )
 
     effective_turn_timeout = _resolve_context_turn_timeout(planner_type)
@@ -509,7 +511,16 @@ def build_context_planner(
             CodexTextBackend,
         )
 
-        backend_cls = CodexTextBackend if planner_type == "codex" else CodexItemsBackend
+        if codex_transport not in ("auto", "text", "items"):
+            raise ValueError(
+                f"codex_transport must be 'auto', 'text', or 'items', "
+                f"got {codex_transport!r}"
+            )
+        use_items = codex_transport == "items" or (
+            codex_transport == "auto"
+            and strategy.required_capability >= Capability.FULL
+        )
+        backend_cls = CodexItemsBackend if use_items else CodexTextBackend
         effective_ctx = (
             DEFAULT_MAX_INPUT_TOKENS if context_window is None else context_window
         )
@@ -521,8 +532,7 @@ def build_context_planner(
             no_images=no_images,
         )
 
-    backend_capability = getattr(backend, "capability", Capability.PROMPT_ONLY)
-    validate_capability(strategy, backend_capability)
+    validate_capability(strategy, backend.capability)
 
     return ContextDriver(
         backend,
@@ -578,6 +588,7 @@ def build_planner(
     # codex / gemini_cli / opencode all import from this module (PlannerResult).
     from rpent.planner.check import ACP_PLANNERS
 
+    context_strategy = context_strategy.strip()
     if context_strategy != "native":
         return build_context_planner(
             planner_type,
@@ -593,12 +604,6 @@ def build_planner(
             dashboard_events=dashboard_events,
             no_images=no_images,
             model_overrides=model_overrides,
-        )
-
-    if planner_type == "codex-items":
-        raise ValueError(
-            "--planner codex-items requires a non-native context strategy "
-            "(e.g. --context-strategy history_first)"
         )
 
     # CLI planners reach the memory corpus only through these extra directories.

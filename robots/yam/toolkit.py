@@ -415,9 +415,7 @@ class YamToolkit(Toolkit):
 
     def cancel_active_and_wait(self, timeout_s: float | None = None) -> bool:
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
-        with self._scheduler.condition:
-            active = bool(self._scheduler.active)
-        calls = self._scheduler.cancel()
+        calls, active = self._scheduler.cancel_with_active()
         stop_failed = False
         try:
             if active:

@@ -258,7 +258,7 @@ def test_adapter_include_images_false_handles_empty_history_and_final_user_items
 ):
     tiny_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 
-    # Empty history user item is skipped; final image-only user item becomes "[images omitted]".
+    # History image-only user item and final image-only user item both become "[images omitted]".
     req_with_sys = Request(
         system="SYS",
         items=(
@@ -268,7 +268,8 @@ def test_adapter_include_images_false_handles_empty_history_and_final_user_items
     )
     user_prompt, history = request_to_pydantic_ai(req_with_sys, include_images=False)
     assert user_prompt == "[images omitted]"
-    assert len(history) == 1  # only SystemPromptPart
+    assert len(history) == 2  # SystemPromptPart + history user "[images omitted]"
+    assert history[1].parts[0].content == "[images omitted]"
 
     # When history is empty and final user item becomes empty, fallback placeholder is returned.
     req_no_sys = Request(

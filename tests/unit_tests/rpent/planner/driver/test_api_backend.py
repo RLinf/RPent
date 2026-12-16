@@ -805,3 +805,68 @@ def test_api_backend_finishes_accepted_tool_capture_as_cancelled_on_timeout(
     records = state.tool_call_records()
     assert len(records) == 1
     assert records[0].status == "not_executed"
+
+
+def test_api_backend_anthropic_extra_body_thinking_downgrades_tool_choice_when_reasoning_omitted() -> (
+    None
+):
+    from pydantic_ai.models.anthropic import AnthropicModel
+    from pydantic_ai.providers.anthropic import AnthropicProvider
+
+    model = AnthropicModel(
+        "claude-sonnet-4-5",
+        provider=AnthropicProvider(api_key="test-key"),
+    )
+    overrides = ModelRequestOverrides(
+        omit_reasoning_effort=True,
+        extra_body={"thinking": {"type": "enabled", "budget_tokens": 2048}},
+    )
+    backend = ApiBackend(
+        model=model,
+        reasoning_effort="high",
+        model_overrides=overrides,
+    )
+    tool_choice, settings = backend._resolve_api_settings()
+    assert tool_choice == "auto"
+    assert settings["tool_choice"] == "auto"
+    assert backend._tool_choice == "auto"
+
+
+def test_api_backend_inner_task_cancellation_isolation(tmp_path: Path) -> None:
+    async def _run() -> None:
+        started = asyncio.Event()
+
+        async def _blocking_fn(messages: list[Any], info: AgentInfo) -> ModelResponse:
+            del messages, info
+            started.set()
+            await asyncio.Event().wait()
+            return ModelResponse(parts=[])
+
+        # 1. backend.cancel() cancels only inner_task and returns status="cancelled".
+        backend1 = ApiBackend(model=FunctionModel(_blocking_fn))
+        gate1 = _make_gate(tmp_path / "c1")
+        turn_task = asyncio.create_task(
+            backend1.submit_turn(request=_simple_request(), tools=gate1, timeout_s=5.0)
+        )
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        backend1.cancel()
+        res = await turn_task
+        current = asyncio.current_task()
+        assert current is not None and current.cancelling() == 0
+        assert res.status == "cancelled"
+        assert res.error == "cancelled"
+        assert res.code is None
+
+        # 2. Cancelling the outer task propagates CancelledError rather than swallowing it.
+        started.clear()
+        backend2 = ApiBackend(model=FunctionModel(_blocking_fn))
+        gate2 = _make_gate(tmp_path / "c2")
+        outer_task = asyncio.create_task(
+            backend2.submit_turn(request=_simple_request(), tools=gate2, timeout_s=5.0)
+        )
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        outer_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await outer_task
+
+    asyncio.run(_run())

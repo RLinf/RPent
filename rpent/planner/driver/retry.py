@@ -546,3 +546,55 @@ async def run_turn_with_retries(
         )
         if await wait_with_stop(backoff_s, budget.stop_event):
             return None, "cancelled", "cancelled", retries_used, cap_retries
+
+
+async def maybe_retry_after_side_effect(
+    res: BackendTurnResult,
+    *,
+    budget: _RetryBudget,
+    turn: int,
+    turn_retries: int,
+    cap_retries: int,
+) -> tuple[bool, str | None, str | None, int, int]:
+    """Decide whether to retry a turn that failed after operator side effects.
+
+    Maintains separate ``turn_retries`` and ``cap_retries`` counters so
+    capacity-limit retries do not consume the transient-error retry budget.
+
+    Returns ``(should_retry, stop_reason, stop_detail, next_turn_retries, next_cap_retries)``.
+    """
+    if res.status != "error" or not res.retryable:
+        return False, None, None, turn_retries, cap_retries
+    limit = (
+        budget.effective_max_capacity_retries()
+        if res.is_capacity
+        else budget.max_retries
+    )
+    count = cap_retries if res.is_capacity else turn_retries
+    if limit is not None and count >= limit:
+        return False, None, None, turn_retries, cap_retries
+    backoff_s = budget.compute_backoff_s(count)
+    if (
+        wall_retry_detail := budget.check_retry_wall_budget(backoff_s, turn=turn)
+    ) is not None:
+        return (
+            False,
+            "retry_wall_budget_exhausted",
+            wall_retry_detail,
+            turn_retries,
+            cap_retries,
+        )
+    if res.is_capacity:
+        cap_retries += 1
+    else:
+        turn_retries += 1
+    logger.warning(
+        "Stateless turn %d %s failure after operator side effects (%s); retrying in %.2fs",
+        turn,
+        "capacity" if res.is_capacity else "transient",
+        res.error or "error",
+        backoff_s,
+    )
+    if await wait_with_stop(backoff_s, budget.stop_event):
+        return False, "cancelled", "cancelled", turn_retries, cap_retries
+    return True, None, None, turn_retries, cap_retries

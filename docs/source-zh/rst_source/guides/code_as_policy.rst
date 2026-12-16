@@ -9,10 +9,10 @@ Code as Policy 模式
 ``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
 
 - ``--context-strategy native``\ （默认）：有状态 LLM 对话模式，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。
-- ``--context-strategy history_first``\ ：每轮执行一个 Python 代码单元，并按确定性历史优先 JSONL 重建上下文，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api``\ 、``codex`` 和实验性的 ``codex-items``\ （详见 :ref:`code-as-policy-stateless`\ ）。
+- ``--context-strategy history_first``\ ：每轮执行一个 Python 代码单元，并按确定性历史优先 JSONL 重建上下文，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api`` 和 ``codex``\ （详见 :ref:`code-as-policy-stateless`\ ）。
 - ``--context-strategy module:Class``\ ：接入自定义的 Python 上下文策略（详见 :doc:`../development/custom_context_strategy`\ ）。
 
-在有状态的 ``native`` 模式下，``api`` 规划器依靠 80% 分级上下文压缩保留完整对话流，适合交互式多轮追问；长程任务中若希望按确定性结构化历史重建提示词，可使用 ``history_first``\ ；若需使用 ``api``\ 、``codex``\ 、``codex-items`` 之外的在线规划器，或需要交互式多轮追问，请选择 ``--context-strategy native``\ 。
+在有状态的 ``native`` 模式下，``api`` 规划器依靠 80% 分级上下文压缩保留完整对话流，适合交互式多轮追问；长程任务中若希望按确定性结构化历史重建提示词，可使用 ``history_first``\ ；若需使用 ``api`` 与 ``codex`` 之外的在线规划器，或需要交互式多轮追问，请选择 ``--context-strategy native``\ 。
 
 ``--policy-mode code``\ （无论搭配哪种 ``--context-strategy``\ ）均不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
 
@@ -88,15 +88,15 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 .. _code-as-policy-stateless:
 
 历史优先上下文策略
-==================
+------------------
 
 启用 ``--policy-mode code --context-strategy history_first`` 后，系统会在 ``nono`` 沙箱中跨轮保留同一个 Python 命名空间，每轮仅执行一个 Python 代码单元，并按结构化执行历史从零重建 LLM 提示词。
 
 与 ``--context-strategy native`` 的主要差异：
 
-- **适用规划器与交互模式：** 仅限 ``api``\ 、``codex`` 和实验性的 ``codex-items``\ 。将非 ``native`` 策略传给 ``claude_code``\ 、``gemini_cli``\ 、``opencode`` 或 ``flash`` 会报错。可搭配 ``--tui`` 和 ``--dashboard`` 启动并中断初始任务，但不接受运行中追加消息或任务结束后的多轮追问。
-- **每轮单个 Python 代码单元与操作员工具：** 每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。若当前机器人注册了操作员工具（如 ``request_scene_reset`` 和 ``request_operator_verdict``），``--planner api`` 会将其作为顶层工具与 ``python`` 一并暴露（并要求每轮必须调用工具，而非强制选择 ``python``），而 ``codex`` 和 ``codex-items`` 不支持操作员工具并会在启动时报错（需改用 ``--planner api``）。使用 ``codex`` 或 ``codex-items`` 时，每轮在临时线程中运行，并禁用客户端内置工具与宿主机 skills（详见 :ref:`planner-codex-isolation`\ ）。
-- **按结构化历史重建提示词与上下文预算：** 每轮按任务说明、历史 Python 代码单元与结构化工具调用结果、最新观测从零拼装提示词，不携带原始 ``stdout``/``stderr`` 日志和历史图像。``history_first`` 策略每轮重建有界的历史优先请求并采用严格失败关闭策略：重建后的提示词超出 ``--context-window`` 时，直接以 ``token_window_exceeded``\ （预算耗尽）终止，从而保证提示词前缀与 KV cache 永不被修改（详见下方《提示词结构与上下文预算》，内部策略接口见 :doc:`../development/custom_context_strategy`\ ）。
+- **适用规划器与交互模式：** 仅支持 ``api`` 和 ``codex``\ 。若自定义策略需要多轮结构化条目历史，``--planner codex`` 会自动启用结构化条目注入。将非 ``native`` 策略传给 ``claude_code``\ 、``gemini_cli``\ 、``opencode`` 或 ``flash`` 会报错。可搭配 ``--tui`` 和 ``--dashboard`` 启动并中断初始任务，但不支持运行中追加消息或任务结束后的多轮追问。
+- **每轮单个 Python 代码单元与操作员工具：** 每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。若当前机器人注册了 ``request_scene_reset`` 或 ``request_operator_verdict`` 等操作员工具，``--planner api`` 会将其作为顶层工具与 ``python`` 一并暴露，每轮仅要求调用工具而非强制选择 ``python``\ ；``codex`` 不支持操作员工具，会在启动时报错，此时请改用 ``--planner api``\ 。使用 ``codex`` 时，每轮在临时线程中运行，并禁用客户端内置工具与宿主机 skills，详见 :ref:`planner-codex-isolation`\ 。
+- **按结构化历史重建提示词与上下文预算：** 每轮按任务说明、历史 Python 代码单元与结构化工具调用结果、最新观测从零拼装提示词，不携带原始 ``stdout``/``stderr`` 日志和历史图像；预算限制详见下方《提示词结构与上下文预算》。
 - **命名空间保留与重置：** 普通 Python 异常不会清空命名空间，变量会在下一轮继续保留。但若 Python 代码单元超时、进程崩溃或被取消，worker 会重启并重建 Python 命名空间（清空已有变量），已执行的机器人物理动作则不会回滚。
 
 在 LIBERO-PRO 上使用 Codex 的示例命令：
@@ -132,16 +132,20 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
         - ``32``
       * - ``--planner-timeout-s``
         - 整回合超时：``CODEX_TIMEOUT_S``\ （``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``
-        - 默认无整回合墙钟上限（显式传入仍生效）；单轮超时取 ``CELL_TIMEOUT_S``\ （``api`` 默认 ``600`` 秒）或 ``CODEX_TIMEOUT_S``\ （``codex`` 与 ``codex-items`` 默认 ``1800`` 秒，不读取 ``CELL_TIMEOUT_S``）
+        - 默认无整回合墙钟上限（显式传入仍生效）；单轮超时取 ``CELL_TIMEOUT_S``\ （``api`` 默认 ``600`` 秒）或 ``CODEX_TIMEOUT_S``\ （``codex`` 默认 ``1800`` 秒，不读取 ``CELL_TIMEOUT_S``）
       * - ``--reasoning-effort``
         - ``high``\ （``api``），``none``\ （``codex``）
-        - ``high``\ （``api``\ 、``codex`` 与 ``codex-items`` 均为 ``high``）
+        - ``high``\ （``api`` 与 ``codex`` 均为 ``high``）
       * - ``--codex-sandbox``
         - ``full-access``
         - ``read-only``
       * - ``--context-window``
         - 模型上下文长度 / 200K（仅 ``api``）
-        - ``api`` 优先模型长度 / 回退 ``300000``；``codex`` 与 ``codex-items`` 默认 ``300000``
+        - ``api`` 优先读取 ``model.profile``\ ，否则回退至 ``300000``；``codex`` 默认 ``300000``
+
+.. warning::
+
+   在非 ``native`` 的 ``--context-strategy`` 下，省略 ``--planner-timeout-s`` 会取消 1200 秒整回合墙钟上限，改为仅按单轮超时控制。在无人值守或真机运行场景下，请务必显式指定 ``--planner-timeout-s``\ 。
 
 .. dropdown:: 提示词结构与上下文预算
 
@@ -151,7 +155,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
    - 历史代码单元与结果摘要：按执行顺序保留所有历史 Python 代码单元，以及每次 ``robo.*`` 工具调用的结构化返回结果（不含图像）。历史记录不重复写入环境状态，也不附带原始 ``stdout``/``stderr`` 日志。
    - ``CURRENT_CONTEXT``\ ：最新环境观测、当前 Python 命名空间重置计数、执行限制、剩余代码单元额度，以及未指定 ``--no-images`` 时的当前观测图像。
 
-   提示词大小按 ``UTF-8 字节数 // 3`` 加每张附带图像 ``1200`` token 估算。``history_first`` 策略每轮重建有界的历史优先提示词并采用失败关闭策略：重建后的提示词超出 ``--context-window``\ （默认值见上方《默认参数覆盖》）时，直接以 ``token_window_exceeded``\ （预算耗尽）终止，确保提示词前缀与 KV cache 永不被修改（内部策略接口见 :doc:`../development/custom_context_strategy`\ ）。
+   提示词大小按 ``UTF-8 字节数 // 3`` 加每张附带图像 ``1200`` token 估算。``history_first`` 策略每轮重建提示词时不会截断历史，一旦超出 ``--context-window``\ （默认值见上方 ``history_first`` 默认参数覆盖），运行即直接以 ``token_window_exceeded`` 中止，保证提示词前缀与 KV cache 始终不变（内部策略接口见 :doc:`../development/custom_context_strategy`\ ）。
 
 .. _pyrua-no-am:
 .. _code-as-policy-no-am:
@@ -191,12 +195,12 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 - **Python 沙箱启动失败。** 查看 ``code_policy/worker.stderr.log`` 中的报错，并在 RPent 主机上执行 ``nono --version``\ ，确认 ``nono`` 已正确安装且在 ``PATH`` 中。
 - **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。``native`` 代码模式下每个 Python 代码单元默认限时 120 秒、最多调用 100 次机器人工具，``--context-strategy history_first`` 下默认限时 600 秒、最多调用 32 次机器人工具（均包含工具调用耗时），可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
-- **非 native 策略下 Codex 因宿主机 MCP 配置拒绝启动。** 在非 ``native`` 的 ``--context-strategy`` 下，``codex`` 与 ``codex-items`` 会拦截宿主机或项目 ``config.toml`` 中声明的 ``[mcp_servers.rpent]`` 以及任何未关闭的额外 ``mcp_servers``\ 。请删除或禁用冲突项，或使用独立 ``CODEX_HOME`` 隔离用户级配置（注意项目 ``.codex/config.toml`` 与 ``/etc/codex/*.toml`` 仍会被检查，见 :ref:`planner-codex-isolation`\ ）。
-- **运行触及上下文窗口预算**\ （``token_window_exceeded``）。重建后的提示词超出了 token 预算（``history_first`` 采用失败关闭策略以保证提示词前缀与 KV cache 不被修改，估算与默认窗口规则见 :ref:`code-as-policy-stateless` 中的《提示词结构与上下文预算》）。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
+- **非 native 策略下 Codex 因宿主机 MCP 配置拒绝启动。** 在非 ``native`` 的 ``--context-strategy`` 下，``codex`` 会拦截宿主机或项目 ``config.toml`` 中声明的 ``[mcp_servers.rpent]`` 以及任何未关闭的额外 ``mcp_servers``\ 。请删除或禁用冲突项，或使用独立 ``CODEX_HOME`` 隔离用户级配置（注意项目 ``.codex/config.toml`` 与 ``/etc/codex/*.toml`` 仍会被检查，见 :ref:`planner-codex-isolation`\ ）。
+- **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的《提示词结构与上下文预算》。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
 - **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。非 ``native`` 上下文策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。非法工具提交重试耗尽会以 ``model_returned_without_code``\ （错误）终止，连续纯文本无代码回复重试耗尽则会以 ``no_code_budget``\ （预算耗尽）终止。
-- **API endpoint 拒绝强制工具选择。** 在非 ``native`` 的 ``--context-strategy`` 下，``api`` 默认启用强制工具选择（强制选择 ``python``\ ，或注册了操作员工具时设为 ``"required"``）。当 Anthropic 开启思考模式，或模型配置已标明不支持强制工具选择时，RPent 会自动回退到 ``"auto"``\ ；仅对未自动识别且拒绝强制工具选择的自定义 endpoint，需手动传入 ``--model-settings '{"tool_choice": "auto"}'``\ （见 :ref:`planner-api-model-settings`\ ）。
+- **API endpoint 拒绝强制工具选择。** 在非 ``native`` 的 ``--context-strategy`` 下，``api`` 默认启用强制工具选择（强制选择 ``python``\ ，或注册了操作员工具时设为 ``"required"``）。Anthropic 开启思考模式，或模型配置标明不支持强制工具选择后，RPent 会自动回退到 ``"auto"``\ ；仅对未自动识别且拒绝强制工具选择的自定义 endpoint，需手动传入 ``--model-settings '{"tool_choice": "auto"}'``\ （见 :ref:`planner-api-model-settings`\ ）。
 
-代码执行超时、进程崩溃或被取消后，RPent 会终止 Python 进程、清空所有变量，并等待正在执行中的机器人工具调用返回。已完成的动作仍然生效，继续操作前请先检查机器人当前状态。
+代码执行异常中断后（详见 :ref:`code-as-policy-stateless` 中的“命名空间保留与重置”），RPent 会等待正在执行中的机器人工具调用返回；继续操作前请先检查机器人当前状态。
 
 .. warning::
 

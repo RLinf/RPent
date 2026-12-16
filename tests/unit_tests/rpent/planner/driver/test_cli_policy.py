@@ -125,7 +125,7 @@ def test_validate_policy_options_parses_and_validates_model_settings(
         ),
         encoding="utf-8",
     )
-    overrides = cli_policy.validate_policy_options(
+    policy = cli_policy.validate_policy_options(
         Namespace(
             policy_mode="code",
             context_strategy="history_first",
@@ -139,7 +139,8 @@ def test_validate_policy_options_parses_and_validates_model_settings(
         ),
         _stub_robot(),
     )
-    assert overrides == ModelRequestOverrides(
+    assert isinstance(policy, cli_policy.ResolvedPolicyConfig)
+    assert policy.model_overrides == ModelRequestOverrides(
         temperature=0.1,
         tool_choice="auto",
         extra_body={"reasoning_effort": "high"},
@@ -163,9 +164,7 @@ def test_validate_policy_options_rejects_unsupported_planners(
         no_am=False,
     )
 
-    with pytest.raises(
-        ValueError, match="only supported for api, codex, and codex-items"
-    ):
+    with pytest.raises(ValueError, match="only supported for api and codex planners"):
         cli_policy.validate_policy_options(args, _stub_robot())
 
 
@@ -205,10 +204,11 @@ def test_validate_policy_options_rejects_explore_and_allows_dashboard_and_tui(
             "no_am": False,
             **allowed_overrides,
         }
-        assert (
-            cli_policy.validate_policy_options(Namespace(**kwargs), _stub_robot())
-            is None
+        resolved = cli_policy.validate_policy_options(
+            Namespace(**kwargs), _stub_robot()
         )
+        assert isinstance(resolved, cli_policy.ResolvedPolicyConfig)
+        assert resolved.model_overrides is None
 
 
 def test_configure_policy_injects_execution_limits_and_handles_modes(
@@ -396,7 +396,7 @@ def test_build_planner_stateless_defaults_codex_sandbox_and_cwd(
 
     for unsupported in ("claude_code", "gemini_cli", "opencode", "flash"):
         with pytest.raises(
-            ValueError, match="only supported for api, codex, codex-items"
+            ValueError, match="only supported for api and codex planners"
         ):
             planner_base.build_planner(
                 unsupported,
@@ -447,7 +447,8 @@ def test_cli_help_documents_stateless_defaults_and_constraints() -> None:
     assert "--context-strategy" in help_by_opt
     assert "history_first" in help_by_opt["--context-strategy"]
     assert "module:Class" in help_by_opt["--context-strategy"]
-    assert "codex-items" in help_by_opt["--planner"]
+    assert "codex-items" not in help_by_opt["--planner"]
+    assert "Planner backend." in help_by_opt["--planner"]
     assert (
         "600 with --context-strategy history_first" in help_by_opt["--code-timeout-s"]
     )
@@ -1379,65 +1380,80 @@ def test_cli_main_tui_stateless_banner_and_help_warn_followups_disabled(
     )
 
 
-def test_codex_items_requires_non_native_and_builds_codex_items_backend(
+def test_codex_capability_routing_selects_items_or_text_backend(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from rpent.planner.driver.backends.codex import CodexItemsBackend
+    from rpent.planner.driver.backends.codex import (
+        CodexItemsBackend,
+        CodexTextBackend,
+    )
     from rpent.planner.driver.driver import ContextDriver
 
     monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
 
-    # Rejected with native strategy.
-    native_args = Namespace(
-        policy_mode="code",
-        context_strategy="native",
-        planner="codex-items",
-        explore=False,
-        tui=False,
-        interactive=False,
-        no_am=False,
-    )
-    with pytest.raises(ValueError, match="requires a non-native --context-strategy"):
-        cli_policy.validate_policy_options(native_args, _stub_robot())
-
-    with pytest.raises(ValueError, match="requires a non-native context strategy"):
-        planner_base.build_planner(
+    # Legacy codex-items planner name is no longer accepted.
+    with pytest.raises(ValueError, match="only supported for api and codex planners"):
+        cli_policy.validate_policy_options(
+            Namespace(
+                policy_mode="code",
+                context_strategy="history_first",
+                planner="codex-items",
+                explore=False,
+                tui=False,
+                interactive=False,
+                no_am=False,
+            ),
+            _stub_robot(),
+        )
+    with pytest.raises(ValueError, match="only supported for api and codex planners"):
+        planner_base.build_context_planner(
             "codex-items",
+            context_strategy="history_first",
             output_dir=tmp_path,
-            recipe_tag="demo",
-            robot_name="demo_robot",
             dashboard_events=NullDashboardEventSink(),
-            context_strategy="native",
         )
 
-    # Accepted with history_first and builds CodexItemsBackend.
+    # PROMPT_ONLY strategy (history_first) routes to CodexTextBackend by default.
     hf_args = Namespace(
         policy_mode="code",
         context_strategy="history_first",
-        planner="codex-items",
+        planner="codex",
         context_window=128000,
         explore=False,
         tui=False,
         interactive=False,
         no_am=False,
     )
-    cli_policy.validate_policy_options(hf_args, _stub_robot())
+    resolved = cli_policy.validate_policy_options(hf_args, _stub_robot())
+    assert resolved.codex_sandbox == "read-only"
 
-    driver = planner_base.build_planner(
-        "codex-items",
+    text_driver = planner_base.build_planner(
+        "codex",
         output_dir=tmp_path,
         recipe_tag="demo",
         robot_name="demo_robot",
         dashboard_events=NullDashboardEventSink(),
         context_strategy="history_first",
     )
-    assert isinstance(driver, ContextDriver)
-    assert isinstance(driver.backend, CodexItemsBackend)
-    assert driver.backend.sandbox == "read-only"
+    assert isinstance(text_driver, ContextDriver)
+    assert isinstance(text_driver.backend, CodexTextBackend)
+    assert text_driver.backend.sandbox == "read-only"
+
+    # Explicit codex_transport="items" selects CodexItemsBackend.
+    items_driver = planner_base.build_context_planner(
+        "codex",
+        context_strategy="history_first",
+        output_dir=tmp_path,
+        dashboard_events=NullDashboardEventSink(),
+        codex_transport="items",
+    )
+    assert isinstance(items_driver, ContextDriver)
+    assert isinstance(items_driver.backend, CodexItemsBackend)
+    assert items_driver.backend.sandbox == "read-only"
 
 
-def test_capability_check_rejects_full_strategy_with_codex_and_allows_codex_items(
+def test_capability_check_routes_full_strategy_with_codex_to_items_and_rejects_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1451,6 +1467,7 @@ def test_capability_check_rejects_full_strategy_with_codex_and_allows_codex_item
         StrategyDefaults,
     )
     from rpent.planner.context.types import ContextCapabilityError
+    from rpent.planner.driver.backends.codex import CodexItemsBackend
 
     class _FullTestStrategy(BaseContextStrategy):
         name = "full_test"
@@ -1478,32 +1495,19 @@ def test_capability_check_rejects_full_strategy_with_codex_and_allows_codex_item
 
     spec = "_test_full_strategy_mod:FullTestStrategy"
 
-    # codex (PROMPT_ONLY) fails capability check in validate_policy_options and build_context_planner.
-    with pytest.raises(ContextCapabilityError, match="requires capability FULL"):
-        cli_policy.validate_policy_options(
-            Namespace(
-                policy_mode="code",
-                context_strategy=spec,
-                planner="codex",
-                explore=False,
-                tui=False,
-                interactive=False,
-                no_am=False,
-            ),
-            _stub_robot(),
-        )
-
+    # Explicit text transport (PROMPT_ONLY) fails capability check for FULL strategy.
     with pytest.raises(ContextCapabilityError, match="requires capability FULL"):
         planner_base.build_context_planner(
             "codex",
             context_strategy=spec,
             output_dir=tmp_path,
             dashboard_events=NullDashboardEventSink(),
+            codex_transport="text",
         )
 
-    # codex-items (FULL) and api (FULL) succeed.
-    for ok_planner in ("codex-items", "api"):
-        cli_policy.validate_policy_options(
+    # codex (auto-routed to CodexItemsBackend for FULL) and api (FULL) succeed.
+    for ok_planner in ("codex", "api"):
+        resolved = cli_policy.validate_policy_options(
             Namespace(
                 policy_mode="code",
                 context_strategy=spec,
@@ -1515,6 +1519,7 @@ def test_capability_check_rejects_full_strategy_with_codex_and_allows_codex_item
             ),
             _stub_robot(),
         )
+        assert resolved.context_strategy == spec
         driver = planner_base.build_context_planner(
             ok_planner,
             context_strategy=spec,
@@ -1522,6 +1527,8 @@ def test_capability_check_rejects_full_strategy_with_codex_and_allows_codex_item
             dashboard_events=NullDashboardEventSink(),
         )
         assert driver.strategy.name == "full_test"
+        if ok_planner == "codex":
+            assert isinstance(driver.backend, CodexItemsBackend)
 
 
 def test_invalid_module_class_context_strategy_errors(
@@ -1546,7 +1553,7 @@ def test_invalid_module_class_context_strategy_errors(
             cli_policy.validate_policy_options(args, _stub_robot())
 
 
-def test_validate_policy_options_validates_max_turns_reasoning_and_materializes_sandbox(
+def test_validate_policy_options_validates_max_turns_reasoning_and_returns_immutable_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
@@ -1585,9 +1592,12 @@ def test_validate_policy_options_validates_max_turns_reasoning_and_materializes_
         explore=False,
         no_am=False,
     )
-    cli_policy.validate_policy_options(native_args, _stub_robot())
-    assert native_args.context_strategy == "native"
-    assert native_args.codex_sandbox == "full-access"
+    native_resolved = cli_policy.validate_policy_options(native_args, _stub_robot())
+    assert native_resolved.context_strategy == "native"
+    assert native_resolved.codex_sandbox == "full-access"
+    assert native_args.context_strategy == "  native  "
+    assert native_args.codex_sandbox is None
+    assert not hasattr(native_args, "_raw_codex_sandbox")
 
     stateless_args = Namespace(
         policy_mode="code",
@@ -1597,9 +1607,14 @@ def test_validate_policy_options_validates_max_turns_reasoning_and_materializes_
         explore=False,
         no_am=False,
     )
-    cli_policy.validate_policy_options(stateless_args, _stub_robot())
-    assert stateless_args.context_strategy == "history_first"
-    assert stateless_args.codex_sandbox == "read-only"
+    stateless_resolved = cli_policy.validate_policy_options(
+        stateless_args, _stub_robot()
+    )
+    assert stateless_resolved.context_strategy == "history_first"
+    assert stateless_resolved.codex_sandbox == "read-only"
+    assert stateless_args.context_strategy == " history_first "
+    assert stateless_args.codex_sandbox is None
+    assert not hasattr(stateless_args, "_raw_codex_sandbox")
 
 
 def test_dashboard_task_recomputes_codex_sandbox_when_switching_context_strategy(
@@ -1659,7 +1674,11 @@ def test_dashboard_task_recomputes_codex_sandbox_when_switching_context_strategy
         "get_toolkit",
         lambda *a, **kw: _StubToolkit(tmp_path / "env"),
     )
-    monkeypatch.setattr(cli_dashboard, "configure_policy", lambda cfg, _args: cfg)
+    monkeypatch.setattr(
+        cli_dashboard,
+        "configure_policy",
+        lambda cfg, _args, policy=None: cfg,
+    )
 
     @contextmanager
     def _fake_policy(*_args: Any, **_kwargs: Any) -> Any:
@@ -1729,8 +1748,12 @@ def test_dashboard_task_recomputes_codex_sandbox_when_switching_context_strategy
             user_prompt_mode="task",
             _explicit_cli_args=frozenset(),
         )
-        cli_policy.validate_policy_options(args, robot_spec)  # type: ignore[arg-type]
-        assert args._raw_codex_sandbox is None
+        resolved = cli_policy.validate_policy_options(args, robot_spec)  # type: ignore[arg-type]
+        assert args.codex_sandbox is None
+        assert not hasattr(args, "_raw_codex_sandbox")
+        assert resolved.codex_sandbox == (
+            "full-access" if initial_strategy == "native" else "read-only"
+        )
         claimed = SimpleNamespace(
             number=1,
             request={
@@ -1751,7 +1774,7 @@ def test_dashboard_task_recomputes_codex_sandbox_when_switching_context_strategy
         assert built_sandboxes[-1] == expected_sandbox
 
 
-def test_check_llm_codex_items_resolved_timeout_is_90(
+def test_check_llm_codex_resolved_timeout_is_90(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from rpent.planner import check as planner_check
@@ -1771,7 +1794,7 @@ def test_check_llm_codex_items_resolved_timeout_is_90(
         )
 
     monkeypatch.setattr(planner_check, "_check_codex", _fake_check_codex)
-    req = planner_check.LlmCheckRequest(planner="codex-items")
+    req = planner_check.LlmCheckRequest(planner="codex")
     assert req.resolved_timeout_s() == 90
     res = planner_check.check_llm(req)
     assert res.ok is True

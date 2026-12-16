@@ -11,15 +11,14 @@ prompt layout, you can implement your own strategy in Python and load it with
 .. note::
 
    Custom strategies require ``--policy-mode code`` and work with
-   ``--planner api``, ``--planner codex``, and ``--planner codex-items``
-   (experimental).
+   ``--planner api`` and ``--planner codex``.
 
 Prerequisites
 -------------
 
 Before writing and running a custom ``ContextStrategy``, ensure you have:
 
-- Installed ``rpent`` in your active Python environment and configured a supported planner (``api``, ``codex``, or experimental ``codex-items``; see :doc:`../guides/configure_planner`).
+- Installed ``rpent`` in your active Python environment and configured a supported planner (``api`` or ``codex``; see :doc:`../guides/configure_planner`).
 - Configured the ``nono`` sandbox on Linux for ``--policy-mode code`` (see :ref:`code-as-policy-sandbox`).
 - Placed your strategy module on ``PYTHONPATH`` (or installed it as a package) so ``module:Class`` can be imported at runtime.
 
@@ -43,6 +42,18 @@ protocol (or subclasses ``BaseContextStrategy`` for default implementations):
   accepted; returning ``Decision.END_TURN`` lets a strategy stop earlier (for
   example, after a rejected call or operator tool).
 
+``BaseContextStrategy`` also provides two optional hooks for strategies that
+need to customize the system prompt or recover from an input token overflow:
+
+- ``adapt_system_prompt(self, system_prompt: str) -> str`` — transforms the
+  rendered system prompt before it is sent to the backend (returns
+  ``system_prompt`` unchanged by default).
+- ``next_overflow_window(self, current_window: int, *, estimated_tokens: int | None = None) -> int | None`` —
+  reactive overflow recovery hook called when a request exceeds the input token
+  budget; return a smaller target window (in tokens) to retry building a tighter
+  request, or ``None`` (the default) to fail immediately with
+  ``token_window_exceeded``.
+
 Loading via ``--context-strategy``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -52,21 +63,25 @@ looks up ``Class``: if it is a class, RPent instantiates it with no arguments;
 if it is already an instance with ``build_request``, RPent validates and uses
 it directly.
 
-Assuming ``SlidingWindowStrategy`` (defined in *Example 1* below) is saved in
-``my_pkg/strategies.py``, run it with:
+Before running the LIBERO example below, install ``robot-libero`` and download
+the LIBERO assets as described in :doc:`../get_started/quickstart` and
+:doc:`../simulators/libero`. Replace ``openai:gpt-5.5`` with any model configured
+under :doc:`../guides/configure_planner`. Assuming ``SlidingWindowStrategy``
+(defined in *Example 1* below) is saved in ``my_pkg/strategies.py``, run it
+with:
 
 .. code-block:: bash
 
    PYTHONPATH=. rpent --robot libero --libero-type standard \
      --suite libero_spatial --task 0 --seed 0 \
-     --planner api --model <provider:model> \
+     --planner api --model openai:gpt-5.5 \
      --policy-mode code \
      --context-strategy my_pkg.strategies:SlidingWindowStrategy
 
-Neutral ``Item`` Model and ``TurnContext``
-------------------------------------------
+Backend-Independent ``Item`` Model and ``TurnContext``
+------------------------------------------------------
 
-Strategies construct a neutral ``Request(system: str, items: tuple[Item, ...])``
+Strategies construct a backend-independent ``Request(system: str, items: tuple[Item, ...])``
 instead of backend-specific payloads. Each ``Item(role, parts)`` has a
 ``Role`` (``"system"``, ``"user"``, ``"assistant"``, or ``"tool"``) and a tuple
 of immutable ``Part`` objects:
@@ -90,12 +105,60 @@ of immutable ``Part`` objects:
   sandbox namespace resets.
 - ``namespace_vars: tuple[str, ...] | None`` — sorted user-defined variable
   names alive in the Python worker, or ``None`` if unavailable.
-- ``budget: TokenBudget`` — ``window``.
+- ``budget: TokenBudget`` — ``window`` is the per-turn input token limit and
+  the source of ``max_input_tokens`` in ``validate_request``.
 - ``limits: ExecutionLimits`` — ``max_turns``, ``code_timeout_s``,
   ``code_max_calls``, and ``wall_timeout_s``.
 - ``system_prompt: str``, ``task_prompt: str``, and ``extra_instruction: str | None``.
 - ``turn: int``.
 - ``output_dir: Path | None`` — run output directory, or ``None`` if unset.
+
+Each entry in ``ctx.events.cells`` is a ``CellRecord`` with the following
+fields:
+
+.. list-table:: ``CellRecord`` Fields
+   :header-rows: 1
+   :widths: 22 25 53
+
+   * - Field
+     - Type / Default
+     - Description
+   * - ``cell_id``
+     - ``int``
+     - Sequential 1-based identifier of the executed Python cell.
+   * - ``turn``
+     - ``int``
+     - Planner turn index in which the cell was executed.
+   * - ``code``
+     - ``str``
+     - Python source code submitted in the cell.
+   * - ``epoch``
+     - ``int`` (``0``)
+     - Sandbox namespace epoch when the cell ran.
+   * - ``namespace_reset``
+     - ``bool`` (``False``)
+     - Whether the Python namespace was reset before or during this cell.
+   * - ``calls``
+     - ``tuple[dict[str, Any], ...]`` (``()``)
+     - Structured robot tool calls and return values recorded inside the cell.
+   * - ``act_range``
+     - ``tuple[int, int] | None`` (``None``)
+     - Contiguous ``(start, end)`` action index span assigned by ``HistoryStore``.
+   * - ``elapsed_s``
+     - ``float`` (``0.0``)
+     - Wall-clock execution time of the cell in seconds.
+   * - ``stop_reason``
+     - ``str`` (``"completed"``)
+     - Outcome status (for example, ``"completed"``, ``"timeout"``, or ``"error"``).
+   * - ``error``
+     - ``str | None`` (``None``)
+     - Error message if the cell failed, or ``None`` on success.
+   * - ``finished``
+     - ``bool`` (``False``)
+     - Whether the cell called ``robo.finish(...)``.
+   * - ``assistant_note``
+     - ``str | None`` (``None``)
+     - Optional assistant text emitted alongside the cell, or ``None``.
 
 .. note::
 
@@ -124,11 +187,10 @@ Backend ``Capability`` Levels
 
 - ``Capability.PROMPT_ONLY`` (``0``) — ``codex`` (``CodexTextBackend``):
   flattens ``Request.items`` into a single turn prompt per ephemeral thread.
-- ``Capability.FULL`` (``1``) — ``api`` (``ApiBackend``) and ``codex-items``
-  (``CodexItemsBackend``, experimental): preserve structured ``user``,
-  ``assistant`` tool calls, and ``tool`` results (via native API messages or
-  Codex ``thread/inject_items``; ``codex-items`` is protocol-verified on
-  ``codex app-server`` and pending live LLM recall verification).
+- ``Capability.FULL`` (``1``) — ``api`` (``ApiBackend``) and ``codex``
+  (``CodexItemsBackend``, selected automatically when a strategy requires
+  ``Capability.FULL``): preserve structured ``user``, ``assistant`` tool calls,
+  and ``tool`` results via native API messages or Codex ``thread/inject_items``.
 
 Before each turn, ``validate_capability`` checks
 ``strategy.required_capability <= backend.capability`` and raises
@@ -159,13 +221,14 @@ enforce structural and budget invariants before any backend call:
    ``max_input_tokens``; otherwise ``InputTokenBudgetExceeded`` is raised and
    the run halts with ``token_window_exceeded``.
 
-Example 1: Sliding-Window Strategy (<= 40 LOC)
-----------------------------------------------
+Example 1: Sliding-Window Strategy
+----------------------------------
 
 This strategy keeps only the latest ``k`` executed cells from
 ``ctx.events.cells`` as structured ``assistant`` / ``tool`` item pairs, followed
 by the current observation. Because it emits structured tool items, it declares
-``Capability.FULL`` (compatible with ``api`` and ``codex-items``).
+``Capability.FULL`` (compatible with ``api`` and ``codex`` via automatic
+structured item injection).
 
 .. code-block:: python
 
@@ -202,7 +265,7 @@ by the current observation. Because it emits structured tool items, it declares
        def on_tool_result(
            self, ctx: TurnContext, call: ToolCallPart, result: ToolResultPart
        ) -> Decision:
-           if call.name == "python" and not result.is_error:
+           if call.name == "request_scene_reset" or result.is_error:
                return Decision.END_TURN
            return Decision.CONTINUE
 
@@ -212,9 +275,9 @@ Example 2: Namespace Variable Inventory Strategy
 In long-horizon runs, models often waste a cell running ``dir()`` or
 ``globals()`` to check which Python variables survived. This strategy injects
 ``ctx.namespace_epoch`` and ``ctx.namespace_vars`` directly into every turn's
-request and marks the static task prompt with ``cache_boundary=True``. Using
-only ``"user"`` text items keeps ``required_capability = Capability.PROMPT_ONLY``,
-so it runs on ``api``, ``codex``, and ``codex-items``.
+request and marks the static task prompt with ``cache_boundary=True``. Using only ``"user"`` text items keeps
+``required_capability = Capability.PROMPT_ONLY``, so it runs on both ``api``
+and ``codex``.
 
 .. code-block:: python
 
@@ -278,11 +341,38 @@ so it runs on ``api``, ``codex``, and ``codex-items``.
 Testing
 -------
 
-Validate a custom strategy offline before running a full simulator or robot episode:
+Validate a custom strategy offline before running a full simulator or robot episode.
+Place unit tests under ``tests/unit_tests/rpent/planner/context/`` and test
+against ``validate_request`` and ``validate_capability``:
 
-1. Construct a synthetic ``TurnContext`` with ``HistoryStore``, ``ExecutionLimits``, and ``TokenBudget`` and verify that ``validate_request(strategy.build_request(ctx), max_input_tokens=...)`` succeeds.
-2. Verify backend compatibility with ``validate_capability(strategy, backend_capability)``.
-3. Run the context strategy test suite to check loader, validation, and adapter invariants:
+.. code-block:: python
+
+   from rpent.planner.context import (
+       Capability, ExecutionLimits, HistoryStore, ObservationSnapshot,
+       TokenBudget, TurnContext, validate_capability, validate_request,
+   )
+   from my_pkg.strategies import SlidingWindowStrategy
+
+
+   def test_sliding_window_validates() -> None:
+       strategy = SlidingWindowStrategy(k=2)
+       validate_capability(strategy, Capability.FULL)
+       ctx = TurnContext(
+           turn=1,
+           task_prompt="Pick up the bowl.",
+           system_prompt="You are a robot planner.",
+           events=HistoryStore(),
+           observation=ObservationSnapshot(state={"step": 0}),
+           namespace_epoch=0,
+           namespace_vars=(),
+           limits=ExecutionLimits(max_turns=10, code_timeout_s=60.0, code_max_calls=16),
+           budget=TokenBudget(window=32000),
+           extra_instruction=None,
+       )
+       req = strategy.build_request(ctx)
+       validate_request(req, max_input_tokens=ctx.budget.window)
+
+Run the context strategy test suite to check loader, validation, and adapter invariants:
 
 .. code-block:: bash
 

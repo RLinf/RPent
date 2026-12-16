@@ -337,27 +337,26 @@ def test_validate_policy_options_rejects_flash_code_and_invalid_context_window(
         )
 
     # Valid combinations pass without error.
-    assert (
-        cli_policy.validate_policy_options(
-            argparse.Namespace(
-                planner="codex",
-                policy_mode="code",
-                context_strategy="history_first",
-                context_window=64000,
-            ),
-            robot,
-        )
-        is None
+    codex_resolved = cli_policy.validate_policy_options(
+        argparse.Namespace(
+            planner="codex",
+            policy_mode="code",
+            context_strategy="history_first",
+            context_window=64000,
+        ),
+        robot,
     )
-    assert (
-        cli_policy.validate_policy_options(
-            argparse.Namespace(
-                planner="api", policy_mode="tools", context_window=64000
-            ),
-            robot,
-        )
-        is None
+    assert isinstance(codex_resolved, cli_policy.ResolvedPolicyConfig)
+    assert codex_resolved.context_strategy == "history_first"
+    assert codex_resolved.codex_sandbox == "read-only"
+
+    api_resolved = cli_policy.validate_policy_options(
+        argparse.Namespace(planner="api", policy_mode="tools", context_window=64000),
+        robot,
     )
+    assert isinstance(api_resolved, cli_policy.ResolvedPolicyConfig)
+    assert api_resolved.context_strategy == "native"
+    assert api_resolved.codex_sandbox is None
 
 
 def test_task_config_snapshot_excludes_private_underscore_keys(tmp_path):

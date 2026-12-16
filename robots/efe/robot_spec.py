@@ -104,19 +104,24 @@ def _prepare_prompt_vars(
     network.
     """
     from robots.efe.toolkit import tool_capabilities
+    from rpent.cli.policy import resolve_codex_sandbox
+    from rpent.planner.context.strategy import load_strategy
 
     variables = tool_capabilities(
         runtime_kwargs["client"],
         enable_skills=config.prompt_vars["skills"],
     )
-    is_native = getattr(args, "context_strategy", "native") == "native"
-    effective_sandbox = (
-        ("full-access" if is_native else "read-only")
-        if args.codex_sandbox is None
-        else args.codex_sandbox
+    raw_strategy = getattr(args, "context_strategy", "native")
+    strategy = load_strategy(
+        raw_strategy.strip() if isinstance(raw_strategy, str) else "native"
+    )
+    effective_sandbox = resolve_codex_sandbox(
+        args.planner,
+        getattr(args, "codex_sandbox", None),
+        strategy,
     )
     variables["restricted_shell"] = (
-        args.planner in ("codex", "codex-items") and effective_sandbox != "full-access"
+        args.planner == "codex" and effective_sandbox != "full-access"
     )
     return variables
 
@@ -231,7 +236,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         if args.output_dir is not None
         else get_repo_root() / "logs" / f"{datetime.now():%Y%m%d-%H:%M:%S}_{tag}"
     )
-    if args.planner in ("codex", "codex-items"):
+    if args.planner == "codex":
         codex_home = (output_dir / "codex-home").resolve()
         codex_home.mkdir(parents=True, exist_ok=True)
         os.environ["CODEX_HOME"] = str(codex_home)

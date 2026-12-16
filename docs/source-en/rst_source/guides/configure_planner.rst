@@ -98,9 +98,10 @@ both the check and task commands. If both are set, ``--base-url`` takes preceden
 
 For long conversations, the ``api`` planner (Pydantic AI) automatically compacts
 context once usage reaches 80% of the context window. By default, it detects the
-model's context length and falls back to 200K tokens when that length is
-unavailable; pass ``--context-window`` with an integer token count if your
-endpoint has a different limit.
+model's context length (checking ``model.profile``) and falls back to 200K
+tokens in ``native`` mode—or 300K tokens under a non-native
+``--context-strategy``—when that length is unavailable; pass ``--context-window``
+with an integer token count if your endpoint has a different limit.
 
 If the model supports only text, add ``--no-images``. The planner must then rely
 on textual state, which may reduce task performance.
@@ -295,13 +296,13 @@ and this directory out of version control.
 
 .. dropdown:: Codex Non-Native Strategy Isolation and Host MCP Checks
 
-   When running ``--planner codex`` (``PROMPT_ONLY``, flattens ``Item`` objects)
-   or ``--planner codex-items`` (experimental, ``FULL``, injects history items
-   via ``thread/inject_items``) with a non-native ``--context-strategy`` (such as
-   ``history_first``), RPent runs each turn on an ephemeral Codex thread with
-   client-side Codex features (shell, exec, browser, plugins, memories, web
-   search, and host skills) disabled so only RPent's single-cell ``python`` MCP
-   submission server (``mcp_servers.rpent``) is exposed.
+   When running ``--planner codex`` with a non-native ``--context-strategy``
+   (such as ``history_first``), RPent automatically uses structured item
+   injection when a custom strategy requires multi-turn item history, and runs
+   each turn on an ephemeral Codex thread with client-side Codex features
+   (shell, exec, browser, plugins, memories, web search, and host skills)
+   disabled so only RPent's single-cell ``python`` MCP submission server
+   (``mcp_servers.rpent``) is exposed.
 
    Before starting, RPent checks ``$CODEX_HOME/config.toml``,
    ``.codex/config.toml`` in the working directory and parent directories,
@@ -441,7 +442,7 @@ the instructions and tools loaded automatically in planner sessions:
    * - Claude Code
      - Does not load user or project Claude Code configuration.
      - RPent tools plus Bash, Read, Write, Glob, and Grep by default.
-   * - Codex (``codex`` / ``codex-items``)
+   * - Codex (``codex``)
      - Does not load project development instructions; disables skills in the RPent repository. With a non-native ``--context-strategy``, also disables host skills and Codex memories.
      - RPent tools and native Codex tools; native tool permissions depend on ``--codex-sandbox``. With a non-native ``--context-strategy``, disables client-side Codex features, exposes only RPent's ``python`` MCP tool, and rejects conflicting host ``mcp_servers`` (see :ref:`planner-codex-isolation`).
    * - Gemini CLI
@@ -476,9 +477,9 @@ Common settings are listed below; see :doc:`cli` for all options:
    * - ``--max-tokens``
      - ``api`` only: token limit per response, default ``8192``.
    * - ``--context-window``
-     - Context window limit in tokens for ``api``, or for ``codex`` / ``codex-items`` with a non-native ``--context-strategy`` (other planners reject this flag). Stateful ``api`` triggers compaction at 80% and defaults to the model's context length (or 200K when unavailable); for non-native strategy defaults and history budgeting, see :ref:`code-as-policy-stateless`.
+     - Context window limit in tokens for ``api``, or for ``codex`` with a non-native ``--context-strategy`` (other planners reject this flag). Stateful ``api`` triggers compaction at 80% and detects model context length / ``model.profile`` before falling back to 200K; non-native ``api`` falls back to ``model.profile`` before ``300000``, and non-native ``codex`` defaults to ``300000`` (see :ref:`code-as-policy-stateless`).
    * - ``--reasoning-effort``
-     - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. Defaults to ``high`` for ``api``, ``high`` for ``--context-strategy history_first`` (``api``, ``codex``, and ``codex-items``), and ``none`` for other CLI/SDK planners.
+     - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. Defaults to ``high`` for ``api``, ``high`` for ``--context-strategy history_first`` (``api`` and ``codex``), and ``none`` for other CLI/SDK planners.
 
 Gemini CLI supports reasoning levels up to ``high``; OpenCode uses the selected
 model's advertised levels. For these two backends, ``none`` keeps the CLI configuration.

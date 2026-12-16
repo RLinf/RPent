@@ -198,8 +198,7 @@ class LlmCheckRequest:
         """Return the effective timeout, applying the per-backend default."""
         if self.timeout_s is not None:
             return int(self.timeout_s)
-        planner = "codex" if self.planner == "codex-items" else self.planner
-        return DEFAULT_TIMEOUT_S.get(planner, 30)
+        return DEFAULT_TIMEOUT_S.get(self.planner, 30)
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,7 +275,7 @@ def check_llm(request: LlmCheckRequest) -> LlmCheckResult:
     Returns:
         The structured outcome. ``result.ok`` is the single success signal.
     """
-    planner = "codex" if request.planner == "codex-items" else request.planner
+    planner = request.planner
     if planner not in CHECK_PLANNERS:
         return LlmCheckResult(
             ok=False,

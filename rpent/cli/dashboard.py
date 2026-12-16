@@ -217,8 +217,6 @@ def _run_dashboard_task(
         robot_spec.is_real_robot and robot_spec.supports_human_interactive_exploration
     )
     task_args = copy.copy(args)
-    if hasattr(args, "_raw_codex_sandbox"):
-        task_args.codex_sandbox = args._raw_codex_sandbox
     for name, value in claimed.request.items():
         setattr(task_args, name, value)
     if task_args.explore and not robot_spec.supports_exploration:
@@ -227,13 +225,13 @@ def _run_dashboard_task(
         raise ValueError(
             f"--policy-mode {task_args.policy_mode} cannot be used with --explore"
         )
-    model_overrides = validate_policy_options(task_args, robot_spec)
+    resolved_policy = validate_policy_options(task_args, robot_spec)
     task_args.output_dir = str(claimed.output_dir)
     run_config = _with_shared_mcp_servers(
         robot_spec.parse_config(task_args),
         getattr(task_args, "shared_mcp_servers", ()),
     )
-    run_config = configure_policy(run_config, task_args)
+    run_config = configure_policy(run_config, task_args, policy=resolved_policy)
     from rpent.memory.loading import prepare_run_memory
 
     if task_args.policy_mode == "tools":
@@ -399,14 +397,12 @@ def _run_dashboard_task(
                         context_window=task_args.context_window,
                         planner_timeout_s=task_args.planner_timeout_s,
                         reasoning_effort=task_args.reasoning_effort,
-                        codex_sandbox=task_args.codex_sandbox,
+                        codex_sandbox=resolved_policy.codex_sandbox,
                         claude_code_max_budget_usd=task_args.claude_code_max_budget_usd,
                         dashboard_events=state,
                         no_images=task_args.no_images,
-                        context_strategy=getattr(
-                            task_args, "context_strategy", "native"
-                        ),
-                        model_overrides=model_overrides,
+                        context_strategy=resolved_policy.context_strategy,
+                        model_overrides=resolved_policy.model_overrides,
                     )
                     session_prompt_vars = {
                         **prompt_vars,
@@ -419,19 +415,26 @@ def _run_dashboard_task(
                         system_prompt = robot_spec.prompts.render(
                             "system", variables=policy_prompt_vars
                         )
+                        if resolved_policy.strategy is not None:
+                            system_prompt = (
+                                resolved_policy.strategy.adapt_system_prompt(
+                                    system_prompt
+                                )
+                            )
                         if task_args.record_trajectory and task_args.planner != "flash":
                             task_state = start_planner_task(
                                 toolkit.state,
                                 instruction=session_message,
                                 system_prompt=system_prompt,
                                 config=task_config_snapshot(
-                                    vars(task_args), run_config
+                                    {
+                                        **vars(task_args),
+                                        "context_strategy": resolved_policy.context_strategy,
+                                        "codex_sandbox": resolved_policy.codex_sandbox,
+                                    },
+                                    run_config,
                                 ),
-                                tools=(
-                                    planner_tools.trajectory_tools()
-                                    if hasattr(planner_tools, "trajectory_tools")
-                                    else planner_tools.list_tools()
-                                ),
+                                tools=planner_tools.trajectory_tools(),
                             )
                         result = planner.solve(
                             system_prompt=system_prompt,
@@ -443,8 +446,8 @@ def _run_dashboard_task(
                     finish_result = result.finish_result
                     messages += result.messages
                     stats = result.stats
-                    stop_info = getattr(result, "stop_info", None)
-                    stop_reason = getattr(result, "stop_reason", None)
+                    stop_info = result.stop_info
+                    stop_reason = result.stop_reason
                     agent_error = result.error
                     if human_interactive_run and toolkit.direct_verdict_requested:
                         finish_result = toolkit.finalize_direct_verdict()

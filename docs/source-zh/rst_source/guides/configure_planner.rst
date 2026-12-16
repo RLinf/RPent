@@ -83,7 +83,7 @@ API 规划器（直接调用模型 API）
 
 使用自定义服务时，设置表中的地址变量，或在检查和运行命令中都添加 ``--base-url``。两者同时设置时，以 ``--base-url`` 为准。
 
-对话较长时，``api`` 规划器（Pydantic AI）会在上下文占用达到窗口上限的 80% 时自动分级压缩。窗口上限默认识别模型的上下文长度，无法获取时回退到 200K token；若服务实际支持的上下文长度不同，可用 ``--context-window`` 传入整数 token 数。
+对话较长时，``api`` 规划器（Pydantic AI）会在上下文占用达到窗口上限的 80% 时自动分级压缩。窗口上限默认优先检测模型上下文长度（含 ``model.profile``），无法获取时在 ``native`` 模式下回退至 200K token，在非 ``native`` 的 ``--context-strategy`` 下回退至 300K token；若服务实际支持的上下文长度不同，可用 ``--context-window`` 传入整数 token 数。
 
 如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。
 
@@ -241,7 +241,7 @@ Codex 独立配置与登录
 
 .. dropdown:: Codex 非 native 策略隔离与宿主机 MCP 校验
 
-   在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下运行 ``--planner codex``\ （``PROMPT_ONLY``\ ，扁平化 ``Item``）或 ``--planner codex-items``\ （实验性，``FULL``\ ，通过 ``thread/inject_items`` 注入历史条目）时，RPent 每轮都会在临时 Codex 线程中执行，并禁用客户端内置能力（shell、exec、浏览器、插件、记忆、网页搜索与宿主机 skills），仅暴露 RPent 的单单元 ``python`` MCP 提交服务（``mcp_servers.rpent``）。
+   在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下运行 ``--planner codex`` 时，若自定义策略需要多轮结构化条目历史，RPent 会自动启用结构化条目注入。每轮都会在临时 Codex 线程中执行，禁用 shell、exec、浏览器、插件、记忆、网页搜索与宿主机 skills 等客户端内置能力，仅暴露 RPent 的单单元 ``python`` MCP 提交服务（``mcp_servers.rpent``）。
 
    启动前，RPent 会检查 ``$CODEX_HOME/config.toml``\ 、当前目录及父目录中的 ``.codex/config.toml``\ 、``/etc/codex/config.toml`` 与 ``/etc/codex/managed_config.toml``\ 。若任一文件存在以下配置，启动会被拒绝：
 
@@ -348,7 +348,7 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    * - Claude Code
      - 不加载用户和项目的 Claude Code 配置。
      - RPent 工具，以及默认开放的 Bash、Read、Write、Glob、Grep。
-   * - Codex（``codex`` / ``codex-items``）
+   * - Codex（``codex``）
      - 不加载项目开发指令，并禁用 RPent 仓库中的 skills。在非 ``native`` 的 ``--context-strategy`` 下，还会禁用宿主机 skills 与 Codex 记忆。
      - RPent 工具和 Codex 原生工具；原生工具的权限受 ``--codex-sandbox`` 限制。在非 ``native`` 策略下，会禁用客户端内置功能、仅暴露 RPent 的 ``python`` MCP 工具，并拦截冲突的宿主机 ``mcp_servers``\ （见 :ref:`planner-codex-isolation`\ ）。
    * - Gemini CLI
@@ -382,9 +382,9 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    * - ``--max-tokens``
      - 仅 ``api``：单次回复 token 上限，默认 ``8192``。
    * - ``--context-window``
-     - 上下文窗口上限（整数 token 数），适用于 ``api`` 规划器，或非 ``native`` 策略下的 ``codex`` / ``codex-items`` 规划器（其他规划器会拒绝）。有状态 ``api`` 占用达 80% 时触发压缩，默认读取模型上下文长度（无法获取时回退到 200K）；非 ``native`` 策略的默认值与历史预算规则见 :ref:`code-as-policy-stateless`\ 。
+     - 上下文窗口上限（整数 token 数），适用于 ``api`` 规划器，或非 ``native`` 策略下的 ``codex`` 规划器（其他规划器会拒绝）。有状态 ``api`` 占用达 80% 时触发压缩，默认检测模型上下文长度（含 ``model.profile``\ ），无法获取时回退至 200K；非 ``native`` 策略下 ``api`` 优先读取 ``model.profile`` 后回退至 ``300000``\ ，``codex`` 默认 ``300000``\ （详见 :ref:`code-as-policy-stateless`\ ）。
    * - ``--reasoning-effort``
-     - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。``api`` 默认 ``high``，``--context-strategy history_first``\ （``api``\ 、``codex`` 与 ``codex-items``）默认 ``high``，其他 CLI/SDK 规划器默认 ``none``。
+     - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。``api`` 默认 ``high``，``--context-strategy history_first``\ （``api`` 与 ``codex``）默认 ``high``，其他 CLI/SDK 规划器默认 ``none``。
 
 Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提供的档位。这两个后端的 ``none`` 表示沿用 CLI 配置。
 

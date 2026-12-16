@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -49,10 +50,13 @@ def _resolve_sandbox(sandbox: str) -> Any:
     return modes[sandbox]
 
 
-def __getattr__(name: str) -> Any:
-    if name == "_SANDBOX_MODES":
-        return _sandbox_modes()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+def format_disabled_skills_override(paths: Iterable[Path]) -> str | None:
+    """Build a ``skills.config=[...]`` TOML override disabling ``SKILL.md`` files."""
+    entries = [
+        f"{{ path = {json.dumps(str(p), ensure_ascii=False)}, enabled = false }}"
+        for p in sorted(set(paths))
+    ]
+    return f"skills.config=[{', '.join(entries)}]" if entries else None
 
 
 def build_codex_config(
@@ -95,13 +99,13 @@ def build_codex_config(
     # Project development instructions and skills are excluded from planner context.
     config_overrides.append("project_doc_max_bytes=0")
     if include_disabled_skills:
-        disabled_skills = [
-            f"{{ path = {json.dumps(str(path.resolve()), ensure_ascii=False)}, enabled = false }}"
-            for path in sorted((Path(cwd) / ".agents" / "skills").glob("*/SKILL.md"))
+        skills_override = format_disabled_skills_override(
+            path.resolve()
+            for path in (Path(cwd) / ".agents" / "skills").glob("*/SKILL.md")
             if path.is_file()
-        ]
-        if disabled_skills:
-            config_overrides.append(f"skills.config=[{', '.join(disabled_skills)}]")
+        )
+        if skills_override is not None:
+            config_overrides.append(skills_override)
     kwargs: dict[str, Any] = {
         "config_overrides": tuple(config_overrides),
         "cwd": cwd,

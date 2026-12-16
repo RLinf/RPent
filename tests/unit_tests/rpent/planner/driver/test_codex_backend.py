@@ -799,3 +799,207 @@ def test_codex_read_turn_stream_second_cancel_during_drain_reaps_pending_before_
     assert "anext_cancelled" in events
     assert "aclose" in events
     assert events.index("anext_cancelled") < events.index("aclose")
+
+
+def test_bridge_toolkit_sets_deferred_capture_on_accepted_python_call(
+    tmp_path: Path,
+) -> None:
+    from rpent.session import EnvState, Payload
+    from rpent.session.env_capture import ToolCallCapture
+
+    env_state = EnvState(tmp_path)
+    env_state.start_task(instruction="demo", config=Payload("test.config", {}))
+    tc_accepted = env_state.register_tool_call(
+        planner_id=None,
+        origin="mcp_server",
+        name="python",
+        arguments=Payload("mcp.tool_args", {"code": "x = 1"}),
+        status="queued",
+    )
+    tc_rejected = env_state.register_tool_call(
+        planner_id=None,
+        origin="mcp_server",
+        name="python",
+        arguments=Payload("mcp.tool_args", {"code": "y = 2"}),
+        status="queued",
+    )
+    gate = _make_gate()
+    bridge = _BridgeToolkit()
+    bridge.bind_gate(gate)
+
+    accepted_cap = ToolCallCapture(env_state, tc_accepted)
+    with accepted_cap.bind():
+        res = bridge.execute_tool("python", {"code": "x = 1"})
+    assert res.data["accepted"] is True
+    assert accepted_cap.deferred is True
+    assert accepted_cap.finished is False
+    assert gate.accepted_tool_capture is accepted_cap
+
+    # A subsequent rejected call in the same turn is finished immediately, not deferred.
+    rejected_cap = ToolCallCapture(env_state, tc_rejected)
+    with rejected_cap.bind():
+        rej = bridge.execute_tool("python", {"code": "y = 2"})
+    assert rej.data["accepted"] is False
+    assert rejected_cap.deferred is False
+    assert rejected_cap.finished is True
+
+
+def test_handle_completed_item_ignores_prior_rejected_python_call() -> None:
+    from rpent.planner.driver.backends._codex_runtime import (
+        _CodexTurnState,
+        handle_completed_item,
+    )
+
+    gate = _make_gate()
+    state = _CodexTurnState()
+
+    bad_res, _ = gate.handle(
+        ToolCallPart(call_id="c_bad", name="python", arguments={"code": "def ("})
+    )
+    assert bad_res.is_error is True
+
+    ok_res, _ = gate.handle(
+        ToolCallPart(call_id="c_ok", name="python", arguments={"code": "x = 1"})
+    )
+    assert ok_res.content["accepted"] is True
+
+    # Completed item for the prior rejected code must NOT trigger interrupt.
+    action_bad = handle_completed_item(
+        {
+            "type": "mcpToolCall",
+            "server": "rpent",
+            "tool": "python",
+            "status": "completed",
+            "id": "item_bad",
+            "arguments": {"code": "def ("},
+        },
+        state,
+        gate,
+    )
+    assert action_bad is None
+    assert state.accepted_confirmed is False
+
+    # Completed item for the accepted code triggers interrupt.
+    action_ok = handle_completed_item(
+        {
+            "type": "mcpToolCall",
+            "server": "rpent",
+            "tool": "python",
+            "status": "completed",
+            "id": "item_ok",
+            "arguments": {"code": "x = 1"},
+        },
+        state,
+        gate,
+    )
+    assert action_ok == "interrupt"
+    assert state.accepted_confirmed is True
+    assert gate.accepted_call_id == "item_ok"
+
+
+def test_context_driver_exposes_backend_trace_stats_in_codex_trace(
+    tmp_path: Path,
+) -> None:
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.context.history_first import HistoryFirstStrategy
+    from rpent.planner.driver.driver import BackendTurnResult, ContextDriver
+    from rpent.planner.driver.policy_tools import StatelessCodePolicyTools
+    from rpent.session import EnvState
+    from rpent.tools import Toolkit
+    from rpent.utils.logging import scoped_output_dir
+
+    class _StubToolkit(Toolkit):
+        _capture_observations = False
+
+        def __init__(self, root: Path) -> None:
+            super().__init__(
+                dashboard_events=NullDashboardEventSink(),
+                state=EnvState(root),
+                memory=None,
+            )
+
+    class _StubCodexBackend:
+        transport_name = "codex"
+        submission_tool_name = "python"
+        model_name = "gpt-5.4"
+        capability = Capability.PROMPT_ONLY
+        trace_stats = {"trace_dir": str(tmp_path / "trace"), "turns": 1}
+
+        def validate_policy_tools(self, policy_tools: Any) -> None:
+            del policy_tools
+
+        def adapt_system_prompt(
+            self, system_prompt: str, *, has_operator_tools: bool = False
+        ) -> str:
+            del has_operator_tools
+            return system_prompt
+
+        def attach_capture(self, env_state: Any, conversation_id: str) -> None:
+            del env_state, conversation_id
+
+        async def submit_turn(
+            self, *, request: Request, tools: _ToolGate, timeout_s: float | None = None
+        ) -> BackendTurnResult:
+            del request, timeout_s
+            tools.handle(
+                ToolCallPart(
+                    call_id="fin_1",
+                    name="finish",
+                    arguments={"status": "success", "summary": "done"},
+                )
+            )
+            return BackendTurnResult(status="completed")
+
+        async def aclose(self) -> None:
+            return None
+
+        def cancel(self) -> None:
+            return None
+
+    with scoped_output_dir(tmp_path):
+        policy = StatelessCodePolicyTools(
+            _StubToolkit(tmp_path / "env"),
+            output_dir=tmp_path,
+        )
+        driver = ContextDriver(
+            _StubCodexBackend(),  # type: ignore[arg-type]
+            strategy=HistoryFirstStrategy(),
+            output_dir=tmp_path,
+            dashboard_events=NullDashboardEventSink(),
+        )
+        result = driver.solve(
+            system_prompt="SYS",
+            user_message="USER",
+            toolkit=policy,
+        )
+    assert result.stats["codex_trace"] == {
+        "trace_dir": str(tmp_path / "trace"),
+        "turns": 1,
+    }
+
+
+def test_codex_attach_capture_resets_trace_stats_and_binds_mcp_bridge_state(
+    tmp_path: Path,
+) -> None:
+    from rpent.planner.utils.http_mcp_server import HttpMcpServer
+    from rpent.session import EnvState
+
+    backend = CodexTextBackend(model="gpt-5.3-codex", cwd=tmp_path)
+    server = HttpMcpServer(backend._mcp._toolkit)
+    assert backend._mcp._toolkit.optional_state is None
+    assert server._toolkit.optional_state is None
+
+    backend._trace_stats = {"trace_dir": str(tmp_path / "stale"), "turns": 2}
+    state = EnvState(tmp_path / "env")
+    backend.attach_capture(state, "conv-1")
+
+    assert backend.trace_stats is None
+    assert backend._mcp._toolkit.optional_state is state
+    assert server._toolkit.optional_state is state
+
+    backend._trace_stats = {"trace_dir": str(tmp_path / "run1"), "turns": 1}
+    backend.attach_capture(None, "conv-2")
+
+    assert backend.trace_stats is None
+    assert backend._mcp._toolkit.optional_state is None
+    assert server._toolkit.optional_state is None

@@ -836,10 +836,9 @@ the robot package.
 Add Code as Policy Support (Optional)
 -------------------------------------
 
-The robot's existing tools work with both ``--policy-mode code`` and
-non-native ``--context-strategy`` runs. Set ``PromptBundle.code_system`` to give the planner robot-specific operating
-knowledge in Code as Policy mode; ``PromptBundle.render`` reuses ``code_system``
-automatically across both native and non-native ``code`` runs.
+Existing robot tools work with both native and non-native ``--context-strategy``
+runs under ``--policy-mode code``. Set ``PromptBundle.code_system`` (see the
+prompt-bundle rules above) to provide robot-specific operating knowledge.
 
 When robot hooks (such as ``_parse_config`` or ``_init_runtime``) need to check
 whether a run uses Code as Policy mode, compare ``policy_mode == "code"`` (see

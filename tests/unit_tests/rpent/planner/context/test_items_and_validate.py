@@ -118,16 +118,27 @@ def test_validate_request_accepts_valid_multiturn_conversation() -> None:
                     TextPart(text="Cell finished."),
                 ),
             ),
-            Item(
-                role="assistant",
-                parts=(TextPart(text="Done."),),
-            ),
         ),
     )
 
     estimated = validate_request(req)
     assert estimated == estimate_request_tokens(req)
     assert estimated >= 2 * IMAGE_TOKEN_ESTIMATE
+
+    req_ending_user = Request(
+        system=req.system,
+        items=(*req.items, Item(role="user", parts=(TextPart(text="Next step."),))),
+    )
+    assert validate_request(req_ending_user) == estimate_request_tokens(req_ending_user)
+
+    req_ending_assistant = Request(
+        system=req.system,
+        items=(*req.items, Item(role="assistant", parts=(TextPart(text="Done."),))),
+    )
+    with pytest.raises(
+        InvalidRequestError, match="end with role='user' or role='tool'"
+    ):
+        validate_request(req_ending_assistant)
 
 
 @pytest.mark.parametrize(

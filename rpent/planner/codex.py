@@ -42,8 +42,8 @@ from rpent.dashboard.events import (
 from rpent.dashboard.interaction import DashboardInteractionPort, DashboardMessage
 from rpent.dashboard.planner_control import PlannerInteractionControl
 from rpent.planner._codex_shared import (
-    _SANDBOX_MODES,
     _extract_usage_tuple,
+    _resolve_sandbox,
     build_codex_config,
 )
 from rpent.planner.base import (
@@ -119,14 +119,13 @@ class CodexPlanner(Planner):
             raise ValueError(
                 f"unsupported reasoning effort: {effective_reasoning_effort}"
             )
-        if effective_sandbox not in _SANDBOX_MODES:
-            raise ValueError(f"unsupported sandbox: {effective_sandbox}")
+        resolved_sandbox = _resolve_sandbox(effective_sandbox)
         self._sandbox = effective_sandbox
         self._thread_options = {
             "approval_mode": openai_codex.ApprovalMode.deny_all,
             "cwd": self._repo_root,
             "model": self._model,
-            "sandbox": _SANDBOX_MODES[effective_sandbox],
+            "sandbox": resolved_sandbox,
         }
         if self._service_tier:
             self._thread_options["service_tier"] = self._service_tier
@@ -754,9 +753,7 @@ class _Recorder:
         return ""
 
     def _render_turn_completed(self, turn: Any) -> str:
-        status = str(
-            get_field(get_field(turn, "status"), "value", get_field(turn, "status", ""))
-        )
+        status = status_field(turn)
         duration_ms = get_field(turn, "duration_ms")
 
         parts = ["[codex-result]", status]

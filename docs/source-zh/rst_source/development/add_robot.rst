@@ -587,7 +587,7 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
 接入 Code as Policy（可选）
 ---------------------------
 
-机器人已有的工具同时支持 ``--policy-mode code`` 与非原生 ``--context-strategy`` 模式。设置 ``PromptBundle.code_system`` 可为规划器提供 Code as Policy 模式下的机器人专用提示词；``PromptBundle.render`` 会在原生和非原生 ``code`` 模式下自动复用 ``code_system``。
+机器人已有的工具在 ``--policy-mode code`` 的原生及非原生 ``--context-strategy`` 模式下均可直接使用；按上文提示词包规则设置 ``PromptBundle.code_system``\ ，即可为规划器提供机器人专用操作知识。
 
 机器人钩子（如 ``_parse_config`` 或 ``_init_runtime``）若需判断是否启用 Code as Policy 模式，请直接比较 ``policy_mode == "code"``\ （参考 ``robots/libero/robot_spec.py`` 与 ``robots/robocasa/robot_spec.py``）。
 

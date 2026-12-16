@@ -176,10 +176,9 @@ def _build_argparser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--planner",
         default="api",
-        choices=[*CHECK_PLANNERS, "codex-items", "flash"],
-        help="Planner backend. Online planners use an LLM in the loop "
-        "('codex-items' is a full-capability Codex backend for non-native "
-        "context strategies); flash is evaluation-only and replays a plan "
+        choices=[*CHECK_PLANNERS, "flash"],
+        help="Planner backend. Online planners use an LLM in the loop; "
+        "flash is evaluation-only and replays a plan "
         "from memory, re-localizing each waypoint's anchor.",
     )
     ap.add_argument(
@@ -248,7 +247,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--context-window",
         type=int,
         default=None,
-        help="Context window override in tokens (api, or codex/codex-items with "
+        help="Context window override in tokens (api, or codex with "
         "non-native --context-strategy). Use when the model registry is missing "
         "or inaccurate for your endpoint. With non-native --context-strategy, "
         "history budget is estimated via UTF-8 bytes // 3 + 1200 tokens/image; "
@@ -262,7 +261,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         help="Planner reasoning effort; supported levels depend on the backend and model. "
         "Gemini CLI supports up to high. For Gemini CLI and OpenCode, none keeps the CLI configuration. Higher effort may improve "
         "task success rate but increases runtime. Defaults to high for api, "
-        "high for --context-strategy history_first (api, codex, codex-items), "
+        "high for --context-strategy history_first (api, codex), "
         "and none for other CLI/SDK planners.",
     )
     ap.add_argument(
@@ -293,7 +292,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         "(gemini_cli only), CELL_TIMEOUT_S, or 1200. "
         "With non-native --context-strategy, there is no episode-level "
         "wall-clock cap unless explicitly passed; CELL_TIMEOUT_S (api, default "
-        "600s) and CODEX_TIMEOUT_S (codex/codex-items, default 1800s) control "
+        "600s) and CODEX_TIMEOUT_S (codex, default 1800s) control "
         "per-turn timeouts.",
     )
     ap.add_argument(
@@ -462,6 +461,8 @@ def _start_continuation_session(
     prompt_vars,
     session_number: int,
     session_max: int,
+    context_strategy: str = "native",
+    codex_sandbox: str | None = None,
     model_overrides=None,
 ):
     """Build a fresh planner and task message for an exploration handoff."""
@@ -479,7 +480,8 @@ def _start_continuation_session(
         context_window=args.context_window,
         planner_timeout_s=args.planner_timeout_s,
         reasoning_effort=args.reasoning_effort,
-        codex_sandbox=args.codex_sandbox,
+        context_strategy=context_strategy,
+        codex_sandbox=codex_sandbox,
         claude_code_max_budget_usd=args.claude_code_max_budget_usd,
         dashboard_events=dashboard_events,
         no_images=args.no_images,
@@ -595,11 +597,9 @@ def main() -> int:
         help="show this help message and exit",
     )
     args = parser.parse_args()
-    if isinstance(getattr(args, "context_strategy", None), str):
-        args.context_strategy = args.context_strategy.strip()
     args.robot_name = early.robot_name
     try:
-        model_overrides = validate_policy_options(args, robot_spec)
+        resolved_policy = validate_policy_options(args, robot_spec)
     except (ValueError, ContextError, ImportError, AttributeError, TypeError) as exc:
         parser.error(str(exc))
     if "--interactive" in sys.argv or "-i" in sys.argv:
@@ -634,12 +634,11 @@ def main() -> int:
         if sys.stdin is None or not sys.stdin.isatty():
             parser.error("This robot requires a TTY for operator confirmation.")
     native_cli = (
-        args.tui and args.planner == "api" and args.context_strategy == "native"
+        args.tui
+        and args.planner == "api"
+        and resolved_policy.context_strategy == "native"
     )
-    if args.base_url and args.planner in (
-        *EXTERNALLY_CONFIGURED_PLANNERS,
-        "codex-items",
-    ):
+    if args.base_url and args.planner in EXTERNALLY_CONFIGURED_PLANNERS:
         parser.error(
             "--base-url applies to the 'api' planner only; "
             f"{args.planner} uses its existing backend configuration instead"
@@ -679,7 +678,7 @@ def main() -> int:
         if args.memory_dir or args.memory_repo or args.memory_profile:
             policy_label = (
                 "Stateless code policy"
-                if args.context_strategy != "native"
+                if resolved_policy.context_strategy != "native"
                 else "Code policy"
             )
             logger.info(
@@ -735,6 +734,7 @@ def main() -> int:
                 robot_spec.parse_config(args), args.shared_mcp_servers
             ),
             args,
+            policy=resolved_policy,
         )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -767,13 +767,13 @@ def main() -> int:
         context_window=args.context_window,
         planner_timeout_s=args.planner_timeout_s,
         reasoning_effort=args.reasoning_effort,
-        codex_sandbox=args.codex_sandbox,
+        codex_sandbox=resolved_policy.codex_sandbox,
         claude_code_max_budget_usd=args.claude_code_max_budget_usd,
         dashboard_events=dashboard_events,
         no_images=args.no_images,
         interactive=args.tui,
-        context_strategy=args.context_strategy,
-        model_overrides=model_overrides,
+        context_strategy=resolved_policy.context_strategy,
+        model_overrides=resolved_policy.model_overrides,
     )
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
     prompt_bundle = robot_spec.prompts
@@ -794,7 +794,7 @@ def main() -> int:
         )
 
         input_queue = queue.Queue()
-        is_stateless = args.context_strategy != "native"
+        is_stateless = resolved_policy.context_strategy != "native"
         queued_help = (
             "Stateless mode accepts only the opening prompt (follow-up "
             "messages are not supported).\n"
@@ -804,7 +804,7 @@ def main() -> int:
                 "Messages queue until the current turn completes.\n"
                 "/interrupt [message] stops the current turn, then sends queued input "
                 "(or the supplied message first).\n"
-                if args.planner in (*EXTERNALLY_CONFIGURED_PLANNERS, "codex-items")
+                if args.planner in EXTERNALLY_CONFIGURED_PLANNERS
                 else ""
             )
         )
@@ -944,7 +944,9 @@ def main() -> int:
                     prompt_vars=prompt_vars,
                     session_number=session_number,
                     session_max=sessions,
-                    model_overrides=model_overrides,
+                    context_strategy=resolved_policy.context_strategy,
+                    codex_sandbox=resolved_policy.codex_sandbox,
+                    model_overrides=resolved_policy.model_overrides,
                 )
             session_prompt_vars = prompt_vars
             if session_number > 1:
@@ -1009,17 +1011,24 @@ def main() -> int:
                         "system",
                         variables=policy_prompt_vars,
                     )
+                    if resolved_policy.strategy is not None:
+                        system_prompt = resolved_policy.strategy.adapt_system_prompt(
+                            system_prompt
+                        )
                     if args.record_trajectory and args.planner != "flash":
                         task_state = start_planner_task(
                             toolkit.state,
                             instruction=session_msg,
                             system_prompt=system_prompt,
-                            config=task_config_snapshot(vars(args), run_config),
-                            tools=(
-                                planner_tools.trajectory_tools()
-                                if hasattr(planner_tools, "trajectory_tools")
-                                else planner_tools.list_tools()
+                            config=task_config_snapshot(
+                                {
+                                    **vars(args),
+                                    "context_strategy": resolved_policy.context_strategy,
+                                    "codex_sandbox": resolved_policy.codex_sandbox,
+                                },
+                                run_config,
                             ),
+                            tools=planner_tools.trajectory_tools(),
                         )
 
                     result = planner.solve(
@@ -1032,8 +1041,8 @@ def main() -> int:
                 finish_result = result.finish_result
                 messages += result.messages
                 stats = result.stats
-                stop_info = getattr(result, "stop_info", None)
-                stop_reason = getattr(result, "stop_reason", None)
+                stop_info = result.stop_info
+                stop_reason = result.stop_reason
                 agent_error = result.error
                 if getattr(toolkit, "direct_verdict_requested", False):
                     finish_result = toolkit.finalize_direct_verdict()

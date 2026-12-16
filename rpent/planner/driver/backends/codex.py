@@ -38,6 +38,7 @@ from rpent.planner.base import (
 from rpent.planner.context.adapters import request_to_responses_payload
 from rpent.planner.context.strategy import Capability, Request
 from rpent.planner.context.types import (
+    PYTHON_TOOL_NAME,
     ImagePart,
     Item,
     TextPart,
@@ -57,10 +58,7 @@ from rpent.planner.driver.backends._codex_runtime import (
     dispatch_stream_event,
     resolve_turn_result,
 )
-from rpent.planner.driver.driver import (
-    DEFAULT_CODEX_TURN_TIMEOUT_S,
-    BackendTurnResult,
-)
+from rpent.planner.driver.driver import BackendTurnResult
 from rpent.planner.utils.sdk import get_field
 from rpent.prompt.stateless_code import adapt_stateless_system_prompt
 from rpent.utils.logging import get_logger
@@ -71,6 +69,7 @@ if TYPE_CHECKING:
 logger = get_logger("stateless.backends.codex")
 
 DEFAULT_CODEX_STATELESS_EFFORT = "high"
+DEFAULT_CODEX_TURN_TIMEOUT_S = 1800.0
 _POST_INTERRUPT_TIMEOUT_S = 15.0
 _CLEANUP_TIMEOUT_S = 5.0
 _STREAM_CLEANUP_GRACE_S = 0.1
@@ -226,6 +225,8 @@ async def _inject_items(
 class _BaseCodexBackend:
     """Shared ephemeral Codex SDK + MCP transport and lifecycle for stateless backends."""
 
+    submission_tool_name = f"tools.mcp__rpent__{PYTHON_TOOL_NAME}"
+
     def __init__(
         self,
         *,
@@ -266,10 +267,18 @@ class _BaseCodexBackend:
         self._cancel_event: asyncio.Event | None = None
         self._capture_state: Any = None
         self._trace_root: Path | None = None
+        self._trace_stats: dict[str, Any] | None = None
+
+    @property
+    def trace_stats(self) -> dict[str, Any] | None:
+        """Return finalized Codex rollout trace statistics, if any."""
+        return self._trace_stats
 
     def attach_capture(self, state: Any | None, conversation_id: str = "") -> None:
         """Enable native Codex rollout tracing for ``--record-trajectory``."""
         del conversation_id
+        self._trace_stats = None
+        self._mcp.bind_state(state)
         if state is None or state.get_task() is None:
             self._capture_state = None
             self._trace_root = None
@@ -326,6 +335,7 @@ class _BaseCodexBackend:
         """Close the active ``AsyncCodex`` client and stop the MCP bridge."""
         effective = _CLEANUP_TIMEOUT_S if timeout_s is None else max(0.01, timeout_s)
         loop = asyncio.get_running_loop()
+        deadline = loop.time() + effective
         first_error: Exception | None = None
         incomplete = False
         cancelled: BaseException | None = None
@@ -333,9 +343,7 @@ class _BaseCodexBackend:
         async def _run_step(label: str, coro: Any) -> bool:
             nonlocal first_error, incomplete, cancelled
             try:
-                await _await_with_cancel_and_deadline(
-                    coro, None, loop.time() + effective, loop
-                )
+                await _await_with_cancel_and_deadline(coro, None, deadline, loop)
                 return True
             except (asyncio.TimeoutError, TimeoutError):
                 msg = f"{label} timed out after {effective:.1f}s"
@@ -355,9 +363,10 @@ class _BaseCodexBackend:
         ):
             self._codex = None
         if self._mcp.is_running:
+            rem_mcp = max(0.01, deadline - loop.time())
             await _run_step(
                 "Codex MCP server stop()",
-                asyncio.to_thread(self._mcp.stop, wait_s=effective),
+                asyncio.to_thread(self._mcp.stop, wait_s=rem_mcp),
             )
         if cancelled is not None:
             raise cancelled
@@ -391,8 +400,10 @@ class _BaseCodexBackend:
                 try:
                     cleaned = await _wait(self.teardown_runtime_async(timeout_s=budget))
                 except (asyncio.TimeoutError, TimeoutError):
+                    _check_cancel_deadline(cancel_event, deadline, loop)
                     cleaned = False
                 if not cleaned or self._codex is not None or self._mcp.is_running:
+                    _check_cancel_deadline(cancel_event, deadline, loop)
                     raise _ResetCleanupError(
                         "Codex runtime reset failed: previous SDK or MCP server "
                         "did not shut down cleanly"
@@ -437,7 +448,9 @@ class _BaseCodexBackend:
                 try:
                     from rpent.session.codex_capture import finalize_codex_capture
 
-                    finalize_codex_capture(capture_state, trace_root)
+                    self._trace_stats = finalize_codex_capture(
+                        capture_state, trace_root
+                    )
                 except Exception as exc:
                     logger.warning("Codex trace capture finalization failed: %s", exc)
             temp_dir, self._temp_dir = self._temp_dir, None
@@ -699,7 +712,9 @@ class _BaseCodexBackend:
         """Reject unsupported operator tools before starting a stateless Codex solve."""
         self._reject_operator_tools(policy_tools)
 
-    def adapt_system_prompt(self, raw_system_prompt: str) -> str:
+    def adapt_system_prompt(
+        self, raw_system_prompt: str, *, has_operator_tools: bool = False
+    ) -> str:
         """Adapt the shared stateless system prompt for Codex MCP transport."""
         if not raw_system_prompt:
             return ""
@@ -707,6 +722,7 @@ class _BaseCodexBackend:
             raw_system_prompt,
             transport="codex",
             python_tool_format=False,
+            has_operator_tools=has_operator_tools,
         )
 
     async def _run_transport_turn(

@@ -130,6 +130,19 @@ class ContextStrategy(Protocol):
         """Decide whether to continue or end the model turn after a tool result."""
         ...
 
+    def adapt_system_prompt(self, system_prompt: str) -> str:
+        """Optionally adapt the rendered system prompt for this strategy."""
+        ...
+
+    def next_overflow_window(
+        self,
+        current_window: int,
+        *,
+        estimated_tokens: int | None = None,
+    ) -> int | None:
+        """Optionally return a larger token window after an overflow error."""
+        ...
+
 
 class BaseContextStrategy:
     """Convenience base class with sensible defaults for ContextStrategy."""
@@ -150,6 +163,19 @@ class BaseContextStrategy:
     ) -> Decision:
         """Continue the model turn by default after observing a tool result."""
         return Decision.CONTINUE
+
+    def adapt_system_prompt(self, system_prompt: str) -> str:
+        """Return the system prompt unchanged by default."""
+        return system_prompt
+
+    def next_overflow_window(
+        self,
+        current_window: int,
+        *,
+        estimated_tokens: int | None = None,
+    ) -> int | None:
+        """Return None by default (no overflow window retry)."""
+        return None
 
 
 def _validate_strategy_instance(strategy: Any, spec: str) -> ContextStrategy:
@@ -198,6 +224,10 @@ def load_strategy(spec: str) -> ContextStrategy | None:
     module_name, attr_name = cleaned.split(":", 1)
     if not module_name or not attr_name or ":" in attr_name:
         raise ValueError(f"Invalid strategy spec {spec!r}; expected 'module:Class'")
+    if module_name.startswith("."):
+        raise ValueError(
+            f"Invalid strategy spec {spec!r}; relative module imports are not allowed"
+        )
 
     module = importlib.import_module(module_name)
     target = getattr(module, attr_name)
@@ -359,6 +389,11 @@ def validate_request(
         raise InvalidRequestError(
             "Unclosed pending tool call(s) at end of Request.items: "
             f"{sorted(pending_calls)}"
+        )
+    if request.items[-1].role not in ("user", "tool"):
+        raise InvalidRequestError(
+            "Request.items must end with role='user' or role='tool', "
+            f"got role={request.items[-1].role!r}"
         )
 
     estimated = estimate_request_tokens(request)

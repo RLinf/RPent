@@ -96,10 +96,6 @@ def build_mcp_server(
     """
     mcp_app: Server = Server(SERVER_NAME, version="0.1.0")
     finished = False
-    try:
-        state = toolkit.state
-    except RuntimeError:
-        state = None
 
     @mcp_app.list_tools()
     async def _list_tools() -> list[types.Tool]:
@@ -119,6 +115,7 @@ def build_mcp_server(
         nonlocal finished
         lookup = _strip_mcp_prefix(name)
         arguments = arguments or {}
+        state = toolkit.optional_state
         if finished:
             tr = ToolResult(data={"error": "The agent session has already finished."})
             result = types.CallToolResult(**mcp_result(tr))
@@ -172,7 +169,7 @@ def build_mcp_server(
                         },
                     )
                     raise
-                if not capture.finished:
+                if not capture.finished and not capture.deferred:
                     capture.finish("failed", str(tr.data.get("error", "")))
                 state.update_tool_call(
                     tool_id,

@@ -20,7 +20,7 @@ import math
 from argparse import Namespace
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -47,13 +47,22 @@ if TYPE_CHECKING:
 
 logger = get_logger("cli.policy")
 
-CONTEXT_PLANNERS: tuple[str, ...] = ("api", "codex", "codex-items")
+CONTEXT_PLANNERS: tuple[str, ...] = ("api", "codex")
 
 BACKEND_CAPABILITIES: dict[str, Capability] = {
     "api": Capability.FULL,
-    "codex": Capability.PROMPT_ONLY,
-    "codex-items": Capability.FULL,
+    "codex": Capability.FULL,
 }
+
+
+@dataclass(frozen=True)
+class ResolvedPolicyConfig:
+    """Immutable validated policy configuration derived from CLI/dashboard args."""
+
+    context_strategy: str
+    strategy: ContextStrategy | None
+    codex_sandbox: str | None
+    model_overrides: ModelRequestOverrides | None
 
 
 def _require_positive(value: Any, flag: str, *, integer: bool = False) -> None:
@@ -102,15 +111,9 @@ def validate_context_options(
     raw_strategy = getattr(args, "context_strategy", "native")
     if isinstance(raw_strategy, str):
         raw_strategy = raw_strategy.strip()
-        args.context_strategy = raw_strategy
     strategy = load_strategy(raw_strategy)
     planner = getattr(args, "planner", None)
     if strategy is None:
-        if planner == "codex-items":
-            raise ValueError(
-                "--planner codex-items requires a non-native --context-strategy "
-                "(e.g. --context-strategy history_first)"
-            )
         if model_overrides is not None and model_overrides.tool_choice is not None:
             raise ValueError(
                 "--model-settings tool_choice applies to non-native "
@@ -125,8 +128,8 @@ def validate_context_options(
         )
     if planner not in CONTEXT_PLANNERS:
         raise ValueError(
-            f"--context-strategy {strategy.name} is only supported for api, codex, "
-            f"and codex-items planners, got {planner!r}"
+            f"--context-strategy {strategy.name} is only supported for api and "
+            f"codex planners, got {planner!r}"
         )
     if getattr(args, "explore", False):
         raise ValueError(
@@ -136,12 +139,31 @@ def validate_context_options(
     return strategy
 
 
-def validate_policy_options(
-    args: Namespace, robot: RobotSpec
-) -> ModelRequestOverrides | None:
-    """Check policy capabilities before starting robot services."""
+def resolve_codex_sandbox(
+    planner: str | None,
+    raw_codex_sandbox: str | None,
+    strategy: ContextStrategy | None,
+) -> str | None:
+    """Resolve the effective Codex sandbox mode without mutating ``args``."""
+    if raw_codex_sandbox is not None:
+        return raw_codex_sandbox
+    if planner != "codex":
+        return None
+    if strategy is None:
+        return "full-access"
+    if strategy.defaults.codex_sandbox is not None:
+        return strategy.defaults.codex_sandbox
+    return "read-only"
+
+
+def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyConfig:
+    """Validate policy options and return an immutable ``ResolvedPolicyConfig``."""
     overrides = validate_model_settings(args)
     strategy = validate_context_options(args, model_overrides=overrides)
+    raw_strategy = getattr(args, "context_strategy", "native")
+    context_strategy = (
+        raw_strategy.strip() if isinstance(raw_strategy, str) else "native"
+    )
     planner = getattr(args, "planner", None)
     if planner == "flash" and args.policy_mode == "code":
         raise ValueError(
@@ -163,24 +185,13 @@ def validate_policy_options(
                 f"--reasoning-effort must be one of {', '.join(REASONING_EFFORTS)}, "
                 f"got {reasoning_effort!r}"
             )
-    codex_sandbox = getattr(args, "codex_sandbox", None)
-    if codex_sandbox is not None and codex_sandbox not in CODEX_SANDBOX_CHOICES:
+    raw_codex_sandbox = getattr(args, "codex_sandbox", None)
+    if raw_codex_sandbox is not None and raw_codex_sandbox not in CODEX_SANDBOX_CHOICES:
         raise ValueError(
             f"--codex-sandbox must be one of {', '.join(CODEX_SANDBOX_CHOICES)}, "
-            f"got {codex_sandbox!r}"
+            f"got {raw_codex_sandbox!r}"
         )
-    if not hasattr(args, "_raw_codex_sandbox"):
-        args._raw_codex_sandbox = codex_sandbox
-    if codex_sandbox is None and planner in ("codex", "codex-items"):
-        args.codex_sandbox = (
-            "full-access"
-            if strategy is None
-            else (
-                strategy.defaults.codex_sandbox
-                if strategy.defaults.codex_sandbox is not None
-                else "read-only"
-            )
-        )
+    codex_sandbox = resolve_codex_sandbox(planner, raw_codex_sandbox, strategy)
     context_window = getattr(args, "context_window", None)
     if context_window is not None:
         if (
@@ -189,12 +200,10 @@ def validate_policy_options(
             or context_window < 1
         ):
             raise ValueError("--context-window must be positive")
-        if planner != "api" and not (
-            planner in ("codex", "codex-items") and strategy is not None
-        ):
+        if planner != "api" and not (planner == "codex" and strategy is not None):
             raise ValueError(
                 "--context-window is only supported for the 'api' planner or for "
-                "'codex'/'codex-items' with a non-native --context-strategy; "
+                "'codex' with a non-native --context-strategy; "
                 f"{planner} uses its own context configuration instead"
             )
     if args.policy_mode == "code" and getattr(args, "explore", False):
@@ -208,14 +217,35 @@ def validate_policy_options(
             raise ValueError(f"--no-am is not supported for robot {robot.name!r}")
     if args.policy_mode == "code":
         nono()
-    return overrides
+    return ResolvedPolicyConfig(
+        context_strategy=context_strategy,
+        strategy=strategy,
+        codex_sandbox=codex_sandbox,
+        model_overrides=overrides,
+    )
 
 
-def configure_policy(config: RunConfig, args: Namespace) -> RunConfig:
+def validate_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyConfig:
+    """Check policy capabilities before starting robot services."""
+    return resolve_policy_options(args, robot)
+
+
+def configure_policy(
+    config: RunConfig,
+    args: Namespace,
+    *,
+    policy: ResolvedPolicyConfig | None = None,
+) -> RunConfig:
     """Select the policy prompts and memory configuration."""
     if args.policy_mode != "code":
         return config
-    context_strategy = getattr(args, "context_strategy", "native")
+    if policy is not None:
+        context_strategy = policy.context_strategy
+    else:
+        raw_strategy = getattr(args, "context_strategy", "native")
+        context_strategy = (
+            raw_strategy.strip() if isinstance(raw_strategy, str) else "native"
+        )
     is_non_native = context_strategy != "native"
     prompt_vars: dict[str, Any] = {
         **config.prompt_vars,
@@ -250,7 +280,11 @@ def planner_policy(
         yield toolkit, prompt_vars
         return
 
-    is_non_native = getattr(args, "context_strategy", "native") != "native"
+    raw_strategy = getattr(args, "context_strategy", "native")
+    context_strategy = (
+        raw_strategy.strip() if isinstance(raw_strategy, str) else "native"
+    )
+    is_non_native = context_strategy != "native"
     if is_non_native:
         from rpent.planner.driver.policy_tools import StatelessCodePolicyTools
 

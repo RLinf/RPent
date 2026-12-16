@@ -19,8 +19,8 @@ You can pair ``--policy-mode code`` with ``--context-strategy``:
   ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``.
 - ``--context-strategy history_first``: one Python cell per turn with a rebuilt
   deterministic history-first JSONL context across CLI, ``--tui``, and
-  :doc:`Dashboard <dashboard>` with ``api``, ``codex``, and ``codex-items``
-  (experimental; see :ref:`code-as-policy-stateless`).
+  :doc:`Dashboard <dashboard>` with ``api`` and ``codex``
+  (see :ref:`code-as-policy-stateless`).
 - ``--context-strategy module:Class``: plug in a custom Python context strategy
   (see :doc:`../development/custom_context_strategy`).
 
@@ -28,7 +28,7 @@ In stateful ``native`` mode, the ``api`` planner relies on 80% tiered context
 compaction to preserve the full conversation flow for interactive multi-turn
 follow-ups. Use ``history_first`` for long-horizon tasks where deterministic
 history-first prompt rebuilding is preferred, or stay on ``native`` when you
-need online planners other than ``api``, ``codex``, or ``codex-items``, or
+need online planners other than ``api`` or ``codex``, or
 interactive multi-turn follow-ups.
 
 ``--policy-mode code`` (with any ``--context-strategy``) does not support task memory, action sequence
@@ -129,7 +129,7 @@ strategy debug artifacts).
 .. _code-as-policy-stateless:
 
 History-First Context Strategy
-==============================
+------------------------------
 
 With ``--policy-mode code --context-strategy history_first``, each turn executes one Python cell inside
 the persistent ``nono``-sandboxed Python namespace while the planner
@@ -137,8 +137,9 @@ reconstructs a fresh LLM prompt from structured execution history.
 
 Key differences from ``--context-strategy native``:
 
-- **Supported planners and interactive modes:** Available with ``api``,
-  ``codex``, and ``codex-items`` (experimental). Passing a
+- **Supported planners and interactive modes:** Available with ``api`` and
+  ``codex``. When a custom strategy requires multi-turn item history,
+  ``--planner codex`` automatically uses structured item injection. Passing a
   non-native ``--context-strategy`` with ``claude_code``, ``gemini_cli``,
   ``opencode``, or ``flash`` raises an error. Works with ``--tui`` and
   ``--dashboard`` for running and interrupting the initial task; in-run and
@@ -149,19 +150,15 @@ Key differences from ``--context-strategy native``:
   ``request_scene_reset`` and ``request_operator_verdict``),
   ``--planner api`` exposes them as top-level tools alongside ``python`` (and
   requires a tool call each turn instead of forcing ``python``), whereas
-  ``codex`` and ``codex-items`` do not support operator tools and raise an error
-  at startup (use ``--planner api`` instead). For ``codex`` and
-  ``codex-items``, each turn runs on an ephemeral Codex thread with client-side
-  Codex tools and host skills disabled (see :ref:`planner-codex-isolation`).
+  ``codex`` does not support operator tools and raises an error
+  at startup (use ``--planner api`` instead). For ``codex``, each turn runs on
+  an ephemeral Codex thread with client-side Codex tools and host skills
+  disabled (see :ref:`planner-codex-isolation`).
 - **Structured history rebuild and token budget:** Each turn rebuilds a fresh
   prompt from the task instructions, prior Python cells with structured
   tool-call summaries, and the latest observation—without raw
-  ``stdout``/``stderr`` logs or historical images. The ``history_first`` strategy
-  rebuilds bounded history-first requests per turn and fails closed with
-  ``token_window_exceeded`` if the reconstructed prompt exceeds ``--context-window``
-  so the prompt prefix and KV cache are never mutated
-  (see *Prompt Structure and Token Budget* below and
-  :doc:`../development/custom_context_strategy` for the internal strategy API).
+  ``stdout``/``stderr`` logs or historical images (see
+  *Prompt Structure and Token Budget* below for budget enforcement).
 - **Namespace persistence and resets:** Normal Python exceptions leave the
   Python namespace intact for the next turn. However, if a cell times out,
   crashes, or is cancelled, the worker restarts with a fresh Python namespace
@@ -204,16 +201,22 @@ see :ref:`planner-api-model-settings`.
         - ``32``
       * - ``--planner-timeout-s``
         - Episode limit: ``CODEX_TIMEOUT_S`` (``codex``), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli``), ``CELL_TIMEOUT_S``, or ``1200``
-        - No episode wall-clock limit by default (explicit ``--planner-timeout-s`` still sets one); per-turn timeout uses ``CELL_TIMEOUT_S`` (default ``600`` s for ``api``) or ``CODEX_TIMEOUT_S`` (default ``1800`` s for ``codex`` and ``codex-items``; ignores ``CELL_TIMEOUT_S``)
+        - No episode wall-clock limit by default (explicit ``--planner-timeout-s`` still sets one); per-turn timeout uses ``CELL_TIMEOUT_S`` (default ``600`` s for ``api``) or ``CODEX_TIMEOUT_S`` (default ``1800`` s for ``codex``; ignores ``CELL_TIMEOUT_S``)
       * - ``--reasoning-effort``
         - ``high`` (``api``), ``none`` (``codex``)
-        - ``high`` (``api``, ``codex``, and ``codex-items``)
+        - ``high`` (``api`` and ``codex``)
       * - ``--codex-sandbox``
         - ``full-access``
         - ``read-only``
       * - ``--context-window``
         - Model length / 200K (``api`` only)
-        - Model length / ``300000`` fallback (``api``); ``300000`` (``codex`` and ``codex-items``)
+        - ``api``: ``model.profile`` fallback before ``300000``; ``codex``: ``300000``
+
+.. warning::
+
+   Omitting ``--planner-timeout-s`` in non-``native`` mode disables the 1200-second
+   episode wall-clock limit and relies on per-turn timeouts instead. Pass an
+   explicit ``--planner-timeout-s`` when running unattended or on physical robots.
 
 .. dropdown:: Prompt Structure and Token Budget
 
@@ -231,7 +234,7 @@ see :ref:`planner-api-model-settings`.
    Prompt size is estimated as ``UTF-8 bytes // 3`` plus ``1200`` tokens per
    attached image. The ``history_first`` strategy rebuilds a bounded history-first
    prompt per turn and fails closed: when the rendered prompt exceeds
-   ``--context-window`` (see *Default Overrides* above for defaults), the run
+   ``--context-window`` (see ``history_first`` Default Overrides above), the run
    halts immediately with ``token_window_exceeded`` so the prompt prefix and KV
    cache are never mutated (see :doc:`../development/custom_context_strategy` for
    the internal strategy API).
@@ -301,18 +304,17 @@ Troubleshoot a Run
   (both including tool calls). Set ``--code-timeout-s`` or ``--code-max-calls``
   to adjust them.
 - **Codex refuses to start due to host MCP servers under a non-native strategy.**
-  With a non-native ``--context-strategy``, ``codex`` and ``codex-items`` reject
+  With a non-native ``--context-strategy``, ``codex`` rejects
   host or project ``config.toml`` files that declare ``[mcp_servers.rpent]`` or
   any active extra ``mcp_servers``. Remove or disable conflicting entries, or
   isolate user-level config with a separate ``CODEX_HOME`` (project
   ``.codex/config.toml`` and ``/etc/codex/*.toml`` are still checked; see
   :ref:`planner-codex-isolation`).
 - **Run hits the token-window budget** (``token_window_exceeded``).
-  The rendered prompt exceeded the token budget (``history_first``
-  is fail-closed so the prompt prefix and KV cache are never mutated; see
-  *Prompt Structure and Token Budget* under :ref:`code-as-policy-stateless`). Increase
-  ``--context-window`` if your model supports a larger window, or pass
-  ``--no-images`` to reduce per-turn image tokens.
+  See *Prompt Structure and Token Budget* under :ref:`code-as-policy-stateless`
+  for how the budget is enforced. Increase ``--context-window`` if your model
+  supports a larger window, or pass ``--no-images`` to reduce per-turn image
+  tokens.
 - **Run ends without code or rejects extra tool calls**
   (``no_code_budget`` / ``model_returned_without_code``). Non-native context
   strategies accept at most one ``python(code=...)`` call per turn and reject
@@ -329,9 +331,9 @@ Troubleshoot a Run
   choice, pass ``--model-settings '{"tool_choice": "auto"}'`` (see
   :ref:`planner-api-model-settings`).
 
-If a cell times out, crashes, or is cancelled, RPent stops the Python process,
-clears its variables, and waits for active robot calls to end. Completed
-actions still take effect. Check the robot state before continuing.
+When a cell is interrupted (see *Namespace persistence and resets* under
+:ref:`code-as-policy-stateless`), RPent waits for active robot calls to end;
+check the robot state before continuing.
 
 .. warning::
 

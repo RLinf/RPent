@@ -422,16 +422,35 @@ def test_cancel_active_and_wait_and_namespace_epoch_increments(
         assert records[-1].stop_reason == "completed"
 
         # Launch a long-running cell and cancel it via cancel_active_and_wait.
+        import socket
+
         policy.begin_turn(1)
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        srv.settimeout(5.0)
+        port = srv.getsockname()[1]
         cell_out: list[ToolResult] = []
         t = threading.Thread(
             target=lambda: cell_out.append(
-                policy.execute_tool("python", {"code": "import time\ntime.sleep(5)"})
+                policy.execute_tool(
+                    "python",
+                    {
+                        "code": (
+                            f"import socket, time\n"
+                            f"socket.create_connection(('127.0.0.1', {port})).close()\n"
+                            f"time.sleep(5)"
+                        )
+                    },
+                )
             )
         )
         t.start()
-        # Give worker a moment to enter sleep, then cancel and drain.
-        threading.Event().wait(0.15)
+        try:
+            conn, _ = srv.accept()
+            conn.close()
+        finally:
+            srv.close()
         drained = policy.cancel_active_and_wait(timeout_s=5.0)
         assert drained is True
         t.join(timeout=5.0)
@@ -650,7 +669,7 @@ def test_terminal_episode_blocks_motion_tools_and_allows_readonly_and_finish(
         assert "terminated" in blocked_term["error"]
         assert blocked_term["terminated"] is True
         assert blocked_term["truncated"] is False
-        assert "status='success' or 'failure'" in blocked_term["hint"]
+        assert "robo.finish(...)" in blocked_term["hint"]
         assert "inspect the final state/observation" in blocked_term["hint"]
         assert policy.execution_uncertain is False
 
@@ -666,7 +685,7 @@ def test_terminal_episode_blocks_motion_tools_and_allows_readonly_and_finish(
         assert "truncated" in blocked_trunc["error"]
         assert blocked_trunc["terminated"] is False
         assert blocked_trunc["truncated"] is True
-        assert "status='failure'" in blocked_trunc["hint"]
+        assert "robo.finish(...)" in blocked_trunc["hint"]
         assert policy.execution_uncertain is False
 
         # Readonly and finish tools remain allowed in terminal state.
@@ -927,11 +946,18 @@ def test_http_mcp_server_stop_returns_false_and_retains_refs_on_timeout(
 
 
 def test_stateless_prompt_adaptation() -> None:
+    from rpent.planner.context.history_first import HistoryFirstStrategy
+
     sections = stateless_system_prompt({"timeout_s": 60, "max_act_calls": 10})
     combined = "\n".join(str(v) for v in sections.values())
     assert 'robo.finish(status="stuck")' in combined
-    assert "act_range" in combined
+    assert "act_range" not in combined
     assert "max_act_calls" in combined
+
+    hf_adapted = HistoryFirstStrategy().adapt_system_prompt(combined)
+    assert "act_range" in hf_adapted
+    # Idempotent when applied twice.
+    assert HistoryFirstStrategy().adapt_system_prompt(hf_adapted) == hf_adapted
 
     codex_adapted = adapt_stateless_system_prompt(
         "Call `python`, `python(code=...)`, or `python(code)` once.",
@@ -973,12 +999,8 @@ def test_terminal_episode_blocked_calls_count_budget_and_log_calls_jsonl(
         policy.begin_turn(1)
         res1 = policy._dispatch("move", {"dx": 0.1})
         res2 = policy._dispatch("move", {"dx": 0.2})
-        assert (
-            isinstance(res1, dict) and "status='success' or 'failure'" in res1["hint"]
-        )
-        assert (
-            isinstance(res2, dict) and "status='success' or 'failure'" in res2["hint"]
-        )
+        assert isinstance(res1, dict) and "robo.finish(...)" in res1["hint"]
+        assert isinstance(res2, dict) and "robo.finish(...)" in res2["hint"]
         assert policy._calls == 2
         with pytest.raises(CodePolicyCallLimitError):
             policy._dispatch("move", {"dx": 0.3})

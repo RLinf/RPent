@@ -41,7 +41,7 @@
    rpent --robot libero --suite libero_10_task --task 0 --seed 1 \
      --planner api --model anthropic:claude-opus-4-8 --tui
 
-在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下，``--tui`` 仅支持运行初始任务与中断，不支持运行中追加消息或任务结束后多轮追问（见 :ref:`code-as-policy-stateless`\ ）。与有状态 ``api`` 不同，非 ``native`` 策略下的 ``api`` 在 ``--tui`` 下使用预填初始任务指令的交互读取器（按 Enter 提交，使用 ``/interrupt`` 或 ``/quit`` 取消），同样不支持追加后续指令。
+在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下，``--tui`` 仅支持运行初始任务与中断，不支持运行中追加消息或任务结束后多轮追问（见 :ref:`code-as-policy-stateless`\ ）。与有状态 ``api`` 不同，非 ``native`` 策略下的 ``api`` 在 ``--tui`` 下使用预填初始任务指令的交互读取器，按 Enter 提交，使用 ``/interrupt`` 或 ``/quit`` 取消。
 
 模型认证配置见 :doc:`configure_planner`。``--tui`` 不能与 ``--dashboard`` 同时使用。真机配置及人工确认方式见 :doc:`../real_world_robots/franka` 和 :doc:`../real_world_robots/dual_franka`。
 
@@ -50,9 +50,9 @@
 Dashboard
 ---------
 
-Dashboard 支持 ``api``、``claude_code``、``codex``、``codex-items``\ （实验性）、``gemini_cli`` 和 ``opencode`` 规划器。在命令行传递 ``--planner`` 与 ``--model``，配置方式和普通运行一致，详见 :doc:`configure_planner`。
+Dashboard 支持 ``api``、``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 规划器。在命令行传递 ``--planner`` 与 ``--model``，配置方式和普通运行一致，详见 :doc:`configure_planner`。
 
-搭配 ``api``\ 、``codex`` 或 ``codex-items``\ （实验性）规划器时，``--dashboard`` 也支持非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``），仅可运行和中断初始任务，不支持运行中追加消息或任务结束后多轮追问（详见 :ref:`code-as-policy-stateless`\ ）。
+搭配 ``api`` 或 ``codex`` 规划器时，``--dashboard`` 也支持非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``），可用于运行并中断初始任务（交互限制详见 :ref:`code-as-policy-stateless`\ ）。
 
 启动并提交任务
 ~~~~~~~~~~~~~~~~~~~~~

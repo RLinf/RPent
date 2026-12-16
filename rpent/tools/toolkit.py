@@ -150,11 +150,14 @@ class _Scheduler:
             call.done = True
             self.condition.notify_all()
 
-    def cancel(self, *, close: bool = False) -> list[_ToolOperation]:
+    def cancel_with_active(
+        self, *, close: bool = False
+    ) -> tuple[list[_ToolOperation], bool]:
         callbacks: list[Callable[[], None]] = []
         with self.condition:
             self.paused = True
             self.closed |= close
+            had_active = bool(self.active)
             calls = [*self.pending, *self.active]
             for call in calls:
                 call.cancel_event.set()
@@ -163,6 +166,10 @@ class _Scheduler:
             self.condition.notify_all()
         for callback in callbacks:
             callback()
+        return calls, had_active
+
+    def cancel(self, *, close: bool = False) -> list[_ToolOperation]:
+        calls, _ = self.cancel_with_active(close=close)
         return calls
 
     def wait(
@@ -186,12 +193,13 @@ class _Scheduler:
                 )
             )
 
-    def resume(self) -> None:
+    def resume(self) -> bool:
         with self.condition:
             if self.active or self.pending:
                 raise RuntimeError("Wait for tool cleanup before resuming.")
             if not self.closed:
                 self.paused = False
+            return not self.closed
 
 
 class ToolCancelled(Exception):
@@ -342,12 +350,21 @@ class Toolkit:
             raise RuntimeError("toolkit has no environment state")
         return self._state
 
+    @property
+    def optional_state(self) -> "EnvState | None":
+        """Return the run's artifact and step store, or None when absent."""
+        return self._state
+
     def list_tools(self) -> tuple[Tool, ...]:
         """Return the native declarations with run-specific descriptions resolved."""
         return tuple(
             replace(tool, description=substitute(tool.description))
             for tool in self._tools.values()
         )
+
+    def trajectory_tools(self) -> tuple[Tool, ...]:
+        """Return tool declarations recorded for trajectory export."""
+        return tuple(self.list_tools())
 
     def get_tool(self, name: str) -> Tool | None:
         """Return the registered declaration for ``name``, if any."""
@@ -624,9 +641,7 @@ class Toolkit:
                     return False
                 self._scheduler.paused = False
                 return True
-        self._scheduler.resume()
-        with self._scheduler.condition:
-            return not self._scheduler.closed
+        return self._scheduler.resume()
 
     def raise_if_cancelled(self) -> None:
         """Raise at an environment-defined safe cancellation boundary."""

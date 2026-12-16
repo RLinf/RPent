@@ -387,7 +387,7 @@ def test_build_context_planner_does_not_forward_base_url_to_codex_backends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from rpent.dashboard.events import NullDashboardEventSink
-    from rpent.planner.base import build_planner
+    from rpent.planner.base import build_context_planner
 
     captured_kwargs: list[dict[str, object]] = []
 
@@ -409,43 +409,71 @@ def test_build_context_planner_does_not_forward_base_url_to_codex_backends(
         _FakeCodexBackend,
     )
 
-    for planner_name in ("codex", "codex-items"):
+    for transport in ("auto", "text", "items"):
         captured_kwargs.clear()
-        build_planner(
-            planner_name,
+        build_context_planner(
+            "codex",
             output_dir=tmp_path,
-            recipe_tag="tag",
-            robot_name="demo",
             base_url="https://example.invalid/v1",
             context_strategy="history_first",
             dashboard_events=NullDashboardEventSink(),
+            codex_transport=transport,
         )
         assert len(captured_kwargs) == 1
         assert "base_url" not in captured_kwargs[0]
 
 
-def test_check_llm_normalizes_codex_items_to_codex(
+def test_build_context_planner_routes_codex_by_capability_and_transport(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from rpent.planner import check as planner_check
+    import sys
+    from types import ModuleType, SimpleNamespace
 
-    seen_planners: list[str] = []
-
-    def _fake_check_codex(
-        req: planner_check.LlmCheckRequest,
-    ) -> planner_check.LlmCheckResult:
-        seen_planners.append(req.planner)
-        return planner_check.LlmCheckResult(
-            ok=True,
-            status="ok",
-            planner=req.planner,
-            model=req.model,
-            detail="ok",
-        )
-
-    monkeypatch.setattr(planner_check, "_check_codex", _fake_check_codex)
-    result = planner_check.check_llm(
-        planner_check.LlmCheckRequest(planner="codex-items")
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import build_context_planner
+    from rpent.planner.context.strategy import BaseContextStrategy, Capability
+    from rpent.planner.driver.backends.codex import (
+        CodexItemsBackend,
+        CodexTextBackend,
     )
-    assert result.ok is True
-    assert seen_planners == ["codex-items"]
+
+    class _FullStrategy(BaseContextStrategy):
+        name = "full_cap"
+        required_capability = Capability.FULL
+
+        def build_request(self, ctx):
+            raise NotImplementedError
+
+    mod = ModuleType("_test_base_full_mod")
+    mod.FullStrategy = _FullStrategy  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "_test_base_full_mod", mod)
+    monkeypatch.setattr(
+        "rpent.planner.base.build_api_model",
+        lambda model, base_url: SimpleNamespace(model_name="demo-model"),
+    )
+
+    text_driver = build_context_planner(
+        "codex",
+        output_dir=tmp_path,
+        context_strategy="history_first",
+        dashboard_events=NullDashboardEventSink(),
+    )
+    assert isinstance(text_driver.backend, CodexTextBackend)
+
+    items_explicit = build_context_planner(
+        "codex",
+        output_dir=tmp_path,
+        context_strategy="history_first",
+        dashboard_events=NullDashboardEventSink(),
+        codex_transport="items",
+    )
+    assert isinstance(items_explicit.backend, CodexItemsBackend)
+
+    items_cap = build_context_planner(
+        "codex",
+        output_dir=tmp_path,
+        context_strategy="_test_base_full_mod:FullStrategy",
+        dashboard_events=NullDashboardEventSink(),
+    )
+    assert isinstance(items_cap.backend, CodexItemsBackend)

@@ -63,8 +63,7 @@ the initial task and interrupting it; in-run follow-up messages and post-run
 multi-turn follow-ups are not supported (see :ref:`code-as-policy-stateless`). Unlike
 stateful ``api`` runs, non-native ``api`` under ``--tui`` uses the interactive
 prompt reader prefilled with the initial task instruction—press Enter to
-submit, and use ``/interrupt`` or ``/quit`` to cancel—without accepting
-follow-up instructions.
+submit, and use ``/interrupt`` or ``/quit`` to cancel.
 
 Configure credentials as described in :doc:`configure_planner`.
 ``--tui`` and ``--dashboard`` cannot be used together.
@@ -76,11 +75,11 @@ For physical robot setup and human confirmation, see the
 Dashboard
 ---------
 
-The Dashboard supports the ``api``, ``claude_code``, ``codex``, ``codex-items`` (experimental), ``gemini_cli``, and ``opencode`` planners.
+The Dashboard supports the ``api``, ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` planners.
 Configure ``--planner`` and ``--model`` on the command line as for a normal
 run; see :doc:`configure_planner`.
 
-With ``api``, ``codex``, or ``codex-items`` (experimental), ``--dashboard`` also supports a non-native ``--context-strategy`` (such as ``history_first``) for running and interrupting the initial task, without in-run or post-run follow-up messages (see :ref:`code-as-policy-stateless`).
+With ``api`` or ``codex``, ``--dashboard`` also supports a non-native ``--context-strategy`` (such as ``history_first``) for running and interrupting the initial task (see :ref:`code-as-policy-stateless` for interaction limits).
 
 Start a Session and Submit a Task
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

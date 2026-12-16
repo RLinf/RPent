@@ -261,6 +261,8 @@ def test_context_driver_with_new_backend_protocol_and_capability_check(
     class _NewBackend:
         transport_name = "mock"
         model_name = "mock-model"
+        submission_tool_name = "python"
+        trace_stats = None
 
         def __init__(self, capability: Capability) -> None:
             self.capability = capability
@@ -269,7 +271,10 @@ def test_context_driver_with_new_backend_protocol_and_capability_check(
         def validate_policy_tools(self, policy_tools: Any) -> None:
             del policy_tools
 
-        def adapt_system_prompt(self, system_prompt: str) -> str:
+        def adapt_system_prompt(
+            self, system_prompt: str, *, has_operator_tools: bool = False
+        ) -> str:
+            del has_operator_tools
             return system_prompt
 
         def attach_capture(self, env_state: Any, conversation_id: str) -> None:
@@ -444,11 +449,16 @@ def test_context_driver_passes_output_dir_to_strategy_build_request(
         transport_name = "mock"
         model_name = "mock-model"
         capability = Capability.FULL
+        submission_tool_name = "python"
+        trace_stats = None
 
         def validate_policy_tools(self, policy_tools: Any) -> None:
             del policy_tools
 
-        def adapt_system_prompt(self, system_prompt: str) -> str:
+        def adapt_system_prompt(
+            self, system_prompt: str, *, has_operator_tools: bool = False
+        ) -> str:
+            del has_operator_tools
             return system_prompt
 
         def attach_capture(self, env_state: Any, conversation_id: str) -> None:
@@ -543,6 +553,71 @@ def test_tool_gate_rejects_python_while_operator_tool_in_flight(
         assert ok_res.is_error is False
         assert ok_res.content["accepted"] is True
         assert ok_decision is Decision.END_TURN
+    finally:
+        release.set()
+        policy.close()
+        robot.close()
+
+
+def test_tool_gate_unregistered_operator_tool_returns_unknown_without_starting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _RobotWithOperator(tmp_path / "robot")
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    gate = _ToolGate(policy)
+    gate.begin_turn(turn=1, next_cell_index=1)
+    try:
+        res, decision = gate.handle(
+            ToolCallPart(call_id="op_missing", name="request_scene_reset", arguments={})
+        )
+        assert res.is_error is True
+        assert "unknown tool" in str(res.content).lower()
+        assert decision is Decision.CONTINUE
+        assert gate.operator_tool_started is False
+        assert gate.operator_tool_calls == ()
+    finally:
+        policy.close()
+        robot.close()
+
+
+def test_tool_gate_rejects_parallel_operator_tool_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _RobotWithOperator(tmp_path / "robot")
+    entered = threading.Event()
+    release = threading.Event()
+
+    @tool(name="request_scene_reset", readonly=False)
+    def request_scene_reset() -> ToolResult:
+        entered.set()
+        release.wait(3.0)
+        return ToolResult(data={"reset": True})
+
+    robot.add_tool(request_scene_reset, replace=True)
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    gate = _ToolGate(policy)
+    gate.begin_turn(turn=1, next_cell_index=1)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            op_fut = pool.submit(
+                gate.handle,
+                ToolCallPart(call_id="op_1", name="request_scene_reset", arguments={}),
+            )
+            assert entered.wait(3.0)
+            dup_res, dup_decision = gate.handle(
+                ToolCallPart(call_id="op_2", name="request_scene_reset", arguments={})
+            )
+            assert dup_res.is_error is True
+            assert "in flight" in str(dup_res.content).lower()
+            assert dup_decision is Decision.CONTINUE
+            release.set()
+            op_res, _ = op_fut.result(timeout=3.0)
+            assert op_res.is_error is False
+            assert len(gate.operator_tool_calls) == 1
     finally:
         release.set()
         policy.close()

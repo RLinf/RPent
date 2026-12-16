@@ -180,7 +180,7 @@ def _build_recording_backend(
 def test_en_and_zh_docs_have_identical_python_examples() -> None:
     en_blocks = _extract_python_blocks(_EN_DOC)
     zh_blocks = _extract_python_blocks(_ZH_DOC)
-    assert len(en_blocks) == 2
+    assert len(en_blocks) == 3
     assert en_blocks == zh_blocks
 
 
@@ -230,7 +230,7 @@ def test_sliding_window_doc_example_end_to_end(
     ]
     assert tool_call_codes == ["beta = 2\n"]
 
-    # Verify on_tool_result directly for accepted vs rejected calls.
+    # Verify on_tool_result directly: request_scene_reset or errors end turn, python continues.
     dummy_ctx = TurnContext(
         turn=1,
         task_prompt="t",
@@ -250,7 +250,7 @@ def test_sliding_window_doc_example_end_to_end(
             py_call,
             ToolResultPart("c1", "python", {"accepted": True}, is_error=False),
         )
-        == Decision.END_TURN
+        == Decision.CONTINUE
     )
     assert (
         strategy.on_tool_result(
@@ -258,7 +258,18 @@ def test_sliding_window_doc_example_end_to_end(
             py_call,
             ToolResultPart("c1", "python", {"accepted": False}, is_error=True),
         )
-        == Decision.CONTINUE
+        == Decision.END_TURN
+    )
+    reset_call = ToolCallPart("c2", "request_scene_reset", {})
+    assert (
+        strategy.on_tool_result(
+            dummy_ctx,
+            reset_call,
+            ToolResultPart(
+                "c2", "request_scene_reset", {"reset": True}, is_error=False
+            ),
+        )
+        == Decision.END_TURN
     )
 
 

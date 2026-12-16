@@ -20,6 +20,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from rpent.code_policy.toolkit import MAX_IMAGE_BYTES, MAX_IMAGES
 from rpent.planner.context.types import (
     ImagePart,
     ObservationSnapshot,
@@ -105,8 +106,8 @@ def extract_observation(
     *,
     no_images: bool,
     env_state: Any | None = None,
-    max_images: int = 8,
-    max_total_image_bytes: int = 16 * 1024 * 1024,
+    max_images: int = MAX_IMAGES,
+    max_total_image_bytes: int = MAX_IMAGE_BYTES,
 ) -> tuple[dict[str, Any], list[ImagePart], int | None]:
     """Extract normalized state dict, labeled image parts, and step index from a tool result."""
     data = result.data if isinstance(result.data, Mapping) else {}
@@ -123,7 +124,7 @@ def extract_observation(
         and env_state is not None
         and (latest := _latest_record(env_state)) is not None
     ):
-        step_idx = getattr(latest, "step_idx", None)
+        step_idx = latest.step_idx
     raw_meta = data.get("images") if isinstance(data.get("images"), list) else []
     byte_matched = (
         _match_image_artifacts_by_bytes(
@@ -181,8 +182,8 @@ def collect_observation(
     toolkit: Toolkit,
     *,
     no_images: bool = False,
-    max_images: int = 8,
-    max_total_image_bytes: int = 16 * 1024 * 1024,
+    max_images: int = MAX_IMAGES,
+    max_total_image_bytes: int = MAX_IMAGE_BYTES,
 ) -> ObservationSnapshot:
     """Read live observation via ``observe`` / ``view_env_state`` or fall back to ``toolkit.state``."""
     has_host_obs = callable(getattr(toolkit, "has_underlying_tool", None)) and callable(
@@ -204,7 +205,9 @@ def collect_observation(
             env_state = toolkit.state
         except RuntimeError:
             env_state = None
-    fallback_uncertain = bool(getattr(policy_tools, "execution_uncertain", False))
+    fallback_uncertain = (
+        bool(policy_tools.execution_uncertain) if policy_tools is not None else False
+    )
     if obs_tool is not None and policy_tools is not None:
         res = policy_tools.execute_host_tool(obs_tool, {})
         uncertain = bool(res.execution_uncertain or fallback_uncertain)

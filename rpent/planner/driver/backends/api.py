@@ -233,11 +233,12 @@ class _ToolGateToolset(AbstractToolset[None]):
                             "failed", str(payload.get("error") or "rejected")
                         )
                     else:
-                        err_msg = (
-                            str(content.get("error"))
+                        raw_err = (
+                            content.get("error")
                             if isinstance(content, dict) and result_part.is_error
                             else None
                         )
+                        err_msg = str(raw_err) if raw_err is not None else None
                         cap_handle.finish(
                             "cancelled"
                             if payload.get("code") == "tool_cancelled"
@@ -261,7 +262,9 @@ class ApiBackend:
     """Native async stateless submission backend over any Pydantic AI ``Model``."""
 
     transport_name = "api"
+    submission_tool_name = PYTHON_TOOL_NAME
     capability = Capability.FULL
+    trace_stats: dict[str, Any] | None = None
 
     def __init__(
         self,
@@ -334,14 +337,16 @@ class ApiBackend:
             include_thinking=True,
         )
         omit = should_omit_reasoning_effort(self.reasoning_effort, self.model_overrides)
-        thinking_enabled = not omit and (
-            settings.get("thinking") not in (None, False)
-            or isinstance(
-                (self.model_overrides.extra_body or {}).get("thinking")
-                if self.model_overrides is not None
-                else None,
-                Mapping,
-            )
+        extra_thinking = (
+            (self.model_overrides.extra_body or {}).get("thinking")
+            if self.model_overrides is not None
+            else None
+        )
+        thinking_enabled = (
+            not omit and settings.get("thinking") not in (None, False)
+        ) or (
+            isinstance(extra_thinking, Mapping)
+            and extra_thinking.get("type") != "disabled"
         )
         if (
             self.model_overrides is not None
@@ -364,12 +369,15 @@ class ApiBackend:
         )
         return tool_choice, {**settings, "tool_choice": tc_val}
 
-    def adapt_system_prompt(self, raw_system_prompt: str) -> str:
+    def adapt_system_prompt(
+        self, raw_system_prompt: str, *, has_operator_tools: bool = False
+    ) -> str:
         """Adapt the shared stateless system prompt for the API transport."""
         return adapt_stateless_system_prompt(
             raw_system_prompt,
             transport=self.transport_name,
             python_tool_format=(self._tool_choice == "auto"),
+            has_operator_tools=has_operator_tools,
         )
 
     async def submit_turn(
@@ -383,33 +391,43 @@ class ApiBackend:
         effective_timeout_s = self.timeout_s if timeout_s is None else float(timeout_s)
 
         loop = asyncio.get_running_loop()
-        task = asyncio.current_task()
         usage = _TurnUsage()
         with self._active_lock:
             if self._cancel_event.is_set() or self._closed:
                 return BackendTurnResult(
                     code=None, status="cancelled", error="cancelled", elapsed_s=0.0
                 )
-            self._active_loop = loop
-            self._active_task = task
-        result: BackendTurnResult | None = None
-        try:
-            result = await asyncio.wait_for(
+            inner_task = asyncio.create_task(
                 self._submit_turn_inner(
                     request=request,
                     tools=tools,
                     usage=usage,
-                ),
+                )
+            )
+            self._active_loop = loop
+            self._active_task = inner_task
+        result: BackendTurnResult | None = None
+        try:
+            result = await asyncio.wait_for(
+                inner_task,
                 timeout=effective_timeout_s,
             )
             return result
         except asyncio.CancelledError:
-            return self._make_result(
-                code=None,
-                usage=usage,
-                status="cancelled",
-                error="cancelled",
-            )
+            if not inner_task.done():
+                inner_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await inner_task
+            current = asyncio.current_task()
+            outer_cancelled = current is not None and current.cancelling() > 0
+            if self._cancel_event.is_set() or not outer_cancelled:
+                return self._make_result(
+                    code=None,
+                    usage=usage,
+                    status="cancelled",
+                    error="cancelled",
+                )
+            raise
         except (asyncio.TimeoutError, TimeoutError):
             return self._make_result(
                 code=None,
@@ -424,7 +442,7 @@ class ApiBackend:
                 or result.status != "completed"
                 or tools.accepted_code is None
             ):
-                accepted_cap = getattr(tools, "accepted_tool_capture", None)
+                accepted_cap = tools.accepted_tool_capture
                 if accepted_cap is not None and not accepted_cap.finished:
                     accepted_cap.finish("cancelled")
                 tools.accepted_tool_capture = None

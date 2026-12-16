@@ -35,7 +35,7 @@ from rpent.dashboard.events import (
     UsageEvent,
 )
 from rpent.planner.base import PlannerCancellation
-from rpent.planner.context.strategy import Request
+from rpent.planner.context.strategy import Capability, Request
 from rpent.planner.context.types import (
     ImagePart,
     InputTokenBudgetExceeded,
@@ -52,6 +52,7 @@ from rpent.planner.stop import resolve_stop_info
 from rpent.session import EnvState
 from rpent.tools.base import ToolResult, tool
 from rpent.tools.toolkit import Toolkit
+from rpent.utils import logging as logging_module
 from rpent.utils.logging import scoped_output_dir
 
 _TINY_PNG = (
@@ -130,12 +131,18 @@ class _ScriptedBackend:
 
     transport_name = "scripted"
     model_name = "scripted-model"
+    capability = Capability.PROMPT_ONLY
+    submission_tool_name = "python"
+    trace_stats = None
     supports_operator_tools = False
 
     def validate_policy_tools(self, policy_tools: Any) -> None:
         del policy_tools
 
-    def adapt_system_prompt(self, raw_system_prompt: str) -> str:
+    def adapt_system_prompt(
+        self, raw_system_prompt: str, *, has_operator_tools: bool = False
+    ) -> str:
+        del has_operator_tools
         return raw_system_prompt
 
     def attach_capture(self, state: Any | None, conversation_id: str = "") -> None:
@@ -202,8 +209,9 @@ class _ScriptedBackend:
 
 
 @pytest.fixture(autouse=True)
-def _unsandboxed_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+def _unsandboxed_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Allow real CodeSession worker subprocesses on macOS without Linux nono."""
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
 
     def _local_worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
         env = dict(os.environ)
@@ -431,8 +439,12 @@ def test_loop_cancel_drains_and_propagates_unreaped_cleanup_false(
 def test_loop_input_queue_interrupt_cancels_cleanly(tmp_path: Path) -> None:
     _, policy = _make_policy_tools(tmp_path)
 
+    entered = threading.Event()
+
     class _SlowBackend(_ScriptedBackend):
         async def submit_turn(self, **kwargs: Any) -> BackendTurnResult:
+            del kwargs
+            entered.set()
             try:
                 await asyncio.sleep(5.0)
             except asyncio.CancelledError:
@@ -446,7 +458,7 @@ def test_loop_input_queue_interrupt_cancels_cleanly(tmp_path: Path) -> None:
     cancellation = PlannerCancellation()
 
     def _send_interrupt() -> None:
-        time.sleep(0.08)
+        assert entered.wait(timeout=5.0)
         q.put("/interrupt")
 
     t = threading.Thread(target=_send_interrupt, daemon=True)
@@ -493,7 +505,10 @@ def test_loop_adapts_system_prompt_saves_and_passes_to_backend(tmp_path: Path) -
             super().__init__(responses)
             self.raw_prompts: list[str] = []
 
-        def adapt_system_prompt(self, raw: str) -> str:
+        def adapt_system_prompt(
+            self, raw: str, *, has_operator_tools: bool = False
+        ) -> str:
+            del has_operator_tools
             self.raw_prompts.append(raw)
             return f"[ADAPTED] {raw}"
 
@@ -511,10 +526,15 @@ def test_loop_adapts_system_prompt_saves_and_passes_to_backend(tmp_path: Path) -
     finally:
         policy.close()
 
+    from rpent.planner.context.history_first import HistoryFirstStrategy
+
+    expected_after_strategy = HistoryFirstStrategy().adapt_system_prompt(
+        "RAW_SYSTEM_PROMPT"
+    )
     assert res.stop_reason == "finish"
-    assert backend.raw_prompts == ["RAW_SYSTEM_PROMPT"]
+    assert backend.raw_prompts == [expected_after_strategy]
     assert len(backend.calls) == 1
-    assert backend.calls[0]["system_prompt"] == "[ADAPTED] RAW_SYSTEM_PROMPT"
+    assert backend.calls[0]["system_prompt"] == f"[ADAPTED] {expected_after_strategy}"
 
 
 @pytest.mark.parametrize(
@@ -928,6 +948,12 @@ def test_side_effect_operator_tool_disables_inplace_retry_and_reobserves(
     """Transient error after an operator tool does not retry in-place; it records calls and re-observes."""
     from rpent.planner.context.history_first import HistoryFirstStrategy
     from rpent.planner.context.types import ToolCallPart
+    from rpent.planner.driver import retry as retry_module
+
+    async def _no_wait(_seconds: float, _stop_event: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(retry_module, "wait_with_stop", _no_wait)
 
     policy = _make_operator_policy_tools(tmp_path)
     submit_turns: list[int] = []
@@ -1222,24 +1248,32 @@ def test_loop_halts_with_execution_state_unknown_on_uncertain_operator_tool(
 
 
 def test_loop_can_retry_in_place_false_when_operator_tool_started(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from rpent.planner.context.types import ToolCallPart
+    from rpent.planner.driver import retry as retry_module
 
-    _, policy = _make_policy_tools(tmp_path)
+    async def _no_wait(_seconds: float, _stop_event: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(retry_module, "wait_with_stop", _no_wait)
+
+    policy = _make_operator_policy_tools(tmp_path)
     attempts = 0
 
     class _RetryAfterOperatorBackend(_ScriptedBackend):
         async def submit_turn(self, *, request, tools, timeout_s=None):
+            del request, timeout_s
             nonlocal attempts
             attempts += 1
-            tools.handle(
+            res, _ = tools.handle(
                 ToolCallPart(
                     call_id="op_1",
-                    name="request_operator_verdict",
-                    arguments={"note": "check"},
+                    name="request_scene_reset",
+                    arguments={"reason": "check"},
                 )
             )
+            assert not res.is_error
             return BackendTurnResult(
                 code=None, status="error", error="transient", retryable=True
             )
@@ -1250,10 +1284,261 @@ def test_loop_can_retry_in_place_false_when_operator_tool_started(
             system_prompt="SYS",
             user_message="Task",
             toolkit=policy,
-            max_turns=3,
+            max_turns=1,
         )
     finally:
         policy.close()
 
-    assert attempts == 1
-    assert res.stats["retries_used"] == 0
+    assert attempts == 4
+    assert res.stats["turns"] == 4
+
+
+def test_loop_pre_cell_cancellation_and_wall_timeout_halt_before_execute_cell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. stop_event set when submit_turn returns status="completed" with code.
+    _, policy1 = _make_policy_tools(tmp_path / "cancel")
+    cancellation = PlannerCancellation()
+    executed_cells: list[str] = []
+
+    class _CancelBeforeCellBackend(_ScriptedBackend):
+        async def submit_turn(self, **kwargs: Any) -> BackendTurnResult:
+            del kwargs
+            cancellation.cancel()
+            return BackendTurnResult(code="robo.act(delta=1)\n", status="completed")
+
+    loop1 = ContextDriver(_CancelBeforeCellBackend([]), output_dir=tmp_path / "cancel")
+
+    async def _fail_if_exec(*args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        executed_cells.append("called")
+        raise AssertionError("_execute_accepted_cell should not be called")
+
+    monkeypatch.setattr(loop1, "_execute_accepted_cell", _fail_if_exec)
+    try:
+        res1 = loop1.solve(
+            system_prompt="SYS",
+            user_message="Task",
+            toolkit=policy1,
+            max_turns=3,
+            cancellation=cancellation,
+        )
+    finally:
+        policy1.close()
+
+    assert res1.stop_reason == "cancelled"
+    assert executed_cells == []
+
+    # 2. remaining_wall_s() <= 0 when submit_turn returns status="completed" with code.
+    from rpent.planner.driver.retry import _RetryBudget
+
+    _, policy2 = _make_policy_tools(tmp_path / "wall")
+    remaining = [1.0]
+    monkeypatch.setattr(_RetryBudget, "remaining_wall_s", lambda _self: remaining[0])
+
+    class _WallExpireBeforeCellBackend(_ScriptedBackend):
+        async def submit_turn(self, **kwargs: Any) -> BackendTurnResult:
+            del kwargs
+            remaining[0] = 0.0
+            return BackendTurnResult(code="robo.act(delta=1)\n", status="completed")
+
+    loop2 = ContextDriver(
+        _WallExpireBeforeCellBackend([]),
+        planner_timeout_s=1.0,
+        output_dir=tmp_path / "wall",
+    )
+
+    def _fail_if_policy_exec(*args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        executed_cells.append("called")
+        raise AssertionError("policy2.execute_tool should not be called")
+
+    monkeypatch.setattr(policy2, "execute_tool", _fail_if_policy_exec)
+    try:
+        res2 = loop2.solve(
+            system_prompt="SYS",
+            user_message="Task",
+            toolkit=policy2,
+            max_turns=3,
+        )
+    finally:
+        policy2.close()
+
+    assert res2.stop_reason == "wall_budget_exhausted"
+    assert executed_cells == []
+
+
+def test_loop_execution_certain_false_sets_allow_new_session_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, policy = _make_policy_tools(tmp_path)
+    monkeypatch.setattr(
+        type(policy), "execution_uncertain", property(lambda _self: True)
+    )
+    backend = _ScriptedBackend(
+        [BackendTurnResult(code="robo.finish(status='success', summary='ok')\n")]
+    )
+    loop = ContextDriver(backend, output_dir=tmp_path)
+    try:
+        res = loop.solve(
+            system_prompt="SYS",
+            user_message="Task",
+            toolkit=policy,
+            max_turns=2,
+        )
+    finally:
+        policy.close()
+
+    assert res.stop_info["execution_certain"] is False
+    assert res.stop_info["allow_new_session"] is False
+
+
+def test_custom_strategy_adapt_system_prompt_decoupled_from_history_first(
+    tmp_path: Path,
+) -> None:
+    from rpent.planner.context.strategy import BaseContextStrategy, Item, TurnContext
+
+    class _CustomStrategy(BaseContextStrategy):
+        name = "custom_decoupled"
+        required_capability = Capability.PROMPT_ONLY
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            return Request(
+                system=ctx.system_prompt,
+                items=(Item(role="user", parts=(TextPart(ctx.task_prompt),)),),
+            )
+
+    _, policy = _make_policy_tools(tmp_path)
+    backend = _ScriptedBackend(
+        [BackendTurnResult(code="robo.finish(status='success', summary='ok')\n")]
+    )
+    loop = ContextDriver(backend, strategy=_CustomStrategy(), output_dir=tmp_path)
+    try:
+        res = loop.solve(
+            system_prompt="SYS_CUSTOM",
+            user_message="Task",
+            toolkit=policy,
+            max_turns=2,
+        )
+    finally:
+        policy.close()
+
+    assert res.stop_reason == "finish"
+    assert len(backend.calls) == 1
+    sent_sys = backend.calls[0]["system_prompt"]
+    assert "SYS_CUSTOM" in sent_sys
+    assert "full_feedback.history_first.v1" not in sent_sys
+
+
+def test_custom_strategy_next_overflow_window_recovers_preflight_and_backend_overflow(
+    tmp_path: Path,
+) -> None:
+    from rpent.planner.context.history_first import HistoryFirstStrategy
+    from rpent.planner.context.strategy import BaseContextStrategy, Item, TurnContext
+
+    # HistoryFirstStrategy remains fail-closed.
+    assert (
+        HistoryFirstStrategy().next_overflow_window(400, estimated_tokens=500) is None
+    )
+
+    class _ShrinkingStrategy(BaseContextStrategy):
+        name = "shrinking_custom"
+        required_capability = Capability.PROMPT_ONLY
+
+        def __init__(self) -> None:
+            self.windows_seen: list[int] = []
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            self.windows_seen.append(ctx.budget.window)
+            text = (
+                "x " * 1500 if ctx.budget.window > 200 else f"compact:{ctx.task_prompt}"
+            )
+            return Request(
+                system=ctx.system_prompt,
+                items=(Item(role="user", parts=(TextPart(text),)),),
+            )
+
+        def next_overflow_window(
+            self, current_window: int, *, estimated_tokens: int | None = None
+        ) -> int | None:
+            del estimated_tokens
+            return 150 if current_window > 150 else None
+
+    # 1. Pre-flight InputTokenBudgetExceeded recovery.
+    _, policy1 = _make_policy_tools(tmp_path / "preflight")
+    strat1 = _ShrinkingStrategy()
+    backend1 = _ScriptedBackend(
+        [BackendTurnResult(code="robo.finish(status='success', summary='ok')\n")]
+    )
+    loop1 = ContextDriver(
+        backend1,
+        strategy=strat1,
+        context_window=400,
+        output_dir=tmp_path / "preflight",
+    )
+    try:
+        res1 = loop1.solve(
+            system_prompt="SYS",
+            user_message="Task",
+            toolkit=policy1,
+            max_turns=2,
+        )
+    finally:
+        policy1.close()
+
+    assert res1.stop_reason == "finish"
+    assert strat1.windows_seen == [400, 150]
+    assert len(backend1.calls) == 1
+
+    # 2. Backend status="token_window_exceeded" recovery.
+    class _AlwaysValidThenShrinkStrategy(BaseContextStrategy):
+        name = "backend_overflow_custom"
+        required_capability = Capability.PROMPT_ONLY
+
+        def __init__(self) -> None:
+            self.windows_seen: list[int] = []
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            self.windows_seen.append(ctx.budget.window)
+            return Request(
+                system=ctx.system_prompt,
+                items=(Item(role="user", parts=(TextPart(f"w={ctx.budget.window}"),)),),
+            )
+
+        def next_overflow_window(
+            self, current_window: int, *, estimated_tokens: int | None = None
+        ) -> int | None:
+            del estimated_tokens
+            return 150 if current_window > 150 else None
+
+    _, policy2 = _make_policy_tools(tmp_path / "backend_ovf")
+    strat2 = _AlwaysValidThenShrinkStrategy()
+    backend2 = _ScriptedBackend(
+        [
+            BackendTurnResult(
+                code=None,
+                status="token_window_exceeded",
+                error="context_length_exceeded",
+            ),
+            BackendTurnResult(code="robo.finish(status='success', summary='ok')\n"),
+        ]
+    )
+    loop2 = ContextDriver(
+        backend2,
+        strategy=strat2,
+        context_window=400,
+        output_dir=tmp_path / "backend_ovf",
+    )
+    try:
+        res2 = loop2.solve(
+            system_prompt="SYS",
+            user_message="Task",
+            toolkit=policy2,
+            max_turns=2,
+        )
+    finally:
+        policy2.close()
+
+    assert res2.stop_reason == "finish"
+    assert strat2.windows_seen == [400, 150]
+    assert len(backend2.calls) == 2

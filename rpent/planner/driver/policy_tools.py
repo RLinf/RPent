@@ -135,16 +135,30 @@ class StatelessCodePolicyTools(CodePolicyTools):
 
     def execute_operator_tool(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         """Validate and execute one operator tool, latching any terminal finish verdict."""
-        tool = self._underlying_tool(name)
-        is_readonly = bool(tool.readonly) if tool is not None else False
+        with self._turn_lock:
+            if self._terminal_finish_result is not None:
+                return ToolResult(data={"error": _FINISHED_ERROR, "code": "cell_limit"})
+        uncertain_on_error = self._uncertain_on_error(name)
         try:
             result = super().execute_operator_tool(name, arguments)
         except BaseException:
-            if tool is not None and not is_readonly:
+            if uncertain_on_error:
                 with self._turn_lock:
                     self._execution_uncertain = True
             raise
-        if result.execution_uncertain:
+        if result.execution_uncertain or (
+            uncertain_on_error
+            and (
+                (
+                    isinstance(result.data, Mapping)
+                    and (
+                        bool(result.data.get("interrupted"))
+                        or result.data.get("code") == "tool_cancelled"
+                    )
+                )
+                or self._cancel_error is not None
+            )
+        ):
             with self._turn_lock:
                 self._execution_uncertain = True
         verdict = (
@@ -161,6 +175,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
             with self._turn_lock:
                 if self._terminal_finish_result is None:
                     self._terminal_finish_result = verdict
+            self._scheduler.cancel(close=True)
         return result
 
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
@@ -200,7 +215,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
         with self._turn_lock:
             turn = self._turn
             act_call_limit_reached = self._act_call_limit_reached
-            if getattr(self, "_cancel_error", None) is not None:
+            if self._cancel_error is not None:
                 self._execution_uncertain = True
             self._cell_recorded = True
             if verdict is not None:
@@ -248,19 +263,15 @@ class StatelessCodePolicyTools(CodePolicyTools):
             )
 
     def _terminal_episode_status(self) -> str | None:
-        try:
-            state = self._toolkit.state
-        except RuntimeError:
-            return None
+        state = self._toolkit.optional_state
         if state is None:
             return None
-        latest_fn = getattr(state, "latest_record", None)
-        record = latest_fn() if callable(latest_fn) else None
+        record = state.latest_record()
         if record is None:
             return None
-        if getattr(record, "terminated", False):
+        if record.terminated:
             return "terminated"
-        if getattr(record, "truncated", False):
+        if record.truncated:
             return "truncated"
         return None
 
@@ -268,7 +279,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
         declaration = self._declarations.get(name)
         if declaration is None:
             return True
-        explicit = getattr(declaration, "uncertain_on_error", None)
+        explicit = declaration.uncertain_on_error
         if explicit is not None:
             return bool(explicit)
         return not bool(declaration.readonly)
@@ -281,9 +292,9 @@ class StatelessCodePolicyTools(CodePolicyTools):
             if terminal_status is not None:
                 hint = (
                     "Episode already terminated; inspect the final state/observation "
-                    "and call robo.finish(status='success' or 'failure', ...) accordingly."
+                    "and call robo.finish(...) accordingly."
                     if terminal_status == "terminated"
-                    else "Call robo.finish(status='failure', ...) to complete the task."
+                    else "Call robo.finish(...) to complete the task."
                 )
                 return ToolResult(
                     data={
@@ -308,7 +319,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
             and (
                 bool(result.data.get("interrupted"))
                 or result.data.get("code") == "tool_cancelled"
-                or getattr(self, "_cancel_error", None) is not None
+                or self._cancel_error is not None
             )
         ):
             with self._turn_lock:
