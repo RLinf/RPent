@@ -65,11 +65,13 @@ To read the 3D surface position at a pixel, call ``back_project``:
     "selection": {"image_shape": [1024, 1024], "points_rc": [[200, 240]]}}
 
 Set ``selection.image_shape`` to the exact height and width of the recorded
-image. Choose either ``points_rc`` or a tight ``box_rc`` in top, left, bottom,
-right order. The bottom and right edges are excluded. The box counts all valid
-pixels (``n_valid``), including background. With fewer than eight, the tool
-requests a new observation. Otherwise, ``median_xyz`` gives the median on each
-axis. ``center_xyz`` uses the midpoints of the X and Y ranges and the median Z.
+image. Choose either ``points_rc`` or ``box_rc``. List the box edges in top,
+left, bottom, right order. The bottom and right edges are excluded.
+
+``n_valid`` counts the pixels in the box with valid depth. With fewer than 8
+valid pixels, the tool requests a new observation. With 8 or more valid pixels,
+``median_xyz`` gives the median on each axis. ``center_xyz`` uses the midpoints
+of the X and Y ranges and the median Z.
 
 .. code-block:: json
 

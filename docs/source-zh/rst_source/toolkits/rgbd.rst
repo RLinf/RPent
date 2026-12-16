@@ -46,7 +46,9 @@ LIBERO
    {"camera": "agentview", "step": 0,
     "selection": {"image_shape": [1024, 1024], "points_rc": [[200, 240]]}}
 
-``selection.image_shape`` 必须与已记录图像的高、宽完全一致。``points_rc`` 和 ``box_rc`` 二选一。框选时依次填写上、左、下、右四条边界，下边界和右边界不计入框内。``n_valid`` 统计框内所有深度有效的像素。背景也会计入，选框应尽量贴合目标。有效像素少于 8 个时，工具会提示重新观测。否则，``median_xyz`` 给出三个轴各自的中位数。``center_xyz`` 的 X、Y 分别取各自范围的中点，Z 取中位数。
+``selection.image_shape`` 必须与已记录图像的高、宽完全一致。``points_rc`` 和 ``box_rc`` 二选一。框选时依次填写上、左、下、右四条边界，下边界和右边界不计入框内。
+
+``n_valid`` 统计框内所有深度有效的像素。有效像素少于 8 个时，工具会提示重新观测。有效像素数大于等于 8 个时，``median_xyz`` 给出三个轴各自的中位数。``center_xyz`` 的 X、Y 分别取各自范围的中点，Z 取中位数。
 
 .. code-block:: json
 
