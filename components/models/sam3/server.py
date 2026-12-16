@@ -501,6 +501,8 @@ def spawn_sam3_server(
     daemon.start()
     try:
         client = SegmenterClient(f"http://{host}:{bound_port}", timeout_s=timeout_s)
+        if hasattr(daemon, "add_cleanup"):
+            daemon.add_cleanup(client.close)
     except BaseException:
         daemon.stop()
         raise

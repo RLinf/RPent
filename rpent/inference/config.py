@@ -42,7 +42,7 @@ def _normalize_endpoint_url(value: Any, *, flag_name: str) -> str | None:
     text = _clean_optional_str(value)
     if text is None:
         return None
-    if "://" not in text:
+    if "://" not in text and not text.lower().startswith("unix:"):
         text = f"http://{text}"
     if text.lower().startswith("socket://"):
         raise ValueError(

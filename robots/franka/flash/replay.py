@@ -77,7 +77,7 @@ def prepare(args: argparse.Namespace, robot: str) -> dict[str, Any] | None:
 
     inf_cfg = getattr(args, "inference_config", None) or InferenceConfig.from_args(args)
     if not (inf_cfg.ruainfer_url or (inf_cfg.grounder and inf_cfg.grounder.url)):
-        raise ValueError("visual flash requires --grounder-url or --molmo-endpoint")
+        raise ValueError("visual flash requires --grounder-url")
     if card["robot"] != robot or card["task"] != f"{robot}_t{args.task_id}":
         raise ValueError("card robot/task does not match requested robot/task")
     if card["requirements"] != fingerprint():
@@ -311,12 +311,12 @@ def replay_card(toolkit: Any, cell_tag: str, note: Callable[[str], None]) -> dic
     if not isinstance(inf_cfg, InferenceConfig):
         endpoint = options.get("endpoint")
         if not endpoint:
-            raise ValueError("visual flash requires --grounder-url or --molmo-endpoint")
+            raise ValueError("visual flash requires --grounder-url")
         inf_cfg = InferenceConfig.from_args({"grounder_url": endpoint})
     ctx = build_inference_context(inf_cfg)
     try:
         if ctx.grounder is None:
-            raise ValueError("visual flash requires --grounder-url or --molmo-endpoint")
+            raise ValueError("visual flash requires --grounder-url")
         return replay(
             toolkit,
             options["card"],

@@ -70,26 +70,26 @@ RoboColiseum
 运行一个任务
 ------------
 
-先启动 RUAInfer，确保它提供 API 规划器、异步观察器、Molmo 定位和 FastPerception 分割服务，再运行默认任务：
+先启动 RUAInfer 提供的 API 规划器、异步观察器、Molmo 定位和 FastPerception 分割服务，再逐个传入各服务端点地址运行默认任务：
 
 .. code-block:: bash
 
-   export RUAINFER_URL=http://127.0.0.1:18080
    rpent --robot robocoliseum --planner stateless --stateless-backend api --policy-mode code --code-api lento --no-am \
-     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --map \
+     --planner-url http://127.0.0.1:18000/v1 --planner-model Qwen3.8-27B \
+     --observer-url http://127.0.0.1:18000/v1 --observer-model Qwen3.8-27B \
+     --grounder-url http://127.0.0.1:18001 --segmenter-url http://127.0.0.1:18002 \
+     --async-observer --pointing-mode molmo --map \
      --robocoliseum-python "$ROBOCOLISEUM_PYTHON" --sim-gpu 0 \
      --robocoliseum-task g2op_if_pick_block_color --robocoliseum-instance 0 --robocoliseum-episode 0 --seed 1
 
 ``--pointing-mode`` 只接受 ``molmo``\ ，所以 Molmo 定位始终开启；语义地图（``--map``\ ）默认开启。没有配置定位服务，或开启地图却没有配置分割服务时，运行会在启动阶段报错退出。RoboColiseum 不支持探索模式（``--explore``\ ）。常用的调整如下：
 
 - **规划器后端**：改用 Codex 时，传入 ``--stateless-backend codex``\ 。
-- **观察器**：保留 ``--ruainfer-url`` 又想关闭异步观察器时，要把 ``--async-observer`` 换成 ``--no-async-observer``\ 。只删掉 ``--async-observer`` 不够，只要 RUAInfer 提供观察器，它仍会自动开启。
-- **语义地图**：不用语义地图时，把 ``--map`` 换成 ``--no-map``\ 。
+- **观察器**：要关闭异步观察器，请将 ``--async-observer`` 换成 ``--no-async-observer``\ （或省略 ``--observer-url`` 和 ``--observer-model``\ ）。
+- **语义地图**：不用语义地图时，把 ``--map`` 换成 ``--no-map`` 并省略 ``--segmenter-url``\ 。
 - **手臂与步数上限**：单臂动作没有指定 ``arm`` 时，使用 ``--arm`` 选定的手臂，默认为右臂（``right``\ ）。``--max-episode-steps`` 限制每次运行的控制步数，默认 6000 步。
 
-.. dropdown:: 可选：直连服务或连接已有仿真服务
-
-   - **直连服务**：用 ``--planner-url``、``--planner-model``、``--grounder-url`` 和 ``--segmenter-url`` 替换 ``--ruainfer-url "$RUAINFER_URL"``\ 。保留 ``--async-observer`` 时，还要传入 ``--observer-url`` 和 ``--observer-model``\ 。使用 ``--no-map`` 时不要传 ``--segmenter-url``\ 。
+.. dropdown:: 可选：连接已有仿真服务
    - **连接已有仿真服务**：RoboColiseum HTTP 服务已在 ``<url>`` 运行时，用 ``--env-endpoint <url>`` 替换 ``--robocoliseum-python "$ROBOCOLISEUM_PYTHON" --sim-gpu 0``\ 。显卡沿用该服务启动时的设置。服务启动时的任务配置、场景布局、指令序号、随机种子和步数上限必须与本次运行一致，否则 RPent 在启动阶段报错。
 
 查看结果

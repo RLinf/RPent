@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import inspect
+import ipaddress
 import json
 import signal
 import threading
@@ -26,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from rpent.inference.transport import (
+    ALLOW_SHM_HEADER,
     JSON_MEDIA_TYPE,
     MSGPACK_V1_MEDIA_TYPE,
     ShmArena,
@@ -43,6 +45,21 @@ from rpent.utils.rwlock import RWLock
 
 MAX_BODY_BYTES = 128 * 1024 * 1024
 logger = get_logger("rpent.inference.server")
+
+
+def _is_loopback_client(client_address: Any) -> bool:
+    """Return True when ``client_address`` originates from a loopback interface."""
+    if not isinstance(client_address, (tuple, list)) or not client_address:
+        return False
+    host = str(client_address[0]).strip().strip("[]").split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return bool(
+        addr.is_loopback
+        or (addr.ipv4_mapped is not None and addr.ipv4_mapped.is_loopback)
+    )
 
 
 def _format_connectable_host(host: str) -> str:
@@ -64,10 +81,15 @@ class _RoleRpcRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         del format, args
 
-    def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
+    def _send_bytes(
+        self, status: int, content_type: str, body: bytes, *, close: bool = False
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if close:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -75,14 +97,20 @@ class _RoleRpcRequestHandler(BaseHTTPRequestHandler):
             pass
 
     def _send_error(
-        self, status: int, content_type: str, *, code: str, message: str
+        self,
+        status: int,
+        content_type: str,
+        *,
+        code: str,
+        message: str,
+        close: bool = False,
     ) -> None:
         body = encode_wire_payload(
             {"error": {"code": code, "message": message}},
             content_type,
             shm_arena=None,
         )
-        self._send_bytes(status, content_type, body)
+        self._send_bytes(status, content_type, body, close=close)
 
     def do_GET(self) -> None:
         """Serve ``GET /health`` readiness and capability metadata."""
@@ -109,6 +137,17 @@ class _RoleRpcRequestHandler(BaseHTTPRequestHandler):
                 JSON_MEDIA_TYPE,
                 code="not_found",
                 message=f"unknown RPC path {path!r}",
+                close=True,
+            )
+            return
+
+        if self.headers.get("Transfer-Encoding"):
+            self._send_error(
+                411,
+                JSON_MEDIA_TYPE,
+                code="length_required",
+                message="Transfer-Encoding is not supported; send Content-Length",
+                close=True,
             )
             return
 
@@ -122,6 +161,7 @@ class _RoleRpcRequestHandler(BaseHTTPRequestHandler):
                 JSON_MEDIA_TYPE,
                 code="unsupported_media_type",
                 message=str(exc),
+                close=True,
             )
             return
 
@@ -137,6 +177,7 @@ class _RoleRpcRequestHandler(BaseHTTPRequestHandler):
                 resp_ctype,
                 code="bad_request",
                 message="invalid Content-Length header",
+                close=True,
             )
             return
         if content_length < 0 or content_length > MAX_BODY_BYTES:
@@ -145,6 +186,7 @@ class _RoleRpcRequestHandler(BaseHTTPRequestHandler):
                 resp_ctype,
                 code="payload_too_large",
                 message=f"request exceeds max size {MAX_BODY_BYTES}",
+                close=True,
             )
             return
 
@@ -219,15 +261,18 @@ class _RoleRpcRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        peer_is_loopback = _is_loopback_client(self.client_address)
+        client_allows_shm = self.headers.get(ALLOW_SHM_HEADER, "").strip() == "1"
+        use_shm = (
+            resp_ctype == MSGPACK_V1_MEDIA_TYPE
+            and peer_is_loopback
+            and client_allows_shm
+        )
         try:
             encoded = encode_wire_payload(
                 {"result": result},
                 resp_ctype,
-                shm_arena=(
-                    srv.owner._shm_arena
-                    if resp_ctype == MSGPACK_V1_MEDIA_TYPE
-                    else None
-                ),
+                shm_arena=srv.owner._shm_arena if use_shm else None,
             )
         except Exception as exc:
             self._send_error(500, resp_ctype, code="encode_error", message=str(exc))

@@ -64,7 +64,6 @@ Use Linux with Python 3.10–3.12, install ``nono`` (:ref:`pyrua-sandbox`), conf
    export ROBOPAINT_URL=http://127.0.0.1:8000
    export TARGET_IMAGE=/path/to/task/target.png
    export RCB_DATA=/path/to/fresh-robopaint-data
-   export RUAINFER_URL=http://127.0.0.1:18080
 
    mkdir -p "$RCB_DATA"
    ./rpent-install.sh install robot-robopaint --venv .venv-robopaint && source .venv-robopaint/bin/activate
@@ -78,12 +77,15 @@ Attach RPent to the running RoboPaint service with Molmo grounding, the async ob
 .. code-block:: bash
 
    rpent --robot robopaint --planner stateless --stateless-backend api --policy-mode code --code-api lento --no-am --no-map \
-     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --env-endpoint "$ROBOPAINT_URL" --target-image "$TARGET_IMAGE" \
+     --planner-url http://127.0.0.1:18000/v1 --planner-model Qwen3.8-27B \
+     --observer-url http://127.0.0.1:18000/v1 --observer-model Qwen3.8-27B \
+     --grounder-url http://127.0.0.1:18001 --async-observer --pointing-mode molmo \
+     --env-endpoint "$ROBOPAINT_URL" --target-image "$TARGET_IMAGE" \
      --robopaint-collect-script "$EFE_ROOT/embodied_first_exam/standard/rcb_limited.py" --robopaint-data-dir "$RCB_DATA"
 
 - **Local grading**: pass ``--robopaint-collect-script`` and ``--robopaint-data-dir`` together; ``RCB_DATA`` must exist and contain no finalized ``final.json`` from an earlier run. Pass ``--robopaint-collect-python`` if grading needs a separate venv, or omit both flags to skip local grading.
 - **Backend and budget**: use ``--stateless-backend codex`` for Codex instead of the API backend; adjust the cell cap with ``--max-cells`` (default ``800``).
-- **Observer and grounding**: to disable the async observer while keeping ``--ruainfer-url``, replace ``--async-observer`` with ``--no-async-observer`` (omitting ``--async-observer`` alone leaves it enabled whenever RUAInfer advertises an observer role). To run without RUAInfer, replace ``--ruainfer-url "$RUAINFER_URL"`` and ``--async-observer`` with ``--planner-url``, ``--planner-model``, and ``--grounder-url`` (omitting ``--async-observer`` keeps it disabled unless ``--observer-url`` and ``--observer-model`` are also set). Pass ``--pointing-mode none`` (without ``--grounder-url``) to run without Molmo. Semantic maps, exploration, and Dashboard are unsupported.
+- **Observer and grounding**: to disable the async observer, replace ``--async-observer`` with ``--no-async-observer`` (or omit ``--async-observer``, ``--observer-url``, and ``--observer-model``). Pass ``--pointing-mode none`` (without ``--grounder-url``) to run without Molmo. Semantic maps, exploration, and Dashboard are unsupported.
 
 View Results
 ------------

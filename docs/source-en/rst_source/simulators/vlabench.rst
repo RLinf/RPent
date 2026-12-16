@@ -75,24 +75,24 @@ To share one asset copy across checkouts, set ``VLABENCH_ASSET_ROOT`` to the sha
 Run a Task
 ----------
 
-Start a RUAInfer server that serves the API planner, async observer, Molmo grounder and FastPerception segmenter, then run ``select_painting``:
+Start the RUAInfer services for the API planner, async observer, Molmo grounder and FastPerception segmenter, then pass each endpoint URL to run ``select_painting``:
 
 .. code-block:: bash
 
-   export RUAINFER_URL=http://127.0.0.1:18080
    rpent --robot vlabench --planner stateless --stateless-backend api --policy-mode code --code-api lento \
-     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --map \
+     --planner-url http://127.0.0.1:18000/v1 --planner-model Qwen3.8-27B \
+     --observer-url http://127.0.0.1:18000/v1 --observer-model Qwen3.8-27B \
+     --grounder-url http://127.0.0.1:18001 --segmenter-url http://127.0.0.1:18002 \
+     --async-observer --pointing-mode molmo --map \
      --task-name select_painting --vlabench-root "$VLABENCH_ROOT" --vlabench-asset-root "$VLABENCH_ASSET_ROOT"
 
 Molmo grounding (``--pointing-mode molmo``) and the semantic map (``--map``) are on by default, and the run stops at startup if no grounder or segmenter is configured. Adjust the run with these flags:
 
 - **Planner backend**: use ``--stateless-backend codex`` for Codex instead of the API backend.
-- **Observer**: to disable the async observer while keeping ``--ruainfer-url``, replace ``--async-observer`` with ``--no-async-observer``. Omitting ``--async-observer`` alone leaves it enabled whenever RUAInfer serves an observer.
-- **Grounding and map**: replace ``--pointing-mode molmo`` with ``--pointing-mode none`` to run without Molmo, and ``--map`` with ``--no-map`` to run without the semantic map.
+- **Observer**: to disable the async observer, replace ``--async-observer`` with ``--no-async-observer`` (or omit ``--observer-url`` and ``--observer-model``).
+- **Grounding and map**: replace ``--pointing-mode molmo`` with ``--pointing-mode none`` (and omit ``--grounder-url``) to run without Molmo, and ``--map`` with ``--no-map`` to run without the semantic map.
 
-.. dropdown:: Optional: Direct Endpoints, a Separate Planner Environment, or a Running Server
-
-   - **Direct endpoints**: replace ``--ruainfer-url "$RUAINFER_URL"`` with ``--planner-url``, ``--planner-model``, ``--grounder-url`` and ``--segmenter-url``. With ``--async-observer``, also pass ``--observer-url`` and ``--observer-model``. Omit ``--grounder-url`` with ``--pointing-mode none``.
+.. dropdown:: Optional: Separate Planner Environment or Running Server
    - **Separate planner environment**: if the planner runs on Python 3.11 or 3.12, set ``--vlabench-python`` to the Python 3.10 interpreter of the environment prepared above. RPent launches the environment server with that interpreter.
    - **Running environment server**: pass ``--env-endpoint <url>`` to connect to a VLABench environment server that is already running at ``<url>``, and omit ``--vlabench-root`` and ``--vlabench-asset-root``. RPent stops at startup unless the server was launched with the same task, track, episode, seed and seen or unseen split.
 

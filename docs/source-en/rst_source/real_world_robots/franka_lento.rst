@@ -47,7 +47,11 @@ Check out the same revision in ``~/RPent`` on the GPU server. Place the site con
    cd "$HOME/RPent"
    ./rpent-install.sh install robot-franka --venv .venv-franka-real
    source .venv-franka-real/bin/activate
-   rpent check-inference --ruainfer-url http://127.0.0.1:8080 --roles planner observer grounder
+   rpent check-inference \
+     --planner-url http://127.0.0.1:8000/v1 \
+     --observer-url http://127.0.0.1:8000/v1 \
+     --grounder-url http://127.0.0.1:8001 \
+     --roles planner observer grounder
 
 Check for ``[OK]`` for all three roles. Install ``nono`` in the GPU user’s ``~/.local/bin`` or on the non-interactive SSH path. Set ``OPENAI_API_KEY`` in the GPU session environment if required.
 
@@ -65,7 +69,7 @@ Prepare the :doc:`corn example <../real_world_demos/single_franka>` and complete
    python -m robots.franka.native.cloud --worker gpu-host --async-observer \
      --franka-task "Find the corn on the table and keep the initial gripper orientation throughout. Grasp it firmly, lift vertically off the table, and place it into the red plate. After placing it stably, open the gripper, retreat upward, and finish the task."
 
-Override the GPU checkout, configuration and inference address with ``--worker-root``, ``--worker-config`` and ``--ruainfer-url``. Use an absolute checkout path or one relative to the SSH home directory.
+Override the GPU checkout, configuration and inference endpoints with ``--worker-root``, ``--worker-config`` and per-role URL flags (``--planner-url``, ``--planner-model``, ``--observer-url``, ``--observer-model``, ``--grounder-url``, ``--segmenter-url``). Use an absolute checkout path or one relative to the SSH home directory.
 
 View Results
 ------------------------

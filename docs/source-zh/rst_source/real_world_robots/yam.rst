@@ -313,7 +313,7 @@ Codex 配置
 
 推理服务可部署在云端，通过 `RLark <https://rlark.readthedocs.io/zh-cn/latest/architecture/>`_ 实现端云通信。
 
-使用 Codex 时，将 ``MODEL_ID`` 设为规划器模型名，``RUAINFER_URL`` 设为网关地址。Codex 从网关的服务清单读取终检模型名。下例中的任务 ID 要与 ENV 一致，分拣用 3，打字用 4。
+使用 Codex 时，将 ``MODEL_ID`` 设为规划器模型名，并分别传入视觉与终检服务的端点地址。下例中的任务 ID 要与 ENV 一致，分拣用 3，打字用 4。
 
 .. code-block:: bash
 
@@ -321,7 +321,8 @@ Codex 配置
      --planner codex --model "$MODEL_ID" --without-vla \
      --robot-config robots/yam/config/example.yaml \
      --env-endpoint socket://127.0.0.1:8110 --max-episode-steps 1000 \
-     --ruainfer-url "$RUAINFER_URL"
+     --grounder-url "$GROUNDER_URL" --segmenter-sam3-url "$SAM3_URL" \
+     --observer-url "$OBSERVER_URL" --observer-model Qwen3.8-27B-Robotwin-Robocasa
 
 使用 Stateless 规划器时，可以分别指定各服务。以下为任务 3 的分拣示例。将 ``GROUNDER_URL`` 和 ``SAM3_URL`` 设为选点和分割服务的 RPC 地址，``OBSERVER_URL`` 设为终检服务的 OpenAI 兼容地址（含 ``/v1``）。``--observer-model`` 指定部署的终检模型名。Stateless 取得终检服务地址和模型名后会自动启用动作过程中的视觉观察；若只在分拣完成后调用 Qwen，请加上 ``--no-async-observer``。
 

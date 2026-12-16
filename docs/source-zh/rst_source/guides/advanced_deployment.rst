@@ -3,7 +3,7 @@
 
 以下示例使用 LIBERO、Pi0.5 VLA 和 SAM3。默认情况下，RPent 随每次运行启动并关闭这些服务和环境。服务分布在不同主机或需要跨任务复用时，可配置外部 endpoint。WAM worker 的部署见 :ref:`action-model-deployment`。
 
-三个参数分别设置对应服务的 endpoint：LIBERO 环境用 ``--env-endpoint``，所选动作模型用 ``--am-endpoint``，SAM3 用 ``--sam3-endpoint``。每个都取 ``[protocol://]HOST:PORT``，省略 protocol 时默认 HTTP，也可用 ``socket://`` 改走 socket RPC。
+三个参数分别设置对应服务的 endpoint：LIBERO 环境用 ``--env-endpoint``，所选动作模型用 ``--am-endpoint``，SAM3 用 ``--sam3-endpoint``。``--env-endpoint`` 与 ``--am-endpoint`` 取 ``[protocol://]HOST:PORT``\ （省略 protocol 时默认 HTTP，也可用 ``socket://`` 改走 socket RPC）；``--sam3-endpoint`` 使用 HTTP 或 UDS Role-RPC（``http://HOST:PORT`` 或 ``unix:///path/to/sock``，省略协议时默认 HTTP，不支持 ``socket://``）。
 
 Dashboard Session 不支持 ``--env-endpoint``，因为每个 TaskRun 都需要使用新的环境服务；Dashboard 模式仍可使用 ``--am-endpoint`` 和 ``--sam3-endpoint``。
 
@@ -108,7 +108,7 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
      --sam3-endpoint http://SAM3_HOST:SAM3_PORT \
      --planner claude_code --model claude-opus-4-8
 
-请将各 ``*_HOST`` 替换为运行对应服务的机器地址，并确保运行 RPent 的机器能访问该地址；将各 ``*_PORT`` 替换为启动服务时选择的空闲端口。三个 endpoint 参数可以分别省略，某项未指定时，RPent 会在当前机器上启动对应服务并自动选择空闲端口。三个服务省略 protocol 时都默认使用 HTTP，也都可以通过 ``socket://HOST:PORT`` 改用 socket RPC。
+请将各 ``*_HOST`` 替换为运行对应服务的机器地址，并确保运行 RPent 的机器能访问该地址；将各 ``*_PORT`` 替换为启动服务时选择的空闲端口。三个 endpoint 参数可以分别省略，某项未指定时，RPent 会在当前机器上启动对应服务并自动选择空闲端口。三个服务省略协议时都默认使用 HTTP；``--env-endpoint`` 与 ``--am-endpoint`` 支持 ``socket://HOST:PORT``，``--sam3-endpoint`` 使用 HTTP 或 UDS Role-RPC。
 
 自定义 RLinf 源码
 -----------------

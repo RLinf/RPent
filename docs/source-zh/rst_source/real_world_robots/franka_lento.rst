@@ -47,7 +47,11 @@
    cd "$HOME/RPent"
    ./rpent-install.sh install robot-franka --venv .venv-franka-real
    source .venv-franka-real/bin/activate
-   rpent check-inference --ruainfer-url http://127.0.0.1:8080 --roles planner observer grounder
+   rpent check-inference \
+     --planner-url http://127.0.0.1:8000/v1 \
+     --observer-url http://127.0.0.1:8000/v1 \
+     --grounder-url http://127.0.0.1:8001 \
+     --roles planner observer grounder
 
 确认三个角色均显示 ``[OK]``。将 ``nono`` 放在 GPU 用户的 ``~/.local/bin`` 或 SSH 非交互会话的 PATH 中。需要鉴权时，在 GPU 会话环境配置 ``OPENAI_API_KEY``。
 
@@ -65,7 +69,7 @@
    python -m robots.franka.native.cloud --worker gpu-host --async-observer \
      --franka-task "在桌面找到玉米，全程保持夹爪初始朝向。夹稳后竖直抬离桌面，放进红色盘子。放稳后松开夹爪，向上退开，结束任务。"
 
-云端仓库位置、配置和推理地址分别由 ``--worker-root``、``--worker-config``、``--ruainfer-url`` 指定。仓库路径使用绝对路径或相对远端登录目录的路径。
+云端仓库位置、配置和推理地址分别由 ``--worker-root``、``--worker-config`` 以及各角色端点参数（``--planner-url``、``--planner-model``、``--observer-url``、``--observer-model``、``--grounder-url``、``--segmenter-url``）指定。仓库路径使用绝对路径或相对远端登录目录的路径。
 
 查看结果
 ------------------------

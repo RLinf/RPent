@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from argparse import Namespace
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
@@ -133,6 +134,10 @@ def try_connect_role_client(
     dashboard_events.emit(RuntimeStatusEvent(component, "starting"))
     if daemon is not None:
         daemons[component] = daemon
+        if hasattr(daemon, "add_cleanup") and callable(
+            getattr(role_client, "close", None)
+        ):
+            daemon.add_cleanup(role_client.close)
     try:
         if daemon is not None:
             role_client.wait_for_ready(timeout_s=timeout_s, daemon=daemon)
@@ -140,6 +145,9 @@ def try_connect_role_client(
             role_client.wait_for_ready(timeout_s=timeout_s)
         result = build_kwargs(role_client)
     except Exception as exc:
+        if daemon is not None and callable(getattr(role_client, "close", None)):
+            with suppress(Exception):
+                role_client.close()
         stop_owned_daemons(daemons, dashboard_events)
         dashboard_events.emit(RuntimeStatusEvent(component, "failed", error=exc))
         raise RuntimeError(f"[{component}] wait / role connect failed: {exc}") from exc

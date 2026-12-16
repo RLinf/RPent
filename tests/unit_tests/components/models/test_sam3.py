@@ -278,3 +278,124 @@ def test_spawn_sam3_server_requires_checkpoint_and_fails_fast(
             client.wait_for_ready(timeout_s=5.0, daemon=daemon)
     finally:
         client.close()
+
+
+def test_sam3_large_mask_disables_shm_for_no_allow_shm_and_remote_peer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from components.models.sam3 import server as sam3_server
+    from rpent.inference import server as rpc_server
+    from rpent.inference.transport import ShmReaderCache
+
+    rgb = np.zeros(
+        (256, 320, 3), dtype=np.uint8
+    )  # 256x320 bool mask = 80 KiB >= 64 KiB
+    service, _processor, _model = _make_stub_sam3_service()
+    server = sam3_server.create_server(
+        service, host="127.0.0.1", port=0, enable_shm_responses=True
+    )
+
+    def _fail_shm(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("SHM must not be used for remote or --no-allow-shm peers")
+
+    monkeypatch.setattr(ShmReaderCache, "read_array", _fail_shm)
+
+    with server:
+        # Case 1: loopback client with allow_shm=False (--no-allow-shm)
+        transport_no_shm = RoleRpcTransport(
+            server.url, prefer_msgpack=True, allow_shm=False
+        )
+        client_no_shm = Sam3Client(SegmenterClient(transport_no_shm))
+        try:
+            res = client_no_shm.segment(rgb, point_xy=[10, 5], min_score=0.2)
+            assert res.found is True
+            assert res.mask is not None and res.mask.shape == (256, 320)
+            assert bool(res.mask[5, 10]) is True
+        finally:
+            client_no_shm.segmenter.close()
+
+        # Case 2: remote peer (non-loopback) even if peer sends opt-in SHM header
+        monkeypatch.setattr(rpc_server, "_is_loopback_client", lambda _addr: False)
+        transport_remote = RoleRpcTransport(
+            server.url,
+            prefer_msgpack=True,
+            allow_shm=False,
+            extra_headers={"X-RUAInfer-Allow-SHM": "1"},
+        )
+        client_remote = Sam3Client(SegmenterClient(transport_remote))
+        try:
+            res_remote = client_remote.segment(rgb, point_xy=[12, 6], min_score=0.2)
+            assert res_remote.found is True
+            assert res_remote.mask is not None and bool(res_remote.mask[6, 12]) is True
+        finally:
+            client_remote.segmenter.close()
+
+
+def test_spawn_sam3_server_and_runtime_clean_up_owned_client(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from components.models.sam3 import server as sam3_server
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.robots.runtime import try_connect_role_client
+    from rpent.utils.daemon import ProcessDaemon
+
+    started: list[Any] = []
+
+    def _fake_start(self: ProcessDaemon) -> None:
+        started.append(self)
+
+    monkeypatch.setattr(ProcessDaemon, "start", _fake_start)
+    daemon, client = sam3_server.spawn_sam3_server(
+        tmp_path, checkpoint="/tmp/sam3.pt", port=41235
+    )
+    assert client.transport._closed is False
+    assert client.transport._http is not None
+    daemon.stop()
+    assert client.transport._closed is True
+    assert client.transport._http.is_closed is True
+
+    class _ExternalClient:
+        def __init__(self, *, fail: bool) -> None:
+            self.fail = fail
+            self.closed = 0
+
+        def wait_for_ready(self, timeout_s: float = 30.0, daemon: Any = None) -> None:
+            del timeout_s, daemon
+            if self.fail:
+                raise RuntimeError("boom")
+
+        def close(self) -> None:
+            self.closed += 1
+
+    ext = _ExternalClient(fail=True)
+    with pytest.raises(RuntimeError, match="wait / role connect failed"):
+        try_connect_role_client(
+            {},
+            NullDashboardEventSink(),
+            "sam3",
+            ext,
+            lambda c: {"sam3_client": c},
+            daemon=None,
+        )
+    assert ext.closed == 0
+
+    class _NoCleanupDaemon:
+        stopped = False
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    owned_daemon = _NoCleanupDaemon()
+    owned_client = _ExternalClient(fail=True)
+    daemons: dict[str, Any] = {}
+    with pytest.raises(RuntimeError, match="wait / role connect failed"):
+        try_connect_role_client(
+            daemons,
+            NullDashboardEventSink(),
+            "sam3",
+            owned_client,
+            lambda c: {"sam3_client": c},
+            daemon=owned_daemon,  # type: ignore[arg-type]
+        )
+    assert owned_client.closed == 1
+    assert owned_daemon.stopped is True

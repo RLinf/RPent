@@ -103,16 +103,16 @@ def _validate_policy_and_roles(args: argparse.Namespace) -> None:
         "perceive" in cfg.named_endpoints and cfg.named_endpoints["perceive"].url
     )
     if args.pointing_mode == "molmo" and not (cfg.ruainfer_url or exp_g):
-        raise ValueError(
-            "--pointing-mode molmo requires --ruainfer-url or --grounder-url"
-        )
+        raise ValueError("--pointing-mode molmo requires --grounder-url")
     if args.pointing_mode == "none" and exp_g:
         raise ValueError("--grounder-url requires --pointing-mode molmo")
     if not args.map and exp_p:
         raise ValueError("--segmenter-perceive-url cannot be combined with --no-map")
     has_seg = bool(cfg.ruainfer_url or (cfg.segmenter and cfg.segmenter.url) or exp_p)
     if args.map and not has_seg:
-        raise ValueError("--map requires --ruainfer-url, --segmenter-url, or --no-map")
+        raise ValueError(
+            "--map requires --segmenter-url, --segmenter-perceive-url, or --no-map"
+        )
 
 
 def validate_args(args: argparse.Namespace) -> None:
@@ -288,7 +288,9 @@ def init_runtime(
     if roles:
         ctx = getattr(args, "inference_context", None)
         if ctx is None:
-            raise ValueError("inference_context not configured; pass --ruainfer-url")
+            raise ValueError(
+                "inference_context not configured; pass --grounder-url or --segmenter-url"
+            )
         if "molmo" in roles and (grounder := ctx.grounder) is None:
             raise ValueError("grounder endpoint not configured; pass --grounder-url")
         if "semantic_map" in roles and (seg := ctx.named_segmenter("perceive")) is None:

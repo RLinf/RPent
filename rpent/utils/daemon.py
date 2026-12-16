@@ -125,6 +125,12 @@ class ProcessDaemon:
         self.cwd = cwd
         self._proc: subprocess.Popen | None = None
         self._log_f = None
+        self._cleanups: list[Callable[[], None]] = []
+
+    def add_cleanup(self, callback: Callable[[], None]) -> None:
+        """Register an idempotent resource cleanup callback to run on ``stop()``."""
+        if callback not in self._cleanups:
+            self._cleanups.append(callback)
 
     def poll(self) -> int | None:
         """Return the subprocess exit code, or None if it's still running.
@@ -157,6 +163,12 @@ class ProcessDaemon:
         logger.info("%s spawned (pid=%s)", self.name, self._proc.pid)
 
     def stop(self, timeout: float = 15.0) -> None:
+        cleanups, self._cleanups = list(self._cleanups), []
+        for callback in cleanups:
+            try:
+                callback()
+            except Exception:
+                pass
         if self._proc is not None and self._proc.poll() is None:
             # Closing the parent-watch pipe lets cooperative servers unwind
             # their RPC/facade cleanup and exit with status 0.

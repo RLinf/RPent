@@ -157,9 +157,7 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise ValueError("--max-episode-steps must be a positive integer")
     inf = inference_config_from_args(args)
     if not (inf.ruainfer_url or (inf.grounder and inf.grounder.url)):
-        raise ValueError(
-            "RoboColiseum requires Molmo grounding via --ruainfer-url or --grounder-url"
-        )
+        raise ValueError("RoboColiseum requires Molmo grounding via --grounder-url")
     map_on = bool(getattr(args, "map", True))
     explicit_p = bool(
         "perceive" in inf.named_endpoints and inf.named_endpoints["perceive"].url
@@ -171,7 +169,7 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise ValueError("--segmenter-perceive-url cannot be combined with --no-map")
     if map_on and not has_p:
         raise ValueError(
-            "RoboColiseum with --map requires --ruainfer-url, --segmenter-url, or --segmenter-perceive-url"
+            "RoboColiseum with --map requires --segmenter-url or --segmenter-perceive-url"
         )
     if not getattr(args, "env_endpoint", None) and not getattr(
         args, "robocoliseum_python", None
@@ -338,9 +336,7 @@ def _init_runtime(
     grounder = perceive_seg = None
     if "molmo" in selected:
         if not isinstance(ctx, InferenceContext) or ctx.grounder is None:
-            raise ValueError(
-                "grounder endpoint not configured; pass --ruainfer-url or --grounder-url"
-            )
+            raise ValueError("grounder endpoint not configured; pass --grounder-url")
         grounder = ctx.grounder
     if "semantic_map" in selected:
         perceive_seg = (
@@ -351,7 +347,7 @@ def _init_runtime(
         if perceive_seg is None:
             raise ValueError(
                 "segmenter endpoint not configured for semantic map; pass "
-                "--ruainfer-url, --segmenter-url, or --segmenter-perceive-url"
+                "--segmenter-url or --segmenter-perceive-url"
             )
 
     owned: dict[str, ProcessDaemon] = {}

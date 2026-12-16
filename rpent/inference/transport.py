@@ -49,6 +49,7 @@ except ImportError:  # pragma: no cover - optional in core-only envs
 
 JSON_MEDIA_TYPE = "application/json"
 MSGPACK_V1_MEDIA_TYPE = "application/vnd.ruainfer.msgpack.v1"
+ALLOW_SHM_HEADER = "X-RUAInfer-Allow-SHM"
 DEFAULT_RPC_TIMEOUT_S = 30.0
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SHM_DIR = Path("/dev/shm")
@@ -794,6 +795,8 @@ class RoleRpcTransport:
             "Content-Type": content_type,
             "Accept": accept,
         }
+        if self._allow_shm:
+            headers[ALLOW_SHM_HEADER] = "1"
         if self._http is not None:
             resp = self._http.post(
                 target, content=body, headers=headers, timeout=timeout_s

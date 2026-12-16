@@ -650,3 +650,70 @@ def test_role_rpc_server_roundtrip_errors_and_daemon_fail_fast() -> None:
                 dead_transport.wait_for_ready(timeout_s=5.0, daemon=_CrashedDaemon())
         finally:
             dead_transport.close()
+
+
+def test_role_rpc_server_closes_early_errors_for_415_fallback_and_transfer_encoding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket as py_socket
+    import urllib.parse
+
+    from rpent.inference import server as rpc_server
+
+    server = RoleRpcServer("custom", enable_shm_responses=False)
+    server.register(
+        "custom.echo",
+        lambda value, array=None: {
+            "value": value,
+            "shape": list(array.shape) if array is not None else None,
+        },
+    )
+
+    with server:
+        # F2: server rejects msgpack with 415 and closes connection before unread body,
+        # so httpx keep-alive JSON fallback succeeds on subsequent calls.
+        monkeypatch.setattr(rpc_server, "is_msgpack_available", lambda: False)
+        transport = RoleRpcTransport(server.url, prefer_msgpack=True, allow_shm=False)
+        try:
+            arr = np.zeros((4, 5), dtype=np.uint8)
+            first = transport.call("custom.echo", {"value": 1, "array": arr})
+            second = transport.call("custom.echo", {"value": 2, "array": arr})
+            assert first == {"value": 1, "shape": [4, 5]}
+            assert second == {"value": 2, "shape": [4, 5]}
+        finally:
+            transport.close()
+
+        # Transfer-Encoding without Content-Length returns 411 with Connection: close.
+        parsed = urllib.parse.urlsplit(server.url)
+        with py_socket.create_connection(
+            (parsed.hostname or "127.0.0.1", int(parsed.port or 80)), timeout=3.0
+        ) as sock:
+            sock.sendall(
+                b"POST /rpc HTTP/1.1\r\n"
+                b"Host: localhost\r\n"
+                b"Transfer-Encoding: chunked\r\n"
+                b"\r\n"
+            )
+            raw_resp = sock.recv(4096).decode("utf-8", errors="replace")
+        head, _, _ = raw_resp.partition("\r\n\r\n")
+        assert head.splitlines()[0].startswith("HTTP/1.1 411")
+        assert "connection: close" in head.lower()
+
+
+def test_inference_config_preserves_unix_urls_when_normalizing() -> None:
+    cfg = InferenceConfig.from_args(
+        Namespace(
+            grounder_url="unix:/tmp/grounder.sock",
+            segmenter_url="unix:///tmp/segmenter.sock",
+            sam3_endpoint="unix:/tmp/sam3.sock",
+            segmenter_perceive_url="127.0.0.1:8119",
+        )
+    )
+    assert cfg.grounder is not None and cfg.grounder.url == "unix:/tmp/grounder.sock"
+    assert (
+        cfg.segmenter is not None and cfg.segmenter.url == "unix:///tmp/segmenter.sock"
+    )
+    assert cfg.named_endpoints["sam3"].url == "unix:/tmp/sam3.sock"
+    assert cfg.named_endpoints["perceive"].url == "http://127.0.0.1:8119"
+    with pytest.raises(ValueError, match="--grounder-url"):
+        InferenceConfig.from_args(Namespace(grounder_url="socket://127.0.0.1:8114"))
