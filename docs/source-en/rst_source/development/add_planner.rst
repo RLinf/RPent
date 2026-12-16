@@ -7,6 +7,8 @@ for a CLI that supports ACP (Agent Client Protocol) to reuse session execution
 and interaction. Both paths use the RPent toolkit and require registration and
 verification after implementation.
 
+To call an RPent environment from a training loop, see :doc:`r1_sessions`.
+
 Custom Planners
 ----------------
 
@@ -76,74 +78,6 @@ adding a planner does not require changes to tools or environment
 servers. See :doc:`architecture` for the interface, and
 :doc:`add_primitive` if you want to expose new tools to
 your custom planner.
-
-Run an Online R1 Episode
-------------------------
-
-Use R1 when an environment session supplies the tools and the initial
-observation. Call ``run_r1_session`` for a Pydantic AI agent with a
-session-specific OpenAI Chat Completions endpoint. The caller owns
-the environment and HTTP client. If a trainer already drives generation,
-pass each reply to ``Episode.step`` and call ``Episode.finish`` before
-closing. Both paths use ``EpisodeConversation`` for tool validation and
-context pruning. These rules apply only to R1 sessions.
-
-The opening contains the prompts, initial observation, environment name,
-tool definitions and optional camera names. Pass the PNGs in camera order.
-The ``execute_batch`` callback receives ``(name, arguments)`` pairs in model
-order. Return one ``(receipt, images)`` pair per call in the same order.
-Each receipt includes ``text`` and a boolean ``done``. Only terminal receipts
-can include a finite numeric ``reward``.
-
-.. code-block:: python
-
-   from rpent.r1.agent import run_r1_session
-   from rpent.r1.conversation import EpisodeConversation
-
-   # opening = dict(system_prompt=..., user_message=..., initial_observation=...,
-   #                environment=..., tools=..., image_cameras=...)
-   # await execute_batch([("view_env", {})]) -> [({"text": "...", "done": False}, [png])]
-   async def run_episode(opening, images, execute_batch, base_url, client):
-       history = EpisodeConversation.from_session(opening, images)
-       return await run_r1_session(
-           history=history,
-           execute_batch=execute_batch,
-           base_url=base_url,
-           http_client=client,
-           max_turns=32,
-           max_tokens=8192,
-           timeout_s=120,
-       )
-
-While the session is open, call
-``result = await run_episode(opening, images, execute_batch, base_url, client)``.
-
-By default the planner calls one tool per reply. To batch independent
-``segment`` and ``back_project`` calls, set ``max_parallel_read_calls`` above
-one when opening the session. A truncated or filtered reply stops the
-episode before any tool runs. An invalid call skips the entire batch.
-The planner can correct it once. Each valid turn resets that allowance.
-
-A text reply without a tool call ends the episode with
-``planner_completed``. Only the environment can report success.
-
-When the environment ends the episode, return ``done=True``. Set ``success``
-to indicate whether the task succeeded and ``truncated`` to indicate whether
-the environment reached its step limit. Both fields must be booleans.
-Read the receipt from ``result.finish_result`` and the stopping condition
-from ``result.stop_reason``.
-
-If ``opening`` sets ``finalize_on_exit``, check the outcome at the turn or
-step limit. If the task has neither succeeded nor received a verdict, call
-``EpisodeClient.finalize_episode`` once before closing the session.
-Skip verification after a protocol error.
-
-In this example, ``max_tokens=8192`` limits each reply to 8,192 tokens.
-By default, R1 starts pruning above 48,000 estimated input tokens in a
-65,536-token window. It keeps the opening, the two most recent messages
-with images and the two most recent reasoning blocks. If more space is
-needed, it keeps at least six recent messages without separating tool calls
-from their results.
 
 ACP CLI Adapters
 ----------------

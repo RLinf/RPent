@@ -60,10 +60,11 @@ def _argument_hint(name: str, schema: Mapping[str, Any]) -> str:
         return (
             f"Supply {size} actions using only the declared action fields and cameras."
         )
+    if schema.get("properties") == {} and schema.get("additionalProperties") is False:
+        return f"Call {name} alone with empty arguments ({{}})."
     return {
         "segment": "Supply exactly one non-empty prompt or point [row,col].",
         "back_project": "Supply exactly one pixel, box or mask_id from a displayed view.",
-        "submit_painting": "Call submit_painting alone with empty arguments ({}).",
     }.get(name, "Follow the declared required fields and value ranges.")
 
 

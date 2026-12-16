@@ -38,9 +38,6 @@ from rpent.r1.validation import READONLY_MEASUREMENT_TOOLS
 from rpent.session import EnvState
 from rpent.tools import Tool, ToolResult
 from rpent.tools.toolkit import Toolkit
-from rpent.utils.logging import get_logger
-
-logger = get_logger(__name__)
 
 
 def episode_tools(
@@ -54,7 +51,7 @@ def episode_tools(
         batch, depth = profile(toolkit)
     else:
         batch = getattr(owner, "action_batch", ActionBatch)(toolkit).execute_actions
-        depth = owner.cameras
+        depth = owner.cameras if owner.has_depth else ()
     segment = owner.segment
     if owner.rgb_only_segmentation:
         segment = replace(

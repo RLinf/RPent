@@ -3,6 +3,8 @@
 
 规划器负责调用模型、执行机器人工具并返回任务结果。接入新的后端有两种方式：直接对接 API 或 SDK 时，继承 ``Planner``；对接支持 ACP（Agent Client Protocol）的 CLI 时，继承 ``AcpPlanner`` 复用会话执行和交互逻辑。两种方式共用 RPent 工具包，完成实现后都需要注册并验证。
 
+在训练循环中调用 RPent 环境，参见 :doc:`r1_sessions`。
+
 自定义规划器
 --------------
 
@@ -58,47 +60,6 @@
 - 规划器允许开启新会话（``allow_new_session``）。
 
 由于 RPent 的工具定义和提示词渲染流程保持不变，新增规划器无需修改工具或环境服务。接口参见 :doc:`architecture`；添加工具见 :doc:`add_primitive`。
-
-运行 R1 在线回合
---------------------
-
-环境会话提供工具和初始观测后，可调用 ``run_r1_session``，让 Pydantic AI Agent 通过会话专属的 OpenAI Chat Completions 地址请求模型。调用方管理环境和 HTTP 客户端。
-
-若训练端已负责调用模型，逐轮将回复传给 ``Episode.step``，关闭会话前调用 ``Episode.finish``。两种方式都通过 ``EpisodeConversation`` 校验工具调用、压缩上下文。这些规则只对 R1 会话生效。
-
-会话初始信息包括系统提示词、用户任务、初始观测文本、环境名、OpenAI 工具定义和可选的相机名称。按相机顺序传入初始观测图像。异步回调 ``execute_batch`` 按模型输出顺序接收 ``(工具名, 参数字典)`` 列表，再按原顺序为每次调用返回 ``(结果字典, PNG 字节列表)``。结果字典必须包含 ``text`` 和布尔值 ``done``。只有回合结束时才能返回 ``reward``，且奖励必须是有限数值。
-
-.. code-block:: python
-
-   from rpent.r1.agent import run_r1_session
-   from rpent.r1.conversation import EpisodeConversation
-
-   # opening = dict(system_prompt=..., user_message=..., initial_observation=...,
-   #                environment=..., tools=..., image_cameras=...)
-   # await execute_batch([("view_env", {})]) -> [({"text": "...", "done": False}, [png])]
-   async def run_episode(opening, images, execute_batch, base_url, client):
-       history = EpisodeConversation.from_session(opening, images)
-       return await run_r1_session(
-           history=history,
-           execute_batch=execute_batch,
-           base_url=base_url,
-           http_client=client,
-           max_turns=32,
-           max_tokens=8192,
-           timeout_s=120,
-       )
-
-在会话中调用 ``result = await run_episode(opening, images, execute_batch, base_url, client)``。
-
-默认每次回复只能调用一个工具。若要批量调用彼此独立的 ``segment`` 和 ``back_project``，在打开会话时将 ``max_parallel_read_calls`` 设为大于 1 的值。模型输出被截断或过滤时，回合结束，工具不会执行。任一调用无效时，整批跳过，模型有一次纠正机会。调用有效后，重试次数重置。
-
-模型只回复文字时，回合以 ``planner_completed`` 结束。任务是否成功由环境判定。
-
-环境结束回合时，回调返回 ``done=True``，并用布尔值 ``success`` 和 ``truncated`` 分别表示任务是否成功、是否达到环境步数上限。用 ``result.finish_result`` 读取环境结果，用 ``result.stop_reason`` 查看停止原因。
-
-如果 ``opening`` 启用了 ``finalize_on_exit``，请在达到轮数或环境步数上限时检查任务结果。若任务尚未成功且仍无评测结论，请在关闭会话前调用一次 ``EpisodeClient.finalize_episode``。遇到协议错误时跳过评测。
-
-示例中的 ``max_tokens=8192`` 将每次回复限制在 8,192 个 token 以内。R1 默认使用 65,536 个 token 的上下文窗口。估算的输入超过 48,000 个 token 时，保留开局信息、最近 2 条带图消息和最近 2 段推理。如果输入仍然过长，至少保留最近 6 条消息，并将工具调用和结果一起保留。
 
 ACP CLI 适配器
 --------------

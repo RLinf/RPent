@@ -18,6 +18,7 @@
 import asyncio
 import io
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -25,8 +26,9 @@ from PIL import Image
 
 from rpent.r1.agent import R1ModelError, run_r1_session
 from rpent.r1.client import EpisodeError
-from rpent.r1.compaction import R1_CONTEXT
+from rpent.r1.compaction import R1_CONTEXT, next_prompt_tokens
 from rpent.r1.conversation import EpisodeConversation
+from rpent.r1.episode import Episode
 
 
 def _png(n):
@@ -74,7 +76,7 @@ def _response(i, finish, calls, length, *, padded=False):
     )
 
 
-def _history(**options):
+def _opening(**settings):
     tools = []
     for name, arg in [
         ("view_env", None),
@@ -91,15 +93,22 @@ def _history(**options):
                 "function": {"name": name, "parameters": schema},
             }
         )
+    return {
+        "session_id": "one",
+        "system_prompt": "system",
+        "user_message": "task",
+        "initial_observation": "opening",
+        "image_cameras": ["front"],
+        "tools": tools,
+        "environment": "libero",
+        "done": False,
+        **settings,
+    }
+
+
+def _history(**options):
     return EpisodeConversation.from_session(
-        {
-            "system_prompt": "system",
-            "user_message": "task",
-            "initial_observation": "opening",
-            "image_cameras": ["front"],
-            "tools": tools,
-            "environment": "libero",
-        },
+        _opening(),
         [_png(0)],
         compaction=R1_CONTEXT,
         max_output_retries=options.pop("max_output_retries", 0),
@@ -488,3 +497,106 @@ def test_invalid_calls_respect_the_turn_and_retry_limits(limit, reason):
     )
     assert not batches and len(requests) == limit
     assert result.stop_reason == reason
+
+
+@pytest.mark.parametrize(
+    "success, reason", [(True, "success"), (False, "environment_step_limit")]
+)
+def test_terminal_opening_skips_generation_and_tools(success, reason):
+    opening = _opening(
+        done=True, success=success, truncated=not success, reward=float(success)
+    )
+    episode = Episode(AsyncMock(), "http://test", opening, [_png(0)])
+    requests, batches, result = _run([], history=episode.conversation)
+    assert result.stop_reason == episode.reason == reason
+    assert result.finish_result == {
+        "done": True,
+        "success": success,
+        "truncated": not success,
+        "reward": asyncio.run(episode.finish())["reward"],
+    }
+    assert result.stats["turns_used"] == result.stats["tool_calls"] == 0
+    assert requests == batches == []
+
+
+def test_trainer_requires_explicit_finish_reason_before_dispatch():
+    client = AsyncMock()
+    episode = Episode(client, "http://test", _opening(), [])
+    message = {"tool_calls": [_call("view_env")]}
+    with pytest.raises(TypeError, match="finish_reason"):
+        asyncio.run(episode.step(message))
+    asyncio.run(episode.step(message, finish_reason="length"))
+    assert episode.reason == "response_truncated"
+    assert episode.turns == 1
+    client.execute_batch.assert_not_awaited()
+
+
+def test_duplicate_ids_are_local_to_one_reply_on_both_paths():
+    client = AsyncMock()
+    client.execute_batch.return_value = [({"text": "ok", "done": False}, [])] * 2
+    episode = Episode(
+        client, "http://test", _opening(max_parallel_read_calls=2), [_png(0)]
+    )
+    calls = [_call("segment", args={"prompt": item}) for item in ("cup", "plate")]
+    requests, batches, _ = _run(
+        [("tool_calls", calls, 100), ("stop", [], 10)],
+        history=_history(max_parallel_read_calls=2, max_output_retries=1),
+    )
+    error = asyncio.run(episode.step({"tool_calls": calls}, finish_reason="tool_calls"))
+    assert error == "tool_parallel_violation"
+    assert not batches
+    client.execute_batch.assert_not_awaited()
+    assert episode.conversation.wire_messages()[-1] == requests[1]["messages"][-1]
+    # Calls without provider IDs and IDs reused on later turns are valid.
+    calls[1].pop("id")
+    for _ in range(2):
+        assert (
+            asyncio.run(episode.step({"tool_calls": calls}, finish_reason="tool_calls"))
+            is None
+        )
+    assert client.execute_batch.await_count == 2
+    assert [
+        c["id"]
+        for m in episode.conversation.wire_messages()
+        for c in m.get("tool_calls", [])
+    ][-4:] == [
+        "call_2_0",
+        "call_2_1",
+        "call_3_0",
+        "call_3_1",
+    ]
+
+
+def test_trainer_prepares_the_same_next_request_as_the_agent():
+    client = AsyncMock()
+    opening = _opening()
+    episode = Episode(client, "http://test", opening, [_png(0)])
+    calls = [_call("view_env", i + 1) for i in range(4)]
+    requests, _, _ = _run(
+        [
+            *(
+                ("tool_calls", [c], 49_000 if i == 3 else 100)
+                for i, c in enumerate(calls)
+            ),
+            ("stop", [], 10),
+        ]
+    )
+    for i, call in enumerate(calls):
+        client.execute_batch.return_value = [
+            ({"text": json.dumps({"step": i + 1}), "done": False}, [_png(i + 1)])
+        ]
+        asyncio.run(
+            episode.step(
+                {"reasoning_content": f"thought-{i}", "tool_calls": [call]},
+                finish_reason="tool_calls",
+            )
+        )
+    history = episode.conversation
+    before = history.chat_payload(current_tokens=48_000)
+    budget = next_prompt_tokens(history.messages, history.tools, 49_000 + 32)
+    after = history.chat_payload(current_tokens=budget)
+    assert sum(bool(m.get("reasoning_content")) for m in before["messages"]) == 4
+    assert sum(bool(m.get("reasoning_content")) for m in after["messages"]) == 2
+    assert after["messages"] == requests[-1]["messages"]
+    assert after["tools"] == requests[-1]["tools"]
+    assert client.execute_batch.await_count == 4

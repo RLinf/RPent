@@ -26,20 +26,40 @@ from rpent.r1.messages import function_call
 
 
 def _tool_calls(raw: Sequence[Any], turn: int) -> list[dict[str, Any]]:
-    """Assign deterministic IDs, including when a provider repeats its own IDs."""
+    """Number calls per turn without hiding duplicate IDs in a batch."""
     calls = []
+    ids: dict[str, str] = {}
     for index, call in enumerate(raw):
-        fn = call.get("function") if isinstance(call, dict) else None
+        if not isinstance(call, dict):
+            call = {}
+        fn = call.get("function")
         if not isinstance(fn, dict):
             fn = {}
+        cid = f"call_{turn}_{index}"
+        source = call.get("id")
+        if isinstance(source, str) and source:
+            cid = ids.setdefault(source, cid)
         calls.append(
             function_call(
-                f"call_{turn}_{index}",
+                cid,
                 str(fn.get("name") or ""),
                 fn.get("arguments", ""),
             )
         )
     return calls
+
+
+def terminal_details(receipt: dict[str, Any]) -> dict[str, Any]:
+    """Keep private evaluation fields separate from prompts and session metadata."""
+    keys = (
+        "reward",
+        "reward_components",
+        "canvas_sha256",
+        "termination_reason",
+        "verdict",
+        "env_steps",
+    )
+    return {key: receipt[key] for key in keys if key in receipt}
 
 
 def record_results(
@@ -96,28 +116,21 @@ class Episode:
         self.success = receipt.get("success", False)
         self.truncated = receipt.get("truncated", False)
         self.progress = receipt.get("progress_score")
-        self.terminal = {}
-        if self.reason:
-            for key in (
-                "reward",
-                "reward_components",
-                "canvas_sha256",
-                "termination_reason",
-                "verdict",
-                "env_steps",
-            ):
-                if key in receipt:
-                    self.terminal[key] = receipt[key]
+        self.terminal = terminal_details(receipt) if self.reason else {}
 
     async def step(
         self,
         message: dict[str, Any],
         *,
-        finish_reason: str | None = None,
+        finish_reason: str | None,
         raw_text: str | None = None,
         parse_diag: str | None = None,
     ) -> str | None:
-        """Return a protocol error kind, if any. A truncated reply never causes motion."""
+        """Submit a complete reply with its separate generation stop reason.
+
+        Return the protocol error, if any. Check `reason` to see if the
+        episode ended. Pass None only for sources without a finish reason.
+        """
         if self.reason is not None:
             raise RuntimeError("Episode has ended")
         conv = self.conversation

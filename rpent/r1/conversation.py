@@ -74,6 +74,7 @@ class EpisodeConversation:
     record_history: InitVar[Literal[False]] = False
     messages: list[LogicalMessage] = field(default_factory=list)
     output_retries: int = 0
+    opening_result: dict[str, Any] | None = field(init=False, default=None, repr=False)
 
     def __post_init__(self, record_history: Literal[False]) -> None:
         if record_history:
@@ -124,7 +125,7 @@ class EpisodeConversation:
             kwargs["max_parallel_read_calls"] = min(
                 limit, kwargs.get("max_parallel_read_calls", limit)
             )
-        return cls(
+        history = cls(
             system_prompt=session["system_prompt"],
             user_message=session["user_message"],
             initial_observation_text=session["initial_observation"],
@@ -134,6 +135,9 @@ class EpisodeConversation:
             initial_image_cameras=session.get("image_cameras", ()),
             **kwargs,
         )
+        if session.get("done"):
+            history.opening_result = dict(session)
+        return history
 
     def _infer_default_camera(self, opening_cameras: Sequence[str]) -> str | None:
         excluded = {None, "all", "none", "reference"}
@@ -176,8 +180,10 @@ class EpisodeConversation:
                 out.extend(msg.wire)
         return out
 
-    def chat_payload(self) -> dict[str, Any]:
-        """Send the visible messages and the original session tool schemas."""
+    def chat_payload(self, *, current_tokens: int | None = None) -> dict[str, Any]:
+        """Compact before generation, using the measured prompt length when available."""
+        if len(self.messages) > 1:
+            self.maybe_compact(current_tokens)
         return {"messages": self.wire_messages(inline_base64=True), "tools": self.tools}
 
     def maybe_compact(

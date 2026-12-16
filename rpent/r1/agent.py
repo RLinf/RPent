@@ -41,9 +41,10 @@ from pydantic_ai.result import FinalResult
 from pydantic_graph import End
 
 from rpent.planner.base import PlannerResult
+from rpent.r1.client import terminal_reason
 from rpent.r1.compaction import R1_CONTEXT, context_overflow, next_prompt_tokens
 from rpent.r1.conversation import EpisodeConversation, Turn
-from rpent.r1.episode import record_results
+from rpent.r1.episode import record_results, terminal_details
 from rpent.r1.messages import function_call
 
 ExecuteBatch = Callable[
@@ -85,6 +86,18 @@ async def run_r1_session(
         raise ValueError("max_turns must be positive")
     if max_tokens < 1 or timeout_s <= 0:
         raise ValueError("max_tokens and timeout_s must be positive")
+    opening = history.opening_result
+    if opening is not None:
+        reason = terminal_reason(opening)
+        outcome = terminal_details(opening)
+        for key in ("done", "success", "truncated", "progress_score", "status"):
+            if key in opening:
+                outcome[key] = opening[key]
+        return PlannerResult(
+            finish_result=outcome,
+            stop_reason=reason,
+            stats={"turns_used": 0, "tool_calls": 0},
+        )
     if history.compaction is None:
         history.compaction = R1_CONTEXT
     api = AsyncOpenAI(
@@ -155,6 +168,7 @@ class _R1Episode(AbstractCapability):
         self.stop_reason: str | None = None
         self.outcome: dict[str, Any] | None = None
         self._retry = False
+        self._next_tokens: int | None = None
         self._turn = Turn()
         self._receipts: dict[str, str] = {}
         self.toolset = FunctionToolset(id="rpent_r1")
@@ -203,7 +217,7 @@ class _R1Episode(AbstractCapability):
         settings = dict(request_context.model_settings or {})
         settings["extra_body"] = {
             **(settings.get("extra_body") or {}),
-            **self.history.chat_payload(),
+            **self.history.chat_payload(current_tokens=self._next_tokens),
             "preserve_finish_reason": True,
         }
         request_context.model_settings = settings
@@ -256,12 +270,10 @@ class _R1Episode(AbstractCapability):
         if self.budget_exhausted is not None and self.budget_exhausted():
             return self._stop("episode_timeout")
         usage = response.usage
-        self.history.maybe_compact(
-            next_prompt_tokens(
-                self.history.messages,
-                self.history.tools,
-                usage.total_tokens if usage.input_tokens else 0,
-            )
+        self._next_tokens = next_prompt_tokens(
+            self.history.messages,
+            self.history.tools,
+            usage.total_tokens if usage.input_tokens else 0,
         )
         return None
 
@@ -290,4 +302,5 @@ class _R1Episode(AbstractCapability):
         ):
             return self._stop("context_length_exceeded")
         self._retry = True
+        self._next_tokens = None
         return ModelRequestNode(request=node.request)

@@ -642,3 +642,16 @@ def test_size_override_applies_to_subclass(monkeypatch, native, requested, expec
         assert kit._primitives._display_shape((1200, 600)) == expected
     finally:
         kit.close()
+
+
+def test_rgb_only_cameras_do_not_offer_back_projection(monkeypatch):
+    monkeypatch.setattr(Arm, "has_depth", False)
+    kit = _make_kit()
+    try:
+        assert {tool.name for tool in kit.list_tools()} == {
+            "segment",
+            "view_env",
+            "execute_actions",
+        }
+    finally:
+        kit.close()

@@ -512,7 +512,8 @@ def test_external_planner_retries_per_streak_and_stops_on_plain_text(diagnostic)
             episode = ModelEpisode(client, "http://test", *opening)
             for name in ("bad", "view_env", "bad"):
                 error = await episode.step(
-                    {"tool_calls": [{"function": {"name": name, "arguments": "{}"}}]}
+                    {"tool_calls": [{"function": {"name": name, "arguments": "{}"}}]},
+                    finish_reason="tool_calls",
                 )
                 assert error == ("tool_name" if name == "bad" else None)
                 assert episode.reason is None
@@ -582,7 +583,8 @@ def test_step_limit_allows_only_one_pending_verification(already_scored):
         ):
             ep = ModelEpisode(client, "http://test", *opening)
             await ep.step(
-                {"tool_calls": [{"function": {"name": "view_env", "arguments": "{}"}}]}
+                {"tool_calls": [{"function": {"name": "view_env", "arguments": "{}"}}]},
+                finish_reason="tool_calls",
             )
             assert ep.reason == "environment_step_limit"
             # A caller collecting the trajectory needs the last tool observation.

@@ -376,3 +376,45 @@ def test_single_tool_mode_leaves_view_and_mask_lookup_to_the_environment():
         conversation(max_parallel_read_calls=2).validate_batch([mask])[0]
         == "tool_unknown_mask_id"
     )
+
+
+def test_chat_payload_estimates_large_replies_without_usage():
+    conv = conversation()
+    for i in range(4):
+        conv.append_assistant(reasoning_content=str(i) * 50_000)
+    assert conv.estimate_tokens() > 48_000
+    assert len([m for m in conv.wire_messages() if m.get("reasoning_content")]) == 4
+    payload = conv.chat_payload()
+    assert [
+        m["reasoning_content"]
+        for m in payload["messages"]
+        if m.get("reasoning_content")
+    ] == ["2" * 50_000, "3" * 50_000]
+    assert conv.chat_payload() == payload
+
+
+def test_empty_argument_hint_comes_from_the_tool_schema():
+    conv = EpisodeConversation(
+        system_prompt="system",
+        user_message="task",
+        initial_observation_text="{}",
+        environment="arm",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "submit",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                    },
+                },
+            }
+        ],
+    )
+    error, feedback, _, retry = conv.validate_or_retry_batch(
+        [{"name": "submit", "arguments": {"invalid": 1}}]
+    )
+    assert error == "tool_arguments" and retry
+    assert "Call submit alone with empty arguments ({})." in feedback
