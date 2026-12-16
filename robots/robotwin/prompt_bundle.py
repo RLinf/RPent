@@ -57,7 +57,8 @@ def system_prompt(
     mode_workflow = explore if exploring else evaluate
     read_order = exploration.READ_ORDER if exploring else system.READ_ORDER
     action = f"{system.CONTROL}\n\n{guidance}" if guidance else system.CONTROL
-    if backend == "lingbot" and variables.get("generic_tools"):
+    generic_tools = variables.get("generic_tools")
+    if backend == "lingbot" and generic_tools:
         action += "\n\n" + action_models.LINGBOT_RGBD.format(
             segmentation=action_models.LINGBOT_SEGMENT
             if variables.get("sam3_enabled")
@@ -68,7 +69,11 @@ def system_prompt(
         role=system.ROLE,
         runtime="" if exploring else system.EVAL_ACCESS,
         initialization=read_order,
-        perception=system.PERCEPTION,
+        perception=system.PERCEPTION.format(
+            world_lookup=system.RGBD_LOOKUP
+            if generic_tools
+            else system.WORLD_MAP_LOOKUP
+        ),
         action=action,
         recovery=exploration.RECOVERY if exploring else system.BUDGET,
         success=exploration.SUCCESS if exploring else system.SUCCESS,
@@ -78,8 +83,10 @@ def system_prompt(
 
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Return operating guidance for Python cells."""
+    variables = variables or {}
     return code_parts.system_prompt(
-        policy_kind=(variables or {}).get("policy_kind", "vla")
+        policy_kind=variables.get("policy_kind", "vla"),
+        generic_tools=bool(variables.get("generic_tools")),
     )
 
 
@@ -94,12 +101,11 @@ def user_prompt(
         prompt = workflow.user_prompt(user.WAM_TASK, user.WAM_BEGIN)
     else:
         prompt = workflow.user_prompt(user.TASK, user.BEGIN)
-    coordinates = user.WORLD_MAP_TOOLS
     if variables.get("generic_tools"):
         coordinates = user.RGBD_TOOLS
         if variables.get("sam3_enabled"):
             coordinates += f"\n{user.SEGMENT}"
-    prompt["COORDINATE TOOLS"] = coordinates
+        prompt["COORDINATE TOOLS"] = coordinates
     return prompt
 
 

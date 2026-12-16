@@ -78,6 +78,7 @@ class LiberoToolkit(Toolkit):
             action_model_available=policy_kind is not None,
         )
         self._mode = mode
+        self._generic_tools = generic_tools
         self._policy_kind = policy_kind
         self._require_native_success = policy_kind in ("wam", None)
         self._solved: bool = False
@@ -341,7 +342,10 @@ class LiberoToolkit(Toolkit):
     def write_recipe(self, recipe_tag: str) -> str:
         """Write the LIBERO recipe JSONL from the dumped state trace."""
         return libero_tools.write_recipe_from_states(
-            self._state, recipe_tag, output_dir=get_output_dir()
+            self._state,
+            recipe_tag,
+            output_dir=get_output_dir(),
+            generic_tools=self._generic_tools,
         )
 
 

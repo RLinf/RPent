@@ -76,12 +76,14 @@ def test_coordinate_guidance_matches_registered_tool_mode(
     guidance = format_prompt(system(variables), variables=variables)
     user = format_prompt(user_prompt(variables), variables=variables)
     prompt = guidance + user
+    assert ("COORDINATE TOOLS" in user) is generic_tools
 
     for name, enabled in (("back_project", generic_tools), ("segment", sam3_enabled)):
         assert (f"`{name}`" in prompt) is enabled
         assert (f"`{name}`" in guidance) is (enabled and policy_mode == "tools")
     for name in ("sample_world_xyz", "query_world_map"):
-        assert (f"`{name}`" in prompt) is not generic_tools
+        assert (f"`{name}`" in guidance) is not generic_tools
+        assert f"`{name}`" not in user
 
     examples = re.findall(r"- `(back_project|segment)`[^\n]*\n +`(\{.+\})`", user)
     if not generic_tools:

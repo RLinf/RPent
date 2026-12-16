@@ -975,7 +975,11 @@ def _is_primitive_action(name: object) -> bool:
 
 
 def write_recipe_from_states(
-    state: EnvState, recipe_tag: str, *, output_dir: Path | str
+    state: EnvState,
+    recipe_tag: str,
+    *,
+    output_dir: Path | str,
+    generic_tools: bool = False,
 ) -> str:
     """Find a command sequence that gets ``terminated=True``.
 
@@ -1022,7 +1026,7 @@ def write_recipe_from_states(
                 continue
             prompt = segment.get("prompt")
             point = segment.get("point")
-            if bool(prompt) == (point is not None):
+            if generic_tools and bool(prompt) == (point is not None):
                 continue
             index = int(
                 segment.get("segment_index", Path(name).stem.rsplit("_", 1)[-1])
@@ -1030,7 +1034,7 @@ def write_recipe_from_states(
             segment_command = {"action": "segment", "camera": segment["camera"]}
             if prompt:
                 segment_command["prompt"] = prompt
-            else:
+            if point is not None:
                 segment_command["point"] = point
                 if "image_shape" in segment:
                     segment_command["image_shape"] = segment["image_shape"]

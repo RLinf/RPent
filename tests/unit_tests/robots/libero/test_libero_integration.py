@@ -563,7 +563,10 @@ def test_recipe_exports_each_segment_once_and_keeps_repeated_calls(
     assert commands == [command, command]
 
 
-def test_recipe_exports_generic_segment_calls_without_geometry_masks(tmp_path):
+@pytest.mark.parametrize("generic_tools", [False, True])
+def test_recipe_exports_replayable_segment_calls_without_geometry_masks(
+    tmp_path, generic_tools
+):
     import json
 
     from robots.libero.tools import write_recipe_from_states
@@ -590,17 +593,26 @@ def test_recipe_exports_generic_segment_calls_without_geometry_masks(tmp_path):
         state.save(
             "segment_0a1b2c_004.json", {**point_call, **text_call, "found": True}
         )
+        state.save("segment_05.json", {"camera": "wrist", "found": True})
         state.save(
             "geometry_segment_0a1b2c_000_rim_000.json",
             {**previous, "found": True},
         )
-    name = write_recipe_from_states(state, "test", output_dir=tmp_path)
+    name = write_recipe_from_states(
+        state, "test", output_dir=tmp_path, generic_tools=generic_tools
+    )
     commands = [json.loads(line) for line in (tmp_path / name).read_text().splitlines()]
-    assert commands == [
+    expected = [
         {"action": "segment", **text_call},
         {"action": "segment", **point_call},
         {"action": "segment", **previous},
     ]
+    if not generic_tools:
+        expected += [
+            {"action": "segment", **point_call, **text_call},
+            {"action": "segment", "camera": "wrist"},
+        ]
+    assert commands == expected
 
 
 class _LiberoBackend:

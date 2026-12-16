@@ -23,10 +23,6 @@ BEGIN = "Follow the RoboTwin startup and memory read order."
 WAM_TASK = "Follow the native task_language. Local memory directory: {{memory_dir}}."
 WAM_BEGIN = "Inspect view_env_state(step=0) for the native task and current scene."
 
-WORLD_MAP_TOOLS = """Use `sample_world_xyz` for a neighborhood median around
-each selected pixel and `query_world_map` for valid points and bounds in a
-box. Pass the recorded view and step for the image used to pick the pixels."""
-
 RGBD_TOOLS = """Group independent reads in one turn. Match camera (head,
 left_wrist, right_wrist), step and [height, width]. Choose one lookup.
 

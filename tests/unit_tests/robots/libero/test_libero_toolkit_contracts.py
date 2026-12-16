@@ -454,8 +454,9 @@ def test_generic_tools_and_geometry_are_opt_in(
                 "code_policy_api": "",
             },
         )
-        assert "`center_xyz` from a box" in code_prompt
-        assert "row_range" not in code_prompt and "col_range" not in code_prompt
+        assert ("`center_xyz` from a box" in code_prompt) is generic
+        for name in ("row_range", "col_range"):
+            assert (name in code_prompt) is not generic
 
         tk = robot_spec.get_toolkit(
             config=config,
