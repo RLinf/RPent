@@ -124,6 +124,7 @@ def solve(tmp_path, model, toolkit=None, events=None, **kwargs):
             "no_images",
             "reasoning_effort",
             "interactive",
+            "async_tools",
         )
         if key in kwargs
     }
@@ -2355,3 +2356,288 @@ def test_interrupted_tool_arguments_are_retained_without_execution(
     assert call.arguments.data == '{ "position":'
     assert call.arguments.completeness == "partial"
     assert call.status == "not_executed" and toolkit.calls == []
+
+
+def test_background_action_overlaps_planning_and_orders_dependent_action(tmp_path):
+    state = dashboard(tmp_path)
+    toolkit = RobotToolkit(state, state=EnvState(tmp_path / "observations"))
+    toolkit.state.start_task(instruction="Move the cup.", config=Payload("test", {}))
+    observations = []
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def observe_move(**kwargs):
+        observations.append(kwargs["command"])
+        return ToolResult(data=kwargs["result"], images=[b"after move"])
+
+    toolkit.get_env_state = observe_move
+
+    @declare_tool(background=True, name="pick")
+    def pick() -> ToolResult:
+        started.set()
+        try:
+            assert release.wait(timeout=5)
+            return ToolResult(data={"grasped": True})
+        finally:
+            finished.set()
+
+    toolkit.add_tool(pick)
+
+    @declare_tool
+    def place() -> ToolResult:
+        return ToolResult(data={"placed": True})
+
+    toolkit.add_tool(place)
+    turns = 0
+    job_id = None
+
+    def returned(messages, name):
+        return [
+            part.content[0]
+            for message in messages
+            for part in message.parts
+            if isinstance(part, ToolReturnPart) and part.tool_name == name
+        ][-1]
+
+    async def stream(messages, info):
+        nonlocal turns, job_id
+        turns += 1
+        if turns == 1:
+            yield tool("start_pick")
+        elif turns == 2:
+            receipt = json.loads(returned(messages, "start_pick"))
+            assert receipt["status"] == "queued"
+            job_id = receipt["job_id"]
+            assert await asyncio.to_thread(started.wait, 2)
+            assert not finished.is_set()
+            # The next planner request arrives while the physical action is blocked.
+            yield {
+                0: DeltaThinkingPart(content="If grasped, place. If missed, reobserve.")
+            }
+            yield tool("wait_for_action", {"job_id": job_id, "timeout_s": 0}, index=1)
+        elif turns == 3:
+            assert (
+                json.loads(returned(messages, "wait_for_action"))["status"] == "running"
+            )
+            assert not finished.is_set()
+            yield tool("place")
+        elif turns == 4:
+            assert ("place", {}) not in toolkit.calls
+            release.set()
+            yield tool("wait_for_action", {"job_id": job_id})
+        elif turns == 5:
+            reply = json.loads(returned(messages, "wait_for_action"))
+            assert reply["status"] == "completed"
+            assert reply["result"]["grasped"] is True
+            yield tool("place")
+        else:
+            assert json.loads(returned(messages, "place"))["placed"] is True
+            yield finish()
+
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=stream),
+        toolkit,
+        state,
+        async_tools=True,
+        dashboard_interaction=state,
+    )
+    assert result.error is None
+    assert result.finish_result == {"_finish": True, **FINISH_ARGS}
+    assert toolkit.calls == [("pick", {}), ("place", {}), ("finish", FINISH_ARGS)]
+    assert observations == [{"action": "pick"}, {"action": "place"}]
+    calls = toolkit.state.tool_call_records()
+    physical = next(call for call in calls if call.name == "pick")
+    receipt = next(call for call in calls if call.name == "start_pick")
+    assert (
+        physical.source_ids["background_submission"]
+        == receipt.source_ids["pydantic_ai.tool_call_id"]
+    )
+    assert physical.raw_result.data["data"]["grasped"] is True
+    assert receipt.raw_result is None
+
+
+def test_replacing_dashboard_task_drains_background_action(tmp_path):
+    state = dashboard(tmp_path)
+    toolkit = RobotToolkit(state, state=EnvState(tmp_path / "observations"))
+    toolkit.state.start_task(instruction="Move the cup.", config=Payload("test", {}))
+    toolkit.get_env_state = lambda **kwargs: ToolResult(data=kwargs["result"])
+    started = threading.Event()
+    stopped = threading.Event()
+
+    @declare_tool(background=True)
+    def move() -> ToolResult:
+        started.set()
+        try:
+            while True:
+                toolkit.raise_if_cancelled()
+                time.sleep(0.005)
+        finally:
+            stopped.set()
+
+    toolkit.add_tool(move)
+    turns = 0
+
+    async def stream(messages, info):
+        nonlocal turns
+        turns += 1
+        if turns == 1:
+            yield tool("start_move")
+        else:
+            assert await asyncio.to_thread(started.wait, 2)
+            state.submit_input("/rpent-task 1")
+            await asyncio.sleep(5)
+
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=stream),
+        toolkit,
+        state,
+        async_tools=True,
+        dashboard_interaction=state,
+        timeout_s=3,
+    )
+    assert result.error is None
+    assert result.stop_reason != "timeout"
+    assert stopped.is_set()
+    assert toolkit.calls == [("move", {})]
+    assert state.planner_activity == "ended"
+    physical = next(
+        call for call in toolkit.state.tool_call_records() if call.name == "move"
+    )
+    assert physical.status == "cancelled"
+    assert physical.raw_result.data["data"]["code"] == "tool_cancelled"
+
+
+@pytest.mark.parametrize(
+    ("grasped", "late", "direct"),
+    [
+        (True, False, False),
+        (False, False, False),
+        (True, True, False),
+        (None, False, False),
+        (None, False, True),
+    ],
+)
+def test_conditional_action_executes_before_model_receives_feedback(
+    tmp_path, grasped, late, direct
+):
+    state = dashboard(tmp_path)
+    toolkit = RobotToolkit(state, state=EnvState(tmp_path / "observations"))
+    toolkit.state.start_task(instruction="Move the cup.", config=Payload("test", {}))
+    toolkit.get_env_state = lambda **kw: ToolResult(
+        data={"log": {"result": kw["result"]}}, images=[b"image"]
+    )
+    started = threading.Event()
+    release = threading.Event()
+    order = []
+
+    @declare_tool(background=True)
+    def pick() -> ToolResult:
+        order.append("pick")
+        started.set()
+        assert direct or release.wait(5)
+        return ToolResult(data={"success": grasped} if grasped is not None else {})
+
+    @declare_tool(background=True)
+    def move() -> ToolResult:
+        order.append("move")
+        return ToolResult(data={"final_dist_m": 0.002})
+
+    @declare_tool(background=True)
+    def place() -> ToolResult:
+        order.append("place")
+        return ToolResult(data={"placed": True})
+
+    toolkit.add_tools([pick, move, place])
+    rounds = 0
+
+    def return_data(messages, name):
+        part = next(
+            part
+            for message in reversed(messages)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart) and part.tool_name == name
+        )
+        return part.content
+
+    async def stream(messages, info):
+        nonlocal rounds
+        rounds += 1
+        if rounds == 1:
+            yield tool("pick" if direct else "start_pick")
+        elif direct:
+            feedback = return_data(messages, "pick")
+            assert json.loads(feedback[0])["log"]["result"] == {}
+            assert any(isinstance(item, BinaryContent) for item in feedback)
+            assert order == ["pick"]
+            yield finish()
+        elif rounds == 2:
+            assert await asyncio.to_thread(started.wait, 2)
+            assert order == ["pick"]
+            receipt = json.loads(return_data(messages, "start_pick")[0])
+            if late:
+                release.set()
+                for _ in range(100):
+                    if any(
+                        event.get("tool") == "pick"
+                        and event.get("status") == "completed"
+                        for event in state.events_since(0)
+                    ):
+                        break
+                    await asyncio.sleep(0.01)
+                else:
+                    pytest.fail("initial action did not finish before plan receipt")
+            else:
+                asyncio.get_running_loop().call_later(0.1, release.set)
+            yield tool(
+                "plan_after_action",
+                {
+                    "job_id": receipt["job_id"],
+                    "plan": {
+                        "predicate": {
+                            "field": "log.result.success",
+                            "operator": "eq",
+                            "value": True,
+                        },
+                        "on_success": [
+                            {
+                                "tool": "move",
+                                "proceed_if": {
+                                    "field": "log.result.final_dist_m",
+                                    "operator": "lte",
+                                    "value": 0.01,
+                                },
+                            },
+                            {"tool": "place"},
+                        ],
+                    },
+                },
+            )
+        else:
+            feedback = return_data(messages, "plan_after_action")
+            result = json.loads(feedback[0])
+            expected = ["move", "place"] if grasped else []
+            assert any(isinstance(item, BinaryContent) for item in feedback)
+            outcome = {True: "match", False: "no_match", None: "unknown"}[grasped]
+            assert result["result"]["conditional_plan"]["outcome"] == outcome
+            if grasped is False:
+                assert result["result"]["log"]["result"]["success"] is False
+            assert result["plan_attached"]
+            assert result["result"]["conditional_plan"]["executed"] == expected
+            assert order == ["pick", *expected]
+            yield finish()
+
+    result, _, _ = solve(
+        tmp_path,
+        FunctionModel(stream_function=stream),
+        toolkit,
+        state,
+        async_tools=True,
+        dashboard_interaction=state,
+        timeout_s=4,
+    )
+    assert result.error is None
+    assert result.finish_result["status"] == "success"
+    assert rounds == (2 if direct else 3)

@@ -456,3 +456,74 @@ def test_http_mcp_rejects_calls_only_after_accepted_finish(
     finally:
         toolkit.close()
         server.stop()
+
+
+@pytest.mark.parametrize("path", ["matched", "unknown", "direct"])
+def test_conditional_mcp_dispatch_does_not_need_a_new_request(
+    tmp_path: Path, path: str
+) -> None:
+    from rpent.tools.conditional_session import ConditionalToolSession
+
+    init_output_dir(tmp_path / "log")
+    toolkit = FakeToolkit(tmp_path)
+    toolkit.state.start_task(instruction="Move", config=Payload("test", {}))
+    executed = []
+
+    @tool(background=True)
+    def motion(distance: int) -> ToolResult:
+        executed.append(distance)
+        return ToolResult(data={"distance": distance})
+
+    toolkit.add_tool(motion)
+    conditional = ConditionalToolSession(
+        toolkit, NullDashboardEventSink(), toolkit.state
+    )
+    server = build_mcp_server(toolkit, conditional_session=conditional)
+
+    async def scenario():
+        async with create_connected_server_and_client_session(server) as client:
+            declarations = await client.list_tools()
+            tools = {t.name: t for t in declarations.tools}
+            assert {"motion", "start_motion", "plan_after_action"} <= tools.keys()
+            assert "conditional next action" in tools["start_motion"].description
+            if path == "direct":
+                result = await client.call_tool("motion", {"distance": 1})
+                assert not result.isError
+                assert json.loads(result.content[0].text)["observed"] is True
+                assert executed == [1]
+                return
+            receipt = await client.call_tool("start_motion", {"distance": 1})
+            result = await client.call_tool(
+                "plan_after_action",
+                {
+                    "job_id": json.loads(receipt.content[0].text)["job_id"],
+                    "plan": {
+                        "predicate": {
+                            "field": "observed" if path == "matched" else "missing",
+                            "operator": "eq",
+                            "value": True,
+                        },
+                        "on_success": [
+                            {"tool": "motion", "arguments": {"distance": 2}}
+                        ],
+                    },
+                },
+            )
+            assert not result.isError
+            feedback = json.loads(result.content[0].text)["result"]
+            assert feedback["observed"] is True
+            assert feedback["conditional_plan"]["executed"] == (
+                ["motion"] if path == "matched" else []
+            )
+            assert executed == ([1, 2] if path == "matched" else [1])
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        conditional.close()
+
+    assert [
+        call.name
+        for call in toolkit.state.tool_call_records()
+        if call.origin == "program"
+    ] == {"matched": ["motion", "motion"], "unknown": ["motion"], "direct": []}[path]

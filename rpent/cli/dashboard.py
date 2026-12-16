@@ -392,6 +392,7 @@ def _run_dashboard_task(
                         claude_code_max_budget_usd=args.claude_code_max_budget_usd,
                         dashboard_events=state,
                         no_images=args.no_images,
+                        async_tools=task_args.async_tools,
                     )
                     session_prompt_vars = {
                         **prompt_vars,

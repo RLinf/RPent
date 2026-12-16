@@ -314,6 +314,11 @@ def _build_argparser() -> argparse.ArgumentParser:
         "are read from the CLI.",
     )
     ap.add_argument(
+        "--async-tools",
+        action="store_true",
+        help="Allow supported simulator actions to run in the background with the Dashboard API or Codex planner.",
+    )
+    ap.add_argument(
         "--dashboard-host",
         default="127.0.0.1",
         help="Dashboard bind host. Defaults to 127.0.0.1.",
@@ -538,6 +543,12 @@ def main() -> int:
     human_interactive_exploration = (
         args.explore and robot_spec.supports_human_interactive_exploration
     )
+    if args.async_tools and (
+        not args.dashboard or robot_spec.is_real_robot or args.explore
+    ):
+        parser.error("--async-tools requires a Dashboard simulation evaluation session")
+    if args.async_tools and args.planner not in {"api", "codex"}:
+        parser.error("--async-tools requires --planner api or codex")
     if args.dashboard and args.tui:
         parser.error("--dashboard and --tui cannot be used together")
     try:
