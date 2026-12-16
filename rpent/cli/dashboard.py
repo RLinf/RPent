@@ -33,7 +33,11 @@ from rpent.cli.main import (
     _serialize_messages,
     _with_shared_mcp_servers,
 )
-from rpent.cli.policy import configure_policy, planner_policy
+from rpent.cli.policy import (
+    configure_policy,
+    planner_policy,
+    validate_policy_options,
+)
 from rpent.dashboard.events import RunStartedEvent
 from rpent.dashboard.session import DashboardSessionController, DashboardTaskCancelled
 from rpent.evaluation import RunFinalizationContext
@@ -213,12 +217,17 @@ def _run_dashboard_task(
         robot_spec.is_real_robot and robot_spec.supports_human_interactive_exploration
     )
     task_args = copy.copy(args)
+    if hasattr(args, "_raw_codex_sandbox"):
+        task_args.codex_sandbox = args._raw_codex_sandbox
     for name, value in claimed.request.items():
         setattr(task_args, name, value)
     if task_args.explore and not robot_spec.supports_exploration:
         raise ValueError(f"--explore is not supported for robot {robot_spec.name!r}")
     if task_args.explore and task_args.policy_mode == "code":
-        raise ValueError("--policy-mode code cannot be used with --explore")
+        raise ValueError(
+            f"--policy-mode {task_args.policy_mode} cannot be used with --explore"
+        )
+    model_overrides = validate_policy_options(task_args, robot_spec)
     task_args.output_dir = str(claimed.output_dir)
     run_config = _with_shared_mcp_servers(
         robot_spec.parse_config(task_args),
@@ -380,18 +389,24 @@ def _run_dashboard_task(
                         output_dir=output_dir,
                         recipe_tag=recipe_tag,
                         robot_name=args.robot_name,
-                        base_url=args.base_url,
+                        base_url=(
+                            task_args.base_url if task_args.planner == "api" else None
+                        ),
                         model=task_args.model,
                         memory_dir=run_config.prompt_vars.get("memory_dir"),
                         use_memory=run_config.use_memory,
-                        max_tokens=args.max_tokens,
-                        context_window=args.context_window,
-                        planner_timeout_s=args.planner_timeout_s,
-                        reasoning_effort=args.reasoning_effort,
-                        codex_sandbox=args.codex_sandbox,
-                        claude_code_max_budget_usd=args.claude_code_max_budget_usd,
+                        max_tokens=task_args.max_tokens,
+                        context_window=task_args.context_window,
+                        planner_timeout_s=task_args.planner_timeout_s,
+                        reasoning_effort=task_args.reasoning_effort,
+                        codex_sandbox=task_args.codex_sandbox,
+                        claude_code_max_budget_usd=task_args.claude_code_max_budget_usd,
                         dashboard_events=state,
-                        no_images=args.no_images,
+                        no_images=task_args.no_images,
+                        context_strategy=getattr(
+                            task_args, "context_strategy", "native"
+                        ),
+                        model_overrides=model_overrides,
                     )
                     session_prompt_vars = {
                         **prompt_vars,
@@ -412,13 +427,17 @@ def _run_dashboard_task(
                                 config=task_config_snapshot(
                                     vars(task_args), run_config
                                 ),
-                                tools=planner_tools.list_tools(),
+                                tools=(
+                                    planner_tools.trajectory_tools()
+                                    if hasattr(planner_tools, "trajectory_tools")
+                                    else planner_tools.list_tools()
+                                ),
                             )
                         result = planner.solve(
                             system_prompt=system_prompt,
                             user_message=session_message,
                             toolkit=planner_tools,
-                            max_turns=args.max_turns,
+                            max_turns=task_args.max_turns,
                             dashboard_interaction=state,
                         )
                     finish_result = result.finish_result
@@ -601,9 +620,9 @@ def _run_dashboard_task(
                     elapsed_s=time.time() - started,
                     planner=task_args.planner,
                     model=task_args.model,
-                    reasoning_effort=args.reasoning_effort,
-                    max_turns=args.max_turns,
-                    planner_timeout_s=args.planner_timeout_s,
+                    reasoning_effort=task_args.reasoning_effort,
+                    max_turns=task_args.max_turns,
+                    planner_timeout_s=task_args.planner_timeout_s,
                     finish_result=dict(finish_result)
                     if finish_result is not None
                     else None,

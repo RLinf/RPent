@@ -13,3 +13,10 @@
 # limitations under the License.
 
 """Persistent Python execution for code policies."""
+
+from __future__ import annotations
+
+POLICY_MODES: tuple[str, ...] = ("tools", "code")
+
+
+__all__ = ["POLICY_MODES"]

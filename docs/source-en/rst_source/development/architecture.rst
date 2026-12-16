@@ -41,7 +41,9 @@ different robots.
    * - Component
      - Responsibility
    * - Planner
-     - Select tools, manage model interaction, and return ``PlannerResult``. The ``api`` backend uses the native Pydantic AI loop and Harness tiered context compaction; ``claude_code`` and ``codex`` use their respective SDKs, and ``gemini_cli`` and ``opencode`` share the ACP driver in ``rpent/planner/utils/acp.py``. LIBERO Flash executes stored plans.
+     - Select tools, manage model interaction, and return ``PlannerResult``. Under ``--context-strategy native``, the ``api`` backend uses the native Pydantic AI loop with Harness tiered context compaction; ``claude_code`` and ``codex`` use their respective SDKs; ``gemini_cli`` and ``opencode`` share the ACP driver in ``rpent/planner/utils/acp.py``; and LIBERO Flash executes stored plans. Under a non-native ``--context-strategy`` (such as ``history_first`` or a custom ``module:Class``), ``api``, ``codex``, and experimental ``codex-items`` run through ``ContextDriver`` (``rpent/planner/driver/driver.py``) with pluggable ``ContextStrategy`` implementations (``rpent/planner/context/``) and thin async backends in ``rpent/planner/driver/backends/`` (``ApiBackend``, ``CodexTextBackend``, and ``CodexItemsBackend``).
+   * - Code policy
+     - Define ``POLICY_MODES`` (``("tools", "code")``) and sandboxed Python cell execution (``CodeSession``, ``CodePolicyTools``) in ``rpent/code_policy/``. For non-native context strategies, ``rpent/planner/context/`` defines the ``Item`` model, ``HistoryStore``, ``ContextStrategy``, ``HistoryFirstStrategy``, and backend adapters, while ``rpent/planner/driver/`` provides single-cell gating, observation collection, sandboxed tool execution, and retry handling (``gate.py``, ``observation.py``, ``policy_tools.py``, ``retry.py``).
    * - Toolkit
      - Define schemas, dispatch calls, record state, and expose results as ``ToolResult`` for the planner.
    * - Environment service
@@ -84,11 +86,15 @@ a source checkout builds isolated environments for ``robots/`` and
 .. code-block:: text
 
    rpent/            # Core: contracts, scheduling, model bases
+     code_policy/    # POLICY_MODES = ("tools", "code") and sandboxed CodeSession runtime
      components/     # Core contracts for services used by robot packages
        env/          # Environment contracts, client, facade, action spec
        models/       # Model contracts, client, facade, backends, platforms
      cli/            # CLI, Dashboard launcher, memory and install commands
-     planner/        # Model backends and Planner base class
+     planner/        # Model backends, request overrides, and Planner base class
+       context/      # types.py, strategy.py, history_first.py, adapters.py
+       driver/       # driver.py (ContextDriver), gate.py, observation.py,
+                     # policy_tools.py, retry.py, and backends/ (api.py, codex.py)
      prompt/         # Shared prompt construction
      session/        # Session and task lifecycle
      dashboard/      # Web UI and event delivery
@@ -163,6 +169,8 @@ Choose the guide for the component you want to extend.
      - :doc:`add_primitive`
    * - Add a planning backend.
      - :doc:`add_planner`
+   * - Implement a custom context strategy for Code as Policy mode.
+     - :doc:`custom_context_strategy`
    * - Understand memory access and persistence.
      - :doc:`memory`
    * - Run offline unit tests, layout checks, and GPU e2e suites.

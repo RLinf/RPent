@@ -55,6 +55,6 @@ RPent 的三条核心设计原则是服务化、标准化和可组合（service-
    * - :doc:`SO-101 <../real_world_robots/so101>`
      - 规划中（暂未支持）。
 
-在线规划器可选择 ``api``、``claude_code``、``codex``、``gemini_cli`` 或 ``opencode``；LIBERO 还提供用于执行已有计划的 :doc:`Flash Mode <../guides/flash>`。模型服务配置见 :doc:`../guides/configure_planner`。
+在线规划器可选择 ``api``\ 、``claude_code``\ 、``codex``\ 、``codex-items``\ （实验性）、``gemini_cli`` 或 ``opencode``\ 。它们均可搭配 :doc:`Code as Policy 模式 <../guides/code_as_policy>`\ （``--policy-mode code``）以 Python 代码编排工具调用；长程任务中也可对 ``api``\ 、``codex`` 和实验性 ``codex-items`` 传入 ``--context-strategy history_first``\ （或自定义 :doc:`ContextStrategy <../development/custom_context_strategy>`\ ），每轮按结构化历史重建提示词。LIBERO 还提供用于执行已有计划的 :doc:`Flash Mode <../guides/flash>`\ 。模型服务配置见 :doc:`../guides/configure_planner`\ 。
 
 从 :doc:`quickstart` 开始运行第一个任务。评测成绩和资源开销见 :doc:`../leaderboard/index`，研究背景见 :doc:`../resources/harnessvla`。

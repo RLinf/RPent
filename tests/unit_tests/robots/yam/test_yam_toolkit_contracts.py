@@ -281,3 +281,39 @@ def test_recipe_keeps_issued_motion_unless_execution_was_refused(
     toolkit.execute_tool("render", {})
     text = Path(toolkit.write_recipe("solved")).read_text()
     assert ('"action": "move_to"' in text) == included
+
+
+def test_yam_cancel_active_and_wait_timeout_and_request_stop_error_fallback(
+    toolkit_factory, ready_client, monkeypatch
+):
+    toolkit = toolkit_factory()
+    try:
+        entered = threading.Event()
+        release = threading.Event()
+        orig_move = toolkit._primitives.move_to
+
+        def _slow_move(**kwargs):
+            entered.set()
+            release.wait(3.0)
+            return orig_move(**kwargs)
+
+        monkeypatch.setattr(toolkit._primitives, "move_to", _slow_move)
+
+        def _boom_stop():
+            raise RuntimeError("stop rpc failed")
+
+        with monkeypatch.context() as m:
+            m.setattr(toolkit._primitives.env, "request_stop", _boom_stop)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                fut = pool.submit(
+                    toolkit.execute_tool, "move_to", {"arm": "right", "xyz": [0, 0, 0]}
+                )
+                assert entered.wait(3.0)
+                with pytest.raises(RuntimeError, match="stop rpc failed"):
+                    toolkit.cancel_active_and_wait(timeout_s=0.05)
+                release.set()
+                fut.result(timeout=3.0)
+        assert toolkit.cancel_active_and_wait(timeout_s=1.0) is True
+        assert toolkit.resume_calls(timeout_s=1.0) is True
+    finally:
+        toolkit.close()

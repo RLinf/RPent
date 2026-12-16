@@ -105,6 +105,55 @@ endpoint has a different limit.
 If the model supports only text, add ``--no-images``. The planner must then rely
 on textual state, which may reduce task performance.
 
+.. _planner-api-model-settings:
+
+Override Request Parameters
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When connecting to custom endpoints or models that require specific sampling
+parameters, ``tool_choice``, or provider-specific fields, pass
+``--model-settings`` with ``--planner api`` as an inline JSON object or
+``@path/to/file.json``. Other planners reject this flag, and unknown keys are
+rejected with an error.
+
+Inline JSON example (setting sampling parameters, omitting top-level reasoning
+effort, and disabling thinking via ``extra_body``):
+
+.. code-block:: bash
+
+   rpent --robot libero --suite libero_goal_task --task 1 --seed 0 \
+     --planner api --model openai-chat:glm-5.2 \
+     --model-settings '{"temperature": 0.2, "seed": 42, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": false}}}'
+
+Or load the same settings from a JSON file:
+
+.. code-block:: bash
+
+   rpent --robot libero --suite libero_goal_task --task 1 --seed 0 \
+     --planner api --model openai-chat:glm-5.2 \
+     --model-settings @./model_settings.json
+
+With a non-native ``--context-strategy`` (such as ``history_first``), you can
+additionally pass ``--model-settings '{"tool_choice": "auto"}'`` when an
+endpoint does not support forced tool choice.
+
+.. dropdown:: Supported Fields and Validation Rules
+
+   - ``temperature``, ``top_p`` (in ``(0, 1]``), ``presence_penalty``: finite numbers.
+   - ``seed``: integer.
+   - ``parallel_tool_calls``: boolean.
+   - ``omit_reasoning_effort``: boolean; omits the top-level reasoning-effort /
+     thinking parameter from provider requests.
+   - ``tool_choice``: only allowed with a non-native ``--context-strategy``
+     and only accepts ``"auto"`` (must not be set inside ``extra_body``).
+   - ``extra_body``: JSON object merged into provider-specific request fields.
+     If ``extra_body.reasoning_effort`` is set, it must match the effective
+     ``--reasoning-effort`` value and cannot be combined with
+     ``omit_reasoning_effort: true``,
+     ``extra_body.chat_template_kwargs.enable_thinking: false``, or any other
+     combination that omits reasoning effort (such as ``--reasoning-effort none``
+     with ``extra_body.chat_template_kwargs``).
+
 .. _planner-claude-code:
 
 The Claude Code Planner
@@ -244,6 +293,33 @@ A separate configuration directory does not isolate the workspace or migrate old
 sessions; task memory is still selected with ``--memory-dir``. Also keep credentials
 and this directory out of version control.
 
+.. dropdown:: Codex Non-Native Strategy Isolation and Host MCP Checks
+
+   When running ``--planner codex`` (``PROMPT_ONLY``, flattens ``Item`` objects)
+   or ``--planner codex-items`` (experimental, ``FULL``, injects history items
+   via ``thread/inject_items``) with a non-native ``--context-strategy`` (such as
+   ``history_first``), RPent runs each turn on an ephemeral Codex thread with
+   client-side Codex features (shell, exec, browser, plugins, memories, web
+   search, and host skills) disabled so only RPent's single-cell ``python`` MCP
+   submission server (``mcp_servers.rpent``) is exposed.
+
+   Before starting, RPent checks ``$CODEX_HOME/config.toml``,
+   ``.codex/config.toml`` in the working directory and parent directories,
+   ``/etc/codex/config.toml``, and ``/etc/codex/managed_config.toml``. It
+   refuses to start if any of these files:
+
+   - declares ``[mcp_servers.rpent]`` (even with ``enabled = false``, because
+     it overrides RPent's submission server).
+   - configures any active extra ``mcp_servers`` (any entry without
+     ``enabled = false``).
+
+   To resolve this error, remove any ``[mcp_servers.rpent]`` entry and remove
+   or disable extra ``mcp_servers``, or run RPent with a clean, separate
+   ``CODEX_HOME`` as shown above. A separate ``CODEX_HOME`` only
+   isolates ``$CODEX_HOME/config.toml``; if the conflicting entry is in a
+   project ``.codex/config.toml`` or ``/etc/codex/*.toml``, remove or disable
+   it there directly.
+
 .. _planner-gemini-cli:
 
 The Gemini CLI Planner
@@ -365,9 +441,9 @@ the instructions and tools loaded automatically in planner sessions:
    * - Claude Code
      - Does not load user or project Claude Code configuration.
      - RPent tools plus Bash, Read, Write, Glob, and Grep by default.
-   * - Codex
-     - Does not load project development instructions; disables skills in the RPent repository.
-     - RPent tools and native Codex tools; native tool permissions depend on ``--codex-sandbox``.
+   * - Codex (``codex`` / ``codex-items``)
+     - Does not load project development instructions; disables skills in the RPent repository. With a non-native ``--context-strategy``, also disables host skills and Codex memories.
+     - RPent tools and native Codex tools; native tool permissions depend on ``--codex-sandbox``. With a non-native ``--context-strategy``, disables client-side Codex features, exposes only RPent's ``python`` MCP tool, and rejects conflicting host ``mcp_servers`` (see :ref:`planner-codex-isolation`).
    * - Gemini CLI
      - Does not load project development instructions; disables skills.
      - RPent tools only; extensions are disabled.
@@ -394,15 +470,15 @@ Common settings are listed below; see :doc:`cli` for all options:
    * - Option
      - Purpose
    * - ``--max-turns``
-     - RPent tool-call budget for the whole task, default ``100``. Follow-up messages and interrupts do not reset it.
+     - RPent tool-call budget for the whole task, default ``100`` (``120`` with ``--context-strategy history_first``). In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it.
    * - ``--planner-timeout-s``
-     - Wall-clock timeout in seconds for online planner runs (interactive API/Claude terminal sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``.
+     - Wall-clock timeout in seconds for online planner runs (stateful terminal interactive API/Claude sessions are exempt). Normally defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. With a non-native ``--context-strategy``, omitting this flag disables the episode limit and uses per-turn timeouts instead (see :ref:`code-as-policy-stateless`).
    * - ``--max-tokens``
      - ``api`` only: token limit per response, default ``8192``.
    * - ``--context-window``
-     - ``api`` only: context window limit in tokens used to trigger compaction (at 80%). Defaults to the model's context length, or 200K tokens when unavailable; other planners reject this flag.
+     - Context window limit in tokens for ``api``, or for ``codex`` / ``codex-items`` with a non-native ``--context-strategy`` (other planners reject this flag). Stateful ``api`` triggers compaction at 80% and defaults to the model's context length (or 200K when unavailable); for non-native strategy defaults and history budgeting, see :ref:`code-as-policy-stateless`.
    * - ``--reasoning-effort``
-     - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. API defaults to ``high``; others to ``none``.
+     - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. Defaults to ``high`` for ``api``, ``high`` for ``--context-strategy history_first`` (``api``, ``codex``, and ``codex-items``), and ``none`` for other CLI/SDK planners.
 
 Gemini CLI supports reasoning levels up to ``high``; OpenCode uses the selected
 model's advertised levels. For these two backends, ``none`` keeps the CLI configuration.

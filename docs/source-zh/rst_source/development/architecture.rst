@@ -36,7 +36,9 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
    * - 组件
      - 职责
    * - Planner
-     - 选择工具、维护模型交互并返回 ``PlannerResult``。``api`` 使用 Pydantic AI 原生循环，并通过 Harness 的分级上下文压缩管理历史；``claude_code`` 和 ``codex`` 使用各自的 SDK，``gemini_cli`` 和 ``opencode`` 复用 ``rpent/planner/utils/acp.py`` 中的 ACP 驱动。LIBERO Flash 执行保存的计划。
+     - 选择工具、维护模型交互并返回 ``PlannerResult``\ 。在 ``--context-strategy native`` 下，``api`` 使用 Pydantic AI 原生循环，默认通过 Harness 分级上下文压缩管理历史；``claude_code`` 和 ``codex`` 使用各自的 SDK；``gemini_cli`` 和 ``opencode`` 复用 ``rpent/planner/utils/acp.py`` 中的 ACP 驱动；LIBERO Flash 执行保存的计划。在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first`` 或自定义 ``module:Class``）下，``api``\ 、``codex`` 与实验性 ``codex-items`` 统一运行在 ``ContextDriver``\ （``rpent/planner/driver/driver.py``）上，由 ``rpent/planner/context/`` 中的可插拔 ``ContextStrategy`` 构建每轮请求，并通过 ``rpent/planner/driver/backends/`` 中的轻量异步后端（``ApiBackend``\ 、``CodexTextBackend`` 与 ``CodexItemsBackend``）提交单单元代码。
+   * - Code policy
+     - 位于 ``rpent/code_policy/``\ ，提供策略模式定义（``POLICY_MODES = ("tools", "code")``）与沙箱 Python 代码单元运行时（``CodeSession``\ 、``CodePolicyTools``）。在非 ``native`` 上下文策略下，``rpent/planner/context/`` 提供 ``Item`` 模型、``HistoryStore``\ 、``ContextStrategy``\ 、``HistoryFirstStrategy`` 与后端适配器，``rpent/planner/driver/`` 提供单单元门控、观测采集、沙箱工具执行与重试逻辑（``gate.py``\ 、``observation.py``\ 、``policy_tools.py``\ 、``retry.py``）。
    * - Toolkit
      - 定义工具参数、分发调用、保存状态，并将工具返回值转换为供规划器读取的 ``ToolResult``。
    * - Environment service
@@ -64,11 +66,15 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 .. code-block:: text
 
    rpent/            # 核心：契约、调度、模型基类
+     code_policy/    # POLICY_MODES = ("tools", "code") 与沙箱运行期 CodeSession
      components/     # 机器人包所对接服务的核心契约
        env/          # 环境契约、client、facade、动作规格
        models/       # 模型契约、client、facade、后端注册、平台助手
      cli/            # CLI、Dashboard 启动器、记忆与安装命令
-     planner/        # 模型后端与 Planner 基类
+     planner/        # 模型后端、请求参数覆盖与 Planner 基类
+       context/      # types.py、strategy.py、history_first.py、adapters.py
+       driver/       # driver.py（ContextDriver）、gate.py、observation.py、
+                     # policy_tools.py、retry.py 与 backends/（api.py、codex.py）
      prompt/         # 共享提示词拼装
      session/        # Session 与任务生命周期
      dashboard/      # Web UI 与事件投递
@@ -138,6 +144,8 @@ LIBERO 会话复用 Pi0.5 和 SAM3，每个任务拥有独立环境并按顺序�
      - :doc:`add_primitive`
    * - 添加规划器后端。
      - :doc:`add_planner`
+   * - 为 Code as Policy 模式实现自定义上下文策略。
+     - :doc:`custom_context_strategy`
    * - 理解记忆的访问和持久化机制。
      - :doc:`memory`
    * - 运行离线单元测试、仓库结构检查与 GPU 端到端套件。

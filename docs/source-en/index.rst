@@ -149,6 +149,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    Add an Action Primitive <rst_source/development/add_primitive>
    Add an Action Model <rst_source/development/add_action_model>
    Add a Planner <rst_source/development/add_planner>
+   Custom Context Strategy <rst_source/development/custom_context_strategy>
    Testing and CI <rst_source/development/testing>
 
 .. toctree::

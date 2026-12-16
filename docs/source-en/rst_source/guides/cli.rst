@@ -27,54 +27,61 @@ These options control the planner, memory, output directory, and Dashboard.
      - Select a discovered robot or simulator.
    * - ``--planner``
      - ``api``
-     - Choose ``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``, or ``flash``. See :doc:`configure_planner`.
+     - Choose ``api``, ``claude_code``, ``codex``, ``codex-items`` (experimental full-capability Codex backend for non-native context strategies), ``gemini_cli``, ``opencode``, or ``flash``. See :doc:`configure_planner`.
    * - ``--model``
      - ``—``
-     - ``api`` requires a provider prefix; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their backend defaults unless overridden.
+     - ``api`` requires a provider prefix; ``claude_code``, ``codex``, ``codex-items``, ``gemini_cli``, and ``opencode`` use their backend defaults unless overridden.
    * - ``--max-turns``
-     - ``100``
-     - RPent tool-call budget for the whole task. Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
+     - ``100`` (``120`` with ``--context-strategy history_first``)
+     - RPent tool-call budget for the whole task. In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
+   * - ``--context-strategy``
+     - ``native``
+     - Context construction strategy for ``--policy-mode code``: ``native`` (existing stateful planner loops), ``history_first`` (one Python cell per turn with deterministic history-first JSONL context; ``api``, ``codex``, and experimental ``codex-items``), or ``module:Class`` for a custom ``ContextStrategy``. See :ref:`code-as-policy-stateless` and :doc:`../development/custom_context_strategy`.
    * - ``--policy-mode``
      - ``tools``
-     - Set to ``code`` to let the planner call robot tools from Python. Cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`code_as_policy` for setup and supported planners.
+     - ``tools`` (direct tool calls) or ``code`` (persistent Python cells; pair with ``--context-strategy``). ``code`` cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`code_as_policy` for setup and supported planners.
    * - ``--no-am``
      - ``false``
      - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code`` (errors if passed alone). See :doc:`code_as_policy` for supported robots and simulators.
    * - ``--code-timeout-s``
-     - ``120``
-     - With ``--policy-mode code``, time limit in seconds per Python cell, including robot tool calls.
+     - ``120`` (``600`` with ``--context-strategy history_first``)
+     - With ``--policy-mode code``, wall-clock time limit in seconds per Python cell, including robot tool calls.
    * - ``--code-max-calls``
-     - ``100``
+     - ``100`` (``32`` with ``--context-strategy history_first``)
      - With ``--policy-mode code``, maximum number of robot tool calls per Python cell.
    * - ``--max-tokens``
      - ``8192``
      - ``api`` only: token limit per model response.
    * - ``--context-window``
-     - ``—``
-     - ``api`` only: context window limit in tokens used to trigger compaction (at 80%). Defaults to the model's context length, or 200K tokens when unavailable; other planners reject this flag. See :ref:`planner-api`.
+     - ``—`` (see :ref:`code-as-policy-stateless` for ``history_first``)
+     - Context window limit in tokens for ``api``, or for ``codex`` / ``codex-items`` with a non-native ``--context-strategy`` (rejected by other planners). Controls compaction for stateful ``api`` and history budgeting for non-native strategies. See :ref:`planner-api` and :ref:`code-as-policy-stateless`.
    * - ``--reasoning-effort``
-     - ``api``: ``high``; ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``: ``none``
+     - ``api``: ``high``; ``--context-strategy history_first`` (``api`` / ``codex`` / ``codex-items``): ``high``; other CLI/SDK planners: ``none``
      - Reasoning effort for online planners:
        ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend
-       and model support. Disabling reasoning reduced the
-       average runtime from approximately 13.2 to 7.9 minutes (about 40%) in our
-       LIBERO Pro Long evaluations. Higher effort may improve task success rate
-       but can also increase task duration.
+       and model support. Gemini CLI supports up to ``high``; for Gemini CLI and
+       OpenCode, ``none`` keeps the CLI configuration. Disabling reasoning
+       reduced the average runtime from approximately 13.2 to 7.9 minutes (about
+       40%) in our LIBERO Pro Long evaluations. Higher effort may improve task
+       success rate but can also increase task duration.
+   * - ``--model-settings``
+     - ``—``
+     - ``api`` only: override request parameters via a JSON object or ``@path/to/file.json`` (e.g., ``temperature``, ``seed``, ``extra_body``, or ``tool_choice`` with a non-native ``--context-strategy``, where only ``"auto"`` is accepted). Unknown keys are rejected; see :ref:`planner-api-model-settings` for supported fields and validation rules.
    * - ``--planner-timeout-s``
      - ``—``
-     - Wall-clock timeout in seconds for online planner runs (interactive API/Claude terminal sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``.
+     - Wall-clock timeout in seconds for online planner runs (stateful terminal interactive API/Claude sessions are exempt). Normally defaults to ``CODEX_TIMEOUT_S`` (``codex`` and ``codex-items``), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. With a non-native ``--context-strategy``, omitting this flag disables the episode limit and uses per-turn timeouts instead (see :ref:`code-as-policy-stateless`).
    * - ``--codex-sandbox``
-     - ``full-access``
+     - ``full-access`` (``read-only`` with ``--context-strategy history_first``)
      - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access``. Other planners ignore this flag.
    * - ``--base-url``
      - ``—``
-     - ``api`` only: override the model endpoint. ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their existing backend configuration and reject this flag.
+     - ``api`` only: override the model endpoint. ``claude_code``, ``codex``, ``codex-items``, ``gemini_cli``, and ``opencode`` use their existing backend configuration and reject this flag.
    * - ``--mcp-config``
      - ``—``
      - Path to an external MCP YAML file whose ``mcp_servers`` section is registered on the robot's toolkit for every run; supported by online planners (rejected by ``flash``). See :ref:`external-mcp-servers`.
    * - ``--no-images``
      - ``false``
-     - Omit images from API planner requests. With ``--policy-mode code``, omit tool images from Python cell replies for every supported planner.
+     - Omit images from API planner requests. With ``--policy-mode code``, omit tool images from Python cell replies for every supported planner. In non-native ``--context-strategy`` runs, ``--no-images`` omits all observation and tool images from model requests.
    * - ``--claude-code-max-budget-usd``
      - ``—``
      - Claude Code dollar budget; defaults to ``MAX_BUDGET_USD`` or 10.
@@ -244,7 +251,7 @@ Set the credentials and endpoint for your chosen planner in the launch shell.
    * - ``api`` / Google
      - ``GOOGLE_API_KEY`` (preferred) or ``GEMINI_API_KEY``
      - ``GEMINI_BASE_URL``
-   * - ``codex``
+   * - ``codex`` / ``codex-items`` (experimental)
      - ``CODEX_API_KEY``
      - ``CODEX_BASE_URL``
 
@@ -276,7 +283,7 @@ environment, recording settings, and run outcome.
    * - ``transcript_*.json``
      - Planner conversation, tool calls, and completion information.
    * - ``code_policy/``
-     - Submitted Python cells, results, and logs for Code as Policy mode. See :ref:`code-as-policy-run-records`.
+     - Submitted Python cells, results, and logs for Code as Policy mode (``--policy-mode code``). See :ref:`code-as-policy-run-records`.
    * - ``trajectories/<task_id>/``
      - Task records and attachments saved by ``--record-trajectory``. Exploration records are under each ``sessions/session_*/`` directory. See :doc:`flywheel`.
    * - ``episode.mp4``
@@ -292,4 +299,4 @@ environment, recording settings, and run outcome.
    * - ``agentview_depth.npz/00.npz``
      - Example step artifact: the directory uses the logical artifact name and contains numbered steps such as ``00.npz`` and ``01.npz``.
 
-Run-level files live at the output root; step observations live in their own subdirectories. Use the native success criterion documented for each environment; a recipe, video, or planner summary does not replace it.
+Run-level files live at the output root; step observations live in their own subdirectories. Use the native success criterion documented for each environment; a recipe, video, or planner summary does not replace it. Custom ``ContextStrategy`` implementations can also persist per-turn debug artifacts via ``TurnContext.output_dir``; see :ref:`custom-context-strategy`.

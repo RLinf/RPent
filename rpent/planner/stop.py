@@ -23,6 +23,32 @@ STOP_CATEGORIES = frozenset(
     {"finish", "completed", "budget", "timeout", "cancelled", "error", "unknown"}
 )
 
+STOP_REASON_CATEGORIES: dict[str, str] = {
+    "finish": "finish",
+    "native_task_success": "finish",
+    "operator_finished": "finish",
+    "completed": "completed",
+    "model_output": "completed",
+    "budget": "budget",
+    "request_limit": "budget",
+    "response_truncated": "budget",
+    "tool_limit": "budget",
+    "token_window_exceeded": "budget",
+    "act_call_limit": "budget",
+    "no_code_budget": "budget",
+    "timeout": "timeout",
+    "wall_budget_exhausted": "timeout",
+    "interrupted": "cancelled",
+    "cancelled": "cancelled",
+    "error": "error",
+    "planner_error": "error",
+    "retry_wall_budget_exhausted": "error",
+    "host_error": "error",
+    "execution_state_unknown": "error",
+    "model_returned_without_code": "error",
+    "stopped": "unknown",
+}
+
 
 def normalize_stop_info(
     stop_info: Mapping[str, Any] | None,
@@ -58,21 +84,7 @@ def normalize_stop_info(
         )
     category = normalized.get("category")
     if not isinstance(category, str) or category not in STOP_CATEGORIES:
-        category = {
-            "finish": "finish",
-            "completed": "completed",
-            "model_output": "completed",
-            "budget": "budget",
-            "request_limit": "budget",
-            "response_truncated": "budget",
-            "tool_limit": "budget",
-            "timeout": "timeout",
-            "interrupted": "cancelled",
-            "cancelled": "cancelled",
-            "error": "error",
-            "planner_error": "error",
-            "stopped": "unknown",
-        }.get(raw_reason, "unknown")
+        category = STOP_REASON_CATEGORIES.get(raw_reason, "unknown")
     normalized.update(reason=raw_reason, category=category)
     return normalized
 

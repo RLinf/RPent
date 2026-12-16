@@ -165,9 +165,26 @@ class _Scheduler:
             callback()
         return calls
 
-    def wait(self, calls: list[_ToolOperation]) -> None:
+    def wait(
+        self,
+        calls: list[_ToolOperation] | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> bool:
         with self.condition:
-            self.condition.wait_for(lambda: all(call.done for call in calls))
+            if calls is None:
+                return bool(
+                    self.condition.wait_for(
+                        lambda: not self.active and not self.pending,
+                        timeout=timeout_s,
+                    )
+                )
+            return bool(
+                self.condition.wait_for(
+                    lambda: all(call.done for call in calls),
+                    timeout=timeout_s,
+                )
+            )
 
     def resume(self) -> None:
         with self.condition:
@@ -332,6 +349,10 @@ class Toolkit:
             for tool in self._tools.values()
         )
 
+    def get_tool(self, name: str) -> Tool | None:
+        """Return the registered declaration for ``name``, if any."""
+        return self._tools.get(name)
+
     def set_tool_budget(self, limit: int | None) -> None:
         """Start a task's budget, or clear its limit with None after cleanup."""
         if limit is not None and limit < 1:
@@ -367,9 +388,13 @@ class Toolkit:
             )
 
     @contextmanager
-    def tool_operation(self, *, readonly: bool) -> Iterator[None]:
+    def tool_operation(
+        self, *, readonly: bool, count_tool_call: bool = True
+    ) -> Iterator[None]:
         """Schedule an adapter-owned tool under the same budget and cancellation."""
-        operation = self._scheduler.acquire(readonly=readonly)
+        operation = self._scheduler.acquire(
+            readonly=readonly, count_tool_call=count_tool_call
+        )
         token = _current_operation.set(operation)
         try:
             yield
@@ -583,13 +608,25 @@ class Toolkit:
     # Server lifecycle hooks (overridden by robot toolkits)
     # ------------------------------------------------------------------
 
-    def cancel_active_and_wait(self) -> None:
+    def cancel_active_and_wait(self, timeout_s: float | None = None) -> bool:
         """Pause admission, cancel queued and active calls, and wait for cleanup."""
-        self._scheduler.wait(self._scheduler.cancel())
+        return self._scheduler.wait(self._scheduler.cancel(), timeout_s=timeout_s)
 
-    def resume_calls(self) -> None:
+    def resume_calls(self, timeout_s: float | None = None) -> bool:
         """Reopen admission after interrupted calls and their workers have drained."""
+        if timeout_s is not None:
+            with self._scheduler.condition:
+                drained = self._scheduler.condition.wait_for(
+                    lambda: not self._scheduler.active and not self._scheduler.pending,
+                    timeout=timeout_s,
+                )
+                if not drained or self._scheduler.closed:
+                    return False
+                self._scheduler.paused = False
+                return True
         self._scheduler.resume()
+        with self._scheduler.condition:
+            return not self._scheduler.closed
 
     def raise_if_cancelled(self) -> None:
         """Raise at an environment-defined safe cancellation boundary."""

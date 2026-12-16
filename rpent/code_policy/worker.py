@@ -30,6 +30,18 @@ from typing import Any, BinaryIO
 
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_OUTPUT_BYTES = 24 * 1024
+_RESERVED_NAMESPACE_NAMES = frozenset({"robo"})
+
+
+def _collect_namespace_vars(namespace: dict[str, Any]) -> list[str]:
+    """Return sorted user-defined variable names in the persistent cell namespace."""
+    return sorted(
+        name
+        for name in namespace
+        if isinstance(name, str)
+        and not name.startswith("_")
+        and name not in _RESERVED_NAMESPACE_NAMES
+    )
 
 
 class _SeccompComparison(ctypes.Structure):
@@ -274,7 +286,9 @@ def main() -> None:
                     "traceback": traceback.format_exc(limit=12)[-16000:],
                 }
         result.update(
-            stdout=channel.stdout.getvalue(), stderr=channel.stderr.getvalue()
+            stdout=channel.stdout.getvalue(),
+            stderr=channel.stderr.getvalue(),
+            namespace_vars=_collect_namespace_vars(namespace),
         )
         channel.send({"kind": "result", "result": result})
 

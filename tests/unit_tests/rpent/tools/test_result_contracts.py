@@ -82,3 +82,26 @@ def test_tool_result_text_limit_preserves_internal_payload(monkeypatch) -> None:
 def test_plain_result_contains_only_text(render):
     response = render(ToolResult(data={"value": "plain"}))
     assert response["content"] == [{"type": "text", "text": '{\n  "value": "plain"\n}'}]
+
+
+def test_finish_payload_supports_custom_allowed_tools() -> None:
+    verdict = {"_finish": True, "status": "success"}
+    assert tool_base.finish_payload("finish", verdict) == verdict
+    assert tool_base.finish_payload("request_operator_verdict", verdict) is None
+    assert (
+        tool_base.finish_payload(
+            "request_operator_verdict",
+            verdict,
+            allowed_tools=frozenset({"request_operator_verdict"}),
+        )
+        == verdict
+    )
+    assert (
+        tool_base.finish_payload(
+            "request_operator_verdict",
+            verdict,
+            is_error=True,
+            allowed_tools=frozenset({"request_operator_verdict"}),
+        )
+        is None
+    )

@@ -19,7 +19,7 @@ from __future__ import annotations
 import inspect
 import json
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import wraps
@@ -36,11 +36,16 @@ FINISH_TOOLS = frozenset({"finish", "python"})
 
 
 def finish_payload(
-    name: str, data: dict[str, Any], *, is_error: bool = False
+    name: str,
+    data: dict[str, Any],
+    *,
+    is_error: bool = False,
+    allowed_tools: Collection[str] | None = None,
 ) -> dict[str, Any] | None:
     """Return the authoritative verdict from a finish tool or Python cell."""
+    tools = FINISH_TOOLS if allowed_tools is None else allowed_tools
     if (
-        name in FINISH_TOOLS
+        name in tools
         and not is_error
         and data.get("error") is None
         and data.get("_finish") is True

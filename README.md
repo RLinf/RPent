@@ -47,6 +47,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 ## What's NEW!
 
 - [2026/12] 🎉 Released **Lento 1.0**, our first open-source System 2 embodied brain built on RPent with the Minimal-Complete Agent-Robot Interface (Min ARI) and the [RUAInfer](https://github.com/RLinf/RUAInfer) serving engine. Fine-tuned solely on simulation trajectories, Lento 1.0 raises Base Qwen from **7.04%** to **52.44%** across 8 simulation benchmarks (10 splits, 3 seeds) while retaining **93.96%** on AIME 2026, and transfers zero-shot to physical Franka, ARX X5, and YAM robots (**82.5%**, 33/40 on single-arm Franka at **0.89 s** steady-state per-action latency excluding network transport, **12.5×** faster than GPT-6 Astra). Resources: [Lento 1.0 Docs](https://rpent.readthedocs.io/en/latest/rst_source/resources/lento.html) · [Project Page](https://lento-1.github.io/) · [Weights](https://huggingface.co/RLinf/Lento-1.0) · [`dev/rpent-lento`](https://github.com/RLinf/RPent/tree/dev/rpent-lento).
+- [2026/12] 🔥 Added pluggable `ContextStrategy` (`--policy-mode code --context-strategy {native,history_first,module:Class}`) for `api`, `codex`, and experimental `codex-items`, plus `--model-settings` request overrides for `api`. Docs: [History-First Context Strategy](https://rpent.readthedocs.io/en/latest/rst_source/guides/code_as_policy.html#code-as-policy-stateless) · [Custom Context Strategy](https://rpent.readthedocs.io/en/latest/rst_source/development/custom_context_strategy.html) · [API Request Overrides](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-api-model-settings).
 - [2026/12] 🔥 Added tiered context compaction for the API planner (`--planner api`): once context usage reaches 80% of the context window, the planner trims oversized messages, deduplicates repeated file reads, and clears older tool outputs; it summarizes earlier turns only if usage remains above 80%. Doc: [API Planner](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-api).
 - [2026/12] 🔥 Added VLM training data export (`rpent-flywheel --vlm`) to the data flywheel. Fine-tuning Qwen3.8-27B on exported RoboTwin trajectories raised task success from **16%** (8/50) to **30%** (15/50) overall, and from **7.5%** (3/40) to **17.5%** (7/40) on unseen task-seeds. Doc: [Data Flywheel](https://rpent.readthedocs.io/en/latest/rst_source/guides/flywheel.html).
 - [2026/12] 🔥 Added sandboxed Python Code as Policy execution (`--policy-mode code`) and action-model-free direct control (`--no-am`) so planners can branch and loop over live tool results within a turn. With DeepSeek V4.1 Flash (1017), the API planner reached **83.50% (668/800)** on LIBERO-PRO. Doc: [Code as Policy](https://rpent.readthedocs.io/en/latest/rst_source/guides/code_as_policy.html).
@@ -110,6 +111,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-opencode">OpenCode</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/flash.html">Flash Mode</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/development/add_planner.html">Custom Planner</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/code_as_policy.html">Code as Policy</a> (<code>--context-strategy</code>) ✅</li>
         </ul>
       </td>
       <td>
@@ -197,7 +199,7 @@ rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --see
   --planner claude_code --model claude-opus-4-8
 ```
 
-See [Planner Configuration](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html) for `api`, `codex`, `gemini_cli`, and `opencode`, and [LIBERO Exploration](https://rpent.readthedocs.io/en/latest/rst_source/simulators/libero.html#libero-exploration) for memory-guided workflows.
+See [Planner Configuration](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html) for `api`, `codex`, `gemini_cli`, `opencode`, and API request overrides (`--model-settings`), and [LIBERO Exploration](https://rpent.readthedocs.io/en/latest/rst_source/simulators/libero.html#libero-exploration) for memory-guided workflows.
 
 ### Interactive CLI Mode
 

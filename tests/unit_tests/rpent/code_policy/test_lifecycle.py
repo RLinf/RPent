@@ -705,3 +705,148 @@ def test_resume_during_active_drain_keeps_inner_toolkit_paused(tmp_path, monkeyp
     finally:
         provider.close()
         robot.close()
+
+
+def test_close_unreaped_and_close_timeout_skip_underlying_resume(tmp_path, monkeypatch):
+    from rpent.code_policy.runtime import _CLOSE_WAIT_TIMEOUT_S
+
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot_unreaped = _BlockingToolkit(tmp_path / "robot_unreaped")
+    robot_unreaped.resume_calls = lambda timeout_s=None: (_ for _ in ()).throw(
+        AssertionError("resume_calls must not be called in _close_unreaped")
+    )
+    provider_unreaped = CodePolicyTools(robot_unreaped, output_dir=tmp_path / "u")
+    try:
+        provider_unreaped.mark_worker_unreaped()
+        provider_unreaped.close()
+    finally:
+        provider_unreaped.close()
+        robot_unreaped.close()
+
+    robot_timeout = _BlockingToolkit(tmp_path / "robot_timeout")
+    seen_timeouts: list[float | None] = []
+    resume_called = False
+
+    def _track_resume(timeout_s=None):
+        nonlocal resume_called
+        resume_called = True
+        return True
+
+    robot_timeout.resume_calls = _track_resume
+    provider_timeout = CodePolicyTools(robot_timeout, output_dir=tmp_path / "t")
+    try:
+
+        def _timeout_cancel(timeout_s=None):
+            seen_timeouts.append(timeout_s)
+            return False
+
+        provider_timeout.cancel_active_and_wait = _timeout_cancel
+        provider_timeout.close()
+        assert seen_timeouts == [_CLOSE_WAIT_TIMEOUT_S]
+        assert not resume_called
+    finally:
+        provider_timeout.close()
+        robot_timeout.close()
+
+
+def test_resume_ordering_and_repause_on_cancel_epoch_change(tmp_path, monkeypatch):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _BlockingToolkit(tmp_path / "robot")
+    provider = CodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        provider.cancel_active_and_wait(timeout_s=1.0)
+        lock_free = threading.Event()
+        repause_timeouts: list[float | None] = []
+        orig_robot_cancel = robot.cancel_active_and_wait
+
+        def _track_robot_cancel(timeout_s=None):
+            repause_timeouts.append(timeout_s)
+            return orig_robot_cancel()
+
+        robot.cancel_active_and_wait = _track_robot_cancel
+
+        def _epoch_bumping_resume(timeout_s=None):
+            def _probe():
+                with provider._scheduler.condition:
+                    lock_free.set()
+
+            t = threading.Thread(target=_probe)
+            t.start()
+            t.join(timeout=1.0)
+            with provider._scheduler.condition:
+                provider._cancel_epoch += 1
+            return Toolkit.resume_calls(robot, timeout_s=timeout_s)
+
+        robot.resume_calls = _epoch_bumping_resume
+        assert provider.resume_calls(timeout_s=1.0) is False
+        assert lock_free.is_set()
+        assert repause_timeouts == [0.0]
+        assert provider._stop == "external"
+    finally:
+        provider.close()
+        robot.close()
+
+
+def test_code_session_resume_closed_timeout_and_drain_error(tmp_path):
+    from rpent.code_policy.runtime import _State
+
+    entered = threading.Event()
+    release = threading.Event()
+    should_fail = [True]
+
+    def _slow_failing_interrupt():
+        entered.set()
+        release.wait(2.0)
+        if should_fail[0]:
+            should_fail[0] = False
+            raise RuntimeError("drain boom")
+
+    session = CodeSession(
+        tools=[],
+        dispatch=lambda *_: {},
+        workspace=tmp_path,
+        on_interrupt=_slow_failing_interrupt,
+    )
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            cancel_fut = pool.submit(session.cancel, drain_timeout_s=0.05)
+            assert entered.wait(1.0)
+            assert cancel_fut.result(timeout=1.0) is False
+            assert session.resume(timeout_s=0.05) is False
+            release.set()
+            with pytest.raises(RuntimeError, match="drain boom"):
+                session.resume(timeout_s=1.0)
+        assert session._state is _State.IDLE
+        assert session._drain_error is None
+    finally:
+        release.set()
+        session.close()
+
+    assert session.resume(timeout_s=0.1) is False
+    with pytest.raises(RuntimeError, match="closed or active"):
+        session.resume()
+
+
+def test_code_session_close_shares_single_deadline_and_joins_drain_thread(tmp_path):
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _slow_interrupt():
+        entered.set()
+        release.wait(1.0)
+
+    session = CodeSession(
+        tools=[],
+        dispatch=lambda *_: {},
+        workspace=tmp_path,
+        on_interrupt=_slow_interrupt,
+    )
+    try:
+        started = time.monotonic()
+        session.close(timeout_s=0.15)
+        elapsed = time.monotonic() - started
+        assert entered.is_set()
+        assert elapsed < 0.28
+    finally:
+        release.set()
+        session.close()

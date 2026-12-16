@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import json
 import keyword
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 from rpent.prompt.utils import PromptNode
 from rpent.tools.base import Tool
@@ -81,7 +82,11 @@ def system_prompt() -> dict[str, PromptNode]:
     }
 
 
-def code_policy_api_reference(tools: Iterable[Tool]) -> str:
+def code_policy_api_reference(
+    tools: Iterable[Tool],
+    *,
+    variables: Mapping[str, Any] | None = None,
+) -> str:
     """Describe the registered robot methods available to Python cells."""
     entries = []
     for declaration in tools:
@@ -93,6 +98,8 @@ def code_policy_api_reference(tools: Iterable[Tool]) -> str:
         entries.append(
             f"### {method}(**arguments)\n"
             f"{declaration.description}\n"
-            + json.dumps(substitute(declaration.input_schema), ensure_ascii=False)
+            + json.dumps(
+                substitute(declaration.input_schema, variables), ensure_ascii=False
+            )
         )
     return "\n\n".join(entries)

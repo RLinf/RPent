@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import time
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -412,15 +413,26 @@ class YamToolkit(Toolkit):
             )
         return captured
 
-    def cancel_active_and_wait(self) -> None:
+    def cancel_active_and_wait(self, timeout_s: float | None = None) -> bool:
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
         with self._scheduler.condition:
-            calls = self._scheduler.cancel()
             active = bool(self._scheduler.active)
+        calls = self._scheduler.cancel()
+        stop_failed = False
         try:
             if active:
                 self._primitives.env.request_stop()
+        except BaseException:
+            stop_failed = True
+            raise
         finally:
-            self._scheduler.wait(calls)
+            remaining = (
+                None if deadline is None else max(0.0, deadline - time.monotonic())
+            )
+            if stop_failed and remaining is None:
+                remaining = 5.0
+            drained = self._scheduler.wait(calls, timeout_s=remaining)
+        return drained
 
     @tool
     def render(self) -> ToolResult:

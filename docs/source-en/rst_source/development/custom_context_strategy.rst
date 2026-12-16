@@ -1,0 +1,289 @@
+.. _custom-context-strategy:
+
+Custom Context Strategies
+=========================
+
+RPent's stateless planner loop delegates prompt construction and turn-level tool
+control to a pluggable ``ContextStrategy``. Instead of hardcoding a single
+prompt layout, you can implement your own strategy in Python and load it with
+``--policy-mode code --context-strategy module:Class``.
+
+.. note::
+
+   Custom strategies require ``--policy-mode code`` and work with
+   ``--planner api``, ``--planner codex``, and ``--planner codex-items``
+   (experimental).
+
+Prerequisites
+-------------
+
+Before writing and running a custom ``ContextStrategy``, ensure you have:
+
+- Installed ``rpent`` in your active Python environment and configured a supported planner (``api``, ``codex``, or experimental ``codex-items``; see :doc:`../guides/configure_planner`).
+- Configured the ``nono`` sandbox on Linux for ``--policy-mode code`` (see :ref:`code-as-policy-sandbox`).
+- Placed your strategy module on ``PYTHONPATH`` (or installed it as a package) so ``module:Class`` can be imported at runtime.
+
+The ``ContextStrategy`` Protocol
+--------------------------------
+
+Every strategy implements the ``rpent.planner.context.ContextStrategy``
+protocol (or subclasses ``BaseContextStrategy`` for default implementations):
+
+- ``name: str`` — non-empty identifier for logging and diagnostics.
+- ``required_capability: Capability`` — minimum backend capability needed by
+  the strategy (``PROMPT_ONLY`` or ``FULL``).
+- ``defaults: StrategyDefaults`` — optional planner execution defaults
+  (``max_turns``, ``code_timeout_s``, ``code_max_calls``, ``reasoning_effort``,
+  ``codex_sandbox``).
+- ``build_request(ctx: TurnContext) -> Request`` — builds the immutable
+  ``Request(system=..., items=...)`` for the current turn.
+- ``on_tool_result(ctx: TurnContext, call: ToolCallPart, result: ToolResultPart) -> Decision`` —
+  returns ``Decision.CONTINUE`` or ``Decision.END_TURN`` after each tool call.
+  The host tool gate always ends the turn once a ``python`` cell is
+  accepted; returning ``Decision.END_TURN`` lets a strategy stop earlier (for
+  example, after a rejected call or operator tool).
+
+Loading via ``--context-strategy``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``load_strategy(spec)`` accepts ``"native"``, ``"history_first"``, or
+``"module:Class"``. When given ``module:Class``, RPent imports ``module`` and
+looks up ``Class``: if it is a class, RPent instantiates it with no arguments;
+if it is already an instance with ``build_request``, RPent validates and uses
+it directly.
+
+Assuming ``SlidingWindowStrategy`` (defined in *Example 1* below) is saved in
+``my_pkg/strategies.py``, run it with:
+
+.. code-block:: bash
+
+   PYTHONPATH=. rpent --robot libero --libero-type standard \
+     --suite libero_spatial --task 0 --seed 0 \
+     --planner api --model <provider:model> \
+     --policy-mode code \
+     --context-strategy my_pkg.strategies:SlidingWindowStrategy
+
+Neutral ``Item`` Model and ``TurnContext``
+------------------------------------------
+
+Strategies construct a neutral ``Request(system: str, items: tuple[Item, ...])``
+instead of backend-specific payloads. Each ``Item(role, parts)`` has a
+``Role`` (``"system"``, ``"user"``, ``"assistant"``, or ``"tool"``) and a tuple
+of immutable ``Part`` objects:
+
+- ``TextPart(text, cache_boundary=False)`` — plain text; setting
+  ``cache_boundary=True`` emits a prompt-cache breakpoint on backends that
+  support caching (such as ``api`` via Pydantic AI ``CachePoint``).
+- ``ImagePart(data, media_type="", label="")`` — binary image bytes; if
+  ``media_type`` is omitted, it is inferred from ``data``.
+- ``ToolCallPart(call_id, name, arguments)`` — model-emitted tool call.
+- ``ToolResultPart(call_id, name, content=None, is_error=False)`` — host tool
+  result paired to a ``ToolCallPart``.
+
+``build_request`` receives an immutable ``TurnContext`` snapshot:
+
+- ``events: HistoryStore`` — read-only view of execution history with ``cells``,
+  ``tool_calls``, ``notes``, ``entries``, ``cell_count``, and ``total_entries``.
+- ``observation`` — current ``ObservationSnapshot`` (``state``, ``text``,
+  ``images``, ``step_index``).
+- ``namespace_epoch: int`` — monotonic counter incremented whenever the Python
+  sandbox namespace resets.
+- ``namespace_vars: tuple[str, ...] | None`` — sorted user-defined variable
+  names alive in the Python worker, or ``None`` if unavailable.
+- ``budget: TokenBudget`` — ``window``.
+- ``limits: ExecutionLimits`` — ``max_turns``, ``code_timeout_s``,
+  ``code_max_calls``, and ``wall_timeout_s``.
+- ``system_prompt: str``, ``task_prompt: str``, and ``extra_instruction: str | None``.
+- ``turn: int``.
+- ``output_dir: Path | None`` — run output directory, or ``None`` if unset.
+
+.. note::
+
+   When ``ctx.output_dir`` is set, a strategy can persist per-turn debug
+   snapshots directly inside ``build_request``:
+
+   .. code-block:: python
+
+      def build_request(self, ctx: TurnContext) -> Request:
+          request = Request(
+              system=ctx.system_prompt,
+              items=(Item("user", (TextPart(ctx.task_prompt),)),),
+          )
+          if ctx.output_dir is not None:
+              snap_dir = ctx.output_dir / "strategy_debug"
+              snap_dir.mkdir(parents=True, exist_ok=True)
+              (snap_dir / f"turn_{ctx.turn:04d}.txt").write_text(
+                  f"epoch={ctx.namespace_epoch}\n", encoding="utf-8"
+              )
+          return request
+
+Backend ``Capability`` Levels
+-----------------------------
+
+``Capability`` is an ordered ``IntEnum``:
+
+- ``Capability.PROMPT_ONLY`` (``0``) — ``codex`` (``CodexTextBackend``):
+  flattens ``Request.items`` into a single turn prompt per ephemeral thread.
+- ``Capability.FULL`` (``1``) — ``api`` (``ApiBackend``) and ``codex-items``
+  (``CodexItemsBackend``, experimental): preserve structured ``user``,
+  ``assistant`` tool calls, and ``tool`` results (via native API messages or
+  Codex ``thread/inject_items``; ``codex-items`` is protocol-verified on
+  ``codex app-server`` and pending live LLM recall verification).
+
+Before each turn, ``validate_capability`` checks
+``strategy.required_capability <= backend.capability`` and raises
+``ContextCapabilityError`` if the selected backend cannot satisfy the
+strategy.
+
+Host Invariants (``validate_request``)
+--------------------------------------
+
+After ``build_request(ctx)`` returns, the driver calls ``validate_request`` to
+enforce structural and budget invariants before any backend call:
+
+1. **Non-empty items and parts** — ``Request.items`` and every ``Item.parts``
+   must be non-empty; ``TextPart.text`` must be non-empty; ``ImagePart.data``
+   and ``ImagePart.media_type`` must be non-empty (and ``ImagePart`` is only
+   allowed in ``"user"`` or ``"tool"`` items).
+2. **No system items** — ``role="system"`` is forbidden inside
+   ``Request.items``; put system instructions in ``Request.system``.
+3. **Strict call_id and name pairing** — ``ToolCallPart`` is only allowed in
+   ``"assistant"`` items with unique, non-empty ``call_id`` and ``name``.
+   ``ToolResultPart`` is only allowed in ``"tool"`` items, must have non-empty
+   ``call_id`` and ``name``, and must match both a pending
+   ``ToolCallPart.call_id`` and that call's ``name``. Every ``"tool"`` item
+   must contain at least one ``ToolResultPart``, and every pending call must be
+   resolved by immediately following ``"tool"`` item(s) before another role or
+   the end of ``Request.items``.
+4. **Token budget** — ``estimate_request_tokens(request)`` must not exceed
+   ``max_input_tokens``; otherwise ``InputTokenBudgetExceeded`` is raised and
+   the run halts with ``token_window_exceeded``.
+
+Example 1: Sliding-Window Strategy (<= 40 LOC)
+----------------------------------------------
+
+This strategy keeps only the latest ``k`` executed cells from
+``ctx.events.cells`` as structured ``assistant`` / ``tool`` item pairs, followed
+by the current observation. Because it emits structured tool items, it declares
+``Capability.FULL`` (compatible with ``api`` and ``codex-items``).
+
+.. code-block:: python
+
+   from __future__ import annotations
+
+   from rpent.planner.context import (
+       BaseContextStrategy, Capability, Decision, Item, Request,
+       TextPart, ToolCallPart, ToolResultPart, TurnContext,
+   )
+
+
+   class SlidingWindowStrategy(BaseContextStrategy):
+       name = "sliding_window"
+       required_capability = Capability.FULL
+
+       def __init__(self, k: int = 3) -> None:
+           self.k = k
+
+       def build_request(self, ctx: TurnContext) -> Request:
+           items: list[Item] = [Item("user", (TextPart(ctx.task_prompt),))]
+           recent = ctx.events.cells[-self.k :] if self.k > 0 else ()
+           for cell in recent:
+               cid = f"cell_{cell.cell_id}"
+               items.extend([
+                   Item("assistant", (ToolCallPart(cid, "python", {"code": cell.code}),)),
+                   Item("tool", (ToolResultPart(cid, "python", {
+                       "calls": list(cell.calls), "error": cell.error, "finished": cell.finished,
+                   }, is_error=bool(cell.error)),)),
+               ])
+           obs = getattr(ctx.observation, "text", None) or str(ctx.observation)
+           items.append(Item("user", (TextPart(f"Current observation:\n{obs}"),)))
+           return Request(system=ctx.system_prompt, items=tuple(items))
+
+       def on_tool_result(
+           self, ctx: TurnContext, call: ToolCallPart, result: ToolResultPart
+       ) -> Decision:
+           if call.name == "python" and not result.is_error:
+               return Decision.END_TURN
+           return Decision.CONTINUE
+
+Example 2: Namespace Variable Inventory Strategy
+------------------------------------------------
+
+In long-horizon runs, models often waste a cell running ``dir()`` or
+``globals()`` to check which Python variables survived. This strategy injects
+``ctx.namespace_epoch`` and ``ctx.namespace_vars`` directly into every turn's
+request and marks the static task prompt with ``cache_boundary=True``. Using
+only ``"user"`` text items keeps ``required_capability = Capability.PROMPT_ONLY``,
+so it runs on ``api``, ``codex``, and ``codex-items``.
+
+.. code-block:: python
+
+   from __future__ import annotations
+
+   from rpent.planner.context import (
+       BaseContextStrategy,
+       Capability,
+       Item,
+       Request,
+       TextPart,
+       TurnContext,
+   )
+
+
+   class NamespaceInventoryStrategy(BaseContextStrategy):
+       name = "namespace_inventory"
+       required_capability = Capability.PROMPT_ONLY
+
+       def __init__(self, max_recent_cells: int = 5) -> None:
+           self.max_recent_cells = max_recent_cells
+
+       def build_request(self, ctx: TurnContext) -> Request:
+           if ctx.namespace_vars is None:
+               vars_summary = "(unavailable)"
+           elif not ctx.namespace_vars:
+               vars_summary = "(empty)"
+           else:
+               vars_summary = ", ".join(ctx.namespace_vars)
+
+           inventory = (
+               f"Sandbox namespace_epoch={ctx.namespace_epoch}; "
+               f"live namespace_vars=[{vars_summary}]"
+           )
+           recent = (
+               ctx.events.cells[-self.max_recent_cells :]
+               if self.max_recent_cells > 0
+               else ()
+           )
+           history_lines = [
+               f"cell {c.cell_id} (epoch={c.epoch}, error={c.error}): {c.code.strip()}"
+               for c in recent
+           ]
+           obs = getattr(ctx.observation, "text", None) or str(ctx.observation)
+           sections = [
+               inventory,
+               "Recent cells:\n" + ("\n".join(history_lines) if history_lines else "(none)"),
+               f"Current observation:\n{obs}",
+           ]
+           if ctx.extra_instruction:
+               sections.append(f"Instruction:\n{ctx.extra_instruction}")
+
+           return Request(
+               system=ctx.system_prompt,
+               items=(
+                   Item("user", (TextPart(ctx.task_prompt, cache_boundary=True),)),
+                   Item("user", (TextPart("\n\n".join(sections)),)),
+               ),
+           )
+
+Testing
+-------
+
+Validate a custom strategy offline before running a full simulator or robot episode:
+
+1. Construct a synthetic ``TurnContext`` with ``HistoryStore``, ``ExecutionLimits``, and ``TokenBudget`` and verify that ``validate_request(strategy.build_request(ctx), max_input_tokens=...)`` succeeds.
+2. Verify backend compatibility with ``validate_capability(strategy, backend_capability)``.
+3. Run the context strategy test suite to check loader, validation, and adapter invariants:
+
+.. code-block:: bash
+
+   pytest tests/unit_tests/rpent/planner/context/

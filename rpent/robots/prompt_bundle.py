@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from rpent.prompt.code_policy import system_prompt as code_policy_system_prompt
+from rpent.prompt.stateless_code import system_prompt as stateless_system_prompt
 from rpent.prompt.utils import PromptNode, format_prompt
 
 PromptFactory = Callable[..., PromptNode]
@@ -45,9 +46,18 @@ class PromptBundle:
         variables: Mapping[str, object] | None = None,
     ) -> str:
         """Render one prompt variant (``"system"`` or ``"user"``)."""
-        if variant == "system" and (variables or {}).get("policy_mode") == "code":
+        vars_map = variables or {}
+        is_custom_context = vars_map.get("context_strategy") not in (None, "", "native")
+        if variant == "system" and vars_map.get("policy_mode") == "code":
+            raw_limits = vars_map.get("execution_limits")
+            execution_limits = raw_limits if isinstance(raw_limits, Mapping) else None
+            base_prompt = (
+                stateless_system_prompt(execution_limits=execution_limits)
+                if is_custom_context
+                else code_policy_system_prompt()
+            )
             prompt = {
-                **code_policy_system_prompt(),
+                **base_prompt,
                 "Robot operating knowledge": self.code_system(variables)
                 if self.code_system
                 else None,

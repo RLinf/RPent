@@ -87,6 +87,40 @@ API 规划器（直接调用模型 API）
 
 如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。
 
+.. _planner-api-model-settings:
+
+覆盖请求参数
+~~~~~~~~~~~~
+
+对接需要特定采样参数、``tool_choice`` 或厂商扩展字段的自定义服务或模型时，可配合 ``--planner api`` 使用 ``--model-settings``\ 。该参数支持行内 JSON 对象或 ``@path/to/file.json`` 文件；其他规划器会拒绝此参数，未知键也会报错。
+
+行内 JSON 示例（设置采样参数、省略顶层推理强度并通过 ``extra_body`` 关闭思考模式）：
+
+.. code-block:: bash
+
+   rpent --robot libero --suite libero_goal_task --task 1 --seed 0 \
+     --planner api --model openai-chat:glm-5.2 \
+     --model-settings '{"temperature": 0.2, "seed": 42, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": false}}}'
+
+也可以从 JSON 文件读取相同配置：
+
+.. code-block:: bash
+
+   rpent --robot libero --suite libero_goal_task --task 1 --seed 0 \
+     --planner api --model openai-chat:glm-5.2 \
+     --model-settings @./model_settings.json
+
+在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下，如果 endpoint 不支持强制工具选择，还可以额外传入 ``--model-settings '{"tool_choice": "auto"}'``\ 。
+
+.. dropdown:: 支持的字段与校验规则
+
+   - ``temperature``\ 、``top_p``\ （范围 ``(0, 1]``）、``presence_penalty``\ ：有限数值。
+   - ``seed``\ ：整数。
+   - ``parallel_tool_calls``\ ：布尔值。
+   - ``omit_reasoning_effort``\ ：布尔值；为 ``true`` 时省略发送给服务方的顶层推理强度或思考参数。
+   - ``tool_choice``\ ：仅允许在非 ``native`` 的 ``--context-strategy`` 下使用，且仅接受 ``"auto"``\ （不能写在 ``extra_body`` 内）。
+   - ``extra_body``\ ：合并到服务方扩展请求体中的 JSON 对象。若包含 ``extra_body.reasoning_effort``\ ，其取值必须与生效的 ``--reasoning-effort`` 一致，且不能与 ``omit_reasoning_effort: true``\ 、``extra_body.chat_template_kwargs.enable_thinking: false`` 或其他会省略推理强度的组合（如 ``--reasoning-effort none`` 搭配 ``extra_body.chat_template_kwargs``）同时使用。
+
 .. _planner-claude-code:
 
 Claude Code 规划器
@@ -205,6 +239,17 @@ Codex 独立配置与登录
 
 独立配置目录不会隔离工作区或迁移旧会话；任务记忆仍由 ``--memory-dir`` 选择。另外，不要将凭据或配置目录提交到版本库。
 
+.. dropdown:: Codex 非 native 策略隔离与宿主机 MCP 校验
+
+   在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下运行 ``--planner codex``\ （``PROMPT_ONLY``\ ，扁平化 ``Item``）或 ``--planner codex-items``\ （实验性，``FULL``\ ，通过 ``thread/inject_items`` 注入历史条目）时，RPent 每轮都会在临时 Codex 线程中执行，并禁用客户端内置能力（shell、exec、浏览器、插件、记忆、网页搜索与宿主机 skills），仅暴露 RPent 的单单元 ``python`` MCP 提交服务（``mcp_servers.rpent``）。
+
+   启动前，RPent 会检查 ``$CODEX_HOME/config.toml``\ 、当前目录及父目录中的 ``.codex/config.toml``\ 、``/etc/codex/config.toml`` 与 ``/etc/codex/managed_config.toml``\ 。若任一文件存在以下配置，启动会被拒绝：
+
+   - 声明了 ``[mcp_servers.rpent]``\ （即使设置了 ``enabled = false``\ ，也会覆盖 RPent 的本地提交服务）。
+   - 配置了任何未显式关闭（``enabled = false``）的额外 ``mcp_servers``\ 。
+
+   遇到该报错时，请删除 ``[mcp_servers.rpent]`` 并删除或禁用额外的 ``mcp_servers``\ ，或按上文配置干净的独立 ``CODEX_HOME``\ 。注意，独立 ``CODEX_HOME`` 仅隔离用户级 ``$CODEX_HOME/config.toml``\ ；若冲突项位于项目 ``.codex/config.toml`` 或 ``/etc/codex/*.toml`` 中，仍需在对应文件里直接删除或禁用。
+
 .. _planner-gemini-cli:
 
 Gemini CLI 规划器
@@ -303,9 +348,9 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    * - Claude Code
      - 不加载用户和项目的 Claude Code 配置。
      - RPent 工具，以及默认开放的 Bash、Read、Write、Glob、Grep。
-   * - Codex
-     - 不加载项目开发指令，并禁用 RPent 仓库中的 skills。
-     - RPent 工具和 Codex 原生工具；原生工具的权限受 ``--codex-sandbox`` 限制。
+   * - Codex（``codex`` / ``codex-items``）
+     - 不加载项目开发指令，并禁用 RPent 仓库中的 skills。在非 ``native`` 的 ``--context-strategy`` 下，还会禁用宿主机 skills 与 Codex 记忆。
+     - RPent 工具和 Codex 原生工具；原生工具的权限受 ``--codex-sandbox`` 限制。在非 ``native`` 策略下，会禁用客户端内置功能、仅暴露 RPent 的 ``python`` MCP 工具，并拦截冲突的宿主机 ``mcp_servers``\ （见 :ref:`planner-codex-isolation`\ ）。
    * - Gemini CLI
      - 不加载项目开发指令，禁用 skills。
      - 只开放 RPent 工具，禁用扩展。
@@ -331,15 +376,15 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    * - 参数
      - 用途
    * - ``--max-turns``
-     - 整个任务的 RPent 工具调用上限，默认 ``100``。追加消息和中断均不重置额度。
+     - 整个任务的 RPent 工具调用上限，默认 ``100``\ （``--context-strategy history_first`` 下为 ``120``）。在 ``code`` 模式下，每个 Python 代码单元计 1 次调用（单元内的机器人工具调用另受 ``--code-max-calls`` 限制）。追加消息和中断均不重置额度。
    * - ``--planner-timeout-s``
-     - 在线规划器运行的墙钟超时（秒；终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``。
+     - 在线规划器运行的墙钟超时（秒；有状态终端交互式 API/Claude 会话不受限）。常规模式下按优先级默认取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ 。在非 ``native`` 的 ``--context-strategy`` 下，省略该参数时不设整回合上限、改用单轮超时（详见 :ref:`code-as-policy-stateless`\ ）。
    * - ``--max-tokens``
      - 仅 ``api``：单次回复 token 上限，默认 ``8192``。
    * - ``--context-window``
-     - 仅 ``api``：上下文窗口上限（整数 token 数），占用达 80% 时触发压缩。默认识别模型的上下文长度，无法获取时回退到 200K token；其他规划器会拒绝此参数。
+     - 上下文窗口上限（整数 token 数），适用于 ``api`` 规划器，或非 ``native`` 策略下的 ``codex`` / ``codex-items`` 规划器（其他规划器会拒绝）。有状态 ``api`` 占用达 80% 时触发压缩，默认读取模型上下文长度（无法获取时回退到 200K）；非 ``native`` 策略的默认值与历史预算规则见 :ref:`code-as-policy-stateless`\ 。
    * - ``--reasoning-effort``
-     - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。API 默认 ``high``，其余默认 ``none``。
+     - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。``api`` 默认 ``high``，``--context-strategy history_first``\ （``api``\ 、``codex`` 与 ``codex-items``）默认 ``high``，其他 CLI/SDK 规划器默认 ``none``。
 
 Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提供的档位。这两个后端的 ``none`` 表示沿用 CLI 配置。
 

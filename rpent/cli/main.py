@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import queue
 import shlex
 import sys
@@ -47,7 +46,12 @@ from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
 
-from rpent.cli.policy import configure_policy, planner_policy, validate_policy_options
+from rpent.cli.policy import (
+    POLICY_MODES,
+    configure_policy,
+    planner_policy,
+    validate_policy_options,
+)
 from rpent.dashboard.events import (
     NullDashboardEventSink,
     RunStartedEvent,
@@ -66,6 +70,8 @@ from rpent.planner.check import (
     CHECK_PLANNERS,
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
+from rpent.planner.context.strategy import load_strategy
+from rpent.planner.context.types import ContextError
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
 from rpent.utils.logging import get_logger, init_output_dir
@@ -170,16 +176,28 @@ def _build_argparser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--planner",
         default="api",
-        choices=[*CHECK_PLANNERS, "flash"],
-        help="Planner backend. Online planners use an LLM in the loop; "
-        "flash is evaluation-only and replays a plan from memory, re-localizing "
-        "each waypoint's anchor.",
+        choices=[*CHECK_PLANNERS, "codex-items", "flash"],
+        help="Planner backend. Online planners use an LLM in the loop "
+        "('codex-items' is a full-capability Codex backend for non-native "
+        "context strategies); flash is evaluation-only and replays a plan "
+        "from memory, re-localizing each waypoint's anchor.",
+    )
+    ap.add_argument(
+        "--context-strategy",
+        default="native",
+        help="Context construction strategy: 'native' (default, existing "
+        "stateful planner loops), 'history_first' (one Python cell per turn "
+        "with deterministic history-first JSONL context; defaults: "
+        "max_turns=120, code_timeout_s=600s, code_max_calls=32, "
+        "reasoning_effort=high, codex_sandbox=read-only), or 'module:Class' "
+        "for a custom ContextStrategy.",
     )
     ap.add_argument(
         "--policy-mode",
-        choices=["tools", "code"],
+        choices=POLICY_MODES,
         default="tools",
-        help="Policy execution: direct tool calls or persistent Python cells.",
+        help="Policy execution: 'tools' (direct tool calls) or 'code' "
+        "(persistent Python cells).",
     )
     ap.add_argument(
         "--no-am",
@@ -190,13 +208,15 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--code-timeout-s",
         type=float,
         default=120.0,
-        help="Wall-clock limit for each Python cell in code policy mode.",
+        help="Wall-clock limit in seconds for each Python cell in code policy "
+        "mode (default: 120; 600 with --context-strategy history_first).",
     )
     ap.add_argument(
         "--code-max-calls",
         type=int,
         default=100,
-        help="Maximum robot tool calls per Python cell in code policy mode.",
+        help="Maximum robot tool calls per Python cell in code policy mode "
+        "(default: 100; 32 with --context-strategy history_first).",
     )
     ap.add_argument(
         "--model",
@@ -220,15 +240,20 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--max-turns",
         type=int,
         default=100,
-        help="RPent tool-call budget for the whole task; follow-up input does not reset it.",
+        help="RPent tool-call budget for the whole task; follow-up input does not "
+        "reset it (default: 100; 120 with --context-strategy history_first).",
     )
     ap.add_argument("--max-tokens", type=int, default=8192)
     ap.add_argument(
         "--context-window",
         type=int,
         default=None,
-        help="Context window override in tokens (api planner only). "
-        "Use when the model registry is missing or inaccurate for your endpoint.",
+        help="Context window override in tokens (api, or codex/codex-items with "
+        "non-native --context-strategy). Use when the model registry is missing "
+        "or inaccurate for your endpoint. With non-native --context-strategy, "
+        "history budget is estimated via UTF-8 bytes // 3 + 1200 tokens/image; "
+        "api uses the model's context length when known (falling back to 300000) "
+        "and codex defaults to 300000.",
     )
     ap.add_argument(
         "--reasoning-effort",
@@ -236,31 +261,48 @@ def _build_argparser() -> argparse.ArgumentParser:
         default="none",
         help="Planner reasoning effort; supported levels depend on the backend and model. "
         "Gemini CLI supports up to high. For Gemini CLI and OpenCode, none keeps the CLI configuration. Higher effort may improve "
-        "task success rate but increases runtime. Defaults to high for api "
-        "and none for CLI/SDK planners.",
+        "task success rate but increases runtime. Defaults to high for api, "
+        "high for --context-strategy history_first (api, codex, codex-items), "
+        "and none for other CLI/SDK planners.",
+    )
+    ap.add_argument(
+        "--model-settings",
+        default=None,
+        help="Request-parameter overrides for the 'api' planner as a JSON object "
+        "or @path/to/file.json (supports parallel_tool_calls, temperature, "
+        "top_p, presence_penalty, seed, extra_body, omit_reasoning_effort, "
+        "and tool_choice; tool_choice is only allowed with a non-native "
+        "--context-strategy and only accepts 'auto').",
     )
     ap.add_argument(
         "--no-images",
         action="store_true",
         help="Omit images from API planner requests. With --policy-mode code, "
         "omit tool images from Python cell replies for every supported planner. "
-        "Use for text-only models. The API planner's read_image then "
-        "returns the image name with a notice.",
+        "With non-native --context-strategy, also skip attaching per-turn "
+        "observation images. Use for text-only models. The API planner's "
+        "read_image then returns the image name with a notice.",
     )
     ap.add_argument(
         "--planner-timeout-s",
         type=int,
         default=None,
         help="Wall-clock cap for online planner runs. "
-        "Terminal interactive API/Claude sessions are exempt. "
+        "Stateful terminal interactive API/Claude sessions are exempt. "
         "Defaults to CODEX_TIMEOUT_S (codex only), GEMINI_CLI_TIMEOUT_S "
-        "(gemini_cli only), CELL_TIMEOUT_S, or 1200.",
+        "(gemini_cli only), CELL_TIMEOUT_S, or 1200. "
+        "With non-native --context-strategy, there is no episode-level "
+        "wall-clock cap unless explicitly passed; CELL_TIMEOUT_S (api, default "
+        "600s) and CODEX_TIMEOUT_S (codex/codex-items, default 1800s) control "
+        "per-turn timeouts.",
     )
     ap.add_argument(
         "--codex-sandbox",
         choices=CODEX_SANDBOX_CHOICES,
-        default="full-access",
-        help="Shell sandbox for the Codex planner. Ignored by other planners.",
+        default=None,
+        help="Shell sandbox for the Codex planner (default: full-access; "
+        "read-only with --context-strategy history_first). Ignored by other "
+        "planners.",
     )
     ap.add_argument(
         "--claude-code-max-budget-usd",
@@ -420,6 +462,7 @@ def _start_continuation_session(
     prompt_vars,
     session_number: int,
     session_max: int,
+    model_overrides=None,
 ):
     """Build a fresh planner and task message for an exploration handoff."""
     logger.info("=== handing off to agent %d/%d ===", session_number, session_max)
@@ -441,6 +484,7 @@ def _start_continuation_session(
         dashboard_events=dashboard_events,
         no_images=args.no_images,
         interactive=args.tui,
+        model_overrides=model_overrides,
     )
     session_message = _handoff_message(
         output_dir,
@@ -495,6 +539,33 @@ def main() -> int:
     # which robot's flags to add and whether to make its required flags optional.
     early, _ = parser.parse_known_args()
     parser.set_defaults(reasoning_effort="high" if early.planner == "api" else "none")
+    early_strategy_spec = getattr(early, "context_strategy", "native")
+    if isinstance(early_strategy_spec, str):
+        early_strategy_spec = early_strategy_spec.strip()
+    if early_strategy_spec != "native" and not help_requested:
+        try:
+            early_strategy = load_strategy(early_strategy_spec)
+        except (
+            ValueError,
+            ContextError,
+            ImportError,
+            AttributeError,
+            TypeError,
+        ) as exc:
+            parser.error(str(exc))
+        early_defaults: dict[str, object] = {}
+        if early_strategy is not None:
+            for key in (
+                "max_turns",
+                "code_timeout_s",
+                "code_max_calls",
+                "reasoning_effort",
+            ):
+                val = getattr(early_strategy.defaults, key, None)
+                if val is not None:
+                    early_defaults[key] = val
+        if early_defaults:
+            parser.set_defaults(**early_defaults)
 
     # --env is a deprecated alias for --robot; resolve it before loading the spec.
     if early.env_name is not None:
@@ -524,17 +595,15 @@ def main() -> int:
         help="show this help message and exit",
     )
     args = parser.parse_args()
+    if isinstance(getattr(args, "context_strategy", None), str):
+        args.context_strategy = args.context_strategy.strip()
     args.robot_name = early.robot_name
     try:
-        validate_policy_options(args, robot_spec)
-    except ValueError as exc:
+        model_overrides = validate_policy_options(args, robot_spec)
+    except (ValueError, ContextError, ImportError, AttributeError, TypeError) as exc:
         parser.error(str(exc))
     if "--interactive" in sys.argv or "-i" in sys.argv:
         logger.warning("--interactive is deprecated; use --tui instead")
-    if not math.isfinite(args.code_timeout_s) or args.code_timeout_s <= 0:
-        parser.error("--code-timeout-s must be finite and greater than 0")
-    if args.code_max_calls <= 0:
-        parser.error("--code-max-calls must be greater than 0")
     human_interactive_exploration = (
         args.explore and robot_spec.supports_human_interactive_exploration
     )
@@ -564,23 +633,18 @@ def main() -> int:
             )
         if sys.stdin is None or not sys.stdin.isatty():
             parser.error("This robot requires a TTY for operator confirmation.")
-    native_cli = args.tui and args.planner == "api"
-    if args.base_url and args.planner in EXTERNALLY_CONFIGURED_PLANNERS:
+    native_cli = (
+        args.tui and args.planner == "api" and args.context_strategy == "native"
+    )
+    if args.base_url and args.planner in (
+        *EXTERNALLY_CONFIGURED_PLANNERS,
+        "codex-items",
+    ):
         parser.error(
             "--base-url applies to the 'api' planner only; "
             f"{args.planner} uses its existing backend configuration instead"
         )
-    if args.context_window is not None:
-        if args.context_window < 1:
-            parser.error("--context-window must be positive")
-        if args.planner != "api":
-            parser.error(
-                "--context-window applies to the 'api' planner only; "
-                f"{args.planner} uses its own context configuration instead"
-            )
     if args.planner == "flash":
-        if args.policy_mode == "code":
-            parser.error("--policy-mode code cannot be used with --planner flash")
         if args.explore:
             parser.error("Flash Mode is evaluation-only; remove --explore")
         if args.mcp_config is not None:
@@ -609,10 +673,18 @@ def main() -> int:
             )
     if args.policy_mode == "code":
         if args.explore:
-            parser.error("--policy-mode code cannot be used with --explore")
+            parser.error(
+                f"--policy-mode {args.policy_mode} cannot be used with --explore"
+            )
         if args.memory_dir or args.memory_repo or args.memory_profile:
+            policy_label = (
+                "Stateless code policy"
+                if args.context_strategy != "native"
+                else "Code policy"
+            )
             logger.info(
-                "Code policy runs without task memory; memory options are unused."
+                "%s runs without task memory; memory options are unused.",
+                policy_label,
             )
         args.memory_profile = "local"
         args.memory_dir = None
@@ -645,7 +717,11 @@ def main() -> int:
     if args.dashboard:
         from rpent.cli.dashboard import run_dashboard_session
 
-        return run_dashboard_session(args, robot_spec, parser=parser)
+        return run_dashboard_session(
+            args,
+            robot_spec,
+            parser=parser,
+        )
 
     from rpent.session.planner_capture import (
         end_planner_task,
@@ -696,6 +772,8 @@ def main() -> int:
         dashboard_events=dashboard_events,
         no_images=args.no_images,
         interactive=args.tui,
+        context_strategy=args.context_strategy,
+        model_overrides=model_overrides,
     )
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
     prompt_bundle = robot_spec.prompts
@@ -716,12 +794,19 @@ def main() -> int:
         )
 
         input_queue = queue.Queue()
+        is_stateless = args.context_strategy != "native"
         queued_help = (
-            "Messages queue until the current turn completes.\n"
-            "/interrupt [message] stops the current turn, then sends queued input "
-            "(or the supplied message first).\n"
-            if args.planner in EXTERNALLY_CONFIGURED_PLANNERS
-            else ""
+            "Stateless mode accepts only the opening prompt (follow-up "
+            "messages are not supported).\n"
+            "/interrupt or /quit cancels the current run.\n"
+            if is_stateless
+            else (
+                "Messages queue until the current turn completes.\n"
+                "/interrupt [message] stops the current turn, then sends queued input "
+                "(or the supplied message first).\n"
+                if args.planner in (*EXTERNALLY_CONFIGURED_PLANNERS, "codex-items")
+                else ""
+            )
         )
         # Pre-fill the first prompt with the rendered default task (editable
         # preset);
@@ -739,13 +824,22 @@ def main() -> int:
                 else {}
             ),
         )
-        logger.info(
-            "interactive mode on: the built-in task is pre-filled — "
-            "edit it and press Enter, submit it as-is, or clear it to "
-            "type your own. Follow-up messages queue until the turn completes; "
-            "use /interrupt [message] to interrupt and send ahead of the queue. "
-            "/help for commands."
-        )
+        if is_stateless:
+            logger.info(
+                "interactive mode on (stateless %s): the built-in task is "
+                "pre-filled — edit it and press Enter, submit it as-is, or clear "
+                "it to type your own. Follow-up messages are not supported; use "
+                "/interrupt or /quit to cancel. /help for commands.",
+                args.planner,
+            )
+        else:
+            logger.info(
+                "interactive mode on: the built-in task is pre-filled — "
+                "edit it and press Enter, submit it as-is, or clear it to "
+                "type your own. Follow-up messages queue until the turn completes; "
+                "use /interrupt [message] to interrupt and send ahead of the queue. "
+                "/help for commands."
+            )
         # Resolve the opening prompt on a background thread so the user can type
         # it while the (slow) env/VLA servers boot below.
         await_first_prompt = start_first_prompt_resolver(input_queue)
@@ -850,6 +944,7 @@ def main() -> int:
                     prompt_vars=prompt_vars,
                     session_number=session_number,
                     session_max=sessions,
+                    model_overrides=model_overrides,
                 )
             session_prompt_vars = prompt_vars
             if session_number > 1:
@@ -920,7 +1015,11 @@ def main() -> int:
                             instruction=session_msg,
                             system_prompt=system_prompt,
                             config=task_config_snapshot(vars(args), run_config),
-                            tools=planner_tools.list_tools(),
+                            tools=(
+                                planner_tools.trajectory_tools()
+                                if hasattr(planner_tools, "trajectory_tools")
+                                else planner_tools.list_tools()
+                            ),
                         )
 
                     result = planner.solve(

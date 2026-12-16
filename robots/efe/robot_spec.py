@@ -109,8 +109,14 @@ def _prepare_prompt_vars(
         runtime_kwargs["client"],
         enable_skills=config.prompt_vars["skills"],
     )
+    is_native = getattr(args, "context_strategy", "native") == "native"
+    effective_sandbox = (
+        ("full-access" if is_native else "read-only")
+        if args.codex_sandbox is None
+        else args.codex_sandbox
+    )
     variables["restricted_shell"] = (
-        args.planner == "codex" and args.codex_sandbox != "full-access"
+        args.planner in ("codex", "codex-items") and effective_sandbox != "full-access"
     )
     return variables
 
@@ -225,7 +231,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         if args.output_dir is not None
         else get_repo_root() / "logs" / f"{datetime.now():%Y%m%d-%H:%M:%S}_{tag}"
     )
-    if args.planner == "codex":
+    if args.planner in ("codex", "codex-items"):
         codex_home = (output_dir / "codex-home").resolve()
         codex_home.mkdir(parents=True, exist_ok=True)
         os.environ["CODEX_HOME"] = str(codex_home)
