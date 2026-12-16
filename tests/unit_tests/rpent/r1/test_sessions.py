@@ -238,7 +238,7 @@ def test_idle_expiry_does_not_close_next_session(monkeypatch):
     kit = Episode()
     svc = EpisodeService("arm", kit.open, timeout_s=10, options={})
     now = [10.0]
-    monkeypatch.setattr("rpent.utils.rpc.rpc_facade.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("rpent.r1.server.time.monotonic", lambda: now[0])
     old = svc.open(OpenRequest(task={}), False, "old")["session_id"]
     now[0] += 11
     svc.expire()
@@ -249,6 +249,38 @@ def test_idle_expiry_does_not_close_next_session(monkeypatch):
     assert svc.health()["active_sessions"] == 1
     svc.close()
     assert kit.closed == 2
+
+
+def test_failed_native_close_is_reported_and_quarantines_the_scene():
+    scene = Mock()
+
+    @contextmanager
+    def broken(task, *, cache, **options):
+        with cache.use(1, lambda: scene):
+            yield Episode()
+        raise RuntimeError("native teardown failed")
+
+    async def run():
+        app = create_app("arm", broken)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                base_url="http://test",
+            ) as http,
+        ):
+            client = EpisodeClient(http)
+            meta, _ = await client.open_session("http://test", {})
+            with pytest.raises(EpisodeError) as exc:
+                await client.close_session("http://test", meta["session_id"])
+            assert exc.value.kind == "env_close"
+            assert not (await client.health("http://test"))["healthy"]
+            assert (
+                await http.post("/sessions/open", json={"task": {}})
+            ).status_code == 503
+        scene.close.assert_called_once_with()
+
+    asyncio.run(run())
 
 
 def test_warm_scene_is_exclusive_and_invalidated_on_error():
@@ -558,23 +590,31 @@ def test_simulator_uses_group_seed_only_for_stage3(monkeypatch, mode, group, exp
 
 
 @pytest.mark.parametrize("already_scored", [False, True])
-def test_step_limit_allows_only_one_pending_verification(already_scored):
+@pytest.mark.parametrize("verdict", ["success", "failure", "inconclusive"])
+def test_step_limit_allows_only_one_pending_verification(already_scored, verdict):
     from rpent.r1.episode import Episode as ModelEpisode
 
     kit = tool_kit()
     kit.finalize_on_exit = True
-    kit.solved = lambda: False
-    score = {"verdict": "failure", "env_steps": 1}
+    score = {"verdict": verdict, "env_steps": 1}
+    kit.solved = lambda: kit.ended and verdict == "success"
     kit.completion_result = lambda: (
-        (score if already_scored else {}) if kit.truncated else None
+        score if kit.ended else ({} if kit.truncated else None)
     )
 
+    def grade():
+        kit.ended = True
+        kit.truncated = not kit.solved()
+        return ToolResult(data=score)
+
     def step(*_):
+        if already_scored:
+            return grade()
         kit.truncated = True
         return ToolResult(data={"status": "truncated"})
 
     kit.execute_tool = Mock(side_effect=step)
-    kit.finalize_episode = Mock(return_value=ToolResult(data=score))
+    kit.finalize_episode = Mock(side_effect=grade)
 
     async def run():
         async with (
@@ -586,13 +626,19 @@ def test_step_limit_allows_only_one_pending_verification(already_scored):
                 {"tool_calls": [{"function": {"name": "view_env", "arguments": "{}"}}]},
                 finish_reason="tool_calls",
             )
-            assert ep.reason == "environment_step_limit"
+            expected = "success" if verdict == "success" else "environment_step_limit"
+            assert ep.reason == (
+                expected if already_scored else "environment_step_limit"
+            )
             # A caller collecting the trajectory needs the last tool observation.
             assert ep.conversation.wire_messages()[-1]["role"] == "tool"
             url = f"/sessions/{ep.session_id}/execute"
             assert (await http.post(url, json={"name": "view_env"})).status_code == 409
             outcome = await ep.finish()
-            assert outcome["verdict"] == "failure" and outcome["env_steps"] == 1
+            assert outcome["verdict"] == verdict and outcome["env_steps"] == 1
+            assert ep.reason == outcome["termination_reason"] == expected
+            assert outcome["success"] is (verdict == "success")
+            assert outcome["truncated"] is (verdict != "success")
             assert outcome == await ep.finish()
             assert (
                 await http.post(url, json={"name": "finish", "finalize": True})

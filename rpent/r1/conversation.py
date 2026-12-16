@@ -40,19 +40,8 @@ from rpent.r1.messages import (
 from rpent.r1.validation import (
     DEFAULT_MAX_PARALLEL_READ_CALLS,
     classify_empty_tool_calls,
-    rejected_response,
     validate_tool_calls_batch,
 )
-
-
-@dataclass
-class Turn:
-    """One model reply, ready to dispatch, retry or finish."""
-
-    batch: dict[str, tuple[str, dict[str, Any]]] = field(default_factory=dict)
-    stop_reason: str | None = None
-    error: str | None = None
-    feedback: str | None = None
 
 
 @dataclass
@@ -74,7 +63,6 @@ class EpisodeConversation:
     record_history: InitVar[Literal[False]] = False
     messages: list[LogicalMessage] = field(default_factory=list)
     output_retries: int = 0
-    opening_result: dict[str, Any] | None = field(init=False, default=None, repr=False)
 
     def __post_init__(self, record_history: Literal[False]) -> None:
         if record_history:
@@ -125,7 +113,7 @@ class EpisodeConversation:
             kwargs["max_parallel_read_calls"] = min(
                 limit, kwargs.get("max_parallel_read_calls", limit)
             )
-        history = cls(
+        return cls(
             system_prompt=session["system_prompt"],
             user_message=session["user_message"],
             initial_observation_text=session["initial_observation"],
@@ -135,9 +123,6 @@ class EpisodeConversation:
             initial_image_cameras=session.get("image_cameras", ()),
             **kwargs,
         )
-        if session.get("done"):
-            history.opening_result = dict(session)
-        return history
 
     def _infer_default_camera(self, opening_cameras: Sequence[str]) -> str | None:
         excluded = {None, "all", "none", "reference"}
@@ -288,51 +273,6 @@ class EpisodeConversation:
     def append_retry_feedback(self, feedback: str) -> None:
         """Show the validation error to the model on its next turn."""
         self.messages.append(retry_message(feedback))
-
-    def prepare_turn(
-        self,
-        *,
-        content: str | None,
-        reasoning_content: str | None,
-        tool_calls: list[dict[str, Any]],
-        finish_reason: str | None,
-        raw_text: str | None = None,
-        parse_diag: str | None = None,
-    ) -> Turn:
-        """Apply the same stop and retry rules before either planner runs tools."""
-        reason = rejected_response(finish_reason)
-        if reason in ("content_filter", "error"):
-            return Turn(stop_reason=reason)
-        self.append_assistant(
-            content=content, reasoning_content=reasoning_content, tool_calls=tool_calls
-        )
-        if reason:
-            return Turn(stop_reason=reason)
-        calls = [call["function"] for call in tool_calls]
-        # With the R1 training policy an empty call list ends the turn, even
-        # when the tokenizer supplied a diagnostic. Success stays environment-owned.
-        if not calls:
-            return Turn(stop_reason="planner_completed")
-        if len({call["id"] for call in tool_calls}) != len(calls):
-            error, feedback, args, retry = self.record_protocol_error_or_retry(
-                "tool_parallel_violation", "Use a distinct ID for each tool call."
-            )
-        else:
-            error, feedback, args, retry = self.validate_or_retry_batch(
-                calls, raw_text=raw_text or content or "", parse_diag=parse_diag
-            )
-        if error:
-            return Turn(
-                error=error,
-                feedback=feedback if retry else None,
-                stop_reason=None if retry else error,
-            )
-        return Turn(
-            batch={
-                call["id"]: (call["function"]["name"], value)
-                for call, value in zip(tool_calls, args, strict=True)
-            }
-        )
 
     def validate_batch(
         self, calls: Sequence[dict[str, Any]], *, raw_text: str = ""

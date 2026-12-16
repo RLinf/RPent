@@ -27,7 +27,8 @@ from typing import TYPE_CHECKING, Annotated, Any
 import numpy as np
 from pydantic import Field
 
-from components.tools.r1 import geometry
+from components.tools.r1 import geometry, prompts
+from components.tools.r1.actions import ActionBatch
 from components.tools.r1.geometry import encode_png
 from rpent.r1.sim2real import perturb_geometry
 from rpent.tools import ToolResult, tool
@@ -39,7 +40,9 @@ from rpent.utils.projection import (
 )
 
 if TYPE_CHECKING:
+    from components.tools.r1.toolkit import R1Toolkit
     from rpent.session import EnvState, StepRecord
+    from rpent.tools import Tool
 
 Pixel = Annotated[list[int], Field(min_length=2, max_length=2)]
 Step = Annotated[int, Field(ge=0)]
@@ -148,15 +151,23 @@ class RecordedPerception:
     default_image_size: int | None = 512
     merge_action_result_fields = False
     private_state_fields: tuple[str, ...] = ()
-    finalize_on_exit = False
+    action_batch = ActionBatch
+    after_action_batch: Callable[[], None] | None = None
+    finish_now: Callable[[], ToolResult] | None = None
+    system_prompt = staticmethod(prompts.system_prompt)
     has_depth = True
     retain_latest_view_only = False
     cameras: tuple[str, ...]
     display_size: int | None = None
-    defer_unrecorded_capture = False
+    capture_every_step = False
     native_joint_actions = False
     rgb_only_segmentation = False
     coordinates: geometry.Coordinates
+
+    def tool_profile(self, toolkit: R1Toolkit | None) -> tuple[Tool, tuple[str, ...]]:
+        """Use the robot's actions and expose only cameras with measured depth."""
+        depth = self.cameras if self.has_depth else ()
+        return self.action_batch(toolkit).execute_actions, depth
 
     def coordinate_description(self) -> dict[str, Any]:
         """Describe the coordinate frame exposed in model feedback."""
@@ -335,9 +346,9 @@ class RecordedPerception:
             state = self.robot_state()
         flags = self.terminal_flags(state)
         captures = (
-            {}
-            if self.defer_unrecorded_capture and not self.record_artifacts
-            else self._capture_views(state)
+            self._capture_views(state)
+            if self.capture_every_step or self.record_artifacts
+            else {}
         )
         if self.retain_latest_view_only and self._steps:
             self._steps[-1].cameras.clear()

@@ -33,7 +33,6 @@ from rpent.utils.projection import world_from_depth
 
 class Arm(RecordedPerception):
     cameras = ("agentview", "wrist")
-    defer_unrecorded_capture = True
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -433,6 +432,16 @@ def test_dense_and_sparse_projection_ignore_the_same_invalid_depths():
     np.testing.assert_array_equal(dense[4], [8, 0, 2])
 
 
+def test_actions_capture_only_views_requested_by_the_model(kit):
+    kit.initial_observation()
+    kit._primitives.captures.clear()
+    kit.execute_tool("execute_actions", {"actions": [MOVE, GRIP]})
+    assert kit._primitives.latest_step == 2
+    assert not kit._primitives.captures
+    kit.execute_tool("view_env", {"camera": "wrist"})
+    assert kit._primitives.captures == [("wrist", 2)]
+
+
 def test_all_views_reuse_the_frame_already_shown_after_an_action(kit, monkeypatch):
     arm = kit._primitives
     calls = Counter()
@@ -545,7 +554,7 @@ def test_final_state_is_refreshed_after_settling(kit, monkeypatch):
         arm.xyz = [0.3, 0.1, 0.2]
         arm.success = True
 
-    monkeypatch.setattr(arm, "after_action_batch", settle, raising=False)
+    monkeypatch.setattr(arm, "after_action_batch", settle)
     result = kit.execute_tool("execute_actions", {"actions": [MOVE], "observe": "all"})
     assert result.data["final_state"]["pose"]["xyz"] == [30, 10, 20]
     assert arm.latest_snapshot.state["pose"]["xyz"] == arm.xyz
@@ -601,7 +610,7 @@ def test_settled_views_match_state_and_preserve_opening(kit, monkeypatch):
         arm.env_steps += 1
         arm.xyz = [0.3, 0.1, 0.2]
 
-    monkeypatch.setattr(arm, "after_action_batch", settle, raising=False)
+    monkeypatch.setattr(arm, "after_action_batch", settle)
     result = kit.execute_tool("execute_actions", {"actions": [MOVE], "observe": "all"})
     assert result.data["final_state"]["env_steps"] == 2
     assert arm.latest_snapshot.state["env_steps"] == 2

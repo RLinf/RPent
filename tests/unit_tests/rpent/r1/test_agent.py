@@ -22,12 +22,12 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from openai import AsyncOpenAI
 from PIL import Image
 
 from rpent.r1.agent import R1ModelError, run_r1_session
-from rpent.r1.client import EpisodeError
+from rpent.r1.client import EpisodeClient, EpisodeError
 from rpent.r1.compaction import R1_CONTEXT, next_prompt_tokens
-from rpent.r1.conversation import EpisodeConversation
 from rpent.r1.episode import Episode
 
 
@@ -106,8 +106,10 @@ def _opening(**settings):
     }
 
 
-def _history(**options):
-    return EpisodeConversation.from_session(
+def _episode(**options):
+    return Episode(
+        AsyncMock(spec=EpisodeClient),
+        "http://test",
         _opening(),
         [_png(0)],
         compaction=R1_CONTEXT,
@@ -116,8 +118,9 @@ def _history(**options):
     )
 
 
-def _run(turns, *, limit=12, outcome=None, failure=None, history=None):
-    history = history or _history()
+def _run(turns, *, limit=12, outcome=None, failure=None, episode=None):
+    episode = episode or _episode()
+    history = episode.conversation
     requests, batches = [], []
 
     def reply(request):
@@ -147,7 +150,8 @@ def _run(turns, *, limit=12, outcome=None, failure=None, history=None):
             return _response(i, finish, calls, tokens, padded=True)
         return _response(i, finish, calls, tokens)
 
-    async def execute_batch(calls):
+    async def execute_batch(endpoint, sid, calls):
+        assert endpoint == "http://test" and sid == "one"
         batches.append(calls)
         await asyncio.sleep(0)
         if failure == "tool":
@@ -180,14 +184,18 @@ def _run(turns, *, limit=12, outcome=None, failure=None, history=None):
             transport=httpx.MockTransport(reply), trust_env=False
         ) as client:
             try:
-                return await run_r1_session(
-                    history=history,
-                    execute_batch=execute_batch,
+                episode.client.execute_batch.side_effect = execute_batch
+                api = AsyncOpenAI(
                     base_url="http://test/sessions/one/v1",
                     http_client=client,
+                    api_key="test",
+                    timeout=30,
+                )
+                return await run_r1_session(
+                    episode=episode,
+                    model_client=api,
                     max_turns=limit,
                     max_tokens=8192,
-                    timeout_s=30,
                     budget_exhausted=lambda: failure == "budget",
                 )
             finally:
@@ -205,7 +213,7 @@ def test_r1_wire_matches_retained_history_across_compaction():
     requests, batches, result = _run(turns, limit=7)
     assert result.stop_reason == "request_limit"
     assert len(requests) == len(batches) == result.stats["turns_used"] == 7
-    history = _history()
+    history = _episode().conversation
     for i, req in enumerate(requests):
         if i == 6:
             assert history.maybe_compact(current_tokens=49032)
@@ -282,7 +290,7 @@ def test_r1_ends_at_native_terminal(outcome, reason):
 )
 def test_r1_rejects_whole_turn_before_dispatch(finish, calls, reason):
     requests, batches, result = _run(
-        [(finish, calls, 200)], history=_history(max_parallel_read_calls=8)
+        [(finish, calls, 200)], episode=_episode(max_parallel_read_calls=8)
     )
     assert len(requests) == 1 and not batches
     assert result.stop_reason == reason
@@ -315,10 +323,10 @@ def test_one_dispatch_per_validated_turn(failure):
     turns = [("tool_calls", calls, 200), ("tool_calls", [_call("view_env", 2)], 200)]
     if failure == "tool":
         with pytest.raises(ConnectionError, match="failed batch"):
-            _run(turns, failure=failure, history=_history(max_parallel_read_calls=2))
+            _run(turns, failure=failure, episode=_episode(max_parallel_read_calls=2))
         return
     requests, batches, result = _run(
-        turns, limit=2, failure=failure, history=_history(max_parallel_read_calls=2)
+        turns, limit=2, failure=failure, episode=_episode(max_parallel_read_calls=2)
     )
     assert requests[0]["parallel_tool_calls"] is True
     assert batches[0] == [
@@ -366,41 +374,41 @@ def test_call_ids_are_scoped_to_their_turn_even_after_compaction():
 def test_duplicate_ids_within_one_turn_do_not_dispatch():
     call = _call("segment", args={"prompt": "cup"})
     _, batches, result = _run(
-        [("tool_calls", [call, call], 200)], history=_history(max_parallel_read_calls=2)
+        [("tool_calls", [call, call], 200)], episode=_episode(max_parallel_read_calls=2)
     )
     assert not batches
     assert result.stop_reason == "tool_parallel_violation"
 
 
 def test_single_read_session_disables_parallel_calls_before_dispatch():
-    history = _history()
+    episode = _episode()
     calls = [_call("segment", i, {"prompt": "cup"}) for i in range(2)]
-    requests, batches, result = _run([("tool_calls", calls, 200)], history=history)
+    requests, batches, result = _run([("tool_calls", calls, 200)], episode=episode)
     assert requests[0]["parallel_tool_calls"] is False
     assert not batches
     assert result.stop_reason == "tool_parallel_violation"
 
 
 def test_failed_read_batch_publishes_no_partial_feedback():
-    history = _history(max_parallel_read_calls=2)
+    episode = _episode(max_parallel_read_calls=2)
     calls = [_call("segment", i, args={"prompt": str(i)}) for i in range(2)]
     with pytest.raises(EpisodeError) as exc:
-        _run([("tool_calls", calls, 200)], history=history, failure="second_receipt")
+        _run([("tool_calls", calls, 200)], episode=episode, failure="second_receipt")
     assert exc.value.kind == "tool_infrastructure"
-    assert history.wire_messages()[-1]["role"] == "assistant"
+    assert episode.conversation.wire_messages()[-1]["role"] == "assistant"
 
 
 def test_terminal_receipt_is_returned_without_another_model_request():
-    history = _history()
+    episode = _episode()
     outcome = {"success": True, "truncated": False, "reward": 0.75}
     requests, batches, result = _run(
         [("tool_calls", [_call("view_env")], 200)],
-        history=history,
+        episode=episode,
         outcome=outcome,
     )
     assert len(requests) == len(batches) == 1
     assert result.finish_result == {"done": True, "text": "terminal", **outcome}
-    assert history.wire_messages()[-1]["role"] == "assistant"
+    assert episode.conversation.wire_messages()[-1]["role"] == "assistant"
 
 
 @pytest.mark.parametrize(
@@ -441,12 +449,10 @@ def test_history_normalizes_response_whitespace_before_and_after_compaction():
 
 @pytest.mark.parametrize("retry", [False, True])
 def test_session_preserves_retry_feedback_and_parallel_image_order(retry):
-    history, expected = (
-        _history(max_parallel_read_calls=2),
-        _history(max_parallel_read_calls=2),
-    )
+    episode = _episode(max_parallel_read_calls=2)
+    expected = _episode(max_parallel_read_calls=2).conversation
     if retry:
-        for conv in (history, expected):
+        for conv in (episode.conversation, expected):
             conv.append_assistant(content="missing call")
             conv.append_retry_feedback("use a tool")
     prompts = ["杯子", "dish"]
@@ -454,7 +460,7 @@ def test_session_preserves_retry_feedback_and_parallel_image_order(retry):
     for call, prompt in zip(calls, prompts, strict=True):
         call["function"]["arguments"] = f'{{ "prompt" : "{prompt}" }}'
     requests, batches, _ = _run(
-        [("tool_calls", calls, 200), ("stop", [], 200)], history=history
+        [("tool_calls", calls, 200), ("stop", [], 200)], episode=episode
     )
     assert requests[0]["messages"] == expected.wire_messages(inline_base64=True)
     assert batches == [
@@ -475,7 +481,7 @@ def test_invalid_calls_retry_once_per_streak_and_plain_text_stops_without_succes
     bad = ("tool_calls", [_call("segment")], 200)
     ok = ("tool_calls", [_call("view_env", 1)], 240)
     requests, batches, result = _run(
-        [bad, ok, bad, ("stop", [], 250)], history=_history(max_output_retries=1)
+        [bad, ok, bad, ("stop", [], 250)], episode=_episode(max_output_retries=1)
     )
     assert result.stop_reason == "planner_completed"
     assert result.finish_result is None
@@ -493,7 +499,7 @@ def test_invalid_calls_retry_once_per_streak_and_plain_text_stops_without_succes
 def test_invalid_calls_respect_the_turn_and_retry_limits(limit, reason):
     bad = ("tool_calls", [_call("segment")], 100)
     requests, batches, result = _run(
-        [bad, bad], limit=limit, history=_history(max_output_retries=1)
+        [bad, bad], limit=limit, episode=_episode(max_output_retries=1)
     )
     assert not batches and len(requests) == limit
     assert result.stop_reason == reason
@@ -507,7 +513,7 @@ def test_terminal_opening_skips_generation_and_tools(success, reason):
         done=True, success=success, truncated=not success, reward=float(success)
     )
     episode = Episode(AsyncMock(), "http://test", opening, [_png(0)])
-    requests, batches, result = _run([], history=episode.conversation)
+    requests, batches, result = _run([], episode=episode)
     assert result.stop_reason == episode.reason == reason
     assert result.finish_result == {
         "done": True,
@@ -540,7 +546,7 @@ def test_duplicate_ids_are_local_to_one_reply_on_both_paths():
     calls = [_call("segment", args={"prompt": item}) for item in ("cup", "plate")]
     requests, batches, _ = _run(
         [("tool_calls", calls, 100), ("stop", [], 10)],
-        history=_history(max_parallel_read_calls=2, max_output_retries=1),
+        episode=_episode(max_parallel_read_calls=2, max_output_retries=1),
     )
     error = asyncio.run(episode.step({"tool_calls": calls}, finish_reason="tool_calls"))
     assert error == "tool_parallel_violation"
@@ -600,3 +606,34 @@ def test_trainer_prepares_the_same_next_request_as_the_agent():
     assert after["messages"] == requests[-1]["messages"]
     assert after["tools"] == requests[-1]["tools"]
     assert client.execute_batch.await_count == 4
+
+
+@pytest.mark.parametrize("at_limit", [True, False])
+@pytest.mark.parametrize("verdict", ["success", "failure"])
+def test_agent_grades_once_before_closing(at_limit, verdict):
+    episode = Episode(
+        AsyncMock(spec=EpisodeClient),
+        "http://test",
+        _opening(finalize_on_exit=True),
+        [_png(0)],
+    )
+    success = verdict == "success"
+    episode.client.finalize_episode.return_value = (
+        verdict,
+        19,
+        at_limit and not success,
+    )
+    requests, batches, result = _run(
+        [("tool_calls", [_call("view_env")], 32)],
+        limit=1,
+        episode=episode,
+        outcome={"success": False, "truncated": True} if at_limit else None,
+    )
+    cause = "environment_step_limit" if at_limit else "request_limit"
+    assert result.stop_reason == ("success" if success else cause)
+    assert result.finish_result["verdict"] == verdict
+    assert result.finish_result["success"] is success
+    assert result.finish_result["env_steps"] == 19
+    assert len(requests) == len(batches) == 1
+    assert asyncio.run(episode.finish())["termination_reason"] == result.stop_reason
+    episode.client.finalize_episode.assert_awaited_once_with("http://test", "one")
