@@ -683,3 +683,12 @@ def test_init_runtime_connects_semantic_map_segmenter(tmp_path: Path) -> None:
     )
     with pytest.raises(RuntimeError, match="semantic_map"):
         spec.init_runtime(_args(["segment_only"]), tmp_path, sink, {"semantic_map"})
+
+
+def test_parallel_raw_result_is_json_serializable(tmp_path: Path) -> None:
+    with closing(_make_toolkit(tmp_path / "par_json")[0]) as tk:
+        acts = tk._tools["parallel"].args_schema(**_parallel_grippers(1, 1)).actions
+        raw = tk.parallel(acts)
+        json.dumps(raw.data, allow_nan=False)
+        done = tk.get_env_state(command={"action": "parallel"}, result=raw.to_dict())
+        assert done.data["result"]["children"][0]["status"] == "completed"
