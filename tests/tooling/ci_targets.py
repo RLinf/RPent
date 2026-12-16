@@ -47,6 +47,7 @@ _RUNTIME_GLOBAL_FILES = frozenset(
         "tests/tooling/gpu_slots.py",
     }
 )
+_NON_E2E_WORKFLOWS = frozenset({".github/workflows/docs.yml"})
 
 
 def _is_component_install_file(rel_path: str) -> bool:
@@ -175,7 +176,8 @@ def plan_ci(
             continue
         name = filename
         if (
-            name.startswith(("docs/", ".agents/", ".claude/"))
+            name in _NON_E2E_WORKFLOWS
+            or name.startswith(("docs/", ".agents/", ".claude/"))
             or name.endswith((".md", ".rst"))
             and not name.startswith(("robots/", "rpent/", "components/"))
         ):

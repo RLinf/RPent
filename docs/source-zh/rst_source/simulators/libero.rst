@@ -324,9 +324,9 @@ Dashboard
 接入自定义 VLA
 ----------------
 
-如果你有一个与 LIBERO 兼容、但并非 Pi0.5 的 VLA，可以在不修改机器人实现的情况下替换 model client：
+如果要在不修改 LIBERO 环境的前提下使用非 Pi0.5 的 LIBERO 兼容 VLA：
 
-1. 实现一个暴露相同 ``predict`` RPC 契约的 VLA 服务（HTTP 或 socket 均可）。
+1. 实现一个符合 RPent ``predict`` RPC 契约的 VLA 服务（HTTP 或 socket 均可）。
 2. 用 ``--am-endpoint [protocol://]host:port`` 指向该服务。
 3. 如需调整暴露给规划器的工具名（例如将 ``pi0_pick`` 改为 ``mymodel_pick``），再更新机器人工具集。
 

@@ -125,7 +125,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
 
    ssh -L 8767:127.0.0.1:8767 CAMERA_HOST
 
-标定 D455 时复用采集命令，将序列号改为 ``D455_SERIAL``、URL 改为 ``http://127.0.0.1:8765/raw/d455``，并为 ``--output`` 指定单独的会话目录（例如 ``d455-to-right``）。
+标定 D455 时复用采集命令，将序列号改为 ``D455_SERIAL``、URL 改为 ``http://127.0.0.1:8765/raw/d455``，并将 ``--output`` 指向与 ``base-to-right`` 同级的 ``d455-to-right`` 会话目录。
 
 **3. 求解并导出**
 

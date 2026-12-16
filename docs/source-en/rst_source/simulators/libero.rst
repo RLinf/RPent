@@ -391,11 +391,11 @@ See :doc:`../guides/dashboard` to monitor runs, submit tasks, and stop a session
 Bringing Your Own VLA
 ---------------------
 
-If you have a LIBERO-compatible VLA that is not Pi0.5, swap the model
-client without touching the robot by:
+To use a LIBERO-compatible VLA other than Pi0.5 without modifying the LIBERO
+environment:
 
-1. Implement a VLA server that exposes the same ``predict`` RPC contract (over
-   HTTP or socket).
+1. Implement a VLA server matching RPent's ``predict`` RPC contract (over HTTP
+   or socket).
 2. Point RPent at it with ``--am-endpoint [protocol://]host:port``.
 3. Update the robot's toolkit only if the tool surface (for example,
    ``pi0_pick`` → ``mymodel_pick``) needs to change.

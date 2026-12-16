@@ -108,11 +108,11 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 接入通用 RGB-D 感知工具
 -----------------------
 
-要在仿真器或真机上接入共享 RGB-D 工具（见 :doc:`../toolkits/rgbd`），由平台的观测适配器实现 ``get_observation(camera=..., step=...)``，返回 ``components.tools.rgbd.observation.GeometryObservation`` 对象，包含该相机在该步的 RGB 图像与三维数据。适配器可直接提供与图像对齐的世界坐标图（单位为米），也可提供光轴深度图（单位为米）、相机内参和相机到世界坐标系的变换。
+要在仿真器或真机上接入通用 RGB-D 感知工具（见 :doc:`../toolkits/rgbd`），由平台的观测适配器实现 ``get_observation(camera=..., step=...)``，返回 ``components.tools.rgbd.observation.GeometryObservation`` 对象，包含该相机在该步的 RGB 图像与三维数据。适配器可直接提供与图像对齐的世界坐标图（单位为米），也可提供与图像对齐的光轴深度图（单位为米）、相机内参和相机到世界坐标系的变换。
 
 使用 ``back_project`` 按高度筛选采样点时，适配器需提供世界坐标系的向上方向 ``up_direction``；使用 ``geometry`` 测量 ``query`` 描述的物体时，需同时提供 ``up_direction`` 和相机位姿 ``camera_to_world``。多相机平台可实现 ``additional_observations(primary)``，返回同一步、同一世界坐标系下的其他视角。
 
-在平台的 ``toolkit`` 中注册工具前，先准备观测适配器 ``observations``、当前会话的 ``EnvState`` 实例 ``state`` 和已初始化的分割客户端 ``segmenter``。如果只需 ``back_project`` 和 ``segment``，将 ``grounder`` 设为 ``None``：
+在平台的 ``toolkit`` 中注册工具前，先准备观测适配器 ``observations``、当前会话的 ``EnvState`` 实例 ``state`` 和已初始化的分割客户端 ``segmenter``；如需启用 ``geometry``，再准备定位客户端 ``grounder``\ （如果只需 ``back_project`` 和 ``segment``，将 ``grounder`` 设为 ``None``）：
 
 .. code-block:: python
 

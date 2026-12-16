@@ -3,24 +3,8 @@ name: Docs
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    paths:
-      - "docs/**"
-      - "README.md"
-      - "README.zh-CN.md"
-      - "CONTRIBUTING.md"
-      - "CONTRIBUTING_zh.md"
-      - ".agents/skills/docs/**"
-      - ".github/workflows/docs.yml"
   push:
     branches: [main]
-    paths:
-      - "docs/**"
-      - "README.md"
-      - "README.zh-CN.md"
-      - "CONTRIBUTING.md"
-      - "CONTRIBUTING_zh.md"
-      - ".agents/skills/docs/**"
-      - ".github/workflows/docs.yml"
 
 permissions:
   contents: read

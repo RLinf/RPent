@@ -174,9 +174,10 @@ implement ``additional_observations(primary)`` to return other views from the
 same step in the same world frame.
 
 Before registering tools on the platform's ``toolkit``, prepare the observation
-adapter ``observations``, the session's ``EnvState`` instance ``state``, and an
-initialized segmentation client ``segmenter``. Set ``grounder`` to ``None`` if
-you only need ``back_project`` and ``segment``:
+adapter ``observations``, the session's ``EnvState`` instance ``state``, an
+initialized segmentation client ``segmenter``, and—when enabling
+``geometry``—a grounding client ``grounder`` (set ``grounder`` to ``None`` if
+you only need ``back_project`` and ``segment``):
 
 .. code-block:: python
 
