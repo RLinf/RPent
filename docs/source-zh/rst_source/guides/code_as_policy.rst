@@ -129,7 +129,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
         - ``100``
         - ``32``
       * - ``--planner-timeout-s``
-        - 整回合超时：``CODEX_TIMEOUT_S``\ （``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``
+        - 整回合超时：``CODEX_TIMEOUT_S``\ （``codex``）、``CELL_TIMEOUT_S`` 或 ``1200``
         - 保留整回合墙钟上限（``CODEX_TIMEOUT_S``\ 、``CELL_TIMEOUT_S`` 或 ``1200``）；单轮超时取 ``CELL_TIMEOUT_S``\ （``api`` 默认 ``600`` 秒）或 ``CODEX_TIMEOUT_S``\ （``codex`` 默认 ``1800`` 秒，不读取 ``CELL_TIMEOUT_S``）
       * - ``--reasoning-effort``
         - ``high``\ （``api``），``none``\ （``codex``）

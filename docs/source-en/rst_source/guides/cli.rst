@@ -122,10 +122,6 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``false``
      - Enable DEBUG logging.
 
-.. warning::
-
-   With a non-native ``--context-strategy`` (such as ``history_first``), omitting ``--planner-timeout-s`` disables the 1200-second episode wall-clock limit and relies on per-turn timeouts instead. Always pass an explicit ``--planner-timeout-s`` when running unattended or on physical robots.
-
 Environment Options
 -------------------
 

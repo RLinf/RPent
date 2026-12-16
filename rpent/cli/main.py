@@ -290,19 +290,18 @@ def _build_argparser() -> argparse.ArgumentParser:
         help="Wall-clock cap for online planner runs. "
         "Stateful terminal interactive API/Claude sessions are exempt. "
         "Defaults to CODEX_TIMEOUT_S (codex only), GEMINI_CLI_TIMEOUT_S "
-        "(gemini_cli only), CELL_TIMEOUT_S, or 1200. "
-        "With non-native --context-strategy, there is no episode-level "
-        "wall-clock cap unless explicitly passed; CELL_TIMEOUT_S (api, default "
-        "600s) and CODEX_TIMEOUT_S (codex, default 1800s) control "
-        "per-turn timeouts.",
+        "(gemini_cli only), CELL_TIMEOUT_S, or 1200 (preserved for non-native "
+        "--context-strategy runs as well, where CELL_TIMEOUT_S [default 600s] "
+        "for api and CODEX_TIMEOUT_S [default 1800s] for codex also control "
+        "per-turn timeouts).",
     )
     ap.add_argument(
         "--codex-sandbox",
         choices=CODEX_SANDBOX_CHOICES,
         default=None,
         help="Shell sandbox for the Codex planner (default: full-access; "
-        "read-only with --context-strategy history_first). Ignored by other "
-        "planners.",
+        "read-only with non-native --context-strategy unless overridden by "
+        "strategy defaults). Ignored by other planners.",
     )
     ap.add_argument(
         "--claude-code-max-budget-usd",

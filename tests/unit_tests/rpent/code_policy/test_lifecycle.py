@@ -539,8 +539,8 @@ def test_concurrent_cancels_wait_on_same_drain_and_report_error(
     if fail_drain:
         orig_cancel = robot.cancel_active_and_wait
 
-        def failing_cancel():
-            orig_cancel()
+        def failing_cancel(timeout_s: float | None = None):
+            orig_cancel(timeout_s=timeout_s)
             raise RuntimeError("robot stop failed")
 
         robot.cancel_active_and_wait = failing_cancel

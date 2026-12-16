@@ -475,11 +475,11 @@ Common settings are listed below; see :doc:`cli` for all options:
    * - ``--max-turns``
      - RPent tool-call budget for the whole task, default ``100`` (``120`` with ``--context-strategy history_first``). In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it.
    * - ``--planner-timeout-s``
-     - Wall-clock timeout in seconds for online planner runs (stateful terminal interactive API/Claude sessions are exempt). Normally defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. With a non-native ``--context-strategy``, omitting this flag disables the episode limit and uses per-turn timeouts instead (see :ref:`code-as-policy-stateless`).
+     - Wall-clock timeout in seconds for online planner runs (stateful terminal interactive API/Claude sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200`` (preserved for non-native ``--context-strategy`` runs as well, where ``CELL_TIMEOUT_S`` [default ``600`` s] for ``api`` and ``CODEX_TIMEOUT_S`` [default ``1800`` s] for ``codex`` also control per-turn timeouts; see :ref:`code-as-policy-stateless`).
    * - ``--max-tokens``
      - ``api`` only: token limit per response, default ``8192``.
    * - ``--context-window``
-     - Context window limit in tokens for ``api``, or for ``codex`` with a non-native ``--context-strategy`` (other planners reject this flag). Stateful ``api`` triggers compaction at 80% and detects model context length / ``model.profile`` before falling back to 200K; non-native ``api`` falls back to ``model.profile`` before ``300000``, and non-native ``codex`` defaults to ``300000`` (see :ref:`code-as-policy-stateless`).
+     - Context window limit in tokens for ``api``, or for ``codex`` with a non-native ``--context-strategy`` (other planners reject this flag). Stateful ``api`` triggers compaction at 80% and detects the model's context length before falling back to 200K; non-native ``api`` detects the model's context length before falling back to ``300000``, and non-native ``codex`` defaults to ``300000`` (see :ref:`code-as-policy-stateless`).
    * - ``--reasoning-effort``
      - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. Defaults to ``high`` for ``api``, ``high`` for ``--context-strategy history_first`` (``api`` and ``codex``), and ``none`` for other CLI/SDK planners.
 

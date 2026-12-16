@@ -378,11 +378,11 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    * - ``--max-turns``
      - 整个任务的 RPent 工具调用上限，默认 ``100``\ （``--context-strategy history_first`` 下为 ``120``）。在 ``code`` 模式下，每个 Python 代码单元计 1 次调用（单元内的机器人工具调用另受 ``--code-max-calls`` 限制）。追加消息和中断均不重置额度。
    * - ``--planner-timeout-s``
-     - 在线规划器运行的墙钟超时（秒；有状态终端交互式 API/Claude 会话不受限）。常规模式下按优先级默认取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ 。在非 ``native`` 的 ``--context-strategy`` 下，省略该参数时不设整回合上限、改用单轮超时（详见 :ref:`code-as-policy-stateless`\ ）。
+     - 在线规划器运行的墙钟超时（秒；有状态终端交互式 API/Claude 会话不受限）。按优先级默认取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ （非 ``native`` 的 ``--context-strategy`` 同样保留该整回合上限，其中 ``CELL_TIMEOUT_S`` [默认 ``600`` 秒] 与 ``CODEX_TIMEOUT_S`` [默认 ``1800`` 秒] 同时控制单轮超时；详见 :ref:`code-as-policy-stateless`\ ）。
    * - ``--max-tokens``
      - 仅 ``api``：单次回复 token 上限，默认 ``8192``。
    * - ``--context-window``
-     - 上下文窗口上限（整数 token 数），适用于 ``api`` 规划器，或非 ``native`` 策略下的 ``codex`` 规划器（其他规划器会拒绝）。有状态 ``api`` 占用达 80% 时触发压缩，默认检测模型上下文长度（含 ``model.profile``\ ），无法获取时回退至 200K；非 ``native`` 策略下 ``api`` 优先读取 ``model.profile`` 后回退至 ``300000``\ ，``codex`` 默认 ``300000``\ （详见 :ref:`code-as-policy-stateless`\ ）。
+     - 上下文窗口上限（整数 token 数），适用于 ``api`` 规划器，或非 ``native`` 策略下的 ``codex`` 规划器（其他规划器会拒绝）。有状态 ``api`` 占用达 80% 时触发压缩，优先检测模型上下文长度，无法获取时回退至 200K；非 ``native`` 策略下 ``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``\ ，``codex`` 默认 ``300000``\ （详见 :ref:`code-as-policy-stateless`\ ）。
    * - ``--reasoning-effort``
      - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。``api`` 默认 ``high``，``--context-strategy history_first``\ （``api`` 与 ``codex``）默认 ``high``，其他 CLI/SDK 规划器默认 ``none``。
 

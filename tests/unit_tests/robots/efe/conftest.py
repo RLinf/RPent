@@ -27,7 +27,19 @@ from tests.unit_tests.robots.efe.efe_support import FakeEfeClient
 @pytest.fixture(autouse=True)
 def _restore_efe_environment() -> Iterator[None]:
     """Undo the workspace bindings one CLI run leaves in the environment."""
-    names = ("RPENT_REPO_ROOT", "CODEX_HOME")
+    names = (
+        "RPENT_REPO_ROOT",
+        "CODEX_HOME",
+        "CODEX_API_KEY",
+        "CODEX_BASE_URL",
+        "CODEX_BIN",
+        "CODEX_MODEL",
+        "CODEX_MODEL_CONTEXT_WINDOW",
+        "CODEX_SERVICE_TIER",
+        "CODEX_AUTO_COMPACT_TOKEN_LIMIT",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+    )
     original = {name: os.environ.get(name) for name in names}
     try:
         yield

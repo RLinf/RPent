@@ -192,7 +192,7 @@ see :ref:`planner-api-model-settings`.
         - ``100``
         - ``32``
       * - ``--planner-timeout-s``
-        - Episode limit: ``CODEX_TIMEOUT_S`` (``codex``), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli``), ``CELL_TIMEOUT_S``, or ``1200``
+        - Episode limit: ``CODEX_TIMEOUT_S`` (``codex``), ``CELL_TIMEOUT_S``, or ``1200``
         - Episode limit preserved (``CODEX_TIMEOUT_S``, ``CELL_TIMEOUT_S``, or ``1200``); per-turn timeout uses ``CELL_TIMEOUT_S`` (default ``600`` s for ``api``) or ``CODEX_TIMEOUT_S`` (default ``1800`` s for ``codex``; ignores ``CELL_TIMEOUT_S``)
       * - ``--reasoning-effort``
         - ``high`` (``api``), ``none`` (``codex``)

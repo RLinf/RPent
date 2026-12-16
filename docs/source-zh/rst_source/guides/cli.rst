@@ -116,10 +116,6 @@
      - ``false``
      - 启用 DEBUG 日志。
 
-.. warning::
-
-   在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下，省略 ``--planner-timeout-s`` 会取消 1200 秒整回合墙钟上限，改为仅按单轮超时控制。在无人值守或真机运行场景下，请务必显式指定 ``--planner-timeout-s``\ 。
-
 环境参数
 ------------
 
