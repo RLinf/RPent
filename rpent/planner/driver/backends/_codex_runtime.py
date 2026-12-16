@@ -36,7 +36,7 @@ from rpent.planner._codex_shared import (
     format_disabled_skills_override,
 )
 from rpent.planner.context.types import PYTHON_TOOL_NAME, ToolCallPart
-from rpent.planner.driver.driver import BackendTurnResult
+from rpent.planner.driver._types import BackendTurnResult, _NullEventSink
 from rpent.planner.driver.gate import PYTHON_TOOL_DESCRIPTION, PYTHON_TOOL_SCHEMA
 from rpent.planner.driver.retry import classify_error, is_context_window_error
 from rpent.planner.utils.sdk import (
@@ -234,17 +234,6 @@ def build_stateless_codex_config(
         )
     existing = tuple(base_cfg.config_overrides or ())
     return replace(base_cfg, config_overrides=(*existing, *extra))
-
-
-class _NullEventSink:
-    """Lightweight no-op event sink avoiding runtime dashboard imports."""
-
-    @property
-    def enabled(self) -> bool:
-        return False
-
-    def emit(self, event: Any) -> None:
-        return None
 
 
 class _BridgeToolkit(Toolkit):

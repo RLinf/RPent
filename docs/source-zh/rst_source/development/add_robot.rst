@@ -306,7 +306,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
 
 模板中引用未定义的占位符会直接抛出 ``KeyError``，不会渲染为空字符串。
 
-``policy_mode`` 为 ``"code"`` 时，``PromptBundle.render`` 会切换为对应的代码策略基础提示词（在非 ``native`` 的 ``--context-strategy`` 下选用无状态基础提示词），并自动复用 ``PromptBundle.code_system`` 作为 ``Robot operating knowledge`` 分节。
+``policy_mode == "code"`` 时，无论是 ``native`` 还是非 ``native`` 的 ``--context-strategy``\ ，``PromptBundle.render`` 都会复用 ``PromptBundle.code_system`` 作为 ``Robot operating knowledge`` 分节；仅基础提示词会切换——``native`` 使用 Code as Policy 基础提示词，非 ``native``\ （见 :ref:`code-as-policy-stateless`\ ）则切换为无状态基础提示词。
 
 .. dropdown:: 共享工作流分节与关键字参数对照
 
@@ -587,7 +587,7 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
 接入 Code as Policy（可选）
 ---------------------------
 
-机器人已有的工具在 ``--policy-mode code`` 的 ``native`` 及非 ``native`` ``--context-strategy`` 模式下均可直接使用；按上文提示词包规则设置 ``PromptBundle.code_system``\ ，即可为规划器提供机器人专用操作知识。
+机器人已有的工具在 ``--policy-mode code`` 的 ``native`` 及非 ``native`` ``--context-strategy`` 模式下均可直接使用；按 :ref:`add-robot-prompts` 中的规则设置 ``PromptBundle.code_system``\ ，即可为规划器提供机器人专用操作知识。
 
 机器人钩子（如 ``_parse_config`` 或 ``_init_runtime``）若需判断是否启用 Code as Policy 模式，请直接比较 ``policy_mode == "code"``\ （参考 ``robots/libero/robot_spec.py`` 与 ``robots/robocasa/robot_spec.py``）。
 

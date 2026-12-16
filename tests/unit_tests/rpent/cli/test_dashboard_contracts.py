@@ -150,6 +150,10 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     captured_configs = []
 
     class _FakePlanner:
+        def effective_system_prompt(self, base_prompt: str, toolkit=None) -> str:
+            del toolkit
+            return base_prompt
+
         def solve(self, **kwargs):
             captured_solve.append(dict(kwargs))
             return PlannerResult(
@@ -407,6 +411,10 @@ def test_dashboard_task_base_url_scoping(tmp_path, monkeypatch):
     captured_solve = []
 
     class _FakePlanner:
+        def effective_system_prompt(self, base_prompt: str, toolkit=None) -> str:
+            del toolkit
+            return base_prompt
+
         def solve(self, **kwargs):
             captured_solve.append(dict(kwargs))
             return PlannerResult(
@@ -511,7 +519,7 @@ def test_dashboard_task_base_url_scoping(tmp_path, monkeypatch):
     assert captured_build[-1]["reasoning_effort"] == "low"
     assert captured_solve[-1]["max_turns"] == 50
 
-    # 2) Switching planner to codex clears base_url to None.
+    # 2) Switching planner to codex forwards base_url.
     dashboard._run_dashboard_task(
         args=args,
         robot_spec=spec,
@@ -530,15 +538,36 @@ def test_dashboard_task_base_url_scoping(tmp_path, monkeypatch):
         session_root=tmp_path,
     )
     assert captured_build[-1]["planner_type"] == "codex"
-    assert captured_build[-1]["base_url"] is None
+    assert captured_build[-1]["base_url"] == "https://api.example.com/v1"
 
-    # 3) Per-task base_url override is forwarded to build_planner.
+    # 3) Switching planner to claude_code clears base_url to None.
     dashboard._run_dashboard_task(
         args=args,
         robot_spec=spec,
         state=state,
         claimed=SimpleNamespace(
             number=3,
+            request={
+                "planner": "claude_code",
+                "policy_mode": "code",
+                "context_strategy": "native",
+            },
+            output_dir=tmp_path / "claude_code_native",
+        ),
+        shared_runtime_kwargs={},
+        unique_components=set(),
+        session_root=tmp_path,
+    )
+    assert captured_build[-1]["planner_type"] == "claude_code"
+    assert captured_build[-1]["base_url"] is None
+
+    # 4) Per-task base_url override is forwarded to build_planner for both api and codex.
+    dashboard._run_dashboard_task(
+        args=args,
+        robot_spec=spec,
+        state=state,
+        claimed=SimpleNamespace(
+            number=4,
             request={
                 "policy_mode": "code",
                 "context_strategy": "history_first",
@@ -552,6 +581,27 @@ def test_dashboard_task_base_url_scoping(tmp_path, monkeypatch):
     )
     assert captured_build[-1]["planner_type"] == "api"
     assert captured_build[-1]["base_url"] == "https://override.example.com/v1"
+
+    dashboard._run_dashboard_task(
+        args=args,
+        robot_spec=spec,
+        state=state,
+        claimed=SimpleNamespace(
+            number=5,
+            request={
+                "planner": "codex",
+                "policy_mode": "code",
+                "context_strategy": "history_first",
+                "base_url": "https://codex-override.example.com/v1",
+            },
+            output_dir=tmp_path / "codex_override_base_url",
+        ),
+        shared_runtime_kwargs={},
+        unique_components=set(),
+        session_root=tmp_path,
+    )
+    assert captured_build[-1]["planner_type"] == "codex"
+    assert captured_build[-1]["base_url"] == "https://codex-override.example.com/v1"
 
 
 @pytest.mark.parametrize(

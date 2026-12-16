@@ -228,6 +228,15 @@ _PROTECTED_SECTION_RE = re.compile(
 )
 
 
+def _rewrite_codex_tool_names(text: str) -> str:
+    rewritten = re.sub(
+        r"(?<!tools\.mcp__rpent__)\bpython\(code\b",
+        "tools.mcp__rpent__python(code",
+        text,
+    )
+    return re.sub(r"(?<!`)`python`(?!`)", "`tools.mcp__rpent__python`", rewritten)
+
+
 def adapt_stateless_system_prompt(
     text: str,
     *,
@@ -260,12 +269,7 @@ def adapt_stateless_system_prompt(
                 COMPLETION_AND_SCORING_WITH_OPERATOR_TOOLS, COMPLETION_AND_SCORING
             )
     if transport == "codex":
-        head = re.sub(
-            r"(?<!tools\.mcp__rpent__)\bpython\(code\b",
-            "tools.mcp__rpent__python(code",
-            head,
-        )
-        head = re.sub(r"(?<!`)`python`(?!`)", "`tools.mcp__rpent__python`", head)
+        head = _rewrite_codex_tool_names(head)
         if CODEX_ASYNC_TOOL_PROTOCOL not in head:
             sep = "\n\n" if tail else "\n"
             head = head.rstrip() + "\n\n" + CODEX_ASYNC_TOOL_PROTOCOL + sep
@@ -276,6 +280,8 @@ def adapt_stateless_system_prompt(
             if has_operator_tools
             else PYTHON_TOOL_FORMAT_GUIDANCE
         )
+        if transport == "codex":
+            guidance = _rewrite_codex_tool_names(guidance)
         if guidance not in adapted:
             adapted = adapted.rstrip() + "\n\n" + guidance + "\n"
     return adapted

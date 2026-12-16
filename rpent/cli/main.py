@@ -61,7 +61,6 @@ from rpent.memory import MemoryManager
 from rpent.planner.base import (
     CODEX_SANDBOX_CHOICES,
     REASONING_EFFORTS,
-    Planner,
     PlannerResult,
     build_planner,
     exploration_handoff,
@@ -229,10 +228,10 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--base-url",
         default=None,
         help=(
-            "API base URL, for the 'api' planner only. Overrides "
-            "ANTHROPIC_BASE_URL / GEMINI_BASE_URL / OPENAI_BASE_URL. Other planners use "
-            "their existing backend configuration; passing this flag with "
-            "one of them is an error rather than a silent no-op."
+            "API base URL, for the 'api' and 'codex' planners only. Overrides "
+            "ANTHROPIC_BASE_URL / GEMINI_BASE_URL / OPENAI_BASE_URL / CODEX_BASE_URL. "
+            "Other planners use their existing backend configuration; passing this "
+            "flag with one of them is an error rather than a silent no-op."
         ),
     )
     ap.add_argument(
@@ -480,9 +479,7 @@ def _start_continuation_session(
         max_tokens=args.max_tokens,
         context_window=args.context_window,
         planner_timeout_s=args.planner_timeout_s,
-        reasoning_effort=(
-            args.reasoning_effort if reasoning_effort is None else reasoning_effort
-        ),
+        reasoning_effort=reasoning_effort,
         context_strategy=context_strategy,
         strategy=strategy,
         codex_sandbox=codex_sandbox,
@@ -614,9 +611,9 @@ def main() -> int:
         and args.planner == "api"
         and resolved_policy.context_strategy == "native"
     )
-    if args.base_url and args.planner in EXTERNALLY_CONFIGURED_PLANNERS:
+    if args.base_url and args.planner not in {"api", "codex"}:
         parser.error(
-            "--base-url applies to the 'api' planner only; "
+            "--base-url applies to the 'api' and 'codex' planners only; "
             f"{args.planner} uses its existing backend configuration instead"
         )
     if args.planner == "flash":
@@ -995,12 +992,8 @@ def main() -> int:
                         variables=policy_prompt_vars,
                     )
                     if args.record_trajectory and args.planner != "flash":
-                        recorded_system_prompt = (
-                            planner.effective_system_prompt(
-                                system_prompt, planner_tools
-                            )
-                            if isinstance(planner, Planner)
-                            else system_prompt
+                        recorded_system_prompt = planner.effective_system_prompt(
+                            system_prompt, planner_tools
                         )
                         task_state = start_planner_task(
                             toolkit.state,

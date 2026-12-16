@@ -28,11 +28,8 @@ You can pair ``--policy-mode code`` with ``--context-strategy``:
 export, ``--explore``, or ``--planner flash``; use the default ``tools`` mode
 when you need those features.
 
-In ``native`` code mode, tool images are returned in cell replies by default and
-``--no-images`` omits them; with a non-native ``--context-strategy`` such as
-``history_first`` (where history already excludes tool images), ``--no-images``
-also skips attaching per-turn observation images. See the
-:doc:`CLI reference <cli>` for all options.
+Tool images are returned in cell replies by default; pass ``--no-images`` to omit
+them. See the :doc:`CLI reference <cli>` for all options.
 
 .. _pyrua-sandbox:
 .. _code-as-policy-sandbox:
@@ -149,8 +146,10 @@ Key differences from ``--context-strategy native``:
 - **Structured history rebuild and token budget:** Each turn rebuilds a fresh
   prompt from the task instructions, prior Python cells with structured
   tool-call summaries, and the latest observation—without raw
-  ``stdout``/``stderr`` logs or historical images (see
-  *Prompt Structure and Token Budget* below for budget enforcement).
+  ``stdout``/``stderr`` logs or historical images (passing ``--no-images`` with
+  a non-native ``--context-strategy`` also skips attaching per-turn
+  observation images; see *Prompt Structure and Token Budget* below for budget
+  enforcement).
 - **Namespace persistence and resets:** Normal Python exceptions leave the
   Python namespace intact for the next turn. However, if a cell times out,
   crashes, or is cancelled, the worker restarts with a fresh Python namespace
@@ -192,8 +191,8 @@ see :ref:`planner-api-model-settings`.
         - ``100``
         - ``32``
       * - ``--planner-timeout-s``
-        - Episode limit: ``CODEX_TIMEOUT_S`` (``codex``), ``CELL_TIMEOUT_S``, or ``1200``
-        - Episode limit preserved (``CODEX_TIMEOUT_S``, ``CELL_TIMEOUT_S``, or ``1200``); per-turn timeout uses ``CELL_TIMEOUT_S`` (default ``600`` s for ``api``) or ``CODEX_TIMEOUT_S`` (default ``1800`` s for ``codex``; ignores ``CELL_TIMEOUT_S``)
+        - Episode limit: ``CODEX_TIMEOUT_S`` (``codex`` only), ``CELL_TIMEOUT_S``, or ``1200``
+        - Episode limit preserved (``CODEX_TIMEOUT_S`` for ``codex`` only, ``CELL_TIMEOUT_S``, or ``1200``); per-turn timeout uses ``CELL_TIMEOUT_S`` (default ``600`` s for ``api``) or ``CODEX_TIMEOUT_S`` (default ``1800`` s for ``codex``; ignores ``CELL_TIMEOUT_S``)
       * - ``--reasoning-effort``
         - ``high`` (``api``), ``none`` (``codex``)
         - ``high`` (``api`` and ``codex``)

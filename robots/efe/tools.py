@@ -310,7 +310,7 @@ class EfeTools:
             }
         )
 
-    @tool
+    @tool(resets_episode=True)
     def efe_reset(self, cameras: list[str] | None = None) -> ToolResult:
         """Abandon the running episode and restart from the frozen start state.
 

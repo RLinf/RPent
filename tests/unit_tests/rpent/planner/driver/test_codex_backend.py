@@ -934,6 +934,7 @@ def test_context_driver_exposes_backend_trace_stats_in_codex_trace(
         submission_tool_name = "python"
         model_name = "gpt-5.4"
         capability = Capability.PROMPT_ONLY
+        supports_operator_tools = False
         trace_stats = {"trace_dir": str(tmp_path / "trace"), "turns": 1}
 
         def validate_policy_tools(self, policy_tools: Any) -> None:

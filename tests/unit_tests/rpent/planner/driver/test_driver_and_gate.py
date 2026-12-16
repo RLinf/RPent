@@ -273,6 +273,7 @@ def test_context_driver_with_new_backend_protocol_and_capability_check(
         transport_name = "mock"
         model_name = "mock-model"
         submission_tool_name = "python"
+        supports_operator_tools = False
         trace_stats = None
 
         def __init__(self, capability: Capability) -> None:
@@ -461,6 +462,7 @@ def test_context_driver_passes_output_dir_to_strategy_build_request(
         model_name = "mock-model"
         capability = Capability.FULL
         submission_tool_name = "python"
+        supports_operator_tools = False
         trace_stats = None
 
         def validate_policy_tools(self, policy_tools: Any) -> None:
@@ -665,6 +667,7 @@ def test_driver_latches_cleanup_incomplete_and_checks_finish_before_halt(
             submission_tool_name = "python"
             model_name = "fake-model"
             capability = HistoryFirstStrategy.required_capability
+            supports_operator_tools = False
             trace_stats = None
 
             def validate_policy_tools(self, _pt: Any) -> None:
@@ -726,6 +729,7 @@ def test_driver_prefers_latched_finish_over_retry_stop_reason(
             submission_tool_name = "python"
             model_name = "fake-model"
             capability = HistoryFirstStrategy.required_capability
+            supports_operator_tools = False
             trace_stats = None
 
             def validate_policy_tools(self, _pt: Any) -> None:
@@ -830,6 +834,7 @@ def test_effective_system_prompt_and_total_cached_input_tokens(
             submission_tool_name = "python"
             model_name = "fake-model"
             capability = HistoryFirstStrategy.required_capability
+            supports_operator_tools = False
             trace_stats = None
 
             def validate_policy_tools(self, _pt: Any) -> None:
@@ -917,6 +922,126 @@ def test_driver_effective_system_prompt_respects_supports_operator_tools(
         )
         assert TURN_MODEL_WITH_OPERATOR_TOOLS in api_prompt
         assert COMPLETION_AND_SCORING_WITH_OPERATOR_TOOLS in api_prompt
+    finally:
+        policy.close()
+        robot.close()
+
+
+def test_driver_supports_minimal_protocol_strategy_without_optional_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.planner.context.strategy import StrategyDefaults
+
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _RobotWithOperator(tmp_path / "robot")
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+
+        class _MinimalProtocolStrategy:
+            name = "minimal_protocol"
+            required_capability = Capability.FULL
+            defaults = StrategyDefaults()
+            tool_results_seen: list[str] = []
+
+            def build_request(self, ctx: TurnContext) -> Request:
+                return Request(
+                    system=ctx.system_prompt,
+                    items=(
+                        Item(
+                            role="user",
+                            parts=(TextPart(text=ctx.task_prompt),),
+                        ),
+                    ),
+                )
+
+            def on_tool_result(
+                self,
+                ctx: TurnContext,
+                call: ToolCallPart,
+                result: ToolResultPart,
+            ) -> Decision:
+                del ctx, result
+                self.tool_results_seen.append(call.name)
+                return Decision.END_TURN
+
+        class _Backend:
+            transport_name = "fake"
+            submission_tool_name = "python"
+            model_name = "fake-model"
+            capability = Capability.FULL
+            supports_operator_tools = False
+            trace_stats = None
+
+            def __init__(self, *, raise_overflow: bool) -> None:
+                self.raise_overflow = raise_overflow
+
+            def validate_policy_tools(self, _pt: Any) -> None:
+                return None
+
+            def adapt_system_prompt(
+                self, raw: str, *, has_operator_tools: bool = False
+            ) -> str:
+                del has_operator_tools
+                return raw
+
+            def attach_capture(self, _s: Any, _cid: str) -> None:
+                return None
+
+            async def submit_turn(
+                self, *, request: Any, tools: Any, timeout_s: float | None = None
+            ) -> BackendTurnResult:
+                del request, timeout_s
+                if self.raise_overflow:
+                    raise InputTokenBudgetExceeded(
+                        estimated_tokens=DEFAULT_MAX_INPUT_TOKENS + 1,
+                        limit=DEFAULT_MAX_INPUT_TOKENS,
+                    )
+                _res, decision = tools.handle(
+                    ToolCallPart(
+                        call_id="c1",
+                        name="python",
+                        arguments={"code": "x = 1"},
+                    )
+                )
+                assert decision is Decision.END_TURN
+                return BackendTurnResult(status="completed", code="x = 1")
+
+            def cancel(self) -> None:
+                return None
+
+            async def aclose(self) -> None:
+                return None
+
+        _mock_session_execute(policy, [{"stdout": "ok"}])
+        strategy = _MinimalProtocolStrategy()
+        assert not hasattr(strategy, "adapt_system_prompt")
+        assert not hasattr(strategy, "next_overflow_window")
+
+        ok_driver = ContextDriver(
+            backend=_Backend(raise_overflow=False),  # type: ignore[arg-type]
+            strategy=strategy,  # type: ignore[arg-type]
+        )
+        assert ok_driver.effective_system_prompt("BASE_SYS", policy) == "BASE_SYS"
+        ok_res = ok_driver.solve(
+            system_prompt="BASE_SYS",
+            user_message="USER",
+            toolkit=policy,
+            max_turns=1,
+        )
+        assert ok_res.stop_reason == "tool_limit"
+        assert strategy.tool_results_seen == ["python"]
+
+        overflow_driver = ContextDriver(
+            backend=_Backend(raise_overflow=True),  # type: ignore[arg-type]
+            strategy=strategy,  # type: ignore[arg-type]
+        )
+        overflow_res = overflow_driver.solve(
+            system_prompt="BASE_SYS",
+            user_message="USER",
+            toolkit=policy,
+            max_turns=1,
+        )
+        assert overflow_res.stop_reason == "token_window_exceeded"
     finally:
         policy.close()
         robot.close()

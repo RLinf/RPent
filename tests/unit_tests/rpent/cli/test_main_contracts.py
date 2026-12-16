@@ -592,17 +592,17 @@ def test_shared_cli_validation_stops_before_robot_runtime(
 
 @pytest.mark.parametrize(
     "planner",
-    EXTERNALLY_CONFIGURED_PLANNERS,
+    tuple(p for p in EXTERNALLY_CONFIGURED_PLANNERS if p != "codex"),
 )
 def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     planner: str,
 ) -> None:
-    """build_planner forwards base_url to the api model alone.
+    """build_planner forwards base_url to the api and codex planners alone.
 
-    Accepting the flag for these backends would drop it without a word, which is
-    how a run ends up talking to an endpoint the user thought they had
+    Accepting the flag for these other backends would drop it without a word,
+    which is how a run ends up talking to an endpoint the user thought they had
     overridden.
     """
     cli = _cli_module()
@@ -628,6 +628,82 @@ def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
         cli.main()
 
     assert "uses its existing backend configuration" in capsys.readouterr().err
+
+
+def test_run_cli_forwards_base_url_to_codex_planner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """--base-url is accepted for --planner codex and forwarded to build_planner."""
+    from rpent.robots.prompt_bundle import PromptBundle
+
+    cli = _cli_module()
+    captured: dict[str, Any] = {}
+
+    class _ConfigCaptured(Exception):
+        pass
+
+    def _fake_build_planner(planner_type: str, **kwargs: Any) -> Any:
+        captured["planner_type"] = planner_type
+        captured["base_url"] = kwargs.get("base_url")
+        raise _ConfigCaptured
+
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
+    monkeypatch.setattr(
+        cli,
+        "get_robot_spec",
+        lambda name: SimpleNamespace(
+            name=name,
+            add_cli_args=lambda parser, use_dashboard: None,
+            parse_config=lambda args: RunConfig(
+                recipe_tag="demo",
+                output_dir=tmp_path / "run",
+                prompt_vars={},
+                task_desc={},
+                use_memory=False,
+            ),
+            supports_exploration=False,
+            supports_human_interactive_exploration=False,
+            supports_no_am=True,
+            is_real_robot=False,
+            validate_args=None,
+            resolve_dashboard=None,
+            prompts=PromptBundle(
+                system=lambda _: "sys",
+                user=lambda _: "user",
+                code_system=lambda _: "code_sys",
+            ),
+            prepare_prompt_vars=None,
+            prepare_memory=lambda *a, **kw: None,
+            init_runtime=lambda *a, **kw: ([], {}),
+            finalize_run=None,
+        ),
+    )
+    monkeypatch.setattr(cli, "init_output_dir", lambda path, **kw: path)
+    monkeypatch.setattr(cli, "build_planner", _fake_build_planner)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--planner",
+            "codex",
+            "--base-url",
+            "https://codex.gateway.example",
+            "--output-dir",
+            str(tmp_path / "run"),
+        ],
+    )
+
+    with pytest.raises(_ConfigCaptured):
+        cli.main()
+
+    assert captured == {
+        "planner_type": "codex",
+        "base_url": "https://codex.gateway.example",
+    }
 
 
 @pytest.mark.parametrize(
@@ -898,6 +974,10 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
             return str(tmp_path / f"{recipe_tag}_recipe.jsonl")
 
     class ScriptedPlanner:
+        def effective_system_prompt(self, base_prompt: str, toolkit: Any = None) -> str:
+            del toolkit
+            return base_prompt
+
         def solve(
             self,
             *,
@@ -1199,6 +1279,10 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
             self.closed = True
 
     class FakePlanner:
+        def effective_system_prompt(self, base_prompt: str, toolkit: Any = None) -> str:
+            del toolkit
+            return base_prompt
+
         def solve(self, **kwargs: Any) -> PlannerResult:
             task = robot_toolkit.state.get_task()
             if capture_enabled:
@@ -1820,6 +1904,7 @@ def test_main_forwards_model_overrides_and_resolved_policy_to_build_planner(
                 code_system=lambda _: "code_sys",
             ),
             prepare_prompt_vars=None,
+            prepare_memory=None,
             init_runtime=lambda *a, **kw: ([], {}),
             finalize_run=None,
         ),
@@ -1925,6 +2010,7 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
                 code_system=lambda _: "code_sys",
             ),
             prepare_prompt_vars=None,
+            prepare_memory=None,
             init_runtime=lambda *a, **kw: ([], {}),
             finalize_run=None,
         ),

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -328,8 +329,9 @@ class RoboDojoToolkit(Toolkit):
             self._primitives.env.pause_execution()
         return drained
 
-    def _pre_resume(self) -> None:
+    def _pre_resume(self) -> Callable[[], None] | None:
         self._primitives.env.resume_execution()
+        return self._primitives.env.pause_execution
 
     def _call_robodojo_tool(self, definition, **kwargs):
         name = definition.name

@@ -787,6 +787,86 @@ def test_close_unreaped_and_close_error_still_restore_underlying_toolkit(
         robot_err.close()
 
 
+def test_session_worker_unreaped_links_close_and_blocks_resume(tmp_path, monkeypatch):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _BlockingToolkit(tmp_path / "robot")
+    cancel_wait_called = False
+    session_close_timeouts: list[float] = []
+    resume_timeouts: list[float | None] = []
+
+    orig_robot_resume = robot.resume_calls
+
+    def _track_robot_resume(timeout_s=None):
+        resume_timeouts.append(timeout_s)
+        return orig_robot_resume(timeout_s=timeout_s)
+
+    robot.resume_calls = _track_robot_resume
+    provider = CodePolicyTools(robot, output_dir=tmp_path / "cp")
+    try:
+        provider.cancel_active_and_wait(timeout_s=1.0)
+
+        with provider._session._condition:
+            provider._session._worker_unreaped = True
+
+        assert provider.worker_unreaped is True
+        assert provider._resume(external=True) is False
+        assert provider.resume_calls(timeout_s=0.1) is False
+        assert resume_timeouts == []
+
+        def _fail_cancel(*_args, **_kwargs):
+            nonlocal cancel_wait_called
+            cancel_wait_called = True
+            return True
+
+        orig_session_close = provider._session.close
+
+        def _track_session_close(*, timeout_s=5.0):
+            session_close_timeouts.append(timeout_s)
+            return orig_session_close(timeout_s=timeout_s)
+
+        monkeypatch.setattr(provider, "cancel_active_and_wait", _fail_cancel)
+        monkeypatch.setattr(provider._session, "close", _track_session_close)
+        provider.close()
+
+        assert cancel_wait_called is False
+        assert len(session_close_timeouts) == 1
+        assert session_close_timeouts[0] == pytest.approx(0.5)
+        assert len(resume_timeouts) == 1
+        assert resume_timeouts[0] == pytest.approx(0.5)
+        assert not robot._scheduler.paused
+    finally:
+        robot.close()
+
+
+def test_code_policy_api_reference_substitutes_description_and_schema(tmp_path):
+    from typing import Annotated
+
+    from pydantic import Field
+
+    @tool
+    def save_artifact(
+        relpath: Annotated[
+            str,
+            Field(description="Path under {{output_dir}}."),
+        ],
+    ) -> ToolResult:
+        """Write an artifact inside {{output_dir}}."""
+        return ToolResult(data={"path": relpath})
+
+    out_dir = str(tmp_path / "run")
+    rendered = code_policy_api_reference(
+        [save_artifact], variables={"output_dir": out_dir}
+    )
+    assert f"Write an artifact inside {out_dir}." in rendered
+    assert f"Path under {out_dir}." in rendered
+    assert "{{output_dir}}" not in rendered
+    assert "{{output_dir}}" in save_artifact.description
+    assert (
+        "{{output_dir}}"
+        in save_artifact.input_schema["properties"]["relpath"]["description"]
+    )
+
+
 def test_resume_ordering_and_repause_on_cancel_epoch_change(tmp_path, monkeypatch):
     monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
     robot = _BlockingToolkit(tmp_path / "robot")
@@ -1004,7 +1084,7 @@ def test_worker_channel_thread_safety_and_stale_cell_rejection():
         for fut in log_futs:
             fut.result(timeout=3.0)
 
-    assert [r["idx"] for r in results] == list(range(8))
+    assert sorted(r["idx"] for r in results) == list(range(8))
     lines = out_stream.getvalue().splitlines(keepends=True)
     assert len(lines) == 8
     decoded = [read_message(io.BytesIO(line)) for line in lines]

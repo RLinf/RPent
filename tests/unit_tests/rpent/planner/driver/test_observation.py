@@ -840,3 +840,45 @@ def test_extract_observation_skips_disk_reads_when_labels_exist_and_preserves_st
         "Current camera: front_cam (pixel_xy=[column,row])",
         "Custom Wrist (pixel_xy=[column,row])",
     ]
+
+
+def test_extract_observation_uses_camera_images_mapping_without_disk_reads() -> None:
+    """extract_observation labels view_env_state images from data['camera_images'] without disk re-reads."""
+    front_img = _PNG_HEADER + b"front-frame"
+    wrist_img = _JPEG_HEADER + b"wrist-frame"
+
+    class _NoDiskReadState:
+        def latest_record(self) -> Any:
+            raise AssertionError(
+                "latest_record must not be called when step and camera_images exist"
+            )
+
+        def get(self, idx: int) -> Any:
+            raise AssertionError(f"get({idx}) must not be called")
+
+        def load_bytes(self, name: str, *, step: int | None = -1) -> bytes:
+            raise AssertionError(f"load_bytes({name!r}) must not be called")
+
+    res = ToolResult(
+        data={
+            "step": 6,
+            "state": {"ok": True},
+            "camera_images": {
+                "front_cam": "/tmp/camera_front_cam_ep000_s000006.png",
+                "wrist_cam": "/tmp/camera_wrist_cam_ep000_s000006.png",
+            },
+        },
+        images=[front_img, wrist_img],
+    )
+    obs_state, images, step_idx = extract_observation(
+        res,
+        no_images=False,
+        env_state=_NoDiskReadState(),
+    )
+    assert step_idx == 6
+    assert "camera_images" in obs_state
+    assert [img.label for img in images] == [
+        "Current camera: front_cam (pixel_xy=[column,row])",
+        "Current camera: wrist_cam (pixel_xy=[column,row])",
+    ]
+    assert [img.data for img in images] == [front_img, wrist_img]

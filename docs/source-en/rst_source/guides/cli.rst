@@ -32,8 +32,8 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``—``
      - ``api`` requires a provider prefix; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their backend defaults unless overridden.
    * - ``--max-turns``
-     - ``100`` (``120`` with ``--context-strategy history_first``)
-     - RPent tool-call budget for the whole task. In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
+     - ``100``
+     - Positive integer (``>= 1``) RPent tool-call budget for the whole task. Resolved by precedence: explicit ``--max-turns`` CLI flag > strategy ``StrategyDefaults.max_turns`` (``120`` for ``--context-strategy history_first``) > default ``100``. In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
    * - ``--context-strategy``
      - ``native``
      - Context construction strategy for ``--policy-mode code``: ``native`` (existing stateful planner loops), ``history_first`` (one Python cell per turn with deterministic history-first JSONL context; ``api`` and ``codex``), or ``module:Class`` for a custom context strategy. With ``codex``, RPent automatically uses structured item injection when a custom strategy requires multi-turn item history. See :ref:`code-as-policy-stateless` and :doc:`../development/custom_context_strategy`.
@@ -44,20 +44,20 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``false``
      - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code`` (errors if passed alone). See :doc:`code_as_policy` for supported robots and simulators.
    * - ``--code-timeout-s``
-     - ``120`` (``600`` with ``--context-strategy history_first``)
-     - With ``--policy-mode code``, wall-clock time limit in seconds per Python cell, including robot tool calls.
+     - ``120``
+     - With ``--policy-mode code``, wall-clock time limit in seconds per Python cell, including robot tool calls (defaults to ``600`` with ``--context-strategy history_first``).
    * - ``--code-max-calls``
-     - ``100`` (``32`` with ``--context-strategy history_first``)
-     - With ``--policy-mode code``, maximum number of robot tool calls per Python cell.
+     - ``100``
+     - With ``--policy-mode code``, maximum number of robot tool calls per Python cell (defaults to ``32`` with ``--context-strategy history_first``).
    * - ``--max-tokens``
      - ``8192``
      - ``api`` only: token limit per model response.
    * - ``--context-window``
-     - ``—`` (fallback ``200000`` for stateful ``api``; ``300000`` for non-native strategies)
+     - ``—``
      - Context window limit in tokens for ``api``, or for ``codex`` with a non-native ``--context-strategy`` (rejected by other planners). Controls compaction for stateful ``api`` (detecting the model's context length before falling back to ``200000``) and history budgeting for non-native strategies (detecting the model's context length before falling back to ``300000`` for ``api``, and defaulting to ``300000`` for ``codex``). See :ref:`planner-api` and :ref:`code-as-policy-stateless`.
    * - ``--reasoning-effort``
-     - ``api``: ``high``; ``--context-strategy history_first`` (``api`` / ``codex``): ``high``; other CLI/SDK planners: ``none``
-     - Reasoning effort for online planners:
+     - ``api``: ``high``; ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``: ``none``
+     - Reasoning effort for online planners (defaults to ``high`` for both ``api`` and ``codex`` with ``--context-strategy history_first``):
        ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend
        and model support. Gemini CLI supports up to ``high``; for Gemini CLI and
        OpenCode, ``none`` keeps the CLI configuration. Disabling reasoning
@@ -69,13 +69,13 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``api`` only: override request parameters via a JSON object or ``@path/to/file.json`` (e.g., ``temperature``, ``seed``, ``extra_body``, or ``tool_choice`` with a non-native ``--context-strategy``, where only ``"auto"`` is accepted). Unknown keys are rejected; see :ref:`planner-api-model-settings` for supported fields and validation rules.
    * - ``--planner-timeout-s``
      - ``—``
-     - Wall-clock timeout in seconds for online planner runs (stateful terminal interactive API/Claude sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex``), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200`` (preserved for non-native ``--context-strategy`` runs as well).
+     - Wall-clock timeout in seconds for online planner runs (stateful terminal interactive API/Claude sessions are exempt). Defaults by precedence to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200`` (preserved as the episode limit for non-native ``--context-strategy`` runs as well, where ``CELL_TIMEOUT_S`` [default ``600`` s] for ``api`` and ``CODEX_TIMEOUT_S`` [default ``1800`` s] for ``codex`` also set per-turn timeouts).
    * - ``--codex-sandbox``
-     - ``full-access`` (``read-only`` with any non-``native`` ``--context-strategy``, unless overridden by the strategy)
-     - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access``. Other planners ignore this flag.
+     - ``full-access``
+     - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access`` (defaults to ``read-only`` with any non-``native`` ``--context-strategy``, unless overridden by strategy defaults). Other planners ignore this flag.
    * - ``--base-url``
      - ``—``
-     - ``api`` only: override the model endpoint. ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their existing backend configuration and reject this flag.
+     - ``api`` and ``codex`` only: override the model endpoint (``ANTHROPIC_BASE_URL`` / ``GEMINI_BASE_URL`` / ``OPENAI_BASE_URL`` / ``CODEX_BASE_URL``). ``claude_code``, ``gemini_cli``, and ``opencode`` use their existing backend configuration and reject this flag.
    * - ``--mcp-config``
      - ``—``
      - Path to an external MCP YAML file whose ``mcp_servers`` section is registered on the robot's toolkit for every run; supported by online planners (rejected by ``flash``). See :ref:`external-mcp-servers`.

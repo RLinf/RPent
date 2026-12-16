@@ -695,6 +695,57 @@ def test_terminal_episode_blocks_motion_tools_and_allows_readonly_and_finish(
         policy.close()
 
 
+def test_tool_resets_episode_allows_reset_after_failed_termination_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+
+    class _ResettableToolkit(_DemoToolkit):
+        def _register_common_tools(self) -> None:
+            super()._register_common_tools()
+            self.add_tool(self.reset_scene)
+
+        @tool(resets_episode=True)
+        def reset_scene(self) -> ToolResult:
+            return ToolResult(data={"reset": True})
+
+    robot = _ResettableToolkit(tmp_path / "robot")
+    assert robot.get_tool("move").resets_episode is False
+    reset_decl = robot.get_tool("reset_scene")
+    assert reset_decl is not None
+    assert reset_decl.resets_episode is True
+    assert "resets_episode" not in reset_decl.input_schema.get("properties", {})
+
+    policy = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        # Failed termination blocks regular motion tools but permits resets_episode=True.
+        with robot.state.record_step(
+            state={"reason": "failed", "success": False},
+            terminated=True,
+            truncated=False,
+        ):
+            pass
+        blocked = policy._dispatch("move", {"dx": 0.1})
+        assert isinstance(blocked, dict) and "terminated" in blocked["error"]
+        assert policy._dispatch("reset_scene", {}) == {"reset": True}
+
+        # Succeeded termination blocks even resets_episode=True tools.
+        with robot.state.record_step(
+            state={"reason": "success", "success": True},
+            terminated=True,
+            truncated=False,
+        ):
+            pass
+        blocked_after_success = policy._dispatch("reset_scene", {})
+        assert (
+            isinstance(blocked_after_success, dict)
+            and "terminated" in blocked_after_success["error"]
+        )
+    finally:
+        policy.close()
+        robot.close()
+
+
 def test_dispatch_paused_or_closed_scheduler_does_not_latch_execution_uncertain(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

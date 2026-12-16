@@ -43,7 +43,6 @@ from rpent.dashboard.session import DashboardSessionController, DashboardTaskCan
 from rpent.evaluation import RunFinalizationContext
 from rpent.memory import MemoryManager
 from rpent.planner.base import (
-    Planner,
     PlannerResult,
     build_planner,
     exploration_handoff,
@@ -389,7 +388,9 @@ def _run_dashboard_task(
                         recipe_tag=recipe_tag,
                         robot_name=args.robot_name,
                         base_url=(
-                            task_args.base_url if task_args.planner == "api" else None
+                            task_args.base_url
+                            if task_args.planner in {"api", "codex"}
+                            else None
                         ),
                         model=task_args.model,
                         memory_dir=run_config.prompt_vars.get("memory_dir"),
@@ -422,12 +423,8 @@ def _run_dashboard_task(
                             "system", variables=policy_prompt_vars
                         )
                         if task_args.record_trajectory and task_args.planner != "flash":
-                            recorded_system_prompt = (
-                                planner.effective_system_prompt(
-                                    system_prompt, planner_tools
-                                )
-                                if isinstance(planner, Planner)
-                                else system_prompt
+                            recorded_system_prompt = planner.effective_system_prompt(
+                                system_prompt, planner_tools
                             )
                             task_state = start_planner_task(
                                 toolkit.state,

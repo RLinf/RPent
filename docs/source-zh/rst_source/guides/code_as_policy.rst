@@ -14,7 +14,7 @@ Code as Policy 模式
 
 ``--policy-mode code``\ （无论搭配哪种 ``--context-strategy``\ ）均不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
 
-在 ``native`` 代码模式下，代码执行结果默认附带工具返回的图像，传入 ``--no-images`` 可关闭；在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``\ ，历史本身不含工具图像）下，``--no-images`` 还会跳过每轮附带的当前观测图像。完整参数见 :doc:`命令行参考 <cli>`\ 。
+代码执行结果默认附带工具返回的图像，传入 ``--no-images`` 可关闭。完整参数见 :doc:`命令行参考 <cli>`\ 。
 
 .. _pyrua-sandbox:
 .. _code-as-policy-sandbox:
@@ -94,7 +94,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 - **适用规划器与交互模式：** 仅支持 ``api`` 和 ``codex``\ 。将非 ``native`` 策略传给 ``claude_code``\ 、``gemini_cli``\ 、``opencode`` 或 ``flash`` 会报错。可搭配 ``--tui`` 和 ``--dashboard`` 启动并中断初始任务，但不支持运行中追加消息或任务结束后的多轮追问。
 - **每轮单个 Python 代码单元与操作员工具：** 每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。若当前机器人注册了 ``request_scene_reset`` 或 ``request_operator_verdict`` 等操作员工具，``--planner api`` 会将其作为顶层工具与 ``python`` 一并暴露，每轮仅要求调用工具而非强制选择 ``python``\ ；``codex`` 不支持操作员工具，会在启动时报错，此时请改用 ``--planner api``\ 。使用 ``codex`` 时，每轮在临时线程中运行，并禁用客户端内置工具与宿主机 skills，详见 :ref:`planner-codex-isolation`\ 。
-- **按结构化历史重建提示词与上下文预算：** 每轮按任务说明、历史 Python 代码单元与结构化工具调用结果、最新观测从零拼装提示词，不携带原始 ``stdout``/``stderr`` 日志和历史图像；预算限制详见下方“提示词结构与上下文预算”。
+- **按结构化历史重建提示词与上下文预算：** 每轮按任务说明、历史 Python 代码单元与结构化工具调用结果、最新观测从零拼装提示词，不携带原始 ``stdout``/``stderr`` 日志和历史图像（在非 ``native`` 的 ``--context-strategy`` 下传入 ``--no-images`` 还会跳过每轮附带的当前观测图像；预算限制详见下方“提示词结构与上下文预算”）。
 - **命名空间保留与重置：** 普通 Python 异常不会清空命名空间，变量会在下一轮继续保留。但若 Python 代码单元超时、进程崩溃或被取消，worker 会重启并重建 Python 命名空间（清空已有变量），已执行的机器人物理动作则不会回滚。
 
 在 LIBERO-PRO 上使用 Codex 的示例命令：
@@ -129,8 +129,8 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
         - ``100``
         - ``32``
       * - ``--planner-timeout-s``
-        - 整回合超时：``CODEX_TIMEOUT_S``\ （``codex``）、``CELL_TIMEOUT_S`` 或 ``1200``
-        - 保留整回合墙钟上限（``CODEX_TIMEOUT_S``\ 、``CELL_TIMEOUT_S`` 或 ``1200``）；单轮超时取 ``CELL_TIMEOUT_S``\ （``api`` 默认 ``600`` 秒）或 ``CODEX_TIMEOUT_S``\ （``codex`` 默认 ``1800`` 秒，不读取 ``CELL_TIMEOUT_S``）
+        - 整回合超时：``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``CELL_TIMEOUT_S`` 或 ``1200``
+        - 保留整回合墙钟上限（``codex`` 优先取 ``CODEX_TIMEOUT_S``\ ，否则 ``CELL_TIMEOUT_S`` 或 ``1200``）；单轮超时取 ``CELL_TIMEOUT_S``\ （``api`` 默认 ``600`` 秒）或 ``CODEX_TIMEOUT_S``\ （``codex`` 默认 ``1800`` 秒，不读取 ``CELL_TIMEOUT_S``）
       * - ``--reasoning-effort``
         - ``high``\ （``api``），``none``\ （``codex``）
         - ``high``\ （``api`` 与 ``codex`` 均为 ``high``）

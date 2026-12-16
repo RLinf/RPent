@@ -3,7 +3,7 @@
 自定义上下文策略
 ================
 
-RPent 的无状态规划循环将每轮提示词构建与工具调用控制交给可插拔的 ``ContextStrategy``\ 。无需修改框架代码，只需编写一个 Python 策略类并通过 ``--policy-mode code --context-strategy module:Class`` 即可加载运行。
+在 ``--policy-mode code`` 下，非 ``native`` 的 ``--context-strategy`` 运行模式（例如内置的 ``history_first`` 策略，见 :ref:`code-as-policy-stateless`\ ）将每轮提示词构建与工具调用控制交给可插拔的 ``ContextStrategy``\ 。无需修改框架代码，只需编写一个 Python 策略类并通过 ``--policy-mode code --context-strategy module:Class`` 即可加载运行。
 
 .. note::
 
@@ -140,6 +140,44 @@ RPent 的无状态规划循环将每轮提示词构建与工具调用控制交�
      --policy-mode code \
      --context-strategy my_pkg.strategies:SlidingWindowStrategy
 
+测试与验证
+----------
+
+在接入真实仿真环境或真机运行前，可先在本地离线验证自定义策略。例如在项目根目录创建 ``tests/test_strategies.py``\ ，使用 ``validate_request`` 和 ``validate_capability`` 校验策略：
+
+.. code-block:: python
+
+   from rpent.planner.context import (
+       Capability, ExecutionLimits, HistoryStore, ObservationSnapshot,
+       TokenBudget, TurnContext, validate_capability, validate_request,
+   )
+   from my_pkg.strategies import SlidingWindowStrategy
+
+
+   def test_sliding_window_validates() -> None:
+       strategy = SlidingWindowStrategy(k=2)
+       validate_capability(strategy, Capability.FULL)
+       ctx = TurnContext(
+           turn=1,
+           task_prompt="Pick up the bowl.",
+           system_prompt="You are a robot planner.",
+           events=HistoryStore(),
+           observation=ObservationSnapshot(state={"step": 0}),
+           namespace_epoch=0,
+           namespace_vars=(),
+           limits=ExecutionLimits(max_turns=10, code_timeout_s=60.0, code_max_calls=16),
+           budget=TokenBudget(window=32000),
+           extra_instruction=None,
+       )
+       req = strategy.build_request(ctx)
+       validate_request(req, max_input_tokens=ctx.budget.window)
+
+运行策略测试：
+
+.. code-block:: bash
+
+   PYTHONPATH=. pytest tests/test_strategies.py
+
 ``ContextStrategy`` 协议
 ------------------------
 
@@ -147,14 +185,14 @@ RPent 的无状态规划循环将每轮提示词构建与工具调用控制交�
 
 - ``name: str``\ ：非空策略名称，用于日志与诊断输出。
 - ``required_capability: Capability``\ ：策略所需的最低后端能力级别（``PROMPT_ONLY`` 或 ``FULL``\ ）。
-- ``defaults: StrategyDefaults``\ ：策略推荐的默认执行参数（``max_turns``\ 、``code_timeout_s``\ 、``code_max_calls``\ 、``reasoning_effort``\ 、``codex_sandbox``\ ）。
-- ``build_request(ctx: TurnContext) -> Request``\ ：根据当前轮次状态构建不可变的 ``Request(system=..., items=...)``\ 。
-- ``on_tool_result(ctx: TurnContext, call: ToolCallPart, result: ToolResultPart) -> Decision``\ ：在每次工具调用返回后返回 ``Decision.CONTINUE`` 或 ``Decision.END_TURN``\ 。宿主工具门控在接收到一个合法的 ``python`` 代码单元后会自动结束本轮；返回 ``Decision.END_TURN`` 可让策略更早终止当前模型轮次（例如在拒绝调用或操作员工具后）。
+- ``defaults: StrategyDefaults``\ ：策略默认执行参数（``max_turns``\ 、``code_timeout_s``\ 、``code_max_calls``\ 、``reasoning_effort``\ 、``codex_sandbox``\ ）。\ ``load_strategy`` 要求自定义实现提供 ``StrategyDefaults`` 实例（``BaseContextStrategy`` 默认提供空的 ``StrategyDefaults()``\ ）。
+- ``build_request(self, ctx: TurnContext) -> Request``\ （必选）：根据当前轮次状态构建不可变的 ``Request(system=..., items=...)``\ 。
+- ``on_tool_result(self, ctx: TurnContext, call: ToolCallPart, result: ToolResultPart) -> Decision``\ （必选）：在每次工具调用返回后返回 ``Decision.CONTINUE`` 或 ``Decision.END_TURN``\ （``BaseContextStrategy`` 默认返回 ``Decision.CONTINUE``\ ）。宿主工具门控在接收到一个合法的 ``python`` 代码单元后会自动结束本轮；返回 ``Decision.END_TURN`` 可让策略更早终止当前模型轮次（例如在拒绝调用或操作员工具后）。
 
-``BaseContextStrategy`` 还提供两个可选钩子，用于定制系统提示词或从输入 token 溢出中恢复：
+以下两个可选钩子由 ``BaseContextStrategy`` 提供默认实现（若不继承 ``BaseContextStrategy``\ ，自定义 ``ContextStrategy`` 仍需提供可调用方法以通过校验），用于定制系统提示词或从输入 token 溢出中恢复：
 
-- ``adapt_system_prompt(self, system_prompt: str) -> str``\ ：在系统提示词发往后端前改写其内容（默认原样返回 ``system_prompt``\ ）。
-- ``next_overflow_window(self, current_window: int, *, estimated_tokens: int | None = None) -> int | None``\ ：响应式溢出恢复钩子，在请求超出输入 token 预算时触发；返回更小的目标窗口（单位：token）即可尝试构建更精简的请求重试，返回 ``None``\ （默认）则直接以 ``token_window_exceeded`` 中止。
+- ``adapt_system_prompt(self, system_prompt: str) -> str``\ （可选钩子）：在系统提示词发往后端前改写其内容（``BaseContextStrategy`` 默认原样返回 ``system_prompt``\ ）。
+- ``next_overflow_window(self, current_window: int, *, estimated_tokens: int | None = None) -> int | None``\ （可选钩子）：响应式溢出恢复钩子，在请求超出输入 token 预算时触发；返回更小的正整数目标窗口（``0 < next_window < current_window``\ ，单位：token）即可尝试构建更精简的请求重试，返回 ``None``\ （``BaseContextStrategy`` 默认值）则直接以 ``token_window_exceeded`` 中止。
 
 与后端无关的统一 ``Item`` 模型与 ``TurnContext``
 ------------------------------------------------
@@ -168,12 +206,12 @@ RPent 的无状态规划循环将每轮提示词构建与工具调用控制交�
 
 ``build_request`` 接收不可变的 ``TurnContext`` 快照：
 
-- ``events: HistoryStore``\ ：只读执行历史视图。``cells`` 保存已执行的 Python 代码单元记录（``CellRecord``\ ），``notes`` 保存文本备注，``entries`` 按时间顺序交错汇总两者（同时提供 ``tool_calls``\ 、``cell_count`` 和 ``total_entries`` 便捷属性）。
+- ``events: HistoryStore``\ ：只读执行历史视图，切勿原地修改该对象或其内部记录（例如不要调用 ``append_cell``\ 、``append_note`` 或 ``append_operator_tool_call``\ ，也不要改写 ``CellRecord`` 字段）。``cells`` 保存已执行的 Python 代码单元记录（``CellRecord``\ ），``notes`` 保存文本备注，``tool_calls`` 保存操作员工具调用记录（``ToolCallRecord``\ ），``entries`` 按时间顺序交错汇总上述三类记录（同时提供 ``cell_count`` 与 ``total_entries`` 便捷属性）。
 - ``observation``\ ：当前 ``ObservationSnapshot``\ （含 ``state``\ 、``text``\ 、``images``\ 、``step_index``\ ）。
 - ``namespace_epoch: int``\ ：单调递增计数器，Python 沙箱命名空间重置时递增。
 - ``namespace_vars: tuple[str, ...] | None``\ ：当前 Python 工作进程中存活的用户变量名（已排序），不可用时为 ``None``\ 。
 - ``budget: TokenBudget``\ ：\ ``window`` 表示单轮输入 token 上限，也是 ``validate_request`` 中 ``max_input_tokens`` 的来源。
-- ``limits: ExecutionLimits``\ ：包含 ``max_turns``\ 、``code_timeout_s``\ 、``code_max_calls`` 与 ``wall_timeout_s``\ 。
+- ``limits: ExecutionLimits``\ ：包含 ``max_turns``\ 、``code_timeout_s``\ 、``code_max_calls`` 与 ``wall_timeout_s``\ （可选，默认为 ``None``\ ）。
 - ``system_prompt: str``\ 、``task_prompt: str`` 与 ``extra_instruction: str | None``\ 。
 - ``turn: int``\ 。
 - ``output_dir: Path | None``\ ：本次运行的输出目录，未设置时为 ``None``\ 。
@@ -215,7 +253,7 @@ RPent 的无状态规划循环将每轮提示词构建与工具调用控制交�
         - 单元执行的墙钟耗时（秒）。
       * - ``stop_reason``
         - ``str``\ （``"completed"``）
-        - 结束状态（如 ``"completed"``\ 、``"timeout"`` 或 ``"error"``）。
+        - 结束状态（如 ``"completed"``\ 、``"timed_out"`` 或 ``"error"``）。
       * - ``error``
         - ``str | None``\ （``None``）
         - 单元失败时的错误信息，成功时为 ``None``\ 。
@@ -228,7 +266,7 @@ RPent 的无状态规划循环将每轮提示词构建与工具调用控制交�
 
 .. dropdown:: 保存逐轮调试产物（``ctx.output_dir``\ ）
 
-   ``ctx.output_dir`` 不为 ``None`` 时，策略可在 ``build_request`` 中直接保存逐轮调试快照：
+   在 ``--policy-mode code`` 下，RPent 已默认将 Python 代码单元记录与沙箱日志写入 ``<output-dir>/code_policy/``\ （包括 ``cell_*.py``\ 、``cell_*.json``\ 、``calls.jsonl`` 与 ``worker.stderr.log``\ ，详见 :ref:`code-as-policy-run-records`\ ）。``ctx.output_dir`` 不为 ``None`` 时，策略还可在 ``build_request`` 中直接保存自定义逐轮调试快照：
 
    .. code-block:: python
 
@@ -245,8 +283,8 @@ RPent 的无状态规划循环将每轮提示词构建与工具调用控制交�
               )
           return request
 
-后端 ``Capability`` 能力级别
-----------------------------
+后端 ``Capability`` 级别
+------------------------
 
 不同规划器后端支持的提示词结构不同：有的后端仅接受扁平文本提示词，有的后端则支持多轮结构化的 ``assistant`` 工具调用与 ``tool`` 返回条目。策略通过声明 ``required_capability``\ ，让 RPent 在运行前完成兼容性校验，并自动选择匹配的后端模式。
 
@@ -257,8 +295,8 @@ RPent 的无状态规划循环将每轮提示词构建与工具调用控制交�
 
 每轮开始前，\ ``validate_capability`` 会校验 ``strategy.required_capability <= backend.capability``\ ；若后端不满足要求，则抛出 ``ContextCapabilityError``\ 。
 
-宿主机不变量校验（``validate_request``\ ）
-------------------------------------------
+宿主侧不变量校验（``validate_request``\ ）
+--------------------------------------------
 
 ``build_request(ctx)`` 返回后，驱动器会在调用后端前执行 ``validate_request`` 校验结构与预算不变量：
 
@@ -268,40 +306,10 @@ RPent 的无状态规划循环将每轮提示词构建与工具调用控制交�
 4. **末尾条目角色限制：**\ ``Request.items`` 的最后一条必须为 ``role="user"`` 或 ``role="tool"``\ 。
 5. **Token 预算检查：**\ ``estimate_request_tokens(request)`` 不能超过 ``max_input_tokens``\ ，否则抛出 ``InputTokenBudgetExceeded`` 并以 ``token_window_exceeded`` 终止运行。
 
-测试与验证
-----------
+常见问题排查
+------------
 
-在接入真实仿真环境或真机运行前，可先在本地离线验证自定义策略。例如在项目根目录创建 ``tests/test_strategies.py``\ ，使用 ``validate_request`` 和 ``validate_capability`` 校验策略：
-
-.. code-block:: python
-
-   from rpent.planner.context import (
-       Capability, ExecutionLimits, HistoryStore, ObservationSnapshot,
-       TokenBudget, TurnContext, validate_capability, validate_request,
-   )
-   from my_pkg.strategies import SlidingWindowStrategy
-
-
-   def test_sliding_window_validates() -> None:
-       strategy = SlidingWindowStrategy(k=2)
-       validate_capability(strategy, Capability.FULL)
-       ctx = TurnContext(
-           turn=1,
-           task_prompt="Pick up the bowl.",
-           system_prompt="You are a robot planner.",
-           events=HistoryStore(),
-           observation=ObservationSnapshot(state={"step": 0}),
-           namespace_epoch=0,
-           namespace_vars=(),
-           limits=ExecutionLimits(max_turns=10, code_timeout_s=60.0, code_max_calls=16),
-           budget=TokenBudget(window=32000),
-           extra_instruction=None,
-       )
-       req = strategy.build_request(ctx)
-       validate_request(req, max_input_tokens=ctx.budget.window)
-
-运行策略测试：
-
-.. code-block:: bash
-
-   PYTHONPATH=. pytest tests/test_strategies.py
+- **启动或轮次开始时能力不匹配**\ （``ContextCapabilityError``）。策略声明了 ``required_capability = Capability.FULL``\ ，而当前后端仅支持 ``Capability.PROMPT_ONLY``\ （例如显式指定了纯文本传输的 ``CodexTextBackend``\ ）。请改用 ``--planner api`` 或默认 ``--planner codex``\ （要求 ``Capability.FULL`` 时会自动启用 ``CodexItemsBackend``\ ），或将策略改为仅输出 ``"user"`` 文本/图像条目并声明 ``Capability.PROMPT_ONLY``\ 。
+- **运行因超出 token 预算而中止**\ （``token_window_exceeded``）。``estimate_request_tokens`` 超出了当前 ``--context-window`` 预算。可在 ``build_request`` 中裁剪或摘要早期代码单元、实现 ``next_overflow_window`` 返回更小的重试目标窗口、传入 ``--no-images``\ ，或在模型支持时调高 ``--context-window``\ （``--context-window`` 与 ``--no-images`` 参数说明见 :doc:`../guides/cli`\ ）。
+- **策略导入或校验失败**\ （``module:Class``）。``load_strategy`` 会按错误类型抛出异常：spec 格式非法或使用相对导入时抛出 ``ValueError``\ ；模块不在 ``PYTHONPATH`` 中时抛出 ``ModuleNotFoundError``\ ；模块中找不到对应类或实例时抛出 ``AttributeError``\ ；缺少必需属性（``name``\ 、``required_capability``\ 、``defaults``\ ）、缺少必需方法（``build_request``\ 、``on_tool_result``\ ），或可选钩子（``adapt_system_prompt``\ 、``next_overflow_window``\ ）不可调用时抛出 ``TypeError``\ 。
+- **运行期 Python 代码单元异常。** 可查看 ``--output-dir`` 下的 ``code_policy/cell_*.py``\ 、``code_policy/cell_*.json``\ 、``code_policy/calls.jsonl`` 与 ``code_policy/worker.stderr.log``\ （或通过 ``ctx.output_dir`` 保存的逐轮调试快照，详见 :ref:`code-as-policy-run-records`\ ）。

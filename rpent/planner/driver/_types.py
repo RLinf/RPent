@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import sys
 import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
@@ -26,6 +28,35 @@ if TYPE_CHECKING:
     from rpent.planner.context.strategy import Capability, Request
     from rpent.planner.driver.gate import _ToolGate
     from rpent.planner.driver.retry import _RetryBudget
+
+
+class _NullEventSink:
+    """Lightweight no-op event sink avoiding runtime dashboard imports."""
+
+    @property
+    def enabled(self) -> bool:
+        return False
+
+    def emit(self, event: Any) -> None:
+        return None
+
+
+def uncancel_current_task() -> None:
+    """Clear pending cancellation counts on the current asyncio task, if any."""
+    if sys.version_info < (3, 11):
+        return
+    task = asyncio.current_task()
+    if task is not None:
+        while task.cancelling() > 0:
+            task.uncancel()
+
+
+def external_cancel_requested(*, cancel_requested: bool) -> bool:
+    """Return True when cancellation came from outside rather than ``cancel_requested``."""
+    if sys.version_info >= (3, 11):
+        task = asyncio.current_task()
+        return task is not None and task.cancelling() > 0 and not cancel_requested
+    return not cancel_requested
 
 
 def _no_code_retry_instruction(submission_tool_name: str) -> str:

@@ -151,9 +151,17 @@ def extract_observation(
     raw_meta = data.get("images") if isinstance(data.get("images"), list) else []
     turn_images: list[ImagePart] = []
     if not no_images and result.images and max_images > 0:
-        metas = [
-            _extract_image_meta(raw_meta, idx) for idx in range(len(result.images))
-        ]
+        camera_images = data.get("camera_images")
+        if (
+            not raw_meta
+            and isinstance(camera_images, Mapping)
+            and len(camera_images) == len(result.images)
+        ):
+            metas = [{"camera": str(cam)} for cam in camera_images.keys()]
+        else:
+            metas = [
+                _extract_image_meta(raw_meta, idx) for idx in range(len(result.images))
+            ]
         needs_byte_match = env_state is not None and any(
             not _has_camera_label(meta) for meta in metas
         )

@@ -99,6 +99,7 @@ class CodePolicyTools(Toolkit):
         self._turn_lock = threading.Lock()
         self._execution_uncertain: bool = False
         self._worker_unreaped: bool = False
+        self._active_cell_epoch_before: int = 0
         self._act_call_limit_reached: bool = False
         self._toolkit_drained: bool = True
         self._cancel_epoch = 0
@@ -206,8 +207,9 @@ class CodePolicyTools(Toolkit):
     @property
     def worker_unreaped(self) -> bool:
         """Return whether a cancelled cell worker failed to exit cleanly."""
+        session_unreaped = bool(getattr(self._session, "worker_unreaped", False))
         with self._turn_lock:
-            return self._worker_unreaped
+            return self._worker_unreaped or session_unreaped
 
     def mark_worker_unreaped(self) -> None:
         """Record that an active cell worker did not exit cleanly so close() skips blocking."""
@@ -264,6 +266,7 @@ class CodePolicyTools(Toolkit):
             code: Python source. Prefer bounded loops with explicit feedback checks.
         """
         cell_before = self._session.cell
+        epoch_before = self.namespace_epoch
         try:
             self._calls = 0
             with self._scheduler.condition:
@@ -272,6 +275,7 @@ class CodePolicyTools(Toolkit):
             self._last_result = None
             with self._turn_lock:
                 self._finish_result = None
+                self._active_cell_epoch_before = epoch_before
             started = time.perf_counter()
             result = self._session.execute(code, timeout_s=self._timeout_s)
             with self._scheduler.condition:
@@ -307,7 +311,11 @@ class CodePolicyTools(Toolkit):
         if name in OPERATOR_TOOLS and name in self._tools:
             return self._execute_operator_tool(name, input_dict)
         result = super().execute_tool(name, input_dict)
-        if name == "python" and result.data.get("namespace_reset"):
+        if (
+            name == "python"
+            and result.data.get("namespace_reset")
+            and not self.worker_unreaped
+        ):
             # Resume only after Toolkit has released the active cell.
             self._resume(external=False)
         return result
@@ -353,14 +361,14 @@ class CodePolicyTools(Toolkit):
         with self._scheduler.condition:
             if self._scheduler.paused or self._scheduler.closed:
                 raise RuntimeError("Code-policy execution was cancelled")
-        if not self._declarations[name].readonly:
-            self._images = []
         if self._calls >= self._max_calls:
             with self._turn_lock:
                 self._act_call_limit_reached = True
             raise CodePolicyCallLimitError(
                 "Primitive call budget exhausted for this cell"
             )
+        if not self._declarations[name].readonly:
+            self._images = []
         self._calls += 1
         started = time.perf_counter()
         entry: dict[str, Any] = {
@@ -500,6 +508,8 @@ class CodePolicyTools(Toolkit):
         return self._resume(external=True, timeout_s=timeout_s)
 
     def _resume(self, *, external: bool, timeout_s: float | None = None) -> bool:
+        if self.worker_unreaped:
+            return False
         if timeout_s is not None:
             deadline: float | None = time.monotonic() + timeout_s
             if not self._scheduler.wait(timeout_s=timeout_s):
@@ -507,6 +517,8 @@ class CodePolicyTools(Toolkit):
         else:
             deadline = None
             self.wait_for_calls()
+        if self.worker_unreaped:
+            return False
         with self._scheduler.condition:
             if self._scheduler.closed:
                 return False
@@ -517,6 +529,8 @@ class CodePolicyTools(Toolkit):
             if self._stop == "external" and not external:
                 return False
             epoch = self._cancel_epoch
+        if self.worker_unreaped:
+            return False
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
         if not self._session.resume(timeout_s=remaining):
             return False
@@ -557,8 +571,7 @@ class CodePolicyTools(Toolkit):
         """Release code resources, leaving robot finalization to the run owner."""
         with self._scheduler.condition:
             self._cancel_epoch += 1
-        with self._turn_lock:
-            unreaped = self._worker_unreaped
+        unreaped = self.worker_unreaped
         self._scheduler.cancel(close=True)
         deadline = time.monotonic() + timeout_s
         try:
@@ -567,6 +580,12 @@ class CodePolicyTools(Toolkit):
                     "Cell worker did not exit cleanly; performing bounded session close "
                     "without waiting for active calls"
                 )
+                with self._turn_lock:
+                    cancel_error = self._cancel_error
+                if cancel_error is not None:
+                    raise RuntimeError(
+                        "Code-policy robot cancellation failed"
+                    ) from cancel_error
             else:
                 self.cancel_active_and_wait(timeout_s=timeout_s)
         finally:

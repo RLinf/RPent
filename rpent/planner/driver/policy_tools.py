@@ -38,7 +38,6 @@ from rpent.tools.base import Tool, ToolResult, finish_payload
 from rpent.tools.toolkit import Toolkit
 
 _FINISHED_LOCK_CODE = "already_finished"
-_RESET_TOOLS = frozenset({"efe_reset"})
 
 
 def _format_exception(exc: Any) -> str | None:
@@ -244,6 +243,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
     ) -> None:
         current_cell = self._session.cell
         epoch = self.namespace_epoch
+        namespace_reset = epoch > getattr(self, "_active_cell_epoch_before", epoch)
         calls = tuple(deepcopy(call) for call in self._snapshot_cell_calls())
         with self._turn_lock:
             if current_cell > cell_before or calls:
@@ -258,7 +258,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
                 turn=turn,
                 code=code,
                 epoch=epoch,
-                namespace_reset=False,
+                namespace_reset=namespace_reset,
                 calls=calls,
                 elapsed_s=0.0,
                 stop_reason="error",
@@ -302,7 +302,9 @@ class StatelessCodePolicyTools(CodePolicyTools):
         is_readonly = bool(declaration.readonly) if declaration is not None else False
         if not is_readonly and name != "finish" and name not in OPERATOR_TOOLS:
             terminal_status = self._terminal_episode_status(
-                allow_failed_reset=(name in _RESET_TOOLS)
+                allow_failed_reset=bool(
+                    declaration is not None and declaration.resets_episode
+                )
             )
             if terminal_status is not None:
                 hint = (

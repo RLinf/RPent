@@ -248,3 +248,45 @@ def test_set_tool_budget_calls_pre_resume_after_cancellation(tmp_path):
     finally:
         toolkit.release_all()
         toolkit.close()
+
+
+def test_set_tool_budget_skips_pre_resume_when_not_paused(tmp_path):
+    toolkit = ScheduledToolkit(tmp_path)
+    pre_resume_calls = 0
+
+    def _track_pre_resume():
+        nonlocal pre_resume_calls
+        pre_resume_calls += 1
+
+    toolkit._pre_resume = _track_pre_resume
+    try:
+        assert toolkit._scheduler.paused is False
+        toolkit.set_tool_budget(5)
+        assert pre_resume_calls == 0
+        assert toolkit._scheduler.limit == 5
+        assert toolkit.tool_calls_used == 0
+        toolkit.release["read1"].set()
+        assert not toolkit.execute_tool("read", {"label": "read1"}).is_error
+        assert toolkit.tool_calls_used == 1
+    finally:
+        toolkit.release_all()
+        toolkit.close()
+
+
+def test_set_tool_budget_rolls_back_and_raises_when_resume_fails(tmp_path):
+    toolkit = ScheduledToolkit(tmp_path)
+    try:
+        toolkit.set_tool_budget(3)
+        toolkit.release["read1"].set()
+        assert not toolkit.execute_tool("read", {"label": "read1"}).is_error
+        assert toolkit._scheduler.limit == 3
+        assert toolkit._scheduler.calls == 1
+
+        toolkit.close()
+        with pytest.raises(RuntimeError, match="cannot resume"):
+            toolkit.set_tool_budget(5)
+        assert toolkit._scheduler.limit == 3
+        assert toolkit._scheduler.calls == 1
+    finally:
+        toolkit.release_all()
+        toolkit.close()

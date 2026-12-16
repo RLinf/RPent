@@ -244,15 +244,16 @@ def _validate_strategy_instance(strategy: Any, spec: str) -> ContextStrategy:
         raise TypeError(
             f"Strategy {spec!r} must define 'defaults' as a StrategyDefaults"
         )
-    for method_name in (
-        "build_request",
-        "on_tool_result",
-        "adapt_system_prompt",
-        "next_overflow_window",
-    ):
+    for method_name in ("build_request", "on_tool_result"):
         if not callable(getattr(strategy, method_name, None)):
             raise TypeError(
                 f"Strategy {spec!r} is missing callable method {method_name!r}"
+            )
+    for method_name in ("adapt_system_prompt", "next_overflow_window"):
+        hook = getattr(strategy, method_name, None)
+        if hook is not None and not callable(hook):
+            raise TypeError(
+                f"Strategy {spec!r} optional hook {method_name!r} must be callable or None"
             )
     return strategy
 

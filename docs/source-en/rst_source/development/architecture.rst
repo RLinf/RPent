@@ -43,8 +43,8 @@ different robots.
    * - Planner
      - Select tools, manage model interaction, and return ``PlannerResult``.
 
-       - ``--context-strategy native``: ``api`` uses Pydantic AI with Harness tiered context compaction, ``claude_code`` and ``codex`` use their SDKs, ``gemini_cli`` and ``opencode`` share the ACP driver (``rpent/planner/utils/acp.py``), and Flash executes stored plans.
-       - Non-``native`` strategies (e.g., ``history_first``): ``api`` and ``codex`` run through ``ContextDriver`` (``rpent/planner/driver/``) with pluggable ``ContextStrategy`` implementations (``rpent/planner/context/``).
+       - ``--context-strategy native``: ``api`` uses Pydantic AI with tiered context compaction, ``claude_code`` and ``codex`` use their SDKs, ``gemini_cli`` and ``opencode`` share the ACP driver (``rpent/planner/utils/acp.py``), and Flash executes stored plans.
+       - Under ``--policy-mode code``, non-``native`` strategies (e.g., ``history_first`` or ``module:Class``) apply only to ``api`` and ``codex``, which run through ``ContextDriver`` (``rpent/planner/driver/``) with pluggable ``ContextStrategy`` implementations (``rpent/planner/context/``); ``claude_code``, ``gemini_cli``, ``opencode``, and ``flash`` always run their native stateful loops.
    * - Code policy
      - Provide ``POLICY_MODES`` (``("tools", "code")``) and sandboxed Python cell execution in ``rpent/code_policy/``.
    * - Toolkit
@@ -86,46 +86,48 @@ For packaging, the PyPI wheel (``RPENT_WHEEL_SCOPE=core``) ships only
 a source checkout builds isolated environments for ``robots/`` and
 ``components/`` from their ``component.toml`` manifests via ``rpent-install``.
 
-.. code-block:: text
+.. dropdown:: Repository Directory Layout
 
-   rpent/            # Core: contracts, scheduling, model bases
-     code_policy/    # POLICY_MODES = ("tools", "code") and sandboxed CodeSession runtime
-     components/     # Core contracts for services used by robot packages
-       env/          # Environment contracts, client, facade, action spec
-       models/       # Model contracts, client, facade, backends, platforms
-     cli/            # CLI, Dashboard launcher, memory and install commands
-     planner/        # Model backends, request overrides, and Planner base class
-       context/      # types.py, strategy.py, history_first.py, adapters.py
-       driver/       # driver.py (ContextDriver), gate.py, observation.py,
-                     # policy_tools.py, retry.py, and backends/ (api.py, codex.py)
-     prompt/         # Shared prompt construction
-     session/        # Session and task lifecycle
-     dashboard/      # Web UI and event delivery
-     robots/         # Discovery, descriptors, runtime components
-     tools/          # Toolkit and shared tool behavior
-     memory/         # Memory permissions, merge, and indexing
-     evaluation/     # Evaluation result support
-     utils/          # Logging, config, RPC transport, and shared helpers
-     install/        # Manifests, resolution, fingerprints
-   robots/<name>/    # Robot package: native adapters and robot-specific features
-     libero/
-     libero_plus/
-     robocasa/
-     robotwin/
-     robolab/
-     franka/
-     dual_franka/
-     robodojo/
-     yam/
-     efe/
-   components/
-     sim/            # Simulator services, one installable component each
-     models/         # Model services, one installable component each
-     tools/          # Tools that depend only on rpent and model clients
-     infra/          # Infrastructure components: a manifest and no code
-   rpent-install.sh  # Bootstrap the installer from a fresh checkout
-   tests/
-     tooling/        # Repository layout and import-boundary checks
+   .. code-block:: text
+
+      rpent/            # Core: contracts, scheduling, model bases
+        code_policy/    # POLICY_MODES = ("tools", "code") and sandboxed CodeSession runtime
+        components/     # Core contracts for services used by robot packages
+          env/          # Environment contracts, client, facade, action spec
+          models/       # Model contracts, client, facade, backends, platforms
+        cli/            # CLI, Dashboard launcher, memory and install commands
+        planner/        # Model backends, request overrides, and Planner base class
+          context/      # types.py, strategy.py, history_first.py, adapters.py
+          driver/       # driver.py (ContextDriver), gate.py, observation.py,
+                        # policy_tools.py, retry.py, and backends/ (api.py, codex.py)
+        prompt/         # Shared prompt construction
+        session/        # Session and task lifecycle
+        dashboard/      # Web UI and event delivery
+        robots/         # Discovery, descriptors, runtime components
+        tools/          # Toolkit and shared tool behavior
+        memory/         # Memory permissions, merge, and indexing
+        evaluation/     # Evaluation result support
+        utils/          # Logging, config, RPC transport, and shared helpers
+        install/        # Manifests, resolution, fingerprints
+      robots/<name>/    # Robot package: native adapters and robot-specific features
+        libero/
+        libero_plus/
+        robocasa/
+        robotwin/
+        robolab/
+        franka/
+        dual_franka/
+        robodojo/
+        yam/
+        efe/
+      components/
+        sim/            # Simulator services, one installable component each
+        models/         # Model services, one installable component each
+        tools/          # Tools that depend only on rpent and model clients
+        infra/          # Infrastructure components: a manifest and no code
+      rpent-install.sh  # Bootstrap the installer from a fresh checkout
+      tests/
+        tooling/        # Repository layout and import-boundary checks
 
 Environment Discovery
 ---------------------

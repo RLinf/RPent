@@ -113,12 +113,36 @@ def test_load_strategy_module_class_and_instance(
         def build_request(self, ctx: TurnContext) -> Request:
             return Request(system="", items=())
 
-    class MissingOverflowWindow(BaseContextStrategy):
-        name = "missing_overflow"
+    class BadOverflowWindow(BaseContextStrategy):
+        name = "bad_overflow"
+        next_overflow_window = "not_callable"  # type: ignore[assignment]
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            return Request(system="", items=())
+
+    class NoneHooksStrategy(BaseContextStrategy):
+        name = "none_hooks"
+        adapt_system_prompt = None  # type: ignore[assignment]
         next_overflow_window = None  # type: ignore[assignment]
 
         def build_request(self, ctx: TurnContext) -> Request:
             return Request(system="", items=())
+
+    class MinimalProtocolStrategy:
+        name = "minimal_protocol"
+        required_capability = Capability.FULL
+        defaults = StrategyDefaults()
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            return Request(
+                system=ctx.system_prompt,
+                items=(Item(role="user", parts=(TextPart(text=ctx.task_prompt),)),),
+            )
+
+        def on_tool_result(
+            self, ctx: TurnContext, call: object, result: object
+        ) -> Decision:
+            return Decision.CONTINUE
 
     class BadCapability(BaseContextStrategy):
         name = "bad_cap"
@@ -131,7 +155,9 @@ def test_load_strategy_module_class_and_instance(
     mod.custom_instance = CustomStrategy()  # type: ignore[attr-defined]
     mod.MissingMethod = MissingMethod  # type: ignore[attr-defined]
     mod.MissingAdaptPrompt = MissingAdaptPrompt  # type: ignore[attr-defined]
-    mod.MissingOverflowWindow = MissingOverflowWindow  # type: ignore[attr-defined]
+    mod.BadOverflowWindow = BadOverflowWindow  # type: ignore[attr-defined]
+    mod.NoneHooksStrategy = NoneHooksStrategy  # type: ignore[attr-defined]
+    mod.MinimalProtocolStrategy = MinimalProtocolStrategy  # type: ignore[attr-defined]
     mod.BadCapability = BadCapability  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "test_dynamic_strategy_mod", mod)
 
@@ -153,7 +179,15 @@ def test_load_strategy_module_class_and_instance(
     with pytest.raises(TypeError, match="adapt_system_prompt"):
         load_strategy("test_dynamic_strategy_mod:MissingAdaptPrompt")
     with pytest.raises(TypeError, match="next_overflow_window"):
-        load_strategy("test_dynamic_strategy_mod:MissingOverflowWindow")
+        load_strategy("test_dynamic_strategy_mod:BadOverflowWindow")
+    loaded_none_hooks = load_strategy("test_dynamic_strategy_mod:NoneHooksStrategy")
+    assert loaded_none_hooks is not None
+    assert loaded_none_hooks.name == "none_hooks"
+    loaded_minimal = load_strategy("test_dynamic_strategy_mod:MinimalProtocolStrategy")
+    assert loaded_minimal is not None
+    assert loaded_minimal.name == "minimal_protocol"
+    assert not hasattr(loaded_minimal, "adapt_system_prompt")
+    assert not hasattr(loaded_minimal, "next_overflow_window")
     with pytest.raises(TypeError):
         load_strategy("test_dynamic_strategy_mod:BadCapability")
     with pytest.raises(AttributeError):
@@ -172,3 +206,37 @@ def test_load_strategy_invalid_specs(bad_spec: str) -> None:
 def test_load_strategy_missing_module() -> None:
     with pytest.raises(ModuleNotFoundError):
         load_strategy("nonexistent_module_xyz_123:Strategy")
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"max_turns": 0}, "max_turns"),
+        ({"max_turns": -1}, "max_turns"),
+        ({"max_turns": True}, "max_turns"),
+        ({"max_turns": "10"}, "max_turns"),
+        ({"max_turns": 1.5}, "max_turns"),
+        ({"code_timeout_s": 0}, "code_timeout_s"),
+        ({"code_timeout_s": -5.0}, "code_timeout_s"),
+        ({"code_timeout_s": float("nan")}, "code_timeout_s"),
+        ({"code_timeout_s": float("inf")}, "code_timeout_s"),
+        ({"code_timeout_s": True}, "code_timeout_s"),
+        ({"code_timeout_s": "10"}, "code_timeout_s"),
+        ({"code_max_calls": 0}, "code_max_calls"),
+        ({"code_max_calls": -2}, "code_max_calls"),
+        ({"code_max_calls": False}, "code_max_calls"),
+        ({"code_max_calls": 2.5}, "code_max_calls"),
+        ({"reasoning_effort": ""}, "reasoning_effort"),
+        ({"reasoning_effort": "   "}, "reasoning_effort"),
+        ({"reasoning_effort": "ultra"}, "reasoning_effort"),
+        ({"reasoning_effort": 123}, "reasoning_effort"),
+        ({"codex_sandbox": ""}, "codex_sandbox"),
+        ({"codex_sandbox": "unrestricted"}, "codex_sandbox"),
+        ({"codex_sandbox": 123}, "codex_sandbox"),
+    ],
+)
+def test_strategy_defaults_rejects_invalid_values(
+    kwargs: dict[str, object], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        StrategyDefaults(**kwargs)  # type: ignore[arg-type]

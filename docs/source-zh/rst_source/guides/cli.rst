@@ -32,8 +32,8 @@
      - ``—``
      - ``api`` 要求服务提供方前缀；``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 未显式指定时使用各自默认值。
    * - ``--max-turns``
-     - ``100``\ （``--context-strategy history_first`` 下为 ``120``）
-     - 整个任务的 RPent 工具调用上限。在 ``code`` 模式下，每个 Python 代码单元计 1 次调用（单元内的机器人工具调用另受 ``--code-max-calls`` 限制）。追加消息和中断均不重置额度。见 :ref:`planner-limits`。
+     - ``100``
+     - 整个任务的 RPent 工具调用上限，须为正整数（``>= 1``）。优先级从高到低依次为：显式传入的 ``--max-turns`` CLI 参数 > 策略的 ``StrategyDefaults.max_turns``\ （``--context-strategy history_first`` 下为 ``120``）> 默认值 ``100``\ 。在 ``code`` 模式下，每个 Python 代码单元计 1 次调用（单元内的机器人工具调用另受 ``--code-max-calls`` 限制）。追加消息和中断均不重置额度。见 :ref:`planner-limits`。
    * - ``--context-strategy``
      - ``native``
      - 搭配 ``--policy-mode code`` 使用的上下文构建策略：``native``\ （默认，沿用现有有状态规划器循环）、``history_first``\ （每轮一个 Python 代码单元，按确定性历史优先 JSONL 重建上下文；支持 ``api`` 与 ``codex``）或 ``module:Class``\ （自定义上下文策略）。使用 ``codex`` 时，若自定义策略需要多轮结构化条目历史，RPent 会自动启用结构化条目注入。详见 :ref:`code-as-policy-stateless` 与 :doc:`../development/custom_context_strategy`\ 。
@@ -44,32 +44,32 @@
      - ``false``
      - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ （单独传入会报错）。支持的机器人和仿真环境见 :doc:`code_as_policy`\ 。
    * - ``--code-timeout-s``
-     - ``120``\ （``--context-strategy history_first`` 下为 ``600``）
-     - 适用于 ``--policy-mode code``\ 。每个 Python 代码单元的墙钟时间上限，单位为秒，包含工具调用耗时。
+     - ``120``
+     - 适用于 ``--policy-mode code``\ 。每个 Python 代码单元的墙钟时间上限，单位为秒，包含工具调用耗时（``--context-strategy history_first`` 下默认为 ``600``\ ）。
    * - ``--code-max-calls``
-     - ``100``\ （``--context-strategy history_first`` 下为 ``32``）
-     - 适用于 ``--policy-mode code``\ 。每个 Python 代码单元最多可调用机器人工具的次数。
+     - ``100``
+     - 适用于 ``--policy-mode code``\ 。每个 Python 代码单元最多可调用机器人工具的次数（``--context-strategy history_first`` 下默认为 ``32``\ ）。
    * - ``--max-tokens``
      - ``8192``
      - 仅 ``api``：每次模型回复的 token 上限。
    * - ``--context-window``
-     - ``—``\ （有状态 ``api`` 回退为 ``200000``；非 ``native`` 策略回退/默认为 ``300000``）
+     - ``—``
      - 上下文窗口上限（整数 token 数），适用于 ``api`` 规划器，或非 ``native`` 策略下的 ``codex`` 规划器（其他规划器会拒绝）。用于控制有状态 ``api`` 的压缩阈值（优先检测模型的上下文长度，无法获取时回退至 ``200000``）以及非 ``native`` 策略的历史预算（``api`` 优先检测模型的上下文长度后回退至 ``300000``\ ，``codex`` 默认为 ``300000``）。详见 :ref:`planner-api` 和 :ref:`code-as-policy-stateless`\ 。
    * - ``--reasoning-effort``
-     - ``api``：``high``；``--context-strategy history_first``\ （``api`` / ``codex``）：``high``；其他 CLI/SDK 规划器：``none``
-     - 在线规划器的推理强度：``none``、``low``、``medium``、``high`` 或 ``xhigh``，实际支持取决于后端和模型（Gemini CLI 最高支持 ``high``；对 Gemini CLI 和 OpenCode，``none`` 表示沿用 CLI 配置）。在我们的 LIBERO Pro Long 评测中，关闭 reasoning 将平均运行时间从约 13.2 分钟缩短至 7.9 分钟（约 40%）。较高强度可能提升任务成功率，但也有可能增大任务完成时间。
+     - ``api``：``high``；``claude_code``、``codex``、``gemini_cli``、``opencode``：``none``
+     - 在线规划器的推理强度（``--context-strategy history_first`` 下 ``api`` 与 ``codex`` 均默认为 ``high``\ ）：``none``、``low``、``medium``、``high`` 或 ``xhigh``，实际支持取决于后端和模型（Gemini CLI 最高支持 ``high``；对 Gemini CLI 和 OpenCode，``none`` 表示沿用 CLI 配置）。在我们的 LIBERO Pro Long 评测中，关闭 reasoning 将平均运行时间从约 13.2 分钟缩短至 7.9 分钟（约 40%）。较高强度可能提升任务成功率，但也有可能增大任务完成时间。
    * - ``--model-settings``
      - ``—``
      - 仅 ``api``：以 JSON 对象或 ``@path/to/file.json`` 覆盖请求参数（如 ``temperature``\ 、``seed``\ 、``extra_body``\ ，以及非 ``native`` 策略下的 ``tool_choice``\ ，仅接受 ``"auto"``）。未知键会被拒绝，完整字段与校验规则见 :ref:`planner-api-model-settings`\ 。
    * - ``--planner-timeout-s``
      - ``—``
-     - 在线规划器运行的墙钟超时（秒；有状态终端交互式 API/Claude 会话不受限）。按优先级默认取 ``CODEX_TIMEOUT_S``\ （``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ （非 ``native`` 的 ``--context-strategy`` 同样保留 ``1200`` 秒默认上限）。
+     - 在线规划器运行的墙钟超时（秒；有状态终端交互式 API/Claude 会话不受限）。按优先级默认取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ （非 ``native`` 的 ``--context-strategy`` 同样保留该整回合上限，其中 ``CELL_TIMEOUT_S``\ [默认 ``600`` 秒] 用于 ``api``\ 、``CODEX_TIMEOUT_S``\ [默认 ``1800`` 秒] 用于 ``codex``\ ，同时控制单轮超时）。
    * - ``--codex-sandbox``
-     - ``full-access``\ （非 ``native`` 的 ``--context-strategy`` 下默认为 ``read-only``\ ，除非策略另行指定）
-     - Codex Shell 沙箱，可选 ``read-only``、``workspace-write`` 或 ``full-access``。其他规划器会忽略此参数。
+     - ``full-access``
+     - Codex Shell 沙箱，可选 ``read-only``、``workspace-write`` 或 ``full-access``\ （非 ``native`` 的 ``--context-strategy`` 下默认为 ``read-only``\ ，除非策略另行指定）。其他规划器会忽略此参数。
    * - ``--base-url``
      - ``—``
-     - 仅 ``api``：覆盖模型服务地址。``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 使用各自已有的后端配置，并拒绝此参数。
+     - 仅 ``api`` 和 ``codex``\ ：覆盖模型服务地址（``ANTHROPIC_BASE_URL`` / ``GEMINI_BASE_URL`` / ``OPENAI_BASE_URL`` / ``CODEX_BASE_URL``\ ）。``claude_code``\ 、``gemini_cli`` 和 ``opencode`` 使用各自已有的后端配置，并拒绝此参数。
    * - ``--mcp-config``
      - ``—``
      - 外部 MCP 配置文件（YAML）路径，其中的 ``mcp_servers`` 会自动注册到当前机器人的 ``toolkit`` 中；支持在线规划器，``flash`` 会拒绝此参数。参见 :ref:`external-mcp-servers`。

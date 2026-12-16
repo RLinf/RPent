@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -864,7 +865,9 @@ def test_api_backend_inner_task_cancellation_isolation(tmp_path: Path) -> None:
         backend1.cancel()
         res = await turn_task
         current = asyncio.current_task()
-        assert current is not None and current.cancelling() == 0
+        assert current is not None
+        if sys.version_info >= (3, 11):
+            assert current.cancelling() == 0
         assert res.status == "cancelled"
         assert res.error == "cancelled"
         assert res.code is None

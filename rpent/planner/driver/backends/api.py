@@ -41,7 +41,11 @@ from rpent.planner.context.types import (
     ToolCallPart,
     estimate_tokens,
 )
-from rpent.planner.driver.driver import BackendTurnResult
+from rpent.planner.driver._types import (
+    BackendTurnResult,
+    external_cancel_requested,
+    uncancel_current_task,
+)
 from rpent.planner.driver.gate import (
     DEFAULT_MAX_SUBMISSION_RETRIES,
     PYTHON_TOOL_DESCRIPTION,
@@ -461,15 +465,20 @@ class ApiBackend:
         except asyncio.CancelledError:
             if not inner_task.done():
                 inner_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await inner_task
-            current = asyncio.current_task()
-            has_cancelling = current is not None and hasattr(current, "cancelling")
-            outer_cancelled = has_cancelling and current.cancelling() > 0
-            if self._cancel_event.is_set() or not outer_cancelled:
-                if has_cancelling and hasattr(current, "uncancel"):
-                    while current.cancelling() > 0:
-                        current.uncancel()
+                while not inner_task.done():
+                    try:
+                        await asyncio.shield(inner_task)
+                    except asyncio.CancelledError:
+                        if inner_task.done():
+                            break
+                    except Exception:
+                        break
+                with contextlib.suppress(BaseException):
+                    inner_task.result()
+            if not external_cancel_requested(
+                cancel_requested=self._cancel_event.is_set()
+            ):
+                uncancel_current_task()
                 return self._make_result(
                     code=None,
                     usage=usage,

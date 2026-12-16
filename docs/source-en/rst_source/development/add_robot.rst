@@ -412,10 +412,11 @@ Variables merge in three steps (later keys override earlier ones):
 
 Undefined placeholders raise ``KeyError`` instead of rendering an empty string.
 
-When ``policy_mode`` is ``"code"``, ``PromptBundle.render`` uses the
-code-policy base prompt (selecting the stateless base prompt under non-native
-``--context-strategy``) and automatically reuses ``PromptBundle.code_system``
-as the ``Robot operating knowledge`` section.
+When ``policy_mode == "code"``, both ``native`` and non-native
+``--context-strategy`` runs reuse ``PromptBundle.code_system`` as the
+``Robot operating knowledge`` section; only the base prompt switches—from the
+Code as Policy base prompt for ``native`` to the stateless base prompt under any
+non-native ``--context-strategy`` (see :ref:`code-as-policy-stateless`).
 
 .. dropdown:: Shared Workflow Sections and Keyword Arguments
 
@@ -837,8 +838,8 @@ Add Code as Policy Support (Optional)
 -------------------------------------
 
 Existing robot tools work with both native and non-native ``--context-strategy``
-runs under ``--policy-mode code``. Set ``PromptBundle.code_system`` (see the
-prompt-bundle rules above) to provide robot-specific operating knowledge.
+runs under ``--policy-mode code``. Set ``PromptBundle.code_system`` (see
+:ref:`add-robot-prompts`) to provide robot-specific operating knowledge.
 
 When robot hooks (such as ``_parse_config`` or ``_init_runtime``) need to check
 whether a run uses Code as Policy mode, compare ``policy_mode == "code"`` (see

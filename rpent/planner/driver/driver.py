@@ -64,7 +64,9 @@ from rpent.planner.driver._types import (
 from rpent.planner.driver._types import (
     _effective_code,
     _no_code_retry_instruction,
+    _NullEventSink,
     _SolveState,
+    uncancel_current_task,
 )
 from rpent.planner.driver._watchers import (
     _start_dashboard_interaction_watcher,
@@ -105,17 +107,6 @@ logger = get_logger("stateless.driver")
 DEFAULT_MAX_NO_CODE_RETRIES = 3
 
 
-class _NullEventSink:
-    """Lightweight no-op event sink avoiding runtime dashboard imports."""
-
-    @property
-    def enabled(self) -> bool:
-        return False
-
-    def emit(self, event: Any) -> None:
-        return None
-
-
 @dataclass(frozen=True, slots=True)
 class _TranscriptEventFallback:
     payload: dict[str, Any]
@@ -126,13 +117,6 @@ class _UsageEventFallback:
     inp: int
     out: int
     tool_calls: int
-
-
-def _uncancel_current_task() -> None:
-    task = asyncio.current_task()
-    if task is not None and hasattr(task, "cancelling") and hasattr(task, "uncancel"):
-        while task.cancelling() > 0:
-            task.uncancel()
 
 
 class ContextDriver(Planner):
@@ -275,14 +259,15 @@ class ContextDriver(Planner):
 
     def effective_system_prompt(self, system_prompt: str, toolkit: Toolkit) -> str:
         """Return the system prompt actually sent to the model backend."""
-        strategy_sys = self.strategy.adapt_system_prompt(system_prompt)
+        adapt_fn = getattr(self.strategy, "adapt_system_prompt", None)
+        strategy_sys = adapt_fn(system_prompt) if callable(adapt_fn) else system_prompt
         has_operator_tools = (
             bool(toolkit.operator_tool_names())
             if isinstance(toolkit, CodePolicyTools)
             else False
         )
         effective_operator_tools = has_operator_tools and bool(
-            getattr(self.backend, "supports_operator_tools", False)
+            self.backend.supports_operator_tools
         )
         return self.backend.adapt_system_prompt(
             strategy_sys,
@@ -383,8 +368,11 @@ class ContextDriver(Planner):
             nonlocal active_window, overflow_attempts
             if overflow_attempts >= max_overflow_attempts:
                 return False
-            next_win = self.strategy.next_overflow_window(
-                active_window, estimated_tokens=estimated_tokens
+            overflow_fn = getattr(self.strategy, "next_overflow_window", None)
+            next_win = (
+                overflow_fn(active_window, estimated_tokens=estimated_tokens)
+                if callable(overflow_fn)
+                else None
             )
             if (
                 isinstance(next_win, int)
@@ -413,12 +401,23 @@ class ContextDriver(Planner):
                 and not state.gate.operator_tool_calls
                 and policy_tools.finish_result is None
                 and not policy_tools.execution_uncertain
+                and not policy_tools.worker_unreaped
                 and state.gate.accepted_code is None
             )
 
         while True:
             if state.stop_event.is_set():
+                if policy_tools.worker_unreaped:
+                    state.cleanup_complete = False
                 self._halt(state, "cancelled", detail="cancelled")
+                return None
+            if policy_tools.worker_unreaped:
+                state.cleanup_complete = False
+                self._halt(
+                    state,
+                    "execution_state_unknown",
+                    detail="cell worker did not exit cleanly",
+                )
                 return None
             ctx = TurnContext(
                 turn=state.turn,
@@ -497,8 +496,10 @@ class ContextDriver(Planner):
                 self._halt(state, "token_window_exceeded", detail=str(exc))
                 return None
             except asyncio.CancelledError:
-                _uncancel_current_task()
+                uncancel_current_task()
                 _record_operator_calls()
+                if policy_tools.worker_unreaped:
+                    state.cleanup_complete = False
                 self._halt(state, "cancelled", detail="cancelled")
                 return None
             except Exception as exc:
@@ -512,11 +513,13 @@ class ContextDriver(Planner):
             state.capacity_fast_retries += cap_retries
             if stop_reason is not None:
                 _record_operator_calls()
+                if policy_tools.worker_unreaped:
+                    state.cleanup_complete = False
                 if policy_tools.finish_result is not None:
                     self._halt(
                         state, "finish", finish_result=policy_tools.finish_result
                     )
-                elif policy_tools.execution_uncertain:
+                elif policy_tools.execution_uncertain or policy_tools.worker_unreaped:
                     self._halt(
                         state,
                         "execution_state_unknown",
@@ -547,6 +550,8 @@ class ContextDriver(Planner):
             self._emit_transcript({"type": "text", "text": turn_result.assistant_text})
         if turn_result.metadata.get("cleanup_incomplete"):
             state.cleanup_complete = False
+        if policy_tools.worker_unreaped:
+            state.cleanup_complete = False
 
         if turn_result.status == "cancelled":
             self._halt(state, "cancelled", detail=turn_result.error or "cancelled")
@@ -561,7 +566,7 @@ class ContextDriver(Planner):
         if policy_tools.finish_result is not None:
             self._halt(state, "finish", finish_result=policy_tools.finish_result)
             return None
-        if policy_tools.execution_uncertain:
+        if policy_tools.execution_uncertain or policy_tools.worker_unreaped:
             self._halt(
                 state,
                 "execution_state_unknown",
@@ -730,7 +735,7 @@ class ContextDriver(Planner):
                 else None
             )
         except asyncio.CancelledError:
-            _uncancel_current_task()
+            uncancel_current_task()
             if policy_tools.worker_unreaped:
                 state.cleanup_complete = False
             halt_reason = "cancelled"
@@ -824,9 +829,11 @@ class ContextDriver(Planner):
                 self._halt(state, "already_finished", detail=tool_error_detail)
             return
         if cell_error is not None:
+            if policy_tools.worker_unreaped:
+                state.cleanup_complete = False
             reason = (
                 "execution_state_unknown"
-                if policy_tools.execution_uncertain
+                if (policy_tools.execution_uncertain or policy_tools.worker_unreaped)
                 else "planner_error"
             )
             self._halt(state, reason, detail=cell_error)
@@ -834,7 +841,9 @@ class ContextDriver(Planner):
 
         if policy_tools.finish_result is not None:
             self._halt(state, "finish", finish_result=policy_tools.finish_result)
-        elif policy_tools.execution_uncertain:
+        elif policy_tools.execution_uncertain or policy_tools.worker_unreaped:
+            if policy_tools.worker_unreaped:
+                state.cleanup_complete = False
             detail = (
                 record.error if record is not None and record.error else None
             ) or "robot execution state became uncertain"
@@ -973,7 +982,7 @@ class ContextDriver(Planner):
         try:
             await _wait_for_cleanup(close_task)
         except asyncio.CancelledError:
-            _uncancel_current_task()
+            uncancel_current_task()
         except BaseException as exc:
             logger.warning("Stateless backend aclose() failed: %s", exc)
             state.cleanup_complete = False
@@ -1045,7 +1054,17 @@ class ContextDriver(Planner):
                 policy_tools.set_tool_budget(max_turns)
                 while not state.done:
                     if state.stop_event.is_set():
+                        if policy_tools.worker_unreaped:
+                            state.cleanup_complete = False
                         self._halt(state, "cancelled", detail="cancelled")
+                        break
+                    if policy_tools.worker_unreaped:
+                        state.cleanup_complete = False
+                        self._halt(
+                            state,
+                            "execution_state_unknown",
+                            detail="cell worker did not exit cleanly",
+                        )
                         break
                     if state.history.cell_count >= max_turns:
                         self._halt(
@@ -1086,6 +1105,8 @@ class ContextDriver(Planner):
                             5.0 if remaining is None else min(5.0, remaining),
                         )
                         if res is False:
+                            if policy_tools.worker_unreaped:
+                                state.cleanup_complete = False
                             if state.stop_event.is_set() or cancellation.requested:
                                 self._halt(state, "cancelled", detail="cancelled")
                             else:
@@ -1104,6 +1125,12 @@ class ContextDriver(Planner):
                                         detail="timed out waiting to resume toolkit calls",
                                     )
                             break
+                        if state.stop_event.is_set() or cancellation.requested:
+                            self._halt(state, "cancelled", detail="cancelled")
+                            break
+                    else:
+                        self._halt(state, "cancelled", detail="cancelled")
+                        break
 
                     snapshot = await self._collect_observation(state, policy_tools)
                     if snapshot is None:
@@ -1117,7 +1144,7 @@ class ContextDriver(Planner):
                         continue
                     await self._execute_accepted_cell(state, policy_tools, turn_result)
         except asyncio.CancelledError:
-            _uncancel_current_task()
+            uncancel_current_task()
             if not state.done:
                 self._halt(state, "cancelled", detail="cancelled")
         finally:

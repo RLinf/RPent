@@ -3,9 +3,11 @@
 Custom Context Strategies
 =========================
 
-RPent's stateless planner loop delegates prompt construction and turn-level tool
-control to a pluggable ``ContextStrategy``. Instead of hardcoding a single
-prompt layout, you can implement your own strategy in Python and load it with
+Under ``--policy-mode code``, non-native ``--context-strategy`` runs (such as
+the built-in ``history_first`` strategy; see :ref:`code-as-policy-stateless`)
+delegate per-turn prompt construction and tool-call control to a pluggable
+``ContextStrategy``. Instead of hardcoding a single prompt layout, you can
+implement your own strategy in Python and load it with
 ``--policy-mode code --context-strategy module:Class``.
 
 .. note::
@@ -161,6 +163,46 @@ under :doc:`../guides/configure_planner`. With ``SlidingWindowStrategy`` saved i
      --policy-mode code \
      --context-strategy my_pkg.strategies:SlidingWindowStrategy
 
+Testing
+-------
+
+Validate a custom strategy offline before running a full simulator or robot episode.
+For example, create ``tests/test_strategies.py`` at your project root and test
+against ``validate_request`` and ``validate_capability``:
+
+.. code-block:: python
+
+   from rpent.planner.context import (
+       Capability, ExecutionLimits, HistoryStore, ObservationSnapshot,
+       TokenBudget, TurnContext, validate_capability, validate_request,
+   )
+   from my_pkg.strategies import SlidingWindowStrategy
+
+
+   def test_sliding_window_validates() -> None:
+       strategy = SlidingWindowStrategy(k=2)
+       validate_capability(strategy, Capability.FULL)
+       ctx = TurnContext(
+           turn=1,
+           task_prompt="Pick up the bowl.",
+           system_prompt="You are a robot planner.",
+           events=HistoryStore(),
+           observation=ObservationSnapshot(state={"step": 0}),
+           namespace_epoch=0,
+           namespace_vars=(),
+           limits=ExecutionLimits(max_turns=10, code_timeout_s=60.0, code_max_calls=16),
+           budget=TokenBudget(window=32000),
+           extra_instruction=None,
+       )
+       req = strategy.build_request(ctx)
+       validate_request(req, max_input_tokens=ctx.budget.window)
+
+Run your strategy tests with:
+
+.. code-block:: bash
+
+   PYTHONPATH=. pytest tests/test_strategies.py
+
 The ``ContextStrategy`` Protocol
 --------------------------------
 
@@ -170,28 +212,32 @@ protocol (or subclasses ``BaseContextStrategy`` for default implementations):
 - ``name: str`` — non-empty identifier for logging and diagnostics.
 - ``required_capability: Capability`` — minimum backend capability needed by
   the strategy (``PROMPT_ONLY`` or ``FULL``).
-- ``defaults: StrategyDefaults`` — optional planner execution defaults
-  (``max_turns``, ``code_timeout_s``, ``code_max_calls``, ``reasoning_effort``,
-  ``codex_sandbox``).
-- ``build_request(ctx: TurnContext) -> Request`` — builds the immutable
-  ``Request(system=..., items=...)`` for the current turn.
-- ``on_tool_result(ctx: TurnContext, call: ToolCallPart, result: ToolResultPart) -> Decision`` —
-  returns ``Decision.CONTINUE`` or ``Decision.END_TURN`` after each tool call.
-  The host tool gate always ends the turn once a ``python`` cell is
-  accepted; returning ``Decision.END_TURN`` lets a strategy stop earlier (for
-  example, after a rejected call or operator tool).
+- ``defaults: StrategyDefaults`` — execution defaults (``max_turns``,
+  ``code_timeout_s``, ``code_max_calls``, ``reasoning_effort``,
+  ``codex_sandbox``). Required by ``load_strategy`` as a ``StrategyDefaults``
+  instance (``BaseContextStrategy`` supplies an empty ``StrategyDefaults()``
+  by default).
+- ``build_request(self, ctx: TurnContext) -> Request`` *(required)* — builds
+  the immutable ``Request(system=..., items=...)`` for the current turn.
+- ``on_tool_result(self, ctx: TurnContext, call: ToolCallPart, result: ToolResultPart) -> Decision`` *(required)* —
+  returns ``Decision.CONTINUE`` or ``Decision.END_TURN`` after each tool call
+  (``BaseContextStrategy`` defaults to ``Decision.CONTINUE``). The host tool
+  gate always ends the turn once a ``python`` cell is accepted; returning
+  ``Decision.END_TURN`` lets a strategy stop earlier (for example, after a
+  rejected call or operator tool).
 
-``BaseContextStrategy`` also provides two optional hooks for strategies that
-need to customize the system prompt or recover from an input token overflow:
+Two optional hooks are provided on ``BaseContextStrategy`` (and checked as
+callable methods on custom ``ContextStrategy`` implementations) for strategies
+that customize the system prompt or recover from an input token overflow:
 
-- ``adapt_system_prompt(self, system_prompt: str) -> str`` — transforms the
-  rendered system prompt before it is sent to the backend (returns
-  ``system_prompt`` unchanged by default).
-- ``next_overflow_window(self, current_window: int, *, estimated_tokens: int | None = None) -> int | None`` —
+- ``adapt_system_prompt(self, system_prompt: str) -> str`` *(optional hook)* —
+  transforms the rendered system prompt before it is sent to the backend
+  (``BaseContextStrategy`` returns ``system_prompt`` unchanged by default).
+- ``next_overflow_window(self, current_window: int, *, estimated_tokens: int | None = None) -> int | None`` *(optional hook)* —
   reactive overflow recovery hook called when a request exceeds the input token
-  budget; return a smaller target window (in tokens) to retry building a tighter
-  request, or ``None`` (the default) to fail immediately with
-  ``token_window_exceeded``.
+  budget; return a smaller positive target window (``0 < next_window < current_window``)
+  to retry building a tighter request, or ``None`` (the ``BaseContextStrategy``
+  default) to fail immediately with ``token_window_exceeded``.
 
 Backend-Independent ``Item`` Model and ``TurnContext``
 ------------------------------------------------------
@@ -213,10 +259,14 @@ via ``Request.system`` instead) and a tuple of immutable ``Part`` objects:
 
 ``build_request`` receives an immutable ``TurnContext`` snapshot:
 
-- ``events: HistoryStore`` — read-only view of execution history. ``cells``
-  holds executed Python cell records (``CellRecord``), ``notes`` holds text
-  notes, and ``entries`` interleaves both in chronological order (with
-  ``tool_calls``, ``cell_count``, and ``total_entries`` also available).
+- ``events: HistoryStore`` — read-only view of execution history; do not
+  mutate it or its records in place (for example, do not call
+  ``append_cell``, ``append_note``, or ``append_operator_tool_call``, and do not
+  modify ``CellRecord`` fields). ``cells`` holds executed Python cell records
+  (``CellRecord``), ``notes`` holds text notes, ``tool_calls`` holds operator
+  tool call records (``ToolCallRecord``), and ``entries`` interleaves all
+  three in chronological order (with ``cell_count`` and ``total_entries`` also
+  available).
 - ``observation`` — current ``ObservationSnapshot`` (``state``, ``text``,
   ``images``, ``step_index``).
 - ``namespace_epoch: int`` — monotonic counter incremented whenever the Python
@@ -226,7 +276,7 @@ via ``Request.system`` instead) and a tuple of immutable ``Part`` objects:
 - ``budget: TokenBudget`` — ``window`` is the per-turn input token limit and
   the source of ``max_input_tokens`` in ``validate_request``.
 - ``limits: ExecutionLimits`` — ``max_turns``, ``code_timeout_s``,
-  ``code_max_calls``, and ``wall_timeout_s``.
+  ``code_max_calls``, and ``wall_timeout_s`` (optional, defaults to ``None``).
 - ``system_prompt: str``, ``task_prompt: str``, and ``extra_instruction: str | None``.
 - ``turn: int``.
 - ``output_dir: Path | None`` — run output directory, or ``None`` if unset.
@@ -269,7 +319,7 @@ via ``Request.system`` instead) and a tuple of immutable ``Part`` objects:
         - Wall-clock execution time of the cell in seconds.
       * - ``stop_reason``
         - ``str`` (``"completed"``)
-        - Outcome status (for example, ``"completed"``, ``"timeout"``, or ``"error"``).
+        - Outcome status (for example, ``"completed"``, ``"timed_out"``, or ``"error"``).
       * - ``error``
         - ``str | None`` (``None``)
         - Error message if the cell failed, or ``None`` on success.
@@ -282,8 +332,12 @@ via ``Request.system`` instead) and a tuple of immutable ``Part`` objects:
 
 .. dropdown:: Persisting Per-Turn Debug Artifacts (``ctx.output_dir``)
 
-   When ``ctx.output_dir`` is set, a strategy can persist per-turn debug
-   snapshots directly inside ``build_request``:
+   Under ``--policy-mode code``, RPent already writes Python cell records and
+   sandbox logs under ``<output-dir>/code_policy/`` (``cell_*.py``,
+   ``cell_*.json``, ``calls.jsonl``, and ``worker.stderr.log``; see
+   :ref:`code-as-policy-run-records`). When ``ctx.output_dir`` is set, a
+   strategy can also persist its own per-turn debug snapshots directly inside
+   ``build_request``:
 
    .. code-block:: python
 
@@ -349,42 +403,31 @@ enforce structural and budget invariants before any backend call:
    ``max_input_tokens``; otherwise ``InputTokenBudgetExceeded`` is raised and
    the run halts with ``token_window_exceeded``.
 
-Testing
--------
+Troubleshooting
+---------------
 
-Validate a custom strategy offline before running a full simulator or robot episode.
-For example, create ``tests/test_strategies.py`` at your project root and test
-against ``validate_request`` and ``validate_capability``:
-
-.. code-block:: python
-
-   from rpent.planner.context import (
-       Capability, ExecutionLimits, HistoryStore, ObservationSnapshot,
-       TokenBudget, TurnContext, validate_capability, validate_request,
-   )
-   from my_pkg.strategies import SlidingWindowStrategy
-
-
-   def test_sliding_window_validates() -> None:
-       strategy = SlidingWindowStrategy(k=2)
-       validate_capability(strategy, Capability.FULL)
-       ctx = TurnContext(
-           turn=1,
-           task_prompt="Pick up the bowl.",
-           system_prompt="You are a robot planner.",
-           events=HistoryStore(),
-           observation=ObservationSnapshot(state={"step": 0}),
-           namespace_epoch=0,
-           namespace_vars=(),
-           limits=ExecutionLimits(max_turns=10, code_timeout_s=60.0, code_max_calls=16),
-           budget=TokenBudget(window=32000),
-           extra_instruction=None,
-       )
-       req = strategy.build_request(ctx)
-       validate_request(req, max_input_tokens=ctx.budget.window)
-
-Run your strategy tests with:
-
-.. code-block:: bash
-
-   PYTHONPATH=. pytest tests/test_strategies.py
+- **Capability mismatch at startup or turn start** (``ContextCapabilityError``).
+  Your strategy declares ``required_capability = Capability.FULL``, while the
+  active backend only provides ``Capability.PROMPT_ONLY`` (for example,
+  ``CodexTextBackend`` when text-only transport is forced). Switch to
+  ``--planner api`` or default ``--planner codex`` (which selects
+  ``CodexItemsBackend`` automatically for ``Capability.FULL``), or emit only
+  ``"user"`` text/image items and set ``Capability.PROMPT_ONLY``.
+- **Run halts on token budget overflow** (``token_window_exceeded``).
+  ``estimate_request_tokens`` exceeded the active ``--context-window`` budget.
+  Trim or summarize older cells inside ``build_request``, implement
+  ``next_overflow_window`` to retry with a tighter target window, pass
+  ``--no-images``, or raise ``--context-window`` if your model supports it
+  (see :doc:`../guides/cli` for ``--context-window`` and ``--no-images``).
+- **Strategy import or validation fails** (``module:Class``).
+  ``load_strategy`` raises ``ValueError`` (malformed spec or relative import),
+  ``ModuleNotFoundError`` (module missing from ``PYTHONPATH``),
+  ``AttributeError`` (class or instance missing from module), or ``TypeError``
+  (missing required attributes ``name`` / ``required_capability`` /
+  ``defaults``, missing required methods ``build_request`` /
+  ``on_tool_result``, or non-callable optional hooks ``adapt_system_prompt`` /
+  ``next_overflow_window``).
+- **Runtime Python cell failure.** Inspect ``code_policy/cell_*.py``,
+  ``code_policy/cell_*.json``, ``code_policy/calls.jsonl``, and
+  ``code_policy/worker.stderr.log`` inside ``--output-dir`` (or per-turn debug
+  snapshots written via ``ctx.output_dir``; see :ref:`code-as-policy-run-records`).

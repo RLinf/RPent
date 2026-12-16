@@ -97,7 +97,7 @@ def code_policy_api_reference(
             method = f"getattr(robo, {name!r})"
         entries.append(
             f"### {method}(**arguments)\n"
-            f"{declaration.description}\n"
+            f"{substitute(declaration.description, variables)}\n"
             + json.dumps(
                 substitute(declaration.input_schema, variables), ensure_ascii=False
             )

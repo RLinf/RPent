@@ -47,6 +47,10 @@ from rpent.planner.context.types import (
     dump_json_strict,
     infer_image_media_type,
 )
+from rpent.planner.driver._types import (
+    BackendTurnResult,
+    external_cancel_requested,
+)
 from rpent.planner.driver.backends._codex_runtime import (
     _CodexTurnState,
     _McpBridge,
@@ -58,7 +62,6 @@ from rpent.planner.driver.backends._codex_runtime import (
     dispatch_stream_event,
     resolve_turn_result,
 )
-from rpent.planner.driver.driver import BackendTurnResult
 from rpent.planner.utils.sdk import get_field
 from rpent.prompt.stateless_code import adapt_stateless_system_prompt
 from rpent.utils.logging import get_logger
@@ -671,13 +674,7 @@ class _BaseCodexBackend:
                 loop,
             )
         except asyncio.CancelledError as exc:
-            current = asyncio.current_task()
-            if (
-                current is not None
-                and hasattr(current, "cancelling")
-                and current.cancelling() > 0
-                and not cancel_event.is_set()
-            ):
+            if external_cancel_requested(cancel_requested=cancel_event.is_set()):
                 needs_reset = True
                 raise
             result, needs_reset = build_exception_result(

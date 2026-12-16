@@ -173,6 +173,8 @@ class CodeSession:
                     self._namespace_vars = ()
             else:
                 if not timeout and self._drain_thread != threading.get_ident():
+                    if self._draining and self._worker_unreaped:
+                        return False
                     drained = self._condition.wait_for(
                         lambda: not self._draining, timeout=drain_timeout_s
                     )
@@ -340,10 +342,27 @@ class CodeSession:
             raise
         finally:
             timer.cancel()
-            timer.join()
+            timer.join(timeout=_CLOSE_WAIT_TIMEOUT_S)
+            if timer.is_alive():
+                with self._condition:
+                    if self._state is _State.RUNNING and self._cell == cell:
+                        self._state = _State.STOPPING
+                        self._cancel_epoch += 1
+                        self._interruption = (
+                            "Python execution cancelled; namespace was discarded"
+                        )
+                        self._timed_out = True
+                    self._worker_unreaped = True
+                    self._condition.notify_all()
+                with contextlib.suppress(OSError):
+                    process.kill()
             if finished:
-                process.kill()
-                self._reap(process)
+                with contextlib.suppress(OSError):
+                    process.kill()
+                if not self._reap(process, timeout_s=1.0):
+                    with self._condition:
+                        self._worker_unreaped = True
+                    self._force_kill_process(process)
             with self._condition:
                 interrupted = self._state in (_State.STOPPING, _State.CLOSED)
                 interruption, timed_out = self._interruption, self._timed_out
@@ -465,6 +484,10 @@ class CodeSession:
         """Start a fresh namespace after a drained interruption."""
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
         with self._condition:
+            if self._state is _State.CLOSED and timeout_s is None:
+                raise RuntimeError("Cannot resume a closed or active code session")
+            if self._worker_unreaped:
+                return False
             if timeout_s is not None:
                 drained = self._condition.wait_for(
                     lambda: (
@@ -477,6 +500,8 @@ class CodeSession:
                     return False
                 if self._state is _State.CLOSED:
                     return False
+            if self._worker_unreaped:
+                return False
             if self._draining or self._state in (
                 _State.RUNNING,
                 _State.STOPPING,
@@ -499,6 +524,7 @@ class CodeSession:
             if (
                 self._state is _State.CLOSED
                 or self._draining
+                or self._worker_unreaped
                 or self._state in (_State.RUNNING, _State.STOPPING)
                 or self._cancel_epoch != epoch
             ):
@@ -507,7 +533,6 @@ class CodeSession:
                 self._state = _State.IDLE
                 self._interruption = None
                 self._timed_out = False
-                self._worker_unreaped = False
             return self._state is _State.IDLE
 
     def close(self, *, timeout_s: float = _CLOSE_WAIT_TIMEOUT_S) -> None:

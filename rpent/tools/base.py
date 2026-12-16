@@ -161,6 +161,7 @@ class Tool(Generic[ParamsT]):
     action_source: Literal["tool_computed", "direct"] = "tool_computed"
     requires_action_model: bool = False
     uncertain_on_error: bool | None = None
+    resets_episode: bool = False
 
     @property
     def input_schema(self) -> dict[str, Any]:
@@ -192,6 +193,7 @@ def tool(
     readonly: bool = False,
     requires_action_model: bool = False,
     uncertain_on_error: bool | None = None,
+    resets_episode: bool = False,
     exclude: tuple[str, ...] = (),
     json_schema_extra: dict[str, Any] | None = None,
 ) -> Any:
@@ -205,8 +207,9 @@ def tool(
     automatic observation capture. Other calls execute exclusively.
     uncertain_on_error declares whether a failed handler may leave side effects;
     None defaults to not readonly. Explicitly enable it for readonly tools that
-    write persistent resources. This metadata does not affect scheduling or the
-    model's argument schema.
+    write persistent resources. resets_episode marks tools that reset the episode
+    and may still be called after a failed episode termination. These metadata
+    flags do not affect scheduling or the model's argument schema.
 
     name overrides the published tool name. exclude names internal resources
     supplied by the caller. Parameters without defaults are required.
@@ -223,6 +226,7 @@ def tool(
             readonly=readonly,
             requires_action_model=requires_action_model,
             uncertain_on_error=uncertain_on_error,
+            resets_episode=resets_episode,
             json_schema_extra=json_schema_extra,
         )
     return _declare_tool(
@@ -233,6 +237,7 @@ def tool(
         readonly=readonly,
         requires_action_model=requires_action_model,
         uncertain_on_error=uncertain_on_error,
+        resets_episode=resets_episode,
         json_schema_extra=json_schema_extra,
     )
 
@@ -246,6 +251,7 @@ def _declare_tool(
     readonly: bool,
     requires_action_model: bool,
     uncertain_on_error: bool | None,
+    resets_episode: bool = False,
     json_schema_extra: dict[str, Any] | None,
 ) -> Tool:
     parameters = dict(inspect.signature(function).parameters)
@@ -327,6 +333,7 @@ def _declare_tool(
         readonly=readonly,
         requires_action_model=requires_action_model,
         uncertain_on_error=uncertain_on_error,
+        resets_episode=resets_episode,
         _unbound_method=unbound_method,
     )
 
