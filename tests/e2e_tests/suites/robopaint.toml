@@ -1,0 +1,34 @@
+component = "robot-robopaint"
+base_args = [
+  "--task-name", "robopaint-kaishu-linfengguilong-i00-standard",
+  "--pointing-mode", "none", "--no-map",
+  "--env-endpoint", "{sidecar_endpoint}",
+  "--target-image", "assets/robopaint/tasks/robopaint-kaishu-linfengguilong-i00-standard/target.png",
+]
+
+[setup]
+post_install_cmd = [
+  "{python}", "-c",
+  "import os, pathlib, site, subprocess, sys; env = {k: v for k, v in os.environ.items() if k != 'UV_TORCH_BACKEND'}; subprocess.run(['uv', 'pip', 'install', '--python', sys.executable, 'mani_skill==3.0.1', 'sapien==3.0.3', 'torch==2.3.1', 'numpy<2', 'scipy==1.15.3', 'matplotlib==3.10.5', 'svgpathtools==1.8.0', 'imageio[ffmpeg]', 'pillow', 'tqdm'], env=env, check=True); pathlib.Path(site.getsitepackages()[0], 'robopaint_efe_standard.pth').write_text(sys.argv[1] + chr(10), encoding='utf-8')",
+  "assets/robopaint/embodied-first-exam/embodied_first_exam/standard",
+]
+
+[[cases]]
+name = "lento-tools"
+action_tool = "move_delta"
+# Observation refs are per-capture UUID tokens, so no static argument is valid.
+skip_tools = ["data_read"]
+tool_args = { move_delta = { dxyz = [0.0, 0.0, 0.01], max_steps = 5 }, move_pose = { xyz = [0.0, 0.0, 0.11], max_steps = 5 } }
+
+[cases.sidecar]
+cmd = [
+  "{python}", "-u", "-c",
+  "import runpy, sys; port = int(sys.argv[1]); sys.path[:0] = sys.argv[2:5]; import rcb_limited as L; _s = L.serve; L.serve = lambda svc, p=None: _s(svc, port if p is None else p); runpy.run_path(sys.argv[4] + '/server.py', run_name='__main__')",
+  "{port}",
+  "assets/robopaint/embodied-first-exam/embodied_first_exam/standard",
+  "assets/robopaint/embodied-first-exam/embodied_first_exam/benchmarks/robopaint",
+  "assets/robopaint/embodied-first-exam/embodied_first_exam/benchmarks/robopaint/sim",
+]
+ready_path = "/spec"
+ready_timeout_s = 180
+env = { CUDA_VISIBLE_DEVICES = "{gpu}", VK_ICD_FILENAMES = "/etc/vulkan/icd.d/nvidia_icd.json", LD_LIBRARY_PATH = "/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu", RCB_DATA = "{output_dir}/robopaint-data", RCB_TASK = "robopaint_kaishu_linfengguilong", RCB_INSTANCE = "assets/robopaint/tasks/robopaint-kaishu-linfengguilong-i00-standard/instance.json", OMP_NUM_THREADS = "2", MKL_NUM_THREADS = "2" }
