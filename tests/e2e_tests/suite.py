@@ -198,6 +198,7 @@ def resolve_case(
                     output_dir=out_str,
                     gpu=gpu_list[0],
                     gpus=gpu_list,
+                    python=sys.executable,
                     environ={**combined_env, **sidecar_env},
                 )
                 for token in (raw_sidecar.get("cmd") or [])
@@ -208,6 +209,8 @@ def resolve_case(
                 "endpoint": str(raw_sidecar.get("endpoint", "http://127.0.0.1:{port}")),
                 "ready_timeout_s": int(raw_sidecar.get("ready_timeout_s", 300)),
             }
+            if ready_path := str(raw_sidecar.get("ready_path", "")).strip():
+                sidecar["ready_path"] = ready_path
 
     raw_args = [*(suite.get("base_args") or []), *(case.get("args") or [])]
     args = [
