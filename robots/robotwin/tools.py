@@ -17,13 +17,17 @@
 from __future__ import annotations
 
 from typing import Annotated, Any
+from uuid import uuid4
 
 import numpy as np
 from pydantic import Field
 
+from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
+from components.tools.rgbd.observation import GeometryObservation
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
+from rpent.tools.world_coordinates import sample_world_map_region
 
 
 def _tool_error(code: str, message: str, **details: Any) -> ToolResult:
@@ -43,6 +47,42 @@ def _artifact_name(view: str, field: str) -> str:
         "camera_meta": ".json",
     }[field]
     return f"{view}_{field}{suffix}"
+
+
+class RoboTwinObservations:
+    """Read a camera's RGB, depth and calibrated world map from one recorded step."""
+
+    def __init__(self, state: EnvState) -> None:
+        self._state = state
+        self._world_frame_id = f"robotwin_world/{uuid4().hex}"
+
+    def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
+        """Pin the camera and step before loading its metric surface samples."""
+        if camera not in ROBOTWIN_CAMERA_NAMES:
+            raise ValueError(
+                f"Unknown RoboTwin camera {camera!r}. Choose from {ROBOTWIN_CAMERA_NAMES}."
+            )
+        record = self._state.get(step)
+        step = record.step_idx
+        rgb = _artifact_name(camera, "rgb")
+        depth = _artifact_name(camera, "depth")
+        world = _artifact_name(camera, "world_xyz")
+        names = (rgb, depth, world)
+        for name in names:
+            if name not in record.artifacts:
+                raise ValueError(f"Missing RoboTwin artifact {name} at step {step}.")
+        return GeometryObservation(
+            camera=camera,
+            step=step,
+            world_frame_id=self._world_frame_id,
+            rgb=self._state.load(rgb, step=step),
+            depth_m=self._state.load(depth, step=step),
+            world_xyz=self._state.load(world, step=step),
+            up_direction=np.array([0.0, 0.0, 1.0]),
+            source_refs={
+                name: str(self._state.artifact_path(name, step=step)) for name in names
+            },
+        )
 
 
 def _load_world_xyz(
@@ -267,29 +307,19 @@ def query_world_map(
             "max_points must be an integer from 1 through 4096.",
         )
     region = world[row_start:row_end, col_start:col_end]
-    valid_mask = np.isfinite(region).all(axis=2)
-    local_rows, local_cols = np.nonzero(valid_mask)
-    if not len(local_rows):
+    xyz, points = sample_world_map_region(
+        region,
+        np.isfinite(region).all(axis=2),
+        row_start=row_start,
+        col_start=col_start,
+        max_points=limit,
+    )
+    if not len(xyz):
         return _tool_error(
             "no_valid_world_points",
             "The requested region contains no finite world coordinates.",
             bbox=list(map(int, bbox)),
         )
-    xyz = region[local_rows, local_cols]
-    if len(xyz) > limit:
-        indices = np.linspace(0, len(xyz) - 1, limit).astype(int)
-    else:
-        indices = np.arange(len(xyz))
-    points = [
-        {
-            "pixel": [
-                int(row_start + local_rows[index]),
-                int(col_start + local_cols[index]),
-            ],
-            "xyz": xyz[index].tolist(),
-        }
-        for index in indices
-    ]
     return ToolResult(
         data={
             "success": True,

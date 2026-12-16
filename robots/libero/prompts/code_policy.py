@@ -16,6 +16,14 @@
 
 from rpent.prompt.utils import PromptNode
 
+NATIVE_BOX = """Use `back_project` on several interior pixels or a
+window with `row_range` and `col_range` for a container. Read table height
+from the scene."""
+
+RGBD_BOX = """Use `back_project` on several interior pixels or read
+`center_xyz` from a box when locating a container. Read table height from
+the scene."""
+
 CONTROL = """
 Read `task_language` from the observation and `robot0_eef_pos`,
 `robot0_eef_quat`, `robot0_gripper_qpos` and `object_names` from its
@@ -28,9 +36,7 @@ target and destination by appearance and relation, then the wrist to refine
 the same candidate. `object_names` supplies no pose.
 
 Use `segment` (SAM3) and inspect `found`, `score` and `world_xyz`. The point
-is a visible surface. Use `back_project` on several interior pixels or a
-window with `row_range` and `col_range` for a container. Read table height
-from the scene. Re-localize after contact. Open with gripper=-1, close and
+is a visible surface. {box_lookup} Re-localize after contact. Open with gripper=-1, close and
 carry with gripper=1 on every move, including `move_pose`. The sum of the
 absolute finger positions is about 0.08 open, 0 closed on air and 0.01–0.05
 when holding.
@@ -64,10 +70,14 @@ alignment between calls.
 """
 
 
-def system_prompt(*, policy_kind: str | None = "vla") -> dict[str, PromptNode]:
+def system_prompt(
+    *, policy_kind: str | None = "vla", generic_tools: bool = False
+) -> dict[str, PromptNode]:
     """Return LIBERO conventions and the selected control strategy."""
     return {
-        "Observation, perception and motion": CONTROL,
+        "Observation, perception and motion": CONTROL.format(
+            box_lookup=RGBD_BOX if generic_tools else NATIVE_BOX
+        ),
         "Grasp strategy": {
             None: SCRIPTED_GRASP,
             "wam": "Use bounded `robo.wam_act` chunks and check native termination.",

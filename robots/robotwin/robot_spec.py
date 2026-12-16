@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from components.models.lingbot.contracts import MODEL_SPEC, vla_runtime_contract
+from components.models.sam3.runtime import add_sam3_args, spawn_sam3_server
 from components.sim.robotwin.contracts import (
     ROBOTWIN_TASK_CONFIGS,
     env_runtime_contract,
@@ -40,7 +41,7 @@ from rpent.components.models.backends import (
     start_wam_service,
 )
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
-from rpent.dashboard.spec import DashboardSpec
+from rpent.dashboard.spec import DashboardSpec, RuntimeComponentSpec
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
@@ -126,9 +127,26 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def _sam3_enabled(args: argparse.Namespace) -> bool:
+    return getattr(args, "rgbd_tools", False) and (
+        args.sam3_endpoint is not None or bool(os.environ.get("SAM3_CHECKPOINT_PATH"))
+    )
+
+
 def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     """Build the Dashboard configuration for the selected action model."""
     kind = "wam" if getattr(args, "am_backend", None) in WAM_BACKENDS else "vla"
+    components: tuple[RuntimeComponentSpec, ...] = (
+        {"name": "env", "label": "ENV", "scope": "unique"},
+        {
+            "name": kind,
+            "label": kind.upper(),
+            "scope": "shared",
+            "role": "action_model",
+        },
+    )
+    if _sam3_enabled(args):
+        components += ({"name": "sam3", "label": "SAM3", "scope": "shared"},)
     return {
         "task": {
             "command": "/rpent-task",
@@ -144,15 +162,7 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
             "display": "{task_name} / {task_config} / seed {seed}",
             "output_slug": "{task_name}_{task_config}_s{seed}",
         },
-        "runtime_components": (
-            {"name": "env", "label": "ENV", "scope": "unique"},
-            {
-                "name": kind,
-                "label": kind.upper(),
-                "scope": "shared",
-                "role": "action_model",
-            },
-        ),
+        "runtime_components": components,
         "primitives": (
             "wam_act" if kind == "wam" else "lingbot_act",
             "move_to",
@@ -176,7 +186,7 @@ def get_robot_spec() -> RobotSpec:
         flywheel=FLYWHEEL_CONFIG,
         supports_exploration=True,
         supports_no_am=True,
-        validate_args=validate_options,
+        validate_args=_validate_args,
         prepare_memory=prepare_memory,
     )
 
@@ -205,6 +215,7 @@ def get_toolkit(
         dashboard_events=dashboard_events,
         memory=memory,
         enable_direct_action=config.enable_direct_action,
+        generic_tools=bool(config.prompt_vars.get("generic_tools")),
         mode=mode,
         attempts_per_session=attempts_per_session,
         state_output_dir=state_output_dir,
@@ -276,12 +287,35 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     )
     parser.add_argument("--env-endpoint", default=None)
     parser.add_argument(
+        "--rgbd-tools",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Replace sample_world_xyz and query_world_map with back_project "
+        "on recorded RoboTwin camera views. Add segment by setting "
+        "SAM3_CHECKPOINT_PATH or passing --sam3-endpoint. "
+        "Required for --sam3-endpoint and --sam3-cuda-device.",
+    )
+    add_sam3_args(parser)
+    parser.add_argument(
         "--env-cuda-device",
         default=None,
         help="CUDA_VISIBLE_DEVICES for the local RoboTwin environment; may share "
         "GPUs with other services. Defaults to --cuda-device, then inherits CUDA_VISIBLE_DEVICES.",
     )
     add_cuda_device_arg(parser, device_type=str)
+
+
+def _validate_args(args: argparse.Namespace) -> None:
+    validate_options(args)
+    if not args.rgbd_tools:
+        if args.sam3_endpoint is not None:
+            raise ValueError("--sam3-endpoint requires --rgbd-tools on RoboTwin")
+        if args.sam3_cuda_device is not None:
+            raise ValueError("--sam3-cuda-device requires --rgbd-tools on RoboTwin")
+    elif args.sam3_endpoint is not None and args.sam3_cuda_device is not None:
+        raise ValueError("--sam3-cuda-device cannot be used with --sam3-endpoint")
+    elif args.sam3_cuda_device is not None and not _sam3_enabled(args):
+        raise ValueError("--sam3-cuda-device requires SAM3_CHECKPOINT_PATH on RoboTwin")
 
 
 def _parse_config(args: argparse.Namespace) -> RunConfig:
@@ -331,6 +365,8 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     else:
         policy_kind = policy_name = action_layout = None
     prompt_vars = {
+        "generic_tools": getattr(args, "rgbd_tools", False),
+        "sam3_enabled": _sam3_enabled(args),
         "policy_kind": policy_kind,
         "policy_backend": am.backend if am else None,
         "task_name": args.task_name,
@@ -504,6 +540,7 @@ def _init_runtime(
     env_pending: tuple[ProcessDaemon | None, Any] | None = None
     vla_pending: tuple[ProcessDaemon | None, tuple[str, int]] | None = None
     wam_pending = None
+    sam3_pending = None
 
     if "env" in selected:
         env_pending = try_spawn_server(
@@ -534,6 +571,14 @@ def _init_runtime(
             lambda: start_wam_service(am, output_dir),
         )
 
+    if "sam3" in selected:
+        sam3_pending = try_spawn_server(
+            owned_daemons,
+            dashboard_events,
+            "sam3",
+            lambda: spawn_sam3_server(args, output_dir),
+        )
+
     runtime_kwargs: dict[str, Any] = {}
 
     if env_pending is not None:
@@ -548,6 +593,21 @@ def _init_runtime(
             post_fn=lambda: _build_env_runtime_kwargs(args, env_rpc),
         )
         runtime_kwargs.update(env_kwargs)
+
+    # Check SAM3 readiness before opening LingBot's persistent connection.
+    if sam3_pending is not None:
+        from components.models.sam3.client import Sam3Client
+
+        sam3_daemon, sam3_rpc = sam3_pending
+        runtime_kwargs["sam3_client"] = try_wait_server(
+            owned_daemons,
+            dashboard_events,
+            "sam3",
+            sam3_rpc,
+            sam3_daemon,
+            300.0,
+            post_fn=lambda: Sam3Client(sam3_rpc),
+        )
 
     if vla_pending is not None:
         vla_daemon, endpoint = vla_pending

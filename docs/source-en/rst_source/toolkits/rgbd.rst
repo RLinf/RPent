@@ -16,46 +16,86 @@ With sufficient observations, ``geometry`` can fit the rim to find its center an
 radius, or estimate the cup's height from its rim and base centers. The
 ``world_frame_id`` in the result identifies the world frame for the surface
 point and the rim center. The coordinate components, rim radius and cup height
-are all in metres.
+are all in meters.
 
 Choose a Tool
 -------------
 
-All three tools take a ``camera`` and a recorded ``step``. Use ``step=-1`` for
-the latest record. When selecting a pixel on a preview, use the preview's
-``image_shape`` (height, width) and specify the pixel as [row, column].
-
 .. list-table::
    :header-rows: 1
-   :widths: 17 39 44
+   :widths: 17 40 43
 
    * - Tool
-     - Planner input
-     - What the result means
+     - What it does
+     - Result
    * - ``back_project``
-     - In ``selection``, provide ``image_shape`` and either a list of points (``points_rc``) or a rectangular box (``box_rc``). Set ``height_m`` to keep only points within a given height range in the world frame.
-     - For selected points, the tool returns 3D coordinates in input order, with ``null`` for points with invalid depth or points excluded by the filter. For a box, it returns the coordinates of one measured surface point and the 3D bounds of the visible surfaces inside the box.
+     - Reads the 3D coordinates of up to 16 pixels or summarizes the visible surfaces in a box.
+     - ``samples_xyz`` lists coordinates in input order, with ``null`` for invalid depth. A box returns the valid pixel count and, with enough depth samples, two estimates of the surface position.
    * - ``segment``
-     - Use ``prompt`` to describe the target or ``point`` to specify a pixel on it. If you provide both, the tool generates a candidate mask from the description and returns it only after confirming that it contains the selected point.
-     - The result includes the paths to the saved candidate mask and overlay image. If enough points inside the mask have valid depth, the three components of ``world_xyz`` are the medians of their X, Y and Z coordinates, respectively.
+     - Produces a candidate mask from a text description or a pixel on the target.
+     - When the tool returns a candidate mask, it lists the filenames for the mask and overlay and attaches the overlay for review. If at least 10 pixels in the mask have valid depth, ``world_xyz`` gives the medians of their X, Y and Z coordinates.
    * - ``geometry``
-     - Describe the target in ``query``. You can request the 3D coordinates of a point on its visible surface or the bounds of its visible region. To measure the position or size of a specific part, list the measurements in ``required_geometry``.
-     - The tool selects image points internally and checks whether they lie on the target object. If needed, it also examines images recorded by other cameras at the same step. It returns a numerical value for a fitted quantity only if the fit passes its quality checks.
+     - Locates the object described in ``query`` and checks that selected points lie on it. In LIBERO, list part measurements in ``required_geometry``.
+     - Returns a surface point, visible bounds or measurements that pass quality checks. The tool can use other cameras at the same step.
 
 Use the Tools in a Simulator
 ----------------------------
 
+Specify the ``camera`` and recorded ``step`` for each tool. Use ``step=-1``
+for the latest record. Copy the recorded [height, width] from ``view_specs``
+in ``view_env_state`` into ``selection.image_shape`` for ``back_project`` or
+``image_shape`` for a ``segment`` point prompt.
+
 LIBERO
 ~~~~~~
 
-For the requested camera (``agentview`` or ``wrist``) and step, LIBERO's
-adapter loads the RGB image, world XYZ map and calibration. LIBERO runs keep
-their own ``back_project`` and ``segment`` unless you add ``--rgbd-tools``,
-which replaces them with the generic tools and their schemas for any planner.
+Add ``--rgbd-tools`` to the :doc:`LIBERO run command <../simulators/libero>`
+to replace LIBERO's ``back_project`` and ``segment`` with the shared RGB-D
+versions. Both read the RGB image, world XYZ map and calibration for the camera
+(``agentview`` or ``wrist``) and step.
 
-``geometry`` is experimental and requires a Molmo service that supports native
-pointing and target verification (``molmo.verify``). For startup instructions,
-see `Configure Molmo <../guides/flash.html#configure-molmo>`_.
+The JSON examples below show the arguments the planner passes to each tool.
+They use a 1024×1024 image from ``agentview``.
+
+To read the 3D surface position at a pixel, call ``back_project``:
+
+.. code-block:: json
+
+   {"camera": "agentview", "step": 0,
+    "selection": {"image_shape": [1024, 1024], "points_rc": [[200, 240]]}}
+
+Set ``selection.image_shape`` to the exact height and width of the recorded
+image. Choose either ``points_rc`` or ``box_rc``. List the box edges in top,
+left, bottom, right order. The bottom and right edges are excluded.
+
+``n_valid`` counts the pixels in the box with valid depth. With fewer than 8
+valid pixels, the tool requests a new observation. With 8 or more valid pixels,
+``median_xyz`` gives the median on each axis. ``center_xyz`` uses the midpoints
+of the X and Y ranges and the median Z.
+
+.. code-block:: json
+
+   {"camera": "agentview", "step": 0,
+    "selection": {"image_shape": [1024, 1024], "box_rc": [180, 220, 240, 280]}}
+
+To segment an object, call ``segment`` with exactly one of ``prompt`` or
+``point``. To describe the target in text:
+
+.. code-block:: json
+
+   {"camera": "agentview", "step": 0, "prompt": "white cup"}
+
+For a point prompt, pass ``image_shape`` alongside ``point``. If the camera
+recorded more than one resolution, the tool selects the matching RGB-D pair.
+
+.. code-block:: json
+
+   {"camera": "agentview", "step": 0, "point": [200, 240],
+    "image_shape": [1024, 1024]}
+
+In LIBERO, the experimental ``geometry`` tool requires a Molmo service with
+native pointing and target verification (``molmo.verify``). For setup, see
+:doc:`../guides/flash`.
 
 Set ``MOLMO_ENDPOINT`` to the service address and add
 ``--geometry --molmo-endpoint "$MOLMO_ENDPOINT"`` to the LIBERO run command.
@@ -71,10 +111,37 @@ in one ``geometry`` call.
 
 If both fits pass, the status is ``usable``. If the rim can be fitted but the base
 is hidden in every recorded view, the planner gets ``partial`` with the rim radius
-in metres and ``height`` in ``missing_geometry``. If both quantities
+in meters and ``height`` in ``missing_geometry``. If both quantities
 can be estimated but one fails a quality check, ``warning`` includes only the
 accepted value. If neither passes, ``insufficient_evidence`` lets the planner
 choose another action.
+
+RoboTwin
+~~~~~~~~
+
+Add ``--rgbd-tools`` to a :doc:`RoboTwin run <../simulators/robotwin>` to
+replace ``sample_world_xyz`` and ``query_world_map`` with ``back_project``.
+This works without SAM3 on recorded ``head``, ``left_wrist`` and ``right_wrist``
+images. Configuring SAM3 also enables ``segment``. This example selects an
+object in a 240×320 head image.
+
+.. code-block:: json
+
+   {"camera": "head", "step": 0, "point": [120, 160], "image_shape": [240, 320]}
+
+For local segmentation, install both components in one Python 3.11 environment
+with ``./rpent-install.sh install robot-robotwin model-sam3 --venv .venv-robotwin``.
+Activate it with ``source .venv-robotwin/bin/activate`` and follow the RoboTwin
+guide for assets, LingBot and planner setup. Download ``sam3.pt`` from
+`facebook/sam3 <https://huggingface.co/facebook/sam3>`_ into ``$HOME/checkpoints/sam3``
+and run ``export SAM3_CHECKPOINT_PATH="$HOME/checkpoints/sam3/sam3.pt"``.
+Use ``--sam3-cuda-device`` to select the local GPU.
+
+To reuse a :doc:`running SAM3 service <../guides/advanced_deployment>`,
+pass its address with ``--sam3-endpoint``. This skips local SAM3 startup.
+``--sam3-cuda-device`` and ``--sam3-endpoint`` require ``--rgbd-tools``
+and cannot be combined. To use only ``back_project``, leave
+``SAM3_CHECKPOINT_PATH`` unset and omit both options.
 
 .. _generic-toolkit-registration:
 
@@ -92,13 +159,14 @@ the tools on the robot's toolkit.
    on the platform's observation adapter. The method returns a
    ``components.tools.rgbd.observation.GeometryObservation`` containing the RGB image and its
    3D data for that camera and step. The adapter can supply an
-   aligned world XYZ map giving each pixel's surface coordinates in metres, or an
-   aligned optical-axis depth map in metres together with the camera intrinsics
+   aligned world XYZ map giving each pixel's surface coordinates in meters, or an
+   aligned optical-axis depth map in meters together with the camera intrinsics
    and the camera-to-world transform.
 
-   To filter ``back_project`` samples by height, supply the world up direction
-   (``up_direction``). When ``geometry`` measures the object described in ``query``,
-   the observation adapter must supply both ``up_direction`` and the camera pose
+   If a camera records multiple resolutions, return the frame that matches
+   ``selection.image_shape`` for ``back_project`` or ``image_shape`` for
+   ``segment``. Use the exact recorded pixel grid. For ``geometry``,
+   supply the world up direction (``up_direction``) and camera pose
    (``camera_to_world``).
    For platforms with multiple calibrated cameras, the adapter can implement
    ``additional_observations(primary)`` to return other views from the same step

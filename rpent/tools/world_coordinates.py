@@ -226,6 +226,45 @@ def sample_world_xyz(
     )
 
 
+def sample_world_map_region(
+    region: np.ndarray,
+    valid_mask: np.ndarray,
+    *,
+    row_start: int,
+    col_start: int,
+    max_points: int,
+) -> tuple[np.ndarray, list[dict[str, list[int] | list[float]]]]:
+    """Return valid XYZ values and capped samples in image scan order.
+
+    Args:
+        region: The world map sliced to the query box.
+        valid_mask: Pixels in the slice with usable XYZ values.
+        row_start: Row of the slice in the original image.
+        col_start: Column of the slice in the original image.
+        max_points: Maximum number of per-pixel samples to return.
+
+    Returns:
+        All valid coordinates and samples with their original pixel indices.
+    """
+    local_rows, local_cols = np.nonzero(valid_mask)
+    xyz = region[local_rows, local_cols]
+    if len(xyz) > max_points:
+        indices = np.linspace(0, len(xyz) - 1, max_points).astype(int)
+    else:
+        indices = np.arange(len(xyz))
+    points = [
+        {
+            "pixel": [
+                int(row_start + local_rows[index]),
+                int(col_start + local_cols[index]),
+            ],
+            "xyz": xyz[index].tolist(),
+        }
+        for index in indices
+    ]
+    return xyz, points
+
+
 @tool(readonly=True, exclude=("env_state",))
 def query_world_map(
     env_state: EnvState,
@@ -276,29 +315,19 @@ def query_world_map(
             "max_points must be an integer from 1 through 4096.",
         )
     region = world[row_start:row_end, col_start:col_end]
-    valid_mask = np.isfinite(region).all(axis=2)
-    local_rows, local_cols = np.nonzero(valid_mask)
-    if not len(local_rows):
+    xyz, points = sample_world_map_region(
+        region,
+        np.isfinite(region).all(axis=2),
+        row_start=row_start,
+        col_start=col_start,
+        max_points=limit,
+    )
+    if not len(xyz):
         return tool_error(
             "no_valid_world_points",
             "The requested region contains no finite world coordinates.",
             bbox=list(map(int, bbox)),
         )
-    xyz = region[local_rows, local_cols]
-    if len(xyz) > limit:
-        indices = np.linspace(0, len(xyz) - 1, limit).astype(int)
-    else:
-        indices = np.arange(len(xyz))
-    points = [
-        {
-            "pixel": [
-                int(row_start + local_rows[index]),
-                int(col_start + local_cols[index]),
-            ],
-            "xyz": xyz[index].tolist(),
-        }
-        for index in indices
-    ]
     return ToolResult(
         data={
             "success": True,

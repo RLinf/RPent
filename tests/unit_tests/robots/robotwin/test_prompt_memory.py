@@ -16,9 +16,13 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
-from robots.robotwin.prompt_bundle import system_prompt, user_prompt
+from components.tools.rgbd.back_project import back_project
+from components.tools.rgbd.segment import SegmentTool
+from robots.robotwin.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.prompt.utils import format_prompt
 
 
@@ -48,6 +52,58 @@ def test_prompts_render_with_memory_relative_paths():
     assert "seed: 100000" in user
     assert "task_config: demo_randomized" in user
     assert "{{" not in system + user
+
+
+@pytest.mark.parametrize(
+    "generic_tools,sam3_enabled", [(False, False), (True, False), (True, True)]
+)
+@pytest.mark.parametrize("policy_mode", ["tools", "code"])
+def test_coordinate_guidance_matches_registered_tool_mode(
+    generic_tools, sam3_enabled, policy_mode
+):
+    variables = {
+        "policy_kind": "vla",
+        "policy_mode": policy_mode,
+        "generic_tools": generic_tools,
+        "sam3_enabled": sam3_enabled,
+        "task_name": "place_empty_cup",
+        "task_config": "demo_randomized",
+        "seed": 100000,
+        "memory_dir": "memory/robotwin",
+        "reference_tag": "place_empty_cup_s0",
+    }
+    system = code_system_prompt if policy_mode == "code" else system_prompt
+    guidance = format_prompt(system(variables), variables=variables)
+    user = format_prompt(user_prompt(variables), variables=variables)
+    prompt = guidance + user
+    assert ("COORDINATE TOOLS" in user) is generic_tools
+
+    for name, enabled in (("back_project", generic_tools), ("segment", sam3_enabled)):
+        assert (f"`{name}`" in prompt) is enabled
+        assert (f"`{name}`" in guidance) is (enabled and policy_mode == "tools")
+    for name in ("sample_world_xyz", "query_world_map"):
+        assert (f"`{name}`" in guidance) is not generic_tools
+        assert f"`{name}`" not in user
+
+    examples = re.findall(r"- `(back_project|segment)`[^\n]*\n +`(\{.+\})`", user)
+    if not generic_tools:
+        assert not examples
+        return
+
+    expected = ["back_project", "back_project"] + (["segment"] if sam3_enabled else [])
+    assert [name for name, _ in examples] == expected
+    batch_args, box_args = (args for _, args in examples[:2])
+    batch = back_project.args_schema.model_validate_json(batch_args, strict=True)
+    box = back_project.args_schema.model_validate_json(box_args, strict=True)
+    assert len(batch.selection.points_rc) > 1
+    assert box.selection.box_rc is not None
+    assert box.selection.image_shape == batch.selection.image_shape
+    if sam3_enabled:
+        point = SegmentTool.segment.args_schema.model_validate_json(
+            examples[2][1], strict=True
+        )
+        assert point.point is not None and not point.prompt
+        assert point.image_shape == batch.selection.image_shape
 
 
 @pytest.mark.parametrize("mode", ["eval", "explore"])

@@ -57,12 +57,23 @@ def system_prompt(
     mode_workflow = explore if exploring else evaluate
     read_order = exploration.READ_ORDER if exploring else system.READ_ORDER
     action = f"{system.CONTROL}\n\n{guidance}" if guidance else system.CONTROL
+    generic_tools = variables.get("generic_tools")
+    if backend == "lingbot" and generic_tools:
+        action += "\n\n" + action_models.LINGBOT_RGBD.format(
+            segmentation=action_models.LINGBOT_SEGMENT
+            if variables.get("sam3_enabled")
+            else ""
+        )
     extra = {"proposal": exploration.PROPOSAL} if exploring else {}
     return mode_workflow.system_prompt(
         role=system.ROLE,
         runtime="" if exploring else system.EVAL_ACCESS,
         initialization=read_order,
-        perception=system.PERCEPTION,
+        perception=system.PERCEPTION.format(
+            world_lookup=system.RGBD_LOOKUP
+            if generic_tools
+            else system.WORLD_MAP_LOOKUP
+        ),
         action=action,
         recovery=exploration.RECOVERY if exploring else system.BUDGET,
         success=exploration.SUCCESS if exploring else system.SUCCESS,
@@ -72,8 +83,10 @@ def system_prompt(
 
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Return operating guidance for Python cells."""
+    variables = variables or {}
     return code_parts.system_prompt(
-        policy_kind=(variables or {}).get("policy_kind", "vla")
+        policy_kind=variables.get("policy_kind", "vla"),
+        generic_tools=bool(variables.get("generic_tools")),
     )
 
 
@@ -83,11 +96,17 @@ def user_prompt(
     """Return the RoboTwin user prompt for the selected backend."""
     variables = variables or {}
     if variables.get("policy_mode") == "code":
-        return {"CELL": user.TASK}
-    backend = _backend(variables)
-    if backend not in {"lingbot", "uniwam"}:
-        return workflow.user_prompt(user.WAM_TASK, user.WAM_BEGIN)
-    return workflow.user_prompt(user.TASK, user.BEGIN)
+        prompt = {"CELL": user.TASK}
+    elif _backend(variables) not in {"lingbot", "uniwam"}:
+        prompt = workflow.user_prompt(user.WAM_TASK, user.WAM_BEGIN)
+    else:
+        prompt = workflow.user_prompt(user.TASK, user.BEGIN)
+    if variables.get("generic_tools"):
+        coordinates = user.RGBD_TOOLS
+        if variables.get("sam3_enabled"):
+            coordinates += f"\n{user.SEGMENT}"
+        prompt["COORDINATE TOOLS"] = coordinates
+    return prompt
 
 
 __all__ = ["code_system_prompt", "system_prompt", "user_prompt"]

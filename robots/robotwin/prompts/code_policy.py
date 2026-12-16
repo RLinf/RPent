@@ -24,6 +24,16 @@ same step, view, and resolution. World maps are [row,col] -> [x,y,z] metres and
 may contain NaN; visible surface points are not automatically object centers.
 Relocalize after occlusion, contact, or substantial arm/object motion."""
 
+WORLD_MAP_SAMPLING = """
+`sample_world_xyz` returns a local window median; `query_world_map` gives
+box extent and median. Use interior pixels and refresh with `render` if
+needed before sampling.
+"""
+
+RGBD_SAMPLING = (
+    "\nUse interior pixels and refresh with `render` if needed before sampling."
+)
+
 TASK_FAMILIES = """Apply a playbook only when the current task_language and
 observed goal match it:
 
@@ -69,7 +79,9 @@ observe and change the staging variable that blocks the next phase.
 """
 
 
-def system_prompt(*, policy_kind: str | None) -> dict[str, PromptNode]:
+def system_prompt(
+    *, policy_kind: str | None, generic_tools: bool = False
+) -> dict[str, PromptNode]:
     """Return RoboTwin's observation and control conventions."""
     return {
         "State and success": """
@@ -93,11 +105,7 @@ or stop early. Near contact, change z by 5–10 mm with at most 8 substeps per
 move. Stop on failure, no progress, drift or native success.
 """,
         "Perception": PERCEPTION
-        + """
-`sample_world_xyz` returns a local window median; `query_world_map` gives
-box extent and median. Use interior pixels and refresh with `render` if
-needed before sampling.
-""",
+        + (RGBD_SAMPLING if generic_tools else WORLD_MAP_SAMPLING),
         "Task checks": TASK_FAMILIES,
         "Action model": {"wam": WAM_WORKFLOW, "vla": LINGBOT_WORKFLOW}.get(policy_kind),
     }
