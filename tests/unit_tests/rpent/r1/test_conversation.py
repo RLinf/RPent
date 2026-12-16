@@ -17,6 +17,8 @@
 
 import io
 import json
+import subprocess
+import sys
 
 import pytest
 from PIL import Image
@@ -24,6 +26,30 @@ from PIL import Image
 from rpent.r1.compaction import R1_CONTEXT, next_prompt_tokens
 from rpent.r1.conversation import CompactionConfig, EpisodeConversation
 from rpent.r1.messages import template_message
+
+
+def test_trainer_imports_without_the_model_or_simulator():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from rpent.r1.client import EpisodeClient
+from rpent.r1.episode import Episode
+extras = {"openai", "pydantic_ai", "torch", "fastapi", "mujoco", "robots"}
+assert extras.isdisjoint(sys.modules), extras.intersection(sys.modules)
+""",
+        ],
+        check=True,
+    )
+
+
+def test_no_tool_calls_do_not_use_the_validation_retry():
+    conv = conversation()
+    assert conv.validate_batch([]) == (None, [])
+    assert conv.validate_or_retry_batch([]) == (None, None, None, False)
+    assert conv.output_retries == 0
 
 
 def png(pixel):

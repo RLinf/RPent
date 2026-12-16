@@ -146,7 +146,7 @@ class StepSnapshot:
 
 
 class RecordedPerception:
-    """Base class for all simulator adapters with lazy in-memory RGB-D queries."""
+    """Keep episode views for R1 tools that refer to earlier camera frames."""
 
     default_image_size: int | None = 512
     merge_action_result_fields = False
@@ -302,6 +302,8 @@ class RecordedPerception:
         calibration: dict[str, Any],
         state: dict[str, Any],
     ) -> CameraCapture:
+        raw = np.asarray(raw_rgb, dtype=np.uint8)
+        annotated = np.asarray(self.annotate(raw, calibration, state), dtype=np.uint8)
         if (
             self.sim2real_seed is not None
             and world_or_depth is not None
@@ -310,8 +312,6 @@ class RecordedPerception:
             world_or_depth, calibration = perturb_geometry(
                 self.sim2real_seed, camera, self.cameras, world_or_depth, calibration
             )
-        raw = np.asarray(raw_rgb, dtype=np.uint8)
-        annotated = np.asarray(self.annotate(raw, calibration, state), dtype=np.uint8)
         geo = (
             None
             if world_or_depth is None
@@ -503,9 +503,9 @@ class RecordedPerception:
                         self.latest_step if step is None else step,
                         args.get("camera") or self.cameras[0],
                     )
-                    groups.setdefault(key, {})[text] = None
+                    groups.setdefault(key, []).append(text)
         token = self._queries.set(
-            {key: g for key, g in groups.items() if 2 <= len(g) <= 8}
+            {key: dict.fromkeys(g) for key, g in groups.items() if 2 <= len(g) <= 8}
         )
         try:
             yield
@@ -611,11 +611,7 @@ class RecordedPerception:
             # Snapshot the mask before SAM3 can reuse its output buffer.
             self._masks[mask_id] = (index, camera, np.packbits(mask))
         data = {**metadata, "mask_id": mask_id}
-        native_box = (
-            geometry.box_from_xyxy(segmentation.box, mask.shape)
-            if segmentation.box is not None
-            else geometry.box_from_mask(mask)
-        )
+        native_box = geometry.segment_box(mask, segmentation.box)
         data["box"] = list(map_box(native_box, cap.shape, displayed))
         if not self.has_depth:
             data["geometry_unavailable"] = "RGB-only camera"

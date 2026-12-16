@@ -49,7 +49,7 @@ class Sam3Client:
     def segment_texts(
         self, image: bytes, prompts: list[str], *, min_score: float = 0.2
     ) -> list[Sam3Result]:
-        """Send the image once, preserving input order and single-query semantics."""
+        """Return the best nonempty mask per prompt, falling back to single queries on older servers."""
         try:
             response = self._client.call(
                 "sam3.segment_texts",

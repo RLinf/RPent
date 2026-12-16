@@ -1,9 +1,9 @@
-Use RPent Environments for Online R1 Training
-=================================================
+Use RPent Environments in Training
+==================================
 
-RPent supplies the initial observation, runs tools, and reports whether the
-environment considers the task complete. Choose who calls the model for each training
-episode.
+R1 is RPent's environment interface for online reinforcement learning.
+RPent provides observations, runs tools, and reports the task outcome.
+Choose how to generate replies.
 
 - :ref:`r1-trainer` if you need to collect each model reply and tool result.
 - :ref:`r1-agent` if you want RPent to manage the loop with your model server.
@@ -33,7 +33,8 @@ Install the session client.
 Pass your asynchronous generation function as ``generate``. It takes a dictionary with
 ``messages`` and OpenAI tool definitions in ``tools``.
 For Chat Completions, return ``choices[0]`` from the response dictionary, including
-both ``message`` and ``finish_reason``.
+both ``message`` and ``finish_reason``. If the model server omits the stop reason, set
+``choice["finish_reason"] = None`` before returning from ``generate``.
 
 .. code-block:: python
 
@@ -58,12 +59,11 @@ both ``message`` and ``finish_reason``.
 
 Call ``await train_one(endpoint, task, generate)`` to run one episode.
 ``episode.step`` checks the reply before dispatching tools. A truncated or filtered
-reply stops the episode before any of its tools run. If the generator omits the stop reason,
-set ``choice["finish_reason"] = None`` explicitly.
+reply stops the episode before any of its tools run.
 
 Check ``episode.reason`` to see whether to stop. The return value of ``step`` only
 identifies a protocol error for that turn. After at most 32 turns,
-``episode.finish()`` obtains the outcome and requests a final verdict if needed.
+``episode.finish()`` returns the outcome.
 
 .. dropdown:: Read the tool results for each turn
 
@@ -84,9 +84,7 @@ Install both the session client and the planner.
 
    python -m pip install -e '.[r1,planner]'
 
-Call ``await run_agent(endpoint, task, model_client)`` with an ``openai.AsyncOpenAI``
-client. Configure the model server URL, API key and timeout on the client. Your
-trainer closes it after use.
+Create an ``openai.AsyncOpenAI`` client with the model server URL, API key, and timeout.
 
 The server must support streaming Chat Completions and accept
 ``preserve_finish_reason=True`` so RPent can detect truncated tool calls. The
@@ -113,19 +111,47 @@ default model name is ``qwen``. To select another model, pass ``model_name`` to
                    max_tokens=8192,
                )
 
+Call ``result = await run_agent(endpoint, task, model_client)`` to run one episode.
+Your trainer closes the model client after use.
+
+Check the Outcome
+-----------------
+
+A text reply without tool calls ends the loop with ``planner_completed``.
+The environment determines success. The ``truncated`` flag indicates that
+the environment reached its step limit.
+
+- With a trainer, read ``success``, ``truncated``, and ``termination_reason``
+  from the returned dictionary.
+- With the RPent agent, read ``result.stop_reason`` and check ``success``
+  and ``truncated`` in ``result.finish_result``. If ``finish_result`` is ``None``,
+  the environment has supplied no verdict. Do not count the task as successful.
+
+.. dropdown:: When does RPent request a final verdict?
+
+   If the environment sets ``finalize_on_exit``, ``Episode`` requests a verdict once at
+   the turn or step limit, provided the task has neither succeeded nor received a
+   verdict. A successful verdict changes the stop reason to ``success``. A protocol
+   error that ends the episode skips this check.
+
 Batch Queries and Context Compaction
 ------------------------------------
 
+Both examples use the same tool call limits and context compaction rules.
+
 .. dropdown:: Batch measurements from one observation
 
-   A reply can contain at most one tool call by default. Pass
-   ``max_parallel_read_calls=2`` or higher when opening the session to batch
-   independent ``segment`` and ``back_project`` calls. Use distinct IDs within a batch
-   and refer only to masks returned on earlier turns.
+   A reply can contain one tool call by default. To allow two independent
+   ``segment`` or ``back_project`` queries in one reply, use
+   ``client.session(endpoint, task, max_parallel_read_calls=2)``. Each call
+   needs a distinct ID. Send actions separately.
 
-   If any call is invalid, RPent skips the whole batch. By default, the model can
-   correct an invalid call once. After a valid call, it gets another chance to
-   correct the next error. Send actions separately.
+   If validation fails, RPent skips the whole batch. By default, the model can
+   correct an invalid call once. A valid call resets the retry count.
+
+   Use the camera and step of the source image for pixel and box queries.
+   A ``mask_id`` from an earlier reply already identifies both, so you can omit
+   them when calling ``back_project`` with a mask.
 
 .. dropdown:: When does RPent compact the context?
 
@@ -134,7 +160,7 @@ Batch Queries and Context Compaction
    new observations to ``chat_payload(current_tokens=n)``.
 
    The default window holds 65,536 tokens. Above 48,000 input tokens, RPent keeps the
-   opening, the two latest messages with images and the two latest reasoning blocks.
+   opening, the two latest messages with images, and the two latest reasoning blocks.
    It removes older images and reasoning first. If the prompt is still too long, it
    drops older groups while retaining at least six recent logical messages. Each tool
    call stays with its results.
@@ -144,31 +170,19 @@ Batch Queries and Context Compaction
    the request and retry generation once. Otherwise stop. Never repeat the previous
    tool call. The RPent agent handles this retry automatically.
 
-Check the Outcome
------------------
+.. dropdown:: Choose vision tools for an environment adapter
 
-A text reply without tool calls ends the loop with ``planner_completed``. Only the
-environment can report ``success``. The ``truncated`` flag indicates that the
-environment reached its step limit.
-
-- With a trainer, read ``success`` and ``termination_reason`` from the returned
-  dictionary.
-- With the RPent agent, read ``result.stop_reason``. Count the task as
-  successful only if ``result.finish_result`` exists and its ``success`` field is true.
-
-.. dropdown:: When does RPent request a final verdict?
-
-   If the environment sets ``finalize_on_exit``, ``Episode`` requests a verdict once at
-   the turn or step limit, provided the task has neither succeeded nor received a
-   verdict. A successful verdict changes the stop reason to ``success``. A protocol
-   error that ends the episode skips this check.
+   Use ``components/tools/rgbd`` for standard segmentation and depth queries.
+   Use ``components/tools/r1`` when the model queries an earlier image region
+   by ``mask_id``. These tools keep masks and the corresponding camera frames
+   in the session.
 
 Run the Offline Tests
 ------------------------
 
-With the ``planner`` dependencies and pytest installed, run the offline tests for
-dispatch, compaction and stopping conditions on both paths. The tests supply model
-replies and simulate the environment locally.
+Install ``.[r1,planner]`` and pytest. From the RPent checkout, run the
+following command to test tool calls, context compaction, and stopping
+conditions in both examples. The tests simulate the model and environment.
 
 .. code-block:: bash
 

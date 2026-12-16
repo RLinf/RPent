@@ -26,7 +26,13 @@ from jsonschema import Draft202012Validator
 
 from components.tools.r1.geometry import Coordinates, encode_png
 from components.tools.r1.perception import CameraCapture, RecordedPerception
-from components.tools.r1.toolkit import R1Toolkit, episode_tools, openai_tool_schemas
+from components.tools.r1.toolkit import (
+    R1Toolkit,
+    bind_episode,
+    episode_tools,
+    openai_tool_schemas,
+)
+from rpent.r1.scene import SceneCache
 from rpent.tools import ToolResult
 from rpent.utils.projection import world_from_depth
 
@@ -106,6 +112,34 @@ def kit():
         yield episode
     finally:
         episode.close()
+
+
+def test_bind_episode_drops_only_uncertain_scenes(tmp_path):
+    instructions = tmp_path / "instructions.md"
+    instructions.write_text("Pick up the cup.")
+    cache = SceneCache()
+    create = Mock(side_effect=Mock)
+    for uncertain in (False, True):
+        with (
+            cache.use("same task", create) as env,
+            bind_episode(
+                Arm,
+                env,
+                instructions,
+                init_state_id=1,
+                max_episode_steps=3,
+                cache=cache,
+            ) as episode,
+        ):
+            if uncertain:
+                episode._primitives.move_to = Mock(side_effect=TimeoutError("lost"))
+                result = episode.execute_tool("execute_actions", {"actions": [MOVE]})
+                assert result.execution_uncertain
+        assert env.close.call_count == int(uncertain)
+    create.assert_called_once_with()
+    with cache.use("same task", create) as fresh:
+        assert fresh is not env
+    cache.close()
 
 
 def test_session_saves_dashboard_views_and_keeps_masks_in_memory(tmp_path, monkeypatch):
@@ -334,16 +368,20 @@ def test_history_without_segmenter_keeps_depth_without_encoding_rgb(monkeypatch)
     encode.assert_not_called()
 
 
-def test_segment_uses_recorded_image_and_measures_returned_mask(kit):
+@pytest.mark.parametrize(
+    "box", [None, [0, 1, np.nan, 2], [25, 19, 31, 26], [3, 2, 3, 5]]
+)
+def test_segment_uses_recorded_image_and_measures_returned_mask(kit, box):
     from components.models.sam3.client import Sam3Result
 
     sam = kit._primitives._sam3
     sam.segment.return_value = Sam3Result(
-        found=True, score=0.9, mask=np.ones((16, 16), dtype=bool)
+        found=True, score=0.9, mask=np.ones((16, 16), dtype=bool), box=box
     )
     opening = kit.initial_observation()
     obj = kit.execute_tool("segment", {"prompt": "cube", "camera": "wrist"})
     assert not obj.is_error
+    assert obj.data["box"] == [0, 0, 16, 16]
     assert sam.segment.call_args.args[0] == opening.images[1]
     assert obj.data["world_xyz"] == [100, 100, 100]
     kit.execute_tool("execute_actions", {"actions": [MOVE]})
@@ -415,6 +453,19 @@ def test_measurement_batch_preserves_call_order_and_frame_isolation(kit, monkeyp
     )
     assert all(result.is_error for result in invalid)
     assert sam.segment.call_count == 2
+
+
+def test_repeated_prompt_uses_one_grouped_query_and_distinct_mask_ids(kit):
+    from components.models.sam3.client import Sam3Result
+
+    sam = kit._primitives._sam3
+    hit = Sam3Result(found=True, score=0.8, mask=np.ones((16, 16), dtype=bool))
+    sam.segment_texts.return_value = [hit]
+    sam.segment.return_value = hit
+    first, second = kit.execute_readonly_batch([("segment", {"prompt": "cup"})] * 2)
+    sam.segment.assert_not_called()
+    assert sam.segment_texts.call_args.args[1] == ["cup"]
+    assert first.data["mask_id"] != second.data["mask_id"]
 
 
 def test_dense_and_sparse_projection_ignore_the_same_invalid_depths():
@@ -502,6 +553,9 @@ def test_tool_constraints_are_local_to_the_episode(kit):
     batch = tools["execute_actions"]
     assert batch.input_schema["properties"]["observe"]["enum"] == ["none", "all", "top"]
     assert batch.input_schema["properties"]["actions"]["maxItems"] == 1
+    other.cameras = ()
+    (actions,) = episode_tools(None, other, 1)
+    assert actions.input_schema["properties"]["observe"]["enum"] == ["none", "all"]
     with pytest.raises(ValueError):
         batch.args_schema.model_validate({"actions": [GRIP, MOVE]}, strict=True)
     assert kit.tool_schemas() == original
@@ -528,6 +582,21 @@ def test_measurement_schema_matches_runtime_rejections(kit, name, args):
     assert kit.execute_tool(name, args).is_error
     assert not kit._primitives.captures
     kit._primitives._sam3.segment.assert_not_called()
+
+
+def test_coincident_points_have_no_surface_heading():
+    from components.tools.r1.geometry import surface_geometry
+
+    points = np.tile(np.array([0.14, 0.35, 0.5], dtype=np.float32), (64, 1))
+    assert surface_geometry(points)["axis_yaw"] is None
+
+
+def test_native_lengths_and_nullable_velocities_are_not_rescaled():
+    from components.tools.r1.units import CENTIMETERS
+
+    feedback = {"error_m": 0.02, "commanded_local_velocity": None}
+    assert CENTIMETERS.payload(feedback, to_model=False) == feedback
+    assert CENTIMETERS.payload({"error_cm": 2}, to_model=False) == {"error_m": 0.02}
 
 
 def test_measurement_converts_centimetres_once(kit):
@@ -561,6 +630,18 @@ def test_final_state_is_refreshed_after_settling(kit, monkeypatch):
     assert arm.latest_snapshot.terminated
     assert result.data["stop_reason"] == "terminated"
     assert not result.images
+
+
+def test_stage3_annotations_use_the_original_camera(kit, monkeypatch):
+    arm = kit._primitives
+    arm.sim2real_seed = 12
+    calibration = {"extrinsic_cam2world": np.eye(4)}
+    image = np.zeros((2, 2, 3), dtype=np.uint8)
+    annotate = Mock(return_value=image)
+    monkeypatch.setattr(arm, "annotate", annotate)
+    frame = arm._build_capture("wrist", image, np.ones((2, 2)), calibration, {})
+    assert annotate.call_args.args[1] is calibration
+    assert frame.calibration is not calibration
 
 
 def test_stage3_preserves_rgb_and_camera_bias_across_steps(kit):
@@ -599,6 +680,8 @@ def test_stage3_masks_near_wrist_depth_and_preserves_source_frames(key):
     assert np.isnan(points[0, 0]).all()
     np.testing.assert_allclose(points[0, 1:], world[0, 1:] + offset, atol=1e-7)
     assert np.isfinite(world).all()
+    behind, _ = perturb_geometry(5, "wrist", ("wrist",), -world, calibration)
+    assert np.isnan(behind).all()
 
 
 def test_settled_views_match_state_and_preserve_opening(kit, monkeypatch):

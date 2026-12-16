@@ -144,8 +144,8 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
 
    系统架构与执行流程 <rst_source/development/architecture>
    核心接口 <rst_source/development/interfaces>
-   在 R1 训练中调用 RPent 环境 <rst_source/development/r1_sessions>
    记忆机制 <rst_source/development/memory>
+   R1 环境接口 <rst_source/development/r1_sessions>
    添加机器人或仿真环境 <rst_source/development/add_robot>
    添加动作原语 <rst_source/development/add_primitive>
    添加动作模型 <rst_source/development/add_action_model>

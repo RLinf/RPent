@@ -400,7 +400,7 @@ def test_failed_read_batch_publishes_no_partial_feedback():
 
 def test_terminal_receipt_is_returned_without_another_model_request():
     episode = _episode()
-    outcome = {"success": True, "truncated": False, "reward": 0.75}
+    outcome = {"success": True, "truncated": False, "reward": 0.75, "task_id": "test"}
     requests, batches, result = _run(
         [("tool_calls", [_call("view_env")], 200)],
         episode=episode,
@@ -408,6 +408,8 @@ def test_terminal_receipt_is_returned_without_another_model_request():
     )
     assert len(requests) == len(batches) == 1
     assert result.finish_result == {"done": True, "text": "terminal", **outcome}
+    assert result.finish_result is episode.outcome
+    assert "task_id" not in asyncio.run(episode.finish())
     assert episode.conversation.wire_messages()[-1]["role"] == "assistant"
 
 

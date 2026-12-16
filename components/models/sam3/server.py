@@ -127,7 +127,7 @@ class Sam3Facade(RpcFacade):
     def segment_texts(
         self, image_base64: str, prompts: list[str], *, min_score: float = 0.2
     ) -> list[dict[str, Any]]:
-        """Return the same top result as segment for each prompt on one frame."""
+        """Return the highest-scoring nonempty mask per prompt on one frame."""
         if (
             not isinstance(prompts, list)
             or not 1 <= len(prompts) <= 8
@@ -146,7 +146,9 @@ class Sam3Facade(RpcFacade):
         with self._lock:
             state = self._state_for_image(image)
             return [
-                self._segment_text(state, p.strip(), float(min_score)).to_dict()
+                self._segment_text(
+                    state, p.strip(), float(min_score), skip_empty=True
+                ).to_dict()
                 for p in prompts
             ]
 
@@ -199,6 +201,8 @@ class Sam3Facade(RpcFacade):
         state: dict[str, Any],
         prompt: str,
         min_score: float,
+        *,
+        skip_empty: bool = False,
     ) -> Sam3Result:
         with self._inference_context():
             output = self._processor.set_text_prompt(prompt=prompt, state=state)
@@ -207,6 +211,7 @@ class Sam3Facade(RpcFacade):
             scores=output.get("scores"),
             boxes=output.get("boxes"),
             min_score=min_score,
+            skip_empty=skip_empty,
         )
 
     def _segment_point(
@@ -241,6 +246,7 @@ class Sam3Facade(RpcFacade):
         scores: Any,
         boxes: Any,
         min_score: float,
+        skip_empty: bool = False,
     ) -> Sam3Result:
         if masks is None or scores is None:
             return Sam3Result(found=False, reason="SAM3 returned no candidate")
@@ -266,6 +272,11 @@ class Sam3Facade(RpcFacade):
                 f"masks={masks_array.shape}, scores={scores_array.shape}"
             )
 
+        if skip_empty:
+            valid = (masks_array > 0).any(axis=(1, 2))
+            if not valid.any():
+                return Sam3Result(found=False, reason="SAM3 returned no nonempty mask")
+            scores_array = np.where(valid, scores_array, -np.inf)
         index = int(np.argmax(scores_array))
         score = float(scores_array[index])
         box: list[float] | None = None

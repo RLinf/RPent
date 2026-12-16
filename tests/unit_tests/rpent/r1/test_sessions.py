@@ -530,8 +530,7 @@ def test_json_receipts_preserve_images_and_never_replay(count, valid):
     assert sent == ["/sessions/sid/execute" + ("_batch" if count > 1 else "")]
 
 
-@pytest.mark.parametrize("diagnostic", [None, "missing_think_end"])
-def test_external_planner_retries_per_streak_and_stops_on_plain_text(diagnostic):
+def test_external_planner_retries_per_streak_and_stops_on_plain_text():
     from rpent.r1.episode import Episode as ModelEpisode
 
     kit = tool_kit()
@@ -549,12 +548,7 @@ def test_external_planner_retries_per_streak_and_stops_on_plain_text(diagnostic)
                 )
                 assert error == ("tool_name" if name == "bad" else None)
                 assert episode.reason is None
-            assert (
-                await episode.step(
-                    {"content": "done"}, finish_reason="stop", parse_diag=diagnostic
-                )
-                is None
-            )
+            assert await episode.step({"content": "done"}, finish_reason="stop") is None
             final = await episode.finish()
             assert final["termination_reason"] == "planner_completed"
             assert not final["success"] and final["invalid_tool_turns"] == 2

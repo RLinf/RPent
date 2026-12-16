@@ -56,7 +56,6 @@ def _terminal_details(receipt: dict[str, Any]) -> dict[str, Any]:
     keys = (
         "reward",
         "reward_components",
-        "canvas_sha256",
         "termination_reason",
         "verdict",
         "env_steps",
@@ -112,8 +111,6 @@ class Episode:
         reasoning_content: str | None,
         tool_calls: list[dict[str, Any]],
         finish_reason: str | None,
-        raw_text: str | None = None,
-        parse_diag: str | None = None,
     ) -> Turn:
         """Validate the entire reply before either caller can execute tools."""
         if self.reason is not None:
@@ -137,9 +134,7 @@ class Episode:
             )
         else:
             error, feedback, args, retry = conv.validate_or_retry_batch(
-                [call["function"] for call in tool_calls],
-                raw_text=raw_text or content or "",
-                parse_diag=parse_diag,
+                [call["function"] for call in tool_calls]
             )
         if error:
             self.errors.append(error)
@@ -193,8 +188,6 @@ class Episode:
         message: dict[str, Any],
         *,
         finish_reason: str | None,
-        raw_text: str | None = None,
-        parse_diag: str | None = None,
     ) -> str | None:
         """Submit a complete reply with its separate generation stop reason.
 
@@ -206,15 +199,15 @@ class Episode:
             reasoning_content=message.get("reasoning_content"),
             tool_calls=_tool_calls(message.get("tool_calls") or (), self.turns + 1),
             finish_reason=finish_reason,
-            raw_text=raw_text,
-            parse_diag=parse_diag,
         )
         if turn.batch:
             await self.execute_turn(turn, include_terminal=True)
         return turn.error
 
     async def finish(self, reason: str = "request_limit") -> dict[str, Any]:
-        """Finalize open verifiers once. Never substitute progress for native success."""
+        """Summarize the result, grading at most once. The last terminal tool
+        receipt, including environment-specific fields, stays in episode.outcome.
+        """
         if (
             self._finalize
             and self.turns
