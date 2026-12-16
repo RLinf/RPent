@@ -1,14 +1,35 @@
 添加规划器
-===============
+==========
 
-规划器负责调用模型、执行机器人工具并返回任务结果。接入新的后端有两种方式：直接对接 API 或 SDK 时，继承 ``Planner``；对接支持 ACP（Agent Client Protocol）的 CLI 时，继承 ``AcpPlanner`` 复用会话执行和交互逻辑。两种方式共用 RPent 工具包，完成实现后都需要注册并验证。
+规划器负责调用模型、通过 ``Toolkit`` 执行机器人工具并返回 ``PlannerResult``。对接自定义 API 或 SDK 时继承 ``Planner``；对接支持 ACP（Agent Client Protocol）的 CLI 时继承 ``AcpPlanner`` 复用会话管理。工具 schema 与提示词渲染路径保持不变，新增规划器无需改动机器人或环境代码。
 
-自定义规划器
---------------
+总览
+----
 
-接入模型 API 或 SDK 时，继承 ``Planner`` 并实现 ``solve``。
+.. list-table::
+   :header-rows: 1
+   :widths: 18 41 41
 
-以下为接口示意，省略了模型请求和工具循环，不能直接作为实现运行。完整示例可参考 ``rpent/planner/api_loop.py``。
+   * - 对比维度
+     - 自定义 ``Planner``
+     - ``AcpPlanner``\ （ACP CLI）
+   * - 适用场景
+     - 直接对接 Python API 或模型 SDK
+     - 支持 ACP 与 HTTP MCP 的外部 CLI
+   * - 基类与入口
+     - ``rpent.planner.base.Planner``\ （实现 ``solve``\ ）
+     - ``rpent.planner.utils.acp.AcpPlanner``\ （实现 ``_create_session``\ ）
+   * - 注册位置
+     - ``build_planner`` + ``CHECK_PLANNERS``\ （自行管理模型与认证配置时另加 ``EXTERNALLY_CONFIGURED_PLANNERS``\ ）
+     - ``ACP_PLANNERS`` + ``build_planner`` + ``_check_acp``
+   * - 参考实现
+     - ``rpent/planner/api_loop.py``
+     - ``rpent/planner/gemini_cli.py``
+
+1. 实现 ``Planner``\ （自定义 API / SDK）
+-----------------------------------------
+
+继承 ``Planner`` 并实现 ``solve``。下方为接口示意（省略模型请求与对话循环），完整实现见 ``rpent/planner/api_loop.py``：
 
 .. code-block:: python
 
@@ -28,7 +49,7 @@
        ):
            tools = toolkit.list_tools()
            # 使用 system_prompt、user_message 和 tools 调用模型。
-           # 每次工具调用都通过下面的接口执行：
+           # 通过 Toolkit 执行工具调用：
            tool_result = toolkit.execute_tool(tool_name, arguments)
            ...
            return PlannerResult(
@@ -40,31 +61,39 @@
                stop_info=stop_info,
            )
 
-任何规划器都必须：
+每个 ``Planner`` 实现须满足五项要求：
 
-1. 接收已经渲染好的 ``system_prompt`` 和 ``user_message``。
-2. 从 ``toolkit.list_tools()`` 取得工具的 ``name``、``description`` 和 ``input_schema``，并通过 ``toolkit.execute_tool(name, arguments)`` 执行工具。
-3. 将 ``ToolResult.to_text()`` 的文本和 ``ToolResult.images`` 中的 PNG 字节转换成模型 SDK 所需的格式。
-4. 识别 ``ToolResult.data.get("_finish")``，并按 ``max_turns`` 等限制终止循环。
-5. 用 ``PlannerResult`` 返回结束状态、消息、用量统计和错误信息。
+1. 接收渲染完成的 ``system_prompt`` 和 ``user_message``。
+2. 从 ``toolkit.list_tools()`` 读取工具的 ``name``、``description`` 和 ``input_schema``，并通过 ``toolkit.execute_tool(name, arguments)`` 执行工具。
+3. 将 ``ToolResult.to_text()`` 与 ``ToolResult.images`` 中的 PNG 字节转换为目标模型 SDK 所需的输入格式。
+4. 识别 ``ToolResult.data.get("_finish")``，并在调用 ``finish`` 或达到 ``max_turns`` 等上限时终止循环。
+5. 通过 ``PlannerResult`` 返回结束状态、消息历史、用量统计、错误信息、``stop_reason`` 和 ``stop_info``。调用 ``finish`` 只表示结束规划，任务成功与否由环境或操作员判定。
 
-规划器用 ``finish`` 请求结束运行。用 ``stop_reason`` 说明规划器为何停下，任务成败由环境判定。
+.. dropdown:: 探索模式续跑契约（``stop_info``）
 
-探索模式（``--explore``）会沿用同一个环境。如果上一个会话的动作还在执行，新会话可能重复同一个动作，也可能根据过时的观测做决定。取消或出错后，只有 ``stop_info`` 中以下四项均为 ``True``，才能开启下一次会话。
+   探索模式（``--explore``）在多个会话间复用同一个环境。取消或报错后，只有规划器在 ``stop_info`` 中将以下四个标志全部设为 ``True``，RPent 才会开启下一轮会话：
 
-- 每个动作的结果都已确认（``execution_certain``）。
-- 所有工具结果都已送达（``result_delivery_complete``）。
-- 上一个会话已完成清理（``cleanup_complete``）。
-- 规划器允许开启新会话（``allow_new_session``）。
+   .. list-table::
+      :header-rows: 1
+      :widths: 34 66
 
-由于 RPent 的工具定义和提示词渲染流程保持不变，新增规划器无需修改工具或环境服务。接口参见 :doc:`architecture`；添加工具见 :doc:`add_primitive`。
+      * - ``stop_info`` 字段
+        - 含义
+      * - ``execution_certain``
+        - 每一次已下发机器人动作的执行结果均已确认。
+      * - ``result_delivery_complete``
+        - 所有已完成的工具结果都已送达调用方。
+      * - ``cleanup_complete``
+        - 上一轮规划器会话已完成清理。
+      * - ``allow_new_session``
+        - 规划器允许复用当前环境继续下一轮会话。
 
-ACP CLI 适配器
---------------
+2. 实现 ``AcpPlanner``\ （ACP CLI 适配器）
+------------------------------------------
 
-如果 CLI 已支持 ACP，可以复用 ``rpent/planner/utils/acp.py`` 中的 ``AcpPlanner``。继承后设置 ``backend`` 和显示名称 ``label``。在 ``_create_session`` 中准备启动命令、环境和工具策略，并返回 ``AcpSession``。
+若目标 CLI 支持 ACP，可继承 ``rpent/planner/utils/acp.py`` 中的 ``AcpPlanner``，设置 ``backend`` 和 ``label``，并在 ``_create_session`` 中返回 ``AcpSession``。共享驱动统一负责会话生命周期、事件记录、连接探测、输入排队、取消、任务级 ``max_turns`` 额度与进程清理。
 
-以下为接口示意，假设 CLI 支持 HTTP MCP 和 ACP 模型、推理强度选择器。使用前需替换占位命令 ``my-cli``，并补齐 CLI 特有的工具权限和轮数配置。
+以下示意假设 CLI 支持 HTTP MCP 以及 ACP 模型和推理强度选择器；使用前替换占位命令 ``my-cli`` 并配置 CLI 工具权限（完整实现见 ``rpent/planner/gemini_cli.py``）：
 
 .. code-block:: python
 
@@ -88,7 +117,7 @@ ACP CLI 适配器
            redact,
        ):
            env = agent_environment()
-           # 在 root 或 env 中写入 CLI 配置：仅开放 tool_names 中的
+           # 在 root 或 env 中配置 CLI：只开放 tool_names 中的
            # RPent 工具，并关闭 CLI 原生的模型轮数限制。
            ...
            return AcpSession(
@@ -104,24 +133,25 @@ ACP CLI 适配器
                redact=redact,
            )
 
-完整示例见 ``rpent/planner/gemini_cli.py``，通过 ACP 管理会话，通过 HTTP MCP 调用 RPent 工具。
+适配器只需配置四件事：
 
-``AcpPlanner`` 负责会话管理、事件记录、连接探测、消息排队、中断及进程清理。适配器需按 CLI 的要求处理以下配置：
+- **MCP 接入**：将 ``mcp_url`` 传入 ``AcpSession``，由共享驱动通过 ACP 注册 HTTP MCP 服务。
+- **工具权限**：通过 CLI 自身配置，仅允许调用已注册的 RPent ``tool_names``。
+- **模型与推理强度**：仅在 CLI 支持 ACP 模型或 ``thought_level`` 选择器时传入 ``model`` 和 ``reasoning_effort``，否则改用 CLI 自身参数或配置。
+- **认证**：沿用 CLI 原生认证方式。
 
-- MCP 接入：将地址传给 ``AcpSession(mcp_url=...)``，由共享驱动通过 ACP 注册 HTTP MCP 服务。
-- 工具权限：使用 CLI 自身的配置，只开放已注册的 RPent 工具。
-- 模型选择：使用 CLI 的 ACP 模型选择器时，才向 ``AcpSession`` 传入模型 ID。
-- 认证：沿用 CLI 的认证配置。
-- 推理强度：CLI 提供 ACP ``thought_level`` 选项时，将 ``reasoning_effort`` 传给 ``AcpSession``；否则使用 CLI 自身的配置项。
+3. 注册与验证
+-------------
 
-共享驱动按 RPent 工具调用次数执行 ``max_turns`` 限制，整个任务共用额度。
+Dashboard 自动复用命令行选择的规划器，只需完成一次注册：
 
-接入与验证
----------------
+- **自定义** ``Planner``：在 ``rpent/planner/base.py`` 的 ``build_planner`` 中新增分支；在线后端另在 ``rpent/planner/check.py`` 的 ``CHECK_PLANNERS`` 中配置诊断超时和连接探测（CLI 选项由此生成），自行管理模型与认证配置的后端加入 ``EXTERNALLY_CONFIGURED_PLANNERS``。
+- **ACP CLI 适配器**\ （``AcpPlanner``）：在 ``rpent/planner/check.py`` 的 ``ACP_PLANNERS`` 中添加名称和超时，并在 ``build_planner`` 与 ``_check_acp`` 中绑定对应类。``ACP_PLANNERS`` 会自动处理在线注册与外部配置标记。
 
-实现完成后，需要让 RPent 能构建规划器并检查连接。Dashboard 复用命令行选定的规划器，因此无需单独接入。两种实现的注册位置如下：
+在 ``tests/unit_tests/rpent/planner/`` 下补充离线单元测试，覆盖工具调用、文本与 PNG 返回、``finish``、``max_turns`` 额度、异常、排队输入、取消与清理：
 
-- 自定义 ``Planner``：在 ``rpent/planner/base.py`` 的 ``build_planner`` 中添加构建分支。在线后端还需在 ``rpent/planner/check.py`` 中注册到 ``CHECK_PLANNERS``，设置诊断超时和连接探测；CLI 从该列表生成在线规划器选项。自行配置模型服务的 CLI/SDK 规划器应加入 ``EXTERNALLY_CONFIGURED_PLANNERS``。
-- ``AcpPlanner`` 适配器：在 ``rpent/planner/check.py`` 中加入 ``ACP_PLANNERS``，设置诊断超时，并在 ``build_planner`` 和 ``_check_acp`` 中选择对应的类。``ACP_PLANNERS`` 统一用于在线规划器注册和外部配置处理。
+.. code-block:: bash
 
-注册后，参考 ``tests/unit_tests/rpent/planner/`` 编写离线测试，覆盖工具调用、文本和图像返回、真实的 ``finish`` 调用、工具调用额度、错误结果、消息排队、中断及进程清理。离线测试通过后，再单独验证真实模型连接。
+   pytest tests/unit_tests/rpent/planner -v
+
+离线测试通过后，再通过 CLI 验证真实模型连接（例如 ``rpent --robot libero --suite libero_spatial --task 0 --planner my_planner``）。``Toolkit`` 调度规则见 :doc:`interfaces`，添加新工具见 :doc:`add_primitive`。

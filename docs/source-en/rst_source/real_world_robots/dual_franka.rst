@@ -79,7 +79,7 @@ Calibration
 -----------
 
 Both ``base_camera`` and ``d455_camera`` must be calibrated against the
-**right-arm base**. Use ``robots/dual_franka/calibration/`` or ROS
+**right-arm base**. Use the bundled Dual-Franka calibration tools or ROS
 `easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_; both export YAML.
 Wrist cameras are observation-only in the default configuration. To use a
 wrist RGBD camera for projection, configure its calibration and projection view
@@ -111,8 +111,8 @@ configuration. Then compile the state reader:
      -DCMAKE_PREFIX_PATH=/absolute/path/to/libfranka/install
    cmake --build robots/dual_franka/calibration/build --parallel
 
-The build produces ``robots/dual_franka/calibration/build/read_franka_state``. Calibration
-uses it to read robot state without moving the arm.
+The build produces the ``read_franka_state`` binary in the calibration build
+directory. Calibration uses it to read robot state without moving the arm.
 
 * Local reader: omit ``--ssh-host`` when the reader and collector run on the same node.
 * Remote reader: use ``--ssh-host`` to select the reader's node and configure
@@ -165,8 +165,9 @@ address above:
    ssh -L 8767:127.0.0.1:8767 CAMERA_HOST
 
 For D455, reuse the collection command with serial ``D455_SERIAL``, URL
-``http://127.0.0.1:8765/raw/d455``, and output directory
-``robots/dual_franka/calibration/sessions/d455-to-right``.
+``http://127.0.0.1:8765/raw/d455``, and ``--output`` set to a sibling
+``d455-to-right`` directory next to ``base-to-right`` under your calibration
+sessions folder.
 
 **3. Fit and export**
 
@@ -352,7 +353,7 @@ Start the Two-node Ray Cluster
 ------------------------------
 
 Activate the installed ``.venv-dual-franka-real`` on each node before starting Ray. The default
-placement in ``robots/dual_franka/runtime_config.py`` is:
+two-node placement is:
 
 * Node ``0`` is the Ray head: it runs RPent, the environment worker, the
   **left** arm/gripper controller, the base camera and the left wrist camera.
@@ -520,7 +521,7 @@ The extension exposes ``view_env_state``, ``view_camera_meta``, ``move_delta``,
 ``rotate_delta``, ``open_gripper``, ``close_gripper``, and ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``. Each
 analytic motion selects exactly one arm, ``left`` or ``right``. Mutating tools
 capture per-arm state and synchronized left-wrist, base, and right-wrist images
-in RPent's central ``EnvState``.
+in the run's recorded step state.
 
 Attended Exploration
 --------------------

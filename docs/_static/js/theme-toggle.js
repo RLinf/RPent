@@ -1,3 +1,6 @@
+// Two-state (light / dark) color-mode toggle for the sidebar, replacing the
+// pydata switcher's three-way light -> dark -> auto cycle. It writes the same
+// localStorage keys and html data-attributes pydata reads, so the choice persists.
 (function () {
   "use strict";
 
@@ -8,7 +11,7 @@
     try {
       localStorage.setItem("mode", mode);
       localStorage.setItem("theme", mode);
-    } catch (error) {
+    } catch (_err) {
       // Storage can be disabled without affecting the current page.
     }
   }

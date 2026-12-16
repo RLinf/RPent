@@ -81,60 +81,9 @@ choose another action.
 Integrate on a Robot
 --------------------
 
-To enable these tools on a real robot or a new simulator, implement an
+To enable these tools on a real robot or a new simulator, provide an
 observation adapter that returns each step's RGB-D frame and calibration in the
 world frame (using the arm's capture-time pose for wrist cameras) and register
-the tools on the robot's toolkit.
-
-.. dropdown:: Observation adapter contract and registration example
-
-   For a simulator or a real robot, implement ``get_observation(camera=..., step=...)``
-   on the platform's observation adapter. The method returns a
-   ``components.tools.rgbd.observation.GeometryObservation`` containing the RGB image and its
-   3D data for that camera and step. The adapter can supply an
-   aligned world XYZ map giving each pixel's surface coordinates in metres, or an
-   aligned optical-axis depth map in metres together with the camera intrinsics
-   and the camera-to-world transform.
-
-   To filter ``back_project`` samples by height, supply the world up direction
-   (``up_direction``). When ``geometry`` measures the object described in ``query``,
-   the observation adapter must supply both ``up_direction`` and the camera pose
-   (``camera_to_world``).
-   For platforms with multiple calibrated cameras, the adapter can implement
-   ``additional_observations(primary)`` to return other views from the same step
-   in the same world frame.
-
-   Before registering tools with the platform's ``toolkit``, prepare the observation
-   adapter ``observations``, the current session's state object ``state`` (an
-   ``EnvState`` instance), and an initialized segmentation client ``segmenter``.
-
-   The example below registers ``back_project`` and ``segment`` when the platform
-   initializes its ``toolkit``, so the planner can call them during a task. To use
-   only these two tools, set ``grounder`` to ``None``. If you provide a ``grounder``,
-   the example also registers ``geometry``.
-
-   .. code-block:: python
-
-      from functools import partial
-
-      from components.tools.rgbd.back_project import back_project
-      from components.tools.rgbd.segment import SegmentTool
-
-      sample = back_project.with_handler(partial(back_project, observations=observations))
-      toolkit.add_tool(sample)
-      masks = SegmentTool(observations=observations, state=state, segmenter=segmenter)
-      toolkit.add_tool(masks.segment)
-
-      if grounder is not None:
-          from components.tools.rgbd.geometry.geometry_tool import GeometryTool
-
-          geometry = GeometryTool(
-              observations=observations, state=state, segmenter=segmenter,
-              grounder=grounder, check_cancelled=toolkit.raise_if_cancelled,
-          )
-          toolkit.add_tool(geometry.geometry)
-
-   ``geometry`` caches measurement results for the current observation step. If
-   you reuse the same geometry tool instance across episodes and step numbers
-   restart, call ``geometry.reset_cache()`` at the start of each new episode to
-   clear the cache.
+``back_project``, ``segment``, and optionally ``geometry`` on the robot's
+toolkit. See :ref:`rgbd-robot-integration` for the Python adapter contract,
+registration snippet, and episode cache reset requirement.

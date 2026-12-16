@@ -57,7 +57,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
 标定
 ----
 
-``base_camera`` 和 ``d455_camera`` 都需要标定到 **右臂基座**。可使用 ``robots/dual_franka/calibration/`` 或 ROS `easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_，最终加载格式均为 YAML。腕部相机默认仅用于观测；若用腕部 RGBD 相机投影，需要配置手眼标定和投影视图。
+``base_camera`` 和 ``d455_camera`` 都需要标定到 **右臂基座**。可使用内置的双臂 Franka 标定工具或 ROS `easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_，最终加载格式均为 YAML。腕部相机默认仅用于观测；若用腕部 RGBD 相机投影，需要配置手眼标定和投影视图。
 
 采集器使用 RealSense RGB 图像，支持零畸变系数或非零的 ``distortion.brown_conrady`` 系数；其他非零畸变模型会拒绝采样。
 
@@ -79,7 +79,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
      -DCMAKE_PREFIX_PATH=/absolute/path/to/libfranka/install
    cmake --build robots/dual_franka/calibration/build --parallel
 
-编译后得到 ``robots/dual_franka/calibration/build/read_franka_state``。标定时用它读取机械臂状态，不会移动机械臂。
+编译后会在标定构建目录下生成 ``read_franka_state`` 可执行文件。标定时用它读取机械臂状态，不会移动机械臂。
 
 * 本机读取：读取程序与采集器在同一节点，不传 ``--ssh-host``。
 * 远程读取：用 ``--ssh-host`` 指定读取程序所在节点，并提前配置 SSH 免密登录。
@@ -125,7 +125,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
 
    ssh -L 8767:127.0.0.1:8767 CAMERA_HOST
 
-标定 D455 时复用采集命令，将序列号改为 ``D455_SERIAL``、URL 改为 ``http://127.0.0.1:8765/raw/d455``、输出目录改为 ``robots/dual_franka/calibration/sessions/d455-to-right``。
+标定 D455 时复用采集命令，将序列号改为 ``D455_SERIAL``、URL 改为 ``http://127.0.0.1:8765/raw/d455``，并将 ``--output`` 指向与 ``base-to-right`` 同级的 ``d455-to-right`` 会话目录。
 
 **3. 求解并导出**
 
@@ -266,7 +266,7 @@ Codex 配置
 启动双节点 Ray 集群
 --------------------
 
-启动 Ray 前，在两个节点分别激活安装好的 ``.venv-dual-franka-real``。``robots/dual_franka/runtime_config.py`` 的默认部署为：
+启动 Ray 前，在两个节点分别激活安装好的 ``.venv-dual-franka-real``。默认双节点部署为：
 
 * 节点 ``0`` 是 Ray head：运行 RPent、环境 worker、左臂及夹爪控制器、base 相机和左腕相机。额外的 D455 由 RPent 在此本地打开；按需启动的本地 VLA、SAM3 服务也运行在这里。
 * 节点 ``1`` 是 Ray worker：运行右臂及夹爪控制器和右腕相机，需要安装环境并启动 Ray，但不需要另起 RPent runner。
@@ -385,7 +385,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 工具与状态产物
 --------------
 
-双臂 Franka 扩展提供 ``view_env_state``、``view_camera_meta``、 ``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``。每次解析式运动只会作用于一条臂（``left`` 或 ``right``）。所有会改变环境状态的工具都会在 RPent 统一的 ``EnvState`` 中保存每条臂的状态以及同步的 left-wrist、base 和 right-wrist 图像。
+双臂 Franka 扩展提供 ``view_env_state``、``view_camera_meta``、 ``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``。每次解析式运动只会作用于一条臂（``left`` 或 ``right``）。所有会改变环境状态的工具都会将每条臂的状态以及同步的 left-wrist、base 和 right-wrist 图像保存到运行记录的步级状态中。
 
 探索模式（人工复位与判定）
 --------------------------

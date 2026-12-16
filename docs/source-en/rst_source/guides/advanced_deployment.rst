@@ -2,9 +2,9 @@ Remote Services and Parallel Runs
 =================================
 
 The examples below use LIBERO with Pi0.5 VLA and SAM3. By default, RPent starts
-and stops these services and the environment with each run. Configure external
-endpoints when services live on different hosts or are reused across tasks.
-For WAM worker deployment, see :ref:`action-model-deployment`.
+and stops these services and the environment with each run. Configure external endpoints when services live on different hosts or are
+reused across tasks. See :ref:`action-model-deployment` below for WAM services
+(Cosmos Policy, Fast-WAM, and Cosmos3).
 
 Three flags set the endpoints: ``--env-endpoint`` for the LIBERO
 environment, ``--am-endpoint`` for the selected action model, and ``--sam3-endpoint``
@@ -55,6 +55,16 @@ the checkpoint path and start the HTTP service:
      --transport http --host 0.0.0.0 --port VLA_PORT
 
 The VLA service loads the model once and can be reused by multiple RPent runs.
+To let RPent start and stop a Pi0.5 worker for a single run using a separate
+Python environment instead of ``--am-endpoint``, pass ``--am-checkpoint`` and
+``--am-python``:
+
+.. code-block:: bash
+
+   rpent --robot libero --suite libero_spatial --task 0 \
+     --am-backend pi05 --am-checkpoint /path/to/pi05-libero \
+     --am-python /path/to/pi05-env/bin/python \
+     --planner api --model openai:gpt-5.5
 
 .. _apxinf-vla-service-optional:
 
@@ -120,6 +130,188 @@ checkpoint path, and start the HTTP service:
      --transport http --host 0.0.0.0 --port SAM3_PORT
 
 The SAM3 service loads the model once and can be reused by multiple RPent runs.
+
+.. _action-model-deployment:
+
+WAM Services (Cosmos Policy, Fast-WAM, Cosmos3)
+-----------------------------------------------
+
+For repeated runs, start a WAM worker once and connect with ``--am-backend``
+and ``--am-endpoint``; the worker stays loaded when RPent exits until you stop
+it. You can also let RPent launch and stop a fresh worker per run with
+``--am-checkpoint`` (mutually exclusive with ``--am-endpoint``). Common flags,
+GPU selection, and compatibility aliases are listed in :doc:`cli`; each
+standalone worker's ``--help`` lists its own unprefixed options (without the
+``--fast-wam-`` or ``--cosmos3-`` prefix used on ``rpent``).
+
+Prepare each model's official environment, checkpoint, and auxiliary files
+separately, and install RPent's core runtime dependencies inside that
+environment (``PYTHONPATH`` makes the checkout importable but does not install
+dependencies). Keep the simulator in the RPent environment. For UniWAM on
+RoboTwin, see :doc:`../simulators/robotwin`.
+
+.. dropdown:: Cosmos Policy (LIBERO)
+
+   Start the standalone worker from the provisioned Cosmos Policy source
+   directory:
+
+   .. code-block:: bash
+
+      cd /path/to/cosmos
+      PYTHONPATH=/path/to/RPent /path/to/cosmos/.venv/bin/python \
+        -m components.models.cosmos_policy.server \
+        --checkpoint /path/to/cosmos-libero --cuda-device 0 --port 8116
+
+   The checkpoint directory must contain ``Cosmos-Policy-LIBERO-Predict2-2B.pt``,
+   ``libero_dataset_statistics.json``, and ``libero_t5_embeddings.pkl`` (override
+   with ``--dataset-stats`` and ``--text-embeddings``). Defaults are 5 action
+   denoising steps, seed 1, 16 actions per prediction, and no future-state or
+   value generation. Pass ``--cached-instructions-only`` to reject uncached
+   instructions; ``--predict-future`` enables optional outputs that RPent does
+   not use for planning.
+
+.. dropdown:: Fast-WAM (LIBERO and RoboTwin)
+
+   For LIBERO, prepare the model environment with RLinf ``release/v0.4`` using
+   ``bash requirements/install.sh embodied --model fastwam`` (matching the pinned
+   Fast-WAM revision ``45d8e1458921d83f8ad6cf9ce993d371208dabd0``; other revisions
+   can have incompatible VAE interfaces). Start the worker:
+
+   .. code-block:: bash
+
+      CUDA_VISIBLE_DEVICES=0 PYTHONPATH=/path/to/RPent \
+        /path/to/fast-wam/venv/bin/python \
+        -m components.models.fast_wam.server \
+        --platform libero --checkpoint /path/to/fast-wam-libero.pt \
+        --config /path/to/worker.yaml --dataset-stats /path/to/dataset_stats.json \
+        --port 8117
+
+   LIBERO uses an RLinf model YAML where RPent fills the checkpoint and dataset
+   statistics paths from CLI flags:
+
+   .. code-block:: yaml
+
+      action_horizon: 32
+      num_action_chunks: 10
+      num_inference_steps: 20
+      binarize_gripper: true
+      seed: 1
+      fastwam:
+        config_dir: /path/to/FastWAM/configs
+        config_name: sim_libero
+        overrides: []
+
+   Match ``fastwam.config_dir``, ``config_name``, and ``overrides`` to the
+   checkpoint.
+
+   For RoboTwin, pass ``--platform robotwin`` with a RoboTwin checkpoint and a
+   resolved Hydra YAML containing ``model``, ``processor`` (from
+   ``data.train.processor``), ``action_horizon``, ``execute_steps`` (positive and
+   no larger than ``action_horizon``), ``video_size``, and ``concat``. Optional
+   ``inference_options`` are forwarded to model inference without overriding
+   encoded observations or ``action_horizon``; enable the text encoder in the
+   model configuration for uncached instructions.
+
+.. dropdown:: Cosmos3 via SGLang (LIBERO)
+
+   Prepare a task-trained Cosmos3 checkpoint in Diffusers component format and
+   deploy SGLang following RLinf's Cosmos3 SGLang evaluation guide. Run the RPent
+   RPC worker from that RLinf + SGLang environment:
+
+   .. code-block:: bash
+
+      PYTHONPATH=/path/to/RPent:/path/to/RLinf /path/to/sglang-env/bin/python \
+        -m components.models.cosmos3.server \
+        --platform libero --checkpoint nvidia/cosmos3-nano-libero10-sdg-export-S2_s43 \
+        --config /path/to/cosmos3.yaml \
+        --sglang-endpoint http://127.0.0.1:30000 --port 8118
+
+   ``--checkpoint`` identifies the model served by SGLang; the RPC worker does
+   not load weights on its own host, but it requires the local action statistics
+   referenced in ``cosmos3.yaml``. Provide a resolved RLinf YAML (without Hydra
+   ``defaults`` composition), for example for a LIBERO rot6d checkpoint:
+
+   .. code-block:: yaml
+
+      env:
+        eval:
+          env_type: libero
+      rollout:
+        model:
+          raw_action_dim: 10
+          action_dim: 7
+          action_normalization: quantile_rot
+          action_stats_path: /path/to/libero_native_frame_wise_relative_rot6d.json
+          num_action_chunks: 16
+          action_mode: policy
+          action_fps: 20.0
+          fps: 20
+          num_inference_steps: 30
+          action_view_point: ego_view
+          num_frames: 17
+          size: 320x192
+        sglang:
+          seed: 1
+          http_timeout_s: 600
+          server:
+            batching_max_size: 1
+
+   SGLang owns the model process and GPU allocation: stopping the RPent worker
+   does not stop SGLang, and ``--am-cuda-device`` configures only the local RPC
+   worker process.
+
+Connect to a running WAM worker from the RPent simulator environment (see
+:doc:`../simulators/libero` for assets and planner setup; pass
+``--memory-profile local`` because no published Hugging Face memory corpus
+exists for WAM backends):
+
+.. code-block:: bash
+
+   # Cosmos Policy worker on port 8116
+   rpent --robot libero --suite libero_spatial --task 0 \
+     --am-backend cosmos-policy --am-endpoint http://127.0.0.1:8116 \
+     --memory-profile local --planner api --model openai:gpt-5.5
+
+   # Fast-WAM worker on port 8117
+   rpent --robot libero --suite libero_spatial --task 0 \
+     --am-backend fast-wam --am-endpoint http://127.0.0.1:8117 \
+     --memory-profile local --planner api --model openai:gpt-5.5
+
+   # Cosmos3 RPC worker on port 8118
+   rpent --robot libero --suite libero_10 --task 0 \
+     --am-backend cosmos3 --am-endpoint http://127.0.0.1:8118 \
+     --memory-profile local --planner api --model openai:gpt-5.5
+
+To let RPent start and stop a WAM worker for a single run instead, replace
+``--am-endpoint`` with ``--am-checkpoint`` and the backend's environment flags:
+
+.. code-block:: bash
+
+   rpent --robot libero --suite libero_spatial --task 0 \
+     --am-backend cosmos-policy --am-checkpoint /path/to/cosmos-libero \
+     --am-python /path/to/cosmos/.venv/bin/python --am-root /path/to/cosmos \
+     --memory-profile local --planner api --model openai:gpt-5.5
+
+   rpent --robot libero --suite libero_spatial --task 0 \
+     --am-backend fast-wam --am-checkpoint /path/to/fast-wam-libero.pt \
+     --am-python /path/to/fast-wam/venv/bin/python \
+     --fast-wam-config /path/to/worker.yaml \
+     --fast-wam-dataset-stats /path/to/dataset_stats.json \
+     --memory-profile local --planner api --model openai:gpt-5.5
+
+   rpent --robot libero --suite libero_10 --task 0 \
+     --am-backend cosmos3 \
+     --am-checkpoint nvidia/cosmos3-nano-libero10-sdg-export-S2_s43 \
+     --am-python /path/to/sglang-env/bin/python \
+     --cosmos3-config /path/to/cosmos3.yaml \
+     --cosmos3-sglang-endpoint http://127.0.0.1:30000 \
+     --memory-profile local --planner api --model openai:gpt-5.5
+
+Cosmos Policy requires ``--am-root`` (fallbacks: ``COSMOS_POLICY_PYTHON`` and
+``COSMOS_POLICY_ROOT``). Fast-WAM requires both ``--fast-wam-config`` and
+``--fast-wam-dataset-stats``. Cosmos3 requires ``--cosmos3-config`` and
+``--cosmos3-sglang-endpoint`` (which starts only the local RPC worker against an
+already running SGLang server).
 
 .. _remote-connect-rpent:
 

@@ -334,22 +334,18 @@ What Runs Where
 LIBERO separates simulation and model inference into services. The toolkit
 uses their clients to execute the planner's requests.
 
-- **env_server** (``components/sim/libero/env_server.py``) — owns the LIBERO
-  MuJoCo env and EGL rendering. Exposes ``reset``, ``step``,
-  ``chunk_step``, ``render_camera``, ``get_camera_meta``, … over an RPC
-  transport (HTTP by default; socket via ``--transport socket``).
-- **vla_server** (``components/models/openpi/server.py``) — owns the Pi0.5
-  weights. Exposes ``predict`` over the same RPC transport (HTTP or
-  socket).
-- **sam3_server** (``components/models/sam3/server.py``) — loads SAM 3.0 and
-  segments a target region from a text description or one pixel on the target
-  object. If the model produces multiple candidates, it selects the one with
-  the highest model score and returns its mask as a compressed PNG through the
-  same RPC transports (HTTP or socket).
-- **toolkit** (``robots/libero/toolkit.py``) — defines the tools the
-  LLM can call: ``pi0_pick`` (fed to Pi0.5), ``move_to``,
-  ``rotate_wrist``, ``back_project``, ``view_env_state``,
-  ``finish``, …
+- **Environment service** — runs the LIBERO MuJoCo simulator and EGL
+  rendering, handling resets, stepped actions, camera rendering, and camera
+  metadata over RPC (HTTP by default; socket via ``--transport socket``).
+- **VLA service** — holds the Pi0.5 weights and serves action predictions over
+  the same RPC transport (HTTP or socket).
+- **SAM3 service** — loads SAM 3.0 and segments a target region from a text
+  description or one pixel on the target object. If the model produces multiple
+  candidates, it selects the one with the highest model score and returns its
+  mask as a compressed PNG over HTTP or socket.
+- **LIBERO toolkit** — exposes the tools the planner can call: ``pi0_pick``
+  (routed to Pi0.5), ``move_to``, ``rotate_wrist``, ``back_project``,
+  ``view_env_state``, ``finish``, …
 
 Tools the Planner Can Call
 --------------------------
@@ -395,13 +391,13 @@ See :doc:`../guides/dashboard` to monitor runs, submit tasks, and stop a session
 Bringing Your Own VLA
 ---------------------
 
-If you have a LIBERO-compatible VLA that is not Pi0.5, swap the model
-client without touching the robot by:
+To use a LIBERO-compatible VLA other than Pi0.5 without modifying the LIBERO
+environment:
 
-1. Writing a new ``vla_server.py`` that exposes the same ``predict``
-   RPC contract (over HTTP or socket).
-2. Pointing at it with ``--am-endpoint [protocol://]host:port``.
-3. Optionally updating ``robots/libero/toolkit.py`` if the tool
-   surface (e.g. ``pi0_pick`` → ``mymodel_pick``) needs to change.
+1. Implement a VLA server matching RPent's ``predict`` RPC contract (over HTTP
+   or socket).
+2. Point RPent at it with ``--am-endpoint [protocol://]host:port``.
+3. Update the robot's toolkit only if the tool surface (for example,
+   ``pi0_pick`` → ``mymodel_pick``) needs to change.
 
-See :doc:`../development/add_primitive` for the full walkthrough.
+See :doc:`../development/add_action_model` and :doc:`../development/add_primitive` for the full walkthrough.

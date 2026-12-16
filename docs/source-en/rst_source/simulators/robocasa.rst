@@ -654,13 +654,13 @@ observation and session details are below.
      client for RLDX-1 inference.
    - **Model inputs:** three camera video tensors have shape ``(1, T, H, W, 3)``,
      where ``T`` is the history length, alongside ``state.*`` and ``annotation.*``.
-   - **Session isolation:** ``RpcClient`` registers a private ``rpc_`` + UUID hex
-     ID during ``wait_for_ready``. The server passes it to ``predict`` /
-     ``reset_session`` to isolate each client's RLDX memory and RTC state. The ID
-     is outside observations; ``rldx_skill`` / ``vla_client`` do not handle it.
+   - **Session isolation:** each client registers a private session ID when
+     connecting so the model server isolates RLDX memory and RTC state across
+     concurrent runs without putting session IDs into observations.
    - **Session cleanup:** the server periodically removes idle sessions, with a
-     default timeout of 3600 seconds. Clients send ``session.close`` via ``atexit``.
-   - **Exploration prompts:** ``robots/robocasa/prompts/explore.py`` covers mobile
-     base use, ``task_progress``, RLDX continuity and failure notes. ``reset`` uses
-     the native episode reset; only the winning commands after the final reset
-     are exported.
+     default timeout of 3600 seconds, and closes active sessions when clients
+     exit.
+   - **Exploration:** exploration prompts cover mobile base use, stage progress
+     tracking, RLDX continuity, and failure notes. ``reset`` uses the native
+     episode reset; only the winning commands after the final reset are
+     exported.

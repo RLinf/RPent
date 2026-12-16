@@ -112,7 +112,7 @@ correctly. To run it, launch RPent with task ``0``:
      --planner claude_code --model claude-opus-4-8 \
      --robot-config robots/franka/config/example.yaml
 
-RPent starts ``robots/franka/env_server.py`` with the current interpreter,
+RPent starts the local Franka environment service with the current interpreter,
 loads the RPent robot config, generates the internal RLinf adapter config,
 connects to Ray, waits for ``healthz``, and records the initial state as step
 ``0``.
@@ -142,7 +142,7 @@ Tools and Artifacts
 The extension exposes ``view_env_state``, ``view_camera_meta``, ``move_delta``,
 ``rotate_delta``, ``open_gripper``, ``close_gripper``, and ``vla_grasp``.
 Mutating tools capture robot state, wrist and external RGB images, optional
-aligned depth arrays, and camera metadata in RPent's central ``EnvState``.
+aligned depth arrays, and camera metadata in the run's recorded step state.
 
 .. _franka-flash:
 

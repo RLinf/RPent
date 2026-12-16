@@ -5,11 +5,14 @@ Welcome to RPent
 
 .. image:: https://raw.githubusercontent.com/RLinf/misc/main/pic/rpent_logo.png
    :alt: RPent
-   :class: rpent-home-logo
+   :class: rpent-hero-logo
 
 RPent (Recursive Physical Agent) is an open-source framework for building embodied agents that continually evolve through recursive interaction with the physical world. It supports different foundation models and integrates perception, reasoning, memory, execution, and self-evolution in a unified agent framework. Through ongoing interaction, agents reflect on and adjust their behavior, accumulate experience, and develop new capabilities beyond their initial design.
 
-.. grid:: 1 1 2 2
+Choose Your Path
+----------------
+
+.. grid:: 1 2 2 2
    :gutter: 3
 
    .. grid-item-card:: Quick Start
@@ -48,7 +51,22 @@ RPent (Recursive Physical Agent) is an open-source framework for building embodi
 
       Understand the execution flow and add robots, tools, or planners.
 
-See :doc:`Installation <rst_source/get_started/installation>` for component setup, or jump to a simulator (:doc:`LIBERO <rst_source/simulators/libero>`, :doc:`RoboCasa365 <rst_source/simulators/robocasa>`, :doc:`RoboTwin <rst_source/simulators/robotwin>`, :doc:`MetaWorld <rst_source/simulators/metaworld>`, :doc:`RoboDojo <rst_source/simulators/robodojo>`, :doc:`RoboLab <rst_source/simulators/robolab>`, :doc:`EFE <rst_source/simulators/efe>`) or real robot (:doc:`Single-Arm Franka <rst_source/real_world_robots/franka>`, :doc:`Dual-Arm Franka <rst_source/real_world_robots/dual_franka>`, :doc:`YAM <rst_source/real_world_robots/yam>`).
+See :doc:`Installation <rst_source/get_started/installation>` for component setup, or jump to a simulator (:doc:`LIBERO <rst_source/simulators/libero>`, :doc:`RoboCasa365 <rst_source/simulators/robocasa>`, :doc:`RoboTwin <rst_source/simulators/robotwin>`, :doc:`MetaWorld <rst_source/simulators/metaworld>`, :doc:`RoboDojo <rst_source/simulators/robodojo>`, :doc:`RoboLab <rst_source/simulators/robolab>`, :doc:`EFE <rst_source/simulators/efe>`) or real-world robot (:doc:`Single-Arm Franka <rst_source/real_world_robots/franka>`, :doc:`Dual-Arm Franka <rst_source/real_world_robots/dual_franka>`, :doc:`YAM <rst_source/real_world_robots/yam>`, :doc:`SO-101 <rst_source/real_world_robots/so101>`).
+
+Why RPent
+---------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Strength
+     - What it gives you
+   * - Model-agnostic
+     - Pair different planners (API, Claude Code, Codex, Gemini CLI, OpenCode) or Flash Mode with the same robot toolkit.
+   * - Unified embodied loop
+     - Combine perception, reasoning, action primitives, VLA execution, and task memory across simulators and real-world robots.
+   * - Self-evolving
+     - Reflect on execution, build persistent task memory through exploration, and turn collected trajectories into stronger policies with the data flywheel.
 
 .. toctree::
    :maxdepth: 2

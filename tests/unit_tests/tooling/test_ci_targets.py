@@ -33,7 +33,19 @@ def test_docs_only_skips_all_install_and_eval_jobs() -> None:
             "README.md",
             "tests/unit_tests/rpent/install/test_installer.py",
             ".agents/skills/code/SKILL.md",
+            ".github/workflows/docs.yml",
         ],
+        REPO_ROOT,
+        environ={},
+    )
+    assert plan["install_jobs"] == []
+    assert plan["eval_jobs"] == []
+    assert plan["suites"] == []
+
+
+def test_docs_workflow_only_skips_all_install_and_eval_jobs() -> None:
+    plan = plan_ci(
+        [".github/workflows/docs.yml"],
         REPO_ROOT,
         environ={},
     )
