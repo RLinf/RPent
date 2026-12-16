@@ -43,6 +43,8 @@ def test_robolab_default_views_match_across_render_qualities():
     camera.display_size = camera.default_image_size
     assert camera._display_shape((360, 640)) == (360, 640)
     assert camera._display_shape((432, 768)) == (360, 640)
+    camera.display_size = 1024
+    assert camera._display_shape((1080, 1920)) == (576, 1024)
 
 
 def test_robolab_single_env_physx_shrinks_1gib_buffers_without_touching_solver() -> (
