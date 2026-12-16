@@ -196,6 +196,29 @@ def test_check_writing_allows_robot_config_and_eval_data_paths(tmp_path):
     assert "robots/franka/env_server.py" in code_hits[0].message
 
 
+def test_check_writing_allows_paths_in_page_command_block_directories(tmp_path):
+    guide = tmp_path / "dual_franka.rst"
+    guide.write_text(
+        "Dual Franka\n===========\n\n"
+        ".. code-block:: bash\n\n"
+        "   cmake -S robots/dual_franka/calibration -B robots/dual_franka/calibration/build\n"
+        "   python robots/dual_franka/calibration/collect.py --output robots/dual_franka/calibration/sessions/base-to-right\n\n"
+        "The build produces ``robots/dual_franka/calibration/build/read_franka_state``.\n"
+        "Set ``--output`` to ``robots/dual_franka/calibration/sessions/d455-to-right``.\n"
+        "Do not cite ``robots/dual_franka/calibration/internal_helper.py``.\n",
+        encoding="utf-8",
+    )
+    findings = writing["check_page"](
+        guide,
+        "docs/source-en/rst_source/real_world_robots/dual_franka.rst",
+        frozenset(),
+        False,
+    )
+    code_hits = [f for f in findings if f.rule == "docs/code-name"]
+    assert len(code_hits) == 1
+    assert "robots/dual_franka/calibration/internal_helper.py" in code_hits[0].message
+
+
 def test_docs_check_skips_docutils_and_repo_scans_for_non_rst_changes(
     tmp_path, monkeypatch
 ):

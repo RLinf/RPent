@@ -283,10 +283,10 @@ Long 结果使用 `reproduce/libero <https://github.com/RLinf/RPent/tree/reprodu
 
 LIBERO 将仿真和模型推理分别放在独立服务器中运行，工具集通过对应客户端执行规划器的请求。
 
-- **env_server**\ （``components/sim/libero/env_server.py``）—— 负责运行 LIBERO 的 MuJoCo 环境并通过 EGL 渲染。它通过 RPC 传输（默认使用 HTTP；添加 ``--transport socket`` 后使用 pickle-framed socket）对外暴露 ``reset``、``step``、``chunk_step``、``render_camera``、``get_camera_meta`` 等接口。
-- **vla_server**\ （``components/models/openpi/server.py``）—— 持有 Pi0.5 权重，通过同一套 RPC 传输（HTTP 或 socket）暴露 ``predict``。
-- **sam3_server**\ （``components/models/sam3/server.py``）—— 加载 SAM 3.0，根据文字描述或目标物体上的一个像素点，分割出目标区域。如果模型给出多个候选结果，只保留评分最高的一个，并通过同一套 RPC 传输（HTTP 或 socket）返回压缩 PNG 格式的分割掩码（mask）。
-- **toolkit（工具集）**\ （``robots/libero/toolkit.py``）—— 定义 LLM 能调用的工具：``pi0_pick``\ （交给 Pi0.5）、``move_to``、``rotate_wrist``、``back_project``、``view_env_state``、``finish``…
+- **环境服务** —— 运行 LIBERO 的 MuJoCo 仿真与 EGL 渲染，通过 RPC（默认使用 HTTP；添加 ``--transport socket`` 后使用 socket）处理环境复位、动作执行、相机渲染和相机元数据查询。
+- **VLA 服务** —— 持有 Pi0.5 权重，通过同一套 RPC 传输（HTTP 或 socket）提供动作预测。
+- **SAM3 服务** —— 加载 SAM 3.0，根据文字描述或目标物体上的一个像素点分割出目标区域。如果模型给出多个候选结果，只保留评分最高的一个，并通过同一套 RPC 传输（HTTP 或 socket）返回压缩 PNG 格式的分割掩码（mask）。
+- **LIBERO 工具集** —— 提供规划器可调用的工具：``pi0_pick``\ （调用 Pi0.5）、``move_to``、``rotate_wrist``、``back_project``、``view_env_state``、``finish`` 等。
 
 规划器可调用的工具
 --------------------
@@ -324,10 +324,10 @@ Dashboard
 接入自定义 VLA
 ----------------
 
-如果你有一个与 LIBERO 兼容、但并非 Pi0.5 的 VLA，可以在不修改机器人实现的情况下替换 model client：
+如果要在不修改 LIBERO 环境的前提下使用非 Pi0.5 的 LIBERO 兼容 VLA：
 
-1. 写一个新的 ``vla_server.py``，暴露相同的 ``predict`` RPC 契约（HTTP 或 socket 均可）。
-2. 用 ``--am-endpoint [protocol://]host:port`` 指向它。
-3. 如果可用工具需要调整（比如将 ``pi0_pick`` 改成 ``mymodel_pick``），相应更新 ``robots/libero/toolkit.py``。
+1. 实现一个符合 RPent ``predict`` RPC 契约的 VLA 服务（HTTP 或 socket 均可）。
+2. 用 ``--am-endpoint [protocol://]host:port`` 指向该服务。
+3. 如需调整暴露给规划器的工具名（例如将 ``pi0_pick`` 改为 ``mymodel_pick``），再更新机器人工具集。
 
-完整流程见 :doc:`../development/add_primitive`。
+完整流程见 :doc:`../development/add_action_model` 和 :doc:`../development/add_primitive`。
