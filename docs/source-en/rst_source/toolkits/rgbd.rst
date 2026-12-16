@@ -42,10 +42,9 @@ Use the Tools in a Simulator
 ----------------------------
 
 Specify the ``camera`` and recorded ``step`` for each tool. Use ``step=-1``
-for the latest record. Pick pixels in row, column order. Copy the recorded
-[height, width] from ``view_specs`` in ``view_env_state`` into
-``selection.image_shape`` for ``back_project`` or ``image_shape`` for a
-``segment`` point prompt. Neither tool rescales pixels.
+for the latest record. Copy the recorded [height, width] from ``view_specs``
+in ``view_env_state`` into ``selection.image_shape`` for ``back_project`` or
+``image_shape`` for a ``segment`` point prompt.
 
 LIBERO
 ~~~~~~
@@ -71,7 +70,6 @@ right order. The bottom and right edges are excluded. The box counts all valid
 pixels (``n_valid``), including background. With fewer than eight, the tool
 requests a new observation. Otherwise, ``median_xyz`` gives the median on each
 axis. ``center_xyz`` uses the midpoints of the X and Y ranges and the median Z.
-Check the image before acting because either estimate can fall outside the target.
 
 .. code-block:: json
 
@@ -87,7 +85,6 @@ To segment an object, call ``segment`` with exactly one of ``prompt`` or
 
 For a point prompt, pass ``image_shape`` alongside ``point``. If the camera
 recorded more than one resolution, the tool selects the matching RGB-D pair.
-An unrecorded size returns an error before SAM3 runs.
 
 .. code-block:: json
 
@@ -123,10 +120,8 @@ RoboTwin
 Add ``--rgbd-tools`` to a :doc:`RoboTwin run <../simulators/robotwin>` to
 replace ``sample_world_xyz`` and ``query_world_map`` with ``back_project``.
 This works without SAM3 on recorded ``head``, ``left_wrist`` and ``right_wrist``
-images. The default ``sample_world_xyz`` takes a 3×3 neighborhood median for
-up to 256 pixels. ``back_project`` reads the 3D coordinates at up to 16
-individual pixels or summarizes a box. Configuring SAM3 also enables
-``segment``. This example selects an object in a 240×320 head image.
+images. Configuring SAM3 also enables ``segment``. This example selects an
+object in a 240×320 head image.
 
 .. code-block:: json
 

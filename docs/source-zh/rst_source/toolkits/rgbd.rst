@@ -30,7 +30,7 @@
 在仿真器中使用
 --------------
 
-用 ``camera`` 指定相机，用 ``step`` 指定观测步号，``step=-1`` 表示最近一次记录。像素坐标按行、列的顺序填写。从 ``view_env_state`` 返回的 ``view_specs`` 读取图像的高和宽，按此顺序填入 ``back_project`` 的 ``selection.image_shape`` 或 ``segment`` 选点时的 ``image_shape``。两个工具都不会自动缩放坐标。
+用 ``camera`` 指定相机，用 ``step`` 指定观测步号，``step=-1`` 表示最近一次记录。从 ``view_env_state`` 返回的 ``view_specs`` 读取图像的高和宽，按此顺序填入 ``back_project`` 的 ``selection.image_shape`` 或 ``segment`` 选点时的 ``image_shape``。
 
 LIBERO
 ~~~~~~
@@ -46,7 +46,7 @@ LIBERO
    {"camera": "agentview", "step": 0,
     "selection": {"image_shape": [1024, 1024], "points_rc": [[200, 240]]}}
 
-``selection.image_shape`` 必须与已记录图像的高、宽完全一致。``points_rc`` 和 ``box_rc`` 二选一。框选时依次填写上、左、下、右四条边界，下边界和右边界不计入框内。``n_valid`` 统计框内所有深度有效的像素。背景也会计入，选框应尽量贴合目标。有效像素少于 8 个时，工具会提示重新观测。否则，``median_xyz`` 给出三个轴各自的中位数。``center_xyz`` 的 X、Y 分别取各自范围的中点，Z 取中位数。两种估计都可能落在目标外，执行动作前应核对画面。
+``selection.image_shape`` 必须与已记录图像的高、宽完全一致。``points_rc`` 和 ``box_rc`` 二选一。框选时依次填写上、左、下、右四条边界，下边界和右边界不计入框内。``n_valid`` 统计框内所有深度有效的像素。背景也会计入，选框应尽量贴合目标。有效像素少于 8 个时，工具会提示重新观测。否则，``median_xyz`` 给出三个轴各自的中位数。``center_xyz`` 的 X、Y 分别取各自范围的中点，Z 取中位数。
 
 .. code-block:: json
 
@@ -59,7 +59,7 @@ LIBERO
 
    {"camera": "agentview", "step": 0, "prompt": "white cup"}
 
-用像素选点时，``image_shape`` 和 ``point`` 放在同一层。如果相机记录了多种分辨率，工具会选取尺寸完全匹配的 RGB-D 图像。找不到对应的记录时，工具直接报错，不调用 SAM3。
+用像素选点时，``image_shape`` 和 ``point`` 放在同一层。如果相机记录了多种分辨率，工具会选取尺寸完全匹配的 RGB-D 图像。
 
 .. code-block:: json
 
@@ -82,7 +82,7 @@ LIBERO
 RoboTwin
 ~~~~~~~~
 
-在 :doc:`RoboTwin 运行命令 <../simulators/robotwin>` 中加入 ``--rgbd-tools``，用 ``back_project`` 替换 ``sample_world_xyz`` 和 ``query_world_map``。无需 SAM3 即可查询 ``head``、``left_wrist`` 和 ``right_wrist`` 画面中的三维坐标。``sample_world_xyz`` 一次最多查 256 个像素，默认取每点周围 3×3 区域的中位数。``back_project`` 一次最多查 16 个像素，直接读取各像素对应的三维坐标，框选时只返回统计结果。配置 SAM3 后还可使用 ``segment``。下例在 240×320 的头部相机画面中选点分割物体。
+在 :doc:`RoboTwin 运行命令 <../simulators/robotwin>` 中加入 ``--rgbd-tools``，用 ``back_project`` 替换 ``sample_world_xyz`` 和 ``query_world_map``。无需 SAM3 即可查询 ``head``、``left_wrist`` 和 ``right_wrist`` 画面中的三维坐标。配置 SAM3 后还可使用 ``segment``。下例在 240×320 的头部相机画面中选点分割物体。
 
 .. code-block:: json
 
