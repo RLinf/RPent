@@ -95,9 +95,6 @@ class MetaWorldPrimitives(RecordedPerception):
         self.tool_rotation = grasp_axes(
             control["jaw_slide_axes_site"][0], control["wrist_to_site_in_site"]
         )
-        self.identity = dict(self.env.identity)
-        self._save_artifact("coordinates.json", self.coordinates.metadata(), None)
-        self._save_artifact("initial_state.json", self.identity, None)
 
     def native_success(self):
         return self._success

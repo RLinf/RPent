@@ -64,7 +64,6 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
         self.tool_rotation = grasp_axes(
             control["jaw_slide_axes_site"][0], control["wrist_to_site_in_site"]
         )
-        self._save_artifact("coordinates.json", self.coordinates.metadata(), None)
         self._open_gap = max(self._finger_gap(), 1e-6)
 
     @property

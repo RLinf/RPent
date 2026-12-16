@@ -103,7 +103,6 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
         self._open_gap = control.max_gap
         self._hold_opening = self._opening()
         self._refresh_coordinates()
-        self._save_artifact("coordinates.json", self._coordinates_metadata(), None)
 
     def native_success(self) -> bool:
         self._success |= bool(self.env.check_success())
@@ -141,22 +140,6 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
 
     def refresh_coordinates(self) -> None:
         self._refresh_coordinates()
-
-    def _coordinates_metadata(self) -> dict[str, Any]:
-        metadata = {
-            **self.coordinates.metadata(),
-            "support_surface_kind": self._control.get("support_surface_kind"),
-            "support_surface_source": self._control.get("support_surface_source"),
-            "lift_m": round(float(self._control["lift_m"]), 6)
-            if "lift_m" in self._control
-            else None,
-            "site_world_m": np.asarray(self._control["site_xyz"], dtype=float).tolist(),
-        }
-        if "jaw_slide_axes_site" in self._control:
-            metadata["jaw_slide_axes_site"] = np.asarray(
-                self._control["jaw_slide_axes_site"], dtype=float
-            ).tolist()
-        return metadata
 
     def jaw_mm(self) -> float:
         return round(max(0.0, self._finger_gap()) * 1000.0, 1)

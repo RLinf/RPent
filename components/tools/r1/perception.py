@@ -35,7 +35,6 @@ from rpent.utils.projection import (
     map_box,
     map_pixel,
     valid_depth,
-    world_from_depth,
 )
 
 if TYPE_CHECKING:
@@ -73,14 +72,6 @@ class CameraCapture:
     def depth_shape(self) -> tuple[int, int]:
         depth = self.depth_m if self.depth_m is not None else self.world
         return depth.shape[:2] if depth is not None else (0, 0)
-
-    def materialize_world(self) -> np.ndarray:
-        """Return dense ``(H, W, 3)`` world coordinates (materializing lazily if needed)."""
-        if self.world is not None:
-            return self.world
-        if self.depth_m is None:
-            raise ValueError("CameraCapture has neither depth_m nor world point map")
-        return world_from_depth(self.depth_m, self.calibration, dtype=np.float32)
 
     def sample_pixel(self, row: int, col: int) -> np.ndarray:
         if self.depth_m is not None:
@@ -168,7 +159,7 @@ class RecordedPerception:
         return self.coordinates.description()
 
     def episode_options(self) -> dict[str, Any]:
-        """Return control options to include in prompts and rollout metadata."""
+        """Return control options to include in prompts."""
         return {}
 
     def __init__(
@@ -198,7 +189,6 @@ class RecordedPerception:
         self._steps: list[StepSnapshot] = []
         self._masks: dict[str, tuple[int, str, np.ndarray]] = {}
         self._mask_ids = itertools.count(1)
-        self._sam_calls = itertools.count(1)
         self._perception_lock = threading.RLock()
 
     @property
@@ -243,17 +233,21 @@ class RecordedPerception:
     def refresh_coordinates(self) -> None:
         """Refresh dynamic base/mount coordinates before an action (no-op for fixed bases)."""
 
+    def record_failure(self, detail: dict[str, Any]) -> None:
+        """Stop this episode and keep the failure available to the session owner."""
+        self.infrastructure_error = detail
+        if self.record_artifacts and self._state is not None:
+            self._state.save("infrastructure_error.json", detail, step=None)
+
     def _record_infrastructure_error(
         self, error: Exception, *, execution_uncertain: bool
     ) -> None:
-        """Latch a simulator runtime failure and write ``infrastructure_error.json``."""
-        self.infrastructure_error = {
-            "stop_reason": "runtime_failure",
-            "error": f"{type(error).__name__}: {error}",
-            "execution_uncertain": execution_uncertain,
-        }
-        self._save_artifact(
-            "infrastructure_error.json", self.infrastructure_error, step=None
+        self.record_failure(
+            {
+                "stop_reason": "runtime_failure",
+                "error": f"{type(error).__name__}: {error}",
+                "execution_uncertain": execution_uncertain,
+            }
         )
 
     def capture(
@@ -274,13 +268,6 @@ class RecordedPerception:
     ) -> np.ndarray:
         """Return a new array for overlays, or share the raw segmentation frame."""
         return image
-
-    def _coordinates_metadata(self) -> dict[str, Any]:
-        return self.coordinates.metadata()
-
-    def _save_artifact(self, name: str, value: Any, step: int | None) -> None:
-        if self.record_artifacts and self._state is not None:
-            self._state.save(name, value, step=step)
 
     def terminal_flags(self, state: dict[str, Any]) -> dict[str, bool]:
         """Report the native success verdict and the recorded step budget."""
@@ -369,26 +356,9 @@ class RecordedPerception:
             elapsed_s=elapsed_s,
             extras={"env_steps": self.env_steps},
         ) as step:
-            self._state.save(
-                "step_coordinates.json", self._coordinates_metadata(), step=step
-            )
             for camera, cap in captures.items():
-                if (
-                    cap.raw_rgb is not None
-                    and cap.annotated_rgb is not None
-                    and cap.raw_rgb is not cap.annotated_rgb
-                    and not np.array_equal(cap.raw_rgb, cap.annotated_rgb)
-                ):
-                    self._state.save(f"{camera}_raw.png", cap.raw_rgb, step=step)
                 if cap.annotated_rgb is not None:
                     self._state.save(f"{camera}.png", cap.annotated_rgb, step=step)
-                if cap.depth_shape != (0, 0):
-                    self._state.save(
-                        f"{camera}_world.npz", cap.materialize_world(), step=step
-                    )
-                self._state.save(
-                    f"{camera}_calibration.json", cap.calibration, step=step
-                )
         return self._state.get(step)
 
     @property
@@ -466,48 +436,6 @@ class RecordedPerception:
                 images.append(cap.annotated_png(size))
                 summaries.append({"camera": name, "size": list(size)})
         return images, summaries
-
-    def _audit_sam(
-        self,
-        step: int,
-        camera: str,
-        query: dict[str, Any],
-        *,
-        result: Any = None,
-        error: Exception | None = None,
-    ) -> None:
-        with self._perception_lock:
-            if error is not None:
-                self.sam3_service_errors.append(
-                    {
-                        "step": step,
-                        "camera": camera,
-                        "error": {"type": type(error).__name__, "message": str(error)},
-                    }
-                )
-            if not self.record_artifacts:
-                return
-            name = f"sam3_detection_{next(self._sam_calls)}"
-            data: dict[str, Any] = {
-                "step": step,
-                "camera": camera,
-                "query": query,
-                "min_score": self._segment_min_score,
-                "category": "service_error" if error is not None else "not_found",
-                "found": False if result is None else result.found,
-                "score": None if result is None else result.score,
-                "box_xyxy": None if result is None else result.box,
-                "reason": None if result is None else result.reason,
-            }
-            if error is not None:
-                data["error"] = {"type": type(error).__name__, "message": str(error)}
-            if result is not None and result.mask is not None:
-                mask_name = f"{name}-mask.png"
-                self._save_artifact(mask_name, result.mask.astype(np.uint8) * 255, step)
-                data.update(mask=mask_name, mask_shape=list(result.mask.shape))
-            if result is not None and result.found:
-                data["category"] = "detected"
-            self._save_artifact(f"{name}.json", data, step)
 
     @tool(readonly=True)
     def view_env(self, camera: str = "all") -> ToolResult:
@@ -617,13 +545,18 @@ class RecordedPerception:
             raise ValueError("recorded image and depth dimensions differ")
         with self._perception_lock:
             raw_png = cap.raw_png()
-        query = {"prompt": prompt, "point": point}
         try:
             segmentation = self._segment_frame(index, camera, raw_png, prompt, point)
         except Exception as exc:
-            self._audit_sam(index, camera, query, error=exc)
+            with self._perception_lock:
+                self.sam3_service_errors.append(
+                    {
+                        "step": index,
+                        "camera": camera,
+                        "error": {"type": type(exc).__name__, "message": str(exc)},
+                    }
+                )
             return _error(f"segmentation_failed: {exc}", **metadata)
-        self._audit_sam(index, camera, query, result=segmentation)
         if not segmentation.found:
             return ToolResult(
                 data={
@@ -666,11 +599,6 @@ class RecordedPerception:
                 )
             else:
                 data.update(surface)
-        if self.record_artifacts:
-            with self._perception_lock:
-                self._save_artifact(
-                    f"{mask_id}.png", _overlay(cap.annotated_rgb, mask), index
-                )
         return ToolResult(data=data)
 
     @tool(readonly=True)
@@ -762,9 +690,3 @@ def _error(message: str, **metadata: Any) -> ToolResult:
 
 def _inside(pixel: list[int], shape: tuple[int, ...]) -> bool:
     return 0 <= pixel[0] < shape[0] and 0 <= pixel[1] < shape[1]
-
-
-def _overlay(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    overlay = np.asarray(image)[..., :3].copy()
-    overlay[mask] = (0.55 * overlay[mask] + [0.45 * 255, 0, 0]).astype(np.uint8)
-    return overlay
