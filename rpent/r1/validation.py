@@ -80,7 +80,7 @@ _TOOL_SYNTAX_MARKERS: tuple[str, ...] = (
 def classify_empty_tool_calls(
     raw_text: str, parse_diag: str | None = None
 ) -> tuple[str, str]:
-    """Return the stop reason and, for offline repair only, the original feedback."""
+    """Return the stop reason and the feedback for a permitted retry."""
     if parse_diag == "missing_think_end":
         return (
             "tool_syntax_malformed",

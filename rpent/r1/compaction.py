@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Select visible R1 messages without mutating the recorded trajectory."""
+"""Select visible R1 messages without modifying the input sequence."""
 
 from __future__ import annotations
 

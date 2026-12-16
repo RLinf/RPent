@@ -107,7 +107,7 @@ class LogicalMessage:
         return sum(map(count_image_tokens, self.images))
 
     def image_wire(self, *, inline: bool) -> tuple[dict[str, Any], ...]:
-        """Replace image slots in order without editing the recorded message."""
+        """Replace image slots in order without modifying the original message."""
         images = iter(self.images)
 
         def render(part: dict[str, Any]) -> dict[str, Any]:

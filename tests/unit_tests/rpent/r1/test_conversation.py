@@ -23,6 +23,7 @@ from PIL import Image
 
 from rpent.r1.compaction import R1_CONTEXT, next_prompt_tokens
 from rpent.r1.conversation import CompactionConfig, EpisodeConversation
+from rpent.r1.messages import template_message
 
 
 def png(pixel):
@@ -93,46 +94,40 @@ def test_tool_errors(name, args, error):
     )
 
 
-def test_training_disposes_old_images_offline_keeps_each_target_once():
-    for record in (False, True):
-        conv = conversation(
-            record_history=record,
-            compaction=CompactionConfig(max_messages=3, keep_messages=2),
+def test_compaction_releases_dropped_frames_and_their_encoded_images():
+    conv = conversation(
+        compaction=CompactionConfig(max_messages=3, keep_messages=2),
+    )
+    for i in range(5):
+        conv.maybe_compact()
+        conv.append_assistant(
+            tool_calls=[
+                {
+                    "id": str(i),
+                    "type": "function",
+                    "function": {"name": "view_env", "arguments": "{}"},
+                }
+            ]
         )
-        for i in range(5):
-            conv.maybe_compact()
-            conv.append_assistant(
-                tool_calls=[
-                    {
-                        "id": str(i),
-                        "type": "function",
-                        "function": {"name": "view_env", "arguments": "{}"},
-                    }
-                ]
-            )
-            conv.append_tool_result(
-                tool_name="view_env",
-                tool_call_id=str(i),
-                text=json.dumps({"step": i}),
-                images=[png(i + 1)],
-            )
-            assert "data:image/png;base64," in str(
-                conv.wire_messages(inline_base64=True)
-            )
-            assert "base64" not in str(conv.wire_messages())
-        assert len(conv.images()) == 3
-        if record:
-            assert [
-                i for chain in conv.export_chains() for i in chain["turn_indices"]
-            ] == list(range(5))
-            assert len(conv.all_images_by_id()) == 6
-            archive = conv.full_wire_messages(inline_base64=True)
-            assert str(archive).count("data:image/png;base64,") == 6
-            assert len(conv._openai_wire_cache) == 3
-        else:
-            assert not conv.full_messages
-            assert len(conv.all_images_by_id()) == 3
-            assert len(conv._openai_wire_cache) == 3
+        conv.append_tool_result(
+            tool_name="view_env",
+            tool_call_id=str(i),
+            text=json.dumps({"step": i}),
+            images=[png(i + 1)],
+        )
+        assert "data:image/png;base64," in str(conv.wire_messages(inline_base64=True))
+        assert "base64" not in str(conv.wire_messages())
+    assert conv.images() == [png(0), png(4), png(5)]
+    assert set(conv._openai_wire_cache) == {id(m) for m in conv.messages if m.images}
+
+
+def test_session_accepts_only_the_online_history_mode():
+    assert (
+        conversation(record_history=False).wire_messages()
+        == conversation().wire_messages()
+    )
+    with pytest.raises(ValueError, match="record_history=False"):
+        conversation(record_history=True)
 
 
 @pytest.mark.parametrize(
@@ -238,26 +233,11 @@ def test_dynamic_compaction_and_fallback():
     assert len(conv.messages) <= 6
     assert conv.messages[0].kind == "opening"
     assert conv.messages[0].images == (png0,)
-    # Lossless full_messages retains every turn and image across compaction events
-    assert len(conv.full_messages) == 13
     assert len(conv.compaction_events) == 2
-    assert len(conv.all_images_by_id()) == 7
+    assert conv.compaction_events[-1]["images_after"] == len(conv.images())
 
 
-def test_token_count_checks_template_placeholders_and_decodes_arguments():
-    class Tokenizer:
-        placeholder = "<|image_pad|>"
-
-        def apply_chat_template(self, messages, **kwargs):
-            assert messages[-1]["tool_calls"][0]["function"]["arguments"] == {
-                "camera": "top"
-            }
-            return self.placeholder
-
-        def __call__(self, text, *, add_special_tokens):
-            assert not add_special_tokens
-            return {"input_ids": [10, 12, 13]}
-
+def test_template_decodes_arguments_without_changing_the_wire_request():
     conv = conversation()
     conv.append_assistant(
         tool_calls=[
@@ -267,11 +247,11 @@ def test_token_count_checks_template_placeholders_and_decodes_arguments():
             }
         ]
     )
-    tokenizer = Tokenizer()
-    assert conv.prompt_tokens(tokenizer) == 3 + 256 - 1
-    tokenizer.placeholder = ""
-    with pytest.raises(ValueError, match="placeholder"):
-        conv.prompt_tokens(tokenizer)
+    raw = conv.wire_messages()[-1]
+    assert template_message(raw)["tool_calls"][0]["function"]["arguments"] == {
+        "camera": "top"
+    }
+    assert raw["tool_calls"][0]["function"]["arguments"] == '{"camera":"top"}'
 
 
 @pytest.mark.parametrize("tokens, expected", [(48000, 6), (48001, 4), (62000, 4)])
@@ -311,8 +291,6 @@ def test_r1_usage_boundary_and_paired_fallback(tokens, expected):
     assert [c["id"] for m in conv.wire_messages() for c in m.get("tool_calls", [])] == [
         str(i) for i in range(2 if tokens == 62000 else 1, 7)
     ]
-    assert len(conv.full_messages) == 13
-    assert len(conv.all_images_by_id()) == 13
 
 
 def test_window_keeps_the_call_that_owns_parallel_receipts():
@@ -369,22 +347,16 @@ def test_window_keeps_the_owner_when_call_ids_restart_each_turn():
     assert conv.messages[1].wire[0]["content"] == "1"
 
 
-def test_two_compactions_between_turns_do_not_duplicate_training_targets():
+def test_consecutive_cuts_keep_only_the_visible_prefix_for_the_next_turn():
     conv = conversation(compaction=R1_CONTEXT)
     for i in range(6):
         conv.append_assistant(content=str(i), reasoning_content="x" * 1000)
         conv.append_retry_feedback("use a tool")
     assert conv.maybe_compact(48_001)
     assert conv.maybe_compact(65_536, force=True)
-    assert len(conv.export_chains()) == 1
     prefix = conv.wire_messages()
     conv.append_assistant(content="last turn")
-    first, last = conv.export_chains()
-    assert first["turn_indices"] == list(range(6))
-    assert first["compaction_triggered_after"]
-    assert last["turn_indices"] == [6]
-    assert last["compaction_event_index"] == 1
-    assert last["messages"][: last["prefix_wire_count"]] == prefix
-    assert last["messages"][last["prefix_wire_count"] :] == [
-        {"role": "assistant", "content": "last turn"}
+    assert conv.wire_messages() == [
+        *prefix,
+        {"role": "assistant", "content": "last turn"},
     ]
