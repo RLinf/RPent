@@ -186,7 +186,7 @@ class _R1Episode(AbstractCapability):
                 self.stop_reason = reason
                 self.outcome = receipt
             self._receipts[cid] = receipt["text"]
-        if self.outcome is None or self.history.record_history:
+        if self.outcome is None:
             for cid, (receipt, images) in receipts.items():
                 self.history.append_tool_result(
                     tool_name=self._batch[cid][0],
@@ -199,7 +199,7 @@ class _R1Episode(AbstractCapability):
     async def before_model_request(
         self, ctx: RunContext, request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        """Send the same OpenAI payload as the collector, including original call JSON."""
+        """Send the active conversation with the original tool call JSON."""
         # Keep only the last response/request pair for SDK tool handling.
         # OpenAI extra_body supplies the entire prompt from EpisodeConversation
         # so the SDK cannot reorder images across parallel tool results.

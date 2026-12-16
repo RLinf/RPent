@@ -13,18 +13,13 @@
 # limitations under the License.
 
 
-"""Maintain an episode's visible history and exact supervision boundaries.
-
-Trained turns must refer to the same tool observations the planner saw.
-Compaction is deterministic and never calls another model. Set record_history
-to False to release dropped frames during online training.
-"""
+"""Keep the visible R1 conversation and validate tool calls against session state."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import InitVar, dataclass, field
+from typing import Any, Literal
 
 from jsonschema import Draft202012Validator
 
@@ -37,10 +32,8 @@ from rpent.r1.compaction import (
 from rpent.r1.messages import (
     LogicalMessage,
     assistant_message,
-    file_id_for,
     opening_message,
     retry_message,
-    template_message,
     tool_return_message,
 )
 from rpent.r1.validation import (
@@ -52,7 +45,7 @@ from rpent.r1.validation import (
 
 @dataclass
 class EpisodeConversation:
-    """Stateful conversation manager shared by RPent standalone rollout and RLinf."""
+    """Manage the model's active context for one simulator session."""
 
     system_prompt: str
     user_message: str
@@ -65,13 +58,15 @@ class EpisodeConversation:
     enforce_seen_views: bool | None = None
     initial_images: Sequence[bytes] = ()
     initial_image_cameras: Sequence[str] = ()
-    record_history: bool = True
+    # RLinf explicitly disables archiving when it opens a session.
+    record_history: InitVar[Literal[False]] = False
     messages: list[LogicalMessage] = field(default_factory=list)
-    full_messages: list[LogicalMessage] = field(default_factory=list)
     compaction_events: list[dict[str, Any]] = field(default_factory=list)
     output_retries: int = 0
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, record_history: Literal[False]) -> None:
+        if record_history:
+            raise ValueError("R1 sessions only support record_history=False")
         if self.max_output_retries < 0:
             raise ValueError("max_output_retries must be >= 0")
         self.max_parallel_read_calls = max(1, int(self.max_parallel_read_calls))
@@ -92,8 +87,6 @@ class EpisodeConversation:
                     initial_image_cameras=self.initial_image_cameras,
                 )
             ]
-        if self.record_history and not self.full_messages:
-            self.full_messages = list(self.messages)
 
         opening = json_object(self.initial_observation_text) or {}
         step = opening.get("step")
@@ -109,13 +102,6 @@ class EpisodeConversation:
         self.default_camera = self._infer_default_camera(physical)
         self.seen_views = {(self.latest_step, cam) for cam in physical}
         self.known_mask_ids: dict[str, tuple[int, str]] = {}
-
-        # Prefix turns remain visible after a cut but are never trained twice.
-        self._completed_chains: list[dict[str, Any]] = []
-        self._prefix_length = len(self.messages)
-        self._prefix_event: int | None = None
-        self._turn_indices: list[int] = []
-        self._turn_count = 0
 
     @classmethod
     def from_session(
@@ -163,36 +149,8 @@ class EpisodeConversation:
         """Return all raw binary PNG images across active messages in order."""
         return [img for msg in self.messages for img in msg.images]
 
-    def total_image_tokens(self) -> int:
-        return sum(msg.image_tokens for msg in self.messages)
-
     def estimate_tokens(self, count_text: Callable[[str], int] | None = None) -> int:
         return estimate_logical_tokens(self.messages, self.tools, count_text)
-
-    def prompt_tokens(self, tokenizer: Any) -> int:
-        """Count template tokens plus merged vision tokens for a Qwen3.5 request."""
-        messages = [template_message(m) for m in self.wire_messages()]
-        text = tokenizer.apply_chat_template(
-            messages, tools=self.tools, tokenize=False, add_generation_prompt=True
-        )
-        placeholders = text.count("<|image_pad|>")
-        if placeholders != len(self.images()):
-            raise ValueError(
-                "The template must emit exactly one image placeholder per frame"
-            )
-        ids = tokenizer(text, add_special_tokens=False)["input_ids"]
-        return len(ids) + self.total_image_tokens() - placeholders
-
-    def all_images_by_id(self) -> dict[str, bytes]:
-        """Return deduplicated ``{file_id: png_bytes}`` across lossless ``full_messages``."""
-        source = self.full_messages if self.record_history else self.messages
-        out: dict[str, bytes] = {}
-        for msg in source:
-            for img in msg.images:
-                fid = file_id_for(img)
-                if out.setdefault(fid, img) != img:
-                    raise ValueError(f"Conflicting tool image ID {fid}")
-        return out
 
     def wire_messages(self, *, inline_base64: bool = False) -> list[dict[str, Any]]:
         """Render the active prompt and cache encoded PNGs only while visible."""
@@ -208,43 +166,8 @@ class EpisodeConversation:
         return out
 
     def chat_payload(self) -> dict[str, Any]:
-        """Use the same messages and exact schemas for SDK and standalone requests."""
+        """Send the visible messages and the original session tool schemas."""
         return {"messages": self.wire_messages(inline_base64=True), "tools": self.tools}
-
-    def full_wire_messages(
-        self, *, inline_base64: bool = False
-    ) -> list[dict[str, Any]]:
-        """Read the archive without re-caching frames removed by compaction."""
-        if not self.record_history:
-            return self.wire_messages(inline_base64=inline_base64)
-        return [
-            item
-            for msg in self.full_messages
-            for item in (
-                msg.image_wire(inline=True)
-                if inline_base64 and msg.images
-                else msg.wire
-            )
-        ]
-
-    def _snapshot_chain(self, *, closed: bool) -> dict[str, Any]:
-        prefix = self.messages[: self._prefix_length]
-        return {
-            "chain_id": len(self._completed_chains),
-            "compaction_event_index": self._prefix_event,
-            "prefix_logical_count": len(prefix),
-            "prefix_wire_count": sum(len(msg.wire) for msg in prefix),
-            "turn_indices": self._turn_indices.copy(),
-            "compaction_triggered_after": closed,
-            "messages": self.wire_messages(),
-        }
-
-    def export_chains(self) -> list[dict[str, Any]]:
-        """Return ordered compaction-split chain snapshots for SFT export."""
-        chains = self._completed_chains.copy()
-        if self._turn_indices or not chains:
-            chains.append(self._snapshot_chain(closed=False))
-        return chains
 
     def maybe_compact(
         self,
@@ -267,14 +190,8 @@ class EpisodeConversation:
         )
         if kept is None:
             return False
-        if self._turn_indices:
-            self._completed_chains.append(self._snapshot_chain(closed=True))
-            self._turn_indices.clear()
         before = self.messages
         self.messages = list(kept.values())
-        if self.record_history:
-            self._prefix_length = len(self.messages)
-            self._prefix_event = len(self.compaction_events)
         active_ids = {id(m) for m in self.messages}
         self._openai_wire_cache = {
             k: v for k, v in self._openai_wire_cache.items() if k in active_ids
@@ -288,15 +205,9 @@ class EpisodeConversation:
                 "logical_messages_after": len(self.messages),
                 "images_before": sum(len(m.images) for m in before),
                 "images_after": sum(len(m.images) for m in self.messages),
-                "full_messages_count": len(self.full_messages),
             }
         )
         return True
-
-    def _append(self, message: LogicalMessage) -> None:
-        self.messages.append(message)
-        if self.record_history:
-            self.full_messages.append(message)
 
     def append_assistant(
         self,
@@ -306,16 +217,13 @@ class EpisodeConversation:
         tool_calls: list[dict[str, Any]] | None = None,
     ) -> None:
         """Keep a validated model turn together with its call IDs."""
-        self._append(
+        self.messages.append(
             assistant_message(
                 content=content,
                 reasoning_content=reasoning_content,
                 tool_calls=tool_calls,
             )
         )
-        if self.record_history:
-            self._turn_indices.append(self._turn_count)
-            self._turn_count += 1
 
     def append_tool_result(
         self,
@@ -332,7 +240,7 @@ class EpisodeConversation:
             text=text,
             images=images,
         )
-        self._append(msg)
+        self.messages.append(msg)
 
     def _record_views(self, observation: Mapping[str, Any]) -> None:
         step = observation.get("step")
@@ -372,13 +280,13 @@ class EpisodeConversation:
                 )
 
     def append_retry_feedback(self, feedback: str) -> None:
-        """Append the retry prompt to the live and recorded episode histories."""
-        self._append(retry_message(feedback))
+        """Show the validation error to the model on its next turn."""
+        self.messages.append(retry_message(feedback))
 
     def validate_batch(
         self, calls: Sequence[dict[str, Any]], *, raw_text: str = ""
     ) -> tuple[str | None, list[dict[str, Any]]]:
-        """Validate an online turn without adding offline repair messages."""
+        """Validate a turn without changing the conversation."""
         kind, _, args = self._validate(calls, raw_text)
         return kind, args or []
 
@@ -412,7 +320,7 @@ class EpisodeConversation:
         raw_text: str = "",
         parse_diag: str | None = None,
     ) -> tuple[str | None, str | None, list[dict[str, Any]] | None, bool]:
-        """Validate the batch and record any permitted retry in the collection transcript."""
+        """Validate a batch and append feedback if the retry budget allows it."""
         err_kind, err_msg, args_list = self._validate(calls, raw_text, parse_diag)
         if err_kind is None:
             return None, None, args_list, False

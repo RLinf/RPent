@@ -74,7 +74,7 @@ def _response(i, finish, calls, length, *, padded=False):
     )
 
 
-def _history(*, record_history=False, **options):
+def _history(**options):
     tools = []
     for name, arg in [
         ("view_env", None),
@@ -102,7 +102,6 @@ def _history(*, record_history=False, **options):
         },
         [_png(0)],
         compaction=R1_CONTEXT,
-        record_history=record_history,
         max_output_retries=0,
         **options,
     )
@@ -357,18 +356,17 @@ def test_single_read_session_disables_parallel_calls_before_dispatch():
     assert result.stop_reason == "tool_parallel_violation"
 
 
-def test_recording_includes_the_terminal_receipt():
-    history = _history(record_history=True)
-    call = _call("view_env")
-    _run(
-        [("tool_calls", [call], 200)],
+def test_terminal_receipt_is_returned_without_another_model_request():
+    history = _history()
+    outcome = {"success": True, "truncated": False, "reward": 0.75}
+    requests, batches, result = _run(
+        [("tool_calls", [_call("view_env")], 200)],
         history=history,
-        outcome={"success": True, "truncated": False},
+        outcome=outcome,
     )
-    terminal = history.full_wire_messages()[-1]
-    assert terminal["role"] == "tool"
-    assert terminal["tool_call_id"] == call["id"]
-    assert json.loads(terminal["content"]) == ["terminal"]
+    assert len(requests) == len(batches) == 1
+    assert result.finish_result == {"done": True, "text": "terminal", **outcome}
+    assert history.wire_messages()[-1]["role"] == "assistant"
 
 
 @pytest.mark.parametrize(

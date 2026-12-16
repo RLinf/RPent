@@ -139,7 +139,7 @@ def _decode_response(
 
 
 class EpisodeClient:
-    """Thin async client shared by RPent standalone rollout and RLinf."""
+    """Open a simulator session and dispatch tools for an online episode."""
 
     def __init__(
         self,

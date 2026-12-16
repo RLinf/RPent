@@ -1,86 +1,85 @@
 .. _r1-episodes:
 
-Collect and Export R1 Episodes
-==============================
+Connect an R1 Agent to a Simulator
+==================================
 
-Record one simulator episode and turn its tool calls and observations into
-training samples. Each episode uses one assigned simulator and one model.
+Use a session to give an agent exclusive access to one simulator for an
+episode. The training framework assigns the simulator and runs the model.
+RPent manages the conversation, executes tools and returns the simulator's
+verdict.
 
-Collect an Episode
+Check the Connection
+--------------------
+
+Prepare the :doc:`LIBERO environment <../simulators/libero>` and follow
+:ref:`libero-r1-serve` to start the simulator on port 8100. For LIBERO-PRO,
+start a separate server with ``LIBERO_TYPE=pro``, even for suites that
+share a name with standard LIBERO.
+
+In a second terminal, activate the Python environment with ``rpent[r1]``
+installed. Save this script as ``check_session.py``. It requests a wrist
+camera image without moving the arm.
+
+.. code-block:: python
+
+   import asyncio
+
+   import httpx
+
+   from rpent.r1.client import EpisodeClient
+
+
+   async def main():
+       endpoint = "http://127.0.0.1:8100"
+       task = {"suite": "libero_spatial", "task": 0, "seed": 0}
+       async with httpx.AsyncClient(timeout=120) as http:
+           client = EpisodeClient(http)
+           async with client.session(endpoint, task) as (opening, images):
+               receipt, frames = await client.execute(
+                   endpoint, opening["session_id"], "view_env", {"camera": "wrist"}
+               )
+               print(len(images), len(frames), receipt["done"])
+
+
+   asyncio.run(main())
+
+Run ``python check_session.py``. Expect ``2 1 False`` for the two opening
+images, one wrist image and an episode that is still running. Leaving
+the session releases the simulator.
+
+To let the model choose the tools, follow the :doc:`API agent example
+<../development/add_planner>`. Keep the session open until the agent
+stops. Check the environment's ``success`` field to determine whether
+the task succeeded. If the connection drops during an action, discard
+the episode. Retrying could repeat the action.
+
+Set Context Limits
 ------------------
 
-Prepare the ``robot-libero`` environment and assets, then follow
-:ref:`libero-r1-serve` to start the server on port 8100. To evaluate LIBERO-PRO, start a separate server with
-``LIBERO_TYPE=pro``, including for suites shared with standard LIBERO.
+The R1 agent uses a 65,536-token window. To use the same retention rules
+with ``rpent --planner api``, add ``--context-policy r1``. The API planner
+reserves ``--max-tokens`` for the reply (8,192 by default).
 
-Use a model that accepts images and returns tool calls through an
-OpenAI-compatible Chat Completions API. In another terminal with the same RPent environment,
-replace the API base URL and served model name below. If the model requires
-a key, set ``OPENAI_API_KEY`` in that terminal.
+Once the estimated input exceeds 48,000 tokens, RPent keeps the opening
+task and images, the four most recent messages with images and the four
+most recent reasoning blocks. It keeps older text when possible.
 
-.. code-block:: bash
-
-   rpent-r1 collect \
-     --endpoint http://127.0.0.1:8100 \
-     --model-url http://127.0.0.1:30000/v1 --model planner \
-     --task '{"suite":"libero_spatial","task":0,"seed":0}' \
-     --max-turns 40 --output runs/r1/bowl-0
-
-Use a new output directory for each episode. Check ``success`` and
-``termination_reason`` in ``outcome.json``. The recorder saves trajectory
-segments in ``trajectory.json`` and the original PNGs in ``images/``.
-
-Export Training Samples
------------------------
-
-Run the exporter from a source installation. It selects successful episodes
-by default and writes each distinct image once.
-
-.. code-block:: bash
-
-   rpent-r1 export --input runs/r1 --output datasets/r1
-
-Check ``report.json`` for sample counts and exclusions. Each row of
-``samples.jsonl`` follows the :doc:`Flywheel <flywheel>` VLM format. The
-target is one assistant reply without its reasoning. For a sample per
-conversation segment, use ``--format ms_swift``, ``--format qwen_hf`` or
-``--format openai_messages``. These formats keep reasoning and exclude
-replayed context and validation retries from the loss. Add
-``--require-thinking`` to exclude replies with no recorded reasoning.
-
-Configure Qwen3.5 Context Limits
---------------------------------
-
-Add ``--context-policy r1`` to ``rpent --planner api`` or ``rpent-r1 collect``
-to use the same history limits. The collector also accepts custom limits
-through ``--compaction``. Do not combine it with ``--context-policy r1``.
-
-In a 65,536-token window, RPent reserves 8,192 tokens for the reply by
-default. Once the prompt estimate exceeds 48,000 tokens, RPent keeps the
-opening task and images, the four most recent messages with images and the
-four most recent reasoning blocks. It keeps older text when possible.
-
-If pruning saves too little space, RPent keeps the opening and the last
-ten messages. It keeps extra messages when needed to keep tool calls,
-results and retries together. A prompt that leaves too little room for the reply gets one
-more pruning attempt.
-
-With SGLang, add ``--sglang`` to the collection command to retain reasoning.
-Install Transformers on the client and pass ``--tokenizer /path/to/tokenizer``
-to count the rendered text and image tokens locally.
+If the prompt is still too long, RPent keeps the opening and the last ten
+messages. It keeps extra messages when needed to keep a tool call together
+with its results and retry feedback.
 
 Use Another Simulator
 ---------------------
 
 Start ``rpent-r1 serve --robot NAME --port 8100`` in the corresponding
-robot environment. Pass the fields below in ``--task``. Keep assets and
-device settings on the simulator host.
+robot environment. Set ``task`` in the client script using the fields below.
+Configure assets and devices on the simulator host.
 
-- :doc:`MetaWorld <../simulators/metaworld>`, :doc:`RoboCasa <../simulators/robocasa>` and :doc:`RoboLab <../simulators/robolab>` take a task name and seed. For MetaWorld, try ``--task '{"task_name":"reach-v3","seed":0}'``.
+- :doc:`MetaWorld <../simulators/metaworld>`, :doc:`RoboCasa <../simulators/robocasa>` and :doc:`RoboLab <../simulators/robolab>` take a task name and seed. For MetaWorld, try ``{"task_name":"reach-v3","seed":0}``.
 - For :doc:`RoboTwin <../simulators/robotwin>`, also set ``task_config``. For :doc:`RoboDojo <../simulators/robodojo>`, select a ``layout`` within the seed group.
 - For ``maniskill``, install ``robot-maniskill`` in a separate environment and try ``{"task_name":"PickCube-v1","seed":0}``.
 - For ``robopaint``, set ``AGENTARK_ENV_PATH``, ``ROBOPAINT_DATASET_ROOT`` and ``ROBOPAINT_REWARD_ENDPOINT``. Pass the dataset record's ``dataset_version``, ``reference_image`` (relative to the dataset root) and ``reference_sha256``. For stage 2, also include ``subject_mask`` and ``subject_mask_sha256``.
-- For ``robouniverse``, set ``ROBOUNIVERSE_DATA_ROOT``, ``ROBOUNIVERSE_RLINF_ROOT`` and ``ROBOUNIVERSE_SIM_PYTHON`` to the task data, an RLinf checkout with the RoboUniverse task loader, and the simulator interpreter. Pass ``--task '{"case":"CASE_ID","seed":0}'``, replacing ``CASE_ID`` with a published case ID from that dataset.
+- For ``robouniverse``, set ``ROBOUNIVERSE_DATA_ROOT``, ``ROBOUNIVERSE_RLINF_ROOT`` and ``ROBOUNIVERSE_SIM_PYTHON`` to the task data, an RLinf checkout with the RoboUniverse task loader, and the simulator interpreter. Pass ``{"case":"CASE_ID","seed":0}``, replacing ``CASE_ID`` with a published case ID from that dataset.
 
 For Isaac Sim, read and accept the NVIDIA Omniverse EULA before setting
 ``OMNI_KIT_ACCEPT_EULA=Y`` on the simulator host.

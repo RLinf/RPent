@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -25,7 +26,6 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from rpent.r1 import task_json
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.tools import ToolResult, tool
@@ -35,10 +35,22 @@ if TYPE_CHECKING:
     from components.tools.r1.toolkit import R1Toolkit
 
 
+def _task_json(value: str) -> dict:
+    try:
+        result = json.loads(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "Expected a JSON object describing the episode"
+        ) from exc
+    if not isinstance(result, dict) or not result:
+        raise argparse.ArgumentTypeError("Expected a nonempty JSON object")
+    return result
+
+
 def _add_cli_args(parser, use_dashboard=False):
     parser.add_argument(
         "--r1-task",
-        type=task_json,
+        type=_task_json,
         required=not use_dashboard,
         help="Episode task as a JSON object",
     )
