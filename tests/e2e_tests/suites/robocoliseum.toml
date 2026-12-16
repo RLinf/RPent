@@ -1,0 +1,50 @@
+component = "robot-robocoliseum"
+base_args = [
+  "--robocoliseum-task", "g2op_if_pick_block_color",
+  "--robocoliseum-instance", "0",
+  "--robocoliseum-episode", "0",
+  "--seed", "1",
+  "--pointing-mode", "none",
+  # Never contacted with --pointing-mode none; the CLI requires a grounder to be set.
+  "--grounder-url", "http://127.0.0.1:9",
+  "--no-map",
+  "--robocoliseum-python", "venvs/robocoliseum-sim/bin/python",
+  "--sim-gpu", "{gpu}",
+]
+
+# Library paths (conda libstdc++, bundled ROS 2 Jazzy libs, native libcuda) and
+# bundled rclpy PYTHONPATH are applied by the venvs/robocoliseum-sim/bin/python
+# launcher wrapper because runners pre-set LD_LIBRARY_PATH and PYTHONPATH.
+[env]
+GENIESIM_REPO_ROOT = "assets/robocoliseum/genie_sim"
+GENIESIM_ASSETS_PATH = "assets/robocoliseum/assets"
+SIM_REPO_ROOT = "assets/robocoliseum/genie_sim"
+SIM_ASSETS = "assets/robocoliseum/assets"
+OMNI_KIT_ACCEPT_EULA = "YES"
+ACCEPT_EULA = "Y"
+PRIVACY_CONSENT = "Y"
+VK_ICD_FILENAMES = "/etc/vulkan/icd.d/nvidia_icd.json"
+ROS_DISTRO = "jazzy"
+RMW_IMPLEMENTATION = "rmw_fastrtps_cpp"
+PYTHONDONTWRITEBYTECODE = "1"
+GENIESIM_KIT_RUNTIME_DIR = "{output_dir}/kit_runtime"
+GENIESIM_OMNI_DOCUMENTS_DIR = "{output_dir}/kit_runtime/Documents"
+XDG_CACHE_HOME = "{output_dir}/xdg_cache"
+XDG_DATA_HOME = "{output_dir}/xdg_data"
+XDG_CONFIG_HOME = "{output_dir}/xdg_config"
+
+[[cases]]
+name = "lento-tools"
+action_tool = "move_delta"
+action_count_field = "execution.steps_used"
+# The CLI only accepts the graded planner; the tool walk needs --planner api.
+validate_as = { planner = "stateless", policy_mode = "code", pointing_mode = "molmo" }
+# Observation refs are per-capture UUID tokens, so no static argument is valid.
+skip_tools = ["data_read"]
+
+[cases.tool_args]
+set_gripper = { gripper = -1.0, steps = 2 }
+move_pose = { quaternion_xyzw = [0.1997, 0.7856, 0.5695, 0.1365], max_steps = 5 }
+move_delta = { dxyz = [0.0, 0.0, 0.01], max_steps = 5 }
+move_torso = { delta_yaw_rad = 0.02, max_steps = 5 }
+parallel = { actions = [{ primitive = "set_gripper", arm = "left", gripper = -1.0, steps = 2 }, { primitive = "set_gripper", arm = "right", gripper = -1.0, steps = 2 }] }
