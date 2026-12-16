@@ -53,11 +53,11 @@ stops. Check the environment's ``success`` field to determine whether
 the task succeeded. If the connection drops during an action, discard
 the episode. Retrying could repeat the action.
 
-Set Context Limits
-------------------
+What R1 Keeps in Long Conversations
+-----------------------------------
 
-R1 sessions use a 65,536-token context window. Both the API agent and
-external trainers use the same retention rules in ``EpisodeConversation``.
+R1 sessions use a 65,536-token context window by default. The same
+rules apply whether the API agent or an external trainer calls the model.
 
 Once the estimated input exceeds 48,000 tokens, RPent keeps the opening
 task and images, the two most recent messages with images and the two
