@@ -192,7 +192,7 @@ def _capture_validated_args(
     monkeypatch.setattr(
         dashboard,
         "run_dashboard_session",
-        lambda args, robot_spec, *, parser: parse_config(args),
+        lambda args, robot_spec, **kwargs: parse_config(args),
     )
     monkeypatch.setattr(sys, "argv", ["rpent", *argv])
 

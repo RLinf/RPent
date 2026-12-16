@@ -31,6 +31,9 @@ These options control the planner, memory, output directory, and Dashboard.
    * - ``--model``
      - ``—``
      - ``api`` requires a provider prefix; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their backend defaults unless overridden.
+   * - ``--model-settings``
+     - ``—``
+     - ``api`` only: JSON object or ``@path/to/file.json`` with extra request parameters (``temperature``, ``top_p``, ``presence_penalty``, ``seed``, ``parallel_tool_calls``, ``omit_reasoning_effort``, ``extra_body``). Other planners reject this flag. See :ref:`planner-api`.
    * - ``--max-turns``
      - ``100``
      - RPent tool-call budget for the whole task. Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
