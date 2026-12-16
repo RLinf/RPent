@@ -16,6 +16,9 @@ import os
 import sys
 from pathlib import Path
 
+from docutils import nodes
+from docutils.parsers.rst import roles
+
 sys.path.insert(0, os.path.abspath("../../"))
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "_ext"))
@@ -87,9 +90,10 @@ html_static_path = ["../_static", "_static"]
 html_css_files = ["css/custom.css"]
 html_js_files = [
     "js/version-switcher.js",
-    "js/lang-switcher.js",
-    "js/sidebar-nav.js",
-    "js/theme-toggle.js",
+    ("js/sidebar-nav.js", {"defer": "defer"}),
+    ("js/lang-switcher.js", {"defer": "defer"}),
+    ("js/theme-toggle.js", {"defer": "defer"}),
+    ("js/github-stars.js", {"defer": "defer"}),
 ]
 html_sidebars = {
     "**": [
@@ -126,6 +130,18 @@ html_theme_options = {
 }
 
 
+def make_role(color):
+    def role_fn(name, rawtext, text, lineno, inliner, options=None, content=None):
+        node = nodes.inline(text, text, classes=[color])
+        return [node], []
+
+    return role_fn
+
+
+roles.register_local_role("red", make_role("red"))
+roles.register_local_role("green", make_role("green"))
+
+
 def show_simulator_subsections(app, pagename, templatename, context, doctree):
     if pagename.startswith("rst_source/simulators/"):
         context["theme_show_toc_level"] = 2
@@ -133,3 +149,8 @@ def show_simulator_subsections(app, pagename, templatename, context, doctree):
 
 def setup(app):
     app.connect("html-page-context", show_simulator_subsections, priority=400)
+    return {
+        "version": "0.2",
+        "parallel_read_safe": True,
+        "parallel_write_safe": True,
+    }
