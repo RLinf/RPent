@@ -16,12 +16,15 @@
 
 import base64
 import json
-from itertools import count
 
 import pytest
 
 from rpent.session import EnvState, Payload
 from rpent.session.codex_capture import import_codex_trace
+from tests.unit_tests.rpent.session.codex_trace_support import (
+    make_trace,
+    record_inference,
+)
 
 
 @pytest.fixture
@@ -34,78 +37,6 @@ def state(tmp_path):
 @pytest.fixture
 def native_trace(tmp_path):
     return make_trace(tmp_path / "native" / "bundle")
-
-
-def make_trace(root, *, schema_version=1):
-    payload_ids = count(1)
-    (root / "payloads").mkdir(parents=True)
-    sequence = 0
-
-    def payload(kind, data):
-        name = f"payload-{next(payload_ids)}"
-        path = f"payloads/{name}.json"
-        (root / path).write_text(json.dumps(data), encoding="utf-8")
-        return {"raw_payload_id": name, "kind": {"type": kind}, "path": path}
-
-    def event(kind, *, thread_id="thread-1", codex_turn_id="turn-1", **data):
-        nonlocal sequence
-        sequence += 1
-        if kind == "inference_started":
-            data = {
-                "thread_id": thread_id,
-                "codex_turn_id": codex_turn_id,
-                "model": "gpt-5.5",
-                "provider_name": "test",
-                **data,
-            }
-        elif kind == "tool_call_started":
-            data = {
-                "model_visible_call_id": None,
-                "code_mode_runtime_tool_id": None,
-                "requester": {"type": "model"},
-                "kind": {"type": "other", "name": "test_tool"},
-                "summary": {
-                    "type": "generic",
-                    "label": "test_tool",
-                    "input_preview": None,
-                    "output_preview": None,
-                },
-                **data,
-            }
-        row = {
-            "schema_version": schema_version,
-            "seq": sequence,
-            "wall_time_unix_ms": 1000 * sequence,
-            "rollout_id": "rollout-1",
-            "thread_id": thread_id,
-            "codex_turn_id": codex_turn_id if thread_id is not None else None,
-            "payload": {"type": kind, **data},
-        }
-        with (root / "trace.jsonl").open("a", encoding="utf-8") as file:
-            file.write(json.dumps(row) + "\n")
-
-    return root, payload, event
-
-
-def record_inference(
-    trace, call_id, request, output, *, thread_id="thread-1", turn="turn-1"
-):
-    _, payload, event = trace
-    event(
-        "inference_started",
-        thread_id=thread_id,
-        codex_turn_id=turn,
-        inference_call_id=call_id,
-        request_payload=payload("inference_request", request),
-    )
-    event(
-        "inference_completed",
-        thread_id=thread_id,
-        codex_turn_id=turn,
-        inference_call_id=call_id,
-        response_id=f"response-{call_id}",
-        response_payload=payload("inference_response", {"output_items": output}),
-    )
 
 
 @pytest.mark.parametrize("schema_version", [1, 3])

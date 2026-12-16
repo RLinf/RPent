@@ -15,26 +15,18 @@
 """Convert recorded API planner turns to VLM training samples."""
 
 import json
-from pathlib import PurePosixPath
 from typing import Any
 
 from components.tools.flywheel.vlm import (
+    TurnConversionError,
     VLMImage,
     VLMMessage,
     VLMSample,
     VLMText,
     VLMToolDefinition,
+    artifact_image,
 )
 from rpent.planner.utils.sdk import json_object
-
-
-class TurnConversionError(ValueError):
-    """Identify a rejected turn by a stable report reason."""
-
-    def __init__(self, reason: str, detail: str) -> None:
-        """Attach the report reason to the conversion error."""
-        super().__init__(detail)
-        self.reason = reason
 
 
 def _assistant_message(parts: list[dict[str, Any]]) -> VLMMessage:
@@ -76,25 +68,9 @@ def _assistant_message(parts: list[dict[str, Any]]) -> VLMMessage:
 
 def _image(item: dict[str, Any]) -> VLMImage:
     """Convert a recorded image artifact reference into a VLM image."""
-    data = item.get("data")
-    media_type = item.get("media_type")
-    if not (
-        item.get("kind") == "binary"
-        and isinstance(data, dict)
-        and data.get("$type") == "artifact_ref"
-        and data.get("kind") == "bytes"
-        and isinstance(media_type, str)
-        and media_type.startswith("image/")
-    ):
+    if item.get("kind") != "binary":
         raise ValueError("Expected an image byte artifact reference")
-    path = PurePosixPath(data["path"])
-    if len(path.parts) < 2 or path.parts[0] != "artifacts" or ".." in path.parts:
-        raise ValueError(f"Invalid image artifact path: {path}")
-    return VLMImage(
-        type="image",
-        path=data["path"],
-        media_type=media_type,
-    )
+    return artifact_image(item.get("data"), item.get("media_type"))
 
 
 def _compact_json(value: Any) -> str:

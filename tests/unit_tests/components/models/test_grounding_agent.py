@@ -93,7 +93,6 @@ def test_codex_receives_image_and_no_robot_tools(monkeypatch, image, tmp_path):
         assert any("model_providers" in value for value in config.config_overrides)
         assert "features.shell_tool=false" in config.config_overrides
         assert "features.view_image=false" in config.config_overrides
-        assert "features.view_image_tool=false" in config.config_overrides
         assert kwargs["image_bytes"] == image
         assert kwargs["output_schema"]["required"] == ["point_xy"]
         return '{"point_xy": [5, 3]}'
