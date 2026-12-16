@@ -2522,3 +2522,14 @@ def test_api_backend_timeout_setting_captured_and_capped(
     assert planner_rows[1]["request"]["data"]["model_settings"][
         "timeout"
     ] == pytest.approx(1795.0)
+
+
+def test_python_tool_schema_omits_max_length_while_host_enforces_byte_limit() -> None:
+    code_schema = PYTHON_TOOL_SCHEMA["properties"]["code"]
+    assert "maxLength" not in code_schema
+    assert code_schema == {"type": "string", "minLength": 1}
+    assert PYTHON_TOOL_SCHEMA["required"] == ["code"]
+    assert PYTHON_TOOL_SCHEMA["additionalProperties"] is False
+
+    with pytest.raises(ValueError, match="64 KiB"):
+        validate_program({"code": "a" * (MAX_SOURCE_BYTES + 1)})

@@ -54,13 +54,14 @@ PYTHON_TOOL_DESCRIPTION = (
     "decision. Do not resubmit accepted code."
 )
 
+# Enforce the 64 KiB byte limit host-side (validate_program / CodePolicySession);
+# emitting a large JSON Schema maxLength causes severe constrained-decoding overhead.
 PYTHON_TOOL_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "code": {
             "type": "string",
             "minLength": 1,
-            "maxLength": MAX_SOURCE_BYTES,
         }
     },
     "required": ["code"],
