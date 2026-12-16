@@ -3,10 +3,9 @@ Use RPent Environments in Training
 
 R1 is RPent's environment interface for online reinforcement learning.
 RPent provides observations, runs tools, and reports the task outcome.
-Choose how to generate replies.
 
-- :ref:`r1-trainer` if you need to collect each model reply and tool result.
-- :ref:`r1-agent` if you want RPent to manage the loop with your model server.
+- :ref:`r1-trainer` to collect each model reply and tool result.
+- :ref:`r1-agent` to hand the conversation loop to RPent.
 
 Before You Start
 ----------------
@@ -23,7 +22,7 @@ model call. Leaving ``async with`` closes the session.
 .. _r1-trainer:
 
 Generate Replies in Your Trainer
-------------------------------------
+--------------------------------
 
 Install the session client.
 
@@ -83,8 +82,8 @@ Install both the session client and the planner.
 
    python -m pip install -e '.[r1,planner]'
 
-Pass an ``openai.AsyncOpenAI`` client to ``run_agent``. Configure the client with
-the model server URL, API key, and timeout.
+Create an ``openai.AsyncOpenAI`` client with your server URL, API key, and
+timeout. Use it as ``model_client`` in the example below.
 
 The server must support streaming Chat Completions and accept
 ``preserve_finish_reason=True`` so RPent can detect truncated tool calls. The
@@ -129,25 +128,28 @@ environment reached its step limit.
 
 .. dropdown:: When does RPent request a final verdict?
 
-   If the environment sets ``finalize_on_exit``, RPent requests a verdict once at
-   the turn or step limit, provided the task has neither succeeded nor received a
-   verdict. A successful verdict changes the stop reason to ``success``. A protocol
-   error that ends the episode skips this check.
+   With ``finalize_on_exit`` enabled, both paths use ``episode.finish()`` to request
+   a verdict once at the turn or step limit. This requires at least one model reply
+   and no prior success or verdict. Success sets the stop reason to ``success``.
+   A protocol error that ends the episode skips this check.
 
 Tool Calls and Context Compaction
 ---------------------------------
 
-Both paths use the same tools, call limits, and context compaction rules.
+Both paths use these defaults.
 
-.. dropdown:: Which tool calls can I batch, and what if validation fails?
+- Each reply can contain one tool call. After a validation error, the model can
+  correct the call once. A valid call resets the retry count.
+- The context window holds 65,536 tokens. RPent compacts history above 48,000 input tokens.
+- If the server rejects an oversized prompt, retry generation at most once and only
+  if compaction changed the history. Do not rerun the previous tool call.
 
-   A reply can contain one tool call by default. To allow two independent
-   ``segment`` or ``back_project`` queries in one reply, use
-   ``client.session(endpoint, task, max_parallel_read_calls=2)``. Each call
-   needs a distinct ID. Send actions separately.
+.. dropdown:: Which tool calls can I batch?
 
-   If validation fails, RPent skips the whole batch. By default, the model can
-   correct an invalid call once. A valid call resets the retry count.
+   For up to two independent ``segment`` or ``back_project`` queries per reply, use
+   ``client.session(endpoint, task, max_parallel_read_calls=2)``. Each call needs a
+   distinct ID. If any call fails validation, RPent skips the whole batch. Send
+   actions separately.
 
 .. dropdown:: How do I specify the camera and step for an image?
 
@@ -155,37 +157,40 @@ Both paths use the same tools, call limits, and context compaction rules.
    A ``mask_id`` from an earlier reply already identifies both, so you can omit
    them when calling ``back_project`` with a mask.
 
-.. dropdown:: When does RPent compact history, and how do I retry an oversized request?
+.. dropdown:: How does RPent count tokens and decide what to keep?
 
-   ``chat_payload()`` estimates the input size using Qwen3.5 image patches. If the trainer
-   has measured the next prompt, pass the token count including tool definitions and
-   new observations to ``chat_payload(current_tokens=n)``.
+   ``chat_payload()`` estimates the input size using Qwen3.5 image patches. If the
+   trainer has measured the next prompt, pass the token count including tool
+   definitions and new observations to ``chat_payload(current_tokens=n)``.
 
-   The default window holds 65,536 tokens. Above 48,000 input tokens, RPent keeps the
-   opening, the two latest messages with images, and the two latest reasoning blocks.
-   It removes older images and reasoning first. If the prompt is still too long,
-   RPent drops older messages, keeping at least six recent logical messages.
-   Each tool call stays with its results.
+   RPent keeps the initial observation, the two latest messages with images, and
+   the two latest reasoning blocks. It removes older images and reasoning first.
+   If the prompt is still too long, RPent drops older messages, keeping at least
+   six recent logical messages. Each tool call stays with its results.
 
-   If the server rejects an oversized prompt, call
-   ``episode.conversation.maybe_compact(force=True)``. Without a measured token
-   count, RPent treats the window as full. On ``True``, rebuild the request and
-   retry generation once. On ``False``, stop. Never repeat the previous tool call.
+.. dropdown:: How does my trainer retry an oversized request?
+
+   Call ``episode.conversation.maybe_compact(force=True)``. Pass a measured token
+   count as ``current_tokens=n`` if available. Otherwise RPent treats the window as
+   full. On ``True``, rebuild the request and retry. On ``False``, stop generation.
    The RPent agent handles this retry automatically.
 
-.. dropdown:: Choose vision tools for an environment adapter
+Choose Vision Tools for an Environment Adapter
+----------------------------------------------
 
-   Use :doc:`../toolkits/rgbd` for standard segmentation and depth queries.
-   Use ``components/tools/r1`` when the model queries an earlier image region
-   by ``mask_id``. These tools keep masks and the corresponding camera frames
-   in the session.
+Use :doc:`../toolkits/rgbd` for standard segmentation and depth queries. When the
+model queries an earlier image region by ``mask_id``, use ``components/tools/r1``.
+These tools keep masks and the corresponding camera frames in the session.
 
-   A single SAM3 query tests only the top candidate. If its mask is empty, the
-   query returns no match. With two to eight text queries on the same frame,
-   a batch-capable server picks the best nonempty mask for each prompt.
+.. dropdown:: How does SAM3 choose a mask?
+
+   A single query tests only the top candidate. If its mask is empty, the query
+   returns no match. When SAM3 batches two to eight text prompts for one frame,
+   it picks the best nonempty mask per prompt. Batching does not raise the limit
+   on tool calls per reply.
 
 Run the Offline Tests
-------------------------
+---------------------
 
 Install ``.[r1,planner]`` and pytest. From the RPent checkout, run the
 following command to test tool calls, context compaction, and stopping
