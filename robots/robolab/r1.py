@@ -33,17 +33,13 @@ from components.tools.r1.geometry import (
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.servo import (
     CartesianServoMixin,
+    ControlConfig,
+    Measurement,
     _clip_norm,
-)
-from components.tools.r1.servo import (
-    ControlConfig as _ControlConfig,
-)
-from components.tools.r1.servo import (
-    Measurement as _Measurement,
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robolab.absolute_ik import CAMERAS, RoboLabEpisodeRuntime
-from rpent.r1.scene import SceneCache
+from rpent.r1.scene import SceneCache, resolve_render_quality
 from rpent.tools import ToolResult
 from rpent.tools.toolkit import ToolCancelled
 
@@ -54,13 +50,12 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
     cameras = CAMERAS
     default_image_size = 640
     native_size_alias = None
-    defer_unrecorded_capture = True
     private_state_fields = ("finger_gap_m",)
 
     def __init__(
         self, *, env: Any, max_episode_steps: int = 10000, **kwargs: Any
     ) -> None:
-        self._config = _ControlConfig()
+        self._config = ControlConfig()
         metadata = env.get_env_meta()
         env_cameras = metadata.get("cameras")
         if env_cameras:
@@ -105,24 +100,17 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
             except (TypeError, ValueError):
                 pass
 
-    def _abnormally_terminated(self) -> bool:
-        if self._success:
-            return False
-        if self.infrastructure_error is not None:
-            return True
-        if self._status.get("env_end_reason") == "physics_diverged":
-            return True
-        return bool(self._status.get("terminated")) and not bool(
-            self._status.get("truncated")
-        )
-
     def native_success(self) -> bool:
         return self._success
 
     def progress(self) -> float | None:
         if self._success:
             return 1.0
-        if self._abnormally_terminated():
+        if (
+            self.infrastructure_error is not None
+            or self._status.get("env_end_reason") == "physics_diverged"
+            or (self._status["terminated"] and not self._status["truncated"])
+        ):
             return 0.0
         return self._progress_score
 
@@ -135,8 +123,8 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
             or self.env_steps >= self._max_episode_steps
         )
 
-    def _measure_native(self) -> _Measurement:
-        return _Measurement(
+    def _measure_native(self) -> Measurement:
+        return Measurement(
             np.asarray(self._motion["flange_world_xyz"], dtype=np.float64),
             rotation_from_wxyz(self._motion["flange_quaternion_wxyz"]).as_matrix(),
             self._motion["opening"],
@@ -145,10 +133,10 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
     def _tcp_world(self) -> np.ndarray:
         return np.asarray(self._motion["tcp_world_xyz"], dtype=np.float64)
 
-    def measure(self) -> _Measurement:
+    def measure(self) -> Measurement:
         """Read the pad midpoint and grasp orientation in general coordinates."""
         current = self._measure_native()
-        return _Measurement(
+        return Measurement(
             self.coordinates.points(self._tcp_world()),
             self.coordinates.orientation(current.rotation @ self.tool_rotation),
             current.opening,
@@ -156,9 +144,8 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
 
     def terminal_flags(self, state: dict[str, Any]) -> dict[str, bool]:
         """Combine the simulator verdict and the toolkit step budget."""
-        is_diverged = self._status.get("env_end_reason") == "physics_diverged"
         terminated = self.native_success() or (
-            self._abnormally_terminated() and not is_diverged
+            self._status["terminated"] and not self._status["truncated"]
         )
         truncated = not terminated and (
             bool(state.get("truncated")) or self.env_steps >= self._max_episode_steps
@@ -182,11 +169,6 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
         }
         return {**state, **self.terminal_flags(state)}
 
-    def _fail(self, error: Exception, *, execution_uncertain: bool) -> None:
-        self._record_infrastructure_error(
-            error, execution_uncertain=execution_uncertain
-        )
-
     def _step(self, action: np.ndarray) -> None:
         self._check_cancelled()
         try:
@@ -200,11 +182,11 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
         except ToolCancelled:
             raise
         except Exception as error:
-            self._fail(error, execution_uncertain=True)
+            self._record_infrastructure_error(error, execution_uncertain=True)
             raise
 
     def _pose_action(
-        self, current: _Measurement, xyz: np.ndarray, rotation: np.ndarray
+        self, current: Measurement, xyz: np.ndarray, rotation: np.ndarray
     ) -> tuple[np.ndarray, float, float]:
         # Rotate about the pad midpoint, recomputing the flange offset at each step.
         tcp = self._tcp_world()
@@ -341,7 +323,7 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
         except ToolCancelled:
             raise
         except Exception as error:
-            self._fail(error, execution_uncertain=False)
+            self._record_infrastructure_error(error, execution_uncertain=False)
             raise
 
     def _camera_capture(
@@ -374,7 +356,7 @@ def open_episode(
     *,
     cache: SceneCache | None = None,
     max_episode_steps: int = 10000,
-    render_quality: str = "fast",
+    render_quality: str | None = None,
     **options: Any,
 ) -> Iterator[R1Toolkit]:
     """Use the native absolute-IK controller and seed the benchmark verifier."""
@@ -386,6 +368,8 @@ def open_episode(
         or seed < 0
     ):
         raise ValueError("Expected a RoboLab task class and a nonnegative integer seed")
+
+    render_quality = resolve_render_quality(render_quality)
 
     def create():
         return RoboLabEpisodeRuntime(render_quality=render_quality)
@@ -405,7 +389,7 @@ def open_episode(
         with bind_episode(
             RoboLabPrimitives,
             scene,
-            Path(__file__).parent / "r1.md",
+            Path(__file__).parent / "prompts" / "r1.md",
             init_state_id=seed,
             max_episode_steps=max_episode_steps,
             cache=cache,

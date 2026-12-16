@@ -60,63 +60,12 @@ def _argument_hint(name: str, schema: Mapping[str, Any]) -> str:
         return (
             f"Supply {size} actions using only the declared action fields and cameras."
         )
+    if schema.get("properties") == {} and schema.get("additionalProperties") is False:
+        return f"Call {name} alone with empty arguments ({{}})."
     return {
         "segment": "Supply exactly one non-empty prompt or point [row,col].",
         "back_project": "Supply exactly one pixel, box or mask_id from a displayed view.",
-        "submit_painting": "Call submit_painting alone with empty arguments ({}).",
     }.get(name, "Follow the declared required fields and value ranges.")
-
-
-_TOOL_SYNTAX_MARKERS: tuple[str, ...] = (
-    "<tool_call>",
-    "</tool_call>",
-    "<function=",
-    "</function>",
-    "<parameter=",
-    "</parameter>",
-)
-
-
-def classify_empty_tool_calls(
-    raw_text: str, parse_diag: str | None = None
-) -> tuple[str, str]:
-    """Return the stop reason and the feedback for a permitted retry."""
-    if parse_diag == "missing_think_end":
-        return (
-            "tool_syntax_malformed",
-            "Malformed response (missing_think_end): close your reasoning with </think> and emit valid <tool_call><function=...>...</function></tool_call> blocks.",
-        )
-    body = raw_text.split("</think>", 1)[-1]
-    if not parse_diag:
-        if not any(marker in body for marker in _TOOL_SYNTAX_MARKERS):
-            return (
-                "plain_text_early_exit",
-                "The episode has not ended natively. Do not reply with plain text; call an appropriate tool to continue or verify.",
-            )
-        if "<tool_call>" not in body and "</tool_call>" not in body:
-            parse_diag = (
-                "malformed_function_tag"
-                if "<function=" in body or "</function>" in body
-                else "malformed_parameter_tag"
-            )
-        elif (
-            "<function=" in body
-            and "</function>" not in body
-            and "</tool_call>" in body
-        ):
-            parse_diag = "malformed_function_tag"
-        elif (
-            "<parameter=" in body
-            and "</parameter>" not in body
-            and "</function>" in body
-        ):
-            parse_diag = "malformed_parameter_tag"
-        else:
-            parse_diag = "unclosed_tool_call"
-    return (
-        "tool_syntax_malformed",
-        f"Malformed tool call syntax ({parse_diag}). Emit valid <tool_call><function=...>...</function></tool_call> blocks.",
-    )
 
 
 def validate_schema(name: str, contract: Draft202012Validator, arguments: Any) -> None:

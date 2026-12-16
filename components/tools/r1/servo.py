@@ -12,12 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Composable 6-DoF Cartesian pose and gripper servo primitives.
-
-Designed as a standalone mixin (not inheriting ``RecordedPerception``) so it can
-be composed both by single-arm ``RecordedPerception`` adapters (``libero``,
-``robocasa``, ``robolab``) and by multi-arm per-arm controllers (``ManiSkillArm``).
-"""
+"""Cartesian motion and gripper control shared by the R1 simulators."""
 
 from __future__ import annotations
 
@@ -25,7 +20,7 @@ import itertools
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -92,24 +87,25 @@ def _stalled(
 
 
 class CartesianServoMixin:
-    """Shared 6-DoF ``move_to`` and continuous ``set_gripper`` servo loops.
-
-    Host classes must provide:
-    - ``_config: ControlConfig``
-    - ``coordinates: geometry.Coordinates``
-    - ``tool_rotation: np.ndarray``
-    - ``ended: bool`` property and ``_ended_reason() -> str``
-    - ``_measure_native() -> Measurement``
-    - ``_pose_action(current, xyz, rotation) -> tuple[np.ndarray, float, float]``
-    - ``_step(action) -> None``
-    """
+    """Close the servo loop using the arm's native measurements and controls."""
 
     _config: ControlConfig
     coordinates: geometry.Coordinates
     tool_rotation: np.ndarray
 
+    if TYPE_CHECKING:
+
+        @property
+        def ended(self) -> bool: ...
+        def _ended_reason(self) -> str: ...
+        def _measure_native(self) -> Measurement: ...
+        def _pose_action(
+            self, current: Measurement, xyz: np.ndarray, rotation: np.ndarray
+        ) -> tuple[np.ndarray, float, float]: ...
+        def _step(self, action: np.ndarray) -> None: ...
+
     def measure(self) -> Measurement:
-        native = self._measure_native()  # type: ignore[attr-defined]
+        native = self._measure_native()
         return Measurement(
             self.coordinates.points(native.xyz),
             self.coordinates.orientation(native.rotation @ self.tool_rotation),
@@ -140,10 +136,10 @@ class CartesianServoMixin:
         config = self._config
         errors: deque[tuple[float, float]] = deque(maxlen=config.stall_steps + 1)
         reason: str | None = None
-        previous = self._measure_native()  # type: ignore[attr-defined]
+        previous = self._measure_native()
         for steps in itertools.count():
-            current = self._measure_native()  # type: ignore[attr-defined]
-            action, distance, angle = self._pose_action(current, target, goal)  # type: ignore[attr-defined]
+            current = self._measure_native()
+            action, distance, angle = self._pose_action(current, target, goal)
             errors.append((distance, angle))
             settled = (
                 np.linalg.norm(current.xyz - previous.xyz) < config.settle_speed_m
@@ -163,8 +159,8 @@ class CartesianServoMixin:
             )
             if reached and not check_ended_first:
                 break
-            if self.ended:  # type: ignore[attr-defined]
-                reason = self._ended_reason()  # type: ignore[attr-defined]
+            if self.ended:
+                reason = self._ended_reason()
             elif reached:
                 break
             elif steps >= config.max_motion_steps:
@@ -173,7 +169,7 @@ class CartesianServoMixin:
                 reason = "stalled"
             if reason is not None:
                 break
-            self._step(action)  # type: ignore[attr-defined]
+            self._step(action)
         return ToolResult(
             data={
                 "status": "reached" if reason is None else "partial",
@@ -190,7 +186,7 @@ class CartesianServoMixin:
         orientation_rpy: list[float] | None = None,
     ) -> ToolResult:
         """Standard ``move_to`` for adapters where ``_measure_native().xyz`` is the TCP."""
-        if self.ended:  # type: ignore[attr-defined]
+        if self.ended:
             return ToolResult(data={"error": "episode_ended"})
         if xyz is None and orientation_rpy is None:
             return ToolResult(data={"error": "Supply xyz, orientation_rpy, or both."})
@@ -213,16 +209,16 @@ class CartesianServoMixin:
         apply_gripper: Callable[[np.ndarray, float, float, bool], None] | None = None,
     ) -> ToolResult:
         """Continuous check-first gripper servo loop holding the current TCP pose."""
-        if self.ended:  # type: ignore[attr-defined]
+        if self.ended:
             return ToolResult(data={"error": "episode_ended"})
         config = self._config
-        hold = self._measure_native()  # type: ignore[attr-defined]
+        hold = self._measure_native()
         hold_xyz = hold.xyz.copy()
         previous = float(hold.opening)
         still = 0
         reason: str | None = None
         for steps in itertools.count():
-            current = self._measure_native()  # type: ignore[attr-defined]
+            current = self._measure_native()
             cur_open = float(current.opening)
             error = opening - cur_open
             if steps > 0:
@@ -234,18 +230,18 @@ class CartesianServoMixin:
             within = abs(error) <= config.opening_tolerance
             if within and settled:
                 break
-            if self.ended:  # type: ignore[attr-defined]
-                reason = self._ended_reason()  # type: ignore[attr-defined]
+            if self.ended:
+                reason = self._ended_reason()
             elif steps >= config.max_gripper_steps:
                 reason = "max_steps"
             elif settled and error < 0:
                 reason = "blocked"
             if reason is not None:
                 break
-            action, _, _ = self._pose_action(current, hold_xyz, hold.rotation)  # type: ignore[attr-defined]
+            action, _, _ = self._pose_action(current, hold_xyz, hold.rotation)
             if apply_gripper is not None:
                 apply_gripper(action, opening, error, within)
-            self._step(action)  # type: ignore[attr-defined]
+            self._step(action)
         data: dict[str, Any] = {
             "status": "reached" if reason is None else "partial",
             **({} if reason is None else {"reason": reason}),

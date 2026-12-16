@@ -164,24 +164,34 @@ class ControlObservation:
         native = self.env.env
         model, data = native.sim.model, native.sim.data
         robot = native.robots[0]
-        arm = robot.arms[0]
-        controller = robot.part_controllers[arm]
-        if controller.name != "OSC_POSE" or controller.input_type != "delta":
+        # LIBERO-plus uses robosuite 1.4's single arm and world-frame OSC.
+        if hasattr(robot, "part_controllers"):
+            arm = robot.arms[0]
+            controller = robot.part_controllers[arm]
+            delta = controller.input_type == "delta"
+            site, wrist = robot.eef_site_id[arm], robot.robot_model.eef_name[arm]
+            gripper = robot.gripper[arm]
+            origin = (
+                np.eye(3)
+                if controller.input_ref_frame == "world"
+                else np.asarray(controller.origin_ori)
+            )
+        else:
+            controller = robot.controller
+            delta = controller.use_delta
+            site, wrist = robot.eef_site_id, robot.robot_model.eef_name
+            gripper = robot.gripper
+            origin = np.eye(3)
+        if controller.name != "OSC_POSE" or not delta:
             raise ValueError(
                 "Grasp control requires the native delta OSC_POSE controller"
             )
-        site = robot.eef_site_id[arm]
-        body = model.body_name2id(robot.robot_model.eef_name[arm])
+        body = model.body_name2id(wrist)
         site_rotation = data.site_xmat[site].reshape(3, 3).copy()
-        origin = (
-            np.eye(3)
-            if controller.input_ref_frame == "world"
-            else np.asarray(controller.origin_ori)
-        )
         if origin.shape != (3, 3):
             raise ValueError("native OSC origin rotation is unavailable")
         # MuJoCo already rotates each slide axis into the world frame.
-        joints = [model.joint_name2id(name) for name in robot.gripper[arm].joints]
+        joints = [model.joint_name2id(name) for name in gripper.joints]
         return {
             "coordinate_calibration": self._calibration(native, robot),
             "jaw_slide_axes_site": data.xaxis[joints] @ site_rotation,

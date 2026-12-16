@@ -28,6 +28,7 @@ from rlinf.envs.sim.robotwin.robotwin_env import RoboTwinEnv
 from components.sim.robotwin.contracts import (
     RoboTwinActionType,
     at_step_limit,
+    valid_arm_path,
     validate_actions,
 )
 from rpent.components.env.action_spec import box_action_spec
@@ -309,12 +310,8 @@ class RoboTwinAgentEnv(RoboTwinEnv):
         vel = np.asarray(velocity, dtype=np.float64)
         if (
             arm not in ("left", "right")
-            or pos.ndim != 2
-            or not 1 <= len(pos) <= 64
-            or pos.shape[1] != 6
-            or pos.shape != vel.shape
-            or not np.isfinite(pos).all()
-            or not np.isfinite(vel).all()
+            or not valid_arm_path(pos, vel)
+            or len(pos) > 64
         ):
             raise ValueError(
                 "Expected left/right with 1 to 64 finite [N,6] positions and velocities"

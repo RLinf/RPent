@@ -254,6 +254,25 @@ Each environment reads its own resource variables, including LIBERO’s ``PI05_C
 
 When using external MCP servers via ``--mcp-config``, ``MCP_CALL_TIMEOUT_S`` (positive number of seconds, default ``60``) sets the per-request timeout for tool discovery and tool calls. A server's ``timeout_s`` setting in YAML takes precedence over this variable (see :ref:`external-mcp-servers`).
 
+.. _r1-service-options:
+
+R1 Simulator Service Options
+----------------------------
+
+Run ``rpent-r1 serve --robot libero --port 8100`` to start a service. Both
+``--robot`` and ``--port`` are required. See :doc:`r1` for installation and
+supported simulators.
+
+- ``--host`` defaults to ``127.0.0.1``. The service has no authentication.
+  Bind it only on a trusted network.
+- ``--session-timeout`` sets the idle time in seconds before the service
+  closes a session. The default is 600.
+- ``--sam3-endpoint`` supplies the HTTP or socket address of a running SAM3
+  service for the ``segment`` tool.
+
+LIBERO, MetaWorld, RoboTwin and RoboLab use ``fast`` rendering by default.
+For higher quality, set ``RPENT_RENDER_QUALITY=high`` before startup.
+
 .. _run-output-files:
 
 Output Files

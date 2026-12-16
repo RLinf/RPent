@@ -878,33 +878,66 @@ def test_dense_arm_rejects_invalid_path_before_motion(facade, invalid):
     assert facade._env.venv.envs[0].task.take_action_cnt == 0
 
 
-@pytest.mark.parametrize("limit,steps", [(2, 2), (8, 8), (100, 34)])
-def test_dense_motion_does_not_settle_beyond_native_limit(facade, limit, steps):
+@pytest.fixture
+def r1_client(facade):
     from robots.robotwin.r1 import ArmClient
+
+    client = ArmClient(facade._env, facade.get_env_meta())
+    sides = ("left", "right")
+    client.coordinate_calibration = lambda: {
+        "coordinate_calibration": {
+            "base_xyz": np.zeros(3),
+            "table_top_xyz": np.zeros(3),
+            "base_rotation": np.eye(3),
+        },
+        "tool_rotation_to_native": {side: np.eye(3) for side in sides},
+    }
+    client.measured_grippers = lambda: {
+        side: {"opening": 0.5, "jaw_mm": 20} for side in sides
+    }
+    return client
+
+
+@pytest.mark.parametrize("velocity", [None, np.zeros((2, 6)), np.full((4, 6), np.nan)])
+def test_invalid_arm_plan_does_not_move_or_end_episode(r1_client, velocity):
+    from robots.robotwin.r1 import RoboTwinPrimitives
+
+    r1_client.plan_arm_path = lambda *_: {
+        "status": "Success",
+        "position": np.zeros((4, 6)),
+        "velocity": velocity,
+    }
+    r1_client.step_dense_arm = Mock(side_effect=AssertionError("invalid motion"))
+    arms = RoboTwinPrimitives(env=r1_client, check_cancelled=lambda: None)
+    result = arms.move_to("left", [0, 0, 0])
+    assert result.data["reason"] == "plan_failed"
+    assert not arms.ended and arms.env_steps == 0
+    r1_client.step_dense_arm.assert_not_called()
+
+
+@pytest.mark.parametrize("limit,steps", [(2, 2), (8, 8), (100, 34)])
+def test_dense_motion_does_not_settle_beyond_native_limit(
+    facade, r1_client, limit, steps
+):
     from robots.robotwin.r1 import RoboTwinPrimitives as R1Arms
 
     task = facade._env.venv.envs[0].task
     task.step_lim = limit
     task.check_success = lambda: False
     task.take_dense_action = lambda *args, **kwargs: None
-    client = ArmClient(facade._env, facade.get_env_meta())
+    client = r1_client
     path = np.zeros((4, 6))
     client.plan_arm_path = lambda *_: {
         "status": "Success",
         "position": path,
         "velocity": path,
     }
-    arms = R1Arms.__new__(R1Arms)
 
     def check_active():
         assert not client.truncated, "attempted motion after native truncation"
 
-    from components.tools.r1.perception import RecordedPerception
-
-    RecordedPerception.__init__(
-        arms, env=client, sam3_client=None, check_cancelled=check_active
-    )
-    result = arms._move_arm("left", np.eye(4))
+    arms = R1Arms(env=client, check_cancelled=check_active)
+    result = arms.move_to("left", [0, 0, 0])
     assert result.data["status"] == "partial"
     assert task.take_action_cnt == arms.env_steps == result.data["env_steps"] == steps
     assert result.data["settling_steps"] == max(0, steps - len(path))
@@ -1106,23 +1139,12 @@ def test_dense_arm_failure_invalidates_motion_history(facade):
         _ = client.qpos_history
 
 
-def test_r1_reports_which_arm_executed_each_action(facade):
+def test_r1_reports_which_arm_executed_each_action(r1_client):
     from components.tools.r1.toolkit import R1Toolkit
-    from robots.robotwin.r1 import ArmClient, RoboTwinPrimitives
+    from robots.robotwin.r1 import RoboTwinPrimitives
 
-    client = ArmClient(facade._env, facade.get_env_meta())
+    client = r1_client
     sides = ("left", "right")
-    client.coordinate_calibration = lambda: {
-        "coordinate_calibration": {
-            "base_xyz": np.zeros(3),
-            "table_top_xyz": np.zeros(3),
-            "base_rotation": np.eye(3),
-        },
-        "tool_rotation_to_native": {side: np.eye(3) for side in sides},
-    }
-    client.measured_grippers = lambda: {
-        side: {"opening": 0.5, "jaw_mm": 20} for side in sides
-    }
     kit = R1Toolkit(
         primitives=RoboTwinPrimitives,
         instructions="test",

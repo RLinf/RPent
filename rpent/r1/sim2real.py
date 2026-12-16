@@ -105,8 +105,6 @@ def perturb_geometry(
     local = np.einsum("ij,...j->...i", inverse[:3, :3], data) + inverse[:3, 3]
     depth = local[..., 2]
     valid &= valid_depth(depth)
-    if not valid.any():
-        return data, calibration
     pose[:3, 3] += offset
     pose = pose.astype(np.float32)
     points = np.einsum("ij,...j->...i", pose[:3, :3], local) + pose[:3, 3]

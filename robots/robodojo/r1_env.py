@@ -13,16 +13,19 @@
 # limitations under the License.
 
 
-"""Calibrate the grasp centre from the loaded X5 collision geometry and live links."""
+"""Run R1 calibration and trial changes on the Isaac application thread."""
 
 from __future__ import annotations
 
+import os
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
 
+from components.sim.robodojo import env_server
+from components.sim.robodojo.env_facade import RoboDojoEnvFacade
 from components.tools.r1.geometry import (
     finger_contact_centres,
     grasp_axes,
@@ -212,3 +215,33 @@ def measure_jaws(env, tools: dict) -> dict[str, float]:
             pads.append(pose[:3, :3] @ offset + pose[:3, 3])
         widths[arm] = float(1000 * np.linalg.norm(pads[0] - pads[1]))
     return widths
+
+
+class EpisodeFacade(RoboDojoEnvFacade):
+    """Only the private R1 worker exposes trial selection and jaw measurements."""
+
+    def _register_rpc(self) -> None:
+        super()._register_rpc()
+        self._rpc.update(
+            {
+                "env.select_trial": self.env.select_trial,
+                "env.calibrate": self._calibrate,
+                "env.measure_jaws": self._measure_jaws,
+            }
+        )
+        self._readonly_methods.add("env.measure_jaws")
+
+    def _calibrate(self) -> dict:
+        frame = calibrate(self.env.env)
+        self._tools = frame["tools"]
+        return frame
+
+    def _measure_jaws(self) -> dict[str, float]:
+        return measure_jaws(self.env.env, self._tools)
+
+
+if __name__ == "__main__":
+    args = env_server.build_parser().parse_args()
+    args.mode = "r1"
+    os.environ["ROBODOJO_STEP_LIM"] = str(args.max_episode_steps)
+    env_server.serve(args, EpisodeFacade)

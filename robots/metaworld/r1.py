@@ -31,7 +31,7 @@ from components.tools.r1.actions import ActionBatch, GripperAction, Vector3
 from components.tools.r1.geometry import Coordinates, grasp_axes
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
-from rpent.r1.scene import SceneCache
+from rpent.r1.scene import SceneCache, resolve_render_quality
 from rpent.tools import ToolResult, tool
 
 
@@ -75,7 +75,6 @@ class MetaWorldPrimitives(RecordedPerception):
 
     action_batch = PositionActionBatch
     cameras = CAMERAS
-    defer_unrecorded_capture = True
 
     def episode_options(self):
         return {"include_orientation_cheatsheet": False}
@@ -176,7 +175,7 @@ def open_episode(
     *,
     max_episode_steps: int = 10000,
     cache: SceneCache | None = None,
-    render_quality: str = "fast",
+    render_quality: str | None = None,
     **options: Any,
 ) -> Iterator[R1Toolkit]:
     """Select an exact MT1 initial state. Reuse the renderer only for the same task."""
@@ -187,6 +186,8 @@ def open_episode(
     mt1_seed = task.get("mt1_seed", 0)
     if type(mt1_seed) is not int or not 0 <= mt1_seed < 2**32:
         raise ValueError("mt1_seed must be an unsigned 32-bit integer")
+
+    render_quality = resolve_render_quality(render_quality)
 
     def create():
         return IndexedScene(

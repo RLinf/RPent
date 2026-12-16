@@ -115,15 +115,19 @@ def make_env(
 ) -> LiberoEnv:
     """Build a single-env LiberoEnv pinned to ``task_id`` / ``seed``."""
     from rlinf.envs.sim.libero.libero_env import LiberoEnv
+    from rlinf.envs.sim.libero.utils import get_benchmark_overridden
+
+    # Resolve the same suite as RLinf, before it loads every task's initial states.
+    n_tasks = get_benchmark_overridden(suite_name)().get_num_tasks()
+    if not 0 <= task_id < n_tasks:
+        raise ValueError(
+            f"task_id must be in [0, {n_tasks}) for suite {suite_name!r}; got {task_id}"
+        )
 
     class TaskLiberoEnv(LiberoEnv):
         def update_reset_state_ids(self) -> None:
             # Use the selected variant's counts before the first reset and on reseed.
             counts = self.trial_id_bins
-            if not 0 <= task_id < len(counts):
-                raise ValueError(
-                    f"task_id must be in [0, {len(counts)}) for suite {suite_name!r}; got {task_id}"
-                )
             trials = counts[task_id]
             if not trials:
                 raise ValueError(

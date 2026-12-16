@@ -15,7 +15,6 @@
 """Native MetaWorld scene, calibrated cameras, and fixed-horizon TCP control."""
 
 import hashlib
-import os
 from functools import lru_cache
 
 import numpy as np
@@ -97,19 +96,6 @@ OPEN_GAP_M = 0.10034364850608656
 _SITE_TO_INNER_PAD_OFFSET_M = 0.01205
 
 
-def _resolve_render_quality(render_quality: str | None) -> str:
-    value = (
-        (render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast")
-        .strip()
-        .lower()
-    )
-    if value not in ("high", "fast"):
-        raise ValueError(
-            f"Invalid MetaWorld render_quality={value!r}; expected 'high' or 'fast'"
-        )
-    return value
-
-
 @lru_cache(maxsize=128)
 def _cached_mt1(task_name: str, mt1_seed: int):
     import metaworld
@@ -161,7 +147,7 @@ class IndexedScene:
         index,
         max_episode_steps=10000,
         *,
-        render_quality: str | None = None,
+        render_quality: str = "fast",
         mt1_seed: int = 0,
     ):
         limit = int(max_episode_steps)
@@ -170,7 +156,7 @@ class IndexedScene:
         if task_name not in TASK_DESCRIPTIONS:
             raise ValueError(f"Unknown MetaWorld task: {task_name!r}")
         self.task_name = task_name
-        self.render_quality = _resolve_render_quality(render_quality)
+        self.render_quality = render_quality
         self.image_size = FAST_SIZE if self.render_quality == "fast" else SIZE
         self.env, self.identity = initial_scene(
             self.task_name, index, mt1_seed=mt1_seed

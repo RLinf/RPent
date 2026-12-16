@@ -1,66 +1,73 @@
 .. _r1-episodes:
 
-让 R1 智能体连接仿真器
-========================
+启动 R1 仿真服务
+================
 
-训练框架分配仿真器并调用模型。智能体每局独占一个仿真器，RPent 负责管理对话、执行工具调用并返回仿真器的任务判定。
+用 ``rpent-r1 serve`` 为在线强化学习提供一个仿真环境。下面以 LIBERO-PRO 为例，启动服务并检查能否接收任务。已有服务地址的用户可直接阅读 :doc:`../development/r1_sessions`。
 
-检查连接
---------
+启动 LIBERO-PRO
+---------------
 
-准备好 :doc:`LIBERO 环境 <../simulators/libero>`，按 :ref:`libero-r1-serve` 在端口 8100 启动服务。使用 LIBERO-PRO 时，请用 ``LIBERO_TYPE=pro`` 单独启动服务。即使任务套件与标准版同名，也要指定版本。
+在配有 NVIDIA GPU 和驱动的 Linux 仿真机上，按 :doc:`安装指南 <../get_started/installation>` 准备 uv 和 RPent 源码。在仓库根目录安装环境，下载场景资源。安装脚本会选择兼容的 Python 版本（3.10 至 3.12）。
 
-另开一个终端，激活已安装 ``rpent[r1]`` 的 Python 环境。把下面的脚本保存为 ``check_session.py``。它会读取腕部相机的图像，机械臂保持不动。
+.. code-block:: bash
 
-.. code-block:: python
+   ./rpent-install.sh install robot-libero --venv .venv-libero
+   source .venv-libero/bin/activate
+   liberopro-download-assets --skip-existing
+   LIBERO_TYPE=pro rpent-r1 serve --robot libero --port 8100
 
-   import asyncio
+另开一个终端检查服务。
 
-   import httpx
+.. code-block:: bash
 
-   from rpent.r1.client import EpisodeClient
+   curl -fsS http://127.0.0.1:8100/health
 
+返回的 ``environment`` 应为 ``libero``。``healthy`` 为 ``true`` 且 ``active_sessions`` 为 ``0`` 时，服务可以接收任务。服务在第一次接收任务时加载场景。用 :ref:`腕部相机示例 <r1-libero-check>` 验证图像能否读回。
 
-   async def main():
-       endpoint = "http://127.0.0.1:8100"
-       task = {"suite": "libero_spatial", "task": 0, "seed": 0}
-       async with httpx.AsyncClient(timeout=120) as http:
-           client = EpisodeClient(http)
-           async with client.session(endpoint, task) as (opening, images):
-               receipt, frames = await client.execute(
-                   endpoint, opening["session_id"], "view_env", {"camera": "wrist"}
-               )
-               print(len(images), len(frames), receipt["done"])
+服务一次只接收一个会话。收到 HTTP 429 时，等待当前会话结束，或让训练程序选用其他空闲服务。默认地址只允许本机连接，跨机器使用时请在可信网络内配置 :ref:`监听地址 <r1-service-options>`。
 
+选择仿真器和任务
+----------------
 
-   asyncio.run(main())
+按环境页准备仿真资源，在对应的 Python 环境中启动服务。``--robot`` 选择仿真器，训练程序在每次开局时传入 ``task``。切换 LIBERO 版本时，请用对应的 ``LIBERO_TYPE`` 重新启动服务。
 
-运行 ``python check_session.py``，预期输出 ``2 1 False``。这表示开局收到两张图，随后从腕部相机读到一张图，此时任务尚未结束。退出会话后，其他任务就能使用这个仿真器。
+.. list-table::
+   :header-rows: 1
+   :widths: 20 18 62
 
-要让模型选择工具，请参考 :doc:`API 智能体示例 <../development/add_planner>`，等智能体停止后再关闭会话。任务是否成功以环境返回的 ``success`` 为准。如果执行动作时断线，请丢弃这一局，避免重发指令导致重复动作。
+   * - 环境
+     - ``--robot``
+     - ``task`` 示例
+   * - :doc:`../simulators/libero`
+     - ``libero``
+     - ``{"suite": "libero_goal", "task": 0, "seed": 1}``
+   * - :doc:`../simulators/metaworld`
+     - ``metaworld``
+     - ``{"task_name": "reach-v3", "seed": 0}``
+   * - :doc:`../simulators/robocasa`
+     - ``robocasa``
+     - ``{"task_name": "OpenDrawer", "seed": 1}``
+   * - :doc:`../simulators/robotwin`
+     - ``robotwin``
+     - ``{"task_name": "beat_block_hammer", "task_config": "demo_randomized", "seed": 100000}``
+   * - :doc:`../simulators/robodojo`
+     - ``robodojo``
+     - ``{"task_name": "put_bottles_into_dustbin", "layout": 0, "seed": 0}``
+   * - :doc:`../simulators/robolab`
+     - ``robolab``
+     - ``{"task_name": "BananaInBowlTask", "seed": 0}``
 
-长对话中保留哪些内容
---------------------
+.. dropdown:: 如何复现 MetaWorld 评测场景
 
-R1 会话的上下文窗口默认为 65,536 个 token。由 API 智能体或外部训练端调用模型时，RPent 都按以下规则保留历史消息。
+   ``seed`` 从 50 个初始状态中选一个，取值为 0 至 49。请同时传入评测数据中的 ``mt1_seed`` 来选择这组状态，省略时使用 0。
 
-估算的输入超过 48,000 个 token 后，RPent 会保留开局的任务描述和图片、最近 2 条带图消息中的所有图片，以及最近 2 段推理，尽量保留更早的文字。
+.. dropdown:: 使用 Isaac Sim 前的准备
 
-如果输入仍然过长，RPent 会保留对话开头和最近 6 条消息。为了让工具调用、返回结果和重试反馈一起保留，实际保留的消息可能超过 6 条。
+   RoboDojo 和 RoboLab 需要 Isaac Sim。阅读并接受 NVIDIA Omniverse 最终用户许可协议后，在仿真机上设置 ``OMNI_KIT_ACCEPT_EULA=Y``。
 
-模拟深度误差
-------------
+   RoboLab 默认将图像长边限制在 640 像素，标准相机输出 640 × 360。打开会话时传入 ``image_size=512`` 可进一步缩小图像，传入 ``native_image_size=True`` 可保留相机原始分辨率。
 
-Stage 3 训练时，在仿真机上设置 ``RPENT_SIM2REAL_CONFIG=stage3`` 后启动服务。常规评测时留空即可。调用 ``client.session`` 时，为同一任务同一组内的样本传入相同的 ``sim2real_group_seed``。平均约一半的组保留原始观测，其余组为每台相机加入固定的位置偏差，并忽略腕部相机距离小于 12 厘米的深度值。RGB 图片保持不变。
+.. dropdown:: 在训练中模拟深度误差
 
-
-切换仿真器
-----------
-
-在对应的机器人环境里运行 ``rpent-r1 serve --robot NAME --port 8100``，按下列说明修改客户端脚本中的 ``task``。资源路径和设备在仿真机上配置。
-
-- :doc:`MetaWorld <../simulators/metaworld>` 和 :doc:`RoboCasa <../simulators/robocasa>` 需要任务名称和种子。以 MetaWorld 为例，可传入 ``{"task_name":"reach-v3","seed":0}``。``seed`` 从 50 个初始状态中选一个，取值为 0 至 49。复现评测场景时，请同时传入数据集中的 ``mt1_seed`` 来选择这组状态，默认值为 0。
-- :doc:`RoboLab <../simulators/robolab>` 需要任务名称和种子。R1 默认将图像长边限制在 640 像素，标准相机返回 640 × 360 的图像。调用 ``client.session`` 时，传入 ``image_size=512`` 可缩小图像，传入 ``native_image_size=True`` 可保留原始分辨率。
-- :doc:`RoboTwin <../simulators/robotwin>` 还需指定 ``task_config``。在 :doc:`RoboDojo <../simulators/robodojo>` 中，用 ``layout`` 选择种子组内的布局。
-
-使用 Isaac Sim 前，请先阅读并接受 NVIDIA Omniverse 最终用户许可协议，再在仿真机上设置 ``OMNI_KIT_ACCEPT_EULA=Y``。
+   启动服务前设置 ``RPENT_SIM2REAL_CONFIG=stage3``。对同一任务，给每组内的所有样本传入相同的 ``sim2real_group_seed``。约一半的组保留原始观测。其余组中，每台相机都有固定的位置偏差，腕部相机会忽略距离小于 12 厘米的深度值。各组的 RGB 图像均保持不变。

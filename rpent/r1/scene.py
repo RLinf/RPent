@@ -16,11 +16,20 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Protocol, TypeVar
 
 from rpent.utils.rpc import RpcClient, RpcFacade
+
+
+def resolve_render_quality(value: str | None) -> str:
+    """Resolve the renderer setting before selecting a cached scene."""
+    quality = (value or os.getenv("RPENT_RENDER_QUALITY") or "fast").strip().lower()
+    if quality not in ("fast", "high"):
+        raise ValueError("render_quality must be fast or high")
+    return quality
 
 
 class LocalClient(RpcClient):

@@ -21,7 +21,6 @@ import re
 from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 import numpy as np
@@ -29,7 +28,6 @@ from scipy.spatial.transform import Rotation
 
 from components.sim.robodojo import env_server
 from components.sim.robodojo.access import CAMERAS, public_episode_budget
-from components.sim.robodojo.env_facade import RoboDojoEnvFacade
 from components.sim.robodojo.tasks import validate_task
 from components.tools.r1.actions import DualArmBatch
 from components.tools.r1.geometry import (
@@ -40,11 +38,10 @@ from components.tools.r1.geometry import (
 )
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
-from robots.robodojo.calibration import calibrate, measure_jaws
 from robots.robodojo.env_client import RoboDojoEnvClient
 from robots.robodojo.primitives import RoboDojoPrimitives as NativePrimitives
 from rpent.components.env.isaac import require_isaac_eula
-from rpent.r1.scene import LocalClient
+from rpent.r1.scene import SceneCache
 from rpent.tools import ToolResult
 from rpent.tools.toolkit import ToolCancelled
 
@@ -55,7 +52,6 @@ class RoboDojoPrimitives(RecordedPerception):
     action_batch = DualArmBatch
     merge_action_result_fields = True
     cameras = CAMERAS
-    defer_unrecorded_capture = True
     _SETTLE_MAX_STEPS = 20
     _SETTLE_CHUNK_STEPS = 5
     _POSITION_TOL_M = 0.005
@@ -137,7 +133,7 @@ class RoboDojoPrimitives(RecordedPerception):
         if self.native_success():
             return 1.0
         score = float(self._native_call(self.env.get_score))
-        return float(np.clip(score, 0.0, 1.0)) if np.isfinite(score) else 0.0
+        return float(np.clip(score / 100.0, 0.0, 1.0)) if np.isfinite(score) else 0.0
 
     @property
     def ended(self) -> bool:
@@ -288,7 +284,9 @@ class RoboDojoPrimitives(RecordedPerception):
                 break
             before = self.env_steps
             updates = [{"arm": arm, "arm_qpos": list(held)} for _ in range(chunk)]
-            receipt = ToolResult(data=self._native_call(self.native._execute, updates))
+            receipt = ToolResult(
+                data=self._native_call(self.native.execute_updates, updates)
+            )
             if not self._check_execution(receipt):
                 receipt.data.setdefault("arm", arm)
                 return receipt
@@ -351,13 +349,20 @@ class RoboDojoPrimitives(RecordedPerception):
 
 @contextmanager
 def open_episode(
-    task: Mapping[str, Any], *, max_episode_steps: int = 700, cache=None, **options: Any
+    task: Mapping[str, Any],
+    *,
+    max_episode_steps: int = 700,
+    cache: SceneCache | None = None,
+    **options: Any,
 ) -> Iterator[R1Toolkit]:
     """Use the same scene, planner and execution receipts as the RoboDojo CLI."""
+    from robots.robodojo.robot_spec import EpisodeScene
+
     name = task.get("task_name")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_]+", name):
         raise ValueError("Expected a RoboDojo task_name")
     args = env_server.build_parser().parse_args([])
+    args.mode = "r1"
     args.task = name
     args.layout = task.get("layout", 0)
     args.seed = task.get("seed", 0)
@@ -369,34 +374,39 @@ def open_episode(
         or args.env_cfg_type not in ("arx_x5", "aloha")
     ):
         raise ValueError("Invalid RoboDojo layout, seed, random or env_cfg_type")
-    args.source_root = os.environ.get("ROBODOJO_SOURCE_ROOT")
+    if source := os.environ.get("ROBODOJO_SOURCE_ROOT"):
+        args.source_root = os.path.expanduser(source)
     if problem := validate_task(name, args.source_root):
         raise ValueError(problem)
     require_isaac_eula()
-    args.cuda_device = int(os.environ.get("EMBODY_SIM_GPU", "0"))
     args.max_episode_steps = max_episode_steps
-    args.headless = args.enable_cameras = True
-    if cache is not None:
-        cache.close()
+    key = (name, args.env_cfg_type, args.random, max_episode_steps)
+
+    def reset(scene: EpisodeScene) -> None:
+        scene.rpc.call("env.select_trial", args=(args.layout, args.seed), timeout_s=120)
+
     with (
-        TemporaryDirectory(prefix="rpent-robodojo-") as args.save_dir,
-        closing(env_server.make_env(args)) as native,
-    ):
+        cache.use(key, lambda: EpisodeScene(args), reset=reset)
+        if cache is not None
+        else closing(EpisodeScene(args))
+    ) as scene:
+        rpc = scene.rpc
         env = RoboDojoEnvClient(
-            LocalClient(RoboDojoEnvFacade(native)),
-            expected_meta=native.get_env_meta(),
+            rpc,
+            expected_meta=env_server.build_meta(args),
             record_vpp2_history=False,
         )
-        calibration = calibrate(native.env)
+        calibration = rpc.call("env.calibrate", timeout_s=120)
         with bind_episode(
             RoboDojoPrimitives,
             env,
             Path(__file__).parent / "prompts" / "r1.md",
             init_state_id=args.layout,
             max_episode_steps=max_episode_steps,
+            cache=cache,
             primitive_options={
                 "calibration": calibration,
-                "jaw_reader": lambda: measure_jaws(native.env, calibration["tools"]),
+                "jaw_reader": lambda: rpc.call("env.measure_jaws"),
             },
             **options,
         ) as kit:

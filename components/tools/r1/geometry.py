@@ -164,15 +164,7 @@ class Coordinates:
             "axes": metadata["axes"],
             "contract_version": metadata["contract_version"],
             "frame_version": self.version,
-            "orientation": (
-                "fixed-axis XYZ RPY radians; tool +z runs along the brush toward its tip"
-                if self.tcp == "native_flange"
-                else (
-                    "fixed-axis XYZ RPY radians; tool +z runs along the tool toward its tip (no gripper jaws)"
-                    if self.tcp == "native_tool_tip"
-                    else "fixed-axis XYZ RPY radians; tool +x closes the jaws, +z approaches"
-                )
-            ),
+            "orientation": "fixed-axis XYZ RPY radians; tool +x closes the jaws, +z approaches",
             "table_height_above_base_m": None
             if self.table_height_m is None
             else round(self.table_height_m, 6),
@@ -269,31 +261,32 @@ def surface_geometry(points: np.ndarray) -> dict[str, Any] | None:
     xy = points[:, :2] - points[:, :2].mean(axis=0)
     variances, axes = np.linalg.eigh(xy.T @ xy / len(xy))
     axis_yaw = None
-    if variances[1] > _AXIS_RATIO * variances[0]:
+    size = _rounded(high - low)
+    if any(size[:2]) and variances[1] > _AXIS_RATIO * variances[0]:
         heading = math.atan2(axes[1, 1], axes[0, 1])
         axis_yaw = round((heading + math.pi / 2) % math.pi - math.pi / 2, 3)
     return {
         "world_xyz": _rounded(np.median(points, axis=0)),
         "top_z_m": round(float(high[2]), 4),
-        "size_xyz_m": _rounded(high - low),
+        "size_xyz_m": size,
         "axis_yaw": axis_yaw,
     }
 
 
-def box_from_xyxy(box: list[float], shape: tuple[int, ...]) -> list[int]:
-    """Convert a SAM3 [x0, y0, x1, y1] box to an exclusive row/col box."""
-    height, width = shape[:2]
-    x0, y0, x1, y1 = box
-    return [
-        min(max(math.floor(y0), 0), height),
-        min(max(math.floor(x0), 0), width),
-        min(max(math.ceil(y1), 0), height),
-        min(max(math.ceil(x1), 0), width),
-    ]
-
-
-def box_from_mask(mask: np.ndarray) -> list[int]:
-    """Return the exclusive row/col bounds of a nonempty mask."""
+def segment_box(mask: np.ndarray, box: list[float] | None) -> list[int]:
+    """Clip a SAM3 xyxy box to the image, using the nonempty mask as fallback."""
+    height, width = mask.shape
+    if box is not None and len(box) == 4 and np.isfinite(box).all():
+        x0, y0, x1, y1 = box
+        left, right = max(x0, 0), min(x1, width)
+        top, bottom = max(y0, 0), min(y1, height)
+        if left < right and top < bottom:
+            return [
+                math.floor(top),
+                math.floor(left),
+                math.ceil(bottom),
+                math.ceil(right),
+            ]
     rows = np.flatnonzero(mask.any(axis=1))
     cols = np.flatnonzero(mask.any(axis=0))
     return [int(rows[0]), int(cols[0]), int(rows[-1]) + 1, int(cols[-1]) + 1]

@@ -222,13 +222,17 @@ def _destroy_scene_cameras(env: Any) -> None:
                     elif rp_path:
                         ann.detach([rp_path])
                 except Exception:
-                    pass
+                    logger.warning(
+                        "Unable to detach a RoboLab camera annotator", exc_info=True
+                    )
         rp = getattr(sensor, "_render_product", None)
         if rp is not None and hasattr(rp, "destroy"):
             try:
                 rp.destroy()
             except Exception:
-                pass
+                logger.warning(
+                    "Unable to destroy a RoboLab render product", exc_info=True
+                )
 
 
 def _find_subtask_term(env: Any) -> Any:
@@ -242,7 +246,7 @@ def _find_subtask_term(env: Any) -> Any:
         get_term = getattr(rm, "get_term", None)
         if callable(get_term):
             return get_term(SubtaskCompletionRecorderTerm)
-    except Exception:
+    except (ImportError, KeyError, ValueError):
         pass
     terms = getattr(rm, "_terms", None)
     if isinstance(terms, dict):
@@ -262,7 +266,7 @@ def _read_subtask_score(env: Any, slot_id: int) -> float:
         return 0.0
     try:
         val = float(sms[slot_id].get_total_score())
-    except Exception:
+    except (TypeError, ValueError):
         return 0.0
     if not np.isfinite(val):
         return 0.0
@@ -274,13 +278,8 @@ def _reset_subtask_tracker(env: Any, env_ids: list[int]) -> None:
     term = _find_subtask_term(env)
     if term is None or not env_ids:
         return
-    try:
-        term.reset(env_ids=env_ids)
-    except Exception:
-        sms = getattr(term, "subtask_state_machines", None) or []
-        for eid in env_ids:
-            if eid < len(sms):
-                sms[eid].reset()
+    # The native reset also clears the event tracker and per-slot event history.
+    term.reset(env_ids=env_ids)
     sms = getattr(term, "subtask_state_machines", None) or []
     infos = getattr(term, "infos", None)
     final_infos = getattr(term, "_final_infos", None)
@@ -317,7 +316,7 @@ def _resolve_robolab_instruction(instruction: Any, tier: str = "specific") -> st
         selected = select_instruction_fields(instruction, tier)
         if tier in selected and str(selected[tier]).strip():
             return str(selected[tier]).strip()
-    except Exception:
+    except (KeyError, ValueError, TypeError):
         pass
     return instruction_text(instruction)
 
@@ -504,18 +503,15 @@ class RoboLabEpisode:
     def _apply_ik_damping(self) -> None:
         if self._elbow_index is None:
             return
-        try:
-            unwrapped = getattr(self.env, "unwrapped", self.env)
-            term = unwrapped.action_manager.get_term("arm_action")
-            ik_params = term.cfg.controller.ik_params
-            elbow_rad = float(_numpy(self.robot.data.joint_pos[0, self._elbow_index]))
-            ik_params["lambda_val"] = (
-                _IK_DAMPING_STRAIGHT
-                if elbow_rad > _ELBOW_STRAIGHT_RAD
-                else _IK_DAMPING_DEFAULT
-            )
-        except Exception:
-            pass
+        unwrapped = getattr(self.env, "unwrapped", self.env)
+        term = unwrapped.action_manager.get_term("arm_action")
+        ik_params = term.cfg.controller.ik_params
+        elbow_rad = float(_numpy(self.robot.data.joint_pos[0, self._elbow_index]))
+        ik_params["lambda_val"] = (
+            _IK_DAMPING_STRAIGHT
+            if elbow_rad > _ELBOW_STRAIGHT_RAD
+            else _IK_DAMPING_DEFAULT
+        )
 
     def get_motion_state(self) -> dict[str, Any]:
         if self._diverged and self._last_finite_motion is not None:
@@ -691,9 +687,7 @@ class RoboLabEpisodeRuntime:
 
     def __init__(self, *, render_quality: str = "fast") -> None:
         require_isaac_eula()
-        self._render_quality = render_quality.strip().lower()
-        if self._render_quality not in ("fast", "high"):
-            raise ValueError("render_quality must be fast or high")
+        self._render_quality = render_quality
         self._default_render_size = (
             (640, 360) if self._render_quality == "fast" else (768, 432)
         )
@@ -759,39 +753,33 @@ class RoboLabEpisodeRuntime:
 
     def _reset_scene(self, seed: int, *, initial: bool = False) -> None:
         env = self._scene
-        try:
-            unwrapped = getattr(env, "unwrapped", env)
-            term = unwrapped.action_manager.get_term("arm_action")
-            term.cfg.controller.ik_params["lambda_val"] = _IK_DAMPING_DEFAULT
-            ik_ctrl = getattr(term, "_ik_controller", None)
-            if ik_ctrl is not None and callable(getattr(ik_ctrl, "reset", None)):
-                ik_ctrl.reset()
-            proc_act = getattr(term, "_processed_actions", None)
-            if proc_act is not None and callable(getattr(proc_act, "zero_", None)):
-                proc_act.zero_()
-        except Exception:
-            pass
-        try:
-            articulations = getattr(getattr(env, "scene", None), "articulations", None)
-            if isinstance(articulations, dict):
-                for art in articulations.values():
-                    data = getattr(art, "data", None)
-                    def_pos = getattr(data, "default_joint_pos", None)
-                    def_vel = getattr(data, "default_joint_vel", None)
-                    if def_pos is not None and callable(
-                        getattr(art, "set_joint_position_target", None)
-                    ):
-                        art.set_joint_position_target(def_pos.clone())
-                    if def_vel is not None and callable(
-                        getattr(art, "set_joint_velocity_target", None)
-                    ):
-                        art.set_joint_velocity_target(def_vel.clone())
-                    if def_pos is not None and callable(
-                        getattr(art, "set_joint_effort_target", None)
-                    ):
-                        art.set_joint_effort_target(def_pos.clone().zero_())
-        except Exception:
-            pass
+        unwrapped = getattr(env, "unwrapped", env)
+        term = unwrapped.action_manager.get_term("arm_action")
+        term.cfg.controller.ik_params["lambda_val"] = _IK_DAMPING_DEFAULT
+        ik_ctrl = getattr(term, "_ik_controller", None)
+        if ik_ctrl is not None and callable(getattr(ik_ctrl, "reset", None)):
+            ik_ctrl.reset()
+        proc_act = getattr(term, "_processed_actions", None)
+        if proc_act is not None and callable(getattr(proc_act, "zero_", None)):
+            proc_act.zero_()
+        articulations = getattr(getattr(env, "scene", None), "articulations", None)
+        if isinstance(articulations, dict):
+            for art in articulations.values():
+                data = getattr(art, "data", None)
+                def_pos = getattr(data, "default_joint_pos", None)
+                def_vel = getattr(data, "default_joint_vel", None)
+                if def_pos is not None and callable(
+                    getattr(art, "set_joint_position_target", None)
+                ):
+                    art.set_joint_position_target(def_pos.clone())
+                if def_vel is not None and callable(
+                    getattr(art, "set_joint_velocity_target", None)
+                ):
+                    art.set_joint_velocity_target(def_vel.clone())
+                if def_pos is not None and callable(
+                    getattr(art, "set_joint_effort_target", None)
+                ):
+                    art.set_joint_effort_target(def_pos.clone().zero_())
         ws_mod = sys.modules.get("robolab.core.world.world_state")
         global_world = (
             getattr(ws_mod, "_global_world", None) if ws_mod is not None else None
@@ -801,10 +789,7 @@ class RoboLabEpisodeRuntime:
             pred_state.clear()
         rm = getattr(env, "recorder_manager", None)
         if rm is not None and callable(getattr(rm, "clear", None)):
-            try:
-                rm.clear()
-            except Exception:
-                pass
+            rm.clear()
         with _suppress_sim_render(env, enabled=not initial):
             env.reset_eval_state()
             env.reset(seed=int(seed))
@@ -1017,7 +1002,9 @@ class RoboLabEpisodeRuntime:
                     if self._app is not None:
                         self._app.update()
                 except Exception:
-                    pass
+                    logger.warning(
+                        "Unable to reset the RoboLab USD stage", exc_info=True
+                    )
                 gc.collect()
                 torch_mod = sys.modules.get("torch")
                 if torch_mod is not None and torch_mod.cuda.is_available():

@@ -39,20 +39,8 @@ from rpent.r1.messages import (
 )
 from rpent.r1.validation import (
     DEFAULT_MAX_PARALLEL_READ_CALLS,
-    classify_empty_tool_calls,
-    rejected_response,
     validate_tool_calls_batch,
 )
-
-
-@dataclass
-class Turn:
-    """One model reply, ready to dispatch, retry or finish."""
-
-    batch: dict[str, tuple[str, dict[str, Any]]] = field(default_factory=dict)
-    stop_reason: str | None = None
-    error: str | None = None
-    feedback: str | None = None
 
 
 @dataclass
@@ -176,8 +164,10 @@ class EpisodeConversation:
                 out.extend(msg.wire)
         return out
 
-    def chat_payload(self) -> dict[str, Any]:
-        """Send the visible messages and the original session tool schemas."""
+    def chat_payload(self, *, current_tokens: int | None = None) -> dict[str, Any]:
+        """Compact before generation, using the measured prompt length when available."""
+        if len(self.messages) > 1:
+            self.maybe_compact(current_tokens)
         return {"messages": self.wire_messages(inline_base64=True), "tools": self.tools}
 
     def maybe_compact(
@@ -283,67 +273,17 @@ class EpisodeConversation:
         """Show the validation error to the model on its next turn."""
         self.messages.append(retry_message(feedback))
 
-    def prepare_turn(
-        self,
-        *,
-        content: str | None,
-        reasoning_content: str | None,
-        tool_calls: list[dict[str, Any]],
-        finish_reason: str | None,
-        raw_text: str | None = None,
-        parse_diag: str | None = None,
-    ) -> Turn:
-        """Apply the same stop and retry rules before either planner runs tools."""
-        reason = rejected_response(finish_reason)
-        if reason in ("content_filter", "error"):
-            return Turn(stop_reason=reason)
-        self.append_assistant(
-            content=content, reasoning_content=reasoning_content, tool_calls=tool_calls
-        )
-        if reason:
-            return Turn(stop_reason=reason)
-        calls = [call["function"] for call in tool_calls]
-        # With the R1 training policy an empty call list ends the turn, even
-        # when the tokenizer supplied a diagnostic. Success stays environment-owned.
-        if not calls:
-            return Turn(stop_reason="planner_completed")
-        if len({call["id"] for call in tool_calls}) != len(calls):
-            error, feedback, args, retry = self.record_protocol_error_or_retry(
-                "tool_parallel_violation", "Use a distinct ID for each tool call."
-            )
-        else:
-            error, feedback, args, retry = self.validate_or_retry_batch(
-                calls, raw_text=raw_text or content or "", parse_diag=parse_diag
-            )
-        if error:
-            return Turn(
-                error=error,
-                feedback=feedback if retry else None,
-                stop_reason=None if retry else error,
-            )
-        return Turn(
-            batch={
-                call["id"]: (call["function"]["name"], value)
-                for call, value in zip(tool_calls, args, strict=True)
-            }
-        )
-
     def validate_batch(
-        self, calls: Sequence[dict[str, Any]], *, raw_text: str = ""
+        self, calls: Sequence[dict[str, Any]]
     ) -> tuple[str | None, list[dict[str, Any]]]:
         """Validate a turn without changing the conversation."""
-        kind, _, args = self._validate(calls, raw_text)
+        kind, _, args = self._validate(calls)
         return kind, args or []
 
     def _validate(
         self,
         calls: Sequence[dict[str, Any]],
-        raw_text: str,
-        parse_diag: str | None = None,
     ) -> tuple[str | None, str | None, list[dict[str, Any]] | None]:
-        if not calls or parse_diag:
-            kind, feedback = classify_empty_tool_calls(raw_text, parse_diag)
-            return kind, feedback, None
         check_views = self.enforce_seen_views
         if check_views is None:
             check_views = bool(self.seen_views)
@@ -363,12 +303,9 @@ class EpisodeConversation:
     def validate_or_retry_batch(
         self,
         calls: Sequence[dict[str, Any]],
-        *,
-        raw_text: str = "",
-        parse_diag: str | None = None,
     ) -> tuple[str | None, str | None, list[dict[str, Any]] | None, bool]:
         """Validate a batch and append feedback if the retry budget allows it."""
-        err_kind, err_msg, args_list = self._validate(calls, raw_text, parse_diag)
+        err_kind, err_msg, args_list = self._validate(calls)
         if err_kind is None:
             self.output_retries = 0
             return None, None, args_list, False

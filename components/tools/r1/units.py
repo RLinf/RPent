@@ -80,11 +80,10 @@ class Centimeters:
             return value
         result = {}
         for key, item in value.items():
-            native_key = key if to_model else self.field(key, to_model=False)
             output_key = self.field(key, to_model=to_model)
-            if native_key in _LENGTH_FIELDS or native_key.endswith("_m"):
+            if key in _LENGTH_FIELDS or output_key != key:
                 result[output_key] = _scale(item, to_model)
-            elif key == "commanded_local_velocity":
+            elif key == "commanded_local_velocity" and item is not None:
                 result[key] = [
                     _scale(item[0], to_model),
                     _scale(item[1], to_model),
@@ -180,8 +179,7 @@ def publish_tool_schema(
     if name == "execute_actions":
         props["actions"]["maxItems"] = max_actions
         description = description.replace("1..K", f"1..{max_actions}")
-        if cameras:
-            props["observe"]["enum"] = ["none", "all", *cameras]
+        props["observe"]["enum"] = ["none", "all", *cameras]
     if cameras and "camera" in props:
         props["camera"]["enum"] = [*cameras, "all" if name == "view_env" else None]
     for key in ("prompt", "mask_id"):

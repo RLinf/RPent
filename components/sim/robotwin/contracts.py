@@ -41,6 +41,18 @@ RoboTwinActionType = Literal["qpos", "ee"]
 ROBOTWIN_EEF_LAYOUT = "eef16"
 
 
+def valid_arm_path(position: np.ndarray, velocity: np.ndarray) -> bool:
+    """Check the complete six-joint plan before sending its first chunk."""
+    return (
+        position.ndim == 2
+        and position.shape[1] == 6
+        and len(position) > 0
+        and velocity.shape == position.shape
+        and np.isfinite(position).all()
+        and np.isfinite(velocity).all()
+    )
+
+
 def validate_actions(actions: Any, *, action_type: RoboTwinActionType) -> np.ndarray:
     """Normalize one or more native targets into a finite [N, D] matrix."""
     if action_type not in ("qpos", "ee"):

@@ -1174,7 +1174,7 @@ def r1_motion():
     from robots.robodojo.r1 import RoboDojoPrimitives as EpisodePrimitives
 
     env = MotionEnv()
-    env.get_score = lambda: 0.25
+    env.get_score = lambda: 25.0
     calibration = {
         "coordinate_calibration": {
             "base_xyz": [0, 0, 0],
@@ -1258,3 +1258,14 @@ def test_r1_rejects_untrusted_source_before_native_import():
         open_episode({"task_name": "../task"}),
     ):
         pytest.fail("invalid task was launched")
+
+
+@pytest.mark.parametrize(
+    "score,expected", [(0.25, 0.0025), (100.0, 1.0), (-1.0, 0.0), (float("nan"), 0.0)]
+)
+def test_r1_converts_native_percent_without_claiming_success(
+    r1_motion, score, expected
+):
+    r1_motion.env.get_score = lambda: score
+    assert r1_motion.progress() == pytest.approx(expected)
+    assert not r1_motion.native_success()

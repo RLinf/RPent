@@ -91,6 +91,7 @@ class Kitchen(env_server.RoboCasaEnvFacade):
         self._meta = kwargs
         self.x = 0.0
         self.steps = []
+        self.lose_reply = False
 
     def measured(self):
         return {
@@ -115,6 +116,8 @@ class Kitchen(env_server.RoboCasaEnvFacade):
 
     def step(self, flat_action):
         self.steps.append(flat_action)
+        if self.lose_reply:
+            raise ConnectionError("lost acknowledgement")
         self.x += flat_action["base"][0] / self.env.control_freq
         return {"robot0_gripper_qpos": [0.04, -0.04]}, 0, False, {}
 
@@ -141,7 +144,8 @@ class Kitchen(env_server.RoboCasaEnvFacade):
         self.closed = True
 
 
-def test_mobile_episode_resets_once_and_refreshes_coordinates(monkeypatch):
+@pytest.fixture
+def mobile(monkeypatch):
     kitchen = Kitchen(camera_h=4, camera_w=6)
     monkeypatch.setattr(r1, "RoboCasaEnvFacade", lambda *a, **kw: kitchen)
     monkeypatch.setattr(
@@ -152,27 +156,74 @@ def test_mobile_episode_resets_once_and_refreshes_coordinates(monkeypatch):
         max_episode_steps=8,
         native_image_size=True,
     ) as kit:
-        opening = kit.initial_observation()
-        assert len(opening.images) == 3 and kitchen.count == 1
-        assert opening.data["coordinates"]["frame_version"] == 0
-        result = kit.execute_tool(
-            "execute_actions",
-            {
-                "actions": [
-                    {
-                        "action": "move_base",
-                        "vx": 20,
-                        "vy": 0,
-                        "yaw_rate": 0,
-                        "duration_s": 0.2,
-                    }
-                ]
-            },
-        )
-        assert not result.is_error, result.data
-        assert len(kitchen.steps) == 4
-        assert kitchen.x == pytest.approx(0.03)
-        assert not np.any(kitchen.steps[-1]["base"])
-        assert result.data["coordinates"]["frame_version"] > 0
-        assert not kitchen.closed
+        yield kitchen, kit
     assert kitchen.closed
+
+
+def test_rotated_base_rejects_out_of_range_command_without_stepping(mobile):
+    kitchen, kit = mobile
+    part = kitchen.env.robots[0].composite_controller.part_controllers["base"]
+    part.get_base_pose = lambda: (None, Rotation.from_euler("z", np.pi / 4).as_matrix())
+    part.actuator_max = np.array([0.35, 0.35, 0.5])
+    part.actuator_min = -part.actuator_max
+    kit.initial_observation()
+    result = kit.execute_tool(
+        "execute_actions",
+        {
+            "actions": [
+                {
+                    "action": "move_base",
+                    "vx": 35,
+                    "vy": 35,
+                    "yaw_rate": 0,
+                    "duration_s": 0.2,
+                }
+            ]
+        },
+    )
+    assert not kitchen.steps
+    assert result.data["results"][0]["status"] == "error"
+    assert kit.infrastructure_error is None and kit.completion_result() is None
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"action": "move_base", "vx": 20, "vy": 0, "yaw_rate": 0, "duration_s": 0.2},
+        {"action": "move_lift", "delta_cm": 5, "duration_s": 0.2},
+    ],
+)
+def test_uncertain_mobile_step_never_sends_another_command(mobile, action):
+    kitchen, kit = mobile
+    kit.initial_observation()
+    kitchen.lose_reply = True
+    kit.execute_tool("execute_actions", {"actions": [action]})
+    assert len(kitchen.steps) == 1, action
+    assert kit.infrastructure_error is not None
+
+
+def test_mobile_episode_resets_once_and_refreshes_coordinates(mobile):
+    kitchen, kit = mobile
+    opening = kit.initial_observation()
+    assert len(opening.images) == 3 and kitchen.count == 1
+    assert opening.data["coordinates"]["frame_version"] == 0
+    result = kit.execute_tool(
+        "execute_actions",
+        {
+            "actions": [
+                {
+                    "action": "move_base",
+                    "vx": 20,
+                    "vy": 0,
+                    "yaw_rate": 0,
+                    "duration_s": 0.2,
+                }
+            ]
+        },
+    )
+    assert not result.is_error, result.data
+    assert len(kitchen.steps) == 4
+    assert kitchen.x == pytest.approx(0.03)
+    assert not np.any(kitchen.steps[-1]["base"])
+    assert result.data["coordinates"]["frame_version"] > 0
+    assert not kitchen.closed

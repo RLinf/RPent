@@ -185,14 +185,7 @@ class ActionBatch:
         for index, item in enumerate(actions):
             tk.raise_if_cancelled()
             if robot.ended:
-                if tk.finalize_on_exit:
-                    reason = (
-                        "infrastructure_error"
-                        if tk.infrastructure_error is not None
-                        else ("truncated" if tk.truncated else "terminated")
-                    )
-                else:
-                    reason = robot._ended_reason()
+                reason = robot._ended_reason()
                 break
             command = item.model_dump(exclude_none=True)
             name = command.pop("action")
@@ -205,7 +198,10 @@ class ActionBatch:
                 native = getattr(robot, name)(**command)
                 if native.execution_uncertain and robot.infrastructure_error is None:
                     robot.record_failure(
-                        {"action": name, "message": "native outcome uncertain"}
+                        {
+                            "action": name,
+                            "message": "native outcome uncertain",
+                        }
                     )
                 outcome = tk.get_env_state(
                     command={"action": name, **command},
@@ -235,14 +231,13 @@ class ActionBatch:
             if reason is not None:
                 break
 
-        after_batch = getattr(robot, "after_action_batch", None)
         if (
             results
             and tk.infrastructure_error is None
             and not robot.ended
-            and callable(after_batch)
+            and robot.after_action_batch is not None
         ):
-            after_batch()
+            robot.after_action_batch()
             if tk.infrastructure_error is not None:
                 reason = reason or "infrastructure_error"
             else:

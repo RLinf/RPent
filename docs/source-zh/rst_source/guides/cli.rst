@@ -216,6 +216,19 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
 
 使用 ``--mcp-config`` 接入外部 MCP 服务时，环境变量 ``MCP_CALL_TIMEOUT_S``\ （正数，单位为秒，默认 ``60``）用于设置单次工具发现与调用的超时时间；如果 YAML 中已为单个服务配置 ``timeout_s``，则优先以 YAML 为准（见 :ref:`external-mcp-servers`\ ）。
 
+.. _r1-service-options:
+
+R1 仿真服务参数
+----------------
+
+使用 ``rpent-r1 serve --robot libero --port 8100`` 启动服务。``--robot`` 和 ``--port`` 必填。安装步骤和可用的仿真器见 :doc:`r1`。
+
+- ``--host`` 默认监听 ``127.0.0.1``。服务不验证调用方身份，请只在可信网络内开放。
+- ``--session-timeout`` 指定会话的空闲时限，默认 600 秒。超时后服务会关闭会话。
+- ``--sam3-endpoint`` 指定已有 SAM3 服务的 HTTP 或套接字地址，用于 ``segment`` 工具。
+
+LIBERO、MetaWorld、RoboTwin 和 RoboLab 默认使用 ``fast`` 渲染。需要高画质时，在启动前设置 ``RPENT_RENDER_QUALITY=high``。
+
 .. _run-output-files:
 
 输出文件

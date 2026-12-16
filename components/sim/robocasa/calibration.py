@@ -21,6 +21,10 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 
+class BaseVelocityError(ValueError):
+    """The requested velocity exceeds actuator limits in the reset frame."""
+
+
 class PandaOmron:
     """Local calibration and physical-to-controller conversion for one reset scene."""
 
@@ -69,7 +73,7 @@ class PandaOmron:
         low, high = np.asarray(base.actuator_min), np.asarray(base.actuator_max)
         local = rotation @ velocity
         if np.any(local < low) or np.any(local > high):
-            raise ValueError("Base velocity exceeds actuator bounds")
+            raise BaseVelocityError("Base velocity exceeds actuator bounds")
         return rotation.T @ ((local - (high + low) / 2) / ((high - low) / 2))
 
     def action(self, *, grip, arm=None, velocity=None, lift=0.0):

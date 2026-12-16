@@ -46,6 +46,20 @@ def scene(request):
         instance.close()
 
 
+@pytest.mark.parametrize("seed", [True, -1, 2**32])
+def test_invalid_benchmark_seed_fails_before_loading_the_scene(seed):
+    with pytest.raises(ValueError, match="mt1_seed"):
+        with open_episode({"task_name": "reach-v3", "mt1_seed": seed}):
+            pytest.fail("invalid seed accepted")
+
+
+def test_render_quality_respects_the_server_setting(monkeypatch):
+    monkeypatch.setenv("RPENT_RENDER_QUALITY", "invalid")
+    with pytest.raises(ValueError, match="render_quality"):
+        with open_episode({"task_name": "reach-v3"}):
+            pytest.fail("service setting ignored")
+
+
 def test_seeded_reset_matches_native_mt1(scene):
     import metaworld
     import mujoco

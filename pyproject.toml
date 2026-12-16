@@ -40,7 +40,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Lightweight episode client for trainers running outside simulator environments.
-r1 = ["httpx>=0.27", "jsonschema>=4.18", "pillow>=10"]
+r1 = ["httpx>=0.27,<1", "jsonschema>=4.18", "pillow>=10"]
 # Planner layer (agents, sessions, tools, prompts, dashboard); enabled via `planner = true`.
 planner = [
     # Upgrade together after validating request budgets and failed-request accounting.
@@ -100,7 +100,7 @@ include-package-data = true
 "robots.libero.prompts" = ["*.md"]
 "robots.robodojo.prompts" = ["*.md"]
 "robots.robocasa.prompts" = ["*.md"]
-"robots.robolab" = ["r1.md", "task_catalog.json"]
+"robots.robolab" = ["prompts/*.md"]
 "robots.robotwin.prompts" = ["*.md"]
 "robots.metaworld.prompts" = ["*.md"]
 "components.sim.robodojo" = ["requirements/*.txt"]

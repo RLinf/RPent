@@ -34,7 +34,7 @@ from components.tools.r1.servo import (
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.libero.env_client import LiberoEnvClient, metric_depth
-from rpent.r1.scene import LocalClient, SceneCache
+from rpent.r1.scene import LocalClient, SceneCache, resolve_render_quality
 from rpent.tools import ToolResult
 
 SIM_CAMERAS: dict[str, str] = {"agentview": "agentview", "wrist": "robot0_eye_in_hand"}
@@ -46,7 +46,6 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
     """Servo one LIBERO Franka Panda arm and query recorded RGB-D views."""
 
     cameras = tuple(SIM_CAMERAS)
-    defer_unrecorded_capture = True
     private_state_fields = ("finger_gap_m",)
 
     def __init__(
@@ -174,7 +173,7 @@ def open_episode(
     max_episode_steps: int = 10000,
     sam3_client: Any = None,
     cache: SceneCache | None = None,
-    render_quality: str = "fast",
+    render_quality: str | None = None,
     **options: Any,
 ) -> Iterator[R1Toolkit]:
     """Reset one native task. Without an explicit cache the worker exits on close."""
@@ -186,8 +185,7 @@ def open_episode(
     if seed < 0:
         raise ValueError("seed must be non-negative")
     variant = resolve_libero_type(suite, task.get("libero_type"))
-    if render_quality not in ("fast", "high"):
-        raise ValueError("render_quality must be fast or high")
+    render_quality = resolve_render_quality(render_quality)
     if max_episode_steps < 1:
         raise ValueError("max_episode_steps must be positive")
     if os.environ.setdefault("LIBERO_TYPE", variant) != variant:

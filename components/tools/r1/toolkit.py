@@ -25,7 +25,6 @@ from typing import Any
 from pydantic import BaseModel
 
 from components.tools.r1 import prompts
-from components.tools.r1.actions import ActionBatch
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.units import (
     CENTIMETERS,
@@ -38,9 +37,6 @@ from rpent.r1.validation import READONLY_MEASUREMENT_TOOLS
 from rpent.session import EnvState
 from rpent.tools import Tool, ToolResult
 from rpent.tools.toolkit import Toolkit
-from rpent.utils.logging import get_logger
-
-logger = get_logger(__name__)
 
 
 def episode_tools(
@@ -49,12 +45,7 @@ def episode_tools(
     max_actions: int,
 ) -> list[Tool]:
     """Apply limits and measurement selectors to the bound robot tools."""
-    profile = getattr(owner, "tool_profile", None)
-    if profile is not None:
-        batch, depth = profile(toolkit)
-    else:
-        batch = getattr(owner, "action_batch", ActionBatch)(toolkit).execute_actions
-        depth = owner.cameras
+    batch, depth = owner.tool_profile(toolkit)
     segment = owner.segment
     if owner.rgb_only_segmentation:
         segment = replace(
@@ -190,11 +181,7 @@ class R1Toolkit(Toolkit):
             "include_jaw_mm": self.include_jaw_mm,
             "reasoning": self.reasoning,
         }
-        system = (
-            self._primitives.joint_system_prompt(variables)
-            if self._primitives.native_joint_actions
-            else prompts.system_prompt(self._instructions, variables)
-        )
+        system = self._primitives.system_prompt(self._instructions, variables)
         if "segment" not in self._tools and "back_project" in self._tools:
             system += "\n\nSegmentation is disabled for this episode. Use pixels or boxes for back_project."
         return system, prompts.user_prompt(variables)
@@ -209,7 +196,7 @@ class R1Toolkit(Toolkit):
     @property
     def finalize_on_exit(self) -> bool:
         """Return whether the evaluator must collect a terminal verdict."""
-        return self._primitives.finalize_on_exit
+        return self._primitives.finish_now is not None
 
     def _model_feedback(self, result: ToolResult) -> ToolResult:
         native_joints = self._primitives.native_joint_actions
@@ -397,9 +384,10 @@ class R1Toolkit(Toolkit):
 
     def finalize_episode(self) -> ToolResult:
         """Collect the terminal verdict for an explicit-finalization environment."""
-        if not self.finalize_on_exit:
+        finish = self._primitives.finish_now
+        if finish is None:
             raise ValueError("This environment does not expose evaluator finalization")
-        return self._primitives.finish_now()
+        return finish()
 
     def solved(self) -> bool:
         return self._primitives.native_success()

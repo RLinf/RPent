@@ -27,7 +27,8 @@ from rpent.r1.scene import SceneCache
 from rpent.robots.base import get_robot_spec
 
 
-def test_calibration_rides_the_same_step_without_exposing_pixels(monkeypatch):
+@pytest.mark.parametrize("plus", [False, True])
+def test_calibration_rides_the_same_step_without_exposing_pixels(plus):
     context = SimpleNamespace(
         vopt=SimpleNamespace(sitegroup=np.ones(6), geomgroup=np.ones(6))
     )
@@ -40,14 +41,53 @@ def test_calibration_rides_the_same_step_without_exposing_pixels(monkeypatch):
         {"step": 1},
     )
     measured = ControlObservation(native)
-    monkeypatch.setattr(measured, "_control_state", lambda: {"xyz": [1, 2, 3]})
+    controller = SimpleNamespace(
+        name="OSC_POSE", input_min=-1, input_max=1, output_min=-0.1, output_max=0.1
+    )
+    gripper = SimpleNamespace(joints=["left", "right"])
+    robot = SimpleNamespace(robot_model=SimpleNamespace())
+    world = np.eye(3)
+    if plus:
+        robot.eef_site_id = 0
+        robot.robot_model.eef_name = "wrist"
+        robot.gripper = gripper
+        robot.controller = controller
+        controller.use_delta = True
+    else:
+        robot.arms = ["right"]
+        robot.eef_site_id = {"right": 0}
+        robot.robot_model.eef_name = {"right": "wrist"}
+        robot.gripper = {"right": gripper}
+        robot.part_controllers = {"right": controller}
+        controller.input_type = "delta"
+        controller.input_ref_frame = "base"
+        controller.origin_ori = np.diag([-1, -1, 1])
+    native.env.robots = [robot]
+    sim = native.env.sim
+    sim.model.body_name2id.side_effect = ["wrist"].index
+    sim.model.joint_name2id.side_effect = gripper.joints.index
+    sim.data = SimpleNamespace(
+        site_xpos=np.array([[1, 2, 3]]),
+        site_xmat=np.array([world]),
+        body_xpos=np.array([[1, 2, 2]]),
+        xaxis=np.array([[1, 0, 0], [-1, 0, 0]]),
+    )
     measured.reset()
+    measured._coordinate_calibration = {}
     assert not context.vopt.sitegroup.any()
     np.testing.assert_array_equal(context.vopt.geomgroup, [0, 1, 1, 0, 0, 0])
     action = np.zeros(7)
     observation, reward, done, info = measured.step(action)
     assert (reward, done, info) == (1, True, {"step": 1})
-    assert observation == {"control_state": {"xyz": [1, 2, 3], "finger_gap_m": 0.06}}
+    assert set(observation) == {"control_state"}
+    state = observation["control_state"]
+    assert state["finger_gap_m"] == 0.06
+    np.testing.assert_array_equal(state["xyz"], [1, 2, 3])
+    np.testing.assert_array_equal(state["wrist_to_site_in_site"], [0, 0, 1])
+    np.testing.assert_array_equal(state["jaw_slide_axes_site"], sim.data.xaxis)
+    np.testing.assert_array_equal(
+        state["control_to_world_rotation"], world if plus else controller.origin_ori
+    )
     native.step.assert_called_once_with(action)
 
 
@@ -171,6 +211,45 @@ def test_episode_uses_existing_facade_and_releases_after_exception(monkeypatch):
         env.render_camera.assert_not_called()
         raise RuntimeError("stop here")
     env.env.close.assert_called_once_with()
+
+
+def test_pose_servo_skips_a_reached_target_and_stops_if_blocked(monkeypatch):
+    env = _environment()
+    no = np.array([False])
+    env.step.return_value = (env.reset.return_value[0], np.zeros(1), no, no, {})
+    monkeypatch.setattr(env_server, "make_env", lambda *a, **kw: env)
+    monkeypatch.setenv("LIBERO_TYPE", "standard")
+    with open_episode({"task": 2}, max_episode_steps=50) as kit:
+        arm = kit._primitives
+        assert arm.move_to([0.4, 0, 0.3]).data["status"] == "reached"
+        env.step.assert_not_called()
+        result = arm.move_to([0.7, 0, 0.3]).data
+        assert result["reason"] == "stalled"
+        assert result["env_steps"] == env.step.call_count == 15
+        # A 3 cm step spans 60% of the controller's 5 cm positive range.
+        np.testing.assert_allclose(
+            np.asarray(env.step.call_args.args[0]).reshape(-1),
+            [0.6, 0, 0, 0, 0, 0, 0],
+            atol=1e-8,
+        )
+
+
+def test_render_quality_is_part_of_the_cached_scene(monkeypatch):
+    make = Mock(side_effect=lambda *a, **kw: _environment())
+    monkeypatch.setattr(env_server, "make_env", make)
+    monkeypatch.setenv("LIBERO_TYPE", "standard")
+    monkeypatch.setenv("RPENT_RENDER_QUALITY", " HIGH ")
+    cache = SceneCache()
+    try:
+        for options in ({}, {"render_quality": "fast"}):
+            with open_episode({"task": 2}, cache=cache, **options):
+                pass
+        assert [c.kwargs["fast_render_size"] for c in make.call_args_list] == [
+            None,
+            512,
+        ]
+    finally:
+        cache.close()
 
 
 def test_release_when_reset_fails(monkeypatch):

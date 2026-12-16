@@ -17,6 +17,7 @@
 import sys
 from copy import deepcopy
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -97,7 +98,11 @@ def _install_fake_bridge(monkeypatch, *, fail_on: str | None = None):
             self.env_seeds = env_seeds
             self.seed_manager = FakeSeedManager()
             self.envs = [
-                SimpleNamespace(env=SimpleNamespace(seed_manager=self.seed_manager))
+                SimpleNamespace(
+                    env=SimpleNamespace(
+                        seed_manager=self.seed_manager, take_action_cnt=[0]
+                    )
+                )
             ]
             self.closed_calls: list[bool] = []
             events.append(("init", dict(task_config), n_envs, list(env_seeds)))
@@ -174,6 +179,73 @@ def test_agent_env_init_closes_on_setup_failure(agent_module, monkeypatch, fail_
     assert len(instances) == 1
     assert instances[0].closed_calls == [True]
     assert events[-1] == ("close", True)
+
+
+def test_r1_reuses_isaac_for_seed_changes_and_stops_on_task_change(
+    agent_module, monkeypatch, fake_env
+):
+    from robots.robodojo import r1, r1_env, robot_spec
+    from rpent.r1.scene import LocalClient, SceneCache
+
+    events, scenes = _install_fake_bridge(monkeypatch)
+    launches = []
+    tools = {
+        arm: {"offset_in_native_m": [0, 0, 0], "rotation_to_native": np.eye(3)}
+        for arm in ("left", "right")
+    }
+    frame = {
+        "base_xyz": [0, 0, 0],
+        "base_rotation": np.eye(3),
+        "table_top_xyz": [0, 0, 0],
+    }
+    monkeypatch.setattr(r1, "require_isaac_eula", lambda: None)
+    monkeypatch.setattr(r1, "validate_task", lambda *args: None)
+    monkeypatch.setattr(
+        r1_env,
+        "calibrate",
+        lambda env: {"coordinate_calibration": frame, "tools": tools},
+    )
+    monkeypatch.setattr(r1_env, "measure_jaws", lambda env, tools: {"left": 30.0})
+
+    def start(args, directory):
+        launches.append(directory)
+        env = env_server.make_env(args)
+        observed = fake_env()
+        env.get_native_obs = observed.get_obs
+        env.get_motion_state = observed.get_motion_state
+        env.get_status = observed.get_status
+        env.get_task_language = observed.get_task_language
+        rpc = LocalClient(r1_env.EpisodeFacade(env))
+        return SimpleNamespace(stop=env.close, poll=lambda: None), rpc
+
+    monkeypatch.setattr(robot_spec, "_spawn_env_server", start)
+    cache = SceneCache()
+    for name, layout, seed in [("bottles", 2, 1), ("bottles", 7, 0), ("pens", 0, 2)]:
+        with r1.open_episode(
+            {"task_name": name, "layout": layout, "seed": seed}, cache=cache
+        ) as kit:
+            assert kit.init_state_id == layout
+            assert kit._primitives.jaw_mm() == {"left": 30.0}
+        assert launches[-1].is_dir()
+    assert len(scenes) == 2
+    assert [e[1]["seed"] for e in events if e[0] == "init_eval"] == [1, 0, 2]
+    assert [e[2] for e in events if e[0] == "reset"] == [[2], [7], [0]]
+    assert [s.closed_calls for s in scenes] == [[True], []]
+    cache.close()
+    assert scenes[1].closed_calls == [True]
+    assert all(not directory.exists() for directory in launches)
+
+
+def test_r1_releases_failed_isaac_startup(monkeypatch):
+    from robots.robodojo import robot_spec
+
+    daemon, rpc = Mock(), Mock()
+    daemon.poll.return_value = 1
+    monkeypatch.setattr(robot_spec, "_spawn_env_server", lambda *_: (daemon, rpc))
+    with pytest.raises(RuntimeError, match="exited"):
+        robot_spec.EpisodeScene(env_server.build_parser().parse_args([]))
+    daemon.stop.assert_called_once()
+    rpc.close.assert_called_once()
 
 
 def test_policy_vectors_map_to_native_keys(agent_module):

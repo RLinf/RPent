@@ -33,7 +33,9 @@ def backend(monkeypatch):
         reads.append(task)
         return range(counts[task])
 
-    suite = SimpleNamespace(n_tasks=len(counts), get_task_init_states=initial_states)
+    suite = SimpleNamespace(
+        get_num_tasks=lambda: len(counts), get_task_init_states=initial_states
+    )
 
     class LiberoEnv:
         def __init__(self, cfg, **kwargs):
@@ -42,7 +44,8 @@ def backend(monkeypatch):
             # while simulator construction happens only after assignment.
             self.specific_reset_id = cfg.specific_reset_id
             self.trial_id_bins = [
-                len(suite.get_task_init_states(task)) for task in range(suite.n_tasks)
+                len(suite.get_task_init_states(task))
+                for task in range(suite.get_num_tasks())
             ]
             self.update_reset_state_ids()
             initialized.append(self.specific_reset_id)
@@ -58,7 +61,7 @@ def backend(monkeypatch):
     module.LiberoEnv = LiberoEnv
     monkeypatch.setitem(sys.modules, module.__name__, module)
     utils = types.ModuleType("rlinf.envs.sim.libero.utils")
-    utils.benchmark = SimpleNamespace(get_benchmark=lambda _: lambda: suite)
+    utils.get_benchmark_overridden = lambda _: lambda: suite
     monkeypatch.setitem(sys.modules, utils.__name__, utils)
     return SimpleNamespace(initialized=initialized, reads=reads)
 
@@ -67,6 +70,7 @@ def backend(monkeypatch):
 def test_invalid_task_cannot_alias_another_task(backend, task):
     with pytest.raises(ValueError, match="task_id.*demo"):
         make_env(task_id=task, seed=0, suite_name="demo")
+    assert not backend.reads
     assert not backend.initialized
 
 

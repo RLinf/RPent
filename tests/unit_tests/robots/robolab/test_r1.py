@@ -17,14 +17,17 @@
 
 from __future__ import annotations
 
-import json
 import sys
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
+from PIL import Image
 
+from robots.robolab import r1
 from robots.robolab.absolute_ik import (
     _FAST_KIT_FLAGS as RL_FAST_KIT_FLAGS,
 )
@@ -38,13 +41,82 @@ from robots.robolab.absolute_ik import (
 from robots.robolab.r1 import RoboLabPrimitives, open_episode
 
 
-def test_robolab_default_views_match_across_render_qualities():
-    camera = RoboLabPrimitives.__new__(RoboLabPrimitives)
-    camera.display_size = camera.default_image_size
-    assert camera._display_shape((360, 640)) == (360, 640)
-    assert camera._display_shape((432, 768)) == (360, 640)
-    camera.display_size = 1024
-    assert camera._display_shape((1080, 1920)) == (576, 1024)
+@pytest.fixture
+def droid():
+    motion = {
+        "status": {
+            "step": 0,
+            "success": False,
+            "truncated": False,
+            "terminated": False,
+            "score": 0.25,
+        },
+        "tcp_world_xyz": [0, 0, 0.2],
+        "flange_world_xyz": [0, 0, 0.1],
+        "flange_quaternion_wxyz": [1, 0, 0, 0],
+        "opening": 0.5,
+        "pad_centres_world_m": [[0.01, 0, 0.2], [-0.01, 0, 0.2]],
+    }
+    return SimpleNamespace(
+        get_env_meta=lambda: {
+            "cameras": ["wrist_cam"],
+            "native_max_episode_steps": 100,
+        },
+        get_motion_state=lambda: motion,
+        coordinate_calibration=lambda: {
+            "coordinate_calibration": {
+                "base_xyz": [0, 0, 0],
+                "base_rotation": np.eye(3),
+                "table_top_xyz": [0, 0, 0],
+            },
+            "left_to_right_in_flange": [1, 0, 0],
+            "flange_to_tcp_in_flange": [0, 0, 0.1],
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("width", "limit", "expected"),
+    [(640, None, 640), (768, None, 640), (1920, 1024, 1024)],
+)
+def test_robolab_wrist_image_matches_the_requested_limit(droid, width, limit, expected):
+    from components.tools.r1.toolkit import bind_episode
+
+    shape = (width * 9 // 16, width)
+    frame = {
+        "color": np.zeros((*shape, 3), dtype=np.uint8),
+        "distance_to_image_plane": np.ones(shape, dtype=np.float32),
+        "intrinsic_matrix": np.eye(3),
+        "camera_to_world": np.eye(4),
+    }
+    droid.get_task_language = lambda: "Open the drawer"
+    droid.get_obs = lambda: {"status": {"step": 0}, "vision": {"wrist_cam": frame}}
+    with bind_episode(
+        RoboLabPrimitives,
+        droid,
+        Path(r1.__file__).parent / "prompts/r1.md",
+        init_state_id=1,
+        max_episode_steps=120,
+        image_size=limit,
+    ) as kit:
+        [image] = kit.initial_observation().images
+        with Image.open(BytesIO(image)) as view:
+            assert view.size == (expected, expected * 9 // 16)
+
+
+def test_unconfirmed_motion_does_not_claim_a_native_termination(droid):
+    def lost(*args, **kwargs):
+        raise ConnectionError("lost reply")
+
+    droid.step_to = lost
+    arm = RoboLabPrimitives(env=droid, check_cancelled=lambda: None)
+    assert arm.progress() == 0.25
+    with pytest.raises(ConnectionError, match="lost reply"):
+        arm.set_gripper(0.9)
+    state = arm.robot_state()
+    assert arm.ended and arm.infrastructure_error and state["state_stale"]
+    assert not state["terminated"] and not state["truncated"]
+    assert arm.progress() == 0.0
 
 
 def test_robolab_single_env_physx_shrinks_1gib_buffers_without_touching_solver() -> (
@@ -239,25 +311,12 @@ def test_robolab_reset_scene_restores_articulation_targets_ik_controller_and_pre
     assert fake_ws_mod._global_world._predicate_state == {}
 
 
-def test_robolab_catalog_120_specific_and_subtask_reset():
+def test_robolab_resets_only_the_requested_subtask_history():
     from robots.robolab.absolute_ik import (
         _read_subtask_score,
         _reset_subtask_tracker,
     )
 
-    catalog = json.loads(
-        (
-            Path(__file__).resolve().parents[4] / "robots/robolab/task_catalog.json"
-        ).read_text()
-    )
-    assert catalog.get("instruction_tier") == "specific"
-    tasks = catalog["tasks"]
-    assert len(tasks) == 120
-    for name, entry in tasks.items():
-        assert entry.get("instruction"), name
-        assert entry.get("instruction_default"), name
-
-    # Verify _read_subtask_score & _reset_subtask_tracker on wrapped IsaacLab recorder term
     called_reset = []
     sm0 = SimpleNamespace(get_total_score=lambda: 0.75, subtasks=["s1", "s2"])
     sm1 = SimpleNamespace(get_total_score=lambda: 0.5, subtasks=["s1", "s2"])
