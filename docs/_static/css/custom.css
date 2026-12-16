@@ -269,47 +269,13 @@ a.reference.internal {
   padding: 0.75rem 1.1rem;
 }
 
-.red {
-  color: #dc2626;
-  font-weight: 600;
-}
-
-.green {
-  color: #16a34a;
-  font-weight: 600;
-}
-
-html[data-theme="dark"] .red {
-  color: #f87171;
-}
-
-html[data-theme="dark"] .green {
-  color: #4ade80;
-}
-
 /* --- Home hero ------------------------------------------------------------ */
-#home + h1 {
-  display: none;
-}
-
-.rpent-hero {
-  background: radial-gradient(
-    ellipse 68% 60% at 50% 20%,
-    rgba(109, 40, 217, 0.08),
-    transparent 72%
-  );
-  border-radius: 16px;
-  margin: 0.25rem 0 2rem;
-  padding: 2rem 1rem 1.4rem;
+.bd-article:has(.rpent-hero-logo) h1 {
+  font-size: 2.25rem;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  margin-bottom: 1.1rem;
   text-align: center;
-}
-
-html[data-theme="dark"] .rpent-hero {
-  background: radial-gradient(
-    ellipse 68% 60% at 50% 20%,
-    rgba(167, 139, 250, 0.13),
-    transparent 72%
-  );
 }
 
 .rpent-hero-logo {
@@ -317,30 +283,13 @@ html[data-theme="dark"] .rpent-hero {
   background-color: transparent !important;
   display: block;
   height: auto;
-  margin: 0 auto;
+  margin: 0 auto 1.5rem;
   max-width: 310px;
   width: 100%;
 }
 
 html[data-theme="dark"] img.rpent-hero-logo {
   filter: none;
-}
-
-.rpent-hero-title {
-  font-size: 2.15rem !important;
-  font-weight: 750 !important;
-  letter-spacing: -0.03em;
-  margin-bottom: 0.55rem;
-  margin-top: 1.35rem;
-}
-
-.rpent-hero-subtitle {
-  color: var(--pst-color-text-muted);
-  font-size: 1.12rem;
-  font-weight: 450;
-  line-height: 1.55;
-  margin: 0 auto;
-  max-width: 42rem;
 }
 
 /* --- Balanced reading layout ---------------------------------------------- */
@@ -359,7 +308,7 @@ html[data-theme="dark"] img.rpent-hero-logo {
   }
 }
 
-.bd-main .bd-content .bd-article-container:has(.rpent-hero) {
+.bd-main .bd-content .bd-article-container:has(.rpent-hero-logo) {
   margin-inline: auto;
 }
 
@@ -966,10 +915,6 @@ html[data-theme="dark"] .rpent-theme-icon-light {
 
   .bd-article h1 {
     margin-top: 3rem;
-  }
-
-  .bd-article .rpent-hero h1 {
-    margin-top: 1.35rem;
   }
 
   .bd-main .bd-content .bd-article-container {

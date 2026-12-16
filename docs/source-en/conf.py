@@ -16,9 +16,6 @@ import os
 import sys
 from pathlib import Path
 
-from docutils import nodes
-from docutils.parsers.rst import roles
-
 sys.path.insert(0, os.path.abspath("../../"))
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "_ext"))
@@ -128,18 +125,6 @@ html_theme_options = {
         "version_match": version,
     },
 }
-
-
-def make_role(color):
-    def role_fn(name, rawtext, text, lineno, inliner, options=None, content=None):
-        node = nodes.inline(text, text, classes=[color])
-        return [node], []
-
-    return role_fn
-
-
-roles.register_local_role("red", make_role("red"))
-roles.register_local_role("green", make_role("green"))
 
 
 def show_simulator_subsections(app, pagename, templatename, context, doctree):
