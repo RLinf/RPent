@@ -29,6 +29,7 @@ from pydantic import Field
 
 from components.tools.r1 import geometry
 from components.tools.r1.geometry import encode_png
+from rpent.r1.sim2real import perturb_geometry
 from rpent.tools import ToolResult, tool
 from rpent.utils.projection import (
     back_project_pixels,
@@ -172,6 +173,7 @@ class RecordedPerception:
         record_artifacts: bool = False,
         max_episode_steps: int = 10000,
         segment_min_score: float = 0.2,
+        sim2real_seed: int | None = None,
     ) -> None:
         self.env = env
         self._sam3 = sam3_client
@@ -181,6 +183,7 @@ class RecordedPerception:
         self.record_artifacts = record_artifacts and state is not None
         self._max_episode_steps = max_episode_steps
         self._segment_min_score = segment_min_score
+        self.sim2real_seed = sim2real_seed
         self.env_steps = 0
         self._success = False
         self.infrastructure_error: dict[str, Any] | None = None
@@ -279,11 +282,20 @@ class RecordedPerception:
 
     def _build_capture(
         self,
+        camera: str,
         raw_rgb: np.ndarray,
         world_or_depth: np.ndarray | None,
         calibration: dict[str, Any],
         state: dict[str, Any],
     ) -> CameraCapture:
+        if (
+            self.sim2real_seed is not None
+            and world_or_depth is not None
+            and self.has_depth
+        ):
+            world_or_depth, calibration = perturb_geometry(
+                self.sim2real_seed, camera, self.cameras, world_or_depth, calibration
+            )
         raw = np.asarray(raw_rgb, dtype=np.uint8)
         annotated = np.asarray(self.annotate(raw, calibration, state), dtype=np.uint8)
         geo = (
@@ -303,7 +315,8 @@ class RecordedPerception:
     def _capture_views(self, state: dict[str, Any]) -> dict[str, CameraCapture]:
         rendered = self.capture_all()
         return {
-            name: self._build_capture(*rendered[name], state) for name in self.cameras
+            name: self._build_capture(name, *rendered[name], state)
+            for name in self.cameras
         }
 
     def record_observation(
@@ -408,7 +421,7 @@ class RecordedPerception:
                     f"No RGB-D capture at step {step}. Use view_env on the current step."
                 )
             snapshot.cameras[camera] = self._build_capture(
-                *self.capture(camera), snapshot.state
+                camera, *self.capture(camera), snapshot.state
             )
         return snapshot.cameras[camera]
 

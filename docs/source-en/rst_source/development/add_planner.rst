@@ -100,9 +100,7 @@ can include a finite numeric ``reward``.
    #                environment=..., tools=..., image_cameras=...)
    # await execute_batch([("view_env", {})]) -> [({"text": "...", "done": False}, [png])]
    async def run_episode(opening, images, execute_batch, base_url, client):
-       history = EpisodeConversation.from_session(
-           opening, images, max_output_retries=0
-       )
+       history = EpisodeConversation.from_session(opening, images)
        return await run_r1_session(
            history=history,
            execute_batch=execute_batch,
@@ -116,9 +114,14 @@ can include a finite numeric ``reward``.
 While the session is open, call
 ``result = await run_episode(opening, images, execute_batch, base_url, client)``.
 
-Only independent ``segment`` and ``back_project`` calls can share a batch.
-If the reply is truncated or filtered, or any call is invalid, the episode
-ends without executing that batch.
+By default the planner calls one tool per reply. To batch independent
+``segment`` and ``back_project`` calls, set ``max_parallel_read_calls`` above
+one when opening the session. A truncated or filtered reply stops the
+episode before any tool runs. An invalid call skips the entire batch.
+The planner can correct it once. Each valid turn resets that allowance.
+
+A text reply without a tool call ends the episode with
+``planner_completed``. Only the environment can report success.
 
 When the environment ends the episode, return ``done=True``. Set ``success``
 to indicate whether the task succeeded and ``truncated`` to indicate whether
@@ -133,9 +136,9 @@ Skip verification after a protocol error.
 
 In this example, ``max_tokens=8192`` limits each reply to 8,192 tokens.
 By default, R1 starts pruning above 48,000 estimated input tokens in a
-65,536-token window. It keeps the opening, the four most recent messages
-with images and the four most recent reasoning blocks. If more space is
-needed, it keeps at least ten recent messages without separating tool calls
+65,536-token window. It keeps the opening, the two most recent messages
+with images and the two most recent reasoning blocks. If more space is
+needed, it keeps at least six recent messages without separating tool calls
 from their results.
 
 ACP CLI Adapters

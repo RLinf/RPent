@@ -75,9 +75,7 @@
    #                environment=..., tools=..., image_cameras=...)
    # await execute_batch([("view_env", {})]) -> [({"text": "...", "done": False}, [png])]
    async def run_episode(opening, images, execute_batch, base_url, client):
-       history = EpisodeConversation.from_session(
-           opening, images, max_output_retries=0
-       )
+       history = EpisodeConversation.from_session(opening, images)
        return await run_r1_session(
            history=history,
            execute_batch=execute_batch,
@@ -90,13 +88,15 @@
 
 在会话中调用 ``result = await run_episode(opening, images, execute_batch, base_url, client)``。
 
-只有彼此独立的 ``segment`` 和 ``back_project`` 可以在同一轮批量调用。模型输出被截断、被过滤或任一工具调用无效时，回合立即结束，整批工具都不会执行。
+默认每次回复只能调用一个工具。若要批量调用彼此独立的 ``segment`` 和 ``back_project``，在打开会话时将 ``max_parallel_read_calls`` 设为大于 1 的值。模型输出被截断或过滤时，回合结束，工具不会执行。任一调用无效时，整批跳过，模型有一次纠正机会。调用有效后，重试次数重置。
+
+模型只回复文字时，回合以 ``planner_completed`` 结束。任务是否成功由环境判定。
 
 环境结束回合时，回调返回 ``done=True``，并用布尔值 ``success`` 和 ``truncated`` 分别表示任务是否成功、是否达到环境步数上限。用 ``result.finish_result`` 读取环境结果，用 ``result.stop_reason`` 查看停止原因。
 
 如果 ``opening`` 启用了 ``finalize_on_exit``，请在达到轮数或环境步数上限时检查任务结果。若任务尚未成功且仍无评测结论，请在关闭会话前调用一次 ``EpisodeClient.finalize_episode``。遇到协议错误时跳过评测。
 
-示例中的 ``max_tokens=8192`` 将每次回复限制在 8,192 个 token 以内。R1 默认使用 65,536 个 token 的上下文窗口。估算的输入超过 48,000 个 token 时，保留开局信息、最近 4 条带图消息和最近 4 段推理。如果输入仍然过长，至少保留最近 10 条消息，并将工具调用和结果一起保留。
+示例中的 ``max_tokens=8192`` 将每次回复限制在 8,192 个 token 以内。R1 默认使用 65,536 个 token 的上下文窗口。估算的输入超过 48,000 个 token 时，保留开局信息、最近 2 条带图消息和最近 2 段推理。如果输入仍然过长，至少保留最近 6 条消息，并将工具调用和结果一起保留。
 
 ACP CLI 适配器
 --------------

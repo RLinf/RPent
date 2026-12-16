@@ -53,6 +53,7 @@ class Episode:
 
     @contextmanager
     def open(self, task, **options):
+        self.options = options
         self.threads.append(threading.get_ident())
         if self.failure:
             raise ValueError("bad task")
@@ -124,7 +125,9 @@ def test_exclusive_session_and_ordered_receipts():
     async def run():
         async with connected(kit) as (http, client):
             endpoint = "http://test"
-            async with client.session(endpoint, {"environment": "arm"}) as (meta, pngs):
+            async with client.session(
+                endpoint, {"environment": "arm"}, max_parallel_read_calls=2
+            ) as (meta, pngs):
                 sid = meta["session_id"]
                 assert meta["init_state_id"] == 2 and pngs == [b"png"]
                 assert meta["image_cameras"] == ["wrist"]
@@ -491,3 +494,61 @@ def test_json_receipts_preserve_images_and_never_replay(count, valid):
             asyncio.run(run())
         assert error.value.kind == "tool_infrastructure" and not error.value.retryable
     assert sent == ["/sessions/sid/execute" + ("_batch" if count > 1 else "")]
+
+
+@pytest.mark.parametrize("diagnostic", [None, "missing_think_end"])
+def test_external_planner_retries_per_streak_and_stops_on_plain_text(diagnostic):
+    from rpent.r1.episode import Episode as ModelEpisode
+
+    kit = tool_kit()
+
+    async def run():
+        async with (
+            connected(kit) as (_, client),
+            client.session("http://test", {}) as opening,
+        ):
+            episode = ModelEpisode(client, "http://test", *opening)
+            for name in ("bad", "view_env", "bad"):
+                error = await episode.step(
+                    {"tool_calls": [{"function": {"name": name, "arguments": "{}"}}]}
+                )
+                assert error == ("tool_name" if name == "bad" else None)
+                assert episode.reason is None
+            assert (
+                await episode.step(
+                    {"content": "done"}, finish_reason="stop", parse_diag=diagnostic
+                )
+                is None
+            )
+            final = await episode.finish()
+            assert final["termination_reason"] == "planner_completed"
+            assert not final["success"] and final["invalid_tool_turns"] == 2
+            assert kit.calls == [("view_env", {})]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "mode, group, expected",
+    [("", 5, None), ("stage3", 0, None), ("stage3", 5, 3915118990)],
+)
+def test_simulator_uses_group_seed_only_for_stage3(monkeypatch, mode, group, expected):
+    monkeypatch.setenv("RPENT_SIM2REAL_CONFIG", mode)
+    kit = Episode()
+
+    async def run():
+        async with connected(kit) as (_, client):
+            for cohort in ("first", "second"):
+                async with client.session(
+                    "http://test",
+                    {"task_name": "pick", "seed": 2},
+                    sim2real_group_seed=group,
+                    cohort_id=cohort,
+                ) as (opening, _):
+                    assert opening["max_parallel_read_calls"] == 1
+                    assert kit.options.get("sim2real_seed") == expected
+                    assert "cohort_id" not in kit.options
+                    assert "sim2real_group_seed" not in kit.options
+        assert kit.closed == 2
+
+    asyncio.run(run())

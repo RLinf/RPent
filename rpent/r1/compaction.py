@@ -31,14 +31,14 @@ class CompactionConfig:
     """History compaction settings supporting ``base`` sliding window and ``dynamic`` pruning."""
 
     max_messages: int | None = 80
-    keep_messages: int = 10
+    keep_messages: int = 6
     context_window: int | None = 262144
     max_fraction: float | None = 0.7
     max_tokens: int | None = None
     preserve_first_user_message: bool = True
     strategy: Literal["base", "dynamic"] = "base"
-    keep_recent_images: int = 4
-    keep_recent_thinking: int = 4
+    keep_recent_images: int = 2
+    keep_recent_thinking: int = 2
     preserve_opening_images: bool = True
 
     def __post_init__(self) -> None:

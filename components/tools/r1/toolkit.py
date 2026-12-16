@@ -120,6 +120,7 @@ class R1Toolkit(Toolkit):
         image_size: int | None = None,
         max_actions_per_call: int | None = 4,
         native_image_size: bool = False,
+        sim2real_seed: int | None = None,
         reasoning: bool = True,
         include_jaw_mm: bool = False,
     ) -> None:
@@ -167,6 +168,7 @@ class R1Toolkit(Toolkit):
             state=state,
             check_cancelled=self.raise_if_cancelled,
             record_artifacts=state is not None,
+            sim2real_seed=sim2real_seed,
             **runtime_kwargs,
         )
         if resolved_image_size is not None and resolved_image_size != NATIVE_SIZE:

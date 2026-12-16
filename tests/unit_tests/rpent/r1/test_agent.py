@@ -102,7 +102,7 @@ def _history(**options):
         },
         [_png(0)],
         compaction=R1_CONTEXT,
-        max_output_retries=0,
+        max_output_retries=options.pop("max_output_retries", 0),
         **options,
     )
 
@@ -260,14 +260,16 @@ def test_r1_ends_at_native_terminal(outcome, reason):
     ],
 )
 def test_r1_rejects_whole_turn_before_dispatch(finish, calls, reason):
-    requests, batches, result = _run([(finish, calls, 200)])
+    requests, batches, result = _run(
+        [(finish, calls, 200)], history=_history(max_parallel_read_calls=8)
+    )
     assert len(requests) == 1 and not batches
     assert result.stop_reason == reason
 
 
 @pytest.mark.parametrize(
     "second,expected",
-    [("stop", "plain_text_early_exit"), ("overflow", "context_length_exceeded")],
+    [("stop", "planner_completed"), ("overflow", "context_length_exceeded")],
 )
 @pytest.mark.parametrize("code", ["overflow", "minimum_output_tokens", "overflow_text"])
 def test_r1_overflow_only_retries_the_model_once(second, expected, code):
@@ -292,9 +294,11 @@ def test_one_dispatch_per_validated_turn(failure):
     turns = [("tool_calls", calls, 200), ("tool_calls", [_call("view_env", 2)], 200)]
     if failure == "tool":
         with pytest.raises(ConnectionError, match="failed batch"):
-            _run(turns, failure=failure)
+            _run(turns, failure=failure, history=_history(max_parallel_read_calls=2))
         return
-    requests, batches, result = _run(turns, limit=2, failure=failure)
+    requests, batches, result = _run(
+        turns, limit=2, failure=failure, history=_history(max_parallel_read_calls=2)
+    )
     assert requests[0]["parallel_tool_calls"] is True
     assert batches[0] == [
         ("segment", {"prompt": "cup"}),
@@ -333,8 +337,6 @@ def test_call_ids_are_scoped_to_their_turn_even_after_compaction():
     assert thoughts(requests[2]) == ["thought-0", "thought-1"]
     assert thoughts(requests[-1]) == [
         None,
-        "thought-2",
-        "thought-3",
         "thought-4",
         "thought-5",
     ]
@@ -342,13 +344,15 @@ def test_call_ids_are_scoped_to_their_turn_even_after_compaction():
 
 def test_duplicate_ids_within_one_turn_do_not_dispatch():
     call = _call("segment", args={"prompt": "cup"})
-    _, batches, result = _run([("tool_calls", [call, call], 200)])
+    _, batches, result = _run(
+        [("tool_calls", [call, call], 200)], history=_history(max_parallel_read_calls=2)
+    )
     assert not batches
     assert result.stop_reason == "tool_parallel_violation"
 
 
 def test_single_read_session_disables_parallel_calls_before_dispatch():
-    history = _history(max_parallel_read_calls=1)
+    history = _history()
     calls = [_call("segment", i, {"prompt": "cup"}) for i in range(2)]
     requests, batches, result = _run([("tool_calls", calls, 200)], history=history)
     assert requests[0]["parallel_tool_calls"] is False
@@ -402,12 +406,15 @@ def test_history_normalizes_response_whitespace_before_and_after_compaction():
         assert all(m["content"] == "hello" for m in replies)
         assert [
             m["reasoning_content"] for m in replies if "reasoning_content" in m
-        ] == [f"thought-{j}" for j in range(max(0, i - 4), i)]
+        ] == [f"thought-{j}" for j in range(max(0, i - 2), i)]
 
 
 @pytest.mark.parametrize("retry", [False, True])
 def test_session_preserves_retry_feedback_and_parallel_image_order(retry):
-    history, expected = _history(), _history()
+    history, expected = (
+        _history(max_parallel_read_calls=2),
+        _history(max_parallel_read_calls=2),
+    )
     if retry:
         for conv in (history, expected):
             conv.append_assistant(content="missing call")
@@ -432,3 +439,31 @@ def test_session_preserves_retry_feedback_and_parallel_image_order(retry):
             images=[_png(i + 1)],
         )
     assert requests[1]["messages"] == expected.wire_messages(inline_base64=True)
+
+
+def test_invalid_calls_retry_once_per_streak_and_plain_text_stops_without_success():
+    bad = ("tool_calls", [_call("segment")], 200)
+    ok = ("tool_calls", [_call("view_env", 1)], 240)
+    requests, batches, result = _run(
+        [bad, ok, bad, ("stop", [], 250)], history=_history(max_output_retries=1)
+    )
+    assert result.stop_reason == "planner_completed"
+    assert result.finish_result is None
+    assert batches == [[("view_env", {})]]
+    assert result.stats["turns_used"] == len(requests) == 4
+    assert result.stats["protocol_error_tools"] == ["segment", "segment"]
+    for i in (1, 3):
+        last = requests[i]["messages"][-2:]
+        assert last[0]["tool_calls"][0]["function"]["name"] == "segment"
+        assert last[1]["role"] == "user"
+        assert "Validation feedback" in last[1]["content"]
+
+
+@pytest.mark.parametrize("limit, reason", [(1, "request_limit"), (2, "tool_arguments")])
+def test_invalid_calls_respect_the_turn_and_retry_limits(limit, reason):
+    bad = ("tool_calls", [_call("segment")], 100)
+    requests, batches, result = _run(
+        [bad, bad], limit=limit, history=_history(max_output_retries=1)
+    )
+    assert not batches and len(requests) == limit
+    assert result.stop_reason == reason
