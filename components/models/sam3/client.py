@@ -49,7 +49,11 @@ class Sam3Client:
     def segment_texts(
         self, image: bytes, prompts: list[str], *, min_score: float = 0.2
     ) -> list[Sam3Result]:
-        """Return the best nonempty mask per prompt, falling back to single queries on older servers."""
+        """Return the highest-scoring nonempty mask for each prompt.
+
+        Older servers fall back to single queries, which test only the top
+        candidate and report a miss if its mask is empty.
+        """
         try:
             response = self._client.call(
                 "sam3.segment_texts",
@@ -81,7 +85,7 @@ class Sam3Client:
     ) -> Sam3Result:
         """Segment an image using exactly one text prompt or positive point.
 
-        Point coordinates use RPent's image convention: ``[row, col]``.
+        Only the top candidate is considered. Points use ``[row, col]``.
         """
         prompt = text_prompt.strip() if isinstance(text_prompt, str) else None
         has_text = bool(prompt)

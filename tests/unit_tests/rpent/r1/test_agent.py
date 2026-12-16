@@ -629,7 +629,15 @@ def test_agent_grades_once_before_closing(at_limit, verdict):
         [("tool_calls", [_call("view_env")], 32)],
         limit=1,
         episode=episode,
-        outcome={"success": False, "truncated": True} if at_limit else None,
+        outcome=(
+            {
+                "success": False,
+                "truncated": True,
+                "termination_reason": "environment_step_limit",
+            }
+            if at_limit
+            else None
+        ),
     )
     cause = "environment_step_limit" if at_limit else "request_limit"
     assert result.stop_reason == ("success" if success else cause)
@@ -638,4 +646,6 @@ def test_agent_grades_once_before_closing(at_limit, verdict):
     assert result.finish_result["env_steps"] == 19
     assert len(requests) == len(batches) == 1
     assert asyncio.run(episode.finish())["termination_reason"] == result.stop_reason
+    if at_limit:
+        assert result.finish_result["termination_reason"] == "environment_step_limit"
     episode.client.finalize_episode.assert_awaited_once_with("http://test", "one")

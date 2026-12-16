@@ -15,9 +15,10 @@ Get the URL of a running R1 environment service (``endpoint``) and a task dictio
 (``task``) from your training platform. Each environment defines its own task format.
 
 Use Python 3.10–3.12 and run the install command for your chosen path from the RPent
-checkout. In both examples, ``client.session`` returns the opening data and PNG images
-in camera order. If the task has already ended, the example returns the outcome
-without calling the model. Leaving ``async with`` closes the session.
+checkout. Both examples open a session with ``client.session`` and pass the opening
+data and PNG images in camera order to ``Episode``. If the task ends during setup,
+the examples return the outcome without calling the model. Leaving ``async with``
+closes the session.
 
 .. _r1-trainer:
 
@@ -32,9 +33,10 @@ Install the session client.
 
 Pass your asynchronous generation function as ``generate``. It takes a dictionary with
 ``messages`` and OpenAI tool definitions in ``tools``.
-For Chat Completions, return ``choices[0]`` from the response dictionary, including
-both ``message`` and ``finish_reason``. If the model server omits the stop reason, set
-``choice["finish_reason"] = None`` before returning from ``generate``.
+
+Return a dictionary with ``message`` and ``finish_reason``. For Chat Completions, use
+``choices[0]`` from the response dictionary. Set ``finish_reason`` to ``None`` if the
+server omits it.
 
 .. code-block:: python
 
@@ -62,8 +64,7 @@ Call ``await train_one(endpoint, task, generate)`` to run one episode.
 reply stops the episode before any of its tools run.
 
 Check ``episode.reason`` to see whether to stop. The return value of ``step`` only
-identifies a protocol error for that turn. After at most 32 turns,
-``episode.finish()`` returns the outcome.
+identifies a protocol error for that turn.
 
 .. dropdown:: Read the tool results for each turn
 
@@ -134,10 +135,10 @@ the environment reached its step limit.
    verdict. A successful verdict changes the stop reason to ``success``. A protocol
    error that ends the episode skips this check.
 
-Batch Queries and Context Compaction
-------------------------------------
+Tool Calls and Context Compaction
+---------------------------------
 
-Both examples use the same tool call limits and context compaction rules.
+Both paths use the same tools, call limits, and context compaction rules.
 
 .. dropdown:: Batch measurements from one observation
 
@@ -162,27 +163,31 @@ Both examples use the same tool call limits and context compaction rules.
    The default window holds 65,536 tokens. Above 48,000 input tokens, RPent keeps the
    opening, the two latest messages with images, and the two latest reasoning blocks.
    It removes older images and reasoning first. If the prompt is still too long, it
-   drops older groups while retaining at least six recent logical messages. Each tool
-   call stays with its results.
+   drops older groups while retaining at least six recent logical messages. A tool call
+   and its results are kept or removed together.
 
    If the model server explicitly rejects an oversized prompt, the trainer can call
-   ``episode.conversation.maybe_compact(force=True)``. If the history changes, rebuild
-   the request and retry generation once. Otherwise stop. Never repeat the previous
-   tool call. The RPent agent handles this retry automatically.
+   ``episode.conversation.maybe_compact(force=True)``. It returns ``True`` if the history
+   changed. In that case, rebuild the request and retry generation once. On ``False``,
+   stop. Never repeat the previous tool call. The RPent agent handles this retry.
 
 .. dropdown:: Choose vision tools for an environment adapter
 
-   Use ``components/tools/rgbd`` for standard segmentation and depth queries.
+   Use :doc:`../toolkits/rgbd` for standard segmentation and depth queries.
    Use ``components/tools/r1`` when the model queries an earlier image region
    by ``mask_id``. These tools keep masks and the corresponding camera frames
    in the session.
+
+   A single SAM3 query tests only the top candidate. If its mask is empty, the
+   query returns no match. With two to eight text queries on the same frame,
+   a batch-capable server picks the best nonempty mask for each prompt.
 
 Run the Offline Tests
 ------------------------
 
 Install ``.[r1,planner]`` and pytest. From the RPent checkout, run the
 following command to test tool calls, context compaction, and stopping
-conditions in both examples. The tests simulate the model and environment.
+conditions for both paths. The tests simulate the model and environment.
 
 .. code-block:: bash
 

@@ -231,6 +231,7 @@ class Episode:
                 self.reason = "success"
         self.reason = self.reason or reason
         return {
+            **_terminal_details(self.outcome or {}),
             "success": self.success,
             "truncated": self.truncated,
             "progress_score": self.progress,
@@ -238,5 +239,4 @@ class Episode:
             "termination_reason": self.reason,
             "invalid_tool_turns": len(self.errors),
             "protocol_error_kinds": list(self.errors),
-            **_terminal_details(self.outcome or {}),
         }
