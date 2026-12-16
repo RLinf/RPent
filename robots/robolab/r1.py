@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -350,6 +352,24 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
         )
 
 
+def _shoulder_camera(task: dict[str, Any]) -> str:
+    camera = task.get("shoulder_camera")
+    left, right = CAMERAS[0], "over_shoulder_right_camera"
+    if camera in (left, right):
+        return camera
+    if camera not in (None, "random"):
+        raise ValueError(f"Unknown RoboLab shoulder_camera: {camera!r}")
+    randomized = os.getenv("RPENT_ROBOLAB_RANDOMIZE_SHOULDER", "").strip().lower()
+    if (
+        camera == "random"
+        or task.get("randomize_shoulder_camera")
+        or randomized in {"1", "true", "yes"}
+    ):
+        key = f"{task['task_name']}:{task['seed']}".encode()
+        return (left, right)[hashlib.sha256(key).digest()[0] & 1]
+    return left
+
+
 @contextmanager
 def open_episode(
     task: dict[str, Any],
@@ -369,6 +389,7 @@ def open_episode(
     ):
         raise ValueError("Expected a RoboLab task class and a nonnegative integer seed")
 
+    shoulder = _shoulder_camera(task)
     render_quality = resolve_render_quality(render_quality)
 
     def create():
@@ -383,8 +404,7 @@ def open_episode(
             task=name,
             seed=seed,
             max_episode_steps=max_episode_steps,
-            shoulder_camera=task.get("shoulder_camera"),
-            randomize_shoulder_camera=task.get("randomize_shoulder_camera", False),
+            active_shoulder=shoulder,
         )
         with bind_episode(
             RoboLabPrimitives,

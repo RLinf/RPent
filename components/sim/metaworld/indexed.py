@@ -12,15 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Native MetaWorld scene, calibrated cameras, and fixed-horizon TCP control."""
+"""MT1 reset by task index for R1.
 
-import hashlib
+The Gym facade samples on reset and enforces its own horizon. R1 selects an
+exact MT1 state and controls the native Sawyer for the requested step budget.
+"""
+
 from functools import lru_cache
 
 import numpy as np
 
 from components.sim.metaworld.camera import camera_meta, camera_pose
 from components.sim.metaworld.config import MAX_EPISODE_STEPS as NATIVE_HORIZON
+from rpent.components.env.mujoco import support_point
 
 # Preserve the recorded R1 instructions, including the ten tasks that use
 # different planner-facing wording in the ordinary MetaWorld CLI.
@@ -103,41 +107,6 @@ def _cached_mt1(task_name: str, mt1_seed: int):
     return metaworld.MT1(task_name, seed=mt1_seed)
 
 
-def _digest(values):
-    return hashlib.sha256(np.asarray(values, dtype="<f8").tobytes()).hexdigest()
-
-
-def _reset_native_env(env, task, index: int, mt1_seed: int) -> dict:
-    """Apply ``task`` + ``index`` seed to an existing MetaWorld env and return replay hashes."""
-    env.set_task(task)
-    env.seed(index)
-    env.reset(seed=index)
-    return {
-        "task_index": index,
-        **({"mt1_seed": mt1_seed} if mt1_seed else {}),
-        "rand_vec_sha256": _digest(env._last_rand_vec),
-        "init_qpos_sha256": _digest(env.data.qpos),
-    }
-
-
-def initial_scene(task_name: str, index: int, benchmark=None, *, mt1_seed: int = 0):
-    """Reset the selected MT1 task and return its native environment and replay hashes."""
-    if type(index) is not int or not 0 <= index < 50:
-        raise ValueError("MetaWorld task index must be in [0, 49]")
-    if benchmark is None:
-        benchmark = _cached_mt1(task_name, mt1_seed)
-    task = benchmark.train_tasks[index]
-    env = benchmark.train_classes[task_name]()
-    try:
-        identity = _reset_native_env(env, task, index, mt1_seed)
-        if env.curr_path_length != 0 or env.max_path_length != NATIVE_HORIZON:
-            raise RuntimeError("Unexpected MetaWorld native step budget")
-        return env, identity
-    except BaseException:
-        env.close()
-        raise
-
-
 class IndexedScene:
     """Own the native Sawyer physics and allocate its RGB-D renderer on first view."""
 
@@ -150,25 +119,21 @@ class IndexedScene:
         render_quality: str = "fast",
         mt1_seed: int = 0,
     ):
-        limit = int(max_episode_steps)
-        if limit < 1:
-            raise ValueError("max_episode_steps must be positive")
         if task_name not in TASK_DESCRIPTIONS:
             raise ValueError(f"Unknown MetaWorld task: {task_name!r}")
         self.task_name = task_name
         self.render_quality = render_quality
         self.image_size = FAST_SIZE if self.render_quality == "fast" else SIZE
-        self.env, self.identity = initial_scene(
-            self.task_name, index, mt1_seed=mt1_seed
-        )
+        self.env = None
         self.renderer = None
         self._vopt = None
         self._rgb_buf = None
         self._depth_buf = None
         try:
-            self._start(limit)
+            self.reset_episode(index, max_episode_steps, mt1_seed=mt1_seed)
         except BaseException:
-            self.close()
+            if self.env is not None:
+                self.close()
             raise
 
     def _start(self, limit: int) -> None:
@@ -182,7 +147,6 @@ class IndexedScene:
         self.grip_command = -1.0
         self.success = False
         self.task_language = TASK_DESCRIPTIONS[self.task_name]
-        self.last_info = {**self.identity, "init_state_id": self.identity["task_index"]}
 
     def get_task_language(self) -> str:
         return self.task_language
@@ -205,10 +169,16 @@ class IndexedScene:
         limit = int(max_episode_steps)
         if limit < 1:
             raise ValueError("max_episode_steps must be positive")
-        self.env.max_path_length = NATIVE_HORIZON
         benchmark = _cached_mt1(self.task_name, mt1_seed)
-        task = benchmark.train_tasks[index]
-        self.identity = _reset_native_env(self.env, task, index, mt1_seed)
+        if self.env is None:
+            self.env = benchmark.train_classes[self.task_name]()
+        else:
+            self.env.max_path_length = NATIVE_HORIZON
+        self.env.set_task(benchmark.train_tasks[index])
+        self.env.seed(index)
+        self.env.reset(seed=index)
+        if self.env.curr_path_length != 0 or self.env.max_path_length != NATIVE_HORIZON:
+            raise RuntimeError("Unexpected MetaWorld native step budget")
         self._start(limit)
 
     def close(self):
@@ -220,8 +190,6 @@ class IndexedScene:
             self.env.close()
 
     def calibration(self):
-        import mujoco
-
         m, d = self.model, self.data
         base = d.body("base").xpos
         table = d.body("tablelink")
@@ -229,14 +197,10 @@ class IndexedScene:
         forward[2] = 0.0
         forward /= np.linalg.norm(forward)
         up = np.array([0.0, 0.0, 1.0])
-        boxes = np.flatnonzero(
-            (m.geom_bodyid == table.id)
-            & (m.geom_type == mujoco.mjtGeom.mjGEOM_BOX)
-            & ((m.geom_contype != 0) | (m.geom_conaffinity != 0))
-        )
         top = max(
-            d.geom_xpos[i, 2] + abs(d.geom_xmat[i].reshape(3, 3)[2]) @ m.geom_size[i]
-            for i in boxes
+            point[2]
+            for i in np.flatnonzero(m.geom_bodyid == table.id)
+            if (point := support_point(m, d, i, allow_plane=False)) is not None
         )
         hand = d.body("hand")
         hand_rotation = hand.xmat.reshape(3, 3)
@@ -247,7 +211,11 @@ class IndexedScene:
             "coordinate_calibration": {
                 "base_xyz": base.tolist(),
                 "base_rotation": np.column_stack(
-                    (forward, np.cross(up, forward), up)
+                    (
+                        forward,
+                        np.cross(up, forward),
+                        up,
+                    )
                 ).tolist(),
                 "table_top_xyz": [*table.xpos[:2], top],
                 "tcp": "finger_pad_midpoint",

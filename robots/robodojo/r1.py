@@ -287,8 +287,10 @@ class RoboDojoPrimitives(RecordedPerception):
             receipt = ToolResult(
                 data=self._native_call(self.native.execute_updates, updates)
             )
-            if not self._check_execution(receipt):
-                receipt.data.setdefault("arm", arm)
+            if not self._check_execution(receipt) or receipt.data.get("error"):
+                receipt.data.update(
+                    arm=arm, status="error", env_steps=self.env_steps - start_steps
+                )
                 return receipt
             motion = self._motion_after(receipt)
             if self.env_steps <= before:

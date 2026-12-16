@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Headless DROID absolute-IK control for a single RoboLab scene."""
+"""Control one RoboLab scene with absolute DROID end-effector poses.
+
+The standard RoboLab server steps joint targets. R1 needs Isaac's IK controller
+and live grasp measurements on the simulation thread.
+"""
 
 from __future__ import annotations
 
@@ -41,11 +45,7 @@ _JAWS = ("left_inner_finger", "right_inner_finger")
 _GRIPPER_PATH = "Gripper/Robotiq_2F_85"
 _PAD_MESH = "Defeatured_2F_85_PAD_OPEN_fingertipsstep"
 
-# Fast RTX preset (single environment): preserves NRD real-time direct/GI
-# shadow denoising and native texture-streaming budgets (preventing 1-spp DomeLight speckle
-# noise or blurred/unloaded textures), disables AO/reflections/DLSS-G/PathTracing OptiX
-# denoiser, shrinks unused default 1280x720 viewport to 64x64, and uses DLSS Performance
-# (execMode=0).
+# Keep denoising and texture streaming enabled for the planner images.
 _FAST_KIT_FLAGS = (
     "--/app/renderer/resolution/width=64",
     "--/app/renderer/resolution/height=64",
@@ -62,23 +62,19 @@ _FAST_KIT_FLAGS = (
     "--/rtx/hydra/materialSyncLoads=true",
     "--/omni.kit.plugin/syncUsdLoads=true",
 )
-# Right-sized single-environment (num_envs == 1) PhysX GPU buffer capacities.
-# Upstream RoboLab base.py hardcodes 1 GiB each for temp/heap/collision_stack (3 GiB)
-# plus 4096-env IsaacLab contact/aggregate pair tables; shrinking strictly the buffer
-# capacities for num_envs=1 saves >3.1 GiB per worker with 100% identical solver physics.
+# RoboLab defaults to buffers sized for thousands of concurrent environments.
 _SINGLE_ENV_PHYSX_CAPACITIES: dict[str, int] = {
-    "gpu_temp_buffer_capacity": 2**24,  # 16 MiB (vs 2**30 = 1 GiB)
-    "gpu_heap_capacity": 2**25,  # 32 MiB initial, auto-grows (vs 2**30 = 1 GiB)
-    "gpu_collision_stack_size": 2**25,  # 32 MiB (vs 2**30 = 1 GiB)
-    "gpu_max_rigid_contact_count": 2
-    ** 19,  # 524,288 contacts (>250x 1-env need, vs 2**23)
-    "gpu_max_rigid_patch_count": 2**15,  # 32,768 patches (vs 5 * 2**15)
-    "gpu_found_lost_pairs_capacity": 2**18,  # 262,144 pairs (vs 2**21)
-    "gpu_found_lost_aggregate_pairs_capacity": 2**19,  # 524,288 pairs (vs 2**25)
-    "gpu_total_aggregate_pairs_capacity": 2**18,  # 262,144 pairs (vs 2**21)
-    "gpu_max_soft_body_contacts": 2**17,  # 131,072 (vs 2**20)
-    "gpu_max_particle_contacts": 2**17,  # 131,072 (vs 2**20)
-    "gpu_max_num_partitions": 4,  # power of 2 (vs 8)
+    "gpu_temp_buffer_capacity": 2**24,
+    "gpu_heap_capacity": 2**25,
+    "gpu_collision_stack_size": 2**25,
+    "gpu_max_rigid_contact_count": 2**19,
+    "gpu_max_rigid_patch_count": 2**15,
+    "gpu_found_lost_pairs_capacity": 2**18,
+    "gpu_found_lost_aggregate_pairs_capacity": 2**19,
+    "gpu_total_aggregate_pairs_capacity": 2**18,
+    "gpu_max_soft_body_contacts": 2**17,
+    "gpu_max_particle_contacts": 2**17,
+    "gpu_max_num_partitions": 4,
 }
 _COMMON_KIT_FLAGS = (
     "--/renderer/multiGpu/enabled=false",
@@ -620,33 +616,6 @@ class RoboLabEpisode:
         return self.get_motion_state()
 
 
-def resolve_robolab_shoulder_camera(
-    task: str,
-    seed: int,
-    *,
-    shoulder_camera: str | None = None,
-    randomize_shoulder_camera: bool = False,
-) -> str:
-    """Resolve the active RoboLab over-shoulder camera deterministically for ``(task, seed)``."""
-    import hashlib
-
-    env_rand = os.environ.get("RPENT_ROBOLAB_RANDOMIZE_SHOULDER", "").strip().lower()
-    use_rand = bool(randomize_shoulder_camera) or env_rand in {"1", "true", "yes"}
-    if shoulder_camera in {
-        "over_shoulder_left_camera",
-        "over_shoulder_right_camera",
-    }:
-        return shoulder_camera
-    if shoulder_camera == "random" or use_rand:
-        digest = hashlib.sha256(f"{task}:{int(seed)}".encode()).digest()
-        return (
-            "over_shoulder_right_camera"
-            if (digest[0] & 1)
-            else "over_shoulder_left_camera"
-        )
-    return "over_shoulder_left_camera"
-
-
 def _apply_single_env_physx_cfg(cfg: Any) -> None:
     """Shrink multi-env PhysX GPU buffer capacities to ample single-env sizes without touching solver physics."""
     scene_cfg = getattr(cfg, "scene", None)
@@ -806,8 +775,7 @@ class RoboLabEpisodeRuntime:
         task: str,
         seed: int,
         max_episode_steps: int,
-        shoulder_camera: str | None = None,
-        randomize_shoulder_camera: bool = False,
+        active_shoulder: str,
     ) -> RoboLabEpisode:
         """Open (or warm-reuse) a single-slot seeded RoboLab episode."""
         if max_episode_steps <= 0:
@@ -827,25 +795,13 @@ class RoboLabEpisodeRuntime:
             auto_register_droid_abs_ik_envs,
         )
 
-        active_shoulder = resolve_robolab_shoulder_camera(
-            task,
-            int(seed),
-            shoulder_camera=shoulder_camera,
-            randomize_shoulder_camera=randomize_shoulder_camera,
-        )
         active_cameras = (active_shoulder, "wrist_cam")
 
         width, height = self._default_render_size
         scene_key = (task, active_shoulder)
 
         if self._scene is not None and self._scene_key == scene_key:
-            step_dt = float(getattr(self, "_step_dt", 0.0) or 0.0)
-            native_len_s = float(getattr(self, "_native_episode_length_s", 0.0) or 0.0)
-            if step_dt > 0.0 and native_len_s > 0.0 and hasattr(self._scene, "cfg"):
-                self._scene.cfg.episode_length_s = max(
-                    native_len_s,
-                    float(max_episode_steps) * step_dt,
-                )
+            self._set_horizon(self._scene.cfg, max_episode_steps)
             self._reset_scene(int(seed))
             self.flush_render_if_dirty()
             return self._episode(task, seed, max_episode_steps)
@@ -867,17 +823,11 @@ class RoboLabEpisodeRuntime:
             _apply_single_env_physx_cfg(cfg)
             if self._render_quality == "fast":
                 _apply_fast_render_cfg(cfg)
-            step_dt = float(getattr(cfg.sim, "dt", 0.0)) * int(
-                getattr(cfg.decimation, "value", getattr(cfg, "decimation", 0))
+            self._step_dt = float(cfg.sim.dt) * int(
+                getattr(cfg.decimation, "value", cfg.decimation)
             )
-            native_episode_length_s = float(
-                getattr(cfg, "episode_length_s", 0.0) or 0.0
-            )
-            if step_dt > 0:
-                cfg.episode_length_s = max(
-                    native_episode_length_s,
-                    float(max_episode_steps) * step_dt,
-                )
+            self._native_episode_length_s = float(cfg.episode_length_s)
+            self._set_horizon(cfg, max_episode_steps)
             if getattr(cfg, "subtasks", None) is not None:
                 import robolab.constants
                 from isaaclab.managers import (
@@ -946,8 +896,6 @@ class RoboLabEpisodeRuntime:
             env, cfg = create_env(cfg, **create_kwargs)
             self._scene = env
             self._scene_key = scene_key
-            self._native_episode_length_s = native_episode_length_s
-            self._step_dt = step_dt
             self._active_cameras = active_cameras
             self._instruction = _resolve_robolab_instruction(
                 cfg.instruction, tier="specific"
@@ -964,6 +912,11 @@ class RoboLabEpisodeRuntime:
                 logger.exception("RoboLab could not release a failed scene")
             raise
 
+    def _set_horizon(self, cfg: Any, steps: int) -> None:
+        # Keep Isaac running through the R1 budget. episode_status enforces the
+        # requested cutoff, even when it is shorter than the task's own horizon.
+        cfg.episode_length_s = max(self._native_episode_length_s, steps * self._step_dt)
+
     def _episode(self, task: str, seed: int, max_episode_steps: int) -> RoboLabEpisode:
         return RoboLabEpisode(
             self._scene,
@@ -972,6 +925,7 @@ class RoboLabEpisodeRuntime:
                 "task": task,
                 "seed": seed,
                 "max_episode_steps": max_episode_steps,
+                # R1 observations report Isaac's effective limit after configuration.
                 "native_max_episode_steps": int(self._scene.max_episode_length),
             },
             cameras=self._active_cameras,

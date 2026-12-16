@@ -1236,6 +1236,29 @@ def test_r1_rejection_and_uncertain_action_are_distinct(r1_motion):
     assert episode.robot_state()["state_stale"]
 
 
+def test_r1_does_not_hide_a_rejected_settling_step(r1_motion):
+    env = r1_motion.env
+    measure = env.get_motion_state
+    env.get_motion_state = lambda: {
+        **measure(),
+        "targets": {"left_arm_joint_state": env.path[-1]},
+    }
+    step = env.step_joint_update
+
+    def reject_hold(**action):
+        if env.step_count == len(env.path):
+            raise ActionRejected("hold rejected")
+        return step(**action)
+
+    env.step_joint_update = reject_hold
+    result = r1_motion.move_to("left", [0.11, 0.2, 0.82])
+    assert result.data["status"] == "error"
+    assert result.data["stop_reason"] == "rejected"
+    assert result.data["error"] == "hold rejected"
+    assert r1_motion.env_steps == len(env.path)
+    assert not r1_motion.ended
+
+
 def test_r1_propagates_native_cancellation_without_settling(r1_motion):
     env = r1_motion.env
 

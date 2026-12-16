@@ -15,6 +15,8 @@
 
 """Measured frame and prompt contracts without simulator imports."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
@@ -97,3 +99,42 @@ def test_batched_quaternions_round_trip():
     native = quaternion_wxyz(pose)
     np.testing.assert_allclose(native[1], [1, 0, 0, 0])
     np.testing.assert_allclose(rotation_from_wxyz(native).as_matrix(), pose.as_matrix())
+
+
+def test_grasp_frame_from_mounted_links_and_box_contacts():
+    from robots.robotwin.calibration import RobotwinFrame, robotwin_calibration
+
+    def box(position, half):
+        def pose(point):
+            matrix = np.eye(4)
+            matrix[:3, 3] = point
+            return SimpleNamespace(p=point, to_transformation_matrix=lambda: matrix)
+
+        shape = SimpleNamespace(half_size=half, get_local_pose=lambda: pose([0, 0, 0]))
+        return SimpleNamespace(
+            get_pose=lambda: pose(position), get_collision_shapes=lambda: [shape]
+        )
+
+    robot = SimpleNamespace()
+    for arm, y in (("left", 0.2), ("right", -0.2)):
+        mount = box([0, y, 0], [0.01] * 3)
+        setattr(robot, arm + "_arm_joints", [SimpleNamespace(parent_link=mount)])
+        setattr(robot, "get_" + arm + "_tcp_pose", lambda: [0, 0, 0.1, 1, 0, 0, 0])
+        setattr(robot, "get_" + arm + "_ee_pose", lambda: [0, 0, 0, 1, 0, 0, 0])
+        fingers = [box([0, dy, 0.1], [0.01] * 3) for dy in (-0.03, 0.03)]
+        setattr(
+            robot,
+            arm + "_gripper",
+            [(SimpleNamespace(child_link=link), 1, 0) for link in fingers],
+        )
+    task = SimpleNamespace(robot=robot, table=box([0, 0, -0.05], [0.5, 0.5, 0.05]))
+    calibration = robotwin_calibration(task)
+    frame = RobotwinFrame.from_calibration(calibration)
+    assert frame.coordinates.table_height_m == 0
+    for arm in ("left", "right"):
+        offsets = calibration["pad_offsets_in_finger_m"][arm]
+        np.testing.assert_allclose(offsets, [[0, 0.01, 0], [0, -0.01, 0]], atol=1e-12)
+        tcp = getattr(robot, "get_" + arm + "_tcp_pose")()
+        model = frame.model_pose(tcp, arm)
+        target = frame.world_target(model["xyz"], model["orientation_rpy"], tcp, arm)
+        np.testing.assert_allclose(target, tcp, atol=0.0002)

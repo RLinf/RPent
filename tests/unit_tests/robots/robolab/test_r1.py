@@ -32,12 +32,13 @@ from robots.robolab.absolute_ik import (
     _FAST_KIT_FLAGS as RL_FAST_KIT_FLAGS,
 )
 from robots.robolab.absolute_ik import (
-    _SINGLE_ENV_PHYSX_CAPACITIES,
     RoboLabEpisodeRuntime,
     _apply_fast_render_cfg,
     _apply_single_env_physx_cfg,
+    episode_status,
     require_isaac_eula,
 )
+from robots.robolab.geometry import inner_pad_center, root_control_action
 from robots.robolab.r1 import RoboLabPrimitives, open_episode
 
 
@@ -104,6 +105,88 @@ def test_robolab_wrist_image_matches_the_requested_limit(droid, width, limit, ex
             assert view.size == (expected, expected * 9 // 16)
 
 
+def test_absolute_target_uses_the_root_frame_and_mirrored_pad_faces():
+    axes = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+    action = root_control_action(
+        np.array([1.0, 0.1, 0.2]), axes, 0.2, np.array([1.0, 0.0, 0.0]), axes
+    )
+    np.testing.assert_allclose(action, [0.1, 0, 0.2, 1, 0, 0, 0, 1])
+    pads = np.array(
+        [
+            [x, y, z]
+            for x in (0.0, 0.01)
+            for y, z in ((-0.01, 0), (0.01, 0), (0.01, 0.02), (-0.01, 0.02))
+        ]
+    )
+    point = inner_pad_center(
+        pads, [[0, 1, 2, 3], [7, 6, 5, 4]], np.array([0.05, 0, 0.01])
+    )
+    np.testing.assert_allclose(point, [0.01, 0, 0.01])
+
+
+def test_droid_moves_the_pad_midpoint_and_holds_it_while_closing(droid):
+    motion = droid.get_motion_state()
+
+    def step(xyz, quat, opening, expected_step):
+        assert expected_step == motion["status"]["step"]
+        motion["status"]["step"] += 1
+        motion.update(
+            flange_world_xyz=xyz,
+            flange_quaternion_wxyz=quat,
+            tcp_world_xyz=xyz + [0, 0, 0.1],
+            opening=opening,
+        )
+        return motion
+
+    droid.step_to = step
+    arm = RoboLabPrimitives(env=droid, check_cancelled=lambda: None)
+    assert arm.move_to([0.05, 0, 0.2]).data["status"] == "reached"
+    assert arm.set_gripper(0).data["status"] == "reached"
+    np.testing.assert_allclose(motion["flange_world_xyz"], [0.05, 0, 0.1])
+    assert motion["opening"] == 0
+
+
+def test_divergent_droid_truncates_and_forgets_progress(droid):
+    motion = droid.get_motion_state()
+
+    def diverge(*args, **kwargs):
+        motion["status"].update(
+            step=1, env_end_reason="physics_diverged", truncated=True
+        )
+        return motion
+
+    droid.step_to = diverge
+    arm = RoboLabPrimitives(env=droid, check_cancelled=lambda: None)
+    assert arm.move_to([0.05, 0, 0.2]).data["reason"] == "truncated"
+    assert arm.env_steps == 1 and arm.progress() == 0 and not arm.native_success()
+
+
+def test_shoulder_selection_is_checked_before_launch(monkeypatch):
+    task = {"task_name": "BananaInBowlTask", "seed": 3}
+    monkeypatch.delenv("RPENT_ROBOLAB_RANDOMIZE_SHOULDER", raising=False)
+    assert r1._shoulder_camera(task) == "over_shoulder_left_camera"
+    assert r1._shoulder_camera(
+        dict(task, shoulder_camera="random")
+    ) == r1._shoulder_camera(dict(task, randomize_shoulder_camera=True))
+    with (
+        pytest.raises(ValueError, match="shoulder_camera"),
+        open_episode(dict(task, shoulder_camera="unknown")),
+    ):
+        pytest.fail("Invalid camera started a scene")
+
+
+def test_reuse_extends_and_restores_isaac_time_without_losing_the_r1_cutoff(rt):
+    rt._step_dt = 0.02
+    rt._native_episode_length_s = 8.0
+    cfg = SimpleNamespace()
+    rt._set_horizon(cfg, 1000)
+    assert cfg.episode_length_s == 20.0
+    rt._set_horizon(cfg, 50)
+    assert cfg.episode_length_s == 8.0
+    assert episode_status(50, 50, None)["truncated"]
+    assert not episode_status(50, 50, True)["truncated"]
+
+
 def test_unconfirmed_motion_does_not_claim_a_native_termination(droid):
     def lost(*args, **kwargs):
         raise ConnectionError("lost reply")
@@ -144,9 +227,10 @@ def test_robolab_single_env_physx_shrinks_1gib_buffers_without_touching_solver()
         sim=SimpleNamespace(physx=physx),
     )
     _apply_single_env_physx_cfg(cfg)
-    for attr, expected_cap in _SINGLE_ENV_PHYSX_CAPACITIES.items():
-        assert getattr(physx, attr) == expected_cap
-    # Solver accuracy parameters must stay 100% untouched.
+    assert physx.gpu_temp_buffer_capacity == 16 * 1024**2
+    assert physx.gpu_heap_capacity == physx.gpu_collision_stack_size == 32 * 1024**2
+    assert physx.gpu_max_rigid_contact_count == 2**19
+    assert physx.gpu_max_num_partitions == 4
     assert physx.solver_type == 1
     assert physx.bounce_threshold_velocity == pytest.approx(0.2)
     assert physx.friction_offset_threshold == pytest.approx(0.04)
@@ -204,8 +288,17 @@ def test_robolab_fast_render_cfg_preserves_nrd_denoiser_and_shrinks_dlss_and_vie
     assert viewer_cfg.resolution == (64, 64)
 
 
-def test_robolab_reset_scene_restores_ik_lambda_and_resets_recorders() -> None:
-    rt = RoboLabEpisodeRuntime.__new__(RoboLabEpisodeRuntime)
+@pytest.fixture
+def rt(monkeypatch):
+    app = SimpleNamespace(update=lambda: None, close=lambda: None)
+    launcher = SimpleNamespace(AppLauncher=lambda **kw: SimpleNamespace(app=app))
+    monkeypatch.setitem(sys.modules, "isaaclab.app", launcher)
+    monkeypatch.setitem(sys.modules, "cv2", SimpleNamespace())
+    monkeypatch.setattr("robots.robolab.absolute_ik.require_isaac_eula", lambda: None)
+    return RoboLabEpisodeRuntime()
+
+
+def test_robolab_reset_scene_restores_ik_lambda_and_resets_recorders(rt) -> None:
     rt._render_dirty = False
     calls: list[tuple[str, Any]] = []
     ik_params = {"lambda_val": 0.25}
@@ -229,7 +322,10 @@ def test_robolab_reset_scene_restores_ik_lambda_and_resets_recorders() -> None:
                         )
                     ],
                     reset=lambda env_ids=None: calls.append(
-                        ("subtask_reset", list(env_ids or []))
+                        (
+                            "subtask_reset",
+                            list(env_ids or []),
+                        )
                     ),
                     infos=[{"score": 0.8}],
                     _final_infos=[{"score": 0.8}],
@@ -252,6 +348,7 @@ def test_robolab_reset_scene_restores_ik_lambda_and_resets_recorders() -> None:
 
 def test_robolab_reset_scene_restores_articulation_targets_ik_controller_and_predicate_state(
     monkeypatch,
+    rt,
 ) -> None:
     class _FakeTensor:
         def __init__(self, vals: list[float]) -> None:
@@ -283,7 +380,6 @@ def test_robolab_reset_scene_restores_articulation_targets_ik_controller_and_pre
     )
     monkeypatch.setitem(sys.modules, "robolab.core.world.world_state", fake_ws_mod)
 
-    rt = RoboLabEpisodeRuntime.__new__(RoboLabEpisodeRuntime)
     rt._render_dirty = False
     rt._scene = SimpleNamespace(
         scene=SimpleNamespace(articulations={"robot": fake_art}),
@@ -350,9 +446,8 @@ def test_requires_accepted_isaac_terms(monkeypatch):
     require_isaac_eula()
 
 
-def test_release_scene_closes_all_resources_on_teardown_error(monkeypatch):
+def test_release_scene_closes_all_resources_on_teardown_error(monkeypatch, rt):
     calls = []
-    rt = RoboLabEpisodeRuntime.__new__(RoboLabEpisodeRuntime)
     rt._scene = SimpleNamespace(close=lambda: calls.append("close"))
     rt._scratch = SimpleNamespace(cleanup=lambda: calls.append("scratch"))
 

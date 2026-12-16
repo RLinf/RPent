@@ -549,16 +549,10 @@ class RoboTwinAgentEnv(RoboTwinEnv):
                 else sub_env.task.robot.right_plan_path
             )
             result = planner(target.tolist())
-            return {
-                "status": result.get("status", "Unknown"),
-                "position": (
-                    np.asarray(result["position"], dtype=np.float64)
-                    if result.get("position") is not None
-                    else None
-                ),
-                "velocity": (
-                    np.asarray(result["velocity"], dtype=np.float64)
-                    if result.get("velocity") is not None
-                    else None
-                ),
-            }
+            status = result.get("status", "Unknown")
+            plan = {"status": status, "position": None, "velocity": None}
+            if status == "Success":
+                for key in ("position", "velocity"):
+                    if result.get(key) is not None:
+                        plan[key] = np.asarray(result[key], dtype=np.float64)
+            return plan

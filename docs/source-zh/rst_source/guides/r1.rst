@@ -3,12 +3,12 @@
 启动 R1 仿真服务
 ================
 
-用 ``rpent-r1 serve`` 为在线强化学习提供一个仿真环境。下面以 LIBERO-PRO 为例，启动服务并检查能否接收任务。已有服务地址的用户可直接阅读 :doc:`../development/r1_sessions`。
+用 ``rpent-r1 serve`` 启动在线强化学习所需的仿真服务。已有服务地址的用户可直接阅读 :doc:`../development/r1_sessions`。
 
 启动 LIBERO-PRO
 ---------------
 
-在配有 NVIDIA GPU 和驱动的 Linux 仿真机上，按 :doc:`安装指南 <../get_started/installation>` 准备 uv 和 RPent 源码。在仓库根目录安装环境，下载场景资源。安装脚本会选择兼容的 Python 版本（3.10 至 3.12）。
+在配有 NVIDIA GPU 和驱动的 Linux 主机上，按 :doc:`安装指南 <../get_started/installation>` 准备 uv 和 RPent 源码。在仓库根目录安装环境，下载场景资源。安装脚本会选择兼容的 Python 版本（3.10 至 3.12）。
 
 .. code-block:: bash
 
@@ -23,14 +23,16 @@
 
    curl -fsS http://127.0.0.1:8100/health
 
-返回的 ``environment`` 应为 ``libero``。``healthy`` 为 ``true`` 且 ``active_sessions`` 为 ``0`` 时，服务可以接收任务。服务在第一次接收任务时加载场景。用 :ref:`腕部相机示例 <r1-libero-check>` 验证图像能否读回。
+确认 ``environment`` 为 ``libero``、``healthy`` 为 ``true``、``active_sessions`` 为 ``0``。此时服务空闲，首次接收任务时才加载场景。运行 :ref:`腕部相机示例 <r1-libero-check>` 检查能否读到图像。
 
-服务一次只接收一个会话。收到 HTTP 429 时，等待当前会话结束，或让训练程序选用其他空闲服务。默认地址只允许本机连接，跨机器使用时请在可信网络内配置 :ref:`监听地址 <r1-service-options>`。
+服务一次只接收一个会话。收到 HTTP 429 时，等待当前会话结束，或让训练程序选用其他空闲服务。默认仅允许本机连接。跨主机访问、会话超时和 SAM3 地址见 :ref:`r1-service-options`。
 
-选择仿真器和任务
-----------------
+选择仿真环境和任务
+--------------------
 
-按环境页准备仿真资源，在对应的 Python 环境中启动服务。``--robot`` 选择仿真器，训练程序在每次开局时传入 ``task``。切换 LIBERO 版本时，请用对应的 ``LIBERO_TYPE`` 重新启动服务。
+按下表中的链接准备仿真资源，在对应的 Python 环境中用 ``--robot`` 指定仿真环境。训练程序每次打开会话时传入 ``task``。
+
+切换 LIBERO 版本时，修改 ``LIBERO_TYPE`` 并重启服务。使用 ``plus`` 时，先切换到独立的 ``robot-libero_plus`` 环境。
 
 .. list-table::
    :header-rows: 1
@@ -60,14 +62,18 @@
 
 .. dropdown:: 如何复现 MetaWorld 评测场景
 
-   ``seed`` 从 50 个初始状态中选一个，取值为 0 至 49。请同时传入评测数据中的 ``mt1_seed`` 来选择这组状态，省略时使用 0。
+   用评测数据中的 ``mt1_seed`` 选定一组 50 个初始状态，省略时默认为 0。再用 ``seed`` 选出其中一个，取值为 0 至 49。
 
 .. dropdown:: 使用 Isaac Sim 前的准备
 
-   RoboDojo 和 RoboLab 需要 Isaac Sim。阅读并接受 NVIDIA Omniverse 最终用户许可协议后，在仿真机上设置 ``OMNI_KIT_ACCEPT_EULA=Y``。
+   RoboDojo 和 RoboLab 需要 Isaac Sim。阅读并接受 NVIDIA Omniverse 最终用户许可协议后，在主机上设置 ``OMNI_KIT_ACCEPT_EULA=Y``。
 
-   RoboLab 默认将图像长边限制在 640 像素，标准相机输出 640 × 360。打开会话时传入 ``image_size=512`` 可进一步缩小图像，传入 ``native_image_size=True`` 可保留相机原始分辨率。
+.. dropdown:: 选择 RoboLab 的肩部相机和图像尺寸
+
+   在 ``task`` 中设置 ``shoulder_camera``，可选 ``over_shoulder_left_camera`` （默认）、``over_shoulder_right_camera`` 或 ``random``。选择 ``random`` 时，相同任务和种子会选中同一侧。
+
+   RoboLab 默认将长边限制在 640 像素，标准相机输出 640 × 360。要缩小图像，打开会话时用 ``client.session(endpoint, task, image_size=512)``。要保留原始分辨率，改用 ``native_image_size=True``。
 
 .. dropdown:: 在训练中模拟深度误差
 
-   启动服务前设置 ``RPENT_SIM2REAL_CONFIG=stage3``。对同一任务，给每组内的所有样本传入相同的 ``sim2real_group_seed``。约一半的组保留原始观测。其余组中，每台相机都有固定的位置偏差，腕部相机会忽略距离小于 12 厘米的深度值。各组的 RGB 图像均保持不变。
+   启动服务前设置 ``RPENT_SIM2REAL_CONFIG=stage3``。用 ``client.session(endpoint, task, sim2real_group_seed=7)`` 打开会话。同一任务的同组样本使用相同的组种子。约一半的组保留原始观测。其余组中，每台相机都有固定的位置偏差，腕部相机会忽略距离小于 12 厘米的深度值。各组的 RGB 图像均保持不变。

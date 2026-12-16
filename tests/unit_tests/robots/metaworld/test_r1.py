@@ -17,6 +17,7 @@
 import hashlib
 import json
 import platform
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -74,15 +75,6 @@ def test_seeded_reset_matches_native_mt1(scene):
         env.reset(seed=49)
         np.testing.assert_array_equal(scene.env._last_rand_vec, env._last_rand_vec)
         np.testing.assert_array_equal(scene.data.qpos, env.data.qpos)
-        assert scene.identity == {
-            "task_index": 49,
-            "rand_vec_sha256": hashlib.sha256(
-                env._last_rand_vec.astype("<f8").tobytes()
-            ).hexdigest(),
-            "init_qpos_sha256": hashlib.sha256(
-                env.data.qpos.astype("<f8").tobytes()
-            ).hexdigest(),
-        }
     finally:
         env.close()
 
@@ -92,17 +84,23 @@ def test_seeded_reset_matches_native_mt1(scene):
         and platform.machine() == "x86_64"
         and mujoco.__version__ == "3.16.0"
     ):
-        assert scene.identity == {
-            "task_index": 49,
-            "rand_vec_sha256": "39062a007434a0e5876dadebafbd1e06252f78462a2abcb174aa8ce167ec4641",
-            "init_qpos_sha256": "dccaa738d2d526e2b1b8831dd2c6f8be4544f2cc11e5074598a3e10f09cc2703",
-        }
+        assert (
+            hashlib.sha256(scene.env._last_rand_vec.astype("<f8").tobytes()).hexdigest()
+            == "39062a007434a0e5876dadebafbd1e06252f78462a2abcb174aa8ce167ec4641"
+        )
+        assert (
+            hashlib.sha256(scene.data.qpos.astype("<f8").tobytes()).hexdigest()
+            == "dccaa738d2d526e2b1b8831dd2c6f8be4544f2cc11e5074598a3e10f09cc2703"
+        )
 
 
 def test_initial_state_and_frame(scene):
     replay = IndexedScene("pick-place-v3", 49)
     try:
-        assert scene.identity == replay.identity
+        np.testing.assert_array_equal(
+            scene.env._last_rand_vec, replay.env._last_rand_vec
+        )
+        np.testing.assert_array_equal(scene.data.qpos, replay.data.qpos)
     finally:
         replay.close()
     assert scene.env.curr_path_length == 0
@@ -257,6 +255,38 @@ def test_custom_horizon_and_cancellation(scene):
         short.close()
 
 
+def test_control_uses_world_targets_and_per_action_steps_without_renderer():
+    def move_to(xyz, check):
+        check()
+        np.testing.assert_allclose(xyz, [1.2, 0, 0.5])
+        return {"env_steps": 4, "status": "reached", "terminated": False}
+
+    def close(opening, check):
+        check()
+        assert opening == 0
+        return {"env_steps": 6, "status": "partial", "terminated": True}
+
+    env = SimpleNamespace(
+        calibration=lambda: {
+            "coordinate_calibration": {
+                "base_xyz": [1, 0, 0],
+                "base_rotation": np.eye(3),
+                "table_top_xyz": [0, 0, 0.1],
+            },
+            "jaw_slide_axes_site": [[1, 0, 0]],
+            "wrist_to_site_in_site": [0, 0, 1],
+        },
+        move_to=move_to,
+        set_gripper=close,
+    )
+    arm = MetaWorldPrimitives(env=env, check_cancelled=lambda: None)
+    assert arm.move_to([0.2, 0, 0.5]).data == {"status": "reached", "env_steps": 4}
+    result = arm.set_gripper(0)
+    assert result.data == {"status": "partial", "reason": "terminated", "env_steps": 2}
+    assert arm.env_steps == 6 and arm.native_success()
+    assert arm.move_to([0, 0, 0]).is_error
+
+
 def test_task_descriptions():
     assert len(TASK_DESCRIPTIONS) == 50
 
@@ -302,19 +332,20 @@ def test_mt1_seed_selects_the_benchmark_on_both_open_and_reuse():
         held_task = {**task, "mt1_seed": 1000}
         with open_episode(held_task, cache=cache) as first:
             scene = first._primitives.env
-            identity = scene.identity
+            assert first.init_state_id == 2
             np.testing.assert_array_equal(
                 scene.env._last_rand_vec, native._last_rand_vec
             )
             np.testing.assert_array_equal(scene.data.qpos, native.data.qpos)
-            assert identity["mt1_seed"] == 1000
         with open_episode(task, cache=cache) as clean:
             assert clean._primitives.env is scene
-            assert "mt1_seed" not in scene.identity
-            assert scene.identity["rand_vec_sha256"] != identity["rand_vec_sha256"]
+            assert not np.array_equal(scene.env._last_rand_vec, native._last_rand_vec)
         with open_episode(held_task, cache=cache) as restored:
             assert restored._primitives.env is scene
-            assert scene.identity == identity
+            np.testing.assert_array_equal(
+                scene.env._last_rand_vec, native._last_rand_vec
+            )
+            np.testing.assert_array_equal(scene.data.qpos, native.data.qpos)
     finally:
         native.close()
         cache.close()

@@ -333,7 +333,7 @@ class LiberoEnvFacade(BaseEnvFacade):
         return {"default": box_action_spec(low, high, description)}
 
     def select_seed(self, seed: int) -> None:
-        """Pin the next local reset to a new trial of this same task."""
+        """Pin the trial. RLinf reset calls _reconfigure, which seeds the worker."""
         self._env.seed = self._env.cfg.seed = seed
         self._env.update_reset_state_ids()
         self._meta["seed"] = seed

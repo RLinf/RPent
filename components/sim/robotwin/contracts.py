@@ -41,10 +41,12 @@ RoboTwinActionType = Literal["qpos", "ee"]
 ROBOTWIN_EEF_LAYOUT = "eef16"
 
 
-def valid_arm_path(position: np.ndarray, velocity: np.ndarray) -> bool:
+def valid_arm_path(position: np.ndarray | None, velocity: np.ndarray | None) -> bool:
     """Check the complete six-joint plan before sending its first chunk."""
     return (
-        position.ndim == 2
+        position is not None
+        and velocity is not None
+        and position.ndim == 2
         and position.shape[1] == 6
         and len(position) > 0
         and velocity.shape == position.shape

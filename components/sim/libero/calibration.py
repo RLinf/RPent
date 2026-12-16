@@ -23,6 +23,8 @@ from typing import Any
 
 import numpy as np
 
+from rpent.components.env.mujoco import body_subtree, jaw_slide_axes, support_point
+
 
 class ControlObservation:
     """Attach tool coordinates to the existing worker observation."""
@@ -118,27 +120,13 @@ class ControlObservation:
             )
         kind = "floor" if field == "floor_body" else "table"
         root = model.body_name2id(body.get("name"))
-        descendants = {root}
-        for body in range(root + 1, model.nbody):
-            if int(model.body_parentid[body]) in descendants:
-                descendants.add(body)
+        descendants = body_subtree(model, root)
         surfaces = []
         for geom in range(model.ngeom):
-            if int(model.geom_bodyid[geom]) not in descendants:
-                continue
-            if not (model.geom_contype[geom] or model.geom_conaffinity[geom]):
-                continue
-            rotation = data.geom_xmat[geom].reshape(3, 3)
-            point = data.geom_xpos[geom].copy()
-            # MuJoCo box=6 and plane=0. A plane's size is not its thickness.
-            geom_type = int(model.geom_type[geom])
-            if geom_type == 6:
-                if np.max(np.abs(rotation[2])) < 1 - 1e-6:
-                    continue
-                point[2] += np.abs(rotation[2]) @ model.geom_size[geom]
-            elif kind != "floor" or geom_type != 0 or rotation[2, 2] < 1 - 1e-6:
-                continue
-            surfaces.append(point)
+            if int(model.geom_bodyid[geom]) in descendants:
+                point = support_point(model, data, geom, allow_plane=kind == "floor")
+                if point is not None:
+                    surfaces.append(point)
         if not surfaces:
             raise ValueError(
                 "Grasp calibration requires measured LIBERO support collision boxes or an upward floor plane"
@@ -190,11 +178,9 @@ class ControlObservation:
         site_rotation = data.site_xmat[site].reshape(3, 3).copy()
         if origin.shape != (3, 3):
             raise ValueError("native OSC origin rotation is unavailable")
-        # MuJoCo already rotates each slide axis into the world frame.
-        joints = [model.joint_name2id(name) for name in gripper.joints]
         return {
             "coordinate_calibration": self._calibration(native, robot),
-            "jaw_slide_axes_site": data.xaxis[joints] @ site_rotation,
+            "jaw_slide_axes_site": jaw_slide_axes(native.sim, gripper, site_rotation),
             "xyz": data.site_xpos[site].copy(),
             "rotation": site_rotation,
             "wrist_to_site_in_site": site_rotation.T

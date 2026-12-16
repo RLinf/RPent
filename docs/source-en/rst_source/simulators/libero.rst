@@ -144,7 +144,7 @@ SAM3 Configuration
 ------------------
 
 The standard ``rpent --robot libero`` workflow enables SAM 3.0 by default.
-The :ref:`R1 example <libero-r1>` runs without segmentation.
+The R1 :ref:`wrist camera example <r1-libero-check>` runs without segmentation.
 For the standard workflow, download ``sam3.pt``
 from `Hugging Face: facebook/sam3 <https://huggingface.co/facebook/sam3>`_
 or `ModelScope: facebook/sam3 <https://modelscope.cn/models/facebook/sam3>`_,
@@ -281,8 +281,8 @@ Follow :doc:`../guides/r1` to start the service and run the
 ``standard``, ``pro`` or ``plus`` at startup. Use the separate
 ``robot-libero_plus`` environment for ``plus``.
 
-In the task dictionary, ``suite`` selects a benchmark suite. Both ``task``
-and ``seed`` count from zero and select the task and initial state, respectively.
+In the task dictionary, ``suite`` selects the benchmark suite. Set ``task`` to the
+task index and ``seed`` to the initial state index. Both indices start at zero.
 Each ``execute_actions`` call accepts up to four actions by default.
 Check ``executed_count`` and ``stop_reason`` before sending another batch.
 LIBERO determines task success.

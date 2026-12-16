@@ -20,6 +20,8 @@ from __future__ import annotations
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from rpent.components.env.mujoco import body_subtree, jaw_slide_axes, support_point
+
 
 class BaseVelocityError(ValueError):
     """The requested velocity exceeds actuator limits in the reset frame."""
@@ -142,35 +144,16 @@ class PandaOmron:
             if name:
                 try:
                     root = int(model.body_name2id(name))
-                    floor_bodies.add(root)
-                    for b in range(root + 1, int(model.nbody)):
-                        if int(model.body_parentid[b]) in floor_bodies:
-                            floor_bodies.add(b)
-                except Exception:
-                    pass
+                except (KeyError, ValueError):
+                    continue
+                floor_bodies.update(body_subtree(model, root))
 
         named_floor_surfaces: list[tuple[np.ndarray, str]] = []
         plane_surfaces: list[tuple[np.ndarray, str]] = []
         for geom in range(int(model.ngeom)):
-            if not (model.geom_contype[geom] or model.geom_conaffinity[geom]):
+            point = support_point(model, data, geom, allow_plane=True)
+            if point is None:
                 continue
-            geom_type = int(model.geom_type[geom])
-            rotation = np.asarray(data.geom_xmat[geom], dtype=np.float64).reshape(3, 3)
-            point = np.asarray(data.geom_xpos[geom], dtype=np.float64).copy()
-            # MuJoCo box=6 and plane=0. A plane's size is not its thickness.
-            if geom_type == 6:
-                if np.max(np.abs(rotation[2])) < 1 - 1e-6:
-                    continue
-                point[2] += float(
-                    np.abs(rotation[2])
-                    @ np.asarray(model.geom_size[geom], dtype=np.float64)
-                )
-            elif geom_type == 0:
-                if rotation[2, 2] < 1 - 1e-6:
-                    continue
-            else:
-                continue
-
             body_id = int(model.geom_bodyid[geom])
             geom_name = self._id_name(model, "geom", geom)
             body_name = self._id_name(model, "body", body_id)
@@ -182,7 +165,7 @@ class PandaOmron:
             )
             if geom_name in floor_geoms or body_id in floor_bodies or world_floor:
                 named_floor_surfaces.append((point, source))
-            elif body_id == 0 and geom_type == 0:
+            elif body_id == 0 and model.geom_type[geom] == 0:
                 plane_surfaces.append((point, source))
 
         if named_floor_surfaces:
@@ -210,14 +193,6 @@ class PandaOmron:
         site_rotation = (
             np.asarray(data.site_xmat[site], dtype=np.float64).reshape(3, 3).copy()
         )
-        jaw_axes = []
-        for name in gripper.joints:
-            joint = model.joint_name2id(name)
-            joint_body = model.jnt_bodyid[joint]
-            axis_world = np.asarray(
-                data.body_xmat[joint_body], dtype=np.float64
-            ).reshape(3, 3) @ np.asarray(model.jnt_axis[joint], dtype=np.float64)
-            jaw_axes.append(site_rotation.T @ axis_world)
         mobile_base = model.body_name2id("mobilebase0_base")
         kind, surface, source = self._support_surface()
         return {
@@ -246,5 +221,5 @@ class PandaOmron:
             "site_rotation": site_rotation,
             "wrist_to_site_in_site": site_rotation.T
             @ (data.site_xpos[site] - data.body_xpos[hand]),
-            "jaw_slide_axes_site": np.asarray(jaw_axes, dtype=np.float64),
+            "jaw_slide_axes_site": jaw_slide_axes(self.env.sim, gripper, site_rotation),
         }

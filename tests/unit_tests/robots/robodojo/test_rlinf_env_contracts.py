@@ -37,6 +37,68 @@ from rpent.session import Payload
 from rpent.session.env_capture import ToolCallCapture
 
 
+def test_r1_jaw_width_tracks_moving_links_after_calibration(tmp_path, monkeypatch):
+    from itertools import product
+
+    from robots.robodojo import r1_env
+
+    urdf = tmp_path / "arm.urdf"
+    urdf.write_text(
+        '<robot><joint name="a" type="prismatic"><child link="f1"/></joint>'
+        '<joint name="b" type="prismatic"><child link="f2"/></joint></robot>'
+    )
+    arms = ("left", "right")
+    roots = [SimpleNamespace(GetPath=lambda arm=arm: "/env/0/" + arm) for arm in arms]
+    stage = SimpleNamespace(Traverse=lambda: roots)
+    context = SimpleNamespace(get_stage=lambda: stage)
+    monkeypatch.setitem(
+        sys.modules,
+        "omni",
+        SimpleNamespace(usd=SimpleNamespace(get_context=lambda: context)),
+    )
+    monkeypatch.setitem(sys.modules, "omni.usd", sys.modules["omni"].usd)
+    vertices = np.array(list(product((-0.01, 0.01), repeat=3)))
+    monkeypatch.setattr(r1_env, "_vertices_in_link", lambda *_: vertices)
+    monkeypatch.setattr(
+        r1_env, "_support_surface", lambda *a, **kw: ("table", np.zeros(3))
+    )
+
+    half_gap = 0.03
+
+    def pose(robot, link, ids, *, is_relative):
+        assert not is_relative and ids == [0]
+        if link == "base":
+            return [[0, 0.2 if robot.arm_name == "left" else -0.2, 0, 1, 0, 0, 0]]
+        return [[0, half_gap if link == "f1" else -half_gap, 0.1, 1, 0, 0, 0]]
+
+    manager = SimpleNamespace(
+        robot_list=[
+            SimpleNamespace(
+                type="target",
+                arm_name=arm,
+                base_link="base",
+                ee_link_name="tcp",
+                urdf_path=urdf,
+                gripper_joints_name=["a", "b"],
+            )
+            for arm in arms
+        ],
+        robot_key=[
+            SimpleNamespace(cfg=SimpleNamespace(prim_path=root.GetPath()))
+            for root in roots
+        ],
+        scene=SimpleNamespace(env_prim_paths=["/env/0"]),
+        get_real_endpose=lambda *a, **kw: [[0, 0, 0, 1, 0, 0, 0]],
+        get_link_pose=pose,
+    )
+    env = SimpleNamespace(robot_manager=manager, scene_manager=None)
+    tools = r1_env.calibrate(env)["tools"]
+    np.testing.assert_allclose(tools["left"]["offset_in_native_m"], [0, 0, 0.1])
+    assert r1_env.measure_jaws(env, tools) == pytest.approx({"left": 40, "right": 40})
+    half_gap = 0.015
+    assert r1_env.measure_jaws(env, tools) == pytest.approx({"left": 10, "right": 10})
+
+
 def test_server_arguments_reach_runtime_config():
     args = env_server.build_parser().parse_args(
         [
@@ -86,7 +148,11 @@ def _install_fake_bridge(monkeypatch, *, fail_on: str | None = None):
         def __init__(self) -> None:
             self.config: dict[str, object] = {}
 
-        def init_eval(self) -> None:
+        def init_eval(self, completed_layout_ids=()) -> None:
+            self.seed_list = [
+                i for i in range(24) if i not in (completed_layout_ids or ())
+            ]
+            self.seed_info = {i: f"layout_{i}" for i in self.seed_list}
             events.append(("init_eval", dict(self.config)))
             if fail_on == "init_eval":
                 raise RuntimeError("init_eval boom")
@@ -136,10 +202,57 @@ def _install_fake_bridge(monkeypatch, *, fail_on: str | None = None):
     return events, instances
 
 
+def test_r1_random_resets_exclude_evaluation_layouts_only_for_training(
+    agent_module, monkeypatch
+):
+    _install_fake_bridge(monkeypatch)
+    seeds = []
+    monkeypatch.setitem(
+        sys.modules, "env.seeding", SimpleNamespace(seed_everywhere=seeds.append)
+    )
+    args = env_server.build_parser().parse_args(
+        [
+            "--task",
+            "fill_pen_holder",
+            "--random",
+        ]
+    )
+    env = agent_module.RoboDojoAgentEnv(
+        env_server.build_config(args),
+        meta={
+            "mode": "r1",
+            "random": True,
+            "task": args.task,
+            "layout": 0,
+            "seed": 10000,
+        },
+    )
+    try:
+        manager = env.env.seed_manager
+        assert manager.config["seed"] == 1
+        assert manager.seed_list == [0, 1, 2, 3]
+        assert list(manager.seed_info.values()) == [
+            f"layout_{i}" for i in range(20, 24)
+        ]
+        env.select_trial(2, 2)
+        assert manager.config["seed"] == 2
+        assert manager.seed_info[0] == "layout_0" and len(manager.seed_list) == 24
+        assert seeds == [10000, 2]
+    finally:
+        env.close()
+
+
 def test_agent_env_init_wires_vector_env_and_seed_manager(agent_module, monkeypatch):
     events, instances = _install_fake_bridge(monkeypatch)
     args = env_server.build_parser().parse_args(
-        ["--task", "fill_pen_holder", "--layout", "8", "--seed", "3"]
+        [
+            "--task",
+            "fill_pen_holder",
+            "--layout",
+            "8",
+            "--seed",
+            "3",
+        ]
     )
     cfg = env_server.build_config(args)
 

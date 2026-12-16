@@ -221,11 +221,30 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
 R1 仿真服务参数
 ----------------
 
-使用 ``rpent-r1 serve --robot libero --port 8100`` 启动服务。``--robot`` 和 ``--port`` 必填。安装步骤和可用的仿真器见 :doc:`r1`。
+使用 ``rpent-r1 serve --robot libero --port 8100`` 启动服务。安装步骤和支持的仿真环境见 :doc:`r1`。
 
-- ``--host`` 默认监听 ``127.0.0.1``。服务不验证调用方身份，请只在可信网络内开放。
-- ``--session-timeout`` 指定会话的空闲时限，默认 600 秒。超时后服务会关闭会话。
-- ``--sam3-endpoint`` 指定已有 SAM3 服务的 HTTP 或套接字地址，用于 ``segment`` 工具。
+.. list-table::
+   :header-rows: 1
+   :widths: 30 15 55
+
+   * - 参数
+     - 默认值
+     - 说明
+   * - ``--robot``
+     - 必填
+     - 仿真环境名，例如 ``libero``。
+   * - ``--port``
+     - 必填
+     - 服务监听的 TCP 端口。
+   * - ``--host``
+     - ``127.0.0.1``
+     - 监听地址。服务不验证调用方身份，请只在可信网络内开放。
+   * - ``--session-timeout``
+     - ``600``
+     - 会话空闲时限，单位为秒。超时后服务会关闭会话。
+   * - ``--sam3-endpoint``
+     - ``—``
+     - 供 ``segment`` 使用的 SAM3 服务地址，支持 HTTP 和 socket。
 
 LIBERO、MetaWorld、RoboTwin 和 RoboLab 默认使用 ``fast`` 渲染。需要高画质时，在启动前设置 ``RPENT_RENDER_QUALITY=high``。
 

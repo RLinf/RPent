@@ -66,11 +66,13 @@ def test_calibration_rides_the_same_step_without_exposing_pixels(plus):
     sim = native.env.sim
     sim.model.body_name2id.side_effect = ["wrist"].index
     sim.model.joint_name2id.side_effect = gripper.joints.index
+    sim.model.jnt_bodyid = [0, 0]
+    sim.model.jnt_axis = np.array([[1, 0, 0], [-1, 0, 0]])
     sim.data = SimpleNamespace(
         site_xpos=np.array([[1, 2, 3]]),
         site_xmat=np.array([world]),
         body_xpos=np.array([[1, 2, 2]]),
-        xaxis=np.array([[1, 0, 0], [-1, 0, 0]]),
+        body_xmat=np.array([[[0, -1, 0], [1, 0, 0], [0, 0, 1]]]),
     )
     measured.reset()
     measured._coordinate_calibration = {}
@@ -84,11 +86,51 @@ def test_calibration_rides_the_same_step_without_exposing_pixels(plus):
     assert state["finger_gap_m"] == 0.06
     np.testing.assert_array_equal(state["xyz"], [1, 2, 3])
     np.testing.assert_array_equal(state["wrist_to_site_in_site"], [0, 0, 1])
-    np.testing.assert_array_equal(state["jaw_slide_axes_site"], sim.data.xaxis)
+    np.testing.assert_array_equal(state["jaw_slide_axes_site"], [[0, 1, 0], [0, -1, 0]])
     np.testing.assert_array_equal(
         state["control_to_world_rotation"], world if plus else controller.origin_ori
     )
     native.step.assert_called_once_with(action)
+
+
+def test_floor_plane_is_not_a_table_or_a_tilted_obstacle():
+    from scipy.spatial.transform import Rotation
+
+    arena = SimpleNamespace(floor_body={"name": "floor"})
+    model = SimpleNamespace(
+        body_name2id=lambda name: 1,
+        nbody=4,
+        body_parentid=[0, 0, 1, 0],
+        ngeom=4,
+        geom_bodyid=[2, 2, 1, 3],
+        geom_type=[0, 6, 6, 6],
+        geom_contype=[1, 1, 0, 1],
+        geom_conaffinity=[0] * 4,
+        geom_size=np.ones((4, 3)),
+    )
+    data = SimpleNamespace(
+        geom_xmat=[
+            np.eye(3),
+            Rotation.from_euler("x", 0.4).as_matrix(),
+            np.eye(3),
+            np.eye(3),
+        ],
+        geom_xpos=[[0, 0, 0.1], [0, 0, 0.2], [0, 0, 0.3], [0, 0, 0.4]],
+    )
+    native = SimpleNamespace(
+        model=SimpleNamespace(mujoco_arena=arena),
+        sim=SimpleNamespace(model=model, data=data),
+    )
+    kind, point = ControlObservation._support_surface(native)
+    assert kind == "floor"
+    np.testing.assert_equal(point, [0, 0, 0.1])
+    arena.table_body = arena.floor_body
+    with pytest.raises(ValueError, match="support collision"):
+        ControlObservation._support_surface(native)
+    data.geom_xmat[1] = np.eye(3)
+    kind, point = ControlObservation._support_surface(native)
+    assert kind == "table"
+    np.testing.assert_allclose(point, [0, 0, 1.2])
 
 
 def test_rgbd_reads_surface_depth_without_blending_object_edges():
@@ -364,8 +406,9 @@ def test_scene_reuse_depends_on_the_bddl_file(monkeypatch, variant, suffix, work
     monkeypatch.delenv("LIBERO_ROBOT_BASE", raising=False)
     created = []
 
-    def create(*args, **kwargs):
+    def create(task, seed, *args, **kwargs):
         env = _environment()
+        env.seed = env.cfg.seed = seed
         created.append(env)
         return env
 
@@ -374,7 +417,7 @@ def test_scene_reuse_depends_on_the_bddl_file(monkeypatch, variant, suffix, work
     try:
         for seed in (1, 1, 6, 1):
             with open_episode({"task": 2, "seed": seed}, cache=cache):
-                pass
+                assert created[-1].cfg.seed == created[-1].seed == seed
         assert len(created) == workers
         monkeypatch.setenv("LIBERO_ROBOT_BASE", "Panda")
         with open_episode({"task": 2, "seed": 1}, cache=cache):

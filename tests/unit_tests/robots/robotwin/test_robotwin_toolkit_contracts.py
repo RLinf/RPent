@@ -1040,17 +1040,22 @@ def test_r1_restores_native_rendering_after_action_failure(
     assert not task.lock.locked()
 
 
-def test_r1_partial_motion_without_a_terminal_signal_stops_the_path(facade):
-    from robots.robotwin.r1 import ArmClient, RoboTwinPrimitives
+def test_failed_native_plan_does_not_require_numeric_waypoints(facade):
+    task = facade._env.venv.envs[0].task
+    task.robot.left_plan_path = lambda pose: {
+        "status": "Failed",
+        "position": "unavailable",
+    }
+    plan = facade.plan_arm_path("left", [0, 0, 0, 1, 0, 0, 0])
+    assert plan["status"] == "Failed" and plan["position"] is None
 
-    client = ArmClient(facade._env, facade.get_env_meta())
+
+def test_r1_partial_motion_without_a_terminal_signal_stops_the_path(r1_client):
+    from robots.robotwin.r1 import RoboTwinPrimitives
+
+    client = r1_client
     client.step_dense_arm = Mock(return_value=3)
-    arms = RoboTwinPrimitives.__new__(RoboTwinPrimitives)
-    from components.tools.r1.perception import RecordedPerception
-
-    RecordedPerception.__init__(
-        arms, env=client, sam3_client=None, check_cancelled=lambda: None
-    )
+    arms = RoboTwinPrimitives(env=client, check_cancelled=lambda: None)
     path = np.zeros((65, 6))
     with pytest.raises(RuntimeError, match="Invalid dense motion"):
         arms._execute_arm_path("left", path, path)

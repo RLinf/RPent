@@ -274,8 +274,6 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
             self._mobile_step()
         if self.ended:
             reason = "episode_ended" if self.native_success() else "budget_exhausted"
-        elif count < requested_steps:
-            reason = "budget_exhausted"
         motion = self._mobility_delta(before)
         displacement, yaw, _ = motion
         result = self._mobility_feedback(

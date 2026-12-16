@@ -245,6 +245,33 @@ def finger_contact_centres(first: np.ndarray, second: np.ndarray) -> np.ndarray:
     return np.asarray(centres)
 
 
+def calibrate_finger_pads(
+    native: np.ndarray, fingers: list[tuple[np.ndarray, np.ndarray]]
+) -> tuple[np.ndarray, list[list[float]]]:
+    """Locate the inner faces in tool coordinates and retain each pad in its moving link."""
+    if len(fingers) != 2:
+        raise ValueError("Grasp calibration requires two measured finger links")
+    points = [
+        (vertices @ pose[:3, :3].T + pose[:3, 3] - native[:3, 3]) @ native[:3, :3]
+        for pose, vertices in fingers
+    ]
+    centres = finger_contact_centres(*points)
+    offsets = []
+    for centre, (pose, _) in zip(centres, fingers, strict=True):
+        world = native[:3, :3] @ centre + native[:3, 3]
+        offsets.append((pose[:3, :3].T @ (world - pose[:3, 3])).tolist())
+    return centres, offsets
+
+
+def jaw_width_mm(poses: list[np.ndarray], offsets: list[list[float]]) -> float:
+    """Measure the current opening from the two calibrated contact points."""
+    first, second = [
+        pose[:3, :3] @ offset + pose[:3, 3]
+        for pose, offset in zip(poses, offsets, strict=True)
+    ]
+    return float(1000 * np.linalg.norm(first - second))
+
+
 def rpy_of(rotation: np.ndarray) -> list[float]:
     """Canonical fixed-axis XYZ angles."""
     with warnings.catch_warnings():

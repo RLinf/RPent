@@ -23,7 +23,7 @@ from scipy.spatial.transform import Rotation
 
 from components.tools.r1.geometry import (
     Coordinates,
-    finger_contact_centres,
+    calibrate_finger_pads,
     grasp_axes,
     mounting_calibration,
     pose_matrix,
@@ -134,20 +134,15 @@ def robotwin_calibration(task: Any) -> dict[str, Any]:
         tcp = pose_matrix(getattr(robot, f"get_{arm}_tcp_pose")())
         wrist = pose_matrix(getattr(robot, f"get_{arm}_ee_pose")())
         fingers = [joint.child_link for joint, _, _ in getattr(robot, f"{arm}_gripper")]
-        finger_poses = [link.get_pose().to_transformation_matrix() for link in fingers]
-        points = [
-            (_collision_vertices(link) @ pose[:3, :3].T + pose[:3, 3] - tcp[:3, 3])
-            @ tcp[:3, :3]
-            for link, pose in zip(fingers, finger_poses, strict=True)
-        ]
-        centres = finger_contact_centres(*points)
+        centres, pad_offsets[arm] = calibrate_finger_pads(
+            tcp,
+            [
+                (link.get_pose().to_transformation_matrix(), _collision_vertices(link))
+                for link in fingers
+            ],
+        )
         approach = tcp[:3, :3].T @ (tcp[:3, 3] - wrist[:3, 3])
         axes[arm] = grasp_axes(centres[1] - centres[0], approach).tolist()
-        local_offsets = []
-        for centre, pose in zip(centres, finger_poses, strict=True):
-            world_pad = tcp[:3, :3] @ centre + tcp[:3, 3]
-            local_offsets.append((pose[:3, :3].T @ (world_pad - pose[:3, 3])).tolist())
-        pad_offsets[arm] = local_offsets
     table_pose = task.table.get_pose().to_transformation_matrix()
     table_points = (
         _collision_vertices(task.table) @ table_pose[:3, :3].T + table_pose[:3, 3]

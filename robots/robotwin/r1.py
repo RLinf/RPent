@@ -105,19 +105,11 @@ class ArmClient(RoboTwinEnvClient):
                 opening = ((position - offset) / multiplier - low) / (high - low)
                 jaw_mm: float | None = None
                 if pad_offsets and side in pad_offsets and len(gripper_joints) >= 2:
-                    fingers = [j.child_link for j, _, _ in gripper_joints[:2]]
-                    world_pads = []
-                    for link, local_offset in zip(
-                        fingers, pad_offsets[side][:2], strict=True
-                    ):
-                        mat = link.get_pose().to_transformation_matrix()
-                        world_pads.append(
-                            mat[:3, :3] @ np.asarray(local_offset, dtype=float)
-                            + mat[:3, 3]
-                        )
-                    jaw_mm = round(
-                        float(np.linalg.norm(world_pads[0] - world_pads[1])) * 1000.0, 1
-                    )
+                    poses = [
+                        joint.child_link.get_pose().to_transformation_matrix()
+                        for joint, _, _ in gripper_joints[:2]
+                    ]
+                    jaw_mm = round(geometry.jaw_width_mm(poses, pad_offsets[side]), 1)
                 else:
                     jaw_mm = round(abs(2.0 * position) * 1000.0, 1)
                 result[side] = {
@@ -277,8 +269,7 @@ class RoboTwinPrimitives(RecordedPerception):
         ]
         self._check_cancelled()
         plan = self.env.plan_arm_path(arm, pose)
-        position = np.asarray(plan.get("position"), dtype=np.float64)
-        velocity = np.asarray(plan.get("velocity"), dtype=np.float64)
+        position, velocity = plan.get("position"), plan.get("velocity")
         if plan.get("status") != "Success" or not valid_arm_path(position, velocity):
             return ToolResult(
                 data={"status": "partial", "reason": "plan_failed", "arm": arm}
