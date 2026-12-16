@@ -279,6 +279,9 @@ def test_cli_init_runtime_and_prompt_contract(tmp_path: Path) -> None:
     ):
         with pytest.raises(ValueError, match=msg):
             spec.validate_args(_parse_cli(tmp_path, extra, pl))
+    args = _parse_cli(tmp_path, ["--pointing-mode", "none"], "api")
+    args.policy_mode = "tools"
+    spec.validate_args(args)
 
 
 def test_rejects_pixel_pointing_mode(tmp_path: Path) -> None:
