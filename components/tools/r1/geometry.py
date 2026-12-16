@@ -311,7 +311,10 @@ def display_shape(native_shape: tuple[int, int], size: int | None) -> tuple[int,
 
 
 def encode_png(
-    image: np.ndarray | bytes, *, size: tuple[int, int] | None = None
+    image: np.ndarray | bytes,
+    *,
+    size: tuple[int, int] | None = None,
+    compress_level: int = 1,
 ) -> bytes:
     """Resize a live or losslessly compressed capture to (width, height)."""
     source = (
@@ -323,7 +326,7 @@ def encode_png(
         if size is not None and source.size != size:
             source = source.resize(size, Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        source.save(buf, format="PNG", compress_level=1)
+        source.save(buf, format="PNG", compress_level=compress_level)
         return buf.getvalue()
 
 

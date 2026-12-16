@@ -49,12 +49,9 @@ These options control the planner, memory, output directory, and Dashboard.
    * - ``--max-tokens``
      - ``8192``
      - ``api`` only: token limit per model response.
-   * - ``--context-policy``
-     - ``default``
-     - For the ``api`` planner, choose ``default`` for tiered compaction or ``r1`` for deterministic pruning. See :doc:`r1`.
    * - ``--context-window``
      - ``—``
-     - Override the ``api`` planner's context limit in tokens. See :ref:`planner-api`.
+     - ``api`` only: context window limit in tokens used to trigger compaction (at 80%). Defaults to the model's context length, or 200K tokens when unavailable; other planners reject this flag. See :ref:`planner-api`.
    * - ``--reasoning-effort``
      - ``api``: ``high``; ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``: ``none``
      - Reasoning effort for online planners:

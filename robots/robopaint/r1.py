@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import zlib
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import replace
@@ -399,7 +400,12 @@ class PaintingToolkit(R1Toolkit):
         # The dataset reader has already validated the reference PNG dimensions.
         height, width = display_shape(CANVAS_SIZE[::-1], self.image_size)
         if (width, height) != CANVAS_SIZE:
-            reference = encode_png(reference, size=(width, height))
+            # Preserve the reference PNG bytes used in the training prompt.
+            reference = encode_png(
+                reference,
+                size=(width, height),
+                compress_level=zlib.Z_DEFAULT_COMPRESSION,
+            )
         images.insert(0, reference)
         summaries.insert(0, {"camera": "reference", "size": [height, width]})
         return images, summaries
@@ -422,6 +428,7 @@ class PaintingToolkit(R1Toolkit):
     def _model_feedback(self, result: ToolResult) -> ToolResult:
         result = super()._model_feedback(result)
         result.data = clean_painting_cm_payload(result.data)
+        result.data["position_unit"] = "cm"
         return result
 
 

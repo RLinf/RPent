@@ -15,10 +15,12 @@
 
 """Check the painting tool surface, calibrated waypoints and private terminal score."""
 
+import io
 import json
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from components.tools.r1.geometry import encode_png
 from robots.robopaint import r1
@@ -72,9 +74,14 @@ def test_robopaint_uses_runtime_batch_limit_and_observe(limit, monkeypatch):
         )
         opening = toolkit.initial_observation()
         assert len(opening.images) == 3
+        assert opening.data["position_unit"] == "cm"
         assert opening.data["state"]["step"] == 0
+        reference = io.BytesIO()
+        Image.new("RGB", (480, 340), (127, 127, 127)).save(reference, format="PNG")
+        assert opening.images[0] == reference.getvalue()
         assert opening.data["images"][0] == {"camera": "reference", "size": [340, 480]}
         view = toolkit.execute_tool("view_env", {"camera": "all"})
+        assert view.data["position_unit"] == "cm"
         assert [image["size"] for image in view.data["images"]] == [[360, 480]] * 2
         assert [image["camera"] for image in view.data["images"]] == [
             "overhead",
@@ -106,6 +113,7 @@ def test_robopaint_uses_runtime_batch_limit_and_observe(limit, monkeypatch):
                 "execute_actions", {**arguments, "observe": observe}
             )
             assert result.data["status"] == "ok", result.data
+            assert result.data["position_unit"] == "cm"
             assert len(result.images) == len(cameras)
             assert [
                 frame["camera"]

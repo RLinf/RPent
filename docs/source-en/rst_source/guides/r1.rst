@@ -56,9 +56,8 @@ the episode. Retrying could repeat the action.
 Set Context Limits
 ------------------
 
-The R1 agent uses a 65,536-token window. To use the same retention rules
-with ``rpent --planner api``, add ``--context-policy r1``. The API planner
-reserves ``--max-tokens`` for the reply (8,192 by default).
+R1 sessions use a 65,536-token context window. Both the API agent and
+external trainers use the same retention rules in ``EpisodeConversation``.
 
 Once the estimated input exceeds 48,000 tokens, RPent keeps the opening
 task and images, the two most recent messages with images and the two
@@ -85,7 +84,8 @@ Start ``rpent-r1 serve --robot NAME --port 8100`` in the corresponding
 robot environment. Set ``task`` in the client script using the fields below.
 Configure assets and devices on the simulator host.
 
-- :doc:`MetaWorld <../simulators/metaworld>`, :doc:`RoboCasa <../simulators/robocasa>` and :doc:`RoboLab <../simulators/robolab>` take a task name and seed. For MetaWorld, try ``{"task_name":"reach-v3","seed":0}``. Here ``seed`` selects an index from 0 to 49. To reproduce a held-out scene, also pass the dataset’s ``mt1_seed`` to select the set of 50 states. It defaults to 0.
+- :doc:`MetaWorld <../simulators/metaworld>` and :doc:`RoboCasa <../simulators/robocasa>` take a task name and seed. For MetaWorld, try ``{"task_name":"reach-v3","seed":0}``. Here ``seed`` selects an index from 0 to 49. To reproduce a held-out scene, also pass the dataset’s ``mt1_seed`` to select the set of 50 states. It defaults to 0.
+- For :doc:`RoboLab <../simulators/robolab>`, pass a task name and seed. By default, R1 limits the longer side of each image to 640 pixels (640 × 360 for the standard cameras). Pass ``image_size=512`` to ``client.session`` for smaller images or ``native_image_size=True`` to keep the original resolution.
 - For :doc:`RoboTwin <../simulators/robotwin>`, also set ``task_config``. For :doc:`RoboDojo <../simulators/robodojo>`, select a ``layout`` within the seed group.
 - For ``maniskill``, install ``robot-maniskill`` in a separate environment and try ``{"task_name":"PickCube-v1","seed":0}``.
 - For ``robopaint``, set ``AGENTARK_ENV_PATH``, ``ROBOPAINT_DATASET_ROOT`` and ``ROBOPAINT_REWARD_ENDPOINT``. Pass the dataset record's ``dataset_version``, ``reference_image`` (relative to the dataset root) and ``reference_sha256``. For stage 2, also include ``subject_mask`` and ``subject_mask_sha256``.

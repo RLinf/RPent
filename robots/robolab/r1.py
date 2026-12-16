@@ -52,6 +52,7 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
     """Servo the measured pad midpoint with the native DROID flange controller."""
 
     cameras = CAMERAS
+    default_image_size = 640
     defer_unrecorded_capture = True
     private_state_fields = ("finger_gap_m",)
 

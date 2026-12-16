@@ -144,6 +144,18 @@ def _run(turns, *, limit=12, outcome=None, failure=None, history=None):
         if failure == "tool":
             assert len(batches) == 1
             raise ConnectionError("failed batch")
+        if failure == "second_receipt":
+            return [
+                ({"text": "first", "done": False}, [_png(1)]),
+                (
+                    {
+                        "text": "second",
+                        "done": False,
+                        "sam3_service_errors": ["timeout"],
+                    },
+                    [],
+                ),
+            ]
         if outcome is not None:
             return [({"text": "terminal", "done": True, **outcome}, [])]
         if len(calls) > 1:
@@ -358,6 +370,15 @@ def test_single_read_session_disables_parallel_calls_before_dispatch():
     assert requests[0]["parallel_tool_calls"] is False
     assert not batches
     assert result.stop_reason == "tool_parallel_violation"
+
+
+def test_failed_read_batch_publishes_no_partial_feedback():
+    history = _history(max_parallel_read_calls=2)
+    calls = [_call("segment", i, args={"prompt": str(i)}) for i in range(2)]
+    with pytest.raises(EpisodeError) as exc:
+        _run([("tool_calls", calls, 200)], history=history, failure="second_receipt")
+    assert exc.value.kind == "tool_infrastructure"
+    assert history.wire_messages()[-1]["role"] == "assistant"
 
 
 def test_terminal_receipt_is_returned_without_another_model_request():

@@ -119,12 +119,15 @@ class CameraCapture:
             self._annotated_png = encode_png(self.annotated_rgb)
         return self._annotated_png
 
-    def release_uncompressed_rgb(self) -> None:
-        """Keep lossless PNGs for SAM3 and annotated historical views."""
-        if self.raw_rgb is not None:
-            self.raw_png()
-        if self.annotated_rgb is not None:
-            self.annotated_png(self.shape)
+    def release_uncompressed_rgb(self, *, keep_png: bool = True) -> None:
+        """Historical depth remains queryable even without a segmenter."""
+        if keep_png:
+            if self.raw_rgb is not None:
+                self.raw_png()
+            if self.annotated_rgb is not None:
+                self.annotated_png(self.shape)
+        else:
+            self._raw_png = self._annotated_png = None
         self.raw_rgb = self.annotated_rgb = None
 
 
@@ -352,7 +355,7 @@ class RecordedPerception:
             # Only the frame leaving the two-step window needs encoding.
             if len(self._steps) > 2:
                 for cap in self._steps[-3].cameras.values():
-                    cap.release_uncompressed_rgb()
+                    cap.release_uncompressed_rgb(keep_png=self.has_segmenter)
             return None
 
         if self.cameras and not self.retain_latest_view_only:
@@ -405,7 +408,11 @@ class RecordedPerception:
         }
 
     def _display_shape(self, native_shape: tuple[int, int]) -> tuple[int, int]:
-        if self.display_size is None or max(native_shape) <= self.display_size:
+        # The standard camera protocol uses 1024 as the native-size sentinel.
+        if (
+            self.display_size in (None, geometry.NATIVE_SIZE)
+            or max(native_shape) <= self.display_size
+        ):
             return native_shape
         return geometry.display_shape(native_shape, self.display_size)
 
@@ -579,13 +586,19 @@ class RecordedPerception:
                 }
             )
         mask = segmentation.mask
-        if mask is None or mask.shape != cap.shape or not mask.any():
+        if (
+            mask is None
+            or mask.dtype != np.bool_
+            or mask.shape != cap.shape
+            or not mask.any()
+        ):
             return _error(
                 "SAM3 mask dimensions differ from the selected image", **metadata
             )
         with self._perception_lock:
             mask_id = f"m_{index}_{camera}_{next(self._mask_ids)}"
-            self._masks[mask_id] = (index, camera, mask)
+            # Snapshot the mask before SAM3 can reuse its output buffer.
+            self._masks[mask_id] = (index, camera, np.packbits(mask))
         data = {**metadata, "mask_id": mask_id}
         native_box = (
             geometry.box_from_xyxy(segmentation.box, mask.shape)
@@ -637,13 +650,12 @@ class RecordedPerception:
         """
         if sum(value is not None for value in (pixel, box, mask_id)) != 1:
             return _error("provide exactly one of pixel, box, or mask_id")
-        mask = None
         if mask_id is not None:
             with self._perception_lock:
                 entry = self._masks.get(mask_id)
             if entry is None:
                 return _error(f"unknown mask_id {mask_id}")
-            bound_step, bound_camera, mask = entry
+            bound_step, bound_camera, packed = entry
             if camera is not None and camera != bound_camera:
                 return _error(
                     f"mask_id {mask_id} belongs to camera {bound_camera!r}, got {camera!r}"
@@ -683,6 +695,8 @@ class RecordedPerception:
             r0, c0, r1, c1 = map_box(box, displayed, cap.shape)
             samples = cap.sample_box(r0, c0, r1, c1)
         else:
+            h, w = cap.shape
+            mask = np.unpackbits(packed, count=h * w).view(bool).reshape(h, w)
             samples = cap.sample_mask(mask)
 
         points = self._surface_points(samples, z_range_m)
