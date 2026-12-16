@@ -24,7 +24,7 @@ from typing import Any
 import imageio.v2 as imageio
 import numpy as np
 
-from rpent.utils.rpc import RpcClient
+from rpent.utils.rpc import RpcClient, RpcError
 
 
 @dataclass(frozen=True)
@@ -39,12 +39,37 @@ class Sam3Result:
     reason: str | None = None
 
 
+def _image_payload(image: bytes | bytearray | memoryview | np.ndarray) -> str:
+    if isinstance(image, np.ndarray):
+        buffer = io.BytesIO()
+        imageio.imwrite(buffer, image, format="png")
+        image_bytes = buffer.getvalue()
+    else:
+        image_bytes = bytes(image)
+    return base64.b64encode(image_bytes).decode("ascii")
+
+
 class Sam3Client:
     """Client wrapping the SAM3 service over any :class:`RpcClient`."""
 
     def __init__(self, client: RpcClient, *, timeout_s: float = 120.0) -> None:
         self._client = client
         self._timeout_s = timeout_s
+
+    def supports_segment_candidates(self) -> bool:
+        """Check whether the service advertises the candidate mask RPC."""
+        method = "sam3.capabilities"
+        timeout_s = min(self._timeout_s, 5.0)
+        try:
+            methods = self._client.call(method, timeout_s=timeout_s)
+        except RpcError as exc:
+            if str(exc) == f"{method}: unknown RPC method: {method!r}":
+                return False
+            raise
+
+        if not isinstance(methods, list):
+            raise RuntimeError(f"invalid SAM3 capabilities: {methods!r}")
+        return "sam3.segment_candidates" in methods
 
     def segment(
         self,
@@ -68,14 +93,8 @@ class Sam3Client:
         if not 0.0 <= float(min_score) <= 1.0:
             raise ValueError("min_score must be between 0 and 1")
 
-        if isinstance(image, np.ndarray):
-            buffer = io.BytesIO()
-            imageio.imwrite(buffer, image, format="png")
-            image_bytes = buffer.getvalue()
-        else:
-            image_bytes = bytes(image)
         body: dict[str, Any] = {
-            "image_base64": base64.b64encode(image_bytes).decode("ascii"),
+            "image_base64": _image_payload(image),
             "min_score": float(min_score),
         }
         if has_text:
@@ -89,6 +108,29 @@ class Sam3Client:
             timeout_s=self._timeout_s,
         )
         return self._decode_result(payload)
+
+    def segment_candidates(
+        self, image: bytes | np.ndarray, *, text_prompt: str, min_score: float = 0.2
+    ) -> list[Sam3Result]:
+        """Return all nonempty text masks scoring strictly above the threshold, best first."""
+        if not isinstance(text_prompt, str) or not text_prompt.strip():
+            raise ValueError("segment_candidates requires a text prompt")
+        if not 0.0 <= min_score <= 1.0:
+            raise ValueError("min_score must be between 0 and 1")
+        payload = self._client.call(
+            "sam3.segment_candidates",
+            kwargs={
+                "image_base64": _image_payload(image),
+                "text_prompt": text_prompt.strip(),
+                "min_score": min_score,
+            },
+            timeout_s=self._timeout_s,
+        )
+        if not isinstance(payload, dict) or not isinstance(
+            payload.get("candidates"), list
+        ):
+            raise RuntimeError("invalid SAM3 candidate list")
+        return [self._decode_result(item) for item in payload["candidates"]]
 
     @staticmethod
     def _decode_result(payload: Any) -> Sam3Result:

@@ -37,15 +37,17 @@ INITIALIZATION = """Call `view_env_state(step=0)` (`step=-1` = latest) to inspec
 plus matching `task-specific/` / `task-family/` / `global/` leaves in parallel
 (reuse only target roles and prompt patterns, never coordinates)."""
 
-_PERCEPTION_FRAME_AND_CAMERAS = """Identify scene z-frame from `state.robot0_eef_pos[2]` at `step=0` (`table_z` ≈ `eef_home_z - 0.25`):
+_PERCEPTION_FRAME = """Identify scene z-frame from `state.robot0_eef_pos[2]` at `step=0` (`table_z` ≈ `eef_home_z - 0.25`):
 - `≈ 0.26`: low table (`table_z ≈ 0.0`)
 - `≈ 0.68`: mid table (`table_z ≈ 0.43`, OSC stalls `< 0.44`)
 - `≈ 1.17`: high counter (`table_z ≈ 0.90`, stalls `< 0.91`; `pre_pos ≈ 1.05`, `carry ≈ 1.10-1.15`, `release ≈ 1.01`)
-Egocentric frame: `+y` is robot-LEFT (`agentview` image-RIGHT).
+Egocentric frame: `+y` is robot-LEFT (`agentview` image-RIGHT)."""
 
-Cameras: `agentview_high.png` (1024x1024; never `agentview_policy.png`) is
+_AGENTVIEW = """Cameras: `agentview_high.png` (1024x1024; never `agentview_policy.png`) is
 authority for identity, relations (`_1/_2` names are arbitrary), and relocated
-target surfaces (stove/cabinet/rack/plate/basket). `wrist_high.png` refines
+target surfaces (stove/cabinet/rack/plate/basket)."""
+
+_WRIST_REFINEMENT = """`wrist_high.png` refines
 local `xy/z` only within `~3-5 cm` of the `agentview` anchor, except one wrist
 check for `basket`/cavity mouth; cloth liners bias interior depth, so anchor
 mouth `xy/rim_z` on rigid outer rim/wall pixels."""
@@ -63,10 +65,27 @@ GENERIC_TOOLS = """Sample 3-8 interior pixels via
 `segment({"camera": "agentview", "step": NN, "point": [ROW, COL], "image_shape": [1024, 1024]})`
 (or visual `"prompt"`), check the overlay."""
 
-GEOMETRY_TOOL = """Call `geometry({"query": "<appearance and relation>", "camera": "agentview", "step": NN, "required_geometry": ["rim_center", "height"]})`.
-Use accepted `geometry` measurements (`fit_accepted=true`) and fill only missing
-quantities via `back_project`/`segment`; on `insufficient_evidence`, retry only
-after motion changes the view."""
+GEOMETRY_TOOL = """For `geometry`, use `query` to describe the whole object,
+including distinguishing appearance or spatial relations. Give SAM3 a short object_prompt
+with a common object name and useful shape or color. Omit "black" from object_prompt.
+Use camera="agentview" and the recorded step. Geometry fits use only that frame.
+Request ring_center for the center of the upper circular rim at lip height.
+The fit can use a partial rim with enough measured depth.
+    `geometry({"query":"blue cup left of the plate","object_prompt":"blue cup","camera":"agentview","step":0,"required_geometry":["ring_center"]})`
+In the returned overlay, check that the highlighted object matches the full query,
+including its appearance and spatial relations. If the match is wrong or unclear,
+discard the coordinates and locate the target again. For a confirmed object, use
+geometry.ring_center.value in world coordinates (metres) when fit_accepted=true.
+For visible surface positions, use back_project for selected pixels or segment
+for the median position of a mask's valid depth samples.
+An object-selection warning means SAM3's highest-scoring mask was used without a
+unique point match.
+On insufficient_evidence, leave the rim center unresolved. Retry only if a later
+agentview frame shows new evidence.
+Before coordinate-based motion, record a localization table with each target
+and destination's visual evidence, measurement source, observation step,
+world position, and uncertainty. Include the sampled pixels for manual positions.
+For a basket placement, verify that the destination is inside the opening."""
 
 ACTION = """- Gripper: `gripper=+1` closes/holds, `-1` opens. Hold `+1` during every carry;
   `move_to` and `move_pose` default `gripper=-1` when omitted, so always pass `"gripper": 1` while holding.
@@ -131,8 +150,9 @@ def perception_section(variables: Mapping[str, object] | None = None) -> str:
     variables = variables or {}
     geometry = bool(variables.get("geometry"))
     generic = geometry or bool(variables.get("generic_tools"))
+    cameras = _AGENTVIEW if geometry else f"{_AGENTVIEW} {_WRIST_REFINEMENT}"
     parts = [
-        _PERCEPTION_FRAME_AND_CAMERAS,
+        f"{_PERCEPTION_FRAME}\n\n{cameras}",
         GENERIC_TOOLS if generic else STANDARD_TOOLS,
     ]
     if geometry:

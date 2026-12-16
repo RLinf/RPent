@@ -19,7 +19,7 @@ Tool Families
      - Execute robot motions using a VLA/WAM policy, a scripted routine, or direct control values.
      - ``pi0_pick``, ``move_to``, ``rotate_wrist``, ``release``, ``execute_action``
    * - **Embodied perception and state tools**
-     - Read camera observations, locate 3D surface points, segment objects, and measure object parts.
+     - Read camera observations, locate 3D surface points, segment objects, and measure the centers of circular rims.
      - ``view_env_state``, ``back_project``, ``segment``, ``geometry`` (see :doc:`rgbd`)
    * - **Common and memory tools**
      - Read and write run files and task memory, and signal when planning ends.
