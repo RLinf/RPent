@@ -61,7 +61,6 @@ class EpisodeConversation:
     # RLinf explicitly disables archiving when it opens a session.
     record_history: InitVar[Literal[False]] = False
     messages: list[LogicalMessage] = field(default_factory=list)
-    compaction_events: list[dict[str, Any]] = field(default_factory=list)
     output_retries: int = 0
 
     def __post_init__(self, record_history: Literal[False]) -> None:
@@ -190,23 +189,11 @@ class EpisodeConversation:
         )
         if kept is None:
             return False
-        before = self.messages
         self.messages = list(kept.values())
         active_ids = {id(m) for m in self.messages}
         self._openai_wire_cache = {
             k: v for k, v in self._openai_wire_cache.items() if k in active_ids
         }
-        self.compaction_events.append(
-            {
-                "event_index": len(self.compaction_events),
-                "strategy": cfg.strategy,
-                "trigger_tokens": current_tokens,
-                "logical_messages_before": len(before),
-                "logical_messages_after": len(self.messages),
-                "images_before": sum(len(m.images) for m in before),
-                "images_after": sum(len(m.images) for m in self.messages),
-            }
-        )
         return True
 
     def append_assistant(

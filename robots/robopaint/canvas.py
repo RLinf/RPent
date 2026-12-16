@@ -581,7 +581,7 @@ class LocalRoboPaintEnv:
                     "Unity completed during session opening",
                     retryable=False,
                 )
-            self._consume(obs, "reset")
+            self._consume(obs)
         except BaseException as exc:
             self.close()
             if isinstance(exc, (KeyboardInterrupt, SystemExit, RoboPaintError)):
@@ -609,7 +609,7 @@ class LocalRoboPaintEnv:
         pending.write_text(json.dumps(ownership), encoding="utf-8")
         pending.replace(marker)
 
-    def _consume(self, obs: dict, event: str) -> None:
+    def _consume(self, obs: dict) -> None:
         if len(obs) != 1:
             raise RoboPaintError(
                 "unity_observation",
@@ -672,13 +672,6 @@ class LocalRoboPaintEnv:
                 "Expected two native 960x720 RGB views",
                 retryable=False,
             )
-        if self.artifacts is not None:
-            with (self.artifacts / "native-observations.jsonl").open(
-                "a", encoding="utf-8"
-            ) as log:
-                log.write(
-                    json.dumps({"event": event, **fields}, ensure_ascii=False) + "\n"
-                )
 
     def step(self, name: str, arguments: dict[str, Any]) -> None:
         """Run a physical tool once and settle the two permitted Unity terminal paths."""
@@ -708,7 +701,7 @@ class LocalRoboPaintEnv:
                 retryable=True,
             ) from exc
         self.attempt_actions += 1
-        self._consume(obs, "step")
+        self._consume(obs)
         attempt = info["attempt"]
         if name == "SubmitPainting" and attempt["done"] and attempt["success"]:
             self._settle(_ExportReason.EXPLICIT_SUBMIT, started)

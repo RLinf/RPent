@@ -85,16 +85,6 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
         self._progress_score: float = 0.0
         self._accept_motion(self.env.get_motion_state())
         self._opening_target = float(self._motion["opening"] >= 0.5)
-        self._save_artifact("environment.json", metadata, None)
-        self._save_artifact(
-            "coordinates.json",
-            {
-                **self.coordinates.metadata(),
-                "calibration": calibration,
-                "tool_rotation_to_native_flange": self.tool_rotation.tolist(),
-            },
-            None,
-        )
 
     def _accept_motion(self, motion: dict[str, Any]) -> None:
         self._motion = motion

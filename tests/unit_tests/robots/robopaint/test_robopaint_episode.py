@@ -410,6 +410,7 @@ def test_native_terminal_validates_and_exposes_exact_png(flight, mode):
         assert env.episode_ended
         canvas = (flight.output / "native" / "canvas.png").read_bytes()
         assert canvas == env.canvas_bytes == _png()
+        assert not (flight.output / "native" / "native-observations.jsonl").exists()
         reason = "submit_painting" if mode == "submit" else "environment_step_limit"
         assert env.terminal_result == {
             "termination_reason": reason,

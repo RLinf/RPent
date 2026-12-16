@@ -224,18 +224,8 @@ class RoboUniversePrimitives(RecordedPerception):
         self.rgb_only_segmentation = not self._has_rgbd()
         if self.kinematics is not None:
             self.coordinates = self.kinematics.frame
-            self._save_artifact("coordinates.json", self._coordinates_metadata(), None)
         if self.require_rgbd_cartesian:
             self._enforce_rgbd_cartesian_gate()
-        self._save_artifact(
-            "robouniverse_task.json",
-            {
-                key: meta[key]
-                for key in ("case", "robot", "seed", "control_dt_s")
-                if key in meta
-            },
-            None,
-        )
 
     @staticmethod
     def _load_calibration(meta: dict[str, Any], joints: np.ndarray):
@@ -321,8 +311,7 @@ class RoboUniversePrimitives(RecordedPerception):
                 ),
                 "retryable": True,
             }
-            self.infrastructure_error = detail
-            self._save_artifact("infrastructure_error.json", detail, None)
+            self.record_failure(detail)
             raise RuntimeError(detail["message"])
 
     def _coordinates_metadata(self) -> dict[str, Any]:
@@ -504,9 +493,6 @@ class RoboUniversePrimitives(RecordedPerception):
             if self._steps:
                 self._steps[-1].terminated = True
                 self._steps[-1].state["terminated"] = True
-            self._save_artifact(
-                "robouniverse_verdict.json", self._terminal_data(), None
-            )
 
     def _grade(self, *, capped: bool) -> None:
         if self.ended:
@@ -522,18 +508,16 @@ class RoboUniversePrimitives(RecordedPerception):
                 raise RuntimeError("Invalid verdict from the official verifier")
         except Exception as exc:
             logger.exception("RoboUniverse verifier failed")
-            self.infrastructure_error = {
-                "stage": "verify",
-                "error_type": type(exc).__name__,
-                "message": "RoboUniverse verification failed",
-            }
-            self._save_artifact(
-                "infrastructure_error.json", self.infrastructure_error, None
+            self.record_failure(
+                {
+                    "stage": "verify",
+                    "error_type": type(exc).__name__,
+                    "message": "RoboUniverse verification failed",
+                }
             )
             return
         self._verdict = verdict
         self._truncated = capped and not self.native_success()
-        self._save_artifact("robouniverse_verdict.json", self._terminal_data(), None)
 
     @property
     def terminal_result(self) -> dict[str, Any] | None:

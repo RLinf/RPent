@@ -98,12 +98,6 @@ class RobotwinFrame:
         quaternion = quaternion_wxyz(Rotation.from_matrix(rotation))
         return np.r_[self.coordinates.world_position(position), quaternion]
 
-    def metadata(self) -> dict[str, Any]:
-        return {
-            **self.coordinates.metadata(),
-            "calibration": self.calibration,
-        }
-
 
 def _collision_vertices(body: Any) -> np.ndarray:
     """Read collision vertices in a SAPIEN link or static entity's frame."""

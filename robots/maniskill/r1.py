@@ -588,7 +588,6 @@ class ManiSkillPrimitives(RecordedPerception):
         else:
             self.surface = mesh.bounds[1]
         self._refresh_coordinates()
-        self._save_artifact("coordinates.json", self.coordinates.metadata(), None)
 
     @property
     def ended(self) -> bool:

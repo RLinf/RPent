@@ -31,8 +31,6 @@ from rpent.r1.validation import validate_relations, validate_schema
 if TYPE_CHECKING:
     from rpent.tools import Tool
 
-EPISODE_CONTRACT_VERSION = 3
-
 
 _LENGTH_FIELDS = frozenset({"xyz", "world_xyz", "tcp_xyz", "base_xyz", "vx", "vy"})
 _LINEAR_BOUNDS = frozenset(

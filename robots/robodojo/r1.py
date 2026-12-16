@@ -69,11 +69,6 @@ class RoboDojoPrimitives(RecordedPerception):
         self.calibration = calibration
         self._jaw_reader = jaw_reader
         self.coordinates = Coordinates.from_control(self.calibration)
-        self._save_artifact(
-            "coordinates.json",
-            {**self.coordinates.metadata(), "calibration": self.calibration},
-            None,
-        )
         self._last_robot_state: dict[str, Any] | None = None
         self._cached_status: dict[str, Any] | None = None
 
@@ -93,10 +88,7 @@ class RoboDojoPrimitives(RecordedPerception):
             "synchronization_lost",
             "runtime_failure",
         } or result.data.get("feedback_error"):
-            self.infrastructure_error = dict(result.data)
-            self._save_artifact(
-                "infrastructure_error.json", self.infrastructure_error, None
-            )
+            self.record_failure(dict(result.data))
             result.data["status"] = "error"
             return False
         return True

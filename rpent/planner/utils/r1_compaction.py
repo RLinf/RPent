@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Apply the episode recorder's R1 history policy to native Pydantic AI messages."""
+"""Apply the R1 history policy to native Pydantic AI messages."""
 
 from __future__ import annotations
 

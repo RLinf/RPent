@@ -32,7 +32,7 @@ _REASONING_GUIDANCE = (
 def system_prompt(
     instructions: str, variables: Mapping[str, object] | None = None
 ) -> str:
-    """Render the SFT robot system prompt in its published action units."""
+    """Render the R1 robot system prompt in its published action units."""
 
     variables = variables or {}
     prompts = Path(__file__).parent / "prompts"

@@ -176,7 +176,6 @@ class RoboTwinPrimitives(RecordedPerception):
         super().__init__(**kwargs)
         self.frame = RobotwinFrame.from_calibration(self.env.coordinate_calibration())
         self.coordinates = self.frame.coordinates
-        self._save_artifact("coordinates.json", self.frame.metadata(), None)
 
     @property
     def ended(self) -> bool:
