@@ -35,7 +35,14 @@ from robots.robolab.absolute_ik import (
     _apply_single_env_physx_cfg,
     require_isaac_eula,
 )
-from robots.robolab.r1 import open_episode
+from robots.robolab.r1 import RoboLabPrimitives, open_episode
+
+
+def test_robolab_default_views_match_across_render_qualities():
+    camera = RoboLabPrimitives.__new__(RoboLabPrimitives)
+    camera.display_size = camera.default_image_size
+    assert camera._display_shape((360, 640)) == (360, 640)
+    assert camera._display_shape((432, 768)) == (360, 640)
 
 
 def test_robolab_single_env_physx_shrinks_1gib_buffers_without_touching_solver() -> (
