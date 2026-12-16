@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from rpent.utils.daemon import ProcessDaemon
 
 ROBOPAINT_DEFAULT_MAX_CELLS = 800
+_SUPPORTED_MODES = frozenset((("stateless", "code"), ("api", "tools")))
 
 
 def get_robot_spec() -> RobotSpec:
@@ -124,9 +125,11 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise ValueError(
             f"RoboPaint only supports --code-api lento, got {args.code_api!r}"
         )
-    if getattr(args, "planner", None) != "stateless":
+    mode = (getattr(args, "planner", None), getattr(args, "policy_mode", "tools"))
+    if getattr(args, "explore", False) or mode not in _SUPPORTED_MODES:
         raise ValueError(
-            f"RoboPaint only supports --planner stateless, got {getattr(args, 'planner', None)!r}"
+            "RoboPaint supports evaluation with --planner stateless --policy-mode "
+            f"code or --planner api --policy-mode tools, got {mode}"
         )
     inf = inference_config_from_args(args)
     has_g = bool(inf.grounder and inf.grounder.url)
