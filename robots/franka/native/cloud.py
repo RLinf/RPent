@@ -29,6 +29,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from robots.franka.native import wire
 from robots.franka.native.server import open_native
 from rpent.utils.rpc.http_rpc import _from_json, _NumpyEncoder
 from rpent.utils.rpc.rpc_facade import make_error_response
@@ -115,28 +116,74 @@ def ssh(args, command, *, terminal):
             child.stdout.close()
 
 
-def serve(channel, worker, facade):
+def serve(channel, worker, facade, *, overlap=True):
     """Dispatch ordinary calls in order, with independent observation and stop lanes."""
     write_lock = threading.Lock()
     failed = threading.Event()
 
-    def reply(seq, method, args, kwargs):
-        try:
-            result = facade._dispatch(
-                method, tuple(_from_json(args)), _from_json(kwargs)
-            )
-            payload = json.dumps(
-                [seq, {"ok": True, "result": result}], cls=_NumpyEncoder
-            )
-        except Exception as exc:
-            payload = json.dumps([seq, make_error_response(exc)])
+    last_meta = None
+
+    def send(payload):
         try:
             with write_lock:
-                view = memoryview(payload.encode() + b"\n")
+                view = memoryview(payload)
                 while view:
                     view = view[os.write(channel.stdin.fileno(), view) :]
         except OSError:
             failed.set()
+
+    def observation(seq):
+        nonlocal last_meta
+        try:
+            result = facade._dispatch("env.get_observation", (), {})
+            meta = facade._dispatch("env.get_camera_meta", (), {})
+            signature = json.dumps(meta, sort_keys=True, cls=_NumpyEncoder)
+            response = {"ok": True, "result": result}
+            if signature != last_meta:
+                response["calibration"] = meta
+            data = wire.encode(seq, response)
+            last_meta = signature
+            return data
+        except Exception as exc:
+            return wire.encode(seq, make_error_response(exc))
+
+    def reply(seq, method, args, kwargs):
+        if method == "env.get_observation" and not args and not kwargs:
+            send(observation(seq))
+            return
+        try:
+            result = facade._dispatch(
+                method, tuple(_from_json(args)), _from_json(kwargs)
+            )
+            response = {"ok": True, "result": result}
+            if (
+                overlap
+                and method
+                in {
+                    "env.move_delta",
+                    "env.move_pose",
+                    "env.rotate_delta",
+                    "env.set_gripper",
+                }
+                and isinstance(result, dict)
+                and result.get("ok") is True
+                and result.get("command_completed") is True
+                and result.get("target_reached", True) is True
+                and not any(
+                    result.get(k)
+                    for k in ("aborted", "interrupted", "recovery", "error")
+                )
+            ):
+                response["preview"] = True
+            payload = wire.encode(seq, response, live=method == "env.get_live_frames")
+        except Exception as exc:
+            send(wire.encode(seq, make_error_response(exc)))
+            return
+        send(payload)
+        # Start capturing at the confirmed endpoint while the worker processes
+        # the receipt. Never wait for a second round trip to request this view.
+        if response.get("preview") and not failed.is_set():
+            send(observation(-seq))
 
     eof = False
     buf = b""
@@ -210,6 +257,11 @@ def parse_args(argv=None):
     )
     parser.add_argument("--observer-mid-act-poll-interval-s", type=float, default=0.1)
     parser.add_argument("--observer-mid-act-min-steps", type=int, default=1)
+    parser.add_argument(
+        "--franka-observation-overlap",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
     args = parser.parse_args(argv)
     if not args.worker or args.worker.startswith("-") or not args.franka_task.strip():
         parser.error("Provide an SSH host and a nonempty task")
@@ -236,7 +288,12 @@ def main():
     ) as channel:
         if not select.select([channel.stdout], [], [], 30)[0]:
             raise TimeoutError("Worker relay did not start")
-        path = channel.stdout.readline(512).decode().strip()
+        hello = channel.stdout.readline(512).decode().strip()
+        if not hello.startswith(wire.VERSION + " "):
+            raise ConnectionError(
+                "Incompatible Franka worker relay, update stream.py and wire.py"
+            )
+        path = hello.split(" ", 1)[1]
         if not path.startswith("/") or not path.endswith("/env.sock"):
             raise ConnectionError("Expected a private worker socket")
         print(f"Franka hardware logs: {args.output_dir.resolve()}")
@@ -244,7 +301,9 @@ def main():
             open_native(args) as facade,
             ssh(args, worker_command(args, path), terminal=True) as worker,
         ):
-            return serve(channel, worker, facade)
+            return serve(
+                channel, worker, facade, overlap=args.franka_observation_overlap
+            )
 
 
 if __name__ == "__main__":

@@ -21,10 +21,13 @@ import signal
 import socket
 import tempfile
 import threading
+import time
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from copy import deepcopy
 from pathlib import Path
 
+from robots.franka.native import wire
 from rpent.utils.rpc.http_rpc import _from_json, _NumpyEncoder
 from rpent.utils.rpc.rpc_client import RpcClient, check_response
 
@@ -39,17 +42,28 @@ class WorkerClient(RpcClient):
         self.lock = threading.Lock()
         self.pending = {}
         self.seq = 0
+        self.preview = None
+        self.calibration = None
+        self.generation = 0
         threading.Thread(target=self._receive, daemon=True).start()
 
     def _receive(self):
         try:
             with self.sock.makefile("rb") as reader:
-                for line in reader:
-                    seq, response = json.loads(line)
+                while True:
+                    seq, response = wire.receive(reader)
                     with self.lock:
+                        if "calibration" in response:
+                            self.calibration = response["calibration"]
+                        if response.get("preview"):
+                            next_frame = Future()
+                            self.pending[-seq] = next_frame
+                            response["preview"] = (time.monotonic(), next_frame)
                         future = self.pending.pop(seq, None)
                     if future is not None and not future.done():
                         future.set_result(response)
+        except (EOFError, OSError, ValueError):
+            pass
         finally:
             self.close()
 
@@ -72,21 +86,44 @@ class WorkerClient(RpcClient):
 
     def call(self, method, args=(), kwargs=None, *, timeout_s=None):
         """Submit one RPC. An ambiguous timeout ends the session."""
-        future = Future()
+        future = None
         try:
             with self.lock:
                 if self._closed:
                     raise ConnectionError("Franka channel closed")
+                if method == "env.get_camera_meta" and self.calibration is not None:
+                    return _from_json(deepcopy(self.calibration))
+                if method not in {
+                    "env.get_live_frames",
+                    "env.get_robot_state",
+                    "env.get_camera_meta",
+                    "healthz",
+                }:
+                    self.generation += 1
+                    preview, self.preview = self.preview, None
+                    if (
+                        method == "env.get_observation"
+                        and preview
+                        and time.monotonic() - preview[0] < 1
+                    ):
+                        future = preview[1]
+                generation = self.generation
                 self.seq += 1
-                data = json.dumps(
-                    [self.seq, method, args, kwargs or {}], cls=_NumpyEncoder
-                )
-                self.pending[self.seq] = future
-                self.sock.sendall(data.encode() + b"\n")
+                if future is None:
+                    future = Future()
+                    data = json.dumps(
+                        [self.seq, method, args, kwargs or {}], cls=_NumpyEncoder
+                    )
+                    self.pending[self.seq] = future
+                    self.sock.sendall(data.encode() + b"\n")
             response = future.result(timeout=timeout_s or 30)
         except (OSError, TimeoutError, FutureTimeoutError):
             self.close()
             raise
+        if response.get("preview"):
+            with self.lock:
+                if generation == self.generation:
+                    self.preview = response["preview"]
         return _from_json(check_response(response, method))
 
 
@@ -105,7 +142,7 @@ def main():
         path = str(Path(folder) / "env.sock")
         listener.bind(path)
         listener.listen(1)
-        print(path, flush=True)
+        print(wire.VERSION, path, flush=True)
         if listener not in select.select([0, listener], [], [], 120)[0]:
             return
         conn, _ = listener.accept()
