@@ -284,8 +284,9 @@ class RoboDojoPrimitives(RecordedPerception):
                 break
             before = self.env_steps
             updates = [{"arm": arm, "arm_qpos": list(held)} for _ in range(chunk)]
+            data = self._native_call(self.native.execute_updates, updates)
             receipt = ToolResult(
-                data=self._native_call(self.native.execute_updates, updates)
+                data=data, execution_uncertain=data.get("execution_uncertain") is True
             )
             if not self._check_execution(receipt) or receipt.data.get("error"):
                 receipt.data.update(

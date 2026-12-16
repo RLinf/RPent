@@ -401,10 +401,16 @@ def open_episode(
                 cache.healthy = False
             raise
 
-    # Kit can only be launched once per process. Drop the USD scene on an
-    # interrupted request, and reserve app.close() for service shutdown.
+    # A rejected task has not opened a new scene. Keep the previous one.
+    opened = False
+
+    def discard(runtime):
+        if opened:
+            runtime.release_scene()
+
+    # Kit can only be launched once per process. Close it on service exit.
     with (
-        cache.use(render_quality, create, discard=lambda rt: rt.release_scene())
+        cache.use(render_quality, create, discard=discard)
         if cache is not None
         else closing(create()) as runtime
     ):
@@ -415,20 +421,22 @@ def open_episode(
                 max_episode_steps=max_episode_steps,
                 active_shoulder=shoulder,
             )
-        except BaseException:
-            if cache is not None:
+            opened = True
+            with bind_episode(
+                RoboLabPrimitives,
+                scene,
+                Path(__file__).parent / "prompts" / "r1.md",
+                init_state_id=seed,
+                max_episode_steps=max_episode_steps,
+                cache=cache,
+                **options,
+            ) as toolkit:
+                yield toolkit
+        except BaseException as exc:
+            if cache is not None and not opened and not isinstance(exc, ValueError):
                 cache.healthy = False
             raise
-        with bind_episode(
-            RoboLabPrimitives,
-            scene,
-            Path(__file__).parent / "prompts" / "r1.md",
-            init_state_id=seed,
-            max_episode_steps=max_episode_steps,
-            cache=cache,
-            **options,
-        ) as toolkit:
-            yield toolkit
-        if runtime.failed and cache is not None:
-            cache.healthy = False
-            cache.discard()
+        finally:
+            if runtime.failed and cache is not None:
+                cache.healthy = False
+                cache.discard()

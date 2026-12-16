@@ -1,7 +1,7 @@
 在训练中调用 RPent 环境
 ==========================
 
-R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工具和报告任务结果。
+R1 是 RPent 的在线强化学习环境接口。RPent 提供观测、执行工具并返回任务结果。你可以选择由谁调用模型。
 
 - :ref:`r1-trainer`，便于记录每轮回复和工具结果。
 - :ref:`r1-agent`，自动处理多轮交互。
@@ -15,9 +15,14 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 
 .. _r1-libero-check:
 
-.. dropdown:: 用 LIBERO-PRO 的腕部相机检查连接
+用 LIBERO-PRO 检查连接
+~~~~~~~~~~~~~~~~~~~~~~
 
-   在本机启动 LIBERO-PRO 后，另开终端，在仓库根目录运行 ``python -m pip install -e '.[r1]'``。将示例保存为 ``check_session.py``。运行 ``python check_session.py`` 读取相机图像，机械臂保持不动。
+如果你在本机启动了 LIBERO-PRO，可用下面的示例检查连接。它只读取腕部相机图像，机械臂保持不动。
+
+.. dropdown:: 查看并运行 check_session.py
+
+   另开终端，在仓库根目录运行 ``python -m pip install -e '.[r1]'``。将示例保存为 ``check_session.py``，运行 ``python check_session.py``。
 
    .. code-block:: python
 
@@ -43,15 +48,6 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
       asyncio.run(main())
 
    预期输出 ``2 1 False``。开局收到两张图，随后读回一张腕部相机图像，此时任务尚未结束。
-
-.. _r1-image-options:
-
-.. dropdown:: 调整图像尺寸或指定深度误差的组种子
-
-   打开会话时，可以在 ``client.session(endpoint, task)`` 中按需添加参数。
-
-   - RoboLab 默认将图像长边限制为 640 像素。用 ``image_size=512`` 把上限调到 512 像素，或用 ``native_image_size=True`` 保留相机的原始分辨率。
-   - :doc:`服务端 <../guides/r1>` 启用深度误差模拟后，可用 ``sim2real_group_seed=7`` 指定组种子。同组样本使用相同的任务、初始状态和组种子，以便复现相同的相机偏差。
 
 .. _r1-trainer:
 
@@ -137,7 +133,7 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 判断任务是否成功
 ----------------
 
-任务是否成功由环境判定。模型只回复文字、没有调用工具时，交互结束，停止原因是 ``planner_completed``。``truncated`` 表示环境已达到步数上限。
+任务是否成功由环境判定。模型只回复文字、没有调用工具时，交互结束，停止原因是 ``planner_completed``。模型回复被截断时，``finish_reason`` 为 ``length``。结果中的 ``truncated`` 表示环境提前结束了任务，例如耗尽了允许的步数。
 
 - 训练程序逐轮调用模型时，从返回字典读取 ``success``、``truncated`` 和 ``termination_reason``。
 - RPent 调用模型时，从 ``result.stop_reason`` 读取停止原因，从 ``result.finish_result`` 读取 ``success`` 和 ``truncated``。如果 ``finish_result`` 为 ``None``，则环境尚未给出判定，不能算成功。
@@ -153,7 +149,7 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 
 - 每轮最多调用一次工具。校验失败后，模型有一次纠错机会。下一次调用通过校验后，纠错次数重置。
 - 上下文窗口为 65,536 个 token，输入超过 48,000 个 token 时压缩历史。
-- 模型服务因输入过长拒绝请求时，只有压缩改变了历史消息，才能重试生成一次。不要重复执行工具。
+- 模型服务因输入过长拒绝请求时，只有压缩改变了历史消息，才可重试生成一次。由 RPent 调用模型时会自动重试。自行调用模型时，训练程序负责重试。不要重复执行工具。
 
 .. dropdown:: 哪些工具可以一起调用
 
@@ -171,12 +167,22 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 
 .. dropdown:: 训练程序如何重试超长请求
 
-   调用 ``episode.conversation.maybe_compact(force=True)``。可用 ``current_tokens=n`` 传入实测长度，未传时按窗口已满处理。返回 ``True`` 时，重建请求并重试一次。返回 ``False`` 时，停止生成。由 RPent 调用模型时，这些步骤自动完成。
+   调用 ``episode.conversation.maybe_compact(force=True)``。可用 ``current_tokens=n`` 传入实测长度，未传时按窗口已满处理。返回 ``True`` 时，重建请求并重试一次。返回 ``False`` 时，停止生成。
+
+.. _r1-image-options:
+
+设置图像尺寸和组种子
+~~~~~~~~~~~~~~~~~~~~~~
+
+打开会话时，可给 ``client.session(endpoint, task)`` 传入以下参数。
+
+- RoboLab 默认将图像长边限制为 640 像素。用 ``image_size=512`` 将上限调至 512 像素，或用 ``native_image_size=True`` 保留原始分辨率。
+- :doc:`服务端 <../guides/r1>` 启用深度误差模拟后，可传入 ``sim2real_group_seed=7``。同一任务、同一初始状态下的多次采样可以分为一组。使用相同的组种子，就能复现相同的相机偏差。
 
 为环境适配器选择视觉工具
 ------------------------
 
-常规分割和深度查询用 :doc:`../toolkits/rgbd`。如果模型需要用 ``mask_id`` 查询历史图像，选用 ``components/tools/r1`` 中的视觉工具。这些工具会在会话中保留掩码和对应的相机画面。
+接入新环境时，常规分割和深度查询用 :doc:`../toolkits/rgbd`。如果模型需要用 ``mask_id`` 查询历史图像，选用 ``components/tools/r1`` 中的视觉工具。这些工具会在会话中保留掩码和对应的相机画面。
 
 .. dropdown:: SAM3 如何选择掩码
 
@@ -189,4 +195,4 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 
 .. code-block:: bash
 
-   python -m pytest -q tests/unit_tests/rpent/r1
+   python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1

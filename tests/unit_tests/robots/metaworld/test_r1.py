@@ -18,6 +18,7 @@ import hashlib
 import json
 import platform
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -263,16 +264,68 @@ def test_custom_horizon_and_cancellation(scene):
 
 
 @pytest.fixture
-def sawyer_calibration():
-    return {
-        "coordinate_calibration": {
-            "base_xyz": [1, 0, 0],
-            "base_rotation": np.eye(3),
-            "table_top_xyz": [0, 0, 0.1],
-        },
-        "jaw_slide_axes_site": [[1, 0, 0]],
-        "wrist_to_site_in_site": [0, 0, 1],
-    }
+def sawyer(monkeypatch):
+    """Keep the MT1 reset, camera and control code, with a CPU stand-in for native state."""
+    import sys
+
+    from components.sim.metaworld import indexed
+
+    env = Mock(
+        curr_path_length=0, max_path_length=indexed.NATIVE_HORIZON, action_scale=0.01
+    )
+    model, data = env.model, env.data
+    model.cam.return_value = SimpleNamespace(id=0, pos=np.zeros(3))
+    model.cam_fovy = [90]
+    model.stat.extent, model.vis.map.zfar = 1, 10
+    data.cam_xmat, data.cam_xpos = [np.eye(3)], [np.zeros(3)]
+    model.geom_bodyid = np.array([1])
+    model.geom_type = np.array([6])  # Table box.
+    model.geom_contype = np.array([1])
+    model.geom.side_effect = lambda name: SimpleNamespace(
+        id=1 if name == "leftpad_geom" else 2
+    )
+    model.geom_size = [[0.5, 0.5, 0.1], [0, 0.01, 0], [0, 0.01, 0]]
+    data.geom_xmat = [np.eye(3)]
+    data.geom_xpos = np.array([[2, 0, 0], [1.18, 0.05, 0.5], [1.18, -0.05, 0.5]])
+    data.body.side_effect = {
+        "base": SimpleNamespace(xpos=np.array([1.0, 0, 0])),
+        "tablelink": SimpleNamespace(id=1, xpos=data.geom_xpos[0]),
+        "hand": SimpleNamespace(xpos=np.array([1.18, 0, 0.6]), xmat=np.eye(3)),
+    }.__getitem__
+    data.site.side_effect = lambda name: SimpleNamespace(
+        xpos=data.geom_xpos[1 if name == "leftEndEffector" else 2]
+    )
+
+    def step(command):
+        env.curr_path_length += 1
+        if command[0] > 0:
+            data.geom_xpos[1:, 0] += 0.005
+        return None, 0, False, False, {"success": command[-1] > 0}
+
+    env.step.side_effect = step
+
+    mj = Mock()
+    mj.MjvOption.return_value.sitegroup = np.ones(6)
+    renderer = mj.Renderer.return_value
+    renderer.scene.flags = np.ones(1)
+    mj.mjtRndFlag.mjRND_REFLECTION = 0
+
+    def render(out):
+        out.fill(1)
+        out[0, 0] = 2
+        return out
+
+    renderer.render.side_effect = render
+    monkeypatch.setitem(sys.modules, "mujoco", mj)
+
+    def benchmark(name, seed):
+        return SimpleNamespace(
+            train_classes={name: lambda: env},
+            train_tasks=[f"{seed}/{i}" for i in range(50)],
+        )
+
+    monkeypatch.setattr(indexed, "_cached_mt1", benchmark)
+    return env
 
 
 def test_corner_camera_preserves_pixel_centres_and_pinhole_axes():
@@ -292,85 +345,102 @@ def test_corner_camera_preserves_pixel_centres_and_pinhole_axes():
     assert meta["clip_range"] == [0.02, 10]
 
 
-def test_reuse_selects_the_new_benchmark_before_reset_without_a_renderer(
-    monkeypatch, sawyer_calibration
+def test_direct_scene_uses_renderer_setting_and_masks_rounded_far_depth(
+    sawyer, monkeypatch
 ):
-    from unittest.mock import Mock
+    monkeypatch.setenv("RPENT_RENDER_QUALITY", "high")
+    # The renderer returns 28.302675 m for background at this clip ratio.
+    sawyer.model.stat.extent = 0.5662028
+    sawyer.model.vis.map.zfar = 50.0
+    scene = IndexedScene("reach-v3", 0)
+    try:
+        assert scene.render_quality == "high"
+        scene.renderer = Mock()
+        scene.renderer.render.return_value = np.array([[28.302675, 2]], np.float32)
+        frame = scene.frame("gripperPOV")
+        np.testing.assert_array_equal(frame["depth_m"], [[np.nan, 2]])
+    finally:
+        scene.close()
 
-    from components.sim.metaworld import indexed
 
-    name = "reach-v3"
-    env = Mock(curr_path_length=0, max_path_length=indexed.NATIVE_HORIZON)
-    benchmark = Mock(
-        side_effect=lambda task, seed: SimpleNamespace(
-            train_classes={task: lambda: env},
-            train_tasks=[f"{seed}/{i}" for i in range(50)],
-        )
-    )
-    monkeypatch.setattr(indexed, "_cached_mt1", benchmark)
-    monkeypatch.setattr(IndexedScene, "calibration", lambda _: sawyer_calibration)
-
-    def start(scene, limit):
-        scene.env.max_path_length = limit
-        scene.task_language = TASK_DESCRIPTIONS[name]
-        scene.state = lambda: {
-            "tcp_world": [1, 0, 0.1],
-            "hand_rotation": np.eye(3),
-            "opening": 1.0,
-            "finger_gap_m": 0.05,
-            "terminated": False,
-            "env_steps": 0,
-        }
-        scene.frame = lambda _: {
-            "rgb": np.zeros((3, 4, 3), np.uint8),
-            "depth_m": np.ones((3, 4)),
-            "intrinsic_K": np.eye(3),
-            "extrinsic_cam2world": np.eye(4),
-        }
-
-    monkeypatch.setattr(IndexedScene, "_start", start)
+def test_reuse_selects_benchmark_and_rotates_corner_image_and_depth(sawyer):
     cache = SceneCache()
     try:
         for seed, trial in [(3, 49), (7, 0)]:
             with open_episode(
-                {"task_name": name, "seed": trial, "mt1_seed": seed},
+                {"task_name": "reach-v3", "seed": trial, "mt1_seed": seed},
                 cache=cache,
                 max_episode_steps=12,
             ) as kit:
                 assert isinstance(kit, R1Toolkit) and kit.init_state_id == trial
-                env.set_task.assert_called_with(f"{seed}/{trial}")
-                env.reset.assert_called_with(seed=trial)
-                assert env.max_path_length == 12 and kit.tool_schemas()
-        env.close.assert_not_called()
+                sawyer.set_task.assert_called_with(f"{seed}/{trial}")
+                sawyer.reset.assert_called_with(seed=trial)
+                assert sawyer.max_path_length == 12 and kit.tool_schemas()
+                arm = kit._primitives
+                assert arm.jaw_mm() == 80.0
+                assert arm.coordinates.table_height_m == pytest.approx(0.1)
+                rgb, depth, meta = arm.capture("corner2")
+                np.testing.assert_array_equal(rgb[-1, -1], [2, 2, 2])
+                assert depth[-1, -1] == 2 and depth[0, 0] == 1
+                np.testing.assert_array_equal(
+                    meta["extrinsic_cam2world"], np.diag([-1.0, 1.0, -1.0, 1.0])
+                )
+        sawyer.close.assert_not_called()
     finally:
         cache.close()
-    env.close.assert_called_once_with()
+    sawyer.close.assert_called_once_with()
 
 
-def test_control_uses_world_targets_and_per_action_steps_without_renderer(
-    sawyer_calibration,
-):
-    def move_to(xyz, check):
-        check()
-        np.testing.assert_allclose(xyz, [1.2, 0, 0.5])
-        return {"env_steps": 4, "status": "reached", "terminated": False}
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"task_name": "unknown"},
+        {"task_name": "reach-v3", "seed": 50},
+        {"task_name": "reach-v3", "seed": True},
+    ],
+)
+def test_rejected_trial_preserves_warm_scene(sawyer, invalid):
+    cache = SceneCache()
+    try:
+        with open_episode({"task_name": "reach-v3"}, cache=cache):
+            pass
+        with pytest.raises(ValueError), open_episode(invalid, cache=cache):
+            pytest.fail("invalid task accepted")
+        sawyer.close.assert_not_called()
+        sawyer.reset.assert_called_once_with(seed=0)
+    finally:
+        cache.close()
 
-    def close(opening, check):
-        check()
-        assert opening == 0
-        return {"env_steps": 6, "status": "partial", "terminated": True}
 
-    env = SimpleNamespace(
-        calibration=lambda: sawyer_calibration,
-        move_to=move_to,
-        set_gripper=close,
-    )
-    arm = MetaWorldPrimitives(env=env, check_cancelled=lambda: None)
-    assert arm.move_to([0.2, 0, 0.5]).data == {"status": "reached", "env_steps": 4}
-    result = arm.set_gripper(0)
-    assert result.data == {"status": "partial", "reason": "terminated", "env_steps": 2}
-    assert arm.env_steps == 6 and arm.native_success()
-    assert arm.move_to([0, 0, 0]).is_error
+def test_primitive_counts_only_steps_in_the_current_action(sawyer):
+    with open_episode({"task_name": "reach-v3", "seed": 0}) as kit:
+        arm = kit._primitives
+        assert arm.move_to([0.2, 0, 0.5]).data["env_steps"] == 4
+        assert arm.set_gripper(0).data["env_steps"] == 1
+        assert arm.env_steps == 5 and arm.native_success()
+        assert arm.move_to([0, 0, 0]).is_error
+
+
+def test_world_targets_and_cumulative_steps_in_tool_feedback(sawyer):
+    with open_episode({"task_name": "reach-v3", "seed": 0}) as kit:
+        move = {"action": "move_to", "xyz": [20, 0, 50]}
+        close = {"action": "set_gripper", "opening": 0}
+        invalid = kit.execute_tool(
+            "execute_actions",
+            {"actions": [close, dict(move, orientation_rpy=[0, 0, 0])]},
+        )
+        assert invalid.is_error
+        sawyer.step.assert_not_called()
+
+        receipt = kit.execute_tool("execute_actions", {"actions": [move, close, move]})
+        np.testing.assert_allclose(
+            sawyer.step.call_args_list[0].args[0], [0.3, 0, 0, -1]
+        )
+        assert receipt.data["executed_count"] == 2
+        moved, closed = receipt.data["results"]
+        assert moved["status"] == "reached" and moved["env_steps"] == 4
+        assert closed["reason"] == "terminated" and closed["env_steps"] == 5
+        assert sawyer.curr_path_length == 5
 
 
 def test_task_descriptions():

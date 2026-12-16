@@ -183,6 +183,17 @@ def mobile(monkeypatch):
     assert kitchen.closed
 
 
+def test_one_remaining_step_is_reserved_for_stopping_the_base(mobile):
+    kitchen, kit = mobile
+    kit.initial_observation()
+    arm = kit._primitives
+    arm.env_steps = arm._max_episode_steps - 1
+    result = arm.move_base(0.2, duration_s=0.2)
+    assert result.data["reason"] == "budget_exhausted"
+    assert result.data["executed_steps"] == len(kitchen.steps) == 1
+    assert not np.any(kitchen.steps[0]["base"])
+
+
 def test_rotated_base_rejects_out_of_range_command_without_stepping(mobile):
     kitchen, kit = mobile
     part = kitchen.env.robots[0].composite_controller.part_controllers["base"]

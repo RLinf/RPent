@@ -23,7 +23,12 @@ from typing import Any
 
 import numpy as np
 
-from rpent.components.env.mujoco import body_subtree, jaw_slide_axes, support_point
+from rpent.components.env.mujoco import (
+    body_subtree,
+    depth_coefficients,
+    jaw_slide_axes,
+    support_point,
+)
 
 
 class ControlObservation:
@@ -63,8 +68,8 @@ class ControlObservation:
         if self._fast_size is not None:
             import mujoco
 
-            # Use the worker's existing framebuffer. Multisampling combines
-            # different surfaces at depth edges, shifting measured contacts.
+            # Use the existing framebuffer. Preserve the native RGB sampling
+            # in high quality. Both modes read depth in a separate pass.
             quality = context.model.vis.quality
             quality.offsamples = 0
             quality.shadowsize = 512
@@ -96,14 +101,13 @@ class ControlObservation:
         finally:
             context.con.readDepthMap = old
 
-        # Match mujoco.Renderer: float32 projection, float64 inversion.
         extent = context.model.stat.extent
-        near = np.float32(context.model.vis.map.znear * extent)
-        far = np.float32(context.model.vis.map.zfar * extent)
-        half = np.float32(0.5)
-        offset = half * ((far + near) / (far - near)) - half
-        scale = far * near / (far - near)
+        clip = context.model.vis.map
+        scale, offset = depth_coefficients(clip.znear * extent, clip.zfar * extent)
+        # Reversed Z stores background as zero. Its rounded metric depth
+        # can fall inside the far plane, so exclude it before back-projection.
         depth_m = scale / (depth_map.astype(np.float64) + offset)
+        depth_m[depth_map <= 0] = np.nan
         return rgb, depth_m.astype(np.float32)
 
     def step(self, action: np.ndarray) -> tuple:

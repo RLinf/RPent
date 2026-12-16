@@ -24,7 +24,7 @@ import numpy as np
 
 from components.sim.metaworld.camera import camera_meta, camera_pose
 from components.sim.metaworld.config import MAX_EPISODE_STEPS as NATIVE_HORIZON
-from rpent.components.env.mujoco import support_point
+from rpent.components.env.mujoco import depth_coefficients, support_point
 from rpent.r1.scene import check_step_limit, resolve_render_quality
 
 # Preserve the recorded R1 instructions, including the ten tasks that use
@@ -108,6 +108,19 @@ def _cached_mt1(task_name: str, mt1_seed: int):
     return metaworld.MT1(task_name, seed=mt1_seed)
 
 
+def check_trial(
+    task_name: str, index: int, max_episode_steps: int, mt1_seed: int
+) -> None:
+    """Reject invalid requests before replacing a warm scene."""
+    if not isinstance(task_name, str) or task_name not in TASK_DESCRIPTIONS:
+        raise ValueError(f"Unknown MetaWorld task: {task_name!r}")
+    if type(index) is not int or not 0 <= index < 50:
+        raise ValueError("MetaWorld task index must be in [0, 49]")
+    if type(mt1_seed) is not int or not 0 <= mt1_seed < 2**32:
+        raise ValueError("mt1_seed must be an unsigned 32-bit integer")
+    check_step_limit(max_episode_steps)
+
+
 class IndexedScene:
     """Own the native Sawyer physics and allocate its RGB-D renderer on first view."""
 
@@ -117,11 +130,9 @@ class IndexedScene:
         index,
         max_episode_steps=10000,
         *,
-        render_quality: str = "fast",
+        render_quality: str | None = None,
         mt1_seed: int = 0,
     ):
-        if not isinstance(task_name, str) or task_name not in TASK_DESCRIPTIONS:
-            raise ValueError(f"Unknown MetaWorld task: {task_name!r}")
         self.task_name = task_name
         self.render_quality = resolve_render_quality(render_quality)
         self.image_size = FAST_SIZE if self.render_quality == "fast" else SIZE
@@ -165,9 +176,7 @@ class IndexedScene:
         self, index: int, max_episode_steps: int = 10000, *, mt1_seed: int = 0
     ) -> None:
         """Reset this same-task scene to a new task index while reusing its EGL Renderer."""
-        if type(index) is not int or not 0 <= index < 50:
-            raise ValueError("MetaWorld task index must be in [0, 49]")
-        check_step_limit(max_episode_steps)
+        check_trial(self.task_name, index, max_episode_steps, mt1_seed)
         benchmark = _cached_mt1(self.task_name, mt1_seed)
         if self.env is None:
             self.env = benchmark.train_classes[self.task_name]()
@@ -404,7 +413,12 @@ class IndexedScene:
             rgb, depth = rgb[::-1, ::-1], depth[::-1, ::-1]
             transform[:3, :3] = transform[:3, :3] @ np.diag([-1.0, -1.0, 1.0])
         near, far = meta["clip_range"]
-        depth[(depth <= near * (1 + 1e-4)) | (depth >= far * (1 - 1e-5))] = np.nan
+        # Renderer returns metric depth, including a rounded value for empty pixels.
+        scale, offset = depth_coefficients(near, far)
+        cutoff = far * (1 - 1e-5)
+        if offset > 0:
+            cutoff = min(cutoff, np.float32(scale / offset))
+        depth[(depth <= near * (1 + 1e-4)) | (depth >= cutoff)] = np.nan
         return {
             "rgb": np.ascontiguousarray(rgb),
             "depth_m": np.ascontiguousarray(depth, dtype=np.float32),

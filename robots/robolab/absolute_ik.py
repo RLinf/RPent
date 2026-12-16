@@ -800,25 +800,34 @@ class RoboLabEpisodeRuntime:
         width, height = self._default_render_size
         scene_key = (task, active_shoulder)
 
+        reuse = self._scene is not None and self._scene_key == scene_key
+        if not reuse:
+            # Resolve a new task before touching the current USD stage.
+            scratch = TemporaryDirectory(prefix="episode-")
+            try:
+                set_output_dir(scratch.name)
+                auto_register_droid_abs_ik_envs(task=task)
+                cfg = parse_env_cfg(
+                    task, device="cuda:0", seed=int(seed), num_envs=1, use_fabric=True
+                )
+            except BaseException as exc:
+                set_output_dir(self._scratch.name if self._scratch else None)
+                scratch.cleanup()
+                if isinstance(exc, (KeyError, ValueError, FileNotFoundError)):
+                    raise ValueError(f"Invalid RoboLab task {task!r}: {exc}") from exc
+                raise
+
         try:
-            if self._scene is not None and self._scene_key == scene_key:
+            if reuse:
                 self._set_horizon(self._scene.cfg, max_episode_steps)
                 self._reset_scene(int(seed))
                 self.flush_render_if_dirty()
                 return self._episode(task, seed, max_episode_steps)
 
-            self.release_scene()
-            # RPent owns episode artifacts. Isaac only needs a temporary workspace.
-            self._scratch = TemporaryDirectory(prefix="episode-")
-            set_output_dir(self._scratch.name)
-            auto_register_droid_abs_ik_envs(task=task)
-            cfg = parse_env_cfg(
-                task,
-                device="cuda:0",
-                seed=int(seed),
-                num_envs=1,
-                use_fabric=True,
-            )
+            try:
+                self.release_scene()
+            finally:
+                self._scratch = scratch
             _apply_single_env_physx_cfg(cfg)
             if self._render_quality == "fast":
                 _apply_fast_render_cfg(cfg)
@@ -949,20 +958,19 @@ class RoboLabEpisodeRuntime:
                     cleanup.callback(env.close)
                     cleanup.callback(end_episode, env)
                     _destroy_scene_cameras(env)
-                try:
-                    import omni.usd
+                import omni.usd
 
-                    omni.usd.get_context().new_stage()
-                    if self._app is not None:
-                        self._app.update()
-                except Exception:
-                    logger.warning(
-                        "Unable to reset the RoboLab USD stage", exc_info=True
-                    )
+                if omni.usd.get_context().new_stage() is False:
+                    raise RuntimeError("Unable to reset the RoboLab USD stage")
+                if self._app is not None:
+                    self._app.update()
                 gc.collect()
                 torch_mod = sys.modules.get("torch")
                 if torch_mod is not None and torch_mod.cuda.is_available():
                     torch_mod.cuda.empty_cache()
+        except BaseException:
+            self._scene_failed = True
+            raise
         finally:
             if scratch is not None:
                 scratch.cleanup()

@@ -879,24 +879,79 @@ def test_dense_arm_rejects_invalid_path_before_motion(facade, invalid):
     assert facade._env.venv.envs[0].task.take_action_cnt == 0
 
 
+class _AlignedPose:
+    """The test fixture uses parallel mounts, so only translations compose."""
+
+    def __init__(self, p, q=(1, 0, 0, 0)):
+        self.p, self.q = np.asarray(p), q
+
+    def inv(self):
+        return _AlignedPose(-self.p)
+
+    def __mul__(self, other):
+        return _AlignedPose(self.p + other.p, other.q)
+
+    def to_transformation_matrix(self):
+        matrix = np.eye(4)
+        matrix[:3, 3] = self.p
+        return matrix
+
+
 @pytest.fixture
 def r1_client(facade):
     from robots.robotwin.r1 import ArmClient
 
-    client = ArmClient(facade._env, facade.get_env_meta())
-    sides = ("left", "right")
-    client.coordinate_calibration = lambda: {
-        "coordinate_calibration": {
-            "base_xyz": np.zeros(3),
-            "table_top_xyz": np.zeros(3),
-            "base_rotation": np.eye(3),
-        },
-        "tool_rotation_to_native": {side: np.eye(3) for side in sides},
+    def box(position, half):
+        shape = SimpleNamespace(
+            half_size=half, get_local_pose=lambda: _AlignedPose([0, 0, 0])
+        )
+        return SimpleNamespace(
+            get_pose=lambda: _AlignedPose(position),
+            get_collision_shapes=lambda: [shape],
+        )
+
+    task = facade._env.venv.envs[0].task
+    robot = task.robot
+    for arm, y, gap in (("left", 0.2, 0.03), ("right", -0.2, 0.02)):
+        mount = box([0, y, 0], [0.01] * 3)
+        mount.get_name = lambda: "mount"
+        setattr(robot, arm + "_arm_joints", [SimpleNamespace(parent_link=mount)])
+        setattr(robot, "get_" + arm + "_tcp_pose", lambda: [0, 0, 0.1, 1, 0, 0, 0])
+        setattr(robot, "get_" + arm + "_ee_pose", lambda: [0, 0, 0, 1, 0, 0, 0])
+        joints = [
+            SimpleNamespace(child_link=box([0, dy, 0.1], [0.01] * 3))
+            for dy in (-gap, gap)
+        ]
+        setattr(robot, arm + "_gripper", [(joint, 1, 0) for joint in joints])
+        entity = SimpleNamespace(
+            get_active_joints=lambda joints=joints: joints,
+            get_qpos=lambda gap=gap: [gap, gap],
+            get_links=lambda mount=mount: [mount],
+        )
+        setattr(robot, arm + "_entity", entity)
+        setattr(robot, arm + "_gripper_scale", (0.0, 0.04))
+    task.table = box([0, 0, -0.05], [0.5, 0.5, 0.05])
+    return ArmClient(facade._env, facade.get_env_meta())
+
+
+def test_grasp_frame_from_mounted_links_and_box_contacts(facade, r1_client):
+    from robots.robotwin.calibration import RobotwinFrame
+
+    robot = facade._env.venv.envs[0].task.robot
+    calibration = r1_client.coordinate_calibration()
+    assert r1_client.measured_grippers() == {
+        "left": {"opening": 0.75, "jaw_mm": 40.0},
+        "right": {"opening": 0.5, "jaw_mm": 20.0},
     }
-    client.measured_grippers = lambda: {
-        side: {"opening": 0.5, "jaw_mm": 20} for side in sides
-    }
-    return client
+    frame = RobotwinFrame.from_calibration(calibration)
+    assert frame.coordinates.table_height_m == 0
+    for arm in ("left", "right"):
+        offsets = calibration["pad_offsets_in_finger_m"][arm]
+        np.testing.assert_allclose(offsets, [[0, 0.01, 0], [0, -0.01, 0]], atol=1e-12)
+        tcp = getattr(robot, "get_" + arm + "_tcp_pose")()
+        model = frame.model_pose(tcp, arm)
+        target = frame.world_target(model["xyz"], model["orientation_rpy"], tcp, arm)
+        np.testing.assert_allclose(target, tcp, atol=0.0002)
 
 
 @pytest.mark.parametrize("velocity", [None, np.zeros((2, 6)), np.full((4, 6), np.nan)])
@@ -992,14 +1047,6 @@ def test_r1_opens_a_warm_task_and_inverts_camera_extrinsics(
     monkeypatch.setattr(env_server, "_evaluation_language", lambda *_: "move the cup")
     monkeypatch.setattr(
         r1, "resolve_robotwin_full_description", lambda *a, **kw: "move the cup"
-    )
-    monkeypatch.setattr(
-        r1.ArmClient,
-        "coordinate_calibration",
-        lambda self: r1_client.coordinate_calibration(),
-    )
-    monkeypatch.setattr(
-        r1.ArmClient, "measured_grippers", lambda self: r1_client.measured_grippers()
     )
     transform = np.eye(4)
     transform[0, 3] = 0.5
@@ -1097,13 +1144,20 @@ def test_r1_restores_native_rendering_after_action_failure(
     assert not task.lock.locked()
 
 
-def test_failed_native_plan_does_not_require_numeric_waypoints(facade):
-    task = facade._env.venv.envs[0].task
-    task.robot.left_plan_path = lambda pose: {
-        "status": "Failed",
-        "position": "unavailable",
-    }
-    plan = facade.plan_arm_path("left", [0, 0, 0, 1, 0, 0, 0])
+def test_failed_plan_uses_the_measured_base_and_needs_no_waypoints(facade, r1_client):
+    robot = facade._env.venv.envs[0].task.robot
+    robot.left_planner = SimpleNamespace(
+        robot_config={"robot_cfg": {"kinematics": {"base_link": "mount"}}},
+        robot_origion_pose=_AlignedPose([1, 0, 0]),
+        frame_bias=[0.1, 0.1, 0],
+    )
+    robot.left_plan_path = Mock(
+        return_value={"status": "Failed", "position": "unavailable"}
+    )
+    plan = r1_client.plan_arm_path("left", [0.1, 0, 0, 1, 0, 0, 0])
+    np.testing.assert_allclose(
+        robot.left_plan_path.call_args.args[0], [1, -0.3, 0, 1, 0, 0, 0]
+    )
     assert plan["status"] == "Failed" and plan["position"] is None
 
 

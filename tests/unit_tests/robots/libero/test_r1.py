@@ -139,7 +139,7 @@ def test_rgbd_reads_surface_depth_without_blending_object_edges(monkeypatch):
     modes = SimpleNamespace(mjDEPTH_ZEROFAR=1)
     monkeypatch.setitem(sys.modules, "mujoco", SimpleNamespace(mjtDepthMap=modes))
     native = Mock()
-    rgb = np.ones((1, 3, 3), dtype=np.uint8)
+    rgb = np.ones((1, 4, 3), dtype=np.uint8)
     native.sim.render.return_value = rgb
     context = native.sim._render_context_offscreen
     native.sim.model.camera_name2id.return_value = 7
@@ -150,23 +150,24 @@ def test_rgbd_reads_surface_depth_without_blending_object_edges(monkeypatch):
     context.model.vis.map.zfar = 530.490780726692
 
     def read_pixels(width, height, depth):
-        assert (width, height, depth) == (3, 1, True)
+        assert (width, height, depth) == (4, 1, True)
         assert context.con.readDepthMap == modes.mjDEPTH_ZEROFAR
         return None, np.array(
-            [[0.014167928, 0.013867073, 0.010038043]], dtype=np.float32
+            [[0.014167928, 0.013867073, 0.010038043, 0.0]], dtype=np.float32
         )
 
     context.read_pixels = read_pixels
     camera = ControlObservation(native)
-    params = {"width": 3, "height": 1, "camera_name": "agentview"}
+    params = {"width": 4, "height": 1, "camera_name": "agentview"}
     assert camera.render(**params, depth=False) is rgb
     context.render.assert_not_called()
     image, measured = camera.render(**params, depth=True)
     assert image is rgb and context.con.readDepthMap == 0
     np.testing.assert_array_equal(
-        measured, np.array([[0.7478194, 0.76402044, 1.054877]], dtype=np.float32)
+        measured,
+        np.array([[0.7478194, 0.76402044, 1.054877, np.nan]], dtype=np.float32),
     )
-    context.render.assert_called_once_with(3, 1, 7, segmentation=True)
+    context.render.assert_called_once_with(4, 1, 7, segmentation=True)
 
 
 @pytest.mark.parametrize("fail", [False, True])

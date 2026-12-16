@@ -68,6 +68,8 @@ def test_missing_target_budget_and_competing_terminal_signal():
     assert result.data["reason"] == "max_steps"
     assert result.data["position_error_m"] == 0.07
     arm.ended = True
+    assert arm.move_to([0, 0, 0]).is_error
+    assert arm._run_set_gripper(0).is_error
     result = arm._run_world_pose_servo(
         arm.pose.xyz, arm.pose.rotation, check_ended_first=True
     )

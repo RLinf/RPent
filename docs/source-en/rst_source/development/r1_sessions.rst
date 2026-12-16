@@ -3,6 +3,7 @@ Use RPent Environments in Training
 
 R1 is RPent's environment interface for online reinforcement learning.
 RPent provides observations, runs tools, and reports the task outcome.
+Choose who calls the model.
 
 - :ref:`r1-trainer` to collect each model reply and tool result.
 - :ref:`r1-agent` to hand the conversation loop to RPent.
@@ -21,11 +22,16 @@ model call. Leaving ``async with`` closes the session.
 
 .. _r1-libero-check:
 
-.. dropdown:: Check the connection with the LIBERO-PRO wrist camera
+Check the LIBERO-PRO Connection
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-   Start LIBERO-PRO locally. In a second terminal, run ``python -m pip install -e '.[r1]'``
-   from the repository root. Save this example as ``check_session.py`` and run ``python check_session.py``.
-   It reads the camera without moving the arm.
+If you started LIBERO-PRO locally, you can check the connection by reading
+the wrist camera without moving the arm.
+
+.. dropdown:: View and run check_session.py
+
+   In a second terminal, run ``python -m pip install -e '.[r1]'`` from the
+   repository root. Save the example as ``check_session.py`` and run ``python check_session.py``.
 
    .. code-block:: python
 
@@ -52,19 +58,6 @@ model call. Leaving ``async with`` closes the session.
 
    Expect ``2 1 False``. The session returns two initial images and the
    camera call returns one wrist image. The task is still in progress.
-
-.. _r1-image-options:
-
-.. dropdown:: Set the image size or a group seed for depth errors
-
-   When opening a session, pass these options to ``client.session(endpoint, task)``.
-
-   - RoboLab limits the longer edge to 640 pixels by default. Pass ``image_size=512``
-     to lower the limit to 512 pixels or ``native_image_size=True`` to keep the
-     camera resolution.
-   - If the :doc:`service <../guides/r1>` simulates depth errors, pass a group seed
-     such as ``sim2real_group_seed=7``. Use the same task, initial state and group
-     seed within each group to reproduce the camera offsets.
 
 .. _r1-trainer:
 
@@ -164,8 +157,9 @@ Check the Outcome
 -----------------
 
 The environment determines success. A text reply without tool calls ends
-the loop with ``planner_completed``. The ``truncated`` flag indicates that the
-environment reached its step limit.
+the loop with ``planner_completed``. A model reply cut short by a token limit has
+``finish_reason="length"``. The ``truncated`` flag means the environment stopped
+the episode early, for example when it reached its step limit.
 
 - If your trainer generates replies, read ``success``, ``truncated``, and
   ``termination_reason`` from the returned dictionary.
@@ -190,7 +184,8 @@ Both paths use these defaults.
   correct the call once. A valid call resets the retry count.
 - The context window holds 65,536 tokens. RPent compacts history above 48,000 input tokens.
 - If the server rejects an oversized prompt, retry generation at most once and only
-  if compaction changed the history. Do not rerun the previous tool call.
+  if compaction changed the history. RPent handles this retry when it calls the
+  model. Otherwise your trainer handles it. Do not rerun the previous tool call.
 
 .. dropdown:: Which tool calls can I batch?
 
@@ -221,13 +216,27 @@ Both paths use these defaults.
    Call ``episode.conversation.maybe_compact(force=True)``. Pass a measured token
    count as ``current_tokens=n`` if available. Otherwise RPent treats the window as
    full. On ``True``, rebuild the request and retry. On ``False``, stop generation.
-   The RPent agent handles this retry automatically.
+
+.. _r1-image-options:
+
+Set the Image Size and Group Seed
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Pass these options to ``client.session(endpoint, task)`` when opening a session.
+
+- RoboLab limits the longer edge to 640 pixels by default. Use ``image_size=512``
+  to lower the limit to 512 pixels or ``native_image_size=True`` to keep the
+  camera resolution.
+- If the :doc:`service <../guides/r1>` simulates depth errors, set
+  ``sim2real_group_seed=7`` to reproduce the same camera offsets across
+  repeated samples of the same task and initial state.
 
 Choose Vision Tools for an Environment Adapter
 ----------------------------------------------
 
-Use :doc:`../toolkits/rgbd` for standard segmentation and depth queries. When the
-model queries an earlier image region by ``mask_id``, use ``components/tools/r1``.
+When adding an environment, use :doc:`../toolkits/rgbd` for standard segmentation
+and depth queries. When the model queries an earlier image region by ``mask_id``,
+use ``components/tools/r1``.
 These tools keep masks and the corresponding camera frames in the session.
 
 .. dropdown:: How does SAM3 choose a mask?
@@ -246,4 +255,4 @@ conditions for both paths. The tests simulate the model and environment.
 
 .. code-block:: bash
 
-   python -m pytest -q tests/unit_tests/rpent/r1
+   python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1

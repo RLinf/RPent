@@ -73,6 +73,7 @@ class SceneCache:
         self.healthy = True
         self._scene: Any = None
         self._discard: Callable[[Any], None] | None = None
+        self._discarded = False
         self._busy = False
 
     @contextmanager
@@ -96,9 +97,11 @@ class SceneCache:
             if self._key != key or self._scene is None:
                 self.close()
                 self._scene = create()
-                self._discard = discard
                 self._key = key
-            elif reset is not None:
+                reset = None
+            self._discard = discard
+            self._discarded = False
+            if reset is not None:
                 reset(self._scene)
             yield self._scene
         except BaseException:
@@ -109,18 +112,23 @@ class SceneCache:
 
     def discard(self) -> None:
         """Drop a failed scene. Process-wide runtimes can keep their application."""
-        try:
-            if self._discard is None:
-                self.close()
-            else:
+        if self._discard is None:
+            self.close()
+        elif not self._discarded:
+            self._discarded = True
+            try:
                 self._discard(self._scene)
-        except BaseException:
-            self.healthy = False
-            raise
+            except BaseException:
+                self.healthy = False
+                raise
 
     def close(self) -> None:
         """Release the cached resource once."""
         self._discard = None
         scene, self._scene, self._key = self._scene, None, None
         if scene is not None:
-            scene.close()
+            try:
+                scene.close()
+            except BaseException:
+                self.healthy = False
+                raise

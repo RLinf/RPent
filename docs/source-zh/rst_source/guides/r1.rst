@@ -76,6 +76,6 @@ RoboDojo 和 RoboLab 需要 Isaac Sim。阅读并接受 NVIDIA Omniverse 最终�
 
 .. dropdown:: 在训练中模拟深度误差
 
-   启动服务前设置 ``RPENT_SIM2REAL_CONFIG=stage3``。约一半的样本组保留原始观测。其余组中，每台相机的位置都有固定偏差，腕部相机会忽略 12 厘米以内的深度值。RGB 图像保持不变。
+   启动服务前设置 ``RPENT_SIM2REAL_CONFIG=stage3``。训练程序对同一任务从同一初始状态采样多次时，可用 :ref:`相同的组种子 <r1-image-options>` 把这些样本分为一组。
 
-   同组的样本需要使用 :ref:`相同的组种子 <r1-image-options>`。
+   约一半的组保留原始观测。其余组中，每台相机的位置都有固定偏差，腕部相机会忽略 12 厘米以内的深度值。RGB 图像保持不变。

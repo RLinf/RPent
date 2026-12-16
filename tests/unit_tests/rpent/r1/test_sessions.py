@@ -299,6 +299,37 @@ def test_warm_scene_is_exclusive_and_invalidated_on_error():
     b.close.assert_called_once_with()
 
 
+def test_switching_tasks_after_a_failed_teardown_requires_restart():
+    cache, first, create = SceneCache(), Mock(), Mock()
+    first.close.side_effect = RuntimeError("failed to unload")
+    with cache.use(1, lambda: first):
+        pass
+    with pytest.raises(RuntimeError, match="failed to unload"), cache.use(2, create):
+        pytest.fail("another scene was created")
+    assert not cache.healthy
+    first.close.assert_called_once_with()
+    create.assert_not_called()
+
+
+def test_discard_releases_each_scene_once_and_keeps_its_runtime():
+    cache, runtime, discard = SceneCache(), Mock(), Mock()
+    create = Mock(return_value=runtime)
+    for count in (1, 2):
+        with (
+            pytest.raises(RuntimeError, match="lost"),
+            cache.use(1, create, discard=discard),
+        ):
+            cache.discard()
+            raise RuntimeError("lost")
+        cache.discard()
+        assert discard.call_count == count
+        discard.assert_called_with(runtime)
+    create.assert_called_once_with()
+    runtime.close.assert_not_called()
+    cache.close()
+    runtime.close.assert_called_once_with()
+
+
 def test_binary_protocol_rejects_partial_and_ambiguous_frames():
     payload = pack_execute_response({"ok": True}, [b"one", b"two"])
     assert unpack_execute_response(payload) == ({"ok": True}, [b"one", b"two"])

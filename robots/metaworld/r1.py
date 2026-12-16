@@ -25,7 +25,7 @@ from typing import Annotated, Any, Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
-from components.sim.metaworld.indexed import CAMERAS, IndexedScene
+from components.sim.metaworld.indexed import CAMERAS, IndexedScene, check_trial
 from components.tools.r1 import geometry
 from components.tools.r1.actions import ActionBatch, GripperAction, Vector3
 from components.tools.r1.geometry import Coordinates, grasp_axes
@@ -184,8 +184,7 @@ def open_episode(
 
     # MT1 builds the set of 50 initial states. The task index selects one.
     mt1_seed = task.get("mt1_seed", 0)
-    if type(mt1_seed) is not int or not 0 <= mt1_seed < 2**32:
-        raise ValueError("mt1_seed must be an unsigned 32-bit integer")
+    check_trial(name, index, max_episode_steps, mt1_seed)
 
     render_quality = resolve_render_quality(render_quality)
 

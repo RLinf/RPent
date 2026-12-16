@@ -1170,30 +1170,70 @@ def test_unset_policy_backend_uses_same_default_in_all_prompts(mode):
 
 
 @pytest.fixture
-def r1_motion():
+def r1_motion(tmp_path, monkeypatch):
+    """Exercise live jaw measurements with two moving finger links per arm."""
+    import sys
+    from itertools import product
+    from unittest.mock import Mock
+
+    from robots.robodojo import r1_env
     from robots.robodojo.r1 import RoboDojoPrimitives as EpisodePrimitives
 
     env = MotionEnv()
     env.get_score = lambda: 25.0
-    calibration = {
-        "coordinate_calibration": {
-            "base_xyz": [0, 0, 0],
-            "base_rotation": np.eye(3).tolist(),
-            "table_top_xyz": [0, 0, 0],
-        },
-        "tools": {
-            arm: {
-                "offset_in_native_m": [0, 0, 0.02],
-                "rotation_to_native": np.eye(3).tolist(),
-            }
-            for arm in ("left", "right")
-        },
-    }
+    urdf = tmp_path / "jaw.urdf"
+    urdf.write_text(
+        '<robot><joint name="a" type="prismatic"><child link="inner"/></joint>'
+        '<joint name="b" type="prismatic"><child link="outer"/></joint></robot>'
+    )
+    manager = env.robot_manager = Mock()
+    manager.scene.env_prim_paths = ["/scene"]
+    manager.robot_list, manager.robot_key = [], []
+    roots = []
+    for arm in ("left", "right"):
+        manager.robot_list.append(
+            SimpleNamespace(
+                arm_name=arm,
+                type="target",
+                base_link="base",
+                urdf_path=urdf,
+                gripper_joints_name=["a", "b"],
+            )
+        )
+        root = Mock()
+        root.GetPath.return_value = f"/scene/{arm}"
+        roots.append(root)
+        manager.robot_key.append(
+            SimpleNamespace(cfg=SimpleNamespace(prim_path=root.GetPath()))
+        )
+
+    def link_pose(robot, link, ids, *, is_relative):
+        if link == "base":
+            return {0: [0, 0.2 if robot.arm_name == "left" else -0.2, 0]}
+        gap = 0.02 if robot.arm_name == "left" else 0.005
+        y = (gap + 0.001) * (-1 if link == "inner" else 1)
+        return {0: [0, y, 0.02, 1, 0, 0, 0]}
+
+    manager.get_real_endpose.return_value = {0: [0, 0, 0, 1, 0, 0, 0]}
+    manager.get_link_pose.side_effect = link_pose
+    omni = Mock()
+    omni.usd.get_context.return_value.get_stage.return_value.Traverse.return_value = (
+        roots
+    )
+    monkeypatch.setitem(sys.modules, "omni", omni)
+    monkeypatch.setitem(sys.modules, "omni.usd", omni.usd)
+    vertices = np.array(list(product((-0.001, 0.001), repeat=3)))
+    monkeypatch.setattr(r1_env, "_vertices_in_link", lambda *args: vertices)
+    monkeypatch.setattr(
+        r1_env, "_support_surface", lambda *a, **kw: ("table", [0, 0, 0])
+    )
+    env.scene_manager = Mock()
+    calibration = r1_env.calibrate(env)
     return EpisodePrimitives(
         env=env,
         check_cancelled=lambda: None,
         calibration=calibration,
-        jaw_reader=lambda: {"left": 40.0, "right": 10.0},
+        jaw_reader=lambda: r1_env.measure_jaws(env, calibration["tools"]),
     )
 
 
@@ -1258,7 +1298,8 @@ def test_r1_rejection_and_uncertain_action_are_distinct(r1_motion):
     assert episode.robot_state()["state_stale"]
 
 
-def test_r1_does_not_hide_a_rejected_settling_step(r1_motion):
+@pytest.mark.parametrize("uncertain", [False, True])
+def test_r1_reports_whether_a_failed_settling_step_may_have_run(r1_motion, uncertain):
     env = r1_motion.env
     measure = env.get_motion_state
     env.get_motion_state = lambda: {
@@ -1269,16 +1310,21 @@ def test_r1_does_not_hide_a_rejected_settling_step(r1_motion):
 
     def reject_hold(**action):
         if env.step_count == len(env.path):
+            if uncertain:
+                raise TimeoutError("lost reply")
             raise ActionRejected("hold rejected")
         return step(**action)
 
     env.step_joint_update = reject_hold
     result = r1_motion.move_to("left", [0.11, 0.2, 0.82])
     assert result.data["status"] == "error"
-    assert result.data["stop_reason"] == "rejected"
-    assert result.data["error"] == "hold rejected"
+    assert result.execution_uncertain is uncertain
+    assert result.data["stop_reason"] == (
+        "execution_unknown" if uncertain else "rejected"
+    )
+    assert result.data["error"] == ("lost reply" if uncertain else "hold rejected")
     assert r1_motion.env_steps == len(env.path)
-    assert not r1_motion.ended
+    assert r1_motion.ended is uncertain
 
 
 def test_r1_propagates_native_cancellation_without_settling(r1_motion):

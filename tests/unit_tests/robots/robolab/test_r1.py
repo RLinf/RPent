@@ -28,7 +28,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from robots.robolab import r1
+from robots.robolab import absolute_ik, r1
 from robots.robolab.absolute_ik import (
     _FAST_KIT_FLAGS as RL_FAST_KIT_FLAGS,
 )
@@ -42,6 +42,7 @@ from robots.robolab.absolute_ik import (
 )
 from robots.robolab.geometry import inner_pad_center, root_control_action
 from robots.robolab.r1 import RoboLabPrimitives, open_episode
+from rpent.r1.scene import SceneCache
 from rpent.r1.server import EpisodeService, OpenRequest
 
 
@@ -164,27 +165,128 @@ def test_worker_never_restarts_kit_after_losing_a_scene(
     shutdown.assert_called_once_with()
 
 
-def test_nonfinite_joint_reading_preserves_the_last_finite_pose_but_stops_the_scene(rt):
-    episode = RoboLabEpisode.__new__(RoboLabEpisode)
-    episode._runtime = rt
-    episode._body_indices = {
-        "base_link": 0,
-        "left_inner_finger": 1,
-        "right_inner_finger": 2,
-    }
-    episode._pad_offsets = np.zeros((2, 3))
-    episode._finger_index = 0
-    episode._diverged = False
-    episode.step_count = 1
-    episode.meta = {"max_episode_steps": 10}
-    episode.env = SimpleNamespace(get_env_results=lambda: [{"success": None}])
-    episode.robot = SimpleNamespace(
-        data=SimpleNamespace(
-            body_pos_w=np.array([[[0.0, 0, 0], [0, 0.02, 0.1], [0, -0.02, 0.1]]]),
-            body_quat_w=np.tile([1.0, 0, 0, 0], (1, 3, 1)),
-            joint_pos=np.zeros((1, 1)),
-        )
+def test_divergence_on_unwind_requires_restart(rt, droid, monkeypatch):
+    _add_camera(droid)
+    monkeypatch.setattr(r1, "RoboLabEpisodeRuntime", Mock(return_value=rt))
+    rt.open_episode = Mock(return_value=droid)
+    cache = SceneCache()
+    try:
+        with (
+            pytest.raises(RuntimeError, match="lost"),
+            open_episode({"task_name": "BananaInBowlTask", "seed": 1}, cache=cache),
+        ):
+            rt._scene_failed = True
+            raise RuntimeError("lost")
+        assert not cache.healthy
+    finally:
+        cache.close()
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError, KeyError, ValueError])
+def test_invalid_lab_task_does_not_unload_the_previous_scene(
+    rt, droid, monkeypatch, failure
+):
+    from fastapi import HTTPException
+
+    _add_camera(droid)
+    monkeypatch.setattr(r1, "RoboLabEpisodeRuntime", Mock(return_value=rt))
+    monkeypatch.setitem(sys.modules, "robolab.constants", Mock())
+    registration = Mock()
+    monkeypatch.setitem(
+        sys.modules,
+        "robolab.registrations.droid.auto_env_registrations_abs_ik",
+        registration,
     )
+    config = Mock()
+    monkeypatch.setitem(sys.modules, "robolab.core.environments.config", config)
+    monkeypatch.setitem(sys.modules, "robolab.core.environments.runtime", Mock())
+    if failure is FileNotFoundError:
+        registration.auto_register_droid_abs_ik_envs.side_effect = failure("unknown")
+    else:
+        config.parse_env_cfg.side_effect = failure("unknown")
+    rt._scene = Mock()
+    rt._scene_key = ("BananaInBowlTask", r1.CAMERAS[0])
+    rt._reset_scene = Mock()
+    rt._episode = Mock(return_value=droid)
+    rt.flush_render_if_dirty = Mock()
+    rt.release_scene = Mock()
+    service = EpisodeService("robolab", open_episode, timeout_s=30, options={})
+    try:
+        bad = OpenRequest(task={"task_name": "MissingTask", "seed": 0})
+        with pytest.raises(HTTPException) as error:
+            service.open(bad, False, "bad")
+        assert error.value.status_code == 422 and service.health()["healthy"]
+        rt.release_scene.assert_not_called()
+        good = OpenRequest(task={"task_name": "BananaInBowlTask", "seed": 1})
+        service.open(good, False, "ok")
+        rt._reset_scene.assert_called_once_with(1)
+    finally:
+        service.close()
+
+
+@pytest.fixture
+def wrist_episode(rt, monkeypatch):
+    robot, camera, wrist = Mock(), Mock(), Mock()
+    robot.body_names = [
+        "panda_link0",
+        "base_link",
+        "left_inner_finger",
+        "right_inner_finger",
+    ]
+    robot.joint_names = ["finger_joint"]
+    robot.data = SimpleNamespace(
+        body_pos_w=np.array(
+            [[[1, 0, 0], [1, 0, 0.1], [1, 0.02, 0.2], [1, -0.02, 0.2]]]
+        ),
+        body_quat_w=np.tile([1.0, 0, 0, 0], (1, 4, 1)),
+        joint_pos=np.zeros((1, 1)),
+        root_pos_w=np.array([[1.0, 0, 0]]),
+        root_quat_w=np.array([[1.0, 0, 0, 0]]),
+    )
+    camera.data.output = {
+        "rgb": np.zeros((1, 9, 16, 4), np.uint8),
+        "distance_to_image_plane": np.ones((1, 9, 16, 1)),
+    }
+    camera.data.intrinsic_matrices = np.eye(3)[None]
+    env = SimpleNamespace(
+        scene={"robot": robot, "wrist_cam": camera},
+        cfg=Mock(),
+        get_env_results=lambda: [{"success": None}],
+    )
+    wrist.GetParent.return_value.GetName.return_value = "base_link"
+    wrist.GetLocalTransformation.return_value = np.eye(4)
+    monkeypatch.setitem(
+        sys.modules,
+        "pxr",
+        SimpleNamespace(UsdGeom=SimpleNamespace(Xformable=lambda p: p)),
+    )
+    monkeypatch.setattr(absolute_ik, "_prim", lambda *a, **kw: wrist)
+    monkeypatch.setattr(absolute_ik, "_pad_offsets", lambda _: np.zeros((2, 3)))
+    monkeypatch.setattr(absolute_ik, "_table_top", lambda *a, **kw: np.zeros(3))
+    return RoboLabEpisode(
+        env, "Pick", {"max_episode_steps": 10}, ("wrist_cam",), runtime=rt
+    )
+
+
+def test_wrist_follows_live_flange_and_world_target_is_sent_once(rt, wrist_episode):
+    episode = wrist_episode
+    rt.step = Mock()
+    episode.step_to([1.2, 0, 0.3], [1, 0, 0, 0], 0.1, 0)
+    with pytest.raises(ValueError, match="step mismatch"):
+        episode.step_to([1.2, 0, 0.3], [1, 0, 0, 0], 0.1, 0)
+    assert rt.step.call_count == 1
+    np.testing.assert_allclose(rt.step.call_args.args[0][:3], [0.2, 0, 0.3])
+    episode.robot.data.body_pos_w[0, 1, 1] = 0.4
+    frame = episode.get_obs()["vision"]["wrist_cam"]
+    np.testing.assert_allclose(frame["camera_to_world"][:3, 3], [1, 0.4, 0.1])
+    assert frame["color"].shape == (9, 16, 3)
+    assert frame["distance_to_image_plane"].shape == (9, 16)
+
+
+def test_nonfinite_joint_reading_preserves_the_last_finite_pose_but_stops_the_scene(
+    rt, wrist_episode
+):
+    episode = wrist_episode
     stable = episode.get_motion_state()
     episode.robot.data.joint_pos[0, 0] = np.nan
     state = episode.get_motion_state()
@@ -532,6 +634,21 @@ def test_requires_accepted_isaac_terms(monkeypatch):
             pytest.fail("opened without acceptance")
     monkeypatch.setenv("OMNI_KIT_ACCEPT_EULA", "Y")
     require_isaac_eula()
+
+
+def test_stage_reset_failure_is_fatal_and_still_releases_scratch(monkeypatch, rt):
+    rt._scene = SimpleNamespace(close=Mock())
+    rt._scratch = scratch = Mock()
+    monkeypatch.setitem(sys.modules, "robolab.core.environments.runtime", Mock())
+    monkeypatch.setitem(sys.modules, "robolab.core.world.world_state", Mock())
+    omni = Mock()
+    monkeypatch.setitem(sys.modules, "omni", omni)
+    monkeypatch.setitem(sys.modules, "omni.usd", omni.usd)
+    rt._app.update = Mock(side_effect=RuntimeError("stage reset failed"))
+    with pytest.raises(RuntimeError, match="stage reset failed"):
+        rt.release_scene()
+    assert rt.failed
+    scratch.cleanup.assert_called_once_with()
 
 
 def test_release_scene_closes_all_resources_on_teardown_error(monkeypatch, rt):

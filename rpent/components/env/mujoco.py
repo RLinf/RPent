@@ -12,11 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Read gripper axes and support surfaces from a compiled MuJoCo scene."""
+"""Read camera and robot geometry from a compiled MuJoCo scene."""
 
 from typing import Any
 
 import numpy as np
+
+
+def depth_coefficients(near: float, far: float) -> tuple[float, float]:
+    """Match mujoco.Renderer's float32 reversed-Z projection before inversion."""
+    n, f = np.float32(near), np.float32(far)
+    half = np.float32(0.5)
+    offset = half * ((f + n) / (f - n)) - half
+    return float(f * n / (f - n)), float(offset)
 
 
 def jaw_slide_axes(sim: Any, gripper: Any, site_rotation: np.ndarray) -> np.ndarray:
