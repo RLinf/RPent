@@ -101,7 +101,7 @@ can include a finite numeric ``reward``.
    # await execute_batch([("view_env", {})]) -> [({"text": "...", "done": False}, [png])]
    async def run_episode(opening, images, execute_batch, base_url, client):
        history = EpisodeConversation.from_session(
-           opening, images, record_history=False, max_output_retries=0
+           opening, images, max_output_retries=0
        )
        return await run_r1_session(
            history=history,
@@ -113,9 +113,8 @@ can include a finite numeric ``reward``.
            timeout_s=120,
        )
 
-Call ``await run_episode(opening, images, execute_batch, base_url, client)``
-inside the open session. The function above defines the adapter. Your
-application supplies the observation and executes the tool calls.
+While the session is open, call
+``result = await run_episode(opening, images, execute_batch, base_url, client)``.
 
 Only independent ``segment`` and ``back_project`` calls can share a batch.
 If the reply is truncated or filtered, or any call is invalid, the episode
@@ -125,17 +124,15 @@ When the environment ends the episode, return ``done=True``. Set ``success``
 to indicate whether the task succeeded and ``truncated`` to indicate whether
 the environment reached its step limit. Both fields must be booleans.
 Read the receipt from ``result.finish_result`` and the stopping condition
-from ``result.stop_reason``. If the opening sets ``finalize_on_exit`` and the
-agent reaches a turn or step limit without success or a verdict, the session
-owner calls ``EpisodeClient.finalize_episode`` once before closing the session.
+from ``result.stop_reason``.
+
+If ``opening`` sets ``finalize_on_exit``, check the outcome at the turn or
+step limit. If the task has neither succeeded nor received a verdict, call
+``EpisodeClient.finalize_episode`` once before closing the session.
 Skip verification after a protocol error.
 
-The default R1 policy uses a 65,536-token window. Above 48,000 estimated
-tokens it keeps the opening, the four most recent image observations and
-the four most recent reasoning blocks. If the request is still too long,
-it keeps at least ten recent logical messages, extending the window to
-keep each tool call together with its results. In this example, ``max_tokens=8192`` limits
-each model reply to 8,192 tokens.
+In this example, ``max_tokens=8192`` limits each reply to 8,192 tokens.
+See :doc:`R1 context limits <../guides/r1>` for the retention rules.
 
 ACP CLI Adapters
 ----------------

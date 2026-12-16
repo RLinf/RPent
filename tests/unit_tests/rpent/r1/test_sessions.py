@@ -338,6 +338,21 @@ def test_cancel_during_native_work_releases_only_the_abandoned_session(phase):
     assert kit.closed == 2
 
 
+def test_r1_cli_only_serves_simulator_sessions(monkeypatch, capsys):
+    from rpent.cli.r1 import main
+
+    monkeypatch.setattr("sys.argv", ["rpent-r1", "--help"])
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == 0
+    help_text = capsys.readouterr().out
+    assert (
+        "serve" in help_text
+        and "collect" not in help_text
+        and "export" not in help_text
+    )
+
+
 def test_main_thread_owns_reset_actions_and_close():
     import signal
     import threading
@@ -378,7 +393,7 @@ def test_main_thread_owns_reset_actions_and_close():
     assert signal.getsignal(signal.SIGTERM) == previous
 
 
-def recording_kit():
+def tool_kit():
     kit = Episode()
     kit.tool_schemas = lambda: [
         {
@@ -390,193 +405,57 @@ def recording_kit():
     return kit
 
 
-@pytest.mark.parametrize("overflow", [False, True])
-def test_collect_cli_keeps_the_full_episode_across_r1_compaction(
-    tmp_path, monkeypatch, overflow
-):
-    import json
-    import sys
+def test_online_episode_retries_once_and_compacts_before_the_next_action():
+    from rpent.r1.compaction import CompactionConfig
+    from rpent.r1.episode import Episode as ModelEpisode
 
-    from rpent.cli.r1 import main
-
-    kit = recording_kit()
-    requests = []
-
-    def respond(request):
-        requests.append(json.loads(request.content))
-        turn = len(requests)
-        if overflow and turn > 6:
-            return httpx.Response(
-                400, json={"error": {"code": "minimum_output_tokens"}}
-            )
-        name = "view_env" if turn <= 6 else "solve"
-        message = {
-            "reasoning_content": f"review {turn}",
-            "tool_calls": [{"function": {"name": name, "arguments": "{}"}}],
-        }
-        return httpx.Response(
-            200,
-            json={
-                "usage": {
-                    "prompt_tokens": 48000 if turn == 6 and not overflow else 50,
-                    "completion_tokens": 1,
-                },
-                "choices": [{"message": message, "finish_reason": "tool_calls"}],
-            },
-        )
-
-    client = httpx.AsyncClient
-
-    @asynccontextmanager
-    async def offline(**kwargs):
-        app = create_app("arm", kit.open)
-        async with (
-            app.router.lifespan_context(app),
-            client(
-                mounts={
-                    "http://sim": httpx.ASGITransport(app=app),
-                    "http://model": httpx.MockTransport(respond),
-                },
-                **kwargs,
-            ) as http,
-        ):
-            yield http
-
-    monkeypatch.setattr(httpx, "AsyncClient", offline)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "rpent-r1",
-            "collect",
-            "--endpoint",
-            "http://sim",
-            "--model-url",
-            "http://model/v1",
-            "--task",
-            '{"seed":2}',
-            "--model",
-            "test",
-            "--context-policy",
-            "r1",
-            "--output",
-            str(tmp_path / "episode"),
-        ],
-    )
-    main()
-    record = json.loads((tmp_path / "episode" / "trajectory.json").read_text())
-    assert len(requests) == (8 if overflow else 7)
-    assert [name for name, _ in kit.calls] == ["view_env"] * 6 + (
-        [] if overflow else ["solve"]
-    )
-    assert kit.closed == 1
-    assert record["outcome"]["termination_reason"] == (
-        "context_length_exceeded" if overflow else "success"
-    )
-    assert len(record["compaction_events"]) == 1
-    assert [
-        m["reasoning_content"]
-        for m in requests[-1]["messages"]
-        if m.get("reasoning_content")
-    ] == [f"review {i}" for i in range(3, 7)]
-    assert sum("reasoning_content" in m for m in record["full_messages"]) == len(
-        kit.calls
-    )
-    assert len(record["chains"]) == (1 if overflow else 2)
-
-
-def test_recorded_replies_share_the_online_contract(tmp_path):
-    import json
-
-    from components.tools.flywheel.r1 import export_episodes
-    from rpent.r1.conversation import CompactionConfig
-    from rpent.r1.recording import collect_episode
-
-    kit = recording_kit()
-    destination = tmp_path / "episode"
-    replies = iter(["bad", "view_env", "view_env", "solve"])
-
-    async def model(request):
-        assert request.headers["authorization"] == "Bearer test"
-        query = json.loads(request.content)
-        assert any("data:image/png;base64," in str(m) for m in query["messages"])
-        name = next(replies)
-        return httpx.Response(
-            200,
-            json={
-                "choices": [
-                    {
-                        "message": {
-                            "content": "<think>review</think>",
-                            "tool_calls": [
-                                {
-                                    "id": "same",
-                                    "function": {"name": name, "arguments": "{}"},
-                                }
-                            ],
-                        },
-                        "finish_reason": "tool_calls",
-                    }
-                ]
-            },
-        )
+    kit = tool_kit()
 
     async def run():
-        app = create_app("arm", kit.open)
         async with (
-            app.router.lifespan_context(app),
-            httpx.AsyncClient(
-                mounts={
-                    "http://sim": httpx.ASGITransport(app=app),
-                    "http://model": httpx.MockTransport(model),
-                }
-            ) as http,
+            connected(kit) as (_, client),
+            client.session("http://test", {"seed": 2}) as opening,
         ):
-            return await collect_episode(
-                http,
-                endpoint="http://sim",
-                model_url="http://model/v1",
-                api_key="test",
-                task={"seed": 2},
-                model="test",
-                max_turns=4,
-                output=destination,
+            episode = ModelEpisode(
+                client,
+                "http://test",
+                *opening,
+                record_history=False,
                 compaction=CompactionConfig(max_messages=3, keep_messages=2),
             )
+            history = episode.conversation
+            for name in ("bad", "view_env", "view_env", "solve"):
+                error = await episode.step(
+                    {
+                        "tool_calls": [
+                            {
+                                "id": "same",
+                                "function": {"name": name, "arguments": "{}"},
+                            }
+                        ]
+                    },
+                    finish_reason="tool_calls",
+                )
+                if name == "bad":
+                    assert error == "tool_name" and not kit.calls
+                    assert (
+                        "Validation feedback" in history.wire_messages()[-1]["content"]
+                    )
+                if name == "view_env":
+                    assert history.maybe_compact()
+                    assert history.images() == [b"png", b"view_env"]
+                    assert [m["role"] for m in history.wire_messages()[-3:]] == [
+                        "assistant",
+                        "tool",
+                        "user",
+                    ]
+            return await episode.finish()
 
     outcome = asyncio.run(run())
     assert outcome["success"] and outcome["turns"] == 4
     assert outcome["protocol_error_kinds"] == ["tool_name"]
     assert kit.closed == 1
-    assert [n for n, _ in kit.calls] == ["view_env", "view_env", "solve"]
-    with pytest.raises(FileExistsError):
-        asyncio.run(run())
-    for fmt in ("flywheel", "ms_swift", "qwen_hf", "openai_messages"):
-        output = tmp_path / fmt
-        report = export_episodes(destination, output, format=fmt, require_thinking=True)
-        assert report["image_count"] == 2
-        rows = [
-            json.loads(line)
-            for line in (output / "samples.jsonl").read_text().splitlines()
-        ]
-        if fmt == "flywheel":
-            assert len(rows) == 3
-            assert [row["target"]["tool_calls"][0]["name"] for row in rows] == [
-                "view_env",
-                "view_env",
-                "solve",
-            ]
-            assert "review" not in str(rows)
-        else:
-            assert sum(r["metadata"]["supervised_turns"] for r in rows) == 3
-            assert all((output / p).is_file() for r in rows for p in r["images"])
-    path = destination / "trajectory.json"
-    trajectory = json.loads(path.read_text())
-    trajectory["images"] = dict.fromkeys(trajectory["images"], "../not-a-frame.png")
-    path.write_text(json.dumps(trajectory))
-    rejected = export_episodes(destination, tmp_path / "rejected")
-    assert rejected["sample_count"] == 0
-    assert "invalid_image_path" in rejected["exclusions"]
+    assert [name for name, _ in kit.calls] == ["view_env", "view_env", "solve"]
 
 
 @pytest.mark.parametrize(
@@ -612,7 +491,7 @@ def test_rejected_response_never_moves_and_finalization_is_idempotent(finish, re
 def test_open_verifier_runs_once_only_at_a_normal_limit(finish, expected):
     from rpent.r1.episode import Episode as ModelEpisode
 
-    kit = recording_kit()
+    kit = tool_kit()
     kit.finalize_on_exit = True
 
     def grade():
@@ -640,31 +519,6 @@ def test_open_verifier_runs_once_only_at_a_normal_limit(finish, expected):
                 assert first["env_steps"] == 1
 
     asyncio.run(run())
-
-
-def test_context_limit_does_not_shorten_the_requested_answer(tmp_path):
-    from rpent.r1.conversation import CompactionConfig
-    from rpent.r1.recording import collect_episode
-
-    kit = Episode()
-
-    async def run():
-        async with connected(kit) as (http, _):
-            return await collect_episode(
-                http,
-                endpoint="http://test",
-                model_url="http://not-used",
-                model="test",
-                task={"seed": 2},
-                output=tmp_path / "run",
-                max_turns=1,
-                max_tokens=200,
-                compaction=CompactionConfig(context_window=220),
-            )
-
-    result = asyncio.run(run())
-    assert result["termination_reason"] == "context_length_exceeded"
-    assert kit.closed == 1 and not kit.calls
 
 
 @pytest.mark.parametrize("count", [1, 2])

@@ -44,7 +44,7 @@ def _tool_calls(raw: Sequence[Any], turn: int) -> list[dict[str, Any]]:
 
 
 class Episode:
-    """The same validated model/tool exchange for online training and offline data."""
+    """Validate model replies and track simulator outcomes for one online episode."""
 
     def __init__(
         self,
@@ -101,7 +101,6 @@ class Episode:
         self.reason = rejected_response(finish_reason)
         if self.reason and self.reason != "response_truncated":
             return None
-        # The exporter removes the final, incomplete reply from the recorded chain.
         wire = _tool_calls(message.get("tool_calls") or (), self.turns)
         conv.append_assistant(
             content=message.get("content"),

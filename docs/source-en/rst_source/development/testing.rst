@@ -32,8 +32,8 @@ Run the repository layout check without activating a virtualenv:
 
    ./tests/tooling/run.sh layout
 
-For :doc:`R1 episode collection <../guides/r1>`, check tool arguments,
-session cleanup and training segments on CPU first. Then check the initial
+For :doc:`R1 sessions <../guides/r1>`, check tool arguments,
+session cleanup and context limits on CPU first. Then check the initial
 state, action receipts and native task verdict on the target simulator.
 
 .. code-block:: bash

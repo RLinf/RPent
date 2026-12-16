@@ -14,24 +14,9 @@
 
 """R1 session protocol. Importing this package does not load a simulator."""
 
-import argparse
-import json
 from collections.abc import Callable
 from functools import partial
 from importlib import import_module
-
-
-def task_json(value: str) -> dict:
-    """Parse the same episode task for a local robot or a remote simulator."""
-    try:
-        result = json.loads(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(
-            "Expected a JSON object describing the episode"
-        ) from exc
-    if not isinstance(result, dict) or not result:
-        raise argparse.ArgumentTypeError("Expected a nonempty JSON object")
-    return result
 
 
 def _open_episode(package: str, *args, **kwargs):
