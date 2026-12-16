@@ -634,6 +634,9 @@
           !newMain ||
           !currentMain ||
           newMain.querySelector("script") ||
+          currentMain.querySelector("script") ||
+          typeof Search !== "undefined" ||
+          /(?:^|\/)search\.html$/i.test(window.location.pathname) ||
           newMain.querySelector("#rpent-interactive-leaderboard") ||
           currentMain.querySelector("#rpent-interactive-leaderboard")
         ) {

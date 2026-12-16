@@ -520,7 +520,7 @@ The extension exposes ``view_env_state``, ``view_camera_meta``, ``move_delta``,
 ``rotate_delta``, ``open_gripper``, ``close_gripper``, and ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``. Each
 analytic motion selects exactly one arm, ``left`` or ``right``. Mutating tools
 capture per-arm state and synchronized left-wrist, base, and right-wrist images
-in the run's recorded step state.
+in ``states.json`` and the per-step image and depth files.
 
 Attended Exploration
 --------------------

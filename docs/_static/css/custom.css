@@ -325,33 +325,7 @@ html[data-theme="dark"] img.rpent-hero-logo {
   font-size: 1.1rem;
 }
 
-/* --- RPent release tables, robot figures, and real-world demos ------------ */
-.bd-article table.rpent-release-results th,
-.bd-article table.rpent-release-results td {
-  padding: 0.65rem 0.75rem;
-  vertical-align: middle;
-}
-
-.bd-article table.rpent-release-results th {
-  text-align: right;
-  white-space: nowrap;
-}
-
-.bd-article table.rpent-release-results td {
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-.bd-article table.rpent-release-results th:first-child,
-.bd-article table.rpent-release-results td:first-child,
-.bd-article table.rpent-memory-results th:nth-child(2),
-.bd-article table.rpent-memory-results td:nth-child(2),
-.bd-article table.rpent-demo-results th:nth-child(2),
-.bd-article table.rpent-demo-results th:nth-child(3),
-.bd-article table.rpent-demo-results td:nth-child(2),
-.bd-article table.rpent-demo-results td:nth-child(3) {
-  text-align: left;
-}
+/* --- Robot figures and real-world demos ----------------------------------- */
 
 figure.rpent-robot-figure {
   margin: 1.5rem auto;
@@ -694,7 +668,6 @@ html[data-theme="dark"] .rpent-theme-icon-light {
   position: relative;
 }
 
-.bd-docs-nav p.caption > a.rpent-caption-link,
 .bd-docs-nav p.caption > button.rpent-caption-btn {
   align-items: center;
   background: transparent;
@@ -715,46 +688,9 @@ html[data-theme="dark"] .rpent-theme-icon-light {
   width: 100%;
 }
 
-.bd-docs-nav p.caption > a.rpent-caption-link {
-  padding-right: 1.9rem;
-}
-
-.bd-docs-nav p.caption > a.rpent-caption-link:hover,
 .bd-docs-nav p.caption > button.rpent-caption-btn:hover {
   background-color: var(--rpent-nav-hover-bg);
   color: var(--pst-color-text-base);
-}
-
-.bd-docs-nav p.caption > a.rpent-caption-link.current,
-.bd-docs-nav p.caption > a.rpent-caption-link.current:hover {
-  background-color: var(--rpent-nav-active-bg);
-  color: var(--pst-color-primary);
-}
-
-.bd-docs-nav p.caption > button.rpent-caption-toggle {
-  align-items: center;
-  background: transparent;
-  border: 0;
-  border-radius: 5px;
-  color: var(--pst-color-text-muted);
-  cursor: pointer;
-  display: inline-flex;
-  height: 1.75rem;
-  justify-content: center;
-  opacity: 0.72;
-  padding: 0;
-  position: absolute;
-  right: 0.12rem;
-  top: 50%;
-  transform: translateY(-50%);
-  transition: opacity 90ms ease, color 90ms ease, background-color 90ms ease;
-  width: 1.75rem;
-}
-
-.bd-docs-nav p.caption > button.rpent-caption-toggle:hover {
-  background-color: var(--rpent-nav-hover-bg);
-  color: var(--pst-color-text-base);
-  opacity: 1;
 }
 
 .bd-docs-nav p.caption .rpent-caption-chevron {
@@ -778,8 +714,7 @@ html[data-theme="dark"] .rpent-theme-icon-light {
   transform: rotate(-90deg);
 }
 
-.bd-docs-nav ul.rpent-section-collapsed,
-.bd-docs-nav li.rpent-overview-merged {
+.bd-docs-nav ul.rpent-section-collapsed {
   display: none !important;
 }
 
@@ -1104,6 +1039,34 @@ html[data-theme="dark"] .rpent-theme-icon-light {
   margin-top: 0.35rem;
 }
 
+/* --- RPent release, memory, and demo result tables ------------------------ */
+.bd-article table.rpent-release-results thead th,
+.bd-article table.rpent-release-results tbody td {
+  padding: 0.65rem 0.75rem;
+  vertical-align: middle;
+}
+
+.bd-article table.rpent-release-results thead th {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.bd-article table.rpent-release-results tbody td {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.bd-article table.rpent-release-results thead th:first-child,
+.bd-article table.rpent-release-results tbody td:first-child,
+.bd-article table.rpent-memory-results thead th:nth-child(2),
+.bd-article table.rpent-memory-results tbody td:nth-child(2),
+.bd-article table.rpent-demo-results thead th:nth-child(2),
+.bd-article table.rpent-demo-results thead th:nth-child(3),
+.bd-article table.rpent-demo-results tbody td:nth-child(2),
+.bd-article table.rpent-demo-results tbody td:nth-child(3) {
+  text-align: left;
+}
+
 /* --- Flat modern cards (sphinx-design) ------------------------------------ */
 .sd-card {
   background: var(--rpent-surface) !important;
@@ -1356,7 +1319,7 @@ html[data-theme="dark"] .highlight .nv { color: #93c5fd; }
   margin-top: 2.75rem;
 }
 
-.prev-next-area a.left-next,
+.prev-next-area a.left-prev,
 .prev-next-area a.right-next {
   background: var(--rpent-surface);
   border: 1px solid var(--rpent-border);
@@ -1366,7 +1329,7 @@ html[data-theme="dark"] .highlight .nv { color: #93c5fd; }
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
-.prev-next-area a.left-next:hover,
+.prev-next-area a.left-prev:hover,
 .prev-next-area a.right-next:hover {
   background: var(--rpent-surface-subtle);
   border-color: var(--pst-color-primary);
@@ -1470,26 +1433,6 @@ html[data-theme="dark"] .highlight .nv { color: #93c5fd; }
 .bd-article details.sd-dropdown > .sd-summary-content {
   border-top: 1px solid var(--rpent-border);
   padding: 0.95rem 1.15rem !important;
-}
-
-/* --- Transparent canvas + dark-mode adaptation for SVGs & inline icons ---- */
-.bd-article img.inline-icon {
-  background-color: transparent !important;
-}
-
-.bd-article img[src^="https://raw.githubusercontent.com/RLinf/misc/"][src$=".svg"],
-.bd-article img[src*="_static/svg/"][src$=".svg"]:not(.rpent-sidebar-brand__mark):not(.rpent-hero-logo):not(.inline-icon) {
-  background-color: transparent !important;
-}
-
-html[data-theme="dark"]
-  .bd-article
-  img[src^="https://raw.githubusercontent.com/RLinf/misc/"][src$=".svg"]:not(.no-dark-invert),
-html[data-theme="dark"]
-  .bd-article
-  img[src*="_static/svg/"][src$=".svg"]:not(.rpent-sidebar-brand__mark):not(.rpent-hero-logo):not(.inline-icon):not(.no-dark-invert) {
-  background-color: transparent !important;
-  filter: invert(0.92) hue-rotate(180deg) saturate(1.15);
 }
 
 /* --- Subtle top progress bar for slow PJAX page swaps --------------------- */

@@ -142,7 +142,8 @@ Tools and Artifacts
 The extension exposes ``view_env_state``, ``view_camera_meta``, ``move_delta``,
 ``rotate_delta``, ``open_gripper``, ``close_gripper``, and ``vla_grasp``.
 Mutating tools capture robot state, wrist and external RGB images, optional
-aligned depth arrays, and camera metadata in the run's recorded step state.
+aligned depth arrays, and camera metadata in ``states.json`` and the per-step
+image and depth files.
 
 .. _franka-flash:
 

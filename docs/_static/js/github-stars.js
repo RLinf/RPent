@@ -14,12 +14,14 @@
       '.rpent-sidebar-tools a[href*="github.com/' + REPO + '"]'
     );
     links.forEach(function (link) {
-      if (link.querySelector(".rpent-gh-stars")) return;
-      var badge = document.createElement("span");
-      badge.className = "rpent-gh-stars";
+      var badge = link.querySelector(".rpent-gh-stars");
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "rpent-gh-stars";
+        link.appendChild(badge);
+        link.classList.add("rpent-gh-link");
+      }
       badge.textContent = count.toLocaleString("en-US");
-      link.appendChild(badge);
-      link.classList.add("rpent-gh-link");
     });
   }
 

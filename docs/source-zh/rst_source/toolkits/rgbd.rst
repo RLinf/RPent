@@ -55,4 +55,4 @@ LIBERO 的适配器按相机名（``agentview`` 或 ``wrist``）和步号读取 
 为机器人接入工具
 ----------------
 
-在真实机器人或新仿真器上启用这些工具时，需要提供观测适配器，按步号读取 RGB-D 帧与世界坐标系下的标定数据（若相机随机械臂移动，使用采集时刻的相机位姿），并在机器人的工具集中注册 ``back_project``、``segment`` 以及可选的 ``geometry``。完整的 Python 适配器接口、注册示例与 episode 缓存重置要求见 :ref:`rgbd-robot-integration`。
+要在其他仿真环境或真实机器人上启用这套工具，见 :ref:`rgbd-robot-integration`。

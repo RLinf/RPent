@@ -81,9 +81,5 @@ choose another action.
 Integrate on a Robot
 --------------------
 
-To enable these tools on a real robot or a new simulator, provide an
-observation adapter that returns each step's RGB-D frame and calibration in the
-world frame (using the arm's capture-time pose for wrist cameras) and register
-``back_project``, ``segment``, and optionally ``geometry`` on the robot's
-toolkit. See :ref:`rgbd-robot-integration` for the Python adapter contract,
-registration snippet, and episode cache reset requirement.
+To enable these tools on another simulator or real-world robot, see
+:ref:`rgbd-robot-integration`.
