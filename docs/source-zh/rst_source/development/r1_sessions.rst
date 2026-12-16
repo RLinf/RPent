@@ -68,7 +68,7 @@ R1 是 RPent 为在线强化学习提供的环境接口。RPent 提供观测、�
 
    python -m pip install -e '.[r1,planner]'
 
-给 ``run_agent`` 传入一个 ``openai.AsyncOpenAI`` 客户端。创建客户端时，配置模型服务地址、密钥和超时时间。
+创建 ``openai.AsyncOpenAI`` 客户端，配置模型服务地址、密钥和超时时间，再将客户端传给 ``run_agent``。
 
 模型服务需要支持流式 Chat Completions，并接受 ``preserve_finish_reason=True``，以便识别截断的工具调用。默认模型名为 ``qwen``，可通过 ``run_r1_session`` 的 ``model_name`` 指定其他名称。
 
@@ -97,35 +97,37 @@ R1 是 RPent 为在线强化学习提供的环境接口。RPent 提供观测、�
 判断任务是否成功
 ----------------
 
-模型只回复文字时，停止原因是 ``planner_completed``。任务是否成功由环境判定。``truncated`` 表示环境达到了步数上限。
+任务是否成功由环境判定。模型只回复文字时，停止原因是 ``planner_completed``。``truncated`` 表示环境已达到步数上限。
 
 - 训练程序逐轮调用模型时，从返回字典读取 ``success``、``truncated`` 和 ``termination_reason``。
 - RPent 调用模型时，从 ``result.stop_reason`` 读取停止原因，从 ``result.finish_result`` 读取 ``success`` 和 ``truncated``。如果 ``finish_result`` 为 ``None``，则环境没有返回结果，不能算成功。
 
-.. dropdown:: 何时需要补评
+.. dropdown:: 何时向环境请求最终判定
 
-   如果环境启用了 ``finalize_on_exit``，达到轮数或环境步数上限时，``Episode`` 会为尚未成功、也没有评测结论的任务补评一次。补评成功时，停止原因更新为 ``success``。因协议错误而停止时跳过补评。
+   环境启用 ``finalize_on_exit`` 后，如果达到轮数或环境步数上限时任务尚未成功，也没有判定结果，RPent 会向环境请求一次最终判定。环境判定成功时，停止原因更新为 ``success``。因协议错误而停止时，RPent 跳过这一步。
 
 工具调用和上下文压缩
 --------------------
 
 两种方式使用相同的工具、调用限制和上下文压缩规则。
 
-.. dropdown:: 哪些工具可以一起调用
+.. dropdown:: 哪些工具可以一起调用，校验失败后怎么办
 
    每轮默认只允许一次工具调用。要让模型在同一条回复中发起两个独立的 ``segment`` 或 ``back_project`` 查询，用 ``client.session(endpoint, task, max_parallel_read_calls=2)`` 打开会话。批内调用 ID 必须互不相同。动作必须单独调用。
 
    只要一个调用未通过检查，整批都不执行。模型默认有一次纠错机会。下一次调用通过检查后，纠错次数重置。
 
+.. dropdown:: 查询图像时如何指定相机和步数
+
    用像素坐标或边界框查询时，指定原图对应的相机和步数。用之前回复中的 ``mask_id`` 调用 ``back_project`` 时，可以省略这两项。
 
-.. dropdown:: 何时压缩上下文
+.. dropdown:: 何时压缩上下文，输入超长后如何重试
 
    ``chat_payload()`` 会估算下一次请求的输入长度，图像按 Qwen3.5 的切块方式计数。训练程序已算好长度时，调用 ``chat_payload(current_tokens=n)``，传入包含工具定义和新观测的输入 token 数。
 
    R1 默认窗口为 65,536 个 token。输入超过 48,000 个 token 时，保留初始观测、最近两条带图消息和最近两段推理，移除更早的图片和推理。如果输入仍然过长，再删除旧消息，至少保留最近 6 条逻辑消息。每次工具调用和对应结果一起保留或删除。
 
-   如果模型服务因输入过长拒绝请求，训练程序可以调用 ``episode.conversation.maybe_compact(force=True)``。没有实测 token 数时，RPent 按窗口已满处理。返回 ``True`` 表示历史已压缩，此时重新构造请求，最多重试一次。返回 ``False`` 就停止生成。不要重复执行上一次工具调用。由 RPent 调用模型时，它会自动处理这次重试。
+   如果模型服务因输入过长拒绝请求，训练程序可以调用 ``episode.conversation.maybe_compact(force=True)``。没有实测 token 数时，RPent 按窗口已满处理。返回 ``True`` 表示历史已压缩，此时重新构造请求，最多重试一次。返回 ``False`` 就停止生成。不要重复执行上一次工具调用。RPent 调用模型时会自动重试。
 
 .. dropdown:: 开发环境适配器时如何选择视觉工具
 

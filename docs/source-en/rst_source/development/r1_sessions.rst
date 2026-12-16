@@ -66,7 +66,7 @@ identifies a protocol error for that turn.
 
 .. dropdown:: Read the tool results for each turn
 
-   Just before calling ``step``, record ``n = len(episode.conversation.messages)``.
+   Before calling ``step``, record ``n = len(episode.conversation.messages)``.
    After ``step``, select entries with ``kind == "tool"`` from
    ``episode.conversation.messages[n:]``. Each entry holds the tool reply in ``wire``
    and the original PNGs in ``images``. Read them before the next generation, which
@@ -117,9 +117,9 @@ Your trainer closes the model client after use.
 Check the Outcome
 -----------------
 
-A text reply without tool calls ends the loop with ``planner_completed``.
-The environment determines success. The ``truncated`` flag indicates that
-the environment reached its step limit.
+The environment determines success. A text reply without tool calls ends
+the loop with ``planner_completed``. The ``truncated`` flag indicates that the
+environment reached its step limit.
 
 - If your trainer generates replies, read ``success``, ``truncated``, and
   ``termination_reason`` from the returned dictionary.
@@ -129,7 +129,7 @@ the environment reached its step limit.
 
 .. dropdown:: When does RPent request a final verdict?
 
-   If the environment sets ``finalize_on_exit``, ``Episode`` requests a verdict once at
+   If the environment sets ``finalize_on_exit``, RPent requests a verdict once at
    the turn or step limit, provided the task has neither succeeded nor received a
    verdict. A successful verdict changes the stop reason to ``success``. A protocol
    error that ends the episode skips this check.
@@ -139,7 +139,7 @@ Tool Calls and Context Compaction
 
 Both paths use the same tools, call limits, and context compaction rules.
 
-.. dropdown:: Which tools can the model call together?
+.. dropdown:: Which tool calls can I batch, and what if validation fails?
 
    A reply can contain one tool call by default. To allow two independent
    ``segment`` or ``back_project`` queries in one reply, use
@@ -149,11 +149,13 @@ Both paths use the same tools, call limits, and context compaction rules.
    If validation fails, RPent skips the whole batch. By default, the model can
    correct an invalid call once. A valid call resets the retry count.
 
+.. dropdown:: How do I specify the camera and step for an image?
+
    Use the camera and step of the source image for pixel and box queries.
    A ``mask_id`` from an earlier reply already identifies both, so you can omit
    them when calling ``back_project`` with a mask.
 
-.. dropdown:: When does RPent compact the context?
+.. dropdown:: When does RPent compact history, and how do I retry an oversized request?
 
    ``chat_payload()`` estimates the input size using Qwen3.5 image patches. If the trainer
    has measured the next prompt, pass the token count including tool definitions and
