@@ -61,12 +61,22 @@ with ``rpent --planner api``, add ``--context-policy r1``. The API planner
 reserves ``--max-tokens`` for the reply (8,192 by default).
 
 Once the estimated input exceeds 48,000 tokens, RPent keeps the opening
-task and images, the four most recent messages with images and the four
+task and images, the two most recent messages with images and the two
 most recent reasoning blocks. It keeps older text when possible.
 
-If the prompt is still too long, RPent keeps the opening and the last ten
+If the prompt is still too long, RPent keeps the opening and the last six
 messages. It keeps extra messages when needed to keep a tool call together
 with its results and retry feedback.
+
+Simulate Depth Errors
+---------------------
+
+For Stage 3 training, set ``RPENT_SIM2REAL_CONFIG=stage3`` on the simulator
+host before starting the service. Leave it unset for normal evaluation.
+Pass ``sim2real_group_seed`` to ``client.session`` with the same value for all
+samples of a task in one group. Half the groups stay clean on average.
+The others use a fixed offset per camera and ignore wrist depths below
+12 cm. RGB images stay unchanged.
 
 Use Another Simulator
 ---------------------
@@ -75,7 +85,7 @@ Start ``rpent-r1 serve --robot NAME --port 8100`` in the corresponding
 robot environment. Set ``task`` in the client script using the fields below.
 Configure assets and devices on the simulator host.
 
-- :doc:`MetaWorld <../simulators/metaworld>`, :doc:`RoboCasa <../simulators/robocasa>` and :doc:`RoboLab <../simulators/robolab>` take a task name and seed. For MetaWorld, try ``{"task_name":"reach-v3","seed":0}``.
+- :doc:`MetaWorld <../simulators/metaworld>`, :doc:`RoboCasa <../simulators/robocasa>` and :doc:`RoboLab <../simulators/robolab>` take a task name and seed. For MetaWorld, try ``{"task_name":"reach-v3","seed":0}``. Here ``seed`` selects an index from 0 to 49. To reproduce a held-out scene, also pass the dataset’s ``mt1_seed`` to select the set of 50 states. It defaults to 0.
 - For :doc:`RoboTwin <../simulators/robotwin>`, also set ``task_config``. For :doc:`RoboDojo <../simulators/robodojo>`, select a ``layout`` within the seed group.
 
 For Isaac Sim, read and accept the NVIDIA Omniverse EULA before setting

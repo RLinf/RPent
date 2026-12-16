@@ -495,3 +495,41 @@ def test_final_state_is_refreshed_after_settling(kit, monkeypatch):
     assert result.data["final_state"]["pose"]["xyz"] == [30, 10, 20]
     assert result.data["stop_reason"] == "terminated"
     assert not result.images
+
+
+def test_stage3_preserves_rgb_and_camera_bias_across_steps(kit):
+    changed = _make_kit(sim2real_seed=3915118990)
+    try:
+        assert changed.initial_observation().images == kit.initial_observation().images
+        offsets = []
+        for step in (0, 1):
+            if step:
+                changed.execute_tool("execute_actions", {"actions": [MOVE]})
+            capture = changed._primitives._capture_at("agentview", step)
+            offsets.append(capture.sample_pixel(0, 0) - (step + 1))
+        np.testing.assert_allclose(offsets[0], offsets[1], atol=2e-7)
+        assert 0.008 <= np.linalg.norm(offsets[0][:2]) <= 0.020
+    finally:
+        changed.close()
+
+
+@pytest.mark.parametrize("key", ["extrinsic_cam2world", "camera_to_world"])
+def test_stage3_masks_near_wrist_depth_and_preserves_source_frames(key):
+    from rpent.r1.sim2real import perturb_geometry
+
+    matrix = np.eye(4)
+    calibration = {key: matrix}
+    depth = np.array([[0.11, 0.12, 0.16]], dtype=np.float32)
+    masked, moved = perturb_geometry(5, "wrist", ("wrist",), depth, calibration)
+    assert np.isnan(masked[0, 0])
+    np.testing.assert_array_equal(masked[0, 1:], depth[0, 1:])
+    assert np.isfinite(depth).all()
+    np.testing.assert_array_equal(calibration[key], np.eye(4))
+    offset = np.array(moved[key])[:3, 3]
+    assert 0.002 <= np.linalg.norm(offset[:2]) <= 0.008
+    world = np.zeros((1, 3, 3), dtype=np.float32)
+    world[..., 2] = depth if key == "extrinsic_cam2world" else -depth
+    points, _ = perturb_geometry(5, "wrist", ("wrist",), world, calibration)
+    assert np.isnan(points[0, 0]).all()
+    np.testing.assert_allclose(points[0, 1:], world[0, 1:] + offset, atol=1e-7)
+    assert np.isfinite(world).all()

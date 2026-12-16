@@ -951,8 +951,6 @@ def test_r1_streaming_compacts_without_summaries_or_replaying_tools(
     assert result.error is None and result.stop_reason == "finish"
     last = requests[-1]["messages"]
     assert [m["reasoning_content"] for m in last if m.get("reasoning_content")] == [
-        "think3",
-        "think4",
         "think5",
         "think6",
     ]
@@ -963,10 +961,10 @@ def test_r1_streaming_compacts_without_summaries_or_replaying_tools(
             if isinstance(m.get("content"), list)
             for part in m["content"]
         )
-        == 4
+        == 2
     )
     # A forced retry also slides past the oldest complete pair.
-    assert sum(m["role"] == "tool" for m in last) == (5 if error_codes else 6)
+    assert sum(m["role"] == "tool" for m in last) == (3 if error_codes else 6)
 
 
 def test_r1_reserves_output_budget_without_sending_an_oversized_request(tmp_path):
@@ -1017,13 +1015,13 @@ def test_r1_keeps_parallel_tool_images_by_result_and_preserves_the_opening():
         assert messages[0] == opening
         assert [
             m.thinking for m in messages if isinstance(m, ModelResponse) and m.thinking
-        ] == [f"trace {i}" for i in range(2, 6)]
+        ] == [f"trace {i}" for i in range(4, 6)]
         assert [
             (p.tool_call_id, p.content.count(image))
             for m in messages
             for p in m.parts
             if isinstance(p, ToolReturnPart)
-        ] == [(str(i), 2 if i >= 3 else 0) for i in range(7)]
+        ] == [(str(i), 2 if i >= 5 else 0) for i in range(7)]
         return ModelResponse(parts=[TextPart("ok")])
 
     agent = Agent(

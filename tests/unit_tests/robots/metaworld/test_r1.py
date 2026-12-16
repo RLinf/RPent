@@ -273,3 +273,34 @@ def test_reuse_resets_task_without_leaking_previous_instructions():
             assert len(second.initial_observation().images) == 2
     finally:
         cache.close()
+
+
+def test_mt1_seed_selects_the_benchmark_on_both_open_and_reuse():
+    mw = pytest.importorskip("metaworld")
+    cache = SceneCache()
+    task = {"task_name": "reach-v3", "seed": 2}
+    held_out = mw.MT1(task["task_name"], seed=1000)
+    native = held_out.train_classes[task["task_name"]]()
+    try:
+        native.set_task(held_out.train_tasks[2])
+        native.seed(2)
+        native.reset(seed=2)
+        held_task = {**task, "mt1_seed": 1000}
+        with open_episode(held_task, cache=cache) as first:
+            scene = first._primitives.env
+            identity = scene.identity
+            np.testing.assert_array_equal(
+                scene.env._last_rand_vec, native._last_rand_vec
+            )
+            np.testing.assert_array_equal(scene.data.qpos, native.data.qpos)
+            assert identity["mt1_seed"] == 1000
+        with open_episode(task, cache=cache) as clean:
+            assert clean._primitives.env is scene
+            assert "mt1_seed" not in scene.identity
+            assert scene.identity["rand_vec_sha256"] != identity["rand_vec_sha256"]
+        with open_episode(held_task, cache=cache) as restored:
+            assert restored._primitives.env is scene
+            assert scene.identity == identity
+    finally:
+        native.close()
+        cache.close()

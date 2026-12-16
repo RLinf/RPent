@@ -23,7 +23,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-DEFAULT_MAX_PARALLEL_READ_CALLS = 8
+DEFAULT_MAX_PARALLEL_READ_CALLS = 1
 READONLY_MEASUREMENT_TOOLS = frozenset({"segment", "back_project"})
 
 
