@@ -26,8 +26,6 @@ import numpy as np
 from PIL import Image
 from scipy.spatial.transform import Rotation
 
-from rpent.tools.move_to.orientation import quat_to_rotmat
-
 #: Minimum number of valid points for surface statistics.
 MIN_SURFACE_POINTS = 10
 #: Major/minor xy variance ratio required to report a surface direction.
@@ -197,7 +195,7 @@ def pose_matrix(pose: Any) -> np.ndarray:
     if not np.isclose(np.linalg.norm(value[3:]), 1, atol=1e-4):
         raise ValueError("Expected a unit wxyz quaternion")
     result = np.eye(4)
-    result[:3, :3] = quat_to_rotmat(value[3:])
+    result[:3, :3] = rotation_from_wxyz(value[3:]).as_matrix()
     result[:3, 3] = value[:3]
     return result
 

@@ -83,3 +83,28 @@ def test_gripper_distinguishes_settled_blocked_and_timeout(opening, reason, step
     assert result.data.get("reason") == reason
     assert result.data["env_steps"] == len(arm.actions) == steps
     np.testing.assert_equal(np.asarray(arm.actions), np.zeros((steps, 6)))
+
+
+def test_move_ends_when_the_arm_stops_making_progress():
+    arm = Arm(stall_steps=3)
+    arm._step = arm.actions.append
+    result = arm.move_to([0.1, 0, 0])
+    assert result.data["reason"] == "stalled"
+    assert result.data["env_steps"] == len(arm.actions) == 3
+
+
+def test_servo_obeys_base_and_tool_rotations_and_holds_the_pose_for_grasp():
+    arm = Arm()
+    yaw = Rotation.from_euler("z", np.pi / 2).as_matrix()
+    arm.coordinates = Coordinates(np.array([0.1, 0, 0]), yaw)
+    arm.tool_rotation = Rotation.from_euler("x", np.pi / 2).as_matrix()
+    result = arm.move_to([0.06, 0, 0], [np.pi / 2, 0, 0])
+    assert result.data["status"] == "reached"
+    np.testing.assert_allclose(arm.pose.xyz, [0.1, 0.06, 0], atol=1e-12)
+    np.testing.assert_allclose(arm.pose.rotation, yaw, atol=1e-12)
+
+    def hold(action, opening, error, within):
+        assert (opening, error, within) == (0, -0.5, False)
+        np.testing.assert_allclose(action, 0, atol=1e-12)
+
+    assert arm._run_set_gripper(0, apply_gripper=hold).data["reason"] == "blocked"

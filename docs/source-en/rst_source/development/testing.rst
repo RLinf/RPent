@@ -39,8 +39,12 @@ session cleanup and context compaction on CPU.
 
    .venv-unit-cpu/bin/python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1
 
-Then :doc:`start the target simulator <../guides/r1>` and check the initial state,
-the actions that ran and the simulator's task verdict.
+Check an R1 Simulator
+~~~~~~~~~~~~~~~~~~~~~
+
+On a GPU host, :doc:`start the target simulator <../guides/r1>`. Run a short
+session with a fixed seed to check the initial observations, executed actions
+and stopping reason. Only the simulator's verdict establishes task success.
 
 Run GPU Suites Locally
 ~~~~~~~~~~~~~~~~~~~~~~

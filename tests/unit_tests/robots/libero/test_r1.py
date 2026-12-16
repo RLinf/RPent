@@ -315,6 +315,32 @@ def test_no_worker_created_for_invalid_options(monkeypatch, options):
     factory.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("seed", None),
+        ("init_state_id", []),
+        ("seed", 1.5),
+        ("seed", 2**32),
+        ("task", True),
+        ("task", None),
+    ],
+)
+def test_invalid_trial_returns_422_before_starting_libero(monkeypatch, field, value):
+    from fastapi import HTTPException
+
+    from rpent.r1.server import EpisodeService, OpenRequest
+
+    launch = Mock(side_effect=AssertionError("launched a worker"))
+    monkeypatch.setattr(env_server, "make_env", launch)
+    service = EpisodeService("libero", open_episode, timeout_s=5, options={})
+    with pytest.raises(HTTPException) as error:
+        service.open(OpenRequest(task={"task": 0, field: value}), False, "bad")
+    assert error.value.status_code == 422
+    assert service.health()["healthy"]
+    launch.assert_not_called()
+
+
 def test_depth_is_aligned_to_displayed_picture():
     env = Mock()
     env.last_obs = _environment().reset.return_value[0]

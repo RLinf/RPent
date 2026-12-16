@@ -39,7 +39,12 @@ from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robotwin.calibration import RobotwinFrame, robotwin_calibration
 from robots.robotwin.env_client import RoboTwinEnvClient
 from robots.robotwin.instructions import resolve_robotwin_full_description
-from rpent.r1.scene import LocalClient, SceneCache, resolve_render_quality
+from rpent.r1.scene import (
+    LocalClient,
+    SceneCache,
+    check_step_limit,
+    resolve_render_quality,
+)
 from rpent.tools import ToolResult
 from rpent.utils.projection import valid_depth
 
@@ -369,8 +374,9 @@ def open_episode(
         or config not in ROBOTWIN_TASK_CONFIGS
     ):
         raise ValueError("Invalid RoboTwin task name or configuration")
-    if type(seed) is not int or seed < 0 or max_episode_steps < 1:
-        raise ValueError("Invalid RoboTwin seed or horizon")
+    check_step_limit(max_episode_steps)
+    if type(seed) is not int or seed < 0:
+        raise ValueError("Invalid RoboTwin seed")
     render_quality = resolve_render_quality(render_quality)
     assets = assets_path or os.environ.get("ROBOTWIN_ASSETS_PATH")
     if not assets:

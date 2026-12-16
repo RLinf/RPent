@@ -37,7 +37,7 @@ from components.tools.r1.servo import (
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robocasa.env_client import RoboCasaEnvClient
-from rpent.r1.scene import LocalClient
+from rpent.r1.scene import LocalClient, check_step_limit
 from rpent.tools import ToolResult, tool
 
 
@@ -369,6 +369,7 @@ def open_episode(
     task: dict[str, Any], *, max_episode_steps: int = 10000, cache=None, **options: Any
 ) -> Iterator[R1Toolkit]:
     """Use the existing RoboCasa facade. A new seed gets a new kitchen."""
+    check_step_limit(max_episode_steps)
     name = task.get("task_name")
     split = task.get("split", "target")
     seed = task.get("seed")

@@ -34,7 +34,12 @@ from components.tools.r1.servo import (
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.libero.env_client import LiberoEnvClient, metric_depth
-from rpent.r1.scene import LocalClient, SceneCache, resolve_render_quality
+from rpent.r1.scene import (
+    LocalClient,
+    SceneCache,
+    check_step_limit,
+    resolve_render_quality,
+)
 from rpent.tools import ToolResult
 
 SIM_CAMERAS: dict[str, str] = {"agentview": "agentview", "wrist": "robot0_eye_in_hand"}
@@ -180,14 +185,16 @@ def open_episode(
     from components.sim.libero.env_server import LiberoEnvFacade, make_env
 
     suite = str(task.get("suite", "libero_spatial"))
-    task_id = int(task["task"])
-    seed = int(task.get("seed", task.get("init_state_id", 0)))
-    if seed < 0:
-        raise ValueError("seed must be non-negative")
+    task_id = task["task"]
+    seed = task.get("seed", task.get("init_state_id", 0))
+    if any(type(value) not in (int, str) for value in (task_id, seed)):
+        raise ValueError("LIBERO task and seed must be integers")
+    task_id, seed = int(task_id), int(seed)
+    if task_id < 0 or not 0 <= seed < 2**32:
+        raise ValueError("Expected a nonnegative task and a 32-bit unsigned seed")
     variant = resolve_libero_type(suite, task.get("libero_type"))
     render_quality = resolve_render_quality(render_quality)
-    if max_episode_steps < 1:
-        raise ValueError("max_episode_steps must be positive")
+    check_step_limit(max_episode_steps)
     if os.environ.setdefault("LIBERO_TYPE", variant) != variant:
         raise ValueError("LIBERO variants require separate processes")
     meta = {"suite": suite, "task_id": task_id, "seed": seed}

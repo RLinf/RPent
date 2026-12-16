@@ -24,6 +24,12 @@ from typing import Any, Protocol, TypeVar
 from rpent.utils.rpc import RpcClient, RpcFacade
 
 
+def check_step_limit(max_episode_steps: int) -> None:
+    """Check direct Python calls before starting a native simulator."""
+    if type(max_episode_steps) is not int or max_episode_steps < 1:
+        raise ValueError("max_episode_steps must be positive")
+
+
 def resolve_render_quality(value: str | None) -> str:
     """Resolve the renderer setting before selecting a cached scene."""
     quality = (value or os.getenv("RPENT_RENDER_QUALITY") or "fast").strip().lower()
@@ -64,7 +70,9 @@ class SceneCache:
 
     def __init__(self) -> None:
         self._key: object | None = None
+        self.healthy = True
         self._scene: Any = None
+        self._discard: Callable[[Any], None] | None = None
         self._busy = False
 
     @contextmanager
@@ -74,8 +82,13 @@ class SceneCache:
         create: Callable[[], _Scene],
         *,
         reset: Callable[[_Scene], None] | None = None,
+        discard: Callable[[_Scene], None] | None = None,
     ) -> Iterator[_Scene]:
         """Replace a stale scene before opening another. Discard on failure."""
+        if not self.healthy:
+            raise RuntimeError("Simulator needs a restart")
+        if self._discard is not None and self._key != key:
+            raise ValueError("Changing process settings requires a new simulator")
         if self._busy:
             raise RuntimeError("Scene is already in use")
         self._busy = True
@@ -83,18 +96,31 @@ class SceneCache:
             if self._key != key or self._scene is None:
                 self.close()
                 self._scene = create()
+                self._discard = discard
                 self._key = key
             elif reset is not None:
                 reset(self._scene)
             yield self._scene
         except BaseException:
-            self.close()
+            self.discard()
             raise
         finally:
             self._busy = False
 
+    def discard(self) -> None:
+        """Drop a failed scene. Process-wide runtimes can keep their application."""
+        try:
+            if self._discard is None:
+                self.close()
+            else:
+                self._discard(self._scene)
+        except BaseException:
+            self.healthy = False
+            raise
+
     def close(self) -> None:
         """Release the cached resource once."""
+        self._discard = None
         scene, self._scene, self._key = self._scene, None, None
         if scene is not None:
             scene.close()

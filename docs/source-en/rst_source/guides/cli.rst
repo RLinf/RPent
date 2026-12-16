@@ -285,7 +285,7 @@ See :doc:`r1` for installation and supported simulators.
      - ``—``
      - HTTP or socket address of a running SAM3 service for the ``segment`` tool.
 
-LIBERO, MetaWorld, RoboTwin and RoboLab use ``fast`` rendering by default.
+R1 sessions use ``fast`` rendering by default for LIBERO, MetaWorld, RoboTwin and RoboLab.
 For higher quality, set ``RPENT_RENDER_QUALITY=high`` before startup.
 
 .. _run-output-files:

@@ -41,7 +41,7 @@ from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robodojo.env_client import RoboDojoEnvClient
 from robots.robodojo.primitives import RoboDojoPrimitives as NativePrimitives
 from rpent.components.env.isaac import require_isaac_eula
-from rpent.r1.scene import SceneCache
+from rpent.r1.scene import SceneCache, check_step_limit
 from rpent.tools import ToolResult
 from rpent.tools.toolkit import ToolCancelled
 
@@ -358,6 +358,7 @@ def open_episode(
     **options: Any,
 ) -> Iterator[R1Toolkit]:
     """Use the same scene, planner and execution receipts as the RoboDojo CLI."""
+    check_step_limit(max_episode_steps)
     from robots.robodojo.robot_spec import EpisodeScene
 
     name = task.get("task_name")

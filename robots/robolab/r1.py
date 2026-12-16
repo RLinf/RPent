@@ -41,7 +41,7 @@ from components.tools.r1.servo import (
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robolab.absolute_ik import CAMERAS, RoboLabEpisodeRuntime
-from rpent.r1.scene import SceneCache, resolve_render_quality
+from rpent.r1.scene import SceneCache, check_step_limit, resolve_render_quality
 from rpent.tools import ToolResult
 from rpent.tools.toolkit import ToolCancelled
 
@@ -380,6 +380,7 @@ def open_episode(
     **options: Any,
 ) -> Iterator[R1Toolkit]:
     """Use the native absolute-IK controller and seed the benchmark verifier."""
+    check_step_limit(max_episode_steps)
     name, seed = task["task_name"], task["seed"]
     if (
         not isinstance(name, str)
@@ -393,19 +394,31 @@ def open_episode(
     render_quality = resolve_render_quality(render_quality)
 
     def create():
-        return RoboLabEpisodeRuntime(render_quality=render_quality)
+        try:
+            return RoboLabEpisodeRuntime(render_quality=render_quality)
+        except BaseException:
+            if cache is not None:
+                cache.healthy = False
+            raise
 
+    # Kit can only be launched once per process. Drop the USD scene on an
+    # interrupted request, and reserve app.close() for service shutdown.
     with (
-        cache.use(render_quality, create)
+        cache.use(render_quality, create, discard=lambda rt: rt.release_scene())
         if cache is not None
         else closing(create()) as runtime
     ):
-        scene = runtime.open_episode(
-            task=name,
-            seed=seed,
-            max_episode_steps=max_episode_steps,
-            active_shoulder=shoulder,
-        )
+        try:
+            scene = runtime.open_episode(
+                task=name,
+                seed=seed,
+                max_episode_steps=max_episode_steps,
+                active_shoulder=shoulder,
+            )
+        except BaseException:
+            if cache is not None:
+                cache.healthy = False
+            raise
         with bind_episode(
             RoboLabPrimitives,
             scene,
@@ -416,7 +429,6 @@ def open_episode(
             **options,
         ) as toolkit:
             yield toolkit
-        if runtime.failed:
-            raise RuntimeError(
-                "Native DROID controller diverged. Restart this simulator."
-            )
+        if runtime.failed and cache is not None:
+            cache.healthy = False
+            cache.discard()

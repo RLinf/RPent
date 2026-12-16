@@ -363,6 +363,7 @@ def facade(monkeypatch):
 
     def reset(**kwargs):
         task.reset_count += 1
+        task.ep_num = kwargs.get("env_seeds", [task.ep_num])[0]
         observation = get_obs()
         with task.lock:
             info = {
@@ -974,6 +975,62 @@ def test_r1_resets_once_and_reports_the_active_instruction(
     assert client.last_info["instruction_source"] == (
         "full_description" if resolved else "evaluation_seed_table"
     )
+
+
+def test_r1_opens_a_warm_task_and_inverts_camera_extrinsics(
+    facade, r1_client, monkeypatch
+):
+    from components.sim.robotwin import env_server
+    from robots.robotwin import r1
+    from rpent.r1.scene import SceneCache
+
+    env = facade._env
+    slot = env.venv.envs[0]
+    slot.args = {}
+    slot.task.set_instruction = lambda text: setattr(slot.task, "instruction", text)
+    monkeypatch.setattr(env_server, "make_env", Mock(return_value=env))
+    monkeypatch.setattr(env_server, "_evaluation_language", lambda *_: "move the cup")
+    monkeypatch.setattr(
+        r1, "resolve_robotwin_full_description", lambda *a, **kw: "move the cup"
+    )
+    monkeypatch.setattr(
+        r1.ArmClient,
+        "coordinate_calibration",
+        lambda self: r1_client.coordinate_calibration(),
+    )
+    monkeypatch.setattr(
+        r1.ArmClient, "measured_grippers", lambda self: r1_client.measured_grippers()
+    )
+    transform = np.eye(4)
+    transform[0, 3] = 0.5
+    image = np.zeros((1, 2, 3), np.uint8)
+    camera = (
+        (image, np.array([0, 0.25]).reshape(1, 2, 1)),
+        {"extrinsic_cv": transform[:3], "intrinsic_K": np.eye(3)},
+    )
+    env.render_cameras = lambda cameras, depth: dict.fromkeys(cameras, camera)
+    from contextlib import nullcontext
+
+    env.episode_cameras = lambda *, fast: nullcontext()
+    env.close = Mock()
+    cache = SceneCache()
+    try:
+        for seed in (7, 8):
+            with r1.open_episode(
+                {"task_name": "lift", "seed": seed}, assets_path="/assets", cache=cache
+            ) as kit:
+                assert kit.init_state_id == seed
+                assert slot.task.ep_num == seed
+                assert len(kit.initial_observation().images) == len(
+                    kit._primitives.cameras
+                )
+                for rgb, depth, meta in kit._primitives.capture_all().values():
+                    np.testing.assert_equal(depth, [[np.nan, 0.25]])
+                    assert meta["extrinsic_cam2world"][0][3] == -0.5
+        env_server.make_env.assert_called_once()
+    finally:
+        cache.close()
+    env.close.assert_called_once_with()
 
 
 def test_r1_defers_only_unrequested_observations(facade, monkeypatch):

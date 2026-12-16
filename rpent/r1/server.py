@@ -126,14 +126,13 @@ class EpisodeService:
         self._stack = ExitStack()
         self._cache = SceneCache()
         self._read_limit = 1
-        self._healthy = True
         self._finalized = False
 
     def health(self) -> dict[str, Any]:
         """Report availability without consuming simulator capacity."""
         return {
             "environment": self.robot,
-            "healthy": self._healthy,
+            "healthy": self._cache.healthy,
             "capacity": 1,
             "active_sessions": int(self._active is not None),
         }
@@ -157,7 +156,7 @@ class EpisodeService:
     def open(self, req: OpenRequest, binary: bool, sid: str) -> Any:
         """Acquire one unoccupied instance or return a capacity error."""
         self.expire()
-        if not self._healthy:
+        if not self._cache.healthy:
             raise HTTPException(503, "Simulator needs a restart")
         if self._active is not None:
             raise HTTPException(429, "Simulator is occupied")
@@ -205,7 +204,9 @@ class EpisodeService:
                 meta["finalize_on_exit"] = True
             response = _encode([(meta, initial.images)], batch=False, binary=binary)
         except BaseException as exc:
-            self._release(discard=True)
+            # Before entry, the scene context already owns cleanup. An invalid
+            # request that never entered it must leave a warm scene alone.
+            self._release(discard=self._toolkit is not None)
             if isinstance(exc, (ValueError, KeyError)):
                 raise HTTPException(422, str(exc)) from exc
             raise
@@ -220,9 +221,9 @@ class EpisodeService:
         try:
             self._stack.close()
             if discard:
-                self._cache.close()
+                self._cache.discard()
         except BaseException:
-            self._healthy = False
+            self._cache.healthy = False
             self._cache.close()
             raise
 
@@ -244,7 +245,10 @@ class EpisodeService:
 
     def close(self) -> None:
         """Release any active session and the warm scene."""
-        self._release(discard=True)
+        try:
+            self._release()
+        finally:
+            self._cache.close()
 
     def execute(
         self, sid: str, req: ExecuteRequest | BatchRequest, binary: bool

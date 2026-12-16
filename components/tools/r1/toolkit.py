@@ -461,4 +461,4 @@ def bind_episode(
     finally:
         kit.close()
         if cache is not None and kit.infrastructure_error:
-            cache.close()
+            cache.discard()

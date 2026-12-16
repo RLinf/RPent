@@ -242,7 +242,9 @@ Fast-WAM 使用 ``--am-backend fast-wam`` 及其 worker 地址。LIBERO-Pro 需�
 
 按 :doc:`../guides/r1` 启动仿真服务，使用 :ref:`腕部相机示例 <r1-libero-check>` 检查场景。服务启动时用 ``LIBERO_TYPE`` 选择 ``standard``、``pro`` 或 ``plus``。其中 ``plus`` 需要单独的 ``robot-libero_plus`` 环境。
 
-在任务字典中，``suite`` 指定套件，``task`` 和 ``seed`` 分别选择任务和初始状态，编号从 0 开始。``execute_actions`` 默认每次最多执行 4 个动作。检查 ``executed_count`` 和 ``stop_reason`` 后再发送下一批，任务是否成功以 LIBERO 的判定为准。
+在任务字典中，``suite`` 指定套件，``task`` 和 ``seed`` 分别选择任务和初始状态，编号从 0 开始。
+
+R1 会话中的 ``execute_actions`` 默认每次最多执行 4 个动作。检查 ``executed_count`` 和 ``stop_reason`` 后再发送下一批，任务是否成功以 LIBERO 的判定为准。
 
 .. _libero-exploration:
 

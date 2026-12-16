@@ -61,6 +61,13 @@ def test_render_quality_respects_the_server_setting(monkeypatch):
             pytest.fail("service setting ignored")
 
 
+def test_invalid_scene_settings_fail_before_importing_metaworld():
+    with pytest.raises(ValueError, match="render_quality"):
+        IndexedScene("reach-v3", 0, render_quality="slow")
+    with pytest.raises(ValueError, match="task"):
+        IndexedScene([], 0)
+
+
 def test_seeded_reset_matches_native_mt1(scene):
     import metaworld
     import mujoco
@@ -255,7 +262,94 @@ def test_custom_horizon_and_cancellation(scene):
         short.close()
 
 
-def test_control_uses_world_targets_and_per_action_steps_without_renderer():
+@pytest.fixture
+def sawyer_calibration():
+    return {
+        "coordinate_calibration": {
+            "base_xyz": [1, 0, 0],
+            "base_rotation": np.eye(3),
+            "table_top_xyz": [0, 0, 0.1],
+        },
+        "jaw_slide_axes_site": [[1, 0, 0]],
+        "wrist_to_site_in_site": [0, 0, 1],
+    }
+
+
+def test_corner_camera_preserves_pixel_centres_and_pinhole_axes():
+    from components.sim.metaworld.camera import camera_meta, camera_pose
+
+    model = SimpleNamespace(
+        cam_fovy=[90],
+        stat=SimpleNamespace(extent=2),
+        vis=SimpleNamespace(map=SimpleNamespace(znear=0.01, zfar=5)),
+    )
+    data = SimpleNamespace(cam_xmat=[np.eye(3)], cam_xpos=[np.array([1, 2, 3])])
+    meta = camera_meta(SimpleNamespace(model=model, data=data), 0, 4)
+    np.testing.assert_allclose(
+        meta["intrinsics"], [[2, 0, 1.5], [0, 2, 1.5], [0, 0, 1]]
+    )
+    np.testing.assert_allclose(camera_pose(meta) @ [1, 0, 1, 1], [2, 2, 2, 1])
+    assert meta["clip_range"] == [0.02, 10]
+
+
+def test_reuse_selects_the_new_benchmark_before_reset_without_a_renderer(
+    monkeypatch, sawyer_calibration
+):
+    from unittest.mock import Mock
+
+    from components.sim.metaworld import indexed
+
+    name = "reach-v3"
+    env = Mock(curr_path_length=0, max_path_length=indexed.NATIVE_HORIZON)
+    benchmark = Mock(
+        side_effect=lambda task, seed: SimpleNamespace(
+            train_classes={task: lambda: env},
+            train_tasks=[f"{seed}/{i}" for i in range(50)],
+        )
+    )
+    monkeypatch.setattr(indexed, "_cached_mt1", benchmark)
+    monkeypatch.setattr(IndexedScene, "calibration", lambda _: sawyer_calibration)
+
+    def start(scene, limit):
+        scene.env.max_path_length = limit
+        scene.task_language = TASK_DESCRIPTIONS[name]
+        scene.state = lambda: {
+            "tcp_world": [1, 0, 0.1],
+            "hand_rotation": np.eye(3),
+            "opening": 1.0,
+            "finger_gap_m": 0.05,
+            "terminated": False,
+            "env_steps": 0,
+        }
+        scene.frame = lambda _: {
+            "rgb": np.zeros((3, 4, 3), np.uint8),
+            "depth_m": np.ones((3, 4)),
+            "intrinsic_K": np.eye(3),
+            "extrinsic_cam2world": np.eye(4),
+        }
+
+    monkeypatch.setattr(IndexedScene, "_start", start)
+    cache = SceneCache()
+    try:
+        for seed, trial in [(3, 49), (7, 0)]:
+            with open_episode(
+                {"task_name": name, "seed": trial, "mt1_seed": seed},
+                cache=cache,
+                max_episode_steps=12,
+            ) as kit:
+                assert isinstance(kit, R1Toolkit) and kit.init_state_id == trial
+                env.set_task.assert_called_with(f"{seed}/{trial}")
+                env.reset.assert_called_with(seed=trial)
+                assert env.max_path_length == 12 and kit.tool_schemas()
+        env.close.assert_not_called()
+    finally:
+        cache.close()
+    env.close.assert_called_once_with()
+
+
+def test_control_uses_world_targets_and_per_action_steps_without_renderer(
+    sawyer_calibration,
+):
     def move_to(xyz, check):
         check()
         np.testing.assert_allclose(xyz, [1.2, 0, 0.5])
@@ -267,15 +361,7 @@ def test_control_uses_world_targets_and_per_action_steps_without_renderer():
         return {"env_steps": 6, "status": "partial", "terminated": True}
 
     env = SimpleNamespace(
-        calibration=lambda: {
-            "coordinate_calibration": {
-                "base_xyz": [1, 0, 0],
-                "base_rotation": np.eye(3),
-                "table_top_xyz": [0, 0, 0.1],
-            },
-            "jaw_slide_axes_site": [[1, 0, 0]],
-            "wrist_to_site_in_site": [0, 0, 1],
-        },
+        calibration=lambda: sawyer_calibration,
         move_to=move_to,
         set_gripper=close,
     )

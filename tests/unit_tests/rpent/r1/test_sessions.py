@@ -391,17 +391,20 @@ def test_r1_cli_only_serves_simulator_sessions(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(
-    ("port", "timeout", "error"),
+    ("robot", "port", "timeout", "error"),
     [
-        ("0", "10", "--port"),
-        ("65536", "10", "--port"),
-        ("8000", "nan", "--session-timeout"),
-        ("8000", "0", "--session-timeout"),
-        ("8000", "10", "does not provide simulated"),
+        ("sim", "0", "10", "--port"),
+        ("sim", "65536", "10", "--port"),
+        ("sim", "8000", "nan", "--session-timeout"),
+        ("sim", "8000", "0", "--session-timeout"),
+        ("unknown", "8000", "10", "Unknown robot"),
+        ("no_r1", "8000", "10", "does not provide simulated"),
+        ("hardware", "8000", "10", "does not provide simulated"),
+        ("sim", "8000", "10", None),
     ],
 )
-def test_serve_rejects_invalid_limits_and_physical_robots(
-    monkeypatch, capsys, port, timeout, error
+def test_serve_only_starts_a_simulated_episode_factory(
+    monkeypatch, capsys, robot, port, timeout, error
 ):
     from types import SimpleNamespace
 
@@ -414,26 +417,36 @@ def test_serve_rejects_invalid_limits_and_physical_robots(
             "rpent-r1",
             "serve",
             "--robot",
-            "hardware",
+            robot,
             "--port",
             port,
             "--session-timeout",
             timeout,
         ],
     )
-    monkeypatch.setattr(base, "enumerate_robots", lambda: ["hardware"])
+    monkeypatch.setattr(base, "enumerate_robots", lambda: ["sim", "hardware", "no_r1"])
+    episode = Episode()
     monkeypatch.setattr(
         base,
         "get_robot_spec",
-        lambda _: SimpleNamespace(is_real_robot=True, open_episode=object()),
+        lambda name: SimpleNamespace(
+            is_real_robot=name == "hardware",
+            open_episode=None if name == "no_r1" else episode.open,
+        ),
     )
-    monkeypatch.setattr(
-        "rpent.cli.r1._SimulatorThread.serve", lambda *_: pytest.fail("server started")
-    )
-    with pytest.raises(SystemExit) as exc:
+    serve = Mock()
+    monkeypatch.setattr("rpent.cli.r1._SimulatorThread.serve", serve)
+    if error:
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 2
+        assert error in capsys.readouterr().err
+        serve.assert_not_called()
+    else:
         main()
-    assert exc.value.code == 2
-    assert error in capsys.readouterr().err
+        config = serve.call_args.args[0].config
+        assert (config.host, config.port, config.workers) == ("127.0.0.1", int(port), 1)
+        assert "/sessions/open" in {route.path for route in config.app.routes}
 
 
 def test_main_thread_owns_reset_actions_and_close():

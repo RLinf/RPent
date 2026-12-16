@@ -800,15 +800,14 @@ class RoboLabEpisodeRuntime:
         width, height = self._default_render_size
         scene_key = (task, active_shoulder)
 
-        if self._scene is not None and self._scene_key == scene_key:
-            self._set_horizon(self._scene.cfg, max_episode_steps)
-            self._reset_scene(int(seed))
-            self.flush_render_if_dirty()
-            return self._episode(task, seed, max_episode_steps)
-
-        self._release_scene()
-
         try:
+            if self._scene is not None and self._scene_key == scene_key:
+                self._set_horizon(self._scene.cfg, max_episode_steps)
+                self._reset_scene(int(seed))
+                self.flush_render_if_dirty()
+                return self._episode(task, seed, max_episode_steps)
+
+            self.release_scene()
             # RPent owns episode artifacts. Isaac only needs a temporary workspace.
             self._scratch = TemporaryDirectory(prefix="episode-")
             set_output_dir(self._scratch.name)
@@ -907,7 +906,7 @@ class RoboLabEpisodeRuntime:
         except BaseException:
             self._scene_failed = True
             try:
-                self._release_scene()
+                self.release_scene()
             except Exception:
                 logger.exception("RoboLab could not release a failed scene")
             raise
@@ -932,7 +931,8 @@ class RoboLabEpisodeRuntime:
             runtime=self,
         )
 
-    def _release_scene(self) -> None:
+    def release_scene(self) -> None:
+        """Unload the USD stage while keeping Kit on its owner thread."""
         env, self._scene = self._scene, None
         scratch, self._scratch = self._scratch, None
         self._scene_key = None
@@ -970,7 +970,7 @@ class RoboLabEpisodeRuntime:
     def close(self) -> None:
         """Release the scene and Isaac application."""
         try:
-            self._release_scene()
+            self.release_scene()
         finally:
             if self._app is not None:
                 app, self._app = self._app, None

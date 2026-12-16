@@ -25,20 +25,24 @@
 
 确认 ``environment`` 为 ``libero``、``healthy`` 为 ``true``、``active_sessions`` 为 ``0``。此时服务空闲，首次接收任务时才加载场景。运行 :ref:`腕部相机示例 <r1-libero-check>` 检查能否读到图像。
 
-服务一次只接收一个会话。收到 HTTP 429 时，等待当前会话结束，或让训练程序选用其他空闲服务。默认仅允许本机连接。跨主机访问、会话超时和 SAM3 地址见 :ref:`r1-service-options`。
+每个服务同时只能处理一个会话。收到 HTTP 429 时，等待当前会话结束，或换用其他空闲服务。如果 ``healthy`` 为 ``false``，请重启该服务。
+
+默认仅允许本机连接。跨主机访问、会话超时和 SAM3 地址见 :ref:`r1-service-options`。
 
 选择仿真环境和任务
 --------------------
 
 按下表中的链接准备仿真资源，在对应的 Python 环境中用 ``--robot`` 指定仿真环境。训练程序每次打开会话时传入 ``task``。
 
-切换 LIBERO 版本时，修改 ``LIBERO_TYPE`` 并重启服务。使用 ``plus`` 时，先切换到独立的 ``robot-libero_plus`` 环境。
+切换 LIBERO 版本时，按 :ref:`LIBERO 的环境要求 <libero-r1>` 设置 ``LIBERO_TYPE``，然后重启服务。
+
+RoboDojo 和 RoboLab 需要 Isaac Sim。阅读并接受 NVIDIA Omniverse 最终用户许可协议后，在运行服务的主机上设置 ``OMNI_KIT_ACCEPT_EULA=Y``。
 
 .. list-table::
    :header-rows: 1
    :widths: 20 18 62
 
-   * - 环境
+   * - 仿真环境
      - ``--robot``
      - ``task`` 示例
    * - :doc:`../simulators/libero`
@@ -64,16 +68,14 @@
 
    用评测数据中的 ``mt1_seed`` 选定一组 50 个初始状态，省略时默认为 0。再用 ``seed`` 选出其中一个，取值为 0 至 49。
 
-.. dropdown:: 使用 Isaac Sim 前的准备
+.. dropdown:: 选择 RoboLab 的肩部相机
 
-   RoboDojo 和 RoboLab 需要 Isaac Sim。阅读并接受 NVIDIA Omniverse 最终用户许可协议后，在主机上设置 ``OMNI_KIT_ACCEPT_EULA=Y``。
+   在 ``task`` 中用 ``shoulder_camera`` 选择相机。默认使用左侧相机 ``over_shoulder_left_camera``，右侧相机为 ``over_shoulder_right_camera``。设为 ``random`` 时，任务和种子相同就会选中同一侧。
 
-.. dropdown:: 选择 RoboLab 的肩部相机和图像尺寸
-
-   在 ``task`` 中设置 ``shoulder_camera``，可选 ``over_shoulder_left_camera`` （默认）、``over_shoulder_right_camera`` 或 ``random``。选择 ``random`` 时，相同任务和种子会选中同一侧。
-
-   RoboLab 默认将长边限制在 640 像素，标准相机输出 640 × 360。要缩小图像，打开会话时用 ``client.session(endpoint, task, image_size=512)``。要保留原始分辨率，改用 ``native_image_size=True``。
+   RoboLab 默认返回 640 × 360 像素的图像。训练程序可在打开会话时 :ref:`调整图像尺寸 <r1-image-options>`。
 
 .. dropdown:: 在训练中模拟深度误差
 
-   启动服务前设置 ``RPENT_SIM2REAL_CONFIG=stage3``。用 ``client.session(endpoint, task, sim2real_group_seed=7)`` 打开会话。同一任务的同组样本使用相同的组种子。约一半的组保留原始观测。其余组中，每台相机都有固定的位置偏差，腕部相机会忽略距离小于 12 厘米的深度值。各组的 RGB 图像均保持不变。
+   启动服务前设置 ``RPENT_SIM2REAL_CONFIG=stage3``。约一半的样本组保留原始观测。其余组中，每台相机的位置都有固定偏差，腕部相机会忽略 12 厘米以内的深度值。RGB 图像保持不变。
+
+   同组的样本需要使用 :ref:`相同的组种子 <r1-image-options>`。

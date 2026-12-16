@@ -25,6 +25,7 @@ import numpy as np
 from components.sim.metaworld.camera import camera_meta, camera_pose
 from components.sim.metaworld.config import MAX_EPISODE_STEPS as NATIVE_HORIZON
 from rpent.components.env.mujoco import support_point
+from rpent.r1.scene import check_step_limit, resolve_render_quality
 
 # Preserve the recorded R1 instructions, including the ten tasks that use
 # different planner-facing wording in the ordinary MetaWorld CLI.
@@ -119,10 +120,10 @@ class IndexedScene:
         render_quality: str = "fast",
         mt1_seed: int = 0,
     ):
-        if task_name not in TASK_DESCRIPTIONS:
+        if not isinstance(task_name, str) or task_name not in TASK_DESCRIPTIONS:
             raise ValueError(f"Unknown MetaWorld task: {task_name!r}")
         self.task_name = task_name
-        self.render_quality = render_quality
+        self.render_quality = resolve_render_quality(render_quality)
         self.image_size = FAST_SIZE if self.render_quality == "fast" else SIZE
         self.env = None
         self.renderer = None
@@ -166,9 +167,7 @@ class IndexedScene:
         """Reset this same-task scene to a new task index while reusing its EGL Renderer."""
         if type(index) is not int or not 0 <= index < 50:
             raise ValueError("MetaWorld task index must be in [0, 49]")
-        limit = int(max_episode_steps)
-        if limit < 1:
-            raise ValueError("max_episode_steps must be positive")
+        check_step_limit(max_episode_steps)
         benchmark = _cached_mt1(self.task_name, mt1_seed)
         if self.env is None:
             self.env = benchmark.train_classes[self.task_name]()
@@ -179,7 +178,7 @@ class IndexedScene:
         self.env.reset(seed=index)
         if self.env.curr_path_length != 0 or self.env.max_path_length != NATIVE_HORIZON:
             raise RuntimeError("Unexpected MetaWorld native step budget")
-        self._start(limit)
+        self._start(max_episode_steps)
 
     def close(self):
         try:

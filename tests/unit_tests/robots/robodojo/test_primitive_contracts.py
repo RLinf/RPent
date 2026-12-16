@@ -1214,6 +1214,28 @@ def test_r1_uses_native_planner_receipts_and_private_progress(r1_motion):
     assert episode.env.opening == {"left": 0.0, "right": 0.3}
 
 
+def test_r1_camera_batch_reads_one_snapshot_and_masks_invalid_depth(r1_motion):
+    frame = {
+        "color": np.zeros((2, 2, 3), np.uint8),
+        "distance_to_image_plane": np.array([0, -1, np.inf, 0.25]).reshape(2, 2, 1),
+        "intrinsic_matrix": np.eye(3),
+        "extrinsic_matrix": np.eye(4),
+    }
+    observations = []
+
+    def observe():
+        observations.append(True)
+        return {"vision": dict.fromkeys(r1_motion.cameras, frame)}
+
+    r1_motion.env.get_obs = observe
+    captures = r1_motion.capture_all()
+    assert list(captures) == list(r1_motion.cameras) and len(observations) == 1
+    for rgb, depth, meta in captures.values():
+        np.testing.assert_equal(depth, [[np.nan, np.nan], [np.nan, 0.25]])
+        np.testing.assert_equal(meta["camera_to_world"], np.eye(4))
+        assert meta["env_steps"] == 0
+
+
 def test_r1_rejection_and_uncertain_action_are_distinct(r1_motion):
     episode = r1_motion
     episode.env.plan_status = "Failed"
@@ -1273,12 +1295,16 @@ def test_r1_propagates_native_cancellation_without_settling(r1_motion):
     assert r1_motion.infrastructure_error is None
 
 
-def test_r1_rejects_untrusted_source_before_native_import():
+@pytest.mark.parametrize(
+    "name,steps,reason",
+    [("../task", 100, "task_name"), ("MovePlate", 0, "max_episode_steps")],
+)
+def test_r1_rejects_invalid_tasks_before_native_import(name, steps, reason):
     from robots.robodojo.r1 import open_episode
 
     with (
-        pytest.raises(ValueError, match="task_name"),
-        open_episode({"task_name": "../task"}),
+        pytest.raises(ValueError, match=reason),
+        open_episode({"task_name": name}, max_episode_steps=steps),
     ):
         pytest.fail("invalid task was launched")
 

@@ -22,6 +22,7 @@ from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -32,6 +33,7 @@ from robots.robolab.absolute_ik import (
     _FAST_KIT_FLAGS as RL_FAST_KIT_FLAGS,
 )
 from robots.robolab.absolute_ik import (
+    RoboLabEpisode,
     RoboLabEpisodeRuntime,
     _apply_fast_render_cfg,
     _apply_single_env_physx_cfg,
@@ -40,6 +42,7 @@ from robots.robolab.absolute_ik import (
 )
 from robots.robolab.geometry import inner_pad_center, root_control_action
 from robots.robolab.r1 import RoboLabPrimitives, open_episode
+from rpent.r1.server import EpisodeService, OpenRequest
 
 
 @pytest.fixture
@@ -83,15 +86,7 @@ def droid():
 def test_robolab_wrist_image_matches_the_requested_limit(droid, width, limit, expected):
     from components.tools.r1.toolkit import bind_episode
 
-    shape = (width * 9 // 16, width)
-    frame = {
-        "color": np.zeros((*shape, 3), dtype=np.uint8),
-        "distance_to_image_plane": np.ones(shape, dtype=np.float32),
-        "intrinsic_matrix": np.eye(3),
-        "camera_to_world": np.eye(4),
-    }
-    droid.get_task_language = lambda: "Open the drawer"
-    droid.get_obs = lambda: {"status": {"step": 0}, "vision": {"wrist_cam": frame}}
+    _add_camera(droid, width)
     with bind_episode(
         RoboLabPrimitives,
         droid,
@@ -103,6 +98,99 @@ def test_robolab_wrist_image_matches_the_requested_limit(droid, width, limit, ex
         [image] = kit.initial_observation().images
         with Image.open(BytesIO(image)) as view:
             assert view.size == (expected, expected * 9 // 16)
+
+
+def _add_camera(droid, width=64):
+    shape = (width * 9 // 16, width)
+    frame = {
+        "color": np.zeros((*shape, 3), dtype=np.uint8),
+        "distance_to_image_plane": np.ones(shape, dtype=np.float32),
+        "intrinsic_matrix": np.eye(3),
+        "camera_to_world": np.eye(4),
+    }
+    droid.get_task_language = lambda: "Open the drawer"
+    droid.get_obs = lambda: {"status": {"step": 0}, "vision": {"wrist_cam": frame}}
+
+
+@pytest.mark.parametrize(
+    "failure", ["disconnect", "open", "reset", "divergence", "camera"]
+)
+def test_worker_never_restarts_kit_after_losing_a_scene(
+    rt, droid, monkeypatch, failure
+):
+    from fastapi import HTTPException
+
+    _add_camera(droid)
+    rt._app.close = shutdown = Mock()
+    rt.open_episode = Mock(return_value=droid)
+    launch = Mock(return_value=rt)
+    monkeypatch.setattr(r1, "RoboLabEpisodeRuntime", launch)
+    service = EpisodeService("robolab", open_episode, timeout_s=30, options={})
+    req = OpenRequest(task={"task_name": "BananaInBowlTask", "seed": 1})
+    try:
+        if failure != "open":
+            service.open(req, False, "first")
+            service.drop_session("first")
+        if failure in ("open", "reset"):
+            rt.open_episode.side_effect = RuntimeError("bad scene")
+            with pytest.raises(RuntimeError, match="bad scene"):
+                service.open(req, False, "lost")
+        elif failure == "camera":
+            droid.get_obs = Mock(side_effect=RuntimeError("bad camera"))
+            with pytest.raises(RuntimeError, match="bad camera"):
+                service.open(req, False, "lost")
+        else:
+            service.open(req, False, "lost")
+            if failure == "divergence":
+                rt._scene_failed = True
+                assert service.drop_session("lost")["ok"]
+            else:
+                service.discard("lost")
+
+        assert service.health()["active_sessions"] == 0
+        shutdown.assert_not_called()
+        if failure in ("disconnect", "camera"):
+            assert service.health()["healthy"]
+            _add_camera(droid)
+            service.open(req, False, "next")
+        else:
+            assert not service.health()["healthy"]
+            with pytest.raises(HTTPException) as error:
+                service.open(req, False, "next")
+            assert error.value.status_code == 503
+        launch.assert_called_once()
+    finally:
+        service.close()
+    shutdown.assert_called_once_with()
+
+
+def test_nonfinite_joint_reading_preserves_the_last_finite_pose_but_stops_the_scene(rt):
+    episode = RoboLabEpisode.__new__(RoboLabEpisode)
+    episode._runtime = rt
+    episode._body_indices = {
+        "base_link": 0,
+        "left_inner_finger": 1,
+        "right_inner_finger": 2,
+    }
+    episode._pad_offsets = np.zeros((2, 3))
+    episode._finger_index = 0
+    episode._diverged = False
+    episode.step_count = 1
+    episode.meta = {"max_episode_steps": 10}
+    episode.env = SimpleNamespace(get_env_results=lambda: [{"success": None}])
+    episode.robot = SimpleNamespace(
+        data=SimpleNamespace(
+            body_pos_w=np.array([[[0.0, 0, 0], [0, 0.02, 0.1], [0, -0.02, 0.1]]]),
+            body_quat_w=np.tile([1.0, 0, 0, 0], (1, 3, 1)),
+            joint_pos=np.zeros((1, 1)),
+        )
+    )
+    stable = episode.get_motion_state()
+    episode.robot.data.joint_pos[0, 0] = np.nan
+    state = episode.get_motion_state()
+    np.testing.assert_equal(state["tcp_world_xyz"], stable["tcp_world_xyz"])
+    assert state["status"]["truncated"] and not state["status"]["success"]
+    assert state["status"]["env_end_reason"] == "physics_diverged" and rt.failed
 
 
 def test_absolute_target_uses_the_root_frame_and_mirrored_pad_faces():
@@ -466,6 +554,6 @@ def test_release_scene_closes_all_resources_on_teardown_error(monkeypatch, rt):
         SimpleNamespace(clear_world_cache=lambda: calls.append("world")),
     )
     with pytest.raises(RuntimeError, match="native cleanup failed"):
-        rt._release_scene()
-    rt._release_scene()
+        rt.release_scene()
+    rt.release_scene()
     assert calls == ["end", "close", "world", "scratch"]

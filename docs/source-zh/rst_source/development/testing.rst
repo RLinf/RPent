@@ -32,7 +32,10 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
    .venv-unit-cpu/bin/python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1
 
-随后按 :doc:`../guides/r1` 启动目标环境，核对初始状态、实际执行的动作和环境给出的任务判定。
+检查 R1 仿真服务
+~~~~~~~~~~~~~~~~~
+
+在配有 GPU 的主机上按 :doc:`../guides/r1` 启动目标环境。先用固定种子跑一段短任务，核对初始观测、实际执行的动作和停止原因。任务是否成功以仿真环境的判定为准。
 
 本地运行 GPU 套件
 ~~~~~~~~~~~~~~~~~

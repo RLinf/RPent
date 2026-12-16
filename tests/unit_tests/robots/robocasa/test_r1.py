@@ -127,7 +127,10 @@ class Kitchen(env_server.RoboCasaEnvFacade):
         self.steps.append(flat_action)
         if self.lose_reply:
             raise ConnectionError("lost acknowledgement")
-        delta = flat_action["base"][0] / self.env.control_freq
+        delta = flat_action.get("base", [0])[0] / self.env.control_freq
+        lift = flat_action.get("torso", [0])[0] * 0.025
+        self.env.sim.data.site_xpos[:, 2] += lift
+        self.env.sim.data.qpos[0] += lift
         self.env.sim.data.site_xpos[:, 0] += delta
         self.env.sim.data.body_xpos[:, 0] += delta
         return {"robot0_gripper_qpos": [0.04, -0.04]}, 0, False, {}
@@ -154,6 +157,17 @@ class Kitchen(env_server.RoboCasaEnvFacade):
 
     def close(self):
         self.closed = True
+
+
+def test_invalid_budget_fails_before_opening_the_kitchen(monkeypatch):
+    monkeypatch.setattr(
+        r1, "RoboCasaEnvFacade", lambda *a, **kw: pytest.fail("started")
+    )
+    with (
+        pytest.raises(ValueError, match="max_episode_steps"),
+        r1.open_episode({"task_name": "PickPlace", "seed": 8}, max_episode_steps=0),
+    ):
+        pytest.fail("invalid budget accepted")
 
 
 @pytest.fixture
@@ -255,3 +269,42 @@ def test_mobile_episode_resets_once_and_refreshes_coordinates(mobile):
     assert not np.any(kitchen.steps[-1]["base"])
     assert result.data["coordinates"]["frame_version"] > 0
     assert not kitchen.closed
+
+
+def test_raised_mount_and_arm_report_the_same_measured_pose(mobile):
+    kitchen, kit = mobile
+    kit.initial_observation()
+    arm = kit._primitives
+    result = arm.move_lift(0.05, duration_s=0.25)
+    assert result.data["status"] == "reached"
+    assert result.data["mount_height_change_m"] == pytest.approx(0.05)
+    assert result.data["executed_steps"] == len(kitchen.steps)
+    assert arm.move_to(arm.robot_state()["pose"]["xyz"]).data["env_steps"] == 0
+    assert arm.set_gripper(0.0).data["reason"] == "blocked"
+    assert kitchen.steps[-1]["right_gripper"][0] > 0
+
+
+def test_kitchen_without_a_counter_uses_the_floor_not_an_appliance(monkeypatch):
+    kitchen = Kitchen(camera_h=4, camera_w=6)
+    env = kitchen.env
+    env.counter = None
+    model, data = env.sim.model, env.sim.data
+    model.ngeom = 2
+    model.geom_names = ["slotR_floor", "floor"]
+    model.geom_type = [6, 0]
+    model.geom_bodyid = [1, 0]
+    model.geom_contype = [1, 1]
+    model.geom_size = np.ones((2, 3))
+    data.geom_xmat = [np.eye(3)] * 2
+    data.geom_xpos = [[0, 0, 0.4], [0, 0, -0.1]]
+    monkeypatch.setattr(r1, "RoboCasaEnvFacade", lambda *a, **kw: kitchen)
+    with r1.open_episode(
+        {"task_name": "PickPlace", "seed": 8}, include_jaw_mm=True
+    ) as kit:
+        first = kit.initial_observation()
+        assert first.data["state"]["jaw_mm"] == 80
+        assert "finger_gap_cm" not in first.data["state"]
+        assert (
+            kit._primitives.control.coordinate_calibration()["support_surface_source"]
+            == "floor"
+        )

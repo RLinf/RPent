@@ -15,8 +15,8 @@ training platform, or :doc:`start a service and choose a task <../guides/r1>`.
 Use Python 3.10–3.12 and run the install command for your chosen path from the
 RPent checkout.
 
-In both examples, ``EpisodeClient`` opens a session and returns the initial observation
-and PNGs in camera order. If the task ends during setup, the examples skip the
+Both training paths use ``EpisodeClient`` to open a session and receive the initial observation
+and PNGs in camera order. If the task ends during setup, both paths skip the
 model call. Leaving ``async with`` closes the session.
 
 .. _r1-libero-check:
@@ -52,6 +52,19 @@ model call. Leaving ``async with`` closes the session.
 
    Expect ``2 1 False``. The session returns two initial images and the
    camera call returns one wrist image. The task is still in progress.
+
+.. _r1-image-options:
+
+.. dropdown:: Set the image size or a group seed for depth errors
+
+   When opening a session, pass these options to ``client.session(endpoint, task)``.
+
+   - RoboLab limits the longer edge to 640 pixels by default. Pass ``image_size=512``
+     to lower the limit to 512 pixels or ``native_image_size=True`` to keep the
+     camera resolution.
+   - If the :doc:`service <../guides/r1>` simulates depth errors, pass a group seed
+     such as ``sim2real_group_seed=7``. Use the same task, initial state and group
+     seed within each group to reproduce the camera offsets.
 
 .. _r1-trainer:
 
@@ -162,10 +175,11 @@ environment reached its step limit.
 
 .. dropdown:: When does RPent request a final verdict?
 
-   With ``finalize_on_exit`` enabled, both paths use ``episode.finish()`` to request
-   a verdict once at the turn or step limit. This requires at least one model reply
-   and no prior success or verdict. Success sets the stop reason to ``success``.
-   A protocol error that ends the episode skips this check.
+   With ``finalize_on_exit`` enabled, ``episode.finish()`` requests a final verdict
+   at the turn or step limit. The model must have replied at least once, and the
+   task must have neither succeeded nor received a verdict. A successful verdict
+   sets the stop reason to ``success``. RPent skips this check if a protocol error
+   ends the episode.
 
 Tool Calls and Context Compaction
 ---------------------------------

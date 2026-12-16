@@ -32,7 +32,9 @@ the first task. Try the :ref:`wrist camera example <r1-libero-check>`
 to verify that you can read images.
 
 Each service handles one session at a time. If you get HTTP 429, wait for
-the current session to close or have your trainer select another idle service.
+the current session to close or select another idle service. Restart the service
+if ``healthy`` is ``false``.
+
 The default address accepts local connections only. For remote access,
 session timeouts and SAM3, see :ref:`r1-service-options`.
 
@@ -43,8 +45,11 @@ Follow the simulator page to prepare its assets. Start the service in that
 simulator's Python environment with the corresponding ``--robot`` value.
 Your trainer supplies ``task`` when it opens a session.
 
-To switch LIBERO versions, update ``LIBERO_TYPE`` and restart the service.
-For ``plus``, activate the separate ``robot-libero_plus`` environment first.
+To switch LIBERO versions, set ``LIBERO_TYPE`` as described in
+:ref:`the LIBERO setup instructions <libero-r1>` and restart the service.
+
+RoboDojo and RoboLab require Isaac Sim. After reading and accepting the
+NVIDIA Omniverse license agreement, set ``OMNI_KIT_ACCEPT_EULA=Y`` on the service host.
 
 .. list-table::
    :header-rows: 1
@@ -77,26 +82,20 @@ For ``plus``, activate the separate ``robot-libero_plus`` environment first.
    Pass the dataset's ``mt1_seed`` to select a set of 50 initial states.
    The default is 0. Set ``seed`` to an index from 0 through 49 to choose a state.
 
-.. dropdown:: Prepare Isaac Sim
+.. dropdown:: Choose the RoboLab shoulder camera
 
-   RoboDojo and RoboLab require Isaac Sim. After reading and accepting the
-   NVIDIA Omniverse license agreement, set ``OMNI_KIT_ACCEPT_EULA=Y`` on the host.
-
-.. dropdown:: Choose the RoboLab shoulder camera and image size
-
-   In ``task``, set ``shoulder_camera`` to ``over_shoulder_left_camera`` (default),
+   Set ``shoulder_camera`` in ``task`` to ``over_shoulder_left_camera`` (default),
    ``over_shoulder_right_camera`` or ``random``. With ``random``, the same task
    and seed select the same side.
 
-   RoboLab limits the longer image edge to 640 pixels by default. Standard cameras
-   return 640 × 360 images. Use ``client.session(endpoint, task, image_size=512)``
-   to request smaller images. To keep the camera resolution, pass ``native_image_size=True`` instead.
+   RoboLab returns 640 × 360 pixels by default. Trainers can
+   :ref:`change the image size <r1-image-options>` when opening a session.
 
 .. dropdown:: Simulate depth errors during training
 
-   Set ``RPENT_SIM2REAL_CONFIG=stage3`` before starting the service. Open the
-   session with ``client.session(endpoint, task, sim2real_group_seed=7)``.
-   Use the same group seed for all samples of a task in a group. About half the
-   groups keep the original observations. In the other groups, each camera has a
-   fixed position offset and the wrist camera ignores depth values below 12 cm.
-   RGB images stay unchanged in all groups.
+   Set ``RPENT_SIM2REAL_CONFIG=stage3`` before starting the service.
+   About half the groups keep the original observations. In the other groups,
+   each camera has a fixed position offset and the wrist camera ignores depth
+   values below 12 cm. RGB images stay unchanged.
+
+   Use :ref:`the same group seed <r1-image-options>` for samples in each group.

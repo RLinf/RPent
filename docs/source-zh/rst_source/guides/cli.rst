@@ -246,7 +246,7 @@ R1 仿真服务参数
      - ``—``
      - 供 ``segment`` 使用的 SAM3 服务地址，支持 HTTP 和 socket。
 
-LIBERO、MetaWorld、RoboTwin 和 RoboLab 默认使用 ``fast`` 渲染。需要高画质时，在启动前设置 ``RPENT_RENDER_QUALITY=high``。
+R1 服务在 LIBERO、MetaWorld、RoboTwin 和 RoboLab 中默认使用 ``fast`` 渲染。需要高画质时，在启动前设置 ``RPENT_RENDER_QUALITY=high``。
 
 .. _run-output-files:
 
