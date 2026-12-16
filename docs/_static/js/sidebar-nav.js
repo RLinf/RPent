@@ -386,7 +386,7 @@
   function ensureProgressBar() {
     if (progressBar) return progressBar;
     progressBar = document.createElement("div");
-    progressBar.className = "rpent-pjax-progress";
+    progressBar.id = "rpent-pjax-bar";
     progressBar.setAttribute("aria-hidden", "true");
     document.body.appendChild(progressBar);
     return progressBar;
@@ -397,7 +397,7 @@
     progressTimer = setTimeout(function () {
       var bar = ensureProgressBar();
       bar.classList.remove("is-done");
-      bar.classList.add("is-active");
+      bar.classList.add("is-loading");
     }, PROGRESS_DELAY_MS);
   }
 
@@ -406,8 +406,8 @@
       clearTimeout(progressTimer);
       progressTimer = null;
     }
-    if (progressBar && progressBar.classList.contains("is-active")) {
-      progressBar.classList.remove("is-active");
+    if (progressBar && progressBar.classList.contains("is-loading")) {
+      progressBar.classList.remove("is-loading");
       progressBar.classList.add("is-done");
       setTimeout(function () {
         if (progressBar) progressBar.classList.remove("is-done");

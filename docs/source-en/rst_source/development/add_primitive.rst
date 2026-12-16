@@ -186,16 +186,15 @@ Register the RGB-D Perception Toolkit
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 To expose the shared RGB-D tools (:doc:`../toolkits/rgbd`) on a simulator or
-real robot, declare ``tool-rgbd`` under ``requires`` in your robot's
-``component.toml`` and implement ``get_observation(camera=..., step=...)`` on
-the platform's observation adapter so it returns a
-``components.tools.rgbd.observation.GeometryObservation`` containing the RGB
-image and its 3D data for that camera and step. The adapter can supply an
-aligned world XYZ map in meters, or an aligned optical-axis depth map in meters
-together with the camera intrinsics and the camera-to-world transform (for
-wrist cameras, use the arm's capture-time pose). See
-``robots/libero/observations.py`` and ``robots/libero/toolkit.py`` for a
-complete reference implementation.
+real robot, first declare ``tool-rgbd`` under ``requires`` in your robot's
+``component.toml``. Next, implement ``get_observation(camera=..., step=...)`` on
+the platform's observation adapter to return a
+``components.tools.rgbd.observation.GeometryObservation`` with the RGB image and
+3D data for that camera and step. The adapter can supply an aligned world XYZ
+map in meters, or an aligned optical-axis depth map in meters together with the
+camera intrinsics and the camera-to-world transform (for wrist cameras, use the
+arm's capture-time pose). See ``robots/libero/observations.py`` and
+``robots/libero/toolkit.py`` for a complete reference implementation.
 
 To filter ``back_project`` samples by height, supply the world up direction
 (``up_direction``). When ``geometry`` measures the object described in ``query``,

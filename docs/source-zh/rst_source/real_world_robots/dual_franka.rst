@@ -385,7 +385,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 工具与状态产物
 --------------
 
-双臂 Franka 扩展提供 ``view_env_state``、``view_camera_meta``、 ``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``。每次解析式运动只会作用于一条臂（``left`` 或 ``right``）。所有会改变环境状态的工具都会将每条臂的状态以及同步的 left-wrist、base 和 right-wrist 图像保存到 ``states.json`` 及每步的图像和深度文件中。
+双臂 Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place``。每次解析式运动只会作用于一条臂（``left`` 或 ``right``）。所有会改变环境状态的工具都会将每条臂的状态以及同步的 left-wrist、base 和 right-wrist 图像保存到 ``states.json`` 及每步的图像和深度文件中。
 
 探索模式（人工复位与判定）
 --------------------------

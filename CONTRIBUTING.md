@@ -131,8 +131,8 @@ pre-commit run --all-files
 .venv-unit-cpu/bin/python -m pytest tests/unit_tests -v
 
 # Check all documentation pages and build EN/ZH Sphinx docs with warnings as errors.
-python3 .agents/skills/docs/check.py --all-lines docs/source-en/**/*.rst docs/source-zh/**/*.rst
-python3 .agents/skills/docs/check.py --no-build --base origin/main
+find docs/source-en docs/source-zh -name '*.rst' -exec python3 .agents/skills/docs/check.py --all-lines {} +
+python3 .agents/skills/docs/check.py --no-build
 
 # Run a focused test while developing.
 pytest tests/unit_tests/rpent/cli/test_main_contracts.py -k xxx -x

@@ -85,9 +85,9 @@ pre-commit run --all-files
 ./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu
 .venv-unit-cpu/bin/python -m pytest tests/unit_tests -v
 
-# 检查全部文档页面并以严格模式构建中英文 Sphinx 文档。
-python3 .agents/skills/docs/check.py --all-lines docs/source-en/**/*.rst docs/source-zh/**/*.rst
-python3 .agents/skills/docs/check.py --no-build --base origin/main
+# 检查全部文档页面，并将警告视为错误构建中英文 Sphinx 文档。
+find docs/source-en docs/source-zh -name '*.rst' -exec python3 .agents/skills/docs/check.py --all-lines {} +
+python3 .agents/skills/docs/check.py --no-build
 
 # 开发时运行单个文件中的相关测试。
 pytest tests/unit_tests/rpent/cli/test_main_contracts.py -k xxx -x
