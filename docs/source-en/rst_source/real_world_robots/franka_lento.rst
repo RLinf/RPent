@@ -67,9 +67,7 @@ Prepare the :doc:`corn example <../real_world_demos/single_franka>` and complete
 
 Override the GPU checkout, configuration and inference address with ``--worker-root``, ``--worker-config`` and ``--ruainfer-url``. Use an absolute checkout path or one relative to the SSH home directory.
 
-Use the same RPent revision on both hosts. The launcher checks the SSH protocol version before opening the hardware. It sends JPEG color images and losslessly compressed depth at native resolution. Mid-action checks use color images up to 336 pixels per side. The worker caches camera calibration until it changes.
-
-By default, the robot host starts sending the next observation after a confirmed movement or gripper command while the worker processes the result. Use ``--no-franka-observation-overlap`` to request each observation on demand. Each native Cartesian motion holds the starting pose for 20 ms before moving to the target.
+Use the same RPent revision on both hosts. Observation prefetching is enabled by default. To disable it, pass ``--no-franka-observation-overlap``.
 
 View Results
 ------------------------
