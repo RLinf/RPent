@@ -324,7 +324,9 @@ def export_replay_cases(
         matched_trajectories += 1
         replay = robot_spec.replay
         episode, skip_flag = _prepare_replay_episode(traj_root, task, replay)
-        if spec.include_action_prefix and skip_flag:
+        if skip_flag and (
+            spec.include_action_prefix or "env" in spec.runtime_components
+        ):
             skipped_trajectories[skip_flag] += 1
             continue
 

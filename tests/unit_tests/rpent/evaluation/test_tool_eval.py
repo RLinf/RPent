@@ -196,7 +196,12 @@ def bundle():
     return ReplayBundle("demo", "libero", {"ep": {}}, (EvalCase("c1", {}, "ep"),))
 
 
-def test_offline_export_keeps_random_scenes_without_reading_actions(tmp_path):
+@pytest.mark.parametrize(
+    "components,expected_skips", [((), {}), (("env",), {"random": 1})]
+)
+def test_export_random_scene_without_action_prefix(
+    tmp_path, components, expected_skips
+):
     state = EnvState(tmp_path)
     config = {"arguments": {"robot_name": "robodojo", "random": True}}
     state.start_task(instruction="Inspect", config=Payload("robodojo.config", config))
@@ -211,15 +216,20 @@ def test_offline_export_keeps_random_scenes_without_reading_actions(tmp_path):
     (root / "actions.jsonl").unlink()
 
     spec = replace(
-        _spec(()),
+        _spec(components),
         classify_call=lambda call: ("bad_case", call["status"]),
         extract_extras=lambda ctx: ReplayCaseExtras(
             source={"step": ctx.tool_args["step"]}
         ),
     )
     path = tmp_path / "cases.json"
-    export_replay_cases(root, path, spec=spec)
-    (case,) = load_replay_bundle(path).cases
+    summary = export_replay_cases(root, path, spec=spec)
+    assert summary["skipped_trajectories"] == expected_skips
+    cases = load_replay_bundle(path).cases
+    if expected_skips:
+        assert not cases
+        return
+    (case,) = cases
     assert case.prefix_actions == ()
     assert case.source["step"] == 3
 
