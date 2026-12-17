@@ -16,7 +16,8 @@
 
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -213,6 +214,61 @@ def test_distorted_record_requires_deprojection_sdk(
     result = back_project(row=10, col=30, state=franka_recording)
     assert result.is_error and sdk in result.data["error"]
     assert "point_base" not in result.data and "world_xyz" not in result.data
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["rlinf", "lento"])
+def test_realsense_deprojection_uses_intrinsics_and_pixel_order(
+    franka_recording, record_franka_rgbd, monkeypatch, native
+):
+    rs = ModuleType("pyrealsense2")
+    rs.intrinsics = SimpleNamespace
+    rs.distortion = SimpleNamespace(brown_conrady="BC", inverse_brown_conrady="IBC")
+    rs.rs2_deproject_pixel_to_point = Mock(return_value=[0.1, -0.2, 1.0])
+    monkeypatch.setitem(sys.modules, "pyrealsense2", rs)
+
+    k = [[100, 0, 64], [0, 90, 36], [0, 0, 1]]
+    coeffs = [0.25, -0.03, 0.005, -0.004, 0.01]
+    if native:
+        metadata = {
+            "rgb_size": [32, 24],
+            "native_size": [128, 72],
+            "native_intrinsic_K": k,
+            "rs_distortion_model": "distortion.inverse_brown_conrady",
+            "distortion": coeffs,
+        }
+        shape = (24, 32)
+        expected_pixel = [102, 16]
+        expected_model = rs.distortion.inverse_brown_conrady
+    else:
+        metadata = {
+            "intrinsic_K": k,
+            "raw_color_intrinsics": {
+                "distortion_model": "distortion.brown_conrady",
+                "coeffs": coeffs,
+            },
+        }
+        shape = (72, 128)
+        expected_pixel = [25, 5]
+        expected_model = rs.distortion.brown_conrady
+    record_franka_rgbd(np.full(shape, 0.5), metadata=metadata)
+
+    result = back_project(row=5, col=25, camera="third_person", state=franka_recording)
+
+    assert not result.is_error, result.data
+    expected_intrinsics = SimpleNamespace(
+        width=128,
+        height=72,
+        fx=100,
+        fy=90,
+        ppx=64,
+        ppy=36,
+        model=expected_model,
+        coeffs=coeffs,
+    )
+    rs.rs2_deproject_pixel_to_point.assert_called_once_with(
+        expected_intrinsics, expected_pixel, 1.0
+    )
+    assert result.data["point_base"] == pytest.approx([0.05, -0.1, 0.5])
 
 
 @pytest.mark.parametrize("model", ["brown_conrady", "inverse_brown_conrady"])

@@ -145,8 +145,8 @@ Tools and Artifacts
 -------------------
 
 The extension exposes ``view_env_state``, ``view_camera_meta``,
-``view_perception_setup``, ``back_project``, ``move_delta``,
-``rotate_delta``, ``set_gripper``, and ``vla_grasp``.
+``view_perception_setup``, ``back_project``, ``back_project_correspondence``,
+``move_delta``, ``rotate_delta``, ``set_gripper``, and ``vla_grasp``.
 Mutating tools capture robot state, wrist and external RGB images, optional
 aligned depth arrays, and camera metadata in ``states.json`` and the per-step
 image and depth files.
@@ -164,9 +164,10 @@ projection converts it into robot coordinates. No planning model is called.
 
 .. warning::
 
-   For single-arm v1 plans containing ``move_delta``, generate a v2 plan
-   from the original recording and annotations, then review the offsets.
-   Other single-arm v1 plans can still run.
+   Flash rejects single-arm v1 plans containing ``move_delta`` before
+   connecting to the hardware. Regenerate a v2 plan from the original
+   recording and annotations, then review the offsets. Other single-arm
+   v1 plans can still run.
 
 The stored translation offset is the demonstrated **actual TCP endpoint**
 minus the demonstrated anchor position. Replay adds this offset to the newly
