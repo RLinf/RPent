@@ -428,7 +428,10 @@ def test_am_backend_selects_one_model_category(robot_name, default_backend):
         (
             "efe",
             {"end_episode": True},
-            ("Never resend a command that may have executed", "call `efe_end_episode`"),
+            (
+                "Never resend a command that may have executed",
+                "call `robo.efe_end_episode()`",
+            ),
         ),
     ],
 )
