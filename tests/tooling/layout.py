@@ -50,6 +50,7 @@ GROUP_PACKAGES = (
 )
 COMPONENT_MODULE_KINDS = {"sim": "sim", "models": "model", "tools": "tool"}
 CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
+OPTIONAL_INFERENCE_COMPONENTS = frozenset({"infra-ruainfer", "model-apxinf"})
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
 
 ERROR = "error"
@@ -217,6 +218,18 @@ def check_components(root: Path) -> list[Finding]:
         components = discover_components(root)
     except InstallConfigError as exc:
         return [*findings, Finding(root / "component.toml", 0, str(exc))]
+
+    for comp in components.values():
+        if comp.kind == "robot":
+            for req in comp.requires:
+                if req in OPTIONAL_INFERENCE_COMPONENTS:
+                    findings.append(
+                        Finding(
+                            comp.manifest,
+                            0,
+                            f"{comp.name} must not require optional inference component {req!r}",
+                        )
+                    )
 
     declared = {comp.path.resolve() for comp in components.values()}
     for kind, rel_dir in COMPONENT_DIRECTORIES.items():

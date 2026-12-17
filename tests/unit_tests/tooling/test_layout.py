@@ -257,3 +257,30 @@ def test_layout_main_returns_nonzero_on_violation(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "core must not import concrete robot 'alpha'" in captured.out
     assert "1 layout violation(s)" in captured.err
+
+
+def test_robot_manifest_cannot_require_optional_inference_components(tmp_path):
+    for rel in layout.GROUP_PACKAGES:
+        _write(tmp_path, f"{rel}/__init__.py", "")
+    _write(
+        tmp_path,
+        "components/infra/ruainfer/component.toml",
+        'schema = 2\nname = "infra-ruainfer"\nprobe = "ruainfer"\n',
+    )
+    _write(
+        tmp_path,
+        "components/models/apxinf/component.toml",
+        'schema = 2\nname = "model-apxinf"\nprobe = "components.models.apxinf"\n',
+    )
+    _write(
+        tmp_path,
+        "robots/alpha/component.toml",
+        'schema = 2\nname = "robot-alpha"\nprobe = "robots.alpha"\n'
+        'requires = ["infra-ruainfer", "model-apxinf"]\n',
+    )
+
+    messages = {f.message for f in layout.check_components(tmp_path)}
+    assert {
+        "robot-alpha must not require optional inference component 'infra-ruainfer'",
+        "robot-alpha must not require optional inference component 'model-apxinf'",
+    } <= messages

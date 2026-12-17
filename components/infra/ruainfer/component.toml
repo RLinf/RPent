@@ -1,0 +1,11 @@
+schema = 2
+name = "infra-ruainfer"
+probe = "ruainfer"
+python = ">=3.11,<3.13"
+# Optional RUAInfer serving stack (pinned to upstream main commit per manifest.py
+# git-ref policy). Start with ``ruainfer serve --harness rpent`` to expose RPent's
+# native 3-tier POST /call endpoints directly.
+
+dependencies = [
+  "ruainfer @ git+https://github.com/RLinf/RUAInfer.git@48ce9fc30be32ef089ee1ee483ae696b5f95c43f",
+]
