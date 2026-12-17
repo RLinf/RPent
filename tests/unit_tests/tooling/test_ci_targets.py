@@ -33,6 +33,7 @@ def test_docs_only_skips_all_install_and_eval_jobs() -> None:
             "README.md",
             "tests/unit_tests/rpent/install/test_installer.py",
             ".agents/skills/code/SKILL.md",
+            ".github/workflows/docs.yml",
         ],
         REPO_ROOT,
         environ={},
@@ -42,10 +43,31 @@ def test_docs_only_skips_all_install_and_eval_jobs() -> None:
     assert plan["suites"] == []
 
 
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        ".github/workflows/docs.yml",
+        ".github/workflows/pre-commit.yml",
+        ".github/workflows/unittest.yml",
+        ".github/workflows/package.yml",
+        ".github/workflows/publish.yml",
+    ],
+)
+def test_non_gpu_workflows_skip_all_install_and_eval_jobs(workflow: str) -> None:
+    plan = plan_ci([workflow], REPO_ROOT, environ={})
+    assert plan["install_jobs"] == []
+    assert plan["eval_jobs"] == []
+    assert plan["suites"] == []
+
+
 def test_ci_targets_and_workflow_edits_trigger_gpu_jobs() -> None:
     targets_plan = plan_ci(["tests/tooling/ci_targets.py"], REPO_ROOT, environ={})
     assert targets_plan["install_jobs"] == []
     assert targets_plan["eval_jobs"]
+
+    optin_plan = plan_ci([".github/workflows/optin-gpu-e2e.yml"], REPO_ROOT, environ={})
+    assert optin_plan["install_jobs"] == []
+    assert optin_plan["eval_jobs"]
 
     workflow_plan = plan_ci(
         [".github/workflows/embodied-gpu-e2e.yml"], REPO_ROOT, environ={}

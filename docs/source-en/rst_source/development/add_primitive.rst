@@ -35,13 +35,17 @@ call. They differ only in how the method is implemented.
 Add a Scripted Primitive
 ------------------------
 
-Declare the method on the robot's primitives class and register its bound tool:
+Declare the method on the robot's primitives class, then register its bound
+tools in the robot's ``Toolkit`` subclass:
 
 .. code-block:: python
 
-   from rpent.tools import ToolResult, iter_tools, tool
+   from rpent.tools import Toolkit, ToolResult, iter_tools, tool
 
    class MyRobotPrimitives:
+       def __init__(self, env):
+           self._env = env
+
        @tool
        def open_drawer(self, dx: float = 0.15) -> ToolResult:
            """Pull the grasped drawer handle backwards.
@@ -52,15 +56,25 @@ Declare the method on the robot's primitives class and register its bound tool:
            self._env.step(build_open_drawer_chunk(dx))
            return ToolResult(data={"ok": True, "dx": dx})
 
-   # In the toolkit, after constructing self._primitives:
-   self.add_tools(iter_tools(self._primitives))
+   class MyRobotToolkit(Toolkit):
+       # Illustrative sketch; real subclasses must also override get_env_state.
+       def __init__(self, *, env, dashboard_events, state, memory):
+           super().__init__(
+               dashboard_events=dashboard_events,
+               state=state,
+               memory=memory,
+           )
+           self._primitives = MyRobotPrimitives(env)
+           self.add_tools(iter_tools(self._primitives))
 
 Type annotations and the docstring define the model-facing schema. Toolkit
 validates arguments and captures state through ``get_env_state`` after execution.
 Use ``@tool(readonly=True)`` for readers such as ``view_env_state`` and
 ``back_project``. For module-level tools, exclude internal resources with
 ``@tool(exclude=("state",))`` and bind them with ``Tool.with_handler``.
-All online planners use the registered declarations.
+All online planners use the registered declarations. If your robot uses
+``move_to`` or RGB-D perception, see :ref:`reuse-shared-primitives` below
+before writing custom implementations.
 
 .. _add-primitive-model-based:
 
@@ -149,3 +163,72 @@ Design Principles for a New Primitive
 - **Guardrails belong in env_server**, not in the toolkit. The LLM
   can and will call any tool with any arguments; workspace bounds
   and safety clamps must be enforced on the server side.
+
+.. _reuse-shared-primitives:
+
+Reuse Shared Controllers and Toolkits
+-------------------------------------
+
+RPent provides reusable motion controllers and perception tools that platforms
+can wire directly into their toolkit.
+
+Shared ``move_to`` Controllers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If your ``move_to`` primitive uses closed-loop Cartesian servoing or
+joint-space motion planning, reuse the controllers in ``rpent/tools/move_to/``
+instead of reimplementing target validation and convergence checks. See
+:ref:`add-robot-move-to` for the callback contract and examples.
+
+.. _rgbd-robot-integration:
+
+Register the RGB-D Perception Toolkit
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To expose the shared RGB-D tools (:doc:`../toolkits/rgbd`) on a simulator or
+real robot, first declare ``tool-rgbd`` under ``requires`` in your robot's
+``component.toml``. Next, implement ``get_observation(camera=..., step=...)`` on
+the platform's observation adapter to return a
+``components.tools.rgbd.observation.GeometryObservation`` with the RGB image and
+3D data for that camera and step. The adapter can supply an aligned world XYZ
+map in meters, or an aligned optical-axis depth map in meters together with the
+camera intrinsics and the camera-to-world transform (for wrist cameras, use the
+arm's capture-time pose). See ``robots/libero/observations.py`` and
+``robots/libero/toolkit.py`` for a complete reference implementation.
+
+To filter ``back_project`` samples by height, supply the world up direction
+(``up_direction``). When ``geometry`` measures the object described in ``query``,
+supply both ``up_direction`` and ``camera_to_world``. For multi-camera setups,
+implement ``additional_observations(primary)`` to return other views from the
+same step in the same world frame.
+
+Register the tools in your ``Toolkit`` subclass's ``__init__``. Prepare the
+observation adapter ``observations``, the session's ``EnvState`` instance
+``state``, an initialized segmentation client ``segmenter``, and—when enabling
+``geometry``—a grounding client ``grounder`` (set ``grounder`` to ``None`` if
+you only need ``back_project`` and ``segment``):
+
+.. code-block:: python
+
+   from functools import partial
+
+   from components.tools.rgbd.back_project import back_project
+   from components.tools.rgbd.segment import SegmentTool
+
+   sample = back_project.with_handler(partial(back_project, observations=observations))
+   self.add_tool(sample)
+   masks = SegmentTool(observations=observations, state=state, segmenter=segmenter)
+   self.add_tool(masks.segment)
+
+   if grounder is not None:
+       from components.tools.rgbd.geometry.geometry_tool import GeometryTool
+
+       geometry = GeometryTool(
+           observations=observations, state=state, segmenter=segmenter,
+           grounder=grounder, check_cancelled=self.raise_if_cancelled,
+       )
+       self.add_tool(geometry.geometry)
+
+``geometry`` caches measurement results for the current observation step. If you
+reuse the same geometry tool instance across episodes and step numbers restart,
+call ``geometry.reset_cache()`` at the start of each new episode.

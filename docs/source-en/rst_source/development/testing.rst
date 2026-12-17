@@ -12,8 +12,8 @@ Run Tests Locally
 Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Set up the :ref:`PyRUA sandbox <pyrua-sandbox>` before running the full
-offline suite; PyRUA unit tests require Linux with ``nono`` and fail if
+Set up the :ref:`Code as Policy sandbox <code-as-policy-sandbox>` before running the full
+offline suite; Code as Policy unit tests require Linux with ``nono`` and fail if
 ``nono`` is missing. Single-robot offline subsets (such as
 ``tests/unit_tests/robots/<name>``) run without ``nono``.
 
@@ -173,8 +173,10 @@ Reference Details
 .. dropdown:: Simulator CI Selection and Scheduling Internals
 
    GitHub runs CPU unit tests on every push and pull request, reporting line
-   coverage in the test logs. **Simulator CI** validates installation and GPU
-   suites under the following rules:
+   coverage in the test logs, and runs the **Docs** gate
+   (``.github/workflows/docs.yml``) to build both EN and ZH Sphinx trees with
+   warnings as errors and check all pages with ``--all-lines``. **Simulator CI**
+   validates installation and GPU suites under the following rules:
 
    - **Trigger and approval**: Simulator CI first determines which install and
      GPU eval jobs the changed files affect (using the base branch's

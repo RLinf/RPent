@@ -116,7 +116,6 @@ class GroundingAgent:
                     "features.shell_tool=false",
                     "features.unified_exec=false",
                     "features.view_image=false",
-                    "features.view_image_tool=false",
                     "features.js_repl=false",
                     "features.code_mode=false",
                     "features.multi_agent=false",

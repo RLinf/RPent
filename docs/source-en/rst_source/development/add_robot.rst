@@ -516,6 +516,133 @@ filenames rather than maintaining a parallel observation index.
 the toolkit passes verbatim to your primitives' ``__init__`` — typically
 ``{"env": MyEnvClient(...), "model": VLAClient(...), ...}``.
 
+.. _add-robot-move-to:
+
+Shared ``move_to`` Controllers (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The controllers in ``rpent/tools/move_to/`` validate the target and check
+whether the end effector reached it. Your robot's ``move_to`` tool reports
+the outcome in ``ToolResult.data`` under ``reached`` and ``move_status``.
+
+Use ``servo_move_to`` for closed-loop Cartesian servoing and
+``planned_move_to`` for joint-space motion planning. See
+``rpent/tools/move_to/orientation.py`` for quaternion and yaw
+calculations in NumPy.
+
+.. dropdown:: Implement and test ``move_to``
+
+   1. In your robot's ``move_to`` method, call the controller with the
+      callbacks it needs.
+
+      **Closed-loop servoing**
+
+      Pass the world-frame target ``xyz``, step limit ``max_steps`` and
+      position tolerance ``pos_tol`` to ``servo_move_to``. Use meters for
+      both ``xyz`` and ``pos_tol``.
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 38 62
+
+         * - Callback
+           - Contract
+         * - ``read_position()``
+           - Return the end effector's world position ``[x, y, z]`` in meters.
+         * - ``step_towards(error, yaw_error)``
+           - Compute and execute one action from the position and optional
+             yaw errors. Handle step clipping, frame transforms, cancellation
+             checks and ``env.step`` here.
+         * - ``is_done()`` (optional)
+           - Return ``True`` if the episode has ended.
+         * - ``read_yaw_error()`` (optional)
+           - Return the signed yaw error in radians or ``None`` if yaw is
+             undefined.
+
+      This example maps the ``ServoResult`` fields to ``ToolResult.data`` and
+      assumes your primitives class provides ``self.env`` and
+      ``self.step_towards``. For working implementations, see
+      ``robots/libero/tools.py`` and ``robots/robocasa/primitives.py``.
+
+      .. code-block:: python
+
+         from rpent.tools import ToolResult, tool
+         from rpent.tools.move_to import servo_move_to
+
+         class MyRobotPrimitives:
+             @tool
+             def move_to(
+                 self,
+                 xyz: list[float],
+                 *,
+                 max_steps: int = 80,
+                 tol: float = 0.012,
+             ) -> ToolResult:
+                 """Move the end effector to a world-frame XYZ target in meters."""
+                 outcome = servo_move_to(
+                     xyz,
+                     read_position=lambda: self.env.eef_pos,
+                     step_towards=self.step_towards,
+                     max_steps=max_steps,
+                     pos_tol=tol,
+                     is_done=lambda: self.env.terminated or self.env.truncated,
+                 )
+                 return ToolResult(
+                     data={
+                         "reached": outcome.reached,
+                         "move_status": outcome.status,
+                         "steps_used": outcome.steps_used,
+                         "final_dist_m": outcome.position_error_m,
+                     }
+                 )
+
+      **Motion planning**
+
+      Call ``planned_move_to`` with the world-frame target ``xyz`` in meters
+      and orientation ``quat`` in ``[qw, qx, qy, qz]`` order. Pass ``None``
+      for ``quat`` to keep the current orientation.
+
+      The required keyword argument ``substeps`` limits the number of
+      waypoints passed to ``execute_path``. Set it to ``0`` to keep the full path.
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 38 62
+
+         * - Callback
+           - Contract
+         * - ``read_pose()``
+           - Return the end effector's world pose as a NumPy array
+             ``[x, y, z, qw, qx, qy, qz]``.
+         * - ``plan_path(target_pose)``
+           - Return a dictionary with ``status``. If ``status`` is
+             ``"Success"``, include ``position``, an ``[N, D]`` array
+             of N waypoints with D joint positions each.
+         * - ``execute_path(waypoints)``
+           - Execute the sampled path and return ``(ToolResult, episode_ended)``.
+             Set ``ToolResult.data["completed"]`` to indicate whether the
+             entire path ran.
+         * - ``check_cancelled()``
+           - Raise if cancellation was requested. The controller calls this
+             before and after planning.
+
+      The controller adds the planning status, sampled waypoint count
+      (``waypoints``), final pose errors, ``reached`` and ``move_status`` to the
+      ``ToolResult`` returned by ``execute_path``. The controller keeps this
+      result even if a cancellation arrives later.
+
+      The position tolerance ``pos_tol`` defaults to 0.02 m and the
+      orientation tolerance ``rot_tol`` to 0.1 rad. Both must be finite and
+      positive. The controller sets ``reached`` to ``True`` only if the
+      entire path ran and both final errors are within tolerance.
+      See ``robots/robotwin/primitives.py`` and ``robots/robodojo/primitives.py``.
+
+   2. Add offline unit tests under ``tests/unit_tests/robots/<name>/`` for
+      arrival, episode termination and cancellation through ``move_to``.
+      Test the step limit for servoing or the waypoint limit for planning.
+      See ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` and
+      ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``.
+
 Customizing External MCP Registration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -701,12 +828,12 @@ Register the callback as ``RobotSpec(..., finalize_run=_finalize_run)``. Keep
 benchmark manifests, robot-specific runtime fields, and aggregation logic in
 the robot package.
 
-Add PyRUA Support (Optional)
-----------------------------
+Add Code as Policy Support (Optional)
+-------------------------------------
 
 The robot's existing tools work with ``--policy-mode code``. Set
 ``PromptBundle.code_system`` to give the planner robot-specific instructions
-in PyRUA Mode.
+in Code as Policy mode.
 
 Separately, add support for ``--no-am`` if the robot can execute control
 commands and return observations without an action model.
@@ -738,7 +865,7 @@ commands and return observations without an action model.
        def vla_act(self, instruction: str) -> ToolResult:
            ...
 
-Follow :doc:`../guides/pyrua` to run with ``--policy-mode code --no-am``.
+Follow :doc:`../guides/code_as_policy` to run with ``--policy-mode code --no-am``.
 Verify that RPent skips model startup and that native controls and
 observations work. See ``robots/libero/robot_spec.py``,
 ``robots/libero/toolkit.py``, and ``robots/robodojo/robot_spec.py`` for examples.

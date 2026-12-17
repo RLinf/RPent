@@ -26,7 +26,7 @@ logger = get_logger("flywheel")
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rpent-flywheel",
-        description="Export VLA training frames or API planner turns for VLM training.",
+        description="Export VLA training frames or supported planner turns for VLM training.",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -37,12 +37,22 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--vlm",
         action="store_true",
-        help="Export API planner turns from environment-confirmed successes to samples.jsonl.",
+        help="Export API or Codex planner turns from environment-confirmed successes "
+        "to samples.jsonl. Codex turns must be recorded in Code as Policy mode "
+        "(--policy-mode code).",
     )
     parser.add_argument(
         "--include-unsuccessful",
         action="store_true",
         help="Also export VLM turns from episodes with failed or unknown environment outcomes (VLM only).",
+    )
+    parser.add_argument(
+        "--context-window",
+        type=int,
+        default=None,
+        help="Positive context window size in tokens for Codex runs recorded in "
+        "Code as Policy mode. Compact reconstructed history when the estimated "
+        "input exceeds 80%% of the window (VLM only, default: disabled).",
     )
     parser.add_argument(
         "--input-root",
@@ -91,6 +101,11 @@ def main() -> int:
     args = parser.parse_args()
     if args.include_unsuccessful and not args.vlm:
         parser.error("--include-unsuccessful requires --vlm")
+    if args.context_window is not None:
+        if not args.vlm:
+            parser.error("--context-window requires --vlm")
+        if args.context_window < 1:
+            parser.error("--context-window must be positive")
     vla_only = [
         flag
         for flag, value in (
@@ -111,6 +126,7 @@ def main() -> int:
                 args.output_dir,
                 pattern=args.pattern,
                 include_unsuccessful=args.include_unsuccessful,
+                context_window=args.context_window,
             )
             print(
                 f"Episodes: {report['episode_count']} read, {report['selected_episode_count']} selected, {report['exported_episode_count']} exported"

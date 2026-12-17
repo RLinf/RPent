@@ -18,6 +18,7 @@ import asyncio
 import json
 import subprocess
 import sys
+import weakref
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
@@ -469,18 +470,25 @@ def test_vlm_export_excludes_nan_tool_arguments_instead_of_crashing(
 
 
 @pytest.mark.parametrize(
-    ("extra_args", "expected_flag"),
+    ("extra_args", "expected_error"),
     [
-        (["--vla", "--include-unsuccessful"], "--include-unsuccessful"),
-        (["--vlm", "--horizon", "20"], "--horizon"),
-        (["--vlm", "--repo-id", "x"], "--repo-id"),
-        (["--vlm", "--image-writer-threads", "0"], "--image-writer-threads"),
+        (["--vla", "--include-unsuccessful"], "--include-unsuccessful requires --vlm"),
+        (["--vla", "--context-window", "65536"], "--context-window requires --vlm"),
+        (["--context-window", "1"], "--context-window requires --vlm"),
+        (["--vlm", "--context-window", "0"], "--context-window must be positive"),
+        (["--vlm", "--context-window", "-1"], "--context-window must be positive"),
+        (["--vlm", "--horizon", "20"], "--horizon cannot be used with --vlm"),
+        (["--vlm", "--repo-id", "x"], "--repo-id cannot be used with --vlm"),
+        (
+            ["--vlm", "--image-writer-threads", "0"],
+            "--image-writer-threads cannot be used with --vlm",
+        ),
     ],
 )
-def test_cli_rejects_mismatched_mode_flags(
-    extra_args, expected_flag, tmp_path, monkeypatch, capsys
+def test_cli_rejects_invalid_export_flags(
+    extra_args, expected_error, tmp_path, monkeypatch, capsys
 ):
-    """Verify that mode-specific flags fail fast when combined with the other mode."""
+    """Reject incompatible export flags and invalid context windows at parse time."""
     from components.tools.flywheel.cli import main
 
     monkeypatch.setattr(
@@ -498,7 +506,35 @@ def test_cli_rejects_mismatched_mode_flags(
     with pytest.raises(SystemExit) as exc:
         main()
     assert exc.value.code == 2
-    assert expected_flag in capsys.readouterr().err
+    assert expected_error in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_vlm_export_releases_earlier_api_inputs(
+    api_opening, tmp_path, monkeypatch, selected
+):
+    """Release old request text before finishing even a skipped episode."""
+    root = tmp_path / "source"
+    _write_vlm_episode(root, {"data": {"environment_success": selected}}, [])
+
+    class Prompt(str):
+        """Track the lifetime of a prompt shared by a record and its sample."""
+
+    def planners(path):
+        first = Prompt("First prompt")
+        ref = weakref.ref(first)
+        record = deepcopy(api_opening)
+        record["request"]["data"]["messages"][0]["parts"][0]["content"] = first
+        yield record
+        del first, record
+        yield dict(api_opening, planner_id="P2")
+        assert ref() is None
+
+    monkeypatch.setattr("components.tools.flywheel.export.iter_jsonl", planners)
+    report = export_vlm_samples(root, tmp_path / "dataset", context_window=1)
+    assert report["turn_count"] == 2
+    assert report["sample_count"] == (2 if selected else 0)
+    assert report["over_window_sample_count"] == 0
 
 
 def test_vlm_export_selects_confirmed_episodes_and_counts_rejections(
@@ -596,16 +632,26 @@ def test_vlm_export_selects_confirmed_episodes_and_counts_rejections(
         2,
         0,
     )
+    assert (
+        report["compacted_sample_count"],
+        report["dropped_turn_sample_count"],
+    ) == (0, 0)
     assert report["excluded_episode_counts"] == {"no_confirmed_environment_success": 4}
     assert report["excluded_turn_counts"] == {
         "no_confirmed_environment_success": 5,
         "unsupported_backend": 2,
+        "internal_turn": 0,
         "incomplete_response": 2,
         "invalid_tool_arguments": 1,
         "missing_images": 1,
         "invalid_turn": 2,
     }
     assert report["skipped_backend_counts"] == {"codex": 1, "claude_code": 1}
+    assert [
+        item["turn_id"]
+        for item in report["excluded"]
+        if item["episode_id"] == "success"
+    ] == ["P2", "P3", "P4", "P5", "P6", "P7", "P9", "P10"]
     assert (
         sum(report["excluded_turn_counts"].values()) + report["sample_count"]
         == report["turn_count"]

@@ -5,11 +5,14 @@
 
 .. image:: https://raw.githubusercontent.com/RLinf/misc/main/pic/rpent_logo.png
    :alt: RPent
-   :class: rpent-home-logo
+   :class: rpent-hero-logo
 
-RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物理世界的递归交互中持续演进的具身智能体。它不限定基础模型，将感知（perception）、推理（reasoning）、记忆（memory）、执行（execution）和自我演进（self-evolution）整合到统一的智能体框架中。智能体通过持续交互反思和调整行为，积累经验、获得新能力，并逐步拓展初始设计的能力边界。
+RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物理世界的递归交互中持续演进的具身智能体。
 
-.. grid:: 1 1 2 2
+从这里开始
+----------
+
+.. grid:: 1 2 2 2
    :gutter: 3
 
    .. grid-item-card:: 快速开始
@@ -48,7 +51,22 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
 
       了解执行流程，添加机器人、动作原语或规划器。
 
-按需组件安装见 :doc:`安装文档 <rst_source/get_started/installation>`。也可直接进入仿真平台（:doc:`LIBERO <rst_source/simulators/libero>` · :doc:`RoboCasa365 <rst_source/simulators/robocasa>` · :doc:`RoboTwin <rst_source/simulators/robotwin>` · :doc:`MetaWorld <rst_source/simulators/metaworld>` · :doc:`RoboDojo <rst_source/simulators/robodojo>` · :doc:`RoboLab <rst_source/simulators/robolab>` · :doc:`EFE <rst_source/simulators/efe>`）或真机部署指南（:doc:`单臂 Franka <rst_source/real_world_robots/franka>` · :doc:`双臂 Franka <rst_source/real_world_robots/dual_franka>` · :doc:`YAM <rst_source/real_world_robots/yam>`）。
+按需组件安装见 :doc:`安装文档 <rst_source/get_started/installation>`，也可直接进入仿真环境（:doc:`LIBERO <rst_source/simulators/libero>`、:doc:`RoboCasa365 <rst_source/simulators/robocasa>`、:doc:`RoboTwin <rst_source/simulators/robotwin>`、:doc:`MetaWorld <rst_source/simulators/metaworld>`、:doc:`RoboDojo <rst_source/simulators/robodojo>`、:doc:`RoboLab <rst_source/simulators/robolab>`、:doc:`EFE <rst_source/simulators/efe>`）或真实机器人（:doc:`单臂 Franka <rst_source/real_world_robots/franka>`、:doc:`双臂 Franka <rst_source/real_world_robots/dual_franka>`、:doc:`YAM <rst_source/real_world_robots/yam>`、:doc:`SO-101 <rst_source/real_world_robots/so101>`\ （计划中））。
+
+为什么选择 RPent
+----------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - 特点
+     - 能力说明
+   * - 不限定基础模型
+     - 用同一套机器人工具包对接不同 :doc:`规划器 <rst_source/guides/configure_planner>`\ （API、Claude Code、Codex、Gemini CLI、OpenCode）或 :doc:`Flash Mode <rst_source/guides/flash>`。
+   * - 统一具身闭环
+     - 在 :doc:`仿真环境 <rst_source/simulators/index>` 与 :doc:`真实机器人 <rst_source/real_world_robots/index>` 上打通感知、推理、:doc:`动作原语 <rst_source/toolkits/overview>`、VLA 执行与任务记忆。
+   * - 持续自我演进
+     - 在执行中反思，通过 :doc:`探索模式 <rst_source/guides/memory>` 积累长期任务记忆，并用 :doc:`数据飞轮 <rst_source/guides/flywheel>` 将采集轨迹转化为更强的策略。
 
 .. toctree::
    :maxdepth: 2
@@ -93,7 +111,7 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
    命令行参考 <rst_source/guides/cli>
    交互使用 <rst_source/guides/dashboard>
    使用 Flash Mode <rst_source/guides/flash>
-   使用 PyRUA 模式 <rst_source/guides/pyrua>
+   Code as Policy 模式 <rst_source/guides/code_as_policy>
    采集轨迹与数据飞轮 <rst_source/guides/flywheel>
    离线建图 <rst_source/guides/mapping>
    远程服务与并行运行 <rst_source/guides/advanced_deployment>
@@ -160,5 +178,6 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
    :caption: 项目资源
 
    Harness VLA <rst_source/resources/harnessvla>
+   Lento 1.0 <rst_source/resources/lento>
    贡献指南 <rst_source/resources/contributing>
    v0.1 发布说明 <rst_source/resources/release_v0.1>
