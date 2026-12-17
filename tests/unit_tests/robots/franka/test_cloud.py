@@ -14,7 +14,10 @@
 
 """Offline checks for the robot-initiated Lento worker."""
 
+import io
+import json
 import shlex
+import struct
 import subprocess
 import sys
 import threading
@@ -24,6 +27,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from robots.franka.native import cloud, wire
 from robots.franka.native.cloud import parse_args, serve, ssh, worker_command
 from robots.franka.native.server import NativeFacade
 from robots.franka.native.stream import WorkerClient
@@ -160,9 +164,6 @@ def test_worker_client_close_ignores_enotconn_and_call_handles_future_timeout():
 
 def test_rgbd_wire():
     """Depth stays bit-exact, including invalid values. Only live RGB shrinks."""
-    import io
-
-    from robots.franka.native import wire
 
     rgb = np.full((512, 512, 3), [213, 80, 41], np.uint8)
     depth = np.arange(640 * 480, dtype=np.float32).reshape(480, 640)
@@ -259,3 +260,66 @@ def test_endpoint_preview(overlap, success):
             finally:
                 rpc.close()
             assert job.result(timeout=5) == 0
+
+
+def test_close_during_prefetch():
+    """A completed action may leave an unread preview when the worker exits."""
+    started, release, stopping = threading.Event(), threading.Event(), threading.Event()
+
+    def capture():
+        started.set()
+        release.wait(5)
+        return {"main_depths": np.ones((4, 5), np.float32)}
+
+    arm = Mock()
+    arm.move_delta.return_value = {"ok": True, "command_completed": True}
+    arm.get_camera_meta.return_value = {}
+    arm.get_observation.side_effect = capture
+    arm.shutdown.side_effect = stopping.set
+    worker = Mock()
+    worker.poll.return_value = None
+    worker.wait.return_value = 0
+    with (
+        subprocess.Popen(
+            [sys.executable, "-m", "robots.franka.native.stream"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        ) as channel,
+        ThreadPoolExecutor(1) as executor,
+    ):
+        path = channel.stdout.readline().decode().strip().split(" ", 1)[1]
+        rpc = WorkerClient(path)
+        job = executor.submit(serve, channel, worker, NativeFacade(arm), overlap=True)
+        try:
+            rpc.call("env.move_delta", kwargs={"delta_xyz": [0, 0, 0]}, timeout_s=3)
+            assert started.wait(2)
+            rpc.close()
+            assert stopping.wait(2)
+            assert channel.wait(timeout=2) == 0
+        finally:
+            release.set()
+            rpc.close()
+        assert job.result(timeout=5) == 0
+
+
+def test_invalid_camera_attachments():
+    with pytest.raises(ValueError, match="RGB"):
+        wire.encode(1, {"result": {"main_images": np.zeros((4, 3), np.uint8)}})
+
+    for key, shape, error in [
+        ("main_images", [4, 3], "RGB"),
+        ("main_images", [4, 5, 1], "RGB"),
+        ("main_depths", [4, 5], "Invalid depth payload"),
+    ]:
+        header = json.dumps([1, {"result": {}}, [[key, shape, "uint8", 3]]]).encode()
+        frame = struct.pack(">I", len(header)) + header + b"bad"
+        with pytest.raises(ValueError, match=error):
+            wire.receive(io.BytesIO(frame))
+
+
+@pytest.mark.parametrize("hello", ["", "old-version /tmp/env.sock"])
+def test_relay_handshake_error(hello):
+    with pytest.raises(ConnectionError) as exc:
+        cloud._relay_path(hello)
+    assert wire.VERSION in str(exc.value)
+    assert (hello or "EOF") in str(exc.value)

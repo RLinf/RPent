@@ -34,7 +34,7 @@ _DEPTH = {"main_depths", "extra_view_depths"}
 
 def _pack(key, array, live):
     if key in _RGB:
-        if array.dtype != np.uint8 or array.shape[-1] != 3:
+        if array.ndim not in (3, 4) or array.dtype != np.uint8 or array.shape[-1] != 3:
             raise ValueError("Expected uint8 RGB")
         image = Image.fromarray(array[0] if array.ndim == 4 else array)
         if live:
@@ -104,13 +104,23 @@ def receive(reader: BinaryIO) -> tuple[int, dict[str, Any]]:
             raise ValueError("Invalid camera attachment")
         data = _read(reader, length)
         if key in _RGB:
+            if (
+                len(shape) not in (3, 4)
+                or shape[-1] != 3
+                or (len(shape) == 4 and shape[0] != 1)
+                or dt != np.uint8
+            ):
+                raise ValueError("Unexpected camera RGB shape or dtype")
             with Image.open(io.BytesIO(data)) as image:
                 if image.size != (shape[-2], shape[-3]) or image.mode != "RGB":
                     raise ValueError("Unexpected camera image format")
                 array = np.array(image).reshape(shape)
         else:
             decoder = zlib.decompressobj()
-            raw = decoder.decompress(data, count + 1)
+            try:
+                raw = decoder.decompress(data, count + 1)
+            except zlib.error as exc:
+                raise ValueError("Invalid depth payload") from exc
             if len(raw) != count or not decoder.eof or decoder.unused_data:
                 raise ValueError("Invalid depth payload")
             data = np.frombuffer(raw, np.uint8).reshape(dt.itemsize, -1)

@@ -120,17 +120,21 @@ def serve(channel, worker, facade, *, overlap=True):
     """Dispatch ordinary calls in order, with independent observation and stop lanes."""
     write_lock = threading.Lock()
     failed = threading.Event()
+    closing = threading.Event()
 
     last_meta = None
 
     def send(payload):
         try:
             with write_lock:
+                if closing.is_set():
+                    return
                 view = memoryview(payload)
                 while view:
                     view = view[os.write(channel.stdin.fileno(), view) :]
         except OSError:
-            failed.set()
+            if not closing.is_set():
+                failed.set()
 
     def observation(seq):
         nonlocal last_meta
@@ -182,7 +186,7 @@ def serve(channel, worker, facade, *, overlap=True):
         send(payload)
         # Start capturing at the confirmed endpoint while the worker processes
         # the receipt. Never wait for a second round trip to request this view.
-        if response.get("preview") and not failed.is_set():
+        if response.get("preview") and not failed.is_set() and not closing.is_set():
             send(observation(-seq))
 
     eof = False
@@ -212,6 +216,7 @@ def serve(channel, worker, facade, *, overlap=True):
                 if len(buf) > 65536:
                     raise ValueError("Oversized Franka request")
         finally:
+            closing.set()
             facade._backend.abort_motion()
             facade._backend.shutdown()
             if eof and channel.wait(timeout=5) != 0:
@@ -275,6 +280,21 @@ def parse_args(argv=None):
     return args
 
 
+def _relay_path(hello: str) -> str:
+    if not hello:
+        raise ConnectionError(
+            f"Expected worker relay {wire.VERSION!r}, got EOF. Check SSH and the remote Python environment."
+        )
+    if not hello.startswith(wire.VERSION + " "):
+        raise ConnectionError(
+            f"Expected worker relay {wire.VERSION!r}, got {hello!r}. Check RPent versions on both hosts."
+        )
+    path = hello.split(" ", 1)[1]
+    if not path.startswith("/") or not path.endswith("/env.sock"):
+        raise ConnectionError("Expected a private worker socket")
+    return path
+
+
 def main():
     """Keep operator input on the worker TTY and data on a separate pipe."""
     args = parse_args()
@@ -288,14 +308,9 @@ def main():
     ) as channel:
         if not select.select([channel.stdout], [], [], 30)[0]:
             raise TimeoutError("Worker relay did not start")
-        hello = channel.stdout.readline(512).decode().strip()
-        if not hello.startswith(wire.VERSION + " "):
-            raise ConnectionError(
-                "Incompatible Franka worker relay, update stream.py and wire.py"
-            )
-        path = hello.split(" ", 1)[1]
-        if not path.startswith("/") or not path.endswith("/env.sock"):
-            raise ConnectionError("Expected a private worker socket")
+        path = _relay_path(
+            channel.stdout.readline(512).decode(errors="replace").strip()
+        )
         print(f"Franka hardware logs: {args.output_dir.resolve()}")
         with (
             open_native(args) as facade,

@@ -67,7 +67,7 @@ Prepare the :doc:`corn example <../real_world_demos/single_franka>` and complete
 
 Override the GPU checkout, configuration and inference address with ``--worker-root``, ``--worker-config`` and ``--ruainfer-url``. Use an absolute checkout path or one relative to the SSH home directory.
 
-Use the same RPent revision on both hosts. Observation prefetching is enabled by default. To disable it, pass ``--no-franka-observation-overlap``.
+Observation prefetching is enabled by default. To disable it, pass ``--no-franka-observation-overlap``.
 
 View Results
 ------------------------
