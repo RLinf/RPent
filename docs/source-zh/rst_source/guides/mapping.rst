@@ -3,7 +3,7 @@
 离线建图
 ========
 
-使用 RTAB-Map 从录制的 RGB-D 或双目数据离线生成地图数据库、二维占据栅格和彩色三维点云，供室内移动机器人定位、导航或场景三维几何核验使用。
+使用 RTAB-Map 从录制的 RGB-D 或双目数据离线生成地图数据库、二维占据栅格和彩色三维点云，供室内移动机器人定位、导航或场景核验使用。
 
 .. note::
 
@@ -18,10 +18,11 @@
 
      command -v rtabmap-dataRecorder rtabmap-reprocess rtabmap-export
 
-* **RPent 建图命令行工具**：创建并激活独立的 ``tool-mapping`` 环境（见 :doc:`../get_started/installation`）：
+* **RPent 建图命令行工具**：在 RPent 源码目录中创建并激活独立的 ``tool-mapping`` 环境（见 :doc:`../get_started/installation`）：
 
   .. code-block:: bash
 
+     cd /path/to/RPent
      ./rpent-install.sh install tool-mapping --venv .venv-mapping
      source .venv-mapping/bin/activate
 
@@ -48,13 +49,13 @@
 * ``camera.yaml``：对应 ``rgb/`` 的 OpenCV/RTAB-Map 标定文件。
 * **文件名**：RGB 与深度图同名，使用严格递增的正数秒时间戳且小数位数一致，如 ``1.0.png``、``1.2.png``。
 
-如果已有符合上述目录结构的 RGB-D 数据，可直接跳至 :ref:`mapping-config`；否则展开下方对应分支生成 ``rgbd/``。
+如果已有符合上述目录结构的 RGB-D 数据，可直接跳至 :ref:`mapping-config`\ （或先展开下方 :ref:`用 LingBot-Depth 优化深度图 <mapping-lingbot-depth>`）；否则展开方式 A 或方式 B 生成 ``rgbd/``。
 
 .. _mapping-sdk-depth:
 
 .. dropdown:: 方式 A：使用相机 SDK 导出深度
 
-   使用相机厂商 SDK 将录制数据导出为上述 ``rgbd/`` 目录结构，然后跳至 :ref:`mapping-config`。ZED 相机可参考 `ZED SDK 深度示例 <https://github.com/stereolabs/zed-sdk/blob/master/tutorials/tutorial%203%20-%20depth%20sensing/python/depth_sensing.py>`_\ 逐帧读取 ``VIEW.LEFT`` 和 ``MEASURE.DEPTH``。
+   使用相机厂商 SDK 将录制数据导出为上述 ``rgbd/`` 目录结构，然后跳至 :ref:`mapping-config`\ （或先在下方 :ref:`优化深度图 <mapping-lingbot-depth>`）。ZED 相机可参考 `ZED SDK 深度示例 <https://github.com/stereolabs/zed-sdk/blob/master/tutorials/tutorial%203%20-%20depth%20sensing/python/depth_sensing.py>`_\ 逐帧读取 ``VIEW.LEFT`` 和 ``MEASURE.DEPTH``。
 
 .. _mapping-raft-depth:
 
@@ -62,9 +63,9 @@
 
    若输入为同步的 ``left/``、``right/`` 图像目录（PNG、JPEG、TIFF）或本地左右并排双目视频（MP4、AVI、MKV、MOV，左目在左），可按以下四步生成 ``rgbd/``。
 
-   **额外前置条件**：在配备 NVIDIA GPU 的机器上克隆 `RAFT-Stereo <https://github.com/princeton-vl/RAFT-Stereo#requirements>`_ 并创建 ``raftstereo`` Conda 环境（Python 3.7.6）。
+   **额外前置条件**：在配备 NVIDIA GPU 的机器上克隆 `RAFT-Stereo <https://github.com/princeton-vl/RAFT-Stereo#requirements>`_，创建 ``raftstereo`` Conda 环境（Python 3.7.6），并准备权重 ``models/raftstereo-middlebury.pth``\ （在 RAFT-Stereo 目录运行 ``bash download_models.sh``，或直接下载 `raftstereo-middlebury.pth <https://drive.google.com/file/d/1m3KoukUmKDoMv-ySOO6vBzYfWLyj9yqd/view>`_\ 放入 ``models/``）。
 
-   1. **填写双目标定**：导出内置标定模板并填入相机实际参数：
+   1. **填写双目标定**：在已激活的 ``.venv-mapping`` 环境中导出内置标定模板，并填入相机实际参数：
 
       .. code-block:: bash
 
@@ -76,9 +77,9 @@
 
       .. dropdown:: 已校正双目图像与 ``R_rect``
 
-         若图像已完成双目校正，填写校正后 ``K``、全零 ``D``、单位矩阵 ``R`` 和 ``T_m: [-baseline_m, 0, 0]``。仅在下方 ``--camera-pose`` 按物理相机而非校正后左目视图测量时，补充 ``R_rect``。
+         若图像已完成双目校正，填写校正后 ``K``、全零 ``D``、单位矩阵 ``R`` 和 ``T_m: [-baseline_m, 0, 0]``。仅在下方 ``--camera-pose`` 按未校正的物理相机而非校正后左目视图测量时，补充含 9 个元素的行优先矩阵 ``R_rect``\ （满足 ``X_rect = R_rect * X_raw``）。
 
-   2. **校正双目图像对**：在已激活的 ``.venv-mapping`` 环境中校正双目序列，``--output`` 需设为 ``--input`` 之外的新目录。输入为图像目录时，将包含 ``left/`` 与 ``right/`` 的父目录传给 ``--input``，并指定 ``--fps``\ （若文件名已是秒时间戳，改为 ``--timestamps-from-names``）。将 ``--camera-pose 0 0 0.5 0 0 0`` 替换为机器人坐标系（``x`` 向前、``y`` 向左、``z`` 向上）下的相机安装位姿 ``x y z roll pitch yaw``，单位为\ **米和度**：
+   2. **校正双目图像对**：将双目序列校正到 ``--input`` 之外的新 ``--output`` 目录。输入为图像目录时，将包含 ``left/`` 与 ``right/`` 的父目录传给 ``--input``，并指定 ``--fps``\ （若文件名已是秒时间戳，改为 ``--timestamps-from-names``）。将 ``--camera-pose 0 0 0.5 0 0 0`` 替换为机器人坐标系（``x`` 向前、``y`` 向左、``z`` 向上）下的左目相机安装位姿 ``x y z roll pitch yaw``，单位为\ **米和度**：
 
       .. code-block:: bash
 
@@ -89,9 +90,11 @@
            --fps 5 \
            --output /path/to/prepared
 
+      命令在 ``prepared/`` 下生成 ``camera.yaml`` 和 ``stereo.json``\ （其中已保存经校正补偿后的 ``local_transform``），并在 ``prepared/pairs/<timestamp>/`` 下生成 ``im0.png`` 和 ``im1.png``。
+
       .. dropdown:: 左右并排视频输入与抽帧（``--step``）
 
-         从恒定帧率并排视频读取时，``--step 3`` 表示每 3 帧取 1 对。可变帧率视频请先导出为带时间戳的图像对：
+         从恒定帧率并排视频读取时，传入 ``--step 3`` 可每 3 帧取 1 对：
 
          .. code-block:: bash
 
@@ -102,15 +105,14 @@
               --step 3 \
               --output /path/to/prepared
 
-      命令在 ``prepared/`` 下生成 ``camera.yaml`` 和 ``stereo.json``\ （其中已保存经校正补偿后的 ``local_transform``），并在 ``prepared/pairs/<timestamp>/`` 下生成 ``im0.png`` 和 ``im1.png``。
+         可变帧率视频请先导出为带时间戳的图像对。
 
-   3. **运行 RAFT-Stereo**：先退出 ``.venv-mapping``\ （若仍在同一终端中），运行 ``download_models.sh`` 下载权重（也可直接下载 `raftstereo-middlebury.pth <https://drive.google.com/file/d/1m3KoukUmKDoMv-ySOO6vBzYfWLyj9yqd/view>`_ 放入 ``models/``），然后在 ``raftstereo`` 环境中运行推理：
+   3. **运行 RAFT-Stereo**：若当前终端仍激活着 ``.venv-mapping``，先退出该环境，再进入 ``raftstereo`` Conda 环境运行推理：
 
       .. code-block:: bash
 
-         deactivate  # 若仍在 .venv-mapping 终端中
+         type deactivate >/dev/null 2>&1 && deactivate
          cd /path/to/RAFT-Stereo
-         bash download_models.sh
          conda activate raftstereo
          python demo.py \
            --restore_ckpt models/raftstereo-middlebury.pth \
@@ -126,41 +128,37 @@
       .. code-block:: bash
 
          conda deactivate
-         source /path/to/.venv-mapping/bin/activate
+         cd /path/to/RPent
+         source .venv-mapping/bin/activate
          rpent-mapping raft-to-rgbd \
            --input /path/to/prepared \
            --flow-dir /path/to/flow \
            --output /path/to/rgbd
+
+.. _mapping-lingbot-depth:
+
+.. dropdown:: 用 LingBot-Depth 优化深度图（可选）
+
+   在配备 NVIDIA CUDA GPU 的 Linux 机器上，可在独立环境中用 LingBot-Depth 优化 ``rgbd/`` 目录中的 ``depth/``\ （``rgb/`` 须为 ``uint8`` RGB 或 RGBA 格式）。将 ``--output`` 设为 ``--input`` 之外的新目录：
+
+   .. code-block:: bash
+
+      cd /path/to/RPent
+      ./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot
+      .venv-mapping-lingbot/bin/rpent-mapping refine-depth \
+        --input /path/to/rgbd \
+        --output /path/to/refined-rgbd
+
+   首次运行默认从 Hugging Face 下载 ``robbyant/lingbot-depth-pretrain-vitl-14-v0.5``；可通过 ``--model`` 指定本地 ``model.pt`` 权重或 Hugging Face 模型 ID。``refined-rgbd/`` 保留原始彩色图、``camera.yaml`` 和时间戳；在 :ref:`mapping-config` 运行 ``rpent-mapping init-template`` 时改传 ``--rgbd /path/to/refined-rgbd``\ （若 ``rgbd/`` 来自 RAFT-Stereo，仍保留 ``--prepared /path/to/prepared``）。
 
 .. _mapping-config:
 
 2. 配置 RTAB-Map
 ----------------
 
-.. _mapping-lingbot-depth:
+使用 ``rpent-mapping init-template`` 为新地图目录生成 ``rtabmap.ini``，传入 ``--rgbd /path/to/rgbd``\ （深度优化后改传 ``--rgbd /path/to/refined-rgbd``）填入数据路径：
 
-.. dropdown:: 用 LingBot-Depth 优化深度图（可选）
-
-   LingBot-Depth 需要 Linux 和支持 CUDA 的 NVIDIA GPU。将 ``--input`` 指向第 1 步准备好的 ``rgbd/`` 目录。彩色图须为 ``uint8`` RGB 或 RGBA 格式。
-
-   进入 RPent 仓库根目录，在独立环境中安装 LingBot-Depth 并优化深度图。将 ``--output`` 设为 ``--input`` 之外的新目录。
-
-   .. code-block:: bash
-
-      ./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot
-      .venv-mapping-lingbot/bin/rpent-mapping refine-depth \
-        --input /path/to/rgbd \
-        --output /path/to/refined-rgbd
-
-   首次运行默认从 Hugging Face 下载 ``robbyant/lingbot-depth-pretrain-vitl-14-v0.5``。也可用 ``--model`` 指定本地 ``model.pt`` 路径或 Hugging Face 模型 ID。
-
-   新目录中只有深度图会更新，彩色图、``camera.yaml`` 和时间戳保持不变。
-
-   下方的 ``init-template`` 命令改用 ``--rgbd /path/to/refined-rgbd``。若使用 RAFT-Stereo，``--prepared`` 路径保持不变。
-
-使用 ``rpent-mapping init-template`` 在新建的工作目录中生成 ``rtabmap.ini``，传入 ``--rgbd`` 即可自动填入数据路径：
-
-* **SDK 导出或已有 RGB-D**：通过 ``--local-transform`` 传入所导出 RGB 相机在机器人坐标系（``x`` 向前、``y`` 向左、``z`` 向上）下的实测安装位姿 ``x y z roll pitch yaw``，单位为\ **米和弧度**：
+* **SDK 导出或已有 RGB-D**：通过 ``--local-transform`` 传入 ``rgb/`` 对应相机在机器人坐标系（``x`` 向前、``y`` 向左、``z`` 向上）下的实测安装位姿 ``x y z roll pitch yaw``，单位为\ **米和弧度**：
 
   .. code-block:: bash
 
@@ -211,9 +209,9 @@
      rtabmap-export --map --cloud --opt 2 --output map rtabmap.db 2>&1 | tee export.log
    )
 
-* ``rtabmap-dataRecorder -hide rtabmap.ini raw.db``：以无界面模式将 ``rgb/`` 与 ``depth/`` 序列导入原始数据库 ``raw.db``。
-* ``rtabmap-reprocess -default -odom -c rtabmap.ini raw.db rtabmap.db``：按 ``rtabmap.ini`` 参数重放 ``raw.db``，执行视觉里程计（``-odom``）与回环优化，生成 ``rtabmap.db``。
-* ``rtabmap-export --map --cloud --opt 2 --output map rtabmap.db``：在全局位姿图优化（``--opt 2``）后导出二维占据栅格（``--map``）和彩色三维点云（``--cloud``）。
+* ``rtabmap-dataRecorder``：以无界面模式（``-hide``）将 ``rgb/`` 与 ``depth/`` 导入 ``raw.db``。
+* ``rtabmap-reprocess``：按 ``rtabmap.ini`` 运行视觉里程计（``-odom``）与回环优化，生成 ``rtabmap.db``。
+* ``rtabmap-export``：完成全局位姿图优化（``--opt 2``）后导出二维占据栅格（``--map``）和彩色三维点云（``--cloud``）。
 
 .. dropdown:: 可选导出（优化轨迹与平面三自由度地图）
 
@@ -221,24 +219,30 @@
 
      .. code-block:: bash
 
-        cd /path/to/new-map
-        rtabmap-export --poses --poses_format 10 --opt 2 --output trajectory rtabmap.db
+        (
+          cd /path/to/new-map &&
+          export QT_QPA_PLATFORM=offscreen &&
+          rtabmap-export --poses --poses_format 10 --opt 2 --output trajectory rtabmap.db
+        )
 
    * **平面运动约束**：在平坦地面行驶的轮式机器人可额外运行一次三自由度优化，生成 ``planar.db`` 并导出 ``planar.*``：
 
      .. code-block:: bash
 
-        cd /path/to/new-map
-        rtabmap-reprocess -c rtabmap.ini -noimu \
-          --Reg/Force3DoF true --RGBD/ForceOdom3DoF true rtabmap.db planar.db &&
-        rtabmap-export --map --cloud --opt 2 --output planar planar.db
+        (
+          cd /path/to/new-map &&
+          export QT_QPA_PLATFORM=offscreen &&
+          rtabmap-reprocess -c rtabmap.ini -noimu \
+            --Reg/Force3DoF true --RGBD/ForceOdom3DoF true rtabmap.db planar.db &&
+          rtabmap-export --map --cloud --opt 2 --output planar planar.db
+        )
 
 .. _mapping-results:
 
 4. 查看结果
 -----------
 
-可使用 RTAB-Map 查看器交互式检查地图数据库（也可用 CloudCompare 或 MeshLab 打开 ``map_cloud.ply``）：
+可在 RTAB-Map 查看器中打开并检查地图数据库（也可用 CloudCompare 或 MeshLab 查看 ``map_cloud.ply``）：
 
 .. code-block:: bash
 
