@@ -24,6 +24,7 @@ from typing import Any
 
 import numpy as np
 
+from components.sim.metaworld.camera import camera_meta
 from components.sim.metaworld.config import CAMERAS, TASKS, validate
 from rpent.components.env.facade import BaseEnvFacade
 from rpent.utils.logging import get_logger
@@ -143,19 +144,7 @@ class MetaWorldEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         if height not in (None, 480) or width not in (None, 480):
             raise ValueError("MetaWorld service renders at 480 x 480")
         env = self._env.unwrapped
-        focal = 240.0 / np.tan(np.deg2rad(env.model.cam_fovy[self._camera_id]) / 2)
-        rotation = env.data.cam_xmat[self._camera_id].reshape(3, 3).copy()
-        return {
-            # Integer image coordinates identify pixel centers, not their edges.
-            "intrinsics": [[focal, 0, 239.5], [0, focal, 239.5], [0, 0, 1]],
-            "rotation_world_from_camera": rotation,
-            "position_world": env.data.cam_xpos[self._camera_id].copy(),
-            "axes": "camera x right, y up, z backward; depth is forward z in meters",
-            "clip_range": [
-                float(env.model.vis.map.znear * env.model.stat.extent),
-                float(env.model.vis.map.zfar * env.model.stat.extent),
-            ],
-        }
+        return camera_meta(env, self._camera_id, 480)
 
     def render_camera(self, camera_name: str, height=None, width=None, depth=False):
         self.get_camera_meta(camera_name, height, width)

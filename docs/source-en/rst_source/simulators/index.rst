@@ -22,5 +22,7 @@ Choose a platform for installation and usage instructions.
      - Dual-arm ARX-X5 manipulation in Isaac Sim, with VPP2 and Awomo05 policies.
    * - :doc:`robolab`
      - DROID manipulation tasks with Isaac Lab and Pi0.5.
+   * - :doc:`ManiSkill, RoboPaint and RoboUniverse <../guides/r1>`
+     - Set up R1 simulators and serve tasks for online reinforcement learning.
    * - :doc:`efe`
      - EFE robot task benchmark; runs through Harbor and spans task simulators.

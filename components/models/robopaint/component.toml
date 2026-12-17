@@ -1,0 +1,19 @@
+schema = 2
+name = "model-robopaint"
+probe = "components.models.robopaint"
+# python-multipart 0.0.33 requires Python 3.11.
+python = ">=3.11,<3.13"
+# The scoring process owns the two encoders. The Unity worker only imports the HTTP client.
+# OpenPI, RoboDojo and RoboTwin need other Torch builds.
+env_conflicts = ["robot-robopaint", "model-openpi", "sim-robodojo", "sim-robotwin"]
+
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn>=0.27",
+  "python-multipart==0.0.33",
+  "pillow>=10",
+  "huggingface-hub>=0.34,<1",
+  "torch==2.11.0",
+  "torchvision==0.26.0",
+  "transformers==4.57.6",
+]

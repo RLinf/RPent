@@ -1,0 +1,18 @@
+schema = 2
+name = "robot-robopaint"
+probe = "robots.robopaint"
+# ML-Agents 1.1.0 supports only Python 3.10.1 through 3.10.12.
+python = ">=3.10.1,<=3.10.12"
+planner = true
+requires = ["tool-r1"]
+# AgentArk needs NumPy 1.23.5. These components require 1.24 or later.
+env_conflicts = ["model-sam3", "model-rldx", "sim-robocasa", "sim-robodojo", "sim-robotwin"]
+
+# Use the AgentArk revision pinned by the published RoboPaint benchmark.
+dependencies = [
+  "agent-ark @ git+https://github.com/P90-RushB/AgentArk.git@54ab7cb0adf6539419611b536811b9850e429520",
+  "gym==0.26.2",
+  "mlagents-envs==1.1.0",
+  "protobuf==3.20.3",
+  "numpy==1.23.5",
+]

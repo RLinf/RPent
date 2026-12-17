@@ -1,0 +1,8 @@
+schema = 2
+name = "robot-maniskill"
+probe = "robots.maniskill"
+python = ">=3.10,<3.13"
+planner = true
+requires = ["tool-r1", "sim-maniskill"]
+
+dependencies = []

@@ -115,6 +115,8 @@
 
 LIBERO 使用 ``--suite``、``--task``、``--seed`` 和 ``--libero-type`` 选择任务；未指定时优先读取 ``LIBERO_TYPE``，否则按 suite 推断（基础套件为 ``standard``，扰动套件为 ``pro``）。RoboCasa365 和 RoboTwin 使用 ``--task-name``。Franka 使用 ``--task-id`` 和 ``--robot-config``。具体选项见 :doc:`../simulators/libero`、:doc:`../simulators/robocasa`、:doc:`../simulators/robotwin`、:doc:`../real_world_robots/franka` 和 :doc:`../real_world_robots/dual_franka`。
 
+在本地运行 ManiSkill、RoboPaint 或 RoboUniverse 时，用 ``--r1-task`` 传入单个任务的 JSON 对象。可用 ``--max-episode-steps`` 限制仿真步数。任务格式和示例见 :doc:`R1 服务指南 <r1>`。
+
 ``--env-endpoint``、``--am-endpoint`` 和 LIBERO 的 ``--sam3-endpoint`` 分别连接已有的环境、动作模型（VLA 或 WAM）和 SAM3 服务。RPent RPC 地址格式为 ``[protocol://]host:port``，默认协议为 ``http``；LingBot 使用原生 WebSocket，见 :doc:`../simulators/robotwin`。GPU 分配和远程服务见 :doc:`advanced_deployment`。
 
 ``--am-backend`` 选择当前平台支持的一个动作模型；LIBERO 默认使用 ``pi05``，RoboTwin 支持 ``lingbot``\ （默认）、``fast-wam`` 和 ``uniwam``。VLA 和 WAM 共用 ``--am-endpoint`` 连接已有服务，共用 ``--am-checkpoint``、``--am-python``、``--am-root`` 和 ``--am-cuda-device`` 配置本地部署。使用 endpoint 时，显式传入本地部署参数会报错。
@@ -215,6 +217,38 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
 模型与资源路径由各环境读取，例如 LIBERO 的 ``PI05_CHECKPOINT_PATH``、``SAM3_CHECKPOINT_PATH``，RoboCasa365 的 ``ROBOCASA_ASSETS_PATH``，以及 RoboTwin 的 ``ROBOTWIN_ASSETS_PATH``、``LINGBOT_MODEL_PATH``。
 
 使用 ``--mcp-config`` 接入外部 MCP 服务时，环境变量 ``MCP_CALL_TIMEOUT_S``\ （正数，单位为秒，默认 ``60``）用于设置单次工具发现与调用的超时时间；如果 YAML 中已为单个服务配置 ``timeout_s``，则优先以 YAML 为准（见 :ref:`external-mcp-servers`\ ）。
+
+.. _r1-service-options:
+
+R1 仿真服务参数
+----------------
+
+安装和启动步骤见 :doc:`R1 服务指南 <r1>`。下表列出 ``rpent-r1 serve`` 的参数。
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 15 55
+
+   * - 参数
+     - 默认值
+     - 说明
+   * - ``--robot``
+     - 必填
+     - 仿真环境名，例如 ``libero``。
+   * - ``--port``
+     - 必填
+     - 服务监听的 TCP 端口。
+   * - ``--host``
+     - ``127.0.0.1``
+     - 监听地址。服务不验证调用方身份，请只在可信网络内开放。
+   * - ``--session-timeout``
+     - ``600``
+     - 会话空闲时限，单位为秒。超时后服务会关闭会话。
+   * - ``--sam3-endpoint``
+     - ``—``
+     - 供 ``segment`` 使用的 SAM3 服务地址，支持 HTTP 和 socket。
+
+R1 服务在 LIBERO、MetaWorld、RoboTwin、RoboLab 和 ManiSkill 中默认使用 ``fast`` 渲染。需要高画质时，在启动前设置 ``RPENT_RENDER_QUALITY=high``。要模拟深度相机误差，设置 ``RPENT_SIM2REAL_CONFIG=stage3``，详见 :doc:`r1`。
 
 .. _run-output-files:
 

@@ -37,6 +37,7 @@ from rpent.components.models.backends import (
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.memory import MemoryManager
+from rpent.r1 import episode_provider
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
@@ -160,6 +161,7 @@ def get_robot_spec() -> RobotSpec:
 
     return RobotSpec(
         name="libero",
+        open_episode=episode_provider(__package__),
         prompts=PromptBundle(
             system=system_prompt,
             user=user_prompt,

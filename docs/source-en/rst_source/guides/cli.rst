@@ -120,6 +120,10 @@ Environment Options
 
 LIBERO selects tasks with ``--suite``, ``--task``, ``--seed``, and ``--libero-type``; when omitted, the variant uses ``LIBERO_TYPE`` if set, otherwise infers ``standard`` for base suites and ``pro`` for perturbation suites. RoboCasa365 and RoboTwin use ``--task-name``. Franka uses ``--task-id`` and ``--robot-config``. See :doc:`../simulators/libero`, :doc:`../simulators/robocasa`, :doc:`../simulators/robotwin`, :doc:`../real_world_robots/franka`, and :doc:`../real_world_robots/dual_franka` for details.
 
+For a local ManiSkill, RoboPaint or RoboUniverse run, pass one task as a JSON
+object with ``--r1-task``. Use ``--max-episode-steps`` to limit simulator steps.
+See :doc:`r1` for task formats and an example.
+
 ``--env-endpoint``, ``--am-endpoint``, and LIBERO’s ``--sam3-endpoint`` connect to existing environment, action-model (VLA or WAM), and SAM3 services respectively. RPent RPC addresses use ``[protocol://]host:port``, defaulting to ``http``. LingBot uses native WebSocket; see :doc:`../simulators/robotwin`. See :doc:`advanced_deployment` for GPU assignment and remote services.
 
 ``--am-backend`` selects one action model supported by the platform. LIBERO
@@ -253,6 +257,41 @@ See :doc:`configure_planner` for model selection, endpoint precedence, and local
 Each environment reads its own resource variables, including LIBERO’s ``PI05_CHECKPOINT_PATH`` and ``SAM3_CHECKPOINT_PATH``, RoboCasa365’s ``ROBOCASA_ASSETS_PATH``, and RoboTwin’s ``ROBOTWIN_ASSETS_PATH`` and ``LINGBOT_MODEL_PATH``.
 
 When using external MCP servers via ``--mcp-config``, ``MCP_CALL_TIMEOUT_S`` (positive number of seconds, default ``60``) sets the per-request timeout for tool discovery and tool calls. A server's ``timeout_s`` setting in YAML takes precedence over this variable (see :ref:`external-mcp-servers`).
+
+.. _r1-service-options:
+
+R1 Simulator Service Options
+----------------------------
+
+The :doc:`R1 service guide <r1>` covers installation and startup.
+Use these options with ``rpent-r1 serve``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 15 55
+
+   * - Option
+     - Default
+     - Meaning
+   * - ``--robot``
+     - Required
+     - Simulator name, such as ``libero``.
+   * - ``--port``
+     - Required
+     - TCP port to listen on.
+   * - ``--host``
+     - ``127.0.0.1``
+     - Bind address. The service has no authentication. Bind only on a trusted network.
+   * - ``--session-timeout``
+     - ``600``
+     - Seconds of inactivity before the service closes a session.
+   * - ``--sam3-endpoint``
+     - ``—``
+     - HTTP or socket address of a running SAM3 service for the ``segment`` tool.
+
+R1 sessions use ``fast`` rendering by default for LIBERO, MetaWorld, RoboTwin, RoboLab and ManiSkill.
+For higher quality, set ``RPENT_RENDER_QUALITY=high`` before startup.
+To simulate depth camera errors, set ``RPENT_SIM2REAL_CONFIG=stage3`` as described in :doc:`r1`.
 
 .. _run-output-files:
 

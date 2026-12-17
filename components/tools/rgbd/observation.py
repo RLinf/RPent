@@ -25,6 +25,8 @@ import numpy as np
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
+from rpent.utils.projection import map_box, map_pixel, valid_depth
+
 
 def _snapshot(value: np.ndarray, dtype: type | None = None) -> np.ndarray:
     result = np.array(value, dtype=dtype, copy=True)
@@ -107,10 +109,10 @@ class GeometryObservation:
             raise ValueError("world_xyz must match RGB with shape [H,W,3]")
         valid = np.isfinite(world).all(axis=-1)
         if depth is not None:
-            valid &= np.isfinite(depth) & (depth > 0)
+            valid &= valid_depth(depth)
         elif transform is not None:
             optical_depth = (world - transform[:3, 3]) @ transform[:3, 2]
-            valid &= np.isfinite(optical_depth) & (optical_depth > 0)
+            valid &= valid_depth(optical_depth)
         if self.valid_mask is not None:
             supplied = np.asarray(self.valid_mask)
             if supplied.shape != shape or supplied.dtype != np.bool_:
@@ -230,16 +232,6 @@ class ImageSelection(BaseModel):
             )
         if self.points_rc is not None:
             return [
-                (
-                    min(nh - 1, (2 * r + 1) * nh // (2 * h)),
-                    min(nw - 1, (2 * c + 1) * nw // (2 * w)),
-                )
-                for r, c in self.points_rc
+                map_pixel(point, self.image_shape, (nh, nw)) for point in self.points_rc
             ], None
-        r0, c0, r1, c1 = self.box_rc
-        return [], (
-            r0 * nh // h,
-            c0 * nw // w,
-            (r1 * nh + h - 1) // h,
-            (c1 * nw + w - 1) // w,
-        )
+        return [], map_box(self.box_rc, self.image_shape, (nh, nw))

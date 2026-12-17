@@ -1,0 +1,7 @@
+schema = 2
+name = "tool-r1"
+probe = "components.tools.r1"
+python = ">=3.10,<3.13"
+planner = true
+
+dependencies = ["pillow>=10", "scipy>=1.10", "jsonschema>=4.18"]

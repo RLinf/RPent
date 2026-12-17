@@ -3,6 +3,8 @@
 
 规划器负责调用模型、执行机器人工具并返回任务结果。接入新的后端有两种方式：直接对接 API 或 SDK 时，继承 ``Planner``；对接支持 ACP（Agent Client Protocol）的 CLI 时，继承 ``AcpPlanner`` 复用会话执行和交互逻辑。两种方式共用 RPent 工具包，完成实现后都需要注册并验证。
 
+在训练循环中调用 RPent 环境，参见 :doc:`r1_sessions`。
+
 自定义规划器
 --------------
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -54,7 +55,7 @@ if TYPE_CHECKING:
 def build_env_cfg(
     *,
     task_suite_name: str = "libero_spatial",
-    specific_reset_id: int = 0,
+    specific_reset_id: int | None = 0,
     seed: int = 0,
     max_episode_steps: int = 10000,
 ) -> Any:
@@ -104,33 +105,85 @@ def build_env_cfg(
     return cfg
 
 
+@lru_cache(maxsize=1)
+def _task_count(suite_name: str) -> int:
+    from rlinf.envs.sim.libero.utils import get_benchmark_overridden
+
+    return get_benchmark_overridden(suite_name)().get_num_tasks()
+
+
+def check_task_id(suite_name: str, task_id: int) -> None:
+    """Check the native suite before replacing a cached worker."""
+    n_tasks = _task_count(suite_name)
+    if not 0 <= task_id < n_tasks:
+        raise ValueError(
+            f"task_id must be in [0, {n_tasks}) for suite {suite_name!r}; got {task_id}"
+        )
+
+
 def make_env(
     task_id: int,
     seed: int,
     suite_name: str = "libero_spatial",
     max_episode_steps: int = 10000,
+    *,
+    control_state: bool = False,
+    fast_render_size: int | None = None,
 ) -> LiberoEnv:
     """Build a single-env LiberoEnv pinned to ``task_id`` / ``seed``."""
     from rlinf.envs.sim.libero.libero_env import LiberoEnv
-    from rlinf.envs.sim.libero.utils import benchmark as _bench_mod
 
-    suite = _bench_mod.get_benchmark(suite_name)()
-    if not 0 <= task_id < suite.n_tasks:
-        raise ValueError(
-            f"task_id must be in [0, {suite.n_tasks}) for suite {suite_name!r}; got {task_id}"
-        )
-    trials = len(suite.get_task_init_states(task_id))
-    if trials == 0:
-        raise ValueError(f"Suite {suite_name!r}, task {task_id} has no initial states")
-    first_id = sum(len(suite.get_task_init_states(t)) for t in range(task_id))
-    rid = first_id + (seed % trials)
+    check_task_id(suite_name, task_id)
+
+    class TaskLiberoEnv(LiberoEnv):
+        def update_reset_state_ids(self) -> None:
+            # Use the selected variant's counts before the first reset and on reseed.
+            counts = self.trial_id_bins
+            trials = counts[task_id]
+            if not trials:
+                raise ValueError(
+                    f"Suite {suite_name!r}, task {task_id} has no initial states"
+                )
+            self.specific_reset_id = sum(counts[:task_id]) + self.cfg.seed % trials
+            self.cfg.specific_reset_id = self.specific_reset_id
+            super().update_reset_state_ids()
+
     cfg = build_env_cfg(
         task_suite_name=suite_name,
-        specific_reset_id=rid,
+        specific_reset_id=None,
         seed=seed,
         max_episode_steps=max_episode_steps,
     )
-    return LiberoEnv(
+    env_type = TaskLiberoEnv
+    if control_state:
+        from components.sim.libero.calibration import wrap_factory
+
+        # A grasp servo consumes only the measured pose. Cameras remain
+        # available through render_camera, on explicit observation requests.
+        cfg.init_params.update(
+            use_camera_obs=False, camera_depths=False, hard_reset=False
+        )
+
+        class ControlledLiberoEnv(TaskLiberoEnv):
+            def get_env_fns(self):
+                return [
+                    wrap_factory(factory, fast_render_size)
+                    for factory in super().get_env_fns()
+                ]
+
+            def render_camera(
+                self, camera_name="agentview", height=1024, width=1024, depth=False
+            ):
+                # Route through the control wrapper in the single RLinf worker.
+                return self.env.render(
+                    camera_name=camera_name, width=width, height=height, depth=depth
+                )[0]
+
+            def _wrap_obs(self, obs_list: list[dict]) -> dict:
+                return {"control_state": [obs["control_state"] for obs in obs_list]}
+
+        env_type = ControlledLiberoEnv
+    return env_type(
         cfg=cfg, num_envs=1, seed_offset=0, total_num_processes=1, worker_info=None
     )
 
@@ -289,6 +342,17 @@ class LiberoEnvFacade(BaseEnvFacade):
             )
         description += "Gripper: -1 opens, +1 closes, 0 keeps the current command."
         return {"default": box_action_spec(low, high, description)}
+
+    def select_seed(self, seed: int) -> None:
+        """Pin the trial. RLinf reset calls _reconfigure, which seeds the worker."""
+        self._env.seed = self._env.cfg.seed = seed
+        self._env.update_reset_state_ids()
+        self._meta["seed"] = seed
+
+    @property
+    def trial_id(self) -> int:
+        """Return the actual initial state selected by the benchmark."""
+        return int(self._env.trial_ids[self._env_idx])
 
     def get_env_meta(self) -> dict:
         """Return the meta info this server was launched with."""
