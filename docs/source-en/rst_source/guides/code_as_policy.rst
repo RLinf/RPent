@@ -7,9 +7,9 @@ Code as Policy
 Add ``--policy-mode code`` to enable Code as Policy mode
 so the planner can submit a Python cell that calls multiple robot tools,
 inspects each result, and branches or loops before returning. Each cell runs in
-a fresh, isolated Python process with ``robo`` and a transactional
-JSON-serializable ``memo`` dictionary (up to 64 KiB) preloaded for carrying
-small structured values across cells. In contrast, the default ``tools`` mode
+an AST-whitelisted, instrumented Python namespace with ``robo``, ``math``, and a
+transactional JSON-serializable ``memo`` dictionary (up to 64 KiB) preloaded for
+carrying small structured values across cells. In contrast, the default ``tools`` mode
 can issue multiple calls in one turn, but cannot keep ``memo`` state or branch
 on one call's result before issuing the next. For a related code-as-policy
 approach, see the `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
@@ -36,33 +36,15 @@ attached. Pass ``--no-images`` to omit images in either strategy. See the
 .. _pyrua-sandbox:
 .. _code-as-policy-sandbox:
 
-Set Up the Sandbox
-------------------
+Execution Sandbox
+-----------------
 
-Code as Policy mode uses ``nono`` on the RPent host to restrict Python cells' access to
-host files and the network. This requires Linux with Landlock and seccomp
-enabled.
-
-On x86-64 Ubuntu, install ``nono`` in your user directory and check its version:
-
-.. code-block:: bash
-
-   sudo apt install libseccomp2
-   curl -fLO https://github.com/nolabs-ai/nono/releases/download/v0.82.0/nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz &&
-   echo '2d81384d9025c7ff9c9e29b8f5e83d39cc6739ba37ba8a0c50fe50ceea4653de  nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz' | sha256sum --check &&
-   tar -xzf nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz nono &&
-   install -Dm755 nono "$HOME/.local/bin/nono" &&
-   export PATH="$HOME/.local/bin:$PATH" &&
-   nono --version
-
-``export PATH`` applies only to the current shell; add
-``export PATH="$HOME/.local/bin:$PATH"`` to ``~/.bashrc`` (or your shell
-profile) so new terminals find ``nono``.
-
-For other Linux setups, install the package that provides
-``libseccomp.so.2`` on your distribution and choose the matching CPU
-archive from the
-`nono v0.82.0 release <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_.
+Code as Policy mode validates every submitted cell against a strict AST
+whitelist and instruments loops, calls, arithmetic, and attribute access
+in-process. No external sandbox binary (such as ``nono``) or Linux-only kernel
+setup is required; cells run identically on Linux and macOS with no access to
+the filesystem, host network, or arbitrary modules (only ``math`` may be
+imported, and bounded ``sleep(seconds)`` up to 5s is built in).
 
 Run a Task (LIBERO-PRO Example)
 -------------------------------
@@ -101,7 +83,6 @@ The ``code_policy/`` directory contains the Python execution records.
 - ``cell_*.py`` saves the submitted code; ``cell_*.json`` saves its output,
   exceptions, and timing.
 - ``calls.jsonl`` lists robot calls, results, and durations.
-- ``scratch/`` holds files written by Python cells.
 
 .. dropdown:: Example saved cell (``code_policy/cell_000001.py``)
 
@@ -124,7 +105,7 @@ Use ``--policy-mode code --context-strategy reconstructed_history`` for
 long-horizon tasks where raw tool logs and historical images bloat the
 conversation context. On every turn, RPent rebuilds a deterministic prompt from
 structured execution history so the prompt prefix stays stable for KV-cache
-reuse, while each Python cell runs in a fresh ``nono``-sandboxed process with
+reuse, while each Python cell runs in an AST-restricted in-process namespace with
 transactional ``memo`` state persisted across turns.
 
 How ``reconstructed_history`` differs from the default planner-managed loop
@@ -263,9 +244,10 @@ The planner calls ``view_env_state`` when it needs an image after a move.
 Troubleshoot a Run
 ------------------
 
-- **Python sandbox fails to start.** Check ``code_policy/worker.stderr.log`` for
-  startup errors and run ``nono --version`` to confirm ``nono`` is installed
-  and on ``PATH`` on the RPent host.
+- **A cell is rejected with ``CellPolicyError`` or ``CellResourceError``.**
+  Cells only permit ``math`` imports, standard primitives/containers, and
+  ``robo.*`` calls (no filesystem, network, classes, ``finally``, or private
+  ``_`` attributes), and enforce step, sequence-length, and integer-bit caps.
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``
   and ``code_policy/calls.jsonl``. The
   defaults are 120 seconds and 100 robot calls per cell in ``default`` code mode,

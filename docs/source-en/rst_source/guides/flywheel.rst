@@ -79,8 +79,8 @@ Enable recording and choose a run directory (``api`` planner):
      --record-trajectory \
      --output-dir /path/to/run
 
-The Codex example below uses :doc:`code_as_policy` mode. Set up the
-:ref:`sandbox <code-as-policy-sandbox>` on a Linux host before running it:
+The Codex example below uses :doc:`code_as_policy` mode (see
+:ref:`code-as-policy-sandbox` for execution limits):
 
 .. code-block:: bash
 

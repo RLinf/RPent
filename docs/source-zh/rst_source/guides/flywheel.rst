@@ -52,7 +52,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
      --record-trajectory \
      --output-dir /path/to/run
 
-下面的 Codex 示例采用 :doc:`code_as_policy`。请先在 Linux 主机上完成\ :ref:`沙箱配置 <code-as-policy-sandbox>`，再运行以下命令：
+下面的 Codex 示例采用 :doc:`code_as_policy`\ （执行约束见 :ref:`code-as-policy-sandbox`\ ）：
 
 .. code-block:: bash
 

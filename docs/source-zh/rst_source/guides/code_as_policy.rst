@@ -4,7 +4,7 @@
 Code as Policy 模式
 ===================
 
-**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码（cell），连续调用多个机器人工具，并直接根据返回结果做判断或循环；每个代码单元都在独立隔离的 Python 进程中运行，并预加载 ``robo`` 与事务性 ``memo`` 字典（可 JSON 序列化，上限 64 KiB），用于跨单元传递小型结构化状态。默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但无法保留 ``memo`` 状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码（cell），连续调用多个机器人工具，并直接根据返回结果做判断或循环；每个代码单元都在受 AST 白名单与运行时插桩约束的独立命名空间中执行，并预加载 ``robo``\ 、``math`` 与事务性 ``memo`` 字典（可 JSON 序列化，上限 64 KiB），用于跨单元传递小型结构化状态。默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但无法保留 ``memo`` 状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
 ``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
 
@@ -18,26 +18,10 @@ Code as Policy 模式
 .. _pyrua-sandbox:
 .. _code-as-policy-sandbox:
 
-配置沙箱
---------
+执行沙箱说明
+------------
 
-Code as Policy 模式在 RPent 主机上使用 ``nono`` 沙箱，限制 Python 代码访问宿主机文件和网络；宿主机需启用 Linux Landlock 和 seccomp。
-
-在 x86-64 Ubuntu 上，按以下命令将 ``nono`` 安装到用户目录并验证版本：
-
-.. code-block:: bash
-
-   sudo apt install libseccomp2
-   curl -fLO https://github.com/nolabs-ai/nono/releases/download/v0.82.0/nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz &&
-   echo '2d81384d9025c7ff9c9e29b8f5e83d39cc6739ba37ba8a0c50fe50ceea4653de  nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz' | sha256sum --check &&
-   tar -xzf nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz nono &&
-   install -Dm755 nono "$HOME/.local/bin/nono" &&
-   export PATH="$HOME/.local/bin:$PATH" &&
-   nono --version
-
-``export PATH`` 只对当前终端生效；若要长期生效，将 ``export PATH="$HOME/.local/bin:$PATH"`` 加入 ``~/.bashrc``\ （或对应 shell 配置文件）。
-
-其他 Linux 发行版请先安装包含 ``libseccomp.so.2`` 的系统包，再按 CPU 架构从 `nono v0.82.0 发布页 <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_ 下载对应压缩包。
+Code as Policy 模式在进程内通过严格 AST 白名单校验与轻量插桩（限制步数、容器长度、整数位数、属性访问与导入）隔离执行代码，无需安装 ``nono`` 或依赖 Linux 内核沙箱，可在 Linux 与 macOS 上直接运行。代码单元仅支持 ``math`` 导入、内置基础类型及受限 ``sleep(seconds)``\ （最长 5 秒），无法访问宿主机文件系统、网络或第三方库。
 
 运行任务（以 LIBERO-PRO 为例）
 ------------------------------
@@ -67,7 +51,6 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 - ``cell_*.py`` 保存规划器提交的源码；``cell_*.json`` 记录对应的输出、异常信息与耗时。
 - ``calls.jsonl`` 记录每次机器人工具调用、返回结果和耗时。
-- ``scratch/`` 存放 Python 代码执行期间写入的文件。
 
 .. dropdown:: 代码示例（\ ``code_policy/cell_000001.py``\ ）
 
@@ -86,7 +69,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 重建历史上下文策略
 ------------------
 
-在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache，同时每个代码单元在独立的 ``nono`` 沙箱进程中执行并通过事务性 ``memo`` 跨轮传递状态。
+在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache，同时每个代码单元在受 AST 白名单约束的独立命名空间中执行并通过事务性 ``memo`` 跨轮传递状态。
 
 与默认的规划器自管理对话循环（``--context-strategy default``）相比，``reconstructed_history`` 的主要差异如下：
 
@@ -182,7 +165,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 常见问题排查如下：
 
-- **Python 沙箱启动失败。** 查看 ``code_policy/worker.stderr.log`` 中的报错，并在 RPent 主机上执行 ``nono --version``\ ，确认 ``nono`` 已正确安装且在 ``PATH`` 中。
+- **代码被 ``CellPolicyError`` 或 ``CellResourceError`` 拦截。** 代码单元仅允许导入 ``math``\ 、使用基础内置类型及调用 ``robo.*``\ （禁止文件/网络访问、自定义类、``finally`` 与 ``_`` 私有属性），并受步数、容器长度与整数位数上限约束。
 - **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。``default`` 代码模式下每个 Python 代码单元默认限时 120 秒、最多调用 100 次机器人工具，``--context-strategy reconstructed_history`` 下默认限时 600 秒、最多调用 32 次机器人工具（均包含工具调用耗时），可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
 - **Codex 因宿主机 MCP 配置拒绝启动**\ （``reconstructed_history``）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
 - **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。

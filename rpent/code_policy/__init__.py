@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""One-shot sandboxed Python execution for code policies."""
+"""One-shot AST-restricted in-process Python execution for code policies."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ from rpent.code_policy.runtime import (
     CellCancelHandle,
     CellException,
     CellOutcome,
+    CellPolicyError,
+    CellResourceError,
     CellResult,
     CellRunner,
 )
@@ -35,6 +37,8 @@ __all__ = [
     "CellCancelHandle",
     "CellException",
     "CellOutcome",
+    "CellPolicyError",
+    "CellResourceError",
     "CellResult",
     "CellRunner",
 ]

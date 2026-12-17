@@ -46,7 +46,6 @@ _OUTCOME_TO_STOP_REASON: dict[CellOutcome, str] = {
     CellOutcome.TERMINATED: "finished",
     CellOutcome.CALL_LIMIT: "act_call_limit",
     CellOutcome.EXCEPTION: "exception",
-    CellOutcome.WORKER_ERROR: "error",
     CellOutcome.COMPLETED: "completed",
 }
 

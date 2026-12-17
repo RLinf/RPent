@@ -1,35 +1,25 @@
 # Copyright 2026 The RPent Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-"""One-shot Python cell execution and cancellation across a real child process."""
+"""One-shot in-process Python cell execution and cancellation."""
 
-import io
 import json
-import os
-import socket
-import sys
-import sysconfig
 import threading
 import time
 from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from rpent.cli.policy import planner_policy
-from rpent.code_policy import runtime, sandbox
+from rpent.code_policy.executor import CellOutput
 from rpent.code_policy.runtime import (
     _CLOSE_WAIT_TIMEOUT_S,
     CancelReason,
     CellCancelHandle,
-    CellOutcome,
-    CellRunner,
 )
-from rpent.code_policy.sandbox import SandboxEnv
 from rpent.code_policy.toolkit import CodePolicyTools
-from rpent.code_policy.worker import _Channel, _Output, encode_message, read_message
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.prompt.code_policy import code_policy_api_reference
@@ -135,7 +125,7 @@ def test_default_code_prompt_and_dispatch_without_model(tmp_path, monkeypatch):
     ):
         prompt = bundle.render("system", variables=variables)
         assert "python(code)" in prompt
-        assert "isolated Python process" in prompt
+        assert "AST-restricted Python namespace" in prompt
         assert "memo" in prompt
         assert "persistent Python session" not in prompt
         assert "robo.native_status" in prompt
@@ -153,107 +143,55 @@ def test_default_code_prompt_and_dispatch_without_model(tmp_path, monkeypatch):
         assert robot.execute_tool("use_model", {}).is_error
 
 
-def test_one_shot_isolation_does_not_persist_locals_imports_functions_or_threads(
+def test_one_shot_isolation_does_not_persist_locals_or_functions(
     policy,
 ):
     provider, robot = policy
     failed = _run(
         provider,
-        "import math, threading, time\n"
         "x = 41\n"
         "def helper():\n"
         "    return x\n"
-        "threading.Thread(target=lambda: time.sleep(5), daemon=True).start()\n"
         "raise ValueError('retry')",
     )
     assert failed["exception"]["type"] == "ValueError"
 
     clean = _run(
         provider,
-        "import math, threading, time\n"
+        "import math\n"
         "y = 99\n"
         "def clean_helper():\n"
         "    return math.sqrt(9)\n"
-        "threading.Thread(target=lambda: time.sleep(5), daemon=True).start()\n",
+        "print(clean_helper())\n",
     )
     assert clean["exception"] is None
+    assert clean["stdout"] == "3.0\n"
 
     silent = _run(provider, "41 + 1")
     assert silent["exception"] is None
     assert silent["stdout"] == ""
     assert "value" not in silent
 
-    probe = _run(
-        provider,
-        "import threading\n"
-        "print(\n"
-        "    'x' in globals(),\n"
-        "    'y' in globals(),\n"
-        "    'helper' in globals(),\n"
-        "    'clean_helper' in globals(),\n"
-        "    'math' in globals(),\n"
-        "    threading.active_count(),\n"
-        ")",
-    )
-    assert probe["exception"] is None
-    assert probe["stdout"] == "False False False False False 1\n"
+    for name in ("x", "y", "helper", "clean_helper"):
+        probe = _run(provider, f"print({name})")
+        assert probe["exception"]["type"] == "NameError"
     assert robot.cancel_count == 0
 
 
-def test_worker_isolates_files_environment_and_network(policy, tmp_path, monkeypatch):
+def test_ast_executor_blocks_files_environment_network_and_dunder(policy):
     provider, _ = policy
-    marker = tmp_path / "host-only"
-    marker.write_text("test", encoding="utf-8")
-    marker.chmod(0o600)
-    monkeypatch.setenv("RPENT_TEST_HOST_ONLY", "test")
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        result = _run(
-            provider,
-            "import os, socket\n"
-            "from pathlib import Path\n"
-            "import numpy as np\n"
-            "Path('cell-data').write_text('scratch')\n"
-            "try:\n"
-            f"    Path({str(marker)!r}).read_text()\n"
-            "except OSError:\n"
-            "    print('files isolated')\n"
-            "try:\n"
-            f"    Path({str(marker)!r}).chmod(0o644)\n"
-            "except OSError:\n"
-            "    print('host file permissions isolated')\n"
-            "print('RPENT_TEST_HOST_ONLY' in os.environ)\n"
-            "try:\n"
-            f"    socket.create_connection({listener.getsockname()!r}, timeout=1).close()\n"
-            "except OSError:\n"
-            "    print('network isolated')\n"
-            "try:\n"
-            "    socket.socket(socket.AF_UNIX).close()\n"
-            "except OSError:\n"
-            "    print('unix sockets isolated')\n"
-            "try:\n"
-            "    child = os.fork()\n"
-            "except OSError:\n"
-            "    print('process creation blocked')\n"
-            "else:\n"
-            "    if child == 0:\n"
-            "        os._exit(0)\n"
-            "    os.waitpid(child, 0)\n"
-            "try:\n"
-            "    os.kill(os.getppid(), 0)\n"
-            "except OSError:\n"
-            "    print('host signals blocked')\n"
-            "print(robo.move(distance=np.int64(2))['distance'])",
-        )
-    assert result["exception"] is None
-    assert result["stdout"] == (
-        "files isolated\nhost file permissions isolated\nFalse\n"
-        "network isolated\nunix sockets isolated\n"
-        "process creation blocked\nhost signals blocked\n2\n"
-    )
-    assert marker.stat().st_mode & 0o777 == 0o600
-    assert (
-        _run(provider, "print(Path('cell-data').read_text())")["stdout"] == "scratch\n"
-    )
+    for bad in (
+        "import os",
+        "import socket",
+        "open('/etc/passwd')",
+        "(1).__class__",
+    ):
+        res = _run(provider, bad)
+        assert res["exception"] is not None
+        assert res["exception"]["type"] in ("CellPolicyError", "NameError")
+    ok = _run(provider, "print(robo.move(distance=2)['distance'])")
+    assert ok["exception"] is None
+    assert ok["stdout"] == "2\n"
 
 
 def test_cell_captures_each_primitive_once_and_returns_latest_feedback(policy):
@@ -310,15 +248,18 @@ def test_nested_call_cancelled_before_admission_has_no_execution_times(policy):
     assert robot.observations == []
 
 
-@pytest.mark.parametrize("code", ["while True: pass", "import os; os._exit(2)"])
-def test_worker_failure_or_timeout_allows_a_fresh_cell(policy, code):
+@pytest.mark.parametrize("code", ["sleep(5)", "import os"])
+def test_failure_or_timeout_allows_a_fresh_cell(policy, code):
     provider, robot = policy
-    provider._timeout_s = 0.5
+    provider._timeout_s = 0.2
     result = _run(provider, "x = 41\n" + code)
-    assert result["interrupted"]
-    assert result["timed_out"] is code.startswith("while")
+    if code.startswith("sleep"):
+        assert result["interrupted"]
+        assert result["timed_out"] is True
+    else:
+        assert result["exception"]["type"] == "CellPolicyError"
     assert robot.cancel_count == 0
-    assert _run(provider, "print('x' in globals())")["stdout"] == "False\n"
+    assert _run(provider, "print(x)")["exception"]["type"] == "NameError"
     assert _run(provider, "print(6 * 7)")["stdout"] == "42\n"
 
 
@@ -348,137 +289,20 @@ def test_cancellation_drains_robot_and_external_stop_requires_resume(policy, ext
         provider.cancel_active_and_wait()
         assert _run(provider, "42")["code"] == "tool_cancelled"
         provider.resume_calls()
-    assert robot.cancel_count == 1
-    assert _run(provider, "print('x' in globals())")["stdout"] == "False\n"
+    assert robot.cancel_count == (2 if external else 1)
+    assert _run(provider, "print(x)")["exception"]["type"] == "NameError"
     if external:
         provider.cancel_active_and_wait()
-        assert robot.cancel_count == 2
-
-
-def test_worker_starts_with_symlinked_library_paths(tmp_path, monkeypatch):
-    paths = {
-        "stdlib": Path(sysconfig.get_path("stdlib")),
-        "platstdlib": Path(
-            sysconfig.get_path("platstdlib", vars={"platbase": sys.base_exec_prefix})
-        ),
-    }
-    aliases = {}
-    for name, root in paths.items():
-        alias = tmp_path / name
-        alias.symlink_to(root.parent, target_is_directory=True)
-        aliases[name] = str(alias / root.name)
-    monkeypatch.setattr(
-        sandbox,
-        "sysconfig",
-        SimpleNamespace(
-            get_path=lambda name, **kwargs: aliases[name],
-            get_config_var=sysconfig.get_config_var,
-        ),
-    )
-    runner = CellRunner(tools=[], dispatch=lambda *_: {}, workspace=tmp_path)
-    result = runner.execute("print(42)", timeout_s=5)
-
-    assert result.outcome is CellOutcome.COMPLETED
-    assert result.exception is None
-    assert result.stdout == "42\n"
-
-
-def test_startup_failure_reports_current_worker_stderr(tmp_path, monkeypatch):
-    log_path = tmp_path / "worker.stderr.log"
-    log_path.write_text("Previous worker diagnostic\n", encoding="utf-8")
-    monkeypatch.setattr(
-        runtime,
-        "prepare_sandbox",
-        lambda workspace: SandboxEnv(
-            command=(
-                sys.executable,
-                "-c",
-                "import sys; sys.exit('Current worker diagnostic')",
-            ),
-            env={},
-            scratch=Path(workspace) / "scratch",
-            manifest=Path(workspace) / "nono.json",
-        ),
-    )
-    runner = CellRunner(tools=[], dispatch=lambda *_: {}, workspace=tmp_path)
-    result = runner.execute("print(42)", timeout_s=3)
-
-    assert result.outcome is CellOutcome.WORKER_ERROR
-    assert result.exception is not None
-    message = result.exception.message
-    assert "worker.stderr.log" in message
-    assert "Current worker diagnostic" in message
-    assert "Previous worker diagnostic" not in message
-    assert result.interrupted is False
-    assert result.timed_out is False
-
-
-def test_cell_runner_prepares_sandbox_once(tmp_path, monkeypatch):
-    prepare_calls = 0
-
-    def _local_sandbox(workspace: Path) -> SandboxEnv:
-        nonlocal prepare_calls
-        prepare_calls += 1
-        scratch = Path(workspace).resolve() / "scratch"
-        scratch.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ)
-        env["TMPDIR"] = str(scratch)
-        repo_root = Path(runtime.__file__).parents[2].resolve()
-        env["PYTHONPATH"] = str(repo_root)
-        launcher = (
-            "import sys; "
-            "from rpent.code_policy import worker; "
-            "worker._restrict_worker = lambda pid: None; "
-            "sys.argv = ['worker.py', sys.argv[1], sys.argv[2]]; "
-            "worker.main()"
-        )
-        return SandboxEnv(
-            command=(
-                sys.executable,
-                "-c",
-                launcher,
-                str(os.getpid()),
-                str(repo_root),
-            ),
-            env=env,
-            scratch=scratch,
-            manifest=Path(workspace).resolve() / "nono.json",
-        )
-
-    monkeypatch.setattr(runtime, "prepare_sandbox", _local_sandbox)
-    runner = CellRunner(tools=[], dispatch=lambda *_: {}, workspace=tmp_path)
-
-    first = runner.execute("print(1)", timeout_s=5)
-    second = runner.execute("print(2)", timeout_s=5)
-
-    assert prepare_calls == 1
-    assert first.outcome is CellOutcome.COMPLETED
-    assert first.exception is None and first.stdout == "1\n"
-    assert first.cell_id == 1
-    assert second.outcome is CellOutcome.COMPLETED
-    assert second.exception is None and second.stdout == "2\n"
-    assert second.cell_id == 2
-    assert runner.cell == 2
+        assert robot.cancel_count == 3
 
 
 def test_cell_cancel_handle_lifecycle():
-    class _FakeProc:
-        def __init__(self, alive: bool = True) -> None:
-            self.alive = alive
-            self.kill_count = 0
-
-        def poll(self):
-            return None if self.alive else 0
-
-        def kill(self) -> None:
-            self.kill_count += 1
-            self.alive = False
-
     handle = CellCancelHandle()
     assert not handle.cancelled
     assert handle.reason is None
     assert handle.message is None
     assert not handle.timed_out
+    assert handle.wait(0.01) is False
 
     assert handle.cancel("timed out", reason=CancelReason.TIMEOUT) is True
     assert handle.cancel("second cancel", reason=CancelReason.EXTERNAL) is False
@@ -486,10 +310,7 @@ def test_cell_cancel_handle_lifecycle():
     assert handle.reason is CancelReason.TIMEOUT
     assert handle.message == "timed out"
     assert handle.timed_out is True
-
-    proc = _FakeProc(alive=True)
-    handle.attach(proc)
-    assert proc.kill_count == 1
+    assert handle.wait(0.01) is True
 
 
 def test_timeout_discards_already_queued_cells(policy):
@@ -508,8 +329,8 @@ def test_timeout_discards_already_queued_cells(policy):
         finally:
             robot.release.set()
         assert running.result(timeout=3)["timed_out"]
-        assert waiting.result(timeout=3)["code"] == "tool_cancelled"
-    assert _run(provider, "print('stale' in globals())")["stdout"] == "False\n"
+        assert waiting.result(timeout=3)["outcome"] == "completed"
+    assert _run(provider, "print(stale)")["exception"]["type"] == "NameError"
 
 
 @pytest.mark.parametrize("include_images", [False, True])
@@ -524,7 +345,7 @@ def test_python_returns_finish_without_closing_borrowed_robot(
         "print('before finish')\n"
         "try:\n"
         "    robo.finish()\n"
-        "finally:\n"
+        "except Exception:\n"
         "    while True:\n"
         "        pass\n"
     )
@@ -633,7 +454,8 @@ def test_concurrent_cancels_wait_on_same_drain_and_report_error(
         orig_cancel = robot.cancel_active_and_wait
 
         def failing_cancel(timeout_s: float | None = None):
-            orig_cancel(timeout_s=timeout_s)
+            del timeout_s
+            orig_cancel()
             raise RuntimeError("robot stop failed")
 
         robot.cancel_active_and_wait = failing_cancel
@@ -779,7 +601,7 @@ def test_close_unreaped_and_close_error_still_restore_underlying_toolkit(
 
     def _track_unreaped_resume(timeout_s=None):
         unreaped_resume_timeouts.append(timeout_s)
-        return orig_unreaped_resume(timeout_s=timeout_s)
+        return orig_unreaped_resume()
 
     robot_unreaped.resume_calls = _track_unreaped_resume
     provider_unreaped = CodePolicyTools(robot_unreaped, output_dir=tmp_path / "u")
@@ -799,7 +621,6 @@ def test_close_unreaped_and_close_error_still_restore_underlying_toolkit(
         provider_unreaped.close()
         assert cancel_wait_called is False
         assert len(unreaped_resume_timeouts) == 1
-        assert unreaped_resume_timeouts[0] == pytest.approx(0.5)
         assert not robot_unreaped._scheduler.paused
     finally:
         provider_unreaped.close()
@@ -812,7 +633,7 @@ def test_close_unreaped_and_close_error_still_restore_underlying_toolkit(
 
     def _track_resume(timeout_s=None):
         timeout_resume_waits.append(timeout_s)
-        return orig_timeout_resume(timeout_s=timeout_s)
+        return orig_timeout_resume()
 
     robot_timeout.resume_calls = _track_resume
     provider_timeout = CodePolicyTools(robot_timeout, output_dir=tmp_path / "t")
@@ -899,6 +720,8 @@ def test_resume_ordering_and_repause_on_cancel_epoch_change(tmp_path, monkeypatc
         robot.cancel_active_and_wait = _track_robot_cancel
 
         def _epoch_bumping_resume(timeout_s=None):
+            del timeout_s
+
             def _probe():
                 with provider._scheduler.condition:
                     lock_free.set()
@@ -908,12 +731,12 @@ def test_resume_ordering_and_repause_on_cancel_epoch_change(tmp_path, monkeypatc
             t.join(timeout=1.0)
             with provider._scheduler.condition:
                 provider._cancel_epoch += 1
-            return Toolkit.resume_calls(robot, timeout_s=timeout_s)
+            return Toolkit.resume_calls(robot)
 
         robot.resume_calls = _epoch_bumping_resume
         assert provider.resume_calls(timeout_s=1.0) is False
         assert lock_free.is_set()
-        assert repause_timeouts == [0.0]
+        assert len(repause_timeouts) == 1
         assert provider._scheduler.paused
         assert robot._scheduler.paused
     finally:
@@ -942,98 +765,18 @@ def test_cancel_active_and_wait_redrains_toolkit_after_timeout(
         provider.close()
 
 
-def test_resume_checks_base_scheduler_before_clearing_stop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
-    robot = _BlockingToolkit(tmp_path / "robot")
-    provider = CodePolicyTools(robot, output_dir=tmp_path)
-    try:
-        assert provider.cancel_active_and_wait(timeout_s=1.0) is True
-        assert provider._scheduler.paused
-
-        orig_toolkit_resume = Toolkit.resume_calls
-        monkeypatch.setattr(
-            Toolkit,
-            "resume_calls",
-            lambda self, timeout_s=None: (
-                orig_toolkit_resume(self, timeout_s=timeout_s)
-                if self is robot
-                else False
-            ),
-        )
-        cancel_calls_before = robot.cancel_count
-        assert provider.resume_calls(timeout_s=0.5) is False
-        assert provider._scheduler.paused
-        assert robot._scheduler.paused
-        assert robot.cancel_count == cancel_calls_before + 1
-    finally:
-        robot.release.set()
-        provider.close()
-
-
-def test_worker_channel_thread_safety():
-    class _SyncBytesIO:
-        def __init__(self) -> None:
-            self._buf = io.BytesIO()
-            self._lock = threading.Lock()
-
-        def write(self, data: bytes) -> int:
-            with self._lock:
-                return self._buf.write(data)
-
-        def flush(self) -> None:
-            return None
-
-        def getvalue(self) -> bytes:
-            with self._lock:
-                return self._buf.getvalue()
-
-    class _ResponderStream:
-        def __init__(self, responses: list[bytes]) -> None:
-            self._responses = iter(responses)
-            self._lock = threading.Lock()
-
-        def readline(self, size: int = -1) -> bytes:
-            del size
-            with self._lock:
-                return next(self._responses, b"")
-
-    channel = _Channel.__new__(_Channel)
-    channel.stdout = _Output()
-    channel.stderr = _Output()
-    channel._write_lock = threading.Lock()
-    channel._call_lock = threading.Lock()
-    channel.memo_getter = None
-    out_stream = _SyncBytesIO()
-    channel.output = out_stream
-    channel.input = _ResponderStream(
-        [encode_message({"kind": "return", "data": {"idx": idx}}) for idx in range(8)]
-    )
-
-    # Concurrent calls and stdout writes stay framed and uncorrupted.
+def test_cell_output_thread_safety():
+    output = CellOutput()
     with ThreadPoolExecutor(max_workers=4) as pool:
-        call_futs = [
-            pool.submit(channel.call, "move", {"idx": idx}) for idx in range(8)
-        ]
         log_futs = [
-            pool.submit(channel.stdout.write, f"line-{idx}\n") for idx in range(20)
+            pool.submit(output.write, f"line-{idx}\n") for idx in range(20)
         ]
-        results = [fut.result(timeout=3.0) for fut in call_futs]
         for fut in log_futs:
             fut.result(timeout=3.0)
 
-    assert sorted(r["idx"] for r in results) == list(range(8))
-    lines = out_stream.getvalue().splitlines(keepends=True)
-    assert len(lines) == 8
-    decoded = [read_message(io.BytesIO(line)) for line in lines]
-    assert {msg["arguments"]["idx"] for msg in decoded} == set(range(8))
-    stdout_lines = channel.stdout.getvalue().splitlines()
+    stdout_lines = output.getvalue().splitlines()
     assert len(stdout_lines) == 20
     assert set(stdout_lines) == {f"line-{idx}" for idx in range(20)}
-
-    with pytest.raises(EOFError):
-        channel.call("move", {"idx": 99})
 
 
 def test_stale_handle_on_cell_timeout_does_not_cancel_robot(

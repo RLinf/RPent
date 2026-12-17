@@ -129,7 +129,10 @@ class CodePolicyTools(Toolkit):
         self._output_dir.mkdir(parents=True, exist_ok=True)
         self._memo: dict[str, Any] = {}
         self._active_handle: CellCancelHandle | None = None
+        self._cell_epoch: int = 0
         self._in_flight_robot_call: bool = False
+        self._in_flight_epoch: int | None = None
+        self._timeout_draining: bool = False
         self._internal_timeout_cancelled_robot: bool = False
         self._drain_incomplete: bool = False
         self._toolkit_drained: bool = True
@@ -338,6 +341,7 @@ class CodePolicyTools(Toolkit):
         cell_before = self._runner.cell
         try:
             with self._scheduler.condition:
+                self._cell_epoch += 1
                 self._calls = 0
                 self._cell_calls = []
                 self._images = []
@@ -359,6 +363,11 @@ class CodePolicyTools(Toolkit):
             finally:
                 with self._scheduler.condition:
                     self._active_handle = None
+                    if self._timeout_draining:
+                        self._scheduler.condition.wait_for(
+                            lambda: not self._timeout_draining,
+                            timeout=_CLOSE_WAIT_TIMEOUT_S,
+                        )
                     internal_timeout_robot = self._internal_timeout_cancelled_robot
                     self._internal_timeout_cancelled_robot = False
                     can_auto_resume = (
@@ -510,12 +519,16 @@ class CodePolicyTools(Toolkit):
             with self._scheduler.condition:
                 if self._scheduler.paused or self._scheduler.closed:
                     raise RuntimeError("Code-policy execution was cancelled")
+                call_epoch = self._cell_epoch
                 self._in_flight_robot_call = True
+                self._in_flight_epoch = call_epoch
             try:
                 result = self._execute_robot_call(name, arguments)
             finally:
                 with self._scheduler.condition:
-                    self._in_flight_robot_call = False
+                    if self._in_flight_epoch == call_epoch:
+                        self._in_flight_robot_call = False
+                        self._in_flight_epoch = None
             result_dict = result.to_dict()
             entry["result"] = result_dict
             verdict = finish_payload(name, result.data, is_error=result.is_error)
@@ -642,6 +655,7 @@ class CodePolicyTools(Toolkit):
                 return
             self._internal_timeout_cancelled_robot = True
             self._toolkit_drained = False
+            self._timeout_draining = True
         try:
             drained = _run_bounded(
                 self._toolkit.cancel_active_and_wait, _CLOSE_WAIT_TIMEOUT_S
@@ -651,11 +665,15 @@ class CodePolicyTools(Toolkit):
                 self._cancel_error = exc
                 self._toolkit_drained = False
                 self._execution_uncertain = True
+                self._timeout_draining = False
+                self._scheduler.condition.notify_all()
         else:
             with self._scheduler.condition:
                 self._toolkit_drained = drained
                 if not drained:
                     self._drain_incomplete = True
+                self._timeout_draining = False
+                self._scheduler.condition.notify_all()
 
     def cancel_active_and_wait(self, timeout_s: float | None = None) -> bool:
         """Stop Python and drain its callbacks and underlying physical operations."""

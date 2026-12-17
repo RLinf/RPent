@@ -12,10 +12,9 @@ Run Tests Locally
 Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Set up the :ref:`Code as Policy sandbox <code-as-policy-sandbox>` before running the full
-offline suite; Code as Policy unit tests require Linux with ``nono`` and fail if
-``nono`` is missing. Single-robot offline subsets (such as
-``tests/unit_tests/robots/<name>``) run without ``nono``.
+The full offline suite (including Code as Policy AST-sandbox tests) runs
+natively on Linux and macOS without external sandbox binaries. Single-robot
+offline subsets (such as ``tests/unit_tests/robots/<name>``) also run standalone.
 
 Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
 

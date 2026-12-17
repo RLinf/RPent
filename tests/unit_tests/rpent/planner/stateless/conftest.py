@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import sys
 import types
 from collections.abc import Callable
@@ -44,27 +43,6 @@ TINY_PNG = (
 )
 
 
-def unsandboxed_sandbox_env(workspace: Path) -> Any:
-    """Run ``rpent.code_policy.worker`` directly without nono/prctl for cross-platform CPU tests."""
-    from rpent.code_policy.sandbox import SandboxEnv
-
-    scratch = Path(workspace).resolve() / "scratch"
-    scratch.mkdir(parents=True, exist_ok=True)
-    return SandboxEnv(
-        command=(
-            sys.executable,
-            "-u",
-            "-c",
-            "import rpent.code_policy.worker as w; w._restrict_worker = lambda _pid: None; w.main()",
-            str(os.getpid()),
-            str(scratch),
-        ),
-        env=dict(os.environ),
-        scratch=scratch,
-        manifest=Path(workspace).resolve() / "nono.json",
-    )
-
-
 @pytest.fixture(autouse=True)
 def _isolate_system_codex_configs(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ignore host ``/etc/codex/*.toml`` files during offline unit tests."""
@@ -76,11 +54,9 @@ def _isolate_system_codex_configs(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def unsandboxed_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """Use direct Python subprocesses instead of nono and initialize output dir."""
+    """Initialize output dir for cross-platform CPU tests."""
+    del monkeypatch
     init_output_dir(tmp_path)
-    monkeypatch.setattr(
-        "rpent.code_policy.runtime.prepare_sandbox", unsandboxed_sandbox_env
-    )
     return tmp_path
 
 

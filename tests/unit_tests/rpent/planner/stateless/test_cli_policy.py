@@ -79,11 +79,7 @@ def _robot(
     )
 
 
-def test_resolve_policy_options_defaults_and_overrides(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("rpent.cli.policy.nono", lambda: "/usr/bin/nono")
-
+def test_resolve_policy_options_defaults_and_overrides() -> None:
     # Default strategy defaults.
     default_cfg = resolve_policy_options(
         _args(planner="api", policy_mode="tools"), _robot()
@@ -132,11 +128,7 @@ def test_resolve_policy_options_defaults_and_overrides(
     assert over.codex_sandbox == "workspace-write"
 
 
-def test_resolve_policy_options_validation_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("rpent.cli.policy.nono", lambda: "/usr/bin/nono")
-
+def test_resolve_policy_options_validation_errors() -> None:
     bad_cases = [
         (
             _args(policy_mode="tools", context_strategy="reconstructed_history"),
@@ -205,9 +197,8 @@ def test_resolve_policy_options_validation_errors(
 
 
 def test_configure_policy_and_planner_policy_select_stateless_tools(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr("rpent.cli.policy.nono", lambda: "/usr/bin/nono")
     args = _args(
         planner="api", policy_mode="code", context_strategy="reconstructed_history"
     )

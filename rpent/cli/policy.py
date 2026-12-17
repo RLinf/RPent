@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any
 
 from rpent.code_policy import POLICY_MODES as POLICY_MODES
-from rpent.code_policy.sandbox import nono
 from rpent.planner.base import (
     CODEX_SANDBOX_CHOICES,
     CONTEXT_PLANNERS,
@@ -218,8 +217,6 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
             raise ValueError("--no-am requires --policy-mode code")
         if not robot.supports_no_am:
             raise ValueError(f"--no-am is not supported for robot {robot.name!r}")
-    if policy_mode == "code":
-        nono()
 
     defaults = strategy.defaults if strategy is not None else None
     default_effort = "high" if planner == "api" else "none"

@@ -26,11 +26,12 @@ from rpent.tools.base import Tool
 from rpent.utils.templates import substitute
 
 CONTROL = """
-Use `python(code)` to run each cell in a fresh, isolated Python process with
-`robo` and `memo` preloaded. Call the registered tools on `robo` with keyword
-arguments, using the syntax shown in the API reference (which uses `getattr`
-for names that need quoting). Imports, functions, and local variables do not
-persist across cells—import `math` or `numpy` inside each cell when needed.
+Use `python(code)` to run each cell in a fresh, AST-restricted Python namespace
+with `robo`, `memo`, and `math` preloaded. Call the registered tools on `robo`
+with keyword arguments, using the syntax shown in the API reference (which uses
+`getattr` for names that need quoting). Functions and local variables do not
+persist across cells—`math` is preloaded (and `import math` is allowed), while
+arbitrary module imports, classes, file IO, and network access are disallowed.
 
 Store small structured values you want to carry across cells in `memo`, a
 preloaded JSON-serializable `dict[str, Any]` (up to 64 KiB serialized). Updates
@@ -68,11 +69,12 @@ succeeding.
 """
 
 EXECUTION_LIMITS = """
-Each `python(code)` cell runs in a fresh, isolated worker process with the
-standard library and NumPy. Use relative paths for temporary files in the
-session's scratch directory. Call robot services through `robo`; the worker has
-no access to the host network or workspace. Each cell has a wall-clock limit
-and a tool-call budget.
+Each `python(code)` cell runs in an AST-whitelisted, instrumented Python
+namespace with standard primitive/container types, `math`, and a bounded
+`sleep(seconds)` (up to 5s). Call robot services through `robo`; cells have no
+access to the filesystem, host network, or external libraries. Each cell has a
+wall-clock limit, a tool-call budget (exhaustion terminates the cell), and step,
+sequence-length, and integer-bit limits.
 
 Uncaught exceptions, timeouts, or cancellation roll back any `memo` updates
 from that cell, while physical actions already performed are not rolled back.
