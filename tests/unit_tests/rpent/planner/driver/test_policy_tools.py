@@ -17,7 +17,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import threading
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from rpent.planner.driver.policy_tools import (
     _execute_python_cell_safely,
@@ -110,3 +115,61 @@ def test_execute_python_cell_safely_and_summary_fallback(
 
     assert summarize_cell_tool_result(None, fallback_error="boom") == "error=boom"
     assert summarize_cell_tool_result(None) == "completed"
+
+
+def test_execute_python_cell_safely_drains_worker_on_cancel_and_hook_error() -> None:
+    class _StubCapture:
+        def __init__(self) -> None:
+            self.finished = False
+            self.calls: list[tuple[str, str | None]] = []
+
+        @contextlib.contextmanager
+        def bind(self) -> Any:
+            yield
+
+        def finish(self, status: str, detail: str | None = None) -> None:
+            self.finished = True
+            self.calls.append((status, detail))
+
+    class _StubPolicyTools:
+        def __init__(self, *, fail_cancel: bool) -> None:
+            self.started = threading.Event()
+            self.release = threading.Event()
+            self.cancel_called = False
+            self.drained = False
+            self.fail_cancel = fail_cancel
+
+        def execute_tool(self, name: str, args: dict[str, Any]) -> ToolResult:
+            self.started.set()
+            assert self.release.wait(timeout=5.0)
+            self.drained = True
+            return ToolResult(data={"ok": True})
+
+        def cancel_active_and_wait(self) -> None:
+            self.cancel_called = True
+            self.release.set()
+            if self.fail_cancel:
+                raise RuntimeError("cancel_hook_boom")
+
+    async def _run(fail_cancel: bool) -> tuple[bool, bool, bool]:
+        tools = _StubPolicyTools(fail_cancel=fail_cancel)
+        capture = _StubCapture()
+        task = asyncio.create_task(
+            _execute_python_cell_safely(
+                tools,  # type: ignore[arg-type]
+                "x = 1",
+                tool_capture=capture,
+            )
+        )
+        while not tools.started.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()
+        expected: type[BaseException] = (
+            RuntimeError if fail_cancel else asyncio.CancelledError
+        )
+        with pytest.raises(expected):
+            await task
+        return tools.cancel_called, tools.drained, capture.finished
+
+    assert asyncio.run(_run(fail_cancel=False)) == (True, True, True)
+    assert asyncio.run(_run(fail_cancel=True)) == (True, True, True)

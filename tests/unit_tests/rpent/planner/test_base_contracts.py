@@ -249,6 +249,7 @@ def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
 
     monkeypatch.setenv("OPENAI_API_KEY", "offline-test-key")
     monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("RPENT_TURN_TIMEOUT_S", raising=False)
 
     # reconstructed_history API defaults reasoning_effort to 'high' when omitted; default uses 'none'.
     api_stateless = build_planner(

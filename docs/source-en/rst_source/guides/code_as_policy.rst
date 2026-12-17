@@ -14,11 +14,11 @@ a related code-as-policy approach, see the `PyRUA-Lean paper <https://arxiv.org/
 
 You can pair ``--policy-mode code`` with ``--context-strategy``:
 
-- ``--context-strategy native`` (default): stateful LLM conversation across
+- ``--context-strategy default`` (default): planner-managed conversation loop across
   CLI, ``--tui``, and :doc:`Dashboard <dashboard>` with ``api``,
   ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``.
-- ``--context-strategy reconstructed_history``: one Python cell per turn with a rebuilt
-  deterministic structured JSONL history across CLI, ``--tui``, and
+- ``--context-strategy reconstructed_history``: one Python cell per turn with each
+  prompt rebuilt from structured execution history across CLI, ``--tui``, and
   :doc:`Dashboard <dashboard>` with ``api`` and ``codex``
   (see :ref:`code-as-policy-stateless`).
 
@@ -174,7 +174,7 @@ Example command on LIBERO-PRO with Codex:
         - ``32``
       * - ``--planner-timeout-s``
         - Episode limit: ``CODEX_TIMEOUT_S`` (``codex`` only), ``CELL_TIMEOUT_S``, or ``1200``
-        - Same episode wall-clock limit (default ``1200`` s). Per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex`` (overridable via ``RPENT_TURN_TIMEOUT_S``).
+        - Same episode wall-clock limit. Per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex`` (overridable via ``RPENT_TURN_TIMEOUT_S``).
       * - ``--reasoning-effort``
         - ``high`` (``api``), ``none`` (``codex``)
         - ``high`` (``api`` and ``codex``)
@@ -266,9 +266,9 @@ Troubleshoot a Run
   and ``code_policy/calls.jsonl``. The
   defaults are 120 seconds and 100 robot calls per cell in ``default`` code mode,
   or 600 seconds and 32 robot calls per cell with ``--context-strategy reconstructed_history``
-  (both including tool calls). Set ``--code-timeout-s`` or ``--code-max-calls``
+  (cell timeouts include tool-call duration). Set ``--code-timeout-s`` or ``--code-max-calls``
   to adjust them.
-- **Codex refuses to start due to host MCP servers under ``reconstructed_history``.**
+- **Codex refuses to start due to host MCP servers** (``reconstructed_history``).
   Remove ``[mcp_servers.rpent]`` and disable or remove any active extra
   ``mcp_servers`` from your Codex config, or isolate user config with a clean
   ``CODEX_HOME``. See :ref:`planner-codex-isolation` for the scanned config

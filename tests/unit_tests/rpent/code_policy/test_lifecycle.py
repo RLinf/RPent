@@ -705,3 +705,43 @@ def test_resume_during_active_drain_keeps_inner_toolkit_paused(tmp_path, monkeyp
     finally:
         provider.close()
         robot.close()
+
+
+def test_code_session_reap_survives_second_timeout_and_clears_process(tmp_path):
+    """A second TimeoutExpired after SIGKILL still closes streams and clears _process."""
+    import subprocess
+
+    from rpent.code_policy.runtime import CodeSession
+
+    closed_streams: list[str] = []
+
+    class _FakeStream:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def close(self) -> None:
+            closed_streams.append(self.label)
+
+    class _StubbornProc:
+        pid = 999999
+        stdin = _FakeStream("stdin")
+        stdout = _FakeStream("stdout")
+        killed = False
+
+        def wait(self, timeout: float | None = None) -> int:
+            raise subprocess.TimeoutExpired(cmd="python", timeout=timeout or 1.0)
+
+        def kill(self) -> None:
+            self.killed = True
+
+    session = CodeSession(
+        workspace=tmp_path / "reap_test",
+        tools=[],
+        dispatch=lambda n, a: None,
+    )
+    proc = _StubbornProc()
+    session._process = proc  # type: ignore[assignment]
+    session._reap(proc)  # type: ignore[arg-type]
+    assert proc.killed is True
+    assert session._process is None
+    assert closed_streams == ["stdin", "stdout"]

@@ -271,11 +271,9 @@ def test_driver_rejects_non_stateless_toolkit(unsandboxed_worker: Path) -> None:
 def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
     unsandboxed_worker: Path,
 ) -> None:
-    import subprocess
     import threading
     from types import SimpleNamespace
 
-    from rpent.code_policy.runtime import CodeSession
     from rpent.planner.driver._watchers import (
         _start_input_queue_watcher,
         _stop_watcher,
@@ -331,36 +329,64 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
     finally:
         _stop_watcher(w_stop, w_thread)
 
-    # 4. CodeSession._reap survives a second TimeoutExpired and still clears _process & streams.
-    closed_streams: list[str] = []
+    # 4. execution_uncertain halts with execution_state_unknown and execution_certain=False.
+    uncertain_tools = make_policy_tools(unsandboxed_worker / "uncertain")
+    try:
+        uncertain_tools._execution_uncertain = True
+        res_u = ContextDriver(ScriptedBackend([BackendTurnResult(code="x = 1")])).solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=uncertain_tools,
+            max_turns=3,
+        )
+        assert res_u.stop_reason == "execution_state_unknown"
+        assert res_u.stop_info["execution_certain"] is False
+        assert res_u.stop_info["allow_new_session"] is False
+    finally:
+        uncertain_tools.close()
 
-    class _FakeStream:
-        def __init__(self, label: str) -> None:
-            self.label = label
+    # 5. dashboard_interaction interrupt claims, cancels, completes interrupt, and seals.
+    dash_events: list[str] = []
 
-        def close(self) -> None:
-            closed_streams.append(self.label)
+    class _FakeDashboardInteraction:
+        planner_activity = "idle"
+        interaction_version = 1
+        task_replacement_requested = False
 
-    class _StubbornProc:
-        pid = 999999
-        stdin = _FakeStream("stdin")
-        stdout = _FakeStream("stdout")
-        killed = False
+        def __init__(self) -> None:
+            self._claimed = False
 
-        def wait(self, timeout: float | None = None) -> int:
-            raise subprocess.TimeoutExpired(cmd="python", timeout=timeout or 1.0)
+        def set_planner_activity(self, activity: str, *, accepting_input: bool) -> None:
+            dash_events.append(f"activity:{activity}:{accepting_input}")
 
-        def kill(self) -> None:
-            self.killed = True
+        def claim_interrupt_request(self) -> bool:
+            if not self._claimed:
+                self._claimed = True
+                dash_events.append("claimed")
+                return True
+            return False
 
-    session = CodeSession(
-        workspace=unsandboxed_worker / "reap_test",
-        tools=[],
-        dispatch=lambda n, a: None,
-    )
-    proc = _StubbornProc()
-    session._process = proc  # type: ignore[assignment]
-    session._reap(proc)  # type: ignore[arg-type]
-    assert proc.killed is True
-    assert session._process is None
-    assert closed_streams == ["stdin", "stdout"]
+        def wait_for_interaction_change(self, version: int, *, timeout: float) -> int:
+            return version
+
+        def complete_interrupt(self, *, error: str | None = None) -> None:
+            dash_events.append(f"complete_interrupt:{error}")
+
+        def seal_interaction(self) -> None:
+            dash_events.append("sealed")
+
+    dash_tools = make_policy_tools(unsandboxed_worker / "dash_cancel")
+    try:
+        res_d = ContextDriver(ScriptedBackend([BackendTurnResult(code="x = 1")])).solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=dash_tools,
+            max_turns=3,
+            dashboard_interaction=_FakeDashboardInteraction(),  # type: ignore[arg-type]
+        )
+        assert res_d.stop_reason == "cancelled"
+        assert "claimed" in dash_events
+        assert "complete_interrupt:None" in dash_events
+        assert "sealed" in dash_events
+    finally:
+        dash_tools.close()

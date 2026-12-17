@@ -214,7 +214,7 @@ Codex 独立配置与登录
    - 声明了 ``[mcp_servers.rpent]``\ （即使设置了 ``enabled = false``\ ，也会覆盖 RPent 的本地提交服务）。
    - 配置了任何未显式关闭（``enabled = false``）的额外 ``mcp_servers``\ 。
 
-   遇到该报错时，请删除 ``[mcp_servers.rpent]`` 并删除或禁用额外的 ``mcp_servers``\ ，或按上文配置干净的独立 ``CODEX_HOME``\ 。注意，独立 ``CODEX_HOME`` 仅隔离用户级 ``$CODEX_HOME/config.toml``\ ；若冲突项位于上述扫描到的 ``.codex/config.toml`` 或 ``/etc/codex/*.toml`` 中，仍需在对应文件里直接删除或禁用。
+   遇到该报错时，请删除 ``[mcp_servers.rpent]`` 并删除或禁用额外的 ``mcp_servers``\ ，或按上文配置干净的独立 ``CODEX_HOME``\ 。独立 ``CODEX_HOME`` 仅隔离用户级 ``$CODEX_HOME/config.toml``\ ；若冲突项位于上述扫描到的 ``.codex/config.toml`` 或 ``/etc/codex/*.toml`` 中，仍需在对应文件里直接删除或禁用。
 
 .. _planner-gemini-cli:
 

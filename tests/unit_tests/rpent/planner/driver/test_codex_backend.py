@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -324,5 +325,87 @@ def test_codex_isolation_profiles_non_utf8_prefix_eof_and_real_mcp_loopback(
             assert gate2.accepted_code == "y = 2"
         finally:
             bridge.stop()
+    finally:
+        tools.close()
+
+
+def test_codex_backend_sdk_input_types_capture_aclose_and_startup_rollback(
+    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from rpent.session import EnvState
+    from rpent.session.planner_capture import start_planner_task
+
+    codex_home = unsandboxed_worker / "sdk_codex_home"
+    codex_home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+
+    # 1. Verified SDK TextInput/ImageInput, capture finalization with sdk_version,
+    #    and skip_reason when close() fails.
+    finalize_calls: list[dict[str, Any]] = []
+
+    def _fake_finalize(state: Any, trace_root: Path, *, skip_reason: str | None = None):
+        finalize_calls.append({"trace_root": trace_root, "skip_reason": skip_reason})
+        return {"bundles": 1, "errors": [skip_reason] if skip_reason else []}
+
+    monkeypatch.setattr(
+        "rpent.session.codex_capture.finalize_codex_capture", _fake_finalize
+    )
+
+    class _SimpleTurn:
+        async def interrupt(self) -> None:
+            return None
+
+        async def stream(self):
+            yield types.SimpleNamespace(
+                method="turn/completed", payload={"turn": {"status": "completed"}}
+            )
+
+    recorded = install_fake_codex(
+        monkeypatch,
+        lambda *a: _SimpleTurn(),
+        close_hook=lambda: (_ for _ in ()).throw(RuntimeError("close boom")),
+    )
+    fake_sdk = sys.modules["openai_codex"]
+
+    tools = make_policy_tools(unsandboxed_worker / "codex_sdk_types")
+    try:
+        env_state = EnvState(unsandboxed_worker / "codex_cap_env")
+        start_planner_task(
+            env_state, instruction="go", system_prompt="sys", config={}, tools=()
+        )
+        # Never-started backend does not invoke finalize_codex_capture on aclose().
+        unused_backend = CodexTextBackend(cwd=unsandboxed_worker / "unused_cwd")
+        unused_backend.attach_capture(env_state, "c0")
+        asyncio.run(unused_backend.aclose())
+        assert finalize_calls == []
+
+        # Started backend passes TextInput/ImageInput to thread.turn() and forwards
+        # skip_reason + sdk_version when close() raises.
+        backend = CodexTextBackend(cwd=unsandboxed_worker / "started_cwd")
+        backend.attach_capture(env_state, "c1")
+        gate = _ToolGate(tools)
+        gate.begin_turn(turn=1, next_cell_index=1)
+        asyncio.run(backend.submit_turn(request=_sample_request(), tools=gate))
+        turn_input, _ = recorded["turns"][0]
+        assert isinstance(turn_input[0], fake_sdk.TextInput)
+        assert isinstance(turn_input[1], fake_sdk.ImageInput)
+
+        with pytest.raises(RuntimeError, match="close boom"):
+            asyncio.run(backend.aclose())
+        assert len(finalize_calls) == 1
+        assert "close boom" in (finalize_calls[0]["skip_reason"] or "")
+        assert backend.extra_stats()["codex_trace"]["sdk_version"] == "0.0.0-test"
+
+        # 2. If AsyncCodex(cfg) fails during _ensure_runtime, _mcp is rolled back.
+        def _boom_codex(cfg: Any) -> Any:
+            raise RuntimeError("spawn failed")
+
+        monkeypatch.setattr(fake_sdk, "AsyncCodex", _boom_codex)
+        rollback_backend = CodexTextBackend(cwd=unsandboxed_worker / "rollback_cwd")
+        with pytest.raises(RuntimeError, match="spawn failed"):
+            asyncio.run(rollback_backend._ensure_runtime())
+        assert rollback_backend._mcp.is_running is False
     finally:
         tools.close()
