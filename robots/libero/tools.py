@@ -799,7 +799,7 @@ class LiberoPrimitives:
                 increment = rotation_error
                 if angle > rotation_step:
                     increment = rotation_error * (rotation_step / angle)
-                action[3:6] = np.clip(increment / 0.10, -1.0, 1.0)
+                action[3:6] = np.clip(increment / 0.5, -1.0, 1.0)
             else:
                 action[3] = np.clip(
                     np.clip(pitch_error, -pitch_step, pitch_step) / 0.10, -1.0, 1.0

@@ -478,16 +478,18 @@ def replay(
             offset = np.zeros(2)
             gripper_closed = False
             look()
-        else:
+        elif name in {"rotate_wrist", "rotate_pitch"}:
+            frame_start = toolkit.primitives.recorded_frame_count()
             execute(toolkit, name, arguments)
-            record = state.get(look())
-            if (
-                name in {"rotate_wrist", "rotate_pitch"}
-                and (record.result or {}).get("steps_used", 0) > 0
-            ):
+            look()
+            # Rotation receipts count convergence checks; frames count env steps.
+            if toolkit.primitives.recorded_frame_count() > frame_start:
                 grip = arguments.get("gripper", 1)
                 if grip != 0:
                     gripper_closed = grip > 0
+        else:
+            execute(toolkit, name, arguments)
+            look()
         if name in {"release", "pi0_pick", "pi0_doubled"}:
             recent.clear()
         elif name in {

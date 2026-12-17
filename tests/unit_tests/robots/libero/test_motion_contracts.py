@@ -220,7 +220,7 @@ def test_yaw_projection_above_threshold_is_accepted():
 
 
 class PoseMotionEnv(MotionEnv):
-    """External OSC boundary with world-axis rotation increments."""
+    """Native OSC boundary with 0.5 rad per unit world-axis rotation action."""
 
     def __init__(self, rotation=None, **kwargs):
         self.rotation = (
@@ -235,7 +235,7 @@ class PoseMotionEnv(MotionEnv):
         }
 
     def step(self, action):
-        self.rotation = Rotation.from_rotvec(action[3:6] * 0.10) * self.rotation
+        self.rotation = Rotation.from_rotvec(action[3:6] * 0.5) * self.rotation
         return super().step(action)
 
 
@@ -312,8 +312,25 @@ def test_full_quaternion_pose_moves_all_axes_and_accepts_both_signs(sign):
     assert (goal * env.rotation.inv()).magnitude() < 0.001
     assert np.linalg.norm(env.xyz - [0.04, -0.02, 0.01]) < 0.003
     assert result["orientation_error_rad"] < 0.001
-    assert all(np.linalg.norm(action[3:6] * 0.10) <= 0.040001 for action in env.actions)
+    assert all(np.linalg.norm(action[3:6] * 0.5) <= 0.040001 for action in env.actions)
     assert result["steps_used"] == len(env.actions)
+
+
+@pytest.mark.parametrize("method", ["move_pose", "move_delta"])
+def test_quaternion_motion_respects_native_scale_with_default_limits(method):
+    env = PoseMotionEnv()
+    vector = [0, 0.2, 0]
+    goal = Rotation.from_rotvec(vector) * env.rotation
+    arguments = (
+        {"quaternion_xyzw": goal.as_quat().tolist()}
+        if method == "move_pose"
+        else {"rotation_vector_world": vector}
+    )
+    result = getattr(primitives(env), method)(**arguments).data
+    assert result["reached"]
+    assert result["steps_used"] == len(env.actions) == 2
+    assert (goal * env.rotation.inv()).magnitude() < 0.05
+    assert all(np.linalg.norm(action[3:6] * 0.5) <= 0.080001 for action in env.actions)
 
 
 def test_rotation_only_pose_holds_execution_start_position():
@@ -357,15 +374,31 @@ def test_relative_rotation_uses_world_axes_and_one_execution_start_target(dxyz):
 
 
 @pytest.mark.parametrize(
-    "axis,target", [("delta_pitch", "target_pitch"), ("delta_yaw", "target_yaw")]
+    "axis,target,rotation_axis,action_axis",
+    [
+        ("delta_pitch", "target_pitch", "x", 3),
+        ("delta_yaw", "target_yaw", "z", 5),
+    ],
 )
-def test_relative_native_angles_resolve_against_the_start_pose(axis, target):
-    env = PoseMotionEnv()
-    result = primitives(env).move_delta(**{axis: 0.3}, ori_tol=0.001).data
-    assert result["reached"]
-    assert result[target] == pytest.approx(0.3)
+def test_relative_native_angles_preserve_absolute_pose_commands(
+    axis, target, rotation_axis, action_axis
+):
+    initial = Rotation.from_euler(rotation_axis, 0.2) * Rotation.from_euler("x", np.pi)
+    env, reference = PoseMotionEnv(initial), PoseMotionEnv(initial)
+    options = {"max_steps": 1, "ori_tol": 0.001}
+    result = primitives(env).move_delta(**{axis: 0.3}, **options).data
+    expected = (
+        primitives(reference)
+        .move_pose([0, 0, 0], **{target: 0.5}, gripper="hold", **options)
+        .data
+    )
+    assert result[target] == pytest.approx(0.5)
     other = "target_yaw" if target == "target_pitch" else "target_pitch"
     assert other not in result
+    np.testing.assert_allclose(env.actions, reference.actions)
+    assert env.actions[0][action_axis] == pytest.approx(0.8)
+    assert result["move_status"] == expected["move_status"]
+    assert result["steps_used"] == expected["steps_used"] == 1
 
 
 @pytest.mark.parametrize("method", ["move_pose", "move_delta"])

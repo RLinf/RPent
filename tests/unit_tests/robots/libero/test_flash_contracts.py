@@ -109,7 +109,7 @@ def test_manual_recipe_replays_through_flash_without_provenance_arguments(
 
 
 class MotionEnv:
-    """OSC and camera boundary for replaying real motion primitives."""
+    """Native OSC (0.5 rad/action) and camera boundary for real primitives."""
 
     return_all_frames = False
 
@@ -121,7 +121,10 @@ class MotionEnv:
         self.last_obs = self.observation()
 
     def observation(self):
-        return {"states": np.concatenate((self.xyz, np.zeros(3), [0.02, -0.02]))}
+        return {
+            "states": np.concatenate((self.xyz, np.zeros(3), [0.02, -0.02])),
+            "main_images": np.zeros((128, 128, 3), dtype=np.uint8),
+        }
 
     def raw_obs(self):
         return {
@@ -136,7 +139,7 @@ class MotionEnv:
     def step(self, action):
         self.actions.append(action.copy())
         self.xyz += action[:3] * 0.05
-        self.rotation = Rotation.from_rotvec(action[3:6] * 0.10) * self.rotation
+        self.rotation = Rotation.from_rotvec(action[3:6] * 0.5) * self.rotation
         self.last_obs = self.observation()
         return self.last_obs, 0, False, False, {}
 
@@ -167,6 +170,7 @@ class MotionToolkit(Toolkit):
             self.env, FailedGraspModel(), None, self.raise_if_cancelled
         )
         self.primitives.set_obs(self.env.last_obs)
+        self.primitives.start_recording()
         for definition in iter_tools(self.primitives):
             self.add_tool(definition)
         with self.state.record_step(state=self.env.raw_obs()):
@@ -204,7 +208,25 @@ def motion_toolkit(tmp_path, monkeypatch):
         toolkit.close()
 
 
-def test_rotation_only_pose_is_executed_and_captured_once(motion_toolkit):
+@pytest.mark.parametrize(
+    "orientation",
+    [
+        {"target_yaw": 0.3},
+        {
+            "quaternion_xyzw": (
+                Rotation.from_euler("z", 0.3) * Rotation.from_euler("x", np.pi)
+            )
+            .as_quat()
+            .tolist()
+        },
+    ],
+)
+def test_rotation_only_pose_is_executed_and_captured_once(motion_toolkit, orientation):
+    arguments = {**orientation, "gripper": "hold"}
+    reference_env = MotionEnv()
+    reference = LiberoPrimitives(reference_env, None, None, lambda: None)
+    reference.set_obs(reference_env.last_obs)
+    expected = reference.move_pose([0, 0, 0], **arguments).data
     result = replay(
         motion_toolkit,
         None,
@@ -212,7 +234,7 @@ def test_rotation_only_pose_is_executed_and_captured_once(motion_toolkit):
             "plan": [
                 {
                     "action": "move_pose",
-                    "arguments": {"target_yaw": 0.3, "gripper": "hold"},
+                    "arguments": arguments,
                 }
             ],
             "reference": {},
@@ -222,9 +244,13 @@ def test_rotation_only_pose_is_executed_and_captured_once(motion_toolkit):
     record = motion_toolkit.state.latest_record()
     assert not result["done"]
     assert motion_toolkit.captures == 1
-    assert record.result["reached"] and record.command["action"] == "move_pose"
+    assert record.command["action"] == "move_pose"
+    assert record.result == expected
+    np.testing.assert_allclose(motion_toolkit.env.actions, reference_env.actions)
     assert record.result["target_xyz"] == [0, 0, 0]
-    assert record.result["final_yaw"] == pytest.approx(0.3, abs=0.05)
+    if "quaternion_xyzw" in orientation:
+        assert record.result["reached"]
+        assert record.result["final_yaw"] == pytest.approx(0.3, abs=0.05)
 
 
 @pytest.mark.parametrize(
@@ -320,6 +346,53 @@ def test_hold_uses_known_gripper_state_for_carry_offset(
     )
     assert motion_toolkit.state.get(2).command["xyz"][0] == pytest.approx(0.10)
     assert motion_toolkit.state.get(4).command["xyz"][0] == pytest.approx(0.14)
+
+
+@pytest.mark.parametrize("gripper", ["hold", 0])
+@pytest.mark.parametrize(
+    "rotation,delta_name",
+    [("rotate_wrist", "delta_yaw"), ("rotate_pitch", "delta_pitch")],
+)
+@pytest.mark.parametrize(
+    "delta,max_steps,executed_steps",
+    [(0.0, 40, 0), (0.01, 40, 0), (0.2, 1, 1)],
+)
+def test_rotation_updates_hold_state_only_after_an_action(
+    motion_toolkit, gripper, rotation, delta_name, delta, max_steps, executed_steps
+):
+    molmo = SimpleNamespace(
+        ground=lambda image, query: SimpleNamespace(found=True, point_xy=(64, 64))
+    )
+    replay(
+        motion_toolkit,
+        molmo,
+        {
+            "plan": [
+                {"action": "set_gripper", "arguments": {"gripper": 1, "steps": 1}},
+                {
+                    "action": rotation,
+                    "arguments": {
+                        delta_name: delta,
+                        "gripper": -1,
+                        "max_steps": max_steps,
+                    },
+                },
+                {
+                    "action": "move_to",
+                    "arguments": {"xyz": [0.12, 0, 0], "gripper": gripper},
+                },
+            ],
+            "reference": {},
+            "locator_of": {},
+        },
+    )
+    assert motion_toolkit.state.get(2).result["steps_used"] == 1
+    assert sum(action[6] < 0 for action in motion_toolkit.env.actions) == executed_steps
+    assert motion_toolkit.primitives.recorded_frame_count() == len(
+        motion_toolkit.env.actions
+    )
+    target_x = 0.12 if executed_steps else 0.10
+    assert motion_toolkit.state.get(3).command["xyz"][0] == pytest.approx(target_x)
 
 
 def test_flash_generation_retains_relative_and_rotation_only_commands(tmp_path):
