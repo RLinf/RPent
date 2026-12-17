@@ -71,7 +71,9 @@ def _no_cli_login(monkeypatch: pytest.MonkeyPatch) -> None:
     ``_has_cli_login`` reads files under ``~``, so without this the SDK
     tests would pass or fail depending on whose machine they run on.
     """
-    monkeypatch.setattr(check_mod, "_has_cli_login", lambda planner: False)
+    monkeypatch.setattr(
+        check_mod, "_has_cli_login", lambda planner, *, base_url=None: False
+    )
 
 
 def _reply_model(text: str = "ok") -> FunctionModel:
@@ -522,7 +524,9 @@ def test_claude_code_defaults_to_sonnet_and_reports_its_credential(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A CLI login carries the probe even with the env var unset."""
-    monkeypatch.setattr(check_mod, "_has_cli_login", lambda planner: True)
+    monkeypatch.setattr(
+        check_mod, "_has_cli_login", lambda planner, *, base_url=None: True
+    )
     # Patched at the SDK boundary, so the probe's own parsing stays under test.
     import claude_agent_sdk
     from claude_agent_sdk import TextBlock
@@ -572,6 +576,56 @@ def test_codex_probe_runs_without_an_mcp_server(
     assert seen["timeout_s"] == DEFAULT_TIMEOUT_S["codex"]
     assert seen["prompt"] == PROBE_PROMPT
     assert result.credential_env == "CODEX_API_KEY"
+
+
+def test_codex_check_prefers_request_base_url_over_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_config(base_url: str | None = None) -> Any:
+        seen["base_url"] = base_url
+        return object()
+
+    monkeypatch.setenv("CODEX_API_KEY", SENTINEL_KEY)
+    monkeypatch.setenv("CODEX_BASE_URL", "https://env.example")
+    monkeypatch.setattr("rpent.planner.codex.build_probe_config", fake_config)
+    monkeypatch.setattr(
+        "rpent.planner.codex.run_probe_turn",
+        lambda config, *, prompt, model, timeout_s: "ok",
+    )
+
+    result = check_mod._check_codex(
+        LlmCheckRequest(planner="codex", base_url="https://custom.example")
+    )
+
+    assert result.ok is True
+    assert seen["base_url"] == "https://custom.example"
+    assert result.base_url == "https://custom.example"
+
+
+def test_codex_check_falls_back_to_env_when_request_base_url_is_blank(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_config(base_url: str | None = None) -> Any:
+        seen["base_url"] = base_url
+        return object()
+
+    monkeypatch.setenv("CODEX_API_KEY", SENTINEL_KEY)
+    monkeypatch.setenv("CODEX_BASE_URL", "https://env.example")
+    monkeypatch.setattr("rpent.planner.codex.build_probe_config", fake_config)
+    monkeypatch.setattr(
+        "rpent.planner.codex.run_probe_turn",
+        lambda config, *, prompt, model, timeout_s: "ok",
+    )
+
+    result = check_mod._check_codex(LlmCheckRequest(planner="codex", base_url="   "))
+
+    assert result.ok is True
+    assert seen["base_url"] == "https://env.example"
+    assert result.base_url == "https://env.example"
 
 
 def test_codex_probe_failure_is_classified_not_raised(
@@ -812,6 +866,47 @@ def test_a_codex_config_provider_without_openai_login_counts_as_a_login(
     assert check_mod._has_cli_login("claude_code") is False
 
 
+def test_codex_explicit_base_url_disables_provider_login_skip_and_blank_preserves_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    """Explicit request.base_url disables requires_openai_auth = false skip; blank keeps it."""
+    monkeypatch.undo()  # drop the autouse _has_cli_login stub
+    monkeypatch.setattr(check_mod, "_CLI_LOGIN_FILES", {})
+    monkeypatch.setattr(check_mod, "_KEYCHAIN_SERVICES", {})
+    monkeypatch.delenv("CODEX_API_KEY", raising=False)
+    monkeypatch.delenv("CODEX_BASE_URL", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        GATEWAY_CONFIG + "requires_openai_auth = false\n"
+    )
+
+    assert check_mod._has_cli_login("codex", base_url="https://other.invalid") is False
+    assert check_mod._has_cli_login("codex", base_url="   ") is True
+
+    seen: list[str | None] = []
+
+    def fake_config(base_url: str | None = None) -> Any:
+        seen.append(base_url)
+        return object()
+
+    monkeypatch.setattr("rpent.planner.codex.build_probe_config", fake_config)
+    monkeypatch.setattr(
+        "rpent.planner.codex.run_probe_turn",
+        lambda config, *, prompt, model, timeout_s: "ok",
+    )
+
+    explicit = check_llm(
+        LlmCheckRequest(planner="codex", base_url="https://other.invalid")
+    )
+    assert explicit.status == STATUS_MISSING_API_KEY
+    assert seen == []
+
+    blank = check_llm(LlmCheckRequest(planner="codex", base_url="   "))
+    assert blank.ok is True
+    assert seen == [None]
+
+
 @pytest.mark.parametrize(
     ("planner", "key_env"),
     [("claude_code", "ANTHROPIC_API_KEY"), ("codex", "CODEX_API_KEY")],
@@ -878,7 +973,9 @@ def test_an_explicit_timeout_survives_the_cli_login_shortcut() -> None:
 
 def test_a_cli_login_counts_as_a_credential(monkeypatch: pytest.MonkeyPatch) -> None:
     """A logged-in user with no env var must not be shortened or misreported."""
-    monkeypatch.setattr(check_mod, "_has_cli_login", lambda planner: True)
+    monkeypatch.setattr(
+        check_mod, "_has_cli_login", lambda planner, *, base_url=None: True
+    )
 
     async def never_finishes(sdk: Any, model: str) -> str:
         await asyncio.sleep(30)

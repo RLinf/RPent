@@ -25,7 +25,10 @@ from typing import Any
 
 import pytest
 
-from rpent.planner.check import EXTERNALLY_CONFIGURED_PLANNERS
+from rpent.planner.check import (
+    BASE_URL_PLANNERS,
+    EXTERNALLY_CONFIGURED_PLANNERS,
+)
 from rpent.robots import RunConfig
 from rpent.utils.mcp_servers import McpServerSpec
 
@@ -578,16 +581,16 @@ def test_shared_cli_validation_stops_before_robot_runtime(
 
 @pytest.mark.parametrize(
     "planner",
-    EXTERNALLY_CONFIGURED_PLANNERS,
+    [p for p in EXTERNALLY_CONFIGURED_PLANNERS if p not in BASE_URL_PLANNERS],
 )
 def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     planner: str,
 ) -> None:
-    """build_planner forwards base_url to the api model alone.
+    """build_planner forwards base_url to api and codex only.
 
-    Accepting the flag for these backends would drop it without a word, which is
+    Accepting the flag for other backends would drop it without a word, which is
     how a run ends up talking to an endpoint the user thought they had
     overridden.
     """
@@ -614,6 +617,28 @@ def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
         cli.main()
 
     assert "uses its existing backend configuration" in capsys.readouterr().err
+
+
+def test_run_cli_accepts_base_url_for_codex(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CLI accepts --base-url for codex without error."""
+    robot_name, args = _capture_validated_args(
+        monkeypatch,
+        [
+            "--robot",
+            "libero",
+            "--planner",
+            "codex",
+            "--model",
+            "gpt-5.5",
+            "--base-url",
+            "https://codex-gateway.example/v1",
+        ],
+    )
+    assert robot_name == "libero"
+    assert args.planner == "codex"
+    assert args.base_url == "https://codex-gateway.example/v1"
 
 
 @pytest.mark.parametrize(

@@ -43,6 +43,7 @@ from rpent.planner.base import (
     build_planner,
     exploration_handoff,
 )
+from rpent.planner.check import BASE_URL_PLANNERS
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import get_toolkit
 from rpent.robots.runtime import select_runtime_components
@@ -380,7 +381,11 @@ def _run_dashboard_task(
                         output_dir=output_dir,
                         recipe_tag=recipe_tag,
                         robot_name=args.robot_name,
-                        base_url=args.base_url,
+                        base_url=(
+                            task_args.base_url
+                            if task_args.planner in BASE_URL_PLANNERS
+                            else None
+                        ),
                         model=task_args.model,
                         memory_dir=run_config.prompt_vars.get("memory_dir"),
                         use_memory=run_config.use_memory,

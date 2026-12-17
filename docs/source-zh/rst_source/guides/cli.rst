@@ -63,7 +63,7 @@
      - Codex Shell 沙箱，可选 ``read-only``、``workspace-write`` 或 ``full-access``。其他规划器会忽略此参数。
    * - ``--base-url``
      - ``—``
-     - 仅 ``api``：覆盖模型服务地址。``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 使用各自已有的后端配置，并拒绝此参数。
+     - 仅适用于 ``api`` 和 ``codex``：覆盖模型服务地址（优先级高于 ``ANTHROPIC_BASE_URL``、``GEMINI_BASE_URL``、``OPENAI_BASE_URL`` 或 ``CODEX_BASE_URL``）。``claude_code``、``gemini_cli`` 和 ``opencode`` 使用各自已有的后端配置，并拒绝此参数。
    * - ``--mcp-config``
      - ``—``
      - 外部 MCP 配置文件（YAML）路径，其中的 ``mcp_servers`` 会自动注册到当前机器人的 ``toolkit`` 中；支持在线规划器，``flash`` 会拒绝此参数。参见 :ref:`external-mcp-servers`。
