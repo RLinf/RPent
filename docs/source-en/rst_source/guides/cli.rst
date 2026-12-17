@@ -54,7 +54,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``api`` only: token limit per model response.
    * - ``--context-window``
      - ``—``
-     - ``api`` only: context window limit in tokens used to trigger compaction (at 80%), defaulting to the model's context length or 200K tokens when unavailable. Under ``--policy-mode stateless``, sets the per-turn estimated text input token limit (UTF-8 bytes divided by 3, excluding images and tool schemas; default ``300000``), ending the run with ``token_window_exceeded`` if exceeded. Other planners reject this flag. See :ref:`planner-api`.
+     - ``api`` only: context window limit in tokens used to trigger compaction (at 80%), defaulting to the model's context length or 200K tokens when unavailable. Under ``--policy-mode stateless``, sets the per-turn estimated text input token limit (UTF-8 bytes divided by 3, excluding images and tool schemas; default ``300000``), ending the run with ``budget`` (recording ``token_window_exceeded`` in ``stop_detail``) if exceeded. Other planners reject this flag. See :ref:`planner-api`.
    * - ``--reasoning-effort``
      - ``api``: ``high``; ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``: ``none``
      - Reasoning effort for online planners:

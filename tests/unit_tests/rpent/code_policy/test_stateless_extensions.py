@@ -73,7 +73,7 @@ class _DemoToolkit(Toolkit):
                 "_finish": True,
                 "status": status,
                 "summary": summary,
-                "stop_reason": "finish_requested",
+                "stop_reason": "finish",
             }
         )
 

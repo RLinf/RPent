@@ -146,11 +146,7 @@ def test_loop_multi_turn_history_artifacts_and_finish(
             backend, policy, tmp_path, max_turns=10, loop_kw={"dashboard_events": sink}
         )
     s = res.stats
-    assert (
-        backend.closed
-        and res.error is None
-        and res.stop_reason == "native_task_success"
-    )
+    assert backend.closed and res.error is None and res.stop_reason == "finish"
     assert (
         s["turns_used"],
         s["cells_executed"],
@@ -175,7 +171,7 @@ def test_loop_multi_turn_history_artifacts_and_finish(
         report["cells"],
         report["calls"],
         report["tokens"]["input"],
-    ) == ("native_task_success", 2, 3, 2200)
+    ) == ("finish", 2, 3, 2200)
     turn1 = json.loads((tmp_path / "stateless/turn_0001.json").read_text("utf-8"))
     assert turn1["usage"]["detail"] == meta1["usage_detail"]
 
@@ -183,10 +179,8 @@ def test_loop_multi_turn_history_artifacts_and_finish(
 @pytest.mark.parametrize(
     ("case", "exp_reason", "exp_cat", "exp_valid", "exp_err"),
     [
-        ("observe_error", "host_error", "error", False, True),
-        ("cell_budget", "cell_budget", "budget", True, False),
-        ("environment_terminal", "environment_terminal", "budget", True, False),
-        ("execution_state_unknown", "execution_state_unknown", "error", False, True),
+        ("observe_error", "planner_error", "error", False, True),
+        ("request_limit", "request_limit", "budget", True, False),
     ],
 )
 def test_loop_execution_stop_outcomes(
@@ -203,20 +197,13 @@ def test_loop_execution_stop_outcomes(
     )
 
     def _cell(_code: str, _n: int) -> dict[str, Any]:
-        if case in {"environment_terminal", "execution_state_unknown"}:
-            policy._finish_result = {
-                "_finish": True,
-                "status": "failure",
-                "stop_reason": case,
-            }
-        else:
-            policy._dispatch("move_pose", {"xyz": [0.0, 0.0, 0.0]})
+        policy._dispatch("move_pose", {"xyz": [0.0, 0.0, 0.0]})
         return {}
 
     bind_inprocess_executor(policy, monkeypatch, _cell)
     turns = (
         [BackendTurnResult(code="c1()"), BackendTurnResult(code="c2()")]
-        if case == "cell_budget"
+        if case == "request_limit"
         else [BackendTurnResult(code="c()")]
     )
     with closing(policy):
@@ -224,7 +211,7 @@ def test_loop_execution_stop_outcomes(
             FakeBackend(turns),
             policy,
             tmp_path,
-            max_turns=2 if case == "cell_budget" else 5,
+            max_turns=2 if case == "request_limit" else 5,
         )
     fin = finalize_libero(tmp_path, res)
     assert (
@@ -257,7 +244,7 @@ def test_loop_close_failure_marks_cleanup_incomplete(
         res = _solve(backend, policy, tmp_path)
     fin = finalize_libero(tmp_path, res, env_success=True)
     assert (res.stop_reason, fin["termination_category"], fin["valid"]) == (
-        "native_task_success",
+        "finish",
         "finish",
         False,
     )
@@ -267,11 +254,11 @@ def test_loop_close_failure_marks_cleanup_incomplete(
 @pytest.mark.parametrize(
     ("case", "exp_reason", "exp_cat", "exp_valid", "exp_err"),
     [
-        ("token_pre_submit", "token_window_exceeded", "budget", True, False),
-        ("token_backend_raise", "token_window_exceeded", "budget", True, False),
+        ("token_pre_submit", "budget", "budget", True, False),
+        ("token_backend_raise", "budget", "budget", True, False),
         ("response_truncated", "response_truncated", "budget", True, False),
-        ("no_code_clean", "model_returned_without_code", "completed", True, False),
-        ("no_code_error", "model_returned_without_code", "error", False, True),
+        ("no_code_clean", "model_output", "completed", True, False),
+        ("no_code_error", "model_output", "error", False, True),
     ],
 )
 def test_loop_backend_budget_and_no_code_outcomes(
@@ -320,6 +307,9 @@ def test_loop_backend_budget_and_no_code_outcomes(
         fin["valid"],
         fin["planner_error"],
     ) == (exp_reason, exp_cat, exp_valid, exp_err)
+    assert res.stop_info is not None and res.stop_info["category"] == exp_cat
+    if case.startswith("token_"):
+        assert "token_window_exceeded" in res.stats.get("stop_detail", "")
 
 
 def test_loop_exception_timeout_and_act_call_limit_history(
@@ -357,7 +347,7 @@ def test_loop_exception_timeout_and_act_call_limit_history(
     backend = FakeBackend([BackendTurnResult(code="c()") for _ in range(4)])
     with closing(policy):
         res = _solve(backend, policy, tmp_path, max_turns=6)
-    assert (res.stop_reason, res.stats["cells_executed"]) == ("native_task_success", 4)
+    assert (res.stop_reason, res.stats["cells_executed"]) == ("finish", 4)
     assert [
         h["stop_reason"] for h in backend.calls[3]["context"]["session_history"]
     ] == ["python_exception", "python_timeout", "act_call_limit"]
@@ -367,8 +357,8 @@ def test_loop_exception_timeout_and_act_call_limit_history(
 @pytest.mark.parametrize(
     ("case", "exp_reason"),
     [
-        ("observe_latch", "native_task_success"),
-        ("action_latch", "native_task_success"),
+        ("observe_latch", "finish"),
+        ("action_latch", "finish"),
         ("stop_after_uncertain_observe", "cancelled"),
     ],
 )
@@ -475,7 +465,7 @@ def test_loop_backend_error_stops_without_retrying(
         res.error,
         fin["termination_category"],
         fin["valid"],
-    ) == ("host_error", error_msg, "error", False)
+    ) == ("planner_error", error_msg, "error", False)
     assert "transient_retries" not in res.stats and "transient_retries" not in report
     assert "transient_retries" not in turn1 and "turn_attempts" not in turn1
 
@@ -500,10 +490,11 @@ def test_wall_budget_exhausted_is_valid_timeout(
         )
     fin = finalize_libero(tmp_path, res)
     assert (res.stop_reason, fin["termination_category"], fin["valid"]) == (
-        "wall_budget_exhausted",
+        "timeout",
         "timeout",
         True,
     )
+    assert "wall budget" in res.stats.get("stop_detail", "")
 
 
 class _RaceToolkit(Toolkit):
@@ -533,7 +524,7 @@ class _RaceToolkit(Toolkit):
             data={
                 "_finish": True,
                 "status": status,
-                "stop_reason": "native_task_success",
+                "stop_reason": "finish",
             }
         )
 
@@ -571,7 +562,7 @@ def test_cell_timeout_latches_uncertainty(tmp_path: Path) -> None:
         fut.result(timeout=30.0)
     fin = finalize_libero(tmp_path / "p", res, env_success=True)
     assert (res.stop_reason, res.stats["cells_executed"], fin["valid"]) == (
-        "native_task_success",
+        "finish",
         2,
         False,
     )
@@ -649,7 +640,7 @@ def test_cancel_during_backend_connection_error_returns_cancelled(
     assert res.stop_reason == "cancelled" and res.error is None
 
 
-def test_backend_error_before_cancel_returns_host_error(tmp_path: Path) -> None:
+def test_backend_error_before_cancel_returns_planner_error(tmp_path: Path) -> None:
     q_in: queue.Queue[str | None] = queue.Queue()
     _, policy = make_fake_policy(tmp_path)
     backend = FakeBackend([_err("HTTP 401 unauthorized")])
@@ -657,7 +648,7 @@ def test_backend_error_before_cancel_returns_host_error(tmp_path: Path) -> None:
     class _CancelAfterErrorWrite(StatelessCodeLoop):
         def _write_turn_artifact(self, *, turn: int, payload: dict[str, Any]) -> None:
             super()._write_turn_artifact(turn=turn, payload=payload)
-            if payload.get("stop_reason") == "host_error":
+            if payload.get("stop_reason") == "planner_error":
                 q_in.put(None)
                 assert backend.cancelled.wait(30.0)
 
@@ -671,7 +662,7 @@ def test_backend_error_before_cancel_returns_host_error(tmp_path: Path) -> None:
         )
     assert (
         backend.cancelled.is_set()
-        and res.stop_reason == "host_error"
+        and res.stop_reason == "planner_error"
         and "401" in (res.error or "")
     )
 
@@ -711,7 +702,7 @@ def test_watcher_start_failure_unbinds_cancellation_and_closes(
             cancellation=cancel,
         )
     assert (
-        res.stop_reason == "host_error"
+        res.stop_reason == "planner_error"
         and "thread boom" in (res.error or "")
         and backend.closed
         and cancel._cancel is None
@@ -947,7 +938,7 @@ def test_loop_propagates_unexpected_observation_state_errors(
         res = _solve(
             FakeBackend([BackendTurnResult(code="x=1")]), pol, tmp_path, max_turns=2
         )
-    assert res.stop_reason == "host_error" and "corrupted state" in (res.error or "")
+    assert res.stop_reason == "planner_error" and "corrupted state" in (res.error or "")
 
 
 def test_loop_cell_write_failure_preserves_receipt_and_stops(
@@ -976,7 +967,7 @@ def test_loop_cell_write_failure_preserves_receipt_and_stops(
         res = _solve(backend, policy, tmp_path, max_turns=2)
     t1 = json.loads((tmp_path / "stateless/turn_0001.json").read_text("utf-8"))
     assert (
-        res.stop_reason == "host_error"
+        res.stop_reason == "planner_error"
         and "disk full" in (res.error or "")
         and len(backend.calls) == 1
         and robot.step == 1
@@ -1019,7 +1010,7 @@ def test_loop_post_accept_capture_error_does_not_reopen_submission_gate(
     )
     with closing(policy):
         res = _solve(backend, policy, tmp_path, max_turns=1)
-    assert len(seen) == 1 and res.stop_reason == "host_error"
+    assert len(seen) == 1 and res.stop_reason == "planner_error"
     assert (tmp_path / "stateless/submissions/turn_0001.py").read_text(
         "utf-8"
     ) == "x = 1"
@@ -1064,7 +1055,7 @@ def test_loop_trajectory_feedback_failure_keeps_executed_cell_record(
     with closing(policy):
         res = _solve(backend, policy, tmp_path, max_turns=2)
     t1 = json.loads((tmp_path / "stateless/turn_0001.json").read_text("utf-8"))
-    assert res.stop_reason == "host_error" and "unserializable" in (res.error or "")
+    assert res.stop_reason == "planner_error" and "unserializable" in (res.error or "")
     assert (res.stats["cells_executed"], res.stats["tool_calls"], robot.step) == (
         1,
         1,
@@ -1107,10 +1098,14 @@ def test_loop_repair_budget_exceeded_preserves_observed_usage(tmp_path: Path) ->
         res.stats["total_input_tokens"],
         res.stats["total_output_tokens"],
     ) == (
-        "token_window_exceeded",
+        "budget",
         1,
         13,
         5,
+    )
+    assert "token_window_exceeded" in res.stats.get("stop_detail", "")
+    assert t1["stop_reason"] == "budget" and "token_window_exceeded" in (
+        t1["stop_detail"] or ""
     )
     assert t1["usage"]["requests"] == 1 and len(t1["submission_attempts"]) == 1
 

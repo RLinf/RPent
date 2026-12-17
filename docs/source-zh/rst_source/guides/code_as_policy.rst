@@ -127,7 +127,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 - 默认启用 ``--max-turns 120``\ （整局可提交的代码段上限）、``--code-timeout-s 600``\ 、``--code-max-calls 32`` 和 ``--reasoning-effort high``\ 。
 - ``--planner-timeout-s`` 默认不设整局时限；设置后，超时不再开始新一轮，正在执行的代码段由 ``--code-timeout-s`` 单独限时。
 - 每轮模型请求的超时由环境变量 ``CELL_TIMEOUT_S`` 控制，默认 ``600`` 秒。
-- ``--context-window`` 设置每轮输入的文本 token 估值上限（UTF-8 字节数除以 3，不含图像和工具 schema；默认 ``300000``），超出上限时本次运行会以 ``token_window_exceeded`` 结束。
+- ``--context-window`` 设置每轮输入的文本 token 估值上限（UTF-8 字节数除以 3，不含图像和工具 schema；默认 ``300000``），超出上限时本次运行会以 ``budget`` 结束（``stop_detail`` 记录 ``token_window_exceeded``）。
 
 无状态模式默认使用 ``--reasoning-effort high``\ 。需要关闭模型思考时（例如模型按不带思考的方式训练），有两种做法：
 

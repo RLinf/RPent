@@ -186,7 +186,8 @@ Defaults and limits in stateless mode:
 - Each model request times out after ``CELL_TIMEOUT_S`` seconds (default ``600``).
 - ``--context-window`` sets the per-turn estimated text input token limit (UTF-8
   bytes divided by 3, excluding images and tool schemas; default ``300000``). If a
-  turn exceeds this limit, the run ends with ``token_window_exceeded``.
+  turn exceeds this limit, the run ends with ``budget`` (recording
+  ``token_window_exceeded`` in ``stop_detail``).
 
 Stateless mode uses ``--reasoning-effort high`` by default. To disable model
 thinking (for example, with models trained without thinking):

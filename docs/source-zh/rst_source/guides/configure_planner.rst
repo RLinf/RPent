@@ -346,7 +346,7 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    * - ``--max-tokens``
      - 仅 ``api``：单次回复 token 上限，默认 ``8192``。
    * - ``--context-window``
-     - 仅 ``api``：上下文窗口上限（整数 token 数），占用达 80% 时触发压缩，默认识别模型上下文长度或回退到 200K token。无状态模式下用于设置每轮输入的文本 token 估值上限（UTF-8 字节数除以 3，不含图像和工具 schema；默认 ``300000``），超出时以 ``token_window_exceeded`` 结束运行。其他规划器会拒绝此参数。
+     - 仅 ``api``：上下文窗口上限（整数 token 数），占用达 80% 时触发压缩，默认识别模型上下文长度或回退到 200K token。无状态模式下用于设置每轮输入的文本 token 估值上限（UTF-8 字节数除以 3，不含图像和工具 schema；默认 ``300000``），超出时以 ``budget`` 结束运行（``stop_detail`` 记录 ``token_window_exceeded``）。其他规划器会拒绝此参数。
    * - ``--reasoning-effort``
      - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。API 默认 ``high``，其余默认 ``none``。
 

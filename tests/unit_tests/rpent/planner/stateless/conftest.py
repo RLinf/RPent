@@ -167,7 +167,7 @@ class FakeRobotToolkit(Toolkit):
                 "_finish": True,
                 "status": status,
                 "summary": summary,
-                "stop_reason": "native_task_success",
+                "stop_reason": "finish",
             }
         )
 
