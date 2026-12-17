@@ -43,14 +43,33 @@ def parse_endpoint(endpoint: str) -> tuple[str, str, int]:
     return protocol, host, int(port)
 
 
-def make_rpc_client(endpoint: str, *, enable_sessions: bool = False) -> "RpcClient":
-    """Build an HTTP or socket client for ``endpoint``."""
+def make_rpc_client(
+    endpoint: str,
+    *,
+    enable_sessions: bool = False,
+    prefer_msgpack: bool = True,
+) -> "RpcClient":
+    """Build an HTTP/HTTPS or socket client for ``endpoint``."""
     from rpent.utils.rpc.http_rpc import HttpRpcClient
     from rpent.utils.rpc.socket_rpc import SocketRpcClient
 
-    protocol, host, port = parse_endpoint(endpoint)
+    cleaned = endpoint.strip()
+    if cleaned.startswith("https://") or (
+        cleaned.startswith("http://") and "/" in cleaned[len("http://") :]
+    ):
+        return HttpRpcClient(
+            cleaned,
+            enable_sessions=enable_sessions,
+            prefer_msgpack=prefer_msgpack,
+        )
+
+    protocol, host, port = parse_endpoint(cleaned)
     if protocol == "http":
-        return HttpRpcClient(f"http://{host}:{port}", enable_sessions=enable_sessions)
+        return HttpRpcClient(
+            f"http://{host}:{port}",
+            enable_sessions=enable_sessions,
+            prefer_msgpack=prefer_msgpack,
+        )
     if protocol == "socket":
         return SocketRpcClient(host, port, enable_sessions=enable_sessions)
     raise ValueError(f"endpoint protocol must be http or socket, got {protocol!r}")
