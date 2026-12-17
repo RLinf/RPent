@@ -20,9 +20,9 @@ import asyncio
 import os
 import queue
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     # These are contracts for the planner's own interfaces, not imports it
     # executes; keeping them here lets the CLI read this module's constants
     # without the planner packages installed.
+    from rpent.planner.model_settings import ModelRequestOverrides
     from rpent.tools.base import ToolResult
     from rpent.tools.toolkit import Toolkit
 
@@ -222,18 +223,27 @@ class PlannerCancellation:
                 self._cancel()
             self._requested = True
 
+    @contextmanager
+    def bind(self, callback: Callable[[], None]) -> Iterator[bool]:
+        """Register ``callback`` while active; yield True if already requested."""
+        with self._lock:
+            already_requested = self._requested
+            if not already_requested:
+                self._cancel = callback
+        try:
+            yield already_requested
+        finally:
+            with self._lock:
+                if self._cancel is callback:
+                    self._cancel = None
+
     async def _run(self, solve: Coroutine[Any, Any, PlannerResult]) -> PlannerResult:
         loop, task = asyncio.get_running_loop(), asyncio.current_task()
         assert task is not None
-        with self._lock:
-            if self._requested:
+        with self.bind(lambda: loop.call_soon_threadsafe(task.cancel)) as cancelled:
+            if cancelled:
                 raise asyncio.CancelledError
-            self._cancel = lambda: loop.call_soon_threadsafe(task.cancel)
-        try:
             return await solve
-        finally:
-            with self._lock:
-                self._cancel = None
 
 
 def run_planner_loop(
@@ -364,11 +374,30 @@ def build_planner(
     dashboard_events: DashboardEventSink,
     no_images: bool = False,
     interactive: bool = False,
+    model_overrides: ModelRequestOverrides | None = None,
+    policy_mode: str = "tools",
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
     # Imports are deferred to avoid a circular import: api_loop / claude_code /
     # codex / gemini_cli / opencode all import from this module (PlannerResult).
     from rpent.planner.check import ACP_PLANNERS
+
+    if policy_mode == "stateless":
+        from rpent.planner.stateless.loop import build_stateless_planner
+
+        return build_stateless_planner(
+            planner_type,
+            output_dir=output_dir,
+            base_url=base_url,
+            model=model,
+            max_tokens=max_tokens,
+            context_window=context_window,
+            planner_timeout_s=planner_timeout_s,
+            reasoning_effort=reasoning_effort,
+            dashboard_events=dashboard_events,
+            no_images=no_images,
+            model_overrides=model_overrides,
+        )
 
     # CLI planners reach the memory corpus only through these extra directories.
     memory_dirs = [str(memory_dir or get_memory_dir(robot_name))] if use_memory else []
@@ -388,6 +417,7 @@ def build_planner(
             no_images=no_images,
             timeout_s=api_timeout_s,
             interactive=interactive,
+            model_overrides=model_overrides,
         )
     if planner_type == "claude_code":
         from rpent.planner.claude_code import ClaudeCodePlanner
