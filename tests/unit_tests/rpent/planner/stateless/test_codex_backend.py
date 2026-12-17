@@ -447,6 +447,38 @@ def test_codex_teardown_timeout_non_retryable_override_and_inflight_cancel(
         )
         assert res0.status == "error" and res0.retryable is False
 
+        # F54: Pydantic-like error payload with http_status_code=503 is retryable,
+        # and turn/completed with error=None preserves stream_error.
+        s54 = _CodexTurnState(
+            stream_error="upstream failed",
+            stream_error_payload=types.SimpleNamespace(http_status_code=503),
+        )
+        s54.apply_turn_completed(
+            {"turn": {"status": "failed", "error": None}}, capture_error=True
+        )
+        r54, _ = resolve_turn_result(
+            s54, gate0, elapsed_s=0.1, timeout_s=10.0, cancelled=False
+        )
+        assert (
+            r54.status == "error"
+            and r54.retryable is True
+            and r54.error == "upstream failed"
+        )
+
+        # F55: 3 rejected submissions in a turn interrupt and resolve to invalid_submission.
+        gate55 = _ToolGate(tools)
+        gate55.begin_turn(turn=1, next_cell_index=1)
+        for _ in range(3):
+            gate55._submit_python({"code": "def bad(:"})
+        r55, _ = resolve_turn_result(
+            _CodexTurnState(turn_finished=True),
+            gate55,
+            elapsed_s=0.1,
+            timeout_s=10.0,
+            cancelled=False,
+        )
+        assert r55.status == "invalid_submission"
+
         # 2. Teardown TimeoutError during _needs_reset preserves real error and retryable=False.
         class _OkTurn:
             async def interrupt(self) -> None:

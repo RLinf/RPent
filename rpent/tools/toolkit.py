@@ -531,13 +531,20 @@ class Toolkit:
                     execution_uncertain=native.execution_uncertain,
                 )
             if capture is not None:
+                interrupted = native.data.get("interrupted") is True
+                timed_out = native.data.get("timed_out") is True
+                exc_obj = native.data.get("exception")
+                detail = native.data.get("error") or (
+                    exc_obj.get("message", "") if isinstance(exc_obj, dict) else ""
+                )
                 capture.finish(
                     "cancelled"
                     if native.data.get("code") == "tool_cancelled"
+                    or (interrupted and not timed_out)
                     else "failed"
-                    if native.is_error
+                    if native.is_error or timed_out
                     else "completed",
-                    str(native.data.get("error", "")),
+                    str(detail),
                 )
             return native
         finally:

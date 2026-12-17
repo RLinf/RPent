@@ -436,6 +436,7 @@ def test_planner_policy_scopes_output_dir_for_subdirectory_runs(
         _policy,
         prompt_vars,
     ):
-        assert str(sub_dir) in prompt_vars["code_policy_api"]
-        assert f"{outer_dir} " not in prompt_vars["code_policy_api"]
-    assert rpent_logging._output_dir == outer_dir
+        assert rpent_logging.get_output_dir() == sub_dir
+        assert f"under {sub_dir}." in prompt_vars["code_policy_api"]
+        assert f"under {outer_dir}." not in prompt_vars["code_policy_api"]
+    assert rpent_logging.get_output_dir() == outer_dir

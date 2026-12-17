@@ -789,6 +789,7 @@ def test_code_session_restarts_dead_worker_and_marks_finished_namespace_reset(
 
         second = session.execute("y = 2", timeout_s=10.0)
         assert second["exception"] is None
+        assert second["namespace_reset"] is True
         assert session.namespace_epoch == 1
 
         # A finished cell kills the worker, increments namespace_epoch, and sets namespace_reset.

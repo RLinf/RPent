@@ -62,6 +62,8 @@ if TYPE_CHECKING:
 
 logger = get_logger("stateless.codex_runtime")
 
+_MAX_CODEX_SUBMISSION_RETRIES = 3
+
 # Client-side Codex capabilities disabled in stateless mode so only the
 # single-cell MCP submission tool is available to the model.
 CODEX_STATELESS_DISABLED_FEATURES: tuple[str, ...] = (
@@ -339,12 +341,10 @@ class _McpBridge:
         with self._cond:
             if self._starting is server:
                 self._starting = None
-                self._cond.notify_all()
             stop_now = self._stop_requested
-            if not stop_now:
-                self._server = server
+            self._server = server
+            self._cond.notify_all()
         if stop_now:
-            server.stop()
             raise RuntimeError("Codex MCP server stopped during startup")
 
     def stop(self, *, wait_s: float = 5.0) -> None:
@@ -401,12 +401,13 @@ class _CodexTurnState:
         )
         if capture_error and self.terminal_status == "failed":
             err_obj = get_field(turn_obj, "error")
-            self.turn_failed_payload = err_obj
-            msg = str(get_field(err_obj, "message", err_obj or "Codex turn failed"))
-            details = get_field(err_obj, "additional_details")
-            self.turn_failed_msg = (
-                f"{msg}: {details}" if details and str(details) not in msg else msg
-            )
+            if err_obj is not None:
+                self.turn_failed_payload = err_obj
+                msg = str(get_field(err_obj, "message", err_obj))
+                details = get_field(err_obj, "additional_details")
+                self.turn_failed_msg = (
+                    f"{msg}: {details}" if details and str(details) not in msg else msg
+                )
 
     def build_result(
         self,
@@ -464,15 +465,22 @@ def dispatch_stream_event(
             and not state.accepted_confirmed
             and str(get_field(item, "server", "")) == "rpent"
             and strip_mcp_prefix(str(get_field(item, "tool", ""))) == PYTHON_TOOL_NAME
-            and status_field(item) == "completed"
-            and not get_field(item, "error")
-            and tools.accepted_cell is not None
-            and tools.accepted_code is not None
-            and json_object(jsonable(get_field(item, "arguments")))
-            == {"code": tools.accepted_code}
         ):
-            state.accepted_confirmed = True
-            return "interrupt"
+            if (
+                status_field(item) == "completed"
+                and not get_field(item, "error")
+                and tools.accepted_cell is not None
+                and tools.accepted_code is not None
+                and json_object(jsonable(get_field(item, "arguments")))
+                == {"code": tools.accepted_code}
+            ):
+                state.accepted_confirmed = True
+                return "interrupt"
+            if (
+                tools.accepted_cell is None
+                and tools.rejected_submissions >= _MAX_CODEX_SUBMISSION_RETRIES
+            ):
+                return "interrupt"
     elif method in {"error", "fatal"}:
         summary = json.dumps(jsonable(payload), ensure_ascii=False, default=str)[:500]
         if bool(get_field(payload, "will_retry", False)):
@@ -556,15 +564,37 @@ def resolve_turn_result(
             ),
             not state.turn_finished or state.cleanup_incomplete,
         )
+    if tools.finish_result is not None:
+        return (
+            state.build_result(
+                elapsed_s, status="completed", include_assistant_text=True
+            ),
+            not state.turn_finished or state.cleanup_incomplete,
+        )
+    if tools.rejected_submissions >= _MAX_CODEX_SUBMISSION_RETRIES:
+        return (
+            state.build_result(
+                elapsed_s,
+                status="invalid_submission",
+                error=(
+                    f"python submission failed validation after "
+                    f"{tools.rejected_submissions} attempts"
+                ),
+                include_assistant_text=True,
+            ),
+            not state.turn_finished or state.cleanup_incomplete,
+        )
 
     turn_error = state.turn_failed_msg or state.stream_error
+    if turn_error is None and state.terminal_status == "failed":
+        turn_error = "Codex turn failed"
     if turn_error is not None:
         payload = (
             state.turn_failed_payload
             if state.turn_failed_payload is not None
             else state.stream_error_payload
         )
-        err_source = payload if payload is not None else turn_error
+        err_source = jsonable(payload) if payload is not None else turn_error
         if is_context_window_error(err_source):
             return (
                 state.build_result(

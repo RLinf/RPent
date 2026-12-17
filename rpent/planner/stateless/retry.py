@@ -39,7 +39,7 @@ _TRANSIENT_HTTP_STATUSES = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 52
 _NON_RETRYABLE_HTTP_STATUSES = frozenset({400, 401, 402, 403, 404, 422})
 
 _HTTP_STATUS_RE = re.compile(
-    r"\b(?:status(?:[_\s-]*code)?\s*[:=]\s*|http(?:/\d(?:\.\d)?)?\s+)(?P<code>[45]\d\d)\b",
+    r"\b(?:(?:http[_\s-]?)?status(?:[_\s-]*code)?\s*[:=]\s*|http(?:/\d(?:\.\d)?)?\s+)(?P<code>[45]\d\d)\b",
     re.IGNORECASE,
 )
 
@@ -121,7 +121,13 @@ def retry_backoff_seconds(
 
 def _extract_http_status(error: Any, text: str) -> int | None:
     if isinstance(error, Mapping):
-        for key in ("status_code", "http_status", "httpStatusCode", "status"):
+        for key in (
+            "status_code",
+            "http_status_code",
+            "http_status",
+            "httpStatusCode",
+            "status",
+        ):
             code = error.get(key)
             if type(code) is int and 400 <= code <= 599:
                 return code

@@ -85,6 +85,7 @@ class _ToolGate:
         self.accepted_code: str | None = None
         self.accepted_cell: dict[str, Any] | None = None
         self.accepted_tool_capture: Any = None
+        self.rejected_submissions: int = 0
 
     @property
     def finish_result(self) -> dict[str, Any] | None:
@@ -102,6 +103,7 @@ class _ToolGate:
             self.accepted_code = None
             self.accepted_cell = None
             self.accepted_tool_capture = None
+            self.rejected_submissions = 0
         if stale_capture is not None and not stale_capture.finished:
             stale_capture.finish("cancelled")
 
@@ -155,6 +157,7 @@ class _ToolGate:
             try:
                 validate_program(value)
             except (ValueError, TypeError, SyntaxError) as exc:
+                self.rejected_submissions += 1
                 return {
                     "accepted": False,
                     "error": f"{type(exc).__name__}: {exc}",

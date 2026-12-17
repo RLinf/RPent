@@ -278,22 +278,36 @@ class StatelessPlanner(Planner):
                 detail="wall timeout exhausted before observation",
             )
             return None
-        try:
-            coro = asyncio.to_thread(
+        worker = asyncio.create_task(
+            asyncio.to_thread(
                 collect_observation, policy_tools, no_images=self.no_images
             )
+        )
+        try:
             snapshot: ObservationSnapshot = await (
-                asyncio.wait_for(coro, timeout=remaining)
+                asyncio.wait_for(asyncio.shield(worker), timeout=remaining)
                 if remaining is not None
-                else coro
+                else asyncio.shield(worker)
             )
         except (asyncio.TimeoutError, TimeoutError):
+            try:
+                await cancel_and_wait(policy_tools.cancel_active_and_wait)
+            finally:
+                with contextlib.suppress(BaseException):
+                    await _wait_for_cleanup(worker)
             self._halt(
                 state,
                 "wall_budget_exhausted",
                 detail="wall timeout exhausted during observation",
             )
             return None
+        except asyncio.CancelledError:
+            try:
+                await cancel_and_wait(policy_tools.cancel_active_and_wait)
+            finally:
+                with contextlib.suppress(BaseException):
+                    await _wait_for_cleanup(worker)
+            raise
 
         if snapshot.cancelled or state.stop_event.is_set():
             self._halt(
@@ -417,8 +431,7 @@ class StatelessPlanner(Planner):
         effective_code = _effective_code(state, turn_result)
         if turn_result.status != "completed" or not effective_code:
             if policy_tools.finish_result is not None:
-                state.finish_result = policy_tools.finish_result
-                self._halt(state, "finish")
+                self._halt(state, "finish", finish_result=policy_tools.finish_result)
                 return None
             reason = (
                 "model_returned_without_code"

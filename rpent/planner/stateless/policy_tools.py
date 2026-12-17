@@ -111,6 +111,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
             replace(
                 self.python,
                 description=PYTHON_TOOL_DESCRIPTION,
+                uncertain_on_error=False,
                 _input_schema=dict(PYTHON_TOOL_SCHEMA),
             ),
             replace=True,
