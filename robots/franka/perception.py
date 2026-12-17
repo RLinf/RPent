@@ -29,6 +29,7 @@ from robots.franka.runtime_config import (
     get_robot_config_path,
     load_easy_handeye_yaml,
 )
+from robots.franka.tools import coerce_vec3
 from rpent.session import EnvState
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
@@ -50,7 +51,7 @@ def load_camera_meta(
     state: EnvState | None = None,
     step: int | None = None,
 ) -> dict[str, Any]:
-    """Load RLinf camera metadata from the RPent environment state."""
+    """Load the camera metadata saved with a recorded observation."""
     if state is None:
         raise ValueError("state is required to load camera metadata")
     step_idx, _ = _resolve_step(state, step)
@@ -59,7 +60,7 @@ def load_camera_meta(
     return state.load("camera_meta.json", step=step_idx)
 
 
-def load_calibration_bundle() -> dict[str, Any]:
+def load_calibration_bundle(*, require_wrist: bool = True) -> dict[str, Any]:
     """Load normalized hand-eye calibration for the Franka cameras.
 
     Reads the ``perception.calibration`` easy_handeye YAML mapping from the
@@ -84,16 +85,18 @@ def load_calibration_bundle() -> dict[str, Any]:
             ) from exc
         paths[key] = source_path
     external = _calibration_entry(data, "external")
-    wrist = _calibration_entry(data, "wrist")
-    return {
+    bundle = {
         "external": _normalize_calibration(paths["external"], external),
-        "wrist": _normalize_calibration(paths["wrist"], wrist),
         "convention": (
             "The YAML transformation is interpreted as the camera pose in the "
             "YAML base-frame coordinate system. The resulting matrix maps "
             "camera-frame homogeneous points into that base frame."
         ),
     }
+    if require_wrist or "wrist" in data:
+        wrist = _calibration_entry(data, "wrist")
+        bundle["wrist"] = _normalize_calibration(paths["wrist"], wrist)
+    return bundle
 
 
 @tool(readonly=True, exclude=("state",))
@@ -104,7 +107,7 @@ def view_perception_setup(
 ) -> ToolResult:
     """Read calibrated camera geometry and projection conventions."""
     meta = load_camera_meta(state=state, step=step)
-    calibration = load_calibration_bundle()
+    calibration = load_calibration_bundle(require_wrist=False)
     return ToolResult(
         data={
             "camera_meta": meta,
@@ -114,7 +117,15 @@ def view_perception_setup(
                 if isinstance(item, dict)
             },
             "convention": calibration["convention"],
-            "current_policy": "back_project accepts a single pixel from one camera and returns the corresponding point in the robot base frame. The tool owns depth lookup, intrinsics, and hand-eye calibration; callers should not manually compute camera transforms.",
+            "current_policy": (
+                "back_project uses recorded RGB pixels, aligned depth, camera intrinsics "
+                "and hand-eye calibration to estimate a point in the robot base frame. "
+                "Depth uses 5x5, 11x11, then 21x21 neighborhoods in the depth image, "
+                "preferring foreground at depth boundaries even when the center is valid. "
+                "The tool applies the recorded external camera offset in the base "
+                "frame and uses the recorded EE pose for the wrist when available. "
+                "Callers should not manually compute camera transforms."
+            ),
         }
     )
 
@@ -129,16 +140,20 @@ def back_project(
     debug: Annotated[bool, Field(json_schema_extra={"default": False})] = False,
     state: EnvState | None = None,
 ) -> ToolResult:
-    """Back-project one wrist or external-camera pixel into Franka base coordinates."""
+    """Estimate a base-frame point near a recorded wrist or external RGB pixel.
+
+    Depth uses a local foreground median, including when the center is valid.
+    Check the selected surface in the image before using its coordinates.
+    """
     if state is None:
         raise ValueError("state is required")
     step_idx, record_state = _resolve_step(state, step)
     meta = load_camera_meta(state=state, step=step)
-    calibration = load_calibration_bundle()
-    tcp_pose = _tcp_pose(record_state)
+    camera_alias = _normalize_camera_alias(camera)
+    calibration = load_calibration_bundle(require_wrist=camera_alias == "wrist")
+    tcp_pose, pose_source = _wrist_pose(record_state)
     t_base_tcp = pose7_to_matrix(tcp_pose)
 
-    camera_alias = _normalize_camera_alias(camera)
     if camera_alias == "wrist":
         t_camera_target = calibration["wrist"]["matrix"]
         target_frame = "tcp"
@@ -185,6 +200,7 @@ def back_project(
         "world_xyz": projection["point_base"],
         "coordinate_frame": "franka_base",
         "depth_m": projection.get("depth_m"),
+        "depth_source": projection["depth_source"],
         "step": step_idx,
         "source": "single_view_rgbd",
         "source_artifact": projection.get("depth_path"),
@@ -195,14 +211,18 @@ def back_project(
         out["selected_pixel_overlay"] = str(overlay_path)
     if debug:
         out["debug"] = {
+            "depth_pixel": projection["depth_pixel"],
+            "valid_depth_pixels": projection["valid_depth_pixels"],
+            "distortion_model": projection["distortion_model"],
             "point_camera": projection.get("point_camera"),
             "point_target": projection.get("point_target"),
             "target_frame": projection.get("target_frame"),
             "tcp_pose_xyzw": _round_vec(tcp_pose),
+            "tcp_pose_source": pose_source,
             "note": (
-                "Wrist points are transformed through the current robot TCP "
-                "pose. Third-person points use the fixed external camera "
-                "calibration."
+                "Wrist points use the recorded end-effector pose when available, "
+                "otherwise the TCP pose. Third-person points use the fixed external "
+                "calibration and any recorded base-frame offset."
             ),
         }
     return ToolResult(data=out)
@@ -283,7 +303,7 @@ def back_project_correspondence(
     step_idx, record_state = _resolve_step(state, step)
     meta = load_camera_meta(state=state, step=step)
     calibration = load_calibration_bundle()
-    tcp_pose = _tcp_pose(record_state)
+    tcp_pose, pose_source = _wrist_pose(record_state)
     t_base_tcp = pose7_to_matrix(tcp_pose)
     requests = _normalize_pixel_requests(
         third_person_row=third_person_row,
@@ -303,6 +323,7 @@ def back_project_correspondence(
             calibration=calibration,
             t_base_tcp=t_base_tcp,
             tcp_pose=tcp_pose,
+            pose_source=pose_source,
             request=request,
             debug=debug,
             depth_cache=depth_cache,
@@ -327,7 +348,7 @@ def back_project_correspondence(
                 "valid_count": len(valid_points),
                 "reliable_count": len(reliable_points),
                 "aggregate": _aggregate_points(reliable_points or valid_points),
-                "tcp_pose_source": "RLinf raw_base_state.tcp_pose",
+                "tcp_pose_source": pose_source,
             }
         )
     data = points[0]
@@ -351,6 +372,7 @@ def _back_project_one_correspondence(
     calibration: dict[str, Any],
     t_base_tcp: np.ndarray,
     tcp_pose: list[float],
+    pose_source: str,
     request: dict[str, int | None],
     debug: bool,
     depth_cache: dict[str, tuple[np.ndarray, Path]],
@@ -451,7 +473,7 @@ def _back_project_one_correspondence(
             wrist_col,
         ),
         "confidence": confidence,
-        "tcp_pose_source": "RLinf raw_base_state.tcp_pose",
+        "tcp_pose_source": pose_source,
         "warnings": _projection_warnings(third, wrist),
     }
     if point_base_wrist is not None:
@@ -465,10 +487,9 @@ def _back_project_one_correspondence(
         result["transforms"] = {
             "T_base_to_tcp": _round_matrix(t_base_tcp),
             "note": (
-                "Wrist points are transformed through the current robot TCP "
-                "pose. Third-person points are transformed through the fixed "
-                "external camera calibration. point_base is fused only when "
-                "the two base-frame estimates agree closely."
+                "Wrist points use the recorded hand-eye pose. Third-person points "
+                "use the external calibration and any base-frame offset. Fusion "
+                "requires close agreement between both base-frame estimates."
             ),
         }
         result["diagnostics"] = diagnostics
@@ -491,6 +512,105 @@ def _pixel_correspondence(
     }
 
 
+_DEPTH_WINDOW_RADII = (2, 5, 10)
+_DEPTH_BIMODAL_JUMP_M = 0.04
+_DEPTH_FOREGROUND_BAND_M = 0.03
+
+
+def _robust_window_depth(
+    depth: np.ndarray,
+    row: int,
+    col: int,
+) -> tuple[float | None, int, str]:
+    """Estimate foreground depth from the first nonempty 5/11/21-pixel window."""
+    h, w = depth.shape
+    for idx, radius in enumerate(_DEPTH_WINDOW_RADII):
+        r0 = max(0, row - radius)
+        r1 = min(h, row + radius + 1)
+        c0 = max(0, col - radius)
+        c1 = min(w, col + radius + 1)
+        patch = np.asarray(depth[r0:r1, c0:c1], dtype=np.float64)
+        valid = patch[np.isfinite(patch) & (patch > 0.0) & (patch <= 10.0)]
+        if valid.size == 0:
+            continue
+        source = (
+            "window_5x5"
+            if idx == 0
+            else f"expanded_window_{2 * radius + 1}x{2 * radius + 1}"
+        )
+        if valid.size >= 4:
+            p15, p85 = np.percentile(valid, [15, 85])
+            if p85 - p15 > _DEPTH_BIMODAL_JUMP_M:
+                foreground = valid[valid <= p15 + _DEPTH_FOREGROUND_BAND_M]
+                if foreground.size >= 2:
+                    return float(np.median(foreground)), int(valid.size), source
+        return float(np.median(valid)), int(valid.size), source
+    return None, 0, "missing"
+
+
+def _map_rgb_pixel(
+    row: int, col: int, rgb_size: tuple[int, int], target_size: tuple[int, int]
+) -> tuple[int, int]:
+    """Map a pixel center between aligned views of the same field of view."""
+    rgb_w, rgb_h = rgb_size
+    width, height = target_size
+    return int((row + 0.5) * height / rgb_h), int((col + 0.5) * width / rgb_w)
+
+
+def _camera_ray_unit_z(
+    *,
+    row: int,
+    col: int,
+    rgb_size: tuple[int, int],
+    k_matrix: np.ndarray,
+    k_inv: np.ndarray,
+    camera_meta: dict[str, Any],
+) -> tuple[np.ndarray, str]:
+    """Use the native sampled pixel or the already cropped RLinf image geometry."""
+    if "native_size" in camera_meta:
+        width, height = camera_meta["native_size"]
+        row, col = _map_rgb_pixel(row, col, rgb_size, (width, height))
+        coeffs = camera_meta["distortion"]
+        if "rs_distortion_model" not in camera_meta:
+            import cv2
+
+            xy = cv2.undistortPoints(
+                np.array([[[col, row]]], dtype=np.float64),
+                k_matrix,
+                np.asarray(coeffs, dtype=np.float64),
+            )[0, 0]
+            return np.array([*xy, 1.0]), "opencv"
+        model = camera_meta["rs_distortion_model"]
+    else:
+        width, height = rgb_size
+        raw = camera_meta.get("raw_color_intrinsics")
+        model = raw["distortion_model"] if raw else "none"
+        coeffs = raw.get("coeffs") if raw else None
+
+    model = model.split(".")[-1]
+    if model == "none":
+        return k_inv @ np.array([float(col), float(row), 1.0]), model
+    if model not in {
+        "brown_conrady",
+        "inverse_brown_conrady",
+        "ftheta",
+        "kannala_brandt4",
+    }:
+        raise ValueError(f"unsupported deprojection distortion model: {model}")
+    import pyrealsense2 as rs
+
+    intrinsics = rs.intrinsics()
+    intrinsics.width, intrinsics.height = width, height
+    intrinsics.fx, intrinsics.fy = k_matrix[0, 0], k_matrix[1, 1]
+    intrinsics.ppx, intrinsics.ppy = k_matrix[0, 2], k_matrix[1, 2]
+    intrinsics.model = getattr(rs.distortion, model)
+    intrinsics.coeffs = coeffs
+    return np.asarray(
+        rs.rs2_deproject_pixel_to_point(intrinsics, [col, row], 1.0),
+        dtype=np.float64,
+    ), model
+
+
 def _project_view_to_base(
     *,
     meta: dict[str, Any],
@@ -508,9 +628,10 @@ def _project_view_to_base(
     try:
         camera_key, camera_name = _resolve_camera_alias(meta, camera_alias)
         camera_meta = _camera_meta_for_key(meta, camera_key, camera_name)
-        k_matrix = np.asarray(camera_meta.get("intrinsic_K"), dtype=np.float64)
+        k_key = "native_intrinsic_K" if "native_size" in camera_meta else "intrinsic_K"
+        k_matrix = np.asarray(camera_meta.get(k_key), dtype=np.float64)
         if k_matrix.shape != (3, 3) or not np.isfinite(k_matrix).all():
-            raise ValueError(f"intrinsic_K missing for camera {camera_name}")
+            raise ValueError(f"{k_key} missing for camera {camera_name}")
         if k_inv_cache is not None and camera_key in k_inv_cache:
             k_inv = k_inv_cache[camera_key]
         else:
@@ -525,21 +646,43 @@ def _project_view_to_base(
         )
         if depth.ndim != 2:
             raise ValueError(f"expected 2D depth for {camera_key}, got {depth.shape}")
-        h, w = depth.shape
-        if row < 0 or row >= h or col < 0 or col >= w:
+        dh, dw = depth.shape
+        rgb_w, rgb_h = camera_meta.get("rgb_size") or camera_meta.get(
+            "output_resolution", (dw, dh)
+        )
+        if row < 0 or row >= rgb_h or col < 0 or col >= rgb_w:
             raise ValueError(
-                f"pixel ({row},{col}) out of bounds for {camera_key} depth {h}x{w}"
+                f"pixel ({row},{col}) out of bounds for {camera_key} view {rgb_h}x{rgb_w}"
             )
-        z = float(depth[int(row), int(col)])
-        if not np.isfinite(z) or z <= 0.0 or z > 10.0:
+        aligned = camera_meta.get(
+            "depth_aligned_to_color", meta.get("depth_aligned_to_color")
+        )
+        if aligned is False:
+            raise ValueError("back-projection requires depth aligned to the RGB view")
+        # Native recordings can retain full-resolution depth or sample it with RGB.
+        d_row, d_col = _map_rgb_pixel(row, col, (rgb_w, rgb_h), (dw, dh))
+        z, valid_depth_pixels, depth_source = _robust_window_depth(depth, d_row, d_col)
+        if z is None:
             raise ValueError(
-                f"invalid depth {z:.4f}m at {camera_key} pixel ({row},{col})"
+                f"no valid depth near {camera_key} RGB pixel ({row},{col}) "
+                f"at depth pixel ({d_row},{d_col}) after neighborhood search"
             )
-        pixel = np.array([float(col), float(row), 1.0], dtype=np.float64)
-        point_camera = k_inv @ pixel * z
+        ray, distortion_model = _camera_ray_unit_z(
+            row=row,
+            col=col,
+            rgb_size=(rgb_w, rgb_h),
+            k_matrix=k_matrix,
+            k_inv=k_inv,
+            camera_meta=camera_meta,
+        )
+        point_camera = ray * z
         point_target = t_camera_target @ np.array([*point_camera, 1.0])
         if target_frame == "base":
-            point_base_h = point_target
+            point_base_h = point_target.copy()
+            if "offset_base_m" in camera_meta:
+                point_base_h[:3] += coerce_vec3(
+                    camera_meta["offset_base_m"], name="offset_base_m"
+                )
         elif target_frame == "tcp":
             point_base_h = t_base_tcp @ point_target
         else:
@@ -550,6 +693,10 @@ def _project_view_to_base(
             "camera_name": camera_name,
             "pixel": [int(row), int(col)],
             "depth_m": round(z, 5),
+            "depth_source": depth_source,
+            "depth_pixel": [d_row, d_col],
+            "valid_depth_pixels": valid_depth_pixels,
+            "distortion_model": distortion_model,
             "depth_path": str(depth_path),
             "point_camera": _round_vec(point_camera),
             "point_target": _round_vec(point_target[:3]),
@@ -752,12 +899,15 @@ def _load_cached_depth(
     return depth, depth_path
 
 
-def _tcp_pose(record_state: dict[str, Any]) -> list[float]:
+def _wrist_pose(record_state: dict[str, Any]) -> tuple[list[float], str]:
+    """Hand-eye calibration follows the controller EE, even for an offset tool tip."""
     raw = (record_state or {}).get("raw_base_state") or {}
+    if raw.get("ee_pose") is not None:
+        return [float(v) for v in raw["ee_pose"]], "raw_base_state.ee_pose"
     pose = raw.get("tcp_pose")
     if pose is None:
         raise ValueError("recorded state is missing raw_base_state.tcp_pose")
-    return [float(v) for v in pose]
+    return [float(v) for v in pose], "RLinf raw_base_state.tcp_pose"
 
 
 def _calibration_entry(bundle: dict[str, Any], name: str) -> dict[str, Any]:

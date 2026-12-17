@@ -71,8 +71,7 @@ FRANKA_DASHBOARD_SPEC: DashboardSpec = {
     "primitives": (
         "move_delta",
         "rotate_delta",
-        "open_gripper",
-        "close_gripper",
+        "set_gripper",
         "vla_grasp",
     ),
 }

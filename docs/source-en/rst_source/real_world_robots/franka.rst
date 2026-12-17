@@ -55,6 +55,11 @@ the robot config, mapping each camera to its easy_handeye YAML (the checked-in
 Paths may be absolute, ``~``-prefixed, or relative; relative paths resolve
 against the working directory RPent is launched from.
 
+You can omit ``wrist`` when calling ``view_perception_setup`` or
+back-projecting pixels from the external camera alone. Back-projection
+from the wrist camera or both cameras requires both calibration files.
+Every YAML file listed in the configuration must be valid.
+
 Development Configuration
 -------------------------
 
@@ -139,8 +144,9 @@ The VLA server must be deployed separately for now. Without
 Tools and Artifacts
 -------------------
 
-The extension exposes ``view_env_state``, ``view_camera_meta``, ``move_delta``,
-``rotate_delta``, ``open_gripper``, ``close_gripper``, and ``vla_grasp``.
+The extension exposes ``view_env_state``, ``view_camera_meta``,
+``view_perception_setup``, ``back_project``, ``back_project_correspondence``,
+``move_delta``, ``rotate_delta``, ``set_gripper``, and ``vla_grasp``.
 Mutating tools capture robot state, wrist and external RGB images, optional
 aligned depth arrays, and camera metadata in ``states.json`` and the per-step
 image and depth files.
@@ -150,10 +156,18 @@ image and depth files.
 Franka Flash plans (task cards)
 --------------------------------
 
-Single and dual Franka support ``--planner flash`` using a reviewed version-1
-JSON plan. A plan records primitive order and motion intent; Molmo selects a
+Single and dual Franka support ``--planner flash`` using a reviewed JSON
+plan. Single-arm Franka generates v2 plans. Dual Franka still uses v1.
+A plan records primitive order and motion intent. Molmo selects a
 pixel in a fresh camera image for each translation. Existing calibrated depth
 projection converts it into robot coordinates. No planning model is called.
+
+.. warning::
+
+   Flash rejects single-arm v1 plans containing ``move_delta`` before
+   connecting to the hardware. Regenerate a v2 plan from the original
+   recording and annotations, then review the offsets. Other single-arm
+   v1 plans can still run.
 
 The stored translation offset is the demonstrated **actual TCP endpoint**
 minus the demonstrated anchor position. Replay adds this offset to the newly
@@ -211,10 +225,9 @@ frame. A successful RPC does not certify task success: the final operator
 verdict determines the result. ``flash_outcome.json`` and
 ``flash_recipe.jsonl`` record the outcome and issued actions.
 
-Only reviewed v1 plans are supported. Experimental supervised v2 plans,
-stage splicing, reference-image selection and historical-point reuse are not
-part of this interface. These commands require robot-specific installation and
-operator validation; offline unit tests do not establish real-robot success.
+Flash does not support experimental supervised plans, stage splicing,
+reference-image selection or historical-point reuse. Verify the plan on
+the intended robot with an operator present.
 
 .. _optional-agent-grounding-fallback:
 

@@ -538,13 +538,13 @@ class DualFrankaToolkit(FrankaToolkit):
     def declared_tools(cls) -> list[Tool]:
         """Collect declarations for registration and the offline manual CLI."""
         return [
-            # The inherited single-arm VLA entry point is not a dual-arm tool.
+            # Inherited single-arm commands are not dual-arm tools.
             *(
                 definition
                 for definition in iter_tools(
                     cls._primitives_cls, cls._tools_module, dual_franka_perception, cls
                 )
-                if definition.name != "vla_grasp"
+                if definition.name not in {"vla_grasp", "set_gripper"}
             ),
             replace(
                 franka_tools.view_camera_meta,
