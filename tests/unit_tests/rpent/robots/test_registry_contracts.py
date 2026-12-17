@@ -41,6 +41,7 @@ EXPECTED_ROBOTS = (
     "robodojo",
     "robolab",
     "robotwin",
+    "so101",
     "yam",
 )
 
@@ -53,6 +54,14 @@ PROMPT_VARIABLES = {
         "seed": 0,
         "max_episode_steps": 500,
         "memory_dir": "/memory",
+    },
+    "so101": {
+        "task_id": 1,
+        "task_name": "vla_grasp",
+        "instruction": "Open the gripper, then use vla_grasp",
+        "success_criteria": "object is held between the fingers",
+        "constraints": "1. Inspect the wrist image after every action",
+        "output_dir": Path("/output"),
     },
     "yam": {
         "task_id": 1,

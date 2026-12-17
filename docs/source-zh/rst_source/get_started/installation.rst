@@ -81,6 +81,9 @@ PyPI 镜像与 CUDA PyTorch 后端
    * - 双臂 Franka
      - ``./rpent-install.sh install robot-dual_franka --venv .venv-dual-franka-real``
      - 3.12 · :doc:`../real_world_robots/dual_franka`
+   * - SO-101（控制机）
+     - ``./rpent-install.sh install robot-so101 --venv .venv-so101``
+     - 3.11 · :doc:`../real_world_robots/so101`
    * - YAM（控制机）
      - ``./rpent-install.sh install robot-yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`

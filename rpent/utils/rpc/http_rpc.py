@@ -96,6 +96,11 @@ class HttpRpcClient(RpcClient):
             else None
         )
 
+    @property
+    def base_url(self) -> str:
+        """Server address this client posts to."""
+        return self._base_url
+
     def call(
         self,
         method: str,

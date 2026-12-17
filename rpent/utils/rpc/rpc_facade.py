@@ -69,8 +69,10 @@ class RpcFacade:
 
     Subclasses register methods in ``self._rpc`` (typically in ``__init__``
     or a ``_register_rpc`` hook). Read-only methods listed in
-    ``self._readonly_methods`` run under a shared read lock; mutating
-    methods acquire an exclusive write lock.
+    ``self._readonly_methods`` run under a shared read lock, mutating
+    methods acquire an exclusive write lock, and methods listed in
+    ``self._lockfree_methods`` run without the dispatch lock for reads that
+    only touch a thread-safe cache.
 
     The base owns the shutdown event, the ``shutdown`` / ``healthz`` RPC
     methods, transport binding, parent-watch, and clean teardown.
@@ -90,6 +92,7 @@ class RpcFacade:
         self._dispatch_lock = RWLock()
         self._rpc: dict[str, Callable] = {}
         self._readonly_methods: set[str] = set()
+        self._lockfree_methods: set[str] = set()
 
     def close(self) -> None:
         """Clean up resources. Override in subclasses that hold resources."""
@@ -144,6 +147,8 @@ class RpcFacade:
         handler = self._rpc.get(method)
         if handler is None:
             raise ValueError(f"unknown RPC method: {method!r}")
+        if method in self._lockfree_methods:
+            return handler(*args, **kwargs)
         if method in self._readonly_methods:
             with self._dispatch_lock.read():
                 return handler(*args, **kwargs)
@@ -156,6 +161,8 @@ class RpcFacade:
         handler = self._rpc.get(method)
         if handler is None:
             raise ValueError(f"unknown RPC method: {method!r}")
+        if method in self._lockfree_methods:
+            return handler(*args, **kwargs, session_id=session_id)
         if method in self._readonly_methods:
             with self._dispatch_lock.read():
                 return handler(*args, **kwargs, session_id=session_id)
