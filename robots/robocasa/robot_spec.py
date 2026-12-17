@@ -34,6 +34,7 @@ from robots.robocasa.memory import (
     validate_options,
 )
 from robots.robocasa.prompt_bundle import (
+    RoboCasaPromptBundle,
     code_system_prompt,
     system_prompt,
     user_prompt,
@@ -46,10 +47,10 @@ from rpent.components.models.backends import (
 from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.memory import MemoryManager
-from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
+    stop_owned_daemons,
     try_spawn_server,
     try_wait_server,
 )
@@ -216,7 +217,7 @@ def get_robot_spec() -> RobotSpec:
     """
     return RobotSpec(
         name="robocasa",
-        prompts=PromptBundle(
+        prompts=RoboCasaPromptBundle(
             system=system_prompt,
             user=user_prompt,
             code_system=code_system_prompt,
@@ -224,13 +225,14 @@ def get_robot_spec() -> RobotSpec:
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,
-        resolve_dashboard=lambda args: ROBOCASA_DASHBOARD_SPEC,
+        resolve_dashboard=_dashboard,
+        prepare_prompt_vars=_prepare_prompt_vars,
         flywheel=FLYWHEEL_CONFIG,
         supports_exploration=True,
         supports_no_am=True,
         finalize_run=finalize_cell_result,
         prepare_memory=prepare_memory,
-        validate_args=validate_options,
+        validate_args=_validate_args,
     )
 
 
@@ -244,6 +246,14 @@ def get_toolkit(
     state_output_dir: Path | str | None = None,
 ):
     """Return the RoboCasa toolkit for the current session."""
+    if config.prompt_vars.get("code_api") == "lento":
+        from robots.robocasa.lento.surface import LentoRoboCasaToolkit
+
+        return LentoRoboCasaToolkit(
+            runtime_kwargs=runtime_kwargs,
+            dashboard_events=dashboard_events,
+            state_output_dir=state_output_dir,
+        )
     from robots.robocasa.toolkit import RoboCasaToolkit
 
     memory: MemoryManager | None = None
@@ -276,6 +286,10 @@ def get_toolkit(
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     """Register RoboCasa CLI flags on the shared ``parser``."""
     add_cuda_device_arg(parser)
+    parser.add_argument("--code-api", choices=("default", "lento"), default="default")
+    parser.add_argument("--pointing-mode", choices=("molmo",), default="molmo")
+    parser.add_argument("--map", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--deterministic-reset", action="store_true")
     parser.add_argument(
         "--memory-version",
         choices=MEMORY_VERSIONS,
@@ -337,10 +351,86 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     )
 
 
+def _lento(args: argparse.Namespace) -> bool:
+    return getattr(args, "code_api", "default") == "lento"
+
+
+def _dashboard(args: argparse.Namespace) -> DashboardSpec:
+    if not _lento(args):
+        return ROBOCASA_DASHBOARD_SPEC
+    from robots.robocasa.lento.prompts import PRIMITIVES
+
+    return {
+        **ROBOCASA_DASHBOARD_SPEC,
+        "primitives": (*PRIMITIVES, "parallel"),
+        "runtime_components": (
+            {"name": "env", "label": "ENV", "scope": "unique"},
+            {"name": "molmo", "label": "Molmo", "scope": "shared"},
+            *(
+                ({"name": "semantic_map", "label": "Map", "scope": "shared"},)
+                if args.map
+                else ()
+            ),
+        ),
+    }
+
+
+def _prepare_prompt_vars(
+    args: argparse.Namespace, config: RunConfig, runtime_kwargs: dict[str, Any]
+) -> dict:
+    if not _lento(args):
+        return {}
+    text = runtime_kwargs["env_client"].get_task_language() or args.task_name
+    config.task_desc["instruction"] = text
+    return {"task_language": text}
+
+
+def _validate_args(args: argparse.Namespace) -> None:
+    validate_options(args)
+    if not _lento(args):
+        return
+    from components.tools.lento.runtime import inference_config_from_args
+
+    if args.planner != "stateless" or args.policy_mode != "code":
+        raise ValueError(
+            "--code-api lento requires --planner stateless --policy-mode code"
+        )
+    backend = getattr(args, "stateless_backend", "codex")
+    if backend == "api" and sys.version_info < (3, 11):
+        raise ValueError(
+            "RoboCasa Lento --stateless-backend api requires Python 3.11 or newer, "
+            f"got {sys.version_info[0]}.{sys.version_info[1]}. "
+            "Run the simulator under Python 3.10 and connect the planner with --env-endpoint."
+        )
+    if getattr(args, "explore", False) or getattr(args, "enable_direct_action", False):
+        raise ValueError(
+            "--code-api lento does not support exploration or direct actions"
+        )
+    inf = inference_config_from_args(args)
+    if not (inf.ruainfer_url or (inf.grounder and inf.grounder.url)):
+        raise ValueError(
+            "RoboCasa requires Molmo grounding via --ruainfer-url or --grounder-url"
+        )
+    map_on = bool(getattr(args, "map", True))
+    explicit_p = bool(
+        "perceive" in inf.named_endpoints and inf.named_endpoints["perceive"].url
+    )
+    has_p = bool(
+        inf.ruainfer_url or (inf.segmenter and inf.segmenter.url) or explicit_p
+    )
+    if not map_on and explicit_p:
+        raise ValueError("--segmenter-perceive-url cannot be combined with --no-map")
+    if map_on and not has_p:
+        raise ValueError(
+            "RoboCasa with --map requires --ruainfer-url, --segmenter-url, or --segmenter-perceive-url"
+        )
+
+
 def _parse_config(args: argparse.Namespace) -> RunConfig:
     """Validate final ``args`` and derive per-run identifiers."""
-    select_optional_am(args, "robocasa")
-    validate_options(args)
+    _validate_args(args)
+    if not _lento(args):
+        select_optional_am(args, "robocasa")
     if not args.task_name:
         raise ValueError("--task-name is required")
 
@@ -391,12 +481,19 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         )
     output_dir = Path(output_dir)
 
+    task_desc = {"task_name": args.task_name, "split": args.split, "seed": args.seed}
+    if _lento(args):
+        prompt_vars.update(
+            code_api="lento", pointing_mode="molmo", semantic_map_enabled=args.map
+        )
+        task_desc["code_api"] = "lento"
     return RunConfig(
+        use_memory=not _lento(args),
         enable_direct_action=getattr(args, "enable_direct_action", False),
         recipe_tag=recipe_tag,
         output_dir=output_dir,
         prompt_vars=prompt_vars,
-        task_desc={"task_name": args.task_name, "split": args.split, "seed": args.seed},
+        task_desc=task_desc,
     )
 
 
@@ -436,6 +533,11 @@ def _spawn_env_server(
                 "--port",
                 str(port),
                 "--parent-watch",
+                *(
+                    ["--deterministic-reset"]
+                    if getattr(args, "deterministic_reset", False)
+                    else []
+                ),
                 *(["--cuda-device", str(device)] if device is not None else []),
             ],
             env_overrides={
@@ -499,8 +601,9 @@ def _init_runtime(
     Each server can be spawned or attached-to independently: pass an
     endpoint to attach, or leave it unset to spawn a local subprocess.
     """
-    select_optional_am(args, "robocasa")
-    from components.models.rldx.client import RoboCasaVLAClient
+    if not _lento(args):
+        select_optional_am(args, "robocasa")
+        from components.models.rldx.client import RoboCasaVLAClient
     from robots.robocasa.env_client import RoboCasaEnvClient
 
     starters = {
@@ -528,14 +631,15 @@ def _init_runtime(
     selected = {
         component["name"]
         for component in select_runtime_components(
-            args, ROBOCASA_DASHBOARD_SPEC["runtime_components"], components
+            args, _dashboard(args)["runtime_components"], components
         )
     }
 
     # HF selection waits for the Dashboard task's model. Local shared services
     # can validate their fixed root before a task is selected.
     if (
-        hasattr(args, "memory_profile")
+        not _lento(args)
+        and hasattr(args, "memory_profile")
         and getattr(args, "policy_mode", "tools") != "code"
         and not getattr(args, "explore", False)
         and ("env" in selected or getattr(args, "memory_profile", None) == "local")
@@ -571,4 +675,56 @@ def _init_runtime(
         )
         runtime_kwargs.update(component_kwargs)
 
+    if _lento(args):
+        try:
+            _connect_perception(args, selected, dashboard_events, runtime_kwargs)
+        except BaseException:
+            stop_owned_daemons(owned_daemons, dashboard_events)
+            raise
     return list(owned_daemons.values()), runtime_kwargs
+
+
+def _connect_perception(
+    args: argparse.Namespace,
+    selected: set[str],
+    dashboard_events: DashboardEventSink,
+    kw: dict,
+) -> None:
+    from components.models.molmo.client import MolmoClient
+    from components.tools.lento.runtime import connect_grounder, connect_role_client
+    from rpent.inference import InferenceContext
+
+    ctx = getattr(args, "inference_context", None)
+    grounder = perceive_seg = None
+    if "molmo" in selected:
+        if not isinstance(ctx, InferenceContext) or ctx.grounder is None:
+            raise ValueError(
+                "grounder endpoint not configured; pass --ruainfer-url or --grounder-url"
+            )
+        grounder = ctx.grounder
+    if "semantic_map" in selected:
+        perceive_seg = (
+            ctx.named_segmenter("perceive")
+            if isinstance(ctx, InferenceContext)
+            else None
+        )
+        if perceive_seg is None:
+            raise ValueError(
+                "segmenter endpoint not configured for semantic map; pass "
+                "--ruainfer-url, --segmenter-url, or --segmenter-perceive-url"
+            )
+
+    if grounder is not None:
+        connect_grounder(dashboard_events, grounder)
+        kw["molmo_client"] = MolmoClient(grounder, point_mode="surface")
+    if perceive_seg is not None:
+        from components.models.fast_perception.client import FastPerceptionClient
+
+        connect_role_client(
+            dashboard_events,
+            "semantic_map",
+            perceive_seg,
+            expected_role="segmenter",
+            required_capability="perceive",
+        )
+        kw["semantic_map_frontend"] = FastPerceptionClient(perceive_seg)

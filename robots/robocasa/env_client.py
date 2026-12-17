@@ -55,6 +55,9 @@ class RoboCasaEnvClient(BaseEnvClient):
 
     # ---- state accessors ----
     def reset(self):
+        self.episode_id = None
+        self.control_steps = 0
+        self._step_done = self._step_truncated = False
         self.last_obs = self._client.call(
             "env.reset", timeout_s=self._TIMEOUT_S["env.reset"]
         )
@@ -159,3 +162,56 @@ class RoboCasaEnvClient(BaseEnvClient):
             args=(unmap_result,),
             timeout_s=self._TIMEOUT_S["default"],
         )
+
+    def _read_boundary(self, method: str) -> dict:
+        data = self._client.call("env." + method, timeout_s=30.0)
+        self._check_boundary(data, self.control_steps)
+        return data
+
+    def _check_boundary(self, data: dict, expected: int) -> None:
+        if data["episode_id"] != self.episode_id or data["control_steps"] != expected:
+            raise RuntimeError(
+                f"Expected RoboCasa episode/step {self.episode_id}/{expected}, "
+                f"found {data['episode_id']}/{data['control_steps']}"
+            )
+
+    def sensor_snapshot(self) -> dict:
+        """Bind the first capture to the reset episode and check later captures."""
+        if self.episode_id is not None:
+            return self._read_boundary("sensor_snapshot")
+        data = self._client.call("env.sensor_snapshot", timeout_s=60.0)
+        self.episode_id = data["episode_id"]
+        self._check_boundary(data, 0)
+        return data
+
+    def robot_model_state(self) -> dict:
+        """Read the arm pose and controller for the current control step."""
+        return self._read_boundary("robot_model_state")
+
+    def mobile_model_state(self) -> dict:
+        """Read the base calibration and torso for the current control step."""
+        return self._read_boundary("mobile_model_state")
+
+    def task_status(self) -> dict:
+        """Read native success without inferring it from episode termination."""
+        return self._read_boundary("task_status")
+
+    @property
+    def motion_stopped(self) -> bool:
+        """Stop feedback on a verified goal, native done or time limit."""
+        return self._step_done or self._step_truncated
+
+    def step_lento(self, action: np.ndarray) -> None:
+        """Submit one composite action and require a matching acknowledgement."""
+        if self.episode_id is None or self.motion_stopped:
+            raise RuntimeError("Expected an active RoboCasa episode")
+        obs, _, done, info = self._client.call(
+            "env.step",
+            args=(action, self.episode_id, self.control_steps),
+            timeout_s=self._TIMEOUT_S["env.step"],
+        )
+        self._check_boundary(info, self.control_steps + 1)
+        self._step_done = bool(done or info["episode_terminated"])
+        self._step_truncated = info["TimeLimit.truncated"]
+        self.control_steps += 1
+        self.last_obs = obs

@@ -8,7 +8,7 @@ RoboCasa365
 
    Kitchen scenes, objects, and tasks in RoboCasa365. Source: `RoboCasa365 project <https://github.com/robocasa/robocasa>`_.
 
-Run kitchen manipulation tasks with RPent in RoboCasa365, then reproduce Target50 experiments. This integration uses the PandaOmron mobile manipulator and the RLDX-1 action model; its CLI name is ``robocasa``.
+Run kitchen manipulation tasks with RPent in RoboCasa365, then reproduce Target50 experiments. Use ``--robot robocasa`` to control the PandaOmron mobile manipulator with RLDX-1 or Lento.
 
 .. _robocasa-overview:
 
@@ -22,11 +22,11 @@ Check the model, task, and runtime requirements before following the installatio
 
    .. grid-item-card:: Action Models
 
-      RLDX-1
+      RLDX-1; none with Lento, where the planner controls the robot with Python.
 
    .. grid-item-card:: Planners
 
-      ``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``
+      ``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``, ``stateless``
 
    .. grid-item-card:: Tasks
 
@@ -34,7 +34,7 @@ Check the model, task, and runtime requirements before following the installatio
 
    .. grid-item-card:: Hardware
 
-      Linux, NVIDIA GPU; Python 3.10; CUDA and EGL.
+      Linux, NVIDIA GPU; CUDA and EGL. Python 3.10 for the simulator and RLDX-1; Python 3.11 or 3.12 for the Lento planner.
 
 Tasks
 ~~~~~~~~~~~~
@@ -70,11 +70,11 @@ The table distinguishes planner tools, model inputs, and the environment’s suc
    * - Item
      - Description
    * - Observation
-     - Camera views, depth/world coordinates, and mobile-base, end-effector, and gripper state. RLDX-1 receives three camera histories plus state and task text.
+     - Camera views, depth/world coordinates, and mobile-base, end-effector, and gripper state. RLDX-1 receives three camera histories plus state and task text. With Lento, the planner reads RGB-D views and robot state from Python (see :ref:`robocasa-lento`).
    * - Action
-     - The planner calls ``rldx_skill`` and motion primitives. RLDX-1 predicts end-effector, gripper, base-motion, and control-mode commands.
+     - The planner calls ``rldx_skill`` and motion primitives. RLDX-1 predicts end-effector, gripper, base-motion, and control-mode commands. With Lento, the planner calls ``robo.*`` motion primitives from Python.
    * - Reward / success
-     - Evaluate success using the environment’s ``_check_success()`` result exposed as ``state.success``.
+     - Evaluate success using the environment’s ``_check_success()`` result. RLDX-1 exposes it as ``state.success``; Lento exposes it as ``task_success`` in ``data.state()``.
    * - Task prompt
      - Use the current environment’s complete ``task_language``; historical memory does not replace it.
 
@@ -137,6 +137,10 @@ files in the next section.
 VLA Configuration
 -----------------
 
+.. note::
+
+   Skip this section if you use Lento (:ref:`robocasa-lento`), which does not use RLDX-1.
+
 RLDX-1 needs both fine-tuned weights and base-model support files. Download both
 below. Model and asset licenses apply separately.
 
@@ -191,17 +195,89 @@ Configure your model service with :doc:`../guides/configure_planner` and check i
 
 You can also use ``--planner api``, ``--planner codex``, ``--planner gemini_cli``, or ``--planner opencode``; see the planner guide above.
 
+.. _robocasa-lento:
+
+Run a Task with Lento
+~~~~~~~~~~~~~~~~~~~~~
+
+With ``--code-api lento``, the planner controls the arm, base and torso through
+Python calls, without RLDX-1 weights or task memory. The default
+``--code-api default`` keeps the RLDX-1 workflow.
+
+The planner reads the ``agentview``, ``wrist`` and ``navview`` RGB-D views and
+robot state through ``data.state()`` and ``data.read(ref)``. It calls
+``robo.move_pose``, ``robo.move_delta``, ``robo.set_gripper``, ``robo.move_base``,
+``robo.navigate_to``, ``robo.move_torso``, ``robo.ground`` (Molmo) and
+``robo.finish``; ``robo.parallel`` moves two or three of the arm, base and torso
+together.
+
+The simulator runs on Python 3.10 and the stateless API planner needs Python
+3.11 or 3.12, so the run uses two terminals: the first runs the simulator and
+the second runs the planner. Install ``nono`` (:ref:`pyrua-sandbox`) and start a
+RUAInfer server
+(`RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_)
+that serves the planner model, Molmo for grounding and FastPerception for the
+semantic map. RUAInfer runs separately, on a remote host or in a third terminal.
+
+In the first terminal, start the environment server from the Python 3.10
+environment created during installation:
+
+.. code-block:: bash
+
+   export ROBOCASA_ASSETS_PATH=~/.robocasa/assets
+   MUJOCO_GL=egl .venv-robocasa/bin/python -m components.sim.robocasa.env_server \
+     --task-name OpenDrawer --split target --seed 1 --deterministic-reset --port 8765
+
+``--deterministic-reset`` is optional; it reapplies the seed on each reset.
+
+In the second terminal, install Lento in Python 3.12, check that RUAInfer
+serves the planner, grounder and segmenter, and connect to the server with
+``--env-endpoint``, using the same task, split and seed:
+
+.. code-block:: bash
+
+   ./rpent-install.sh install tool-lento --python 3.12 --venv .venv-lento
+   source .venv-lento/bin/activate
+   rpent check-inference --ruainfer-url http://127.0.0.1:18080 --roles planner grounder segmenter
+   rpent --robot robocasa --planner stateless --stateless-backend api \
+     --policy-mode code --code-api lento --pointing-mode molmo --map \
+     --ruainfer-url http://127.0.0.1:18080 --no-async-observer \
+     --env-endpoint http://127.0.0.1:8765 --task-name OpenDrawer --split target --seed 1
+
+Molmo grounding (``--pointing-mode molmo``) and the semantic map (``--map``) are
+on by default. Whenever RUAInfer serves an observer, the async observer is on
+unless you pass ``--no-async-observer``; it watches the run in the background and
+can interrupt a cell to trigger a replan. The example turns it off. Adjust the run
+with these flags:
+
+- **RUAInfer server**: replace ``http://127.0.0.1:18080`` in both commands with your server's URL.
+- **Semantic map**: replace ``--map`` with ``--no-map`` to run without FastPerception, and remove ``segmenter`` from the ``--roles`` of ``rpent check-inference``.
+
+Stop the environment server in the first terminal after the run.
+
+.. dropdown:: Optional: Direct Endpoints
+
+   Replace ``--ruainfer-url`` with ``--planner-url``, ``--planner-model``,
+   ``--grounder-url`` and ``--segmenter-url``. Omit ``--segmenter-url`` with
+   ``--no-map``.
+
 .. _inspect-the-result:
 
 View Results
 ------------
 
-Task success comes from the environment’s ``_check_success()`` result, exposed as ``state.success``. The planner’s ``finish`` status ends its conversation and is not an evaluation label. Inspect ``result.json``, ``transcript_*.json``, and ``run.log`` in the output directory; service startup errors are in ``env_server.log`` and ``vla_server.log``.
+The default output directory is ``logs/<timestamp>_<task_name>_<split>_s<seed>/``; pass ``--output-dir`` to choose another one.
+
+Task success comes from the environment’s ``_check_success()`` result. RLDX-1 exposes it as ``state.success``; Lento exposes it as ``task_success`` in ``data.state()``. The planner’s ``finish`` status ends its conversation and is not an evaluation label. Inspect ``result.json``, ``transcript_*.json``, and ``run.log`` in the output directory; service startup errors are in ``env_server.log`` and ``vla_server.log``.
+
+For Lento runs, ``success`` in ``result.json`` holds the same native verdict, with ``success_source: "task_success"``. A cancelled run or an unconfirmed control step leaves ``success`` at ``null`` and ``valid`` at ``false``; ``stop_info`` gives the reason. ``stateless/report.json`` and ``code_policy/`` hold the planner and cell execution records (see :ref:`pyrua-run-records`).
 
 Use ``--dashboard`` to watch cameras and planner output; see :doc:`../guides/dashboard` for the shared workflow.
 
 Task Memory
 -----------
+
+This workflow applies only to the default RLDX-1 mode (``--code-api default``).
 
 CLI and Dashboard select HF memory by planner model: ``gpt-5.5`` uses
 ``robocasa/GPT_5.5_xhigh/`` and ``gpt-6-astra`` uses
@@ -300,6 +376,8 @@ local exploration output and custom sources.
 Exploration Mode
 ----------------
 
+This workflow applies only to the default RLDX-1 mode (``--code-api default``).
+
 Add ``--explore`` to let the planner reset, retry and save local memory. The
 directory may start empty. Each run allows up to three planner sessions, with
 at most five attempts per session by default:
@@ -326,6 +404,8 @@ at most five attempts per session by default:
 
 Experiment Reproduction (Target50)
 ----------------------------------
+
+This workflow applies only to the default RLDX-1 mode (``--code-api default``).
 
 Target50 covers 50 kitchen tasks and 340 runs. The example below uses Codex,
 GPT-5.5 and xhigh with task-specific and global memory.

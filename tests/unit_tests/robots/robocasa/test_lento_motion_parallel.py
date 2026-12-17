@@ -1,0 +1,252 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Measured servo behavior without a simulator or VLA."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from robots.robocasa.lento.motion import (
+    MobileArmControl,
+    Motion,
+    TorsoControl,
+    arm_command,
+    relative_goal,
+)
+
+
+def mobile_state(x=0.0, yaw=0.0, height=0.1):
+    probes = []
+    q = np.array([x, 0.0, yaw])
+    for offset in (np.zeros(3), *np.eye(3) * 0.01):
+        pose = np.eye(4)
+        pose[:2, 3] = (q + offset)[:2]
+        pose[:3, :3] = Rotation.from_euler("z", yaw + offset[2]).as_matrix()
+        probes.append({"world_from_base": pose, "q": q + offset})
+    bias = np.zeros((3, 10))
+    bias[:, 2] = -1
+    return {
+        "world_from_base": probes[0]["world_from_base"],
+        "q": q,
+        "qvel": np.zeros(3),
+        "joint_axes": np.eye(3),
+        "probes": probes,
+        "drive": {
+            "gain": np.ones(3),
+            "frictionloss": np.zeros(3),
+            "damping": np.zeros(3),
+            "bias": bias,
+            "gear": np.tile([1, 0, 0, 0, 0, 0], (3, 1)),
+            "ctrlrange": np.tile([-1, 1], (3, 1)),
+        },
+        "controller": {
+            "class": "LegacyMobileBaseJointVelocityController",
+            "impedance_mode": "fixed",
+            "input_min": -np.ones(3),
+            "input_max": np.ones(3),
+            "init_ori": np.eye(3),
+            "control_freq": 20,
+        },
+        "torso": {
+            "state": {
+                "available": True,
+                "position_m": height,
+                "velocity_m_s": 0.0,
+                "limits_m": [0.0, 0.34],
+            },
+            "controller": {
+                "class": "JointPositionController",
+                "input_type": "delta",
+                "impedance_mode": "fixed",
+                "input_min": -1,
+                "input_max": 1,
+                "output_min": -0.01,
+                "output_max": 0.01,
+            },
+        },
+    }
+
+
+class FakeEnv:
+    def __init__(self):
+        self.actions = []
+        self.x = 0.0
+        self.height = 0.1
+        self.yaw = 0.0
+        self.motion_stopped = False
+        self.gripper_qpos = np.array([0.02, -0.02])
+        self.control_steps = 0
+
+    @property
+    def current_raw_obs(self):
+        return {
+            "robot0_base_pos": np.array([self.x, 0.0, 0.0]),
+            "robot0_base_quat": Rotation.from_euler("z", self.yaw).as_quat(),
+        }
+
+    def robot_model_state(self):
+        pose = np.eye(4)
+        pose[:3, 3] = [self.x, 0, self.height]
+        return {
+            "world_from_base": pose,
+            "probes": [{"world_from_tcp": pose}],
+            "controller": {
+                "input_type": "delta",
+                "input_ref_frame": "world",
+                "impedance_mode": "fixed",
+                "input_min": -1,
+                "input_max": 1,
+                "output_min": -np.ones(6) * 0.1,
+                "output_max": np.ones(6) * 0.1,
+            },
+            "native_composite": {
+                "name": "HYBRID_MOBILE_BASE",
+                "action_dim": 12,
+                "parts": {
+                    "right": [0, 6],
+                    "right_gripper": [6, 7],
+                    "base": [7, 10],
+                    "torso": [10, 11],
+                },
+            },
+        }
+
+    def mobile_model_state(self):
+        return mobile_state(self.x, self.yaw, self.height)
+
+    def step_lento(self, action):
+        self.actions.append(action.copy())
+        self.x += action[7] * 0.01
+        self.height += action[10] * 0.005
+        self.yaw += action[9] * 0.05
+        self.control_steps += 1
+
+
+def test_world_tcp_compensates_base_and_mount_drift():
+    env = FakeEnv()
+    acts = {
+        "arm": SimpleNamespace(primitive="set_gripper", gripper=1, steps=4),
+        "torso": SimpleNamespace(
+            primitive="move_torso", delta_m=0.05, tol=0.003, max_steps=2
+        ),
+        "base": SimpleNamespace(
+            primitive="move_base",
+            relative_delta=[0.2, 0.0, 0.0],
+            steps=5,
+            gripper="hold",
+        ),
+    }
+    ctrl = MobileArmControl(Motion(env, lambda: None), acts, {})
+    assert not env.actions
+    progress = {"executed_actions": 0}
+    measured = ctrl.run(progress)
+    first, second = env.actions
+    assert progress["executed_actions"] == progress["requested_actions"] == 2
+    assert first[11] == second[11] == -1
+    assert first[6] == first[10] == 1
+    assert first[7] == pytest.approx(0.15)
+    assert first[0] == first[2] == 0
+    assert second[0] < 0 and second[2] < 0
+    assert not measured["base"]["reached"] and not measured["torso"]["reached"]
+
+
+def test_torso_follows_mount_without_world_goal():
+    env = FakeEnv()
+    ctrl = MobileArmControl(
+        Motion(env, lambda: None),
+        {
+            "torso": SimpleNamespace(
+                primitive="move_torso", delta_m=0.01, max_steps=8, tol=0.002
+            )
+        },
+        {},
+    )
+    progress = {"executed_actions": 0}
+    actual = ctrl.run(progress)
+    assert actual["torso"]["reached"] and progress["arm_mount_hold"]["reached"]
+    assert len(env.actions) > 1
+    assert np.allclose(np.array(env.actions)[:, :6], 0)
+
+
+@pytest.mark.parametrize("target", [-0.001, 0.341])
+def test_reject_unreachable_torso(target):
+    with pytest.raises(ValueError, match="outside joint limits"):
+        TorsoControl(
+            SimpleNamespace(
+                primitive="move_torso",
+                delta_m=None,
+                position_m=target,
+                tol=0.003,
+                max_steps=6,
+            ),
+            mobile_state()["torso"],
+        )
+
+
+def test_calibrate_once_and_recheck_arrival_on_last_step():
+    env = FakeEnv()
+    motion = Motion(env, lambda: None)
+    act = SimpleNamespace(tol=0.001, max_steps=2, gripper="hold")
+    r = motion.navigate(act, np.array([0.08, 0.0, 0.0]), {"executed_actions": 0})
+    assert r["ok"] and r["steps"] == 2 and r["calibration_controls"] == 6
+    assert r["control_steps"] == 8 and r["stop_reason"] == "goal_reached"
+    assert all(a[11] == 1 for a in env.actions)
+    r = motion.navigate(act, np.array([0.08, 0.2, 0.0]), {"executed_actions": 0})
+    assert r["calibration_controls"] == 0 and not r["ok"]
+    assert env.actions[-1][9] > 0 and env.actions[-1][7] == 0
+
+
+def test_blocked_probe_is_retried_on_next_navigation():
+    env = FakeEnv()
+    motion = Motion(env, lambda: None)
+    act = SimpleNamespace(tol=0.001, max_steps=1, gripper="hold")
+    step, env.step_lento = env.step_lento, env.actions.append
+    r = motion.navigate(act, np.array([0.08, 0.0, 0.0]), {"executed_actions": 0})
+    assert r["calibration_controls"] == 6 and motion.forward_offset is None
+    env.step_lento = step
+    r = motion.navigate(act, np.array([0.08, 0.0, 0.0]), {"executed_actions": 0})
+    assert r["calibration_controls"] == 6 and np.isclose(motion.forward_offset, 0)
+
+
+def test_start_frame_displacement_and_wrap():
+    assert np.allclose(
+        relative_goal(np.array([0.0, 1.0, np.pi / 2]), (0.1, 0.2, 0.0)),
+        [-0.2, 1.1, np.pi / 2],
+    )
+    env = FakeEnv()
+    env.yaw = np.pi - 0.001
+    act = SimpleNamespace(
+        primitive="move_base", relative_delta=(0.0, 0.0, 0.05), steps=40, gripper="hold"
+    )
+    ctrl = MobileArmControl(Motion(env, lambda: None), {"base": act}, {})
+    measured = ctrl.run({"executed_actions": 0})["base"]
+    assert measured["ok"] and abs(measured["yaw_error_rad"]) < 0.02
+    assert measured["final_world_xyyaw"][2] < 0
+    assert env.actions[-1][9] == 0 and env.actions[-1][11] == 1
+
+
+def test_osc_scaling_and_orientation_clip():
+    model = FakeEnv().robot_model_state()
+    goal = np.eye(4)
+    goal[:3, 3] = [0.1, -0.1, 0.0]
+    goal[:3, :3] = Rotation.from_euler("y", 0.4).as_matrix()
+    assert np.allclose(
+        arm_command(np.eye(4), goal, model), [0.2, -0.2, 0.0, 0.0, 0.8, 0.0]
+    )
+    model["native_composite"]["action_dim"] = 11
+    with pytest.raises(ValueError, match="layout"):
+        arm_command(np.eye(4), goal, model)

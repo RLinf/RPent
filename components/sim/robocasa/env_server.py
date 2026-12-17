@@ -17,8 +17,10 @@
 import argparse
 import inspect
 import os
+import random
 import re
 import sys
+import uuid
 
 import numpy as np
 
@@ -96,6 +98,9 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         self.task_name = task_name
         self.split = split
         self.seed = seed
+        self._episode_id = None
+        self._control_steps = 0
+        self._done = self._stepped_success = False
         self.cameras = list(cameras) if cameras else list(DEFAULT_CAMS)
         self.camera_h, self.camera_w = camera_h, camera_w
 
@@ -136,6 +141,15 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         self._rpc["env.reassemble_env_action"] = self.reassemble_env_action
         self._rpc["env.get_success_criteria_text"] = self.get_success_criteria_text
         self._rpc["env.get_task_progress"] = self.get_task_progress
+        for method in (
+            self.robot_model_state,
+            self.mobile_model_state,
+            self.task_status,
+            self.sensor_snapshot,
+        ):
+            name = "env." + method.__name__
+            self._rpc[name] = method
+            self._readonly_methods.add(name)
         # Read-only methods
         self._readonly_methods.update(
             [
@@ -206,8 +220,6 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         # comparison). The eval formula: episode_seed = (run_seed + env_idx)*100000 + episode_id.
         rs_env = os.environ.get("RLDX_RESET_SEED")
         if rs_env:
-            import random
-
             sd = int(rs_env)
             random.seed(sd)
             np.random.seed(sd)
@@ -215,16 +227,111 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 self.env.seed = sd
             if hasattr(self.env, "rng"):
                 self.env.rng = np.random.default_rng(sd)
-        return self.env.reset()
+        self._episode_id = None
+        obs = self.env.reset()
+        self._episode_id = f"sim_{uuid.uuid4().hex}"
+        self._control_steps = 0
+        self._done = self._stepped_success = False
+        return obs
 
-    def step(self, flat_action):
+    def _boundary(self) -> dict:
+        if self._episode_id is None:
+            raise RuntimeError("Reset RoboCasa before reading sensors")
+        return {
+            "episode_id": self._episode_id,
+            "control_steps": self._control_steps,
+            "terminated": self._done,
+            "episode_terminated": self._stepped_success,
+            "truncated": bool(self.env.timestep >= self.env.horizon),
+        }
+
+    def task_status(self) -> dict:
+        """Keep live native success separate from stepped episode completion."""
+        return {**self._boundary(), "task_success": self.check_success()}
+
+    def robot_model_state(self) -> dict:
+        """Read the right-arm mount, TCP and OSC controller metadata."""
+        from components.sim.robocasa.lento.sensors import robot_model_state
+
+        return {**self._boundary(), **robot_model_state(self.env)}
+
+    def mobile_model_state(self) -> dict:
+        """Read base calibration and torso telemetry at this boundary."""
+        from components.sim.robocasa.lento.sensors import mobile_model_state
+
+        return {**self._boundary(), **mobile_model_state(self.env)}
+
+    def sensor_snapshot(self) -> dict:
+        """Capture calibrated RGB-D and robot readings in one main-thread RPC."""
+        from components.sim.robocasa.lento.sensors import (
+            _pose,
+            read_pad_contacts,
+            torso_state,
+        )
+
+        status = self._boundary()
+        frames = {}
+        for alias, name in (
+            ("agentview", "robot0_agentview_left"),
+            ("wrist", "robot0_eye_in_hand"),
+            ("navview", "mobilebase0_navview"),
+        ):
+            rgb, depth = self.env.sim.render(
+                width=512, height=512, camera_name=name, depth=True
+            )
+            frames[alias] = {
+                "rgb_bottom_up": rgb,
+                "depth_buffer_bottom_up": depth,
+                "calibration": self.get_camera_meta(name, 512, 512),
+            }
+        raw = self.env._get_observations(force_update=True)
+        robot = {
+            name: raw["robot0_" + name]
+            for name in ("eef_pos", "eef_quat", "gripper_qpos", "base_pos", "base_quat")
+        }
+        sim = self.env.sim
+        base = sim.model.body_name2id(
+            self.env.robots[0].robot_model.naming_prefix + "link0"
+        )
+        robot.update(
+            world_from_arm_base=_pose(
+                sim.data.body_xpos[base], sim.data.body_xmat[base]
+            ),
+            torso=torso_state(self.env)["state"],
+            contact=read_pad_contacts(
+                self.env.sim, self._episode_id, self._control_steps
+            ),
+        )
+        return {
+            **status,
+            "observation_id": f"sensor_{uuid.uuid4().hex}",
+            "cameras": frames,
+            "robot": robot,
+        }
+
+    def step(self, flat_action, episode_id=None, control_steps=None):
         """flat_action: np.ndarray[12] = [eef_pos(3), eef_rot(3), gripper(1),
         base_motion(4), control_mode(1)] in the PandaOmron composite layout."""
         a = np.asarray(flat_action, dtype=np.float64).reshape(-1)
         assert a.shape[0] == self.env.action_dim, (
             f"action dim {a.shape[0]} != env.action_dim {self.env.action_dim}"
         )
+        if episode_id is not None:
+            boundary = self._boundary()
+            if (episode_id, control_steps) != (
+                self._episode_id,
+                self._control_steps,
+            ) or (self._done or self._stepped_success or boundary["truncated"]):
+                raise RuntimeError(
+                    f"Expected active boundary {episode_id}/{control_steps}, found {boundary}"
+                )
         obs, reward, done, info = self.env.step(a)
+        self._control_steps += 1
+        self._done = bool(done)
+        if episode_id is not None:
+            truncated = bool(self.env.timestep >= self.env.horizon)
+            self._stepped_success = self._stepped_success or self.check_success()
+            info = {**info, **self._boundary(), "TimeLimit.truncated": truncated}
         return obs, reward, done, info
 
     def check_success(self):
@@ -444,6 +551,7 @@ def main():
     p.add_argument("--task-name", default="OpenDrawer")
     p.add_argument("--split", default="target")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--deterministic-reset", action="store_true")
     args = p.parse_args()
 
     if args.cuda_device is not None:
@@ -474,6 +582,11 @@ def main():
 
         torch.cuda.set_device(args.cuda_device)
 
+    if args.deterministic_reset:
+        # Seed construction noise and reuse the paired scene reset protocol.
+        random.seed(args.seed)
+        np.random.seed(args.seed)
+        os.environ["RLDX_RESET_SEED"] = str(args.seed)
     facade = RoboCasaEnvFacade(
         args.task_name,
         split=args.split,
