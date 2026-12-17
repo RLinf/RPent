@@ -25,11 +25,11 @@ from pathlib import Path
 import pytest
 
 from components.tools.flywheel.export import export_vlm_samples
-from components.tools.flywheel.reader import iter_jsonl
 from components.tools.flywheel.vlm_codex import iter_codex_code_turns
 from rpent.session import EnvState, Payload
 from rpent.session.codex_capture import import_codex_trace
 from rpent.session.planner_capture import start_planner_task
+from rpent.session.trajectory_reader import iter_jsonl
 from rpent.tools.base import ToolResult, tool
 from rpent.utils import logging as logging_module
 from tests.unit_tests.rpent.session.codex_trace_support import (
