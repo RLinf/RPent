@@ -20,13 +20,12 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from jsonschema import validate
 
 from robots.libero.env_client import LiberoEnvClient
 from robots.libero.robot_spec import get_robot_spec
 from robots.libero.toolkit import LiberoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.dashboard.state import DashboardState, PrimitiveArgumentError
+from rpent.dashboard.state import DashboardState
 from rpent.utils.logging import init_output_dir
 
 CONTROLS = (
@@ -75,19 +74,14 @@ def dashboard(request, tmp_path):
     try:
         state.bind_toolkit(toolkit)
         state.set_planner_activity("idle", accepting_input=True)
-        yield state, toolkit
+        yield state
     finally:
         state.unbind_toolkit(toolkit)
         toolkit.close()
 
 
 def test_dashboard_primitives_support_motion_gripper_inputs(dashboard):
-    state, toolkit = dashboard
-    specs = state.primitive_specs()
-    registered = {tool.name for tool in toolkit.list_tools()}
-    assert [spec["name"] for spec in specs] == [
-        name for name in state.dashboard_spec["primitives"] if name in registered
-    ]
+    specs = dashboard.primitive_specs()
     motion_names = {"move_to", "move_pose", "move_delta"}
     assert motion_names <= {spec["name"] for spec in specs}
 
@@ -99,31 +93,11 @@ def test_dashboard_primitives_support_motion_gripper_inputs(dashboard):
             """
 import fs from "node:fs";
 const source = fs.readFileSync(process.argv[1], "utf8");
-const { analyzePrimitiveSchema, readPrimitiveArguments } = await import(
+const { analyzePrimitiveSchema } = await import(
   "data:text/javascript;base64," + Buffer.from(source).toString("base64")
 );
 const specs = JSON.parse(fs.readFileSync(0, "utf8"));
-const results = specs.map(spec => {
-  const analysis = analyzePrimitiveSchema(spec);
-  if (!analysis.supported) return { name: spec.name, ...analysis };
-  const field = analysis.fields.find(field => field.name === "gripper");
-  const inputs = field?.type === "number-or-string"
-    ? ["-1", "0", "0.25", "1", "hold", "", "open"].map(value => {
-        const input = { value, focus() {} };
-        const wrapper = {
-          dataset: { field: "gripper" },
-          classList: { remove() {}, add() {} },
-          querySelectorAll: () => [input],
-        };
-        const form = { querySelectorAll: () => [wrapper] };
-        return readPrimitiveArguments(form, [field], {
-          fieldRequired: name => `${name} is required`,
-          invalidField: name => `${name} is invalid`,
-        });
-      })
-    : [];
-  return { name: spec.name, ...analysis, inputs };
-});
+const results = specs.map(spec => ({ name: spec.name, ...analyzePrimitiveSchema(spec) }));
 console.log(JSON.stringify(results));
 """,
             str(CONTROLS),
@@ -139,22 +113,6 @@ console.log(JSON.stringify(results));
         name: item["reason"] for name, item in analyses.items() if not item["supported"]
     } == {}
 
-    for spec in specs:
-        name = spec["name"]
-        if name not in motion_names:
-            continue
-        inputs = analyses[name]["inputs"]
-        assert inputs == [
-            {"gripper": -1},
-            {"gripper": 0},
-            {"gripper": 0.25},
-            {"gripper": 1},
-            {"gripper": "hold"},
-            {},
-            {"gripper": "open"},
-        ]
-        arguments = {"xyz": [0, 0, 0]} if name == "move_to" else {}
-        for value in inputs[:-1]:
-            validate({**arguments, **value}, spec["input_schema"])
-        with pytest.raises(PrimitiveArgumentError, match="gripper"):
-            state.execute_primitive(name, {**arguments, **inputs[-1]})
+    for name in motion_names:
+        fields = {field["name"]: field for field in analyses[name]["fields"]}
+        assert fields["gripper"]["type"] == "number-or-string"

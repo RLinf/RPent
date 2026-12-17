@@ -208,18 +208,27 @@ def motion_toolkit(tmp_path, monkeypatch):
         toolkit.close()
 
 
-@pytest.mark.parametrize(
-    "arguments,action_count", [({}, 5), ({"steps": 5}, 5), ({"steps": 0}, 0)]
-)
-def test_recorded_default_gripper_replays_through_flash(
-    tmp_path, motion_toolkit, arguments, action_count
-):
+def test_recorded_motion_recipe_replays_through_flash(tmp_path, motion_toolkit):
+    commands = [
+        {"action": "move_delta", "dxyz": [0.03, 0, 0]},
+        {
+            "action": "move_pose",
+            "quaternion_xyzw": (
+                Rotation.from_euler("z", 0.2) * Rotation.from_euler("x", np.pi)
+            )
+            .as_quat()
+            .tolist(),
+            "gripper": "hold",
+        },
+        {"action": "set_gripper"},
+    ]
     recording = MotionToolkit(tmp_path / "recording")
     try:
-        result = recording.execute_tool("set_gripper", arguments)
-        assert not result.is_error
-        command = {"action": "set_gripper", **arguments}
-        assert recording.state.latest_record().command == command
+        for command in commands:
+            arguments = command.copy()
+            result = recording.execute_tool(arguments.pop("action"), arguments)
+            assert not result.is_error
+            assert recording.state.latest_record().command == command
         with recording.state.record_step(
             state=recording.env.raw_obs(), terminated=True
         ):
@@ -228,9 +237,9 @@ def test_recorded_default_gripper_replays_through_flash(
         recipe = tmp_path / write_recipe_from_states(
             recording.state, tag, output_dir=tmp_path
         )
-        assert [json.loads(line) for line in recipe.read_text().splitlines()] == [
-            command
-        ]
+        assert [
+            json.loads(line) for line in recipe.read_text().splitlines()
+        ] == commands
         audit = tmp_path / f"{tag}.json"
         audit.write_text(
             json.dumps({"libero_terminated": True, "task_language": "open the gripper"})
@@ -240,60 +249,27 @@ def test_recorded_default_gripper_replays_through_flash(
         recording.close()
 
     program = load(tmp_path / "plan", "goal_task_t0")
-    assert program["plan"] == [{"action": "set_gripper", "arguments": arguments}]
+    assert program["plan"] == [
+        {
+            "action": command["action"],
+            "arguments": {
+                key: value for key, value in command.items() if key != "action"
+            },
+        }
+        for command in commands
+    ]
     molmo = SimpleNamespace(
         ground=lambda image, query: SimpleNamespace(found=True, point_xy=(64, 64))
     )
     replay(motion_toolkit, molmo, program)
-    assert motion_toolkit.captures == 1
-    assert motion_toolkit.state.latest_record().command == command
-    assert len(motion_toolkit.env.actions) == action_count
-    assert all(action[6] == -1 for action in motion_toolkit.env.actions)
-
-
-@pytest.mark.parametrize(
-    "orientation",
-    [
-        {"target_yaw": 0.3},
-        {
-            "quaternion_xyzw": (
-                Rotation.from_euler("z", 0.3) * Rotation.from_euler("x", np.pi)
-            )
-            .as_quat()
-            .tolist()
-        },
-    ],
-)
-def test_rotation_only_pose_is_executed_and_captured_once(motion_toolkit, orientation):
-    arguments = {**orientation, "gripper": "hold"}
-    reference_env = MotionEnv()
-    reference = LiberoPrimitives(reference_env, None, None, lambda: None)
-    reference.set_obs(reference_env.last_obs)
-    expected = reference.move_pose([0, 0, 0], **arguments).data
-    result = replay(
-        motion_toolkit,
-        None,
-        {
-            "plan": [
-                {
-                    "action": "move_pose",
-                    "arguments": arguments,
-                }
-            ],
-            "reference": {},
-            "locator_of": {},
-        },
-    )
-    record = motion_toolkit.state.latest_record()
-    assert not result["done"]
-    assert motion_toolkit.captures == 1
-    assert record.command["action"] == "move_pose"
-    assert record.result == expected
-    np.testing.assert_allclose(motion_toolkit.env.actions, reference_env.actions)
-    assert record.result["target_xyz"] == [0, 0, 0]
-    if "quaternion_xyzw" in orientation:
-        assert record.result["reached"]
-        assert record.result["final_yaw"] == pytest.approx(0.3, abs=0.05)
+    assert motion_toolkit.captures == len(commands)
+    records = [motion_toolkit.state.get(step) for step in range(1, len(commands) + 1)]
+    assert [record.command for record in records] == commands
+    assert all(record.result["reached"] for record in records[:2])
+    np.testing.assert_allclose(records[1].result["target_xyz"], [0.03, 0, 0])
+    assert records[1].result["final_yaw"] == pytest.approx(0.2, abs=0.05)
+    assert records[2].result["steps"] == 5
+    assert sum(action[6] == -1 for action in motion_toolkit.env.actions) == 5
 
 
 @pytest.mark.parametrize(
@@ -349,17 +325,40 @@ def test_relative_approach_retries_keep_the_first_absolute_target(
             )
 
 
-@pytest.mark.parametrize("gripper", ["hold", 0])
 @pytest.mark.parametrize(
-    "open_action,open_arguments",
+    "action,arguments,gripper,open_steps,target_x",
     [
-        ("move_to", {"xyz": [0.13, 0, 0], "gripper": -1}),
-        ("rotate_wrist", {"delta_yaw": 0.2, "gripper": -1}),
-        ("rotate_pitch", {"delta_pitch": 0.2, "gripper": -1}),
+        ("set_gripper", {"gripper": -1, "steps": 0}, "hold", 0, 0.10),
+        ("set_gripper", {"gripper": -1, "steps": -1}, 0, 0, 0.10),
+        ("set_gripper", {"gripper": 0, "steps": 1}, "hold", 0, 0.10),
+        ("set_gripper", {}, "hold", 5, 0.12),
+        ("move_to", {"xyz": [0.02, 0, 0], "gripper": -1}, 0, 1, 0.12),
+        (
+            "rotate_wrist",
+            {"delta_yaw": 0, "gripper": -1, "max_steps": 1},
+            "hold",
+            0,
+            0.10,
+        ),
+        (
+            "rotate_wrist",
+            {"delta_yaw": 0.2, "gripper": -1, "max_steps": 1},
+            "hold",
+            1,
+            0.12,
+        ),
+        ("rotate_pitch", {"delta_pitch": 0, "gripper": -1, "max_steps": 1}, 0, 0, 0.10),
+        (
+            "rotate_pitch",
+            {"delta_pitch": 0.2, "gripper": -1, "max_steps": 1},
+            0,
+            1,
+            0.12,
+        ),
     ],
 )
-def test_hold_uses_known_gripper_state_for_carry_offset(
-    motion_toolkit, gripper, open_action, open_arguments
+def test_flash_tracks_gripper_actions_before_hold_motion(
+    motion_toolkit, action, arguments, gripper, open_steps, target_x
 ):
     molmo = SimpleNamespace(
         ground=lambda image, query: SimpleNamespace(found=True, point_xy=(64, 64))
@@ -370,59 +369,7 @@ def test_hold_uses_known_gripper_state_for_carry_offset(
         {
             "plan": [
                 {"action": "set_gripper", "arguments": {"gripper": 1, "steps": 1}},
-                {
-                    "action": "move_to",
-                    "arguments": {"xyz": [0.12, 0, 0], "gripper": gripper},
-                },
-                {
-                    "action": open_action,
-                    "arguments": open_arguments,
-                },
-                {
-                    "action": "move_to",
-                    "arguments": {"xyz": [0.14, 0, 0], "gripper": gripper},
-                },
-            ],
-            "reference": {},
-            "locator_of": {},
-        },
-    )
-    assert motion_toolkit.state.get(2).command["xyz"][0] == pytest.approx(0.10)
-    assert motion_toolkit.state.get(4).command["xyz"][0] == pytest.approx(0.14)
-
-
-@pytest.mark.parametrize("gripper", ["hold", 0])
-@pytest.mark.parametrize(
-    "initial_gripper,arguments,target_x",
-    [
-        (1, {"gripper": -1, "steps": 0}, 0.10),
-        (1, {"gripper": -1, "steps": -1}, 0.10),
-        (-1, {"gripper": 1, "steps": 0}, 0.12),
-        (-1, {"gripper": 1, "steps": -1}, 0.12),
-        (1, {"gripper": -1, "steps": 1}, 0.12),
-        (-1, {"gripper": 1, "steps": 1}, 0.10),
-        (1, {"gripper": 0, "steps": 1}, 0.10),
-        (-1, {"gripper": 0, "steps": 1}, 0.12),
-        (1, {}, 0.12),
-        (1, {"steps": 0}, 0.10),
-    ],
-)
-def test_set_gripper_updates_hold_state_only_after_an_action(
-    motion_toolkit, gripper, initial_gripper, arguments, target_x
-):
-    molmo = SimpleNamespace(
-        ground=lambda image, query: SimpleNamespace(found=True, point_xy=(64, 64))
-    )
-    replay(
-        motion_toolkit,
-        molmo,
-        {
-            "plan": [
-                {
-                    "action": "set_gripper",
-                    "arguments": {"gripper": initial_gripper, "steps": 1},
-                },
-                {"action": "set_gripper", "arguments": arguments},
+                {"action": action, "arguments": arguments},
                 {
                     "action": "move_to",
                     "arguments": {"xyz": [0.12, 0, 0], "gripper": gripper},
@@ -432,72 +379,5 @@ def test_set_gripper_updates_hold_state_only_after_an_action(
             "locator_of": {},
         },
     )
+    assert sum(action[6] < 0 for action in motion_toolkit.env.actions) == open_steps
     assert motion_toolkit.state.get(3).command["xyz"][0] == pytest.approx(target_x)
-
-
-@pytest.mark.parametrize("gripper", ["hold", 0])
-@pytest.mark.parametrize(
-    "rotation,delta_name",
-    [("rotate_wrist", "delta_yaw"), ("rotate_pitch", "delta_pitch")],
-)
-@pytest.mark.parametrize(
-    "delta,max_steps,executed_steps",
-    [(0.0, 40, 0), (0.01, 40, 0), (0.2, 1, 1)],
-)
-def test_rotation_updates_hold_state_only_after_an_action(
-    motion_toolkit, gripper, rotation, delta_name, delta, max_steps, executed_steps
-):
-    molmo = SimpleNamespace(
-        ground=lambda image, query: SimpleNamespace(found=True, point_xy=(64, 64))
-    )
-    replay(
-        motion_toolkit,
-        molmo,
-        {
-            "plan": [
-                {"action": "set_gripper", "arguments": {"gripper": 1, "steps": 1}},
-                {
-                    "action": rotation,
-                    "arguments": {
-                        delta_name: delta,
-                        "gripper": -1,
-                        "max_steps": max_steps,
-                    },
-                },
-                {
-                    "action": "move_to",
-                    "arguments": {"xyz": [0.12, 0, 0], "gripper": gripper},
-                },
-            ],
-            "reference": {},
-            "locator_of": {},
-        },
-    )
-    assert motion_toolkit.state.get(2).result["steps_used"] == 1
-    assert sum(action[6] < 0 for action in motion_toolkit.env.actions) == executed_steps
-    assert motion_toolkit.primitives.recorded_frame_count() == len(
-        motion_toolkit.env.actions
-    )
-    target_x = 0.12 if executed_steps else 0.10
-    assert motion_toolkit.state.get(3).command["xyz"][0] == pytest.approx(target_x)
-
-
-def test_flash_generation_retains_relative_and_rotation_only_commands(tmp_path):
-    tag = "goal_task_t0_s1"
-    audit = tmp_path / f"{tag}.json"
-    audit.write_text(
-        json.dumps({"libero_terminated": True, "task_language": "open the top drawer"})
-    )
-    recipe = tmp_path / f"{tag}_recipe.jsonl"
-    commands = [
-        {"action": "move_delta", "dxyz": [0, 0, 0.03]},
-        {"action": "move_pose", "quaternion_xyzw": [1, 0, 0, 0], "gripper": "hold"},
-    ]
-    recipe.write_text("\n".join(json.dumps(command) for command in commands))
-    output = tmp_path / "plan"
-    generate_flash_plan(audit, recipe, output)
-    plan = json.loads(next(output.glob("*_plan.json")).read_text())["plan"]
-    assert [entry["action"] for entry in plan] == ["move_delta", "move_pose"]
-    assert plan[0]["arguments"]["dxyz"] == [0, 0, 0.03]
-    assert plan[1]["arguments"]["quaternion_xyzw"] == [1, 0, 0, 0]
-    assert all("anchor" not in entry for entry in plan)
